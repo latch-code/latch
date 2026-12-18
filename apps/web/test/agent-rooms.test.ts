@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentRoomDetail, AgentRoomSummary, CustomAgentSummary, TaskSummary } from '@latch-code/protocol'
+import type { AgentRoomDetail, AgentRoomSummary, Approval, CustomAgentSummary, HarnessInfo, TaskSummary } from '@latch-code/protocol'
 import {
+  activeRoomMemberMode,
   defaultRoomResponder,
   detectMentionTrigger,
   filterMentionAgents,
@@ -8,8 +9,11 @@ import {
   insertMentionToken,
   mergeRoomDelta,
   roomInboxItems,
+  roomMemberPermissionOptions,
   splitRoomMentions,
 } from '../src/agents/rooms/roomsModel.ts'
+import { buildNotificationCenter } from '../src/core/notificationCenter.ts'
+import { filterSessions, inSpace, spaceOf, waitingCount } from '../src/sessions.ts'
 
 const makeRoom = (overrides: Partial<AgentRoomSummary>): AgentRoomSummary => ({
   id: 'rm_AAAAAAAAAAAAAAAAAAAAAA',
@@ -260,5 +264,143 @@ describe('agent rooms web model', () => {
     const segs = splitRoomMentions('@小满 请看 @w1:src/auth.ts 文件', agents, [{ root: 'w1', path: 'src/auth.ts' }])
     expect(segs.map(s => s.kind)).toEqual(['agent', 'text', 'file', 'text'])
     expect(segs[2]?.kind === 'file' ? segs[2].name : '').toBe('auth.ts')
+  })
+
+  it('isolates roomOf backing sessions from sidebars, filters, mention search, and completion notifications while routing live approvals to the room', () => {
+    const roomId = 'rm_AAAAAAAAAAAAAAAAAAAAAA'
+    const codeTask = {
+      id: 'code_1',
+      title: 'Tailscale 调研',
+      status: 'idle',
+      runOutcome: 'completed',
+      harnessId: 'standard',
+      updatedAt: '2026-12-18T10:00:00.000Z',
+    } as TaskSummary
+    const roomCompleted = {
+      id: 'room_s1',
+      title: '专业 Reviewer · 文档助手',
+      status: 'idle',
+      runOutcome: 'completed',
+      harnessId: 'standard',
+      roomOf: { roomId, agentId: 'agt_doc' },
+      updatedAt: '2026-12-18T10:01:00.000Z',
+    } as TaskSummary
+    const roomFailed = {
+      id: 'room_s2',
+      title: '专业 Reviewer · 专业 Reviewer',
+      status: 'failed',
+      runOutcome: 'failed',
+      harnessId: 'codex',
+      roomOf: { roomId, agentId: 'agt_rev' },
+      board: { group: 'attention', reason: 'failed' },
+      updatedAt: '2026-12-18T10:02:00.000Z',
+    } as TaskSummary
+    const roomApproval = {
+      id: 'room_s3',
+      title: '专业 Reviewer · 专业 Reviewer',
+      status: 'waiting-approval',
+      harnessId: 'codex',
+      roomOf: { roomId, agentId: 'agt_rev' },
+      board: { group: 'attention', reason: 'approval' },
+      updatedAt: '2026-12-18T10:03:00.000Z',
+    } as TaskSummary
+    const approval: Approval = {
+      id: 'apr_1',
+      sessionId: 'room_s3',
+      toolName: 'exec',
+      risk: 'R2',
+      advisory: true,
+      requestedAt: '2026-12-18T10:03:00.000Z',
+    } as Approval
+
+    const tasks = [codeTask, roomCompleted, roomFailed, roomApproval]
+    expect(spaceOf(roomCompleted)).toBe('agents')
+    expect(inSpace(tasks, 'code').map(t => t.id)).toEqual(['code_1'])
+    expect(inSpace(tasks, 'agents')).toEqual([])
+    expect(filterSessions(tasks, 'all', '', 'code').map(t => t.id)).toEqual(['code_1'])
+    expect(filterMentionSessions('', tasks).map(t => t.id)).toEqual(['code_1'])
+
+    // Code waiting count is strictly 0 even when a room session fails or waits on approval.
+    expect(waitingCount({ tasks, approvals: [approval] }, 'code')).toBe(0)
+    // Only the live approval (not roomFailed) counts in total / agents waiting count.
+    expect(waitingCount({ tasks, approvals: [approval] }, 'agents')).toBe(1)
+
+    // Notification Center ignores room completions & failures and routes live approvals directly to the room title/roomId!
+    const center = buildNotificationCenter(
+      {
+        tasks,
+        approvals: [approval],
+        notifications: {
+          sequence: 2,
+          activeIds: ['rdy:room_s1:1', 'err:room_s2:1'],
+          items: [
+            {
+              seq: 1,
+              eventId: 'rdy:room_s1:1',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-18T10:01:00.000Z',
+              active: true,
+              sessionId: 'room_s1',
+              sessionTitle: '专业 Reviewer · 文档助手',
+            },
+            {
+              seq: 2,
+              eventId: 'err:room_s2:1',
+              category: 'problem',
+              kind: 'failed',
+              at: '2026-12-18T10:02:00.000Z',
+              active: true,
+              sessionId: 'room_s2',
+              sessionTitle: '专业 Reviewer · 专业 Reviewer',
+            },
+          ],
+        },
+        customAgents: [{ id: 'agt_rev', name: '专业 Reviewer' } as CustomAgentSummary],
+        agentRooms: [makeRoom({ id: roomId, title: '专业 Reviewer' })],
+      },
+      { ledger: { readIds: [], dismissedIds: [] }, isSessionUnread: task => task.id !== 'code_1' },
+    )
+    expect(center.readyUnreadCount).toBe(0)
+    expect(center.problemCount).toBe(0)
+    expect(center.decisionCount).toBe(1)
+    expect(center.entries).toHaveLength(1)
+    expect(center.entries[0]?.roomId).toBe(roomId)
+    expect(center.entries[0]?.sessionTitle).toBe('专业 Reviewer')
+    expect(center.entries[0]?.agentName).toBe('专业 Reviewer')
+  })
+
+  it('resolves member permission options gated by device scopes and active mode precedence', () => {
+    const codexHarness = {
+      id: 'codex',
+      capabilities: { models: { owner: 'harness' }, display: { label: 'Codex' } },
+      permission: {
+        startMode: 'read-only',
+        modes: ['read-only', 'workspace-write', 'agent', 'agent-full-access'],
+        modeTiers: {
+          'read-only': { tier: 'ask', name: 'Read Only', line: '先问你' },
+          'workspace-write': { tier: 'rule', name: 'Workspace Write', line: '工作区内直接做' },
+          agent: { tier: 'model', name: 'Auto Review', line: '模型判断' },
+          'agent-full-access': { tier: 'never', name: 'Full Access', line: '不再询问' },
+        },
+      },
+    } as unknown as HarnessInfo
+
+    const narrow = roomMemberPermissionOptions(codexHarness, new Set(['view', 'run']))
+    expect(narrow.map(o => [o.value, o.allowed])).toEqual([
+      ['read-only', true],
+      ['workspace-write', false],
+      ['agent', false],
+      ['agent-full-access', false],
+    ])
+    const full = roomMemberPermissionOptions(codexHarness, new Set(['view', 'run', 'approve:standard', 'approve:elevated']))
+    expect(full.every(o => o.allowed)).toBe(true)
+
+    const agent = { harnessId: 'codex', engineOptions: { '~mode': 'agent' } }
+    expect(activeRoomMemberMode({}, agent, codexHarness)).toEqual({ value: 'agent', label: 'Auto Review' })
+    expect(activeRoomMemberMode({ modeOverride: 'agent-full-access' }, agent, codexHarness)).toEqual({
+      value: 'agent-full-access',
+      label: 'Full Access',
+    })
   })
 })

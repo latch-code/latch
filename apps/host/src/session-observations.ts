@@ -34,6 +34,7 @@ function canPatchActivity(task: TaskSummary, isPrivate: boolean): boolean {
     && !task.itemId
     && !task.teamOf
     && !task.reviewOf
+    && !task.roomOf
     && !task.automationId
     && !task.generalChat
   )

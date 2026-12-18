@@ -249,10 +249,10 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       }
     }
   }, [catalog?.workspaces, catalog?.harnesses, customAgents, choose, spaces, locale, selectedId, unread, stopping, frozen, now])
-  // A session its conversation left for another Harness is found as the one it went on in; hidden review child sessions stay out.
+  // A session its conversation left for another Harness is found as the one it went on in; hidden review and room backing sessions stay out.
   const listed = useMemo(() => {
     const left = movedFrom(snapshot.tasks)
-    return snapshot.tasks.filter(task => !left.has(task.id) && !task.reviewOf)
+    return snapshot.tasks.filter(task => !left.has(task.id) && !task.reviewOf && !task.roomOf)
   }, [snapshot.tasks])
   const reviewSessionIds = useMemo(
     () => new Set(snapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id)),

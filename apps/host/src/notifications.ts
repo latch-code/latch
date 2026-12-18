@@ -163,7 +163,7 @@ export class HostNotificationHub {
     )
     const candidates: string[] = []
     for (const task of tasks) {
-      if (task.archived || task.reviewOf !== undefined || isLive(task)) continue
+      if (task.archived || task.reviewOf !== undefined || task.roomOf !== undefined || isLive(task)) continue
       const settle = boardSettleOf(task)
       if (!settle) continue
       const previous = this.tasks.get(task.id)
@@ -241,7 +241,8 @@ export class HostNotificationHub {
     const contextOf = (task: TaskSummary | undefined, automationId?: string): { projectName?: string; agentName?: string } => {
       const workspaceId = task?.workspaceId
       const projectName = workspaceId && workspaceId !== 'default' ? sanitizedTitle(workspaceNames.get(workspaceId), 60) : undefined
-      const ownerId = task?.agent?.customAgentId ?? (automationId ? automationsById.get(automationId)?.customAgentId : undefined)
+      const ownerId =
+        task?.agent?.customAgentId ?? task?.roomOf?.agentId ?? (automationId ? automationsById.get(automationId)?.customAgentId : undefined)
       const agentName = sanitizedTitle(
         ownerId ? agentNames.get(ownerId) : task?.harnessId ? harnessNames.get(task.harnessId) : undefined,
         60,
@@ -253,7 +254,8 @@ export class HostNotificationHub {
     }
 
     const silenced = (task: TaskSummary | undefined, automationId: string | undefined, category: NotificationCategory): boolean => {
-      const ownerId = task?.agent?.customAgentId ?? (automationId ? automationsById.get(automationId)?.customAgentId : undefined)
+      const ownerId =
+        task?.agent?.customAgentId ?? task?.roomOf?.agentId ?? (automationId ? automationsById.get(automationId)?.customAgentId : undefined)
       const pref = ownerId ? agentPrefs.get(ownerId) : undefined
       if (!pref) return false
       if (category === 'decision') return pref.waiting === false
@@ -341,7 +343,7 @@ export class HostNotificationHub {
 
     // 3. Stuck on unrecognized request.
     for (const task of input.tasks) {
-      if (task.archived || task.reviewOf !== undefined) continue
+      if (task.archived || task.reviewOf !== undefined || task.roomOf !== undefined) continue
       const questionsCount = input.questions(task.id).filter(q => q.state === 'pending').length
       const hasApproval = input.approvals.some(a => a.sessionId === task.id && !input.settledApproval(a.id))
       if (waitKindOf(task, { questions: questionsCount, approval: hasApproval }) === 'unrecognized') {
@@ -517,7 +519,7 @@ export class HostNotificationHub {
 
     // 8. Session run settlements: Session Ready (`completed` / `team-ready` / `schedule-result`) and Problems (`unknown-outcome` / `failed`).
     for (const task of input.tasks) {
-      if (task.reviewOf !== undefined) {
+      if (task.reviewOf !== undefined || task.roomOf !== undefined) {
         this.startedInInstance.delete(task.id)
         this.tasks.delete(task.id)
         continue
@@ -656,7 +658,7 @@ export class HostNotificationHub {
         ) {
           // Suppress intermediate turns when a queued prompt is about to dispatch automatically or the session's team
           // is still running/returning, and suppress individual team-member or review-child completions.
-          if (!hasPendingContinuation && task.teamOf === undefined && task.reviewOf === undefined) {
+          if (!hasPendingContinuation && task.teamOf === undefined && task.reviewOf === undefined && task.roomOf === undefined) {
             nextObserved.completedSettle = settle
             const automation = task.automationId ? automationsById.get(task.automationId) : undefined
             const allowAutomation = automation === undefined || automation.notify === true
@@ -793,7 +795,7 @@ export class HostNotificationHub {
     this.seeded = true
     this.seededAtMs = seededAtMs
     for (const task of input.tasks) {
-      if (task.reviewOf !== undefined) continue
+      if (task.reviewOf !== undefined || task.roomOf !== undefined) continue
       if (this.startedInInstance.has(task.id)) {
         this.tasks.set(task.id, {
           status: 'running',

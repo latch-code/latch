@@ -5,6 +5,7 @@ import { githubWakeUrl, pairRoute, PROVIDER_WIRES, readSessionSkills } from '@la
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import type {
+  AgentRoomMembership,
   Approval,
   AttachmentRef,
   BoardPlace,
@@ -101,6 +102,8 @@ export interface HubCreateInput extends CreateTaskInput {
   forkOf?: TaskSummary['forkOf']
   /** Kept in the Host's session metadata so a review child session is marked before its first SSE event leaves the hub. */
   reviewOf?: SessionReviewMembership
+  /** Kept in the Host's session metadata so a room backing session is marked before its first SSE event leaves the hub. */
+  roomOf?: AgentRoomMembership
   /** Host-only provenance, written with the seeded session's first metadata. */
   historyImport?: ImportedMeta
   initialTitle?: string
@@ -185,6 +188,8 @@ export interface HubOptions {
   teamOf?: (sessionId: string) => TeamMembership | undefined
   /** The cross-agent review a session runs for, as `TaskSummary.reviewOf` shows it; read from memory, never waited on. */
   reviewOf?: (sessionId: string) => SessionReviewMembership | undefined
+  /** The Agent Chat Room a backing session belongs to, as `TaskSummary.roomOf` shows it; read from memory, never waited on. */
+  roomOf?: (sessionId: string) => AgentRoomMembership | undefined
   /** Before a session is removed, with whether it is private now: what holds it may need to remember that. A throw keeps it. */
   beforeRemove?: (sessionId: string, isPrivate: boolean) => Promise<void>
   /**
@@ -304,8 +309,10 @@ export class HarnessHub implements Bridge {
     agentId: string | undefined
     automation: boolean
     reviewOf: SessionReviewMembership | undefined
+    roomOf: AgentRoomMembership | undefined
   }>()
   private readonly reviewMembers = new Map<string, SessionReviewMembership>()
+  private readonly roomMembers = new Map<string, AgentRoomMembership>()
   /** Sessions with a turn nobody pressed on its way (`holdUnattended`), by how many holds are open. */
   private readonly unattendedTurns = new Map<string, number>()
   private readonly personalOwners = new Map<string, NonNullable<TaskSummary['personal']>>()
@@ -1030,6 +1037,7 @@ export class HarnessHub implements Bridge {
       firstStart,
       forkOf,
       reviewOf,
+      roomOf,
       historyImport,
       initialTitle,
       automationId,
@@ -1052,6 +1060,7 @@ export class HarnessHub implements Bridge {
       && !automationId
       && !generalChat
       && !reviewOf
+      && !roomOf
       && !input.seed
       && !input.teamLeadWait
     let settleReportSource: (() => void) | undefined
@@ -1081,7 +1090,7 @@ export class HarnessHub implements Bridge {
     const result = await this.accept(entry as Member, bridge =>
       withHarnessPromptSource({ method: 'create', requestId: input.requestId, text: input.prompt }, () =>
         this.creatingTask.run(
-          { workspaceId, agentId: input.agentContext?.agent?.customAgentId, automation: automationId !== undefined, reviewOf },
+          { workspaceId, agentId: input.agentContext?.agent?.customAgentId, automation: automationId !== undefined, reviewOf, roomOf },
           () => {
             this.options.assertAgentWorksHere?.(input.agentContext?.agent?.customAgentId)
             authorizeMention?.()
@@ -1099,6 +1108,7 @@ export class HarnessHub implements Bridge {
       throw new AppError(502, 'session-id-collision', `Harness ${id} 返回的会话标识已属于另一个 Harness`)
     }
     if (reviewOf) this.reviewMembers.set(result.sessionId, structuredClone(reviewOf))
+    if (roomOf) this.roomMembers.set(result.sessionId, structuredClone(roomOf))
     if (historyImport && reserved === result.sessionId) this.rememberImport(result.sessionId, historyImport)
     if (!input.seed && !input.teamLeadWait) this.options.onSessionActive?.(result.sessionId)
     // Mark security-relevant flags in memory before any disk write so a failed write or early turn never widens visibility.
@@ -1162,6 +1172,7 @@ export class HarnessHub implements Bridge {
       || needsWorkspaceWrite
       || Boolean(forkOf)
       || Boolean(reviewOf)
+      || Boolean(roomOf)
       || Boolean(historyImport)
     if (needsMetaWrite) {
       // Coalesce all create-time session metadata into one atomic write so starting a session does not stack fsyncs.
@@ -1210,6 +1221,7 @@ export class HarnessHub implements Bridge {
               : {}),
             ...(forkOf && !current.forkOf ? { forkOf, ...(trimmedTitle ? { title: trimmedTitle } : {}) } : {}),
             ...(reviewOf && !current.reviewOf ? { reviewOf: structuredClone(reviewOf) } : {}),
+            ...(roomOf && !current.roomOf ? { roomOf: structuredClone(roomOf) } : {}),
             ...(historyImport && !current.imported ? { imported: historyImport } : {}),
           }
         })
@@ -1234,6 +1246,12 @@ export class HarnessHub implements Bridge {
   /** Cross-agent review child membership, known synchronously from the moment creation starts. */
   reviewOf(sessionId: string): SessionReviewMembership | undefined {
     const found = this.reviewMembers.get(sessionId) ?? this.meta.get(sessionId)?.reviewOf ?? this.options.reviewOf?.(sessionId)
+    return found ? structuredClone(found) : undefined
+  }
+
+  /** Agent Chat Room backing session membership, known synchronously from creation and retroactively via the room store. */
+  roomOf(sessionId: string): AgentRoomMembership | undefined {
+    const found = this.roomMembers.get(sessionId) ?? this.meta.get(sessionId)?.roomOf ?? this.options.roomOf?.(sessionId)
     return found ? structuredClone(found) : undefined
   }
 
@@ -1927,6 +1945,7 @@ export class HarnessHub implements Bridge {
     await member.bridge.remove(sessionId, options.original ? { original: true } : undefined)
     this.routes.delete(sessionId)
     this.reviewMembers.delete(sessionId)
+    this.roomMembers.delete(sessionId)
     this.dropImport(sessionId)
     // The session is already gone; a stale overlay entry is harmless, a reported failure would mislead.
     if (this.meta.has(sessionId)) await this.meta.remove(sessionId).catch(error => this.log(`会话设置清理失败：${message(error)}`))
@@ -2191,6 +2210,7 @@ export class HarnessHub implements Bridge {
       itemId: _itemId,
       teamOf: _teamOf,
       reviewOf: _reviewOf,
+      roomOf: _roomOf,
       runId,
       live,
       modelRoute,
@@ -2266,6 +2286,11 @@ export class HarnessHub implements Bridge {
     }
     const reviewOf = this.reviewOf(summary.id)
     if (reviewOf) presented.reviewOf = reviewOf
+    if (creating?.roomOf && !this.roomMembers.has(summary.id) && !meta && !this.routes.has(summary.id)) {
+      this.roomMembers.set(summary.id, structuredClone(creating.roomOf))
+    }
+    const roomOf = this.roomOf(summary.id)
+    if (roomOf) presented.roomOf = roomOf
     const board = this.options.board?.(presented, {
       ...(meta?.attended ? { attended: { ...meta.attended } } : {}),
       pr: meta?.pr !== undefined,

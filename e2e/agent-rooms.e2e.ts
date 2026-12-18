@@ -224,6 +224,18 @@ it(
       await noHorizontalOverflow(page)
       await page.screenshot({ path: join(OUT, 'desktop-dark-chat.png') })
 
+      // Governance assertions: ZERO spurious notifications on the Bell badge and ZERO leaked room sessions in the Code sidebar!
+      await expect.poll(() => page.locator('[data-testid="notification-center-trigger"] .ui-count').count(), { timeout: 5_000 }).toBe(0)
+      await page.getByRole('radio', { name: 'Code', exact: true }).first().click()
+      await page.waitForTimeout(200)
+      expect(await page.locator('aside').filter({ hasText: '桌面端联调 ·' }).count()).toBe(0)
+      await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+      await page
+        .getByRole('button', { name: /桌面端联调/u })
+        .first()
+        .click({ timeout: 5_000 })
+      await page.getByRole('heading', { name: '桌面端联调' }).waitFor({ state: 'visible', timeout: 5_000 })
+
       // Tablet viewport layout check.
       await page.setViewportSize({ width: 900, height: 760 })
       await noHorizontalOverflow(page)

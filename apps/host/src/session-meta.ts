@@ -284,6 +284,12 @@ const sessionEntrySchema = z.object({
       sourceSessionId: z.string().min(1).max(256),
     })
     .optional(),
+  roomOf: z
+    .strictObject({
+      roomId: z.string().min(1).max(128),
+      agentId: z.string().min(1).max(128),
+    })
+    .optional(),
   imported: z
     .strictObject({
       from: z.string().min(1).max(128),
@@ -382,6 +388,7 @@ export interface StoredMeta {
   prFollow?: StoredPrFollow
   forkOf?: TaskSummary['forkOf']
   reviewOf?: TaskSummary['reviewOf']
+  roomOf?: TaskSummary['roomOf']
   /**
    * Brought in from the harness `from`'s own session `agentSessionId` (docs/HARNESSES.md#接入已有会话), or rebuilt as text
    * from the Latch session `fromTaskId` that was. Makes the session private. One Latch session per external session.

@@ -232,8 +232,11 @@ export function Overlays({ shell }: { shell: ShellState }) {
       || agentsOverview(snapshot.tasks, shell.stopping, homeDelegated)
         .attention.slice(0, OVERVIEW_ROWS)
         .some(task => task.id === approvalToast.sessionId))
-  // While watching an Agent chat room, member backing sessions settle right into the live timeline.
-  const onAgentsRoomReady = route.entry === 'agents' && route.roomId !== undefined && approvalToast?.category === 'ready'
+  // While watching an Agent chat room, member backing sessions settle right into the live timeline and approvals render inline.
+  const onAgentsRoomReady =
+    route.entry === 'agents'
+    && route.roomId !== undefined
+    && (approvalToast?.category === 'ready' || toastTask?.roomOf?.roomId === route.roomId)
   const inlineDecision = useVisibleDecision(approvalToast?.category === 'decision' ? approvalToast.sessionId : undefined)
   // Plugin frames turn inert whenever `.ui-toast` shows; only interrupt a plugin frame for a decision waiting on the person.
   const onAppsNonDecision = route.entry === 'apps' && approvalToast?.category !== 'decision'
@@ -468,7 +471,9 @@ export function Overlays({ shell }: { shell: ShellState }) {
                   if (!approval.toast) return
                   markNotificationRead(approval.toast.eventId)
                   const { sessionId, approvalId } = approval.toast
-                  if (approvalId) shell.openApproval(sessionId, approvalId)
+                  const roomId = approvalTask?.roomOf?.roomId
+                  if (roomId && shell.entries.includes('agents')) shell.openAgentRoom(roomId)
+                  else if (approvalId) shell.openApproval(sessionId, approvalId)
                   else choose(sessionId)
                   dismissApprovalToast(approval.toast.eventId)
                 }}>

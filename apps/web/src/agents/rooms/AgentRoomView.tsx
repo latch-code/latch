@@ -5,6 +5,7 @@ import type {
   AgentRoomFileRef,
   AgentRoomMessage,
   CustomAgentSummary,
+  DeviceScope,
   FileContext,
   HarnessInfo,
   TaskSummary,
@@ -39,6 +40,7 @@ import { findAgent } from '../model.ts'
 import { AgentRoomDrawer } from './AgentRoomDrawer.tsx'
 import { RoomAgentText, RoomPersonText, RoomSystemText } from './RoomMessageText.tsx'
 import {
+  activeRoomMemberMode,
   activeSpeakersOf,
   controlAgentRoom,
   defaultRoomResponder,
@@ -54,6 +56,7 @@ import {
   RELAY_LIMIT_STEPS,
   ROOM_COPY,
   roomHarnessLabel,
+  roomMemberPermissionOptions,
   useAgentRoomDetail,
   type MentionTrigger,
 } from './roomsModel.ts'
@@ -64,16 +67,18 @@ function shortClock(iso: string): string {
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
-/** Popover content for managing members and per-member engine overrides from the compact avatar stack. */
+/** Popover content for managing members, per-member engine overrides, and permission tiers from the compact avatar stack. */
 function MembersPopoverBody({
   detail,
   agents,
   memberIds,
   readyHarnesses,
   catalog,
+  scopes,
   canWrite,
   onToggle,
   onHandoff,
+  onSetMode,
   onInspectSide,
 }: {
   detail: AgentRoomDetail
@@ -81,14 +86,17 @@ function MembersPopoverBody({
   memberIds: ReadonlySet<string>
   readyHarnesses: readonly HarnessInfo[]
   catalog: ShellState['catalog']
+  scopes: ReadonlySet<DeviceScope>
   canWrite: boolean
   onToggle: (agentId: string, inRoom: boolean) => void
   onHandoff: (agentId: string, harnessId: string) => void
+  onSetMode: (agentId: string, harnessId: string, mode: string) => void
   onInspectSide: (sessionId: string) => void
 }) {
   const close = useLayerClose()
-  const [switchingId, setSwitchingId] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState<{ agentId: string; tab: 'engine' | 'mode' } | null>(null)
   const memberById = useMemo(() => new Map(detail.members.map(m => [m.agentId, m])), [detail.members])
+  const harnessById = useMemo(() => new Map((catalog?.harnesses ?? []).map(h => [h.id, h])), [catalog?.harnesses])
 
   return (
     <div className="agent-room-pop-list">
@@ -97,7 +105,12 @@ function MembersPopoverBody({
         const inRoom = Boolean(member)
         const onlyMember = inRoom && memberIds.size <= 1
         const currentHarness = member?.harnessOverride ?? agent.harnessId
-        const isSwitching = switchingId === agent.id
+        const harnessInfo = harnessById.get(currentHarness)
+        const activeMode = inRoom ? activeRoomMemberMode(member, agent, harnessInfo) : undefined
+        const modeOptions = inRoom && canWrite ? roomMemberPermissionOptions(harnessInfo, scopes) : []
+        const isSwitchingEngine = expanded?.agentId === agent.id && expanded.tab === 'engine'
+        const isSwitchingMode = expanded?.agentId === agent.id && expanded.tab === 'mode'
+        const subLabel = [roomHarnessLabel(catalog, currentHarness), activeMode?.label].filter(Boolean).join(' · ')
         return (
           <div key={agent.id} className="agent-room-member-pop-row">
             <button
@@ -112,12 +125,12 @@ function MembersPopoverBody({
               <AgentAvatar avatar={agent.avatar} size={22} />
               <span className="agent-room-pop-item-main">
                 <VisibleText text={agent.name} />
-                <span className="agent-room-pop-item-sub">{roomHarnessLabel(catalog, currentHarness)}</span>
+                <span className="agent-room-pop-item-sub">{subLabel}</span>
               </span>
               {inRoom && <span className="agent-room-pop-tag">{ROOM_COPY.inRoom}</span>}
             </button>
 
-            {inRoom && (member?.sessionId || (canWrite && readyHarnesses.length > 1)) && (
+            {inRoom && (member?.sessionId || (canWrite && (readyHarnesses.length > 1 || modeOptions.length > 1))) && (
               <div className="agent-room-member-pop-tools">
                 {member?.sessionId && (
                   <button
@@ -130,15 +143,49 @@ function MembersPopoverBody({
                     {ROOM_COPY.viewProcess}
                   </button>
                 )}
+                {canWrite && modeOptions.length > 1 && (
+                  <button
+                    type="button"
+                    className="agent-room-subtle-link"
+                    onClick={() => setExpanded(isSwitchingMode ? null : { agentId: agent.id, tab: 'mode' })}>
+                    {ROOM_COPY.switchPermission}
+                  </button>
+                )}
                 {canWrite && readyHarnesses.length > 1 && (
-                  <button type="button" className="agent-room-subtle-link" onClick={() => setSwitchingId(isSwitching ? null : agent.id)}>
+                  <button
+                    type="button"
+                    className="agent-room-subtle-link"
+                    onClick={() => setExpanded(isSwitchingEngine ? null : { agentId: agent.id, tab: 'engine' })}>
                     {ROOM_COPY.switchHarness}
                   </button>
                 )}
               </div>
             )}
 
-            {inRoom && isSwitching && (
+            {inRoom && isSwitchingMode && (
+              <div className="agent-room-engine-choices">
+                {modeOptions.map(opt => {
+                  const isCurrent = activeMode?.value === opt.value
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className="agent-room-engine-choice"
+                      title={opt.description}
+                      disabled={isCurrent || !opt.allowed}
+                      onClick={() => {
+                        close()
+                        onSetMode(agent.id, currentHarness, opt.value)
+                      }}>
+                      <VisibleText text={opt.label} />
+                      {isCurrent && <span>{ROOM_COPY.currentEngine}</span>}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
+            {inRoom && isSwitchingEngine && (
               <div className="agent-room-engine-choices">
                 {readyHarnesses.map(h => (
                   <button
@@ -403,6 +450,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   const retryable = failed || message.status === 'cancelled' || message.status === 'unknown'
   const hue = avatar === 'unknown' ? 'neutral' : avatar.hue
   const hasSteps = (message.toolCount ?? 0) > 0
+  const hasSideSession = Boolean(message.sideSessionId && sideTask)
   const quietTrace = !running && !retryable && !hasSteps && !isLatestAgent && !sideTask?.worktree?.branch
 
   return (
@@ -443,9 +491,9 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
           )}
         </div>
 
-        {(message.sideSessionId || retryable) && (
+        {(hasSideSession || retryable || running) && (
           <footer className="agent-room-trace-row" data-quiet={quietTrace ? 'true' : undefined}>
-            {message.sideSessionId && (
+            {hasSideSession && (
               <button type="button" className="agent-room-trace-btn" onClick={() => onInspectSide(message.sideSessionId!)}>
                 {sideTask?.worktree?.branch && (
                   <span className="agent-room-branch-tag">
@@ -499,7 +547,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
                   />
                 </Popover>
               )}
-              {message.sideSessionId && (
+              {hasSideSession && (
                 <button type="button" className="agent-room-subtle-link" onClick={() => onOpenSession(message.sideSessionId!)}>
                   {ROOM_COPY.openSession}
                 </button>
@@ -871,6 +919,21 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
     [detail, canWrite, setDetail, shell],
   )
 
+  const handleSetMode = useCallback(
+    async (agentId: string, harnessId: string, mode: string) => {
+      if (!detail || !canWrite) return
+      try {
+        const updated = await handoffAgentRoomMember(detail.room.id, agentId, { harnessId, mode })
+        setDetail(updated)
+        shell.setToast({ text: ROOM_COPY.permissionUpdated, tone: 'ok' })
+        void shell.refresh()
+      } catch (cause) {
+        shell.setToast({ text: errorMessage(cause), tone: 'error' })
+      }
+    },
+    [detail, canWrite, setDetail, shell],
+  )
+
   const handleInspectSide = useCallback((sessionId: string) => {
     setDrawerSessionId(sessionId)
   }, [])
@@ -1044,9 +1107,11 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
                 memberIds={memberIds}
                 readyHarnesses={readyHarnesses}
                 catalog={catalog}
+                scopes={shell.access.scopes}
                 canWrite={canWrite}
                 onToggle={(id, inRoom) => void toggleMember(id, inRoom)}
                 onHandoff={(agentId, harnessId) => void handleHandoff(agentId, harnessId)}
+                onSetMode={(agentId, harnessId, mode) => void handleSetMode(agentId, harnessId, mode)}
                 onInspectSide={handleInspectSide}
               />
             </Popover>

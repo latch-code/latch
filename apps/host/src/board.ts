@@ -32,9 +32,9 @@ export interface BoardFacts {
 
 const live = (task: Pick<TaskSummary, 'status'>) => task.status === 'running' || task.status === 'waiting-approval'
 
-/** A card on the board: not archived, not a legacy assistant's, not a review worker, and from 我的 Agent only a scheduled run. */
+/** A card on the board: not archived, not a legacy assistant's, not a review or room worker, and from 我的 Agent only a scheduled run. */
 function isCard(task: TaskSummary): boolean {
-  if (task.archived || task.personal || task.reviewOf) return false
+  if (task.archived || task.personal || task.reviewOf || task.roomOf) return false
   if (task.agent || task.generalChat) return task.automationId !== undefined
   return true
 }

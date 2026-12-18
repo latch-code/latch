@@ -55,6 +55,7 @@ type ProjectMembership = Pick<
   | 'pluginCreation'
   | 'imported'
   | 'reviewOf'
+  | 'roomOf'
 >
 
 /** Match by saved ownership, including legacy sessions in the start directory. */
@@ -70,6 +71,7 @@ export function projectSessionEligible(task: ProjectMembership, projectId: strin
     && !task.pluginCreation
     && !task.imported
     && !task.reviewOf
+    && !task.roomOf
   )
 }
 

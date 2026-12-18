@@ -13,6 +13,7 @@ import {
   type AgentRoomFileRef,
   type AgentRoomLetterKind,
   type AgentRoomMember,
+  type AgentRoomMembership,
   type AgentRoomMessage,
   type AgentRoomSummary,
   type ModelRef,
@@ -48,6 +49,7 @@ const memberSchema = z.strictObject({
   lastSeenMessageId: z.string().regex(MSG_ID_RE).optional(),
   harnessOverride: z.string().min(1).max(128).optional(),
   modelOverride: modelRefSchema.optional(),
+  modeOverride: z.string().min(1).max(128).optional(),
 })
 
 const authorSchema = z.discriminatedUnion('kind', [
@@ -508,12 +510,33 @@ function codeOf(error: unknown): unknown {
  */
 export class AgentRoomStore {
   private queue: Promise<void> = Promise.resolve()
+  private readonly sessionIndex = new Map<string, AgentRoomMembership>()
 
   private constructor(
     private readonly dir: string,
     private readonly rooms: Map<string, AgentRoomRecord>,
     private readonly now: () => number,
-  ) {}
+  ) {
+    this.rebuildSessionIndex()
+  }
+
+  private rebuildSessionIndex(): void {
+    this.sessionIndex.clear()
+    for (const room of this.rooms.values()) {
+      for (const member of room.members) {
+        if (member.sessionId) this.sessionIndex.set(member.sessionId, { roomId: room.id, agentId: member.agentId })
+      }
+      for (const msg of room.messages) {
+        const agentId = msg.author.kind === 'agent' ? msg.author.agentId : undefined
+        if (msg.sideSessionId && !this.sessionIndex.has(msg.sideSessionId)) {
+          this.sessionIndex.set(msg.sideSessionId, { roomId: room.id, agentId: agentId ?? room.members[0]?.agentId ?? 'general' })
+        }
+        if (msg.author.kind === 'agent' && msg.author.sessionId && !this.sessionIndex.has(msg.author.sessionId)) {
+          this.sessionIndex.set(msg.author.sessionId, { roomId: room.id, agentId: msg.author.agentId })
+        }
+      }
+    }
+  }
 
   static async open(dataDir: string, options: { now?: () => number; log?: (line: string) => void } = {}): Promise<AgentRoomStore> {
     const dir = join(dataDir, AGENT_ROOMS_DIR)
@@ -588,6 +611,27 @@ export class AgentRoomStore {
     return undefined
   }
 
+  /** O(1) lookup from any room-owned backing session (active member or historical side session) to its room. */
+  membershipOf(sessionId: string): AgentRoomMembership | undefined {
+    const found = this.sessionIndex.get(sessionId)
+    return found ? { ...found } : undefined
+  }
+
+  /** All unique backing session IDs referenced by a room's members or message history, for clean retirement on delete. */
+  ownedSessionIds(roomId: string): string[] {
+    const room = this.rooms.get(roomId)
+    if (!room) return []
+    const ids = new Set<string>()
+    for (const member of room.members) {
+      if (member.sessionId) ids.add(member.sessionId)
+    }
+    for (const msg of room.messages) {
+      if (msg.sideSessionId) ids.add(msg.sideSessionId)
+      if (msg.author.kind === 'agent' && msg.author.sessionId) ids.add(msg.author.sessionId)
+    }
+    return [...ids]
+  }
+
   private async persist(record: AgentRoomRecord): Promise<void> {
     const validated = roomFileSchema.parse(record)
     await mkdir(this.dir, { recursive: true, mode: 0o700 })
@@ -595,6 +639,7 @@ export class AgentRoomStore {
       prefix: `.${validated.id}.json.`,
     })
     this.rooms.set(validated.id, validated)
+    this.rebuildSessionIndex()
   }
 
   create(input: {
@@ -674,6 +719,7 @@ export class AgentRoomStore {
       if (!this.rooms.has(id)) return false
       await rm(join(this.dir, `${id}.json`), { force: true })
       this.rooms.delete(id)
+      this.rebuildSessionIndex()
       return true
     })
   }

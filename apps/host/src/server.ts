@@ -3653,7 +3653,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const current = hub
       if (!current) return undefined
       const task = await current.summary(sessionId).catch(() => undefined)
-      if (!task || task.reviewOf || task.archived || task.personal || task.agent || task.generalChat || ACTIVE_STATUSES.has(task.status))
+      if (
+        !task
+        || task.reviewOf
+        || task.roomOf
+        || task.archived
+        || task.personal
+        || task.agent
+        || task.generalChat
+        || ACTIVE_STATUSES.has(task.status)
+      )
         return undefined
       const roots = await sessionRoots(sessionId).catch(() => undefined)
       if (!roots || roots === 'removed' || !roots[0]) return undefined
@@ -3763,6 +3772,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (hub.agentPrivate(m.sourceSessionId) && !hub.agentPrivate(sessionId)) return undefined
         return m
       },
+      roomOf: sessionId => agentRooms.membershipOf(sessionId),
       // A private session leaving by deletion must leave its 待办 private: written before the session goes.
       beforeRemove: async (sessionId, isPrivate) => {
         const item = workItems.itemOf(sessionId)
@@ -5066,12 +5076,59 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const sameHarness = harnessId === saved.harnessId
           const mode = harness.modes.includes('agent') ? 'agent' : 'chat'
           const choice = sameHarness ? agentPlans.selection(saved, { mode }) : undefined
-          const safeConfig = (choice?.config ?? []).filter(
-            entry =>
-              entry.configId !== MODE_CONFIG_ID
-              && entry.configId !== LADDER_MODE
-              && !harness.catalogue?.options.some(opt => opt.id === entry.configId && opt.category === 'mode'),
-          )
+          const isModeOption = (entry: { configId: string; value: string }) =>
+            entry.configId === MODE_CONFIG_ID
+            || entry.configId === LADDER_MODE
+            || harness.catalogue?.options.some(opt => opt.id === entry.configId && opt.category === 'mode')
+          const tierOfMode = (value: string) =>
+            harness.capabilities.models.owner === 'latch'
+              ? builtinMode(value)
+              : (harness.permission?.modeTiers?.[value]?.tier ?? (harness.permission?.modeTiers ? 'never' : undefined))
+          const labelOfMode = (value: string): string | undefined => {
+            if (harness.capabilities.models.owner === 'latch') {
+              const labels: Record<BuiltinMode, string> = {
+                plan: '只读规划',
+                ask: '先问你',
+                rule: '按规则放行',
+                model: '由模型判断',
+                never: '不再询问',
+              }
+              const parsed = builtinMode(value)
+              return parsed ? labels[parsed] : undefined
+            }
+            return (
+              harness.permission?.modeTiers?.[value]?.name
+              ?? harness.catalogue?.options.find(opt => opt.category === 'mode')?.options.find(v => v.value === value)?.name
+            )
+          }
+
+          let rawConfig = choice?.config ? [...choice.config] : []
+          if (override?.mode !== undefined) {
+            const requested = override.mode.trim()
+            const validBuiltin = harness.capabilities.models.owner === 'latch' && builtinMode(requested) !== undefined
+            const modeCatalogueOption = harness.catalogue?.options.find(opt => opt.category === 'mode')
+            const validAcp =
+              harness.capabilities.models.owner !== 'latch'
+              && (Boolean(harness.permission?.modeTiers?.[requested])
+                || Boolean(harness.permission?.modes?.includes(requested))
+                || Boolean(modeCatalogueOption?.options.some(v => v.value === requested)))
+            if (!validBuiltin && !validAcp) {
+              throw new AppError(400, 'config-value-invalid', `${harness.capabilities.display.label} 不支持所选权限档位。`)
+            }
+            const reqTier = tierOfMode(requested)
+            if (reqTier) {
+              for (const scope of modeScopes(reqTier)) recheck(caller, scope)
+            }
+            const configId = harness.capabilities.models.owner === 'latch' ? MODE_CONFIG_ID : (modeCatalogueOption?.id ?? LADDER_MODE)
+            rawConfig = [...rawConfig.filter(entry => !isModeOption(entry)), { configId, value: requested }]
+          }
+
+          const pickedMode = modePickOf(rawConfig, harness)
+          const pickedTier = pickedMode !== undefined ? tierOfMode(pickedMode) : undefined
+          const modeAllowed = pickedTier === undefined || modeScopes(pickedTier).every(scope => caller.device.scopes.includes(scope))
+          const resolvedConfig = modeAllowed ? rawConfig : rawConfig.filter(entry => !isModeOption(entry))
+          const activeMode = modeAllowed ? pickedMode : undefined
+          const modeLabel = activeMode ? labelOfMode(activeMode) : undefined
           const model =
             override?.model
             ?? choice?.model
@@ -5082,7 +5139,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             harnessId,
             harnessLabel: harness.capabilities.display.label,
             ...(model ? { model } : {}),
-            ...(safeConfig.length ? { config: safeConfig } : {}),
+            ...(activeMode ? { mode: activeMode } : {}),
+            ...(modeLabel ? { modeLabel } : {}),
+            ...(resolvedConfig.length ? { config: resolvedConfig } : {}),
           }
         },
         async startMemberSession(req, res, caller, input) {
@@ -5125,6 +5184,48 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             input.outsideContent ?? false,
           )
           return typeof answer === 'object' && 'queued' in answer.queued ? { queueId: answer.queued.queued.id } : {}
+        },
+        async setMemberSessionMode(caller, sessionId, harnessId, modeValue) {
+          const detail = await hub!.detail(sessionId).catch(() => undefined)
+          if (!detail || detail.summary.archived || detail.summary.harnessId !== harnessId || ACTIVE_STATUSES.has(detail.summary.status))
+            return false
+          const harness = hub!.info(harnessId)
+          const tier =
+            harness?.capabilities.models.owner === 'latch'
+              ? builtinMode(modeValue)
+              : (harness?.permission?.modeTiers?.[modeValue]?.tier ?? (harness?.permission?.modeTiers ? 'never' : undefined))
+          const authorize = () => {
+            recheck(caller, 'run')
+            agentAccess(caller, true)
+            if (tier) for (const scope of modeScopes(tier)) recheck(caller, scope)
+          }
+          authorize()
+          const configId =
+            harness?.capabilities.models.owner === 'latch'
+              ? MODE_CONFIG_ID
+              : (detail.config?.find(opt => opt.category === 'mode')?.id
+                ?? harness?.catalogue?.options.find(opt => opt.category === 'mode')?.id
+                ?? LADDER_MODE)
+          try {
+            await hub!.setConfig(sessionId, configId, modeValue, { authorize })
+            return true
+          } catch {
+            return false
+          }
+        },
+        async retireSession(sessionId) {
+          const summary = await hub!.summary(sessionId).catch(() => undefined)
+          if (!summary) return
+          if (ACTIVE_STATUSES.has(summary.status)) {
+            await hub!.cancel(sessionId).catch(() => {})
+          }
+          try {
+            await hub!.remove(sessionId)
+          } catch (error) {
+            if (error instanceof AppError && error.code === 'delete-unsupported') {
+              await hub!.updateMeta(sessionId, { archived: true }).catch(() => {})
+            }
+          }
         },
         async cancelSession(caller, sessionId, res) {
           await cancelTask(caller, sessionId, {}, res)
@@ -17413,7 +17514,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ? (() => {
               if (roomMemberStart.agentId === GENERAL_AGENT_ID) {
                 const generalCtx = agentPlans.generalChatContext(harnessId, startScope)
-                if (!generalCtx) return undefined
+                if (!generalCtx) {
+                  return { instructions: '', revision: sha256Hex(canonicalJson(['room', roomMemberStart.roomId, roomMemberStart.agentId])) }
+                }
                 const { agent: _a, proposals: _p, generalChat: _g, ...rest } = generalCtx
                 return rest
               }
@@ -17512,7 +17615,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const sharedSessionFolder =
           reviewStart?.sharedSessionFolder
           ?? (forkFolder ? { cwd: forkFolder, name: hub!.sessionFolderOf(fork!.source.id) ?? basename(forkFolder) } : undefined)
-        const helperHome = !chosen && customAgentId ? await prepareHelperHome(customAgentId, agentAccess(caller, true)) : undefined
+        const helperOwner = customAgentId ?? roomMemberStart?.agentId
+        const helperHome = !chosen && helperOwner ? await prepareHelperHome(helperOwner, agentAccess(caller, true)) : undefined
         const ownFolder = makeOwnFolders && !chosen && mode === 'agent' && !sharedSessionFolder && !helperHome && !reviewStart
         if (input.pluginCreation && !harness.pluginCreation) throw new AppError(409, 'mode-unsupported', '当前 Harness 不支持创造模式。')
         if (input.appDraft || input.pluginCreation) {
@@ -17672,6 +17776,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           // A Host-written start (a handoff) names itself; the driver would title it after the first message.
           ...(!fork && title ? { initialTitle: title } : {}),
           ...(reviewStart ? { reviewOf: { reviewId: reviewStart.reviewId, sourceSessionId: reviewStart.sourceSessionId } } : {}),
+          ...(roomMemberStart ? { roomOf: { roomId: roomMemberStart.roomId, agentId: roomMemberStart.agentId } } : {}),
           // A harness that forks its own record does so only for its own sessions; the text record stays in the prompt
           // for when it cannot.
           ...(fork?.resume
@@ -17695,8 +17800,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
           ...(agentContext ? { agentContext } : {}),
           ...(generalChat ? { generalChat: true as const } : {}),
-          // Its agent may propose for the board, where the Harness takes the tools; never a plugin page's or review child's session.
-          ...(!pageStart && !reviewStart && canPropose(harness)
+          // Its agent may propose for the board, where the Harness takes the tools; never a plugin page's, review child's or room backing session.
+          ...(!pageStart && !reviewStart && !roomMemberStart && canPropose(harness)
             ? { workProposals: true as const, ...(teamMember ? { teamMember: true as const } : {}) }
             : {}),
           // A fork's first message holds the source's record: outside content when that record carries any tool output,
@@ -17752,7 +17857,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           // A queued team member can reach its first prompt after the initiating device lost its editing grant.
           if (teamMember || outsideStart) {
             const modePick = modePickOf(input.config, harness)
-            if (modePick && harness.permission?.modeTiers?.[modePick]?.tier === 'rule') recheck(caller, 'approve:standard')
+            if (modePick) {
+              const tier =
+                harness.capabilities.models.owner === 'latch'
+                  ? builtinMode(modePick)
+                  : (harness.permission?.modeTiers?.[modePick]?.tier
+                    ?? (roomMemberStart && harness.permission?.modeTiers ? 'never' : undefined))
+              if (roomMemberStart && tier) {
+                for (const scope of modeScopes(tier)) recheck(caller, scope)
+              } else if (tier === 'rule') {
+                recheck(caller, 'approve:standard')
+              }
+            }
           }
           recheck(caller, 'run')
           if (codeContext !== undefined) authorizeCodeContext(caller, input.customAgentId)
@@ -21678,7 +21794,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const reviewSummaries =
           hasBodyWindow() && !attentionOnly ? sessionReviews.summaries(new Set(snapshot.tasks.map(task => task.id))) : []
         if (reviewSummaries.length) snapshot.sessionReviews = reviewSummaries
-        if (!hasBodyWindow()) snapshot.tasks = snapshot.tasks.map(({ teamOf: _team, reviewOf: _review, ...task }) => task)
+        if (!hasBodyWindow()) snapshot.tasks = snapshot.tasks.map(({ teamOf: _team, reviewOf: _review, roomOf: _room, ...task }) => task)
         if (await reconcileNotifications(listing.tasks.map(questionSummary))) nativePush?.schedule()
         recheck(caller, 'view')
         const current = currentDevice(caller)

@@ -357,22 +357,30 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
   }
 
   /**
-   * Where a row leads: its session, the 待办 of a delegation on a work computer, or the schedules for a scheduled task's
-   * run; a row with none is not a button.
+   * Where a row leads: its chat room, its session, the 待办 of a delegation on a work computer, or the schedules for a
+   * scheduled task's run; a row with none is not a button.
    */
-  const leadsTo = (entry: NotificationCenterEntry): 'session' | 'item' | 'schedules' | undefined =>
-    entry.sessionId
-      ? 'session'
-      : remoteItem(entry)
-        ? 'item'
-        : entry.automationId && shell.entries.includes('agents')
-          ? 'schedules'
-          : undefined
+  const leadsTo = (entry: NotificationCenterEntry): 'room' | 'session' | 'item' | 'schedules' | undefined =>
+    entry.roomId && shell.entries.includes('agents')
+      ? 'room'
+      : entry.sessionId
+        ? 'session'
+        : remoteItem(entry)
+          ? 'item'
+          : entry.automationId && shell.entries.includes('agents')
+            ? 'schedules'
+            : undefined
 
   const handleOpen = (entry: NotificationCenterEntry) => {
     const place = leadsTo(entry)
     if (place === undefined) return
     close()
+    if (place === 'room' && entry.roomId) {
+      shell.markNotificationRead(entry.eventId)
+      shell.dismissApprovalToast(entry.eventId)
+      shell.openAgentRoom(entry.roomId)
+      return
+    }
     if (place === 'session') {
       openNotification(entry)
       return

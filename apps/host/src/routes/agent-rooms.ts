@@ -65,8 +65,15 @@ export interface AgentRoomRouteDeps {
   resolveMemberHarness: (
     caller: DeviceCaller,
     agentId: string,
-    override?: { harnessId?: string; model?: ModelRef },
-  ) => { harnessId: string; harnessLabel: string; model?: ModelRef; config?: Array<{ configId: string; value: string }> }
+    override?: { harnessId?: string; model?: ModelRef; mode?: string },
+  ) => {
+    harnessId: string
+    harnessLabel: string
+    model?: ModelRef
+    mode?: string
+    modeLabel?: string
+    config?: Array<{ configId: string; value: string }>
+  }
   startMemberSession: (
     req: IncomingMessage | undefined,
     res: ServerResponse | undefined,
@@ -90,6 +97,8 @@ export interface AgentRoomRouteDeps {
     sessionId: string,
     input: { requestId: string; prompt: string; outsideContent?: boolean; steer?: boolean; queue?: boolean },
   ) => Promise<{ queueId?: string }>
+  setMemberSessionMode: (caller: DeviceCaller, sessionId: string, harnessId: string, mode: string) => Promise<boolean>
+  retireSession: (sessionId: string) => Promise<void>
   cancelSession: (caller: DeviceCaller, sessionId: string, res: ServerResponse) => Promise<void>
   sessionBrief: (caller: DeviceCaller, sessionId: string) => Promise<RoomSessionRefBrief | undefined>
   questionsOf: (sessionId: string) => readonly AgentQuestion[]
@@ -171,6 +180,7 @@ const handoffSchema = z.strictObject({
   requestId: reqIdSchema,
   harnessId: z.string().min(1).max(128),
   model: modelRefSchema.optional(),
+  mode: z.string().min(1).max(128).optional(),
 })
 
 const steerSchema = z.strictObject({
@@ -411,6 +421,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               return deps.resolveMemberHarness(caller, member.agentId, {
                 ...(member.harnessOverride ? { harnessId: member.harnessOverride } : {}),
                 ...(member.modelOverride ? { model: member.modelOverride } : {}),
+                ...(member.modeOverride ? { mode: member.modeOverride } : {}),
               })
             } catch {
               return { harnessLabel: member.harnessOverride ?? info.harnessId }
@@ -600,6 +611,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     }
 
     const prepared: PreparedTurn[] = []
+    const newlyStartedIds: string[] = []
+    const staleToRetire: string[] = []
     const failures: Array<{ agentId: string; agentName: string; harnessId: string; message: string }> = []
 
     const results = await Promise.allSettled(
@@ -610,6 +623,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         const resolved = deps.resolveMemberHarness(input.caller, targetAgentId, {
           ...(member.harnessOverride ? { harnessId: member.harnessOverride } : {}),
           ...(member.modelOverride ? { model: member.modelOverride } : {}),
+          ...(member.modeOverride ? { mode: member.modeOverride } : {}),
         })
         const { recipient, roster, names } = resolveRosterForPrompt(input.caller, room, targetAgentId)
 
@@ -619,6 +633,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         if (sessionId) {
           const existing = await hub.detail(sessionId).catch(() => undefined)
           if (!existing || existing.summary.archived || existing.summary.harnessId !== resolved.harnessId) {
+            if (existing && !existing.summary.archived) staleToRetire.push(sessionId)
             sessionId = undefined
           } else {
             for (const m of existing.messages) priorMessageIds.add(m.id)
@@ -684,6 +699,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               requestId: turnReqId,
             })
             sessionId = started.sessionId
+            newlyStartedIds.push(sessionId)
           } else {
             await deps.sendMemberPrompt(input.caller, sessionId, {
               requestId: turnReqId,
@@ -714,60 +730,76 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       }),
     )
 
-    // Propagate error directly if a single-target dispatch failed.
+    // Propagate error directly if a single-target dispatch failed; clean up any newly created orphan session first.
     for (const r of results) {
-      if (r.status === 'rejected') throw r.reason
+      if (r.status === 'rejected') {
+        if (newlyStartedIds.length) {
+          await Promise.allSettled(newlyStartedIds.map(sid => deps.retireSession(sid)))
+        }
+        throw r.reason
+      }
     }
 
     if (!prepared.length && !failures.length) return
 
     // Commit ALL spawned running placeholders & updated member session/cursor bindings in ONE atomic store write!
     const preparedByAgent = new Map(prepared.map(p => [p.agentId, p]))
-    await store.update(room.id, ({ pausedReason: _clearedPause, ...current }) => ({
-      ...current,
-      consecutiveBotTurns: input.isRelay ? current.consecutiveBotTurns + prepared.length : 0,
-      members: current.members.map(m => {
-        const hit = preparedByAgent.get(m.agentId)
-        if (!hit) return m
-        return {
-          ...m,
-          sessionId: hit.sessionId,
-          ...(latestMessageId ? { lastSeenMessageId: latestMessageId } : {}),
-        }
-      }),
-      messages: [
-        ...current.messages,
-        ...prepared.map((p): AgentRoomMessage => ({
-          id: p.msgId,
-          at: p.startedAt,
-          author: {
-            kind: 'agent',
-            agentId: p.agentId,
-            agentName: p.agentName,
-            harnessId: p.harnessId,
-            sessionId: p.sessionId,
-          },
-          sideSessionId: p.sessionId,
-          text: '',
-          status: 'running',
-          ...(input.relayDepth > 0 ? { relayDepth: input.relayDepth } : {}),
-        })),
-        ...failures.map((f): AgentRoomMessage => ({
-          id: newRoomMessageId(),
-          at: new Date(now()).toISOString(),
-          author: {
-            kind: 'agent',
-            agentId: f.agentId,
-            agentName: f.agentName,
-            harnessId: f.harnessId,
-            sessionId: room.members.find(m => m.agentId === f.agentId)?.sessionId ?? '',
-          },
-          text: `（未能启动回应：${f.message}）`,
-          status: 'failed',
-          error: f.message.slice(0, 380),
-        })),
-      ],
-    }))
+    try {
+      await store.update(room.id, ({ pausedReason: _clearedPause, ...current }) => ({
+        ...current,
+        consecutiveBotTurns: input.isRelay ? current.consecutiveBotTurns + prepared.length : 0,
+        members: current.members.map(m => {
+          const hit = preparedByAgent.get(m.agentId)
+          if (!hit) return m
+          return {
+            ...m,
+            sessionId: hit.sessionId,
+            ...(latestMessageId ? { lastSeenMessageId: latestMessageId } : {}),
+          }
+        }),
+        messages: [
+          ...current.messages,
+          ...prepared.map((p): AgentRoomMessage => ({
+            id: p.msgId,
+            at: p.startedAt,
+            author: {
+              kind: 'agent',
+              agentId: p.agentId,
+              agentName: p.agentName,
+              harnessId: p.harnessId,
+              sessionId: p.sessionId,
+            },
+            sideSessionId: p.sessionId,
+            text: '',
+            status: 'running',
+            ...(input.relayDepth > 0 ? { relayDepth: input.relayDepth } : {}),
+          })),
+          ...failures.map((f): AgentRoomMessage => ({
+            id: newRoomMessageId(),
+            at: new Date(now()).toISOString(),
+            author: {
+              kind: 'agent',
+              agentId: f.agentId,
+              agentName: f.agentName,
+              harnessId: f.harnessId,
+              sessionId: room.members.find(m => m.agentId === f.agentId)?.sessionId ?? '',
+            },
+            text: `（未能启动回应：${f.message}）`,
+            status: 'failed',
+            error: f.message.slice(0, 380),
+          })),
+        ],
+      }))
+    } catch (cause) {
+      if (newlyStartedIds.length) {
+        await Promise.allSettled(newlyStartedIds.map(sid => deps.retireSession(sid)))
+      }
+      throw cause
+    }
+
+    if (staleToRetire.length) {
+      await Promise.allSettled(staleToRetire.map(sid => deps.retireSession(sid)))
+    }
 
     for (const p of prepared) {
       const run: ActiveRun = {
@@ -958,6 +990,45 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             detail: { roomId, operation: op, memberCount: nextCount },
           })
 
+          // Cancel active runs and collect detached backing sessions that will be retired after the room update commits.
+          const nextWorkspaceCheck =
+            body.workspaceId === undefined
+              ? current.workspaceId
+              : body.workspaceId === null || body.workspaceId === 'default'
+                ? undefined
+                : body.workspaceId
+          const workspaceWillChange = nextWorkspaceCheck !== current.workspaceId
+          const toRetire = new Set<string>()
+          const runsToStop: ActiveRun[] = []
+          const activeInRoom = roomRunsOf(roomId)
+          if (workspaceWillChange) {
+            for (const m of current.members) {
+              if (m.sessionId) toRetire.add(m.sessionId)
+            }
+            if (activeInRoom?.size) {
+              for (const r of activeInRoom.values()) {
+                r.cancelled = true
+                unregisterRun(r)
+                runsToStop.push(r)
+                toRetire.add(r.sessionId)
+              }
+            }
+            pendingRelays.delete(roomId)
+          } else if (body.removeMemberId) {
+            const removing = current.members.find(m => m.agentId === body.removeMemberId)
+            if (removing?.sessionId) toRetire.add(removing.sessionId)
+            const runningMember = activeInRoom?.get(body.removeMemberId)
+            if (runningMember) {
+              runningMember.cancelled = true
+              unregisterRun(runningMember)
+              runsToStop.push(runningMember)
+              toRetire.add(runningMember.sessionId)
+            }
+          }
+          if (runsToStop.length) {
+            await Promise.allSettled(runsToStop.map(r => deps.cancelSession(caller, r.sessionId, res)))
+          }
+
           const updated = await store.update(roomId, (record, at) => {
             let members = [...record.members]
             const sysMsgs: AgentRoomMessage[] = []
@@ -1013,6 +1084,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               receipts: [...record.receipts, { deviceId: caller.device.id, requestId: body.requestId, payloadHash, at }],
             }
           })
+          if (toRetire.size) {
+            await Promise.allSettled([...toRetire].map(sid => deps.retireSession(sid)))
+          }
           deps.notifyChanged()
           json(res, projectRoomDetail(updated, liveOf(updated, undefined, hub.approvals())))
           return true
@@ -1023,12 +1097,14 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           deps.agentAccess(caller, true)
           const current = store.get(roomId)
           if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+          const ownedIds = new Set(store.ownedSessionIds(roomId))
           const byAgent = roomRunsOf(roomId)
           if (byAgent?.size) {
             const runs = [...byAgent.values()]
             for (const r of runs) {
               r.cancelled = true
               unregisterRun(r)
+              ownedIds.add(r.sessionId)
             }
             await Promise.allSettled(runs.map(r => deps.cancelSession(caller, r.sessionId, res)))
           }
@@ -1047,6 +1123,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             deps.auditFailed(seq, caller)
           }
           await store.delete(roomId)
+          if (ownedIds.size) {
+            await Promise.allSettled([...ownedIds].map(sid => deps.retireSession(sid)))
+          }
           deps.notifyChanged()
           json(res, { deleted: true })
           return true
@@ -1101,6 +1180,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           deps.resolveMemberHarness(caller, agentId, {
             ...(targetMember?.harnessOverride ? { harnessId: targetMember.harnessOverride } : {}),
             ...(targetMember?.modelOverride ? { model: targetMember.modelOverride } : {}),
+            ...(targetMember?.modeOverride ? { mode: targetMember.modeOverride } : {}),
           })
         }
 
@@ -1242,9 +1322,11 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
 
         const info = validateLocalAgent(agentId)
         const fromHarnessId = member.harnessOverride ?? info.harnessId
+        const harnessChanged = body.harnessId !== fromHarnessId
         const resolved = deps.resolveMemberHarness(caller, agentId, {
           harnessId: body.harnessId,
-          ...(body.model ? { model: body.model } : {}),
+          ...(body.model ? { model: body.model } : !harnessChanged && member.modelOverride ? { model: member.modelOverride } : {}),
+          ...(body.mode !== undefined ? { mode: body.mode } : !harnessChanged && member.modeOverride ? { mode: member.modeOverride } : {}),
         })
 
         await audited({
@@ -1266,6 +1348,25 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           await deps.cancelSession(caller, running.sessionId, res).catch(() => {})
         }
 
+        // If only permission mode changed on the same Harness and an idle session exists, update it in place without spawning a new session.
+        const modelChanged =
+          body.model !== undefined
+          && (body.model.providerId !== member.modelOverride?.providerId || body.model.model !== member.modelOverride?.model)
+        let keptSessionId: string | undefined
+        if (!harnessChanged && !modelChanged && body.mode !== undefined && member.sessionId && !running) {
+          const appliedLive = await deps.setMemberSessionMode(caller, member.sessionId, resolved.harnessId, body.mode).catch(() => false)
+          if (appliedLive) keptSessionId = member.sessionId
+        }
+        const retireOldSessionId = !keptSessionId && member.sessionId ? member.sessionId : undefined
+
+        const nextMode = body.mode !== undefined ? body.mode : harnessChanged ? undefined : member.modeOverride
+        const nextModel = body.model ?? (harnessChanged ? undefined : member.modelOverride)
+        const sysText = harnessChanged
+          ? `已将 @${info.name} 的执行引擎切换为 ${resolved.harnessLabel}`
+          : body.mode !== undefined
+            ? `已将 @${info.name} 的权限调整为 ${resolved.modeLabel ?? body.mode}`
+            : `已更新 @${info.name} 的引擎配置`
+
         const updated = await store.update(roomId, (record, at) => ({
           ...record,
           members: record.members.map(m =>
@@ -1273,8 +1374,11 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               ? {
                   agentId: m.agentId,
                   addedAt: m.addedAt,
+                  ...(keptSessionId ? { sessionId: keptSessionId } : {}),
+                  ...(keptSessionId && m.lastSeenMessageId ? { lastSeenMessageId: m.lastSeenMessageId } : {}),
                   harnessOverride: resolved.harnessId,
-                  ...(resolved.model ? { modelOverride: resolved.model } : {}),
+                  ...(nextModel ? { modelOverride: nextModel } : {}),
+                  ...(nextMode ? { modeOverride: nextMode } : {}),
                 }
               : m,
           ),
@@ -1285,10 +1389,13 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               at,
               author: { kind: 'system' },
               letter: 'handoff',
-              text: `已将 @${info.name} 的执行引擎切换为 ${resolved.harnessLabel}`,
+              text: sysText,
             },
           ],
         }))
+        if (retireOldSessionId) {
+          await deps.retireSession(retireOldSessionId)
+        }
         deps.notifyChanged()
         json(res, projectRoomDetail(updated, liveOf(updated, undefined, hub.approvals())))
         return true

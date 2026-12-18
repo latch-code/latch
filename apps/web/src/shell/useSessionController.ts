@@ -1338,6 +1338,7 @@ export function useSessionController({
           catalog: snapshot.catalog,
           customAgents: snapshot.customAgents,
           ...(snapshot.teams ? { teams: snapshot.teams } : {}),
+          ...(snapshot.agentRooms ? { agentRooms: snapshot.agentRooms } : {}),
         },
         { ledger: notificationLedger, isSessionUnread: unread },
       ),
@@ -1348,6 +1349,7 @@ export function useSessionController({
       snapshot.catalog,
       snapshot.customAgents,
       snapshot.teams,
+      snapshot.agentRooms,
       notificationLedger,
       unread,
     ],
@@ -1355,7 +1357,7 @@ export function useSessionController({
   const hasUnreadReady = useMemo(
     () =>
       notificationCenter.readyUnreadCount > 0
-      || snapshot.tasks.some(task => !task.archived && !task.reviewOf && task.status === 'idle' && unread(task)),
+      || snapshot.tasks.some(task => !task.archived && !task.reviewOf && !task.roomOf && task.status === 'idle' && unread(task)),
     [notificationCenter.readyUnreadCount, snapshot.tasks, unread],
   )
   const title = windowTitle(
@@ -1559,7 +1561,7 @@ export function useSessionController({
     setSeen(previous => {
       let next = previous
       for (const task of snapshot.tasks) {
-        if (!task.archived && !task.reviewOf && task.status === 'idle' && isUnread(task, next)) {
+        if (!task.archived && !task.reviewOf && !task.roomOf && task.status === 'idle' && isUnread(task, next)) {
           next = markSeen(next, task.id, task.updatedAt)
         }
       }
@@ -1581,6 +1583,10 @@ export function useSessionController({
     () => new Set(snapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id)),
     [snapshot.tasks],
   )
+  const roomSessionIds = useMemo(
+    () => new Set(snapshot.tasks.filter(task => task.roomOf !== undefined).map(task => task.id)),
+    [snapshot.tasks],
+  )
   useEffect(() => {
     const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
     if (snapshot.notifications) {
@@ -1594,6 +1600,7 @@ export function useSessionController({
       )
       const candidates = step.fresh.filter(item => {
         if (!item.sessionId || item.sessionId === visibleSessionId || reviewSessionIds.has(item.sessionId)) return false
+        if (roomSessionIds.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) return false
         if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
         return true
       })
@@ -1621,7 +1628,7 @@ export function useSessionController({
         return [fallbackToast, ...filtered].slice(0, MAX_ATTENTION_QUEUE)
       })
     }
-  }, [snapshot.notifications, snapshot.approvals, snapshot.tasks, snapshot.teams, visibleSessionId, reviewSessionIds])
+  }, [snapshot.notifications, snapshot.approvals, snapshot.tasks, snapshot.teams, visibleSessionId, reviewSessionIds, roomSessionIds])
   // Opened by any way, or decided anywhere: retract resolved/opened items from the floating queue immediately.
   const activeFeedIds = useMemo(
     () => (snapshot.notifications ? new Set(snapshot.notifications.activeIds) : undefined),
@@ -1636,6 +1643,7 @@ export function useSessionController({
       if (!previous.length) return previous
       const next = previous.filter(item => {
         if (item.sessionId === visibleSessionId || reviewSessionIds.has(item.sessionId)) return false
+        if (roomSessionIds.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) return false
         if (!snapshot.tasks.some(task => task.id === item.sessionId && !task.archived && !task.reviewOf)) return false
         if (item.approvalId !== undefined && !snapshot.approvals.some(approval => approval.id === item.approvalId)) return false
         if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
@@ -1650,7 +1658,7 @@ export function useSessionController({
       })
       return next.length === previous.length ? previous : next
     })
-  }, [visibleSessionId, snapshot.tasks, snapshot.teams, snapshot.approvals, activeFeedIds, reviewSessionIds])
+  }, [visibleSessionId, snapshot.tasks, snapshot.teams, snapshot.approvals, activeFeedIds, reviewSessionIds, roomSessionIds])
   const approvalCursor = useRef<string | null>(null)
   const [approvalFocus, setApprovalFocus] = useState<string | null>(null)
   const [approvalTarget, setApprovalTarget] = useState<{ sessionId: string; approvalId: string }>()

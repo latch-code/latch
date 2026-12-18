@@ -352,11 +352,34 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(afterRelay.room.autoRelay).toBe(false)
       expect(afterRelay.room.pausedReason).toBe('relay-limit')
 
-      // Verify room sessions are detached private sessions and NEVER hijacked customAgents.chats() single-chat slots!
+      // Verify room sessions are tagged with `roomOf`, use persistent helper home (no throwaway `sessionFolder`),
+      // stay off the board, never trigger completion notifications, and NEVER hijack customAgents.chats() slots!
       const snapMid = await owner.json<AppSnapshot>('snapshot')
       expect(snapMid.agentChats?.[xiaomanId]).toEqual({ state: 'empty' })
       expect(snapMid.agentChats?.[laozhouId]).toEqual({ state: 'empty' })
       expect(snapMid.agentRooms?.some((r: AgentRoomSummary) => r.id === roomId && r.pausedReason === 'relay-limit')).toBe(true)
+
+      const xiaomanTaskMid = snapMid.tasks.find(t => t.id === afterRelay.members.find(m => m.agentId === xiaomanId)?.sessionId)
+      const laozhouTaskMid = snapMid.tasks.find(t => t.id === afterRelay.members.find(m => m.agentId === laozhouId)?.sessionId)
+      expect(xiaomanTaskMid?.roomOf).toEqual({ roomId, agentId: xiaomanId })
+      expect(laozhouTaskMid?.roomOf).toEqual({ roomId, agentId: laozhouId })
+      expect(xiaomanTaskMid?.board?.card).toBeUndefined()
+      expect(laozhouTaskMid?.board?.card).toBeUndefined()
+      expect(xiaomanTaskMid?.sessionFolder).toBeUndefined()
+      expect(laozhouTaskMid?.sessionFolder).toBeUndefined()
+
+      // Room backing sessions MUST NOT emit ready/problem completion notifications into HostNotificationHub!
+      const roomSessionSet = new Set([xiaomanTaskMid!.id, laozhouTaskMid!.id])
+      const leakedNotifs = (snapMid.notifications?.items ?? []).filter(
+        item => item.sessionId && roomSessionSet.has(item.sessionId) && item.category !== 'decision',
+      )
+      expect(leakedNotifs).toEqual([])
+
+      // Global search excludes room backing sessions.
+      const searchRes = await owner.request('search', { method: 'POST', body: { q: '核心模块' } })
+      expect(searchRes.status).toBe(200)
+      const searchHits = (await searchRes.json()) as { hits: Array<{ sessionId: string }> }
+      expect(searchHits.hits.some(hit => roomSessionSet.has(hit.sessionId))).toBe(false)
 
       // Work device still sees neither the room nor the private detached backing sessions!
       const workSnapMid = await workDevice.json<AppSnapshot>('snapshot')
@@ -449,7 +472,7 @@ describe('Host Agent Chat Rooms integration', () => {
         return running === 0 ? d : undefined
       })
 
-      // Mid-task Harness Handoff switches 小满 in this room to `reviewer-acp` without changing global agent config!
+      // Mid-task Harness Handoff switches 小满 in this room to `reviewer-acp` and retires 小满's old backing session!
       const handoffRes = await owner.request(`agent-rooms/${roomId}/members/${xiaomanId}/handoff`, {
         method: 'POST',
         body: { requestId: randomUUID(), harnessId: 'reviewer-acp' },
@@ -461,10 +484,17 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(updatedXiaoman?.sessionId).toBeUndefined()
       expect(handedOff.messages.at(-1)?.letter).toBe('handoff')
 
-      // Delete room cleanly.
+      const snapAfterHandoff = await owner.json<AppSnapshot>('snapshot')
+      expect(snapAfterHandoff.tasks.some(t => t.id === xiaomanSessionId)).toBe(false)
+      expect(snapAfterHandoff.tasks.some(t => t.id === laozhouSessionId)).toBe(true)
+
+      // Delete room cleanly and verify ALL remaining backing sessions are retired!
       const delRes = await owner.request(`agent-rooms/${roomId}`, { method: 'DELETE' })
       expect(delRes.status).toBe(200)
       expect((await owner.request(`agent-rooms/${roomId}`)).status).toBe(404)
+
+      const snapAfterDelete = await owner.json<AppSnapshot>('snapshot')
+      expect(snapAfterDelete.tasks.some(t => t.id === xiaomanSessionId || t.id === laozhouSessionId)).toBe(false)
 
       // Audit log on disk contains all 4 room actions and ZERO plaintext message content!
       const rawAudit = await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8')
@@ -481,6 +511,107 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(actionSet.has('agent.room.control')).toBe(true)
       expect(rawAudit).not.toContain(secretFreeText)
       expect(rawAudit).not.toContain('补充核验一下空字符串分支')
+    },
+  )
+
+  it(
+    'preserves a Personal Agent configured permission mode in room sessions (gated by device scopes) and updates mode in-place',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: true })
+      hosts.push(host)
+
+      const owner = await host.enroll({ listener: 'unix' })
+      const runOnlyOwner = await host.enroll({
+        listener: 'loopback-tcp',
+        scopes: ['view', 'run'],
+        dataScope: 'all',
+      })
+
+      const createRes = await owner.request('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: '自动执行助手',
+          description: '按规则自动放行工作区读写',
+          harnessId: 'standard',
+          mode: 'agent',
+          engineOptions: { mode: 'rule' },
+          instructions: '你是自动执行助手。',
+          skills: [],
+        },
+      })
+      expect(createRes.status).toBeLessThan(300)
+      const createdAgent = (await createRes.json()) as { id?: string; agent?: { id: string } }
+      const agentId = createdAgent.id ?? createdAgent.agent!.id
+
+      // 1. Full-scope owner starts room turn -> backing session inherits the Agent's explicit `rule` permission mode!
+      const roomRes = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '权限继承房', memberIds: [agentId] },
+      })
+      expect(roomRes.status).toBe(201)
+      const room = ((await roomRes.json()) as { room: AgentRoomDetail }).room
+      const roomId = room.room.id
+
+      expect(
+        (
+          await owner.request(`agent-rooms/${roomId}/messages`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), text: '帮我确认一下当前权限档位' },
+          })
+        ).status,
+      ).toBe(201)
+
+      const settled = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+      const sid = settled.members.find(m => m.agentId === agentId)!.sessionId!
+      const detail1 = await owner.json<TaskDetail>(`tasks/${sid}`)
+      expect(detail1.summary.roomOf).toEqual({ roomId, agentId })
+      expect(detail1.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('rule')
+
+      // 2. Switching permission mode on the same Harness while idle updates the existing session IN PLACE (no extra session spawned)!
+      const modeRes = await owner.request(`agent-rooms/${roomId}/members/${agentId}/handoff`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), harnessId: 'standard', mode: 'plan' },
+      })
+      expect(modeRes.status).toBe(200)
+      const afterMode = (await modeRes.json()) as AgentRoomDetail
+      expect(afterMode.members.find(m => m.agentId === agentId)?.sessionId).toBe(sid)
+      expect(afterMode.members.find(m => m.agentId === agentId)?.modeOverride).toBe('plan')
+      const detail2 = await owner.json<TaskDetail>(`tasks/${sid}`)
+      expect(detail2.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('plan')
+
+      // 3. A device lacking `approve:standard` cannot set `rule` mode explicitly (403) and safely falls back to `ask` on start!
+      const deniedMode = await runOnlyOwner.request(`agent-rooms/${roomId}/members/${agentId}/handoff`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), harnessId: 'standard', mode: 'rule' },
+      })
+      expect(deniedMode.status).toBe(403)
+
+      const narrowRoomRes = await runOnlyOwner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '窄权限房', memberIds: [agentId] },
+      })
+      expect(narrowRoomRes.status).toBe(201)
+      const narrowRoomId = ((await narrowRoomRes.json()) as { room: AgentRoomDetail }).room.room.id
+      expect(
+        (
+          await runOnlyOwner.request(`agent-rooms/${narrowRoomId}/messages`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), text: '窄权限设备发言' },
+          })
+        ).status,
+      ).toBe(201)
+      const narrowSettled = await waitFor<AgentRoomDetail>(async () => {
+        const d = await runOnlyOwner.json<AgentRoomDetail>(`agent-rooms/${narrowRoomId}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+      const narrowSid = narrowSettled.members.find(m => m.agentId === agentId)!.sessionId!
+      const narrowDetail = await owner.json<TaskDetail>(`tasks/${narrowSid}`)
+      expect(narrowDetail.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('ask')
     },
   )
 })

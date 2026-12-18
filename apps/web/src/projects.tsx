@@ -224,6 +224,7 @@ export function projectSessionCount(project: WorkspaceInfo, tasks: readonly Task
   return tasks.filter(
     task =>
       !task.reviewOf
+      && !task.roomOf
       && (task.workspaceId === project.id
         || ((task.workspaceId === undefined || task.workspaceId === 'default') && task.cwd !== undefined && paths.has(task.cwd))),
   ).length

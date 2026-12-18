@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AGENT_ROOM_LIMITS,
+  BUILTIN_MODES,
+  BUILTIN_MODE_TIERS,
+  LADDER_MODE,
+  modeScopes,
   type AgentRoomActiveSpeaker,
   type AgentRoomControl,
   type AgentRoomCreate,
   type AgentRoomDetail,
   type AgentRoomFileRef,
   type AgentRoomHandoff,
+  type AgentRoomMember,
   type AgentRoomMessage,
   type AgentRoomPatch,
   type AgentRoomPost,
@@ -14,6 +19,8 @@ import {
   type AgentRoomSummary,
   type AppSnapshot,
   type CustomAgentSummary,
+  type DeviceScope,
+  type HarnessInfo,
   type ModelRef,
   type TaskSummary,
 } from '@latch-code/protocol'
@@ -43,7 +50,7 @@ export const ROOM_COPY = defineCopy(
     cancel: '取消',
     deleteRoom: '删除聊天室',
     deleteRoomTitle: (title: string) => `删除「${title}」？`,
-    deleteRoomMessage: '聊天记录会被移除，成员已产生的独立会话仍会保留。',
+    deleteRoomMessage: '聊天记录与房间内的临时执行会话会一并清理。',
     memberCount: (n: number) => `${n} 位成员`,
     moreActions: '聊天室设置',
     pause: '暂停自动回应',
@@ -57,6 +64,8 @@ export const ROOM_COPY = defineCopy(
     viewProcess: '查看过程',
     stepsCount: (n: number) => `已执行 ${n} 步`,
     switchHarness: '换引擎',
+    switchPermission: '权限',
+    permissionUpdated: '已调整成员权限',
     openSession: '打开会话',
     openFullSession: '完整会话',
     handoffTitle: (name: string) => `为 ${name} 更换引擎`,
@@ -122,7 +131,7 @@ export const ROOM_COPY = defineCopy(
     cancel: 'Cancel',
     deleteRoom: 'Delete chat room',
     deleteRoomTitle: (title: string) => `Delete “${title}”?`,
-    deleteRoomMessage: 'The room messages will be removed. Individual sessions remain accessible.',
+    deleteRoomMessage: 'The room messages and its backing sessions will be removed.',
     memberCount: (n: number) => `${n} members`,
     moreActions: 'Room settings',
     pause: 'Pause auto-replies',
@@ -136,6 +145,8 @@ export const ROOM_COPY = defineCopy(
     viewProcess: 'Details',
     stepsCount: (n: number) => `${n} steps`,
     switchHarness: 'Switch engine',
+    switchPermission: 'Permissions',
+    permissionUpdated: 'Member permissions updated',
     openSession: 'Open session',
     openFullSession: 'Full session',
     handoffTitle: (name: string) => `Switch engine for ${name}`,
@@ -445,7 +456,7 @@ export function filterMentionAgents(
 export function filterMentionSessions(query: string, tasks: readonly TaskSummary[]): TaskSummary[] {
   const needle = query.trim().toLowerCase()
   return tasks
-    .filter(t => !t.archived)
+    .filter(t => !t.archived && !t.reviewOf && !t.roomOf)
     .filter(
       t =>
         !needle
@@ -455,6 +466,72 @@ export function filterMentionSessions(query: string, tasks: readonly TaskSummary
     )
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, 8)
+}
+
+export interface RoomPermissionOption {
+  value: string
+  label: string
+  description?: string
+  allowed: boolean
+}
+
+const BUILTIN_MODE_LABELS: Record<(typeof BUILTIN_MODES)[number], string> = {
+  plan: '只读规划',
+  ask: '先问你',
+  rule: '按规则放行',
+  model: '由模型判断',
+  never: '不再询问',
+}
+
+/** Lists selectable permission modes for a room member's Harness, gated by the calling device's scopes. */
+export function roomMemberPermissionOptions(harness: HarnessInfo | undefined, scopes: ReadonlySet<DeviceScope>): RoomPermissionOption[] {
+  if (!harness) return []
+  if (harness.capabilities.models.owner === 'latch') {
+    return BUILTIN_MODES.map(mode => ({
+      value: mode,
+      label: BUILTIN_MODE_LABELS[mode],
+      description: BUILTIN_MODE_TIERS[mode].line,
+      allowed: modeScopes(mode).every(scope => scopes.has(scope)),
+    }))
+  }
+  const ladder = harness.permission?.modes ?? Object.keys(harness.permission?.modeTiers ?? {})
+  if (!ladder.length) return []
+  return ladder.map(value => {
+    const info = harness.permission?.modeTiers?.[value]
+    const tier = info?.tier ?? 'never'
+    return {
+      value,
+      label: info?.name ?? value,
+      ...(info?.line ? { description: info.line } : {}),
+      allowed: modeScopes(tier).every(scope => scopes.has(scope)),
+    }
+  })
+}
+
+/** Resolves a room member's active permission mode value & display label (room override > Agent default > Harness default). */
+export function activeRoomMemberMode(
+  member: Pick<AgentRoomMember, 'harnessOverride' | 'modeOverride'> | undefined,
+  agent: Pick<CustomAgentSummary, 'harnessId' | 'engineOptions'> | undefined,
+  harness: HarnessInfo | undefined,
+): { value: string; label: string } | undefined {
+  if (!harness) return undefined
+  const sameHarness = !member?.harnessOverride || member.harnessOverride === agent?.harnessId
+  const options = harness.catalogue?.options
+  const modeOptId = options?.find(opt => opt.category === 'mode')?.id
+  const fromAgent = sameHarness
+    ? (agent?.engineOptions?.[LADDER_MODE] ?? (modeOptId ? agent?.engineOptions?.[modeOptId] : undefined) ?? agent?.engineOptions?.mode)
+    : undefined
+  const value =
+    member?.modeOverride
+    ?? fromAgent
+    ?? (harness.capabilities.models.owner === 'latch' ? 'ask' : (harness.permission?.startMode ?? harness.permission?.modes?.[0]))
+  if (!value) return undefined
+  if (harness.capabilities.models.owner === 'latch') {
+    const label = (BUILTIN_MODE_LABELS as Record<string, string>)[value] ?? value
+    return { value, label }
+  }
+  const label = harness.permission?.modeTiers?.[value]?.name ?? value
+  return { value, label }
 }
 
 export function localAgentsOf(snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>): CustomAgentSummary[] {
@@ -511,12 +588,13 @@ export function postAgentRoomMessage(
 export function handoffAgentRoomMember(
   roomId: string,
   agentId: string,
-  input: { harnessId: string; model?: ModelRef },
+  input: { harnessId: string; model?: ModelRef; mode?: string },
 ): Promise<AgentRoomDetail> {
   const payload: AgentRoomHandoff = {
     requestId: newRequestId(),
     harnessId: input.harnessId,
     ...(input.model ? { model: input.model } : {}),
+    ...(input.mode ? { mode: input.mode } : {}),
   }
   return api<AgentRoomDetail>(`agent-rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(agentId)}/handoff`, {
     method: 'POST',

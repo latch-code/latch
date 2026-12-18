@@ -136,7 +136,7 @@ export function agentsOverview(
   const running: TaskSummary[] = []
   const live = (task: TaskSummary) => task.status === 'running' || task.status === 'waiting-approval'
   for (const task of tasks
-    .filter(task => !task.archived && (spaceOf(task) === 'agents' || delegated?.has(task.id)))
+    .filter(task => !task.archived && !task.roomOf && (spaceOf(task) === 'agents' || delegated?.has(task.id)))
     .toSorted(newestFirst)) {
     if (cancelling.has(task.id) && live(task)) running.push(task)
     else if (task.board?.group === 'attention') attention.push(task)

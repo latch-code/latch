@@ -25,6 +25,12 @@ export interface AgentRoomFileRef {
   path: string
 }
 
+/** Room ownership attached by Host to a room member's backing session; never claimed by a driver. */
+export interface AgentRoomMembership {
+  roomId: string
+  agentId: string
+}
+
 export interface AgentRoomMember {
   agentId: string
   addedAt: string
@@ -35,6 +41,8 @@ export interface AgentRoomMember {
   /** Optional per-room Harness override (mid-task Harness handoff) without modifying the Agent globally. */
   harnessOverride?: string
   modelOverride?: ModelRef
+  /** Optional per-room permission mode override (checked against the Harness's mode ladder and device scopes). */
+  modeOverride?: string
 }
 
 export type AgentRoomMessageAuthor =
@@ -156,6 +164,7 @@ export interface AgentRoomHandoff {
   requestId: string
   harnessId: string
   model?: ModelRef
+  mode?: string
 }
 
 export interface AgentRoomSteer {

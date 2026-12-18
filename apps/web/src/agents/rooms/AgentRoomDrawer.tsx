@@ -201,6 +201,7 @@ export function AgentRoomDrawer({
   const allLocalAgents = useMemo(() => localAgentsOf(snapshot), [snapshot])
 
   const boundSessions = useMemo(() => {
+    const liveTaskIds = new Set(snapshot.tasks.map(t => t.id))
     const out: Array<{ sessionId: string; agentId: string; agentName: string; harnessLabel: string }> = []
     const seen = new Set<string>()
     for (const member of detail.members) {
@@ -216,7 +217,7 @@ export function AgentRoomDrawer({
     }
     for (let i = detail.messages.length - 1; i >= 0; i -= 1) {
       const m = detail.messages[i]!
-      if (!m.sideSessionId || seen.has(m.sideSessionId)) continue
+      if (!m.sideSessionId || seen.has(m.sideSessionId) || !liveTaskIds.has(m.sideSessionId)) continue
       seen.add(m.sideSessionId)
       const agentId = m.author.kind === 'agent' ? m.author.agentId : ''
       const agentName = (m.author.kind === 'agent' ? m.author.agentName : undefined) ?? findAgent(snapshot, agentId)?.name ?? 'Agent'

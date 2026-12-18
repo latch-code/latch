@@ -89,14 +89,15 @@ export type SessionFilter = 'all' | 'archived'
  */
 export type Space = 'code' | 'agents'
 
-export const spaceOf = (task: Pick<TaskSummary, 'agent' | 'generalChat'>): Space => (task.agent || task.generalChat ? 'agents' : 'code')
+export const spaceOf = (task: Pick<TaskSummary, 'agent' | 'generalChat' | 'roomOf'>): Space =>
+  task.agent || task.generalChat || task.roomOf ? 'agents' : 'code'
 
-/** The sessions of one place; every session when no place is given. Ephemeral review child sessions stay out of the sidebar. */
-export function inSpace<T extends Pick<TaskSummary, 'agent' | 'generalChat' | 'reviewOf'>>(
+/** The sessions of one place; every session when no place is given. Ephemeral review and chat-room backing sessions stay out of the sidebar. */
+export function inSpace<T extends Pick<TaskSummary, 'agent' | 'generalChat' | 'reviewOf' | 'roomOf'>>(
   tasks: readonly T[],
   space: Space | undefined,
 ): T[] {
-  const visible = tasks.filter(task => task.reviewOf === undefined)
+  const visible = tasks.filter(task => task.reviewOf === undefined && task.roomOf === undefined)
   return space === undefined ? visible : visible.filter(task => spaceOf(task) === space)
 }
 
@@ -149,12 +150,24 @@ export function boardCounts(
  */
 export function waitingCount(snapshot: Pick<AppSnapshot, 'tasks' | 'approvals'>, space?: Space): number {
   const reviewIds = new Set(snapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id))
+  const roomIds = new Set(snapshot.tasks.filter(task => task.roomOf !== undefined).map(task => task.id))
   const stopping = new Set(snapshot.tasks.filter(task => liveNow(task)?.activity === 'cancelling').map(task => task.id))
   const placed = new Map(snapshot.tasks.filter(task => !reviewIds.has(task.id)).map(task => [task.id, spaceOf(task)]))
-  // A place counts only what its own lists can show: an approval of a session no list holds counts in the total alone.
+  // A place counts only what its own lists can show: room backing sessions belong to Agents and never count under Code.
   const here = (id: string) => !reviewIds.has(id) && (space === undefined || placed.get(id) === space)
   const asking = snapshot.approvals.map(approval => approval.sessionId).filter(id => !stopping.has(id) && here(id))
-  return new Set([...asking, ...snapshot.tasks.filter(task => inAttention(task) && here(task.id)).map(task => task.id)]).size
+  // For room backing sessions, only genuine live blocking waits (approval / question) count; failed/settled room states live in the room inbox.
+  const waitingTasks = snapshot.tasks
+    .filter(task => {
+      if (!here(task.id)) return false
+      if (roomIds.has(task.id)) {
+        const wait = waitKindOf(task)
+        return wait === 'approval' || wait === 'question'
+      }
+      return inAttention(task)
+    })
+    .map(task => task.id)
+  return new Set([...asking, ...waitingTasks]).size
 }
 
 export function rowStatus(task: TaskSummary, { unread = false, stopping = false, frozen = false } = {}): RowStatus {
@@ -347,7 +360,7 @@ export function filterSessions(
   const needle = query.trim().toLocaleLowerCase()
   const left = movedFrom(tasks)
   return tasks.filter(task => {
-    if (task.reviewOf) return false
+    if (task.reviewOf || task.roomOf) return false
     if (left.has(task.id)) return false
     if (filter === 'archived' ? !task.archived : task.archived) return false
     if (space !== undefined && spaceOf(task) !== space) return false
