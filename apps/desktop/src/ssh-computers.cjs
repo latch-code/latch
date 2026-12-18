@@ -1294,8 +1294,9 @@ function tunnelArguments(target, socketPath, remotePort, { identityFile = undefi
     'ControlMaster=no',
     ...(controlPath ? ['-o', `ControlPath=${controlPath}`] : []),
     ...(identityFile ? ['-i', identityFile] : []),
+    // OpenSSH ClearAllForwardings=yes also drops command-line `-L`, which would prevent the tunnel socket from binding.
     '-o',
-    'ClearAllForwardings=yes',
+    'ClearAllForwardings=no',
     '-o',
     'StreamLocalBindMask=0177',
     '-o',
