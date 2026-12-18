@@ -2639,7 +2639,7 @@ public actor NativeWorkspace {
         }
         var result: [String: NativeJSON] = ["instanceId": value["instanceId"], "revision": value["revision"], "approvals": .array([]),
             "device": select(value["device"], keys: ["id", "status", "scopes", "dataScope"]),
-            "tasks": .array(value["tasks"].array.map { select($0, keys: ["id", "title", "status", "updatedAt", "pinned", "archived", "pendingQuestions", "harnessId", "workspaceId", "runId", "level", "personal", "pluginIds", "mode", "branch", "runOutcome", "runEnd", "permissionDrift", "agent", "generalChat", "automationId", "origin"]) }),
+            "tasks": .array(value["tasks"].array.map { select($0, keys: ["id", "title", "status", "updatedAt", "pinned", "archived", "pendingQuestions", "harnessId", "workspaceId", "runId", "level", "personal", "pluginIds", "mode", "branch", "runOutcome", "runEnd", "permissionDrift", "agent", "generalChat", "automationId", "origin", "reviewOf", "roomOf"]) }),
             // Enough to draw the shelves, the tabs and the engine's name offline; paths, models and settings stay out.
             "catalog": .object(["workspaces": .array(value["catalog"]["workspaces"].array.map { select($0, keys: ["id", "name"]) }),
                 "harnesses": .array(value["catalog"]["harnesses"].array.map { .object(["id": $0["id"], "level": $0["level"], "capabilities": .object(["display": $0["capabilities"]["display"]])]) }),

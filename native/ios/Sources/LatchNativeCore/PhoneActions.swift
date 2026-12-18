@@ -1170,7 +1170,7 @@ extension PhoneSessions {
     /** 已归档, newest first. */
     public static func archived(_ tasks: [NativeJSON], query: String = "") -> [NativeJSON] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return tasks.filter { $0["archived"].bool && (needle.isEmpty || ($0["title"].string ?? "").lowercased().contains(needle)) }
+        return tasks.filter { $0["archived"].bool && !PhoneSpaces.isHiddenAuxiliary($0) && (needle.isEmpty || ($0["title"].string ?? "").lowercased().contains(needle)) }
             .sorted { (PhoneTime.parse($0["updatedAt"]) ?? .distantPast) > (PhoneTime.parse($1["updatedAt"]) ?? .distantPast) }
     }
     /** The list in 已归档's place: one shelf without a heading. */

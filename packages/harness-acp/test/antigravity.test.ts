@@ -392,6 +392,10 @@ rl.on('line', line => {
               rawInput: { Path: '/repo/notes.md' },
             })
             sendUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'wake-read-1', status: 'completed' })
+            if (text.includes('mid-usage')) {
+              // Emitting usage_update right after a tool step (no final assistant text yet) must NOT collapse the silence window to 400ms.
+              sendUpdate({ sessionUpdate: 'usage_update', used: 11000, size: 1048576 })
+            }
             // Pause longer than 3x subagentWakeupIdleMs (60ms) while parent transcript is mid-turn waiting on the next model call.
             setTimeout(() => {
               fs.appendFileSync(
@@ -429,6 +433,86 @@ rl.on('line', line => {
           setTimeout(triggerWakeup, wakeupDelay)
         }
       }
+      return
+    }
+    if (text.includes('bg-workflow-flow') || text.includes('bg-command-flow') || text.includes('daemon-command-flow')) {
+      const sid = msg.params.sessionId
+      const sendUpdate = update => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update } })
+      if (text.includes('bg-workflow-flow')) {
+        sendUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'wf-1',
+          title: 'Run run_workflow',
+          kind: 'other',
+          status: 'in_progress',
+          rawInput: { Description: 'Fan out review', Script: 'print(1)' },
+        })
+        sendUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'wf-1', status: 'completed' })
+      } else if (text.includes('bg-command-flow')) {
+        sendUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'cmd-bg-1',
+          title: 'Run run_command',
+          kind: 'execute',
+          status: 'in_progress',
+          rawInput: { CommandLine: 'pnpm build', WaitMsBeforeAsync: 500 },
+        })
+        sendUpdate({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'cmd-bg-1',
+          status: 'completed',
+          content: [{ type: 'content', content: { type: 'text', text: 'Command is running in the background (task_1).' } }],
+        })
+      } else {
+        sendUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'cmd-daemon-1',
+          title: 'Run run_command',
+          kind: 'execute',
+          status: 'in_progress',
+          rawInput: { CommandLine: 'pnpm dev', IsDaemon: true, WaitMsBeforeAsync: 500 },
+        })
+        sendUpdate({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'cmd-daemon-1',
+          status: 'completed',
+          content: [{ type: 'content', content: { type: 'text', text: 'Command is running in the background as a daemon.' } }],
+        })
+      }
+      finishActive('end_turn', { inputTokens: 100, cachedReadTokens: 0, cachedWriteTokens: 0, outputTokens: 20, thoughtTokens: 0 })
+      if (!text.includes('daemon-command-flow')) {
+        setTimeout(() => {
+          sendUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Background job finished.' } })
+          sendUpdate({ sessionUpdate: 'usage_update', used: 10500, size: 1048576 })
+          setTimeout(() => {
+            sendUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '后台任务已完成并汇总结果。' } })
+            sendUpdate({ sessionUpdate: 'usage_update', used: 11200, size: 1048576 })
+          }, 120)
+        }, Number(process.env.FAKE_AGY_WAKEUP_MS || '80'))
+      }
+      return
+    }
+    if (text.includes('late-unsolicited-wake')) {
+      const sid = msg.params.sessionId
+      const sendUpdate = update => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update } })
+      finishActive('end_turn', { inputTokens: 100, cachedReadTokens: 0, cachedWriteTokens: 0, outputTokens: 15, thoughtTokens: 0 })
+      setTimeout(() => {
+        sendUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'late-read-1',
+          title: 'Run read_file',
+          kind: 'read',
+          status: 'in_progress',
+          rawInput: { Path: '/repo/result.txt' },
+        })
+        if (!text.includes('hang-late-wake')) {
+          setTimeout(() => {
+            sendUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'late-read-1', status: 'completed' })
+            sendUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '延迟唤醒的任务已执行完成。' } })
+            sendUpdate({ sessionUpdate: 'usage_update', used: 12500, size: 1048576 })
+          }, 120)
+        }
+      }, Number(process.env.FAKE_AGY_WAKEUP_MS || '120'))
       return
     }
     if (text.includes('ask-perm')) {
@@ -1234,4 +1318,85 @@ it('keeps a multi-step reactive Antigravity wakeup turn running across silent mo
   const settled = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
   expect(await readAntigravityParentTurnState(place, parentUuid)).toEqual({ entryCount: 7, midTurn: false })
   expect(settled.messages.filter(m => m.role === 'assistant').at(-1)?.text).toBe('两个子 Agent 已全部返回并完成核对：123 与 456。')
+})
+
+it('holds reactive turns across background run_workflow / run_command, ignores mid-turn usage_update, and settles daemon commands immediately', async () => {
+  const { bridge } = await openFakeAntigravity({
+    env: { FAKE_AGY_WAKEUP_MS: '60' },
+    pluginOptions: {
+      subagentPollMs: 25,
+      subagentWakeupIdleMs: 60,
+    },
+  })
+
+  // 1. Daemon run_command settles right on end_turn without waiting for a wakeup.
+  const daemon = await bridge.createTask({ prompt: 'daemon-command-flow', requestId: 'bg-daemon-1' })
+  const daemonSettled = await waitForDetail(bridge, daemon.sessionId, detail => detail.summary.status === 'idle')
+  expect(daemonSettled.summary.runOutcome).toBe('completed')
+
+  // 2. Background run_workflow keeps running across end_turn AND ignores mid-turn usage_update after thought until final text settles.
+  const workflow = await bridge.createTask({ prompt: 'bg-workflow-flow', requestId: 'bg-wf-1' })
+  const wfMid = await waitForDetail(bridge, workflow.sessionId, detail =>
+    detail.messages.some(m => m.role === 'tool' && m.state === 'completed'),
+  )
+  expect(wfMid.summary.status).toBe('running')
+  const wfSettled = await waitForDetail(bridge, workflow.sessionId, detail => detail.summary.status === 'idle')
+  expect(wfSettled.summary.runOutcome).toBe('completed')
+  expect(wfSettled.messages.filter(m => m.role === 'assistant').at(-1)?.text).toBe('后台任务已完成并汇总结果。')
+
+  // 3. Non-daemon backgrounded run_command also stays running until its wakeup reply settles.
+  const bgCmd = await bridge.createTask({ prompt: 'bg-command-flow', requestId: 'bg-cmd-1' })
+  const bgCmdMid = await waitForDetail(bridge, bgCmd.sessionId, detail =>
+    detail.messages.some(m => m.role === 'tool' && m.state === 'completed'),
+  )
+  expect(bgCmdMid.summary.status).toBe('running')
+  const bgCmdSettled = await waitForDetail(bridge, bgCmd.sessionId, detail => detail.summary.status === 'idle')
+  expect(bgCmdSettled.summary.runOutcome).toBe('completed')
+  expect(bgCmdSettled.messages.filter(m => m.role === 'assistant').at(-1)?.text).toBe('后台任务已完成并汇总结果。')
+})
+
+it('re-enters a live running turn when an idle Antigravity session receives an unsolicited reactive wakeup and supports cancellation', async () => {
+  const { bridge } = await openFakeAntigravity({
+    env: { FAKE_AGY_WAKEUP_MS: '120' },
+    pluginOptions: {
+      subagentPollMs: 25,
+      subagentWakeupIdleMs: 60,
+    },
+  })
+
+  // 1. Initial turn finishes idle, then an unsolicited wakeup tool_call arrives -> re-enters running with a new runId and settles cleanly.
+  const { sessionId } = await bridge.createTask({ prompt: 'late-unsolicited-wake', requestId: 'late-wake-1' })
+  const firstIdle = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  const firstRunId = firstIdle.summary.runId
+  const firstTurnEndedAt = firstIdle.messages.find(m => m.role === 'user')?.turn?.endedAt
+
+  const resumed = await waitForDetail(
+    bridge,
+    sessionId,
+    detail => detail.summary.status === 'running' && detail.summary.runId !== firstRunId,
+  )
+  expect(resumed.summary.runId).toBeTruthy()
+  expect(resumed.summary.runId).not.toBe(firstRunId)
+
+  const secondIdle = await waitForDetail(
+    bridge,
+    sessionId,
+    detail => detail.summary.status === 'idle' && detail.summary.runId === resumed.summary.runId,
+  )
+  expect(secondIdle.summary.runOutcome).toBe('completed')
+  expect(secondIdle.messages.filter(m => m.role === 'assistant').at(-1)?.text).toBe('延迟唤醒的任务已执行完成。')
+  // Original user turn metrics remain untouched by the reactive continuation.
+  expect(secondIdle.messages.find(m => m.role === 'user')?.turn?.endedAt).toBe(firstTurnEndedAt)
+
+  // 2. An unsolicited wakeup that hangs on a running tool can be cancelled cleanly by the user.
+  const hung = await bridge.createTask({ prompt: 'late-unsolicited-wake hang-late-wake', requestId: 'late-wake-cancel-1' })
+  const hungIdle = await waitForDetail(bridge, hung.sessionId, detail => detail.summary.status === 'idle')
+  const hungWake = await waitForDetail(
+    bridge,
+    hung.sessionId,
+    detail => detail.summary.status === 'running' && detail.summary.runId !== hungIdle.summary.runId,
+  )
+  await expect(bridge.cancel(hung.sessionId, { runId: hungWake.summary.runId })).resolves.toBe(true)
+  const cancelled = await waitForDetail(bridge, hung.sessionId, detail => detail.summary.status === 'cancelled')
+  expect(cancelled.summary.runOutcome).toBe('cancelled')
 })

@@ -52,7 +52,7 @@ function safeRowTitle(task) {
 }
 
 function isUnhandledProblem(task) {
-  if (task.archived || task.teamOf !== undefined || task.reviewOf !== undefined) return false
+  if (task.archived || task.teamOf !== undefined || task.reviewOf !== undefined || task.roomOf !== undefined) return false
   if (task.board?.group !== 'attention') return false
   return task.board.reason === 'failed' || task.board.reason === 'unknown'
 }
@@ -77,7 +77,15 @@ function summarizeForTray(source, snapshot) {
   const rows = []
 
   for (const task of snapshot.tasks ?? []) {
-    if (!task || typeof task.id !== 'string' || task.archived || task.teamOf !== undefined || task.reviewOf !== undefined) continue
+    if (
+      !task
+      || typeof task.id !== 'string'
+      || task.archived
+      || task.teamOf !== undefined
+      || task.reviewOf !== undefined
+      || task.roomOf !== undefined
+    )
+      continue
     tasksById.set(task.id, task)
     if (waitingSessionIds.has(task.id)) continue
     if (isUnhandledProblem(task)) {

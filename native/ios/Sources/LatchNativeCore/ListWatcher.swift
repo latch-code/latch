@@ -115,8 +115,10 @@ public actor NativeListWatcher {
         func select(_ value: NativeJSON, _ keys: [String]) -> NativeJSON {
             .object(Dictionary(uniqueKeysWithValues: keys.compactMap { value[$0] == .null ? nil : ($0, value[$0]) }))
         }
-        let tasks = value["tasks"].array.prefix(2_000).map { task -> NativeJSON in
+        let tasks = value["tasks"].array.prefix(2_000).compactMap { task -> NativeJSON? in
+            if task["reviewOf"] != .null { return nil }
             var row = select(task, ["id", "title", "status", "updatedAt", "archived", "pendingQuestions"]).object
+            if task["roomOf"] != .null { row["roomOf"] = .bool(true) }
             let live = task["live"]
             if live != .null {
                 var kept = select(live, ["activity", "silent", "lastEventAt"]).object

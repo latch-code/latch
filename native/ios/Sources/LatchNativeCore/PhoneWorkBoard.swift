@@ -709,7 +709,7 @@ public struct PhoneBoardSnapshot: Sendable {
         let taken = Set(items.flatMap(\.sessionIds))
         return snapshot["tasks"].array.filter { task in
             guard let id = task["id"].string, !taken.contains(id) else { return false }
-            return !task["archived"].bool && task["agent"] == .null && !task["generalChat"].bool
+            return !task["archived"].bool && !PhoneSpaces.isHiddenAuxiliary(task) && task["agent"] == .null && !task["generalChat"].bool
                 && task["personal"] == .null && task["automationId"] == .null
         }.sorted { a, b in
             let da = PhoneTime.parse(a["updatedAt"]) ?? .distantPast

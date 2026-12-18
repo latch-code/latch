@@ -203,7 +203,8 @@ public enum PhoneReview {
 
     /** A session whose files the review can show: an Agent session the Host still runs, not a chat. */
     public static func reviewable(_ task: NativeJSON) -> Bool {
-        task["mode"].string != "chat" && task["personal"] == .null && !task["archived"].bool && !active.contains(task["status"].string ?? "")
+        task["mode"].string != "chat" && task["personal"] == .null && !task["archived"].bool
+            && !PhoneSpaces.isHiddenAuxiliary(task) && !active.contains(task["status"].string ?? "")
     }
     private static func waiting(_ counts: NativeJSON) -> (pending: UInt64, toReview: UInt64) {
         (counts["pending"].integer ?? 0, (counts["sent"].integer ?? 0) + (counts["claimed"].integer ?? 0))

@@ -333,7 +333,11 @@ public enum PhoneSessions {
     }
     /** A question leaves the status at running, so only its count says that the session waits. A stop already asked for answers all of these. */
     public static func waitsOnYou(_ task: NativeJSON, listedApproval: Bool = false) -> Bool {
-        legacyWaitReason(task, listedApproval: listedApproval) != nil
+        waitKind(task, listedApproval: listedApproval) != nil
+    }
+    /** Live blocking wait reason (`approval`, `question`, or `unrecognized`), matching Web's `waitKindOf`. */
+    public static func waitKind(_ task: NativeJSON, listedApproval: Bool = false) -> String? {
+        legacyWaitReason(task, listedApproval: listedApproval)
     }
     private static func legacyWaitReason(_ task: NativeJSON, listedApproval: Bool = false) -> String? {
         let status = task["status"].string
@@ -652,7 +656,7 @@ public enum PhoneSessions {
     public static func shelves(tasks: [NativeJSON], workspaces: [NativeJSON], teams: [NativeJSON]? = [], query: String = "",
                                approvals: Set<String> = []) -> [PhoneShelf] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let active = tasks.filter { !$0["archived"].bool }
+        let active = tasks.filter { !$0["archived"].bool && !PhoneSpaces.isHiddenAuxiliary($0) }
         let listed: [NativeJSON] = active
             .map { (task: $0, key: stableSortKey($0)) }
             .sorted { isOrderedBefore($0.key, $1.key) }

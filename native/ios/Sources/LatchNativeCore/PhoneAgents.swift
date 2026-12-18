@@ -22,17 +22,31 @@ public enum PhoneTabs {
     }
     /** The Code dot counts its listed rows; the total can also include an approval whose session is absent. */
     public static func waitingCount(_ snapshot: NativeJSON, space: PhoneSpace? = nil) -> Int {
-        let tasks = space.map { PhoneSpaces.tasks(snapshot, in: $0) } ?? snapshot["tasks"].array
-        let asking = PhoneSessions.listedApprovals(snapshot)
-        let shown = Set(tasks.compactMap { task -> String? in
-            guard let id = task["id"].string, !task["archived"].bool else { return nil }
+        let rawTasks = snapshot["tasks"].array
+        let reviewIds = Set(rawTasks.compactMap { $0["reviewOf"] != .null ? $0["id"].string : nil })
+        let roomIds = Set(rawTasks.compactMap { $0["roomOf"] != .null ? $0["id"].string : nil })
+        let split = PhoneSpaces.split(snapshot)
+        let placed = Dictionary(uniqueKeysWithValues: rawTasks.compactMap { task -> (String, PhoneSpace)? in
+            guard let id = task["id"].string, !reviewIds.contains(id) else { return nil }
+            return (id, split ? PhoneSpaces.of(task) : .code)
+        })
+        let here: (String) -> Bool = { id in
+            !reviewIds.contains(id) && (space == nil || placed[id] == space)
+        }
+        let asking = Set(PhoneSessions.listedApprovals(snapshot).filter(here))
+        let shown = Set(rawTasks.compactMap { task -> String? in
+            guard let id = task["id"].string, !task["archived"].bool, here(id) else { return nil }
+            if roomIds.contains(id) {
+                let kind = PhoneSessions.waitKind(task, listedApproval: asking.contains(id))
+                return (kind == "approval" || kind == "question") ? id : nil
+            }
             // 我的 Agent still signals live decisions, as its roster and chats do.
             let waiting = space == .agents ? PhoneSessions.waitsOnYou(task, listedApproval: asking.contains(id))
                 : PhoneSessions.inAttention(task, listedApproval: asking.contains(id))
             return waiting ? id : nil
         })
         if space != nil { return shown.count }
-        return shown.count + asking.subtracting(tasks.compactMap { $0["id"].string }).count
+        return shown.count + asking.subtracting(rawTasks.compactMap { $0["id"].string }).count
     }
     /** An amber dot on Code, never a number, while another place is on screen; it counts Code's own sessions. */
     public static func codeDot(_ snapshot: NativeJSON, current: PhoneTab) -> Bool {
@@ -48,15 +62,22 @@ public enum PhoneTabs {
 public enum PhoneSpace: String, Equatable, Sendable { case code, agents }
 
 /**
- * Where a session belongs, by the web's rule (`spaceOf`): one of your Agents' sessions and a conversation with 通用 are
- * 我的 Agent's; every other one is Code's. A Host without 我的 Agent has Code alone, and every session is there.
+ * Where a session belongs, by the web's rule (`spaceOf`): one of your Agents' sessions, a conversation with 通用, and
+ * chat-room backing sessions are 我的 Agent's; every other one is Code's. Review children and chat-room backing sessions
+ * never appear in ordinary session lists. A Host without 我的 Agent has Code alone, and every visible session is there.
  */
 public enum PhoneSpaces {
+    /** Hidden Host-managed backing sessions (`reviewOf` cross-agent review children and `roomOf` chat-room member sessions). */
+    public static func isHiddenAuxiliary(_ task: NativeJSON) -> Bool {
+        task["reviewOf"] != .null || task["roomOf"] != .null
+    }
     public static func split(_ snapshot: NativeJSON) -> Bool { snapshot["catalog"]["features"]["customAgents"].bool }
-    public static func of(_ task: NativeJSON) -> PhoneSpace { task["agent"] != .null || task["generalChat"].bool ? .agents : .code }
+    public static func of(_ task: NativeJSON) -> PhoneSpace {
+        task["agent"] != .null || task["generalChat"].bool || task["roomOf"] != .null ? .agents : .code
+    }
     /** The sessions a place lists. */
     public static func tasks(_ snapshot: NativeJSON, in space: PhoneSpace) -> [NativeJSON] {
-        let tasks = snapshot["tasks"].array
+        let tasks = snapshot["tasks"].array.filter { !isHiddenAuxiliary($0) }
         guard split(snapshot) else { return space == .code ? tasks : [] }
         return tasks.filter { of($0) == space }
     }

@@ -349,6 +349,44 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
     ])
     let fgRetracted = fgFeed.observeQueue(computer: "mac1", snapshot: governanceResumedSnap, visibleSession: nil, currentQueue: fgArrived)
 
+    // Hidden auxiliary backing sessions (`reviewOf` cross-agent review children and `roomOf` chat-room member sessions)
+    // stay out of shelves, Live Activity running counts, and routine completion/failure notifications while room approvals still surface.
+    let auxSnap: NativeJSON = .object([
+        "device": .object(["status": .string("active"), "scopes": .array([.string("view"), .string("run")])]),
+        "tasksComplete": .bool(true),
+        "catalog": .object(["features": .object(["customAgents": .bool(true)]), "workspaces": .array([])]),
+        "tasks": .array([
+            .object(["id": .string("s_visible"), "title": .string("Visible Code"), "status": .string("idle"), "runOutcome": .string("completed")]),
+            .object(["id": .string("s_review"), "title": .string("审查 · Visible Code"), "status": .string("waiting-approval"), "reviewOf": .object(["reviewId": .string("rev_1"), "sourceSessionId": .string("s_visible")])]),
+            .object(["id": .string("s_room_done"), "title": .string("专业 Reviewer · 文档助手"), "status": .string("idle"), "runOutcome": .string("completed"), "roomOf": .object(["roomId": .string("room_1"), "agentId": .string("agt_doc")])]),
+            .object(["id": .string("s_room_run"), "title": .string("专业 Reviewer · Latch 推荐官"), "status": .string("running"), "roomOf": .object(["roomId": .string("room_1"), "agentId": .string("agt_rec")])]),
+            .object(["id": .string("s_room_apr"), "title": .string("专业 Reviewer · 文档助手"), "status": .string("waiting-approval"), "roomOf": .object(["roomId": .string("room_1"), "agentId": .string("agt_doc")])]),
+        ]),
+        "approvals": .array([
+            .object(["id": .string("apr_rev"), "sessionId": .string("s_review")]),
+            .object(["id": .string("apr_room"), "sessionId": .string("s_room_apr")]),
+        ]),
+        "notifications": .object([
+            "sequence": .number(3),
+            "activeIds": .array([.string("rdy:s_review:r1"), .string("rdy:s_room_done:r1"), .string("apr:apr_room")]),
+            "items": .array([
+                .object(["seq": .number(1), "eventId": .string("rdy:s_review:r1"), "category": .string("ready"), "kind": .string("completed"), "sessionId": .string("s_review"), "active": .bool(true)]),
+                .object(["seq": .number(2), "eventId": .string("rdy:s_room_done:r1"), "category": .string("ready"), "kind": .string("completed"), "sessionId": .string("s_room_done"), "active": .bool(true)]),
+                .object(["seq": .number(3), "eventId": .string("apr:apr_room"), "category": .string("decision"), "kind": .string("approval"), "sessionId": .string("s_room_apr"), "active": .bool(true)]),
+            ]),
+        ]),
+    ])
+    let auxInbox = PhoneNotificationInbox.build(snapshot: auxSnap, readIds: [], dismissedIds: [])
+    let auxAttention = PhoneQuestionAttention(computer: "mac1", snapshot: auxSnap)
+    let auxShelves = PhoneSessions.shelves(in: auxSnap, teamsVisible: false, archived: false, query: "")
+    let auxIsolated = auxInbox.entries.map(\.id) == ["apr:apr_room"]
+        && auxAttention?.approvalSessions == ["s_room_apr"]
+        && auxAttention?.runningSessions.isEmpty == true
+        && auxShelves.flatMap(\.tasks).compactMap { $0["id"].string } == ["s_visible"]
+        && PhoneTabs.waitingCount(auxSnap, space: .code) == 0
+        && PhoneTabs.waitingCount(auxSnap, space: .agents) == 1
+        && PhoneTabs.waitingCount(auxSnap) == 1
+
     let badgeAndNotificationsOk = PhoneBadgePolicy.iconBadge(mode: .allUnread, summary: sampleSummary, otherComputerUrgentCount: 2) == 7
         && PhoneBadgePolicy.iconBadge(mode: .urgentOnly, summary: sampleSummary, otherComputerUrgentCount: 2) == 4
         && PhoneBadgePolicy.iconBadge(mode: .off, summary: sampleSummary, otherComputerUrgentCount: 2) == 0
@@ -375,6 +413,7 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         && governanceSummary.badgeCount == 1
         && fgArrived.map(\.eventId) == ["rdy:s_multi:r3"]
         && fgRetracted.isEmpty
+        && auxIsolated
 
     // 10. PhoneAgentsDashboard O(A+T) single-pass projection, PhoneAgentOpening starter drafts, and Lark Conversation enrichment
     let agentDocId = "agt_11111111-1111-4111-8111-111111111111"

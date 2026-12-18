@@ -319,10 +319,12 @@ import {
 import { listPiSessions, piProjectTrust, readPiHeader, readPiSession, type PiPlace } from './pi-store.ts'
 import {
   readAntigravityParentSubagents,
-  readAntigravityParentTurnState,
+  readAntigravityParentTurnProgress,
   readAntigravitySubagent,
+  type AntigravityParentTurnProgress,
   type AntigravityStorePlace,
 } from './antigravity-store.ts'
+import { isAntigravityBackgroundToolCall } from './profiles/subagent-calls.ts'
 import {
   createAcpStore,
   emptyAcpState,
@@ -445,6 +447,8 @@ interface Live {
   tools?: ToolGatewayLease
   /** The tokens of the session's own MCP servers' `latch-mcp` bridges on this process, renewed as `tools` is. */
   mcp?: McpServerLease[]
+  /** Last parent transcript progress observed at turn settlement (`reactiveSubagentWakeup`), used as baseline for late wakeups. */
+  lastParentTurn?: AntigravityParentTurnProgress
 }
 
 /** How long 读取 of a harness's own MCP servers waits: the harness starts each one, `npx` downloads included. */
@@ -541,7 +545,12 @@ interface Run {
   notes: string[]
   /** Background subagents still running after `session/prompt` returned `end_turn` (`reactiveSubagentWakeup`). */
   awaitingSubagents?: number
+  /** Non-subagent background tools (`run_workflow`, backgrounded `run_command`, `swarm add`) launched per wakeup wave. */
+  awaitingBackgroundTools?: Map<string, { wave: number; label: string }>
   reactivePhase?: boolean
+  /** True when this run was re-entered automatically from an unsolicited reactive wakeup after an idle gap. */
+  reactiveOnly?: boolean
+  reactiveBaselineMs?: number
   wakeupEventAt?: number
   wakeupWave?: number
   lastWakeupKind?: 'thought' | 'tool' | 'text'
@@ -4359,7 +4368,7 @@ export class AgentRuntime implements Bridge {
       && run.live?.initialized === true
       && run.live.capabilities.steer
       && !!run.acpSessionId
-      && (!this.selection.profile?.promptSteer || (!run.promptTurn?.settled && !this.hasOpenInteraction(run)))
+      && (!this.selection.profile?.promptSteer || (!run.promptTurn?.settled && !run.reactivePhase && !this.hasOpenInteraction(run)))
     )
   }
 
@@ -7853,7 +7862,13 @@ export class AgentRuntime implements Bridge {
       const currentTask = this.state.tasks[run.taskId]
       const place = currentTask && this.antigravityPlace(currentTask)
       if (status === 'idle' && run.reactivePhase) status = await this.awaitReactiveSubagents(run, notes, place)
-      else if (currentTask && run.live && place) await this.syncAntigravitySubagents(currentTask, run.live, run, place)
+      else if (currentTask && run.live && place) {
+        await this.syncAntigravitySubagents(currentTask, run.live, run, place)
+        if (status === 'idle' && this.selection.profile?.reactiveSubagentWakeup && currentTask.acp.acpSessionId) {
+          const progress = await readAntigravityParentTurnProgress(place, currentTask.acp.acpSessionId)
+          if (progress) run.live.lastParentTurn = progress
+        }
+      }
     } catch (error) {
       status = this.failure(run, error, notes)
     } finally {
@@ -7873,9 +7888,91 @@ export class AgentRuntime implements Bridge {
     if (!this.selection.profile?.reactiveSubagentWakeup || run.cancelRequested || this.closed) return
     const task = this.state.tasks[run.taskId]
     if (!task || !run.live || promptResult.safeParse(result).data?.stopReason !== 'end_turn') return
-    if (!this.activeAsyncChildren(task, run.live).length) return
+    if (!this.activeAsyncChildren(task, run.live).length && !run.awaitingBackgroundTools?.size) return
     run.reactivePhase = true
+    run.reactiveBaselineMs = this.clock()
     if (run.segment) this.settleSegment(run, task, 'completed')
+  }
+
+  private canBeginReactiveWakeup(task: AcpTask, live: Live): boolean {
+    return (
+      this.selection.profile?.reactiveSubagentWakeup === true
+      && !this.closed
+      && live.initialized
+      && !live.wire.stopping
+      && !live.warmOnly
+      && !task.summary.archived
+      && task.summary.status === 'idle'
+      && task.summary.runOutcome !== 'cancelled'
+      && !this.runs.has(task.summary.id)
+      && !this.attaching.has(task.summary.id)
+    )
+  }
+
+  /**
+   * Re-enters a live `running` turn when a `reactiveSubagentWakeup` session that already settled to `idle`
+   * (for example after a backgrounded command, timer, workflow, or long silent pause) starts streaming a wakeup turn.
+   */
+  private beginReactiveWakeup(task: AcpTask, live: Live, kind: 'thought' | 'tool' | 'text'): Run {
+    const taskId = task.summary.id
+    this.holdIdle(live)
+    this.stray.delete(taskId)
+    const now = this.clock()
+    const seq = ++task.acp.turnSeq
+    let resolveDone!: () => void
+    const done = new Promise<void>(resolve => {
+      resolveDone = resolve
+    })
+    const run: Run = {
+      id: randomUUID(),
+      taskId,
+      seq,
+      prompt: '',
+      sent: true,
+      live,
+      acpSessionId: task.acp.acpSessionId,
+      cancelRequested: false,
+      clock: new RunClock(this.clock),
+      activity: { phase: kind === 'tool' ? 'tool' : 'model' },
+      lastEventAt: now,
+      lastOutputAt: now,
+      done,
+      resolveDone,
+      notes: [],
+      reactivePhase: true,
+      reactiveOnly: true,
+      reactiveBaselineMs: now,
+      wakeupWave: 1,
+      wakeupEventAt: now,
+      lastWakeupKind: kind,
+    }
+    task.summary.status = 'running'
+    task.summary.runId = run.id
+    delete task.summary.runOutcome
+    delete task.summary.runEnd
+    this.tools.set(taskId, { seq: run.seq, calls: new Map() })
+    this.runs.set(taskId, run)
+    this.touch(task)
+    this.mark(taskId)
+    this.notify(taskId)
+    void this.driveReactiveWakeup(run)
+    return run
+  }
+
+  private async driveReactiveWakeup(run: Run): Promise<void> {
+    let status: TaskStatus = 'idle'
+    const notes: string[] = []
+    try {
+      const currentTask = this.state.tasks[run.taskId]
+      const place = currentTask && this.antigravityPlace(currentTask)
+      status = await this.awaitReactiveSubagents(run, notes, place)
+    } catch (error) {
+      status = this.failure(run, error, notes)
+    } finally {
+      await run.imageChain
+      await this.toolsSettled(run, notes)
+      this.finishTurn(run, status, [...run.notes, ...notes])
+    }
   }
 
   private reactiveOutput(run: Run, kind: 'thought' | 'tool' | 'text'): void {
@@ -7985,10 +8082,12 @@ export class AgentRuntime implements Bridge {
     if (place) place.leaves = new Map()
     let allSettledSince: number | undefined
     const initialTask = this.state.tasks[run.taskId]
-    let baselineParentEntries =
-      place && initialTask?.acp.acpSessionId
-        ? ((await readAntigravityParentTurnState(place, initialTask.acp.acpSessionId))?.entryCount ?? 0)
-        : 0
+    let baselineParent: AntigravityParentTurnProgress | undefined =
+      run.reactiveOnly && run.live?.lastParentTurn
+        ? run.live.lastParentTurn
+        : place && initialTask?.acp.acpSessionId
+          ? await readAntigravityParentTurnProgress(place, initialTask.acp.acpSessionId)
+          : undefined
     try {
       for (;;) {
         if (this.closed || run.hostStopped) {
@@ -8002,17 +8101,19 @@ export class AgentRuntime implements Bridge {
         const live = run.live
         if (!live || this.lives.get(run.taskId) !== live || live.wire.stopping) {
           run.end = 'process-exited'
-          notes.push(`${this.runAccountName(run)} 在等待后台子 Agent 返回结果时退出了。`)
+          notes.push(`${this.runAccountName(run)} 在等待后台任务返回结果时退出了。`)
           return 'failed'
         }
         const currentTask = this.state.tasks[run.taskId]
         if (!currentTask) return 'idle'
         const unavailable = place && (await this.syncAntigravitySubagents(currentTask, live, run, place))
         const parentTurn =
-          place && currentTask.acp.acpSessionId ? await readAntigravityParentTurnState(place, currentTask.acp.acpSessionId) : undefined
+          place && currentTask.acp.acpSessionId ? await readAntigravityParentTurnProgress(place, currentTask.acp.acpSessionId) : undefined
         if (this.closed || run.cancelRequested || this.lives.get(run.taskId) !== live || live.wire.stopping) continue
 
         const active = this.activeAsyncChildren(currentTask, live)
+        const pendingBg = run.awaitingBackgroundTools
+        const hasPendingBg = Boolean(pendingBg && pendingBg.size > 0)
         const nextCount = active.length || undefined
         if (run.awaitingSubagents !== nextCount) {
           run.awaitingSubagents = nextCount
@@ -8020,9 +8121,27 @@ export class AgentRuntime implements Bridge {
             this.phase(run, 'tool', 'subagent')
           }
           this.notify(run.taskId)
+        } else if (hasPendingBg && !nextCount && run.wakeupEventAt === undefined && !this.openApprovals(run.taskId).length) {
+          const label = pendingBg!.values().next().value?.label
+          if (label && (run.activity.phase !== 'tool' || run.activity.toolName !== label)) {
+            this.phase(run, 'tool', label)
+            this.notify(run.taskId)
+          }
         }
 
-        const parentTranscriptBusy = Boolean(parentTurn && parentTurn.entryCount > baselineParentEntries && parentTurn.midTurn)
+        const parentTranscriptMoved =
+          parentTurn !== undefined
+          && (baselineParent === undefined
+            ? parentTurn.lastAtMs !== undefined
+              && run.reactiveBaselineMs !== undefined
+              && parentTurn.lastAtMs >= run.reactiveBaselineMs - 2_000
+            : parentTurn.entryCount > baselineParent.entryCount
+              || (parentTurn.entryCount === baselineParent.entryCount && parentTurn.tailKey !== baselineParent.tailKey)
+              || (run.reactiveOnly === true
+                && parentTurn.lastAtMs !== undefined
+                && run.reactiveBaselineMs !== undefined
+                && parentTurn.lastAtMs >= run.reactiveBaselineMs - 2_000))
+        const parentTranscriptBusy = Boolean(parentTurn?.midTurn && parentTranscriptMoved)
         const parentBusy = this.hasOpenInteraction(run) || this.hasRunningParentTool(run) || parentTranscriptBusy
         const now = this.clock()
 
@@ -8037,10 +8156,16 @@ export class AgentRuntime implements Bridge {
           if (parentBusy) run.wakeupEventAt = now
           else if (now - run.wakeupEventAt >= quietNeededMs) {
             if (run.segment) this.settleSegment(run, currentTask, 'completed')
+            const wave = run.wakeupWave ?? 1
+            if (pendingBg) {
+              for (const [id, entry] of pendingBg) {
+                if (entry.wave < wave) pendingBg.delete(id)
+              }
+            }
             let changed = false
             for (const child of active) {
               const row = this.childRow(currentTask, child)
-              if (!row?.subagent || (child.spawnWave ?? 0) >= (run.wakeupWave ?? 1)) continue
+              if (!row?.subagent || (child.spawnWave ?? 0) >= wave) continue
               if (row.subagent.observability === 'envelope') {
                 patchSubagent(
                   row,
@@ -8061,7 +8186,10 @@ export class AgentRuntime implements Bridge {
               this.mark(currentTask.summary.id)
             }
             const remaining = this.activeAsyncChildren(currentTask, live)
-            if (remaining.length === 0) {
+            const remainingBg = Boolean(pendingBg && pendingBg.size > 0)
+            if (remaining.length === 0 && !remainingBg) {
+              if (parentTurn) live.lastParentTurn = parentTurn
+              else if (baselineParent) live.lastParentTurn = baselineParent
               this.askQuota(live, true)
               if (this.terminatedReply(run)) {
                 notes.push(`${this.runAccountName(run)} 中止了这一轮，没有给出原因`)
@@ -8069,26 +8197,31 @@ export class AgentRuntime implements Bridge {
               }
               return 'idle'
             }
-            if (parentTurn) baselineParentEntries = parentTurn.entryCount
+            if (parentTurn) baselineParent = parentTurn
             run.wakeupEventAt = undefined
             delete run.lastWakeupKind
             delete run.wakeupTurnEnded
-            run.awaitingSubagents = remaining.length
-            this.phase(run, 'tool', 'subagent')
+            run.awaitingSubagents = remaining.length || undefined
+            const nextLabel = remaining.length ? 'subagent' : (pendingBg?.values().next().value?.label ?? 'subagent')
+            this.phase(run, 'tool', nextLabel)
             this.notify(run.taskId)
           }
-        } else if (active.length === 0 && !parentBusy) {
+        } else if (active.length === 0 && !hasPendingBg && !parentBusy) {
           allSettledSince ??= now
-          if (now - allSettledSince >= this.limits.subagentWakeupIdleMs * 3) return 'idle'
+          if (now - allSettledSince >= this.limits.subagentWakeupIdleMs * 3) {
+            if (parentTurn) live.lastParentTurn = parentTurn
+            else if (baselineParent) live.lastParentTurn = baselineParent
+            return 'idle'
+          }
         } else {
           allSettledSince = undefined
         }
 
-        // Without a local transcript only a wire event, a stop or an exit can advance a waiting child.
+        // Without a local transcript only a wire event, a stop or an exit can advance a waiting child or background tool.
         const waitMs =
           run.wakeupEventAt !== undefined
             ? Math.max(20, Math.min(250, Math.ceil(this.limits.subagentWakeupIdleMs / 3)))
-            : active.length && !place
+            : (active.length || hasPendingBg) && !place
               ? undefined
               : this.limits.subagentPollMs
         await new Promise<void>(resolve => {
@@ -8103,7 +8236,10 @@ export class AgentRuntime implements Bridge {
       }
     } finally {
       delete run.reactivePhase
+      delete run.reactiveOnly
+      delete run.reactiveBaselineMs
       delete run.awaitingSubagents
+      delete run.awaitingBackgroundTools
       delete run.wakeupEventAt
       delete run.wakeupWave
       delete run.lastWakeupKind
@@ -10792,7 +10928,7 @@ export class AgentRuntime implements Bridge {
       return
     }
     const candidate = this.runs.get(taskId)
-    const run = candidate?.sent && candidate.live === live ? candidate : undefined
+    let run = candidate?.sent && candidate.live === live ? candidate : undefined
     if (run) run.lastEventAt = this.clock()
     const call = run ? this.selection.profile?.callUsage?.(update) : undefined
     if (run && call && run.calls !== 'unknown') run.calls = addCallTokens(run.calls, call) ?? 'unknown'
@@ -10815,8 +10951,11 @@ export class AgentRuntime implements Bridge {
           this.notify(taskId)
         }
         if (parsed.data.content.type === 'image' && update.sessionUpdate === 'agent_message_chunk') {
-          if (!run || !this.options.saveAttachment) return
-          if (run.reactivePhase) this.reactiveOutput(run, 'text')
+          if (!this.options.saveAttachment) return
+          if (!run && this.canBeginReactiveWakeup(task, live)) run = this.beginReactiveWakeup(task, live, 'text')
+          else if (run?.reactivePhase) this.reactiveOutput(run, 'text')
+          if (!run) return
+          run.sensitiveOutput = true
           const data = parsed.data.content.data,
             mime = parsed.data.content.mimeType
           if (!data || !mime) {
@@ -10827,7 +10966,7 @@ export class AgentRuntime implements Bridge {
             id = randomUUID()
           const queued = this.queueImage(run, data, mime, ref => {
             if (!ref) {
-              run.notes.push('一张 Agent 图片未保存：图片类型、大小或附件存储不可用。')
+              run!.notes.push('一张 Agent 图片未保存：图片类型、大小或附件存储不可用。')
               return
             }
             if (this.state.tasks[taskId] !== task) return
@@ -10835,7 +10974,7 @@ export class AgentRuntime implements Bridge {
               id,
               role: 'assistant',
               text: '',
-              state: run.cancelRequested ? 'cancelled' : 'completed',
+              state: run!.cancelRequested ? 'cancelled' : 'completed',
               createdAt,
               attachments: [ref],
             })
@@ -10849,7 +10988,9 @@ export class AgentRuntime implements Bridge {
         const piece = blockText(parsed.data.content)
         if (!piece) return
         const kind = update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'reasoning'
-        if (run?.reactivePhase) this.reactiveOutput(run, kind === 'text' ? 'text' : 'thought')
+        const wakeupKind = kind === 'text' ? 'text' : 'thought'
+        if (!run && this.canBeginReactiveWakeup(task, live)) run = this.beginReactiveWakeup(task, live, wakeupKind)
+        else if (run?.reactivePhase) this.reactiveOutput(run, wakeupKind)
         const acpMessageId = parsed.data.messageId && parsed.data.messageId.length <= 200 ? parsed.data.messageId : undefined
         if (run) this.appendLive(run, task, kind, piece, acpMessageId)
         else this.appendStray(task, kind, piece, acpMessageId)
@@ -10857,8 +10998,17 @@ export class AgentRuntime implements Bridge {
       }
       case 'tool_call':
       case 'tool_call_update': {
-        if (run?.reactivePhase) this.reactiveOutput(run, 'tool')
         const parsed = toolFields.safeParse(update)
+        if (
+          !run
+          && parsed.success
+          && this.canBeginReactiveWakeup(task, live)
+          && (update.sessionUpdate === 'tool_call' || parsed.data.status === 'in_progress' || parsed.data.status === 'pending')
+        ) {
+          run = this.beginReactiveWakeup(task, live, 'tool')
+        } else if (run?.reactivePhase) {
+          this.reactiveOutput(run, 'tool')
+        }
         if (parsed.success && this.imageTool(update) && this.applyImageTool(task, run, parsed.data, update.sessionUpdate === 'tool_call'))
           return
         if (parsed.success)
@@ -10923,7 +11073,14 @@ export class AgentRuntime implements Bridge {
       case 'usage_update': {
         // A report about the session, not output: it does not move lastOutputAt.
         if (!task.acp.route) this.noteQuota(live, this.selection.profile?.quota?.update?.(update, this.clock()))
-        if (run?.reactivePhase && run.wakeupEventAt !== undefined && !this.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
+        // Only treat `usage_update` as end of a reactive wakeup turn after final assistant text (not after a tool call or thought).
+        if (
+          run?.reactivePhase
+          && run.wakeupEventAt !== undefined
+          && run.lastWakeupKind === 'text'
+          && !this.hasOpenInteraction(run)
+          && !this.hasRunningParentTool(run)
+        ) {
           run.wakeupTurnEnded = true
           run.wakeReactiveWait?.()
         }
@@ -10950,8 +11107,9 @@ export class AgentRuntime implements Bridge {
           at: this.now(),
         }
         // Idle/session-wide reports have no turn to attribute. A cost-only update carries no new window measurement.
-        if (used !== undefined && run?.userMessageId && ((!nativeClaude && !nativeCodex) || attributedTurn === run.userMessageId)) {
-          const prompt = task.messages.findLast(message => message.id === run.userMessageId)
+        const activeUserMessageId = run?.userMessageId
+        if (used !== undefined && activeUserMessageId && ((!nativeClaude && !nativeCodex) || attributedTurn === activeUserMessageId)) {
+          const prompt = task.messages.findLast(message => message.id === activeUserMessageId)
           if (prompt) {
             prompt.turn = {
               ...prompt.turn,
@@ -11439,6 +11597,19 @@ export class AgentRuntime implements Bridge {
     } else if (!state.coalescedSubagent || askedOnParent) {
       row = toolMessage(state)
       replaced = this.upsert(task, row)
+    }
+    if (
+      this.selection.profile?.reactiveSubagentWakeup
+      && run
+      && !state.blocked
+      && !subCall
+      && state.status === 'completed'
+      && isAntigravityBackgroundToolCall(mergedFields)
+    ) {
+      ;(run.awaitingBackgroundTools ??= new Map()).set(fields.toolCallId, {
+        wave: run.wakeupWave ?? 0,
+        label: toolLabel(state),
+      })
     }
     if ((task.acp.proposals || task.acp.workProposals) && (state.status === 'completed' || state.status === 'failed')) {
       this.collectProposals(task.summary.id)

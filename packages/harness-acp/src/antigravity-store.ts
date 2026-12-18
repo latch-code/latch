@@ -432,14 +432,22 @@ export interface AntigravityParentTurnState {
   midTurn: boolean
 }
 
+export interface AntigravityParentTurnProgress extends AntigravityParentTurnState {
+  /** Compact fingerprint of the latest recorded entry so in-place tail updates count as progress. */
+  tailKey: string
+  /** Timestamp of the latest recorded entry when present, used to recognize wakeups that wrote before baseline capture. */
+  lastAtMs?: number
+}
+
+const PARENT_MID_TURN_TYPES = new Set(['USER_INPUT', 'GENERIC', 'SYSTEM_MESSAGE', 'NOTIFICATION', 'TOOL_RESULT'])
+
 /**
- * Inspects a parent Antigravity conversation's `transcript.jsonl` to determine whether an unsolicited reactive-wakeup
- * continuation is currently mid-turn on disk (for example, while the model thinks silently before or between tool calls).
+ * Reads parent Antigravity `transcript.jsonl` progress, including a tail fingerprint and timestamp for wakeup detection.
  */
-export async function readAntigravityParentTurnState(
+export async function readAntigravityParentTurnProgress(
   place: AntigravityStorePlace,
   parentConversationId: string,
-): Promise<AntigravityParentTurnState | undefined> {
+): Promise<AntigravityParentTurnProgress | undefined> {
   if (!AGY_CONVERSATION_UUID.test(parentConversationId)) return undefined
   const normalizedParent = parentConversationId.toLowerCase()
   const appDataDir = resolveAntigravityAppDataDir(place.home, place.args)
@@ -462,19 +470,39 @@ export async function readAntigravityParentTurnState(
   }
   if (!entries) return undefined
   let midTurn = false
+  let tailKey = 'empty'
+  let lastAtMs: number | undefined
   for (const entry of entries) {
     const type = typeof entry.type === 'string' ? entry.type : ''
-    if (type === 'USER_INPUT' || type === 'GENERIC') {
+    const status = typeof entry.status === 'string' ? entry.status : ''
+    const stepIndex = typeof entry.step_index === 'number' && Number.isFinite(entry.step_index) ? entry.step_index : -1
+    const contentLen = typeof entry.content === 'string' ? entry.content.length : 0
+    const createdAt = safeIso(entry.created_at)
+    if (createdAt) lastAtMs = Date.parse(createdAt)
+    if (PARENT_MID_TURN_TYPES.has(type)) {
       midTurn = true
+      tailKey = `${type}:${status}:${stepIndex}:0:${contentLen}`
       continue
     }
     if (type === 'PLANNER_RESPONSE') {
       const hasCalls = Array.isArray(entry.tool_calls) && entry.tool_calls.some(isRecord)
-      const status = typeof entry.status === 'string' ? entry.status : ''
       midTurn = hasCalls || (status !== 'DONE' && status !== 'ERROR' && status !== 'FAILED')
+      tailKey = `${type}:${status}:${stepIndex}:${hasCalls ? 1 : 0}:${contentLen}`
     }
   }
-  return { entryCount: entries.length, midTurn }
+  return { entryCount: entries.length, midTurn, tailKey, ...(lastAtMs !== undefined ? { lastAtMs } : {}) }
+}
+
+/**
+ * Inspects a parent Antigravity conversation's `transcript.jsonl` to determine whether an unsolicited reactive-wakeup
+ * continuation is currently mid-turn on disk (for example, while the model thinks silently before or between tool calls).
+ */
+export async function readAntigravityParentTurnState(
+  place: AntigravityStorePlace,
+  parentConversationId: string,
+): Promise<AntigravityParentTurnState | undefined> {
+  const progress = await readAntigravityParentTurnProgress(place, parentConversationId)
+  return progress ? { entryCount: progress.entryCount, midTurn: progress.midTurn } : undefined
 }
 
 function workspaceModeOf(value: unknown): SubagentWorkspaceMode | undefined {

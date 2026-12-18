@@ -1114,9 +1114,9 @@ Latch 在 `initialize` 声明 `clientCapabilities.subagents: {}`（ACP 子 Agent
 - 一轮结束后 OpenCode 不再发子 Agent 的更新，所以后台子 Agent 之后是「未回报结果」。
 - 后来的一轮里用 `sessionID` 继续一个已有的子 Agent 时，经 `opencode acp` 不转发它的更新与权限请求：它要批准时这一轮一直显示运行中，只能停止。按 2.x 的源码确认，尚未在真实运行中核对。直连记住见过的子会话，照常转发（见「OpenCode 的服务接口」）。
 
-**Antigravity** 不发 `subagent_update`，后台子 Agent 经响应式唤醒续写（`reactiveSubagentWakeup`）。
+**Antigravity** 不发 `subagent_update`，后台子 Agent 与后台异步任务经响应式唤醒续写（`reactiveSubagentWakeup`）。
 
-- `invoke_subagent` 启动后台子会话后，父轮的首个 `session/prompt` 常先以 `end_turn` 返回并等待子会话完成后的自动唤醒续写。Latch 在仍有运行中或等批准的后台子 Agent 时保持这一轮为 `running`（`RunLive.awaitingSubagents` 记数量），不设总等待时限。结束信号和唤醒续写即使同批到达，文字、思考与调用也并入同一轮。工具运行和待答期间不按回复静默收尾。追问已完成的子会话时，旧日志里的完成状态不算这次追问的答复。如果始终没有回报，可以手动停止。取消或进程退出时未确认结算的子 Agent 记为 `unknown`。
+- `invoke_subagent`、`run_workflow`（异步转后台）、非守护进程且转入后台的 `run_command` 以及 `swarm`（`action: "add"`）启动后台工作后，父轮的首个 `session/prompt` 常先以 `end_turn` 返回并等待完成后的自动唤醒续写。Latch 在仍有运行中或等批准的后台子 Agent / 后台任务时保持这一轮为 `running`（`RunLive.awaitingSubagents` 记子 Agent 数量），不设总等待时限。结束信号和唤醒续写即使同批到达，文字、思考与调用也并入同一轮。工具运行、待答及父转录处于 `midTurn` 期间不按静默收尾，`usage_update` 仅在已输出助手正文后才视为唤醒轮次收尾。若某一轮已落为 `idle`（且未被取消）后，仍在运行的 ACP 进程又推来后台任务、定时或延迟唤醒的新思考、工具调用或正文，Latch 自动重新进入 `running` 轮次（保留上一用户轮次统计，允许用户随时停止），避免继续在「已完成」状态下后台执行。追问已完成的子会话时，旧日志里的完成状态不算这次追问的答复。如果始终没有回报，可以手动停止。取消或进程退出时未确认结算的子 Agent 记为 `unknown`。
 - 当 Host 启用 `cliStores` 且会话未走网关路由时，Latch 只读解析 `<home>/<geminiDir>/<appDataDir>/brain/<conversationId>/.system_generated/logs/transcript.jsonl`（`O_RDONLY | O_NOFOLLOW | O_NONBLOCK`，逐段核对目录属主且拒绝符号链接，单文件上限 16 MiB、2 万行，过滤内部 `update_steps` 与全部 `thinking`，所有文本与参数经 `redactKnownSecrets` 脱敏），补齐子 Agent 的工具步骤、文件编辑差异、嵌套子会话、tokens 用量与最终结论（`observability: 'streamed'`）；只轮询还在工作的成员，按文件身份、大小和修改时间复用未变化的叶子记录。日志超出读取范围时不用前缀判断终态，已读到步骤但失去日志的成员在父轮唤醒后标为未回报结果。未启用 `cliStores` 时通过事件等候唤醒，退回信封模式（`observability: 'envelope'`），如实标明未流式上报内部步骤。
 
 ## Agent 自己的请求

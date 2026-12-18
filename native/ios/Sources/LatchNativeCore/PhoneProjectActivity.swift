@@ -291,7 +291,7 @@ public enum PhoneProjectActivity {
     private static func row(_ task: NativeJSON, project: String, approvals: Set<String>) -> Row? {
         let workspace = task["workspaceId"].string ?? "default"
         guard workspace.utf8.elementsEqual(project.utf8), let id = task["id"].string, !id.isEmpty,
-              PhoneSpaces.of(task) == .code, task["personal"] == .null, !task["agentPrivate"].bool,
+              PhoneSpaces.of(task) == .code, !PhoneSpaces.isHiddenAuxiliary(task), task["personal"] == .null, !task["agentPrivate"].bool,
               task["origin"] == .null, task["automationId"] == .null,
               task["pluginCreation"] == .null, task["imported"] == .null else { return nil }
         let group: Group

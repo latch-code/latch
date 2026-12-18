@@ -225,6 +225,7 @@ function attentionOf(snapshot, { limit = ATTENTION_LIMIT, now = Date.now() } = {
   const reviewIds = new Set(
     rawTasks.filter(task => listed(task) && typeof task.id === 'string' && listed(task.reviewOf)).map(task => task.id),
   )
+  const roomIds = new Set(rawTasks.filter(task => listed(task) && typeof task.id === 'string' && listed(task.roomOf)).map(task => task.id))
   const tasks = rawTasks.filter(task => listed(task) && typeof task.id === 'string' && SESSION_ID.test(task.id) && !reviewIds.has(task.id))
   const approvals = (Array.isArray(snapshot?.approvals) ? snapshot.approvals : []).filter(
     approval =>
@@ -254,7 +255,7 @@ function attentionOf(snapshot, { limit = ATTENTION_LIMIT, now = Date.now() } = {
       waiting.set(task.id, { kind: 'approval', since: stamp(task.live?.lastEventAt) })
     else if ((task.status === 'running' || task.status === 'waiting-approval') && task.pendingQuestions > 0)
       waiting.set(task.id, { kind: 'question', since: stamp(task.live?.lastEventAt) })
-    else if (task.status === 'running' && stuck) waiting.set(task.id, { kind: 'stuck', since: asked })
+    else if (task.status === 'running' && stuck && !roomIds.has(task.id)) waiting.set(task.id, { kind: 'stuck', since: asked })
   }
   const items = [...waiting].map(([taskId, item]) => {
     const task = byId.get(taskId)
@@ -262,7 +263,9 @@ function attentionOf(snapshot, { limit = ATTENTION_LIMIT, now = Date.now() } = {
     return { taskId, title: attentionTitle(task?.title), kind: item.kind, since: new Date(since).toISOString() }
   })
   items.sort((a, b) => Date.parse(b.since) - Date.parse(a.since))
-  const running = tasks.filter(task => task.status === 'running' && !waiting.has(task.id) && !stopped.has(task.id)).length
+  const running = tasks.filter(
+    task => task.status === 'running' && !roomIds.has(task.id) && !waiting.has(task.id) && !stopped.has(task.id),
+  ).length
   return { count: items.length, items: items.slice(0, limit), running: Math.min(running, RUNNING_LIMIT) }
 }
 /** How many of another computer's sessions this Mac's unified list holds. */
@@ -284,7 +287,7 @@ function sessionsOf(snapshot, { limit = SESSION_LIMIT } = {}) {
   const items = []
   for (const task of Array.isArray(snapshot?.tasks) ? snapshot.tasks : []) {
     if (!listed(task) || typeof task.id !== 'string' || !SESSION_ID.test(task.id)) continue
-    if (task.archived === true || task.agent || task.generalChat === true || listed(task.reviewOf)) continue
+    if (task.archived === true || task.agent || task.generalChat === true || listed(task.reviewOf) || listed(task.roomOf)) continue
     const updated = stamp(task.updatedAt)
     if (updated === undefined) continue
     const status =
@@ -348,7 +351,7 @@ function dockBadgeCount(snapshot) {
   let extra = 0
   for (const task of Array.isArray(snapshot?.tasks) ? snapshot.tasks : []) {
     if (!task || typeof task !== 'object' || typeof task.id !== 'string' || !SESSION_ID.test(task.id)) continue
-    if (task.archived === true || Boolean(task.reviewOf) || seen.has(task.id)) continue
+    if (task.archived === true || Boolean(task.reviewOf) || Boolean(task.roomOf) || seen.has(task.id)) continue
     if (task.board?.group === 'attention' && (task.board.reason === 'failed' || task.board.reason === 'unknown')) {
       seen.add(task.id)
       extra += 1
@@ -494,22 +497,37 @@ function createNotifications(options) {
       )
     }
   }
-  const storeHandle = (sourceKey, eventId, handle, { sessionId, stateful }) => {
+  const storeHandle = (sourceKey, eventId, handle, { sessionId, stateful, category }) => {
     if (!handle || typeof handle.close !== 'function') return
     const key = `${sourceKey}\u0000${eventId}`
     activeHandles.get(key)?.handle.close()
-    activeHandles.set(key, { sessionId, stateful, handle })
+    activeHandles.set(key, { sessionId, stateful, category, handle })
     if (activeHandles.size > 256) {
       const first = activeHandles.keys().next().value
       if (first !== undefined) activeHandles.delete(first)
     }
   }
   const ACTIVE_TRACKED_READY = /^(?:rdy|prf|rwd):/u
-  const retractMissing = (sourceKey, keepIds) => {
+  const retractMissing = (sourceKey, keepIds, executingIds) => {
     const prefix = `${sourceKey}\u0000`
     for (const [key, entry] of activeHandles) {
       if (!key.startsWith(prefix)) continue
       const eventId = key.slice(prefix.length)
+      const staleForExecuting =
+        executingIds !== undefined
+        && entry.sessionId !== undefined
+        && executingIds.has(entry.sessionId)
+        && entry.category !== 'decision'
+        && !eventId.startsWith('aps:')
+      if (staleForExecuting) {
+        activeHandles.delete(key)
+        try {
+          entry.handle.close()
+        } catch {
+          /* Closing an already-dismissed OS notification is a no-op. */
+        }
+        continue
+      }
       if (!entry.stateful && !ACTIVE_TRACKED_READY.test(eventId) && !eventId.startsWith('end:')) continue
       if (!keepIds.has(eventId)) {
         activeHandles.delete(key)
@@ -577,7 +595,8 @@ function createNotifications(options) {
     }
     const handle = options.show(payload)
     if (meta.category === 'decision' || meta.category === 'problem') options.bounce?.()
-    if (eventId) storeHandle(source.key, eventId, handle, { sessionId: validSession, stateful: meta.stateful === true })
+    if (eventId)
+      storeHandle(source.key, eventId, handle, { sessionId: validSession, stateful: meta.stateful === true, category: meta.category })
   }
   const notifyLegacy = (source, task, kind, silenced, eventId) => {
     if (silenced(task, kind)) return
@@ -601,25 +620,16 @@ function createNotifications(options) {
   async function observeFeed(source, snapshot) {
     const feed = snapshot.notifications
     const activeIds = new Set(feed.activeIds.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 320))
-    retractMissing(source.key, activeIds)
-    const prevWatermark = watermarks.get(source.key)
-    if (prevWatermark === undefined || feed.sequence < prevWatermark) {
-      watermarks.set(source.key, feed.sequence)
-      return
+    const rawTasks = Array.isArray(snapshot?.tasks) ? snapshot.tasks : []
+    const reviewTaskIds = new Set()
+    const roomTaskIds = new Set()
+    const liveTaskIds = new Set()
+    for (const task of rawTasks) {
+      if (!task || typeof task !== 'object' || typeof task.id !== 'string') continue
+      if (task.reviewOf !== undefined && task.reviewOf !== null) reviewTaskIds.add(task.id)
+      if (task.roomOf !== undefined && task.roomOf !== null) roomTaskIds.add(task.id)
+      if (!task.archived && (task.status === 'running' || task.status === 'waiting-approval')) liveTaskIds.add(task.id)
     }
-    watermarks.set(source.key, Math.max(prevWatermark, feed.sequence))
-    const liveTaskIds = new Set(
-      (Array.isArray(snapshot?.tasks) ? snapshot.tasks : [])
-        .filter(
-          task =>
-            task
-            && typeof task === 'object'
-            && typeof task.id === 'string'
-            && !task.archived
-            && (task.status === 'running' || task.status === 'waiting-approval'),
-        )
-        .map(task => task.id),
-    )
     const openTeamLeads = new Set(
       (Array.isArray(snapshot?.teams) ? snapshot.teams : [])
         .filter(
@@ -631,6 +641,14 @@ function createNotifications(options) {
         )
         .map(team => team.leadSessionId),
     )
+    const executingIds = new Set([...liveTaskIds, ...openTeamLeads])
+    retractMissing(source.key, activeIds, executingIds)
+    const prevWatermark = watermarks.get(source.key)
+    if (prevWatermark === undefined || feed.sequence < prevWatermark) {
+      watermarks.set(source.key, feed.sequence)
+      return
+    }
+    watermarks.set(source.key, Math.max(prevWatermark, feed.sequence))
     const eligible = []
     for (const item of feed.items) {
       if (
@@ -643,15 +661,18 @@ function createNotifications(options) {
         || !FEED_CATEGORIES.has(item.category)
       )
         continue
+      if (typeof item.sessionId === 'string') {
+        if (reviewTaskIds.has(item.sessionId)) continue
+        if (roomTaskIds.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) continue
+      }
       const stateful = STATEFUL_FEED_KINDS.has(item.kind)
       const activeTracked = stateful || ACTIVE_TRACKED_READY.test(item.eventId)
       if (!item.active && activeTracked) continue
       if (
-        !activeTracked
-        && item.category !== 'decision'
+        item.category !== 'decision'
         && item.kind !== 'schedule-paused'
         && typeof item.sessionId === 'string'
-        && (liveTaskIds.has(item.sessionId) || openTeamLeads.has(item.sessionId))
+        && executingIds.has(item.sessionId)
       )
         continue
       await ensureOptIn(source.key)
@@ -731,6 +752,7 @@ function createNotifications(options) {
     retractMissing(source.key, keepLegacyIds)
     if (before) {
       for (const task of visibleTasks) {
+        if (task.roomOf) continue
         const earlier = before.tasks.get(task.id)
         if (!earlier || !['running', 'waiting-approval'].includes(earlier.status)) continue
         const outcome =

@@ -13,8 +13,11 @@ const {
   writePreferences,
   handleNotificationRequests,
   attentionOf,
+  sessionsOf,
+  dockBadgeCount,
   waitingCount,
 } = require('../src/notifications.cjs')
+const { summarizeForTray } = require('../src/tray.cjs')
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
@@ -608,6 +611,7 @@ describe('Host-authorized notifications', () => {
     // 500ms later (well inside 2s/10s!), user approves on iPhone and the turn finishes (`completed`).
     // The plan banner is retracted via `.close()`, and the completion banner still fires immediately.
     time += 500
+    snapshot.tasks = [{ id: 's1', title: 'Refactor router', status: 'idle' }]
     feed = {
       sequence: 2,
       activeIds: ['rdy:s1:r1'],
@@ -1254,5 +1258,141 @@ describe('what waits, from Host snapshots', () => {
     }
     await controller.poll()
     expect(closed).toEqual(['一个会话已完成。'])
+  })
+
+  it('suppresses roomOf non-decision notifications and stale active completions on executing sessions', async () => {
+    const shown: Array<{ title: unknown; body: unknown }> = []
+    const closed: string[] = []
+    const snapshot = {
+      tasks: [
+        {
+          id: 's-room-done',
+          title: '专业 Reviewer · 文档助手',
+          status: 'idle',
+          runOutcome: 'completed',
+          updatedAt: '2026-12-18T12:25:00.000Z',
+          roomOf: { roomId: 'room_1', agentId: 'agt_doc' },
+          board: { group: 'attention', reason: 'failed', settle: 'r1' },
+        },
+        {
+          id: 's-room-run',
+          title: '专业 Reviewer · Latch 推荐官',
+          status: 'running',
+          updatedAt: '2026-12-18T12:26:00.000Z',
+          roomOf: { roomId: 'room_1', agentId: 'agt_rec' },
+          live: { activity: 'working', unrecognized: { at: '2026-12-18T12:26:01.000Z' }, lastEventAt: '2026-12-18T12:26:00.000Z' },
+        },
+        {
+          id: 's-room-apr',
+          title: '专业 Reviewer · 文档助手',
+          status: 'waiting-approval',
+          updatedAt: '2026-12-18T12:27:00.000Z',
+          roomOf: { roomId: 'room_1', agentId: 'agt_doc' },
+        },
+        {
+          id: 's-live-exec',
+          title: 'Personal Agent 交互与 A2',
+          status: 'running',
+          updatedAt: '2026-12-18T12:27:00.000Z',
+        },
+      ],
+      approvals: [{ id: 'apr_room_1', sessionId: 's-room-apr', requestedAt: '2026-12-18T12:27:00.000Z' }],
+      teams: [],
+      notifications: { sequence: 0, activeIds: [] as string[], items: [] as Array<Record<string, unknown>> },
+    }
+    expect(attentionOf(snapshot)).toMatchObject({
+      count: 1,
+      running: 1,
+      items: [expect.objectContaining({ taskId: 's-room-apr', kind: 'approval' })],
+    })
+    expect(sessionsOf(snapshot).map((item: { taskId: string }) => item.taskId)).toEqual(['s-live-exec'])
+    expect(dockBadgeCount(snapshot)).toBe(1)
+    expect(summarizeForTray({ key: 'local' }, snapshot)).toMatchObject({
+      waitingCount: 1,
+      runningCount: 1,
+      problemCount: 0,
+    })
+
+    let feed = { sequence: 1, activeIds: [] as string[], items: [] as Array<Record<string, unknown>> }
+    const controller = createNotifications({
+      snapshot: async () => ({ ...snapshot, notifications: feed }),
+      focused: () => false,
+      supported: () => true,
+      show: (payload: Record<string, unknown>) => {
+        shown.push({ title: payload.title, body: payload.body })
+        return { close: () => closed.push(String(payload.body)) }
+      },
+      open: vi.fn(),
+    })
+    cleanup.push(() => controller.close())
+    await controller.set({ completion: true, failure: true, approval: true, title: true, sound: true })
+    await controller.poll()
+
+    // Even if a Host feed still carries active `rdy:` for an executing session or a room backing session, desktop suppresses them
+    // while allowing genuine room approvals through.
+    feed = {
+      sequence: 4,
+      activeIds: ['rdy:s-live-exec:r1', 'rdy:s-room-done:r1', 'apr:apr_room_1'],
+      items: [
+        {
+          seq: 2,
+          eventId: 'rdy:s-live-exec:r1',
+          category: 'ready',
+          kind: 'completed',
+          at: '2026-12-18T12:25:00.000Z',
+          active: true,
+          sessionId: 's-live-exec',
+          sessionTitle: 'Personal Agent 交互与 A2',
+        },
+        {
+          seq: 3,
+          eventId: 'rdy:s-room-done:r1',
+          category: 'ready',
+          kind: 'completed',
+          at: '2026-12-18T12:25:00.000Z',
+          active: true,
+          sessionId: 's-room-done',
+          sessionTitle: '专业 Reviewer · 文档助手',
+        },
+        {
+          seq: 4,
+          eventId: 'apr:apr_room_1',
+          category: 'decision',
+          kind: 'approval',
+          at: '2026-12-18T12:27:00.000Z',
+          active: true,
+          sessionId: 's-room-apr',
+          sessionTitle: '专业 Reviewer · 文档助手',
+          targetId: 'apr_room_1',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(shown).toEqual([{ title: '专业 Reviewer · 文档助手', body: '有一个请求等你处理。' }])
+
+    // An open completion banner is retracted immediately if the session flips back to running even before activeIds drops it.
+    snapshot.tasks = [{ id: 's-live-exec', title: 'Personal Agent 交互与 A2', status: 'idle', updatedAt: '2026-12-18T12:28:00.000Z' }]
+    snapshot.approvals = []
+    feed = {
+      sequence: 5,
+      activeIds: ['rdy:s-live-exec:r2'],
+      items: [
+        {
+          seq: 5,
+          eventId: 'rdy:s-live-exec:r2',
+          category: 'ready',
+          kind: 'completed',
+          at: '2026-12-18T12:28:00.000Z',
+          active: true,
+          sessionId: 's-live-exec',
+          sessionTitle: 'Personal Agent 交互与 A2',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(shown).toHaveLength(2)
+    snapshot.tasks = [{ id: 's-live-exec', title: 'Personal Agent 交互与 A2', status: 'running', updatedAt: '2026-12-18T12:29:00.000Z' }]
+    await controller.poll()
+    expect(closed).toContain('一个会话已完成。')
   })
 })

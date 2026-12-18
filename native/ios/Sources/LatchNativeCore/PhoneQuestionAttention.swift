@@ -178,7 +178,7 @@ public struct PhoneQuestionAttention: Equatable, Sendable {
         let explicitApprovalSessions = Set(snapshot["approvals"].array.compactMap { $0["sessionId"].string })
         let catalog = snapshot["catalog"]
         for task in tasks {
-            guard !task["archived"].bool, let id = task["id"].string, PhoneComputers.listable(id) else { continue }
+            guard !task["archived"].bool, task["reviewOf"] == .null, let id = task["id"].string, PhoneComputers.listable(id) else { continue }
             let cancelling = task["live"]["activity"].string == "cancelling"
             let count = task["pendingQuestions"].integer ?? 0
             if PhoneSessions.waitsOnYou(task), count > 0, seenQuestions.insert(id).inserted {
@@ -186,7 +186,7 @@ public struct PhoneQuestionAttention: Equatable, Sendable {
             } else if !cancelling, (task["status"].string == "waiting-approval" || explicitApprovalSessions.contains(id)),
                       seenApprovals.insert(id).inserted {
                 approvalList.append(id)
-            } else if !cancelling, task["status"].string == "running", task["teamOf"] == .null, seenRunning.insert(id).inserted {
+            } else if !cancelling, task["status"].string == "running", task["teamOf"] == .null, task["roomOf"] == .null, seenRunning.insert(id).inserted {
                 runningList.append(id)
                 detailList.append(Self.runningDetail(id: id, task: task, catalog: catalog, hostClockOffset: hostClockOffset, now: now))
             }
@@ -232,7 +232,7 @@ public struct PhoneQuestionAttention: Equatable, Sendable {
         })
         var completedCandidate: PhoneTerminalOutcome?
         for prev in previousRunning {
-            guard let task = byId[prev.session], !task["archived"].bool else { continue }
+            guard let task = byId[prev.session], !task["archived"].bool, !PhoneSpaces.isHiddenAuxiliary(task) else { continue }
             let status = task["status"].string ?? ""
             guard status != "running" && status != "waiting-approval" else { continue }
             let runOutcome = task["runOutcome"].string
@@ -444,6 +444,9 @@ public struct PhoneForegroundFeed: Sendable {
             guard banner.computer == currentComputer, banner.session != visibleSession, exec.taskIds.contains(banner.session) else {
                 return false
             }
+            if exec.roomIds.contains(banner.session) && (banner.kind == .completed || banner.kind == .failed || banner.feedKind == "stuck") {
+                return false
+            }
             if (banner.kind == .completed || banner.kind == .failed) && banner.feedKind != "schedule-paused" {
                 if exec.liveIds.contains(banner.session) || exec.openTeamLeads.contains(banner.session) {
                     return false
@@ -550,16 +553,19 @@ public struct PhoneForegroundFeed: Sendable {
 
     private struct ExecutionSets {
         let taskIds: Set<String>
+        let roomIds: Set<String>
         let liveIds: Set<String>
         let openTeamLeads: Set<String>
     }
 
     private static func executionSets(in snapshot: NativeJSON) -> ExecutionSets {
         var taskIds = Set<String>()
+        var roomIds = Set<String>()
         var liveIds = Set<String>()
-        for task in snapshot["tasks"].array where !task["archived"].bool {
+        for task in snapshot["tasks"].array where !task["archived"].bool && task["reviewOf"] == .null {
             guard let id = task["id"].string else { continue }
             taskIds.insert(id)
+            if task["roomOf"] != .null { roomIds.insert(id) }
             let status = task["status"].string ?? ""
             if status == "running" || status == "waiting-approval" {
                 liveIds.insert(id)
@@ -570,7 +576,7 @@ public struct PhoneForegroundFeed: Sendable {
             guard state == "running" || state == "returning" else { return nil }
             return team["leadSessionId"].string
         })
-        return ExecutionSets(taskIds: taskIds, liveIds: liveIds, openTeamLeads: openTeamLeads)
+        return ExecutionSets(taskIds: taskIds, roomIds: roomIds, liveIds: liveIds, openTeamLeads: openTeamLeads)
     }
 
     private static func banner(
@@ -587,6 +593,9 @@ public struct PhoneForegroundFeed: Sendable {
               session != visibleSession, exec.taskIds.contains(session),
               let rawKind = item["kind"].string,
               let mapped = Self.mapKind(rawKind, category: item["category"].string) else { return nil }
+        if exec.roomIds.contains(session) && (mapped == .completed || mapped == .failed || rawKind == "stuck") {
+            return nil
+        }
         let stateful = Self.isStatefulFeedKind(rawKind)
         let activeTracked = stateful || Self.isActiveTrackedReadyId(eventId)
         let active = activeIds?.contains(eventId) ?? item["active"].bool
@@ -775,7 +784,8 @@ public enum PhoneNotificationInbox {
                       let category = PhoneNotificationEntry.Category(rawValue: rawCat),
                       let kind = item["kind"].string else { continue }
                 let task = tasksById[sessionId]
-                if task?["archived"].bool == true { continue }
+                if task?["archived"].bool == true || (task != nil && task?["reviewOf"] != .null) { continue }
+                if task != nil && task?["roomOf"] != .null && (category != .decision || kind == "stuck") { continue }
                 let active = activeFeedIds?.contains(eventId) ?? item["active"].bool
                 let readyTracked = category != .ready || PhoneForegroundFeed.isActiveTrackedReadyId(eventId)
                 if task == nil && !active && readyTracked && kind != "schedule-paused" { continue }
@@ -831,7 +841,7 @@ public enum PhoneNotificationInbox {
         // 2. Hydrate live pending approvals not yet covered by feed.
         for approval in snapshot["approvals"].array {
             guard let id = approval["id"].string, let sessionId = approval["sessionId"].string,
-                  let task = tasksById[sessionId], !task["archived"].bool, task["live"]["activity"].string != "cancelling" else { continue }
+                  let task = tasksById[sessionId], !task["archived"].bool, task["reviewOf"] == .null, task["live"]["activity"].string != "cancelling" else { continue }
             let eventId = "apr:\(id)"
             if byId[eventId] != nil { continue }
             let isPlan = approval["plan"].bool || approval["tool"]["plan"].bool
@@ -860,7 +870,7 @@ public enum PhoneNotificationInbox {
 
         // 3. Hydrate live questions & unhandled failed/unknown sessions.
         for task in tasks {
-            guard !task["archived"].bool, task["teamOf"] == .null, let sessionId = task["id"].string, PhoneComputers.listable(sessionId) else { continue }
+            guard !task["archived"].bool, task["teamOf"] == .null, task["reviewOf"] == .null, let sessionId = task["id"].string, PhoneComputers.listable(sessionId) else { continue }
             let isPrivate = task["agentPrivate"].bool || task["personal"] != .null || PhoneAgentChat.owner(task) != nil
             let cleanTitle = task["title"].string.map(PhoneConversation.visible)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let title = cleanTitle.flatMap { $0.isEmpty ? nil : $0 }
@@ -876,6 +886,8 @@ public enum PhoneNotificationInbox {
                 )
                 continue
             }
+            // Chat-room backing sessions never hydrate stuck, failed, or unknown entries.
+            guard task["roomOf"] == .null else { continue }
             let status = task["status"].string ?? ""
             if status == "running", task["live"]["activity"].string != "cancelling",
                PhoneSessions.stuckOnRequest(task["live"]), !coveredSessionCategories.contains("\(sessionId)\u{0}decision") {
@@ -952,15 +964,16 @@ public enum PhoneNotificationInbox {
         var liveSig: [String] = []
         if case let .array(tasks) = snapshot["tasks"] {
             taskCount = tasks.count
-            for task in tasks where !task["archived"].bool {
+            for task in tasks where !task["archived"].bool && task["reviewOf"] == .null {
                 let id = task["id"].string ?? ""
                 let status = task["status"].string ?? ""
+                let q = Int(clamping: task["pendingQuestions"].integer ?? 0)
+                if q > 0 { waitingQuestions += q }
+                guard task["roomOf"] == .null else { continue }
                 if status == "running" || status == "waiting-approval" {
                     let stuck = status == "running" && PhoneSessions.stuckOnRequest(task["live"]) ? ":stk" : ""
                     liveSig.append("\(id):\(status)\(stuck)")
                 }
-                let q = Int(clamping: task["pendingQuestions"].integer ?? 0)
-                if q > 0 { waitingQuestions += q }
                 if task["board"]["group"].string == "attention" {
                     let reason = task["board"]["reason"].string
                     if reason == "failed" || reason == "unknown" { attentionProblems += 1 }
