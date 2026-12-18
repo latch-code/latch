@@ -346,7 +346,7 @@ export function AgentRoomDrawer({
                           data-hue={agentInfo?.avatar.hue ?? 'neutral'}
                           aria-pressed={item.sessionId === activeSid}
                           onClick={() => onSelectSession(item.sessionId)}>
-                          <AgentAvatar avatar={agentInfo?.avatar ?? 'unknown'} size={14} />
+                          <AgentAvatar avatar={agentInfo?.avatar ?? 'unknown'} size={16} bare />
                           <VisibleText text={item.agentName} />
                         </button>
                       )

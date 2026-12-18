@@ -653,13 +653,13 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
           token: `@${agent.name}`,
           name: agent.name,
           title: agent.description || agent.name,
-          media: <AgentAvatar avatar={agent.avatar} size={14} />,
+          media: <AgentAvatar avatar={agent.avatar} size={18} bare />,
         })),
         ...sessionRefs.map(ref => ({
           token: `@#${ref.title}`,
           name: ref.title,
           title: ref.title,
-          media: <Icon icon={Hash} size={12} />,
+          media: <Icon icon={Hash} size={14} />,
         })),
       ],
     }),
@@ -1254,7 +1254,7 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
                         data-hue={info.avatar.hue}
                         disabled={!canWrite}
                         onClick={() => insertStarterMention(info.name)}>
-                        <AgentAvatar avatar={info.avatar} size={16} />
+                        <AgentAvatar avatar={info.avatar} size={18} bare />
                         <span className="agent-room-starter-name">{info.name}</span>
                         {info.description && <span className="agent-room-starter-desc">{info.description}</span>}
                       </button>

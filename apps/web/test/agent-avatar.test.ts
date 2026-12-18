@@ -67,6 +67,13 @@ describe('the bracket face', () => {
     expect(render({ avatar: face(), size: 24 })).toContain('data-tier="blink"')
     expect(render({ avatar: face(), size: 16 })).toContain('data-tier="still"')
   })
+
+  it('crops a bare bracket face to its tight 24x24 bounds without a square plate', () => {
+    const markup = render({ avatar: face({ bracket: 'curly', eyes: 'dot', hue: 'pine' }), size: 18, bare: true })
+    expect(markup).toContain('viewBox="8 8.5 24 24"')
+    expect(markup).toContain('data-bare=""')
+    expect(markup).not.toContain('agent-avatar-plate')
+  })
 })
 
 /** A page for the scheduler with a hand-driven clock and visibility. */

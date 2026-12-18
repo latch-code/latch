@@ -86,6 +86,7 @@ export function AgentAvatar({
   state = 'idle',
   decorative = true,
   still = false,
+  bare = false,
   className,
 }: {
   avatar: Avatar | 'unknown'
@@ -95,6 +96,8 @@ export function AgentAvatar({
   decorative?: boolean
   /** Never moves: a choice among many, which should not all blink at once. */
   still?: boolean
+  /** Draw a bracket face cropped to its 24×24 bounds without a square plate (for tinted inline chips). */
+  bare?: boolean
   className?: string
 }) {
   const ref = useRef<SVGSVGElement>(null)
@@ -103,7 +106,8 @@ export function AgentAvatar({
   const picture = useAvatarImage(avatar !== 'unknown' && avatar.kind === 'image' ? avatar.image : undefined)
   const clip = useId()
   const tier = avatarTier(size)
-  const props = tier === 'full'
+  const croppedFace = bare && !picture
+  const props = tier === 'full' && !croppedFace
   const resting = state === 'resting'
   return (
     <svg
@@ -111,14 +115,15 @@ export function AgentAvatar({
       className={className ? `agent-avatar ${className}` : 'agent-avatar'}
       width={size}
       height={size}
-      viewBox="0 0 40 40"
+      viewBox={croppedFace ? '8 8.5 24 24' : '0 0 40 40'}
       data-hue={face.hue}
       data-state={state}
       data-tier={tier}
       data-picture={picture ? '' : undefined}
+      data-bare={bare ? '' : undefined}
       focusable="false"
       {...(decorative || avatar === 'unknown' ? { 'aria-hidden': true } : { role: 'img', 'aria-label': avatarName(avatar) })}>
-      <rect className="agent-avatar-plate" width="40" height="40" rx="13" />
+      {!croppedFace && <rect className="agent-avatar-plate" width="40" height="40" rx="13" />}
       {picture && (
         <>
           <clipPath id={clip}>

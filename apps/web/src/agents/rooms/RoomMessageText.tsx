@@ -23,7 +23,7 @@ function renderMentionSegments(
     if (seg.kind === 'file') {
       return (
         <span key={index} className="agent-room-mention-chip" data-kind="file" title={seg.ref.path}>
-          <Icon icon={FileText} size={12} />
+          <Icon icon={FileText} size={14} />
           <span className="agent-room-mention-label">
             <VisibleText text={seg.name} />
           </span>
@@ -33,7 +33,7 @@ function renderMentionSegments(
     if (seg.kind === 'session') {
       return (
         <span key={index} className="agent-room-mention-chip" data-kind="session" title={seg.raw}>
-          <Icon icon={Hash} size={12} />
+          <Icon icon={Hash} size={14} />
           <span className="agent-room-mention-label" aria-hidden="true">
             <VisibleText text={seg.label} />
           </span>
@@ -44,7 +44,7 @@ function renderMentionSegments(
     const hue = seg.agent.avatar.hue
     const content = (
       <>
-        <AgentAvatar avatar={seg.agent.avatar} size={14} />
+        <AgentAvatar avatar={seg.agent.avatar} size={18} bare />
         <span className="agent-room-mention-label" aria-hidden="true">
           <VisibleText text={seg.agent.name} />
         </span>
