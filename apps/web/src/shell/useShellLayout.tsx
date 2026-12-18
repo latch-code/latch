@@ -126,7 +126,9 @@ import { computerLabel } from '../core/securityCopy.ts'
 import { deviceAccess } from '../core/permissions.ts'
 import { hostIsOlder, oldHostWords } from '../core/build.ts'
 import { hostLine, useShellLifecycle } from '../core/shellLifecycle.ts'
-import { currentShell, shellBrowser, shellFolders } from '../core/shell.ts'
+import { currentShell, shellBrowser, shellComputers, shellFolders, useEmbeddedStage } from '../core/shell.ts'
+import { useComputers } from '../core/computers.ts'
+import { hostView } from '../core/permissions.ts'
 import { browserNotificationsFor } from '../core/browserNotifications.ts'
 import { useDrawer } from '../hooks/useDrawer.ts'
 import { useEndedSessionTabs } from '../panel/browser/useBrowserTabs.ts'
@@ -290,8 +292,54 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     && snapshot.tasks.some(task => task.id === itemVisit.target.sessionId)
       ? itemVisit
       : undefined
-  const viewport = useViewport()
+  const embeddedStage = useEmbeddedStage()
+  const rawViewport = useViewport()
+  // An embedded right-stage view inside a desktop main window keeps desktop chrome rather than dropping into phone/tablet rail.
+  const viewport = embeddedStage && (rawViewport === 'phone' || rawViewport === 'tablet') ? 'laptop' : rawViewport
   const phone = viewport === 'phone'
+  const desktopComputers = useComputers()
+  const localHostId = hostView(snapshot)?.hostId
+  const activeHostId = !currentShell()?.remote ? (desktopComputers?.activeHostId ?? localHostId) : localHostId
+  const remoteStageActive = Boolean(!currentShell()?.remote && localHostId && activeHostId && activeHostId !== localHostId)
+  const [activeRemoteSession, setActiveRemoteSession] = useState<{ hostId: string; taskId: string } | null>(null)
+  useEffect(() => {
+    if (!remoteStageActive) {
+      setActiveRemoteSession(null)
+      return
+    }
+    setActiveRemoteSession(previous => (previous && previous.hostId === activeHostId ? previous : null))
+  }, [activeHostId, remoteStageActive])
+  const returnToLocalStage = useStableCallback(() => {
+    setActiveRemoteSession(null)
+    if (remoteStageActive && localHostId) void shellComputers()?.switchTo?.(localHostId)
+  })
+  const switchToComputer = useStableCallback((targetHostId: string) => {
+    setActiveRemoteSession(null)
+    const api = shellComputers()
+    if (!api) return
+    void (api.switchTo ? api.switchTo(targetHostId) : api.open(targetHostId))
+  })
+  const openRemoteSession = useStableCallback((targetHostId: string, taskId: string, separateWindow = false) => {
+    const api = shellComputers()
+    if (!api) return
+    if (separateWindow || !api.switchTo) {
+      void api.open(targetHostId, taskId)
+      return
+    }
+    setActiveRemoteSession({ hostId: targetHostId, taskId })
+    void api.switchTo(targetHostId, taskId).then(result => {
+      if (!result.ok)
+        setActiveRemoteSession(previous => (previous?.hostId === targetHostId && previous.taskId === taskId ? null : previous))
+    })
+  })
+  const startOnComputer = useStableCallback((targetHostId: string) => {
+    const api = shellComputers()
+    if (!api) return
+    setActiveRemoteSession(null)
+    if (api.start) void api.start(targetHostId)
+    else if (api.switchTo) void api.switchTo(targetHostId)
+    else void api.open(targetHostId)
+  })
   const canBrowseMarketplace = marketplaceAvailable(snapshot, navigator)
   const marketAccess = deviceAccess(snapshot, currentShell())
   const canAddPlugins =
@@ -396,6 +444,16 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     },
     [hasStart, closeMarketplace],
   )
+  const prevRemoteStageActive = useRef(remoteStageActive)
+  useEffect(() => {
+    const entered = remoteStageActive && !prevRemoteStageActive.current
+    prevRemoteStageActive.current = remoteStageActive
+    if (!entered) return
+    closeSettings()
+    closeMarketplace()
+    leaveBoard()
+    if (routeRef.current.entry !== 'sessions') setRoute({ entry: 'sessions' })
+  }, [remoteStageActive, closeSettings, closeMarketplace, setRoute])
   const [appFocused, setAppFocused] = useState(
     () => typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus(),
   )
@@ -490,9 +548,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   // Rows that catch a cached conversation up to its first confirmed detail arrived while the reader was away.
   const conversationEpoch = harness.cachedDetail ? null : `${harness.resyncs}:${selectedId ?? ''}`
   const coarse = useCoarsePointer()
-  const drawerMode = usesDrawer(viewport)
-  // From 1024px the sidebar can be dragged wider or narrower, or shut.
-  const sidebarColumn = viewport === 'laptop' || viewport === 'desktop'
+  const drawerMode = !embeddedStage && usesDrawer(viewport)
+  // From 1024px the sidebar can be dragged wider or narrower, or shut. An embedded right stage hides its own sidebar.
+  const sidebarColumn = !embeddedStage && (viewport === 'laptop' || viewport === 'desktop')
   const windowWidth = useWindowWidth()
   const windowHeight = useWindowHeight()
   /** A drag in progress, and whether it is past the snap point; the width under the pointer goes straight to the page. */
@@ -920,9 +978,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }, [contextKey, fileAuthority])
   const storedSidebar = preferences.sidebar.width ?? SIDEBAR_DEFAULT
   const sidebarWidth = clampSidebar(storedSidebar, windowWidth)
-  const sidebarCollapsed = sidebarShut
+  const sidebarCollapsed = embeddedStage || sidebarShut
   // What stands left of the conversation: the open sidebar, or a tablet's rail.
-  const panelLeft = sidebarColumn && !sidebarCollapsed ? sidebarWidth : viewport === 'tablet' ? TABLET_RAIL : 0
+  const panelLeft = sidebarColumn && !sidebarCollapsed ? sidebarWidth : !embeddedStage && viewport === 'tablet' ? TABLET_RAIL : 0
   const homeInspector = hasStart && !phone && canBrowseDraftFiles
   const homeInspectorOpen = homeInspector && draftFilesOpen
   const showingChanges = panelSelected === 'changes'
@@ -1110,7 +1168,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     detail: current,
     available:
       snapshot.catalog?.features?.filePreview === true
-      && sidebarColumn
+      && (sidebarColumn || embeddedStage)
       && documentPlacement.kind !== 'page'
       && conversationVisible
       && !fileExpanded,
@@ -1124,6 +1182,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
    * position; an explicit action (a fork, a continuation) lets go of it and may replace the home's draft atomically.
    */
   const startNewDraft = (intent?: SessionSelectionIntent, afterSelect?: () => void) => {
+    returnToLocalStage()
     // A creator's private folder is only for authoring; the ordinary draft keeps the project the person picked.
     const project = session.inputId === null || summary?.pluginCreation ? undefined : projectFor(catalog, summary)
     const arrived = () => {
@@ -1200,12 +1259,14 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       }),
     [choose, closeSettings],
   )
-  const openSettings = (section?: SettingsSection, extra?: Pick<ShellRoute, 'providerId'>) => {
+  const openSettings = useStableCallback((section?: SettingsSection, extra?: Pick<ShellRoute, 'providerId'>) => {
+    returnToLocalStage()
     if (!marketplace) leaveBoard()
     setSettings(section ? { section, ...extra } : {})
-  }
+  })
   /** 会话 returns to the last open session. 设置 covers the current route without changing it. */
   const goEntry = (entry: ShellEntry) => {
+    returnToLocalStage()
     if (entry === 'marketplace') {
       openMarketplace()
       return
@@ -1235,6 +1296,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     },
   })
   const goSpace = (target: 'code' | 'agents') => {
+    returnToLocalStage()
     const refocus = keepSwitchFocus(document.activeElement)
     moveSpace(target)
     if (refocus) requestAnimationFrame(refocus)
@@ -1738,21 +1800,25 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   /** 全部聊天: every topic of 我的 Agent grouped by its Agent; `archived` opens it on the archived ones. */
   const openAgentTopics = (archived = false) => {
+    returnToLocalStage()
     drawer.setOpen(false)
     setAgentsFilter(archived ? 'archived' : 'all')
     setRoute({ entry: 'agents', topics: true })
   }
   /** 定时任务: every Agent's schedules grouped by its Agent. */
   const openAgentSchedules = () => {
+    returnToLocalStage()
     drawer.setOpen(false)
     setRoute({ entry: 'agents', schedules: true })
   }
   /** 应用, at a page or at the list. */
   const openApp = (target?: AppTarget) => {
+    returnToLocalStage()
     drawer.setOpen(false)
     setRoute({ entry: 'apps', ...(target ? { app: target } : {}) })
   }
   const openCreator = (seed = '') => {
+    returnToLocalStage()
     if (!session.creatorAvailable || session.creatorBlockedReason) return
     leaveBoard()
     drawer.setOpen(false)
@@ -1764,6 +1830,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     closeMarketplace()
   }
   const openMarketplace = () => {
+    returnToLocalStage()
     if (!canBrowseMarketplace) return
     if (!marketplace) {
       setMarketOrigin(null)
@@ -1774,6 +1841,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     closeSettings()
   }
   const openAddPlugin = () => {
+    returnToLocalStage()
     if (!canAddPlugins) return
     if (!marketplace) setMarketOrigin(canBrowseMarketplace ? 'settings' : 'settings-without-market')
     setMarketplaceSource('add')
@@ -2004,7 +2072,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     [openSettings],
   )
   const manageProviders = owner ? openProvidersSettings : undefined
-  const openProjectBrowser = useCallback(() => setProjectBrowserOpen(true), [])
+  const openProjectBrowser = useCallback(() => {
+    returnToLocalStage()
+    setProjectBrowserOpen(true)
+  }, [returnToLocalStage])
   const closeProjectBrowser = useCallback(() => setProjectBrowserOpen(false), [])
   /** A project or 不选项目 from the list: the person was on their way to sending, so the input takes the keys again. */
   const chooseProject = (workspaceId: string) => {
@@ -2087,6 +2158,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       }
     : undefined
   const pickAndStart = useStableCallback(() => {
+    returnToLocalStage()
     void pickProject?.(true)
   })
   const createProjectAndStart = pickProject ? pickAndStart : undefined
@@ -2520,6 +2592,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     event.preventDefault()
     if (ignoresRepeat(action, event.repeat)) return
     if (action === 'view') {
+      returnToLocalStage()
       toggleWorkView()
       return
     }
@@ -2528,6 +2601,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       if (board) askBoardNew()
       else if (space === 'agents') delegate()
       else if (routeRef.current.entry === 'sessions' && routeRef.current.start) {
+        returnToLocalStage()
         drawer.setOpen(false)
         if (!homeComposerRef.current?.element.closest('.composer')?.querySelector(':popover-open:not([role="tooltip"])'))
           focusNextFrame(homeComposerRef)
@@ -3296,6 +3370,15 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setTitleSlot,
     appShell,
     titlebar,
+    embeddedStage,
+    desktopComputers,
+    activeHostId,
+    remoteStageActive,
+    activeRemoteSession,
+    returnToLocalStage,
+    switchToComputer,
+    openRemoteSession,
+    startOnComputer,
     sidebarColumn,
     sidebarToggle,
     resetInspector,

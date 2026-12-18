@@ -691,7 +691,7 @@ export function SettingsPage({
                         />
                       )}
                       {panel === 'data' && <DataSettings />}
-                      {panel === 'computers' && <ComputersSettings />}
+                      {panel === 'computers' && <ComputersSettings onSwitched={onClose} />}
                       {panel === 'about' && (
                         <AboutSettings
                           snapshot={snapshot}

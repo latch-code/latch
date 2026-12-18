@@ -4,7 +4,7 @@ import type { ComputerSummary } from '@latch-code/protocol'
 import { computerState, startComputers, useComputers } from '../core/computers.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { computerLabel, describeFailure } from '../core/securityCopy.ts'
-import { shellComputers } from '../core/shell.ts'
+import { currentShell, shellComputers } from '../core/shell.ts'
 
 const COPY = defineCopy(
   {
@@ -75,8 +75,9 @@ export function StartComputer({
   const api = shellComputers()
   const [failed, setFailed] = useState('')
   const [draftKept, setDraftKept] = useState(false)
+  const [switching, setSwitching] = useState(false)
   const canAdd = Boolean(api?.add && onAddComputer)
-  const computers = startComputers(view, canAdd)
+  const computers = startComputers(view, canAdd, currentShell()?.remote ? hostId : undefined)
   if (!api?.start || !hostId || computers.length === 0) return null
   const fail = (code: string) => {
     setFailed(code || 'computer-switch-failed')
@@ -90,7 +91,7 @@ export function StartComputer({
         align="start"
         leading={LaptopGlyph}
         value={hostId}
-        disabled={disabled}
+        disabled={disabled || switching}
         valueText={computers.find(computer => computer.hostId === hostId)?.local ? computerLabel(true) : undefined}
         options={computers.map(startComputerOption)}
         footer={
@@ -106,21 +107,26 @@ export function StartComputer({
           setDraftKept(false)
         }}
         onValueChange={next => {
-          if (next === hostId) return
+          if (next === hostId || switching) return
           setFailed('')
           setDraftKept(false)
+          setSwitching(true)
           const { carried, kept } = carriedStartDraft(draftText)
           const request = carried !== undefined ? api.start?.(next, carried) : api.start?.(next)
-          void request?.then(
-            result => {
-              if (!result.ok) fail(result.error)
-              else if (carried !== undefined) onTransferredDraft?.()
-              else if (kept) setDraftKept(true)
-            },
-            () => {
-              fail('computer-switch-failed')
-            },
-          )
+          void request
+            ?.then(
+              result => {
+                if (!result.ok) fail(result.error)
+                else if (carried !== undefined) onTransferredDraft?.()
+                else if (kept) setDraftKept(true)
+              },
+              () => {
+                fail('computer-switch-failed')
+              },
+            )
+            .finally(() => {
+              setSwitching(false)
+            })
         }}
       />
       {draftKept && !failed && (

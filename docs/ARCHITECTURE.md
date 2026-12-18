@@ -1105,9 +1105,9 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 
 **听写。** 这台 Mac 的主窗口用系统默认麦克风。前台本机顶层页面经一次真实手势启动随应用构建的 `latch-dictation`。Mac 上存在匹配语言资源时，支持 SpeechTranscriber 的构建在 macOS 26 及以上使用该引擎；其余情况要求系统识别器支持本机识别。主进程把识别事件返回发起它的页面，窗口隐藏、页面销毁或切到另一台电脑会结束这次听写。扩展页面与其他电脑的页面不能打开本机麦克风。iOS 直接在设备上识别；网页版只使用浏览器能保证离线的识别接口。三者都通过原输入框发送用户确认过的文字，Host 无音频接口。
 
-**在主窗口切换电脑。** 状态菜单的电脑行调用 `computers.switchTo(hostId)`。主进程在同一个主窗口里显示目标电脑自己的页面，保留离开的页面供切回。首次打开目标失败时保留原页面，菜单显示失败原因。切换只传目标电脑的 ID；每台电脑的当前会话和草稿各自保留。单独打开的窗口也可用这个菜单在主窗口切换。浏览器只连当前来源。
+**在主窗口切换电脑。** 状态菜单的电脑行、侧栏多电脑列表/待处理项、新会话页的电脑选择器以及「设置 › 电脑」的「切换」都调用 `computers.switchTo(hostId, taskId?)` 或 `start(hostId, draftText?)`，在同一个主窗口里切换目标电脑而不新建独立窗口。桌面宽屏且侧栏展开的 Code 布局下，主进程把本机页面保留为左侧栏与底部状态栏，仅把目标电脑自己隔离分区（`persist:latch-host-<hostId>`）的 `WebContentsView` 嵌入右侧主工作区（`--latch-embedded-stage`）；远程页上报就绪（`latch:computers:stage-ready`）且本机上报右侧舞台边距（`latch:computers:stage-insets`）后生效，窄屏、侧栏收起或未声明嵌入式舞台支持的旧版远程 Host 自动回落为整窗显示。本机浮层或弹窗覆盖右侧舞台时，主进程收到 `latch:computers:stage-occluded` 后暂时卸下远程 `WebContentsView` 并由本机显示中性占位，不截屏、不把远程像素交给本机页面。需要单独窗口时，可通过 ⌘+点按、右键菜单、嵌入标题栏的「在单独窗口打开」或「设置 › 电脑」的「新窗口」显式调用 `computers.open`。首次打开目标失败时保留原页面，菜单显示失败原因。每台电脑的当前会话和草稿各自保留；`activeHostId` 只发给本机主窗口，远程页面拿不到。浏览器只连当前来源。
 
-保留的页面可以继续接收各自 Host 的事件。`isWorkspaceActive` 与 `subscribeWorkspaceActive` 只向各自页面报告它是否被选中，用于防止隐藏的对话被标成「打开过」。
+保留的页面可以继续接收各自 Host 的事件。`isWorkspaceActive` 与 `subscribeWorkspaceActive` 只向各自页面报告它是否占据工作台主舞台，本机右侧被远程视图覆盖时本机页为 false，用于防止被覆盖的本机失败对话被误标成「打开过」。
 
 **恢复工作台页面。** 渲染进程退出或顶层工作台文档加载失败时，主进程在原窗口、原分区向该电脑的 `/link/` 发起 GET。每分钟最多自动尝试一次。再次失败时，原生对话框可「重新载入」或「回到起始页」，菜单也可重新载入。「回到起始页」只清当前设备在该视图的会话选择并打开 Code 起始页，原来的回执和已经保存的文字草稿都可读回。未选中的其他电脑视图出错后回收，下次切到它时重新打开。Host 上的工作继续执行，未确认的提交沿用页面原有的回执核对规则。
 
@@ -1137,8 +1137,8 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 
 本机设置里的 `latchShell.harnessAccounts.chooseConfigDirectory()` 由前台主窗口顶层页在用户操作时调用。主进程核对本机管理权限，用系统窗口选择一个账号配置目录，将选中的路径返回给原页面填表。绑定账号另走 Host 已有的本机确认流程。选择目录不会创建项目或授予项目访问权。
 
-- 远程页面的 `latchShell` 只有 `{ kind: 'electron', remote: true, devMode, platform, computers, spaces, settings, about?, lights? }`。`computers` 提供只读列表、当前页选中状态、切换、显式打开或开始及相应订阅。已登记工作台的顶层页可通过 `about.setAppearance` 上报本窗口的浅深色和四个不透明颜色。主进程只将它们用于该窗口打开的「关于 Latch」。那台 Host 判定 `access.local` 为 false。
-- 这台 Mac 的页面另有 `add`、`cancelAdd`、`remove`、`trustCertificate`。`switchTo`、`open`、`start`、`add`、`remove` 与 `trustCertificate` 只接受该页面一秒内的真实点按或按键；同一台电脑同时多次 `open` 只开一个窗口。
+- 远程页面的 `latchShell` 只有 `{ kind: 'electron', remote: true, devMode, platform, computers, spaces, settings, about?, lights? }`。`computers` 提供只读列表（不含 `activeHostId`、等待项与会话列表）、当前页选中状态、切换、显式打开或开始及相应订阅；仅嵌入主窗口右侧舞台的远程 `WebContentsView` 另有 `embeddedStage`、`reportStageReady`、`getStageMode` 与 `subscribeStageMode`。已登记工作台的顶层页可通过 `about.setAppearance` 上报本窗口的浅深色和四个不透明颜色。主进程只将它们用于该窗口打开的「关于 Latch」。那台 Host 判定 `access.local` 为 false。
+- 这台 Mac 的页面另有 `setStageInsets`、`setStageOccluded`、`add`、`cancelAdd`、`remove`、`trustCertificate`，且只有本机页能在 `switchTo` / `open` 中传 `taskId`（仅接受主进程最近一次在该电脑看到的会话）。`switchTo`、`open`、`start`、`add`、`remove` 与 `trustCertificate` 只接受该页面一秒内的真实点按或按键；同一台电脑同时多次 `open` 只开一个窗口。
 - 电脑列表向页面提供电脑名、状态、上次在线、版本与 Host 宣布的停止原因；待办可显示本人明确委托的远端回执。
 
 **状态。** `online`、`connecting`、`offline`、`stopping` / `sleeping`（来自 `host-state`，到 `retryAfter` 前不算离线）、`revoked`（那台 Host 撤销或凭据过期，本地凭据随即删除）、`wrong-host`、`cert-error`、`cert-changed`、`outdated`（`health` 没有 hostId，不发凭据）。有 Latch 窗口在前台时主进程每 15 秒、没有时每 60 秒看一次在线的电脑；离线时从 15 秒退避到 5 分钟，`revoked` 不再看。
@@ -1150,15 +1150,15 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 - 看起来相同的电脑名（按 NFKC、去掉不可见字符并忽略大小写比较）都加 hostId 前 4 位；拉丁字母与有拉丁形近字的文字混写的名字总是加。
 - 代价（接受并记录）：这台 Mac 页面里运行的代码能读到其他电脑等你处理的标题，所以这里只给标题与种类，不给消息、路径或审批参数；项目名只随下面「一个会话列表」的行给出。插件页面在隔离框里，拿不到 `latchShell`。
 
-**一个会话列表。** 这台 Mac 窗口的 Code 侧栏在自己的项目之后，按电脑再按项目列出其他电脑的会话；点按一行，经 `open(hostId, taskId)` 在那台电脑自己的窗口里打开。
+**一个会话列表。** 这台 Mac 窗口的 Code 侧栏在有其他已配对电脑时展示本机设备条与全部已配对电脑（含当前 0 会话的在线电脑），各组显示实时连接状态点、状态词、活动标记与快捷「+ 新会话」，按电脑再按项目列出其他电脑的会话；点按会话行或电脑经 `switchTo(hostId, taskId?)` 在主窗口右侧舞台就地切换并保留左侧多设备列表，⌘+点按或右键菜单经 `open(hostId, taskId)` 在单独窗口打开。
 
 - 行由主进程从每台电脑经它自己的连接读到的已认证快照算出（`notifications.cjs` 的 `sessionsOf`）：未归档、不属于我的 Agent 的会话，每台最多最新 60 条，只留 `{ taskId, title, status: 'waiting' | 'running' | 'failed' | 'idle', updatedAt, project?: { id, name } }`；不留消息、文件夹、路径、参数或模型。只在内存，那台电脑撤销本设备时清除。
 - 列表在页面里拼起来：每台电脑的行只来自它自己的快照，一台电脑的任何内容都不发给另一台 Host，Host 上也不合并任何东西。其他电脑的行不进这台 Mac 的会话状态（不选中、不读详情、不进菜单与未读），点按只经主进程。
-- 行只进这台 Mac 的窗口（`ComputerSummary.sessions`），其他电脑的窗口拿不到（主进程不发，preload 也删掉）；preload 逐字段核对，一条不合格只丢那台电脑的行。`open` 只接受主进程最近一次在那台电脑上看到的会话。
+- 行只进这台 Mac 的窗口（`ComputerSummary.sessions`），其他电脑的窗口拿不到（主进程不发，preload 也删掉）；preload 逐字段核对，一条不合格只丢那台电脑的行。`switchTo` 与 `open` 的 `taskId` 只接受主进程最近一次在那台电脑上看到的会话。
 - 不在线的电脑保留上次读到的行，整组变灰、不显示状态词，标「不是实时」，组头写它的状态（例如「离线 · 上次在线 10:42」）。
 - 代价与等你处理相同：这台 Mac 页面里运行的代码能读到其他电脑的会话标题与项目名。
 
-**在哪台电脑上开始。** 这台 Mac 的桌面开始页在项目前常驻「电脑」选择（列表底部带「添加电脑…」，打开「设置 › 电脑」）；其他电脑自己的窗口在多于一台在线时显示该选择，不在线的电脑列出但不可选。选另一台经 `start(hostId, draftText?)`：主进程在核对来源页面与真实点按手势后把那台电脑的窗口带到前面，并让它显示自己的开始页（`latch:computers:start-here`，页面订阅前到达的留到第一次订阅）。
+**在哪台电脑上开始。** 这台 Mac 的桌面开始页在项目前常驻「电脑」选择（列表底部带「添加电脑…」，打开「设置 › 电脑」）；其他电脑自己的页面在多于一台在线时仅列本机与当前这台电脑，不在线的电脑列出但不可选。选另一台经 `start(hostId, draftText?)`：主进程在核对来源页面与真实点按手势后在主窗口就地切到目标电脑的开始页（`latch:computers:start-here`，页面订阅前到达的留到第一次订阅），不新建窗口。
 
 - 那台电脑的项目、Harness 与模型都由它自己的页面向它自己的 Host 读取；已输入的纯文字草稿（上限 64,000 字）随切换带入目标电脑开始页草稿（目标页已有草稿时追加合并、不覆盖），发送前不发往任何 Host。超过上限的草稿不截断也不带走：照常切换，草稿完整留在原窗口，电脑选择器旁写「草稿留在这里」。草稿附件保存在当前 Host 上，不随切换带走。
 - 浏览器页面始终只连一台电脑（同源），手机端不变。

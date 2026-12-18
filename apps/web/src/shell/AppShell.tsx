@@ -21,6 +21,7 @@ import {
   Backdrop,
   Button,
   IconButton,
+  LaptopGlyph,
   LiveChanges,
   LayerHistory,
   Modal,
@@ -73,6 +74,38 @@ import { backdropLevel } from '../preferences.ts'
 import type { AppSnapshot } from '@latch-code/protocol'
 import type { useHarness } from '../core/useHarness.ts'
 import { canEditPluginPackages } from '../settings/pluginAssets.ts'
+import { shellComputers } from '../core/shell.ts'
+import { computerState } from '../core/computers.ts'
+
+const OVERLAY_SELECTOR = 'dialog, [popover]:not(.ui-tooltip), [role="menu"], [role="listbox"]'
+
+function isOverlayNode(node: Node): boolean {
+  return node instanceof Element && (node.matches(OVERLAY_SELECTOR) || node.querySelector(OVERLAY_SELECTOR) !== null)
+}
+
+type StageInsets = { left: number; top: number; right: number; bottom: number }
+
+function sameInsets(a: StageInsets | null, b: StageInsets | null): boolean {
+  return a === b || (a !== null && b !== null && a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom)
+}
+
+/** Whether an open local dialog, popover or menu intersects the embedded right stage. */
+function overlayCoversStage(left: number, bottom: number): boolean {
+  const stageBottom = Math.max(0, window.innerHeight - bottom)
+  for (const element of document.querySelectorAll<HTMLElement>(
+    'dialog[open], [popover]:popover-open:not(.ui-tooltip), [role="menu"], [role="listbox"]',
+  )) {
+    // A menu or listbox inside a closed popover or dialog is only finishing an allow-discrete exit fade, not covering the stage.
+    const hostPopover = element.closest('[popover]')
+    if (hostPopover && !hostPopover.matches(':popover-open')) continue
+    const hostDialog = element.closest('dialog')
+    if (hostDialog && !hostDialog.hasAttribute('open')) continue
+    const rect = element.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) continue
+    if (rect.right > left && rect.left < window.innerWidth && rect.top < stageBottom && rect.bottom > 0) return true
+  }
+  return false
+}
 
 const PluginMarketplace = deferredComponent<Parameters<typeof MarketplaceView>[0]>(
   () => import('../plugin-marketplace/PluginMarketplace.tsx').then(module => ({ default: module.PluginMarketplace })),
@@ -217,7 +250,123 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const homeShell = { ...shell, ...shell.homeComposerState }
   const panes = workbenchPanes(shell)
   const counts = useMemo(() => boardCounts(listed.tasks, listed.items), [listed.tasks, listed.items])
-  const hasConnectionStrip = !phone && route.entry === 'sessions'
+  const hasConnectionStrip = !phone && route.entry === 'sessions' && !shell.embeddedStage
+  const canEmbedStage =
+    !shell.embeddedStage && sidebarColumn && !sidebarCollapsed && route.entry === 'sessions' && !board && !shell.marketplace && !settings
+  const [stageInsets, setStageInsets] = useState<StageInsets | null>(null)
+  const [stageOccluded, setStageOccluded] = useState(false)
+  const sentStageInsets = useRef<StageInsets | null | undefined>(undefined)
+  const sentStageOccluded = useRef<boolean | undefined>(undefined)
+  const sendStageInsets = useCallback((next: StageInsets | null) => {
+    if (sentStageInsets.current !== undefined && sameInsets(sentStageInsets.current, next)) return
+    sentStageInsets.current = next
+    shellComputers()?.setStageInsets?.(next)
+  }, [])
+  const sendStageOccluded = useCallback((covered: boolean) => {
+    if (sentStageOccluded.current === covered) return
+    sentStageOccluded.current = covered
+    shellComputers()?.setStageOccluded?.(covered)
+  }, [])
+  useLayoutEffect(() => {
+    const computers = shellComputers()
+    if (!computers?.setStageInsets) return undefined
+    if (!canEmbedStage) {
+      setStageInsets(null)
+      sendStageInsets(null)
+      return undefined
+    }
+    const read = () => {
+      const aside = navigation.current
+      const strip = appShell.current?.querySelector<HTMLElement>(':scope > .workbench-connection')
+      const left = Math.round(aside ? aside.getBoundingClientRect().right : sidebarWidth)
+      const bottom = hasConnectionStrip ? Math.round(strip ? strip.offsetHeight : 26) : 0
+      const next = left > 0 ? { left, top: 0, right: 0, bottom } : null
+      setStageInsets(previous => (sameInsets(previous, next) ? previous : next))
+      sendStageInsets(next)
+    }
+    read()
+    const observer = new ResizeObserver(read)
+    if (navigation.current) observer.observe(navigation.current)
+    if (appShell.current) observer.observe(appShell.current)
+    window.addEventListener('resize', read)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', read)
+    }
+  }, [canEmbedStage, sidebarWidth, hasConnectionStrip, navigation, appShell, sendStageInsets])
+  useEffect(() => {
+    const computers = shellComputers()
+    if (!computers?.setStageOccluded) return undefined
+    if (!shell.remoteStageActive || !stageInsets) {
+      setStageOccluded(false)
+      sendStageOccluded(false)
+      return undefined
+    }
+    let frame = 0
+    const check = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const covered = overlayCoversStage(stageInsets.left, stageInsets.bottom)
+        setStageOccluded(covered)
+        sendStageOccluded(covered)
+      })
+    }
+    const onMutation = (records: MutationRecord[]) => {
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          check()
+          return
+        }
+        for (const node of record.addedNodes) {
+          if (isOverlayNode(node)) {
+            check()
+            return
+          }
+        }
+        for (const node of record.removedNodes) {
+          if (isOverlayNode(node)) {
+            check()
+            return
+          }
+        }
+      }
+    }
+    const onToggle = (event: Event) => {
+      if (event.target instanceof Element && event.target.classList.contains('ui-tooltip')) return
+      check()
+    }
+    const observer = new MutationObserver(onMutation)
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['open'],
+    })
+    document.addEventListener('toggle', onToggle, true)
+    window.addEventListener('resize', check)
+    check()
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+      document.removeEventListener('toggle', onToggle, true)
+      window.removeEventListener('resize', check)
+      setStageOccluded(false)
+      sendStageOccluded(false)
+    }
+  }, [shell.remoteStageActive, stageInsets, sendStageOccluded])
+  useEffect(
+    () => () => {
+      sendStageOccluded(false)
+      sendStageInsets(null)
+    },
+    [sendStageOccluded, sendStageInsets],
+  )
+  const openComputerSettings = useCallback(() => {
+    openSettings('computers')
+  }, [openSettings])
+  const activeRemoteComputer = shell.remoteStageActive
+    ? shell.desktopComputers?.computers.find(computer => computer.hostId === shell.activeHostId)
+    : undefined
   useLayoutEffect(() => {
     if (!pendingStartId || settings || document.activeElement !== document.body) return
     if (phone) {
@@ -364,6 +513,8 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
               data-view={board ? 'board' : 'chat'}
               data-start={start ? '' : undefined}
               data-connection-strip={hasConnectionStrip ? '' : undefined}
+              data-embedded-stage={shell.embeddedStage ? '' : undefined}
+              data-remote-stage={shell.remoteStageActive ? '' : undefined}
               data-folding={folding ? '' : undefined}
               data-sidebar={sidebarColumn ? (sidebarCollapsed ? 'collapsed' : 'open') : undefined}
               data-inspector={columnOpen && !shell.marketplace ? (placement?.kind === 'sheet' ? 'sheet' : 'open') : undefined}
@@ -379,15 +530,17 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                 '--workbench-pane-count': Number(panes.left) + Number(panes.terminal) + Number(panes.right),
               }}>
               {!phone && <TitleBar shell={shell} draftSummary={draftSummary} boardWaiting={counts.attention} />}
-              {viewport === 'tablet' && <TabletRail shell={shell} boardWaiting={counts.attention} />}
-              <Scrim
-                open={drawerMode && drawer.open}
-                label={SHELL_COPY.closeSessions}
-                className="drawer-backdrop"
-                onDismiss={() => {
-                  drawer.setOpen(false)
-                }}
-              />
+              {viewport === 'tablet' && !shell.embeddedStage && <TabletRail shell={shell} boardWaiting={counts.attention} />}
+              {!shell.embeddedStage && (
+                <Scrim
+                  open={drawerMode && drawer.open}
+                  label={SHELL_COPY.closeSessions}
+                  className="drawer-backdrop"
+                  onDismiss={() => {
+                    drawer.setOpen(false)
+                  }}
+                />
+              )}
               {phone ? (
                 <section
                   id="session-navigation"
@@ -438,7 +591,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     onReview={phoneReview.open}
                   />
                 </section>
-              ) : (
+              ) : !shell.embeddedStage ? (
                 <aside
                   ref={navigation}
                   id="session-navigation"
@@ -459,14 +612,17 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     snapshot={listed}
                     archiveBatch={archiveBatch}
                     archiveUndo={archiveUndo}
-                    selectedId={shell.marketplace ? null : selectedId}
+                    selectedId={shell.marketplace || shell.remoteStageActive ? null : selectedId}
                     isUnread={unread}
                     cancelling={stopping}
                     onSearch={openSearch}
                     onNewWithoutProject={startWithoutProject}
                     filter={filter}
                     onFilter={setFilter}
-                    onSelect={choose}
+                    onSelect={id => {
+                      shell.returnToLocalStage()
+                      choose(id)
+                    }}
                     onNew={startNew}
                     onNewIn={startIn}
                     onCreateProject={createProjectAndStart}
@@ -503,11 +659,18 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     now={now}
                     apps={entries.includes('apps') ? { current: false, onOpen: () => shell.openApp() } : undefined}
                     computerChip={computers => <SidebarComputer shell={shell} computers={computers} />}
+                    computersView={shell.desktopComputers}
+                    activeHostId={shell.activeHostId}
+                    activeRemoteSession={shell.activeRemoteSession}
+                    onSwitchComputer={shell.switchToComputer}
+                    onOpenRemoteSession={shell.openRemoteSession}
+                    onStartOnComputer={shell.startOnComputer}
+                    onManageComputers={entries.includes('settings') ? openComputerSettings : undefined}
                     {...(lifecycle.view?.keepAwake.active ? { keepAwake: keepAwakeLine(lifecycle.view.keepAwake) } : {})}
                   />
                 </aside>
-              )}
-              {sidebarColumn && (
+              ) : null}
+              {sidebarColumn && !shell.embeddedStage && (
                 <ResizeHandle
                   className="sidebar-resize"
                   label={SHELL_COPY.sidebarWidth}
@@ -664,7 +827,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     )}
                   </aside>
                 )}
-                {placement !== null && placement.kind !== 'page' && columnOpen && sidebarColumn && (
+                {placement !== null && placement.kind !== 'page' && columnOpen && (sidebarColumn || shell.embeddedStage) && (
                   <ResizeHandle
                     className="inspector-resize"
                     label={SHELL_COPY.panelWidth}
@@ -770,6 +933,15 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                 </div>
               )}
               {(shell.keepBoard || shell.itemReturn) && <BoardSurface shell={shell} />}
+              {shell.remoteStageActive && stageOccluded && stageInsets && (
+                <div className="remote-stage-scrim" aria-hidden="true">
+                  <div className="remote-stage-scrim-card">
+                    <LaptopGlyph size={20} aria-hidden="true" />
+                    <span className="remote-stage-scrim-name">{activeRemoteComputer?.name ?? ''}</span>
+                    {activeRemoteComputer && <span className="remote-stage-scrim-state">{computerState(activeRemoteComputer).text}</span>}
+                  </div>
+                </div>
+              )}
               {hasConnectionStrip && <WorkbenchConnection shell={shell} inert={drawer.open || !!settings} />}
               {route.entry === 'agents' && <AgentsPage shell={shell} />}
               {route.entry === 'apps' && <AppsPage shell={shell} />}

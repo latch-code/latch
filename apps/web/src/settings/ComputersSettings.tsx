@@ -47,7 +47,8 @@ const COPY = defineCopy(
     chooseFile: '选择文件…',
     updateWithApp: '随 App 一起更新',
     thisMac: '这台 Mac',
-    open: '打开',
+    switchTo: '切换',
+    open: '新窗口',
     trust: '信任新证书',
     trustFailed: '没有信任',
     remove: '移除',
@@ -99,7 +100,8 @@ const COPY = defineCopy(
     chooseFile: 'Choose file…',
     updateWithApp: 'Updates with the app',
     thisMac: 'This Mac',
-    open: 'Open',
+    switchTo: 'Switch',
+    open: 'New window',
     trust: 'Trust new certificate',
     trustFailed: 'Not trusted',
     remove: 'Remove',
@@ -465,12 +467,13 @@ const STATE_DETAIL: Partial<Record<ComputerView['state'], 'removed' | 'identityC
  * link), 选择文件… (a connection file, read by main) and the SSH hosts. Each way shows its progress, the code to compare
  * and how it ended on its own row. Another computer's page lists and opens them only.
  */
-export function ComputersSettings() {
+export function ComputersSettings({ onSwitched }: { onSwitched?: (() => void) | undefined }) {
   useLocale()
   const api = shellComputers()
   const [view, setView] = useSectionRead('computers')
   const [listFailed, setListFailed] = useState(false)
   const [removedComputer, setNotice] = useState('')
+  const [switchingHostId, setSwitchingHostId] = useState<string>()
   const [panel, setPanel] = useState(false)
   /** The row a link or file add started on: main's progress names an SSH alias, but not these two. */
   const [started, setStarted] = useState<'clipboard' | 'file' | null>(null)
@@ -608,8 +611,27 @@ export function ComputersSettings() {
               label={computer.local ? COPY.thisMac : computer.name}
               trailing={
                 <span className="computers-actions">
+                  {(!computer.local || location.hostname !== 'app') && api.switchTo && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-computer-switch=""
+                      disabled={switchingHostId !== undefined}
+                      onClick={() => {
+                        setSwitchingHostId(computer.hostId)
+                        void api.switchTo!(computer.hostId)
+                          .then(result => {
+                            if (result.ok) onSwitched?.()
+                          })
+                          .finally(() => {
+                            setSwitchingHostId(undefined)
+                          })
+                      }}>
+                      {COPY.switchTo}
+                    </Button>
+                  )}
                   {(!computer.local || location.hostname !== 'app') && (
-                    <Button size="sm" variant="ghost" onClick={() => void api.open(computer.hostId)}>
+                    <Button size="sm" variant="ghost" data-computer-open-window="" onClick={() => void api.open(computer.hostId)}>
                       {COPY.open}
                     </Button>
                   )}

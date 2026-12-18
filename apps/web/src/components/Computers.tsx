@@ -1,17 +1,26 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { ExternalLink } from 'lucide-react'
 import {
+  AlertGlyph,
+  ChevronRightGlyph,
+  Collapse,
   DevicesGlyph,
+  FolderGlyph,
   ICON_STROKE,
   Icon,
+  IconButton,
   InlineNotice,
   LaptopGlyph,
   LiveDot,
   MenuFooterLink,
+  MoreGlyph,
   PlusGlyph,
   Popover,
   SettingsGlyph,
+  StatusGlyph,
   Tooltip,
   UpDownGlyph,
+  WaitingGlyph,
   useLayerClose,
   type MenuTriggerProps,
 } from '@latch-code/ui'
@@ -20,19 +29,23 @@ import { api as request } from '../core/api.ts'
 import {
   ATTENTION_WORDS,
   CONNECTION_WORDS,
+  activeDesktopComputer,
   computerState,
-  currentDesktopComputer,
+  cutRemoteSessions,
   hostOf,
   otherComputerRows,
   type OtherComputerList,
   type OtherComputerRow,
+  type OtherProject,
   type OtherWaiting,
 } from '../core/computers.ts'
 import type { ComputerSession } from '@latch-code/protocol'
-import { ShelfHead } from './ProjectNavigation.tsx'
+import { FoldMark, type FoldSummary } from './ProjectNavigation.tsx'
+import { useSidebarReorder, type ProjectReorder } from './useProjectReorder.ts'
+import type { SessionLayout } from '../preferences.ts'
 import { hostView } from '../core/permissions.ts'
 import { computerName, describeFailure, thisComputer } from '../core/securityCopy.ts'
-import { shellComputers, type ComputersView } from '../core/shell.ts'
+import { currentShell, shellComputers, type ComputersView } from '../core/shell.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
 import { relativeTime } from '../format.ts'
 import { listedDevices } from '../settings/devices/deviceRows.ts'
@@ -67,6 +80,21 @@ const COPY = defineCopy(
     offlineLabel: '，不是实时',
     noSessions: '没有会话',
     recent: (count: number, value2: string) => `最近 ${formatNumber(count)} 个 · 在 ${value2} 上查看全部`,
+    switchToComputer: '切换到此电脑',
+    switchToSession: '切换到此会话',
+    newSessionOn: (name: string) => `在 ${name} 上新建会话`,
+    newSession: '新建会话',
+    waitingCount: (count: number) => `${formatNumber(count)} 个等你处理`,
+    failedCount: (count: number) => `${formatNumber(count)} 个失败`,
+    runningCount: (count: number) => `${formatNumber(count)} 个运行中`,
+    onlineReady: '在线',
+    toggleComputer: (name: string) => `展开或收起 ${name}`,
+    addProject: '添加项目',
+    browseProjects: '浏览项目',
+    showMore: '展开显示',
+    showLess: '收起',
+    reorderComputer: '拖动调整电脑顺序，或按 Alt + ↑ / ↓',
+    reorderProject: '拖动调整项目顺序，或按 Alt + ↑ / ↓',
   },
   {
     computer: 'Computer',
@@ -95,6 +123,21 @@ const COPY = defineCopy(
     offlineLabel: ', not live',
     noSessions: 'No sessions',
     recent: (count: number, value2: string) => `${formatNumber(count)} recent · See all on ${value2}`,
+    switchToComputer: 'Switch to this computer',
+    switchToSession: 'Switch to this session',
+    newSessionOn: (name: string) => `New session on ${name}`,
+    newSession: 'New session',
+    waitingCount: (count: number) => plural(count, { one: '{n} needs you', other: '{n} need you' }),
+    failedCount: (count: number) => `${formatNumber(count)} failed`,
+    runningCount: (count: number) => `${formatNumber(count)} running`,
+    onlineReady: 'Online',
+    toggleComputer: (name: string) => `Toggle ${name}`,
+    addProject: 'Add project',
+    browseProjects: 'Browse projects',
+    showMore: 'Show more',
+    showLess: 'Show less',
+    reorderComputer: 'Drag to reorder computers or press Alt + ↑ / ↓',
+    reorderProject: 'Drag to reorder projects or press Alt + ↑ / ↓',
   },
 )
 
@@ -139,19 +182,24 @@ export function ComputerChip({
 }) {
   const computers = shellComputers()
   const page = typeof window === 'undefined' ? undefined : window.location
-  const current = page && currentDesktopComputer(view, page)
+  const localPage = (page?.protocol === 'latch:' && page.hostname === 'app') || Boolean(computers && !currentShell()?.remote)
+  const current =
+    (page && activeDesktopComputer(view, page))
+    ?? (localPage && view?.activeHostId ? view.computers.find(computer => computer.hostId === view.activeHostId) : undefined)
   const hostId = current?.hostId ?? hostView(snapshot)?.hostId
-  const others = otherComputerRows(view, hostId, current?.local ? snapshot.version : undefined)
+  const viewingEmbeddedRemote = Boolean(localPage && current && !current.local)
+  const others = otherComputerRows(view, hostId, localPage ? snapshot.version : undefined)
   const [open, setOpen] = useState(false)
   const [switching, setSwitching] = useState<string>()
   const [switchError, setSwitchError] = useState('')
-  const localPage = page?.protocol === 'latch:' && page.hostname === 'app'
-  const name = localPage
-    ? computerName(snapshot.hostName, current?.name || thisComputer())
-    : (current?.name ?? computerName(snapshot.hostName))
-  const live = connection === 'connected'
-  const address = current?.origin ? hostOf(current.origin) : pageAddress(page)
-  const how = [transport, address].filter(Boolean).join(' · ')
+  const name =
+    localPage && !viewingEmbeddedRemote
+      ? computerName(snapshot.hostName, current?.name || thisComputer())
+      : (current?.name ?? computerName(snapshot.hostName))
+  const live = viewingEmbeddedRemote ? current!.state === 'online' : connection === 'connected'
+  const currentStateWord = viewingEmbeddedRemote ? computerState(current!).text : CONNECTION_WORDS[connection]
+  const address = current?.origin ? hostOf(current.origin) : viewingEmbeddedRemote ? '' : pageAddress(page)
+  const how = [viewingEmbeddedRemote ? '' : transport, address].filter(Boolean).join(' · ')
   const canSwitch = typeof computers?.switchTo === 'function'
   const destination = !canSwitch ? COPY.openComputerWindow : computers.switchesInMainWindow ? COPY.switchMainWindow : ''
   const localId = view?.computers.find(computer => computer.local)?.hostId
@@ -196,7 +244,7 @@ export function ComputerChip({
             <Tooltip content={name} describe={false}>
               <span className="computer-pop-name">{name}</span>
             </Tooltip>
-            <span className="computer-pop-state">{CONNECTION_WORDS[connection]}</span>
+            <span className="computer-pop-state">{currentStateWord}</span>
           </span>
           {how && <span className="computer-pop-how">{how}</span>}
         </div>
@@ -360,12 +408,36 @@ function pageAddress(location: Location | undefined): string {
 
 /**
  * 等你处理's rows from other computers, after this computer's own: a computer that answers lists its sessions, each with
- * its name on the second line, and clicking one opens that computer's window on it. One that does not answer is a single
- * grey row, 「离线前 N 项」: what waited before it went, not live.
+ * its name on the second line, and clicking one switches the main window's stage to that session (⌘+click opens a
+ * separate window). One that does not answer is a single grey row, 「离线前 N 项」: what waited before it went, not live.
  */
-export function OtherComputersWaiting({ others, now }: { others: readonly OtherWaiting[]; now: number }) {
+export const OtherComputersWaiting = memo(function OtherComputersWaiting({
+  others,
+  now,
+  onOpenSession,
+  onSwitchComputer,
+}: {
+  others: readonly OtherWaiting[]
+  now: number
+  onOpenSession?: ((hostId: string, taskId: string, separateWindow?: boolean) => void) | undefined
+  onSwitchComputer?: ((hostId: string) => void) | undefined
+}) {
   const api = shellComputers()
   if (others.length === 0 || !api) return null
+  const openWaiting = (hostId: string, taskId: string, separateWindow: boolean) => {
+    if (onOpenSession) {
+      onOpenSession(hostId, taskId, separateWindow)
+      return
+    }
+    void (separateWindow || !api.switchTo ? api.open(hostId, taskId) : api.switchTo(hostId, taskId))
+  }
+  const openComputer = (hostId: string, separateWindow: boolean) => {
+    if (!separateWindow && onSwitchComputer) {
+      onSwitchComputer(hostId)
+      return
+    }
+    void (separateWindow || !api.switchTo ? api.open(hostId) : api.switchTo(hostId))
+  }
   return (
     <div className="other-computers" data-other-computers="">
       <p className="other-computers-label">{COPY.otherComputers}</p>
@@ -383,13 +455,13 @@ export function OtherComputersWaiting({ others, now }: { others: readonly OtherW
                         type="button"
                         className="session-item-main"
                         data-attention-task={item.taskId}
-                        onClick={() => void api.open(computer.hostId, item.taskId)}>
+                        onClick={event => openWaiting(computer.hostId, item.taskId, event.metaKey)}>
                         <span className="session-line">
                           <span className="session-title">{title}</span>
                           <span className="session-status ui-status-time">{relativeTime(item.since, new Date(now))}</span>
                         </span>
                         <span className="session-meta" aria-hidden="true">
-                          <LaptopGlyph className="session-computer-icon" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} />
+                          <span className="computer-dot session-computer-dot" data-state={computer.state} />
                           <span className="session-computer">{computer.name}</span>
                           <span className="session-wait">{`· ${words}`}</span>
                         </span>
@@ -404,13 +476,13 @@ export function OtherComputersWaiting({ others, now }: { others: readonly OtherW
             <li key={computer.hostId} className="session-entry">
               <div className="session-item" data-computer-item={computer.hostId} data-stale="">
                 <Tooltip content={COPY.offlineTitle(computer.name)} describe={false}>
-                  <button type="button" className="session-item-main" onClick={() => void api.open(computer.hostId)}>
+                  <button type="button" className="session-item-main" onClick={event => openComputer(computer.hostId, event.metaKey)}>
                     <span className="session-line">
                       <span className="session-title">{computer.name}</span>
                       <span className="other-computers-stale">{COPY.offlineItems(items.length)}</span>
                     </span>
                     <span className="session-meta" aria-hidden="true">
-                      <LaptopGlyph className="session-computer-icon" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} />
+                      <span className="computer-dot session-computer-dot" data-state={computer.state} />
                       <span className="session-meta-rest">{computerState(computer).text}</span>
                     </span>
                     <span className="sr-only">{COPY.offlineState(computerState(computer).text)}</span>
@@ -423,6 +495,246 @@ export function OtherComputersWaiting({ others, now }: { others: readonly OtherW
       </ul>
     </div>
   )
+})
+
+/**
+ * Shared Level-1 header for every device in the unified multi-device sidebar (both this Mac and paired remote
+ * computers): fold chevron, click-to-switch main target with status dot, laptop glyph, name, optional status text,
+ * activity summary mark, total session count and hover actions.
+ */
+function DeviceHeader({
+  name,
+  hint,
+  state,
+  stateText,
+  stateTone = 'neutral',
+  active,
+  folded,
+  onFold,
+  onSelect,
+  selectClassName,
+  count,
+  activity,
+  actions,
+  reorder,
+}: {
+  name: string
+  hint: string
+  state: string
+  stateText?: string | undefined
+  stateTone?: OtherComputerList['stateTone'] | undefined
+  active: boolean
+  folded?: boolean | undefined
+  onFold?: (() => void) | undefined
+  onSelect: (separateWindow: boolean) => void
+  selectClassName?: string | undefined
+  count?: number | undefined
+  activity?: FoldSummary | undefined
+  actions?: ReactNode
+  reorder?: ProjectReorder
+}) {
+  const glyph = (
+    <LaptopGlyph
+      className="device-glyph other-computer-glyph"
+      size={14}
+      nonScalingStroke
+      strokeWidth={ICON_STROKE[14]}
+      aria-hidden="true"
+    />
+  )
+  return (
+    <div className="device-head other-computer-head" data-folded={folded ? '' : undefined} data-active={active ? '' : undefined}>
+      {onFold && (
+        <button type="button" className="device-fold" aria-expanded={!folded} aria-label={COPY.toggleComputer(name)} onClick={onFold}>
+          <ChevronRightGlyph className="device-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+        </button>
+      )}
+      <Tooltip content={hint} describe={false}>
+        <button
+          type="button"
+          className={selectClassName ? `device-select ${selectClassName}` : 'device-select'}
+          aria-current={active ? 'true' : undefined}
+          onClick={event => onSelect(event.metaKey)}
+          {...reorder}>
+          <span className="computer-dot device-dot other-computer-dot" data-state={state} aria-hidden="true" />
+          {reorder ? (
+            <span className="project-grip" title={COPY.reorderComputer}>
+              {glyph}
+            </span>
+          ) : (
+            glyph
+          )}
+          <span className="device-name other-computer-name">{name}</span>
+          {stateText && (
+            <span className="device-state other-computer-state" data-tone={stateTone}>
+              {stateText}
+            </span>
+          )}
+        </button>
+      </Tooltip>
+      <span className="device-tail">
+        {activity && <FoldMark mark={activity.mark} />}
+        {count !== undefined && count > 0 && <span className="device-count">{count}</span>}
+        {actions && <span className="device-actions">{actions}</span>}
+      </span>
+    </div>
+  )
+}
+
+/**
+ * Level-1 device container for this Mac in the unified multi-device sidebar (shown once other computers are paired):
+ * shares the exact visual grammar of remote computers with fold toggle, live dot, active highlight, activity mark,
+ * quick + action, menu and an indented tree body wrapping this Mac's projects and sessions.
+ */
+export const LocalComputerBar = memo(function LocalComputerBar({
+  name,
+  connection,
+  active,
+  folded = false,
+  onFold,
+  count,
+  activity,
+  onSelect,
+  onNew,
+  onCreateProject,
+  onBrowseProjects,
+  onManageComputers,
+  children,
+}: {
+  name: string
+  connection: ConnectionStatus
+  active: boolean
+  folded?: boolean | undefined
+  onFold?: (() => void) | undefined
+  count?: number | undefined
+  activity?: FoldSummary | undefined
+  onSelect: () => void
+  onNew: () => void
+  onCreateProject?: (() => void) | undefined
+  onBrowseProjects?: (() => void) | undefined
+  onManageComputers?: (() => void) | undefined
+  children?: ReactNode
+}) {
+  const state = connection === 'connected' ? 'online' : connection === 'offline' ? 'offline' : 'connecting'
+  const label = thisComputer()
+  const stateText = connection === 'connected' ? undefined : CONNECTION_WORDS[connection]
+  const hint = [label, name && name !== label ? name : undefined, CONNECTION_WORDS[connection], activity?.words].filter(Boolean).join(' · ')
+  const menuSections = useCallback(
+    () => [
+      {
+        id: 'local-computer',
+        items: [
+          ...(!active ? [{ id: 'switch', label: COPY.switchToComputer, leading: <Icon icon={LaptopGlyph} size={14} />, onSelect }] : []),
+          { id: 'new', label: COPY.newSession, leading: <Icon icon={PlusGlyph} size={14} />, onSelect: onNew },
+          ...(onCreateProject
+            ? [
+                {
+                  id: 'add-project',
+                  label: COPY.addProject,
+                  leading: <Icon icon={FolderGlyph} size={14} />,
+                  onSelect: onCreateProject,
+                },
+              ]
+            : []),
+          ...(onBrowseProjects
+            ? [
+                {
+                  id: 'browse-projects',
+                  label: COPY.browseProjects,
+                  leading: <Icon icon={FolderGlyph} size={14} />,
+                  onSelect: onBrowseProjects,
+                },
+              ]
+            : []),
+          ...(onManageComputers
+            ? [{ id: 'manage', label: COPY.settings, leading: <Icon icon={SettingsGlyph} size={14} />, onSelect: onManageComputers }]
+            : []),
+        ],
+      },
+    ],
+    [active, onSelect, onNew, onCreateProject, onBrowseProjects, onManageComputers],
+  )
+  const actions = (
+    <>
+      <IconButton size="xs" label={COPY.newSessionOn(label)} tooltip={COPY.newSession} icon={PlusGlyph} onClick={onNew} />
+      {(onCreateProject || onBrowseProjects || onManageComputers || !active) && (
+        <Menu
+          label={COPY.actions(label)}
+          placement="bottom-end"
+          context={rowOf('.device-head')}
+          trigger={props => <IconButton {...props} size="xs" label={COPY.actions(label)} icon={MoreGlyph} />}
+          sections={menuSections}
+        />
+      )}
+    </>
+  )
+  return (
+    <section
+      className="device-section local-computer-bar"
+      aria-label={label}
+      data-local-computer=""
+      data-flip-id="device:local"
+      data-flip-scope=""
+      data-active={active ? '' : undefined}
+      data-state={state}>
+      <DeviceHeader
+        name={label}
+        hint={hint}
+        state={state}
+        stateText={stateText}
+        stateTone={state === 'connecting' ? 'running' : 'neutral'}
+        active={active}
+        folded={onFold ? folded : undefined}
+        onFold={onFold}
+        onSelect={onSelect}
+        selectClassName="local-computer-select"
+        count={count}
+        activity={activity}
+        actions={actions}
+      />
+      {children !== undefined && (
+        <Collapse open={!folded}>
+          <div className="device-body">{children}</div>
+        </Collapse>
+      )}
+    </section>
+  )
+})
+
+function summarizeRemoteCounts(waitingCount: number, failedCount: number, runningCount: number): FoldSummary | undefined {
+  const parts: string[] = []
+  let mark: FoldSummary['mark'] | undefined
+  if (waitingCount > 0) {
+    mark ??= 'waiting'
+    parts.push(COPY.waitingCount(waitingCount))
+  }
+  if (failedCount > 0) {
+    mark ??= 'failed'
+    parts.push(COPY.failedCount(failedCount))
+  }
+  if (runningCount > 0) {
+    mark ??= 'running'
+    parts.push(COPY.runningCount(runningCount))
+  }
+  return mark ? { mark, words: parts.join(' · ') } : undefined
+}
+
+function computerActivitySummary(list: OtherComputerList): FoldSummary | undefined {
+  if (!list.live) return undefined
+  return summarizeRemoteCounts(list.waitingCount, list.failedCount, list.runningCount)
+}
+
+function projectActivitySummary(sessions: readonly ComputerSession[], live: boolean): FoldSummary | undefined {
+  if (!live) return undefined
+  let waiting = 0
+  let failed = 0
+  let running = 0
+  for (const session of sessions) {
+    if (session.status === 'waiting') waiting += 1
+    else if (session.status === 'failed') failed += 1
+    else if (session.status === 'running') running += 1
+  }
+  return summarizeRemoteCounts(waiting, failed, running)
 }
 
 const SESSION_WORDS: Record<ComputerSession['status'], string | undefined> = {
@@ -438,106 +750,553 @@ const SESSION_WORDS: Record<ComputerSession['status'], string | undefined> = {
   idle: undefined,
 }
 
+const RemoteSessionRow = memo(function RemoteSessionRow({
+  hostId,
+  hostName,
+  projectName,
+  session,
+  live,
+  selected,
+  now,
+  onOpenSession,
+}: {
+  hostId: string
+  hostName: string
+  projectName: string
+  session: ComputerSession
+  live: boolean
+  selected: boolean
+  now: number
+  onOpenSession: (hostId: string, taskId: string, separateWindow: boolean) => void
+}) {
+  const title = session.title || COPY.untitled
+  const word = live ? SESSION_WORDS[session.status] : undefined
+  const status = live ? session.status : 'idle'
+  const menuSections = useCallback(
+    () => [
+      {
+        id: 'session',
+        items: [
+          {
+            id: 'switch',
+            label: COPY.switchToSession,
+            leading: <Icon icon={LaptopGlyph} size={14} />,
+            onSelect: () => onOpenSession(hostId, session.taskId, false),
+          },
+          {
+            id: 'open-window',
+            label: COPY.openSeparateWindow,
+            leading: <Icon icon={ExternalLink} size={14} />,
+            onSelect: () => onOpenSession(hostId, session.taskId, true),
+          },
+        ],
+      },
+    ],
+    [hostId, session.taskId, onOpenSession],
+  )
+  return (
+    <li className="session-entry">
+      <div
+        className={
+          selected ? 'session-item is-selected' : status === 'waiting' || status === 'failed' ? 'session-item is-strong' : 'session-item'
+        }
+        data-computer-item={hostId}
+        data-stale={live ? undefined : ''}>
+        <Tooltip content={`${hostName} · ${projectName} · ${title}`} describe={false}>
+          <button
+            type="button"
+            className="session-item-main other-session-main"
+            data-other-task={session.taskId}
+            aria-current={selected ? 'page' : undefined}
+            onClick={event => onOpenSession(hostId, session.taskId, event.metaKey)}>
+            <span className="session-line">
+              <span className="other-session-glyph" data-status={status} aria-hidden="true">
+                {status === 'running' ? (
+                  <StatusGlyph running state="running" />
+                ) : status === 'waiting' ? (
+                  <Icon icon={WaitingGlyph} size={12} />
+                ) : status === 'failed' ? (
+                  <Icon icon={AlertGlyph} size={12} />
+                ) : (
+                  <span className="other-session-dot" />
+                )}
+              </span>
+              <span className="session-title">{title}</span>
+              {word ? (
+                <span className="other-computer-status" data-status={session.status}>
+                  {word}
+                </span>
+              ) : (
+                <span className="other-session-time ui-status-time">{relativeTime(session.updatedAt, new Date(now))}</span>
+              )}
+            </span>
+            <span className="sr-only">{`，${hostName}，${projectName}${word ? `，${word}` : ''}${live ? '' : COPY.offlineLabel}`}</span>
+          </button>
+        </Tooltip>
+        <Menu label={COPY.actions(title)} context={rowOf('.session-item')} sections={menuSections} />
+      </div>
+    </li>
+  )
+})
+
+const RemoteProjectNode = memo(function RemoteProjectNode({
+  hostId,
+  hostName,
+  project,
+  projectKey,
+  moreKey,
+  projectShut,
+  whole,
+  limited,
+  live,
+  activeTaskId,
+  now,
+  onFold,
+  onOpenSession,
+  reorder,
+}: {
+  hostId: string
+  hostName: string
+  project: OtherProject
+  projectKey: string
+  moreKey: string
+  projectShut: boolean
+  whole: boolean
+  limited: boolean
+  live: boolean
+  activeTaskId: string | undefined
+  now: number
+  onFold: (id: string) => void
+  onOpenSession: (hostId: string, taskId: string, separateWindow: boolean) => void
+  reorder?: ProjectReorder
+}) {
+  const projectActivity = useMemo(() => projectActivitySummary(project.sessions, live), [project.sessions, live])
+  const cut = useMemo(
+    () => (limited ? cutRemoteSessions(project.sessions, whole ? null : activeTaskId) : { head: project.sessions, rest: [] }),
+    [limited, project.sessions, whole, activeTaskId],
+  )
+  const moreHidden = useMemo(
+    () => (cut.rest.length > 0 && !whole && !projectShut ? projectActivitySummary(cut.rest, live) : undefined),
+    [cut.rest, whole, projectShut, live],
+  )
+  const projectHint = [project.name, projectActivity?.words].filter(Boolean).join(' · ')
+  const icon =
+    project.id !== null ? (
+      <FolderGlyph className="other-project-icon" size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+    ) : (
+      <span className="other-project-none-dot" aria-hidden="true" />
+    )
+  return (
+    <div
+      className="other-computer-project"
+      data-other-project={project.id ?? ''}
+      data-flip-id={`remote-project:${hostId}:${project.id ?? 'none'}`}
+      data-flip-scope="">
+      <div className="shelf-head other-project-head" data-folded={projectShut ? '' : undefined}>
+        <Tooltip content={projectHint} describe={false}>
+          <button
+            type="button"
+            className="shelf-toggle other-project-toggle"
+            aria-expanded={!projectShut}
+            onClick={() => onFold(projectKey)}
+            {...reorder}>
+            {reorder ? (
+              <span className="project-grip" title={COPY.reorderProject}>
+                {icon}
+              </span>
+            ) : (
+              icon
+            )}
+            <span className="shelf-label other-computer-project-name">{project.name}</span>
+            <ChevronRightGlyph className="shelf-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+          </button>
+        </Tooltip>
+        <span className="shelf-tail">
+          {projectShut && projectActivity && <FoldMark mark={projectActivity.mark} />}
+          {projectShut && <span className="shelf-count">{project.sessions.length}</span>}
+        </span>
+      </div>
+      <Collapse open={!projectShut} lazy className="other-project-collapse">
+        <ul className="other-project-sessions">
+          {cut.head.map(session => (
+            <RemoteSessionRow
+              key={session.taskId}
+              hostId={hostId}
+              hostName={hostName}
+              projectName={project.name}
+              session={session}
+              live={live}
+              selected={activeTaskId === session.taskId}
+              now={now}
+              onOpenSession={onOpenSession}
+            />
+          ))}
+        </ul>
+        {cut.rest.length > 0 && (
+          <>
+            <Collapse className="session-rest" open={whole} lazy>
+              <ul className="other-project-sessions other-project-sessions-rest">
+                {cut.rest.map(session => (
+                  <RemoteSessionRow
+                    key={session.taskId}
+                    hostId={hostId}
+                    hostName={hostName}
+                    projectName={project.name}
+                    session={session}
+                    live={live}
+                    selected={activeTaskId === session.taskId}
+                    now={now}
+                    onOpenSession={onOpenSession}
+                  />
+                ))}
+              </ul>
+            </Collapse>
+            <Tooltip content={moreHidden?.words}>
+              <button type="button" className="session-more other-session-more" aria-expanded={whole} onClick={() => onFold(moreKey)}>
+                <span>{whole ? COPY.showLess : COPY.showMore}</span>
+                {moreHidden && <FoldMark mark={moreHidden.mark} />}
+              </button>
+            </Tooltip>
+          </>
+        )}
+      </Collapse>
+    </div>
+  )
+})
+
+const RemoteComputerSection = memo(function RemoteComputerSection({
+  list,
+  shut,
+  layout,
+  active,
+  activeTaskId,
+  folded,
+  limited,
+  now,
+  onFold,
+  onSwitchComputer,
+  onOpenSession,
+  onStartOnComputer,
+  onManageComputers,
+  reorder,
+  onReorderRemoteProjects,
+}: {
+  list: OtherComputerList
+  shut: boolean
+  layout: SessionLayout
+  active: boolean
+  activeTaskId: string | undefined
+  folded: ReadonlySet<string>
+  limited: boolean
+  now: number
+  onFold: (id: string) => void
+  onSwitchComputer: (hostId: string, separateWindow?: boolean) => void
+  onOpenSession: (hostId: string, taskId: string, separateWindow: boolean) => void
+  onStartOnComputer: (hostId: string) => void
+  onManageComputers?: (() => void) | undefined
+  reorder?: ProjectReorder
+  onReorderRemoteProjects?: ((hostId: string, ids: string[]) => void) | undefined
+}) {
+  const id = `computer:${list.hostId}`
+  const activity = useMemo(() => computerActivitySummary(list), [list])
+  const stateText = !list.live ? list.stateText : list.count === 0 ? COPY.onlineReady : undefined
+  const hint = [list.name, list.detail || list.stateText, activity?.words].filter(Boolean).join(' · ')
+  const projectIds = useMemo(
+    () => (layout === 'project' ? list.projects.flatMap(project => (project.id !== null ? [project.id] : [])) : []),
+    [layout, list.projects],
+  )
+  const saveProjectOrder = useMemo(
+    () => (onReorderRemoteProjects ? (ids: string[]) => onReorderRemoteProjects(list.hostId, ids) : undefined),
+    [onReorderRemoteProjects, list.hostId],
+  )
+  const projectReorder = useSidebarReorder({
+    ids: projectIds,
+    save: saveProjectOrder,
+    itemSelector: '.other-computer-project[data-other-project]:not([data-other-project=""])',
+    itemIdOf: element => element.dataset.otherProject || undefined,
+    gripSelector: '.project-grip',
+    labelOf: button => button.querySelector('.other-computer-project-name')?.textContent ?? button.textContent ?? '',
+  })
+  const menuSections = useCallback(
+    () => [
+      {
+        id: 'computer',
+        items: [
+          {
+            id: 'switch',
+            label: COPY.switchToComputer,
+            leading: <Icon icon={LaptopGlyph} size={14} />,
+            onSelect: () => onSwitchComputer(list.hostId, false),
+          },
+          ...(list.live
+            ? [
+                {
+                  id: 'new',
+                  label: COPY.newSession,
+                  leading: <Icon icon={PlusGlyph} size={14} />,
+                  onSelect: () => onStartOnComputer(list.hostId),
+                },
+              ]
+            : []),
+          {
+            id: 'open-window',
+            label: COPY.openSeparateWindow,
+            leading: <Icon icon={ExternalLink} size={14} />,
+            onSelect: () => onSwitchComputer(list.hostId, true),
+          },
+          ...(onManageComputers
+            ? [
+                {
+                  id: 'manage',
+                  label: COPY.settings,
+                  leading: <Icon icon={SettingsGlyph} size={14} />,
+                  onSelect: onManageComputers,
+                },
+              ]
+            : []),
+        ],
+      },
+    ],
+    [list.hostId, list.live, onSwitchComputer, onStartOnComputer, onManageComputers],
+  )
+  const handleFold = useCallback(() => onFold(id), [onFold, id])
+  const handleSelect = useCallback(
+    (separateWindow: boolean) => onSwitchComputer(list.hostId, separateWindow),
+    [onSwitchComputer, list.hostId],
+  )
+  const handleStart = useCallback(() => onStartOnComputer(list.hostId), [onStartOnComputer, list.hostId])
+  const actions = (
+    <>
+      {list.live && (
+        <IconButton
+          size="xs"
+          label={COPY.newSessionOn(list.name)}
+          tooltip={COPY.newSession}
+          icon={PlusGlyph}
+          data-other-new={list.hostId}
+          onClick={handleStart}
+        />
+      )}
+      <Menu
+        label={COPY.actions(list.name)}
+        placement="bottom-end"
+        context={rowOf('.device-head')}
+        trigger={props => <IconButton {...props} size="xs" label={COPY.actions(list.name)} icon={MoreGlyph} />}
+        sections={menuSections}
+      />
+    </>
+  )
+  const flatSessions = useMemo(
+    () =>
+      layout === 'computer'
+        ? list.projects.flatMap(project => project.sessions.map(session => ({ project: project.name, session })))
+        : null,
+    [layout, list.projects],
+  )
+  return (
+    <section
+      className="device-section other-computer"
+      aria-label={list.name}
+      data-other-computer={list.hostId}
+      data-flip-id={`device:${list.hostId}`}
+      data-flip-scope=""
+      data-state={list.state}
+      data-active={active ? '' : undefined}
+      data-stale={list.live ? undefined : ''}>
+      <DeviceHeader
+        name={list.name}
+        hint={hint}
+        state={list.state}
+        stateText={stateText}
+        stateTone={list.live ? 'neutral' : list.stateTone}
+        active={active}
+        folded={shut}
+        onFold={handleFold}
+        onSelect={handleSelect}
+        count={list.count}
+        activity={activity}
+        actions={actions}
+        reorder={reorder}
+      />
+      <Collapse open={!shut} lazy>
+        <div className="device-body other-computer-body">
+          {!list.live && list.count > 0 && <p className="other-computer-note">{COPY.notLive}</p>}
+          {flatSessions ? (
+            <ul className="other-computer-flat">
+              {flatSessions.map(({ project, session }) => (
+                <RemoteSessionRow
+                  key={session.taskId}
+                  hostId={list.hostId}
+                  hostName={list.name}
+                  projectName={project}
+                  session={session}
+                  live={list.live}
+                  selected={activeTaskId === session.taskId}
+                  now={now}
+                  onOpenSession={onOpenSession}
+                />
+              ))}
+            </ul>
+          ) : (
+            list.projects.map(project => {
+              const projectKey = `computer:${list.hostId}:project:${project.id ?? 'none'}`
+              const moreKey = `more:${projectKey}`
+              return (
+                <RemoteProjectNode
+                  key={project.id ?? 'none'}
+                  hostId={list.hostId}
+                  hostName={list.name}
+                  project={project}
+                  projectKey={projectKey}
+                  moreKey={moreKey}
+                  projectShut={folded.has(projectKey)}
+                  whole={folded.has(moreKey)}
+                  limited={limited}
+                  live={list.live}
+                  activeTaskId={activeTaskId}
+                  now={now}
+                  onFold={onFold}
+                  onOpenSession={onOpenSession}
+                  reorder={project.id !== null ? projectReorder : undefined}
+                />
+              )
+            })
+          )}
+          {list.count === 0 && (
+            <div className="other-computer-empty">
+              <span className="other-computer-note">{list.live ? COPY.noSessions : list.stateText}</span>
+              {list.live && (
+                <button type="button" className="other-computer-empty-action" onClick={handleStart}>
+                  {COPY.newSession}
+                </button>
+              )}
+            </div>
+          )}
+          {list.capped && (
+            <button
+              type="button"
+              className="other-computer-more"
+              data-other-more=""
+              onClick={event => onSwitchComputer(list.hostId, event.metaKey)}>
+              {COPY.recent(list.count, list.name)}
+            </button>
+          )}
+        </div>
+      </Collapse>
+    </section>
+  )
+})
+
 /**
- * The unified list's other computers, after this computer's own projects: each computer a shelf of its own (its name,
- * and its state when it does not answer), its sessions under their projects. A row opens that session in that
- * computer's own window; nothing here reaches this page's Host. A computer that does not answer keeps its last rows,
- * grey and without status words, under 「不是实时」.
+ * The unified list's other computers, peer Level-1 device sections after this Mac: each paired computer renders a
+ * collapsible Level-1 header, Level-2 collapsible project nodes (with drag reorder & 5-row cut matching local projects,
+ * or flat sessions in `computer` layout), and Level-3 session rows indented on a tree rail with leading status glyphs.
+ * Folded devices and projects mount lazily so large multi-device lists stay fast.
  */
-export function OtherComputersSessions({
+export const OtherComputersSessions = memo(function OtherComputersSessions({
   lists,
   now,
   folded,
   onFold,
+  layout = 'project',
+  limited = true,
+  activeHostId,
+  activeRemoteSession,
+  onSwitchComputer,
+  onOpenSession,
+  onStartOnComputer,
+  onManageComputers,
+  onReorderComputers,
+  onReorderRemoteProjects,
 }: {
   lists: readonly OtherComputerList[]
   now: number
   folded: ReadonlySet<string>
   onFold: (id: string) => void
+  layout?: SessionLayout | undefined
+  limited?: boolean | undefined
+  activeHostId?: string | undefined
+  activeRemoteSession?: { hostId: string; taskId: string } | null | undefined
+  onSwitchComputer?: ((hostId: string) => void) | undefined
+  onOpenSession?: ((hostId: string, taskId: string, separateWindow?: boolean) => void) | undefined
+  onStartOnComputer?: ((hostId: string) => void) | undefined
+  onManageComputers?: (() => void) | undefined
+  onReorderComputers?: ((ids: string[]) => void) | undefined
+  onReorderRemoteProjects?: ((hostId: string, ids: string[]) => void) | undefined
 }) {
   const api = shellComputers()
+  const computerIds = useMemo(() => lists.map(list => list.hostId), [lists])
+  const computerReorder = useSidebarReorder({
+    ids: computerIds,
+    save: onReorderComputers,
+    itemSelector: '.other-computer[data-other-computer]',
+    itemIdOf: element => element.dataset.otherComputer,
+    gripSelector: '.project-grip',
+    labelOf: button => button.querySelector('.device-name')?.textContent ?? button.textContent ?? '',
+  })
+  const switchComputer = useCallback(
+    (hostId: string, separateWindow = false) => {
+      if (!api) return
+      if (separateWindow) {
+        void api.open(hostId)
+        return
+      }
+      if (onSwitchComputer) {
+        onSwitchComputer(hostId)
+        return
+      }
+      void (api.switchTo ? api.switchTo(hostId) : api.open(hostId))
+    },
+    [api, onSwitchComputer],
+  )
+  const openSession = useCallback(
+    (hostId: string, taskId: string, separateWindow = false) => {
+      if (!api) return
+      if (onOpenSession) {
+        onOpenSession(hostId, taskId, separateWindow)
+        return
+      }
+      void (separateWindow || !api.switchTo ? api.open(hostId, taskId) : api.switchTo(hostId, taskId))
+    },
+    [api, onOpenSession],
+  )
+  const startSession = useCallback(
+    (hostId: string) => {
+      if (!api) return
+      if (onStartOnComputer) {
+        onStartOnComputer(hostId)
+        return
+      }
+      void (api.start ? api.start(hostId) : api.switchTo ? api.switchTo(hostId) : api.open(hostId))
+    },
+    [api, onStartOnComputer],
+  )
   if (!lists.length || !api) return null
   return (
     <>
       {lists.map(list => {
-        const id = `computer:${list.hostId}`
-        const shut = folded.has(id)
+        const active = activeHostId === list.hostId
         return (
-          <section
+          <RemoteComputerSection
             key={list.hostId}
-            className="session-group other-computer"
-            aria-label={list.name}
-            data-other-computer={list.hostId}
-            data-stale={list.live ? undefined : ''}>
-            <ShelfHead
-              className="other-computer-head"
-              lead={
-                <LaptopGlyph className="other-computer-glyph" size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-              }
-              label={
-                <>
-                  <span className="other-computer-name">{list.name}</span>
-                  {!list.live && <span className="other-computer-state">{list.stateText}</span>}
-                </>
-              }
-              folded={shut}
-              onFold={() => onFold(id)}
-              count={list.count}
-            />
-            {!shut && (
-              <div className="other-computer-body">
-                {!list.live && list.count > 0 && <p className="other-computer-note">{COPY.notLive}</p>}
-                {list.projects.map(project => (
-                  <div key={project.id ?? 'none'} className="other-computer-project" data-other-project={project.id ?? ''}>
-                    <Tooltip content={project.name} describe={false}>
-                      <p className="other-computer-project-name">{project.name}</p>
-                    </Tooltip>
-                    <ul>
-                      {project.sessions.map(session => {
-                        const title = session.title || COPY.untitled
-                        const word = list.live ? SESSION_WORDS[session.status] : undefined
-                        return (
-                          <li key={session.taskId} className="session-entry">
-                            <div className="session-item" data-computer-item={list.hostId} data-stale={list.live ? undefined : ''}>
-                              <Tooltip content={`${list.name} · ${title}`} describe={false}>
-                                <button
-                                  type="button"
-                                  className="session-item-main"
-                                  data-other-task={session.taskId}
-                                  onClick={() => void api.open(list.hostId, session.taskId)}>
-                                  <span className="session-line">
-                                    <span className="session-title">{title}</span>
-                                    {word ? (
-                                      <span className="other-computer-status" data-status={session.status}>
-                                        {word}
-                                      </span>
-                                    ) : (
-                                      <span className="session-status ui-status-time">
-                                        {relativeTime(session.updatedAt, new Date(now))}
-                                      </span>
-                                    )}
-                                  </span>
-                                  <span className="sr-only">{`，${list.name}，${project.name}${word ? `，${word}` : ''}${list.live ? '' : COPY.offlineLabel}`}</span>
-                                </button>
-                              </Tooltip>
-                            </div>
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  </div>
-                ))}
-                {list.count === 0 && <p className="other-computer-note">{list.live ? COPY.noSessions : list.stateText}</p>}
-                {list.capped && (
-                  <button type="button" className="other-computer-more" data-other-more="" onClick={() => void api.open(list.hostId)}>
-                    {COPY.recent(list.count, list.name)}
-                  </button>
-                )}
-              </div>
-            )}
-          </section>
+            list={list}
+            shut={folded.has(`computer:${list.hostId}`)}
+            layout={layout}
+            active={active}
+            activeTaskId={active && activeRemoteSession?.hostId === list.hostId ? activeRemoteSession.taskId : undefined}
+            folded={folded}
+            limited={limited}
+            now={now}
+            onFold={onFold}
+            onSwitchComputer={switchComputer}
+            onOpenSession={openSession}
+            onStartOnComputer={startSession}
+            onManageComputers={onManageComputers}
+            reorder={computerReorder}
+            onReorderRemoteProjects={onReorderRemoteProjects}
+          />
         )
       })}
     </>
   )
-}
+})

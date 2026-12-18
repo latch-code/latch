@@ -354,9 +354,9 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         expect(mine.listener).not.toBe('unix')
         expect(mine.name).toMatch(/上的 Latch$/u)
 
-        // 打开: B's own window, on B's own origin, from B's own page.
+        // 新窗口: B's own separate window, on B's own origin, from B's own page.
         const opened = app.waitForEvent('window')
-        await row.getByRole('button', { name: '打开', exact: true }).click()
+        await row.getByRole('button', { name: '新窗口', exact: true }).click()
         const bPage: Page = await opened
         bPage.setDefaultTimeout(20_000)
         await bPage.locator('.app-shell[data-connection="connected"]').waitFor({ timeout: 30_000 })
@@ -605,8 +605,21 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         await page.screenshot({ path: join(SHOTS, 'about-remote--light--1440.png'), animations: 'disabled' })
         await openSessions(page)
 
-        // Clicking it brings B's window forward on that session, where the request waits.
+        // Plain click switches the main window's right stage without opening a third window; ⌘+click focuses B's separate window.
         await waitingRow.click()
+        await vi.waitFor(
+          async () =>
+            expect(
+              await app.evaluate(({ BrowserWindow, WebContentsView }, home) => {
+                const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().startsWith('latch://app/'))
+                const child = win?.contentView.children.find(view => view instanceof WebContentsView)
+                return child instanceof WebContentsView && child.webContents.getURL().startsWith(home)
+              }, `latch://h-${bId}/`),
+            ).toBe(true),
+          { timeout: 15_000 },
+        )
+        expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(2)
+        await waitingRow.click({ modifiers: ['Meta'] })
         await vi.waitFor(async () =>
           expect(
             await app.evaluate(
@@ -617,7 +630,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         )
         await bPage.locator(`[data-task-id="${waitingId}"][aria-current="page"]`).waitFor()
         await bPage.locator('[data-approval-id]').first().waitFor()
-        expect(app.windows()).toHaveLength(2)
+        expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(2)
 
         // B stops: its window's connection drops and 设置 › 电脑 shows it offline with when it was last seen.
         await b.close()

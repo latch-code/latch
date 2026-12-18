@@ -258,8 +258,13 @@ export type SshPromptView =
   | { id: string; kind: 'host-key'; keyFingerprint: string }
   | { id: string; kind: 'password' | 'passphrase' | 'otp'; retry?: boolean; canBootstrapKey?: boolean }
 
+export type StageInsets = { left: number; top: number; right: number; bottom: number }
+export type StageMode = 'embedded' | 'full'
+
 export interface ComputersView {
   computers: ComputerView[]
+  /** Only on this Mac's own page: which computer is currently displayed in the main window's stage. */
+  activeHostId?: string
   /**
    * Only on this Mac's own page: an addition in progress, and the code to compare once it waits on the other computer.
    * Over SSH (`alias` or `sshTarget`) it first fetches that computer's link (`ssh`, no address yet).
@@ -296,10 +301,19 @@ export type ComputerResult = { ok: true; hostId?: string; revokedThere?: boolean
 export interface ShellComputers {
   list(): Promise<ComputersView | undefined>
   subscribe(callback: (view: ComputersView) => void): () => void
-  /** Select a computer in the primary workbench without opening a separate window. */
-  switchTo?(hostId: string): Promise<ComputerResult>
+  /** Select a computer in the primary workbench without opening a separate window; on this Mac's page `taskId` opens a listed session. */
+  switchTo?(hostId: string, taskId?: string): Promise<ComputerResult>
   /** A separate computer window switches in the primary workbench. */
   switchesInMainWindow?: true
+  /** This Mac's page: sets right-stage insets inside the main window (or null for full window). */
+  setStageInsets?(insets: StageInsets | null): void
+  /** This Mac's page: temporarily hides an embedded right-stage view while a local overlay overlaps it. */
+  setStageOccluded?(occluded: boolean): void
+  /** An embedded remote computer view inside the main window's right stage. */
+  embeddedStage?: true
+  reportStageReady?(): void
+  getStageMode?(): Promise<StageMode | undefined>
+  subscribeStageMode?(callback: (mode: StageMode) => void): () => void
   /** Whether this page is selected in its window. A covered workspace can still be visible to Chromium. */
   isWorkspaceActive?(): Promise<boolean | undefined>
   subscribeWorkspaceActive?(callback: (active: boolean) => void): () => void
@@ -698,15 +712,43 @@ export function shellBrowser(): ShellBrowser | null {
 }
 
 /**
- * Whether the window's traffic lights float over the top row: the desktop app on a Mac, out of full screen. The row
- * keeps their place free while they do, and starts at the window's edge while they are hidden.
+ * Whether this page is currently rendered inside the main window's embedded right stage (beside this Mac's persistent
+ * sidebar), rather than owning a full window of its own.
+ */
+export function useEmbeddedStage(): boolean {
+  const computers = shellComputers()
+  const capable = computers?.embeddedStage === true
+  const [mode, setMode] = useState<StageMode>(capable ? 'embedded' : 'full')
+  useEffect(() => {
+    if (!capable || !computers) return undefined
+    let live = true
+    computers.reportStageReady?.()
+    void computers
+      .getStageMode?.()
+      .then(next => {
+        if (live && next) setMode(next)
+      })
+      .catch(() => {})
+    const stop = computers.subscribeStageMode?.(next => setMode(next))
+    return () => {
+      live = false
+      stop?.()
+    }
+  }, [capable, computers])
+  return capable && mode === 'embedded'
+}
+
+/**
+ * Whether the window's traffic lights float over the top row: the desktop app on a Mac, out of full screen, and not
+ * embedded in the main window's right stage (where this Mac's own left sidebar holds the traffic lights).
  */
 export function useTrafficLights(): boolean {
   const shell = currentShell()
+  const embedded = useEmbeddedStage()
   const mac = shell?.platform === 'darwin'
   const [fullScreen, setFullScreen] = useState(false)
   useEffect(() => {
-    const lights = mac ? shell?.lights : undefined
+    const lights = mac && !embedded ? shell?.lights : undefined
     if (!lights?.onFullScreen) return
     let live = true
     const read = () => {
@@ -726,8 +768,8 @@ export function useTrafficLights(): boolean {
       stop()
       removeEventListener('resize', read)
     }
-  }, [mac, shell])
-  return mac && !fullScreen
+  }, [mac, embedded, shell])
+  return mac && !embedded && !fullScreen
 }
 
 /** The traffic lights' end as a style for the top row, or nothing where the window has none (or an older shell). */

@@ -21,11 +21,13 @@ export function ViewSwitch({
   waiting,
   className,
   icons = false,
+  onSwitch,
 }: {
   value: WorkView
   waiting: number
   className?: string
   icons?: boolean
+  onSwitch?: ((view: WorkView) => void) | undefined
 }) {
   useShortcutBindings()
   const keys = shortcutKeys('view', currentShell() !== null)
@@ -43,7 +45,10 @@ export function ViewSwitch({
       label={COPY.views}
       value={value}
       options={[option('chat'), option('board')]}
-      onValueChange={switchWorkView}
+      onValueChange={next => {
+        onSwitch?.(next)
+        switchWorkView(next)
+      }}
     />
   )
 }

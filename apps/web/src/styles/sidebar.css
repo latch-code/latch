@@ -95,8 +95,12 @@
   border-radius: 50%;
 }
 .computer-dot[data-state='online'] {
-  border-color: var(--ink-2);
-  background: var(--ink-2);
+  border-color: var(--green);
+  background: var(--green);
+}
+.computer-dot[data-state='connecting'] {
+  border-color: var(--accent);
+  background: transparent;
 }
 .computer-dot:is([data-state='revoked'], [data-state='cert-changed'], [data-state='outdated']) {
   border-color: var(--amber-icon);
@@ -343,37 +347,38 @@
   margin-inline: calc(-1 * var(--sp-8)) calc(-1 * var(--sp-2));
   touch-action: none;
 }
-.shelf-toggle:has(.project-grip) {
+:is(.shelf-toggle, .device-select):has(.project-grip) {
   cursor: grab;
   user-select: none;
   -webkit-user-select: none;
 }
-.session-list[data-project-drag] .shelf-toggle {
+.session-list[data-project-drag] :is(.shelf-toggle, .device-select) {
   cursor: grabbing;
 }
-.session-group[data-project-source] {
+:is(.session-group, .device-section, .other-computer-project)[data-project-source] {
   opacity: 0.45;
 }
-.sidebar .session-group[data-project-source] > .shelf-head:has(.shelf-toggle:focus-visible) {
+.sidebar :is(.session-group, .other-computer-project)[data-project-source] > .shelf-head:has(.shelf-toggle:focus-visible),
+.sidebar .device-section[data-project-source] > .device-head .device-select:focus-visible {
   outline: none;
 }
-.session-group[data-project-source] .shelf-actions {
+:is(.session-group, .device-section, .other-computer-project)[data-project-source] :is(.shelf-actions, .device-actions) {
   visibility: hidden;
 }
-.session-group[data-project-drop] {
+:is(.session-group, .device-section, .other-computer-project)[data-project-drop] {
   position: relative;
 }
-.session-group[data-project-drop]::after {
+:is(.session-group, .device-section, .other-computer-project)[data-project-drop]::after {
   content: '';
   position: absolute;
   inset-inline: var(--sp-8);
   border-top: 2px solid var(--accent);
   pointer-events: none;
 }
-.session-group[data-project-drop='before']::after {
+:is(.session-group, .device-section, .other-computer-project)[data-project-drop='before']::after {
   bottom: calc(100% + var(--sp-4));
 }
-.session-group[data-project-drop='after']::after {
+:is(.session-group, .device-section, .other-computer-project)[data-project-drop='after']::after {
   top: calc(100% + var(--sp-4));
 }
 .project-drag-preview {
@@ -790,6 +795,17 @@
   .session-list[data-scrolling] .shelf-head:hover:not(:has(:focus-visible), :has([aria-expanded='true'])) :is(.shelf-mark, .shelf-count) {
     opacity: 1;
   }
+  .session-list[data-scrolling] .device-section:not([data-active]) > .device-head:not(:has(.device-actions [aria-expanded='true'])):hover {
+    background: transparent;
+  }
+  .session-list[data-scrolling] .device-head:hover:not(:has(:focus-visible), :has(.device-actions [aria-expanded='true'])) .device-actions {
+    opacity: 0;
+  }
+  .session-list[data-scrolling]
+    .device-head:hover:not(:has(:focus-visible), :has(.device-actions [aria-expanded='true']))
+    :is(.device-count, .shelf-mark) {
+    opacity: 1;
+  }
 }
 @media (hover: hover) and (pointer: fine) {
   @container session-row (max-width: 215.98px) {
@@ -1170,6 +1186,12 @@ button.update-check-item-main:focus-visible {
 .session-computer-icon {
   flex-shrink: 0;
 }
+.session-computer-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  margin: 0;
+}
 .session-computer {
   min-width: 0;
   overflow: hidden;
@@ -1192,77 +1214,382 @@ button.update-check-item-main:focus-visible {
 }
 
 /*
- * The unified list's other computers, after this computer's projects: a shelf per computer (laptop glyph, name, and its
- * state only when it does not answer), its projects as quiet captions. A computer that does not answer is grey: no
- * amber, red or running words, its rows marked 「不是实时」.
+ * Multi-computer sidebar hierarchy: Level 1 (Device) → Level 2 (Project) → Level 3 (Session).
+ * Both this Mac and paired remote computers share `.device-section` / `.device-head` / `.device-body` so the three
+ * tiers are unmistakable at a glance. Single-computer mode keeps the flat project list untouched.
  */
-.other-computer {
-  margin-top: var(--sp-8);
-}
-.other-computer-glyph {
-  flex-shrink: 0;
-  margin-inline-end: var(--sp-4);
+.sidebar-devices-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 24px;
+  margin-top: var(--sp-4);
+  padding: 0 var(--sp-6) 0 10px;
   color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
 }
-.other-computer-head .shelf-label {
-  flex: 1;
+.session-group + .sidebar-devices-head {
+  margin-top: var(--sp-12);
+  padding-top: var(--sp-8);
+  border-top: 1px solid var(--line);
+}
+.sidebar-devices-title {
   display: inline-flex;
   align-items: baseline;
   gap: var(--sp-6);
+  font-weight: 500;
 }
-.other-computer-head .shelf-toggle {
+.sidebar-devices-online {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+.device-section {
+  margin-top: var(--sp-4);
+}
+.device-section + .device-section {
+  margin-top: var(--sp-10);
+  padding-top: var(--sp-10);
+  border-top: 1px solid var(--line);
+}
+.device-head {
+  contain: layout style;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 32px;
+  padding: 0 var(--sp-4) 0 var(--sp-2);
+  border-radius: var(--r-8);
+  transition: background-color var(--m-micro) var(--e-micro);
+}
+.device-section[data-active] > .device-head {
+  background: var(--hover);
+}
+.device-section[data-active] > .device-head::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: var(--r-full);
+  background: var(--ink);
+}
+@media (hover: hover) {
+  .device-head:hover {
+    background: var(--hover);
+  }
+}
+.device-fold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-4);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.device-fold:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.device-chevron {
+  transform: rotate(90deg);
+  transition: transform var(--m-panel) var(--e-panel);
+}
+.device-head[data-folded] .device-chevron {
+  transform: none;
+  transition: transform calc(var(--m-panel) * 0.7) var(--e-exit);
+}
+.device-select {
   flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--sp-4) 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--r-6);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  text-align: left;
+  cursor: pointer;
 }
-.other-computer-head .shelf-tail {
-  flex: none;
+.device-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
-/* The name keeps its room; a long state gives way first. */
+.device-section[data-active] > .device-head .device-select {
+  color: var(--ink);
+}
+.device-section[data-stale] > .device-head .device-select {
+  color: var(--muted);
+}
+.device-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  margin: 0;
+}
+.device-glyph,
+.other-computer-glyph {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.device-section[data-active] > .device-head .device-glyph {
+  color: var(--ink-2);
+}
+/* The device name is the primary Level-1 anchor; long status text yields first. */
+.device-name,
 .other-computer-name {
   flex-shrink: 0;
-  max-width: 14em;
+  max-width: 13em;
   overflow: hidden;
-  text-overflow: ellipsis;
-}
-.other-computer-head .other-computer-state {
-  min-width: 0;
-  overflow: hidden;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.other-computer-state,
-.other-computer-note {
+.device-state,
+.other-computer-state {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.other-computer-state[data-tone='warn'] {
+  color: var(--amber);
+}
+.other-computer-state[data-tone='failed'] {
+  color: var(--red);
+}
+.other-computer-state[data-tone='running'] {
+  color: var(--ink-2);
+}
+.device-tail {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-4);
+  flex-shrink: 0;
+  height: 24px;
+  padding-right: var(--sp-2);
+}
+.device-count {
+  padding: 0 var(--sp-2);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-variant-numeric: tabular-nums;
+  transition: opacity var(--m-micro) var(--e-micro);
+}
+.device-actions {
+  position: absolute;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding-left: var(--sp-6);
+  background: linear-gradient(var(--hover) 0 0), var(--sidebar);
+  border-radius: var(--r-6);
+  opacity: 0;
+  transition: opacity var(--m-micro) var(--e-micro);
+}
+.device-actions .ui-icon-button {
+  min-width: 0;
+  min-height: 0;
+}
+.device-head:is(:hover, :has(:focus-visible)) .device-actions,
+.device-actions:has([aria-expanded='true']) {
+  opacity: 1;
+}
+.device-head:is(:hover, :has(:focus-visible)) :is(.device-count, .shelf-mark),
+.device-head:has(.device-actions [aria-expanded='true']) :is(.device-count, .shelf-mark) {
+  opacity: 0;
+}
+@media (hover: none), (pointer: coarse) {
+  .device-actions {
+    position: static;
+    opacity: 1;
+    background: transparent;
+    padding-left: 0;
+  }
+  .device-head:is(:hover, :has(:focus-visible)) :is(.device-count, .shelf-mark),
+  .device-head:has(.device-actions [aria-expanded='true']) :is(.device-count, .shelf-mark) {
+    opacity: 1;
+  }
+}
+/* Level-1 device rail: indents all Level-2 projects and flat sessions visibly inside their device. */
+.device-body {
+  margin-left: 11px;
+  padding: var(--sp-2) 0 var(--sp-2) var(--sp-8);
+  border-left: 1px solid var(--line);
+}
+.device-section[data-active] .device-body {
+  border-left-color: var(--line-strong);
+}
+.device-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 22px;
+  margin: var(--sp-2) 0;
+  padding: 0 var(--sp-4) 0 var(--sp-6);
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+.device-empty {
+  padding: var(--sp-6) var(--sp-8);
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
 .other-computer-note {
   margin: var(--sp-2) 0;
-  padding: 0 10px;
-}
-.other-computer-body {
-  margin-left: var(--sp-12);
-  border-left: 1px solid var(--line);
-}
-.other-computer-project-name {
-  margin: var(--sp-6) 0 var(--sp-2);
-  padding: 0 10px;
-  overflow: hidden;
+  padding: 0 var(--sp-6);
   color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+.other-computer-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding: var(--sp-4) var(--sp-4) var(--sp-4) 0;
+}
+.other-computer-empty-action {
+  padding: var(--sp-2) var(--sp-6);
+  border: 0;
+  border-radius: var(--r-4);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .other-computer-empty-action:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+}
+/* Level-2 remote projects: collapsible shelves with folder glyph and nested Level-3 session rail. */
+.other-computer-project {
+  margin-top: var(--sp-4);
+}
+.other-computer-project:first-child {
+  margin-top: 0;
+}
+.other-project-head {
+  contain: layout style;
+  height: 26px;
+  padding: 0 var(--sp-4) 0 var(--sp-6);
+}
+.other-project-toggle {
+  flex: 1;
+  min-width: 0;
+  gap: var(--sp-6);
+  color: var(--ink-2);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
+  font-weight: 500;
+}
+.device-section[data-stale] .other-project-toggle {
+  color: var(--muted);
+}
+.other-project-icon {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.other-project-none-dot {
+  flex-shrink: 0;
+  width: 5px;
+  height: 5px;
+  margin: 0 4px;
+  border-radius: var(--r-full);
+  background: var(--faint);
+}
+.other-computer-project-name {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.other-computer ul {
+.other-project-collapse {
+  margin-left: 11px;
+  padding-left: var(--sp-6);
+  border-left: 1px solid var(--line);
+}
+.other-project-sessions {
   margin: 0;
-  padding: 0;
+  padding: var(--sp-2) 0 0;
   list-style: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+}
+.other-project-sessions-rest {
+  padding-top: 1px;
+}
+.other-computer-flat {
+  margin: 0;
+  padding: var(--sp-2) 0 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+}
+/* Level-3 remote sessions: leading status glyph aligned with local sessions + compact status or time. */
+.other-session-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+.other-session-glyph[data-status='running'],
+.other-session-glyph .ui-spinner {
+  color: var(--work-running);
+}
+.other-session-glyph[data-status='waiting'] {
+  color: var(--amber-icon);
+}
+.other-session-glyph[data-status='failed'] {
+  color: var(--red);
+}
+.other-session-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: var(--r-full);
+  background: var(--faint);
 }
 .other-computer-status {
   flex-shrink: 0;
   color: var(--muted);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
 }
 .other-computer-status[data-status='waiting'] {
   color: var(--amber);
@@ -1270,18 +1597,26 @@ button.update-check-item-main:focus-visible {
 .other-computer-status[data-status='failed'] {
   color: var(--red);
 }
+.other-session-time {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-variant-numeric: tabular-nums;
+}
 .other-computer-more {
   display: block;
   width: 100%;
   margin-top: var(--sp-4);
-  padding: var(--sp-4) 10px;
+  padding: var(--sp-4) var(--sp-6);
   border: 0;
   border-radius: var(--r-6);
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   text-align: start;
 }
 @media (hover: hover) {

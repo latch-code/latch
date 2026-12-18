@@ -145,6 +145,10 @@ export interface Preferences {
   sessionLayout: SessionLayout
   /** 聊天排序方式: what orders the sidebar's sessions after the pinned ones, on this device. */
   sessionSort: SessionSort
+  /** Paired remote computers ordered by hostId on this device (local only, never sent to the Host). */
+  computerOrder: string[]
+  /** Remote projects ordered per hostId on this device (local only, never sent to the Host). */
+  remoteProjectOrder: Record<string, string[]>
   /** The card of words for people who come from chat bots was dismissed on this device; absent until then. */
   botWordsDismissed?: boolean
 }
@@ -174,6 +178,8 @@ const defaults: Preferences = {
   foldedShelves: [],
   sessionLayout: 'project',
   sessionSort: 'updated',
+  computerOrder: [],
+  remoteProjectOrder: {},
 }
 
 /** Reads `key`, first moving a value saved under its name from before the rename (`readStorage`). */
@@ -239,11 +245,36 @@ export function parsePreferences(raw: string | null): Preferences {
         : [],
       sessionLayout: item.sessionLayout === 'computer' || item.sessionLayout === 'merged' ? item.sessionLayout : 'project',
       sessionSort: item.sessionSort === 'created' ? 'created' : 'updated',
+      computerOrder: Array.isArray(item.computerOrder)
+        ? [...new Set(item.computerOrder.filter((id): id is string => typeof id === 'string' && id.length > 0))].slice(0, 64)
+        : [],
+      remoteProjectOrder: parseRemoteProjectOrder(item.remoteProjectOrder),
       ...(item.botWordsDismissed === true ? { botWordsDismissed: true } : {}),
     }
   } catch {
     return { ...defaults }
   }
+}
+
+function parseRemoteProjectOrder(raw: unknown): Record<string, string[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, string[]> = {}
+  let hosts = 0
+  for (const [hostId, value] of Object.entries(raw)) {
+    if (!hostId || !Array.isArray(value)) continue
+    const ids = [...new Set(value.filter((id): id is string => typeof id === 'string' && id.length > 0))].slice(0, 64)
+    if (ids.length === 0) continue
+    out[hostId] = ids
+    hosts += 1
+    if (hosts >= 64) break
+  }
+  return out
+}
+
+export function setRemoteProjectOrder(hostId: string, ids: string[]): void {
+  const previous = snapshot().remoteProjectOrder
+  const cleaned = [...new Set(ids.filter(id => id.length > 0))].slice(0, 64)
+  setPreference('remoteProjectOrder', { ...previous, [hostId]: cleaned })
 }
 
 let current: Preferences | null = null

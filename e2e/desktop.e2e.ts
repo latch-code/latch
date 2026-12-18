@@ -708,6 +708,8 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           'subscribeWorkspaceActive',
           'start',
           'subscribeStart',
+          'setStageInsets',
+          'setStageOccluded',
           'pickWorkAgent',
           'openWorkAgent',
           'delegateWorkPost',

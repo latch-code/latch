@@ -557,6 +557,10 @@ function computersView(value, full) {
       delete item.sessions
     }
   const view = { computers }
+  if (full && value.activeHostId !== undefined) {
+    if (typeof value.activeHostId !== 'string' || !HOST_ID.test(value.activeHostId)) return undefined
+    view.activeHostId = value.activeHostId
+  }
   if (value.problem !== undefined) {
     if (value.problem !== 'credentials') return undefined
     view.problem = 'credentials'
@@ -648,9 +652,11 @@ function computersApi(full) {
             .invoke('latch:computers:open', hostId, ...(full && typeof taskId === 'string' && SESSION_ID.test(taskId) ? [taskId] : []))
             .then(computerResult)
         : Promise.resolve(computerResult(undefined)),
-    switchTo: hostId =>
+    switchTo: (hostId, taskId) =>
       typeof hostId === 'string' && HOST_ID.test(hostId)
-        ? ipcRenderer.invoke('latch:computers:switch', hostId).then(computerResult)
+        ? ipcRenderer
+            .invoke('latch:computers:switch', hostId, ...(full && typeof taskId === 'string' && SESSION_ID.test(taskId) ? [taskId] : []))
+            .then(computerResult)
         : Promise.resolve(computerResult(undefined)),
     isWorkspaceActive: () =>
       ipcRenderer.invoke('latch:computers:workspace-active').then(value => (typeof value === 'boolean' ? value : undefined)),
@@ -664,6 +670,20 @@ function computersApi(full) {
     },
   }
   if (!full && process.argv.includes('--latch-switch-in-main-window')) api.switchesInMainWindow = true
+  if (!full && process.argv.includes('--latch-embedded-stage')) {
+    api.embeddedStage = true
+    api.reportStageReady = () => ipcRenderer.send('latch:computers:stage-ready')
+    api.getStageMode = () =>
+      ipcRenderer.invoke('latch:computers:stage-mode').then(value => (value === 'embedded' || value === 'full' ? value : undefined))
+    api.subscribeStageMode = callback => {
+      if (typeof callback !== 'function') return () => {}
+      const listener = (_event, value) => {
+        if (value === 'embedded' || value === 'full') callback(value)
+      }
+      ipcRenderer.on('latch:computers:stage-mode', listener)
+      return () => ipcRenderer.removeListener('latch:computers:stage-mode', listener)
+    }
+  }
   /** 新会话 on that computer: its own window comes forward on its start screen, carrying optional plain-text draft. */
   api.start = (hostId, draftText) => {
     if (typeof hostId !== 'string' || !HOST_ID.test(hostId) || (draftText !== undefined && typeof draftText !== 'string'))
@@ -717,6 +737,32 @@ function computersApi(full) {
       return () => ipcRenderer.removeListener('latch:computers:session', listener)
     }
   if (full) {
+    /** Reports the main window's right-stage insets (or null for full window) for an embedded remote computer view. */
+    api.setStageInsets = insets => {
+      if (insets === null) {
+        ipcRenderer.send('latch:computers:stage-insets', null)
+        return
+      }
+      if (
+        insets
+        && typeof insets === 'object'
+        && !Array.isArray(insets)
+        && ['left', 'top', 'right', 'bottom'].every(
+          key => typeof insets[key] === 'number' && Number.isFinite(insets[key]) && insets[key] >= 0 && insets[key] <= 10_000,
+        )
+      ) {
+        ipcRenderer.send('latch:computers:stage-insets', {
+          left: Math.round(insets.left),
+          top: Math.round(insets.top),
+          right: Math.round(insets.right),
+          bottom: Math.round(insets.bottom),
+        })
+      }
+    }
+    /** Temporarily hides the embedded right-stage remote view while a local popover or dialog overlaps it. */
+    api.setStageOccluded = occluded => {
+      if (typeof occluded === 'boolean') ipcRenderer.send('latch:computers:stage-occluded', occluded)
+    }
     /** Choosing returns only the one assistant picked in the native menu. Opening never takes a free-form route. */
     api.pickWorkAgent = hostId =>
       typeof hostId === 'string' && HOST_ID.test(hostId)

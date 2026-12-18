@@ -217,6 +217,37 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   left: max(0px, calc(var(--sidebar-width) - 3px));
   transition: left var(--m-panel) var(--e-panel);
 }
+/* While a remote computer occupies the right stage, keep the resize handle inside the local sidebar's edge so it stays grabbable. */
+.app-shell[data-remote-stage] .sidebar-resize {
+  left: max(0px, calc(var(--sidebar-width) - 5px));
+}
+/* Calm placeholder in the right stage while a local popover or dialog overlaps an embedded remote computer view. */
+.remote-stage-scrim {
+  position: absolute;
+  z-index: 6;
+  top: 0;
+  right: 0;
+  bottom: var(--workbench-connection-height, 0px);
+  left: var(--sidebar-width);
+  display: grid;
+  place-items: center;
+  background: var(--canvas);
+  pointer-events: none;
+}
+.remote-stage-scrim-card {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+  color: var(--muted);
+  font-size: var(--fs-ui);
+}
+.remote-stage-scrim-name {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+.remote-stage-scrim-state {
+  font-size: var(--fs-caption);
+}
 .app-shell[data-resizing] .sidebar-resize {
   transition: none;
 }

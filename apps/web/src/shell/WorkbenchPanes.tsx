@@ -23,9 +23,9 @@ const COPY = defineCopy(
 )
 
 export function workbenchPanes(shell: ShellState) {
-  // 看板 has no session list, panel or terminal of its own.
+  // 看板 has no session list, panel or terminal of its own. An embedded remote stage has no sidebar of its own.
   const code = shell.route.entry === 'sessions' && !shell.board
-  const left = code && shell.sidebarColumn
+  const left = code && shell.sidebarColumn && !shell.embeddedStage
   const right = code && !shell.phone && (shell.route.start ? shell.homeInspector : Boolean(shell.summary || shell.canBrowseFiles))
   return { left, terminal: shell.canTerminal, right }
 }

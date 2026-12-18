@@ -2126,10 +2126,17 @@ describe('the computers preload', () => {
     remote?: true
     about?: { setAppearance(value: unknown): void }
     computers: {
-      list(): Promise<{ computers: Array<Record<string, unknown>> } | undefined>
+      list(): Promise<{ computers: Array<Record<string, unknown>>; activeHostId?: string } | undefined>
+      subscribe(callback: (view: { computers: Array<Record<string, unknown>>; activeHostId?: string }) => void): () => void
       open(hostId: string, taskId?: string): Promise<unknown>
-      switchTo(hostId: string): Promise<unknown>
+      switchTo(hostId: string, taskId?: string): Promise<unknown>
       switchesInMainWindow?: true
+      embeddedStage?: true
+      reportStageReady?(): void
+      getStageMode?(): Promise<unknown>
+      subscribeStageMode?(callback: (mode: string) => void): () => void
+      setStageInsets?(insets: unknown): void
+      setStageOccluded?(occluded: unknown): void
       isWorkspaceActive(): Promise<boolean | undefined>
       subscribeWorkspaceActive(callback: (active: boolean) => void): () => void
       subscribeSession?(callback: (id: string) => void): () => void
@@ -2176,6 +2183,79 @@ describe('the computers preload', () => {
       expect(await shell.computers.switchTo(HOST_A)).toEqual({ ok: true })
       expect(invoke).toHaveBeenCalledExactlyOnceWith('latch:computers:switch', HOST_A)
     }
+    local.invoke.mockClear()
+    await local.shell.computers.switchTo(HOST_B, 'session-1')
+    expect(local.invoke).toHaveBeenLastCalledWith('latch:computers:switch', HOST_B, 'session-1')
+    await local.shell.computers.switchTo(HOST_B, '../bad')
+    expect(local.invoke).toHaveBeenLastCalledWith('latch:computers:switch', HOST_B)
+    remoteView.invoke.mockClear()
+    await remoteView.shell.computers.switchTo(HOST_A, 'session-1')
+    expect(remoteView.invoke).toHaveBeenLastCalledWith('latch:computers:switch', HOST_A)
+  })
+
+  it('exposes activeHostId and stage bounds only on this Mac, and embedded stage controls only on embedded remote views', async () => {
+    const local = await load('latch://app/link/')
+    const embeddedRemote = await load(`latch://h-${HOST_B}/link/`, true, ['--latch-embedded-stage'])
+    const separateRemote = await load(`latch://h-${HOST_B}/link/`, true, ['--latch-switch-in-main-window'])
+
+    const payload = {
+      computers: [
+        { hostId: HOST_A, name: 'studio', local: true, state: 'online' },
+        { hostId: HOST_B, name: 'build-mini', local: false, state: 'online' },
+      ],
+      activeHostId: HOST_B,
+    }
+    local.invoke.mockResolvedValueOnce(payload)
+    expect((await local.shell.computers.list())?.activeHostId).toBe(HOST_B)
+    local.invoke.mockResolvedValueOnce({ ...payload, activeHostId: 'not-a-host-id' })
+    expect((await local.shell.computers.list())?.activeHostId).toBeUndefined()
+
+    embeddedRemote.invoke.mockResolvedValueOnce(payload)
+    expect((await embeddedRemote.shell.computers.list())?.activeHostId).toBeUndefined()
+    separateRemote.invoke.mockResolvedValueOnce(payload)
+    expect((await separateRemote.shell.computers.list())?.activeHostId).toBeUndefined()
+
+    expect(local.shell.computers.embeddedStage).toBeUndefined()
+    expect(local.shell.computers.reportStageReady).toBeUndefined()
+    expect(local.shell.computers.getStageMode).toBeUndefined()
+    expect(local.shell.computers.subscribeStageMode).toBeUndefined()
+    expect(typeof local.shell.computers.setStageInsets).toBe('function')
+    expect(typeof local.shell.computers.setStageOccluded).toBe('function')
+
+    local.shell.computers.setStageInsets!({ left: -1, top: 0, right: 0, bottom: 0 })
+    local.shell.computers.setStageInsets!({ left: Number.NaN, top: 0, right: 0, bottom: 0 })
+    local.shell.computers.setStageOccluded!('yes')
+    expect(local.send).not.toHaveBeenCalled()
+    local.shell.computers.setStageInsets!({ left: 260, top: 0, right: 0, bottom: 26 })
+    local.shell.computers.setStageInsets!(null)
+    local.shell.computers.setStageOccluded!(true)
+    expect(local.send.mock.calls).toEqual([
+      ['latch:computers:stage-insets', { left: 260, top: 0, right: 0, bottom: 26 }],
+      ['latch:computers:stage-insets', null],
+      ['latch:computers:stage-occluded', true],
+    ])
+
+    expect(separateRemote.shell.computers.embeddedStage).toBeUndefined()
+    expect(separateRemote.shell.computers.reportStageReady).toBeUndefined()
+    expect(separateRemote.shell.computers.setStageInsets).toBeUndefined()
+    expect(separateRemote.shell.computers.setStageOccluded).toBeUndefined()
+
+    expect(embeddedRemote.shell.computers.embeddedStage).toBe(true)
+    expect(embeddedRemote.shell.computers.setStageInsets).toBeUndefined()
+    expect(embeddedRemote.shell.computers.setStageOccluded).toBeUndefined()
+    embeddedRemote.shell.computers.reportStageReady!()
+    expect(embeddedRemote.send).toHaveBeenCalledExactlyOnceWith('latch:computers:stage-ready')
+    embeddedRemote.invoke.mockResolvedValueOnce('embedded')
+    expect(await embeddedRemote.shell.computers.getStageMode!()).toBe('embedded')
+    embeddedRemote.invoke.mockResolvedValueOnce('invalid-mode')
+    expect(await embeddedRemote.shell.computers.getStageMode!()).toBeUndefined()
+    const modes = vi.fn()
+    const unsub = embeddedRemote.shell.computers.subscribeStageMode!(modes)
+    embeddedRemote.listeners.get('latch:computers:stage-mode')!({}, 'invalid')
+    embeddedRemote.listeners.get('latch:computers:stage-mode')!({}, 'embedded')
+    embeddedRemote.listeners.get('latch:computers:stage-mode')!({}, 'full')
+    expect(modes.mock.calls).toEqual([['embedded'], ['full']])
+    unsub()
   })
 
   it('only reports whether the requesting workbench page is selected', async () => {

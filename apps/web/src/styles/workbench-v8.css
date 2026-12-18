@@ -209,12 +209,12 @@
   scroll-margin-top: var(--shelf-head-height, 0px);
 }
 /* The arrow keys stop on a shelf's name as on a row: its focus ring goes round the whole head, inside its box. */
-.sidebar .session-group > .shelf-head:has(.shelf-toggle:focus-visible) {
+.sidebar :is(.session-group, .other-computer-project) > .shelf-head:has(.shelf-toggle:focus-visible) {
   border-radius: var(--r-6);
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-.sidebar .session-group > .shelf-head .shelf-toggle:focus-visible {
+.sidebar :is(.session-group, .other-computer-project) > .shelf-head .shelf-toggle:focus-visible {
   outline: none;
 }
 .sidebar .shelf-toggle {
@@ -224,6 +224,51 @@
 .sidebar .session-group > .ui-collapse {
   margin-left: var(--sp-12);
   border-left: 1px solid var(--line);
+}
+/*
+ * Multi-computer sidebar: Level-1 device headers stick while scrolling; Level-2 projects inside a device tighten their
+ * rhythm and align symmetrically with remote projects so the Device → Project → Session ladder reads cleanly.
+ */
+.sidebar .session-list[data-multi-computer] .device-head {
+  position: sticky;
+  top: calc(-1 * var(--session-list-top));
+  z-index: 2;
+}
+.sidebar .session-list[data-multi-computer][data-shelf-held] .device-head {
+  background: var(--sidebar);
+}
+.sidebar .session-list[data-multi-computer][data-shelf-held] .device-section[data-active] > .device-head {
+  background: linear-gradient(var(--hover) 0 0), var(--sidebar);
+}
+.sidebar .device-body .session-group {
+  margin-top: var(--sp-4);
+}
+.sidebar .device-body .session-group:first-child,
+.sidebar .device-body .device-subhead + .session-group {
+  margin-top: 0;
+}
+.sidebar .device-body .session-group > .shelf-head {
+  position: static;
+  height: 26px;
+  padding: 0 var(--sp-4) 0 var(--sp-6);
+}
+.sidebar .device-body .session-group > .shelf-head .shelf-toggle {
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.sidebar .device-body .session-group > .ui-collapse {
+  margin-left: 11px;
+  padding-left: var(--sp-6);
+  border-left: 1px solid var(--line);
+}
+.sidebar .device-body .session-group-flat > .ui-collapse {
+  margin-left: 0;
+  padding-left: 0;
+  border-left: 0;
+}
+.sidebar .device-body .session-item-main,
+.sidebar .other-session-main {
+  scroll-margin-top: 36px;
 }
 /*
  * 展开显示 and 收起 under a shelf cut to its first sessions: a quiet row whose words start where the titles do (the row's
@@ -1436,7 +1481,7 @@ button.overview-agent-line:hover {
   .app-shell :is(.workspace, .workbench-home) {
     grid-row: 1 / 3;
   }
-  .app-shell[data-sidebar='collapsed'] :is(.workspace, .workbench-home) {
+  .app-shell:is([data-sidebar='collapsed'], [data-embedded-stage]) :is(.workspace, .workbench-home) {
     grid-row: 2 / 3;
   }
   /* The window's controls stand over the head's end, unless the right panel holds that end of the title row. */
@@ -1474,24 +1519,35 @@ button.overview-agent-line:hover {
     grid-row: auto;
   }
 }
+.app-shell[data-embedded-stage] {
+  --sidebar-width: 0px;
+}
+.titlebar[data-embedded] .titlebar-lead {
+  padding-left: var(--sp-12);
+}
+.titlebar[data-embedded] .workbench-computer-button {
+  max-width: 180px;
+  height: 28px;
+  padding-inline: var(--sp-8);
+}
 @media (min-width: 768px) and (max-width: 1023.98px) {
-  .app-shell {
+  .app-shell:not([data-embedded-stage]) {
     grid-template-columns: 60px minmax(0, 1fr) var(--inspector-width);
   }
-  .app-shell :is(.workspace, .workbench-home) {
+  .app-shell:not([data-embedded-stage]) :is(.workspace, .workbench-home) {
     grid-row: 1 / 3;
   }
-  .app-shell > .titlebar {
+  .app-shell:not([data-embedded-stage]) > .titlebar {
     grid-column: 2 / -1;
     pointer-events: none;
   }
-  .app-shell .titlebar-lead {
+  .app-shell:not([data-embedded-stage]) .titlebar-lead {
     display: none;
   }
-  .app-shell .titlebar-views {
+  .app-shell:not([data-embedded-stage]) .titlebar-views {
     pointer-events: auto;
   }
-  .app-shell .titlebar-page {
+  .app-shell:not([data-embedded-stage]) .titlebar-page {
     display: none;
   }
   .workbench-tablet-rail {

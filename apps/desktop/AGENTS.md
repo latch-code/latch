@@ -10,7 +10,7 @@ electron-main：CommonJS，禁 TS；只依赖 `@latch-code/protocol`。
 
 - 页面无自有网络与凭据：顶层只走本电脑 `latch:`，固定文档用无凭据 `latch-frame:`。仅本来源顶层可 `clipboard-sanitized-write`、`fullscreen`（`h-` 需 5 秒内手势；其余拒绝）；`execCommand` 不经权限。
 - 每个 webContents 加载前禁非代理 WebRTC UDP；应用 session 用实际监听的回环黑洞代理并关隐式回环绕过。有这两项限制的壳才可声明 HTML 预览脚本开关。
-- [其他电脑](../../docs/ARCHITECTURE.md#桌面端与其他电脑)：页面限 `latch://app/` 或所属 `latch://h-<hostId>/`；切走时隐藏本机浏览器标签并拒 Agent 输入。远程页 IPC 只到电脑列表、窗口操作与当前页是否选中、spaces、设置菜单、全屏及关于配色。电脑写入、打开与切换要前台页一秒内真实手势；工作电脑限本机顶层真实手势并复核身份权限，原生菜单只回助手 ID；跨机待办原生确认目标与原文。
+- [其他电脑](../../docs/ARCHITECTURE.md#桌面端与其他电脑)：页面限 `latch://app/` 或所属 `latch://h-<hostId>/`；切走隐藏本机预览并拒输入，右舞台遮挡卸视图不截屏。远程 IPC 只到电脑列表（无 `activeHostId`）、舞台/窗口、选中、spaces、设置菜单、全屏及关于配色。写入、打开与切换要一秒内真实手势；工作电脑限本机手势复核权限，菜单只回助手 ID；跨机待办确认目标与原文。
 - 本机真实点击直开网页、邮件、本地网络与通知设置；远程页与脚本外链只开 https 且先确认；其他协议拒绝。`latch://app/about` 禁脚本。
 - preload 只暴露 `latchShell`，IPC 限顶层。配对链接不进页面或日志。听写限本机前台真实点按，音频在本机识别。
 - 通知只读 Host，取消或中断不报完成；首次后台事件开通知，已解即撤；串行写偏好，标题默认藏。

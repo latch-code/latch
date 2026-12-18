@@ -245,4 +245,32 @@ describe('对话 or 看板 on this device', () => {
     preferences.toggleWorkView()
     expect(JSON.parse(entries.get('latch.preferences')!).workView).toBe('board')
   })
+
+  it('deduplicates and caps device-local computerOrder and remoteProjectOrder preferences', async () => {
+    expect(parsePreferences(null)).toMatchObject({ computerOrder: [], remoteProjectOrder: {} })
+    const parsed = parsePreferences(
+      JSON.stringify({
+        computerOrder: ['h2', '', 'h1', 'h2', 123],
+        remoteProjectOrder: {
+          h2: ['p2', 'p1', 'p2', ''],
+          bad: 'not-array',
+          '': ['p3'],
+        },
+      }),
+    )
+    expect(parsed.computerOrder).toEqual(['h2', 'h1'])
+    expect(parsed.remoteProjectOrder).toEqual({ h2: ['p2', 'p1'] })
+
+    const entries = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: (key: string, value: string) => entries.set(key, value),
+    })
+    vi.resetModules()
+    const preferences = await import('../src/preferences.ts')
+    preferences.setPreference('computerOrder', ['h2', 'h1'])
+    preferences.setRemoteProjectOrder('h2', ['p2', 'p1', 'p2'])
+    expect(preferences.readPreferences().computerOrder).toEqual(['h2', 'h1'])
+    expect(preferences.readPreferences().remoteProjectOrder).toEqual({ h2: ['p2', 'p1'] })
+  })
 })

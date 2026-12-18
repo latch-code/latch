@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, ComputerSummary, HostCatalog, TaskSummary, WorkspaceInfo } from '@latch-code/protocol'
 import { projectGroups, projectHint, projectMatch } from '../src/components/Pickers.tsx'
 import { ComputerChip } from '../src/components/Computers.tsx'
-import { computerDetail, otherComputerRows } from '../src/core/computers.ts'
+import { computerDetail, otherComputerRows, startComputers } from '../src/core/computers.ts'
 import type { ComputerResult, ComputersView, LatchShell } from '../src/core/shell.ts'
 import { StartComputer, startComputerOption } from '../src/newSession/StartComputer.tsx'
 import { recentProjects } from '../src/shell/SessionComposers.tsx'
@@ -132,6 +132,19 @@ describe('computers on the start page and in the computer menu', () => {
       )
     expect(render(() => {})).toContain('添加电脑')
     expect(render()).not.toContain('添加电脑')
+  })
+
+  it('limits a remote page’s start-computer list to this Mac and that remote computer itself', () => {
+    const thirdId = 'c'.repeat(52)
+    const view: ComputersView = {
+      computers: [
+        computer({ hostId: localId, local: true, name: 'studio' }),
+        computer({ hostId: remoteId, name: 'build-mini' }),
+        computer({ hostId: thirdId, name: 'gpu-box' }),
+      ],
+    }
+    expect(startComputers(view, false).map(item => item.hostId)).toEqual([localId, remoteId, thirdId])
+    expect(startComputers(view, false, remoteId).map(item => item.hostId)).toEqual([localId, remoteId])
   })
 })
 
