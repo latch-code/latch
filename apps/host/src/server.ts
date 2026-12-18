@@ -5080,6 +5080,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             entry.configId === MODE_CONFIG_ID
             || entry.configId === LADDER_MODE
             || harness.catalogue?.options.some(opt => opt.id === entry.configId && opt.category === 'mode')
+          const modeCatalogueOption = harness.catalogue?.options.find(opt => opt.category === 'mode')
+          const canonicalModeConfigId =
+            harness.capabilities.models.owner === 'latch' ? MODE_CONFIG_ID : (modeCatalogueOption?.id ?? LADDER_MODE)
           const tierOfMode = (value: string) =>
             harness.capabilities.models.owner === 'latch'
               ? builtinMode(value)
@@ -5096,17 +5099,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               const parsed = builtinMode(value)
               return parsed ? labels[parsed] : undefined
             }
-            return (
-              harness.permission?.modeTiers?.[value]?.name
-              ?? harness.catalogue?.options.find(opt => opt.category === 'mode')?.options.find(v => v.value === value)?.name
-            )
+            return harness.permission?.modeTiers?.[value]?.name ?? modeCatalogueOption?.options.find(v => v.value === value)?.name
           }
 
           let rawConfig = choice?.config ? [...choice.config] : []
           if (override?.mode !== undefined) {
             const requested = override.mode.trim()
             const validBuiltin = harness.capabilities.models.owner === 'latch' && builtinMode(requested) !== undefined
-            const modeCatalogueOption = harness.catalogue?.options.find(opt => opt.category === 'mode')
             const validAcp =
               harness.capabilities.models.owner !== 'latch'
               && (Boolean(harness.permission?.modeTiers?.[requested])
@@ -5119,14 +5118,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             if (reqTier) {
               for (const scope of modeScopes(reqTier)) recheck(caller, scope)
             }
-            const configId = harness.capabilities.models.owner === 'latch' ? MODE_CONFIG_ID : (modeCatalogueOption?.id ?? LADDER_MODE)
-            rawConfig = [...rawConfig.filter(entry => !isModeOption(entry)), { configId, value: requested }]
+            rawConfig = [...rawConfig.filter(entry => !isModeOption(entry)), { configId: canonicalModeConfigId, value: requested }]
           }
 
           const pickedMode = modePickOf(rawConfig, harness)
           const pickedTier = pickedMode !== undefined ? tierOfMode(pickedMode) : undefined
           const modeAllowed = pickedTier === undefined || modeScopes(pickedTier).every(scope => caller.device.scopes.includes(scope))
-          const resolvedConfig = modeAllowed ? rawConfig : rawConfig.filter(entry => !isModeOption(entry))
+          // Normalize any inherited mode entry onto the Harness's canonical mode config ID (`~mode` when catalogue omits modes, e.g. Codex).
+          const resolvedConfig =
+            modeAllowed && pickedMode !== undefined
+              ? [...rawConfig.filter(entry => !isModeOption(entry)), { configId: canonicalModeConfigId, value: pickedMode }]
+              : rawConfig.filter(entry => !isModeOption(entry))
           const activeMode = modeAllowed ? pickedMode : undefined
           const modeLabel = activeMode ? labelOfMode(activeMode) : undefined
           const model =
@@ -5187,7 +5189,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         },
         async setMemberSessionMode(caller, sessionId, harnessId, modeValue) {
           const detail = await hub!.detail(sessionId).catch(() => undefined)
-          if (!detail || detail.summary.archived || detail.summary.harnessId !== harnessId || ACTIVE_STATUSES.has(detail.summary.status))
+          if (
+            !detail
+            || detail.summary.archived
+            || detail.summary.harnessId !== harnessId
+            || detail.permission?.drift
+            || ACTIVE_STATUSES.has(detail.summary.status)
+          )
             return false
           const harness = hub!.info(harnessId)
           const tier =
@@ -5203,12 +5211,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const configId =
             harness?.capabilities.models.owner === 'latch'
               ? MODE_CONFIG_ID
-              : (detail.config?.find(opt => opt.category === 'mode')?.id
-                ?? harness?.catalogue?.options.find(opt => opt.category === 'mode')?.id
-                ?? LADDER_MODE)
+              : detail.config?.find(opt => opt.category === 'mode' || opt.id === MODE_CONFIG_ID)?.id
+          if (!configId) return false
           try {
             await hub!.setConfig(sessionId, configId, modeValue, { authorize })
-            return true
+            const after = await hub!.detail(sessionId).catch(() => undefined)
+            const verifiedMode =
+              after?.permission?.expectedMode
+              ?? after?.config?.find(opt => opt.id === configId || opt.category === 'mode' || opt.id === MODE_CONFIG_ID)?.currentValue
+            return verifiedMode === modeValue
           } catch {
             return false
           }
@@ -18031,6 +18042,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const modePicked = input.config?.some(
           item =>
             item.configId === LADDER_MODE
+            || item.configId === MODE_CONFIG_ID
             || harness.catalogue?.options.some(option => option.id === item.configId && option.category === 'mode'),
         )
         // The mode the draft showed as the Harness's own configured one, as the Host reads those settings back itself for

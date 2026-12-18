@@ -934,7 +934,7 @@ export function modePickOf(
   const found = config.find(
     pick =>
       pick.configId === LADDER_MODE
-      || (harness?.capabilities.models.owner === 'latch' && pick.configId === 'mode')
+      || pick.configId === 'mode'
       || harness?.catalogue?.options.some(option => option.id === pick.configId && option.category === 'mode'),
   )
   return found?.value.trim() ? found.value : undefined

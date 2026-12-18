@@ -205,6 +205,7 @@ describe('Host Agent Chat Rooms integration', () => {
           '收到补充说明，已调整边界逻辑。',
           '小满并行方案：先抽离存储层接口。',
           '小满重试结果：已重新核验通过。',
+          '小满跟进：已复核无遗漏。',
         ]),
       )
       const reviewerReplies = join(host.root, 'reviewer-replies.json')
@@ -413,7 +414,11 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(steerRes.status).toBe(200)
       const steeredDetail = await waitFor<TaskDetail>(async () => {
         const td = await owner.json<TaskDetail>(`tasks/${laozhouSessionId}`)
-        return td.messages.some(m => m.text.includes('补充核验一下空字符串分支')) ? td : undefined
+        return td.summary.status === 'idle'
+          && td.messages.some(m => m.text.includes('补充核验一下空字符串分支'))
+          && td.messages.some(m => m.text.includes('收到直插纠偏指令'))
+          ? td
+          : undefined
       })
       expect(steeredDetail.messages.some(m => m.text.includes('补充核验一下空字符串分支'))).toBe(true)
 
@@ -432,8 +437,13 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(parallelPost.status).toBe(201)
       const afterParallel = await waitFor<AgentRoomDetail>(async () => {
         const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
-        const texts = d.messages.map(m => m.text)
-        if (texts.some(t => t.includes('小满并行方案')) && texts.some(t => t.includes('老周并行方案'))) return d
+        const doneTexts = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed').map(m => m.text)
+        if (
+          (d.room.activeSpeakers?.length ?? 0) === 0
+          && doneTexts.some(t => t.includes('小满并行方案'))
+          && doneTexts.some(t => t.includes('老周并行方案'))
+        )
+          return d
         return undefined
       })
       // Confirm delta prompt was sent on 小满's reused session (did NOT re-include the full roster preamble).
@@ -445,7 +455,7 @@ describe('Host Agent Chat Rooms integration', () => {
       // Sticky default speaker: follow-up with no `@` continues with whichever Agent spoke last!
       const lastAgentMsg = [...afterParallel.messages].reverse().find(m => m.author.kind === 'agent')!
       const expectedStickyId = lastAgentMsg.author.kind === 'agent' ? lastAgentMsg.author.agentId : xiaomanId
-      const stickyCountBefore = afterParallel.messages.filter(m => m.author.kind === 'agent').length
+      const stickyCountBefore = afterParallel.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed').length
       const stickyPost = await owner.request(`agent-rooms/${roomId}/messages`, {
         method: 'POST',
         body: { requestId: randomUUID(), text: '好的，确认一下没有遗漏？', replyToId: lastAgentMsg.id },
@@ -454,13 +464,14 @@ describe('Host Agent Chat Rooms integration', () => {
       const afterSticky = await waitFor<AgentRoomDetail>(async () => {
         const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
         const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
-        return done.length > stickyCountBefore ? d : undefined
+        return (d.room.activeSpeakers?.length ?? 0) === 0 && done.length > stickyCountBefore ? d : undefined
       })
       const newestAgent = [...afterSticky.messages].reverse().find(m => m.author.kind === 'agent')!
       expect(newestAgent.author.kind === 'agent' && newestAgent.author.agentId).toBe(expectedStickyId)
       expect(afterSticky.messages.some(m => m.replyToId === lastAgentMsg.id)).toBe(true)
 
       // One-click retry control re-dispatches a member cleanly.
+      const completedBeforeRetry = afterSticky.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed').length
       const retryRes = await owner.request(`agent-rooms/${roomId}/control`, {
         method: 'POST',
         body: { requestId: randomUUID(), action: 'retry', agentId: xiaomanId },
@@ -468,8 +479,8 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(retryRes.status).toBe(200)
       await waitFor<AgentRoomDetail>(async () => {
         const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
-        const running = d.room.activeSpeakers?.length ?? 0
-        return running === 0 ? d : undefined
+        const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        return (d.room.activeSpeakers?.length ?? 0) === 0 && done.length > completedBeforeRetry ? d : undefined
       })
 
       // Mid-task Harness Handoff switches 小满 in this room to `reviewer-acp` and retires 小满's old backing session!
@@ -612,6 +623,172 @@ describe('Host Agent Chat Rooms integration', () => {
       const narrowSid = narrowSettled.members.find(m => m.agentId === agentId)!.sessionId!
       const narrowDetail = await owner.json<TaskDetail>(`tasks/${narrowSid}`)
       expect(narrowDetail.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('ask')
+    },
+  )
+
+  it(
+    'applies ACP full-access permission mode from both ~mode and mode engineOptions on Turn 1 and auto-upgrades stale read-only room sessions when Agent settings change',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+
+      const owner = await host.enroll({ listener: 'unix' })
+      const repliesFile = join(host.root, 'acp-mode-replies.json')
+      await writeFile(
+        repliesFile,
+        JSON.stringify([
+          '第一轮已按完整权限执行。',
+          '第二轮用 mode 键也按完整权限执行。',
+          '旧会话初始在只读模式运行。',
+          '权限升级后已自动同步到完整权限运行。',
+        ]),
+      )
+
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'codex-like-acp',
+              name: 'Codex-like ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: {
+                FAKE_ACP_CONFIG: 'options',
+                FAKE_ACP_MODES: 'read-only,workspace-write,agent,agent-full-access',
+                FAKE_ACP_INITIAL_MODE: 'read-only',
+                FAKE_ACP_REPLY_QUEUE: repliesFile,
+              },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      const makeAgent = async (name: string, engineOptions?: Record<string, string>) => {
+        const res = await owner.request('custom-agents', {
+          method: 'POST',
+          body: {
+            requestId: randomUUID(),
+            name,
+            description: name,
+            harnessId: 'codex-like-acp',
+            mode: 'agent',
+            ...(engineOptions ? { engineOptions } : {}),
+            instructions: `你是${name}`,
+            skills: [],
+          },
+        })
+        expect(res.status).toBeLessThan(300)
+        const body = (await res.json()) as { id?: string; agent?: { id: string } }
+        return body.id ?? body.agent!.id
+      }
+
+      // Case 1: Agent configured with `~mode: agent-full-access` gets full-access on Turn 1.
+      const tildeAgentId = await makeAgent('全权审查员A', { '~mode': 'agent-full-access' })
+      const room1Res = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '全权测试房A', memberIds: [tildeAgentId] },
+      })
+      expect(room1Res.status).toBe(201)
+      const room1Id = ((await room1Res.json()) as { room: AgentRoomDetail }).room.room.id
+      expect(
+        (
+          await owner.request(`agent-rooms/${room1Id}/messages`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), text: '帮我检查变更' },
+          })
+        ).status,
+      ).toBe(201)
+      const settled1 = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room1Id}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+      const sid1 = settled1.members.find(m => m.agentId === tildeAgentId)!.sessionId!
+      const detail1 = await owner.json<TaskDetail>(`tasks/${sid1}`)
+      expect(detail1.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('agent-full-access')
+
+      // Case 2: Agent configured with `mode: agent-full-access` (raw option ID) ALSO gets full-access on Turn 1.
+      const rawModeAgentId = await makeAgent('全权审查员B', { mode: 'agent-full-access' })
+      const room2Res = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '全权测试房B', memberIds: [rawModeAgentId] },
+      })
+      expect(room2Res.status).toBe(201)
+      const room2Id = ((await room2Res.json()) as { room: AgentRoomDetail }).room.room.id
+      expect(
+        (
+          await owner.request(`agent-rooms/${room2Id}/messages`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), text: '帮我检查第二个变更' },
+          })
+        ).status,
+      ).toBe(201)
+      const settled2 = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room2Id}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+      const sid2 = settled2.members.find(m => m.agentId === rawModeAgentId)!.sessionId!
+      const detail2 = await owner.json<TaskDetail>(`tasks/${sid2}`)
+      expect(detail2.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('agent-full-access')
+
+      // Case 3: Existing room backing session stuck in `read-only` automatically upgrades to `agent-full-access`
+      // on the next turn after the Agent's settings are updated to `agent-full-access`!
+      const upgradeAgentId = await makeAgent('升级审查员', { '~mode': 'read-only' })
+      const room3Res = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '旧会话自愈房', memberIds: [upgradeAgentId] },
+      })
+      expect(room3Res.status).toBe(201)
+      const room3Id = ((await room3Res.json()) as { room: AgentRoomDetail }).room.room.id
+      expect(
+        (
+          await owner.request(`agent-rooms/${room3Id}/messages`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), text: '先跑一轮' },
+          })
+        ).status,
+      ).toBe(201)
+      const settled3a = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+      const sid3 = settled3a.members.find(m => m.agentId === upgradeAgentId)!.sessionId!
+      const detail3a = await owner.json<TaskDetail>(`tasks/${sid3}`)
+      expect(detail3a.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('read-only')
+
+      // User changes the Agent's global setting to Full Access (`agent-full-access`).
+      const currentAgent = await owner.json<{ agent: { revision: number } }>(`custom-agents/${upgradeAgentId}`)
+      expect(
+        (
+          await owner.request(`custom-agents/${upgradeAgentId}`, {
+            method: 'PATCH',
+            body: {
+              requestId: randomUUID(),
+              baseRevision: currentAgent.agent.revision,
+              engineOptions: { '~mode': 'agent-full-access' },
+            },
+          })
+        ).status,
+      ).toBe(200)
+
+      // Next retry/message in the SAME room automatically syncs the existing backing session to `agent-full-access`!
+      expect(
+        (
+          await owner.request(`agent-rooms/${room3Id}/control`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), action: 'retry', agentId: upgradeAgentId },
+          })
+        ).status,
+      ).toBe(200)
+      const settled3b = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`)
+        const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        return done.length >= 2 ? d : undefined
+      })
+      const sid3After = settled3b.members.find(m => m.agentId === upgradeAgentId)!.sessionId!
+      const detail3b = await owner.json<TaskDetail>(`tasks/${sid3After}`)
+      expect(detail3b.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('agent-full-access')
     },
   )
 })

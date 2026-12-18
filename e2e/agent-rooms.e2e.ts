@@ -194,13 +194,13 @@ it(
       const [toastBox, composerBox] = await Promise.all([steerToast.boundingBox(), page.locator('.agent-room-composer').boundingBox()])
       expect(toastBox && composerBox && toastBox.y + toastBox.height <= composerBox.y + 1).toBe(true)
 
-      // Mid-task engine switch from the member popover.
+      // Mid-task Harness switch from the member popover.
       await page.getByRole('button', { name: '2 位成员' }).click({ timeout: 5_000 })
-      await page.getByRole('button', { name: '换引擎' }).first().click({ timeout: 5_000 })
+      await page.getByRole('button', { name: '换 Harness' }).first().click({ timeout: 5_000 })
       await page.getByRole('button', { name: 'Room Reviewer', exact: true }).click({ timeout: 5_000 })
       await expect
         .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 5_000 })
-        .toContain('执行引擎切换为 Room Reviewer')
+        .toContain('Harness 切换为 Room Reviewer')
 
       // Wait for popover close animation before taking settled screenshots.
       await page.evaluate(async () => {

@@ -627,14 +627,32 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         })
         const { recipient, roster, names } = resolveRosterForPrompt(input.caller, room, targetAgentId)
 
-        // Reuse existing detached room session if it is still valid; compute delta messages to prevent O(N^2) prompt bloat!
+        // Reuse existing detached room session only when harness, workspace folder class, and expected permission mode match.
+        // If an older session is stuck in a stricter mode (or legacy throwaway folder), sync in place or retire & replace it cleanly.
         let sessionId = member.sessionId
         const priorMessageIds = new Set<string>()
         if (sessionId) {
           const existing = await hub.detail(sessionId).catch(() => undefined)
-          if (!existing || existing.summary.archived || existing.summary.harnessId !== resolved.harnessId) {
+          const legacyOwnFolder = !room.workspaceId && existing?.summary.sessionFolder === true
+          const existingMode =
+            existing?.permission?.expectedMode ?? existing?.config?.find(opt => opt.category === 'mode' || opt.id === 'mode')?.currentValue
+          const invalid =
+            !existing
+            || existing.summary.archived
+            || existing.summary.harnessId !== resolved.harnessId
+            || Boolean(existing.permission?.drift)
+            || legacyOwnFolder
+          if (invalid) {
             if (existing && !existing.summary.archived) staleToRetire.push(sessionId)
             sessionId = undefined
+          } else if (resolved.mode && existingMode !== resolved.mode) {
+            const synced = await deps.setMemberSessionMode(input.caller, sessionId, resolved.harnessId, resolved.mode).catch(() => false)
+            if (synced) {
+              for (const m of existing.messages) priorMessageIds.add(m.id)
+            } else {
+              staleToRetire.push(sessionId)
+              sessionId = undefined
+            }
           } else {
             for (const m of existing.messages) priorMessageIds.add(m.id)
           }
@@ -1206,8 +1224,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           }
         }
 
-        // Targeted interruption: only cancel active runs for the member(s) being re-addressed!
-        // Other agents running in parallel in separate sessions/worktrees continue uninterrupted.
+        // Targeted interruption: cancel active runs (and any untracked running backing session, e.g. from `/steer`)
+        // for the member(s) being re-addressed, while other members running in parallel continue uninterrupted.
         const runningMap = roomRunsOf(roomId)
         const toCancel: ActiveRun[] = []
         if (runningMap?.size) {
@@ -1220,8 +1238,17 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             }
           }
         }
-        if (toCancel.length) {
-          await Promise.allSettled(toCancel.map(r => deps.cancelSession(caller, r.sessionId, res)))
+        const cancelSessionIds = new Set(toCancel.map(r => r.sessionId))
+        for (const agentId of targetAgentIds) {
+          const member = current.members.find(m => m.agentId === agentId)
+          if (!member?.sessionId || cancelSessionIds.has(member.sessionId)) continue
+          const detail = await hub.detail(member.sessionId).catch(() => undefined)
+          if (detail && ACTIVE_TASK_STATUSES.has(detail.summary.status)) {
+            cancelSessionIds.add(member.sessionId)
+          }
+        }
+        if (cancelSessionIds.size) {
+          await Promise.allSettled([...cancelSessionIds].map(sid => deps.cancelSession(caller, sid, res)))
         }
         pendingRelays.delete(roomId)
 
@@ -1342,30 +1369,43 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         })
 
         const running = roomRunsOf(roomId)?.get(agentId)
+        let hadActiveBackingSession = false
         if (running) {
           running.cancelled = true
           unregisterRun(running)
           await deps.cancelSession(caller, running.sessionId, res).catch(() => {})
+        } else if (member.sessionId) {
+          const existing = await hub.detail(member.sessionId).catch(() => undefined)
+          if (existing && ACTIVE_TASK_STATUSES.has(existing.summary.status)) {
+            hadActiveBackingSession = true
+            await deps.cancelSession(caller, member.sessionId, res).catch(() => {})
+          }
         }
 
-        // If only permission mode changed on the same Harness and an idle session exists, update it in place without spawning a new session.
+        // If only permission mode changed on the same Harness and a healthy idle session exists (not a legacy throwaway folder),
+        // update it in place without spawning a new session; otherwise detach & retire the old session so the next turn starts clean.
         const modelChanged =
           body.model !== undefined
           && (body.model.providerId !== member.modelOverride?.providerId || body.model.model !== member.modelOverride?.model)
         let keptSessionId: string | undefined
-        if (!harnessChanged && !modelChanged && body.mode !== undefined && member.sessionId && !running) {
-          const appliedLive = await deps.setMemberSessionMode(caller, member.sessionId, resolved.harnessId, body.mode).catch(() => false)
-          if (appliedLive) keptSessionId = member.sessionId
+        if (!harnessChanged && !modelChanged && body.mode !== undefined && member.sessionId && !running && !hadActiveBackingSession) {
+          const existing = await hub.detail(member.sessionId).catch(() => undefined)
+          const legacyOwnFolder = !current.workspaceId && existing?.summary.sessionFolder === true
+          if (existing && !legacyOwnFolder) {
+            const appliedLive = await deps.setMemberSessionMode(caller, member.sessionId, resolved.harnessId, body.mode).catch(() => false)
+            if (appliedLive) keptSessionId = member.sessionId
+          }
         }
         const retireOldSessionId = !keptSessionId && member.sessionId ? member.sessionId : undefined
 
         const nextMode = body.mode !== undefined ? body.mode : harnessChanged ? undefined : member.modeOverride
         const nextModel = body.model ?? (harnessChanged ? undefined : member.modelOverride)
         const sysText = harnessChanged
-          ? `已将 @${info.name} 的执行引擎切换为 ${resolved.harnessLabel}`
+          ? `已将 @${info.name} 的 Harness 切换为 ${resolved.harnessLabel}`
           : body.mode !== undefined
             ? `已将 @${info.name} 的权限调整为 ${resolved.modeLabel ?? body.mode}`
-            : `已更新 @${info.name} 的引擎配置`
+            : `已更新 @${info.name} 的 Harness 配置`
+        const cancelledNote = harnessChanged ? '（已更换 Harness，请重试）' : '（已调整权限，请重试）'
 
         const updated = await store.update(roomId, (record, at) => ({
           ...record,
@@ -1383,7 +1423,11 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               : m,
           ),
           messages: [
-            ...record.messages,
+            ...(running
+              ? record.messages.map(m =>
+                  m.id === running.messageId ? { ...m, status: 'cancelled' as const, text: m.text || cancelledNote } : m,
+                )
+              : record.messages),
             {
               id: newRoomMessageId(),
               at,
@@ -1481,8 +1525,17 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             run.cancelled = true
             unregisterRun(run)
           }
-          if (targets.length) {
-            await Promise.allSettled(targets.map(r => deps.cancelSession(caller, r.sessionId, res)))
+          const stopSessionIds = new Set(targets.map(r => r.sessionId))
+          const stopMembers = body.agentId ? current.members.filter(m => m.agentId === body.agentId) : current.members
+          for (const member of stopMembers) {
+            if (!member.sessionId || stopSessionIds.has(member.sessionId)) continue
+            const detail = await hub.detail(member.sessionId).catch(() => undefined)
+            if (detail && ACTIVE_TASK_STATUSES.has(detail.summary.status)) {
+              stopSessionIds.add(member.sessionId)
+            }
+          }
+          if (stopSessionIds.size) {
+            await Promise.allSettled([...stopSessionIds].map(sid => deps.cancelSession(caller, sid, res)))
           }
           if (!body.agentId) pendingRelays.delete(roomId)
           const stoppedMsgIds = new Set(targets.map(r => r.messageId))
@@ -1512,6 +1565,14 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             running.cancelled = true
             unregisterRun(running)
             await deps.cancelSession(caller, running.sessionId, res).catch(() => {})
+          } else {
+            const targetMember = current.members.find(m => m.agentId === targetAgentId)
+            if (targetMember?.sessionId) {
+              const detail = await hub.detail(targetMember.sessionId).catch(() => undefined)
+              if (detail && ACTIVE_TASK_STATUSES.has(detail.summary.status)) {
+                await deps.cancelSession(caller, targetMember.sessionId, res).catch(() => {})
+              }
+            }
           }
           await dispatchAgentTurns({
             req,
