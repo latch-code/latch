@@ -1,4 +1,5 @@
 import type { DispatchCatalog, DispatchChoice, DispatchProfile } from '@latch-code/protocol'
+import { ChevronDownGlyph, Icon } from '@latch-code/ui'
 import { escapeHiddenCharacters } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
 
@@ -71,26 +72,29 @@ export function DispatchPick({
   return (
     <label className="ui-field">
       <span className="ui-field-label">{label}</span>
-      <select
-        className="ui-input"
-        aria-label={label}
-        title={missing ? COPY.unavailable : selected ? escapeHiddenCharacters(selected.label) : fallback}
-        disabled={disabled || (!items.length && !missing)}
-        value={value ?? ''}
-        aria-invalid={missing || undefined}
-        onChange={event => onPick(event.target.value)}>
-        {missing && (
-          <option value={value} disabled>
-            {COPY.unavailable}
-          </option>
-        )}
-        {fallback && <option value="">{fallback}</option>}
-        {items.map(item => (
-          <option key={item.id} value={item.id}>
-            {escapeHiddenCharacters(item.label)}
-          </option>
-        ))}
-      </select>
+      <span className="agent-select-wrap">
+        <select
+          className="ui-input"
+          aria-label={label}
+          title={missing ? COPY.unavailable : selected ? escapeHiddenCharacters(selected.label) : fallback}
+          disabled={disabled || (!items.length && !missing)}
+          value={value ?? ''}
+          aria-invalid={missing || undefined}
+          onChange={event => onPick(event.target.value)}>
+          {missing && (
+            <option value={value} disabled>
+              {COPY.unavailable}
+            </option>
+          )}
+          {fallback && <option value="">{fallback}</option>}
+          {items.map(item => (
+            <option key={item.id} value={item.id}>
+              {escapeHiddenCharacters(item.label)}
+            </option>
+          ))}
+        </select>
+        <Icon icon={ChevronDownGlyph} size={12} className="agent-select-chevron" />
+      </span>
     </label>
   )
 }

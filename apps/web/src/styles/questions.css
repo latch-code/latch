@@ -322,6 +322,28 @@
 .dispatch-profile-fields select.ui-input {
   text-overflow: ellipsis;
 }
+.agent-select-wrap {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+.agent-select-wrap > select.ui-input {
+  appearance: none;
+  padding-inline-end: var(--sp-28);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.agent-select-wrap > select.ui-input:disabled {
+  cursor: default;
+}
+.agent-select-chevron {
+  position: absolute;
+  inset-inline-end: var(--sp-10);
+  top: 50%;
+  translate: 0 -50%;
+  color: var(--muted);
+  pointer-events: none;
+}
 @container (min-width: 500.01px) {
   .dispatch-profile-fields[data-no-effort] > .ui-field:nth-child(2) {
     grid-column: span 2;

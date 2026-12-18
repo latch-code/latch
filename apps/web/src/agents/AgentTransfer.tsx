@@ -195,30 +195,33 @@ export function AgentExport({
   const open = state.phase === 'shown' || state.phase === 'working'
   return (
     <section className="agent-form-section agent-export" aria-label={COPY.export}>
-      <header>
-        <Hint label={COPY.export}>{COPY.exportDetail}</Hint>
-        {!open && (
-          <Button
-            icon={DownloadGlyph}
-            loading={state.phase === 'reading'}
-            disabled={offline || state.phase === 'reading'}
-            title={offline ? (unreachable ?? CONNECTION_COPY.offline) : undefined}
-            onClick={() => void look()}>
-            {COPY.export}
-          </Button>
+      <div className="agent-export-card">
+        <header className="agent-export-head">
+          <Hint label={COPY.export}>{COPY.exportDetail}</Hint>
+          {!open && (
+            <Button
+              size="sm"
+              icon={DownloadGlyph}
+              loading={state.phase === 'reading'}
+              disabled={offline || state.phase === 'reading'}
+              title={offline ? (unreachable ?? CONNECTION_COPY.offline) : undefined}
+              onClick={() => void look()}>
+              {COPY.export}
+            </Button>
+          )}
+        </header>
+        {open && (
+          <ExportPreview
+            preview={state.preview}
+            working={state.phase === 'working'}
+            offline={offline}
+            onDownload={() => void download(state.preview)}
+            onCancel={() => {
+              setState({ phase: 'idle' })
+            }}
+          />
         )}
-      </header>
-      {open && (
-        <ExportPreview
-          preview={state.preview}
-          working={state.phase === 'working'}
-          offline={offline}
-          onDownload={() => void download(state.preview)}
-          onCancel={() => {
-            setState({ phase: 'idle' })
-          }}
-        />
-      )}
+      </div>
       {state.phase === 'done' && (
         <StatusWord tone="done" role="status">
           {COPY.exported}

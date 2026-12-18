@@ -78,6 +78,7 @@ const COPY = defineCopy(
     settings: '设置',
     openHome: '打开主页',
     runtimeFold: '电脑、通知与导出',
+    missedCount: (count: number) => `错过 ${formatNumber(count)} 次`,
   },
   {
     schedulesCount: (count: number) => `Schedules (${formatNumber(count)})`,
@@ -102,6 +103,7 @@ const COPY = defineCopy(
     settings: 'Settings',
     openHome: 'Open Home',
     runtimeFold: 'Computer, notifications & export',
+    missedCount: (count: number) => `${formatNumber(count)} missed`,
   },
 )
 
@@ -257,9 +259,9 @@ export function AgentProfile({
   const canRun = access.scopes.has('run')
   const harness = catalog?.harnesses.find(item => item.id === summary?.harnessId)
   const plugins = 'value' in listRead && listRead.value ? listRead.value.plugins : NO_PLUGINS
-  const hasMissedRuns = 'value' in computerRead && (computerRead.value?.missed?.length ?? 0) > 0
-  const showRuntimeExpanded =
-    runtimeOpen || Boolean(summary?.workComputer || summary?.keepAwakeForSchedules || summary?.notifications || hasMissedRuns)
+  const missedRunsCount = 'value' in computerRead ? (computerRead.value?.missed?.length ?? 0) : 0
+  const hasMissedRuns = missedRunsCount > 0
+  const showRuntimeExpanded = runtimeOpen || hasMissedRuns
 
   const syncSavedToIdleChat = useCallback(
     async (saved: CustomAgent, patch?: Partial<CustomAgentPatch>) => {
@@ -322,6 +324,7 @@ export function AgentProfile({
     <section
       className="agent-profile"
       aria-label={AGENT_SPACE_COPY.profileOf(name)}
+      data-view={view}
       data-phone={phone ? '' : undefined}
       onKeyDown={event => {
         // Escape closes the panel, unless a menu, picker or dialog inside it takes it first.
@@ -516,62 +519,71 @@ export function AgentProfile({
               settle()
             }}
             {...(shell.owner ? { onManageProviders: shell.manageProviders } : {})}
+            afterSkills={
+              summary && catalog?.features?.mcp === true ? (
+                <McpSection
+                  agentId={owner}
+                  assignable={!general}
+                  harness={harness}
+                  builtin={harness !== undefined && harness.id === builtinHarness(catalog ?? undefined)?.id}
+                  access={access}
+                  disabled={held}
+                />
+              ) : undefined
+            }
+            afterAdvanced={
+              <div className="helper-fold agent-runtime-fold">
+                <FoldHeader
+                  open={showRuntimeExpanded}
+                  onOpenChange={setRuntimeOpen}
+                  meta={
+                    !showRuntimeExpanded && hasMissedRuns ? (
+                      <span className="agent-fold-warn" aria-hidden="true">
+                        {COPY.missedCount(missedRunsCount)}
+                      </span>
+                    ) : undefined
+                  }>
+                  {COPY.runtimeFold}
+                </FoldHeader>
+                <Collapse open={showRuntimeExpanded} onReveal={() => setRuntimeOpen(true)}>
+                  <div className="helper-more-stack">
+                    {summary && catalog?.features?.agentWorkComputer && access.local && canRun && (
+                      <>
+                        <AgentWorkComputerField
+                          target={summary.workComputer}
+                          disabled={held || offline || writes.saving || writes.held}
+                          onManage={() => shell.openSettings('computers')}
+                          onChange={async next => {
+                            await writes.run('work-computer', `custom-agents/${encodeURIComponent(owner)}`, 'PATCH', {
+                              baseRevision: summary.revision,
+                              workComputer: next ?? null,
+                            })
+                          }}
+                        />
+                        <WriteNotice state={writeFor(writes.state, 'work-computer')} onRetry={() => void writes.retry()} />
+                      </>
+                    )}
+                    {phone && summary?.workComputer && <AgentWorkDestination owner={owner} target={summary.workComputer} />}
+                    <ComputerSection
+                      hostName={snapshot.hostName}
+                      read={computerRead}
+                      reachable={connection === 'connected'}
+                      sleeping={shell.harness.hostNotice?.state === 'sleeping'}
+                      agent={summary}
+                      schedulesOn={schedulesOn}
+                      canRun={canRun}
+                      disabled={held}
+                      runBlock={scheduleBlock({ offline, unreachable, canRun, agent: summary, trigger: 'manual' })}
+                      writes={writes}
+                      scheduleWrites={scheduleWrites}
+                    />
+                    {summary && <NotificationSection agent={summary} canRun={canRun} disabled={held} writes={writes} />}
+                    {!general && <AgentExport agent={value.detail.agent} offline={offline} unreachable={unreachable} />}
+                  </div>
+                </Collapse>
+              </div>
+            }
           />
-        )}
-        {!locked && view === 'settings' && value && (
-          <div className="agent-settings-runtime">
-            {summary && catalog?.features?.mcp === true && (
-              <McpSection
-                agentId={owner}
-                assignable={!general}
-                harness={harness}
-                builtin={harness !== undefined && harness.id === builtinHarness(catalog ?? undefined)?.id}
-                access={access}
-                disabled={held}
-              />
-            )}
-            <div className="helper-fold">
-              <FoldHeader open={showRuntimeExpanded} onOpenChange={setRuntimeOpen}>
-                {COPY.runtimeFold}
-              </FoldHeader>
-              <Collapse open={showRuntimeExpanded}>
-                <div className="helper-more-stack">
-                  {summary && catalog?.features?.agentWorkComputer && access.local && canRun && (
-                    <>
-                      <AgentWorkComputerField
-                        target={summary.workComputer}
-                        disabled={held || offline || writes.saving || writes.held}
-                        onManage={() => shell.openSettings('computers')}
-                        onChange={async next => {
-                          await writes.run('work-computer', `custom-agents/${encodeURIComponent(owner)}`, 'PATCH', {
-                            baseRevision: summary.revision,
-                            workComputer: next ?? null,
-                          })
-                        }}
-                      />
-                      <WriteNotice state={writeFor(writes.state, 'work-computer')} onRetry={() => void writes.retry()} />
-                    </>
-                  )}
-                  {phone && summary?.workComputer && <AgentWorkDestination owner={owner} target={summary.workComputer} />}
-                  <ComputerSection
-                    hostName={snapshot.hostName}
-                    read={computerRead}
-                    reachable={connection === 'connected'}
-                    sleeping={shell.harness.hostNotice?.state === 'sleeping'}
-                    agent={summary}
-                    schedulesOn={schedulesOn}
-                    canRun={canRun}
-                    disabled={held}
-                    runBlock={scheduleBlock({ offline, unreachable, canRun, agent: summary, trigger: 'manual' })}
-                    writes={writes}
-                    scheduleWrites={scheduleWrites}
-                  />
-                  {summary && <NotificationSection agent={summary} canRun={canRun} disabled={held} writes={writes} />}
-                  {!general && <AgentExport agent={value.detail.agent} offline={offline} unreachable={unreachable} />}
-                </div>
-              </Collapse>
-            </div>
-          </div>
         )}
         {!locked && view === 'schedules' && schedulesOn && (
           <SchedulesTab

@@ -111,28 +111,33 @@ export function McpSection({
           <Hint label={COPY.settings}>{COPY.settingsDetail}</Hint>
         )}
       </header>
-      {used.length === 0 && others.length === 0 && <p className="agent-mcp-empty">{COPY.empty}</p>}
-      <ul className="agent-mcp-list">
-        {[...used, ...others].map(server => {
-          const chosen = server.scope.agents.includes(agentId)
-          return (
-            <li key={server.id} data-mcp-server={server.name} data-dim={!used.includes(server) || !server.enabled ? '' : undefined}>
-              <span className="agent-mcp-name">{server.name}</span>
-              {server.scope.all ? <span className="agent-mcp-tag">{COPY.all}</span> : <McpStatusWord server={server} />}
-              {canAttach && !server.scope.all && (
-                <Switch
-                  label={COPY.useFor(server.name)}
-                  checked={chosen}
-                  disabled={disabled || busy !== null}
-                  onCheckedChange={on => {
-                    void attach(server, on)
-                  }}
-                />
-              )}
-            </li>
-          )
-        })}
-      </ul>
+      <div className="agent-mcp-card">
+        {used.length === 0 && others.length === 0 ? (
+          <p className="agent-mcp-empty">{COPY.empty}</p>
+        ) : (
+          <ul className="agent-mcp-list">
+            {[...used, ...others].map(server => {
+              const chosen = server.scope.agents.includes(agentId)
+              return (
+                <li key={server.id} data-mcp-server={server.name} data-dim={!used.includes(server) || !server.enabled ? '' : undefined}>
+                  <span className="agent-mcp-name">{server.name}</span>
+                  {server.scope.all ? <span className="agent-mcp-tag">{COPY.all}</span> : <McpStatusWord server={server} />}
+                  {canAttach && !server.scope.all && (
+                    <Switch
+                      label={COPY.useFor(server.name)}
+                      checked={chosen}
+                      disabled={disabled || busy !== null}
+                      onCheckedChange={on => {
+                        void attach(server, on)
+                      }}
+                    />
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
       {error && <InlineNotice tone="error">{error}</InlineNotice>}
     </div>
   )

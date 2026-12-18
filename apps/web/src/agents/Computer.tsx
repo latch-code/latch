@@ -158,23 +158,25 @@ export function ComputerSection({
       </div>
       {agent && schedulesOn && (
         <>
-          <SwitchRow
-            className="agent-computer-switch"
-            title={COPY.keepAwake}
-            description={
-              <Hint className={view.keepAwakeNote ? 'agent-computer-note' : undefined} label={view.keepAwakeNote ?? COPY.whenRunning}>
-                {COPY.wakeScope}
-              </Hint>
-            }
-            checked={keepAwakeOn}
-            disabled={!canRun || locked}
-            onCheckedChange={on => {
-              void writes.run(`keep-awake:${agent.id}`, `custom-agents/${encodeURIComponent(agent.id)}`, 'PATCH', {
-                keepAwakeForSchedules: on,
-                baseRevision: agent.revision,
-              })
-            }}
-          />
+          <div className="agent-switch-card">
+            <SwitchRow
+              className="agent-computer-switch"
+              title={COPY.keepAwake}
+              description={
+                <Hint className={view.keepAwakeNote ? 'agent-computer-note' : undefined} label={view.keepAwakeNote ?? COPY.whenRunning}>
+                  {COPY.wakeScope}
+                </Hint>
+              }
+              checked={keepAwakeOn}
+              disabled={!canRun || locked}
+              onCheckedChange={on => {
+                void writes.run(`keep-awake:${agent.id}`, `custom-agents/${encodeURIComponent(agent.id)}`, 'PATCH', {
+                  keepAwakeForSchedules: on,
+                  baseRevision: agent.revision,
+                })
+              }}
+            />
+          </div>
           <WriteNotice state={keepAwakeState} onRetry={() => void writes.retry()} />
         </>
       )}
@@ -203,7 +205,7 @@ export function NotificationSection({
         <h3>{COPY.notifications}</h3>
         <Hint label={COPY.macApp}>{COPY.notificationScope}</Hint>
       </header>
-      <div className="agent-notification-switches">
+      <div className="agent-switch-card agent-notification-switches">
         {NOTIFICATION_KINDS.map(kind => (
           <SwitchRow
             key={kind}

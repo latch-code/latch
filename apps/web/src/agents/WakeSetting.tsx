@@ -71,10 +71,6 @@ export function WakeSetting({
   )
   return (
     <div className="agent-wakes">
-      <p className="agent-wakes-lead">
-        <span>{COPY.lead}</span>
-        <Hint label={COPY.limitsBrief}>{COPY.limitsDetail}</Hint>
-      </p>
       {!ready && (
         <p className="agent-wakes-reason">
           <span>{readiness === 'github-off' ? COPY.needsGitHub : COPY.needsRepo}</span>

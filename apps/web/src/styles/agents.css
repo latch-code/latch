@@ -282,11 +282,16 @@
   justify-content: space-between;
   gap: var(--sp-8);
 }
-.agent-section-head h3,
-.agent-form-section h3 {
+.agent-section-head h3 {
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);
   font-weight: 600;
+}
+.agent-form-section h3 {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 500;
 }
 .agent-recent,
 .agent-memory-list {
@@ -504,28 +509,57 @@ button.agent-memory-topic:hover {
   gap: var(--sp-20);
   min-width: 0;
 }
+.agent-form:has(> .agent-form-footer) {
+  gap: 0;
+}
+.agent-form-body {
+  display: grid;
+  gap: var(--sp-24);
+  min-width: 0;
+  padding-bottom: var(--sp-24);
+}
 .agent-form-identity {
   display: grid;
   gap: var(--sp-12);
   min-width: 0;
 }
-.agent-settings-runtime {
+.agent-form-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
   display: grid;
-  gap: var(--sp-16);
+  gap: var(--sp-8);
   min-width: 0;
-  padding-top: var(--sp-16);
+  margin-inline: calc(-1 * var(--sp-16));
+  padding: var(--sp-12) var(--sp-16);
   border-top: 1px solid var(--line);
+  background: var(--canvas);
 }
 .agent-switch-card {
   display: grid;
   min-width: 0;
-  padding-inline: var(--sp-12);
+  padding-inline: var(--sp-16);
   border: 1px solid var(--line);
   border-radius: var(--r-12);
   background: var(--raised);
 }
 .agent-switch-card > * + * {
   border-top: 1px solid var(--line);
+}
+.agent-switch-card .ui-switch-row {
+  min-height: 48px;
+  padding-block: var(--sp-10);
+}
+.agent-switch-item {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+}
+.agent-switch-item > .ui-switch-row {
+  justify-self: stretch;
+}
+.agent-switch-item:has(> .ui-button) {
+  padding-bottom: var(--sp-10);
 }
 .agent-dispatch-settings {
   display: grid;
@@ -534,7 +568,7 @@ button.agent-memory-topic:hover {
   gap: var(--sp-10);
   padding-block: var(--sp-12);
 }
-/* 放手程度: the three levels, then what the chosen one means action by action. The caption names the radiogroup. */
+/* 放手程度: the three levels in a recessed well inside the capability card, with details behind the caption hint. */
 .agent-dispatch-level {
   display: grid;
   min-width: 0;
@@ -544,39 +578,52 @@ button.agent-memory-topic:hover {
   padding: 0;
   border: 0;
 }
+.agent-dispatch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+}
+.agent-dispatch-level .ui-choice-list {
+  --surface: var(--sunken);
+  border: 0;
+  border-radius: var(--r-8);
+  background: var(--sunken);
+  box-shadow: var(--sh-well);
+}
+.agent-dispatch-level .ui-choice {
+  min-height: 36px;
+  padding: var(--sp-8) var(--sp-12);
+}
+.agent-dispatch-level .ui-choice + .ui-choice::before {
+  left: calc(var(--sp-12) + 16px + var(--sp-12));
+}
+@media (max-width: 767.98px) {
+  .agent-dispatch-level .ui-choice {
+    min-height: 44px;
+  }
+}
 /* While a save is out, the levels stay readable but take no pointer. */
 .agent-dispatch-level:disabled .ui-choice {
   pointer-events: none;
 }
-.agent-dispatch-actions {
-  width: 100%;
-  border-collapse: collapse;
+.agent-dispatch-more {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-4);
+}
+.agent-dispatch-more > .ui-fold-header {
+  padding-block: var(--sp-2);
+  color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
-}
-.agent-dispatch-actions :is(th, td) {
-  padding: var(--sp-6) 0;
-  border-bottom: 1px solid var(--line);
-  font-weight: 400;
-  text-align: start;
-  vertical-align: top;
-}
-.agent-dispatch-actions tr:last-child > * {
-  border-bottom: 0;
-}
-.agent-dispatch-actions th {
-  padding-inline-end: var(--sp-12);
-  color: var(--ink-2);
-}
-.agent-dispatch-actions td {
-  color: var(--muted);
-  text-align: end;
-  white-space: nowrap;
-}
-/* The only outcome nobody is asked about reads in ink; no colour, the words say it. */
-.agent-dispatch-actions td[data-outcome='free'] {
-  color: var(--ink);
   font-weight: 500;
+}
+.agent-dispatch-more-body {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-10);
+  padding-top: var(--sp-6);
 }
 /* Three picks in the four-column grid: the first takes the spare column, or a row of its own when two fit a row. */
 @container (min-width: 500.01px) {
@@ -590,18 +637,17 @@ button.agent-memory-topic:hover {
   }
 }
 .agent-switch-card > .agent-github {
-  padding-bottom: var(--sp-8);
+  padding-bottom: var(--sp-12);
 }
-.agent-switch-card > .agent-github:not(:has(.agent-github-repos, .agent-github-command)) {
+.agent-switch-card > .agent-github:not(:has(.agent-github-repos, .agent-github-command, .ui-button)) {
   padding-bottom: 0;
 }
-/* 「什么时候叫醒它」: a lead, the reason it is unavailable (if any), the switches, and one state line. */
+/* 「什么时候叫醒它」: switches inside the card, with any unavailability reason or state warning beside it. */
 .agent-wakes {
   display: grid;
   gap: var(--sp-8);
   min-width: 0;
 }
-.agent-wakes-lead,
 .agent-wakes-reason,
 .agent-wakes-state {
   display: flex;
@@ -624,6 +670,7 @@ button.agent-memory-topic:hover {
 .agent-form-section {
   display: grid;
   gap: var(--sp-8);
+  min-width: 0;
 }
 .agent-form-section > header {
   display: flex;
@@ -631,6 +678,8 @@ button.agent-memory-topic:hover {
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-8);
+  min-height: 20px;
+  padding-inline: var(--sp-2);
 }
 .agent-form-pickers {
   display: flex;
@@ -647,6 +696,30 @@ button.agent-memory-topic:hover {
   display: grid;
   gap: var(--sp-8);
 }
+.agent-checks-card {
+  display: grid;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--raised);
+}
+.agent-check-row {
+  padding: var(--sp-10) var(--sp-16);
+}
+.agent-check-row + .agent-check-row {
+  border-top: 1px solid var(--line);
+}
+.agent-check-row > .ui-check {
+  width: 100%;
+  align-items: center;
+}
+.agent-check-row > .ui-check:has(.ui-check-description) {
+  align-items: flex-start;
+}
+.agent-check-row > .ui-check:not(:has(.ui-check-description)) > input {
+  margin-top: 0;
+}
 .agent-form-actions {
   display: flex;
   align-items: center;
@@ -659,7 +732,7 @@ button.agent-memory-topic:hover {
 .agent-github {
   display: grid;
   justify-items: start;
-  gap: var(--sp-8);
+  gap: var(--sp-10);
   min-width: 0;
 }
 .agent-github > .ui-switch-row {
@@ -681,6 +754,7 @@ button.agent-memory-topic:hover {
   gap: var(--sp-8);
   justify-self: stretch;
   min-width: 0;
+  padding-top: var(--sp-2);
 }
 .agent-github-add {
   display: flex;
@@ -988,12 +1062,32 @@ button.agent-frame-who:focus-visible {
   gap: var(--sp-20);
   flex: 1;
   min-height: 0;
-  padding: var(--sp-8) var(--sp-16) var(--sp-24);
+  padding: var(--sp-12) var(--sp-16) var(--sp-24);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.agent-profile[data-view='settings'] .agent-profile-body {
+  padding-bottom: 0;
+}
 .agent-profile[data-phone] .agent-profile-body {
-  padding-inline: var(--sp-16);
+  padding-inline: 0;
+}
+.agent-profile[data-phone] .agent-form-footer {
+  margin-inline: 0;
+  padding-inline: 0;
+  background: var(--surface);
+}
+.agent-profile[data-view='settings'] .agent-profile-section > h3,
+.agent-profile[data-view='settings'] .agent-profile-heading > h3 {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 500;
+}
+.agent-profile[data-view='settings'] .agent-profile-heading {
+  justify-content: space-between;
+  min-height: 20px;
+  padding-inline: var(--sp-2);
 }
 .agent-profile-who {
   display: grid;
@@ -1705,7 +1799,15 @@ button.agent-library-file:focus-visible {
 .agent-notification-switches > .ui-switch-row + .ui-switch-row {
   border-top: 1px solid var(--line);
 }
-/* The profile's MCP: one line per server, its state or 所有会话, and on this Mac a switch that puts it on the Agent. */
+/* The profile's MCP: one line per server inside a raised card, matching switch and skill cards. */
+.agent-mcp-card {
+  display: grid;
+  min-width: 0;
+  padding-inline: var(--sp-16);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--raised);
+}
 .agent-mcp-list {
   display: grid;
   margin: 0;
@@ -1716,8 +1818,9 @@ button.agent-library-file:focus-visible {
   display: flex;
   align-items: center;
   gap: var(--sp-8);
-  min-height: 36px;
+  min-height: 44px;
   min-width: 0;
+  padding-block: var(--sp-8);
 }
 .agent-mcp-list > li + li {
   border-top: 1px solid var(--line);
@@ -1740,6 +1843,7 @@ button.agent-library-file:focus-visible {
 }
 .agent-mcp-empty {
   margin: 0;
+  padding-block: var(--sp-12);
 }
 
 /*
@@ -1952,11 +2056,31 @@ button.helper-card:focus-visible {
   display: grid;
   gap: var(--sp-16);
   min-width: 0;
-  padding-top: var(--sp-8);
+  padding-top: var(--sp-10);
 }
 .helper-fold {
   display: grid;
   gap: var(--sp-8);
+}
+.agent-advanced-fold,
+.agent-runtime-fold {
+  padding-top: var(--sp-12);
+  border-top: 1px solid var(--line);
+}
+.agent-fold-warn {
+  color: var(--amber);
+}
+.agent-runtime-fold .agent-work-field {
+  padding: var(--sp-10) var(--sp-16);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--raised);
+}
+@media (min-width: 768px) {
+  .agent-runtime-fold .agent-work-field {
+    justify-content: space-between;
+    grid-template-columns: auto auto;
+  }
 }
 
 /* A new topic's place, when it works in a project: the folder, its name and the way back out. */
@@ -2480,10 +2604,29 @@ button.helper-card:focus-visible {
 }
 
 /* 导出: what the file would hold, before anything is downloaded. */
+.agent-export-card {
+  display: grid;
+  gap: var(--sp-10);
+  min-width: 0;
+  padding: var(--sp-10) var(--sp-16);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--raised);
+}
+.agent-export-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-12);
+  min-height: 28px;
+}
 .agent-export-preview {
   display: grid;
   gap: var(--sp-8);
   justify-items: start;
+  padding-top: var(--sp-8);
+  border-top: 1px solid var(--line);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
@@ -4024,8 +4167,7 @@ button.helper-card:focus-visible {
   unicode-bidi: plaintext;
 }
 .source-reply-content,
-.source-reply-picker,
-.agent-personal-skill-picker {
+.source-reply-picker {
   display: grid;
   gap: var(--sp-8);
   margin: var(--sp-12) 0;
@@ -4038,8 +4180,7 @@ button.helper-card:focus-visible {
   align-items: center;
   justify-content: space-between;
 }
-.source-reply-picker select,
-.agent-personal-skill-picker select {
+.source-reply-picker select {
   min-width: 0;
   max-width: 100%;
 }
@@ -4069,24 +4210,41 @@ button.helper-card:focus-visible {
   font-size: var(--fs-caption);
   overflow-wrap: anywhere;
 }
-/* 「谁能找它」 in an Agent's settings: two choices, and under the second the people on the list. */
+/* 「谁能找它」 in an Agent's settings: two choices in a raised card, and under the second the people on the list. */
 .agent-reach {
   display: grid;
   gap: var(--sp-8);
   min-width: 0;
 }
-.agent-reach-lead,
+.agent-reach-card {
+  display: grid;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--raised);
+}
+.agent-reach-option {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+  padding: var(--sp-10) var(--sp-16);
+}
+.agent-reach-option + .agent-reach-option {
+  border-top: 1px solid var(--line);
+}
 .agent-reach-note {
   margin: 0;
+  padding-inline-start: var(--sp-24);
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
 .agent-reach-people {
   display: grid;
-  gap: var(--sp-4);
+  gap: var(--sp-6);
   margin: 0;
-  padding: 0;
+  padding: 0 0 0 var(--sp-24);
   list-style: none;
 }
 .agent-reach-person {
@@ -4095,9 +4253,9 @@ button.helper-card:focus-visible {
   justify-content: space-between;
   gap: var(--sp-8);
   min-width: 0;
-  padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-12);
-  border: 1px solid var(--line);
-  border-radius: var(--r-12);
+  padding: var(--sp-6) var(--sp-6) var(--sp-6) var(--sp-12);
+  border-radius: var(--r-8);
+  background: var(--sunken);
 }
 .agent-reach-person-text {
   display: flex;
@@ -4196,14 +4354,47 @@ button.helper-card:focus-visible {
   min-width: 0;
   gap: var(--sp-8);
 }
-.agent-personal-skills h4 {
-  margin: var(--sp-8) 0 0;
-  font-size: var(--fs-ui);
+.agent-personal-skills {
+  padding-top: var(--sp-6);
 }
-.agent-personal-skills summary {
+.agent-personal-skills-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding-inline: var(--sp-2);
+}
+.agent-personal-skills h4 {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 500;
+}
+.agent-personal-skills-list {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.agent-personal-skill-card {
+  min-width: 0;
+  padding-inline: var(--sp-16);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--raised);
+}
+.agent-personal-skill-card > summary {
   cursor: pointer;
-  padding-block: var(--sp-8);
+  padding-block: var(--sp-10);
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  font-weight: 500;
   overflow-wrap: anywhere;
+}
+.agent-personal-skill-card[open] > .agent-personal-skill-fields {
+  padding: var(--sp-4) 0 var(--sp-12);
 }
 .agent-personal-skill-fields > .ui-button {
   justify-self: start;
@@ -4211,6 +4402,7 @@ button.helper-card:focus-visible {
 .agent-personal-skill-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--sp-8);
 }
 

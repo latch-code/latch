@@ -1,5 +1,5 @@
 import type { AgentReachPerson } from '@latch-code/protocol'
-import { Button, Hint, Radio } from '@latch-code/ui'
+import { Button, Radio } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { chooseReach, REACH_COPY, reachCleared, reachPeopleKept, reachPersonFrom, reachPersonName, type ReachDraft } from './reach.ts'
 
@@ -28,55 +28,58 @@ export function ReachSetting({
   const group = `agent-reach-${agentId}`
   return (
     <div className="agent-reach" role="radiogroup" aria-label={REACH_COPY.title}>
-      <p className="agent-reach-lead">
-        {REACH_COPY.lead} <Hint label={REACH_COPY.scope}>{REACH_COPY.scopeDetail}</Hint>
-      </p>
-      <Radio
-        name={group}
-        label={REACH_COPY.open}
-        checked={!listed}
-        disabled={disabled}
-        onChange={() => onChange(chooseReach('open', value, saved))}
-      />
-      {cleared > 0 && <p className="agent-reach-note">{REACH_COPY.clears(cleared)}</p>}
-      <Radio
-        name={group}
-        label={REACH_COPY.listed}
-        checked={listed}
-        disabled={disabled}
-        onChange={() => onChange(chooseReach('listed', value, saved))}
-      />
-      {listed
-        && (people.length > 0 ? (
-          <ul className="agent-reach-people" aria-label={REACH_COPY.people}>
-            {people.map(person => {
-              const name = reachPersonName(person)
-              const from = reachPersonFrom(person)
-              return (
-                <li key={person.id} className="agent-reach-person">
-                  <span className="agent-reach-person-text">
-                    <VisibleText text={name} />
-                    {from && (
-                      <span className="agent-reach-person-from">
-                        <VisibleText text={from} />
+      <div className="agent-reach-card">
+        <div className="agent-reach-option">
+          <Radio
+            name={group}
+            label={REACH_COPY.open}
+            checked={!listed}
+            disabled={disabled}
+            onChange={() => onChange(chooseReach('open', value, saved))}
+          />
+          {cleared > 0 && <p className="agent-reach-note">{REACH_COPY.clears(cleared)}</p>}
+        </div>
+        <div className="agent-reach-option">
+          <Radio
+            name={group}
+            label={REACH_COPY.listed}
+            checked={listed}
+            disabled={disabled}
+            onChange={() => onChange(chooseReach('listed', value, saved))}
+          />
+          {listed
+            && (people.length > 0 ? (
+              <ul className="agent-reach-people" aria-label={REACH_COPY.people}>
+                {people.map(person => {
+                  const name = reachPersonName(person)
+                  const from = reachPersonFrom(person)
+                  return (
+                    <li key={person.id} className="agent-reach-person">
+                      <span className="agent-reach-person-text">
+                        <VisibleText text={name} />
+                        {from && (
+                          <span className="agent-reach-person-from">
+                            <VisibleText text={from} />
+                          </span>
+                        )}
                       </span>
-                    )}
-                  </span>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    aria-label={REACH_COPY.removePerson(name)}
-                    disabled={disabled}
-                    onClick={() => onChange((value ?? []).filter(id => id !== person.id))}>
-                    {REACH_COPY.remove}
-                  </Button>
-                </li>
-              )
-            })}
-          </ul>
-        ) : (
-          <p className="agent-reach-note">{REACH_COPY.empty}</p>
-        ))}
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        aria-label={REACH_COPY.removePerson(name)}
+                        disabled={disabled}
+                        onClick={() => onChange((value ?? []).filter(id => id !== person.id))}>
+                        {REACH_COPY.remove}
+                      </Button>
+                    </li>
+                  )
+                })}
+              </ul>
+            ) : (
+              <p className="agent-reach-note">{REACH_COPY.empty}</p>
+            ))}
+        </div>
+      </div>
     </div>
   )
 }

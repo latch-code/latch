@@ -40,6 +40,7 @@ it('customizes future dispatches and lets the owner recover from a missing Harne
       .find(item => item.querySelector('.ui-field-label')?.textContent === label)
       ?.querySelector('select')
   const level = () => container.querySelector('[role="radiogroup"] [role="radio"][aria-checked="true"] .ui-choice-title')?.textContent
+  const descriptions = () => [...container.querySelectorAll('.ui-choice-description')].map(node => node.textContent)
   const pickLevel = (title: string) => {
     const radio = [...container.querySelectorAll<HTMLElement>('[role="radio"]')].find(
       item => item.querySelector('.ui-choice-title')?.textContent === title,
@@ -47,10 +48,7 @@ it('customizes future dispatches and lets the owner recover from a missing Harne
     act(() => radio.click())
     render()
   }
-  const outcome = (action: string) =>
-    [...container.querySelectorAll('.agent-dispatch-actions tr')]
-      .find(row => row.querySelector('th')?.textContent === action)
-      ?.querySelector('td')?.textContent
+  const moreToggle = () => container.querySelector<HTMLButtonElement>('.agent-dispatch-more > .ui-fold-header')!
   const change = (label: string, option: string) => {
     const select = find(label)!
     expect(select.disabled).toBe(false)
@@ -64,15 +62,17 @@ it('customizes future dispatches and lets the owner recover from a missing Harne
     render()
     expect(container.querySelector('[role="radiogroup"]')?.getAttribute('aria-label')).toBe('放手程度')
     expect(level()).toBe('熟活直接做')
-    expect(outcome('派出新的活（默认配置）')).toBe('先问你')
-    expect(outcome('合并 PR')).toBe('永远要你来')
+    expect(descriptions()).toHaveLength(1)
+    expect(container.querySelector('.agent-dispatch-actions')).toBeNull()
+    expect(moreToggle().getAttribute('aria-expanded')).toBe('false')
+    pickLevel('放手做')
+    expect(level()).toBe('放手做')
+    expect(descriptions()).toHaveLength(1)
+    act(() => moreToggle().click())
+    expect(moreToggle().getAttribute('aria-expanded')).toBe('true')
     expect(find('执行配置')?.value).toBe('code')
     expect(find('自动交回')?.value).toBe('summary-and-evidence')
     expect(find('Harness')).toBeUndefined()
-    pickLevel('放手做')
-    expect(level()).toBe('放手做')
-    expect(outcome('派出新的活（默认配置）')).toBe('直接做')
-    expect(outcome('合并 PR')).toBe('永远要你来')
     change('执行配置', 'custom')
     change('模型', 'model')
     change('思考强度', 'high')
@@ -82,8 +82,12 @@ it('customizes future dispatches and lets the owner recover from a missing Harne
     const settings = { mode: 'defaults', worktree: false, returnScope: 'none' }
     expect(value).toEqual({ ...settings, profile: { harnessId: 'standard', modelId: 'model', effort: 'high', permission: 'ask' } })
     expect(dispatchPreferenceProblem(catalog, value)).toBeUndefined()
+    // Folding the defaults closed and then making the saved profile invalid re-opens the fold for recovery.
+    act(() => moreToggle().click())
+    expect(moreToggle().getAttribute('aria-expanded')).toBe('false')
     catalog.harnesses = []
     render()
+    expect(moreToggle().getAttribute('aria-expanded')).toBe('true')
     expect(dispatchPreferenceProblem(catalog, value)).toBeTruthy()
     change('执行配置', 'code')
     expect(value).toEqual(settings)

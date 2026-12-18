@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react'
 import type { DispatchCatalog, DispatchPreferences } from '@latch-code/protocol'
-import { Button, ChoiceList, Hint, InlineNotice, Loading } from '@latch-code/ui'
+import { Button, ChoiceList, Collapse, FoldHeader, Hint, InlineNotice, Loading } from '@latch-code/ui'
 import { DispatchPick, DispatchProfileFields, isDispatchProfileValid } from '../composer/DispatchProfileFields.tsx'
 import { api } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
-import { DISPATCH_LEVELS, LEVEL_COPY, dispatchActions, type DispatchLevel } from './dispatchLevels.ts'
+import { DISPATCH_LEVELS, LEVEL_COPY, type DispatchLevel } from './dispatchLevels.ts'
 import { TermText } from './Term.tsx'
 
 const COPY = defineCopy(
   {
+    more: '派发默认配置',
     execution: '执行配置',
     profiles: { code: '跟随 Code 默认', custom: '自定义' },
     worktree: '工作树',
@@ -26,6 +27,7 @@ const COPY = defineCopy(
     retry: '重试',
   },
   {
+    more: 'Dispatch defaults',
     execution: 'Execution settings',
     profiles: { code: 'Use Code defaults', custom: 'Customize' },
     worktree: 'Worktree',
@@ -118,96 +120,109 @@ export function DispatchPreferencesSetting({
   const { catalog, retry } = options
   const { profile, ...rest } = value
   const invalid = catalog && dispatchPreferenceProblem(catalog, value)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const showMore = moreOpen || Boolean(invalid || catalog === null)
+  const moreSummary = [
+    profile ? COPY.profiles.custom : undefined,
+    value.worktree === true ? COPY.trees.new : value.worktree === false ? COPY.trees.current : undefined,
+    value.returnScope && value.returnScope !== 'summary-and-evidence' ? COPY.scopes[value.returnScope] : undefined,
+  ]
+    .filter(Boolean)
+    .join(' · ')
   const notes = [
     profile?.permission === 'rule' && COPY.rule,
     profile && COPY.team,
     value.worktree === undefined ? COPY.automatic : value.worktree === false && COPY.current,
   ].filter(Boolean)
+  const detailsText = `${LEVEL_COPY.levels[value.mode].more} ${LEVEL_COPY.press} ${LEVEL_COPY.verified}`
   return (
     <div className="agent-dispatch-settings">
       {/* The radiogroup carries the name; the visible label is only its caption. */}
       <fieldset className="agent-dispatch-level" disabled={disabled}>
-        <span className="ui-field-label" aria-hidden="true">
-          {LEVEL_COPY.group}
-        </span>
+        <div className="agent-dispatch-head">
+          <span className="ui-field-label" aria-hidden="true">
+            {LEVEL_COPY.group}
+          </span>
+          <Hint label={LEVEL_COPY.details}>{detailsText}</Hint>
+        </div>
         <ChoiceList<DispatchLevel>
           label={LEVEL_COPY.group}
           value={value.mode}
           options={DISPATCH_LEVELS.map(level => ({
             value: level,
             title: LEVEL_COPY.levels[level].title,
-            description: LEVEL_COPY.levels[level].description,
+            ...(level === value.mode ? { description: LEVEL_COPY.levels[level].description } : {}),
             risk: level === 'defaults',
           }))}
           onValueChange={mode => onChange({ ...value, mode })}
         />
-        <table className="agent-dispatch-actions" aria-label={LEVEL_COPY.table}>
-          <tbody>
-            {dispatchActions(value).map(row => (
-              <tr key={row.id}>
-                <th scope="row">{row.action}</th>
-                <td data-outcome={row.outcome}>{row.words}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <div className="ui-field-hint">{LEVEL_COPY.verified}</div>
-        <Hint label={LEVEL_COPY.details}>{LEVEL_COPY.levels[value.mode].more}</Hint>
       </fieldset>
-      <div className="dispatch-profile-fields agent-dispatch-picks">
-        <Preference
-          label={COPY.execution}
-          options={COPY.profiles}
-          value={profile ? 'custom' : 'code'}
-          disabled={disabled || (!catalog && !profile)}
-          onChange={choice => {
-            if (choice === 'code') onChange(rest)
-            else if (catalog) onChange({ ...rest, profile: { harnessId: catalog.defaultHarnessId } })
-          }}
-        />
-        <Preference
-          label={COPY.worktree}
-          options={COPY.trees}
-          value={value.worktree === undefined ? 'auto' : value.worktree ? 'new' : 'current'}
-          disabled={disabled}
-          onChange={choice => {
-            const { worktree: _tree, ...next } = value
-            onChange(choice === 'auto' ? next : { ...next, worktree: choice === 'new' })
-          }}
-        />
-        <Preference
-          label={COPY.returns}
-          options={COPY.scopes}
-          value={value.returnScope ?? 'summary-and-evidence'}
-          disabled={disabled}
-          onChange={returnScope => onChange({ ...value, returnScope })}
-        />
+      <div className="agent-dispatch-more">
+        <FoldHeader
+          open={showMore}
+          onOpenChange={setMoreOpen}
+          meta={!showMore && moreSummary ? <span aria-hidden="true">{moreSummary}</span> : undefined}>
+          {COPY.more}
+        </FoldHeader>
+        <Collapse open={showMore} onReveal={() => setMoreOpen(true)}>
+          <div className="agent-dispatch-more-body">
+            <div className="dispatch-profile-fields agent-dispatch-picks">
+              <Preference
+                label={COPY.execution}
+                options={COPY.profiles}
+                value={profile ? 'custom' : 'code'}
+                disabled={disabled || (!catalog && !profile)}
+                onChange={choice => {
+                  if (choice === 'code') onChange(rest)
+                  else if (catalog) onChange({ ...rest, profile: { harnessId: catalog.defaultHarnessId } })
+                }}
+              />
+              <Preference
+                label={COPY.worktree}
+                options={COPY.trees}
+                value={value.worktree === undefined ? 'auto' : value.worktree ? 'new' : 'current'}
+                disabled={disabled}
+                onChange={choice => {
+                  const { worktree: _tree, ...next } = value
+                  onChange(choice === 'auto' ? next : { ...next, worktree: choice === 'new' })
+                }}
+              />
+              <Preference
+                label={COPY.returns}
+                options={COPY.scopes}
+                value={value.returnScope ?? 'summary-and-evidence'}
+                disabled={disabled}
+                onChange={returnScope => onChange({ ...value, returnScope })}
+              />
+            </div>
+            {profile && catalog && (
+              <DispatchProfileFields
+                catalog={catalog}
+                profile={profile}
+                disabled={disabled}
+                onChange={next => onChange({ ...rest, profile: next })}
+              />
+            )}
+            {notes.length > 0 && (
+              <div className="ui-field-hint">
+                <TermText text={notes.join(' ')} terms={HINT_TERMS} />
+              </div>
+            )}
+            {catalog === undefined && profile && <Loading label={COPY.loading} />}
+            {(catalog === null || invalid) && (
+              <InlineNotice
+                tone="warn"
+                action={
+                  <Button size="xs" variant="outline" disabled={disabled} onClick={retry}>
+                    {COPY.retry}
+                  </Button>
+                }>
+                {invalid || COPY.unavailable}
+              </InlineNotice>
+            )}
+          </div>
+        </Collapse>
       </div>
-      {profile && catalog && (
-        <DispatchProfileFields
-          catalog={catalog}
-          profile={profile}
-          disabled={disabled}
-          onChange={next => onChange({ ...rest, profile: next })}
-        />
-      )}
-      {notes.length > 0 && (
-        <div className="ui-field-hint">
-          <TermText text={notes.join(' ')} terms={HINT_TERMS} />
-        </div>
-      )}
-      {catalog === undefined && profile && <Loading label={COPY.loading} />}
-      {(catalog === null || invalid) && (
-        <InlineNotice
-          tone="warn"
-          action={
-            <Button size="xs" variant="outline" disabled={disabled} onClick={retry}>
-              {COPY.retry}
-            </Button>
-          }>
-          {invalid || COPY.unavailable}
-        </InlineNotice>
-      )}
     </div>
   )
 }
