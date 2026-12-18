@@ -60,7 +60,7 @@ struct TurnView: View, Equatable {
         a.session == b.session && a.turn == b.turn && a.latest == b.latest && a.status == b.status && a.running == b.running && a.frozen == b.frozen && a.delivery == b.delivery
             && a.switched == b.switched && a.mark == b.mark && a.engine == b.engine && a.fileScope == b.fileScope
             && a.endSaid == b.endSaid && a.actions == b.actions && a.actionsDisabled == b.actionsDisabled && a.retryBlocked == b.retryBlocked && a.canHandOffBase == b.canHandOffBase && a.canCopyTranscript == b.canCopyTranscript && a.helper == b.helper && a.teamCard == b.teamCard
-            && a.plan == b.plan && a.canCite == b.canCite && a.reseedNote == b.reseedNote && a.reseedBlocked == b.reseedBlocked
+            && PhoneConversation.samePlan(a.plan, b.plan) && a.canCite == b.canCite && a.reseedNote == b.reseedNote && a.reseedBlocked == b.reseedBlocked
     }
     private var outcome: String { PhoneConversation.outcome(turn, latestStatus: status) }
     var body: some View {
@@ -91,7 +91,7 @@ struct TurnView: View, Equatable {
                 }
                 messageCards(user)
             }
-            if !turn.replies.isEmpty || running || delivered != nil {
+            if !turn.replies.isEmpty || running || delivered != nil || !plan.isEmpty {
                 let author = AuthorLine(mark: mark, engine: engine, model: PhoneConversation.turnModel(turn), helper: helper)
                 if !latest && !actions.isEmpty {
                     Button { withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) { tapped.toggle() } } label: {
@@ -102,7 +102,7 @@ struct TurnView: View, Equatable {
             if !plan.isEmpty {
                 let liveStep = running ? turn.replies.last(where: { $0["role"].string == "tool" && $0["state"].string == "running" })
                     .map { let label = PhoneConversation.toolLabel($0); return [label.verb, label.object].compactMap { $0 }.joined(separator: " ") } : nil
-                PlanCardView(plan: plan, active: running && !frozen, activity: liveStep, defaultOpen: latest || running)
+                PlanCardView(plan: plan, active: running && !frozen, activity: liveStep, defaultOpen: latest || running).equatable()
             }
             if folds {
                 Button {
@@ -679,18 +679,26 @@ private struct WorkRow: View {
 
 }
 
-/** Structured agent plan checklist matching PC's PlanRow/PlanCard. */
-struct PlanCardView: View {
+/** Structured agent plan checklist matching PC's PlanRow/PlanCard. Keeps its mounted open state so starting a new turn never jumps above the prompt. */
+struct PlanCardView: View, Equatable {
     let plan: [PhonePlanEntry]
     var active: Bool = false
     var activity: String? = nil
-    var defaultOpen = true
     @State private var visibleSteps = 8
-    @State private var userChoice: Bool?
+    @State private var open: Bool
     @Environment(\.scrollStabilizer) private var scrollStabilizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var open: Bool { userChoice ?? defaultOpen }
+    init(plan: [PhonePlanEntry], active: Bool = false, activity: String? = nil, defaultOpen: Bool = true) {
+        self.plan = plan
+        self.active = active
+        self.activity = activity
+        _open = State(initialValue: defaultOpen)
+    }
+
+    nonisolated static func == (a: PlanCardView, b: PlanCardView) -> Bool {
+        PhoneConversation.samePlan(a.plan, b.plan) && a.active == b.active && a.activity == b.activity
+    }
 
     var body: some View {
         let progress = PhoneConversation.planProgress(plan)
@@ -698,7 +706,7 @@ struct PlanCardView: View {
             Button {
                 let next = !open
                 scrollStabilizer?.noteDisclosure(expanding: next)
-                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { userChoice = next }
+                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { open = next }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "checklist")

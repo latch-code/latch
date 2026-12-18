@@ -395,10 +395,10 @@ struct ConversationView: View {
                 ForEach(proposals[""] ?? []) { proposalRow($0) }
                 let teams = model.hasContentWindow && model.privateSnapshot.confirmed ? model.snapshot["teams"].array : []
                 let graphs = hasContent ? model.cachedTeamGraphs(session: id) : [:]
-                let sessionPlan = hasContent && PhoneConversation.needsSessionPlan(turns) ? model.detailDerived().plan : []
+                let sessionPlan = hasContent && !model.detail["plan"].array.isEmpty && PhoneConversation.needsSessionPlan(turns) ? model.detailDerived().plan : []
                 ForEach(graphs[""] ?? []) { teamGraph($0) }
                 if turns.isEmpty && !sessionPlan.isEmpty {
-                    PlanCardView(plan: sessionPlan, active: running)
+                    PlanCardView(plan: sessionPlan, active: running).equatable()
                 }
                 if turns.isEmpty && sessionPlan.isEmpty && !sendingTurn
                     && (model.isLoadingSession(id) || model.revalidatingDetail || model.waitingForTappedSession) {
@@ -457,14 +457,15 @@ struct ConversationView: View {
                 ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                     // One lazy child per turn, regardless of the number of cards attached to it.
                     VStack(alignment: .leading, spacing: 20) {
+                        let isLast = index == turns.count - 1
                         let live = turn.id == liveTurn?.id
-                        let latest = index == turns.count - 1 && !sendingTurn && (!running || live)
+                        let latest = isLast && !sendingTurn && (!running || live)
                         let reseedNote = latest ? PhoneSessionAccounts.reseedNote(turn, latest: true, detail: model.detail, harnesses: harnesses) : nil
                         TurnView(session: id, turn: turn, latest: latest, status: latest ? status : nil, running: live, frozen: !model.connected,
                             delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: switches[turn.id],
                             mark: mark, engine: engineName, helper: frame?.entry, fileScope: fileScope,
                             teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: teams) },
-                            plan: hasContent && !turn.plan.isEmpty ? turn.plan : (latest ? sessionPlan : []),
+                            plan: hasContent && !turn.plan.isEmpty ? turn.plan : (isLast ? sessionPlan : []),
                             endSaid: latest && runEnd != nil,
                             actions: (model.detailCached && !model.revalidatingDetail) ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork,
                                 reseeds: canSend && reseedNote != nil),

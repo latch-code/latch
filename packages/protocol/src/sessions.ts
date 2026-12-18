@@ -855,6 +855,35 @@ export interface PlanEntry {
   note?: string
 }
 
+/**
+ * The checklist belonging to the session's latest turn, never carried over from an earlier turn.
+ * Reads `turn.plan` from the latest non-steered user turn when present, and falls back to the top-level
+ * `sessionPlan` only when no message in `messages` owns a per-turn plan (for example a legacy record,
+ * a headless windowed tail, or a driver that reports only `TaskDetail.plan`).
+ */
+export function currentTurnPlan(
+  messages: readonly Pick<Message, 'role' | 'steered' | 'turn'>[],
+  sessionPlan?: readonly PlanEntry[],
+): PlanEntry[] | undefined {
+  let latestUser: Pick<Message, 'role' | 'steered' | 'turn'> | undefined
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!
+    if (message.role === 'user' && !message.steered) {
+      latestUser = message
+      break
+    }
+  }
+  if (latestUser?.turn?.plan?.length) return latestUser.turn.plan
+  if (!sessionPlan?.length) return undefined
+  if (latestUser) {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index]!
+      if (message.role === 'user' && !message.steered && message.turn?.plan?.length) return undefined
+    }
+  }
+  return sessionPlan as PlanEntry[]
+}
+
 /** A per-session option that the harness exposes, such as an agent's model or mode. */
 export interface SessionConfigOption {
   id: string
@@ -1007,7 +1036,7 @@ export interface TaskDetail {
   skills?: SessionSkill[]
   /** The public skill catalogue omitted entries; explicit native lookup still belongs to the current wire. */
   skillsTruncated?: true
-  /** Latest plan reported by the harness. */
+  /** Latest plan reported for the current/latest turn; cleared when a new turn starts while earlier turns keep `Message.turn.plan`. */
   plan?: PlanEntry[]
   /** Options the harness lets the user change for this session. */
   config?: SessionConfigOption[]

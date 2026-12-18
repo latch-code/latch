@@ -1315,9 +1315,19 @@ public enum PhoneConversation {
         }
     }
 
-    /** A session may retain the last checklist even when the next turn did not report one. */
+    /** Fallback to `TaskDetail.plan` applies only when no loaded turn carries its own `turn.plan` (e.g. a windowed tail without its prompt or a legacy record). */
     public static func needsSessionPlan(_ turns: [PhoneTurn]) -> Bool {
         !turns.contains { !$0.plan.isEmpty }
+    }
+
+    /** O(1) fast path for identical CoW checklist buffers so live streaming skips element-by-element scans. */
+    public static func samePlan(_ a: [PhonePlanEntry], _ b: [PhonePlanEntry]) -> Bool {
+        guard a.count == b.count else { return false }
+        if a.isEmpty { return true }
+        let sharedBuffer = a.withUnsafeBufferPointer { first in
+            b.withUnsafeBufferPointer { first.baseAddress == $0.baseAddress }
+        }
+        return sharedBuffer || a == b
     }
 
     public static func planProgress(_ plan: [PhonePlanEntry]) -> (done: Int, total: Int, current: PhonePlanEntry?) {

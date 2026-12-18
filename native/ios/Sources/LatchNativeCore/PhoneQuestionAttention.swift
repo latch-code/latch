@@ -268,9 +268,23 @@ public struct PhoneQuestionAttention: Equatable, Sendable {
         return completedCandidate
     }
 
-    /** Reads bounded plan step counts from an open session's detail. */
+    /** Reads bounded plan step counts for the session's latest turn from an open session's detail. */
     public static func planProgress(from detail: NativeJSON, matching sessionId: String) -> PhonePlanProgress? {
-        guard detail["summary"]["id"].string == sessionId, case let .array(steps) = detail["plan"], !steps.isEmpty else { return nil }
+        guard detail["summary"]["id"].string == sessionId else { return nil }
+        let messages = detail["messages"].array
+        let steps: [NativeJSON]
+        if let lastUser = messages.last(where: { $0["role"].string == "user" && !$0["steered"].bool }),
+           case let .array(own) = lastUser["turn"]["plan"], !own.isEmpty {
+            steps = own
+        } else if case let .array(session) = detail["plan"], !session.isEmpty {
+            // Never report an earlier turn's checklist when a newer turn has started without one.
+            guard !messages.contains(where: { $0["role"].string == "user" && !$0["steered"].bool && !$0["turn"]["plan"].array.isEmpty }) else {
+                return nil
+            }
+            steps = session
+        } else {
+            return nil
+        }
         let total = steps.count
         let done = steps.reduce(0) { count, entry in
             count + (entry["status"].string == "completed" ? 1 : 0)

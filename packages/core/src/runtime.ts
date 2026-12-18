@@ -10,6 +10,7 @@ import {
   BUILTIN_MODE_TIERS,
   LADDER_MODE,
   builtinMode,
+  currentTurnPlan,
   type BuiltinMode,
   MODEL_EFFORT,
   attachmentDelivery,
@@ -733,6 +734,16 @@ function editableMessage(task: StoredTask, index: number): Message {
   return copy
 }
 
+/** Moves a legacy top-level `task.plan` onto the previous turn before a new turn clears `task.plan`. */
+function preserveLegacyPlan(task: StoredTask): void {
+  if (!task.plan?.length) return
+  if (task.messages.some(message => message.role === 'user' && !message.steered && message.turn?.plan?.length)) return
+  const index = task.messages.findLastIndex(message => message.role === 'user' && !message.steered)
+  if (index < 0) return
+  const previous = editableMessage(task, index)
+  previous.turn = { ...previous.turn, plan: structuredClone(task.plan) }
+}
+
 /**
  * A tool transition usually edits one row. Share the others, even during a long turn, and the immutable calls and
  * history entries. A new turn rewrites the history on a whole copy (`commit`).
@@ -1189,6 +1200,7 @@ class HarnessRuntime implements Bridge {
       }
       return shown
     })
+    const plan = currentTurnPlan(task.messages, task.plan)
     return {
       ...structuredClone({
         ...(requestContext ? { requestContext } : {}),
@@ -1203,7 +1215,7 @@ class HarnessRuntime implements Bridge {
         ...(run?.activity ? { activity: run.activity } : {}),
         ...(run ? run.clock.live() : {}),
         ...(run?.lastOutputAt !== undefined ? { lastOutputAt: isoTime(run.lastOutputAt) } : {}),
-        ...(task.plan?.length ? { plan: task.plan } : {}),
+        ...(plan?.length ? { plan } : {}),
         ...(run && this.steerable(run) ? { steer: true as const } : {}),
         clearContext: true,
         ...this.permissionDetail(task),
@@ -1620,11 +1632,13 @@ class HarnessRuntime implements Bridge {
         }
         if (fileRefs.length && task.summary.mode === 'chat')
           throw new AppError(415, 'file-references-unavailable', '只对话模式不能引用项目文件。')
+        // Each turn owns its own checklist: keep any legacy plan on the prior turn, then clear `task.plan` for the new turn.
+        preserveLegacyPlan(task)
+        delete task.plan
         // The messages stay; only what the model is sent starts over.
         if (fresh) {
           delete task.requestContext
           delete task.leadContext
-          delete task.plan
           task.contextResetPending = true
           task.history = []
           // What the model read before is gone from its context, so its later proposals are not marked for it.
@@ -2477,7 +2491,8 @@ class HarnessRuntime implements Bridge {
           if (plan.length) prompt.turn = { ...prompt.turn, plan: structuredClone(plan) }
           else if (prompt.turn?.plan) {
             const { plan: _removed, ...rest } = prompt.turn
-            prompt.turn = rest
+            if (Object.keys(rest).length) prompt.turn = rest
+            else delete prompt.turn
           }
         }
       }

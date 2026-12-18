@@ -147,10 +147,31 @@ func invariantsPropertyFixture() throws -> [String: Any] {
         .object(["role": .string("user"), "id": .string("two")]),
     ])
     let liveDetail = NativeJSON.object(["summary": planDetail["summary"], "plan": .array(longPlan)])
+    let staleTurn2Detail = NativeJSON.object([
+        "summary": planDetail["summary"],
+        "plan": .array(longPlan),
+        "messages": .array([
+            .object(["role": .string("user"), "id": .string("one"), "turn": saved]),
+            .object(["role": .string("user"), "id": .string("two")]),
+        ]),
+    ])
+    let activeTurn2Detail = NativeJSON.object([
+        "summary": planDetail["summary"],
+        "messages": .array([
+            .object(["role": .string("user"), "id": .string("one"), "turn": saved]),
+            .object(["role": .string("user"), "id": .string("two"), "turn": .object(["plan": .array([
+                .object(["content": .string("Next"), "status": .string("in_progress")]),
+            ])])]),
+        ]),
+    ])
     guard turns.count == 2, turns[0].plan.last?.content == "Step 1000", turns[1].plan.isEmpty,
+          PhoneConversation.samePlan(turns[0].plan, turns[0].plan),
+          !PhoneConversation.samePlan(turns[0].plan, turns[1].plan),
           !PhoneConversation.needsSessionPlan(turns), PhoneConversation.needsSessionPlan([turns[1]]),
           PhoneConversation.planProgress(turns[0].plan).done == 1000,
-          let counts = PhoneQuestionAttention.planProgress(from: liveDetail, matching: "s1"), counts.total == 1001, counts.done == 1000 else {
+          let counts = PhoneQuestionAttention.planProgress(from: liveDetail, matching: "s1"), counts.total == 1001, counts.done == 1000,
+          PhoneQuestionAttention.planProgress(from: staleTurn2Detail, matching: "s1") == nil,
+          let activeCounts = PhoneQuestionAttention.planProgress(from: activeTurn2Detail, matching: "s1"), activeCounts.total == 1, activeCounts.done == 0 else {
         throw FixtureStage(name: "plan-per-turn")
     }
     let liveMsg = PhoneConversation.rendered(planDetail).last

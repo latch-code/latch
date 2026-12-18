@@ -638,7 +638,7 @@ function sameTurnProps(a: TurnViewProps, b: TurnViewProps): boolean {
 
 const NONE: readonly never[] = []
 
-/** Only body-frame fields and committed messages (already tracked by `projection`) are omitted; new fields stay in the key. */
+/** Only body-frame fields, committed messages (already tracked by `projection`), and tail-only `plan` are omitted; new fields stay in the key. */
 function historyDetail(detail: TaskDetail): Record<string, unknown> {
   const {
     liveText: _text,
@@ -647,6 +647,7 @@ function historyDetail(detail: TaskDetail): Record<string, unknown> {
     sync: _sync,
     lastOutputAt: _output,
     messages: _messages,
+    plan: _plan,
     ...rest
   } = detail
   const { updatedAt: _updated, live, ...summary } = detail.summary
@@ -1482,7 +1483,10 @@ export const Transcript = memo(function Transcript({
     ...(frozenAt !== undefined ? { frozenAt } : {}),
     ...(onReveal ? { onView: revealSource } : {}),
   }
-  const hasTurnPlan = useMemo(() => projection.turns.some(item => (item.user?.turn?.plan?.length ?? 0) > 0), [projection.turns])
+  const fallbackSessionPlan = useMemo(
+    () => (detail.plan?.length && !projection.turns.some(item => (item.user?.turn?.plan?.length ?? 0) > 0) ? detail.plan : undefined),
+    [detail.plan, projection.turns],
+  )
   const confirmed = useMemo(
     () => (props.refreshingHistory ? new Set(detail.messages.map(message => message.id)) : null),
     [props.refreshingHistory, detail.messages],
@@ -1530,11 +1534,7 @@ export const Transcript = memo(function Transcript({
     const hasChangeRecord = changes?.enabled === true && record !== undefined
     const teamReturn = turn.user && !speaker ? returnOf(turn.user, teams) : false
     const insert = inserts?.get(turn.key)
-    const turnPlan = turn.user?.turn?.plan?.length
-      ? turn.user.turn.plan
-      : latest && !hasTurnPlan && detail.plan?.length
-        ? detail.plan
-        : undefined
+    const turnPlan = turn.user?.turn?.plan?.length ? turn.user.turn.plan : latest ? fallbackSessionPlan : undefined
     const row = (
       <TurnView
         key={turn.key}

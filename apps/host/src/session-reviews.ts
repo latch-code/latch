@@ -10,6 +10,7 @@ import {
   SESSION_REVIEW_SEVERITIES,
   SESSION_REVIEW_STATUSES,
   SESSION_REVIEW_TARGETS,
+  currentTurnPlan,
   readsProjectFiles,
   type ChangeList,
   type ChangePatch,
@@ -468,7 +469,11 @@ export function resolveReviewedTurn(
   const lastAssistant = assistantReplies.at(-1)
   const conclusionText = cleanPlain(assistantReplies.map(msg => msg.text.trim()).join('\n\n'), PROMPT_BUDGET.conclusion)
 
-  const rawPlan = turnUser.turn?.plan?.length ? turnUser.turn.plan : isLatestTurn && detail.plan?.length ? detail.plan : undefined
+  const rawPlan = turnUser.turn?.plan?.length
+    ? turnUser.turn.plan
+    : isLatestTurn
+      ? currentTurnPlan(visibleMessages, detail.plan)
+      : undefined
   const planText = rawPlan?.length
     ? cleanPlain(rawPlan.map(entry => `- [${entry.status}] ${entry.content}`).join('\n'), PROMPT_BUDGET.plan)
     : undefined

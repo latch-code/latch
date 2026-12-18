@@ -2,6 +2,7 @@ import { RunFileTracking, recordFileOutputs } from '@latch-code/core/file-tracki
 import {
   CONTEXT_EVENT_LIMIT,
   CONTEXT_WINDOW_HISTORY_LIMIT,
+  currentTurnPlan,
   fileMentionContext,
   PLUGIN_CREATION_GUIDE,
   LADDER_MODE,
@@ -1695,6 +1696,7 @@ export class AgentRuntime implements Bridge {
     }
     let staticFields = this.detailStaticCache.get(sessionId)
     if (!staticFields || staticFields.revision !== task.revision) {
+      const plan = currentTurnPlan(task.messages, task.plan)
       const fields = deepFreeze(
         structuredClone({
           ...(task.usageReport ? { usageReport: task.usageReport } : {}),
@@ -1702,7 +1704,7 @@ export class AgentRuntime implements Bridge {
           ...(task.commands ? { commands: task.commands } : {}),
           ...(task.skills ? { skills: task.skills } : {}),
           ...(task.skills && task.skillsTruncated ? { skillsTruncated: true as const } : {}),
-          ...(task.plan ? { plan: task.plan } : {}),
+          ...(plan?.length ? { plan } : {}),
           ...(task.config?.length ? { config: task.config } : {}),
           ...(task.acp.startConfig?.length ? { startChoices: task.acp.startConfig } : {}),
           ...(task.acp.contextCleared ? { contextCleared: true as const } : {}),
@@ -1785,6 +1787,7 @@ export class AgentRuntime implements Bridge {
       if (carried.length) task.acp.startConfig = [...chosen, ...carried]
       delete task.acp.acpSessionId
       this.retireSession(task.acp, prior, task.acp.account)
+      this.preserveLegacyPlan(task)
       delete task.plan
       const brief = task.messages.find(message => message.role === 'user' && message.agentBrief)?.agentBrief
       if (brief && !task.acp.brief) task.acp.brief = brief
@@ -4120,6 +4123,9 @@ export class AgentRuntime implements Bridge {
         delete current.acp.leadAttachments
         // With the turn's own record: nothing between can clear it, and it marks no other turn.
         if (options.outsideContent) current.acp.outsideRead = true
+        // Each turn owns its own checklist: preserve any legacy session-only plan on the prior turn, then clear `task.plan`.
+        this.preserveLegacyPlan(current)
+        delete current.plan
         current.messages.push({
           id: run.userMessageId,
           role: 'user',
@@ -11028,7 +11034,7 @@ export class AgentRuntime implements Bridge {
       case 'plan': {
         const parsed = planUpdate.safeParse(update)
         if (!parsed.success) return
-        this.recordPlan(task, run, planEntries(parsed.data.entries))
+        if (!this.recordPlan(task, run, planEntries(parsed.data.entries))) return
         if (run) this.recordOutput(run)
         break
       }
@@ -11540,18 +11546,41 @@ export class AgentRuntime implements Bridge {
     return true
   }
 
-  private recordPlan(task: AcpTask, run: Run | undefined, entries: PlanEntry[]): void {
-    if (entries.length) task.plan = entries
-    else delete task.plan
+  /** Moves a legacy session-only `task.plan` onto the previous turn before a new turn clears `task.plan`. */
+  private preserveLegacyPlan(task: AcpTask): void {
+    if (!task.plan?.length) return
+    if (task.messages.some(message => message.role === 'user' && !message.steered && message.turn?.plan?.length)) return
+    const previous = task.messages.findLast(message => message.role === 'user' && !message.steered)
+    if (!previous) return
+    previous.turn = { ...previous.turn, plan: structuredClone(task.plan) }
+  }
+
+  private recordPlan(task: AcpTask, run: Run | undefined, entries: PlanEntry[]): boolean {
+    if (!run) {
+      // A stray plan update while the next turn is being attached or flushed must never attach to the unsent turn.
+      const pending = this.runs.get(task.summary.id)
+      if (pending && !pending.sent) return false
+    }
     const prompt = run?.userMessageId
       ? task.messages.findLast(message => message.id === run.userMessageId)
       : task.messages.findLast(message => message.role === 'user' && !message.steered)
-    if (!prompt) return
+    if (prompt && !prompt.turn?.plan?.length && entries.length && entries.every(isSettledPlanStep)) {
+      const priorPlan = previousTurnPlan(task.messages, prompt.id)
+      if (priorPlan && isDeepStrictEqual(entries, priorPlan)) return false
+    }
+    const sameTask = entries.length ? isDeepStrictEqual(task.plan, entries) : task.plan === undefined
+    const sameTurn = !prompt || (entries.length ? isDeepStrictEqual(prompt.turn?.plan, entries) : prompt.turn?.plan === undefined)
+    if (sameTask && sameTurn) return false
+    if (entries.length) task.plan = entries
+    else delete task.plan
+    if (!prompt) return true
     if (entries.length) prompt.turn = { ...prompt.turn, plan: structuredClone(entries) }
     else if (prompt.turn?.plan) {
       const { plan: _removed, ...rest } = prompt.turn
-      prompt.turn = Object.keys(rest).length ? rest : undefined
+      if (Object.keys(rest).length) prompt.turn = rest
+      else delete prompt.turn
     }
+    return true
   }
 
   private applyTool(
@@ -12737,4 +12766,22 @@ function refusedConfig(error: unknown, outcome: ConfigRefusal): unknown {
   if (!(error instanceof AppError)) return error
   if (error.details?.configOutcome !== undefined) return error
   return new AppError(error.status, error.code, error.message, { ...error.details, configOutcome: outcome })
+}
+
+function isSettledPlanStep(entry: PlanEntry): boolean {
+  return entry.status === 'completed' || entry.status === 'skipped'
+}
+
+/** Most recent checklist recorded on a turn strictly before `beforeMessageId`. */
+function previousTurnPlan(messages: readonly Message[], beforeMessageId: string): PlanEntry[] | undefined {
+  let seenCurrent = false
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!
+    if (!seenCurrent) {
+      if (message.id === beforeMessageId) seenCurrent = true
+      continue
+    }
+    if (message.role === 'user' && !message.steered && message.turn?.plan?.length) return message.turn.plan
+  }
+  return undefined
 }

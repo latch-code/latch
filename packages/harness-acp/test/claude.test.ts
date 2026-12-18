@@ -1118,6 +1118,20 @@ describe('what the adapter shows, on the direct wire', () => {
       tool_use_result: { success: true, taskId: '1', updatedFields: ['status'] },
       message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_u1', content: 'Updated' }] },
     })
+    q.out.push({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: {
+        id: 'm6b',
+        content: [{ type: 'tool_use', id: 'toolu_l1', name: 'TaskList', input: {} }],
+      },
+    })
+    q.out.push({
+      type: 'user',
+      parent_tool_use_id: null,
+      tool_use_result: { tasks: [{ id: '1', subject: 'Test it', status: 'in_progress' }] },
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_l1', content: 'ok' }] },
+    })
     await tick()
     expect(updates(h, 'plan').map(update => update.entries)).toEqual([
       [

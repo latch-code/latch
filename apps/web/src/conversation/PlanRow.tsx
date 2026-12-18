@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { memo, useState } from 'react'
 import { ListChecks } from 'lucide-react'
 import type { PlanEntry } from '@latch-code/protocol'
 import { ChevronRightGlyph, Collapse, ICON_STROKE } from '@latch-code/ui'
@@ -14,27 +14,25 @@ const COPY = defineCopy(
   },
 )
 
-/**
- * The agent's checklist card inside a turn: open by default on the active or latest turn so every step and live
- * subagent/tool activity under the step in progress stays in view; folded to its summary header on earlier turns.
- */
-export function PlanRow({
-  plan,
-  active,
-  defaultOpen = true,
-  activity,
-}: {
+interface PlanRowProps {
   plan: PlanEntry[]
   active: boolean
   defaultOpen?: boolean
   activity?: string | undefined
-}) {
+}
+
+function samePlanRowProps(left: PlanRowProps, right: PlanRowProps): boolean {
+  return left.plan === right.plan && left.active === right.active && left.activity === right.activity
+}
+
+/**
+ * The agent's checklist card inside a turn: opens by default when mounted as the active or latest turn and folds to
+ * its summary header when mounted as an earlier turn. Keeps its mounted open state when a subsequent turn arrives so
+ * the transcript does not jump above the new prompt.
+ */
+export const PlanRow = memo(function PlanRow({ plan, active, defaultOpen = true, activity }: PlanRowProps) {
   useLocale()
-  const [choice, setChoice] = useState<boolean>()
-  useEffect(() => {
-    if (active) setChoice(undefined)
-  }, [active])
-  const open = choice ?? defaultOpen
+  const [open, setOpen] = useState(defaultOpen)
   const { done, total } = planProgress(plan)
   return (
     <section className="plan-card" data-open={open ? '' : undefined} aria-label={COPY.plan}>
@@ -43,7 +41,7 @@ export function PlanRow({
         className="plan-card-head"
         aria-expanded={open}
         onClick={() => {
-          setChoice(!open)
+          setOpen(shown => !shown)
         }}>
         <span className="plan-card-glyph" aria-hidden="true">
           <ListChecks size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} />
@@ -57,7 +55,7 @@ export function PlanRow({
       <Collapse
         open={open}
         onReveal={() => {
-          setChoice(true)
+          setOpen(true)
         }}>
         <div className="plan-card-body">
           <PlanList plan={plan} active={active} activity={activity} />
@@ -65,4 +63,4 @@ export function PlanRow({
       </Collapse>
     </section>
   )
-}
+}, samePlanRowProps)
