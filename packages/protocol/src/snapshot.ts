@@ -26,9 +26,19 @@ import type { HostNotificationsView } from './notifications.ts'
 import type { WorkItemSummary } from './work-items.ts'
 import type { WorkProposalSummary } from './work-proposals.ts'
 
+export interface HostRuntimeInfo {
+  platform: 'darwin' | 'linux' | 'other'
+  /** True when the Host runs without a local desktop UI (Linux servers, containers, or explicit headless mode). */
+  headless: boolean
+  /** Local confirmation backend configured on this Host. */
+  presenceBackend: 'macos-helper' | 'cli' | 'none'
+}
+
 export interface HostView {
   hostId: string
   devMode: boolean
+  /** Runtime environment metadata; absent from older Hosts. */
+  runtime?: HostRuntimeInfo
   /**
    * `reason` (absent from older Hosts) tells a system without local confirmation (`platform`, or `disabled` in the
    * policy) from a Mac whose confirmation component needs fixing; `message` says how.

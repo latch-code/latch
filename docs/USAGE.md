@@ -336,6 +336,7 @@ pnpm desktop -- --tailnet \
 | `--plugin-watch` | — | 关；需要 `--plugin` 目录，打包的应用拒绝 |
 | `--harness <id>`、`--provider <id>` | — | 默认 Harness 与模型服务 |
 | `--demo` | — | 关 |
+| `--headless` | `LATCH_HEADLESS` | Linux 默认开，macOS 默认关；开启时启动自动绑定 `PATH` 上已安装的官方 Harness 预设 |
 | — | `LATCH_BASE_URL`、`LATCH_MODEL`、`LATCH_API_KEY` | 见「模型服务」 |
 
 - 同时运行多个 Host 时，为每个 Host 使用不同的 `--data-dir` 与 `--port`。
@@ -357,12 +358,17 @@ pnpm desktop -- --tailnet \
 | `relay list [--json]`、`relay add --file <中继文件>`、`relay remove <节点标识>` | 已停止 | 查看或修改保存的中继配置。Host 运行时在桌面端操作 |
 | `relay setup linux --server <user@host> [--domain <域名> \| --ip <IP>] [--upgrade] …`、`relay status\|uninstall linux --server <user@host>`、`relay setup cloudflare --name <名称> …` | 任意（源码目录） | 在自己的 Linux 服务器（支持无域名裸 IP 直连、自动证书与反向代理）或 Cloudflare 账户一键部署、查询状态、平滑升级或卸载中继，写出 `~/.latch/relays/<名称>.json`，等验收通过后再连接；桌面端设置里也可直接内置运行 Cloudflare 登录与部署（[RELAY.md](RELAY.md#方式-b自己的-cloudflare-账户edge)） |
 | `relay test <节点标识>` | 运行中 | 从 Mac 核对节点密钥、测试登记，并显示连接簿签发情况 |
-| `provider set-key <服务 ID> [--expect-url <服务地址>]` | 已停止 | 保存模型服务密钥；地址未确认时先列出它并一并确认 |
+| `provider list [--json]`、`provider add --id <ID> --kind <协议> --url <地址> [--model <模型>] [--key-stdin]`、`provider remove <服务 ID>` | 运行中 | 列出、添加（密钥从 stdin 读取，可选 `--expect-origin`）或移除模型服务；不输出密钥 |
+| `provider set-key <服务 ID> [--expect-url <服务地址>]` | 运行中或已停止 | 保存模型服务密钥；在线时经 `host.sock` 写入（支持 `--stdin`），离线时地址未确认会一并确认 |
 | `provider confirm <服务 ID> [--expect-url <服务地址>]` | 已停止 | 列出并确认模型服务的地址，本机或局域网地址同时加入出站白名单。在终端输入 `y`；非交互环境用 `--expect-url` 写出要确认的地址，不一致就不修改 |
-| `project list [--json]` | 已停止 | 列出项目与其中的文件夹 |
-| `project add <路径…> [--name <名称>] [--yes]` | 已停止 | 用这些文件夹新建项目，第一个是主文件夹 |
-| `project add-folder <项目 ID> <路径…> [--yes]` | 已停止 | 把文件夹加入项目 |
-| `project remove <项目 ID> [--yes]`、`project remove-folder <项目 ID> <文件夹 ID> [--yes]` | 已停止 | 移除项目或其中一个文件夹，文件不删除 |
+| `fs browse [路径] [--json]` | 运行中 | 经 `host.sock` 浏览目录、Git 仓库标记、已有项目归属及目录规则拒收原因 |
+| `project list [--json]` | 运行中或已停止 | 列出项目与其中的文件夹 |
+| `project add <路径…> [--name <名称>] [--yes]` | 运行中或已停止 | 用这些文件夹新建项目，第一个是主文件夹 |
+| `project add-folder <项目 ID> <路径…> [--yes]` | 运行中或已停止 | 把文件夹加入项目 |
+| `project clone <仓库地址> <父目录> [--name <名称>] [--yes]` | 运行中 | 经 `host.sock` 克隆 Git 仓库并注册为新项目 |
+| `project remove <项目 ID> [--yes]`、`project remove-folder <项目 ID> <文件夹 ID> [--yes]` | 运行中或已停止 | 移除项目或其中一个文件夹，文件不删除 |
+| `harness list [--json]`、`harness enable <预设 ID>`、`harness disable <ID>` | 运行中 | 列出官方预设与已绑定 Harness，启用 `PATH` 上可找到的官方预设或禁用已有 Harness |
+| `host start [--daemon]`、`host restart [--force]` | 已停止 / 运行中 | 启动 Host（带 `--disable-sigusr1`，`--daemon` 后台运行并等待 `host.sock` 就绪）或安全停止并原地重启运行中的 Host（有活跃会话时需 `--force`） |
 | `confirm [--wait] [--deny]` | 运行中（Linux CLI 确认） | 在独立的系统或 SSH 交互终端核对并批准（或用 `--deny` 拒绝）当前待确认的本机操作；`--wait` 最多等待 60 秒 |
 | `presence enable` | 已停止（Linux） | 为旧版 `presence.backend: 'none'` 的 Linux 数据目录启用命令行本机确认 |
 | `presence status` | 任意 | 本机确认是否可用 |
@@ -373,7 +379,7 @@ pnpm desktop -- --tailnet \
 | `traffic [--json]` | 运行中 | Host 本次启动以来发出的字节数与帧大小分布；只有数字与会话 ID |
 | `diagnostics --out <文件>` | 运行中 | 导出诊断文件：版本、Harness 与插件状态、近期事件，不含日志原文、对话、文件内容与密钥。写入新建的 0600 文件，已存在时拒绝 |
 
-- **项目命令**只在 Host 停止时可用（运行时请在桌面端添加）。它们逐个检查文件夹，列出真实路径并询问 `y/N`（非交互环境要 `--yes`），先写审计再保存。它们沿用上次 Host 的启动目录；首次启动之前要加 `--workspace <启动目录>`。
+- **项目、Harness 与模型服务命令**在 Host 运行中优先经 `host.sock` 生效（活跃完全访问会话期间拒绝扩权写入，返回 409），Host 停止时 `project` 与 `provider set-key` 自动回退到离线直写（逐个检查文件夹并先写审计；首次启动之前加 `--workspace <启动目录>`）。非交互环境用 `--yes` 确认。
 - **邀请与连接码**默认只打印到交互终端。非交互环境必须用 `--code-file <路径>`，内容写入本次新建的 0600 文件：目标已存在（包括符号链接）时拒绝；所在目录必须属于当前用户，或属于 root 且带粘滞位；macOS 上目录不能带访问控制列表，主目录下的常用文件夹通常带有，改用 `mktemp -d` 新建的目录。
 
 ## 数据与工作区
@@ -416,7 +422,7 @@ pnpm stop -- --reason restart           # 告诉手机与浏览器原因：resta
 
 ## 平台限制与尚未实现
 
-- **Linux**：使用命令行本机确认（`pnpm latch confirm`，旧数据目录可在停止 Host 后运行 `pnpm latch presence enable` 启用），尚未提供 polkit 图形确认弹窗；Mac 桌面端可直接经 SSH 免证书连接 Linux Host 部署和使用「我的 Agent」、安装飞书等插件（涉及本机确认的操作在 Linux 的独立 SSH 终端运行 `latch confirm` 批准）。
+- **Linux**：默认以无界面模式运行（启动时自动绑定 `PATH` 上的官方 Harness 预设），使用命令行本机确认（`pnpm latch confirm`，旧数据目录可在停止 Host 后运行 `pnpm latch presence enable` 启用），尚未提供 polkit 图形确认弹窗；Mac 桌面端可直接经 SSH 免证书连接 Linux Host，并在界面内经 SSH 控制面浏览/克隆远端项目、启用官方 CLI、添加只写模型服务与启停远端 Host，也可部署和使用「我的 Agent」、安装飞书等插件（涉及本机确认的操作在 Linux 的独立 SSH 终端运行 `latch confirm` 批准）。
 - **Windows**：Host 依赖的每用户运行目录（`host.sock`）尚未实现，Host 无法启动。
 - **安装包与自动更新**：可生成供本机验收的 ad-hoc 签名应用；`--release` 用你的 Developer ID 签名并公证，尚未实际运行过。公证下载包与已签名的更新源尚未提供。
 - **中继**：没有官方中继，用[自己的中继](RELAY.md)（Linux 服务器或自己的 Cloudflare 账户）。

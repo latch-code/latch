@@ -108,7 +108,7 @@ import { QueueDrawer } from '../composer/QueueDrawer.tsx'
 import { WorkspaceRecovery } from '../composer/WorkspaceRecovery.tsx'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
 import { ModeSwitch, ProjectPicker, projectWhere } from '../components/Pickers.tsx'
-import { HarnessInstallCard, SetupCard } from '../newSession/NewSession.tsx'
+import { HarnessInstallCard, RemoteSetupCard, SetupCard } from '../newSession/NewSession.tsx'
 import { StartComputer } from '../newSession/StartComputer.tsx'
 import { hostView } from '../core/permissions.ts'
 import { DraftLoginNotice } from '../components/HarnessLogin.tsx'
@@ -244,11 +244,12 @@ function HomeHeadline({ shell }: { shell: ShellState }) {
     <ProjectPicker
       inline
       access={access}
+      headless={shell.headless}
       catalog={catalog}
       value={project?.id ?? (choice.projectSkipped ? 'default' : undefined)}
       disabled={newChoicesLocked}
       harness={catalog.harnesses.find(item => item.id === choice.harnessId)}
-      onManage={owner ? () => openSettings('workspaces') : undefined}
+      onManage={owner || shell.remoteControl ? () => openSettings('workspaces') : undefined}
       onCreate={createProject}
       onChange={chooseProject}
       openRequest={projectAsk.request}
@@ -1842,7 +1843,18 @@ export function SetupNotices({ shell }: { shell: ShellState }) {
           ))}
         </InlineNotice>
       )}
-      {nothingInstalled(block, catalog, access) ? (
+      {shell.remoteControl && !owner && block ? (
+        <RemoteSetupCard
+          block={block}
+          computer={shell.computer}
+          remote={shell.remoteControl}
+          onRecheck={refresh}
+          onSaved={model => {
+            if (model) submission.updateChoice({ model })
+            void refresh()
+          }}
+        />
+      ) : nothingInstalled(block, catalog, access) ? (
         <HarnessInstallCard
           access={access}
           onRecheck={refresh}
@@ -1860,6 +1872,7 @@ export function SetupNotices({ shell }: { shell: ShellState }) {
             triggerRef={setupTrigger}
             block={block}
             owner={owner}
+            headless={shell.headless}
             providers={
               owner && catalog
                 ? {

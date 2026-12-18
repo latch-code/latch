@@ -7,7 +7,8 @@ import { readsProjectFiles } from '@latch-code/protocol'
 import { api, errorMessage, MessageError } from '../core/api.ts'
 import { notificationActionLabel, notificationDescription } from '../core/notificationCenter.ts'
 import { ShellPalette } from '../palette/ShellPalette.tsx'
-import { PromptDialog } from '../components/overlays.tsx'
+import { ConfirmDialog, PromptDialog } from '../components/overlays.tsx'
+import { RemoteFolderDialog } from '../components/RemoteFolderDialog.tsx'
 import { DeleteSessionDialog } from '../components/DeleteSessionDialog.tsx'
 import { ProjectWork } from '../agents/ProjectWork.tsx'
 import { PROJECT_WORK_COPY } from '../agents/projectWork.ts'
@@ -33,10 +34,30 @@ const TOAST_COPY = defineCopy(
   {
     dismiss: '关闭提醒',
     more: (count: number) => `+${count} 条`,
+    busyRestartTitle: (computer: string) => `${computer} 上还有未结束的工作`,
+    busyRestartConfirm: '强制重启远端 Latch',
+    busyRestartMessage: (running: number, waiting: number, terminals: number) => {
+      const parts = [
+        running > 0 ? `${running} 个运行中的会话` : '',
+        waiting > 0 ? `${waiting} 个等待处理的审批` : '',
+        terminals > 0 ? `${terminals} 个运行中的终端` : '',
+      ].filter(Boolean)
+      return `当前还有 ${parts.join('、')}。强制重启会中断这些任务，确认继续吗？`
+    },
   },
   {
     dismiss: 'Dismiss notification',
     more: (count: number) => `+${count} more`,
+    busyRestartTitle: (computer: string) => `${computer} still has active work`,
+    busyRestartConfirm: 'Force restart remote Latch',
+    busyRestartMessage: (running: number, waiting: number, terminals: number) => {
+      const parts = [
+        running > 0 ? `${running} running sessions` : '',
+        waiting > 0 ? `${waiting} pending approvals` : '',
+        terminals > 0 ? `${terminals} active terminals` : '',
+      ].filter(Boolean)
+      return `There are ${parts.join(', ')} still active. Force restarting will interrupt them. Continue?`
+    },
   },
 )
 
@@ -333,6 +354,32 @@ export function Overlays({ shell }: { shell: ShellState }) {
             void refresh()
           }}
           onClose={shell.closeProjectEditor}
+        />
+      )}
+      {shell.remoteFolderDialog && shell.remoteControl && (
+        <RemoteFolderDialog
+          remote={shell.remoteControl}
+          computerName={shell.computer}
+          onClose={shell.closeRemoteFolderDialog}
+          onAdded={shell.onRemoteFolderAdded}
+        />
+      )}
+      {shell.remoteRestartBusy && shell.remoteControl && (
+        <ConfirmDialog
+          title={TOAST_COPY.busyRestartTitle(shell.computer)}
+          message={TOAST_COPY.busyRestartMessage(
+            shell.remoteRestartBusy.running,
+            shell.remoteRestartBusy.waiting,
+            shell.remoteRestartBusy.terminals,
+          )}
+          confirmLabel={TOAST_COPY.busyRestartConfirm}
+          danger
+          onClose={() => {
+            shell.setRemoteRestartBusy(null)
+          }}
+          onConfirm={async () => {
+            await shell.restartRemoteHost(true)
+          }}
         />
       )}
       {renaming && (

@@ -832,6 +832,20 @@ function computersApi(full) {
       }
       return ipcRenderer.invoke('latch:computers:ssh-prompt', promptId, payload).then(computerResult)
     }
+    /** Starts a stopped remote Latch Host over SSH (by listed SSH hostId or raw SSH target). */
+    api.startSshHost = targetOrHostId => {
+      const trimmed = typeof targetOrHostId === 'string' ? targetOrHostId.trim() : ''
+      if (!HOST_ID.test(trimmed) && !sshTargetText(trimmed)) {
+        return Promise.resolve({ ok: false, error: 'ssh-target-invalid', message: '' })
+      }
+      return ipcRenderer.invoke('latch:computers:start-ssh-host', trimmed).then(value => {
+        if (!value || typeof value !== 'object' || typeof value.ok !== 'boolean') {
+          return { ok: false, error: 'failed', message: '' }
+        }
+        if (value.ok) return { ok: true, ...(value.data && typeof value.data === 'object' ? { data: value.data } : {}) }
+        return computerResult(value)
+      })
+    }
     /** 信任新证书 of a computer whose certificate changed: main pins it only when that Host proves it serves it. */
     api.trustCertificate = hostId =>
       typeof hostId === 'string' && HOST_ID.test(hostId)
@@ -856,6 +870,92 @@ const APP_PAGE_URL = (() => {
 /** Which computer this page belongs to: `app` (this Mac), `h-<hostId>` (another computer's Host) or neither. */
 const HOME = APP_PAGE_URL?.hostname ?? ''
 const REMOTE = /^h-[a-z2-7]{52}$/.test(HOME)
+const SSH_MANAGED = REMOTE && process.isMainFrame && process.argv.includes('--latch-ssh-managed')
+const REMOTE_CONTROL_INVALID = Object.freeze({ ok: false, error: 'invalid-input', message: '请求参数无效。' })
+const remoteControlResult = value => {
+  if (!value || typeof value !== 'object' || typeof value.ok !== 'boolean') {
+    return { ok: false, error: 'failed', message: '远端操作未能完成。' }
+  }
+  if (value.ok) return { ok: true, data: value.data }
+  return {
+    ok: false,
+    error: typeof value.error === 'string' && /^[a-z0-9-]{1,40}$/.test(value.error) ? value.error : 'failed',
+    message: shortText(value.message, 240) ? value.message : '远端操作未能完成。',
+  }
+}
+const remoteControlApi = SSH_MANAGED
+  ? Object.freeze({
+      browse: input => {
+        if (input !== undefined && (!input || typeof input !== 'object' || Array.isArray(input))) {
+          return Promise.resolve(REMOTE_CONTROL_INVALID)
+        }
+        return ipcRenderer.invoke('latch:ssh-control:browse', input ?? {}).then(remoteControlResult)
+      },
+      addProject: input => {
+        if (!input || typeof input !== 'object' || Array.isArray(input) || !Array.isArray(input.paths)) {
+          return Promise.resolve(REMOTE_CONTROL_INVALID)
+        }
+        return ipcRenderer.invoke('latch:ssh-control:project-add', input).then(remoteControlResult)
+      },
+      addProjectFolders: input => {
+        if (
+          !input
+          || typeof input !== 'object'
+          || Array.isArray(input)
+          || typeof input.projectId !== 'string'
+          || !Array.isArray(input.paths)
+        ) {
+          return Promise.resolve(REMOTE_CONTROL_INVALID)
+        }
+        return ipcRenderer.invoke('latch:ssh-control:project-add-folders', input).then(remoteControlResult)
+      },
+      removeProject: projectId => {
+        if (typeof projectId !== 'string' || !PROJECT_ID.test(projectId)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:project-remove', projectId).then(remoteControlResult)
+      },
+      cloneProject: input => {
+        if (
+          !input
+          || typeof input !== 'object'
+          || Array.isArray(input)
+          || typeof input.url !== 'string'
+          || typeof input.parent !== 'string'
+        ) {
+          return Promise.resolve(REMOTE_CONTROL_INVALID)
+        }
+        return ipcRenderer.invoke('latch:ssh-control:project-clone', input).then(remoteControlResult)
+      },
+      listHarnesses: recheck => {
+        if (recheck !== undefined && typeof recheck !== 'boolean') return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:harnesses-list', recheck === true).then(remoteControlResult)
+      },
+      enableHarness: presetId => {
+        if (typeof presetId !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(presetId)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:harnesses-enable', presetId).then(remoteControlResult)
+      },
+      disableHarness: id => {
+        if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}$/.test(id)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:harnesses-disable', id).then(remoteControlResult)
+      },
+      listProviders: () => ipcRenderer.invoke('latch:ssh-control:providers-list').then(remoteControlResult),
+      addProvider: input => {
+        if (!input || typeof input !== 'object' || Array.isArray(input)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:providers-add', input).then(remoteControlResult)
+      },
+      setProviderKey: input => {
+        if (!input || typeof input !== 'object' || Array.isArray(input)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:providers-set-key', input).then(remoteControlResult)
+      },
+      removeProvider: id => {
+        if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:providers-remove', id).then(remoteControlResult)
+      },
+      restartHost: force => {
+        if (force !== undefined && typeof force !== 'boolean') return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:host-restart', force === true).then(remoteControlResult)
+      },
+    })
+  : undefined
 const DICTATION_ID = /^[A-Za-z0-9_-]{1,80}$/u
 const DICTATION_LANG = /^[A-Za-z0-9-]{1,80}$/u
 const DICTATION_EVENTS = 'latch:dictation:event'
@@ -930,6 +1030,7 @@ if (REMOTE)
       devMode: true,
       platform: process.platform,
       computers: computersApi(false),
+      ...(remoteControlApi ? { remoteControl: remoteControlApi } : {}),
       spaces: spacesApi,
       settings: settingsApi,
       ...(ABOUT ? { about: ABOUT } : {}),

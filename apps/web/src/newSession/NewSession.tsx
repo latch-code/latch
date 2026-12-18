@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { PlugZap } from 'lucide-react'
-import { AGENT_PRESETS, type AgentPresetSettings, type ModelRef } from '@latch-code/protocol'
+import { AGENT_PRESETS, type AgentPresetSettings, type ModelRef, type RemoteHarnessEntry } from '@latch-code/protocol'
 import {
+  Badge,
   Button,
   ChevronDownGlyph,
   Collapse,
@@ -16,9 +17,11 @@ import {
 import { api, inlineError } from '../core/api.ts'
 import { foundWithoutAdapter, presetsFound } from '../core/agentDetection.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
+import type { ShellRemoteControl } from '../core/shell.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { harnessPresetCopy } from '../core/harnessPresetCopy.ts'
 import { ProviderSetupPanel } from '../components/SetupPanels.tsx'
+import { RemoteProviderForm } from '../components/RemoteProviderForm.tsx'
 import type { StartBlock } from '../composerChoice.ts'
 import { MarkTile } from '../components/BrandTile.tsx'
 import { useComputerName } from '../components/Pickers.tsx'
@@ -54,6 +57,11 @@ const COPY = defineCopy(
     needsAdapter: '缺适配器',
     /** Reading what is installed failed: the lists below may be out of date or empty for that reason alone. */
     detectFailed: '没能检测 Harness，下面的结果可能不准。',
+    remoteDetectedTitle: (computer: string) => `在 ${computer} 上检测到可用的 CLI Harness`,
+    remoteEnable: '启用',
+    remoteEnabling: '启用中…',
+    remoteAddService: '添加模型服务',
+    remoteInstallHint: (computer: string) => `在 ${computer} 上安装以下任意 CLI，或直接添加模型服务使用 Latch 内置：`,
   },
   {
     filesOnly: 'Latch built-in reads and writes files. It cannot run commands.',
@@ -80,6 +88,11 @@ const COPY = defineCopy(
     needsUpgrade: 'Upgrade needed',
     needsAdapter: 'Adapter missing',
     detectFailed: 'Could not check for Harnesses, so what is shown may be out of date.',
+    remoteDetectedTitle: (computer: string) => `Detected CLI Harnesses on ${computer}`,
+    remoteEnable: 'Enable',
+    remoteEnabling: 'Enabling…',
+    remoteAddService: 'Add model service',
+    remoteInstallHint: (computer: string) => `Install any CLI on ${computer}, or add a model service for Latch built-in:`,
   },
 )
 
@@ -125,12 +138,14 @@ export function DetectionFailure({ detail, onRetry, checking }: { detail: string
 export function SetupCard({
   block,
   owner,
+  headless = false,
   onSetup,
   providers,
   triggerRef,
 }: {
   block: StartBlock
   owner: boolean
+  headless?: boolean
   onSetup: () => void
   /** Adding a model service in place, for a missing one: this device's access and what to do once one is saved. */
   providers?: { access: Pick<DeviceAccess, 'legacy' | 'local' | 'admin'>; onSaved: (model: ModelRef) => void; onSettings: () => void }
@@ -161,8 +176,12 @@ export function SetupCard({
               {model
                 ? owner
                   ? (held?.hint ?? COPY.filesOnly)
-                  : SETUP_COPY.modelNeedsAdmin(computer)
-                : SETUP_COPY.harnessNeedsAdmin(computer)}
+                  : headless
+                    ? SETUP_COPY.modelNeedsHeadless(computer)
+                    : SETUP_COPY.modelNeedsAdmin(computer)
+                : headless
+                  ? SETUP_COPY.harnessNeedsHeadless(computer)
+                  : SETUP_COPY.harnessNeedsAdmin(computer)}
             </p>
           )}
         </div>
@@ -196,6 +215,171 @@ export function SetupCard({
         </Collapse>
       )}
     </div>
+  )
+}
+
+/**
+ * Headless SSH setup card: lists detected official CLI Harnesses on the remote computer with one-click enable,
+ * shows copyable install/upgrade commands when none are installed, and offers an inline write-only model service form.
+ */
+export function RemoteSetupCard({
+  block,
+  computer,
+  remote,
+  onRecheck,
+  onSaved,
+}: {
+  block: StartBlock
+  computer: string
+  remote: ShellRemoteControl
+  onRecheck: () => Promise<void>
+  onSaved: (model?: ModelRef) => void
+}) {
+  const [harnesses, setHarnesses] = useState<RemoteHarnessEntry[] | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [enablingId, setEnablingId] = useState<string | null>(null)
+  const [addingProvider, setAddingProvider] = useState(false)
+  const [error, setError] = useState('')
+
+  const loadHarnesses = async (recheck = false) => {
+    setChecking(true)
+    setError('')
+    try {
+      const res = await remote.listHarnesses(recheck)
+      if (res.ok) setHarnesses(res.data.harnesses)
+      else setHarnesses([])
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  useEffect(() => {
+    void loadHarnesses(false)
+  }, [remote])
+
+  const readyToEnable = (harnesses ?? []).filter(item => item.presetId && !item.enabled && item.status === 'available')
+  const missingPresets = AGENT_PRESETS.filter(
+    preset =>
+      !readyToEnable.some(item => item.presetId === preset.id)
+      && !(harnesses ?? []).some(item => item.presetId === preset.id && item.enabled),
+  )
+
+  const enablePreset = async (presetId: string) => {
+    setEnablingId(presetId)
+    setError('')
+    try {
+      const res = await remote.enableHarness(presetId)
+      if (!res.ok) {
+        setError(res.message)
+        return
+      }
+      await onRecheck()
+      await loadHarnesses(false)
+    } finally {
+      setEnablingId(null)
+    }
+  }
+
+  return (
+    <section className="setup-card remote-setup-card" role="status" data-remote-setup-card="">
+      <div className="setup-card-row">
+        <span className="setup-card-icon" aria-hidden="true">
+          {block.kind === 'model-required' ? (
+            <PlugZap size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} />
+          ) : (
+            <WarningGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} />
+          )}
+        </span>
+        <div className="setup-card-text">
+          <strong>{readyToEnable.length > 0 ? COPY.remoteDetectedTitle(computer) : block.message}</strong>
+          <p>{COPY.remoteInstallHint(computer)}</p>
+        </div>
+        {!addingProvider && (
+          <Button size="sm" variant={readyToEnable.length > 0 ? 'secondary' : 'primary'} onClick={() => setAddingProvider(true)}>
+            {COPY.remoteAddService}
+          </Button>
+        )}
+      </div>
+
+      {readyToEnable.length > 0 && (
+        <ul className="remote-setup-list">
+          {readyToEnable.map(item => (
+            <li key={item.id} className="remote-setup-row">
+              <span className="remote-setup-row-info">
+                {item.presetId && <MarkTile mark={item.presetId} size={16} />}
+                <strong>{item.name}</strong>
+                {item.path && (
+                  <code className="remote-setup-row-path">
+                    <VisibleText text={middleEllipsis(item.path, 40)} />
+                  </code>
+                )}
+              </span>
+              <Button
+                size="xs"
+                variant="primary"
+                loading={enablingId === item.presetId}
+                disabled={enablingId !== null}
+                onClick={() => {
+                  if (item.presetId) void enablePreset(item.presetId)
+                }}>
+                {enablingId === item.presetId ? COPY.remoteEnabling : COPY.remoteEnable}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {readyToEnable.length === 0 && missingPresets.length > 0 && (
+        <ul className="harness-install-list">
+          {missingPresets.slice(0, 4).map(preset => {
+            const match = harnesses?.find(item => item.presetId === preset.id)
+            const upgrade = match?.upgrade
+            const command = upgrade ?? match?.install ?? preset.install
+            return (
+              <li key={preset.id} className="harness-install-row">
+                <span className="harness-install-name">
+                  <MarkTile mark={preset.id} size={16} />
+                  {preset.name}
+                </span>
+                {match?.status === 'outdated' && <Badge tone="warn">{COPY.needsUpgrade}</Badge>}
+                <span className="harness-install-command">
+                  <code>{command}</code>
+                  {command && <CopyButton text={command} label={COPY.copyCommand(preset.name, !!upgrade)} size="xs" />}
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+
+      <div className="remote-setup-foot">
+        <Button
+          size="xs"
+          variant="ghost"
+          icon={RefreshGlyph}
+          loading={checking}
+          onClick={() => {
+            void Promise.all([loadHarnesses(true), onRecheck()])
+          }}>
+          {COPY.recheck}
+        </Button>
+      </div>
+
+      {error && <InlineNotice tone="error">{error}</InlineNotice>}
+
+      <Collapse open={addingProvider} lazy>
+        <div className="setup-card-panel">
+          <RemoteProviderForm
+            remote={remote}
+            onCancel={() => setAddingProvider(false)}
+            onSaved={model => {
+              setAddingProvider(false)
+              onSaved(model)
+            }}
+          />
+        </div>
+      </Collapse>
+    </section>
   )
 }
 

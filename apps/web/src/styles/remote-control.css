@@ -1,0 +1,328 @@
+/* Remote SSH folder browser, remote setup card and remote write-only provider form. */
+
+.remote-folder-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.remote-folder-mode {
+  display: flex;
+  align-items: center;
+}
+
+.remote-path-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.remote-path-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.remote-mono-input {
+  font-family: var(--mono);
+  font-size: var(--fs-fact);
+  line-height: var(--lh-fact);
+}
+
+.remote-nav-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.remote-roots,
+.remote-preset-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.remote-root-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-full);
+  background: var(--card);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.remote-root-pill:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.remote-root-pill[data-active] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.remote-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  font-family: var(--mono);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--muted);
+}
+
+.remote-crumb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+}
+
+.remote-crumb-sep {
+  color: var(--faint);
+}
+
+.remote-crumb-btn {
+  padding: 2px 5px;
+  border: 0;
+  border-radius: var(--r-4);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-crumb-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.remote-crumb-btn[aria-current='location'] {
+  color: var(--ink);
+  font-weight: 500;
+  cursor: default;
+}
+
+.remote-dir-list {
+  min-height: 200px;
+  max-height: 340px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--sunken);
+}
+
+.remote-dir-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 200px;
+  padding: 20px;
+  color: var(--muted);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+
+.remote-dir-rows {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.remote-dir-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border-radius: var(--r-6);
+  min-height: 36px;
+}
+
+.remote-dir-row:hover:not([data-refused]) {
+  background: var(--hover);
+}
+
+.remote-dir-row[data-selected] {
+  background: var(--selected);
+  box-shadow: var(--selected-ring);
+}
+
+.remote-dir-row[data-refused] {
+  opacity: 0.45;
+}
+
+.remote-dir-open {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.remote-dir-open[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+
+.remote-dir-icon {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.remote-dir-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-dir-badges {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.remote-dir-caption {
+  margin: 0;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--muted);
+}
+
+.remote-clone-form,
+.remote-provider-form,
+.remote-provider-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.remote-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.remote-field-label {
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.remote-field-hint {
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--muted);
+}
+
+.remote-clone-parent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--sunken);
+  color: var(--ink-2);
+}
+
+.remote-clone-parent-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: var(--fs-fact);
+  line-height: var(--lh-fact);
+}
+
+.remote-provider-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.remote-setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.remote-setup-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.remote-setup-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-8);
+  background: var(--sunken);
+}
+
+.remote-setup-row-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.remote-setup-row-path {
+  font-family: var(--mono);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 260px;
+}
+
+.remote-setup-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}

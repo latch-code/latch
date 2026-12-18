@@ -123,12 +123,11 @@ import {
 import { connectionWords, hostNoticeCopy } from '../core/hostState.ts'
 import { hostNow } from '../core/hostClock.ts'
 import { computerLabel } from '../core/securityCopy.ts'
-import { deviceAccess } from '../core/permissions.ts'
+import { deviceAccess, hostView, isHeadlessHost } from '../core/permissions.ts'
 import { hostIsOlder, oldHostWords } from '../core/build.ts'
 import { hostLine, useShellLifecycle } from '../core/shellLifecycle.ts'
-import { currentShell, shellBrowser, shellComputers, shellFolders, useEmbeddedStage } from '../core/shell.ts'
+import { currentShell, shellBrowser, shellComputers, shellFolders, shellRemoteControl, useEmbeddedStage } from '../core/shell.ts'
 import { useComputers } from '../core/computers.ts'
-import { hostView } from '../core/permissions.ts'
 import { browserNotificationsFor } from '../core/browserNotifications.ts'
 import { useDrawer } from '../hooks/useDrawer.ts'
 import { useEndedSessionTabs } from '../panel/browser/useBrowserTabs.ts'
@@ -2089,6 +2088,49 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     requestAnimationFrame(() => (route.start ? homeComposerRef : composerRef).current?.focus())
   }
   const folders = shellFolders()
+  const remoteControl = shellRemoteControl()
+  const headless = isHeadlessHost(snapshot)
+  const [remoteFolderDialog, setRemoteFolderDialog] = useState<{ start: boolean } | null>(null)
+  const [remoteRestarting, setRemoteRestarting] = useState(false)
+  const [remoteRestartBusy, setRemoteRestartBusy] = useState<{ running: number; waiting: number; terminals: number } | null>(null)
+  const closeRemoteFolderDialog = useCallback(() => setRemoteFolderDialog(null), [])
+  const onRemoteFolderAdded = useStableCallback(async (workspaceId: string) => {
+    const startAfter = remoteFolderDialog?.start === true
+    setRemoteFolderDialog(null)
+    await refresh()
+    if (startAfter) startNew()
+    chooseProject(workspaceId)
+  })
+  const restartRemoteHost = useStableCallback(async (force: boolean = false) => {
+    if (!remoteControl || remoteRestarting) return
+    setRemoteRestarting(true)
+    setRemoteRestartBusy(null)
+    try {
+      const res = await remoteControl.restartHost(force)
+      if (!res.ok) {
+        setToast({ text: res.message, tone: 'error' })
+        return
+      }
+      if (res.data.status === 'busy') {
+        setRemoteRestartBusy({
+          running: res.data.running ?? 0,
+          waiting: res.data.waiting ?? 0,
+          terminals: res.data.terminals ?? 0,
+        })
+        return
+      }
+      if (res.data.status === 'failed') {
+        setToast({ text: res.data.message || '远端 Latch 重启失败。', tone: 'error' })
+        return
+      }
+      setToast({ text: '远端 Latch 已重启，正在重新载入…', tone: 'ok' })
+      window.setTimeout(() => {
+        window.location.reload()
+      }, 400)
+    } finally {
+      setRemoteRestarting(false)
+    }
+  })
   const canEditProject = owner && connection === 'connected'
   const editProject = useCallback((id: string) => setProjectEditor({ id }), [])
   const openProjectEditor = canEditProject ? editProject : undefined
@@ -2158,16 +2200,24 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
           }
         }
       : undefined
+  const openRemoteProjectPicker = useStableCallback((start: boolean) => {
+    setRemoteFolderDialog({ start })
+  })
   const createProject = pickProject
     ? () => {
         void pickProject(false)
       }
-    : undefined
+    : remoteControl && catalog
+      ? () => {
+          openRemoteProjectPicker(false)
+        }
+      : undefined
   const pickAndStart = useStableCallback(() => {
     returnToLocalStage()
-    void pickProject?.(true)
+    if (pickProject) void pickProject(true)
+    else if (remoteControl && catalog) openRemoteProjectPicker(true)
   })
-  const createProjectAndStart = pickProject ? pickAndStart : undefined
+  const createProjectAndStart = pickProject || (remoteControl && catalog) ? pickAndStart : undefined
   const newChoicesLocked =
     submission.pending !== null
     || submission.sending
@@ -3202,7 +3252,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setErrorComputer(computer)
   }, [computer])
   // The Host started before this page was built: it may lack what the page calls (core/build.ts).
-  const oldHost = hostIsOlder(snapshot.build) ? oldHostWords(computer, shellHost !== undefined) : null
+  const oldHost = hostIsOlder(snapshot.build)
+    ? oldHostWords(computer, shellHost !== undefined, { headless, canRemoteRestart: remoteControl !== null })
+    : null
   const notice = harness.hostNotice ? hostNoticeCopy(harness.hostNotice, computer) : null
   // The title and 重试 say it; only a reason of the Host's own, or how it comes back, adds a line.
   const { title: connectionTitle, text: connectionText } = connectionWords(connection, notice, hostProblem, harness.failure, computer)
@@ -3640,6 +3692,15 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     searchShortcut,
     manageProviders,
     folders,
+    remoteControl,
+    headless,
+    remoteFolderDialog,
+    closeRemoteFolderDialog,
+    onRemoteFolderAdded,
+    remoteRestarting,
+    remoteRestartBusy,
+    setRemoteRestartBusy,
+    restartRemoteHost,
     pickProject,
     createProject,
     chooseProject,

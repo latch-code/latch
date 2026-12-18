@@ -1480,6 +1480,7 @@ module.exports = {
   AUTHORIZED_KEY_COMMAND,
   INVITE_SCOPES,
   OUTPUT_LIMIT,
+  PATH_PROBE,
   REMOTE_COMMAND,
   REMOTE_SCRIPT,
   buildSshInviteCommand,

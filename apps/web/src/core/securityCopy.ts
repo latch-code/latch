@@ -157,6 +157,10 @@ export const SETUP_COPY = defineCopy(
     addProviderElsewhere: (computer = computerName()) => `在 ${computer} 的 设置 › 模型服务 里添加`,
     keyElsewhere: (computer = computerName()) => `密钥在 ${computer} 的 设置 › 模型服务 里填写`,
     addProjectElsewhere: (computer = computerName()) => `在 ${computer} 上的 Latch 里添加项目`,
+    addProjectHeadless: (computer = computerName()) => `在 ${computer} 上运行 ${LATCH_COMMAND} project add <路径>`,
+    modelNeedsHeadless: (computer = computerName()) =>
+      `在 ${computer} 上安装外部 Harness（如 claude / codex）后运行 ${LATCH_COMMAND} harness list，或运行 ${LATCH_COMMAND} provider add`,
+    harnessNeedsHeadless: (computer = computerName()) => `在 ${computer} 上运行 ${LATCH_COMMAND} harness list 查看或启用`,
     confirmAddressElsewhere: (computer = computerName()) => `先在 ${computer} 的 设置 › 模型服务 里确认这个地址`,
     /** The add-Harness panel: that Latch does not isolate it stays in sight, what it can reach one press away. */
     agentFullAccess: { label: 'Latch 不隔离它', detail: '它可以读写这台 Mac 上的文件并运行命令。' } satisfies Brief,
@@ -176,6 +180,10 @@ export const SETUP_COPY = defineCopy(
     addProviderElsewhere: (computer = computerName()) => `Add it in Settings › Model services on ${computer}`,
     keyElsewhere: (computer = computerName()) => `Keys are entered in Settings › Model services on ${computer}`,
     addProjectElsewhere: (computer = computerName()) => `Add projects in Latch on ${computer}`,
+    addProjectHeadless: (computer = computerName()) => `Run ${LATCH_COMMAND} project add <path> on ${computer}`,
+    modelNeedsHeadless: (computer = computerName()) =>
+      `Install a Harness CLI on ${computer} and run ${LATCH_COMMAND} harness list, or run ${LATCH_COMMAND} provider add`,
+    harnessNeedsHeadless: (computer = computerName()) => `Run ${LATCH_COMMAND} harness list on ${computer} to view or enable`,
     confirmAddressElsewhere: (computer = computerName()) => `Confirm this address in Settings › Model services on ${computer} first`,
     agentFullAccess: { label: 'Latch does not isolate it', detail: 'It can read and write files on this Mac and run commands.' },
     externalNote: { label: 'External Harness', detail: 'The Harness controls what it runs and can access. Latch does not isolate it.' },
@@ -1768,6 +1776,7 @@ const FIXED = defineCopy<Record<string, string>>(
     'policy-changed': '设置刚被修改过，这次更改没有应用。请查看最新的设置后重试。',
     'presence-unavailable': '这台 Mac 暂时不能确认',
     'origin-unconfirmed': '这个模型服务的地址还没有确认，Latch 不会向它发送请求。请在 Mac 上的 Latch 里确认：设置 › 模型服务。',
+    'origin-confirmation-required': '这个自定义模型服务地址尚未确认，请核对地址后重试。',
     'provider-target-required': '请更新并重新打开 Latch 后再修改模型服务的地址、协议或密钥。',
     'provider-target-changed': '模型服务的地址或协议已更改。请核对当前设置后重试。',
     'confirmation-not-found': '找不到该确认',
@@ -1846,6 +1855,7 @@ const FIXED = defineCopy<Record<string, string>>(
     'presence-unavailable': 'This Mac cannot confirm right now',
     'origin-unconfirmed':
       'This model service’s address is not confirmed yet, so Latch will not send it requests. Confirm it in Latch on the Mac: Settings › Model services.',
+    'origin-confirmation-required': 'This custom model service address is not confirmed yet. Check the address and try again.',
     'provider-target-required': 'Update and reopen Latch before changing the model service address, protocol or key.',
     'provider-target-changed': 'The model service address or protocol changed. Check the current settings and try again.',
     'confirmation-not-found': 'Confirmation not found',
@@ -2713,7 +2723,10 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
       detail:
         '经 ssh 运行的 shell 在 PATH 上找不到 latch。在那台电脑的 Latch 里链接命令行，并让非交互 shell 也能找到它（如写进 ~/.zshenv）。',
     },
-    'ssh-host-unavailable': { label: 'Latch 没有运行', detail: '那台电脑上的 Latch 没有运行。先在那台电脑上打开 Latch。' },
+    'ssh-host-unavailable': {
+      label: 'Latch 没有运行',
+      detail: '那台电脑上的 Latch 没有运行。可以点「启动远端 Latch」直接启动，或在那边运行 latch host start。',
+    },
     'ssh-no-https': {
       label: '没有 HTTPS 地址',
       detail: '那台电脑的 Latch 还没有配置 HTTPS 入口，其他电脑连不进去。先在那台电脑上配置 HTTPS。',
@@ -2819,7 +2832,10 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
       detail:
         'The shell ssh runs on that computer can’t find latch on its PATH. Link the command line in its Latch, and make sure a non-interactive shell finds it too (for example in ~/.zshenv).',
     },
-    'ssh-host-unavailable': { label: 'Latch isn’t running', detail: 'Latch isn’t running on that computer. Open Latch there first.' },
+    'ssh-host-unavailable': {
+      label: 'Latch isn’t running',
+      detail: 'Latch isn’t running on that computer. Select Start remote Latch, or run latch host start there.',
+    },
     'ssh-no-https': {
       label: 'No HTTPS address',
       detail: 'Latch on that computer has no HTTPS entry yet, so other computers can’t connect. Set up HTTPS there first.',

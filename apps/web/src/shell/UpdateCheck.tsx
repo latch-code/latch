@@ -195,6 +195,8 @@ function UpdateCheck({
   hostId,
   hostBuild,
   computer,
+  headless = false,
+  canRemoteRestart = false,
   harnesses,
   editableHarnesses = false,
   refresh,
@@ -209,6 +211,8 @@ function UpdateCheck({
   hostBuild: string | undefined
   /** The computer's name for the old-Host words (`computerLabel`). */
   computer: string
+  headless?: boolean | undefined
+  canRemoteRestart?: boolean | undefined
   harnesses: readonly HarnessUpdateItem[]
   /** At least one saved, enabled external Harness can be checked by this admin device. */
   editableHarnesses?: boolean | undefined
@@ -277,6 +281,8 @@ function UpdateCheck({
       <UpdateCheckBody
         status={status}
         computer={computer}
+        headless={headless}
+        canRemoteRestart={canRemoteRestart}
         harnesses={harnesses}
         refresh={refresh}
         runPlace={runPlace}
@@ -468,6 +474,8 @@ function HarnessUpdateRow({
 export function UpdateCheckBody({
   status,
   computer,
+  headless = false,
+  canRemoteRestart = false,
   harnesses = [],
   refresh,
   runPlace,
@@ -478,6 +486,8 @@ export function UpdateCheckBody({
 }: {
   status: BuildStatus
   computer: string
+  headless?: boolean | undefined
+  canRemoteRestart?: boolean | undefined
   harnesses?: readonly HarnessUpdateItem[] | undefined
   /** Reads the Host's catalog again, after an update ran. */
   refresh?: (() => Promise<unknown>) | undefined
@@ -570,7 +580,7 @@ export function UpdateCheckBody({
           !stacked,
         )
       case 'host': {
-        const words = oldHostWords(computer)
+        const words = oldHostWords(computer, Boolean(restart) && !canRemoteRestart, { headless, canRemoteRestart })
         return (
           <div ref={stacked ? undefined : bodyRef} className="update-check-body" role="status">
             <span className="update-check-text">
@@ -659,11 +669,13 @@ export function ShellUpdateCheck({ shell }: { shell: ShellState }) {
       hostId={shell.snapshot.instanceId}
       hostBuild={shell.snapshot.build}
       computer={shell.computer}
+      headless={shell.headless}
+      canRemoteRestart={shell.remoteControl !== null}
       harnesses={harnesses}
       editableHarnesses={editableHarnesses}
       refresh={shell.refresh}
       runPlace={catalog ? detachedWorkspace(catalog) : undefined}
-      restart={shell.shellHost ? () => restartLatch(shell) : undefined}
+      restart={shell.shellHost ? () => restartLatch(shell) : shell.remoteControl ? () => void shell.restartRemoteHost() : undefined}
       openAbout={() => shell.openSettings('about')}
       openHarnesses={canManageHarnesses ? () => shell.openSettings('engines') : undefined}
       openAgent={canManageHarnesses ? id => shell.openAgentPage({ kind: 'agent', id }) : undefined}

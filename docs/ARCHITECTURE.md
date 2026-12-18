@@ -746,7 +746,7 @@ Host 分别保存最多 2,000 个外部路径和 10,000 个文件夹内的路径
 
 ## Harness 与会话路由
 
-Host 启动时挂载所有已启用的 Harness：`standard` 总是挂载，每个启用的 ACP Agent 与 `--plugin` 提供的 Harness 也会挂载。`--harness <id>` 指定必须成功启动的 Harness，并作为新会话的默认值；否则用保存的默认值（仅在它就绪时），再退回 `standard`。
+Host 启动时挂载所有已启用的 Harness：`standard` 总是挂载，每个启用的 ACP Agent 与 `--plugin` 提供的 Harness 也会挂载。无界面 Host（`headless: true`，Linux 默认开启或显式传 `--headless`）启动时另探测 `PATH` 上的官方 `AGENT_PRESETS`，将找到且未在 `presetBindings` 中记录过移除墓碑的预设自动绑定并写 `agent.defined`（`stepup: 'preset'`）审计，不自动绑定自定义命令。`--harness <id>` 指定必须成功启动的 Harness，并作为新会话的默认值；否则用保存的默认值（仅在它就绪时），再退回 `standard`。
 
 `HarnessHub` 实现 `Bridge`，对外表现为一个 Bridge：
 
@@ -1081,7 +1081,7 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 
 ## 桌面端与其他电脑
 
-桌面端除了经 `host.sock` 连接这台 Mac 的 Host，还可以经 HTTPS 或托管 SSH 隧道连接其他电脑的 Host（`apps/desktop/src/computers.cjs`、`remote-proxy.cjs`、`ssh-computers.cjs`）。每台 Host 仍是自己会话的唯一权威，Host 之间互不登记，也没有跨电脑的会话。
+桌面端除了经 `host.sock` 连接这台 Mac 的 Host，还可以经 HTTPS 或托管 SSH 隧道连接其他电脑的 Host（`apps/desktop/src/computers.cjs`、`remote-proxy.cjs`、`ssh-computers.cjs`、`ssh-control.cjs`）。每台 Host 仍是自己会话的唯一权威，Host 之间互不登记，也没有跨电脑的会话。
 
 **列表属于桌面端。** `userData/computers.json`（0600，原子写入，严格校验，不含凭据）最多 16 条记录，可添加 15 台其他电脑。
 
@@ -1103,6 +1103,7 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 - `--ssh --public-key <SPKI>` 在远端经 `host.sock` 签发 2 分钟有效、绑定该设备公钥 SHA-256 的预批准一次性邀请（活跃 L3 会话运行或等待审批时拒绝签发与核销，返回 409 `presence-blocked`，远端脚本退出 8；核销记 `stepup: 'shell-local'`，同时授予 `dataScope: 'all'` 以便访问「我的 Agent」与工作电脑委托）：始终生成回环入口邀请，若远端配置了 HTTPS 则同时生成互为兄弟单次失效的 HTTPS 邀请。
 - 远端提供 HTTPS 邀请时主进程优先尝试 HTTPS 直连固定证书；若远端未配置 HTTPS，或 HTTPS 地址不可达、证书不受信任（如跳板机后、内网无证书 Linux 机器），主进程自动回退到托管持久 SSH 隧道（`kind: 'ssh'`，`computers.json` 保存 `sshTarget` 与 `http://h-<hostId>.localhost:<port>`，`latch-devices/<hostId>.json` 以设备私钥 HMAC 密封 `{ kind: 'ssh', sshTarget, origin, managedKey? }`）：用 `ssh -N -T … -o ExitOnForwardFailure=yes -o StreamLocalBindMask=0177 -o StreamLocalBindUnlink=yes [-i <latch-ssh/id_ed25519>] -L /tmp/latch-ssh-XXXXXX/t.sock:127.0.0.1:<远端回环端口> -- <目标>` 把本机 0700 目录内的 0600 Unix 域套接字转发到远端 Host 的 `loopback-tcp` 入口（`managedKey: true` 时在建连瞬间按需经 `safeStorage` 解密口令喂给 `SSH_ASKPASS` 解锁托管私钥，不保明文口令与明文私钥；绝不触碰远端 `host.sock`，不开本机 TCP 端口），所有 HTTP keep-alive 请求与 SSE 事件流在单条 SSH 连接上多路复用并在断线或休眠唤醒时无感自动重连，远端 Host 仍按 `isLocalListener === false` 的远程设备边界与 `latch_<hostId8>` Cookie 隔离权限。
 - 失败只回主进程自己的码：ssh 退出 255 按它的诊断分成 `ssh-host-key-changed`（先判）、`ssh-host-key-unknown`、`ssh-login`、`ssh-forward-failed` 与 `ssh-unreachable`；远端脚本退出 3 为 `ssh-latch-missing`、5 为 `ssh-host-unavailable`、6 为 `ssh-no-https`、7 为 `ssh-invite-failed`、8 为 `presence-blocked`；无效目标为 `ssh-target-invalid`，超时 `ssh-timeout`，其余 `ssh-failed`。远端与 ssh 的原文留在那边或主进程内存里，不转给页面。
+- **SSH 控制面**（`ssh-control.cjs`）：仅对 `kind: 'ssh'` 的电脑开放。HTTP 数据面保持不变（隧道设备仍是受限非管理员），所有管理动作由主进程经按主机隔离的 `0700` OpenSSH `ControlMaster`（`ControlPersist=120`，`forgetPartition` 与 `will-quit` 时关闭清理）调用远端 `latch` 固定子命令（经远端 `host.sock` 完成 `fs browse`、`project`、`harness`、`provider` 与 `host restart`，或在本机 Mac 侧调用 `host start --daemon` 启动离线远端 Host）。全部参数与只写密钥只经 stdin JSON 传入，不进命令行、环境变量与日志，绝不做 shell 字符串拼接；远端 `latch` 版本过旧不支持 `fs browse` 时，只读目录浏览降级为带随机边界标记的有界 POSIX 列目录。IPC 核对顶层来源、`sshBinding(hostId)`，且所有写入与启停要求一秒内真实手势。
 
 **添加失败的码。** 剪贴板里没有链接为 `invalid-link`，文件不是连接文件为 `invalid-file`、读不到为 `file-unreadable`；hostId 是这台 Mac 自己为 `computer-self`、已在列表里为 `computer-added`。页面按码从 `securityCopy.ts` 的 `describeAddFailure` 取短标签与下一步，主语是那台电脑。
 
@@ -1147,8 +1148,8 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 
 本机设置里的 `latchShell.harnessAccounts.chooseConfigDirectory()` 由前台主窗口顶层页在用户操作时调用。主进程核对本机管理权限，用系统窗口选择一个账号配置目录，将选中的路径返回给原页面填表。绑定账号另走 Host 已有的本机确认流程。选择目录不会创建项目或授予项目访问权。
 
-- 远程页面的 `latchShell` 只有 `{ kind: 'electron', remote: true, devMode, platform, computers, spaces, settings, about?, lights? }`。`computers` 提供只读列表（不含 `activeHostId`、等待项与会话列表）、当前页选中状态、切换、显式打开或开始及相应订阅；仅嵌入主窗口右侧舞台的远程 `WebContentsView` 另有 `embeddedStage`、`reportStageReady`、`getStageMode` 与 `subscribeStageMode`。已登记工作台的顶层页可通过 `about.setAppearance` 上报本窗口的浅深色和四个不透明颜色。主进程只将它们用于该窗口打开的「关于 Latch」。那台 Host 判定 `access.local` 为 false。
-- 这台 Mac 的页面另有 `setStageInsets`、`setStageOccluded`、`add`、`cancelAdd`、`remove`、`trustCertificate`，且只有本机页能在 `switchTo` / `open` 中传 `taskId`（仅接受主进程最近一次在该电脑看到的会话）。`switchTo`、`open`、`start`、`add`、`remove` 与 `trustCertificate` 只接受该页面一秒内的真实点按或按键；同一台电脑同时多次 `open` 只开一个窗口。
+- 远程页面的 `latchShell` 只有 `{ kind: 'electron', remote: true, devMode, platform, computers, spaces, settings, about?, lights?, remoteControl? }`。`remoteControl` 仅注入带 `--latch-ssh-managed` 的 SSH 托管电脑顶层页（HTTPS 远程页与子框均拿不到），只作用于该页绑定的那台 SSH 主机。`computers` 提供只读列表（不含 `activeHostId`、等待项与会话列表）、当前页选中状态、切换、显式打开或开始及相应订阅；仅嵌入主窗口右侧舞台的远程 `WebContentsView` 另有 `embeddedStage`、`reportStageReady`、`getStageMode` 与 `subscribeStageMode`。已登记工作台的顶层页可通过 `about.setAppearance` 上报本窗口的浅深色和四个不透明颜色。主进程只将它们用于该窗口打开的「关于 Latch」。那台 Host 判定 `access.local` 为 false。
+- 这台 Mac 的页面另有 `setStageInsets`、`setStageOccluded`、`add`、`cancelAdd`、`remove`、`trustCertificate` 与 `startSshHost`（仅限已保存的离线 SSH 电脑或刚报 `ssh-host-unavailable` 的目标），且只有本机页能在 `switchTo` / `open` 中传 `taskId`（仅接受主进程最近一次在该电脑看到的会话）。`switchTo`、`open`、`start`、`add`、`remove`、`trustCertificate` 与 `startSshHost` 只接受该页面一秒内的真实点按或按键；同一台电脑同时多次 `open` 只开一个窗口。
 - 电脑列表向页面提供电脑名、状态、上次在线、版本与 Host 宣布的停止原因；待办可显示本人明确委托的远端回执。
 
 **状态。** `online`、`connecting`、`offline`、`stopping` / `sleeping`（来自 `host-state`，到 `retryAfter` 前不算离线）、`revoked`（那台 Host 撤销或凭据过期，本地凭据随即删除）、`wrong-host`、`cert-error`、`cert-changed`、`outdated`（`health` 没有 hostId，不发凭据）。有 Latch 窗口在前台时主进程每 15 秒、没有时每 60 秒看一次在线的电脑；离线时从 15 秒退避到 5 分钟，`revoked` 不再看。
@@ -1185,7 +1186,7 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 
 **移除。** 能以原身份连上时先 `DELETE /devices/current` 撤销这台设备；然后删除凭据文件、列表记录与分区存储，并关闭这个分区里的所有窗口。不在列表中的 `Partitions/latch-host-*` 在下次启动时删除。
 
-**更新与确认。** 桌面端只更新这台 Mac 的 Host；其他电脑的更新、重启、插件与模型密钥都在那台电脑上进行，本机确认留在各自的电脑上。
+**更新与确认。** 桌面端只更新这台 Mac 的 Host；HTTPS 电脑的重启、插件与模型密钥在那台电脑上进行。SSH 托管电脑可经主进程 SSH 控制面在界面内浏览/克隆远端项目、启用官方 Harness 预设、添加只写模型服务及启停远端 Host；HTTP 数据面不扩权，本机确认仍留在各自的电脑上（Linux 上经 `latch confirm`）。
 
 **iPhone/iPad。** 当前工作台的选择随本机加密登记保存，冷启动只恢复仍在登记列表中的电脑。地址簿刷新保留已有选择。选中的电脑保持完整工作台；其他电脑由核心的 `NativeListWatcher` 各开一个只读连接。每台按偏好串行尝试至多两个直连和两个中继候选，拨号总预算默认 18 秒，单条至多 6 秒。仅中继模式不试直连。
 
@@ -1226,8 +1227,8 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 
 | 路径 | 谁可调用 | 说明 |
 | --- | --- | --- |
-| `GET /health` | 无 | `{ ok, hostId }`；hostId 本来就公开 |
-| `GET /host-info`、`POST /host/state` | 无，仅 `host.sock` | Host 实例信息；运行状态报告（见「Host 的生命周期」） |
+| `GET /health` | 无 | `{ ok, hostId, runtime? }`；hostId 与 `runtime`（`platform`、`headless`、`presenceBackend`）公开 |
+| `GET /host-info`、`POST /host/state` | 无，仅 `host.sock` | Host 实例信息（含 `runtime` 与 `terminals`）；运行状态报告（见「Host 的生命周期」） |
 | `GET /native/relay-files` | 本机 `admin` | 列出本 Mac 已发现、尚未接入的中继配置。页面只收到名称、公开连接信息与是否包含注册令牌。文件位置和导入流程见 [RELAY](RELAY.md#在-mac-上添加)。 |
 | `POST /host-proof` | 无，仅 HTTPS 入口，按对端地址限流 | 见「桌面端与其他电脑」 |
 | `GET /enrollment-info`、`POST /enrollment-invitation`、`POST /enrollments`、`GET`/`DELETE /enrollments/:id`、`POST /enrollments/:id/prepare`、`POST /enrollments/:id/complete` | 无（同一入口与来源；完成需设备签名） | 设备登记。新设备的名称与一台未移除的设备相同时，Host 加「 (2)」等序号再交给系统确认表单 |
@@ -1239,6 +1240,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `PATCH /devices/:id/name`、`GET /enrollments` | 本机 `admin` | 重命名任一设备；仍在等待的登记 |
 | `POST /pairings` | 本机 `admin` 或匿名 | 配对邀请 `{ scopes?, target?, publicKey? }`；`target: 'tls'` 未配置 HTTPS 入口时 409 `tls-not-configured`，`target: 'ssh'` 同时签发回环与（如已配置）HTTPS 邀请并可绑定 `publicKey` 预批准（L3 活跃时 409 `presence-blocked`）。桌面端只由主进程调用 |
 | `GET /presence/pending`、`POST /presence/decide` | 仅 `host.sock` 匿名命令行（带设备凭据的请求 403 `cli-only`，其他入口 404） | Linux 命令行本机确认（`latch confirm`）读取当前待确认预览与按 `nonce` + `previewHash` 提交批准或拒绝 |
+| `/cli/fs/browse`、`/cli/projects…`、`/cli/harnesses…`、`/cli/providers…` | `routes/cli-admin.ts`；仅 `host.sock` 匿名命令行（设备凭据 403 `cli-only`，其他入口 404） | 在线 CLI 与 SSH 控制面使用：浏览目录（含 R1–R10 规则与项目归属标记）、增删/克隆项目、启停官方 Harness 预设、增删模型服务及设置只写密钥（`expectedOrigin` 按 `originOf` 校验）；所有扩权写入在活跃 L3 会话期间返回 409 `presence-blocked`，先审计再落盘，不返回密钥 |
 | `GET /native/info`、`/native/pairings…`、`/native/relays…`（含 `PATCH /native/relays/:id` 停用与启用、`POST /native/relays/:id/test` 测试）、`/native/relay-requests/:id`、`POST /native/relay-setup-terminal`、`PUT /native/official-relay`、`DELETE /native/directory` | 本机 `admin`（`GET /native/info`：任何 `admin` 设备，或本机匿名；测试：本机 `admin` 或本机匿名；`relay-setup-terminal`：另需 `run` 与数据范围 `all`）；添加中继需本机确认 | 手机配对二维码、设置 › 连接转发（[RELAY.md](RELAY.md)）。签发二维码要先打开局域网入口：没有网络时 409 `native-no-lan`；入口在 iPhone 的数据线热点上时回执带 `cable: true`（[RELAY.md](RELAY.md#同一网络怎样判断)）；桌面端配对在完全访问会话运行期间可继续并在系统确认单附带 L3 警告，匿名/未受邀登记仍返回 409 `presence-blocked` |
 | `/native/pairing`、`/native/verification…`、`/native/revocation…`、`/native/address-book`、`/native/proximity`、`/native/bulk`、`/native/bulk-upload` | 原生连接上的设备 | 手机 App 的验证窗口、撤销通知、地址簿、文件传输与附件上传 |
 | `GET`/`DELETE /confirmations/:id` | 发起确认的设备 | 查询或取消本机确认 |

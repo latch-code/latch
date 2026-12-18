@@ -16,6 +16,7 @@ const COPY = defineCopy(
     start: '启动 Latch',
     retry: '重试',
     restart: '重启 Latch',
+    restartRemote: '重启远端 Latch',
     restartHelp: '怎么重启',
     showLog: '显示日志',
     copyDiagnostics: '复制诊断',
@@ -26,6 +27,7 @@ const COPY = defineCopy(
     start: 'Start Latch',
     retry: 'Retry',
     restart: 'Restart Latch',
+    restartRemote: 'Restart remote Latch',
     restartHelp: 'How to restart',
     showLog: 'Show Log',
     copyDiagnostics: 'Copy Diagnostics',
@@ -110,7 +112,7 @@ export function ConnectionBanners({ shell }: { shell: ShellState }) {
             tone="warn"
             title={oldHost.title}
             action={
-              // Only the Latch app on that Mac starts its Host; anywhere else the person does it there.
+              // Local Mac restarts via lifecycle supervisor; SSH-managed remote computers restart over the SSH control plane.
               shellHost ? (
                 <Button
                   size="xs"
@@ -118,6 +120,15 @@ export function ConnectionBanners({ shell }: { shell: ShellState }) {
                     restartLatch(shell)
                   }}>
                   {COPY.restart}
+                </Button>
+              ) : shell.remoteControl ? (
+                <Button
+                  size="xs"
+                  loading={shell.remoteRestarting}
+                  onClick={() => {
+                    void shell.restartRemoteHost()
+                  }}>
+                  {COPY.restartRemote}
                 </Button>
               ) : undefined
             }>

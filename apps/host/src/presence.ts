@@ -573,6 +573,10 @@ export class PresenceService {
   private readonly audit: AuditLog
   private readonly now: () => number
   private readonly blockingTasks: () => Promise<BlockingTask[]>
+
+  get backendKind(): PresenceBackend['kind'] {
+    return this.backend.kind
+  }
   private readonly entries = new Map<string, Entry>()
   private active?: Entry
   /**

@@ -213,6 +213,9 @@ import {
   type FolderVia,
   type HarnessInfo,
   type HostCatalog,
+  type HostRuntimeInfo,
+  type RemoteHarnessEntry,
+  type RemoteProviderSummary,
   type HostStateEvent,
   type HostView,
   type ModelCapabilities,
@@ -745,6 +748,20 @@ const ANONYMOUS_UNIX = new Set([
   'POST /link/api/diagnostics',
   'GET /link/api/customization',
   'POST /link/api/customization/reset',
+  'POST /link/api/cli/fs/browse',
+  'GET /link/api/cli/projects',
+  'POST /link/api/cli/projects',
+  'POST /link/api/cli/projects/clone',
+  'GET /link/api/cli/projects/clone/:id',
+  'POST /link/api/cli/projects/:id/folders',
+  'DELETE /link/api/cli/projects/:id',
+  'GET /link/api/cli/harnesses',
+  'POST /link/api/cli/harnesses/enable',
+  'POST /link/api/cli/harnesses/:id/disable',
+  'GET /link/api/cli/providers',
+  'POST /link/api/cli/providers',
+  'POST /link/api/cli/providers/:id/key',
+  'DELETE /link/api/cli/providers/:id',
 ])
 
 const presenceDecisionSchema = z.strictObject({
@@ -1474,6 +1491,8 @@ export interface ServerOptions {
   simulators?: SimulatorOptions
   /** Where 「Xcode」 looks for Xcode's MCP bridge. The start script passes it on macOS; left out, no such preset. */
   xcodeBridge?: XcodeBridgeOptions
+  /** True when the Host runs without a local desktop UI (defaults to true on Linux). */
+  headless?: boolean
 }
 
 export interface StartedHost {
@@ -2496,6 +2515,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       blockingTasks: async () =>
         hub ? (await hub.unsandboxedTasks()).map(task => ({ id: task.id, title: task.title, harnessId: task.harnessId })) : [],
     })
+    const runtimeInfo = (): HostRuntimeInfo => {
+      const configured = policy.get().presence.backend
+      const backendKind =
+        presence.backendKind === 'macos-helper' || presence.backendKind === 'cli' || presence.backendKind === 'none'
+          ? presence.backendKind
+          : configured === 'macos-helper' || configured === 'cli'
+            ? configured
+            : 'none'
+      return {
+        platform: process.platform === 'darwin' ? 'darwin' : process.platform === 'linux' ? 'linux' : 'other',
+        headless: options.headless ?? process.platform === 'linux',
+        presenceBackend: backendKind,
+      }
+    }
     const enrollments = new EnrollmentService({ hostId, devices, presence, audit, directory: authDir, now })
     const relayProfiles = await RelayProfiles.open(dataDir)
     await excludeFromBackup([join(dataDir, 'native')], { log })
@@ -3507,6 +3540,59 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           log(`Harness ${record.id} 改为直接运行 ${next.command}（之前经 ${record.command}）；已有会话可以继续。`)
         } catch (error) {
           logNoted('agent-load-failed', { id: record.id, error: error }, `Agent ${record.id} 未能改为直连：${errorText(error)}`)
+        }
+      }
+    }
+    if (runtimeInfo().headless && options.detectPreset) {
+      // On a headless Host without a local GUI, bind official presets already on PATH once (never re-adding a preset
+      // previously removed or bound elsewhere, and never custom commands), so SSH clients can start sessions immediately.
+      const existing = config.settings()
+      const knownPresets = new Set<string>([
+        ...existing.agents.map(agent => agent.presetId).filter((id): id is string => id !== undefined),
+        ...existing.agents.map(agent => agent.id),
+        ...(existing.presetBindings ?? []).map(item => item.presetId),
+      ])
+      for (const preset of AGENT_PRESETS) {
+        if (knownPresets.has(preset.id)) continue
+        const detected = options.detectPreset(preset)
+        if (!detected.found) continue
+        const route = presetRoute(preset.id)
+        if (!route) continue
+        const resolved = resolveCommand(route.command)
+        if (!resolved || !onPath(resolved)) continue
+        const next: AgentRecord = {
+          id: preset.id,
+          name: preset.name,
+          presetId: preset.id,
+          command: route.command,
+          args: [...route.args],
+          env: {},
+          enabled: true,
+          confirmedCommand: resolved,
+          routeKept: true,
+          startedHash: null,
+        }
+        try {
+          const routed = await presetRouteAfterVersion(next)
+          if (routed.args !== next.args) next.args = routed.args
+          await assertCommandVersion(next)
+          const hash = checkAgent(next)
+          await audit.append({
+            action: 'agent.defined',
+            actor: startupActor,
+            target: next.id,
+            stepup: 'preset',
+            detail: { agentId: next.id, definitionHash: hash, created: true },
+          })
+          await config.updateSettings(draft => {
+            if (draft.agents.some(agent => agent.id === next.id || agent.presetId === preset.id)) return
+            draft.agents.push(structuredClone(next))
+            keepBinding(draft, next)
+          })
+          knownPresets.add(preset.id)
+          log(`无头环境自动启用官方预设 Harness：${next.name}（${resolved}）`)
+        } catch (error) {
+          logNoted('agent-load-failed', { id: preset.id, error }, `自动启用预设 Harness ${preset.id} 跳过：${errorText(error)}`)
         }
       }
     }
@@ -6082,6 +6168,352 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const found = resolveCommand(agent.command)
           if (harness.statusReason === 'outdated') return outdatedCommand(agent, found)?.upgrade
           return found ? withUpdate(agent, { found: true, path: found }).update?.command : undefined
+        },
+      },
+      cliAdmin: {
+        home: () => home,
+        workspaceRoot: realWorkspace,
+        workspaceGuard,
+        listProjects: () => projectInfos(),
+        createProject: (caller, input) =>
+          serialIn('workspaces', caller, undefined, () =>
+            createProject(caller, {
+              nonce: 'cli',
+              via: 'cli',
+              paths: input.paths,
+              ...(input.name !== undefined ? { name: input.name } : {}),
+            }),
+          ),
+        addProjectFolders: (caller, id, input) =>
+          projectExclusive(id, caller, 'admin', () =>
+            serialIn('workspaces', caller, undefined, () => addFolders(caller, id, { nonce: 'cli', via: 'cli', paths: input.paths })),
+          ),
+        removeProject: (caller, id, res) =>
+          projectExclusive(id, caller, 'admin', () => serialIn('workspaces', caller, undefined, () => removeWorkspace(caller, id, res))),
+        cloneProject: async (caller, input) => {
+          const address = parseCloneUrl(input.url)
+          const clone = await clones.start({
+            deviceId: 'cli',
+            address,
+            parent: input.parent,
+            hooks: {
+              check: async folder => {
+                const plan = await planFolders({ current: [], paths: [folder], primaries: primaries(), guard: workspaceGuard })
+                if (plan.added.length === 0) throw foldersRefused(plan.refused)
+                assertNoHelperProject([await canonicalPath(folder)])
+              },
+              audit: async detail => {
+                await audited({ action: 'git.clone', actor: actorOf(caller), detail })
+              },
+              result: async detail => {
+                await audited({ action: 'git.clone.result', actor: actorOf(caller), detail })
+              },
+              register: async folder => {
+                const workspace = await serialIn('workspaces', caller, undefined, async () => {
+                  const plan = await planFolders({ current: [], paths: [folder], primaries: primaries(), guard: workspaceGuard })
+                  if (plan.added.length === 0) throw foldersRefused(plan.refused)
+                  return saveNewProject(caller, newProject({ folders: plan.folders, taken: takenIds() }), 'clone')
+                })
+                refresh()
+                return workspace.id
+              },
+            },
+          })
+          return { clone }
+        },
+        getClone: id => clones.get('cli', id),
+        listHarnesses: async recheck => {
+          if (recheck) {
+            forgetCommandLookups()
+            await recheckVersions(
+              config.settings().agents.filter(agent => agent.enabled && versionReadable(agent)),
+              VERSION_RECHECK_MS,
+            )
+            presetLookup = undefined
+            presetOfferCache = undefined
+          }
+          const savedAgents = config.settings().agents
+          const items: RemoteHarnessEntry[] = []
+          const listedIds = new Set<string>()
+          for (const preset of AGENT_PRESETS) {
+            const saved = savedAgents.find(agent => !hasSeparateAccount(agent) && (agent.presetId === preset.id || agent.id === preset.id))
+            const route = presetRoute(preset.id)
+            const detected = options.detectPreset ? withVersion(preset, options.detectPreset(preset)) : undefined
+            const live = saved ? hub?.info(saved.id) : undefined
+            let status: RemoteHarnessEntry['status'] = 'missing'
+            if (saved) {
+              if (!saved.enabled) status = 'available'
+              else if (live?.status === 'ready') status = 'ready'
+              else if (live?.statusReason === 'outdated' || detected?.outdated) status = 'outdated'
+              else status = 'unavailable'
+            } else if (detected?.outdated) {
+              status = 'outdated'
+            } else if (detected?.found) {
+              status = 'available'
+            } else if (detected?.agent?.found && detected.agent.command) {
+              status = 'missing-adapter'
+            }
+            const id = saved?.id ?? preset.id
+            listedIds.add(id)
+            const resolvedPath = saved?.confirmedCommand ?? detected?.path ?? (route ? resolveCommand(route.command) : undefined)
+            items.push({
+              id,
+              presetId: preset.id,
+              name: saved?.name ?? preset.name,
+              saved: Boolean(saved),
+              enabled: Boolean(saved?.enabled),
+              status,
+              ...(resolvedPath ? { path: resolvedPath } : {}),
+              ...(preset.install ? { install: preset.install } : {}),
+              ...(detected?.outdated?.upgrade ? { upgrade: detected.outdated.upgrade } : {}),
+              ...(detected?.outdated?.need ? { need: detected.outdated.need } : {}),
+              ...(status === 'missing-adapter' && detected?.agent?.command ? { missingAdapter: detected.agent.command } : {}),
+              ...(live?.statusMessage ? { statusMessage: live.statusMessage } : {}),
+            })
+          }
+          for (const saved of savedAgents) {
+            if (listedIds.has(saved.id)) continue
+            const live = hub?.info(saved.id)
+            items.push({
+              id: saved.id,
+              ...(saved.presetId ? { presetId: saved.presetId } : {}),
+              name: saved.name,
+              saved: true,
+              enabled: saved.enabled,
+              status: !saved.enabled ? 'available' : live?.status === 'ready' ? 'ready' : 'unavailable',
+              ...(saved.confirmedCommand ? { path: saved.confirmedCommand } : {}),
+              ...(live?.statusMessage ? { statusMessage: live.statusMessage } : {}),
+            })
+          }
+          return items
+        },
+        enablePresetHarness: async (caller, presetId) => {
+          const preset = AGENT_PRESETS.find(item => item.id === presetId)
+          if (!preset) throw new AppError(400, 'invalid-preset', '只能启用官方预置的 Harness')
+          forgetCommandLookups()
+          const saved = config
+            .settings()
+            .agents.find(agent => !hasSeparateAccount(agent) && (agent.presetId === preset.id || agent.id === preset.id))
+          if (saved) {
+            const resolved = resolveCommand(saved.command)
+            if (!resolved || !onPath(resolved))
+              throw new AppError(409, 'harness-not-found', `在 PATH 上找不到 ${preset.name}（${saved.command}）`)
+            if (saved.confirmedCommand && saved.confirmedCommand !== resolved) {
+              throw new AppError(409, 'harness-moved', `${preset.name} 的程序路径已变化，请先在本机确认后再启用`)
+            }
+            const next: AgentRecord = { ...structuredClone(saved), enabled: true, confirmedCommand: resolved }
+            await assertCommandVersion(next)
+            const hash = checkAgent(next)
+            await serialIn('agents', caller, undefined, async () => {
+              const seq = await audited({
+                action: 'agent.defined',
+                actor: actorOf(caller),
+                target: next.id,
+                stepup: 'preset',
+                detail: { agentId: next.id, definitionHash: hash, created: false },
+              })
+              try {
+                await saveAgent(caller, next, false)
+              } catch (error) {
+                auditFailed(seq, caller)
+                throw error
+              }
+            })
+            const live = hub?.info(next.id)
+            return {
+              harness: {
+                id: next.id,
+                presetId: preset.id,
+                name: next.name,
+                saved: true,
+                enabled: true,
+                status: live?.status === 'ready' ? 'ready' : 'unavailable',
+                path: resolved,
+              },
+            }
+          }
+          const route = presetRoute(preset.id)
+          if (!route) throw new AppError(409, 'harness-not-found', `找不到 ${preset.name} 的官方预设命令`)
+          const resolved = resolveCommand(route.command)
+          if (!resolved || !onPath(resolved))
+            throw new AppError(409, 'harness-not-found', `在 PATH 上找不到 ${preset.name}（${route.command}）`)
+          const bound = (config.settings().presetBindings ?? [])
+            .filter(item => item.presetId === preset.id && item.command === route.command)
+            .map(item => item.path)
+          if (bound.some(path => path !== resolved)) {
+            throw new AppError(409, 'harness-moved', `${preset.name} 的程序路径与上次绑定不同，请在本机确认后再启用`)
+          }
+          const next: AgentRecord = {
+            id: preset.id,
+            name: preset.name,
+            presetId: preset.id,
+            command: route.command,
+            args: [...route.args],
+            env: {},
+            enabled: true,
+            confirmedCommand: resolved,
+            routeKept: true,
+            startedHash: null,
+          }
+          const routed = await presetRouteAfterVersion(next)
+          if (routed.args !== next.args) next.args = routed.args
+          await assertCommandVersion(next)
+          const hash = checkAgent(next)
+          await serialIn('agents', caller, undefined, async () => {
+            if (config.settings().agents.some(agent => agent.id === next.id))
+              throw new AppError(409, 'agent-exists', `标识 ${next.id} 已被占用`)
+            const seq = await audited({
+              action: 'agent.defined',
+              actor: actorOf(caller),
+              target: next.id,
+              stepup: 'preset',
+              detail: { agentId: next.id, definitionHash: hash, created: true },
+            })
+            try {
+              await saveAgent(caller, next, true)
+            } catch (error) {
+              auditFailed(seq, caller)
+              throw error
+            }
+          })
+          const live = hub?.info(next.id)
+          return {
+            harness: {
+              id: next.id,
+              presetId: preset.id,
+              name: next.name,
+              saved: true,
+              enabled: true,
+              status: live?.status === 'ready' ? 'ready' : 'unavailable',
+              path: resolved,
+            },
+          }
+        },
+        disableHarness: async (caller, id, res) => {
+          await serialIn('agents', caller, undefined, async () => {
+            const current = config.settings().agents.find(agent => agent.id === id)
+            if (!current) throw new AppError(404, 'agent-not-found', '找不到该 Harness')
+            if (!current.enabled) return
+            const next: AgentRecord = { ...structuredClone(current), enabled: false }
+            await audited(
+              {
+                action: 'agent.defined',
+                actor: actorOf(caller),
+                target: id,
+                detail: { agentId: id, definitionHash: definitionHash(next), created: false },
+              },
+              res,
+            )
+            await saveAgent(caller, next, false)
+          })
+        },
+        listProviders: () =>
+          effectiveProviders().map((record): RemoteProviderSummary => ({
+            id: record.id,
+            ...(record.presetId ? { presetId: record.presetId } : {}),
+            name: record.name,
+            kind: record.kind,
+            baseURL: record.baseURL,
+            models: [...record.models],
+            ...(record.defaultModel ? { defaultModel: record.defaultModel } : {}),
+            enabled: record.enabled,
+            hasKey: Boolean(record.apiKey),
+            originConfirmed: recordDestination(record) === 'confirmed',
+          })),
+        addProvider: async (caller, input, res) => {
+          assertBaseURL(input.baseURL)
+          const apiKey = input.apiKey ?? ''
+          const id = input.id ?? newProviderId(input.presetId ?? input.name)
+          if (idTaken(id)) throw new AppError(409, 'provider-exists', `标识 ${id} 已被占用`)
+          const plan = await planDestination(input.baseURL, { key: Boolean(apiKey), confirm: input.confirmOrigin === true })
+          const needsConfirm = confirmsDestination(plan)
+          const normalizedExpected = input.expectedOrigin ? originOf(input.expectedOrigin) : undefined
+          if (needsConfirm && (input.confirmOrigin !== true || normalizedExpected !== plan.origin)) {
+            throw new AppError(409, 'origin-confirmation-required', `自定义模型服务地址 ${plan.origin} 需要明确确认后再保存`)
+          }
+          const stepup: StepupMethod = needsConfirm ? 'shell-local' : apiKey ? 'preset' : 'none'
+          const scope = apiKey ? keyScopeOf(input.baseURL) : undefined
+          const record = await serialIn('providers', caller, undefined, async () => {
+            if (idTaken(id)) throw new AppError(409, 'provider-exists', `标识 ${id} 已被占用`)
+            const defaultModel = input.defaultModel ?? input.models[0] ?? ''
+            const next: ProviderRecord = {
+              id,
+              name: input.name,
+              kind: input.kind,
+              ...(input.presetId ? { presetId: input.presetId } : {}),
+              baseURL: input.baseURL,
+              apiKey,
+              ...(scope ?? {}),
+              enabled: true,
+              models: defaultModel ? withModel(input.models, defaultModel) : [...input.models],
+              defaultModel,
+            }
+            await saveAt(caller, res, { id, plan, stepup, ...(scope ? { scope } : {}) }, () => saveProvider(caller, next))
+            return next
+          })
+          return {
+            id: record.id,
+            ...(record.presetId ? { presetId: record.presetId } : {}),
+            name: record.name,
+            kind: record.kind,
+            baseURL: record.baseURL,
+            models: [...record.models],
+            ...(record.defaultModel ? { defaultModel: record.defaultModel } : {}),
+            enabled: record.enabled,
+            hasKey: Boolean(record.apiKey),
+            originConfirmed: recordDestination(record) === 'confirmed',
+          }
+        },
+        setProviderKey: async (caller, id, input, res) => {
+          const current = effectiveProvider(id)
+          if (!current) throw new AppError(404, 'provider-not-found', '找不到该模型服务')
+          if (current.offer?.owned) throw ownedLocked()
+          const plan = await planDestination(current.baseURL, { key: true, confirm: input.confirmOrigin === true })
+          const needsConfirm = confirmsDestination(plan)
+          const normalizedExpected = input.expectedOrigin ? originOf(input.expectedOrigin) : undefined
+          if (needsConfirm && (input.confirmOrigin !== true || normalizedExpected !== plan.origin)) {
+            throw new AppError(409, 'origin-confirmation-required', `自定义模型服务地址 ${plan.origin} 需要明确确认后再保存密钥`)
+          }
+          const stepup: StepupMethod = needsConfirm ? 'shell-local' : 'preset'
+          const scope = keyScopeOf(current.baseURL)
+          const updated = await serialIn('providers', caller, undefined, async () => {
+            const before = effectiveProvider(id)
+            if (!before) throw new AppError(404, 'provider-not-found', '找不到该模型服务')
+            if (before.offer?.owned) throw ownedLocked()
+            const edited = editProvider(id, previous => ({ ...previous, apiKey: input.apiKey, ...scope }))
+            if (!edited) throw new AppError(404, 'provider-not-found', '找不到该模型服务')
+            await saveAt(caller, res, { id, plan, stepup, scope }, () => saveProvider(caller, ...edited))
+            return edited[0]
+          })
+          return {
+            id: updated.id,
+            ...(updated.presetId ? { presetId: updated.presetId } : {}),
+            name: updated.name,
+            kind: updated.kind,
+            baseURL: updated.baseURL,
+            models: [...updated.models],
+            ...(updated.defaultModel ? { defaultModel: updated.defaultModel } : {}),
+            enabled: updated.enabled,
+            hasKey: Boolean(updated.apiKey),
+            originConfirmed: recordDestination(updated) === 'confirmed',
+          }
+        },
+        removeProvider: async (caller, id, res) => {
+          if (effectiveProvider(id)?.offer?.owned) throw ownedLocked()
+          await serialIn('providers', caller, undefined, async () => {
+            const current = effectiveProvider(id)
+            if (!current) throw new AppError(404, 'provider-not-found', '找不到该模型服务')
+            if (current.offer?.owned) throw ownedLocked()
+            if (current.apiKey) {
+              await audited(
+                { action: 'provider.secret.cleared', actor: actorOf(caller), target: id, detail: { providerId: id, reason: 'deleted' } },
+                res,
+              )
+            }
+            await deleteProvider(caller, id)
+            await pruneFallbacks(item => item.providerId === id)
+            await modelSpend.forget('service', id).catch(error => log(`清除单价与预算失败：${errorText(error)}`))
+          })
         },
       },
     })
@@ -8714,6 +9146,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return {
         hostId,
         devMode: true,
+        runtime: runtimeInfo(),
         presence: await presenceStatus(),
         tls: tlsOrigin ? { origin: tlsOrigin } : null,
         native: {
@@ -14202,8 +14635,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * R1–R10 and the project rules in order; the first accepted one is the primary folder. Audited before it is saved.
      */
     async function createProject(
-      caller: DeviceCaller,
-      input: z.infer<typeof projectCreateSchema>,
+      caller: Caller,
+      input: Omit<z.infer<typeof projectCreateSchema>, 'via'> & { via: FolderVia },
     ): Promise<{ workspace: WorkspaceInfo; refused: FolderRefusal[] }> {
       if (input.name !== undefined && !isPrintableText(input.name)) throw unprintableName()
       const plan = await planFolders({ current: [], paths: input.paths, primaries: primaries(), guard: workspaceGuard })
@@ -14228,7 +14661,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     /** Granting: the project is on record before it is saved, and a failed save marks the record as never committed. */
-    async function saveNewProject(caller: DeviceCaller, record: WorkspaceRecord, via: FolderVia): Promise<WorkspaceInfo> {
+    async function saveNewProject(caller: Caller, record: WorkspaceRecord, via: FolderVia): Promise<WorkspaceInfo> {
       const paths = await Promise.all(record.folders.map(folder => canonicalPath(folder.path)))
       assertNoHelperProject(paths)
       const seq = await audited({
@@ -14286,9 +14719,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     /** More folders for a saved project, or (`replace`) one path in place of a folder, keeping its ID and position. */
     async function addFolders(
-      caller: DeviceCaller,
+      caller: Caller,
       id: string,
-      input: z.infer<typeof folderAddSchema>,
+      input: Omit<z.infer<typeof folderAddSchema>, 'via'> & { via: FolderVia },
     ): Promise<{ workspace: WorkspaceInfo; refused: FolderRefusal[] }> {
       if (id === 'default') throw new AppError(409, 'workspace-default', '默认文件夹只能包含一个文件夹。要组合多个文件夹，请添加项目。')
       const record = requireProject(id)
@@ -16478,7 +16911,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (path === '/link/api/health' && method === 'GET') {
         // The hostId is public (the loopback name and enrollment-info carry it): a desktop app checks it before it sends
         // another computer's Host a credential.
-        json(res, { ok: true, hostId })
+        json(res, { ok: true, hostId, runtime: runtimeInfo() })
         return true
       }
       if (path === '/link/api/host/state') {
@@ -16539,6 +16972,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           protocol: HOST_PROTOCOL,
           ...(modelGateway.listeningPort === undefined ? {} : { modelGatewayPort: modelGateway.listeningPort }),
           ...(options.codeBuild ? { build: options.codeBuild } : {}),
+          runtime: runtimeInfo(),
+          terminals: terminals.activity().terminals,
         }
         json(res, info)
         return true
@@ -21612,7 +22047,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!caller.device) {
         const route = `${method} ${path
           .replace(/^\/link\/api\/devices\/[^/]+$/u, '/link/api/devices/:id')
-          .replace(/^\/link\/api\/native\/relays\/[a-f0-9]{32}\/test$/u, '/link/api/native/relays/:id/test')}`
+          .replace(/^\/link\/api\/native\/relays\/[a-f0-9]{32}\/test$/u, '/link/api/native/relays/:id/test')
+          .replace(/^\/link\/api\/cli\/projects\/clone\/[0-9a-f-]{36}$/u, '/link/api/cli/projects/clone/:id')
+          .replace(/^\/link\/api\/cli\/projects\/([^/]+)\/folders$/u, '/link/api/cli/projects/:id/folders')
+          .replace(/^\/link\/api\/cli\/projects\/(?!clone$)[^/]+$/u, '/link/api/cli/projects/:id')
+          .replace(/^\/link\/api\/cli\/harnesses\/([^/]+)\/disable$/u, '/link/api/cli/harnesses/:id/disable')
+          .replace(/^\/link\/api\/cli\/providers\/([^/]+)\/key$/u, '/link/api/cli/providers/:id/key')
+          .replace(/^\/link\/api\/cli\/providers\/[^/]+$/u, '/link/api/cli/providers/:id')}`
         if (!ANONYMOUS_UNIX.has(route) || path === '/link/api/devices/current') throw authFailure('unauthorized')
       }
       const privateTaskId = /^\/link\/api\/tasks\/([^/]+)/u.exec(path)?.[1]

@@ -7,8 +7,11 @@ const COPY = defineCopy(
   {
     oldTitle: (computer: string) => `${computer} 上的 Latch 还是旧版本`,
     oldLabel: '重启 Latch 后才能用新功能',
+    oldRemoteLabel: '重启远端 Latch 后才能用新功能',
     restart: (computer: string) =>
       `在 ${computer} 上停止 Latch 服务；开发确认组件更新后运行 ${LATCH_COMMAND} presence repin；再启动 Latch。`,
+    restartHeadless: (computer: string) => `在 ${computer} 上运行 ${LATCH_COMMAND} host restart（或停止 Latch 服务后重新启动）。`,
+    restartRemote: '点「重启远端 Latch」。有会话在运行、等你处理或终端在跑命令时，会先提示确认。',
     restartHere: '点「重启 Latch」。有会话在运行或等你审批时，要等它们结束才会重启。',
     checking: '正在检查更新…',
     version: (version: string) => `Latch ${version} 可更新`,
@@ -28,8 +31,13 @@ const COPY = defineCopy(
   {
     oldTitle: (computer: string) => `Latch on ${computer} is out of date`,
     oldLabel: 'Restart Latch to use new features',
+    oldRemoteLabel: 'Restart remote Latch to use new features',
     restart: (computer: string) =>
       `Stop the Latch service on ${computer}. If you updated the development confirmation helper, run ${LATCH_COMMAND} presence repin. Then start Latch again.`,
+    restartHeadless: (computer: string) =>
+      `Run ${LATCH_COMMAND} host restart on ${computer} (or stop the Latch service and start it again).`,
+    restartRemote:
+      'Press Restart remote Latch. If sessions or terminal commands are still active, Latch asks for confirmation before restarting.',
     restartHere: 'Press Restart Latch. While a session is running or waiting for your approval, the restart waits until it ends.',
     checking: 'Checking for updates…',
     version: (version: string) => `Latch ${version} available`,
@@ -69,13 +77,25 @@ export function hostIsOlder(hostBuild: string | undefined, pageBuild: string = P
 
 /**
  * The notice's words for `computer` (`computerLabel`): what, what to do, and how behind ⓘ. Where the notice carries
- * 「重启 Latch」 (`canRestart`, the desktop app on that computer) the how is that button; elsewhere, the steps there.
+ * 「重启 Latch」 (`canRestart`, the desktop app on that computer) or 「重启远端 Latch」 (`canRemoteRestart`, an SSH-managed
+ * computer) the how is that button; headless hosts without remote control show CLI steps instead of macOS helper instructions.
  */
-export function oldHostWords(computer: string, canRestart = false): { title: string; label: string; detail: string } {
+export function oldHostWords(
+  computer: string,
+  canRestart = false,
+  options?: { headless?: boolean; canRemoteRestart?: boolean },
+): { title: string; label: string; detail: string } {
+  if (options?.canRemoteRestart) {
+    return {
+      title: COPY.oldTitle(computer),
+      label: COPY.oldRemoteLabel,
+      detail: COPY.restartRemote,
+    }
+  }
   return {
     title: COPY.oldTitle(computer),
     label: COPY.oldLabel,
-    detail: canRestart ? COPY.restartHere : COPY.restart(computer),
+    detail: canRestart ? COPY.restartHere : options?.headless ? COPY.restartHeadless(computer) : COPY.restart(computer),
   }
 }
 

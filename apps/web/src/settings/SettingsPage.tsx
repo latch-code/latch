@@ -7,7 +7,8 @@ import { useViewport } from '../breakpoints.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { deviceAccess, type DeviceAccess } from '../core/permissions.ts'
 import { computerName, SETTINGS_ADMIN_HIDDEN } from '../core/securityCopy.ts'
-import { currentShell, shellComputers } from '../core/shell.ts'
+import { currentShell, shellComputers, shellRemoteControl } from '../core/shell.ts'
+import { RemoteHarnessesSettings, RemoteProvidersSettings } from './RemoteControlSettings.tsx'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { SettingsNavigationProvider, type SettingsNavigation } from './navigation.tsx'
 import { OpenExtensions } from './extensionsLinkContext.ts'
@@ -238,11 +239,15 @@ export function hiddenSectionsCaption(snapshot: AppSnapshot, access: DeviceAcces
     : undefined
 }
 
+/** Sections manageable over the SSH control plane even without HTTP `admin` scope. */
+const REMOTE_CONTROL_SECTIONS: ReadonlySet<SettingsSection> = new Set(['workspaces', 'engines', 'providers'])
+
 export function settingsSections(snapshot: AppSnapshot, access: DeviceAccess = deviceAccess(snapshot, currentShell())): SettingsSection[] {
+  const remoteManaged = shellRemoteControl() !== null
   return sections
     .filter(
       section =>
-        (access.admin || !section.admin)
+        (access.admin || !section.admin || (remoteManaged && REMOTE_CONTROL_SECTIONS.has(section.id)))
         && (snapshot.catalog || !section.catalog)
         && (!access.legacy || !section.secured)
         && (!section.shell || shellComputers() !== null)
@@ -319,6 +324,7 @@ export function SettingsPage({
     void onChanged()
   }
   const access = given ?? deviceAccess(snapshot, currentShell())
+  const remoteControl = !access.admin ? shellRemoteControl() : null
   const audience = settingsReadAudience(snapshot, access)
   const [reads, setReads] = useState(() => new ModelSettingsReads(audience))
   if (reads.audience !== audience) setReads(new ModelSettingsReads(audience))
@@ -618,17 +624,25 @@ export function SettingsPage({
                       {!phone && depth === 0 && current && <h1 className="settings-title">{current.label}</h1>}
                       {panel === 'general' && <GeneralSettings snapshot={snapshot} admin={access.admin} onChanged={changed} />}
                       {panel === 'appearance' && <AppearanceSettings snapshot={snapshot} admin={access.admin} onChanged={changed} />}
-                      {panel === 'providers' && (
-                        <ProvidersSection
-                          key={reads.audience}
-                          snapshot={snapshot}
-                          access={access}
-                          reads={reads}
-                          {...(initialProviderId ? { initialProviderId } : {})}
-                          onChanged={changed}
-                        />
-                      )}
-                      {panel === 'engines' && <AgentsSettings snapshot={snapshot} onChanged={onChanged} initialPage={initialAgent} />}
+                      {panel === 'providers'
+                        && (remoteControl ? (
+                          <RemoteProvidersSettings remote={remoteControl} onChanged={changed} />
+                        ) : (
+                          <ProvidersSection
+                            key={reads.audience}
+                            snapshot={snapshot}
+                            access={access}
+                            reads={reads}
+                            {...(initialProviderId ? { initialProviderId } : {})}
+                            onChanged={changed}
+                          />
+                        ))}
+                      {panel === 'engines'
+                        && (remoteControl ? (
+                          <RemoteHarnessesSettings remote={remoteControl} onChanged={onChanged} />
+                        ) : (
+                          <AgentsSettings snapshot={snapshot} onChanged={onChanged} initialPage={initialAgent} />
+                        ))}
                       {panel === 'teams' && (
                         <TeamPresetsSettings
                           snapshot={snapshot}

@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react'
-import type { ComputerSummary } from '@latch-code/protocol'
+import type {
+  ComputerSummary,
+  ProviderKind,
+  RemoteBrowseResult,
+  RemoteHarnessEntry,
+  RemoteHostStartOutcome,
+  RemoteProviderSummary,
+  RemoteRestartOutcome,
+} from '@latch-code/protocol'
 import { defineCopy } from './i18n.ts'
 
 const COPY = defineCopy(
@@ -294,6 +302,59 @@ export interface SshHostView {
 
 export type ComputerResult = { ok: true; hostId?: string; revokedThere?: boolean } | { ok: false; error: string; message: string }
 
+/** Envelope returned by Electron main-process SSH control-plane operations. */
+export type RemoteControlResult<T> = { ok: true; data: T } | { ok: false; error: string; message: string }
+
+export interface RemoteProjectMutationResult {
+  workspace: { id: string; name: string; path: string }
+  added: Array<{ workspaceId: string; path: string }>
+  refused: Array<{ path: string; status: number; code: string; message?: string }>
+}
+
+export interface RemoteCloneResult {
+  workspace?: { id: string; name: string; path: string }
+  id?: string
+  name?: string
+  status?: string
+}
+
+/**
+ * Main-process-only SSH control plane exposed exclusively to `kind === 'ssh'` remote computer views.
+ * Every call maps to a fixed remote `latch` command over an isolated ControlMaster with validated JSON stdin;
+ * never raw shell execution, and API keys are write-only.
+ */
+export interface ShellRemoteControl {
+  browse(input?: { path?: string; showHidden?: boolean; limit?: number }): Promise<RemoteControlResult<RemoteBrowseResult>>
+  addProject(input: { paths: string[]; name?: string }): Promise<RemoteControlResult<RemoteProjectMutationResult>>
+  addProjectFolders(input: { projectId: string; paths: string[] }): Promise<RemoteControlResult<RemoteProjectMutationResult>>
+  removeProject(projectId: string): Promise<RemoteControlResult<{ id: string }>>
+  cloneProject(input: { url: string; parent: string }): Promise<RemoteControlResult<RemoteCloneResult>>
+  listHarnesses(recheck?: boolean): Promise<RemoteControlResult<{ harnesses: RemoteHarnessEntry[] }>>
+  enableHarness(presetId: string): Promise<RemoteControlResult<{ agent: { id: string; name: string } }>>
+  disableHarness(id: string): Promise<RemoteControlResult<{ id: string }>>
+  listProviders(): Promise<RemoteControlResult<{ providers: RemoteProviderSummary[] }>>
+  addProvider(input: {
+    id?: string
+    presetId?: string
+    name: string
+    kind: ProviderKind
+    baseURL: string
+    apiKey?: string
+    models?: string[]
+    defaultModel?: string
+    confirmOrigin?: boolean
+    expectedOrigin?: string
+  }): Promise<RemoteControlResult<{ provider: RemoteProviderSummary }>>
+  setProviderKey(input: {
+    id: string
+    apiKey: string
+    confirmOrigin?: boolean
+    expectedOrigin?: string
+  }): Promise<RemoteControlResult<{ provider: RemoteProviderSummary }>>
+  removeProvider(id: string): Promise<RemoteControlResult<{ id: string }>>
+  restartHost(force?: boolean): Promise<RemoteControlResult<RemoteRestartOutcome>>
+}
+
 /**
  * The computers this desktop app reaches (apps/desktop/src/computers.cjs). Every page may list and open them; only this
  * Mac's own page adds (main reads the link from the clipboard or a code file, never the page) and removes.
@@ -348,6 +409,8 @@ export interface ShellComputers {
   addOverSsh?(target: string): Promise<ComputerResult>
   /** This Mac's page: answers an interactive SSH prompt (unknown host key, password, passphrase or 2FA OTP) during `addOverSsh`. */
   answerSshPrompt?(promptId: string, input: { accept?: boolean; secret?: string; installKey?: boolean }): Promise<ComputerResult>
+  /** This Mac's page: starts a stopped Latch Host on an SSH target or listed SSH computer over SSH. */
+  startSshHost?(targetOrHostId: string): Promise<RemoteControlResult<RemoteHostStartOutcome>>
   trustCertificate?(hostId: string): Promise<ComputerResult>
   remove?(hostId: string): Promise<ComputerResult>
 }
@@ -545,6 +608,8 @@ export interface LatchShell {
   remote?: true
   /** Shells from before several computers do not have it. */
   computers?: ShellComputers
+  /** Present only on remote views backed by an SSH-managed computer. */
+  remoteControl?: ShellRemoteControl
   /** Opaque HTML frames with main-process network and WebRTC restrictions. */
   previews?: { protocolVersion: 1; htmlScripts: true }
   notifications?: {
@@ -688,6 +753,15 @@ export function shellEditors(): (ShellEditors & { open: NonNullable<ShellFiles['
 export function shellComputers(): ShellComputers | null {
   const computers = currentShell()?.computers
   return computers && typeof computers.list === 'function' && typeof computers.subscribe === 'function' ? computers : null
+}
+
+/** Main-process SSH control plane for an SSH-managed remote computer view; null everywhere else. */
+export function shellRemoteControl(): ShellRemoteControl | null {
+  const shell = currentShell()
+  const control = shell?.remoteControl
+  return shell?.remote === true && control && typeof control.browse === 'function' && typeof control.restartHost === 'function'
+    ? control
+    : null
 }
 
 /**

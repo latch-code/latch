@@ -1123,6 +1123,15 @@ function createComputers(options) {
     probe,
     /** The scheme handlers of a computer in the list. */
     proxyFor: hostId => entries.get(hostId)?.proxy,
+    /** SSH connection details for a `kind === 'ssh'` computer, or undefined for local / HTTPS computers. */
+    sshBinding(hostId) {
+      const entry = entries.get(hostId)
+      if (!entry || entry.record.kind !== 'ssh' || !entry.record.sshTarget) return undefined
+      return {
+        sshTarget: entry.record.sshTarget,
+        managedKey: entry.store?.binding?.()?.managedKey === true,
+      }
+    },
     stateOf: hostId => entries.get(hostId)?.status.state,
     has: hostId => hostId === localHostId || entries.has(hostId),
     /** Listed, even when its credentials could not be opened: its page storage stays. */

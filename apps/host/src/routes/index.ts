@@ -7,6 +7,7 @@ import { createAutomationRoutes, type AutomationRouteDeps } from './automations.
 import { createBranchRoutes, type BranchRouteDeps } from './branches.ts'
 import { createBrowserRoutes, type BrowserRouteDeps } from './browser.ts'
 import { createChangeRoutes, type ChangeRoutes } from './changes.ts'
+import { createCliAdminRoutes, type CliAdminRouteDeps } from './cli-admin.ts'
 import { createCustomizationRoutes, type CustomizationRouteDeps, type CustomizationRoutes } from './customization.ts'
 import { createDataRoutes, type DataRouteDeps } from './data.ts'
 import { createDeviceRoutes, type DeviceRouteDeps } from './devices.ts'
@@ -69,6 +70,7 @@ export interface RouteDeps {
   data: DataRouteDeps
   pluginSettings: PluginSettingsRouteDeps
   pluginServices: PluginServiceRouteDeps
+  cliAdmin: CliAdminRouteDeps
   /** What a page reads of its own plugin besides its options and services: status, the Harness from its offer, a login. */
   pluginPages: Pick<AppPluginDeps, 'status' | 'offerAgent' | 'serviceLogin'>
 }
@@ -187,6 +189,7 @@ export function createRoutes(
       pluginSettings,
       pluginServices,
       apps,
+      createCliAdminRoutes(context, deps.cliAdmin),
     ]),
   }
 }

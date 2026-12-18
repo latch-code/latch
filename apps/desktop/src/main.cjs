@@ -44,6 +44,7 @@ const { generateDeviceKey, openCredentialStore, secureStorageProblem } = require
 const remotes = require('./remote-proxy.cjs')
 // Through the module object, so the multi-computer end-to-end test's bootstrap can give it a fake ssh and home.
 const sshComputers = require('./ssh-computers.cjs')
+const sshControlMod = require('./ssh-control.cjs')
 const {
   createComputers,
   createSenderOf,
@@ -250,15 +251,19 @@ let ready = false
 // Below the page's phone breakpoint it drops the title row, and with it what moves the window.
 const DESKTOP_MIN_WIDTH = 768
 
-/** @param {{ preload?: boolean, partition?: string, separateWindow?: boolean, embeddedStage?: boolean }} [options] @returns {Electron.WebPreferences} */
-function appWebPreferences({ preload = true, partition = undefined, separateWindow = false, embeddedStage = false } = {}) {
-  const additionalArguments = separateWindow
-    ? ['--latch-switch-in-main-window']
-    : embeddedStage
-      ? ['--latch-embedded-stage']
-      : preload && !partition && app.isPackaged
-        ? [`--latch-cli-executable=${PACKAGED_CLI}`]
-        : []
+/** @param {{ preload?: boolean, partition?: string, separateWindow?: boolean, embeddedStage?: boolean, sshManaged?: boolean }} [options] @returns {Electron.WebPreferences} */
+function appWebPreferences({
+  preload = true,
+  partition = undefined,
+  separateWindow = false,
+  embeddedStage = false,
+  sshManaged = false,
+} = {}) {
+  const additionalArguments = []
+  if (separateWindow) additionalArguments.push('--latch-switch-in-main-window')
+  else if (embeddedStage) additionalArguments.push('--latch-embedded-stage')
+  else if (preload && !partition && app.isPackaged) additionalArguments.push(`--latch-cli-executable=${PACKAGED_CLI}`)
+  if (sshManaged && partition) additionalArguments.push('--latch-ssh-managed')
   return {
     ...(preload ? { preload: join(__dirname, 'preload.cjs') } : {}),
     additionalArguments,
@@ -282,8 +287,8 @@ function appWebPreferences({ preload = true, partition = undefined, separateWind
 
 const workbenchBackground = () => (nativeTheme.shouldUseDarkColors ? '#09090b' : '#ebebef')
 
-/** @param {{ width?: number, height?: number, preload?: boolean, partition?: string, show?: boolean }} [options] */
-function createWindow({ width = 1250, height = 850, preload = true, partition, show = true } = {}) {
+/** @param {{ width?: number, height?: number, preload?: boolean, partition?: string, show?: boolean, sshManaged?: boolean }} [options] */
+function createWindow({ width = 1250, height = 850, preload = true, partition, show = true, sshManaged = false } = {}) {
   const window = new BrowserWindow({
     width,
     height,
@@ -300,7 +305,7 @@ function createWindow({ width = 1250, height = 850, preload = true, partition, s
     // before the shell the enrollment, connection and crash screens draw a strip of the same height. The local error
     // page, which has neither, keeps the standard bar.
     ...(preload && process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: trafficLights() } : {}),
-    webPreferences: appWebPreferences({ preload, partition, separateWindow: Boolean(partition) }),
+    webPreferences: appWebPreferences({ preload, partition, separateWindow: Boolean(partition), sshManaged }),
   })
   // Full screen hides the traffic lights: the page's top row is told, so it starts where it does without them.
   const tellFullScreen = () => {
@@ -1531,6 +1536,7 @@ const COMPUTER_CHANNELS = Object.freeze({
   sshHosts: 'latch:computers:ssh-hosts',
   addSsh: 'latch:computers:add-ssh',
   sshPrompt: 'latch:computers:ssh-prompt',
+  startSshHost: 'latch:computers:start-ssh-host',
   trustCertificate: 'latch:computers:trust-certificate',
   remove: 'latch:computers:remove',
   changed: 'latch:computers:changed',
@@ -1546,6 +1552,7 @@ const CODE_FILE_LIMIT = 4096
 function startComputers({ localHostId, localState, localSnapshot, localRequest, onSnapshot, onChange, onForget }) {
   const userData = app.getPath('userData')
   const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }
+  const sshControl = sshControlMod.createSshControl({ managedSsh })
   /** Each partition is hardened and given its handlers once, however many opens race for it. */
   const prepared = new Map()
   /** @type {Map<string, WorkbenchRemoteView>} */
@@ -1598,7 +1605,10 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       })
     }
     const view = new WebContentsView({
-      webPreferences: { ...appWebPreferences({ partition: partitionOf(hostId), embeddedStage: true }), disableDialogs: true },
+      webPreferences: {
+        ...appWebPreferences({ partition: partitionOf(hostId), embeddedStage: true, sshManaged: Boolean(computers.sshBinding(hostId)) }),
+        disableDialogs: true,
+      },
     })
     view.setBackgroundColor(workbenchBackground())
     const contents = view.webContents
@@ -1786,7 +1796,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       if (!proxy) throw new Error('这台电脑已移除')
       await prepareSession(hostId)
       if (computers.proxyFor(hostId) !== proxy) throw new Error('这台电脑已移除')
-      const window = createWindow({ partition: partitionOf(hostId) })
+      const window = createWindow({ partition: partitionOf(hostId), sshManaged: Boolean(computers.sshBinding(hostId)) })
       homes.set(window.webContents, `h-${hostId}`)
       remoteWindows.set(hostId, window)
       window.on('closed', () => {
@@ -1820,6 +1830,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     enroll: (link, hooks) => remotes.enrollRemote({ link, name: deviceNameHere(), ...hooks }),
     parseLink: text => remotes.parseComputerLink(text),
     async forgetPartition(hostId) {
+      void sshControl.close(hostId)
       const target = session.fromPartition(partitionOf(hostId))
       const preparing = prepared.get(hostId)
       prepared.delete(hostId)
@@ -2188,6 +2199,36 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     if (!gestureOf(event)) return noGesture
     return computers.answerSshPrompt(promptId, input)
   })
+  ipcMain.handle(COMPUTER_CHANNELS.startSshHost, async (event, targetOrHostId) => {
+    if (senderOf(event) !== 'full') return refused
+    if (typeof targetOrHostId !== 'string' || !targetOrHostId.trim()) {
+      return { ok: false, error: 'ssh-target-invalid', message: '请输入有效的 SSH 主机别名或 user@host[:端口]。' }
+    }
+    const raw = targetOrHostId.trim()
+    const listedBinding = /^[a-z2-7]{52}$/u.test(raw) ? computers.sshBinding(raw) : undefined
+    const parsed = listedBinding ? undefined : sshComputers.parseSshTarget(raw)
+    if (!listedBinding && !parsed) {
+      return { ok: false, error: 'ssh-target-invalid', message: '请输入有效的 SSH 主机别名或 user@host[:端口]。' }
+    }
+    if (!gestureOf(event)) return noGesture
+    const result = await sshControl.startHost(
+      listedBinding
+        ? { hostId: raw, sshTarget: listedBinding.sshTarget, managedKey: listedBinding.managedKey }
+        : { hostId: undefined, sshTarget: /** @type {{ display: string }} */ (parsed).display, managedKey: true },
+    )
+    if (result.ok && listedBinding) void computers.probe(raw)
+    return result
+  })
+  const sshControlHandlers = sshControlMod.createSshControlHandlers({
+    senderOf: event => (!event.sender.isDestroyed() && isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
+    gestureOf,
+    sshBinding: hostId => computers.sshBinding(hostId),
+    control: sshControl,
+    onMutated: hostId => void computers.probe(hostId),
+  })
+  for (const [channel, handler] of Object.entries(sshControlHandlers)) {
+    ipcMain.handle(channel, handler)
+  }
   ipcMain.handle(COMPUTER_CHANNELS.trustCertificate, (event, hostId) => {
     if (senderOf(event) !== 'full') return refused
     if (!gestureOf(event)) return noGesture
@@ -2249,7 +2290,10 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     workbenchRevision++
     syncSpaceMenu()
   })
-  app.on('will-quit', () => computers.stop())
+  app.on('will-quit', () => {
+    computers.stop()
+    void sshControl.closeAll()
+  })
   app.on('browser-window-focus', () => {
     computers.refocus()
     syncSpaceMenu()
