@@ -216,6 +216,17 @@ public enum PhoneHelperCreate {
             requestId: requestId
         )
     }
+    /** Patches only an Agent's pinned state in the unified IM top bar (including 通用), requiring its current revision. */
+    public static func setPinned(agent: NativeJSON, pinned: Bool, requestId: String = UUID().uuidString) throws -> NativePendingWrite {
+        guard let id = agent["id"].string, PhoneAgents.validId(id),
+              let revision = agent["revision"].integer, revision > 0 else { throw NativeFailure.invalidRecord }
+        return try NativePendingWrite(
+            method: .patch,
+            path: base + "/" + id,
+            fields: ["baseRevision": .number(Double(revision)), "pinned": .bool(pinned)],
+            requestId: requestId
+        )
+    }
     public static func isCreation(_ write: NativePendingWrite) -> Bool { write.method == "POST" && write.path == base }
     public static func defaults(_ agent: NativeJSON, general: Bool = false) -> PhoneHelperDraft {
         var draft = PhoneHelperDraft(harnessId: agent["harnessId"].string ?? (general ? "standard" : ""))

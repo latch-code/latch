@@ -199,6 +199,7 @@ const patchRoomSchema = z.strictObject({
   relayLimit: z.number().int().min(AGENT_ROOM_LIMITS.relayLimitMin).max(AGENT_ROOM_LIMITS.relayLimitMax).optional(),
   addMemberId: agentIdSchema.optional(),
   removeMemberId: agentIdSchema.optional(),
+  pinned: z.boolean().optional(),
   archived: z.boolean().optional(),
 })
 
@@ -1303,7 +1304,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               // Switching room project detaches old member sessions and resets delta cursors so next turns start clean.
               members = members.map(({ sessionId: _old, lastSeenMessageId: _oldSeen, ...rest }) => rest)
             }
-            const { pausedReason: _oldPause, archived: _oldArch, workspaceId: _oldWs, ...base } = record
+            const { pausedReason: _oldPause, archived: _oldArch, workspaceId: _oldWs, pinnedAt: _oldPin, ...base } = record
+            const nextPinnedAt = body.pinned === true ? (record.pinnedAt ?? at) : body.pinned === false ? undefined : record.pinnedAt
             return {
               ...base,
               title: nextTitle,
@@ -1312,6 +1314,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               autoRelay: body.autoRelay ?? record.autoRelay,
               relayLimit: body.relayLimit ?? record.relayLimit,
               ...(body.autoRelay === true ? {} : record.pausedReason ? { pausedReason: record.pausedReason } : {}),
+              ...(nextPinnedAt ? { pinnedAt: nextPinnedAt } : {}),
               ...(body.archived === true
                 ? { archived: true as const }
                 : body.archived === false

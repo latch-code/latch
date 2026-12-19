@@ -5,8 +5,15 @@ import type { DispatchPreferences } from './agent-dispatch.ts'
 import type { AgentWakeOn } from './github.ts'
 import type { AgentMatrixIcon, AgentMatrixTone } from './agent-matrix.ts'
 
+/** Bounded single-line preview of an Agent chat's latest message, populated only inside an open body window. */
+export interface AgentChatLastMessage {
+  at: string
+  role: 'user' | 'assistant'
+  preview: string
+}
+
 /** The Host's one interactive conversation for an Agent. Absent from the projection until it can verify old history. */
-export type PersonalAgentChat = { state: 'empty' | 'starting' } | { state: 'ready'; sessionId: string }
+export type PersonalAgentChat = { state: 'empty' | 'starting' } | { state: 'ready'; sessionId: string; lastMessage?: AgentChatLastMessage }
 
 /** The bracket face: a pair of brackets around two eyes on a soft plate. */
 export const AGENT_BRACKETS = ['round', 'curly', 'square', 'angle'] as const
@@ -275,6 +282,8 @@ export interface CustomAgent extends CustomAgentConfig, AgentConsultationSetting
    * Stored only as off.
    */
   generalFactsOff?: true
+  /** ISO timestamp when the user pinned this Agent to the unified top grid; absent when unpinned. */
+  pinnedAt?: string
   revision: number
   createdAt: string
   updatedAt: string
@@ -330,6 +339,8 @@ export type CustomAgentPatch = Partial<
     githubRepos?: string[]
     /** The whole setting; null turns every event off. 400 `agent-wake-needs-github` without GitHub and a repository. */
     wakeOn?: AgentWakeOn | null
+    /** True pins this Agent into the unified top grid; false unpins it. */
+    pinned?: boolean
     /**
      * 「谁能找它」. Null: back to everyone a plugin lets through. `people` names the IDs to keep: a patch removes people
      * and never adds one (400 `agent-reach-person`); a person joins only through `…/reach/:id` with `add`.
@@ -385,6 +396,8 @@ export interface AgentMemoryOrigin extends MemorySource {
 export interface AgentMemory {
   id: string
   content: string
+  /** ISO timestamp when the user pinned this Agent to the unified top grid; absent when unpinned. */
+  pinnedAt?: string
   revision: number
   createdAt: string
   updatedAt: string

@@ -152,7 +152,17 @@ export interface AgentRoomActiveSpeaker {
   waitingApproval?: true
 }
 
-/** Lightweight room summary pushed in `AppSnapshot.agentRooms` (only for `dataScope: 'all'`). No message text. */
+/** Bounded single-line preview of a room's latest message, populated only inside an open body window. */
+export interface AgentRoomLastMessage {
+  id: string
+  at: string
+  authorKind: 'person' | 'agent' | 'system'
+  authorAgentId?: string
+  authorName?: string
+  preview: string
+}
+
+/** Lightweight room summary pushed in `AppSnapshot.agentRooms` (only for `dataScope: 'all'` with an open body window). */
 export interface AgentRoomSummary {
   id: string
   title: string
@@ -171,6 +181,10 @@ export interface AgentRoomSummary {
   activeSpeakers?: AgentRoomActiveSpeaker[]
   attention?: AgentRoomAttention
   messageCount: number
+  /** Latest non-empty room message preview for real IM-style recent-reply ordering and display. */
+  lastMessage?: AgentRoomLastMessage
+  /** ISO timestamp when the user pinned this room into the unified top grid; absent when unpinned. */
+  pinnedAt?: string
   revision: number
   /** Monotonic in-memory stream tick bumped on live streaming / tool updates without touching disk. */
   liveRevision?: number
@@ -208,6 +222,7 @@ export interface AgentRoomPatch {
   relayLimit?: number
   addMemberId?: string
   removeMemberId?: string
+  pinned?: boolean
   archived?: boolean
 }
 

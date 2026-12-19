@@ -94,7 +94,7 @@ import { HistoryImports, HistoryReceipts } from './history-import.ts'
 import { QuotaResetReceipts, quotaResetIdempotencyKey, type QuotaResetRecord } from './quota-resets.ts'
 import { ReviewNotes } from './review-notes.ts'
 import { SessionReviews } from './session-reviews.ts'
-import { AgentRoomStore } from './agent-rooms.ts'
+import { AgentRoomStore, summarizeImPreview } from './agent-rooms.ts'
 import { AgentPlans, canPropose } from './agent-plans.ts'
 import { workProposalInputSchema, workProposalKey } from './routes/work-proposals.ts'
 import { agentDigest } from './agent-digest.ts'
@@ -112,6 +112,7 @@ import {
   type BuiltinMode,
   GENERAL_AGENT_ID,
   consultationScope,
+  type AgentChatLastMessage,
   type AgentConsultationMode,
   outsideMemory,
   BOARD_SETTLE_CHARS,
@@ -3826,6 +3827,28 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     startupCleanup.push(() => sessionReviews.close())
     const agentRooms = await AgentRoomStore.open(dataDir, { now, log })
     startupCleanup.push(() => agentRooms.flush())
+    /** Bounded O(1) cache of redacted 1:1 Agent chat previews, invalidated only when a session's `updatedAt` changes. */
+    const agentChatPreviewCache = new Map<string, { updatedAt: string; message?: AgentChatLastMessage }>()
+    const readAgentChatPreview = async (sessionId: string, task: TaskSummary): Promise<AgentChatLastMessage | undefined> => {
+      const cached = agentChatPreviewCache.get(sessionId)
+      if (cached && cached.updatedAt === task.updatedAt) return cached.message
+      if (task.status === 'running' && cached) return cached.message
+      try {
+        const latest = await hub!.transcriptMessage(sessionId, 'latest')
+        const msg = latest.message
+        const role = msg?.role === 'user' || msg?.role === 'assistant' ? msg.role : undefined
+        const preview = role ? summarizeImPreview(msg?.text ?? '') : ''
+        const message: AgentChatLastMessage | undefined = role && preview ? { at: task.updatedAt, role, preview } : cached?.message
+        if (agentChatPreviewCache.size >= 128) {
+          const oldest = agentChatPreviewCache.keys().next().value
+          if (oldest !== undefined) agentChatPreviewCache.delete(oldest)
+        }
+        agentChatPreviewCache.set(sessionId, { updatedAt: task.updatedAt, message })
+        return message
+      } catch {
+        return cached?.message
+      }
+    }
     const teamPresets = await TeamPresetStore.open(dataDir, { now })
     startupCleanup.push(() => teamPresets.flush())
     const workThreads = await WorkThreadStore.open(dataDir, { now })
@@ -22429,11 +22452,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (snapshot.device.dataScope !== currentDevice(caller).dataScope)
           throw new AppError(403, 'device-scope-changed', '设备的数据范围已变化，请重新读取。')
         if (!attentionOnly && privateAgentView(caller) && !customAgents.hasPending()) {
-          snapshot.agentChats = customAgents.chats()
+          const chats = customAgents.chats()
           if (hasBodyWindow()) {
+            const taskMap = new Map(snapshot.tasks.map(t => [t.id, t]))
+            await Promise.all(
+              Object.entries(chats).map(async ([owner, slot]) => {
+                if (slot.state !== 'ready') return
+                const task = taskMap.get(slot.sessionId)
+                if (!task) return
+                const lastMessage = await readAgentChatPreview(slot.sessionId, task)
+                if (lastMessage) chats[owner] = { ...slot, lastMessage }
+              }),
+            )
             const rooms = agentRoomRoutes.summaries(snapshot.tasks, snapshot.approvals)
             if (rooms.length) snapshot.agentRooms = rooms
           }
+          snapshot.agentChats = chats
         }
         snapshot.tasks = snapshot.tasks.filter(task => privateVisible(caller, task))
         const taskById = new Map(snapshot.tasks.map(task => [task.id, task]))

@@ -994,3 +994,31 @@ test('personal skill edits persist per owner, participate in the run definition,
   await saved.patch(first.id, { requestId: randomUUID(), baseRevision: saved.get(first.id).revision, ownSkills: [] }, actor)
   expect(saved.definitionHash(first.id)).toBe(before)
 })
+
+test('pinning and unpinning an Agent persists pinnedAt across reloads without mutating its run definition', async () => {
+  const { store, open: reopen } = await fixture()
+  const created = (await store.create(definition(), actor)).value
+  const before = store.definitionHash(created.id)
+  expect(created.pinnedAt).toBeUndefined()
+
+  const pinned = await store.patch(created.id, { requestId: randomUUID(), baseRevision: created.revision, pinned: true }, actor)
+  expect(pinned.value.pinnedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u)
+  expect(store.definitionHash(created.id)).toBe(before)
+
+  // Re-pinning an already pinned Agent preserves the original pinnedAt ordering stamp.
+  const firstStamp = pinned.value.pinnedAt
+  const repinned = await store.patch(created.id, { requestId: randomUUID(), baseRevision: pinned.value.revision, pinned: true }, actor)
+  expect(repinned.value.pinnedAt).toBe(firstStamp)
+
+  await store.close()
+  const reloaded = await reopen()
+  stores.push(reloaded)
+  expect(reloaded.get(created.id).pinnedAt).toBe(firstStamp)
+
+  const unpinned = await reloaded.patch(
+    created.id,
+    { requestId: randomUUID(), baseRevision: reloaded.get(created.id).revision, pinned: false },
+    actor,
+  )
+  expect(unpinned.value.pinnedAt).toBeUndefined()
+})

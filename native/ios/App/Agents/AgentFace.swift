@@ -14,6 +14,7 @@ struct AgentFace: View {
     let avatar: PhoneAgentAvatar
     let size: CGFloat
     var face: PhoneAgentFace = .idle
+    var bare: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     // Each motion is a keyframe animation started by bumping its counter; no face keeps a timer of its own.
     @State private var blinks = 0
@@ -43,7 +44,7 @@ struct AgentFace: View {
         #endif
     }
     private var hue: Color { PhoneTheme.agentHue(avatar.hue) }
-    private var props: Bool { tier == .full }
+    private var props: Bool { !bare && tier == .full }
     private var gaze: CGSize {
         guard props else { return .zero }
         switch face {
@@ -83,7 +84,9 @@ struct AgentFace: View {
     }
 
     @ViewBuilder private func bracketBody(scale: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 13 * scale).fill(PhoneTheme.agentPlate(avatar.hue))
+        if !bare {
+            RoundedRectangle(cornerRadius: 13 * scale).fill(PhoneTheme.agentPlate(avatar.hue))
+        }
         ForEach(FaceGeometry.brackets[avatar.bracket] ?? [], id: \.self) { d in
             GridPath(d: d).stroke(hue, style: StrokeStyle(lineWidth: 2.3 * scale, lineCap: .round, lineJoin: .round))
         }
@@ -139,11 +142,13 @@ struct AgentFace: View {
 
         ZStack {
             // Stationary rounded tile plate (never tilts or squishes when the creature inside moves).
-            RoundedRectangle(cornerRadius: 12.5 * scale)
-                .fill(plateFill)
-                .overlay(RoundedRectangle(cornerRadius: 12.5 * scale).stroke(plateStroke, lineWidth: max(0.5, 1 * scale)))
-                .padding(0.5 * scale)
-                .allowsHitTesting(false)
+            if !bare {
+                RoundedRectangle(cornerRadius: 12.5 * scale)
+                    .fill(plateFill)
+                    .overlay(RoundedRectangle(cornerRadius: 12.5 * scale).stroke(plateStroke, lineWidth: max(0.5, 1 * scale)))
+                    .padding(0.5 * scale)
+                    .allowsHitTesting(false)
+            }
 
             // Creature stage: single GPU Canvas pass + blinking/glancing eyes, animated with playful head-tilt & jelly-hop.
             ZStack {

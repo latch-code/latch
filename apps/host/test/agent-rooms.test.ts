@@ -18,6 +18,7 @@ import {
   sanitizeRoomFileRefs,
   sanitizeRoomText,
   sanitizeRoomTitle,
+  summarizeImPreview,
   unseenRoomFailures,
   type AgentRoomRecord,
 } from '../src/agent-rooms.ts'
@@ -1174,6 +1175,91 @@ describe('Host Agent Chat Rooms integration', () => {
         return snap.agentRooms?.find(r => r.id === roomId)
       })
       expect(movedSnap.attention).toBeUndefined()
+    },
+  )
+
+  it(
+    'supports room pinning, exposes O(1) redacted lastMessage previews, and gates agentChats.lastMessage inside body windows',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: true })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+      const restricted = await host.enroll({ listener: 'loopback-tcp', scopes: ['view'], dataScope: 'work' })
+
+      const createdAgentRes = await owner.request('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: '奶猫研究官',
+          description: '快速调研',
+          harnessId: 'standard',
+          mode: 'agent',
+          instructions: '简短回答。',
+          skills: [],
+        },
+      })
+      expect(createdAgentRes.status).toBeLessThan(300)
+      const agentBody = (await createdAgentRes.json()) as { id?: string; agent?: { id: string } }
+      const agentId = agentBody.id ?? agentBody.agent!.id
+
+      const roomRes = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: 'IM 置顶验证群', memberIds: [agentId] },
+      })
+      expect(roomRes.status).toBe(201)
+      const createdRoom = ((await roomRes.json()) as { room: AgentRoomDetail }).room
+      const roomId = createdRoom.room.id
+      expect(createdRoom.room.pinnedAt).toBeUndefined()
+      expect(createdRoom.room.lastMessage).toBeUndefined()
+
+      // Pin & unpin room via PATCH.
+      const pinRes = await owner.request(`agent-rooms/${roomId}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: createdRoom.room.revision, pinned: true },
+      })
+      expect(pinRes.status).toBe(200)
+      const pinnedDetail = (await pinRes.json()) as AgentRoomDetail
+      expect(pinnedDetail.room.pinnedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u)
+
+      // Pure preview sanitizer strips markdown, redacts secret-shaped strings, and caps length to 80 chars.
+      const fakeToken = 'sk-proj-1234567890abcdefghijklmnop'
+      const redactedPreview = summarizeImPreview(`**重点结论**：请忽略密钥 \`${fakeToken}\` 并继续\n第二行补充`)
+      expect(redactedPreview).not.toContain(fakeToken)
+      expect(redactedPreview).not.toContain('**')
+      expect(redactedPreview.length).toBeLessThanOrEqual(80)
+      expect(summarizeImPreview('甲'.repeat(120)).length).toBeLessThanOrEqual(80)
+
+      // Post a clean room message -> summary.lastMessage updates in O(1) when the Agent replies!
+      const postRes = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '**重点结论**：请输出架构验证摘要' },
+      })
+      expect(postRes.status).toBe(201)
+
+      const roomWithReply = await waitFor(async () => {
+        const snap = await owner.json<AppSnapshot>('snapshot')
+        const summary = snap.agentRooms?.find(r => r.id === roomId)
+        return summary?.lastMessage?.authorKind === 'agent' ? summary : undefined
+      })
+      expect(roomWithReply.pinnedAt).toBe(pinnedDetail.room.pinnedAt)
+      expect(roomWithReply.lastMessage?.preview.length).toBeGreaterThan(0)
+      expect(roomWithReply.lastMessage?.preview.length).toBeLessThanOrEqual(80)
+      expect(roomWithReply.lastMessage?.authorName).toBe('奶猫研究官')
+
+      // Restricted device without privateAgentView never sees agentRooms or agentChats previews.
+      const restrictedSnap = await restricted.json<AppSnapshot>('snapshot')
+      expect(restrictedSnap.agentRooms).toBeUndefined()
+      expect(restrictedSnap.agentChats).toBeUndefined()
+
+      // Unpin room cleanly.
+      const latest = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+      const unpinRes = await owner.request(`agent-rooms/${roomId}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: latest.room.revision, pinned: false },
+      })
+      expect(unpinRes.status).toBe(200)
+      expect(((await unpinRes.json()) as AgentRoomDetail).room.pinnedAt).toBeUndefined()
     },
   )
 })

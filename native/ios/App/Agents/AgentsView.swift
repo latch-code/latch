@@ -135,6 +135,7 @@ private struct AgentTopicsSheetMode: Identifiable {
 private struct AgentList: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalWidth
     @Binding var selection: String?
     let selectionCoordinator: PhoneCompactListSelectionCoordinator
     @State private var creating = false
@@ -142,6 +143,8 @@ private struct AgentList: View {
     @State private var renamingRoom: PhoneRoomSummary?
     @State private var roomTitleDraft = ""
     @State private var deletingRoom: PhoneRoomSummary?
+    @State private var optimisticPins: [String: String?] = [:]
+    @State private var pinsExpanded = false
     @State private var query = ""
     @State private var reply: PhoneSourceReply.Target?
     @State private var topicsSheet: AgentTopicsSheetMode?
@@ -188,7 +191,26 @@ private struct AgentList: View {
         }
 
         let allRooms = access == .ready && model.offersAgentRooms ? model.agentRooms() : []
-        let rooms = needle.isEmpty ? allRooms : allRooms.filter { $0.title.lowercased().contains(needle) }
+        let rooms = needle.isEmpty ? allRooms : allRooms.filter {
+            $0.title.lowercased().contains(needle)
+                || ($0.lastMessage?.preview.lowercased().contains(needle) ?? false)
+        }
+        let unifiedAll = PhoneAgentsDashboard.unifiedChats(
+            rows: allRows,
+            rooms: allRooms,
+            connected: model.connected,
+            optimisticPins: optimisticPins
+        )
+        let unifiedFiltered = needle.isEmpty
+            ? unifiedAll
+            : PhoneAgentsDashboard.unifiedChats(
+                rows: rows,
+                rooms: rooms,
+                connected: model.connected,
+                optimisticPins: optimisticPins
+            )
+        let pinnedItems = filtering ? [] : unifiedAll.pinned
+        let feedItems = unifiedFiltered.feed
         let roomAttention = filtering ? [] : allRooms.filter { $0.attention != nil }
         let runningRooms = filtering ? [] : allRooms.filter { !$0.activeSpeakers.isEmpty && $0.attention == nil }
 
@@ -206,8 +228,8 @@ private struct AgentList: View {
 
         let offersSchedules = access == .ready && model.snapshot["catalog"]["features"]["automations"].bool && dashboard.totalScheduleCount > 0
         let offersTopics = access == .ready && dashboard.hasAnyTopics
-        let showsSearch = access == .ready && (allRows.count >= 5 || dashboard.openTopicCount >= 6 || filtering)
-        let hasUpperOrLowerSections = attentionTotal > 0 || !larkTopics.isEmpty || runningTotal > 0 || !rooms.isEmpty || offersTopics || offersSchedules
+        let showsSearch = access == .ready && (allRows.count + allRooms.count >= 5 || dashboard.openTopicCount >= 6 || filtering)
+        let hasUpperOrLowerSections = !pinnedItems.isEmpty || attentionTotal > 0 || !larkTopics.isEmpty || runningTotal > 0 || offersTopics || offersSchedules
 
         // A list with nothing in it draws its state in the middle of the page, not as a row under the title.
         let bare = access != .ready || (!filtering && allRows.isEmpty && attentionTotal == 0 && allLarkTopics.isEmpty && model.createdHelper == nil)
@@ -261,6 +283,10 @@ private struct AgentList: View {
 
                 createdHelperBanner(allRows: allRows)
 
+                if !pinnedItems.isEmpty {
+                    unifiedPinnedSection(items: pinnedItems)
+                }
+
                 if attentionTotal > 0 {
                     attentionSection(
                         attentionTotal: attentionTotal,
@@ -286,19 +312,15 @@ private struct AgentList: View {
                     )
                 }
 
-                rosterSection(
+                unifiedChatsSection(
                     allRows: allRows,
-                    rows: rows,
+                    feedItems: feedItems,
                     bare: bare,
-                    larkEmpty: larkTopics.isEmpty && rooms.isEmpty,
+                    larkEmpty: larkTopics.isEmpty,
                     hasUpperOrLowerSections: hasUpperOrLowerSections,
                     hostNow: hostNow,
                     prefetchOrder: prefetchOrder
                 )
-
-                if model.offersAgentRooms && (!rooms.isEmpty || (!filtering && !allRows.isEmpty && model.canRun)) {
-                    roomsSection(rooms: rooms, allRows: allRows, hostNow: hostNow)
-                }
 
                 if !larkTopics.isEmpty {
                     LarkConversationList(
@@ -426,7 +448,7 @@ private struct AgentList: View {
         }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
             creating = false; query = ""; reply = nil; topicsSheet = nil; schedulesSheet = false; larkInbox = nil
-            renamingRoom = nil; deletingRoom = nil
+            renamingRoom = nil; deletingRoom = nil; optimisticPins = [:]
         }
         .alert(
             "重命名聊天室",
@@ -637,138 +659,269 @@ private struct AgentList: View {
         .agentCardRow(coordinator: selectionCoordinator, identity: "run-room:\(room.id)", showSeparator: showSeparator)
     }
 
-    private func roomsSection(
-        rooms: [PhoneRoomSummary],
-        allRows: [PhoneAgentOverviewRow],
-        hostNow: Date
-    ) -> some View {
-        let avatarById = Dictionary(uniqueKeysWithValues: allRows.map { ($0.id, $0.entry.avatar) })
+    private func togglePin(_ item: PhoneUnifiedChatItem) {
+        guard model.canRun, model.connected else { return }
+        let nextPinned = item.pinnedAt == nil
+        let key = item.id
+        let stamp: String? = nextPinned ? Date().ISO8601Format() : nil
+        withAnimation(PhoneMotion.moving(.sheet, reduce: reduceMotion)) {
+            optimisticPins[key] = stamp
+        }
+        Task {
+            var ok = false
+            switch item.kind {
+            case .agent:
+                ok = await model.setAgentPinned(agentId: item.rawId, pinned: nextPinned)
+            case .room:
+                if let room = item.room {
+                    do {
+                        try await model.setRoomPinned(roomId: room.id, baseRevision: room.revision, pinned: nextPinned)
+                        ok = true
+                    } catch {
+                        ok = false
+                    }
+                }
+            }
+            if ok {
+                _ = await model.refresh()
+            }
+            withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) {
+                optimisticPins.removeValue(forKey: key)
+            }
+        }
+    }
+
+    private func unifiedPinnedSection(items: [PhoneUnifiedChatItem]) -> some View {
+        let collapsedLimit = 8
+        let overflow = items.count > collapsedLimit
+        let shown = pinsExpanded || !overflow ? items : Array(items.prefix(collapsedLimit))
+        let colCount = horizontalWidth == .regular ? 5 : 4
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: colCount)
         return Section {
-            HStack(spacing: 8) {
-                AgentsSectionHeader(title: "聊天室", count: rooms.count, symbol: "bubble.left.and.bubble.right")
-                if model.canRun && !allRows.isEmpty {
+            VStack(spacing: 8) {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(shown) { item in
+                        let active = selection == item.rawId
+                        Button {
+                            selectionCoordinator.noteSelectionActivated()
+                            if item.kind == .room { model.selectAgentRoom(item.rawId) }
+                            else { model.selectAgent(item.rawId) }
+                        } label: {
+                            UnifiedPinnedTileView(item: item, active: active, connected: model.connected)
+                                .equatable()
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            if model.canRun {
+                                Button("取消置顶", systemImage: "pin.slash") {
+                                    togglePin(item)
+                                }
+                                if item.kind == .room, let room = item.room {
+                                    Button("重命名", systemImage: "pencil") {
+                                        roomTitleDraft = room.title
+                                        renamingRoom = room
+                                    }
+                                    Button("删除聊天室", systemImage: "trash", role: .destructive) {
+                                        deletingRoom = room
+                                    }
+                                } else if item.kind == .agent {
+                                    Button("Agent 主页", systemImage: "rectangle.grid.1x2") {
+                                        model.selectAgent(item.rawId, mode: .home)
+                                    }
+                                    Button("运行设置", systemImage: "gearshape") {
+                                        model.selectAgent(item.rawId, mode: .chat, profilePart: .runSettings)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if overflow {
                     Button {
-                        creatingRoom = true
+                        withAnimation(PhoneMotion.moving(.sheet, reduce: reduceMotion)) {
+                            pinsExpanded.toggle()
+                        }
                     } label: {
-                        Label("新建聊天室", systemImage: "plus")
-                            .labelStyle(.iconOnly)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(PhoneTheme.muted)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
+                        HStack(spacing: 4) {
+                            Image(systemName: pinsExpanded ? "chevron.up" : "chevron.down")
+                                .font(.caption2.weight(.semibold))
+                            Text(pinsExpanded ? "收起" : "展开全部 \(items.count) 个置顶")
+                                .font(.caption)
+                        }
+                        .foregroundStyle(PhoneTheme.muted)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .agentSectionHeaderRow()
+            .padding(.top, 4)
+            .padding(.bottom, 10)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+            }
+            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+            .listRowSeparator(.hidden)
+            .listRowBackground(PhoneTheme.canvas)
+        }
+    }
 
-            if rooms.isEmpty {
-                Button {
-                    creatingRoom = true
-                } label: {
-                    PhoneNavigationLabel {
-                        HStack(spacing: 12) {
-                            Image(systemName: "plus.bubble")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(PhoneTheme.accent)
-                                .frame(width: 34, height: 34)
-                                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("新建聊天室")
-                                    .font(PhoneTheme.row)
-                                    .foregroundStyle(PhoneTheme.ink)
-                                Text("拉上多位 Agent 在同一个房间协作")
-                                    .font(PhoneTheme.caption)
+    @ViewBuilder private func unifiedChatsSection(
+        allRows: [PhoneAgentOverviewRow],
+        feedItems: [PhoneUnifiedChatItem],
+        bare: Bool,
+        larkEmpty: Bool,
+        hasUpperOrLowerSections: Bool,
+        hostNow: Date,
+        prefetchOrder: [String]
+    ) -> some View {
+        if allRows.isEmpty && feedItems.isEmpty && !bare && !filtering {
+            NoAgents(creating: $creating, fill: false).agentSectionRow()
+        } else if filtering && feedItems.isEmpty && larkEmpty {
+            PhoneStateView(title: "没有符合的聊天", fill: false).agentSectionRow()
+        } else if !feedItems.isEmpty {
+            Section {
+                let showNewRoom = model.offersAgentRooms && model.canRun && !allRows.isEmpty
+                if hasUpperOrLowerSections || showNewRoom {
+                    HStack(spacing: 8) {
+                        AgentsSectionHeader(title: "聊天", count: feedItems.count)
+                        if showNewRoom {
+                            Button {
+                                creatingRoom = true
+                            } label: {
+                                Label("新建聊天室", systemImage: "plus.bubble")
+                                    .labelStyle(.iconOnly)
+                                    .font(.subheadline.weight(.medium))
                                     .foregroundStyle(PhoneTheme.muted)
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
                         }
                     }
+                    .agentSectionHeaderRow()
+                }
+                ForEach(Array(feedItems.enumerated()), id: \.element.id) { index, item in
+                    unifiedFeedRowContainer(
+                        item: item,
+                        index: index,
+                        items: feedItems,
+                        hostNow: hostNow,
+                        prefetchOrder: prefetchOrder
+                    )
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func unifiedFeedRowContainer(
+        item: PhoneUnifiedChatItem,
+        index: Int,
+        items: [PhoneUnifiedChatItem],
+        hostNow: Date,
+        prefetchOrder: [String]
+    ) -> some View {
+        let isSelected = item.rawId == selection
+        let nextSelected = index + 1 < items.count && items[index + 1].rawId == selection
+        let hideSeparator = index == items.count - 1 || ((isSelected || nextSelected) && !selectionCoordinator.isClearingCompactSelection)
+        let formattedTime = PhoneAgentsDashboard.formatImTime(item.activityDate, now: hostNow)
+        let remoteName = item.row.flatMap { resolveRemoteComputerName($0.entry.destination) }
+        let canPin = model.canRun && model.connected && (item.kind == .room || (item.row.map { !$0.gone && $0.entry.revision > 0 } ?? false))
+
+        Group {
+            if item.kind == .room {
+                Button {
+                    selectionCoordinator.noteSelectionActivated()
+                    model.selectAgentRoom(item.rawId)
+                } label: {
+                    UnifiedIMRowView(
+                        item: item,
+                        formattedTime: formattedTime,
+                        remoteComputerName: nil,
+                        connected: model.connected
+                    )
+                    .equatable()
                 }
                 .buttonStyle(.plain)
-                .agentCardRow(coordinator: selectionCoordinator, identity: "room:create", showSeparator: false)
             } else {
-                ForEach(Array(rooms.enumerated()), id: \.element.id) { index, room in
-                    let isSelected = room.id == selection
-                    let nextSelected = index + 1 < rooms.count && rooms[index + 1].id == selection
-                    let hideSeparator = index == rooms.count - 1 || ((isSelected || nextSelected) && !selectionCoordinator.isClearingCompactSelection)
-                    let avatars = room.memberIds.prefix(3).map { avatarById[$0] ?? .unknown }
-                    let relativeTime = PhoneTime.parse(.string(room.updatedAt)).map { PhoneTime.relative($0, now: hostNow) }
-                    Button {
-                        selectionCoordinator.noteSelectionActivated()
-                        model.selectAgentRoom(room.id)
-                    } label: {
-                        PhoneNavigationLabel {
-                            HStack(spacing: 12) {
-                                RoomAvatarCluster(avatars: avatars)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                        Text(PhoneConversation.visible(room.title))
-                                            .font(PhoneTheme.row)
-                                            .foregroundStyle(PhoneTheme.ink)
-                                            .lineLimit(1)
-                                        if !room.remoteHosts.isEmpty {
-                                            Image(systemName: "desktopcomputer")
-                                                .font(.caption2)
-                                                .foregroundStyle(PhoneTheme.muted)
-                                                .accessibilityLabel("包含远程电脑")
-                                        }
-                                        Spacer(minLength: 4)
-                                        if let relativeTime {
-                                            Text(relativeTime)
-                                                .font(.caption.monospacedDigit())
-                                                .foregroundStyle(PhoneTheme.faint)
-                                                .fixedSize()
-                                        }
-                                    }
-                                    HStack(spacing: 6) {
-                                        Text("\(room.memberIds.count) 位成员")
-                                        if let attn = room.attention {
-                                            Text("·").accessibilityHidden(true)
-                                            ToneWord(word: attn.label, tone: attn.kind == .failed ? .failed : .warn)
-                                        } else if !room.activeSpeakers.isEmpty {
-                                            Text("·").accessibilityHidden(true)
-                                            Text("运行中").foregroundStyle(PhoneTheme.accent)
-                                        }
-                                    }
-                                    .font(PhoneTheme.caption)
-                                    .foregroundStyle(PhoneTheme.muted)
-                                }
-                                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        if model.canRun {
-                            Button {
-                                roomTitleDraft = room.title
-                                renamingRoom = room
-                            } label: {
-                                Label("重命名", systemImage: "pencil")
-                            }
-                            Button(role: .destructive) {
-                                deletingRoom = room
-                            } label: {
-                                Label("删除聊天室", systemImage: "trash")
-                            }
-                        }
-                    }
-                    .tag(room.id)
-                    .tint(PhoneTheme.ink)
-                    .listRowInsets(EdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20))
-                    .listRowBackground(
-                        PhoneListRowBackground(
-                            rowIdentity: room.id,
-                            isSelected: isSelected,
-                            coordinator: selectionCoordinator,
-                            insets: UIEdgeInsets(top: 2.5, left: 8, bottom: 2.5, right: 8),
-                            cornerRadius: 14
-                        )
-                    )
-                    .listRowSeparator(.hidden, edges: .top)
-                    .listRowSeparator(hideSeparator ? .hidden : .visible, edges: .bottom)
-                    .listRowSeparatorTint(PhoneTheme.line)
+                UnifiedIMRowView(
+                    item: item,
+                    formattedTime: formattedTime,
+                    remoteComputerName: remoteName,
+                    connected: model.connected
+                )
+                .equatable()
+            }
+        }
+        .tag(item.rawId)
+        .tint(PhoneTheme.ink)
+        .listRowInsets(EdgeInsets(top: 10, leading: 18, bottom: 10, trailing: 18))
+        .listRowBackground(
+            PhoneListRowBackground(
+                rowIdentity: item.rawId,
+                isSelected: isSelected,
+                coordinator: selectionCoordinator,
+                insets: UIEdgeInsets(top: 2, left: 8, bottom: 2, right: 8),
+                cornerRadius: 14
+            )
+        )
+        .listRowSeparator(.hidden, edges: .top)
+        .listRowSeparator(hideSeparator ? .hidden : .visible, edges: .bottom)
+        .listRowSeparatorTint(PhoneTheme.line)
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if canPin {
+                Button {
+                    togglePin(item)
+                } label: {
+                    Label(item.pinnedAt != nil ? "取消置顶" : "置顶", systemImage: item.pinnedAt != nil ? "pin.slash" : "pin")
                 }
+                .tint(PhoneTheme.accent)
+            }
+        }
+        .contextMenu {
+            if canPin {
+                Button(item.pinnedAt != nil ? "取消置顶" : "置顶", systemImage: item.pinnedAt != nil ? "pin.slash" : "pin") {
+                    togglePin(item)
+                }
+            }
+            if let room = item.room, model.canRun {
+                Button("重命名", systemImage: "pencil") {
+                    roomTitleDraft = room.title
+                    renamingRoom = room
+                }
+                Button("删除聊天室", systemImage: "trash", role: .destructive) {
+                    deletingRoom = room
+                }
+            } else if let row = item.row, !row.gone {
+                Button("打开对话", systemImage: "bubble.left") {
+                    model.selectAgent(row.id, mode: .chat)
+                }
+                Button("Agent 主页", systemImage: "rectangle.grid.1x2") {
+                    model.selectAgent(row.id, mode: .home)
+                }
+                if let waitingId = row.waitingSessionId {
+                    Button("处理待办话题", systemImage: "flag") {
+                        model.selectAgent(row.id, topic: waitingId, mode: .chat)
+                    }
+                }
+                Divider()
+                Button("记忆", systemImage: "bookmark") {
+                    model.selectAgent(row.id, mode: .chat, profilePart: .memory)
+                }
+                Button("运行设置", systemImage: "gearshape") {
+                    model.selectAgent(row.id, mode: .chat, profilePart: .runSettings)
+                }
+            }
+        }
+        .onAppear {
+            if let sid = item.row?.prefetchSessionId {
+                visibleTracker.appeared(sid)
+                model.scheduleInboxPrefetch(candidates: visibleTracker.orderedCandidates(from: prefetchOrder))
+            }
+        }
+        .onDisappear {
+            if let sid = item.row?.prefetchSessionId {
+                visibleTracker.disappeared(sid)
             }
         }
     }
@@ -842,104 +995,6 @@ private struct AgentList: View {
         }
         .buttonStyle(.plain)
         .agentCardRow(coordinator: selectionCoordinator, identity: "run-handoff:\(handoff.id)", showSeparator: showSeparator)
-    }
-
-    @ViewBuilder private func rosterSection(
-        allRows: [PhoneAgentOverviewRow],
-        rows: [PhoneAgentOverviewRow],
-        bare: Bool,
-        larkEmpty: Bool,
-        hasUpperOrLowerSections: Bool,
-        hostNow: Date,
-        prefetchOrder: [String]
-    ) -> some View {
-        if allRows.isEmpty && !bare && !filtering {
-            NoAgents(creating: $creating, fill: false).agentSectionRow()
-        } else if filtering && rows.isEmpty && larkEmpty {
-            PhoneStateView(title: "没有符合的 Agent", fill: false).agentSectionRow()
-        } else if !rows.isEmpty {
-            Section {
-                if hasUpperOrLowerSections {
-                    AgentsSectionHeader(title: "你的 Agent", count: rows.count)
-                        .agentSectionHeaderRow()
-                }
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                    rosterRowContainer(
-                        row: row,
-                        index: index,
-                        rows: rows,
-                        hostNow: hostNow,
-                        prefetchOrder: prefetchOrder
-                    )
-                }
-            }
-        }
-    }
-
-    private func rosterRowContainer(
-        row: PhoneAgentOverviewRow,
-        index: Int,
-        rows: [PhoneAgentOverviewRow],
-        hostNow: Date,
-        prefetchOrder: [String]
-    ) -> some View {
-        let isSelected = row.id == selection
-        let nextSelected = index + 1 < rows.count && rows[index + 1].id == selection
-        let isLast = index == rows.count - 1
-        let hideSeparator = isLast || ((isSelected || nextSelected) && !selectionCoordinator.isClearingCompactSelection)
-        let remoteName = resolveRemoteComputerName(row.entry.destination)
-        let formattedUpdated = row.updatedAt.map { PhoneTime.relative($0, now: hostNow) }
-        let formattedNextRun = row.nextRunAt.map { "下次 " + PhoneAgentsDashboard.whenWords($0, now: hostNow) }
-        return AgentOverviewRowView(
-            row: row,
-            remoteComputerName: remoteName,
-            connected: model.connected,
-            formattedUpdated: formattedUpdated,
-            formattedNextRun: formattedNextRun
-        )
-        .equatable()
-        .tag(row.id)
-        .tint(PhoneTheme.ink)
-        .listRowInsets(EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20))
-        .listRowBackground(
-            PhoneListRowBackground(
-                rowIdentity: row.id,
-                isSelected: isSelected,
-                coordinator: selectionCoordinator,
-                insets: UIEdgeInsets(top: 2.5, left: 8, bottom: 2.5, right: 8),
-                cornerRadius: 14
-            )
-        )
-        .listRowSeparator(.hidden, edges: .top)
-        .listRowSeparator(hideSeparator ? .hidden : .visible, edges: .bottom)
-        .listRowSeparatorTint(PhoneTheme.line)
-        .contextMenu {
-            if !row.gone {
-                Button("打开对话", systemImage: "bubble.left") {
-                    model.selectAgent(row.id, mode: .chat)
-                }
-                Button("Agent 主页", systemImage: "rectangle.grid.1x2") {
-                    model.selectAgent(row.id, mode: .home)
-                }
-                if let waitingId = row.waitingSessionId {
-                    Button("处理待办话题", systemImage: "flag") {
-                        model.selectAgent(row.id, topic: waitingId, mode: .chat)
-                    }
-                }
-                Divider()
-                Button("记忆", systemImage: "bookmark") {
-                    model.selectAgent(row.id, mode: .chat, profilePart: .memory)
-                }
-                Button("运行设置", systemImage: "gearshape") {
-                    model.selectAgent(row.id, mode: .chat, profilePart: .runSettings)
-                }
-            }
-        }
-        .onAppear {
-            visibleTracker.appeared(row.prefetchSessionId)
-            model.scheduleInboxPrefetch(candidates: visibleTracker.orderedCandidates(from: prefetchOrder))
-        }
-        .onDisappear { visibleTracker.disappeared(row.prefetchSessionId) }
     }
 
     private func spaceFooterSection(
@@ -1225,24 +1280,211 @@ private struct AgentList: View {
     }
 }
 
-/** Compact overlapping member faces for a Chat Room row, matching Web's `.agent-room-avatar-overlap`. */
-private struct RoomAvatarCluster: View {
+/** Compact 2x2 group-chat avatar collage (like Feishu/WeChat group tiles) using bare still `AgentFace` cells. */
+private struct RoomAvatarCollageView: View, @MainActor Equatable {
     let avatars: [PhoneAgentAvatar]
+    var size: CGFloat = 44
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.avatars == rhs.avatars && lhs.size == rhs.size
+    }
 
     var body: some View {
-        let shown = avatars.isEmpty ? [PhoneAgentAvatar.unknown] : Array(avatars.prefix(3))
-        if shown.count == 1 {
-            AgentFace(avatar: shown[0], size: 36)
-        } else {
-            HStack(spacing: -10) {
-                ForEach(Array(shown.enumerated()), id: \.offset) { idx, avatar in
-                    AgentFace(avatar: avatar, size: 28)
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(PhoneTheme.canvas, lineWidth: 2))
-                        .zIndex(Double(shown.count - idx))
+        let shown = Array(avatars.prefix(4))
+        let count = shown.count
+        let corner = size * 0.30
+        let cellSize: CGFloat = count <= 1 ? floor(size * 0.62) : floor((size - 8) / 2)
+        ZStack {
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .fill(PhoneTheme.sunken)
+                .overlay(
+                    RoundedRectangle(cornerRadius: corner, style: .continuous)
+                        .stroke(PhoneTheme.line, lineWidth: 0.75)
+                )
+            if count == 0 {
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .font(.system(size: size * 0.36, weight: .medium))
+                    .foregroundStyle(PhoneTheme.muted)
+            } else if count == 1 {
+                AgentFace(avatar: shown[0], size: cellSize, bare: true)
+            } else if count == 2 {
+                HStack(spacing: 1) {
+                    AgentFace(avatar: shown[0], size: cellSize, bare: true)
+                    AgentFace(avatar: shown[1], size: cellSize, bare: true)
+                }
+            } else if count == 3 {
+                VStack(spacing: 1) {
+                    AgentFace(avatar: shown[0], size: cellSize, bare: true)
+                    HStack(spacing: 1) {
+                        AgentFace(avatar: shown[1], size: cellSize, bare: true)
+                        AgentFace(avatar: shown[2], size: cellSize, bare: true)
+                    }
+                }
+            } else {
+                VStack(spacing: 1) {
+                    HStack(spacing: 1) {
+                        AgentFace(avatar: shown[0], size: cellSize, bare: true)
+                        AgentFace(avatar: shown[1], size: cellSize, bare: true)
+                    }
+                    HStack(spacing: 1) {
+                        AgentFace(avatar: shown[2], size: cellSize, bare: true)
+                        AgentFace(avatar: shown[3], size: cellSize, bare: true)
+                    }
                 }
             }
-            .frame(minWidth: 36, alignment: .leading)
         }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/** One tile in the Unified Pinned Grid (1:1 Agent or 2x2 Room collage + status dot + 1-line label). */
+private struct UnifiedPinnedTileView: View, @MainActor Equatable {
+    let item: PhoneUnifiedChatItem
+    let active: Bool
+    let connected: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.item == rhs.item && lhs.active == rhs.active && lhs.connected == rhs.connected
+    }
+
+    private var dotColor: Color? {
+        guard connected else { return nil }
+        switch item.face {
+        case .waiting: return PhoneTheme.amber
+        case .failed: return PhoneTheme.red
+        case .running: return PhoneTheme.accent
+        case .idle, .resting: return nil
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 5) {
+            ZStack(alignment: .topTrailing) {
+                if item.kind == .room {
+                    RoomAvatarCollageView(avatars: item.memberAvatars, size: 42)
+                } else {
+                    AgentFace(avatar: item.memberAvatars.first ?? .unknown, size: 42, face: item.face)
+                }
+                if let dotColor {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 9, height: 9)
+                        .overlay(Circle().stroke(PhoneTheme.canvas, lineWidth: 1.8))
+                        .offset(x: 2, y: -2)
+                }
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .stroke(active ? PhoneTheme.accent : Color.clear, lineWidth: 1.5)
+            )
+            Text(PhoneConversation.visible(item.title))
+                .font(.caption2.weight(active ? .semibold : .regular))
+                .foregroundStyle(active ? PhoneTheme.ink : PhoneTheme.ink2)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
+        .padding(.horizontal, 2)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(active ? PhoneTheme.sunken : Color.clear)
+        )
+        .contentShape(Rectangle())
+    }
+}
+
+/** Unified real-IM feed row (1:1 Personal Agent or Agent Chat Room) with `.equatable()` for 120Hz scrolling. */
+private struct UnifiedIMRowView: View, @MainActor Equatable {
+    let item: PhoneUnifiedChatItem
+    let formattedTime: String?
+    let remoteComputerName: String?
+    let connected: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.item == rhs.item
+            && lhs.formattedTime == rhs.formattedTime
+            && lhs.remoteComputerName == rhs.remoteComputerName
+            && lhs.connected == rhs.connected
+    }
+
+    private var previewColor: Color {
+        switch item.previewTone {
+        case .warn: return PhoneTheme.amber
+        case .failed: return PhoneTheme.red
+        case .running: return PhoneTheme.accent
+        case .done, .neutral: return PhoneTheme.muted
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            if item.kind == .room {
+                RoomAvatarCollageView(avatars: item.memberAvatars, size: 44)
+            } else {
+                AgentFace(avatar: item.memberAvatars.first ?? .unknown, size: 44, face: item.face)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(PhoneConversation.visible(item.title))
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(PhoneTheme.ink)
+                        .lineLimit(1)
+                    if item.kind == .room {
+                        Text("群")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(PhoneTheme.muted)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    }
+                    if item.kind == .room, let room = item.room, !room.remoteHosts.isEmpty {
+                        Image(systemName: "desktopcomputer")
+                            .font(.caption2)
+                            .foregroundStyle(PhoneTheme.muted)
+                            .accessibilityLabel("包含远程电脑")
+                    } else if let remoteComputerName {
+                        Image(systemName: "desktopcomputer")
+                            .font(.caption2)
+                            .foregroundStyle(PhoneTheme.muted)
+                            .accessibilityLabel(remoteComputerName)
+                    }
+                    Spacer(minLength: 4)
+                    if let formattedTime {
+                        Text(formattedTime)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(PhoneTheme.faint)
+                            .fixedSize()
+                    }
+                }
+                HStack(spacing: 6) {
+                    if let prefix = item.previewPrefix, !prefix.isEmpty {
+                        (Text(PhoneConversation.visible(prefix) + ": ").foregroundStyle(PhoneTheme.ink2)
+                            + Text(PhoneConversation.visible(item.previewText)).foregroundStyle(previewColor))
+                            .font(.subheadline)
+                            .lineLimit(1)
+                    } else {
+                        Text(PhoneConversation.visible(item.previewText))
+                            .font(.subheadline)
+                            .foregroundStyle(previewColor)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if let row = item.row, row.activeDelegatedCount > 0 {
+                        Text("代码 \(row.activeDelegatedCount)")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(connected && row.delegatedNeedsAttention ? PhoneTheme.amber : PhoneTheme.muted)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(PhoneTheme.sunken, in: Capsule())
+                            .fixedSize()
+                    }
+                }
+            }
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+        }
+        .contentShape(Rectangle())
     }
 }
 
@@ -1436,125 +1678,6 @@ extension View {
             .listRowSeparator(.hidden, edges: .top)
             .listRowSeparator(showSeparator ? .visible : .hidden, edges: .bottom)
             .listRowSeparatorTint(PhoneTheme.line)
-    }
-}
-
-/** Pure value-driven Agent roster row: `.equatable()` skips body evaluation on unrelated PhoneModel updates. */
-private struct AgentOverviewRowView: View, @MainActor Equatable {
-    @Environment(\.dynamicTypeSize) private var typeSize
-    let row: PhoneAgentOverviewRow
-    let remoteComputerName: String?
-    let connected: Bool
-    let formattedUpdated: String?
-    let formattedNextRun: String?
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.row == rhs.row
-            && lhs.remoteComputerName == rhs.remoteComputerName
-            && lhs.connected == rhs.connected
-            && lhs.formattedUpdated == rhs.formattedUpdated
-            && lhs.formattedNextRun == rhs.formattedNextRun
-    }
-
-    private var entry: PhoneAgentEntry { row.entry }
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 14) {
-            AgentFace(avatar: entry.avatar, size: 46, face: connected ? entry.face : (entry.face == .running || entry.face == .waiting ? .idle : entry.face))
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(PhoneConversation.visible(entry.name))
-                        .font(.headline)
-                        .foregroundStyle(row.gone || (!entry.available && entry.destination == .local && entry.face == .resting) ? PhoneTheme.ink2 : PhoneTheme.ink)
-                        .lineLimit(2)
-                    Spacer(minLength: 4)
-                    trailingHeadlineMark
-                }
-                if !subtitleLine.isEmpty {
-                    Text(PhoneConversation.visible(subtitleLine))
-                        .font(.subheadline)
-                        .foregroundStyle(PhoneTheme.ink2)
-                        .lineLimit(2)
-                }
-                metadata
-            }
-            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(PhoneTheme.muted)
-                .accessibilityHidden(true)
-        }
-        .contentShape(Rectangle())
-    }
-
-    private var subtitleLine: String {
-        if !entry.duty.isEmpty { return entry.duty }
-        if let latest = row.latestTopicTitle, !latest.isEmpty, latest != entry.name { return latest }
-        return ""
-    }
-
-    @ViewBuilder private var trailingHeadlineMark: some View {
-        if connected && row.needsYouCount > 1 && entry.face != .waiting {
-            Text("\(row.needsYouCount) 项等你")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(PhoneTheme.amber)
-                .fixedSize()
-        } else if let updated = formattedUpdated, entry.face == .idle || !connected {
-            Text(updated)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(PhoneTheme.faint)
-                .fixedSize()
-        }
-    }
-
-    private var location: (icon: String, name: String)? {
-        if let remoteComputerName {
-            return ("desktopcomputer", remoteComputerName)
-        }
-        return entry.place.map { ("folder", $0) }
-    }
-
-    @ViewBuilder private var metadata: some View {
-        let place = location
-        let words = connected ? row.liveWords : nil
-        let unavailable = !entry.available && entry.destination == .local
-        let nextRun = formattedNextRun
-        let delegatedCount = row.activeDelegatedCount
-        if place != nil || words != nil || unavailable || nextRun != nil || delegatedCount > 0 {
-            let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
-                : AnyLayout(HStackLayout(spacing: 6))
-            layout {
-                if let place {
-                    HStack(spacing: 4) {
-                        Image(systemName: place.icon).imageScale(.small).accessibilityHidden(true)
-                        Text(PhoneConversation.visible(place.name)).lineLimit(1)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("工作位置，" + PhoneConversation.visible(place.name))
-                }
-                if let words {
-                    if !typeSize.isAccessibilitySize && place != nil { Text("·").accessibilityHidden(true) }
-                    FaceWord(face: entry.face, words: words).layoutPriority(1)
-                } else if unavailable {
-                    if !typeSize.isAccessibilitySize && place != nil { Text("·").accessibilityHidden(true) }
-                    Unavailable(reason: entry.unavailableReason).layoutPriority(1)
-                }
-                if delegatedCount > 0 {
-                    if !typeSize.isAccessibilitySize && (place != nil || words != nil || unavailable) {
-                        Text("·").accessibilityHidden(true)
-                    }
-                    Text("代码会话 \(delegatedCount)")
-                        .foregroundStyle(connected && row.delegatedNeedsAttention ? PhoneTheme.amber : PhoneTheme.muted)
-                        .lineLimit(1)
-                } else if let nextRun, words == nil && !unavailable {
-                    if !typeSize.isAccessibilitySize && place != nil { Text("·").accessibilityHidden(true) }
-                    Text(nextRun).lineLimit(1)
-                }
-            }
-            .font(.caption)
-            .foregroundStyle(PhoneTheme.muted)
-        }
     }
 }
 

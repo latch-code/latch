@@ -310,6 +310,35 @@ extension PhoneModel {
         }
     }
 
+    /** Pins or unpins a Chat Room in the unified IM top bar, retrying once on revision conflict. */
+    func setRoomPinned(roomId: String, baseRevision: Int, pinned: Bool) async throws {
+        do {
+            _ = try await patchAgentRoom(roomId: roomId, baseRevision: baseRevision, fields: ["pinned": .bool(pinned)])
+        } catch let refusal as NativeHostRefusal where refusal.status == 409 && refusal.code == "room-conflict" {
+            let latest = try await loadAgentRoom(roomId, incremental: false).get()
+            _ = try await patchAgentRoom(roomId: roomId, baseRevision: latest.room.revision, fields: ["pinned": .bool(pinned)])
+        }
+    }
+
+    /** Pins or unpins a 1:1 Personal Agent in the unified IM top bar, retrying once if its revision moved. */
+    func setAgentPinned(agentId: String, pinned: Bool) async -> Bool {
+        let record = PhoneAgents.record(snapshot, id: agentId)
+        guard record != .null, let request = try? PhoneHelperCreate.setPinned(agent: record, pinned: pinned) else {
+            return false
+        }
+        let outcome = await writeAgent(request)
+        if case .done = outcome { return true }
+        if case .changed = outcome {
+            _ = await refresh()
+            let fresh = PhoneAgents.record(snapshot, id: agentId)
+            guard fresh != .null, let retryReq = try? PhoneHelperCreate.setPinned(agent: fresh, pinned: pinned) else {
+                return false
+            }
+            if case .done = await writeAgent(retryReq) { return true }
+        }
+        return false
+    }
+
     func steerAgentRoom(roomId: String, sessionId: String, text: String) async throws {
         guard let workspace, connected, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
         let fields: [String: NativeJSON] = [

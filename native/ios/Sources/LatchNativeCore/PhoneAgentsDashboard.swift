@@ -427,6 +427,7 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
             return .idle
         }
 
+        let agentChats = snapshot["agentChats"]
         for agent in snapshot["customAgents"].array {
             guard let id = agent["id"].string, PhoneAgents.validId(id), id != PhoneAgents.generalId else { continue }
             knownAgentIds.insert(id)
@@ -445,7 +446,10 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
                 place: worksIn(agent["defaultProjectId"].string),
                 available: available,
                 unavailableReason: available ? nil : agent["unavailableReason"].string,
-                destination: PhoneAgentDestination(agent)
+                destination: PhoneAgentDestination(agent),
+                pinnedAt: agent["pinnedAt"].string,
+                lastMessage: PhoneAgentLastMessage.parse(agentChats[id]["lastMessage"]),
+                revision: Int(agent["revision"].integer ?? 0)
             )
             baseEntries.append((entry, agent, false))
         }
@@ -468,7 +472,10 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
                 place: nil,
                 available: available,
                 unavailableReason: available ? nil : generalRecord["unavailableReason"].string,
-                destination: .local
+                destination: .local,
+                pinnedAt: generalRecord["pinnedAt"].string,
+                lastMessage: PhoneAgentLastMessage.parse(agentChats[PhoneAgents.generalId]["lastMessage"]),
+                revision: Int(generalRecord["revision"].integer ?? 0)
             )
             baseEntries.append((entry, generalRecord, false))
         }
@@ -1079,4 +1086,211 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
         let day = "\(parts.month ?? 0)月\(parts.day ?? 0)日 \(clock)"
         return parts.year == nowYear ? day : "\(parts.year ?? 0)年\(day)"
     }
+
+    /** Formats a chat timestamp in compact Feishu/IM style (`21:02`, `昨天`, `周一`, `12/15`, `25/12/15`). */
+    public static func formatImTime(_ date: Date?, now: Date = Date()) -> String? {
+        guard let date else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        let nowDay = calendar.startOfDay(for: now)
+        let targetDay = calendar.startOfDay(for: date)
+        let dayDiff = calendar.dateComponents([.day], from: targetDay, to: nowDay).day ?? 0
+        if dayDiff == 0 { return PhoneTime.clock(date) }
+        if dayDiff == 1 { return "昨天" }
+        if dayDiff > 1 && dayDiff < 7 {
+            let weekdays = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+            let idx = calendar.component(.weekday, from: date)
+            if idx >= 1 && idx < weekdays.count { return weekdays[idx] }
+        }
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        let nowYear = calendar.component(.year, from: now)
+        let month = parts.month ?? 0
+        let day = parts.day ?? 0
+        if parts.year == nowYear { return "\(month)/\(day)" }
+        return "\((parts.year ?? 0) % 100)/\(month)/\(day)"
+    }
+
+    /**
+     * Single-pass O(A + R) projection merging 1:1 Agents and Chat Rooms into:
+     * - `pinned`: mixed pinned tiles ordered stably by `pinnedAt` ascending (oldest pin stays left-to-right).
+     * - `feed`: unified real-IM recent-reply stream ordered strictly by latest actual reply/message descending.
+     */
+    public static func unifiedChats(
+        rows: [PhoneAgentOverviewRow],
+        rooms: [PhoneRoomSummary],
+        connected: Bool,
+        optimisticPins: [String: String?] = [:]
+    ) -> (pinned: [PhoneUnifiedChatItem], feed: [PhoneUnifiedChatItem]) {
+        var avatarById: [String: PhoneAgentAvatar] = [:]
+        var nameById: [String: String] = [:]
+        avatarById.reserveCapacity(rows.count)
+        nameById.reserveCapacity(rows.count)
+        for row in rows {
+            avatarById[row.id] = row.entry.avatar
+            nameById[row.id] = row.entry.name
+        }
+
+        var items: [PhoneUnifiedChatItem] = []
+        items.reserveCapacity(rows.count + rooms.count)
+
+        for row in rows {
+            let key = "agent:\(row.id)"
+            let pinnedAt: String? = {
+                if let override = optimisticPins[key] { return override }
+                return row.entry.pinnedAt
+            }()
+            let last = row.entry.lastMessage
+            let activityAt = last?.at
+            let activityDate = last.flatMap { PhoneTime.parse(.string($0.at)) } ?? row.updatedAt
+
+            let prefix: String?
+            let preview: String
+            let tone: PhoneTone
+            if connected && row.entry.face == .running {
+                prefix = nil
+                preview = row.liveWords ?? "正在处理…"
+                tone = .running
+            } else if connected && row.entry.face == .waiting {
+                prefix = nil
+                preview = row.liveWords ?? "等你处理"
+                tone = .warn
+            } else if connected && row.entry.face == .failed {
+                prefix = nil
+                preview = row.liveWords ?? "运行失败"
+                tone = .failed
+            } else if let last {
+                prefix = last.role == "user" ? "你" : nil
+                preview = last.preview
+                tone = .neutral
+            } else if !row.entry.available && row.entry.destination == .local {
+                prefix = nil
+                preview = row.entry.duty.isEmpty ? "现在不能开始" : row.entry.duty
+                tone = .neutral
+            } else {
+                prefix = nil
+                preview = row.entry.duty.isEmpty ? "还没聊过" : row.entry.duty
+                tone = .neutral
+            }
+
+            items.append(PhoneUnifiedChatItem(
+                id: key,
+                rawId: row.id,
+                kind: .agent,
+                title: row.entry.name,
+                pinnedAt: pinnedAt,
+                activityAt: activityAt,
+                activityDate: activityDate,
+                face: connected ? row.entry.face : (row.entry.face == .running || row.entry.face == .waiting ? .idle : row.entry.face),
+                previewPrefix: prefix,
+                previewText: preview,
+                previewTone: tone,
+                memberAvatars: [row.entry.avatar],
+                row: row,
+                room: nil
+            ))
+        }
+
+        for room in rooms {
+            let key = "room:\(room.id)"
+            let pinnedAt: String? = {
+                if let override = optimisticPins[key] { return override }
+                return room.pinnedAt
+            }()
+            let activityAt = room.lastMessage?.at ?? (room.messageCount > 0 ? room.updatedAt : room.createdAt)
+            let activityDate = PhoneTime.parse(.string(activityAt))
+
+            let face: PhoneAgentFace = {
+                if let attn = room.attention { return attn.kind == .failed ? .failed : .waiting }
+                if room.pausedReason == "relay-limit" { return .waiting }
+                if !room.activeSpeakers.isEmpty { return .running }
+                return .idle
+            }()
+
+            let prefix: String?
+            let preview: String
+            let tone: PhoneTone
+            if connected, let attn = room.attention {
+                prefix = nil
+                preview = attn.label
+                tone = attn.kind == .failed ? .failed : .warn
+            } else if connected, let speaker = room.activeSpeakers.first {
+                let speakerName = nameById[speaker.agentId]
+                prefix = speakerName
+                preview = speaker.activity ?? "正在回应…"
+                tone = .running
+            } else if let last = room.lastMessage {
+                if last.authorKind == "person" {
+                    prefix = "你"
+                } else if last.authorKind == "agent" {
+                    prefix = last.authorName ?? last.authorAgentId.flatMap { nameById[$0] }
+                } else {
+                    prefix = nil
+                }
+                preview = last.preview
+                tone = .neutral
+            } else {
+                prefix = nil
+                preview = "\(room.memberIds.count) 位成员"
+                tone = .neutral
+            }
+
+            let avatars = room.memberIds.prefix(4).map { avatarById[$0] ?? .unknown }
+            items.append(PhoneUnifiedChatItem(
+                id: key,
+                rawId: room.id,
+                kind: .room,
+                title: room.title,
+                pinnedAt: pinnedAt,
+                activityAt: activityAt,
+                activityDate: activityDate,
+                face: connected ? face : (face == .running || face == .waiting ? .idle : face),
+                previewPrefix: prefix,
+                previewText: preview,
+                previewTone: tone,
+                memberAvatars: avatars,
+                row: nil,
+                room: room
+            ))
+        }
+
+        let pinned = items
+            .filter { $0.pinnedAt != nil }
+            .sorted { lhs, rhs in
+                let a = lhs.pinnedAt ?? ""
+                let b = rhs.pinnedAt ?? ""
+                if a != b { return a < b }
+                return lhs.id < rhs.id
+            }
+
+        let feed = items.sorted { lhs, rhs in
+            let a = lhs.activityDate?.timeIntervalSince1970 ?? -1
+            let b = rhs.activityDate?.timeIntervalSince1970 ?? -1
+            if a != b { return a > b }
+            let sa = lhs.activityAt ?? ""
+            let sb = rhs.activityAt ?? ""
+            if sa != sb { return sa > sb }
+            return lhs.id < rhs.id
+        }
+
+        return (pinned, feed)
+    }
+}
+
+/** One item (either a 1:1 Personal Agent or an Agent Chat Room) in the unified IM pinned bar & recent-reply feed. */
+public struct PhoneUnifiedChatItem: Equatable, Sendable, Identifiable {
+    public enum Kind: String, Equatable, Sendable { case agent, room }
+    public let id: String
+    public let rawId: String
+    public let kind: Kind
+    public let title: String
+    public let pinnedAt: String?
+    public let activityAt: String?
+    public let activityDate: Date?
+    public let face: PhoneAgentFace
+    public let previewPrefix: String?
+    public let previewText: String
+    public let previewTone: PhoneTone
+    public let memberAvatars: [PhoneAgentAvatar]
+    public let row: PhoneAgentOverviewRow?
+    public let room: PhoneRoomSummary?
 }

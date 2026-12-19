@@ -86,6 +86,16 @@ public struct PhoneRoomAttention: Equatable, Sendable {
     }
 }
 
+/** Bounded single-line preview of the latest visible message in a Chat Room (for the unified IM feed). */
+public struct PhoneRoomLastMessage: Equatable, Sendable {
+    public let id: String
+    public let at: String
+    public let authorKind: String
+    public let authorAgentId: String?
+    public let authorName: String?
+    public let preview: String
+}
+
 public struct PhoneRoomSummary: Equatable, Sendable, Identifiable {
     public let id: String
     public let title: String
@@ -100,6 +110,8 @@ public struct PhoneRoomSummary: Equatable, Sendable, Identifiable {
     public let activeSpeakers: [PhoneRoomActiveSpeaker]
     public let attention: PhoneRoomAttention?
     public let messageCount: Int
+    public let lastMessage: PhoneRoomLastMessage?
+    public let pinnedAt: String?
     public let revision: Int
     public let liveRevision: Int
     public let createdAt: String
@@ -109,7 +121,7 @@ public struct PhoneRoomSummary: Equatable, Sendable, Identifiable {
     /** Stable composite sync key for zero-polling delta updates driven strictly by snapshot revision/liveRevision changes. */
     public var syncStamp: String {
         let speakersKey = activeSpeakers.map { "\($0.agentId):\($0.activity ?? ""):\($0.toolCount):\($0.waitingApproval)" }.joined(separator: ",")
-        return "\(id)|\(revision)|\(liveRevision)|\(speakersKey)|\(attention?.kind.rawValue ?? ""):\(attention?.count ?? 0)"
+        return "\(id)|\(revision)|\(liveRevision)|\(pinnedAt ?? "")|\(lastMessage?.id ?? "")|\(speakersKey)|\(attention?.kind.rawValue ?? ""):\(attention?.count ?? 0)"
     }
 }
 
@@ -260,11 +272,28 @@ public enum PhoneAgentRooms {
             activeSpeakers: speakers,
             attention: attention,
             messageCount: Int(json["messageCount"].integer ?? 0),
+            lastMessage: parseLastMessage(json["lastMessage"]),
+            pinnedAt: json["pinnedAt"].string,
             revision: Int(json["revision"].integer ?? 1),
             liveRevision: Int(json["liveRevision"].integer ?? 0),
             createdAt: json["createdAt"].string ?? "",
             updatedAt: json["updatedAt"].string ?? "",
             archived: json["archived"].bool
+        )
+    }
+
+    private static func parseLastMessage(_ json: NativeJSON) -> PhoneRoomLastMessage? {
+        guard let id = json["id"].string, !id.isEmpty,
+              let at = json["at"].string, !at.isEmpty,
+              let authorKind = json["authorKind"].string, !authorKind.isEmpty,
+              let preview = json["preview"].string, !preview.isEmpty else { return nil }
+        return PhoneRoomLastMessage(
+            id: id,
+            at: at,
+            authorKind: authorKind,
+            authorAgentId: json["authorAgentId"].string,
+            authorName: json["authorName"].string,
+            preview: preview
         )
     }
 

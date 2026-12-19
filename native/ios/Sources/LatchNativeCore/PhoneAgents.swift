@@ -286,6 +286,26 @@ public enum PhoneAgentDestination: Equatable, Sendable {
     }
 }
 
+/** Bounded single-line preview of the latest reply in a 1:1 Agent's personal chat (only inside content window). */
+public struct PhoneAgentLastMessage: Equatable, Sendable {
+    public let at: String
+    public let role: String
+    public let preview: String
+
+    public init(at: String, role: String, preview: String) {
+        self.at = at
+        self.role = role
+        self.preview = preview
+    }
+
+    public static func parse(_ value: NativeJSON) -> PhoneAgentLastMessage? {
+        guard let at = value["at"].string, !at.isEmpty,
+              let role = value["role"].string, !role.isEmpty,
+              let preview = value["preview"].string, !preview.isEmpty else { return nil }
+        return PhoneAgentLastMessage(at: at, role: role, preview: preview)
+    }
+}
+
 public struct PhoneAgentEntry: Equatable, Sendable, Identifiable {
     public let id: String
     public let name: String
@@ -302,6 +322,9 @@ public struct PhoneAgentEntry: Equatable, Sendable, Identifiable {
     public let available: Bool
     public let unavailableReason: String?
     public var destination: PhoneAgentDestination = .local
+    public var pinnedAt: String? = nil
+    public var lastMessage: PhoneAgentLastMessage? = nil
+    public var revision: Int = 0
 }
 
 /** A read of private Agent data. A failed read never settles a pending write. */
@@ -353,12 +376,16 @@ public enum PhoneAgents {
         // 通用 is not built in: it is shown only where this Host still has that Agent, as the Host describes it.
         let record = snapshot["generalAgent"]
         let generalAvailable = record["available"].bool
+        let agentChats = snapshot["agentChats"]
         let general = record == .null
             ? []
             : [PhoneAgentEntry(id: generalId, name: record["name"].string ?? "Agent", general: true, avatar: PhoneAgentAvatar.parse(record["avatar"]),
                 face: face(snapshot, id: generalId, available: generalAvailable), duty: duty(record), runs: runsWith(catalog, agent: record),
                 harnessId: record["harnessId"].string, place: nil, available: generalAvailable,
-                unavailableReason: generalAvailable ? nil : record["unavailableReason"].string)]
+                unavailableReason: generalAvailable ? nil : record["unavailableReason"].string,
+                pinnedAt: record["pinnedAt"].string,
+                lastMessage: PhoneAgentLastMessage.parse(agentChats[generalId]["lastMessage"]),
+                revision: Int(record["revision"].integer ?? 0))]
         return snapshot["customAgents"].array.compactMap { agent in
             guard let id = agent["id"].string, validId(id), id != generalId else { return nil }
             let available = agent["available"].bool
@@ -366,7 +393,10 @@ public enum PhoneAgents {
                 face: face(snapshot, id: id, available: available),
                 duty: duty(agent), runs: runsWith(catalog, agent: agent), harnessId: agent["harnessId"].string,
                 place: worksIn(catalog, projectId: agent["defaultProjectId"].string), available: available,
-                unavailableReason: available ? nil : agent["unavailableReason"].string, destination: PhoneAgentDestination(agent))
+                unavailableReason: available ? nil : agent["unavailableReason"].string, destination: PhoneAgentDestination(agent),
+                pinnedAt: agent["pinnedAt"].string,
+                lastMessage: PhoneAgentLastMessage.parse(agentChats[id]["lastMessage"]),
+                revision: Int(agent["revision"].integer ?? 0))
         } + general
     }
     /**

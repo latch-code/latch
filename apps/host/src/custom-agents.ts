@@ -285,6 +285,7 @@ const patchSchema = z.strictObject({
   wakeOn: wakeOnInput.nullable().optional(),
   keepAwakeForSchedules: z.boolean().optional(),
   generalFacts: z.boolean().optional(),
+  pinned: z.boolean().optional(),
   reach: reachPatch.nullable().optional(),
   requestId,
   baseRevision: revision,
@@ -425,6 +426,7 @@ const agentSchema = config.extend({
   wakeOn: storedWakeOn.optional(),
   keepAwakeForSchedules: z.literal(true).optional(),
   generalFactsOff: z.literal(true).optional(),
+  pinnedAt: stamp.optional(),
   reach: storedReach.optional(),
   revision,
   createdAt: stamp,
@@ -1340,10 +1342,13 @@ export class CustomAgents {
         wakeOn: nextWake,
         keepAwakeForSchedules: wake,
         generalFacts: knows,
+        pinned: nextPinned,
         reach: nextReach,
         ...rest
       } = parsed
       Object.assign(found, stripUndefined(rest), { revision: found.revision + 1, updatedAt: this.at() })
+      if (nextPinned === true && !found.pinnedAt) found.pinnedAt = this.at()
+      else if (nextPinned === false) delete found.pinnedAt
       if (nextReach === null) delete found.reach
       else if (nextReach) {
         // A form can take people off the list. Only the owner's own decision on a held request puts one on.

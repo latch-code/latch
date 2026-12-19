@@ -11,6 +11,7 @@ import {
   type AgentRoomAttention,
   type AgentRoomDetail,
   type AgentRoomFileRef,
+  type AgentRoomLastMessage,
   type AgentRoomLetterKind,
   type AgentRoomMember,
   type AgentRoomMembership,
@@ -139,6 +140,7 @@ const roomFileSchema = z.strictObject({
   revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   createdAt: z.string().regex(ISO_RE),
   updatedAt: z.string().regex(ISO_RE),
+  pinnedAt: z.string().regex(ISO_RE).optional(),
   archived: z.literal(true).optional(),
 })
 
@@ -485,6 +487,41 @@ export function unseenRoomFailures(record: AgentRoomRecord, tasks?: readonly Tas
   return out
 }
 
+const IM_PREVIEW_CHARS = 80
+
+/** Collapses a message into a safe, single-line IM preview (<= 80 chars, markdown stripped, known secrets redacted). */
+export function summarizeImPreview(raw: string): string {
+  const cleaned = redactKnownSecrets(raw)
+    .replace(/```[\s\S]*?```/gu, ' [代码] ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, (_, alt: string) => (alt.trim() ? `[图片: ${alt.trim()}]` : '[图片]'))
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, '$1')
+    .replace(/[`*_~#>]+/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim()
+  if (!cleaned) return ''
+  return cleaned.length > IM_PREVIEW_CHARS ? `${cleaned.slice(0, IM_PREVIEW_CHARS - 1).trimEnd()}…` : cleaned
+}
+
+/** O(1) tail scan for the latest non-empty message preview in a room (scans at most the last 6 entries). */
+function projectRoomLastMessage(messages: readonly AgentRoomRecord['messages'][number][]): AgentRoomLastMessage | undefined {
+  const floor = Math.max(0, messages.length - 6)
+  for (let i = messages.length - 1; i >= floor; i--) {
+    const msg = messages[i]!
+    const preview = summarizeImPreview(msg.text)
+    if (!preview) continue
+    return {
+      id: msg.id,
+      at: msg.at,
+      authorKind: msg.author.kind,
+      ...(msg.author.kind === 'agent'
+        ? { authorAgentId: msg.author.agentId, ...(msg.author.agentName ? { authorName: msg.author.agentName } : {}) }
+        : {}),
+      preview,
+    }
+  }
+  return undefined
+}
+
 export function projectRoomSummary(record: AgentRoomRecord, live?: RoomLiveProjection): AgentRoomSummary {
   const fallbackFailures = !live?.attention && record.pausedReason !== 'relay-limit' ? unseenRoomFailures(record) : []
   const attention: AgentRoomAttention | undefined =
@@ -501,6 +538,7 @@ export function projectRoomSummary(record: AgentRoomRecord, live?: RoomLiveProje
         : undefined)
   const speakers = live?.activeSpeakers?.length ? live.activeSpeakers : undefined
   const remoteHosts = live?.remoteHosts?.length ? live.remoteHosts : undefined
+  const lastMessage = projectRoomLastMessage(record.messages)
   return {
     id: record.id,
     title: record.title,
@@ -516,6 +554,8 @@ export function projectRoomSummary(record: AgentRoomRecord, live?: RoomLiveProje
     ...(speakers ? { activeSpeakers: speakers } : {}),
     ...(attention ? { attention } : {}),
     messageCount: record.messages.length,
+    ...(lastMessage ? { lastMessage } : {}),
+    ...(record.pinnedAt ? { pinnedAt: record.pinnedAt } : {}),
     revision: record.revision,
     ...(live?.liveRevision ? { liveRevision: live.liveRevision } : {}),
     createdAt: record.createdAt,
