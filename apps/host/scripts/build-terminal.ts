@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { promisify } from 'node:util'
 import { latchCodeRoot } from '../src/paths.ts'
+import { swiftTarget } from './native-target.ts'
 
 const run = promisify(execFile)
 
@@ -20,6 +21,7 @@ export async function buildTerminalHelper(codeRoot = latchCodeRoot()): Promise<s
       '/usr/bin/xcrun',
       [
         'swiftc',
+        ...swiftTarget(),
         '-swift-version',
         '6',
         '-O',

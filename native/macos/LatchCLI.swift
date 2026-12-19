@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-private let installMessage = "Latch 需要与应用架构一致的 Node.js 24.22.1 或更新的安全版本。请从 https://nodejs.org/ 安装，或更新 Homebrew、fnm、nvm 中的 Node 后重试；Latch 不会下载或安装 Node。\n"
+private let installMessage = "Latch 自带的 Node.js 无法使用，本机也没有与应用架构一致的 Node.js 24.22.1 或更新的安全版本。请重新安装 Latch；从源码打包的应用请从 https://nodejs.org/ 安装，或更新 Homebrew、fnm、nvm 中的 Node 后重试。\n"
 
 private func acceptedVersion(_ text: String) -> Bool {
     let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".")
@@ -33,12 +33,28 @@ private func trustedFile(_ path: String, root: String) -> String? {
         cursor = (cursor as NSString).deletingLastPathComponent
     }
     // A project script or version-manager shim is never probed as Node.
-    guard let file = FileHandle(forReadingAtPath: real) else { return nil }
+    return machO(real) ? real : nil
+}
+
+private func machO(_ path: String) -> Bool {
+    guard let file = FileHandle(forReadingAtPath: path) else { return false }
     defer { try? file.close() }
-    guard let bytes = try? file.read(upToCount: 4), bytes.count == 4 else { return nil }
+    guard let bytes = try? file.read(upToCount: 4), bytes.count == 4 else { return false }
     let magic = Array(bytes)
-    guard [[0xcf, 0xfa, 0xed, 0xfe], [0xfe, 0xed, 0xfa, 0xcf], [0xca, 0xfe, 0xba, 0xbe], [0xca, 0xfe, 0xba, 0xbf]].contains(magic.map(Int.init)) else { return nil }
-    return real
+    return [[0xcf, 0xfa, 0xed, 0xfe], [0xfe, 0xed, 0xfa, 0xcf], [0xca, 0xfe, 0xba, 0xbe], [0xca, 0xfe, 0xba, 0xbf]].contains(magic.map(Int.init))
+}
+
+/// The Node shipped beside this launcher (`Contents/Resources/bin/node`). It is part of the application, like the
+/// script it runs, so the ancestor rule of `trustedFile` does not apply: `/Applications` is group-writable. The file
+/// itself must still be a regular Mach-O (not a link) that only this user or root can write.
+private func bundledNode() -> String? {
+    guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath() else { return nil }
+    let path = executable.deletingLastPathComponent().appendingPathComponent("node").path
+    var info = stat()
+    guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+          info.st_uid == getuid() || info.st_uid == 0, info.st_mode & 0o022 == 0,
+          FileManager.default.isExecutableFile(atPath: path), machO(path) else { return nil }
+    return path
 }
 
 private func candidates(home: String) -> [(String, String)] {
@@ -113,10 +129,15 @@ private struct LatchCLI {
         guard let home = homeDirectory() else { FileHandle.standardError.write(Data(installMessage.utf8)); exit(1) }
         let env = environment(home: home)
         var selected: (String, String)?
-        for (path, root) in candidates(home: home) {
-            if let real = trustedFile(path, root: root), let version = version(of: real, env: env) {
-                selected = (real, version)
-                break
+        // The application's own Node first, so a release runs the same on every Mac; a package built without one
+        // falls back to an installed Node.
+        if let bundled = bundledNode(), let version = version(of: bundled, env: env) { selected = (bundled, version) }
+        if selected == nil {
+            for (path, root) in candidates(home: home) {
+                if let real = trustedFile(path, root: root), let version = version(of: real, env: env) {
+                    selected = (real, version)
+                    break
+                }
             }
         }
         guard let (node, version) = selected else { FileHandle.standardError.write(Data(installMessage.utf8)); exit(1) }

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { latchCodeRoot } from '../src/paths.ts'
+import { swiftTarget } from './native-target.ts'
 
 const execute = promisify(execFile)
 export async function buildNetworkHelper(codeRoot = latchCodeRoot()): Promise<string | undefined> {
@@ -18,6 +19,7 @@ export async function buildNetworkHelper(codeRoot = latchCodeRoot()): Promise<st
       '/usr/bin/xcrun',
       [
         'swiftc',
+        ...swiftTarget(),
         '-swift-version',
         '6',
         '-O',

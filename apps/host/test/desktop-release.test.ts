@@ -1,10 +1,20 @@
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { copyFile, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, expect, it } from 'vitest'
-import { BONJOUR_SERVICES, LOCAL_NETWORK_USAGE, releaseSigning, signingOrder, writeInfoPlist } from '../scripts/desktop-release.ts'
+import { BUNDLED_NODE, ensureBundledNode } from '../scripts/bundled-node.ts'
+import {
+  BONJOUR_SERVICES,
+  LOCAL_NETWORK_USAGE,
+  releaseSigning,
+  signingOrder,
+  writeArtifacts,
+  writeInfoPlist,
+} from '../scripts/desktop-release.ts'
+import { MACOS_MINIMUM, swiftTarget } from '../scripts/native-target.ts'
 
 const run = promisify(execFile)
 const cleanup: string[] = []
@@ -99,3 +109,75 @@ it('signs every Mach-O piece inside out and skips links and other files', async 
     'Contents/Frameworks/Latch Helper.app',
   ])
 })
+
+it('refuses a Node.js archive whose SHA-256 is not the pinned one and leaves nothing in the cache', async () => {
+  const cacheDir = await mkdtemp(join(tmpdir(), 'latch-node-cache-'))
+  cleanup.push(cacheDir)
+  let asked = ''
+  await expect(
+    ensureBundledNode({
+      cacheDir,
+      arch: 'arm64',
+      fetchArchive: async url => {
+        asked = url
+        return new TextEncoder().encode('not the release archive')
+      },
+    }),
+  ).rejects.toThrow(/SHA-256.*不符/u)
+  expect(asked).toBe(`https://nodejs.org/dist/v${BUNDLED_NODE.version}/${BUNDLED_NODE.assets.arm64.file}`)
+  expect(await readdir(cacheDir)).toEqual([])
+  await expect(ensureBundledNode({ cacheDir, arch: 'riscv64' })).rejects.toThrow(/riscv64/u)
+})
+
+it('builds for this architecture at the minimum macOS', () => {
+  expect(swiftTarget('arm64')).toEqual(['-target', `arm64-apple-macos${MACOS_MINIMUM}`])
+  expect(swiftTarget('x64')).toEqual(['-target', `x86_64-apple-macos${MACOS_MINIMUM}`])
+  expect(() => swiftTarget('ia32')).toThrow()
+})
+
+it.skipIf(process.platform !== 'darwin')(
+  'writes a disk image with the app, the Applications link and the not-notarized note, an archive and their checksums',
+  async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'latch-artifacts-'))
+    cleanup.push(folder)
+    const app = join(folder, 'Latch.app')
+    await mkdir(join(app, 'Contents/MacOS'), { recursive: true })
+    await writeFile(
+      join(app, 'Contents/Info.plist'),
+      '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Latch</string><key>CFBundleIdentifier</key><string>dev.latch.test</string></dict></plist>\n',
+    )
+    await copyFile('/usr/bin/true', join(app, 'Contents/MacOS/Latch'))
+    await run('/usr/bin/codesign', ['--force', '--sign', '-', app], { env: {} })
+    const directory = join(folder, 'artifacts')
+    const files = await writeArtifacts(app, directory, { notarized: false, version: '1.2.3', arch: 'arm64' })
+    expect(files.map(file => basename(file))).toEqual(['Latch-arm64.dmg', 'Latch-arm64.zip', 'SHA256SUMS'])
+    const sums = await readFile(join(directory, 'SHA256SUMS'), 'utf8')
+    for (const name of ['Latch-arm64.dmg', 'Latch-arm64.zip'])
+      expect(sums).toContain(
+        `${createHash('sha256')
+          .update(await readFile(join(directory, name)))
+          .digest('hex')}  ${name}\n`,
+      )
+    const mount = join(folder, 'mount')
+    await mkdir(mount)
+    await run('/usr/bin/hdiutil', [
+      'attach',
+      join(directory, 'Latch-arm64.dmg'),
+      '-readonly',
+      '-nobrowse',
+      '-noautoopen',
+      '-mountpoint',
+      mount,
+    ])
+    try {
+      expect((await readdir(mount)).filter(name => !name.startsWith('.')).toSorted()).toEqual(
+        ['Applications', 'Latch.app', '首次打开请先读我 Read me first.txt'].toSorted(),
+      )
+      expect(await readlink(join(mount, 'Applications'))).toBe('/Applications')
+    } finally {
+      await run('/usr/bin/hdiutil', ['detach', mount])
+    }
+    await expect(writeArtifacts(app, directory, { notarized: false, version: '1.2.3' })).rejects.toThrow(/已存在/u)
+  },
+  120_000,
+)

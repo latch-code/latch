@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process'
-import { open, readdir, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { access, mkdir, mkdtemp, open, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, relative, sep } from 'node:path'
+import { basename, join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -143,4 +145,86 @@ export async function notarize(app: string, signing: ReleaseSigning, temporary: 
   })
   await run('/usr/bin/xcrun', ['stapler', 'staple', app], { env: ownerEnv(), timeout: 300_000, maxBuffer: 1024 * 1024 })
   await run('/usr/bin/xcrun', ['stapler', 'validate', app], { env: ownerEnv(), timeout: 120_000, maxBuffer: 1024 * 1024 })
+}
+
+/** What a package that Apple has not notarized tells the person who opens its disk image. */
+const UNNOTARIZED_NOTE = `Latch 测试版（未经 Apple 公证）
+
+这个版本没有 Apple Developer ID 签名，也没有经过 Apple 公证。macOS 第一次打开时会拦住它：
+
+1. 把 Latch 拖到「应用程序」，然后打开一次，在提示里点「完成」。
+2. 打开「系统设置 › 隐私与安全性」，在底部找到 Latch，点「仍要打开」。
+
+请只从 https://latch.codes 或 https://github.com/latch-code/latch/releases 下载，并核对发布页上的 SHA-256。
+这个版本不能自动安装更新；新版本需要重新下载并替换。更新后系统可能再次询问钥匙串授权。
+
+Latch preview (not notarized by Apple)
+
+This build has no Apple Developer ID signature and is not notarized, so macOS blocks its first launch:
+
+1. Drag Latch to Applications, open it once and click Done.
+2. Open System Settings > Privacy & Security, find Latch at the bottom and click Open Anyway.
+
+Download only from https://latch.codes or https://github.com/latch-code/latch/releases and compare the SHA-256 on the
+release page. This build cannot install updates by itself; download the new version and replace the old one.
+`
+
+async function sha256(path: string): Promise<string> {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer)
+  return hash.digest('hex')
+}
+
+/**
+ * The files a release publishes, in a new directory: `Latch-<arch>.dmg` for a first install (the app, a link to
+ * /Applications and, when Apple has not notarized it, a note saying so and how to open it), `Latch-<arch>.zip` for the
+ * updater, and `SHA256SUMS`. Names carry no version so `releases/latest/download/<name>` stays one address. Only
+ * system tools; the image is mounted read-only afterwards and the app inside must still verify.
+ */
+export async function writeArtifacts(
+  app: string,
+  directory: string,
+  options: { notarized: boolean; version: string; arch?: string },
+): Promise<string[]> {
+  const arch = options.arch ?? process.arch
+  if (
+    await access(directory).then(
+      () => true,
+      () => false,
+    )
+  )
+    throw new Error('安装包目录已存在；请使用新的 --artifacts <目录> 路径')
+  await mkdir(directory, { recursive: true })
+  const zip = join(directory, `Latch-${arch}.zip`),
+    dmg = join(directory, `Latch-${arch}.dmg`)
+  const tools = { env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: tmpdir() }, timeout: 900_000, maxBuffer: 4 * 1024 * 1024 }
+  // ditto keeps the symbolic links inside frameworks, extended attributes and the stapled ticket; zip(1) does not.
+  await run('/usr/bin/ditto', ['-c', '-k', '--keepParent', app, zip], tools)
+  const staging = await mkdtemp(join(directory, '.dmg-'))
+  try {
+    await run('/usr/bin/ditto', [app, join(staging, 'Latch.app')], tools)
+    await symlink('/Applications', join(staging, 'Applications'))
+    if (!options.notarized) await writeFile(join(staging, '首次打开请先读我 Read me first.txt'), UNNOTARIZED_NOTE)
+    await run(
+      '/usr/bin/hdiutil',
+      ['create', '-volname', `Latch ${options.version}`, '-srcfolder', staging, '-fs', 'APFS', '-format', 'ULFO', '-ov', dmg],
+      tools,
+    )
+  } finally {
+    await rm(staging, { recursive: true, force: true })
+  }
+  const mount = await mkdtemp(join(tmpdir(), 'latch-dmg-'))
+  try {
+    await run('/usr/bin/hdiutil', ['attach', dmg, '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', mount], tools)
+    try {
+      await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', join(mount, 'Latch.app')], { ...tools, env: {} })
+    } finally {
+      await run('/usr/bin/hdiutil', ['detach', mount], tools)
+    }
+  } finally {
+    await rm(mount, { recursive: true, force: true })
+  }
+  const sums = join(directory, 'SHA256SUMS')
+  await writeFile(sums, `${await sha256(dmg)}  ${basename(dmg)}\n${await sha256(zip)}  ${basename(zip)}\n`)
+  return [dmg, zip, sums]
 }

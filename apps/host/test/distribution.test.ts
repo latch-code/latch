@@ -44,8 +44,11 @@ describe.runIf(process.platform === 'darwin' && packageApp !== undefined)('appli
     expect((await cli(['--help', '--data-dir', data])).stdout).toContain('用法：latch <命令>')
     expect((await cli(['--version', '--data-dir', data])).stdout).toMatch(/^Latch \d+\.\d+\.\d+/u)
     expect((await cli(['--runtime-check'])).stdout).toMatch(/^Node.js /u)
+    // The application's own Node, whatever this Mac has installed.
+    const bundledNode = await realpath(join(resources, 'bin/node'))
+    expect(await realpath(JSON.parse((await cli(['--runtime-path'])).stdout).path)).toBe(bundledNode)
     const out = join(temporary, 'latch-cloudflare.json')
-    await expect(cli(['relay', 'setup', 'cloudflare', '--region', 'ne', '--out', out, '--data-dir', data])).rejects.toMatchObject({
+    await expect(cli(['relay', 'setup', 'cloudflare', '--name', 'latch-test', '--out', out, '--data-dir', data])).rejects.toMatchObject({
       code: 1,
       stderr: expect.stringContaining('安装版不带 Workers 部署包'),
     })
@@ -88,6 +91,7 @@ describe.runIf(process.platform === 'darwin' && packageApp !== undefined)('appli
     const status = JSON.parse((await cli(['status', '--json', '--data-dir', data])).stdout)
     expect(status).toMatchObject({ status: 'running', dataDir: data, needsRestart: false })
     const record = JSON.parse(await readFile(join(data, 'desktop-launch.json'), 'utf8'))
+    expect(await realpath(record.launch.node)).toBe(bundledNode)
     expect(record.launch).toMatchObject({ script: await realpath(join(resources, 'app/dist/start.js')), nodeArgs: [] })
     expect((await run('/bin/ps', ['-p', String(status.pid), '-o', 'command='])).stdout).toContain('--disable-sigusr1')
     expect((await cli(['device', 'list', '--json', '--data-dir', data])).stdout.trim()).toBe('[]')

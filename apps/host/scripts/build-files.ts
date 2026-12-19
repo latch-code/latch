@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { promisify } from 'node:util'
 import { latchCodeRoot } from '../src/paths.ts'
+import { swiftTarget } from './native-target.ts'
 
 const run = promisify(execFile)
 const VERIFICATION_TIMEOUT = 30_000
@@ -49,7 +50,17 @@ export async function buildFilesHelper(codeRoot = latchCodeRoot()): Promise<stri
   try {
     await run(
       '/usr/bin/xcrun',
-      ['swiftc', '-swift-version', '6', '-O', '-parse-as-library', '-o', temporary, join(codeRoot, 'native', 'macos', 'LatchFiles.swift')],
+      [
+        'swiftc',
+        ...swiftTarget(),
+        '-swift-version',
+        '6',
+        '-O',
+        '-parse-as-library',
+        '-o',
+        temporary,
+        join(codeRoot, 'native', 'macos', 'LatchFiles.swift'),
+      ],
       { timeout: 120_000, maxBuffer: 1024 * 1024, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: tmpdir() } },
     )
     await run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'dev.latch.files', temporary], {
