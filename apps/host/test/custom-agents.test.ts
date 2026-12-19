@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, test, vi } from 'vitest'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
-import { AGENT_BRACKETS, AGENT_HUES, GENERAL_AGENT_ID, type CustomAgentCreate } from '@latch-code/protocol'
+import { AGENT_HUES, DEFAULT_MATRIX_ICONS, GENERAL_AGENT_ID, type CustomAgentCreate } from '@latch-code/protocol'
 import { writeLegacyAgents, type LegacyAgentsFile } from '@latch-code/testkit'
 import type { AuditLog } from '../src/audit.ts'
 import {
@@ -53,7 +53,7 @@ test('keeps agents and memories private on disk and audits ids and hashes only',
   const { dataDir, audit, store, open: reopen } = await fixture()
   const created = (await store.create(definition(), actor)).value
   expect(created.id).toMatch(/^agt_/u)
-  expect(created.avatar).toEqual({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' })
+  expect(created.avatar).toEqual({ kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'ink', icon: 'cat', tone: 'spark' })
   const memory = (await store.createMemory(created.id, { requestId: randomUUID(), content: 'SECRET MEMORY' }, actor)).value
   expect((await stat(join(dataDir, 'agents'))).mode & 0o777).toBe(0o700)
   expect((await stat(join(dataDir, 'agents/custom.json'))).mode & 0o777).toBe(0o600)
@@ -286,7 +286,14 @@ test('a new Agent takes the face chosen while creating it, and the Host assigns 
   const { store } = await fixture()
   const face = { kind: 'face' as const, bracket: 'angle' as const, eyes: 'oval' as const, hue: 'moss' as const }
   expect((await store.create({ ...definition(), avatar: face }, actor)).value.avatar).toEqual(face)
-  expect((await store.create(definition(), actor)).value.avatar).toEqual({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' })
+  expect((await store.create(definition(), actor)).value.avatar).toEqual({
+    kind: 'matrix',
+    bracket: 'round',
+    eyes: 'dot',
+    hue: 'ink',
+    icon: 'cat',
+    tone: 'spark',
+  })
   expect(() => store.create({ ...definition(), avatar: { ...face, hue: 'red' } } as never, actor)).toThrow()
 })
 
@@ -648,23 +655,31 @@ test('a version 1 file with an unknown glyph, or a version 2 file with an unknow
   }
 })
 
-test('a new agent gets a bracket and hue no other agent has, with dot eyes', async () => {
+test('a new agent gets a dot-matrix icon and hue no other agent has', async () => {
   const { store } = await fixture()
   const made = []
   for (let index = 0; index < 5; index++) made.push((await store.create(definition(), actor)).value.avatar)
-  expect(made.map(avatar => avatar.eyes)).toEqual(['dot', 'dot', 'dot', 'dot', 'dot'])
-  expect(made.map(avatar => avatar.bracket)).toEqual(['round', 'curly', 'square', 'angle', 'round'])
+  expect(made.map(avatar => (avatar.kind === 'matrix' ? avatar.icon : null))).toEqual(['cat', 'shiba', 'fox', 'owl', 'orca'])
   expect(made.map(avatar => avatar.hue)).toEqual(['ink', 'slate', 'pine', 'plum', 'wisteria'])
   // A pair freed by a change is offered again before any later one.
   const first = store.list()[0]!
   await store.patch(first.id, { requestId: randomUUID(), baseRevision: 1, avatar: { ...first.avatar, hue: 'moss' } }, actor)
-  expect((await store.create(definition(), actor)).value.avatar).toEqual({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' })
+  expect((await store.create(definition(), actor)).value.avatar).toEqual({
+    kind: 'matrix',
+    bracket: 'round',
+    eyes: 'dot',
+    hue: 'ink',
+    icon: 'cat',
+    tone: 'spark',
+  })
   // All pairs taken: it still answers, cycling.
-  const all = AGENT_BRACKETS.flatMap(bracket =>
-    AGENT_HUES.map(hue => ({ avatar: { kind: 'face' as const, bracket, eyes: 'dot' as const, hue } })),
+  const all = DEFAULT_MATRIX_ICONS.flatMap(icon =>
+    AGENT_HUES.map(hue => ({
+      avatar: { kind: 'matrix' as const, bracket: 'round' as const, eyes: 'dot' as const, hue, icon, tone: 'spark' as const },
+    })),
   )
-  expect(new Set(all.map(item => `${item.avatar.bracket}:${item.avatar.hue}`)).size).toBe(AGENT_BRACKETS.length * AGENT_HUES.length)
-  expect(avatarFor(all)).toEqual({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' })
+  expect(new Set(all.map(item => `${item.avatar.icon}:${item.avatar.hue}`)).size).toBe(DEFAULT_MATRIX_ICONS.length * AGENT_HUES.length)
+  expect(avatarFor(all)).toEqual({ kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'ink', icon: 'cat', tone: 'spark' })
 })
 
 test('the avatar changes through the audited patch: strict, answered by its receipt on a retry, audited by hashes only', async () => {

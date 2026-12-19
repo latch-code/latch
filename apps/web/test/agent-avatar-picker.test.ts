@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentAvatar as Avatar, CustomAgentSummary } from '@latch-code/protocol'
 import * as apiModule from '../src/core/api.ts'
-import { AvatarPicker } from '../src/agents/AvatarPicker.tsx'
+import { AvatarPicker, DraftAvatarPicker } from '../src/agents/AvatarPicker.tsx'
 import type { AgentWrites } from '../src/agents/useAgentWrites.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -332,5 +332,56 @@ describe('AvatarPicker zero-flicker optimistic updates and coalesced saves', () 
     })
     expect(onReload).toHaveBeenCalledTimes(1)
     expect(pickerGrid().getAttribute('data-picker-hue')).toBe('coral')
+  })
+
+  it('omits classic bracket faces from both pickers and upgrades legacy face records to matrix on edit', async () => {
+    vi.useFakeTimers()
+    const patches: Array<Record<string, unknown>> = []
+    vi.spyOn(apiModule, 'api').mockImplementation((_path, init) => {
+      if (init?.method === 'PATCH') {
+        patches.push(init.body as Record<string, unknown>)
+        return Promise.resolve({ revision: 2 })
+      }
+      return Promise.resolve({})
+    })
+
+    const onReload = vi.fn()
+    const writes = fakeWrites()
+    const legacy: Avatar = { kind: 'face', bracket: 'curly', eyes: 'arc', hue: 'pine' }
+
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    act(() => {
+      root!.render(createElement(AvatarPicker, { agent: makeAgent(legacy, 1), state: 'idle', writes, disabled: false, onReload }))
+    })
+    act(() => {
+      host!.querySelector<HTMLButtonElement>('.agent-head-avatar')!.click()
+    })
+
+    // Only 点阵 and 图片 tabs exist; 经典小脸 is completely gone.
+    const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].map(el => el.textContent?.trim())
+    expect(tabs).toEqual(['点阵', '图片'])
+    expect(document.body.textContent).not.toContain('经典小脸')
+    expect(document.querySelector('[role="radiogroup"][aria-label="括号"]')).toBeNull()
+    expect(document.querySelector('[role="radiogroup"][aria-label="眼睛"]')).toBeNull()
+    // Picking a color on a legacy face agent upgrades it straight to dot-matrix (fallback icon `panda`).
+    clickRadio('暖陶')
+    await act(async () => {
+      vi.advanceTimersByTime(100)
+    })
+    expect(patches).toHaveLength(1)
+    expect(patches[0]).toMatchObject({
+      avatar: { kind: 'matrix', bracket: 'curly', eyes: 'arc', hue: 'coral', icon: 'panda', tone: 'spark' },
+    })
+
+    // DraftAvatarPicker (create flow) renders no tab bar at all.
+    act(() => {
+      root!.render(createElement(DraftAvatarPicker, { avatar: legacy, name: '新助手', onPick: vi.fn() }))
+    })
+    act(() => {
+      host!.querySelector<HTMLButtonElement>('.agent-head-avatar')!.click()
+    })
+    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(0)
+    expect(document.body.textContent).not.toContain('经典小脸')
   })
 })

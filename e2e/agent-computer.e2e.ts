@@ -24,7 +24,14 @@ async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, n
   await connected(page)
 }
 const still = (page: Page) =>
-  page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => undefined))))
+  page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+        .map(animation => animation.finished.catch(() => undefined)),
+    ),
+  )
 
 /** The conversation with 晨报助手 at any width, then its profile. */
 async function openProfile(page: Page, width: number) {
@@ -224,8 +231,8 @@ it('unified 设置 contains the computer and per-Agent switches, reads back chan
     await section.getByText('错过 1 次').waitFor({ state: 'detached' })
     expect((await owner.json<AgentComputer>(`custom-agents/${agent.id}/computer`)).missed).toEqual([])
 
-    // The new Agent's role and instructions are written on the single-step form; nothing is created until 创建.
-    await page.locator('button:not([inert] *):visible', { hasText: '新建 Agent' }).first().click()
+    // The new Agent's role and instructions are written on the form; nothing is created until 创建.
+    await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).first().click()
     const form = page.getByRole('form', { name: '新建 Agent' })
     expect(await form.getByRole('group', { name: '从模板开始', exact: true }).count()).toBe(0)
     await form.getByRole('textbox', { name: '名字', exact: true }).fill('会议纪要')

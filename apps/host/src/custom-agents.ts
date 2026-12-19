@@ -11,6 +11,8 @@ import {
   AGENT_MATRIX_ICONS,
   AGENT_MATRIX_TONES,
   AGENT_REACH_PEOPLE_MAX,
+  DEFAULT_MATRIX_ICONS,
+  fallbackMatrixIcon,
   builtinMode,
   LADDER_MODE,
   type BuiltinMode,
@@ -2322,21 +2324,32 @@ function assign<T extends object, K extends keyof T>(target: T, key: K, next: T[
   else if (next !== undefined) target[key] = next
 }
 /**
- * An unused bracket and hue first, with dot eyes. Stepping both together visits all 36 pairs, since 4 and 9 share no
- * factor, so the first agents differ in bracket and in hue.
+ * An unused dot-matrix icon and hue first. Stepping both together visits all 208 pairs, since 16 and 13 share no
+ * factor, so new agents start with distinct companion icons and colors while retaining bracket/eyes for compatibility.
  */
 export function avatarFor(agents: ReadonlyArray<{ avatar: AgentAvatar }>): AgentAvatar {
-  const used = new Set(agents.map(agent => `${agent.avatar.bracket}:${agent.avatar.hue}`))
-  const count = AGENT_BRACKETS.length * AGENT_HUES.length
+  const used = new Set(
+    agents.map(agent => {
+      const icon =
+        agent.avatar.kind === 'matrix'
+          ? agent.avatar.icon
+          : (agent.avatar.kind === 'image' && agent.avatar.icon) || fallbackMatrixIcon(agent.avatar)
+      return `${icon}:${agent.avatar.hue}`
+    }),
+  )
+  const count = DEFAULT_MATRIX_ICONS.length * AGENT_HUES.length
   const at = (step: number): AgentAvatar => ({
-    kind: 'face',
+    kind: 'matrix',
     bracket: AGENT_BRACKETS[step % AGENT_BRACKETS.length]!,
     eyes: 'dot',
     hue: AGENT_HUES[step % AGENT_HUES.length]!,
+    icon: DEFAULT_MATRIX_ICONS[step % DEFAULT_MATRIX_ICONS.length]!,
+    tone: 'spark',
   })
   for (let step = 0; step < count; step++) {
     const next = at(step)
-    if (!used.has(`${next.bracket}:${next.hue}`)) return next
+    const icon = next.kind === 'matrix' ? next.icon : fallbackMatrixIcon(next)
+    if (!used.has(`${icon}:${next.hue}`)) return next
   }
   return at(agents.length % count)
 }

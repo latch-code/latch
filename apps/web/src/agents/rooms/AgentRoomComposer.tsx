@@ -558,6 +558,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
               <div className="composer-controls">
                 <IconButton
                   size="sm"
+                  round
                   icon={AtSign}
                   className="agent-room-composer-tool"
                   data-active={mentionTrigger?.kind === 'agent' ? 'true' : undefined}
@@ -569,6 +570,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                 />
                 <IconButton
                   size="sm"
+                  round
                   icon={Hash}
                   className="agent-room-composer-tool"
                   data-active={mentionTrigger?.kind === 'session' ? 'true' : undefined}

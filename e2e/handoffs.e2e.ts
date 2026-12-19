@@ -43,7 +43,8 @@ async function shoot(page: Page, name: string, sizes: ReadonlyArray<readonly [nu
     // The page settles into the new layout: a session pushed over the phone list slides in first.
     await page.evaluate(async () => {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-      await Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => undefined)))
+      const finite = document.getAnimations().filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+      await Promise.all(finite.map(animation => animation.finished.catch(() => undefined)))
     })
     await noHorizontalOverflow(page)
     await page.screenshot({ path: `${OUT}/${name}-${scheme}-${width}.png` })
@@ -575,7 +576,8 @@ async function shootCard(page: Page, card: Locator, name: string) {
       await page.emulateMedia({ colorScheme: scheme })
       await page.evaluate(async () => {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-        await Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => undefined)))
+        const finite = document.getAnimations().filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+        await Promise.all(finite.map(animation => animation.finished.catch(() => undefined)))
       })
       // The card's foot, where the press and its lines are, clear of the transcript's bottom controls.
       await card.evaluate(element => {

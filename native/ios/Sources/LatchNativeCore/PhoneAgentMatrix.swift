@@ -45,6 +45,15 @@ public enum PhoneAgentMatrix {
     }
 
     public static let tones = ["spark", "tint"]
+    public static let defaultIcons = [
+        "cat", "shiba", "fox", "owl", "orca", "panda", "rabbit", "penguin",
+        "bear", "duck", "octo", "astro", "mech", "rocket", "spark", "sprout",
+    ]
+    public static func fallbackIcon(bracket: String, eyes: String) -> String {
+        let b = bracket == "curly" ? 1 : bracket == "square" ? 2 : bracket == "angle" ? 3 : 0
+        let e = eyes == "arc" ? 1 : eyes == "oval" ? 2 : eyes == "sleepy" ? 3 : 0
+        return defaultIcons[(b * 4 + e) % defaultIcons.count]
+    }
     public static let gridSize = 11
     public static let bodyHalf: Double = 1.03
     public static let shadeHalf: Double = 0.94

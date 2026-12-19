@@ -1,4 +1,4 @@
-import type { AgentFace, AutomationSchedule, DispatchPreferences } from '@latch-code/protocol'
+import type { AgentAvatar, AgentFace, AgentMatrixIcon, AutomationSchedule, DispatchPreferences } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 import { scheduleWords } from './model.ts'
 
@@ -37,6 +37,7 @@ export interface AgentTemplate {
   description: string
   instructions: string
   face: AgentFace
+  icon: AgentMatrixIcon
   capabilities: AgentTemplateCapabilities
   category: AgentTemplateCategory
   /** How far its Code dispatch goes before asking; only on a template that dispatches code, and never `defaults`. */
@@ -51,6 +52,7 @@ export interface AgentTemplate {
 interface TemplateSpec {
   id: AgentTemplateId
   face: AgentFace
+  icon: AgentMatrixIcon
   capabilities: AgentTemplateCapabilities
   category: AgentTemplateCategory
   dispatchMode?: Exclude<DispatchMode, 'defaults'>
@@ -61,6 +63,7 @@ const TEMPLATE_SPECS: readonly TemplateSpec[] = [
   {
     id: 'chief',
     face: { bracket: 'round', eyes: 'dot', hue: 'pine' },
+    icon: 'astro',
     capabilities: { canDispatchCode: true, canSearchWeb: true, canUseGitHub: true },
     category: 'code',
     dispatchMode: 'always',
@@ -68,6 +71,7 @@ const TEMPLATE_SPECS: readonly TemplateSpec[] = [
   {
     id: 'pr-review',
     face: { bracket: 'angle', eyes: 'dot', hue: 'slate' },
+    icon: 'shield',
     capabilities: { canDispatchCode: true, canUseGitHub: true },
     category: 'code',
     dispatchMode: 'smart',
@@ -75,6 +79,7 @@ const TEMPLATE_SPECS: readonly TemplateSpec[] = [
   {
     id: 'ci-watch',
     face: { bracket: 'square', eyes: 'arc', hue: 'plum' },
+    icon: 'radar',
     capabilities: { canDispatchCode: true, canUseGitHub: true },
     category: 'flow',
     dispatchMode: 'smart',
@@ -83,6 +88,7 @@ const TEMPLATE_SPECS: readonly TemplateSpec[] = [
   {
     id: 'standup',
     face: { bracket: 'curly', eyes: 'oval', hue: 'moss' },
+    icon: 'owl',
     capabilities: { canSearchWeb: true },
     category: 'info',
     schedulePlan: { kind: 'weekdays', time: '09:00' },
@@ -90,18 +96,21 @@ const TEMPLATE_SPECS: readonly TemplateSpec[] = [
   {
     id: 'research',
     face: { bracket: 'round', eyes: 'arc', hue: 'wisteria' },
+    icon: 'book',
     capabilities: { canSearchWeb: true },
     category: 'info',
   },
   {
     id: 'issue-triage',
     face: { bracket: 'square', eyes: 'dot', hue: 'sand' },
+    icon: 'bug',
     capabilities: { canSearchWeb: true, canUseGitHub: true },
     category: 'flow',
   },
   {
     id: 'release-follow',
     face: { bracket: 'angle', eyes: 'oval', hue: 'cocoa' },
+    icon: 'rocket',
     capabilities: { canDispatchCode: true, canUseGitHub: true },
     category: 'flow',
     dispatchMode: 'always',
@@ -109,6 +118,7 @@ const TEMPLATE_SPECS: readonly TemplateSpec[] = [
   {
     id: 'deps-upgrade',
     face: { bracket: 'curly', eyes: 'arc', hue: 'mist' },
+    icon: 'branch',
     capabilities: { canDispatchCode: true, canSearchWeb: true, canUseGitHub: true },
     category: 'code',
     dispatchMode: 'smart',
@@ -117,6 +127,7 @@ const TEMPLATE_SPECS: readonly TemplateSpec[] = [
   {
     id: 'oncall-handoff',
     face: { bracket: 'round', eyes: 'sleepy', hue: 'ink' },
+    icon: 'bell',
     capabilities: { canUseGitHub: true },
     category: 'info',
     schedulePlan: { kind: 'daily', time: '18:00' },
@@ -477,6 +488,7 @@ function buildTemplate(spec: TemplateSpec): AgentTemplate {
     description: copy.description,
     instructions: copy.instructions,
     face: spec.face,
+    icon: spec.icon,
     capabilities: spec.capabilities,
     category: spec.category,
     ...(spec.capabilities.canDispatchCode && spec.dispatchMode ? { dispatchMode: spec.dispatchMode } : {}),
@@ -486,6 +498,10 @@ function buildTemplate(spec: TemplateSpec): AgentTemplate {
     firstStepLabel: copy.firstStepLabel,
     firstStepPrompt: copy.firstStepPrompt,
   }
+}
+
+export function templateAvatar(template: Pick<AgentTemplate, 'face' | 'icon'>): AgentAvatar {
+  return { kind: 'matrix', ...template.face, icon: template.icon, tone: 'spark' }
 }
 
 export function agentTemplates(): AgentTemplate[] {

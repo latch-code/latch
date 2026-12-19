@@ -771,7 +771,7 @@ private struct AgentRoomComposerView: View {
                     Image(systemName: "at")
                         .font(.system(size: 16, weight: mentionHit != nil ? .semibold : .medium))
                         .foregroundStyle(mentionHit != nil ? PhoneTheme.accent : PhoneTheme.ink2)
-                        .frame(width: 32, height: 34)
+                        .frame(width: 34, height: 34)
                         .background(mentionHit != nil ? PhoneTheme.accent.opacity(0.12) : .clear, in: Circle())
                         .contentShape(Circle())
                 }
@@ -792,7 +792,7 @@ private struct AgentRoomComposerView: View {
                     Image(systemName: "number")
                         .font(.system(size: 15, weight: sessionHit != nil ? .semibold : .medium))
                         .foregroundStyle(sessionHit != nil ? PhoneTheme.accent : PhoneTheme.ink2)
-                        .frame(width: 32, height: 34)
+                        .frame(width: 34, height: 34)
                         .background(sessionHit != nil ? PhoneTheme.accent.opacity(0.12) : .clear, in: Circle())
                         .contentShape(Circle())
                 }
@@ -814,8 +814,8 @@ private struct AgentRoomComposerView: View {
                         Image(systemName: "keyboard.chevron.compact.down")
                             .font(.system(size: 16, weight: .medium))
                             .foregroundStyle(PhoneTheme.muted)
-                            .frame(width: 34, height: 36)
-                            .contentShape(Rectangle())
+                            .frame(width: 34, height: 34)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("收起键盘")
@@ -1419,15 +1419,16 @@ private struct RoomPersonBodyView: View {
                 pill.font = PhoneTheme.body.weight(.medium)
                 result.append(pill)
             case let .user(label):
+                let userInk = Color(PhoneTheme.contentPathInk)
                 var pill = AttributedString("\u{2009}@\(PhoneConversation.visible(label))\u{2009}")
-                pill.foregroundColor = PhoneTheme.accent
-                pill.backgroundColor = PhoneTheme.accent.opacity(0.14)
+                pill.foregroundColor = userInk
+                pill.backgroundColor = userInk.opacity(0.12)
                 pill.font = PhoneTheme.body.weight(.medium)
                 result.append(pill)
             case let .session(label, _):
                 var chip = AttributedString("\u{2009}# \(PhoneConversation.visible(label))\u{2009}")
-                chip.foregroundColor = PhoneTheme.accent
-                chip.backgroundColor = PhoneTheme.accent.opacity(0.12)
+                chip.foregroundColor = Color(PhoneTheme.contentPathInk)
+                chip.backgroundColor = Color(PhoneTheme.contentChipWash)
                 chip.font = PhoneTheme.body.weight(.medium)
                 result.append(chip)
             case let .link(label, url):

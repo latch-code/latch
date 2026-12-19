@@ -444,7 +444,7 @@
 }
 .agent-room-empty {
   margin: 0 auto;
-  max-width: 440px;
+  max-width: 560px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -459,9 +459,11 @@
 }
 .agent-room-empty p {
   margin: 0;
+  max-width: 420px;
   color: var(--muted);
   font-size: var(--fs-ui);
   line-height: var(--lh-ui-para);
+  text-wrap: balance;
 }
 .agent-room-empty-chips {
   display: flex;
@@ -628,19 +630,19 @@
   }
 }
 
-/* Inline @Agent and @#session highlight blocks inside messages */
+/* Inline @Agent, @User, and @#session highlight chips inside messages */
 .agent-room-mention-chip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--sp-4);
-  height: 1.5em;
-  vertical-align: -0.26em;
+  height: calc(1lh - 4px);
+  vertical-align: baseline;
   margin-inline: var(--sp-2);
-  padding: 0 var(--sp-6);
+  padding: 0 var(--sp-6) 0 var(--sp-4);
   border: 0;
   border-radius: var(--r-6);
-  font-size: inherit;
+  font-size: var(--fs-work-ui);
   line-height: inherit;
   font-weight: 500;
   white-space: nowrap;
@@ -652,49 +654,57 @@
 .agent-room-mention-chip:first-child {
   margin-inline-start: 0;
 }
+.agent-room-mention-chip > .ui-icon {
+  flex-shrink: 0;
+}
 .agent-room-mention-chip .agent-avatar:not([data-picture]) {
-  width: 1.2em;
-  height: 1.2em;
+  width: 1.15em;
+  height: 1.15em;
 }
 .agent-room-mention-chip .agent-avatar[data-picture] {
   width: 1.1em;
   height: 1.1em;
 }
 .agent-room-mention-chip[data-kind='agent'] {
-  background: color-mix(in srgb, var(--room-agent-hue) 13%, var(--surface));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--room-agent-hue) 26%, transparent);
+  background: color-mix(in srgb, var(--room-agent-hue) 12%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--room-agent-hue) 22%, transparent);
   color: color-mix(in srgb, var(--room-agent-hue) 80%, var(--ink));
 }
 /* Lift chips cleanly off the neutral user bubble by mixing against --raised. */
 .agent-room-person-bubble .agent-room-mention-chip[data-kind='agent'] {
   background: color-mix(in srgb, var(--room-agent-hue) 13%, var(--raised));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--room-agent-hue) 28%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--room-agent-hue) 24%, transparent);
 }
 .agent-room-mention-chip[data-kind='user'] {
-  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
-  color: var(--accent-ink);
+  background: color-mix(in srgb, var(--content-path-ink) 10%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--content-path-ink) 18%, transparent);
+  color: var(--content-path-ink);
 }
 .agent-room-person-bubble .agent-room-mention-chip[data-kind='user'] {
-  background: color-mix(in srgb, var(--accent) 9%, var(--raised));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+  background: color-mix(in srgb, var(--content-path-ink) 12%, var(--raised));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--content-path-ink) 22%, transparent);
 }
 .agent-room-mention-chip[data-kind='session'],
 .agent-room-mention-chip[data-kind='file'] {
   background: var(--content-chip-wash);
-  box-shadow: inset 0 0 0 1px var(--content-chip-ring);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--content-path-ink) 20%, transparent);
   color: var(--content-path-ink);
 }
 .agent-room-mention-label {
-  display: inline-flex;
-  align-items: center;
+  align-self: baseline;
+  margin-block: calc(-1 * var(--sp-2));
   line-height: inherit;
   user-select: none;
 }
 .agent-room-sys .agent-room-mention-chip {
   height: 18px;
   vertical-align: middle;
-  padding: 0 var(--sp-6);
+  padding: 0 var(--sp-6) 0 var(--sp-4);
+  font-size: inherit;
+}
+.agent-room-sys .agent-room-mention-label {
+  align-self: center;
+  margin-block: 0;
 }
 .agent-room-mention-chip[data-interactive] {
   cursor: pointer;
@@ -871,18 +881,16 @@
 .agent-room-input-wrap .prompt-chip[data-kind='member'] {
   justify-content: center;
   gap: var(--sp-4);
-  height: 1.5em;
-  vertical-align: -0.26em;
-  padding: 0 var(--sp-6);
+  padding: 0 var(--sp-6) 0 var(--sp-4);
   line-height: inherit;
-  background: color-mix(in srgb, var(--room-agent-hue) 13%, var(--work-composer));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--room-agent-hue) 26%, transparent);
+  background: color-mix(in srgb, var(--room-agent-hue) 12%, var(--work-composer));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--room-agent-hue) 22%, transparent);
   color: color-mix(in srgb, var(--room-agent-hue) 80%, var(--ink));
   font-weight: 500;
 }
 .agent-room-input-wrap .prompt-chip[data-kind='member'] .prompt-chip-icon:has(.agent-avatar:not([data-picture])) {
-  width: 1.2em;
-  height: 1.2em;
+  width: 1.15em;
+  height: 1.15em;
 }
 .agent-room-input-wrap .prompt-chip[data-kind='member'] .prompt-chip-icon:has(.agent-avatar[data-picture]) {
   width: 1.1em;
@@ -894,11 +902,6 @@
   max-height: none;
   width: 100%;
   height: 100%;
-}
-.agent-room-input-wrap .prompt-chip[data-kind='member'] .prompt-chip-label {
-  align-self: center;
-  margin-block: 0;
-  line-height: inherit;
 }
 .agent-room-input-wrap .prompt-chip[data-kind='member'] > .prompt-chip-token {
   margin-inline-start: calc(-1 * var(--sp-4));
@@ -1311,7 +1314,11 @@
   color: var(--ink);
 }
 .agent-room-side-step-text .agent-room-mention-chip {
-  height: 1.55em;
+  height: calc(1lh - 2px);
+  font-size: inherit;
+}
+.agent-room-side-step-text .agent-room-mention-label {
+  margin-block: calc(-1 * var(--sp-2)) 0;
 }
 .agent-room-side-step[data-kind='trigger'] .agent-room-side-step-text .agent-room-person-text {
   color: var(--ink-2);
@@ -1868,7 +1875,9 @@
 }
 .agent-room-composer-tool[data-active='true'] {
   color: var(--accent-ink);
-  background: var(--accent-soft);
+}
+.agent-room-composer-tool[data-active='true']::before {
+  background-color: var(--accent-soft);
 }
 .agent-room-drawer-code-icon {
   display: inline-flex;

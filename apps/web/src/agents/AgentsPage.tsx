@@ -42,7 +42,7 @@ function AgentsNav({ shell }: { shell: ShellState }) {
         snapshot={shell.snapshot}
         spaces={shellSpaces(shell)}
         links={shellSidebarLinks(shell)}
-        primary={<ShellNewAgent shell={shell} />}
+        primary={<ShellNewAgent shell={shell} compact size="sm" className="sidebar-compact-action is-primary" />}
         onSearch={shell.openSearch}
         drawer={false}
         computerAtFoot
@@ -58,18 +58,22 @@ function AgentsNav({ shell }: { shell: ShellState }) {
 }
 
 /**
- * 我的 Agent. Like 设置, it covers the session's columns without unmounting them. On wide windows the people stand at the
- * left and the work panel shows the space's 总览, 全部聊天, the creation page or a new topic with an Agent. On phones the
- * roster is the root page, and a topic, the creation page and 全部聊天 are pushed over it.
+ * 我的 Agent. On desktop (>= 1024px) AppShell keeps the single persistent sidebar in column 1 and AgentsPage renders only
+ * the work panel (staying mounted after first visit for zero-jank Code ⇄ 我的 Agent switching). On tablets it keeps the
+ * inline roster beside the work panel; on phones the roster is the root page with pushed sections over it.
  */
-export function AgentsPage({ shell }: { shell: ShellState }) {
-  const { snapshot, route, phone, connection, titleSlot } = shell
+export function AgentsPage({ shell, active = true }: { shell: ShellState; active?: boolean }) {
+  const { snapshot, route, phone, drawerMode, connection, titleSlot } = shell
+  // Preserve the last visited 我的 Agent sub-route while hidden so switching to Code and back never unmounts rooms/views.
+  const lastRouteRef = useRef(route)
+  if (active && route.entry === 'agents') lastRouteRef.current = route
+  const shownRoute = active && route.entry === 'agents' ? route : lastRouteRef.current
   // A write waits for the Host, not only for the network: reconnecting holds it as offline does.
   const unreachable = unreachableWords(connection, snapshot.hostName)
   const offline = unreachable !== undefined
-  const target = route.myAgent
+  const target = shownRoute.myAgent
   const id = target?.id
-  const { read: creationList } = useAgentList(snapshot, id === 'new')
+  const { read: creationList } = useAgentList(snapshot, active && id === 'new')
   const chat = id !== undefined && id !== 'new'
   // 导入 is the creation page's other way in: from a file instead of the two steps. It has no route of its own and closes
   // when the creation page does.
@@ -84,9 +88,9 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
     }
   }, [id])
   const creating = importing ? COPY.importAgent : COPY.newAgent
-  const topics = id === undefined && route.topics === true
-  const schedules = id === undefined && !topics && route.schedules === true
-  const roomId = id === undefined && !topics && !schedules ? route.roomId : undefined
+  const topics = id === undefined && shownRoute.topics === true
+  const schedules = id === undefined && !topics && shownRoute.schedules === true
+  const roomId = id === undefined && !topics && !schedules ? shownRoute.roomId : undefined
   const roomSummary = roomId ? snapshot.agentRooms?.find(room => room.id === roomId) : undefined
   const home = id === undefined && !topics && !schedules && roomId === undefined
   const locked = !readsAgents(snapshot)
@@ -105,13 +109,14 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
     shell.setRoute({ entry: 'agents' })
   }
   const pushed = phone && !home
-  useBackLayer(pushed && !shell.board, back)
+  useBackLayer(active && pushed && !shell.board, back)
   const escape = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Escape' || !phone || !pushed || event.defaultPrevented) return
+    if (!active || event.key !== 'Escape' || !phone || !pushed || event.defaultPrevented) return
     if (event.target instanceof Element && event.target.closest('dialog, [popover]')) return
     back()
   }
   const canCreate = shell.access.scopes.has('run') && !locked
+  const inlineNav = phone || drawerMode
   return (
     <section
       aria-label={COPY.myAgents}
@@ -119,8 +124,9 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
       data-entry="agents"
       data-view={home ? 'home' : roomId ? 'room' : topics ? 'topics' : schedules ? 'schedules' : chat ? 'chat' : 'new'}
       data-chat={chat || roomId ? '' : undefined}
-      aria-hidden={shell.board || undefined}
-      inert={shell.board || undefined}
+      hidden={!active || undefined}
+      aria-hidden={!active || shell.board || undefined}
+      inert={!active || shell.board || undefined}
       onKeyDown={escape}>
       {!locked && id !== 'new' && writes.held && writes.state?.write.key === 'agent:new' && (
         <InlineNotice
@@ -130,7 +136,8 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
           {COPY.originalRequest}
         </InlineNotice>
       )}
-      {!phone
+      {active
+        && !phone
         && titleSlot
         && id === 'new'
         && createPortal(
@@ -146,61 +153,63 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
           titleSlot,
         )}
       <div className="settings-layout" data-level={phone ? (pushed ? 'section' : 'root') : undefined}>
-        <div className="settings-nav-pane" inert={pushed || undefined}>
-          {phone ? (
-            <>
-              <header className="settings-bar">
-                {shell.canBrowseMarketplace ? (
-                  <IconButton
-                    size="lg"
-                    label={SHELL_COPY.marketplace}
-                    icon={Store}
-                    data-marketplace-nav=""
-                    onClick={shell.openMarketplace}
-                  />
-                ) : (
-                  <span />
-                )}
-                <h2>{COPY.myAgents}</h2>
-                {offline ? (
-                  <span className="agents-offline" title={unreachable}>
-                    <OfflineGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
-                    {COPY.offline}
-                  </span>
-                ) : (
-                  canCreate && (
+        {inlineNav && (
+          <div className="settings-nav-pane" inert={pushed || undefined}>
+            {phone ? (
+              <>
+                <header className="settings-bar">
+                  {shell.canBrowseMarketplace ? (
                     <IconButton
                       size="lg"
-                      label={COPY.newAgent}
-                      icon={PlusGlyph}
-                      onClick={() => {
-                        shell.openMyAgent({ id: 'new' })
-                      }}
+                      label={SHELL_COPY.marketplace}
+                      icon={Store}
+                      data-marketplace-nav=""
+                      onClick={shell.openMarketplace}
                     />
-                  )
-                )}
-              </header>
-              <div className="settings-scroll">
-                <div className="settings-content agents-root">
-                  {home && !locked ? <AgentsHome shell={shell} compact /> : <AgentsSpaceList shell={shell} page />}
-                  {!locked && hasAgentTopics(shell) && (
-                    <Button
-                      variant="ghost"
-                      className="agents-root-topics"
-                      icon={HistoryGlyph}
-                      onClick={() => {
-                        shell.openAgentTopics()
-                      }}>
-                      {COPY.allTopics}
-                    </Button>
+                  ) : (
+                    <span />
                   )}
+                  <h2>{COPY.myAgents}</h2>
+                  {offline ? (
+                    <span className="agents-offline" title={unreachable}>
+                      <OfflineGlyph size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+                      {COPY.offline}
+                    </span>
+                  ) : (
+                    canCreate && (
+                      <IconButton
+                        size="lg"
+                        label={COPY.newAgent}
+                        icon={PlusGlyph}
+                        onClick={() => {
+                          shell.openMyAgent({ id: 'new' })
+                        }}
+                      />
+                    )
+                  )}
+                </header>
+                <div className="settings-scroll">
+                  <div className="settings-content agents-root">
+                    {home && !locked ? <AgentsHome shell={shell} compact /> : <AgentsSpaceList shell={shell} page />}
+                    {!locked && hasAgentTopics(shell) && (
+                      <Button
+                        variant="ghost"
+                        className="agents-root-topics"
+                        icon={HistoryGlyph}
+                        onClick={() => {
+                          shell.openAgentTopics()
+                        }}>
+                        {COPY.allTopics}
+                      </Button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            </>
-          ) : (
-            <AgentsNav shell={shell} />
-          )}
-        </div>
+              </>
+            ) : (
+              <AgentsNav shell={shell} />
+            )}
+          </div>
+        )}
         <section
           className={chat || roomId ? 'settings-panel agent-chat-panel' : 'settings-panel'}
           aria-label={
@@ -248,6 +257,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
                       unreachable={unreachable}
                       onImported={agent => {
                         writes.clear()
+                        shell.adoptAgent(agent)
                         void shell.refresh()
                         shell.setRoute({ entry: 'agents', myAgent: { id: agent.id } })
                       }}
@@ -299,6 +309,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
                         disabled={offline || locked || pickingComputer}
                         onCreated={agent => {
                           writes.clear()
+                          shell.adoptAgent(agent)
                           void shell.refresh()
                           askDelegateFocus()
                           shell.setRoute({ entry: 'agents', myAgent: { id: agent.id } })

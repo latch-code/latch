@@ -18,7 +18,7 @@ import { AgentsHome, agentsHomeData } from '../src/agents/AgentsHome.tsx'
 import { hasAgentTopics } from '../src/agents/AgentTopics.tsx'
 import { addressee, agentsOverview, defaultAddressee, rosterRows, rosterTopics, topicState, waitingTopic } from '../src/agents/roster.ts'
 import { TopicFrame } from '../src/agents/TopicFrame.tsx'
-import { shellOverview } from '../src/shell/SpaceNav.tsx'
+import { shellOverview, shellSidebarLinks } from '../src/shell/SpaceNav.tsx'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 14, 9, minute)).toISOString()
@@ -470,10 +470,29 @@ describe('总览 in the navigation', () => {
     inTopic?.open()
     expect(shellOverview(shell('agents', { entry: 'agents' }))?.active).toBe(true)
     expect(shellOverview(shell('agents', { entry: 'agents', topics: true }))?.active).toBe(false)
+    expect(shellOverview(shell('agents', { entry: 'agents', schedules: true }))?.active).toBe(false)
+    expect(shellOverview(shell('agents', { entry: 'agents', roomId: 'room-1' }))?.active).toBe(false)
+    expect(shellOverview({ ...shell('agents', { entry: 'agents' }), marketplace: true })?.active).toBe(false)
     expect(shellOverview(shell('agents', { entry: 'agents', myAgent: { id: 'new' } }))?.active).toBe(false)
     expect(shellOverview(shell('code', { entry: 'sessions', start: true }))).toBeUndefined()
     expect(shellOverview(shell('agents', { entry: 'sessions' }, false))).toBeUndefined()
     expect(calls).toEqual(['agents'])
+  })
+
+  it('scopes 定时任务 strictly to 我的 Agent so Code never jumps across spaces', () => {
+    const openAgentSchedules = () => {}
+    const base = {
+      catalog: { features: { automations: true } },
+      openAgentSchedules,
+    }
+    const inCode = shellSidebarLinks({ ...shell('code', { entry: 'sessions' }), ...base } as never)
+    expect(inCode.overview).toBeUndefined()
+    expect(inCode.onSchedules).toBeUndefined()
+
+    const inAgents = shellSidebarLinks({ ...shell('agents', { entry: 'agents', schedules: true }), ...base } as never)
+    expect(inAgents.overview?.active).toBe(false)
+    expect(inAgents.onSchedules).toBe(openAgentSchedules)
+    expect(inAgents.schedulesActive).toBe(true)
   })
 })
 

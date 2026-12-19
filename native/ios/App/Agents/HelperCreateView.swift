@@ -3,22 +3,37 @@ import SwiftUI
 
 /** Creation is a draft until the one Create button allocates its request. A held request never takes today's defaults. */
 struct HelperCreateSheet: View {
+    private enum Step: Int, CaseIterable {
+        case basic = 1
+        case config = 2
+    }
+
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
     let created: (String) -> Void
     @State private var draft = PhoneHelperDraft(harnessId: "")
-    @State private var choosing = true
+    @State private var step: Step = .basic
+    @State private var harnessQuery = ""
     @State private var write: NativePendingWrite?
     @State private var outcome: PhoneAgentWrite?
     @State private var completedId: String?
     @State private var saving = false
     @State private var active = true
-    @State private var words = false
-    @State private var more = false
     private var catalog: NativeJSON { model.snapshot["catalog"] }
     private var candidates: (ready: [PhoneHelperCandidate], waiting: [PhoneHelperCandidate]) { PhoneHelperCreate.candidates(catalog) }
     private var selected: PhoneHelperCandidate? { (candidates.ready + candidates.waiting).first { $0.id == draft.harnessId } }
+    private var filteredReady: [PhoneHelperCandidate] {
+        let query = harnessQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else { return candidates.ready }
+        return candidates.ready.filter { candidate in
+            let line = candidate.card["line"].string ?? ""
+            return candidate.name.lowercased().contains(query)
+                || candidate.id.lowercased().contains(query)
+                || line.lowercased().contains(query)
+        }
+    }
     private var locked: Bool { saving || write != nil }
+    private var canAdvance: Bool { !draft.harnessId.isEmpty && !candidates.ready.isEmpty }
     private var canCreate: Bool {
         active && completedId == nil && model.canRun && model.agentAccess == .ready && !model.busy && !saving
             && model.pending.allSatisfy { $0.requestId == write?.requestId }
@@ -28,18 +43,22 @@ struct HelperCreateSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    field("名字") { LocalTextEditor(text: $draft.name, placeholder: "给它一个名字", maximumLines: 1) }.disabled(locked)
-                    if draft.name.utf16.count > 80 { limit("名字最多 80 字") }
-                    field("职责") { LocalTextEditor(text: $draft.description, placeholder: "一句话，例如：查资料，写成一页摘要", maximumLines: 3) }.disabled(locked)
-                    if draft.description.utf16.count > 200 { limit("职责最多 200 字") }
-                    if choosing { candidateList } else { identity }
+                VStack(alignment: .leading, spacing: 20) {
+                    stepperBar
+                    if step == .basic {
+                        basicStep
+                    } else {
+                        configStep
+                    }
                     if completedId != nil {
                         HStack {
                             Label("已创建 · 列表暂未更新", systemImage: "checkmark").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                             Spacer()
                             Button("刷新并打开") { openCreated() }.buttonStyle(PhoneActionStyle(.secondary)).disabled(saving || !model.connected)
                         }
+                        .padding(12)
+                        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line))
                     }
                     if let outcome {
                         WriteNotice(state: outcome, held: write, settled: {
@@ -47,103 +66,395 @@ struct HelperCreateSheet: View {
                             active = false; write = nil; self.outcome = nil; dismiss()
                         })
                     }
-                }.padding(20).frame(maxWidth: 560).frame(maxWidth: .infinity)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 28)
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity)
             }
             .background(PhoneTheme.canvas)
             .navigationTitle("新建 Agent")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(saving) }
-                if !choosing {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(write == nil ? "创建" : "重试同一请求") { save() }.fontWeight(.semibold).disabled(!canCreate)
-                    }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(write == nil ? (step == .basic ? "直接创建" : "创建") : "重试同一请求") { save() }
+                        .fontWeight(.semibold)
+                        .disabled(!canCreate)
                 }
             }
         }
         .interactiveDismissDisabled(saving)
-        .onAppear { active = true; restore() }
+        .onAppear {
+            active = true
+            restore()
+            preselectFirst()
+        }
         .onDisappear { active = false }
+        .onChange(of: candidates.ready.map(\.id)) { _, _ in
+            preselectFirst()
+        }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
-            active = false; draft = PhoneHelperDraft(harnessId: ""); write = nil; outcome = nil; completedId = nil; dismiss()
+            active = false; draft = PhoneHelperDraft(harnessId: ""); step = .basic; harnessQuery = ""; write = nil; outcome = nil; completedId = nil; dismiss()
         }
         .onChange(of: model.agentAccess) { _, access in if access != .ready { dismiss() } }
     }
-    private var candidateList: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("选择执行方").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
-            VStack(spacing: 0) {
-                ForEach(Array(candidates.ready.enumerated()), id: \.element.id) { index, candidate in
-                    if index > 0 { Divider().padding(.leading, 68) }
-                    Button { choose(candidate.id) } label: {
-                        PhoneNavigationLabel { candidateRow(candidate) }.padding(.trailing, 14)
-                    }.buttonStyle(.plain)
-                }
-            }.background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 18))
-            if candidates.ready.isEmpty { Text("还没有可用的帮手").font(PhoneTheme.body).foregroundStyle(PhoneTheme.muted) }
-            if !candidates.waiting.isEmpty {
-                DisclosureGroup("没准备好 · \(candidates.waiting.count)") {
-                    ForEach(candidates.waiting) { candidate in candidateRow(candidate) }
-                }.font(PhoneTheme.caption).tint(PhoneTheme.muted)
-            }
+
+    private var stepperBar: some View {
+        HStack(spacing: 8) {
+            stepTab(.basic, number: "1", title: "基础信息", enabled: !locked)
+            stepTab(.config, number: "2", title: "能力与配置", enabled: !locked && canAdvance)
         }
+        .padding(4)
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line))
     }
-    private func candidateRow(_ candidate: PhoneHelperCandidate) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            AgentFace(avatar: .parse(PhoneHelperCreate.firstFace(candidate.card, agents: model.snapshot["customAgents"].array)), size: 40)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text(PhoneConversation.visible(candidate.name)).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
-                    EngineTile(mark: candidate.mark, size: 14)
-                    Spacer(minLength: 0)
-                }
-                if let line = candidate.reason ?? candidate.card["line"].string, !line.isEmpty {
-                    Text(PhoneConversation.visible(line)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).fixedSize(horizontal: false, vertical: true)
-                }
-                if candidate.reason == nil {
-                    Text(candidate.abilities.map { HelperWords.abilities[$0] ?? $0 }.joined(separator: " · "))
-                        .font(.system(size: 12)).foregroundStyle(PhoneTheme.muted).fixedSize(horizontal: false, vertical: true)
-                    if candidate.unasked { Text("不先问你").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
-                }
+
+    private func stepTab(_ target: Step, number: String, title: String, enabled: Bool) -> some View {
+        let activeStep = step == target
+        return Button {
+            guard enabled else { return }
+            step = target
+        } label: {
+            HStack(spacing: 6) {
+                Text(number)
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(activeStep ? PhoneTheme.canvas : PhoneTheme.muted)
+                    .frame(width: 18, height: 18)
+                    .background(activeStep ? PhoneTheme.ink : PhoneTheme.bubble, in: Circle())
+                Text(title)
+                    .font(.subheadline.weight(activeStep ? .semibold : .medium))
+                    .foregroundStyle(activeStep ? PhoneTheme.ink : PhoneTheme.muted)
+                    .lineLimit(1)
             }
-        }.padding(14).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .padding(.horizontal, 10)
+            .background(activeStep ? PhoneTheme.raised : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(activeStep ? PhoneTheme.line : Color.clear, lineWidth: 0.75)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .accessibilityAddTraits(activeStep ? .isSelected : [])
     }
-    private var identity: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            HStack(spacing: 12) {
+
+    private var basicStep: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top, spacing: 12) {
                 HelperAvatarPicker(avatar: $draft.avatar) {
-                    AgentFace(avatar: .parse(draft.avatar), size: 52)
+                    ZStack(alignment: .bottomTrailing) {
+                        AgentFace(avatar: .parse(draft.avatar), size: 54)
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(PhoneTheme.ink2)
+                            .frame(width: 20, height: 20)
+                            .background(PhoneTheme.raised, in: Circle())
+                            .overlay(Circle().stroke(PhoneTheme.lineStrong, lineWidth: 0.75))
+                            .offset(x: 3, y: 3)
+                    }
+                    .padding(.top, 20)
                 }
                 .disabled(locked)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(PhoneConversation.visible(selected?.name ?? draft.harnessId)).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
-                    Button("换一个") { choosing = true }.buttonStyle(PhoneActionStyle(.quiet)).disabled(locked)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    field("名字") { LocalTextEditor(text: $draft.name, placeholder: "给它一个名字", maximumLines: 1) }
+                    if draft.name.utf16.count > 80 { limit("名字最多 80 字") }
                 }
-                Spacer()
-                HelperAvatarPicker(avatar: $draft.avatar).disabled(locked)
             }
-            DisclosureGroup("多说几句", isExpanded: $words) {
-                field("指令") { LocalTextEditor(text: $draft.instructions, placeholder: "怎么做，哪些事需要留意", maximumLines: 10) }.padding(.top, 10)
+            .disabled(locked)
+
+            VStack(alignment: .leading, spacing: 6) {
+                field("职责") { LocalTextEditor(text: $draft.description, placeholder: "一句话，例如：查资料，写成一页摘要", maximumLines: 3) }
+                if draft.description.utf16.count > 200 { limit("职责最多 200 字") }
+            }
+            .disabled(locked)
+
+            harnessSection
+
+            VStack(alignment: .leading, spacing: 6) {
+                field("指令（可选）") { LocalTextEditor(text: $draft.instructions, placeholder: "补充它的工作习惯、输出格式或边界要求", maximumLines: 5) }
                 if draft.instructions.utf16.count > 32_000 { limit("指令最多 32000 字") }
-            }.font(PhoneTheme.row).tint(PhoneTheme.muted)
-            DisclosureGroup("更多", isExpanded: $more) {
-                HelperDefaultFields(draft: $draft, catalog: catalog).padding(.top, 12)
-            }.font(PhoneTheme.row).tint(PhoneTheme.muted)
+            }
+            .disabled(locked)
+
+            if let reason = selected?.reason { limit(PhoneConversation.visible(reason)) }
+
+            HStack(spacing: 10) {
+                Button {
+                    step = .config
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("下一步 · 能力与配置")
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PhoneActionStyle(.secondary))
+                .disabled(locked || !canAdvance)
+
+                Button(write == nil ? "直接创建" : "重试") { save() }
+                    .buttonStyle(PhoneActionStyle(.primary))
+                    .disabled(!canCreate)
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private var harnessSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("用哪个 Harness 运行")
+                    .font(PhoneTheme.row.weight(.semibold))
+                    .foregroundStyle(PhoneTheme.ink)
+                Spacer(minLength: 4)
+                Text("建好后不可更换")
+                    .font(PhoneTheme.caption)
+                    .foregroundStyle(PhoneTheme.muted)
+            }
+
+            if candidates.ready.count > 6 {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.footnote)
+                        .foregroundStyle(PhoneTheme.muted)
+                    TextField("筛选 Harness…", text: $harnessQuery)
+                        .font(PhoneTheme.body)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if !harnessQuery.isEmpty {
+                        Button {
+                            harnessQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(PhoneTheme.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("清除筛选")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(PhoneTheme.line))
+                .disabled(locked)
+            }
+
+            if candidates.ready.isEmpty {
+                Text("还没有可用的帮手")
+                    .font(PhoneTheme.body)
+                    .foregroundStyle(PhoneTheme.muted)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else if filteredReady.isEmpty {
+                Text("没有匹配的 Harness")
+                    .font(PhoneTheme.caption)
+                    .foregroundStyle(PhoneTheme.muted)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else {
+                let bounded = filteredReady.count > 4
+                let list = LazyVStack(spacing: 8) {
+                    ForEach(filteredReady) { candidate in
+                        let isSelected = draft.harnessId == candidate.id
+                        Button {
+                            choose(candidate.id)
+                        } label: {
+                            candidateRow(candidate, selected: isSelected)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(locked)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+                .padding(8)
+
+                Group {
+                    if bounded {
+                        ScrollView { list }
+                            .frame(maxHeight: 284)
+                    } else {
+                        list
+                    }
+                }
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(PhoneTheme.line))
+            }
+
+            if !candidates.waiting.isEmpty {
+                DisclosureGroup("没准备好 · \(candidates.waiting.count)") {
+                    VStack(spacing: 8) {
+                        ForEach(candidates.waiting) { candidate in
+                            candidateRow(candidate, selected: false)
+                        }
+                    }
+                    .padding(.top, 8)
+                }
+                .font(PhoneTheme.caption)
+                .tint(PhoneTheme.muted)
+            }
+        }
+    }
+
+    private func candidateRow(_ candidate: PhoneHelperCandidate, selected: Bool) -> some View {
+        let detailLine = candidate.reason ?? candidate.card["line"].string
+        let hasLine = !(detailLine?.isEmpty ?? true)
+        let hasAbilities = candidate.reason == nil && !candidate.abilities.isEmpty
+        return HStack(alignment: (hasLine || hasAbilities) ? .top : .center, spacing: 10) {
+            EngineTile(mark: candidate.mark, size: 22)
+                .frame(width: 34, height: 34)
+                .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(selected ? PhoneTheme.lineStrong : PhoneTheme.line, lineWidth: 0.75)
+                )
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text(PhoneConversation.visible(candidate.name))
+                        .font(PhoneTheme.row.weight(selected ? .semibold : .medium))
+                        .foregroundStyle(PhoneTheme.ink)
+                        .lineLimit(1)
+                    if candidate.unasked {
+                        Text("不先问你")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(PhoneTheme.amber)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(PhoneTheme.amber.opacity(0.12), in: Capsule())
+                    }
+                    Spacer(minLength: 4)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(PhoneTheme.ink)
+                            .accessibilityHidden(true)
+                    }
+                }
+                if let line = detailLine, !line.isEmpty {
+                    Text(PhoneConversation.visible(line))
+                        .font(PhoneTheme.caption)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if hasAbilities {
+                    Text(candidate.abilities.map { HelperWords.abilities[$0] ?? $0 }.joined(separator: " · "))
+                        .font(.caption2)
+                        .foregroundStyle(PhoneTheme.faint)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(selected ? PhoneTheme.raised : PhoneTheme.canvas.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(selected ? PhoneTheme.ink : PhoneTheme.line, lineWidth: selected ? 1.25 : 0.75)
+        )
+        .contentShape(Rectangle())
+    }
+
+    private var configStep: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                HelperAvatarPicker(avatar: $draft.avatar) {
+                    AgentFace(avatar: .parse(draft.avatar), size: 44)
+                }
+                .disabled(locked)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    let trimmedName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Text(trimmedName.isEmpty ? "未命名 Agent" : PhoneConversation.visible(trimmedName))
+                        .font(PhoneTheme.row.weight(.semibold))
+                        .foregroundStyle(trimmedName.isEmpty ? PhoneTheme.muted : PhoneTheme.ink)
+                        .lineLimit(1)
+                    if let selected {
+                        HStack(spacing: 5) {
+                            EngineTile(mark: selected.mark, size: 13)
+                            Text(PhoneConversation.visible(selected.name))
+                                .font(PhoneTheme.caption)
+                                .foregroundStyle(PhoneTheme.muted)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                Spacer(minLength: 8)
+                Button("修改基础信息") { step = .basic }
+                    .buttonStyle(PhoneActionStyle(.quiet))
+                    .disabled(locked)
+            }
+            .padding(12)
+            .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(PhoneTheme.line))
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("运行与权限")
+                    .font(PhoneTheme.row.weight(.semibold))
+                    .foregroundStyle(PhoneTheme.ink)
+                HelperDefaultFields(draft: $draft, catalog: catalog)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(PhoneTheme.line))
+            }
+            .disabled(locked)
+
             if PhoneStart.harness(catalog, draft.harnessId)["level"].string == "L3" { HelperBoundaryNote() }
             if let reason = selected?.reason { limit(PhoneConversation.visible(reason)) }
-        }.disabled(locked)
+
+            HStack(spacing: 10) {
+                Button {
+                    step = .basic
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left").font(.caption.weight(.semibold))
+                        Text("上一步")
+                    }
+                }
+                .buttonStyle(PhoneActionStyle(.secondary))
+                .disabled(locked)
+
+                Button {
+                    save()
+                } label: {
+                    Text(write == nil ? "创建 Agent" : "重试同一请求")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PhoneActionStyle(.primary))
+                .disabled(!canCreate)
+            }
+            .padding(.top, 2)
+        }
     }
+
     private func limit(_ text: String) -> some View { Text(text).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
     private func field<Value: View>(_ title: String, @ViewBuilder value: () -> Value) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(title).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-            value().padding(12).background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12)).accessibilityLabel(title)
+            value()
+                .padding(12)
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line))
+                .accessibilityLabel(title)
         }
+    }
+    private func preselectFirst() {
+        guard write == nil, draft.harnessId.isEmpty, let first = candidates.ready.first else { return }
+        choose(first.id)
     }
     private func choose(_ id: String) {
         do {
             draft = try PhoneHelperCreate.choose(catalog, harnessId: id, agents: model.snapshot["customAgents"].array, previous: draft)
-            choosing = false; outcome = nil
+            outcome = nil
         } catch { outcome = .refused("这个帮手现在不能用。") }
     }
     private func restore() {
@@ -154,7 +465,7 @@ struct HelperCreateSheet: View {
         restored.model = fields["model"] == .null ? nil : fields["model"]
         restored.engineOptions = fields["engineOptions"].object.compactMapValues(\.string)
         restored.defaultProjectId = fields["defaultProjectId"].string
-        draft = restored; write = held; choosing = false; outcome = .unknown
+        draft = restored; write = held; step = .config; outcome = .unknown
     }
     private func save() {
         guard canCreate else { return }
@@ -166,12 +477,20 @@ struct HelperCreateSheet: View {
         Task {
             let result = await model.writeAgent(write)
             guard active, current == model.generation, model.privateSnapshot.accepts(content) else { return }
-            saving = false; outcome = result
             if result == .done, let receipt = model.createdHelper, receipt.requestId == write.requestId {
+                if !model.snapshot["customAgents"].array.contains(where: { $0["id"].string == receipt.id }) {
+                    _ = await model.refresh()
+                    guard active, current == model.generation, model.privateSnapshot.accepts(content) else { return }
+                }
+                saving = false
+                outcome = result
                 if model.snapshot["customAgents"].array.contains(where: { $0["id"].string == receipt.id }) { created(receipt.id) }
                 else { completedId = receipt.id }
+            } else {
+                saving = false
+                outcome = result
+                if result != .unknown { self.write = nil }
             }
-            else if result != .unknown { self.write = nil }
         }
     }
     private func openCreated() {
@@ -219,7 +538,7 @@ extension HelperAvatarPicker where Label == AnyView {
     }
 }
 
-/** Full native avatar picker sheet: 32 dot-matrix icons (4 categories, spark/tint tones), classic bracket faces, and 13 colors. */
+/** Full native avatar picker sheet: 32 dot-matrix icons (4 categories, spark/tint tones) and 13 colors. */
 struct HelperAvatarPickerSheet: View {
     enum Mode {
         case live(Binding<NativeJSON>)
@@ -230,37 +549,28 @@ struct HelperAvatarPickerSheet: View {
     let mode: Mode
     @Environment(\.dismiss) private var dismiss
     @State private var current: PhoneAgentAvatar
-    @State private var tab: Tab
     @State private var category: PhoneAgentMatrix.Category? = nil
     @State private var saving = false
     @State private var failure: String?
-
-    enum Tab: String, CaseIterable {
-        case matrix = "点阵"
-        case classic = "经典小脸"
-    }
 
     private static let hueNames: [String: String] = [
         "ink": "墨", "slate": "石板", "pine": "松", "plum": "梅", "wisteria": "藤",
         "cocoa": "可可", "sand": "沙", "moss": "苔", "mist": "雾",
         "cobalt": "钴蓝", "teal": "青瓷", "rose": "雾玫", "coral": "暖陶",
     ]
-    private static let bracketNames: [(String, String)] = [
-        ("round", "圆括号"), ("curly", "花括号"), ("square", "方括号"), ("angle", "尖括号"),
-    ]
-    private static let eyeNames: [(String, String)] = [
-        ("dot", "圆点"), ("arc", "弯弯"), ("oval", "椭圆"), ("sleepy", "困困"),
-    ]
 
     init(initial: NativeJSON, mode: Mode) {
         self.initial = initial
         self.mode = mode
         let parsed = PhoneAgentAvatar.parse(initial)
-        let resolved = parsed == .unknown
-            ? PhoneAgentAvatar(bracket: "round", eyes: "dot", hue: "ink", kind: "matrix", icon: "cat", tone: "spark")
-            : parsed
+        let resolved: PhoneAgentAvatar
+        if parsed == .unknown {
+            resolved = PhoneAgentAvatar(bracket: "round", eyes: "dot", hue: "ink", kind: "matrix", icon: "cat", tone: "spark")
+        } else {
+            let icon = parsed.icon ?? PhoneAgentMatrix.fallbackIcon(bracket: parsed.bracket, eyes: parsed.eyes)
+            resolved = PhoneAgentAvatar(bracket: parsed.bracket, eyes: parsed.eyes, hue: parsed.hue, kind: "matrix", icon: icon, tone: parsed.tone)
+        }
         _current = State(initialValue: resolved)
-        _tab = State(initialValue: resolved.kind == "matrix" ? .matrix : .classic)
     }
 
     private var filteredIcons: [PhoneAgentMatrix.Spec] {
@@ -268,13 +578,14 @@ struct HelperAvatarPickerSheet: View {
         return PhoneAgentMatrix.all.filter { $0.category == category }
     }
 
+    private var activeIconId: String {
+        current.icon ?? PhoneAgentMatrix.fallbackIcon(bracket: current.bracket, eyes: current.eyes)
+    }
+
     private var heroTitle: String {
         let hueLabel = Self.hueNames[current.hue] ?? current.hue
-        if current.kind == "matrix", let icon = current.icon, let spec = PhoneAgentMatrix.spec(for: icon) {
-            return "\(spec.title) · \(hueLabel)"
-        }
-        let bName = Self.bracketNames.first(where: { $0.0 == current.bracket })?.1 ?? current.bracket
-        return "\(bName) · \(hueLabel)"
+        let title = PhoneAgentMatrix.spec(for: activeIconId)?.title ?? activeIconId
+        return "\(title) · \(hueLabel)"
     }
 
     private var isSaveMode: Bool {
@@ -287,30 +598,7 @@ struct HelperAvatarPickerSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     heroPreview
-                    Picker("头像风格", selection: $tab) {
-                        ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: tab) { _, next in
-                        if next == .matrix && current.kind != "matrix" {
-                            update(PhoneAgentAvatar(
-                                bracket: current.bracket, eyes: current.eyes, hue: current.hue,
-                                kind: "matrix", icon: current.icon ?? "cat", tone: current.tone
-                            ))
-                        } else if next == .classic && current.kind != "face" {
-                            update(PhoneAgentAvatar(
-                                bracket: current.bracket, eyes: current.eyes, hue: current.hue,
-                                kind: "face", icon: nil, tone: current.tone
-                            ))
-                        }
-                    }
-
-                    if tab == .matrix {
-                        matrixSection
-                    } else {
-                        classicSection
-                    }
-
+                    matrixSection
                     colorSection
 
                     if let failure {
@@ -446,55 +734,6 @@ struct HelperAvatarPickerSheet: View {
         .buttonStyle(.plain)
     }
 
-    private var classicSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("括号").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                HStack(spacing: 10) {
-                    ForEach(Self.bracketNames, id: \.0) { key, name in
-                        let selected = current.kind == "face" && current.bracket == key
-                        let preview = PhoneAgentAvatar(bracket: key, eyes: current.eyes, hue: current.hue, kind: "face")
-                        Button {
-                            haptic()
-                            update(preview)
-                        } label: {
-                            AgentFace(avatar: preview, size: 40)
-                                .padding(3)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .stroke(selected ? PhoneTheme.ink : Color.clear, lineWidth: 2)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(name)
-                    }
-                }
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                Text("眼睛").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                HStack(spacing: 10) {
-                    ForEach(Self.eyeNames, id: \.0) { key, name in
-                        let selected = current.kind == "face" && current.eyes == key
-                        let preview = PhoneAgentAvatar(bracket: current.bracket, eyes: key, hue: current.hue, kind: "face")
-                        Button {
-                            haptic()
-                            update(preview)
-                        } label: {
-                            AgentFace(avatar: preview, size: 40)
-                                .padding(3)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .stroke(selected ? PhoneTheme.ink : Color.clear, lineWidth: 2)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(name)
-                    }
-                }
-            }
-        }
-    }
-
     private var colorSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("颜色").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
@@ -506,7 +745,7 @@ struct HelperAvatarPickerSheet: View {
                         haptic()
                         update(PhoneAgentAvatar(
                             bracket: current.bracket, eyes: current.eyes, hue: hue,
-                            kind: current.kind, icon: current.icon, tone: current.tone
+                            kind: "matrix", icon: activeIconId, tone: current.tone
                         ))
                     } label: {
                         Circle()
@@ -535,18 +774,12 @@ struct HelperAvatarPickerSheet: View {
     private func shuffle() {
         haptic()
         let nextHue = PhoneAgentAvatar.hues.randomElement() ?? current.hue
-        if tab == .matrix {
-            let pool = filteredIcons.isEmpty ? PhoneAgentMatrix.all : filteredIcons
-            let nextIcon = pool.randomElement()?.id ?? "cat"
-            update(PhoneAgentAvatar(
-                bracket: current.bracket, eyes: current.eyes, hue: nextHue,
-                kind: "matrix", icon: nextIcon, tone: current.tone
-            ))
-        } else {
-            let nextBracket = PhoneAgentAvatar.brackets.randomElement() ?? current.bracket
-            let nextEyes = PhoneAgentAvatar.eyeKinds.randomElement() ?? current.eyes
-            update(PhoneAgentAvatar(bracket: nextBracket, eyes: nextEyes, hue: nextHue, kind: "face"))
-        }
+        let pool = filteredIcons.isEmpty ? PhoneAgentMatrix.all : filteredIcons
+        let nextIcon = pool.randomElement()?.id ?? "cat"
+        update(PhoneAgentAvatar(
+            bracket: current.bracket, eyes: current.eyes, hue: nextHue,
+            kind: "matrix", icon: nextIcon, tone: current.tone
+        ))
     }
 
     private func commitSave() {

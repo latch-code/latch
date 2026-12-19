@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { AppSnapshot, TaskDetail, TaskSummary } from '@latch-code/protocol'
+import type { AppSnapshot, CustomAgent, TaskDetail, TaskSummary } from '@latch-code/protocol'
 import { emptyHistoryFacts } from '@latch-code/protocol'
 import { api, ApiError } from '../src/core/api.ts'
 import { loadOlderHistory, useHistoryLoad } from '../src/core/sessionHistory.ts'
@@ -454,6 +454,127 @@ it.each(['unchanged', 'updated', 'switched'] as const)('holds a stale history cu
     expect(harness.selectedId).toBe(outcome === 'switched' ? 'next' : 'open')
   } finally {
     finishListing(snapshot())
+    await act(async () => root.unmount())
+  }
+})
+
+const agentBaseSnapshot = (): AppSnapshot => ({
+  ...snapshot(),
+  customAgents: [],
+  agentChats: {},
+  catalog: {
+    harnesses: [],
+    providers: [],
+    workspaces: [],
+    defaults: { harnessId: 'standard', mode: 'agent', workspaceId: 'default' },
+    features: { singleAgentChat: true },
+  },
+})
+
+it('adoptAgent immediately exposes a created Agent, preserves it across older in-flight listings, and defers to fresher Host listings', async () => {
+  const root = createRoot(document.createElement('div'))
+  const created: CustomAgent = {
+    id: 'agt_created',
+    name: '刚创建的助手',
+    description: '测试',
+    instructions: '',
+    harnessId: 'standard',
+    mode: 'agent',
+    skills: [],
+    avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'pine' },
+    revision: 1,
+    createdAt: time,
+    updatedAt: time,
+  }
+  const pendingListings: Array<(value: AppSnapshot) => void> = []
+  let listingCount = 0
+  vi.mocked(api).mockImplementation(async path => {
+    if (path === 'snapshot') {
+      listingCount++
+      if (listingCount === 1) return agentBaseSnapshot()
+      return await new Promise<AppSnapshot>(resolve => pendingListings.push(resolve))
+    }
+    return detail('open')
+  })
+  vi.mocked(connectEventStream).mockImplementation(() => ({
+    open: true,
+    close() {},
+    reconnect() {},
+    repair: () => false,
+    suspend() {},
+    deferReconnect() {},
+  }))
+  let harness!: ReturnType<typeof useHarness>
+  function App() {
+    harness = useHarness(true)
+    return null
+  }
+  try {
+    await act(async () => root.render(createElement(App)))
+    expect(harness.snapshot?.customAgents).toEqual([])
+
+    // Start an older background listing before the Agent creation returns.
+    let staleRefresh!: Promise<void>
+    await act(async () => {
+      staleRefresh = harness.refresh()
+    })
+    expect(pendingListings).toHaveLength(1)
+
+    // Creation succeeds via HTTP 201 and adopts the Agent before the stale listing resolves.
+    await act(async () => {
+      harness.adoptAgent(created)
+      void harness.refresh()
+    })
+    expect(harness.snapshot?.customAgents?.map(a => a.id)).toEqual(['agt_created'])
+    expect(harness.snapshot?.agentChats?.agt_created).toEqual({ state: 'empty' })
+
+    // Stale in-flight listing resolves WITHOUT the new Agent: adopted Agent stays visible (no 「找不到这个 Agent」 flash).
+    await act(async () => {
+      pendingListings.shift()!({ ...agentBaseSnapshot(), revision: 2 })
+      await Promise.resolve()
+    })
+    expect(harness.snapshot?.customAgents?.map(a => a.id)).toEqual(['agt_created'])
+    expect(pendingListings).toHaveLength(1)
+
+    // Fresh listing started AFTER adoptAgent resolves with Host's authoritative summary.
+    await act(async () => {
+      pendingListings.shift()!({
+        ...agentBaseSnapshot(),
+        revision: 3,
+        customAgents: [
+          {
+            id: 'agt_created',
+            name: '刚创建的助手',
+            description: '测试',
+            harnessId: 'standard',
+            mode: 'agent',
+            avatar: created.avatar,
+            revision: 1,
+            skillCount: 0,
+            memoryCount: 2,
+            sessionCount: 0,
+            available: true,
+            canAutomate: true,
+          },
+        ],
+        agentChats: { agt_created: { state: 'empty' } },
+      })
+      await staleRefresh
+    })
+    expect(harness.snapshot?.customAgents?.[0]?.memoryCount).toBe(2)
+
+    // A later authoritative listing where the Agent was deleted elsewhere removes it cleanly.
+    let deleteRefresh!: Promise<void>
+    await act(async () => {
+      deleteRefresh = harness.refresh()
+    })
+    await act(async () => {
+      pendingListings.shift()!({ ...agentBaseSnapshot(), revision: 4, customAgents: [] })
+      await deleteRefresh
+    })
+    expect(harness.snapshot?.customAgents).toEqual([])
+  } finally {
+    while (pendingListings.length) pendingListings.shift()!(agentBaseSnapshot())
     await act(async () => root.unmount())
   }
 })

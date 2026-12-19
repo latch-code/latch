@@ -24,7 +24,14 @@ async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, n
 const place = (page: Page, name: 'Code' | '我的 Agent') => page.getByRole('radio', { name, exact: true }).first()
 /** Every animation on the page has finished, so a screenshot shows where things end up. */
 const still = (page: Page) =>
-  page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => undefined))))
+  page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+        .map(animation => animation.finished.catch(() => undefined)),
+    ),
+  )
 const proposalRow = (page: Page, text: string) => page.getByRole('group', { name: '记忆提议' }).filter({ hasText: text })
 const latestTurn = (page: Page) => page.locator('.transcript .turn').last()
 const opacity = (row: Locator) => row.evaluate(element => getComputedStyle(element).opacity)

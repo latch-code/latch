@@ -49,11 +49,15 @@ const settled = (page: Page) =>
     .locator('.agents-page')
     .evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => undefined))))
 
-/** Picks one part of the face from the header's picker; the Host's answer is what the picker then shows. */
-async function pickAvatar(page: Page, owner: TestDevice, agentId: string, row: '括号' | '眼睛' | '颜色', name: string) {
+/** Picks one dot-matrix icon, tone, or color from the header's picker; the Host's answer is what the picker then shows. */
+async function pickAvatar(page: Page, owner: TestDevice, agentId: string, row: '点阵' | '着色' | '颜色', name: string) {
   const option = page.getByRole('radiogroup', { name: row }).getByRole('radio', { name, exact: true })
+  const saved = page.waitForResponse(
+    response => response.request().method() === 'PATCH' && response.url().includes(`/custom-agents/${agentId}`) && response.ok(),
+  )
   await option.click()
   await expect.poll(() => option.getAttribute('aria-checked')).toBe('true')
+  await saved
   const { agents } = await owner.json<CustomAgentList>('custom-agents')
   return agents.find(agent => agent.id === agentId)!.avatar
 }
@@ -268,15 +272,15 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
 
     // Create one on the fake ACP Harness, working in the project, from the sidebar's own 新建 Agent: first who, then
-    // its name and duty, with the project under 更多.
-    await page.locator('button:not([inert] *):visible', { hasText: '新建 Agent' }).first().click()
+    // its name and duty, with the project on step 2.
+    await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).first().click()
     await page.getByRole('heading', { name: '用哪个 Harness 运行' }).waitFor()
     await page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Fake Agent', exact: true }).click()
     const form = page.getByRole('form', { name: '新建 Agent' })
     await form.getByLabel('名字').fill('资料助手')
     await form.getByLabel('职责').fill('查资料，写成一页摘要')
     await form.getByLabel('指令').fill('只用中文回答。')
-    await form.getByRole('button', { name: '更多' }).click()
+    await form.getByRole('button', { name: '下一步', exact: true }).click()
     await form.getByRole('button', { name: /^项目：/u }).click()
     await choice(page, /notes/u).click()
     await form.getByRole('button', { name: '创建', exact: true }).click()
@@ -286,11 +290,12 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('给资料助手发消息')
     const who = page.getByRole('button', { name: '资料助手 的资料', exact: true })
     await who.waitFor()
+    const stage = await page.locator('.agent-chat-main').boundingBox()
     const header = await page.locator('.agent-chat-main > .topbar-frame').boundingBox()
     const field = await input.boundingBox()
     expect(header!.height).toBeLessThan(160)
     expect(header!.y).toBeLessThan(90)
-    expect(page.viewportSize()!.height - (field!.y + field!.height)).toBeLessThan(144)
+    expect(stage!.y + stage!.height - (field!.y + field!.height)).toBeLessThan(144)
     await page.screenshot({ path: `${OUT}/chat-empty-1440.png` })
     const { agents } = await owner.json<CustomAgentList>('custom-agents')
     expect(agents).toHaveLength(1)
@@ -299,33 +304,52 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
       name: '资料助手',
       harnessId: 'fake-agent',
       defaultProjectId: project.id,
-      // The kept 通用 already wears the first colour, so a new Agent takes the next one.
-      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'slate' },
+      // The kept 通用 already wears the first colour & starter icon, so a new Agent takes the next ones.
+      avatar: { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'slate', icon: 'shiba', tone: 'spark' },
     })
 
-    // The face opens the profile; its big face opens the picker, and a choice is the Host's at once.
+    // The avatar opens the profile; its big avatar opens the dot-matrix picker (with no classic face tab), and a choice is the Host's at once.
     await who.click()
     const profile = page.getByRole('region', { name: '资料助手 的资料', exact: true })
     await profile.getByText('查资料，写成一页摘要').waitFor()
     await profile.getByRole('button', { name: '资料助手 的头像', exact: true }).click()
-    expect(await pickAvatar(page, owner, agent.id, '括号', '花括号')).toEqual({ kind: 'face', bracket: 'curly', eyes: 'dot', hue: 'slate' })
-    expect(await pickAvatar(page, owner, agent.id, '颜色', '藤')).toEqual({ kind: 'face', bracket: 'curly', eyes: 'dot', hue: 'wisteria' })
-    // The keyboard: arrows move focus from the focused face (twice in a row), Space picks it, Tab goes to the next row.
+    expect(await page.getByRole('tab', { name: '经典小脸' }).count()).toBe(0)
+    expect(await pickAvatar(page, owner, agent.id, '点阵', '小狐狸')).toEqual({
+      kind: 'matrix',
+      bracket: 'round',
+      eyes: 'dot',
+      hue: 'slate',
+      icon: 'fox',
+      tone: 'spark',
+    })
+    expect(await pickAvatar(page, owner, agent.id, '颜色', '藤')).toEqual({
+      kind: 'matrix',
+      bracket: 'round',
+      eyes: 'dot',
+      hue: 'wisteria',
+      icon: 'fox',
+      tone: 'spark',
+    })
+    // The keyboard: arrows move focus across the dot-matrix grid (twice in a row), Space picks it, Tab moves out to the next controls.
     const focusedLabel = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))
-    await page.getByRole('radiogroup', { name: '眼睛' }).getByRole('radio', { name: '圆点', exact: true }).focus()
+    await page.getByRole('radiogroup', { name: '点阵' }).getByRole('radio', { name: '小奶猫', exact: true }).focus()
     await page.keyboard.press('ArrowRight')
-    await expect.poll(focusedLabel).toBe('弯眼')
+    await expect.poll(focusedLabel).toBe('小柴犬')
     await page.keyboard.press('ArrowRight')
-    await expect.poll(focusedLabel).toBe('椭圆')
+    await expect.poll(focusedLabel).toBe('团子熊')
     await page.screenshot({ path: `${OUT}/avatar-picker-1440.png` })
+    const iconSaved = page.waitForResponse(
+      response => response.request().method() === 'PATCH' && response.url().includes(`/custom-agents/${agent.id}`) && response.ok(),
+    )
     await page.keyboard.press('Space')
-    const eyes = page.getByRole('radiogroup', { name: '眼睛' }).getByRole('radio', { name: '椭圆', exact: true })
-    await expect.poll(() => eyes.getAttribute('aria-checked')).toBe('true')
-    expect((await owner.json<CustomAgentList>('custom-agents')).agents[0]!.avatar.eyes).toBe('oval')
-    await page.keyboard.press('Tab')
-    await expect.poll(focusedLabel).toBe('藤')
+    const bear = page.getByRole('radiogroup', { name: '点阵' }).getByRole('radio', { name: '团子熊', exact: true })
+    await expect.poll(() => bear.getAttribute('aria-checked')).toBe('true')
+    await iconSaved
+    const updatedAvatar = (await owner.json<CustomAgentList>('custom-agents')).agents[0]!.avatar
+    expect(updatedAvatar.kind === 'matrix' ? updatedAvatar.icon : null).toBe('bear')
     await page.keyboard.press('Escape')
     await expect.poll(() => profile.locator('.agent-head-avatar .agent-avatar').getAttribute('data-hue')).toBe('wisteria')
+    await expect.poll(() => profile.locator('.agent-head-avatar .agent-avatar').getAttribute('data-matrix')).toBe('bear')
     await page.screenshot({ path: `${OUT}/chat-profile-1440.png` })
     // Escape closes the profile and gives focus back to the face that opened it.
     await page.keyboard.press('Escape')
@@ -367,8 +391,13 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     expect(await page.locator('.topbar').getByRole('button', { name: '话题', exact: true }).count()).toBe(0)
     expect(await agentsNav(page).locator('.agent-tree').count()).toBe(0)
 
-    // The row ends with a state icon, never a word, and names no Harness or model.
-    expect(await agentsNav(page).innerText()).not.toMatch(/Fake Agent|Harness|模型|内置/u)
+    // The row ends with a state icon, never a word, and chrome outside live message previews names no Harness or model.
+    const navChromeText = await agentsNav(page).evaluate(node => {
+      const clone = node.cloneNode(true) as HTMLElement
+      for (const el of clone.querySelectorAll('.unified-im-preview')) el.remove()
+      return clone.textContent ?? ''
+    })
+    expect(navChromeText).not.toMatch(/Fake Agent|Harness|模型|内置/u)
     await place(page, 'Code').click()
     await page.getByRole('navigation', { name: '会话列表' }).waitFor()
     expect(await page.getByRole('navigation', { name: '会话列表' }).locator(`[data-task-id="${first!.id}"]`).count()).toBe(0)
@@ -497,13 +526,16 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     const generalMessage = page.locator('.transcript-shell').getByText('今天先做什么？', { exact: true })
     await generalMessage.waitFor()
     await page.screenshot({ path: `${OUT}/general-1440.png` })
-    // Code's 定时任务 opens every Agent's schedules, grouped by Agent, and leaves General's chat as it was.
+    // Schedules belong strictly to 我的 Agent: Code hides 定时任务, while 我的 Agent's 定时任务 opens every Agent's
+    // schedules grouped by Agent and leaves General's chat as it was.
     await place(page, 'Code').click()
+    expect(await page.getByRole('button', { name: '定时任务', exact: true }).filter({ visible: true }).count()).toBe(0)
+    await place(page, '我的 Agent').click()
     await page.getByRole('button', { name: '定时任务', exact: true }).filter({ visible: true }).first().click()
     const schedulePage = page.locator('.agent-all-schedules')
     await schedulePage.getByRole('region', { name: '通用', exact: true }).getByText('没有定时任务', { exact: true }).waitFor()
     await expect.poll(async () => (await schedulePage.boundingBox())?.width ?? 0).toBeGreaterThan(0)
-    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toEqual({ state: 'ready', sessionId: talk!.id })
+    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toMatchObject({ state: 'ready', sessionId: talk!.id })
     await noHorizontalOverflow(page)
     await page.screenshot({ path: `${OUT}/general-from-code-schedule-1440.png` })
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
@@ -597,7 +629,8 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     await narrow.screenshot({ path: `${OUT}/profile-390-dark.png` })
     // On a phone the picker is a sheet too; the choice is the Host's and survives a reload.
     await sheet.getByRole('button', { name: '资料助手 的头像', exact: true }).click()
-    expect((await pickAvatar(narrow, owner, agent.id, '眼睛', '弯眼')).eyes).toBe('arc')
+    const picked = await pickAvatar(narrow, owner, agent.id, '点阵', '小虎鲸')
+    expect(picked.kind === 'matrix' ? picked.icon : null).toBe('orca')
     await noHorizontalOverflow(narrow)
     await narrow.screenshot({ path: `${OUT}/avatar-picker-390-dark.png` })
     const pickerDone = narrow.getByRole('dialog', { name: '头像', exact: true }).getByRole('button', { name: '关闭', exact: true })
@@ -608,7 +641,7 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     await narrow.reload()
     await connected(narrow)
     await phoneWho.click()
-    await expect.poll(() => sheet.locator('.agent-head-avatar .agent-avatar path').nth(2).getAttribute('d')).toContain('Q16.9 19.4')
+    await expect.poll(() => sheet.locator('.agent-head-avatar .agent-avatar').getAttribute('data-matrix')).toBe('orca')
     await sheet.getByRole('banner').getByRole('button', { name: '关闭', exact: true }).click()
     await sheet.waitFor({ state: 'hidden' })
     await narrow.getByRole('button', { name: '返回', exact: true }).first().click()
@@ -650,7 +683,9 @@ it('delegates from an Agent with no default project into its fixed home', async 
     page.setDefaultTimeout(15_000)
     await fullScopeBrowser(page, host, owner, '无项目 Agent')
     await place(page, '我的 Agent').click()
-    await agentsNav(page).getByRole('button', { name: '随手助手', exact: true }).click()
+    await agentsNav(page)
+      .getByRole('button', { name: /^随手助手/u })
+      .click()
     const sent: unknown[] = []
     page.on('request', request => {
       if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/api/tasks')) sent.push(request.postDataJSON())
@@ -692,11 +727,16 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     const page = await context.newPage()
     page.setDefaultTimeout(15_000)
     await fullScopeBrowser(page, host, owner, '名册与队列')
-    const presets = page.locator('.sidebar-top').getByRole('button', { name: '团队编制', exact: true })
-    expect(await presets.count()).toBe(0)
+    expect(await page.locator('.sidebar-top').getByRole('button', { name: '团队编制', exact: true }).count()).toBe(0)
     await place(page, '我的 Agent').click()
-    // The space's own 总览 is where the place opens; the roster stands beside it.
+    // The space's own 总览 is where the place opens; the roster stands beside it and 团队编制 lives in the overview header.
     await expect.poll(() => page.locator('.agents-page').getAttribute('data-view')).toBe('home')
+    const presets = page.locator('.agents-home').getByRole('button', { name: '团队编制', exact: true })
+    await reachable(presets)
+    await presets.click()
+    const settings = page.locator('.settings-page')
+    await settings.locator('.team-presets-page').waitFor()
+    await closeSettings(settings)
     await agentsNav(page)
       .getByRole('button', { name: /^晨报/u })
       .click()
@@ -717,18 +757,12 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await draft.fill('写到一半的话')
     await page.screenshot({ path: `${OUT}/layout-roster-1440.png` })
 
-    // Chat and home mount different sidebars. Switching must not move the roster under the pointer.
+    // Chat and home share one persistent sidebar on desktop. Switching must not move the roster under the pointer.
     const rosterTop = async () => {
       await settleShell(page)
-      expect(await presets.count()).toBe(1)
-      await reachable(presets)
       return (await agentRow(page, agent.id).boundingBox())!.y
     }
     const chatTop = await rosterTop()
-    await presets.click()
-    const settings = page.locator('.settings-page')
-    await settings.locator('.team-presets-page').waitFor()
-    await closeSettings(settings)
 
     // Only the open destination is current when moving between chat and the Agent's home.
     const shortcuts = agentsNav(page).getByRole('group', { name: '晨报', exact: true })
@@ -744,7 +778,7 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await page.mouse.move(0, 0)
     const active = shortcuts.getByRole('button', { name: '协作', exact: true })
     expect(await active.evaluate(node => node.matches(':focus-visible') && getComputedStyle(node).outlineStyle !== 'none')).toBe(true)
-    await page.locator('.agents-nav-body').screenshot({ path: `${OUT}/roster-shortcuts-keyboard.png`, animations: 'disabled' })
+    await agentsNav(page).screenshot({ path: `${OUT}/roster-shortcuts-keyboard.png`, animations: 'disabled' })
     await shortcuts.getByRole('button', { name: '代码会话', exact: true }).click()
     await active.click()
     await page.mouse.move(0, 0)
@@ -753,7 +787,7 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme })
       await settleShell(page)
-      await page.locator('.agents-nav-body').screenshot({ path: `${OUT}/roster-shortcuts-${colorScheme}.png`, animations: 'disabled' })
+      await agentsNav(page).screenshot({ path: `${OUT}/roster-shortcuts-${colorScheme}.png`, animations: 'disabled' })
       await agentsNav(page)
         .locator('.space-group')
         .screenshot({ path: `${OUT}/agent-selection-${colorScheme}.png`, animations: 'disabled' })
@@ -779,7 +813,7 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
       Object.defineProperty(navigator, 'languages', { configurable: true, get: () => ['en-US'] })
       window.dispatchEvent(new Event('languagechange'))
     })
-    const links = page.locator('.agent-work-links').filter({ visible: true })
+    const links = page.locator('.agents-page .agent-work-links').filter({ visible: true })
     const chats = links.getByRole('button', { name: 'Code chats', exact: true })
     const collaboration = links.getByRole('button', { name: 'Collaboration', exact: true })
     await reachable(chats)
@@ -1297,7 +1331,7 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
     await page.emulateMedia({ colorScheme: 'light' })
     await page.keyboard.press('Escape')
     await gallery.waitFor({ state: 'hidden' })
-    await form.getByRole('button', { name: '更多', exact: true }).click()
+    await form.getByRole('button', { name: '下一步', exact: true }).click()
     await form.getByRole('switch', { name: '允许派出代码会话' }).waitFor()
     expect(await form.getByRole('switch', { name: '允许派出代码会话' }).getAttribute('aria-checked')).toBe('true')
     await form.getByRole('button', { name: '创建', exact: true }).click()

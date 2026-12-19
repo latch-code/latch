@@ -76,11 +76,27 @@ public enum PhoneHelperCreate {
         return (sorted.filter { $0["status"].string == "ready" }.compactMap(entry), sorted.filter { $0["status"].string != "ready" }.compactMap(entry))
     }
     public static func firstFace(_ card: NativeJSON, agents: [NativeJSON]) -> NativeJSON {
-        let used = Set(agents.compactMap { $0["avatar"]["hue"].string })
-        let hue = PhoneAgentAvatar.hues.first { !used.contains($0) } ?? PhoneAgentAvatar.hues[agents.count % PhoneAgentAvatar.hues.count]
+        let usedHues = Set(agents.compactMap { $0["avatar"]["hue"].string })
+        let usedIcons = Set(agents.compactMap { agent -> String? in
+            let parsed = PhoneAgentAvatar.parse(agent["avatar"])
+            return parsed.icon ?? PhoneAgentMatrix.fallbackIcon(bracket: parsed.bracket, eyes: parsed.eyes)
+        })
+        let hue = PhoneAgentAvatar.hues.first { !usedHues.contains($0) } ?? PhoneAgentAvatar.hues[agents.count % PhoneAgentAvatar.hues.count]
         let bracket = card["face"]["bracket"].string.flatMap { PhoneAgentAvatar.brackets.contains($0) ? $0 : nil } ?? "round"
         let eyes = card["face"]["eyes"].string.flatMap { PhoneAgentAvatar.eyeKinds.contains($0) ? $0 : nil } ?? "dot"
-        return .object(["kind": .string("face"), "bracket": .string(bracket), "eyes": .string(eyes), "hue": .string(hue)])
+        let preferred = PhoneAgentMatrix.fallbackIcon(bracket: bracket, eyes: eyes)
+        let icon = !usedIcons.contains(preferred)
+            ? preferred
+            : (PhoneAgentMatrix.defaultIcons.first { !usedIcons.contains($0) }
+                ?? PhoneAgentMatrix.defaultIcons[agents.count % PhoneAgentMatrix.defaultIcons.count])
+        return .object([
+            "kind": .string("matrix"),
+            "bracket": .string(bracket),
+            "eyes": .string(eyes),
+            "hue": .string(hue),
+            "icon": .string(icon),
+            "tone": .string("spark"),
+        ])
     }
     public static func choose(_ catalog: NativeJSON, harnessId: String, agents: [NativeJSON], previous: PhoneHelperDraft? = nil) throws -> PhoneHelperDraft {
         guard let selected = harness(catalog, id: harnessId) else { throw NativeFailure.invalidRecord }

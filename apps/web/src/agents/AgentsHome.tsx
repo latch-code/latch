@@ -26,13 +26,14 @@ import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { harnessName } from '../composerChoice.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
+import { SHELL_COPY } from '../shell/copy.ts'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { topicSourceChip } from './TopicSourceChip.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { DelegatedAttention, delegatedAttention } from './DelegatedAttention.tsx'
 import { UnaskedWord } from './UnaskedMark.tsx'
 import { BatchApprovalAction } from './BatchApprovalAction.tsx'
-import { AgentAvatar } from './AgentAvatar.tsx'
+import { AgentAvatar, AgentsGlyph } from './AgentAvatar.tsx'
 import { BotWords } from './BotWords.tsx'
 import { ExternalMessages, externalTopics } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
@@ -45,7 +46,7 @@ import { LockedAgents } from './parts.tsx'
 import { addressable, agentsOverview, defaultAddressee, OVERVIEW_ROWS, rowFor, type RosterRow } from './roster.ts'
 import { scheduleOverview, whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY as COPY } from './spaceCopy.ts'
-import { agentTemplates, templateBadges } from './templates.ts'
+import { agentTemplates, templateAvatar, templateBadges } from './templates.ts'
 import { agentWorkbenchData } from './workbench.ts'
 import { unreachableWords } from './connection.ts'
 import { AgentRoomCreateDialog } from './rooms/AgentRoomCreateDialog.tsx'
@@ -230,7 +231,7 @@ export function NoAgents({ shell }: { shell: Pick<ShellState, 'access' | 'connec
                         onClick={() => {
                           shell.openMyAgent({ id: 'new', template: template.id })
                         }}>
-                        <AgentAvatar avatar={{ kind: 'face', ...template.face }} size={20} />
+                        <AgentAvatar avatar={templateAvatar(template)} size={20} />
                         <span>{template.name}</span>
                       </button>
                     </Tooltip>
@@ -291,16 +292,25 @@ function FirstTask({ shell, row }: { shell: ShellState; row: RosterRow }) {
           ))}
         </div>
       )}
-      {canAddress && (
-        <Button
-          variant={starters.length ? 'ghost' : 'primary'}
-          icon={MessageGlyph}
-          onClick={() => {
-            if (chat?.state === 'empty' && !pending) askDelegateFocus()
-            shell.openMyAgent({ id: owner })
-          }}>
-          {COPY.startChat}
-        </Button>
+      {(canAddress || (online && shell.catalog?.features?.teamPresets)) && (
+        <div className="agents-first-actions">
+          {canAddress && (
+            <Button
+              variant={starters.length ? 'ghost' : 'primary'}
+              icon={MessageGlyph}
+              onClick={() => {
+                if (chat?.state === 'empty' && !pending) askDelegateFocus()
+                shell.openMyAgent({ id: owner })
+              }}>
+              {COPY.startChat}
+            </Button>
+          )}
+          {online && shell.catalog?.features?.teamPresets && (
+            <Button variant="ghost" icon={AgentsGlyph} onClick={() => shell.openSettings('teams')}>
+              {SHELL_COPY.teamPresets}
+            </Button>
+          )}
+        </div>
       )}
       {blocked && canRun && repair && <Button onClick={repair}>{COPY.configureHarness}</Button>}
     </section>
@@ -592,6 +602,11 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
               <Count value={liveAgents.length} />
               {online && (
                 <div className="agents-roster-head-actions">
+                  {shell.catalog?.features?.teamPresets && (
+                    <Button size="xs" variant="ghost" icon={AgentsGlyph} onClick={() => shell.openSettings('teams')}>
+                      {SHELL_COPY.teamPresets}
+                    </Button>
+                  )}
                   {canCreateRoom && (
                     <Button size="xs" variant="outline" icon={PlusGlyph} onClick={() => setCreatingRoom(true)}>
                       {ROOM_COPY.newRoom}

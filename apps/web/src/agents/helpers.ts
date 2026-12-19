@@ -2,6 +2,8 @@ import {
   AGENT_HUES,
   AGENT_PRESETS,
   BUILTIN_HELPER_CARD,
+  DEFAULT_MATRIX_ICONS,
+  fallbackMatrixIcon,
   type AgentAvatar,
   type HarnessInfo,
   type HelperAbility,
@@ -118,13 +120,33 @@ export function helperCandidates(catalog: HostCatalog | undefined): { ready: Hel
 }
 
 /**
- * A new helper's first face: its card's bracket and eyes, in the first hue no other Agent wears yet (the Host's own
- * order), so the person starts from something that is theirs and changes any of it.
+ * A new helper's first dot-matrix avatar: an unused starter icon and the first hue no other Agent wears yet,
+ * so every new Agent starts with a distinct companion avatar.
  */
 export function firstFace(card: HelperCard | undefined, taken: ReadonlyArray<{ avatar: AgentAvatar }>): AgentAvatar {
-  const used = new Set(taken.map(agent => agent.avatar.hue))
-  const hue = AGENT_HUES.find(item => !used.has(item)) ?? AGENT_HUES[taken.length % AGENT_HUES.length]!
-  return { kind: 'face', bracket: card?.face.bracket ?? 'round', eyes: card?.face.eyes ?? 'dot', hue }
+  const usedHues = new Set(taken.map(agent => agent.avatar.hue))
+  const usedIcons = new Set(
+    taken.map(agent =>
+      agent.avatar.kind === 'matrix'
+        ? agent.avatar.icon
+        : agent.avatar.kind === 'image' && agent.avatar.icon
+          ? agent.avatar.icon
+          : fallbackMatrixIcon(agent.avatar),
+    ),
+  )
+  const hue = AGENT_HUES.find(item => !usedHues.has(item)) ?? AGENT_HUES[taken.length % AGENT_HUES.length]!
+  const preferred = card?.face ? fallbackMatrixIcon(card.face) : DEFAULT_MATRIX_ICONS[0]!
+  const icon = !usedIcons.has(preferred)
+    ? preferred
+    : (DEFAULT_MATRIX_ICONS.find(item => !usedIcons.has(item)) ?? DEFAULT_MATRIX_ICONS[taken.length % DEFAULT_MATRIX_ICONS.length]!)
+  return {
+    kind: 'matrix',
+    bracket: card?.face.bracket ?? 'round',
+    eyes: card?.face.eyes ?? 'dot',
+    hue,
+    icon,
+    tone: 'spark',
+  }
 }
 
 /** The mode a helper works in: as an Agent where its Harness has that, else the Harness's first. */

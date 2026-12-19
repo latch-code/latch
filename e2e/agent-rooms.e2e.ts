@@ -209,7 +209,8 @@ it(
 
       // Wait for popover close animation before taking settled screenshots.
       await page.evaluate(async () => {
-        await Promise.all(document.getAnimations().map(a => a.finished.catch(() => undefined)))
+        const finite = document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity)
+        await Promise.all(finite.map(a => a.finished.catch(() => undefined)))
       })
 
       // Desktop light screenshot with contextual activity drawer open.
@@ -219,7 +220,8 @@ it(
       // Desktop dark screenshot with drawer open.
       await page.evaluate(async () => {
         document.documentElement.setAttribute('data-theme', 'dark')
-        await Promise.all(document.getAnimations().map(a => a.finished.catch(() => undefined)))
+        const finite = document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity)
+        await Promise.all(finite.map(a => a.finished.catch(() => undefined)))
       })
       await noHorizontalOverflow(page)
       await page.screenshot({ path: join(OUT, 'desktop-dark.png') })

@@ -1,11 +1,10 @@
 import { memo, useEffect, useId, useRef, type RefObject } from 'react'
 import { captureStill, defineGlyph, motionAllowed } from '@latch-code/ui'
-import type { AgentAvatar as Avatar } from '@latch-code/protocol'
+import { fallbackMatrixIcon, type AgentAvatar as Avatar } from '@latch-code/protocol'
 import {
   avatarName,
   avatarTier,
   BRACKET_PATHS,
-  BRACKET_STROKE,
   EYE_X,
   eyeShape,
   UNKNOWN_AVATAR,
@@ -14,17 +13,10 @@ import {
   PROP_CURSOR,
   PROP_SLEEP,
   type AvatarState,
-  type EyeShape,
 } from './avatarFace.ts'
 import { COMPILED_MATRIX_ICONS, MATRIX_EYE_R } from './avatarMatrix.ts'
 import { useAvatarImage } from './avatarImage.ts'
 import { avatarScheduler, type MotionPart, type MotionTarget } from './avatarMotion.ts'
-
-function Eye({ shape }: { shape: EyeShape }) {
-  if (shape.kind === 'circle') return <circle cx={shape.cx} cy={shape.cy} r={shape.r} className="agent-avatar-fill" />
-  if (shape.kind === 'ellipse') return <ellipse cx={shape.cx} cy={shape.cy} rx={shape.rx} ry={shape.ry} className="agent-avatar-fill" />
-  return <path d={shape.d} strokeWidth={shape.width} className="agent-avatar-line" />
-}
 
 function targetOf(svg: SVGSVGElement): MotionTarget {
   return {
@@ -137,10 +129,10 @@ function propsEqual(prev: AgentAvatarProps, next: AgentAvatarProps): boolean {
 
 /**
  * An Agent's avatar:
- * - `kind: 'face'`: classic pair of brackets around two eyes on a soft plate.
- * - `kind: 'matrix'`: 7x7 precision dot-matrix companion compiled into single-path SVG layers (zero per-dot DOM bloat,
- *   zero React re-renders during animation), driven by the page's single `AvatarScheduler`.
- * - `kind: 'image'`: the Host-verified picture on the same plate, falling back to its vector icon until loaded.
+ * - `kind: 'matrix'` (and legacy `kind: 'face'` mapped via {@link fallbackMatrixIcon}): 11x11 precision dot-matrix
+ *   companion compiled into single-path SVG layers (zero per-dot DOM bloat, zero React re-renders during animation),
+ *   driven by the page's single `AvatarScheduler`.
+ * - `kind: 'image'`: the Host-verified picture on the same plate, falling back to its dot-matrix icon until loaded.
  */
 export const AgentAvatar = memo(function AgentAvatar({
   avatar,
@@ -157,14 +149,25 @@ export const AgentAvatar = memo(function AgentAvatar({
   const picture = useAvatarImage(avatar !== 'unknown' && avatar.kind === 'image' ? avatar.image : undefined)
   const clip = useId()
   const tier = avatarTier(size)
-  const isMatrix = !picture && avatar !== 'unknown' && avatar.kind === 'matrix'
-  const matrix = isMatrix ? (COMPILED_MATRIX_ICONS[avatar.icon] ?? COMPILED_MATRIX_ICONS.cat) : undefined
-  const matrixTone = isMatrix ? (avatar.tone ?? 'spark') : undefined
+  const resolvedIcon =
+    avatar === 'unknown'
+      ? UNKNOWN_AVATAR.icon
+      : avatar.kind === 'matrix'
+        ? avatar.icon
+        : avatar.kind === 'image' && avatar.icon
+          ? avatar.icon
+          : fallbackMatrixIcon(avatar)
+  const matrix = !picture ? (COMPILED_MATRIX_ICONS[resolvedIcon] ?? COMPILED_MATRIX_ICONS.cat) : undefined
+  const matrixTone = matrix
+    ? avatar !== 'unknown' && (avatar.kind === 'matrix' || avatar.kind === 'image')
+      ? (avatar.tone ?? 'spark')
+      : 'spark'
+    : undefined
   const croppedFace = bare && !picture
   const props = tier === 'full' && !croppedFace
   const resting = state === 'resting'
   const hasAltRunning = Boolean(matrix?.alt && state === 'running' && tier === 'full' && !still)
-  const viewBox = croppedFace ? (isMatrix ? '5.5 5.5 29 29' : '8 8.5 24 24') : '0 0 40 40'
+  const viewBox = croppedFace ? '5.5 5.5 29 29' : '0 0 40 40'
 
   return (
     <svg
@@ -201,7 +204,7 @@ export const AgentAvatar = memo(function AgentAvatar({
         </>
       )}
 
-      {matrix ? (
+      {matrix && (
         <g className="agent-matrix-stage" data-part={matrix.expressive ? 'tilt' : undefined}>
           {/* Primary pose: 4-layer depth-shaded pillow dots + seamless eye halo + live blinking/glancing eyes */}
           <g className={hasAltRunning ? 'agent-matrix-pose-a' : undefined}>
@@ -245,36 +248,6 @@ export const AgentAvatar = memo(function AgentAvatar({
             </g>
           )}
         </g>
-      ) : (
-        <>
-          {!picture
-            && BRACKET_PATHS[face.bracket].map(d => <path key={d} d={d} strokeWidth={BRACKET_STROKE} className="agent-avatar-line" />)}
-          <g className="agent-avatar-gaze" display={picture ? 'none' : undefined}>
-            <g data-part="eyes">
-              <g className="agent-avatar-base" data-part="base" opacity={resting ? 0 : undefined}>
-                {EYE_X.map(x => (
-                  <g key={x} data-part="eye" className="agent-avatar-eye">
-                    <Eye shape={eyeShape(face.eyes, x)} />
-                  </g>
-                ))}
-              </g>
-              {props && (
-                <g data-part="happy" opacity="0">
-                  {EYE_X.map(x => (
-                    <Eye key={x} shape={eyeShape('happy', x)} />
-                  ))}
-                </g>
-              )}
-              {resting && (
-                <g>
-                  {EYE_X.map(x => (
-                    <Eye key={x} shape={eyeShape('shut', x)} />
-                  ))}
-                </g>
-              )}
-            </g>
-          </g>
-        </>
       )}
 
       {props && state === 'running' && <rect className="agent-avatar-cursor agent-avatar-fill" {...PROP_CURSOR} />}

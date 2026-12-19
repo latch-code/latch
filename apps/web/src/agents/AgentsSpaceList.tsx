@@ -32,7 +32,7 @@ import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { Menu, rowOf } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { errorMessage } from '../core/api.ts'
-import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentActiveTasks } from './AgentActiveTasks.tsx'
@@ -352,6 +352,7 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
   onTogglePin,
   onRequestDelete,
 }: UnifiedAgentRowProps) {
+  useLocale()
   const row = item.row!
   const currentName = useId()
   const showTasks = Boolean(activeTasksNode)
@@ -536,6 +537,7 @@ const UnifiedRoomRow = memo(function UnifiedRoomRow({
   onRename,
   onRequestDelete,
 }: UnifiedRoomRowProps) {
+  useLocale()
   const room = item.room!
   const [editing, setEditing] = useState(false)
   const [saving, setSaving] = useState<string | null>(null)

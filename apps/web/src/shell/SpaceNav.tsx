@@ -166,17 +166,23 @@ function NewAgentRow({
   offline,
   onNew,
   compact = false,
+  size = 'md',
+  className,
 }: {
   active: boolean
   canRun: boolean
   offline: boolean
   onNew: () => void
-  /** The shut sidebar's title row and the top bar: an icon button. */
+  /** The shut sidebar's title row, top bar, or compact sidebar action slot: an icon button. */
   compact?: boolean
+  size?: 'sm' | 'md'
+  className?: string | undefined
 }) {
   if (!canRun) return null
   return compact ? (
     <IconButton
+      size={size}
+      className={className}
       data-space-primary=""
       label={SHELL_COPY.newAgent}
       icon={PlusGlyph}
@@ -230,7 +236,7 @@ export function NavTop({
   computerAtFoot?: boolean
 }) {
   useShortcutBindings()
-  const { overview, onSchedules, onTeamPresets, onMarketplace, marketplaceActive } = links ?? {}
+  const { overview, onSchedules, schedulesActive } = links ?? {}
   const computers = useComputers()
   const several = computers !== undefined && computers.computers.length > 1
   // 「这台电脑」 is only the Latch app on the Host's own socket; a loopback browser is told which computer it is reading.
@@ -244,40 +250,34 @@ export function NavTop({
           {drawer && onClose && <IconButton label={SHELL_COPY.closeSessions} icon={CloseGlyph} onClick={onClose} />}
         </div>
       )}
-      {overview && (
-        <Button variant="ghost" className="sidebar-nav-row" icon={OverviewGlyph} aria-pressed={overview.active} onClick={overview.open}>
-          {SHELL_COPY.overview}
-        </Button>
+      {overview ? (
+        <div className="sidebar-nav-line sidebar-agent-actions">
+          <Button variant="ghost" className="sidebar-nav-row" icon={OverviewGlyph} aria-pressed={overview.active} onClick={overview.open}>
+            {SHELL_COPY.overview}
+          </Button>
+          {onSchedules && (
+            <IconButton
+              size="sm"
+              className="sidebar-compact-action"
+              label={SHELL_COPY.schedules}
+              icon={ScheduleGlyph}
+              pressed={schedulesActive === true}
+              aria-current={schedulesActive ? 'page' : undefined}
+              onClick={onSchedules}
+            />
+          )}
+          {primary}
+        </div>
+      ) : (
+        <div className="sidebar-nav-line">
+          {primary}
+          {drawer && onClose && !spaces && <IconButton label={SHELL_COPY.closeSessions} icon={CloseGlyph} onClick={onClose} />}
+        </div>
       )}
-      <div className="sidebar-nav-line">
-        {primary}
-        {drawer && onClose && !spaces && <IconButton label={SHELL_COPY.closeSessions} icon={CloseGlyph} onClick={onClose} />}
-      </div>
       <Button variant="ghost" className="sidebar-nav-row" aria-label={SHELL_COPY.search} {...capsOf('palette', drawer)} onClick={onSearch}>
         <SearchGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
         <span>{SHELL_COPY.search}</span>
       </Button>
-      {onSchedules && (
-        <Button variant="ghost" className="sidebar-nav-row" icon={ScheduleGlyph} onClick={onSchedules}>
-          {SHELL_COPY.schedules}
-        </Button>
-      )}
-      {onTeamPresets && (
-        <Button variant="ghost" className="sidebar-nav-row" icon={AgentsGlyph} onClick={onTeamPresets}>
-          {SHELL_COPY.teamPresets}
-        </Button>
-      )}
-      {onMarketplace && (
-        <Button
-          variant="ghost"
-          className="sidebar-nav-row"
-          icon={Store}
-          aria-current={marketplaceActive ? 'page' : undefined}
-          data-marketplace-nav=""
-          onClick={onMarketplace}>
-          {SHELL_COPY.marketplace}
-        </Button>
-      )}
     </div>
   )
 }
@@ -300,6 +300,7 @@ export function connectionTrouble(
  */
 export function NavFoot({
   apps,
+  marketplace,
   quota,
   settings,
   trouble,
@@ -307,6 +308,7 @@ export function NavFoot({
   update,
 }: {
   apps?: { current: boolean; onOpen: () => void } | undefined
+  marketplace?: { current: boolean; onOpen: () => void } | undefined
   quota?: ReactNode
   settings?: (() => void) | undefined
   trouble: { tone: 'warn' | 'error'; text: string } | null
@@ -341,6 +343,15 @@ export function NavFoot({
       {apps && (
         <IconButton label={SHELL_COPY.apps} icon={PluginsGlyph} aria-current={apps.current ? 'page' : undefined} onClick={apps.onOpen} />
       )}
+      {marketplace && (
+        <IconButton
+          label={SHELL_COPY.marketplace}
+          icon={Store}
+          aria-current={marketplace.current ? 'page' : undefined}
+          data-marketplace-nav=""
+          onClick={marketplace.onOpen}
+        />
+      )}
       {awake}
       <span className="sidebar-foot-spacer" />
       {update}
@@ -356,14 +367,26 @@ export function shellSpaces(shell: Pick<ShellState, 'entries' | 'space' | 'goSpa
   return { space: shared ? null : shell.route.start ? 'code' : shell.space, onSpace: shell.goSpace, waits: shell.waits }
 }
 
-/** 新建 Agent as the shell draws it: the sidebar's row, or an icon button where there is no room for one. */
-export function ShellNewAgent({ shell, compact = false }: { shell: ShellState; compact?: boolean }) {
+/** 新建 Agent as the shell draws it: the sidebar's compact action, or an icon button in the title row / tablet rail. */
+export function ShellNewAgent({
+  shell,
+  compact = false,
+  size = 'md',
+  className,
+}: {
+  shell: ShellState
+  compact?: boolean
+  size?: 'sm' | 'md'
+  className?: string | undefined
+}) {
   return (
     <NewAgentRow
       active={shell.route.entry === 'agents' && shell.route.myAgent?.id === 'new'}
       canRun={shell.access.scopes.has('run') && shell.snapshot.device.dataScope === 'all'}
       offline={shell.connection === 'offline'}
       compact={compact}
+      size={size}
+      className={className}
       onNew={() => {
         shell.openMyAgent({ id: 'new' })
       }}
@@ -373,28 +396,33 @@ export function ShellNewAgent({ shell, compact = false }: { shell: ShellState; c
 
 /** 总览 in the sidebar's top rows: 我的 Agent's own; Code has none (新会话 is its start screen). */
 export function shellOverview(
-  shell: Pick<ShellState, 'space' | 'route' | 'entries' | 'openMyAgent'>,
+  shell: Pick<ShellState, 'space' | 'route' | 'entries' | 'openMyAgent'> & { marketplace?: boolean | undefined },
 ): { active: boolean; open: () => void } | undefined {
   const { route } = shell
   if (!shell.entries.includes('agents') || shell.space !== 'agents' || route.start) return undefined
   return {
-    active: route.entry === 'agents' && route.myAgent === undefined && !route.topics && !route.schedules,
+    active:
+      route.entry === 'agents'
+      && route.myAgent === undefined
+      && !route.topics
+      && !route.schedules
+      && route.roomId === undefined
+      && !shell.marketplace,
     open: () => {
       shell.openMyAgent()
     },
   }
 }
 
-/** The Agent page and the session shell swap sidebars when a chat opens. Keep the rows above the roster identical. */
+/** Keep both spaces' sidebar tops identical in height so Code ⇄ 我的 Agent never jumps. */
 export function shellSidebarLinks(shell: ShellState) {
   const overview = shellOverview(shell)
   const features = shell.catalog?.features
   return {
     overview,
-    onSchedules: features?.automations ? shell.openAgentSchedules : undefined,
-    onTeamPresets: overview && features?.teamPresets ? () => shell.openSettings('teams') : undefined,
-    onMarketplace: shell.canBrowseMarketplace ? shell.openMarketplace : undefined,
-    marketplaceActive: shell.marketplace,
+    // Schedules are organized per Agent, so they belong strictly to 我的 Agent (never jumping from Code).
+    onSchedules: overview && features?.automations ? shell.openAgentSchedules : undefined,
+    schedulesActive: shell.route.entry === 'agents' && shell.route.schedules === true,
   }
 }
 
@@ -405,6 +433,7 @@ export function ShellNavFoot({ shell }: { shell: ShellState }) {
   return (
     <NavFoot
       apps={shell.entries.includes('apps') ? { current: shell.route.entry === 'apps', onOpen: () => shell.openApp() } : undefined}
+      marketplace={shell.canBrowseMarketplace ? { current: shell.marketplace, onOpen: shell.openMarketplace } : undefined}
       quota={shell.access.scopes.has('view') ? <UsageEntry /> : undefined}
       settings={shell.entries.includes('settings') ? () => shell.goEntry('settings') : undefined}
       trouble={connectionTrouble(shell.connection, shell.hostProblem)}

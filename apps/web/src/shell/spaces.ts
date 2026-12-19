@@ -48,12 +48,21 @@ export function placeWaits(snapshot: Pick<AppSnapshot, 'tasks' | 'approvals'>, a
 }
 
 /** Where a place was left: a session, or (for 我的 Agent) one of its pages. */
-export type Left = { kind: 'session'; id: string } | { kind: 'page'; myAgent?: MyAgentTarget | undefined } | { kind: 'start' }
+export type Left =
+  | { kind: 'session'; id: string }
+  | {
+      kind: 'page'
+      myAgent?: MyAgentTarget | undefined
+      roomId?: string | undefined
+      schedules?: boolean | undefined
+      topics?: boolean | undefined
+    }
+  | { kind: 'start' }
 
 /**
  * Going to a place: back to the session it was left on while that session is still its own and not archived (Code also
  * keeps an open session of its own), else its home: the new-session page, or 我的 Agent's list or the page it was left
- * on. `choose` is the session to open, when it is not the one open.
+ * on (including an active Chat Room, schedules, or topics view). `choose` is the session to open, when it is not the one open.
  */
 export function spaceMove({
   target,
@@ -61,12 +70,14 @@ export function spaceMove({
   selected,
   selectedId,
   tasks,
+  rooms,
 }: {
   target: Space
   left: Left | undefined
   selected: TaskSummary | undefined
   selectedId: string | null
   tasks: readonly TaskSummary[]
+  rooms?: readonly { id: string; archived?: boolean | undefined }[] | undefined
 }): { route: ShellRoute; choose?: string | null } {
   const session =
     left?.kind === 'session' ? tasks.find(task => task.id === left.id && spaceOf(task) === target && !task.archived) : undefined
@@ -77,7 +88,16 @@ export function spaceMove({
     return { route: { entry: 'sessions' }, ...opening(here ?? session?.id ?? null) }
   }
   if (session) return { route: { entry: 'sessions' }, ...opening(session.id) }
-  return { route: { entry: 'agents', ...(left?.kind === 'page' && left.myAgent ? { myAgent: left.myAgent } : {}) } }
+  if (left?.kind === 'page') {
+    if (left.roomId) {
+      const stillOpen = !rooms || rooms.some(room => room.id === left.roomId && !room.archived)
+      if (stillOpen) return { route: { entry: 'agents', roomId: left.roomId } }
+    }
+    if (left.schedules) return { route: { entry: 'agents', schedules: true } }
+    if (left.topics) return { route: { entry: 'agents', topics: true } }
+    if (left.myAgent) return { route: { entry: 'agents', myAgent: left.myAgent } }
+  }
+  return { route: { entry: 'agents' } }
 }
 
 /** The place switches: the segmented one, the tablet rail's buttons and the phone's tabs. */
@@ -182,12 +202,27 @@ export function useSpaces({
     }
     if (route.entry === 'sessions' && selectedId !== null) left.current[space] = { kind: 'session', id: selectedId }
     else if (route.entry === 'sessions' && space === 'code') left.current.code = undefined
-    else if (route.entry === 'agents') left.current.agents = { kind: 'page', myAgent: route.myAgent }
-  }, [agents, space, route.entry, route.myAgent, route.start, selectedId])
+    else if (route.entry === 'agents') {
+      left.current.agents = {
+        kind: 'page',
+        myAgent: route.myAgent,
+        roomId: route.roomId,
+        schedules: route.schedules,
+        topics: route.topics,
+      }
+    }
+  }, [agents, space, route.entry, route.myAgent, route.roomId, route.schedules, route.topics, route.start, selectedId])
   const goSpace = (target: Space) => {
     if (target === 'agents' && !agents) return
     leave()
-    const move = spaceMove({ target, left: left.current[target], selected, selectedId, tasks: snapshot.tasks })
+    const move = spaceMove({
+      target,
+      left: left.current[target],
+      selected,
+      selectedId,
+      tasks: snapshot.tasks,
+      rooms: snapshot.agentRooms,
+    })
     setRoute(move.route)
     if (move.choose !== undefined) choose(move.choose)
   }

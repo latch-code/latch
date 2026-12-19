@@ -28,7 +28,14 @@ async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, n
 }
 const place = (page: Page, name: 'Code' | '我的 Agent') => page.getByRole('radio', { name, exact: true }).first()
 const still = (page: Page) =>
-  page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => undefined))))
+  page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+        .map(animation => animation.finished.catch(() => undefined)),
+    ),
+  )
 const shot = async (page: Page, name: string) => {
   await still(page)
   await page.screenshot({ path: join(OUT, `${name}.png`) })
@@ -243,6 +250,7 @@ it('a picture takes the face’s place from PNG and JPEG, says why a file cannot
         const tag = `${viewport.width}-${scheme}`
         const panel = await openProfile(page, agent, viewport.width)
         await panel.getByRole('button', { name: '资料助手 的头像', exact: true }).click()
+        await page.getByRole('tab', { name: '图片', exact: true }).click()
         const row = page.locator('.avatar-picker-row[data-part="picture"]')
         await row.waitFor()
         const choose = (name: string, mimeType: string, buffer: Buffer) =>
@@ -264,14 +272,14 @@ it('a picture takes the face’s place from PNG and JPEG, says why a file cannot
         await choose('big.png', 'image/png', Buffer.concat([png(16, [0, 0, 0]), Buffer.alloc(10 * 1024 * 1024 + 1)]))
         await expect.poll(() => row.textContent()).toContain('图片太大')
         await shot(page, `avatar-too-large-${tag}`)
-        expect((await avatarOf()).kind).toBe('face')
+        expect((await avatarOf()).kind).toBe('matrix')
 
         // A PNG, then a JPEG in its place: each shows only once the Host has it, as the Host's own picture.
         await choose('face.png', 'image/png', png(64, [200, 40, 40]))
         await expect.poll(async () => (await avatarOf()).kind).toBe('image')
         const first = await avatarOf()
         await expect.poll(() => row.textContent()).toContain('换一张')
-        await expect.poll(() => page.locator('.avatar-picker-preview svg[data-picture]').count()).toBe(1)
+        await expect.poll(() => page.locator('.avatar-picker-hero > svg[data-picture]').count()).toBe(1)
         const [name] = await stored()
         const bytes = await readFile(join(host.dataDir, 'agents', 'avatars', name!))
         expect(bytes.includes(Buffer.from('hidden-note'))).toBe(false)
@@ -300,7 +308,7 @@ it('a picture takes the face’s place from PNG and JPEG, says why a file cannot
         await row.getByRole('button', { name: '清除', exact: true }).click()
         await expect.poll(async () => await avatarOf()).toEqual(agent.avatar)
         await expect.poll(async () => (await stored()).length).toBe(0)
-        await expect.poll(() => page.locator('.avatar-picker-preview svg[data-picture]').count()).toBe(0)
+        await expect.poll(() => page.locator('.avatar-picker-hero > svg[data-picture]').count()).toBe(0)
         await context.close()
       }
   } finally {

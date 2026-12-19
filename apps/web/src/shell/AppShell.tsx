@@ -250,7 +250,17 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const homeShell = { ...shell, ...shell.homeComposerState }
   const panes = workbenchPanes(shell)
   const counts = useMemo(() => boardCounts(listed.tasks, listed.items), [listed.tasks, listed.items])
-  const hasConnectionStrip = !phone && route.entry === 'sessions' && !shell.embeddedStage
+  const hasConnectionStrip =
+    !phone && (route.entry === 'sessions' || (!drawerMode && (route.entry === 'agents' || shell.marketplace))) && !shell.embeddedStage
+  const agentsActive = route.entry === 'agents' && !shell.marketplace
+  const [agentsKeepAlive, setAgentsKeepAlive] = useState(agentsActive)
+  useEffect(() => {
+    if (agentsActive) setAgentsKeepAlive(true)
+    else if (phone || shell.marketplace || shell.space === 'agents') setAgentsKeepAlive(false)
+  }, [agentsActive, phone, shell.marketplace, shell.space])
+  // Keep desktop AgentsPage mounted when stepping from an AgentsPage view (overview/room/schedules) to Code for
+  // instant return, while unmounting cleanly on Agent chats, phones, or Marketplace without remounting on Code clicks.
+  const keepAgents = agentsActive || (!phone && agentsKeepAlive && shell.space === 'code' && !shell.marketplace)
   const canEmbedStage =
     !shell.embeddedStage && sidebarColumn && !sidebarCollapsed && route.entry === 'sessions' && !board && !shell.marketplace && !settings
   const [stageInsets, setStageInsets] = useState<StageInsets | null>(null)
@@ -596,7 +606,9 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   ref={navigation}
                   id="session-navigation"
                   className={`sidebar ${drawer.open ? 'is-open' : ''}`}
-                  inert={(route.entry !== 'sessions' && !shell.marketplace) || board || undefined}
+                  inert={
+                    (route.entry !== 'sessions' && (drawerMode || route.entry !== 'agents') && !shell.marketplace) || board || undefined
+                  }
                   aria-label={SHELL_COPY.sessionNavigation}
                   role={drawerMode && drawer.open ? 'dialog' : undefined}
                   aria-modal={drawerMode && drawer.open ? true : undefined}
@@ -635,8 +647,11 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     }
                     spaces={shellSpaces(shell)}
                     agents={
-                      entries.includes('agents') && (route.entry === 'sessions' || shell.marketplace)
-                        ? { primary: <ShellNewAgent shell={shell} />, list: <AgentsSpaceList shell={shell} /> }
+                      entries.includes('agents')
+                        ? {
+                            primary: <ShellNewAgent shell={shell} compact size="sm" className="sidebar-compact-action is-primary" />,
+                            list: <AgentsSpaceList shell={shell} />,
+                          }
                         : undefined
                     }
                     hostProblem={hostProblem}
@@ -658,6 +673,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     clearing={shell.selectedClearing}
                     now={now}
                     apps={entries.includes('apps') ? { current: false, onOpen: () => shell.openApp() } : undefined}
+                    marketplace={shell.canBrowseMarketplace ? { current: shell.marketplace, onOpen: shell.openMarketplace } : undefined}
                     computerChip={computers => <SidebarComputer shell={shell} computers={computers} />}
                     computersView={shell.desktopComputers}
                     activeHostId={shell.activeHostId}
@@ -943,7 +959,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                 </div>
               )}
               {hasConnectionStrip && <WorkbenchConnection shell={shell} inert={drawer.open || !!settings} />}
-              {route.entry === 'agents' && <AgentsPage shell={shell} />}
+              {keepAgents && <AgentsPage shell={shell} active={agentsActive} />}
               {route.entry === 'apps' && <AppsPage shell={shell} />}
               {shell.showCreatorDraft && <SessionDraftEntry shell={shell} creator />}
               {settings && (

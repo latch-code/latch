@@ -245,7 +245,7 @@ export const ignoresRepeat = (action: WorkbenchAction, repeat: boolean): boolean
 
 /** Everything the signed-in shell holds beside the open session: its columns, its pages, its keys and its lists. */
 export function useShellLayout({ harness, snapshot }: { harness: Harness; snapshot: AppSnapshot }) {
-  const { selectedId, refresh, resync, connection, confirmedDetailRead, currentSyncPass } = harness
+  const { selectedId, adoptAgent, refresh, resync, connection, confirmedDetailRead, currentSyncPass } = harness
   const proposalWrites = useProposalWrites(refresh, snapshot)
   const [projectBrowserOpen, setProjectBrowserOpen] = useState(false)
   const [projectWorkSelection, setProjectWorkSelection] = useState(DEFAULT_PROJECT_SELECTION)
@@ -1300,26 +1300,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     moveSpace(target)
     if (refocus) requestAnimationFrame(refocus)
   }
-  // Moving between Code and 我的 Agent fades the arriving page in; 对话 ⇄ 看板 cross-fades the whole window
-  // (`switchWorkView`) and unmounts nothing of 对话.
-  const shownSpace = useRef(space)
-  useLayoutEffect(() => {
-    if (shownSpace.current === space) return
-    shownSpace.current = space
-    const frame = appShell.current
-    if (!frame || !motionAllowed()) return
-    const target = frame.querySelector<HTMLElement>(
-      route.entry === 'agents' ? '.agents-page' : route.start ? '.workbench-home' : '.workspace-view',
-    )
-    if (!target) return
-    frame.dataset.layoutChanging = ''
-    const animation = target.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MOTION.micro, easing: EASING.micro })
-    void animation.finished
-      .catch(() => {})
-      .then(() => {
-        if (shownSpace.current === space) delete frame.dataset.layoutChanging
-      })
-  }, [space, route.entry, route.start])
+  // Code ⇄ 我的 Agent shares one persistent sidebar and keeps lists/pages mounted, so switching is instant with no
+  // opacity-0 blink; 对话 ⇄ 看板 still cross-fades the whole window via `switchWorkView`.
   // 对话 ⇄ 看板 keeps the focus where it can stay. Focus that stood on what the other view hides (a sidebar row, a card)
   // has nowhere to stay: it lands on the view itself, never on the document.
   const shownView = useRef(preferences.workView)
@@ -3443,6 +3425,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     harness,
     snapshot,
     selectedId,
+    adoptAgent,
     refresh,
     resync,
     connection,

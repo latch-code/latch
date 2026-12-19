@@ -55,19 +55,15 @@ struct AgentFace: View {
         }
     }
 
-    private var matrixSpec: PhoneAgentMatrix.Spec? {
-        guard avatar.kind == "matrix", let icon = avatar.icon else { return nil }
-        return PhoneAgentMatrix.spec(for: icon)
+    private var matrixSpec: PhoneAgentMatrix.Spec {
+        let icon = avatar.icon ?? PhoneAgentMatrix.fallbackIcon(bracket: avatar.bracket, eyes: avatar.eyes)
+        return PhoneAgentMatrix.spec(for: icon) ?? PhoneAgentMatrix.all[0]
     }
 
     var body: some View {
         let scale = size / 40
         ZStack {
-            if let spec = matrixSpec {
-                matrixBody(spec: spec, scale: scale)
-            } else {
-                bracketBody(scale: scale)
-            }
+            matrixBody(spec: matrixSpec, scale: scale)
             if props { prop(scale) }
         }
         .frame(width: size, height: size)
@@ -81,38 +77,6 @@ struct AgentFace: View {
             if looping && new != .running && new != .resting { looping = false; AgentFaceClock.shared.release(slot) }
             if old == .running && new == .idle && !still && props { squint(AgentFaceClock.shared.now(), for: 1.8) }
         }
-    }
-
-    @ViewBuilder private func bracketBody(scale: CGFloat) -> some View {
-        if !bare {
-            RoundedRectangle(cornerRadius: 13 * scale).fill(PhoneTheme.agentPlate(avatar.hue))
-        }
-        ForEach(FaceGeometry.brackets[avatar.bracket] ?? [], id: \.self) { d in
-            GridPath(d: d).stroke(hue, style: StrokeStyle(lineWidth: 2.3 * scale, lineCap: .round, lineJoin: .round))
-        }
-        ZStack {
-            if face == .resting {
-                eyes("shut")
-            } else {
-                eyes(avatar.eyes)
-                    .keyframeAnimator(initialValue: 1.0, trigger: squints) { content, value in content.opacity(value) } keyframes: { _ in
-                        KeyframeTrack { LinearKeyframe(0, duration: 0.18); LinearKeyframe(0, duration: squintHold); LinearKeyframe(1, duration: 0.18) }
-                    }
-                if props {
-                    eyes("arc")
-                        .keyframeAnimator(initialValue: 0.0, trigger: squints) { content, value in content.opacity(value) } keyframes: { _ in
-                            KeyframeTrack { LinearKeyframe(1, duration: 0.18); LinearKeyframe(1, duration: squintHold); LinearKeyframe(0, duration: 0.18) }
-                        }
-                }
-            }
-        }
-        .keyframeAnimator(initialValue: CGSize.zero, trigger: glances) { content, value in
-            content.offset(x: value.width * scale, y: value.height * scale)
-        } keyframes: { _ in
-            KeyframeTrack { CubicKeyframe(glance, duration: 0.4); LinearKeyframe(glance, duration: glanceHold); CubicKeyframe(.zero, duration: 0.45) }
-        }
-        .offset(x: gaze.width * scale, y: gaze.height * scale)
-        .animation(still ? nil : .easeInOut(duration: 0.5), value: gaze)
     }
 
     @ViewBuilder private func matrixBody(spec: PhoneAgentMatrix.Spec, scale: CGFloat) -> some View {
@@ -274,21 +238,6 @@ struct AgentFace: View {
                     CubicKeyframe(CGSize(width: 0.96, height: 1.05), duration: 0.18)
                     CubicKeyframe(CGSize(width: 1.0, height: 1.0), duration: 0.21)
                 }
-            }
-        }
-    }
-
-    @ViewBuilder private func eyes(_ kind: String) -> some View {
-        ForEach(FaceGeometry.eyeX, id: \.self) { x in
-            let eye = FaceGeometry.eye(kind, x: x)
-            Group {
-                if eye.filled { GridPath(d: eye.d).fill(hue) }
-                else { GridPath(d: eye.d).stroke(hue, style: StrokeStyle(lineWidth: eye.width * size / 40, lineCap: .round, lineJoin: .round)) }
-            }
-            .keyframeAnimator(initialValue: 1.0, trigger: blinks) { content, value in
-                content.scaleEffect(x: 1, y: value, anchor: UnitPoint(x: x / 40, y: eye.centerY / 40))
-            } keyframes: { _ in
-                KeyframeTrack { CubicKeyframe(0.12, duration: 0.07); CubicKeyframe(1, duration: 0.09) }
             }
         }
     }

@@ -30,7 +30,14 @@ async function fullScopeBrowser(page: Page, host: TestHost, owner: TestDevice, n
   await connected(page)
 }
 const still = (page: Page) =>
-  page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => undefined))))
+  page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+        .map(animation => animation.finished.catch(() => undefined)),
+    ),
+  )
 const resultCard = (page: Page) => page.getByRole('group', { name: '定时结果：早间精选' })
 const proposalRow = (page: Page) => page.getByRole('group', { name: '定时提议' })
 const profileOf = (page: Page) => page.getByRole('region', { name: '资讯 的资料', exact: true }).last()

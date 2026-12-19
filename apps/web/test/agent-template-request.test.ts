@@ -20,9 +20,9 @@ describe('creating from a role template', () => {
       else expect(body).not.toHaveProperty('dispatchPreferences')
     }
     const chief = template('chief')
-    // The rest of what applying fills in is what it filled in before.
+    // The rest of what applying fills in is what it filled in before, with its dot-matrix icon.
     expect(templateFill(chief)).toMatchObject({
-      avatar: { kind: 'face', ...chief.face },
+      avatar: { kind: 'matrix', ...chief.face, icon: chief.icon, tone: 'spark' },
       instructions: chief.instructions,
       canConsultLocal: true,
       canDispatchCode: true,

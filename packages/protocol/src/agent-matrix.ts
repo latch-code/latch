@@ -60,6 +60,35 @@ export const AGENT_MATRIX_ICONS = [
 
 export type AgentMatrixIcon = (typeof AGENT_MATRIX_ICONS)[number]
 
+/**
+ * Curated starter icons (16 icons, coprime with 13 hues) used for new Agents and deterministic
+ * fallback rendering of legacy `kind: 'face'` records so classic bracket faces never appear in UI.
+ */
+export const DEFAULT_MATRIX_ICONS: readonly AgentMatrixIcon[] = [
+  'cat',
+  'shiba',
+  'fox',
+  'owl',
+  'orca',
+  'panda',
+  'rabbit',
+  'penguin',
+  'bear',
+  'duck',
+  'octo',
+  'astro',
+  'mech',
+  'rocket',
+  'spark',
+  'sprout',
+] as const
+
+export function fallbackMatrixIcon(face: { bracket?: string; eyes?: string }): AgentMatrixIcon {
+  const b = face.bracket === 'curly' ? 1 : face.bracket === 'square' ? 2 : face.bracket === 'angle' ? 3 : 0
+  const e = face.eyes === 'arc' ? 1 : face.eyes === 'oval' ? 2 : face.eyes === 'sleepy' ? 3 : 0
+  return DEFAULT_MATRIX_ICONS[(b * 4 + e) % DEFAULT_MATRIX_ICONS.length]!
+}
+
 export const AGENT_MATRIX_GRID_SIZE = 11
 
 export type MatrixRows = readonly [string, string, string, string, string, string, string, string, string, string, string]

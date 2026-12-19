@@ -772,6 +772,7 @@ export function Sidebar({
   now,
   keepAwake,
   apps,
+  marketplace,
   computerChip,
   spaces,
   agents,
@@ -801,6 +802,8 @@ export function Sidebar({
   onManageComputers?: (() => void) | undefined
   /** 应用 at the foot, where plugin pages are applied. */
   apps?: { current: boolean; onOpen: () => void } | undefined
+  /** 插件市场 at the foot, shared across both spaces at zero top-nav height cost. */
+  marketplace?: { current: boolean; onOpen: () => void } | undefined
   /** The two places, where the Host has 我的 Agent; without it there is only Code and no switch. */
   spaces?: SpacesProps | undefined
   /** 我的 Agent's primary (委托…) and list, drawn in its place. */
@@ -852,6 +855,13 @@ export function Sidebar({
   hostProblem: { text: string } | null
 }) {
   const inAgents = spaces?.space === 'agents' && agents !== undefined
+  // Latch each space's list mounted after its first visit so Code ⇄ 我的 Agent swaps in <2ms and preserves scrollTop.
+  const [seenAgents, setSeenAgents] = useState(inAgents)
+  const [seenCode, setSeenCode] = useState(!inAgents)
+  useEffect(() => {
+    if (inAgents) setSeenAgents(true)
+    else setSeenCode(true)
+  }, [inAgents])
   const awake = keepAwake !== undefined && keepAwake !== '' && connection === 'connected'
   return (
     <div className="sidebar-body" data-space={spaces?.space ?? 'code'}>
@@ -866,49 +876,55 @@ export function Sidebar({
         links={links}
         computerAtFoot={computerAtFoot}
       />
-      {inAgents ? (
-        agents.list
-      ) : (
-        <>
-          {archiveBatch}
-          <CodeList
-            projectTree={projectTree}
-            projectOrder={projectOrder}
-            onReorderProjects={onReorderProjects}
-            snapshot={snapshot}
-            selectedId={selectedId}
-            isUnread={isUnread}
-            cancelling={cancelling}
-            filter={filter}
-            onFilter={onFilter}
-            onSelect={onSelect}
-            onNew={onNew}
-            onNewIn={onNewIn}
-            onNewWithoutProject={onNewWithoutProject}
-            onEditProject={onEditProject}
-            onCreateProject={onCreateProject}
-            onBrowseProjects={onBrowseProjects}
-            connection={connection}
-            sessionMenu={sessionMenu}
-            onPinSession={onPinSession}
-            onArchiveSession={onArchiveSession}
-            onRenameSession={onRenameSession}
-            clearing={clearing}
-            now={now}
-            space={spaces ? 'code' : undefined}
-            computersView={computersView}
-            activeHostId={activeHostId}
-            activeRemoteSession={activeRemoteSession}
-            onSwitchComputer={onSwitchComputer}
-            onOpenRemoteSession={onOpenRemoteSession}
-            onStartOnComputer={onStartOnComputer}
-            onManageComputers={onManageComputers}
-          />
-          {archiveUndo}
-        </>
+      {agents && (
+        <div className="sidebar-space-pane" hidden={!inAgents} aria-hidden={!inAgents || undefined}>
+          {(inAgents || seenAgents) && agents.list}
+        </div>
       )}
+      <div className="sidebar-space-pane" hidden={inAgents} aria-hidden={inAgents || undefined}>
+        {(!inAgents || seenCode) && (
+          <>
+            {archiveBatch}
+            <CodeList
+              projectTree={projectTree}
+              projectOrder={projectOrder}
+              onReorderProjects={onReorderProjects}
+              snapshot={snapshot}
+              selectedId={selectedId}
+              isUnread={isUnread}
+              cancelling={cancelling}
+              filter={filter}
+              onFilter={onFilter}
+              onSelect={onSelect}
+              onNew={onNew}
+              onNewIn={onNewIn}
+              onNewWithoutProject={onNewWithoutProject}
+              onEditProject={onEditProject}
+              onCreateProject={onCreateProject}
+              onBrowseProjects={onBrowseProjects}
+              connection={connection}
+              sessionMenu={sessionMenu}
+              onPinSession={onPinSession}
+              onArchiveSession={onArchiveSession}
+              onRenameSession={onRenameSession}
+              clearing={clearing}
+              now={now}
+              space={spaces ? 'code' : undefined}
+              computersView={computersView}
+              activeHostId={activeHostId}
+              activeRemoteSession={activeRemoteSession}
+              onSwitchComputer={onSwitchComputer}
+              onOpenRemoteSession={onOpenRemoteSession}
+              onStartOnComputer={onStartOnComputer}
+              onManageComputers={onManageComputers}
+            />
+            {archiveUndo}
+          </>
+        )}
+      </div>
       <NavFoot
         apps={apps}
+        marketplace={marketplace}
         quota={quota}
         settings={onSettings}
         trouble={connectionTrouble(connection, hostProblem)}

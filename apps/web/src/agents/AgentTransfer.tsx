@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from 'react'
 
 import {
   AGENT_FILE_BYTES,
+  fallbackMatrixIcon,
   type AgentExportPreview,
   type AgentImportPreview,
   type AgentImportResult,
@@ -394,7 +395,17 @@ export function ImportPreview({
     <div className="agent-page agent-import" aria-busy={saving || undefined}>
       <h1 className="settings-title">{COPY.importTitle}</h1>
       <div className="agent-import-head">
-        <AgentAvatar avatar={{ kind: 'face', ...agent.avatar }} size={40} />
+        <AgentAvatar
+          avatar={{
+            kind: 'matrix',
+            bracket: agent.avatar.bracket,
+            eyes: agent.avatar.eyes,
+            hue: agent.avatar.hue,
+            icon: agent.avatar.icon ?? fallbackMatrixIcon(agent.avatar),
+            tone: agent.avatar.tone ?? 'spark',
+          }}
+          size={40}
+        />
         <div className="agent-import-name">
           <strong>
             <VisibleText text={agent.name} />

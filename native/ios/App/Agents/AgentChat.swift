@@ -619,7 +619,8 @@ private struct NewTopicView: View {
                                     .foregroundStyle(PhoneTheme.ink2)
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 4)
-                                    .background(PhoneTheme.bubble, in: Capsule())
+                                    .background(PhoneTheme.sunken, in: Capsule())
+                                    .overlay(Capsule().stroke(PhoneTheme.line, lineWidth: 0.5))
                             }
                         }
                     }
@@ -644,7 +645,11 @@ private struct NewTopicView: View {
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 10)
                                     .frame(minHeight: 44)
-                                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(PhoneTheme.line, lineWidth: 0.75)
+                                    )
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(sending)

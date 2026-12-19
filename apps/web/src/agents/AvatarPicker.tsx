@@ -1,13 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Dices } from 'lucide-react'
 import {
-  AGENT_BRACKETS,
-  AGENT_EYES,
   AGENT_HUES,
   AGENT_MATRIX_CATEGORIES,
   AGENT_MATRIX_ICONS,
   AGENT_MATRIX_SPECS,
   AGENT_MATRIX_TONES,
+  fallbackMatrixIcon,
   type AgentAvatar as Avatar,
   type AgentFace,
   type AgentHue,
@@ -21,7 +20,7 @@ import { Button, Icon, InlineNotice, Popover } from '@latch-code/ui'
 import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { WriteNotice } from './AgentForm.tsx'
-import { avatarName, BRACKET_NAMES, EYES_NAMES, HUE_NAMES, type AvatarState } from './avatarFace.ts'
+import { avatarName, HUE_NAMES, type AvatarState } from './avatarFace.ts'
 import { MATRIX_CATEGORY_NAMES, MATRIX_ICON_NAMES, MATRIX_TONE_NAMES } from './avatarMatrix.ts'
 import { PictureRow, useAvatarUpload } from './AvatarPicture.tsx'
 import { writeFor, type AgentWrites } from './useAgentWrites.ts'
@@ -30,11 +29,8 @@ import { defineCopy, useLocale } from '../core/i18n.ts'
 const COPY = defineCopy(
   {
     tabMatrix: '点阵',
-    tabFace: '经典小脸',
     tabPicture: '图片',
     allCategories: '全部',
-    brackets: '括号',
-    eyes: '眼睛',
     colours: '颜色',
     tone: '着色',
     shuffle: '随机',
@@ -47,11 +43,8 @@ const COPY = defineCopy(
   },
   {
     tabMatrix: 'Dot Matrix',
-    tabFace: 'Classic',
     tabPicture: 'Image',
     allCategories: 'All',
-    brackets: 'Brackets',
-    eyes: 'Eyes',
     colours: 'Color',
     tone: 'Style',
     shuffle: 'Shuffle',
@@ -64,25 +57,14 @@ const COPY = defineCopy(
   },
 )
 
-type PickerTab = 'matrix' | 'face' | 'picture'
-type FacePart = 'bracket' | 'eyes'
-
-const FACE_ROWS: Array<{
-  part: FacePart
-  label: 'brackets' | 'eyes'
-  values: readonly string[]
-  name: (value: string) => string
-}> = [
-  { part: 'bracket', label: 'brackets', values: AGENT_BRACKETS, name: value => BRACKET_NAMES[value as Avatar['bracket']] },
-  { part: 'eyes', label: 'eyes', values: AGENT_EYES, name: value => EYES_NAMES[value as Avatar['eyes']] },
-]
+type PickerTab = 'matrix' | 'picture'
 
 function baseFaceOf(avatar: Avatar): AgentFace {
   return { bracket: avatar.bracket, eyes: avatar.eyes, hue: avatar.hue }
 }
 
 function activeMatrixIcon(avatar: Avatar): AgentMatrixIcon {
-  return 'icon' in avatar && avatar.icon ? avatar.icon : 'cat'
+  return 'icon' in avatar && avatar.icon ? avatar.icon : fallbackMatrixIcon(avatar)
 }
 
 function activeMatrixTone(avatar: Avatar): AgentMatrixTone {
@@ -109,13 +91,19 @@ const STATIC_MATRIX_OPTIONS: Record<AgentMatrixIcon, Avatar> = Object.fromEntrie
 
 const MatrixOptionTile = memo(function MatrixOptionTile({
   iconId,
+  index,
   checked,
+  tabIndex,
   disabled,
+  onFocusIndex,
   onSelect,
 }: {
   iconId: AgentMatrixIcon
+  index: number
   checked: boolean
+  tabIndex: number
   disabled: boolean
+  onFocusIndex: (index: number) => void
   onSelect: (iconId: AgentMatrixIcon) => void
 }) {
   const label = MATRIX_ICON_NAMES[iconId]
@@ -127,7 +115,9 @@ const MatrixOptionTile = memo(function MatrixOptionTile({
       aria-label={label}
       aria-disabled={disabled || undefined}
       title={label}
+      tabIndex={tabIndex}
       className="avatar-picker-option avatar-picker-matrix-opt"
+      onFocus={() => onFocusIndex(index)}
       onClick={() => {
         if (!disabled && !checked) onSelect(iconId)
       }}>
@@ -136,76 +126,7 @@ const MatrixOptionTile = memo(function MatrixOptionTile({
   )
 })
 
-/** Roving-tabindex radio row for classic bracket & eye shapes. */
-function FacePartRow({
-  row,
-  avatar,
-  disabled,
-  onPick,
-}: {
-  row: (typeof FACE_ROWS)[number]
-  avatar: Avatar
-  disabled: boolean
-  onPick: (next: Avatar) => void
-}) {
-  const group = useRef<HTMLDivElement>(null)
-  const isFace = avatar.kind === 'face'
-  const parts = baseFaceOf(avatar)
-  const current = avatar[row.part]
-  const [focused, setFocused] = useState<number | null>(null)
-  const stop = focused ?? Math.max(0, row.values.indexOf(current))
-  const move = (event: KeyboardEvent<HTMLDivElement>) => {
-    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key]
-    const edge = event.key === 'Home' ? 0 : event.key === 'End' ? row.values.length - 1 : undefined
-    if (step === undefined && edge === undefined) return
-    event.preventDefault()
-    const next = edge ?? (stop + step! + row.values.length) % row.values.length
-    setFocused(next)
-    group.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus()
-  }
-  return (
-    <div className="avatar-picker-row">
-      <span className="avatar-picker-label" id={`avatar-picker-${row.part}`}>
-        {COPY[row.label]}
-      </span>
-      <div
-        ref={group}
-        role="radiogroup"
-        aria-labelledby={`avatar-picker-${row.part}`}
-        className="avatar-picker-options"
-        data-part={row.part}
-        onKeyDown={move}
-        onBlur={event => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setFocused(null)
-        }}>
-        {row.values.map((value, index) => {
-          const option = { kind: 'face', ...parts, [row.part]: value } as Avatar
-          const checked = isFace && value === current
-          return (
-            <button
-              key={value}
-              type="button"
-              role="radio"
-              aria-checked={checked}
-              aria-label={row.name(value)}
-              aria-disabled={disabled || undefined}
-              title={row.name(value)}
-              tabIndex={index === stop ? 0 : -1}
-              className="avatar-picker-option"
-              onFocus={() => setFocused(index)}
-              onClick={() => {
-                if (!disabled && !checked) onPick(option)
-              }}>
-              <AgentAvatar avatar={option} size={28} still />
-            </button>
-          )
-        })}
-      </div>
-    </div>
-  )
-}
-
-/** Shared 13-color calm palette swatch row (applies to both dot-matrix and classic bracket faces). */
+/** Shared 13-color calm palette swatch row. */
 function HueSwatchRow({
   hue,
   pictured,
@@ -288,9 +209,11 @@ function AvatarPickerBody({
   pictureSlot?: React.ReactNode
   notice?: React.ReactNode
 }) {
-  const initialTab: PickerTab = avatar.kind === 'image' && pictureSlot ? 'picture' : avatar.kind === 'face' ? 'face' : 'matrix'
+  const initialTab: PickerTab = avatar.kind === 'image' && pictureSlot ? 'picture' : 'matrix'
   const [tab, setTab] = useState<PickerTab>(initialTab)
   const [category, setCategory] = useState<AgentMatrixCategory | 'all'>('all')
+  const gridRef = useRef<HTMLDivElement>(null)
+  const [focusedIcon, setFocusedIcon] = useState<number | null>(null)
 
   const currentIcon = activeMatrixIcon(avatar)
   const currentTone = activeMatrixTone(avatar)
@@ -301,6 +224,16 @@ function AvatarPickerBody({
     () => (category === 'all' ? AGENT_MATRIX_ICONS : AGENT_MATRIX_ICONS.filter(id => AGENT_MATRIX_SPECS[id].category === category)),
     [category],
   )
+  const iconStop = focusedIcon !== null && focusedIcon < visibleIcons.length ? focusedIcon : Math.max(0, visibleIcons.indexOf(currentIcon))
+  const moveGrid = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key]
+    const edge = event.key === 'Home' ? 0 : event.key === 'End' ? visibleIcons.length - 1 : undefined
+    if (step === undefined && edge === undefined) return
+    event.preventDefault()
+    const next = edge ?? (iconStop + step! + visibleIcons.length) % visibleIcons.length
+    setFocusedIcon(next)
+    gridRef.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus()
+  }
 
   const pickMatrix = useCallback((icon: AgentMatrixIcon, tone?: AgentMatrixTone, hue?: AgentHue) => {
     const cur = latestRef.current
@@ -313,11 +246,7 @@ function AvatarPickerBody({
   }, [])
 
   const pickHue = (hue: AgentHue) => {
-    if (tab === 'matrix' || avatar.kind === 'matrix') {
-      pickMatrix(currentIcon, currentTone, hue)
-    } else {
-      onPick({ kind: 'face', ...baseFace, hue })
-    }
+    pickMatrix(currentIcon, currentTone, hue)
   }
 
   const shuffle = () => {
@@ -330,7 +259,6 @@ function AvatarPickerBody({
 
   const tabs: Array<{ id: PickerTab; label: string }> = [
     { id: 'matrix', label: COPY.tabMatrix },
-    { id: 'face', label: COPY.tabFace },
     ...(pictureSlot ? [{ id: 'picture' as const, label: COPY.tabPicture }] : []),
   ]
 
@@ -352,24 +280,33 @@ function AvatarPickerBody({
         </Button>
       </div>
 
-      <div className="avatar-picker-tabs" role="tablist" aria-label={COPY.avatar}>
-        {tabs.map(item => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === item.id}
-            className="avatar-picker-tab"
-            onClick={() => setTab(item.id)}>
-            {item.label}
-          </button>
-        ))}
-      </div>
+      {tabs.length > 1 && (
+        <div className="avatar-picker-tabs" role="tablist" aria-label={COPY.avatar}>
+          {tabs.map(item => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              className="avatar-picker-tab"
+              onClick={() => setTab(item.id)}>
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {tab === 'matrix' && (
         <>
           <div className="avatar-picker-cats" role="group" aria-label={COPY.tabMatrix}>
-            <button type="button" className="avatar-picker-cat" aria-pressed={category === 'all'} onClick={() => setCategory('all')}>
+            <button
+              type="button"
+              className="avatar-picker-cat"
+              aria-pressed={category === 'all'}
+              onClick={() => {
+                setCategory('all')
+                setFocusedIcon(null)
+              }}>
               {COPY.allCategories}
             </button>
             {AGENT_MATRIX_CATEGORIES.map(cat => (
@@ -378,24 +315,35 @@ function AvatarPickerBody({
                 type="button"
                 className="avatar-picker-cat"
                 aria-pressed={category === cat}
-                onClick={() => setCategory(cat)}>
+                onClick={() => {
+                  setCategory(cat)
+                  setFocusedIcon(null)
+                }}>
                 {MATRIX_CATEGORY_NAMES[cat]}
               </button>
             ))}
           </div>
 
           <div
+            ref={gridRef}
             className="avatar-picker-matrix-grid"
             role="radiogroup"
             aria-label={COPY.tabMatrix}
             data-picker-hue={avatar.hue}
-            data-picker-tone={currentTone}>
-            {visibleIcons.map(iconId => (
+            data-picker-tone={currentTone}
+            onKeyDown={moveGrid}
+            onBlur={event => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setFocusedIcon(null)
+            }}>
+            {visibleIcons.map((iconId, index) => (
               <MatrixOptionTile
                 key={iconId}
                 iconId={iconId}
-                checked={avatar.kind === 'matrix' && avatar.icon === iconId}
+                index={index}
+                checked={avatar.kind !== 'image' && currentIcon === iconId}
+                tabIndex={index === iconStop ? 0 : -1}
                 disabled={disabled}
+                onFocusIndex={setFocusedIcon}
                 onSelect={handleSelectIcon}
               />
             ))}
@@ -428,15 +376,6 @@ function AvatarPickerBody({
         </>
       )}
 
-      {tab === 'face' && (
-        <>
-          {FACE_ROWS.map(row => (
-            <FacePartRow key={row.part} row={row} avatar={avatar} disabled={disabled} onPick={onPick} />
-          ))}
-          <HueSwatchRow hue={avatar.hue} pictured={avatar.kind === 'image'} disabled={disabled} onPickHue={pickHue} />
-        </>
-      )}
-
       {tab === 'picture' && pictureSlot}
       {notice}
     </div>
@@ -465,7 +404,7 @@ async function patchAgentAvatarOnHost(agentId: string, baseRevision: number, ava
 }
 
 /**
- * The Agent page's avatar button & popover picker: supports 32 precision dot-matrix icons, classic bracket faces,
+ * The Agent page's avatar button & popover picker: supports 32 precision dot-matrix icons,
  * 13 custom colors, spark/tint coloring modes, and picture upload.
  *
  * Updates the trigger, hero preview, and 32-icon grid in 0ms without dimming or locking controls, coalesces rapid
@@ -684,7 +623,7 @@ export function AvatarPicker({
 }
 
 /**
- * The avatar picker for an Agent still being created: supports all 32 dot-matrix icons, classic faces, and 13 colors.
+ * The avatar picker for an Agent still being created: supports all 32 dot-matrix icons and 13 colors.
  * Nothing is written until 创建; the live preview updates immediately.
  */
 export function DraftAvatarPicker({ avatar, name, onPick }: { avatar: Avatar; name: string; onPick: (next: Avatar) => void }) {

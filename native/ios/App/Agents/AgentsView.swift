@@ -1460,7 +1460,7 @@ private struct UnifiedIMRowView: View, @MainActor Equatable {
                 AgentFace(avatar: item.memberAvatars.first ?? .unknown, size: 44, face: item.face)
             }
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                HStack(alignment: .center, spacing: 6) {
                     Text(PhoneConversation.visible(item.title))
                         .font(.body.weight(.medium))
                         .foregroundStyle(PhoneTheme.ink)
@@ -1469,9 +1469,13 @@ private struct UnifiedIMRowView: View, @MainActor Equatable {
                         Text("群")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(PhoneTheme.muted)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
                             .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .stroke(PhoneTheme.line, lineWidth: 0.5)
+                            )
                     }
                     if item.kind == .room, let room = item.room, !room.remoteHosts.isEmpty {
                         Image(systemName: "desktopcomputer")

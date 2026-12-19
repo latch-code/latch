@@ -69,10 +69,11 @@ describe('the shell', () => {
     expect((await box(page, 'main.workspace')).left).toBe(264)
     // A browser knows its transport and the current computer. The desktop's computer list is absent.
     const foot = page.getByRole('navigation', { name: '主导航', exact: true })
-    // One row of icons, named by their labels: 设置 and 额度与用量 at the left, 检查更新 at the right end.
+    // One row of icons, named by their labels: 设置, 额度与用量 and 插件市场 at the left, 检查更新 at the right end.
     expect(await foot.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')))).toEqual([
       '设置',
       '额度与用量',
+      '插件市场',
       '检查更新',
     ])
     const connection = page.getByRole('group', { name: '连接状态', exact: true })
@@ -536,6 +537,8 @@ describe('the shell', () => {
     const page = await open(1440, 900, '壳层没有空页')
     await allData(page)
     const sidebar = page.locator('#session-navigation')
+    expect(await sidebar.getByRole('button', { name: '定时任务', exact: true }).filter({ visible: true }).count()).toBe(0)
+    await sidebar.getByRole('radio', { name: '我的 Agent', exact: true }).click()
     await sidebar.getByRole('button', { name: '定时任务', exact: true }).click()
     const schedules = page.locator('.agent-all-schedules')
     await schedules.waitFor()

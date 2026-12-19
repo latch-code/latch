@@ -3,13 +3,14 @@ import { ChevronDown, ChevronUp, PinOff } from 'lucide-react'
 import { EditGlyph, Icon, TrashGlyph } from '@latch-code/ui'
 import { Menu, rowOf } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
+import { useLocale } from '../core/i18n.ts'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { RoomAvatarCollage } from './RoomAvatarCollage.tsx'
 import type { AvatarState } from './avatarFace.ts'
 import { UNIFIED_COPY, type UnifiedChatItem } from './unifiedFeed.ts'
 import { ROOM_COPY } from './rooms/roomsModel.ts'
 
-const COLLAPSED_LIMIT = 8
+const COLLAPSED_LIMIT = 4
 
 interface PinnedTileProps {
   item: UnifiedChatItem
@@ -65,6 +66,7 @@ const PinnedTile = memo(function PinnedTile({
   onRenameRoom,
   onDeleteRoom,
 }: PinnedTileProps) {
+  useLocale()
   const badgeTone =
     !frozen && item.state === 'waiting'
       ? 'waiting'
@@ -168,6 +170,7 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
   onRenameRoom?: (item: UnifiedChatItem) => void
   onDeleteRoom?: (item: UnifiedChatItem) => void
 }) {
+  useLocale()
   const [expanded, setExpanded] = useState(false)
   if (items.length === 0) return null
   const overflow = items.length > COLLAPSED_LIMIT

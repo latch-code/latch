@@ -229,10 +229,24 @@ describe('creating a helper: 「用哪个 Harness 运行」', () => {
     expect(helperCandidates(catalog([agy])).ready[0]?.abilities).toEqual(['files', 'commands', 'mcp', 'ask', 'memory', 'schedule'])
   })
 
-  it('starts the face from the card, in a hue no other Agent wears', () => {
+  it('starts with an unused dot-matrix icon and hue no other Agent wears', () => {
     const taken = [{ avatar: { kind: 'face' as const, bracket: 'round' as const, eyes: 'dot' as const, hue: 'ink' as const } }]
-    expect(firstFace(helperCard(catalog(), pi), taken)).toEqual({ kind: 'face', bracket: 'curly', eyes: 'oval', hue: 'slate' })
-    expect(firstFace(undefined, [])).toEqual({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' })
+    expect(firstFace(helperCard(catalog(), pi), taken)).toEqual({
+      kind: 'matrix',
+      bracket: 'curly',
+      eyes: 'oval',
+      hue: 'slate',
+      icon: 'rabbit',
+      tone: 'spark',
+    })
+    expect(firstFace(undefined, [])).toEqual({
+      kind: 'matrix',
+      bracket: 'round',
+      eyes: 'dot',
+      hue: 'ink',
+      icon: 'cat',
+      tone: 'spark',
+    })
   })
 
   it('sends the Harness once, with the face and what was written; a chosen model service goes with either kind of Harness', () => {

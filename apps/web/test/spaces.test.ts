@@ -256,6 +256,28 @@ describe('going between the places', () => {
     expect(move('agents', { kind: 'page', myAgent: { id: 'review', tab: 'memory' } })).toEqual({
       route: { entry: 'agents', myAgent: { id: 'review', tab: 'memory' } },
     })
+    expect(
+      spaceMove({
+        target: 'agents',
+        left: { kind: 'page', roomId: 'room-live' },
+        selected: undefined,
+        selectedId: null,
+        tasks,
+        rooms: [{ id: 'room-live' }, { id: 'room-old', archived: true }],
+      }),
+    ).toEqual({ route: { entry: 'agents', roomId: 'room-live' } })
+    expect(
+      spaceMove({
+        target: 'agents',
+        left: { kind: 'page', roomId: 'room-old' },
+        selected: undefined,
+        selectedId: null,
+        tasks,
+        rooms: [{ id: 'room-live' }, { id: 'room-old', archived: true }],
+      }),
+    ).toEqual({ route: { entry: 'agents' } })
+    expect(move('agents', { kind: 'page', schedules: true })).toEqual({ route: { entry: 'agents', schedules: true } })
+    expect(move('agents', { kind: 'page', topics: true })).toEqual({ route: { entry: 'agents', topics: true } })
   })
 
   it('chooses no place on 应用, so either segment goes back to its place; 设置 covers the current place', () => {

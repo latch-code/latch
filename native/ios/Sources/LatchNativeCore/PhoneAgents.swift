@@ -186,7 +186,7 @@ public struct PhoneAgentAvatar: Equatable, Sendable {
         "ink", "slate", "pine", "plum", "wisteria", "cocoa", "sand", "moss", "mist",
         "cobalt", "teal", "rose", "coral",
     ]
-    public static let unknown = PhoneAgentAvatar(bracket: "round", eyes: "dot", hue: "neutral")
+    public static let unknown = PhoneAgentAvatar(bracket: "round", eyes: "dot", hue: "neutral", kind: "matrix", icon: "ghost", tone: "spark")
     public let kind: String
     public let bracket: String
     public let eyes: String
@@ -194,7 +194,7 @@ public struct PhoneAgentAvatar: Equatable, Sendable {
     public let icon: String?
     public let tone: String
 
-    public init(bracket: String, eyes: String, hue: String, kind: String = "face", icon: String? = nil, tone: String = "spark") {
+    public init(bracket: String, eyes: String, hue: String, kind: String = "matrix", icon: String? = nil, tone: String = "spark") {
         self.kind = kind
         self.bracket = bracket
         self.eyes = eyes
@@ -203,29 +203,23 @@ public struct PhoneAgentAvatar: Equatable, Sendable {
         self.tone = tone
     }
 
-    /** Wire JSON accepted by Host create and patch endpoints. */
+    /** Wire JSON accepted by Host create and patch endpoints (always saves dot-matrix). */
     public func json() -> NativeJSON {
-        if kind == "matrix", let icon, PhoneAgentMatrix.spec(for: icon) != nil {
-            return .object([
-                "kind": .string("matrix"),
-                "bracket": .string(bracket),
-                "eyes": .string(eyes),
-                "hue": .string(hue),
-                "icon": .string(icon),
-                "tone": .string(PhoneAgentMatrix.tones.contains(tone) ? tone : "spark"),
-            ])
-        }
+        let resolvedIcon = icon.flatMap { PhoneAgentMatrix.spec(for: $0) != nil ? $0 : nil }
+            ?? PhoneAgentMatrix.fallbackIcon(bracket: bracket, eyes: eyes)
         return .object([
-            "kind": .string("face"),
+            "kind": .string("matrix"),
             "bracket": .string(bracket),
             "eyes": .string(eyes),
             "hue": .string(hue),
+            "icon": .string(resolvedIcon),
+            "tone": .string(PhoneAgentMatrix.tones.contains(tone) ? tone : "spark"),
         ])
     }
 
     /**
-     * A face or dot-matrix icon of known parts, alone or kept under a picture; the picture's own fields are not read.
-     * Anything else (a kind or value from a later Host) draws as the grey face: an Agent is never left out for its avatar.
+     * A dot-matrix icon of known parts (mapping legacy `face` records deterministically to dot-matrix).
+     * Anything else (a kind or value from a later Host) draws as the neutral grey fallback.
      */
     public static func parse(_ value: NativeJSON) -> PhoneAgentAvatar {
         guard let kind = value["kind"].string, kind == "face" || kind == "matrix" || kind == "image",
@@ -243,7 +237,8 @@ public struct PhoneAgentAvatar: Equatable, Sendable {
             let resolvedTone = (rawTone.flatMap { PhoneAgentMatrix.tones.contains($0) ? $0 : nil }) ?? "spark"
             return PhoneAgentAvatar(bracket: bracket, eyes: eyes, hue: hue, kind: "matrix", icon: icon, tone: resolvedTone)
         }
-        return PhoneAgentAvatar(bracket: bracket, eyes: eyes, hue: hue)
+        let fallback = PhoneAgentMatrix.fallbackIcon(bracket: bracket, eyes: eyes)
+        return PhoneAgentAvatar(bracket: bracket, eyes: eyes, hue: hue, kind: "matrix", icon: fallback, tone: "spark")
     }
 }
 

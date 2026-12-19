@@ -601,11 +601,6 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
-.avatar-picker-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-4);
-}
 /* 图片: its two actions and what the upload is doing now. */
 .avatar-picker-picture {
   display: flex;
