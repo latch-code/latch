@@ -23,7 +23,7 @@ struct QuotaHarnessQuery: EntityQuery {
     }
     func entities(for identifiers: [String]) async throws -> [QuotaHarnessEntity] {
         let matching = Set(identifiers + identifiers.map(PhoneQuotaWidget.anonymousId))
-        return all().filter { matching.contains($0.id) }
+        return all().filter { matching.contains($0.id) || matching.contains(PhoneQuotaWidget.anonymousId($0.id)) }
     }
     func suggestedEntities() async throws -> [QuotaHarnessEntity] { all() }
 }
@@ -291,7 +291,11 @@ struct QuotaWidgetView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
                     QuotaMark(mark: harness.mark, size: 15)
-                    Text(harness.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
+                    Text(harness.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(PhoneTheme.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
                 }
                 Spacer(minLength: 4)
                 if let leading = harness.leading {
@@ -350,7 +354,7 @@ struct QuotaWidgetView: View {
         if let harness = entry.harnesses.first {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Text(harness.name).font(.headline).lineLimit(1)
+                    Text(harness.name).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
                     Spacer(minLength: 4)
                     if let leading = harness.leading { Text(leading.figure).font(.headline).monospacedDigit() }
                 }
@@ -511,14 +515,14 @@ private struct MediumSixHairlineGrid: View {
                 }
                 HStack(spacing: 0) {
                     MediumCompactCell(harness: row[0])
-                        .padding(.trailing, 9)
+                        .padding(.trailing, 7.5)
                     Rectangle().fill(PhoneTheme.line).frame(width: 0.5)
                     if row.count > 1 {
                         MediumCompactCell(harness: row[1])
-                            .padding(.leading, 9)
+                            .padding(.leading, 7.5)
                     } else {
                         Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .padding(.leading, 9)
+                            .padding(.leading, 7.5)
                     }
                 }
                 .frame(maxHeight: .infinity)
@@ -533,32 +537,34 @@ private struct MediumCompactCell: View {
 
     var body: some View {
         let shown = PhoneUsage.skylineWindows(harness.windows, leading: harness.leading, limit: 2)
-        HStack(spacing: 6) {
-            HStack(spacing: 4.5) {
-                QuotaMark(mark: harness.mark, size: 12.5)
+        HStack(spacing: 5) {
+            HStack(spacing: 4) {
+                QuotaMark(mark: harness.mark, size: 12)
                 Text(harness.name)
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(PhoneTheme.ink)
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .minimumScaleFactor(0.76)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(width: 66, alignment: .leading)
+            .frame(width: 76, alignment: .leading)
             if shown.count >= 2 {
                 VStack(spacing: 3.5) {
                     ForEach(shown) { window in
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3) {
                             Text(window.shortName)
-                                .font(.system(size: 8.5))
+                                .font(.system(size: 8))
                                 .foregroundStyle(PhoneTheme.faint)
                                 .lineLimit(1)
-                                .frame(width: 14, alignment: .leading)
+                                .frame(width: 12.5, alignment: .leading)
                             MinimalWidgetBar(percent: window.percent, state: window.state, stale: harness.stale, height: 3.5)
                             Text(window.figure)
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .font(.system(size: 9, weight: .semibold))
                                 .monospacedDigit()
                                 .foregroundStyle(textTone(window.state, stale: harness.stale))
                                 .lineLimit(1)
-                                .frame(width: 26, alignment: .trailing)
+                                .minimumScaleFactor(0.85)
+                                .frame(width: 24, alignment: .trailing)
                         }
                     }
                 }
@@ -573,7 +579,7 @@ private struct MediumCompactCell: View {
                             .minimumScaleFactor(0.8)
                         Spacer(minLength: 2)
                         Text(only.figure)
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(textTone(only.state, stale: harness.stale))
                             .lineLimit(1)

@@ -497,7 +497,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       ],
       widget: [
         ['codex', 'Codex'],
-        [expect.stringMatching(/^widget-[a-f0-9]{32}$/u), expect.stringMatching(/^Codex · [A-F0-9]{4}$/u)],
+        ['codex-2', 'Codex · 工作'],
       ],
     })
   })
@@ -9057,6 +9057,62 @@ S4 -->|是\n继续| End["保留\\n"]`
     for (const moment of [phone(300), phone(31), phone(12 * 60 + 1), phone(-10 + 901), phone(2 * 3600 - 59), phone(2 * 3600 + 1)])
       expect(dates).toContain(moment)
     expect(dates).toHaveLength(37 + 5)
+
+    // Secondary accounts keep their sanitized custom display names (stripping control/bidi characters) and still honor
+    // legacy hashed widget selections while excluding plan, masked email and balance.
+    const legacyChosen = `widget-${createHash('sha256').update('codex-work').digest('hex').slice(0, 32)}`
+    const custom = await invoke({
+      operation: 'phoneQuotaWidget',
+      hostNow: host(0),
+      hostOffset: offset,
+      chosen: legacyChosen,
+      catalog: {
+        harnesses: [
+          own('codex', 'Codex', {
+            state: 'ok',
+            observedAt: host(-60),
+            windows: [{ kind: 'weekly', usedPercent: 10, resetsAt: host(86400) }],
+          }),
+          {
+            id: 'codex-work',
+            presetId: 'codex',
+            account: true,
+            status: 'ready',
+            capabilities: { display: { label: ' Codex · \u202E工作\n号 ' }, models: { owner: 'harness', quota: true } },
+            quota: {
+              plan: 'prolite',
+              account: 'w•••@corp.example',
+              balanceCents: 9900,
+              state: 'near',
+              observedAt: host(-60),
+              windows: [{ kind: 'weekly', usedPercent: 88, resetsAt: host(86400) }],
+            },
+          },
+        ],
+      },
+      at: [phone(0)],
+    })
+    const customText = custom.text as string
+    expect(JSON.parse(customText)).toEqual({
+      version: 1,
+      harnesses: [
+        {
+          id: 'codex',
+          capabilities: { display: { label: 'Codex', mark: 'codex' } },
+          quota: { state: 'ok', observedAt: phone(-60), windows: [{ kind: 'weekly', usedPercent: 10, resetsAt: phone(86400) }] },
+        },
+        {
+          id: 'codex-work',
+          capabilities: { display: { label: 'Codex · 工作号', mark: 'codex' } },
+          quota: { state: 'near', observedAt: phone(-60), windows: [{ kind: 'weekly', usedPercent: 88, resetsAt: phone(86400) }] },
+        },
+      ],
+    })
+    for (const secret of ['prolite', 'w•••', 'corp.example', '9900']) expect(customText.includes(secret)).toBe(false)
+    expect((custom.moments as Array<Array<{ id: string; name: string }>>)[0]!.map(item => [item.id, item.name])).toEqual([
+      ['codex-work', 'Codex · 工作号'],
+      ['codex', 'Codex'],
+    ])
   })
   it('derives the composer’s attachment decisions: reasons, limits, refusal classes, the tray and metadata-free images', async () => {
     const result = await invoke({ operation: 'phoneAttachments' })

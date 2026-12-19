@@ -292,10 +292,6 @@ private struct HarnessAccountRow: View {
             if isDefault && !showsDefaultName {
                 Text("默认").font(.caption).foregroundStyle(.secondary)
             }
-            if harness["account"].bool {
-                Spacer()
-                Text("小组件 " + PhoneQuotaWidget.anonymousId(harness.id).suffix(4).uppercased()).font(.caption).foregroundStyle(.secondary)
-            }
         }
         .accessibilityElement(children: .combine)
     }
