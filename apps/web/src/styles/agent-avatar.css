@@ -271,6 +271,9 @@
   background: var(--sunken);
   border: 1px solid var(--line);
 }
+.avatar-picker-hero > .agent-avatar {
+  flex-shrink: 0;
+}
 .avatar-picker-hero-meta {
   flex: 1;
   min-width: 0;
@@ -305,6 +308,9 @@
   border: 1px solid var(--line);
 }
 .avatar-picker-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 28px;
   border: 0;
   border-radius: var(--r-6);
@@ -340,6 +346,9 @@
   gap: var(--sp-4);
 }
 .avatar-picker-cat {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 24px;
   padding: 0 var(--sp-8);
   border: 1px solid transparent;
@@ -364,22 +373,85 @@
   color: var(--ink-2);
 }
 .avatar-picker-matrix-grid {
+  --picker-hue: var(--agent-ink);
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
+  align-content: start;
   gap: var(--sp-6) var(--sp-4);
-  max-height: 292px;
+  height: 284px;
   overflow-y: auto;
-  padding: var(--sp-2);
+  padding: var(--sp-4);
+  contain: layout style;
 }
-.avatar-picker-matrix-opt {
-  justify-self: center;
-  align-self: center;
-  width: 42px;
-  height: 42px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
+.avatar-picker-matrix-grid[data-picker-hue='slate'] {
+  --picker-hue: var(--agent-slate);
+}
+.avatar-picker-matrix-grid[data-picker-hue='pine'] {
+  --picker-hue: var(--agent-pine);
+}
+.avatar-picker-matrix-grid[data-picker-hue='plum'] {
+  --picker-hue: var(--agent-plum);
+}
+.avatar-picker-matrix-grid[data-picker-hue='wisteria'] {
+  --picker-hue: var(--agent-wisteria);
+}
+.avatar-picker-matrix-grid[data-picker-hue='cocoa'] {
+  --picker-hue: var(--agent-cocoa);
+}
+.avatar-picker-matrix-grid[data-picker-hue='sand'] {
+  --picker-hue: var(--agent-sand);
+}
+.avatar-picker-matrix-grid[data-picker-hue='moss'] {
+  --picker-hue: var(--agent-moss);
+}
+.avatar-picker-matrix-grid[data-picker-hue='mist'] {
+  --picker-hue: var(--agent-mist);
+}
+.avatar-picker-matrix-grid[data-picker-hue='cobalt'] {
+  --picker-hue: var(--agent-cobalt);
+}
+.avatar-picker-matrix-grid[data-picker-hue='teal'] {
+  --picker-hue: var(--agent-teal);
+}
+.avatar-picker-matrix-grid[data-picker-hue='rose'] {
+  --picker-hue: var(--agent-rose);
+}
+.avatar-picker-matrix-grid[data-picker-hue='coral'] {
+  --picker-hue: var(--agent-coral);
+}
+/* Cascade picker hue & spark/tint tone to all 32 memoized option SVGs with 0 React re-renders. */
+.avatar-picker-matrix-grid .agent-avatar {
+  --agent-hue: var(--picker-hue);
+}
+.avatar-picker-matrix-grid[data-picker-tone='tint'] .agent-matrix-plate {
+  fill: color-mix(in srgb, var(--agent-hue) 13%, var(--surface));
+  stroke: color-mix(in srgb, var(--agent-hue) 28%, var(--line));
+}
+.avatar-picker-matrix-grid[data-picker-tone='tint'] .agent-matrix-body {
+  fill: color-mix(in srgb, var(--agent-hue) 88%, transparent);
+}
+.avatar-picker-matrix-grid[data-picker-tone='tint'] .agent-matrix-shade {
+  fill: color-mix(in srgb, var(--agent-hue) 42%, transparent);
+}
+.avatar-picker-matrix-grid[data-picker-tone='tint'] .agent-matrix-halo {
+  fill: color-mix(in srgb, var(--agent-hue) 13%, var(--surface));
+}
+.avatar-picker svg :is(path, rect, circle) {
+  transition:
+    fill var(--m-micro) var(--e-micro),
+    stroke var(--m-micro) var(--e-micro);
+}
+@media (prefers-reduced-motion: reduce) {
+  .avatar-picker svg path,
+  .avatar-picker svg rect,
+  .avatar-picker svg circle {
+    transition: none;
+  }
+}
+:root[data-motion='reduce'] .avatar-picker svg path,
+:root[data-motion='reduce'] .avatar-picker svg rect,
+:root[data-motion='reduce'] .avatar-picker svg circle {
+  transition: none;
 }
 @media (prefers-reduced-motion: no-preference) {
   .avatar-picker-matrix-opt:hover:not([aria-disabled='true']) .agent-avatar {
@@ -410,7 +482,8 @@
   gap: var(--sp-8);
 }
 .avatar-picker-tone-pills {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: var(--sp-2);
   padding: var(--sp-2);
   border-radius: var(--r-8);
@@ -418,8 +491,11 @@
   border: 1px solid var(--line);
 }
 .avatar-picker-tone-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 24px;
-  padding: 0 var(--sp-8);
+  padding: 0 var(--sp-10);
   border: 0;
   border-radius: var(--r-6);
   background: transparent;
@@ -427,7 +503,12 @@
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    color var(--m-micro) var(--e-micro),
+    box-shadow var(--m-micro) var(--e-micro);
 }
 .avatar-picker-tone-pill[aria-checked='true'] {
   background: var(--seg-on);
@@ -442,6 +523,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
+  padding: var(--sp-2);
 }
 .avatar-picker-swatch {
   --swatch-hue: var(--agent-ink);
@@ -542,13 +624,22 @@
   font-variant-numeric: tabular-nums;
 }
 .avatar-picker-option {
-  display: block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: var(--sp-2);
   border: 0;
   border-radius: var(--r-12);
   background: transparent;
   cursor: pointer;
   transition: box-shadow var(--m-micro) var(--e-micro);
+}
+.avatar-picker-option.avatar-picker-matrix-opt {
+  justify-self: center;
+  align-self: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
 }
 .avatar-picker-option:hover {
   box-shadow: 0 0 0 1px var(--line-strong);

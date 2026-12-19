@@ -194,6 +194,7 @@ public enum PhoneRoomTimelineBlock: Equatable, Sendable, Identifiable {
 public enum PhoneRoomInlineSegment: Equatable, Sendable {
     case text(String)
     case mention(name: String, agentId: String)
+    case user(label: String)
     case session(label: String, sessionId: String?)
     case link(label: String, url: URL)
 }
@@ -857,6 +858,36 @@ public enum PhoneAgentRooms {
                         flushPlain(upTo: cursor)
                         segments.append(.mention(name: m.name, agentId: m.id))
                         cursor = m.end
+                        plainStart = cursor
+                        continue
+                    }
+                }
+                if text[afterAt...].hasPrefix("用户"), let end = text.index(afterAt, offsetBy: 2, limitedBy: text.endIndex) {
+                    flushPlain(upTo: cursor)
+                    segments.append(.user(label: "用户"))
+                    cursor = end
+                    plainStart = cursor
+                    continue
+                }
+                if let end = text.index(afterAt, offsetBy: 4, limitedBy: text.endIndex),
+                   text[afterAt..<end].localizedCaseInsensitiveCompare("user") == .orderedSame {
+                    let continuesWord: Bool = {
+                        guard end < text.endIndex else { return false }
+                        let after = text[end]
+                        if after.isASCII && (after.isLetter || after.isNumber || after == "_" || after == "-") { return true }
+                        if after == "." {
+                            let nextIdx = text.index(after: end)
+                            if nextIdx < text.endIndex {
+                                let nextCh = text[nextIdx]
+                                return nextCh.isASCII && (nextCh.isLetter || nextCh.isNumber)
+                            }
+                        }
+                        return false
+                    }()
+                    if !continuesWord {
+                        flushPlain(upTo: cursor)
+                        segments.append(.user(label: String(text[afterAt..<end])))
+                        cursor = end
                         plainStart = cursor
                         continue
                     }

@@ -215,6 +215,10 @@ export function AgentProfile({
     home.reload()
     void refreshShell()
   }, [reloadList, detail.reload, reloadProposals, reloadComputer, home.reload, refreshShell])
+  const settleAvatar = useCallback(() => {
+    detail.reload()
+    void refreshShell()
+  }, [detail.reload, refreshShell])
   const writes = useAgentWrites(settle)
   const scheduleWrites = useAgentWrites(
     useCallback(() => {
@@ -380,7 +384,7 @@ export function AgentProfile({
           <>
             <div className="agent-profile-who">
               {summary && canRun ? (
-                <AvatarPicker agent={summary} state={activity} writes={writes} disabled={held} onReload={settle} />
+                <AvatarPicker agent={summary} state={activity} writes={writes} disabled={held} onReload={settleAvatar} />
               ) : (
                 <AgentAvatar avatar={summary?.avatar ?? 'unknown'} size={56} state={activity} />
               )}

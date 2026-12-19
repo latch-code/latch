@@ -197,6 +197,7 @@ export function NewTopic({
   draftState,
   lead,
   showing,
+  pendingInTranscript = false,
 }: {
   /** Whether this input's place is still what is shown when the Host answers a start; an Agent's own new topic by default. */
   showing?: (route: ShellState['route']) => boolean
@@ -205,6 +206,8 @@ export function NewTopic({
   draftState?: [string, Dispatch<SetStateAction<string>>]
   /** What stands over the input: the 总览's chip of who is addressed. */
   lead?: ReactNode
+  /** True when the enclosing AgentChat renders the sent message bubble in its body while starting. */
+  pendingInTranscript?: boolean
   owner: string
   /** Absent while the Host withholds it, or once it is gone. */
   agent: CustomAgentSummary | undefined
@@ -440,7 +443,7 @@ export function NewTopic({
     onCarry: () => setCarrying(true),
     onProject: chooseProject,
   })
-  const ready = chat?.state === 'ready' && pending === null ? chat : undefined
+  const ready = chat?.state === 'ready' && pending === null && !sending ? chat : undefined
   const continueChat = ready ? (
     <div className="agent-continue">
       <Button
@@ -469,6 +472,8 @@ export function NewTopic({
           draft={draft}
           onDraft={setDraft}
           pending={pending}
+          pendingInTranscript={pendingInTranscript}
+          outgoingInTranscript={pendingInTranscript}
           sending={sending}
           error={refused ? COPY.refused(refused.message) : defaultsError}
           {...(reason ? { pendingReason: reason } : {})}

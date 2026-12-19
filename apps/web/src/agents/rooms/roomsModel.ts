@@ -89,6 +89,7 @@ export const ROOM_COPY = defineCopy(
     send: '发送',
     interruptSend: '插话',
     speaking: (name: string) => `${name} 正在回应…`,
+    sendingHint: '正在发送…',
     processTitle: (name: string) => `${name} · 执行过程`,
     closePanel: '关闭',
     viewStructured: '步骤',
@@ -217,6 +218,7 @@ export const ROOM_COPY = defineCopy(
     send: 'Send',
     interruptSend: 'Chime in',
     speaking: (name: string) => `${name} is responding…`,
+    sendingHint: 'Sending…',
     processTitle: (name: string) => `${name} · Activity`,
     closePanel: 'Close',
     viewStructured: 'Steps',
@@ -418,6 +420,7 @@ export function insertMentionToken(text: string, start: number, end: number, tok
 export type RoomTextSegment =
   | { kind: 'text'; text: string }
   | { kind: 'agent'; agent: CustomAgentSummary; raw: string }
+  | { kind: 'user'; label: string; raw: string }
   | { kind: 'session'; label: string; raw: string; sessionId?: string }
   | { kind: 'file'; ref: AgentRoomFileRef; name: string; raw: string }
 
@@ -519,6 +522,29 @@ export function splitRoomMentions(
       out.push({ kind: 'agent', agent: matched, raw: text.slice(i, end) })
       plainStart = end
       i = end - 1
+      continue
+    }
+
+    // `@用户` / `@User` highlight token representing the human user in room collaboration
+    if (text.startsWith('用户', i + 1)) {
+      const end = i + 3
+      flushPlain(i)
+      out.push({ kind: 'user', label: '用户', raw: text.slice(i, end) })
+      plainStart = end
+      i = end - 1
+      continue
+    }
+    if (lower.startsWith('user', i + 1)) {
+      const end = i + 5
+      const after = text[end]
+      const continuesWord =
+        after !== undefined && (/[A-Za-z0-9_-]/u.test(after) || (after === '.' && /[A-Za-z0-9]/u.test(text[end + 1] ?? '')))
+      if (!continuesWord) {
+        flushPlain(i)
+        out.push({ kind: 'user', label: text.slice(i + 1, end), raw: text.slice(i, end) })
+        plainStart = end
+        i = end - 1
+      }
     }
   }
 
@@ -526,13 +552,67 @@ export function splitRoomMentions(
   return out.length ? out : [{ kind: 'text', text }]
 }
 
+function sameRoomMessage(existing: AgentRoomMessage, updated: AgentRoomMessage): boolean {
+  return (
+    existing.id === updated.id
+    && existing.text === updated.text
+    && existing.status === updated.status
+    && existing.liveActivity === updated.liveActivity
+    && existing.toolCount === updated.toolCount
+    && existing.error === updated.error
+    && existing.durationMs === updated.durationMs
+    && existing.remote?.revision === updated.remote?.revision
+    && existing.remote?.status === updated.remote?.status
+    && existing.remote?.sessionId === updated.remote?.sessionId
+    && existing.remote?.messageId === updated.remote?.messageId
+    && existing.delivery?.files === updated.delivery?.files
+    && existing.delivery?.add === updated.delivery?.add
+    && existing.delivery?.del === updated.delivery?.del
+    && existing.delivery?.branch === updated.delivery?.branch
+  )
+}
+
+/** Stable React key across optimistic `pending_<requestId>` and Host-confirmed person messages so the bubble never remounts. */
+export function roomMessageKey(message: Pick<AgentRoomMessage, 'id' | 'requestId' | 'author'>): string {
+  return message.author.kind === 'person' && message.requestId ? `req:${message.requestId}` : message.id
+}
+
+/** Appends an optimistic person message only while no confirmed message with the same `requestId` exists (zero duplicate frame). */
+export function mergeOptimisticRoomMessages(
+  messages: readonly AgentRoomMessage[],
+  optimisticMsg: AgentRoomMessage | null,
+): readonly AgentRoomMessage[] {
+  if (!optimisticMsg) return messages
+  if (optimisticMsg.requestId && messages.some(m => m.requestId === optimisticMsg.requestId)) {
+    return messages
+  }
+  return [...messages, optimisticMsg]
+}
+
 /**
- * Merges an incremental `?after=<id>` room detail response into an existing detail,
- * preserving object identity for untouched earlier messages so React `memo` skips unnecessary re-renders.
+ * Merges either an incremental `?after=<id>` delta OR a full room detail response (e.g. from `POST /messages`)
+ * into the existing detail, preserving object identity for untouched earlier messages so `React.memo` skips re-renders.
  */
 export function mergeRoomDelta(previous: AgentRoomDetail | undefined, incoming: AgentRoomDetail): AgentRoomDetail {
-  if (!incoming.delta || !previous || previous.room.id !== incoming.room.id) {
+  if (!previous || previous.room.id !== incoming.room.id) {
     return incoming
+  }
+  if (!incoming.delta) {
+    const prevById = new Map(previous.messages.map(m => [m.id, m]))
+    let reusedAll = previous.messages.length === incoming.messages.length
+    const messages = incoming.messages.map((updated, index) => {
+      const existing = prevById.get(updated.id)
+      if (existing && sameRoomMessage(existing, updated)) {
+        if (previous.messages[index] !== existing) reusedAll = false
+        return existing
+      }
+      reusedAll = false
+      return updated
+    })
+    return {
+      ...incoming,
+      messages: reusedAll ? previous.messages : messages,
+    }
   }
   if (!incoming.messages.length) {
     return { ...previous, room: incoming.room, members: incoming.members }
@@ -542,25 +622,7 @@ export function mergeRoomDelta(previous: AgentRoomDetail | undefined, incoming: 
     const updated = byId.get(existing.id)
     if (!updated) return existing
     byId.delete(existing.id)
-    if (
-      existing.text === updated.text
-      && existing.status === updated.status
-      && existing.liveActivity === updated.liveActivity
-      && existing.toolCount === updated.toolCount
-      && existing.error === updated.error
-      && existing.durationMs === updated.durationMs
-      && existing.remote?.revision === updated.remote?.revision
-      && existing.remote?.status === updated.remote?.status
-      && existing.remote?.sessionId === updated.remote?.sessionId
-      && existing.remote?.messageId === updated.remote?.messageId
-      && existing.delivery?.files === updated.delivery?.files
-      && existing.delivery?.add === updated.delivery?.add
-      && existing.delivery?.del === updated.delivery?.del
-      && existing.delivery?.branch === updated.delivery?.branch
-    ) {
-      return existing
-    }
-    return updated
+    return sameRoomMessage(existing, updated) ? existing : updated
   })
   for (const extra of byId.values()) merged.push(extra)
   return {

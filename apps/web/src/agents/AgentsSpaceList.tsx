@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Laptop, Pin, PinOff, Users } from 'lucide-react'
 import {
   AGENT_ROOM_LIMITS,
@@ -51,7 +51,16 @@ import { deleteAgentRoom, renameAgentRoom, ROOM_COPY, roomAgentsOf, roomInboxIte
 import { rosterRows, waitingTopic, type RosterRow, type RosterState } from './roster.ts'
 import { whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
-import { buildUnifiedChats, formatImTime, UNIFIED_COPY, useUnifiedPins, useUnifiedSeen, type UnifiedChatItem } from './unifiedFeed.ts'
+import {
+  activeChatReplyAt,
+  buildUnifiedChats,
+  formatImTime,
+  serverPinsMap,
+  UNIFIED_COPY,
+  useUnifiedPins,
+  useUnifiedSeen,
+  type UnifiedChatItem,
+} from './unifiedFeed.ts'
 import { agentActiveCode } from './workbench.ts'
 
 const COPY = defineCopy(
@@ -239,47 +248,113 @@ function RoomInlineTitleField({ title, onDone }: { title: string; onDone: (next:
   )
 }
 
-/** Memoized 1:1 Agent row in the unified IM feed. */
-const UnifiedAgentRow = memo(function UnifiedAgentRow({
-  item,
-  shell,
-  selected,
-  page,
-  frozen,
-  canWrite,
-  canDelete,
-  offline,
-  continuing,
-  storageKey,
-  onTogglePin,
-  onRequestDelete,
-}: {
+function sameAgentAvatar(a: RosterRow['avatar'], b: RosterRow['avatar']): boolean {
+  if (a === b) return true
+  if (a === 'unknown' || b === 'unknown') return false
+  if (a.kind !== b.kind || a.hue !== b.hue || a.bracket !== b.bracket || a.eyes !== b.eyes) return false
+  if (a.kind === 'matrix' && b.kind === 'matrix') return a.icon === b.icon && a.tone === b.tone
+  if (a.kind === 'image' && b.kind === 'image') return a.image === b.image
+  return true
+}
+
+interface UnifiedAgentRowProps {
   item: UnifiedChatItem
-  shell: ShellState
   selected: boolean
+  shortcuts: boolean
+  activeWork?: 'code' | 'collaboration' | undefined
   page: boolean
   frozen: boolean
-  canWrite: boolean
+  canPin: boolean
   canDelete: boolean
-  offline: boolean
+  deleteDisabled: boolean
+  timeText: string
+  nextRunAt?: string | undefined
+  nextRunText?: string | undefined
+  prefetchTaskId?: string | undefined
+  activeDelegatedCount: number
+  activeDelegatedWarn: boolean
   continuing?: TaskSummary | undefined
-  storageKey: string
+  rowActionNode?: ReactNode
+  activeTasksNode?: ReactNode
+  onOpenAgent: (row: RosterRow, continuing?: TaskSummary) => void
+  onOpenHome: (agentId: string) => void
+  onOpenSettings: (agentId: string) => void
+  onOpenWork: (agentId: string, work: 'code' | 'collaboration') => void
   onTogglePin: (item: UnifiedChatItem) => void
   onRequestDelete: (row: Pick<RosterRow, 'id' | 'name'>) => void
-}) {
+}
+
+function sameAgentRowProps(prev: UnifiedAgentRowProps, next: UnifiedAgentRowProps): boolean {
+  const pr = prev.item.row!
+  const nr = next.item.row!
+  return (
+    prev.selected === next.selected
+    && prev.shortcuts === next.shortcuts
+    && prev.activeWork === next.activeWork
+    && prev.page === next.page
+    && prev.frozen === next.frozen
+    && prev.canPin === next.canPin
+    && prev.canDelete === next.canDelete
+    && prev.deleteDisabled === next.deleteDisabled
+    && prev.timeText === next.timeText
+    && prev.nextRunAt === next.nextRunAt
+    && prev.nextRunText === next.nextRunText
+    && prev.prefetchTaskId === next.prefetchTaskId
+    && prev.activeDelegatedCount === next.activeDelegatedCount
+    && prev.activeDelegatedWarn === next.activeDelegatedWarn
+    && prev.continuing?.id === next.continuing?.id
+    && prev.continuing?.title === next.continuing?.title
+    && prev.rowActionNode === next.rowActionNode
+    && prev.activeTasksNode === next.activeTasksNode
+    && prev.item.key === next.item.key
+    && prev.item.pinnedAt === next.item.pinnedAt
+    && prev.item.revision === next.item.revision
+    && prev.item.activityAt === next.item.activityAt
+    && prev.item.previewPrefix === next.item.previewPrefix
+    && prev.item.previewText === next.item.previewText
+    && prev.item.previewTone === next.item.previewTone
+    && prev.item.unread === next.item.unread
+    && pr.name === nr.name
+    && pr.state === nr.state
+    && pr.gone === nr.gone
+    && pr.confirming === nr.confirming
+    && pr.unavailable === nr.unavailable
+    && pr.workComputer === nr.workComputer
+    && pr.word?.words === nr.word?.words
+    && sameAgentAvatar(pr.avatar, nr.avatar)
+  )
+}
+
+/** Memoized 1:1 Agent row in the unified IM feed — completely decoupled from volatile shell ticks. */
+const UnifiedAgentRow = memo(function UnifiedAgentRow({
+  item,
+  selected,
+  shortcuts,
+  activeWork,
+  page,
+  frozen,
+  canPin,
+  canDelete,
+  deleteDisabled,
+  timeText,
+  nextRunAt,
+  nextRunText,
+  prefetchTaskId,
+  activeDelegatedCount,
+  activeDelegatedWarn,
+  continuing,
+  rowActionNode,
+  activeTasksNode,
+  onOpenAgent,
+  onOpenHome,
+  onOpenSettings,
+  onOpenWork,
+  onTogglePin,
+  onRequestDelete,
+}: UnifiedAgentRowProps) {
   const row = item.row!
   const currentName = useId()
-  const shortcuts = selected && !row.gone && !row.confirming && !row.workComputer && !shell.phone && !page
-  const activeWork = shortcuts && shell.route.entry === 'agents' ? shell.route.myAgent?.work : undefined
-  const next = page ? nextRun(shell.snapshot.automations, row.id) : undefined
-  const active = agentActiveCode(shell.snapshot, row.id)
-  const showTasks = shortcuts && active.length > 0
-  const chat = personalChat(shell.snapshot, row.id)
-  const prefetchTaskId =
-    continuing?.id ?? (row.gone || row.confirming ? row.topics[0]?.id : chat?.state === 'ready' ? chat.sessionId : undefined)
-  const timeText = formatImTime(item.activityAt, shell.now)
-  const canPin = canWrite && !row.gone && !row.confirming && item.revision !== undefined
-  const writes = shell.agentRemovals
+  const showTasks = Boolean(activeTasksNode)
 
   return (
     <li className="agent-row unified-im-item" data-current={selected ? '' : undefined}>
@@ -292,10 +367,7 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
         data-unavailable={row.unavailable && row.state === 'idle' ? '' : undefined}
         data-state={page && !frozen ? row.state : undefined}
         aria-current={selected && !activeWork ? 'page' : undefined}
-        onClick={() => {
-          if (continuing && shell.delegation.pendingFor(row.id) === null) shell.choose(continuing.id)
-          else openRow(shell, row)
-        }}>
+        onClick={() => onOpenAgent(row, continuing)}>
         <span className="unified-im-avatar-wrap">
           <AgentAvatar avatar={row.avatar} size={36} state={faceState(row, frozen)} />
         </span>
@@ -305,11 +377,11 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
               <VisibleText text={row.name} />
             </span>
             {row.workComputer && <span className="agent-work-computer-label">{AGENT_SPACE_COPY.workComputer}</span>}
-            {!showTasks && active.length > 0 && (
+            {!showTasks && activeDelegatedCount > 0 && (
               <Count
-                value={active.length}
-                tone={!frozen && active[0]?.group === 'attention' ? 'warn' : 'neutral'}
-                label={COPY.delegatedActive(active.length)}
+                value={activeDelegatedCount}
+                tone={!frozen && activeDelegatedWarn ? 'warn' : 'neutral'}
+                label={COPY.delegatedActive(activeDelegatedCount)}
               />
             )}
             <span className="unified-im-top-tail">
@@ -326,9 +398,9 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
               {item.previewPrefix && <span className="unified-im-prefix">{item.previewPrefix}: </span>}
               <VisibleText text={item.previewText || continuing?.title || ''} />
             </span>
-            {next && (
-              <time className="space-agent-next" dateTime={next}>
-                {COPY.next(whenWords(next, shell.now))}
+            {nextRunAt && nextRunText && (
+              <time className="space-agent-next" dateTime={nextRunAt}>
+                {nextRunText}
               </time>
             )}
             {continuing && <span className="agents-home-link">{AGENT_SPACE_COPY.continueChat}</span>}
@@ -336,7 +408,7 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
           </span>
         </span>
       </button>
-      {page && <RowAction shell={shell} row={row} frozen={frozen} />}
+      {rowActionNode}
       {!row.gone && !row.confirming && (
         <Menu
           label={COPY.actions(row.name)}
@@ -360,13 +432,13 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
                   id: 'home',
                   label: COPY.home,
                   leading: <Icon icon={OverviewGlyph} size={14} />,
-                  onSelect: () => shell.openMyAgent({ id: row.id, tab: 'home' }),
+                  onSelect: () => onOpenHome(row.id),
                 },
                 {
                   id: 'settings',
                   label: COPY.settings,
                   leading: <Icon icon={SettingsGlyph} size={14} />,
-                  onSelect: () => shell.openMyAgent({ id: row.id, tab: 'settings' }),
+                  onSelect: () => onOpenSettings(row.id),
                 },
                 ...(canDelete
                   ? [
@@ -375,11 +447,8 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
                         label: COPY.deleteAgent,
                         danger: true,
                         leading: <Icon icon={TrashGlyph} size={14} />,
-                        disabled: offline || writes.held || writes.saving,
-                        onSelect: () => {
-                          writes.clear()
-                          onRequestDelete(row)
-                        },
+                        disabled: deleteDisabled,
+                        onSelect: () => onRequestDelete(row),
                       },
                     ]
                   : []),
@@ -404,19 +473,54 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
               type="button"
               key={work}
               aria-current={activeWork === work ? 'page' : undefined}
-              onClick={() => shell.openMyAgent({ id: row.id, tab: 'home', work })}>
+              onClick={() => onOpenWork(row.id, work)}>
               <Icon icon={work === 'code' ? CodeGlyph : Users} size={14} />
               {work === 'code' ? AGENT_SPACE_COPY.codeSessions : AGENT_SPACE_COPY.collaboration}
             </button>
           ))}
         </div>
       )}
-      {showTasks && (
-        <AgentActiveTasks key={storageKey} shell={shell} owner={row.id} items={active} frozen={frozen} storageKey={storageKey} />
-      )}
+      {activeTasksNode}
     </li>
   )
-})
+}, sameAgentRowProps)
+
+interface UnifiedRoomRowProps {
+  item: UnifiedChatItem
+  current: boolean
+  page: boolean
+  frozen: boolean
+  canWrite: boolean
+  timeText: string
+  forceRenameSignal: number
+  onOpen: (roomId: string) => void
+  onTogglePin: (item: UnifiedChatItem) => void
+  onRename: (room: AgentRoomSummary, title: string) => Promise<void>
+  onRequestDelete: (room: AgentRoomSummary) => void
+}
+
+function sameRoomRowProps(prev: UnifiedRoomRowProps, next: UnifiedRoomRowProps): boolean {
+  return (
+    prev.current === next.current
+    && prev.page === next.page
+    && prev.frozen === next.frozen
+    && prev.canWrite === next.canWrite
+    && prev.timeText === next.timeText
+    && prev.forceRenameSignal === next.forceRenameSignal
+    && prev.item.key === next.item.key
+    && prev.item.title === next.item.title
+    && prev.item.state === next.item.state
+    && prev.item.pinnedAt === next.item.pinnedAt
+    && prev.item.revision === next.item.revision
+    && prev.item.activityAt === next.item.activityAt
+    && prev.item.previewPrefix === next.item.previewPrefix
+    && prev.item.previewText === next.item.previewText
+    && prev.item.previewTone === next.item.previewTone
+    && prev.item.unread === next.item.unread
+    && prev.item.memberSignature === next.item.memberSignature
+    && (prev.item.room?.remoteHosts?.length ?? 0) === (next.item.room?.remoteHosts?.length ?? 0)
+  )
+}
 
 /** Memoized Chat Room row in the unified IM feed (preserving inline rename, double-click/F2, and 2x2 collage). */
 const UnifiedRoomRow = memo(function UnifiedRoomRow({
@@ -425,25 +529,13 @@ const UnifiedRoomRow = memo(function UnifiedRoomRow({
   page,
   frozen,
   canWrite,
-  nowMs,
+  timeText,
   forceRenameSignal,
   onOpen,
   onTogglePin,
   onRename,
   onRequestDelete,
-}: {
-  item: UnifiedChatItem
-  current: boolean
-  page: boolean
-  frozen: boolean
-  canWrite: boolean
-  nowMs: number
-  forceRenameSignal: number
-  onOpen: (roomId: string) => void
-  onTogglePin: (item: UnifiedChatItem) => void
-  onRename: (room: AgentRoomSummary, title: string) => Promise<void>
-  onRequestDelete: (room: AgentRoomSummary) => void
-}) {
+}: UnifiedRoomRowProps) {
   const room = item.room!
   const [editing, setEditing] = useState(false)
   const [saving, setSaving] = useState<string | null>(null)
@@ -479,7 +571,6 @@ const UnifiedRoomRow = memo(function UnifiedRoomRow({
   })
 
   const shownTitle = saving ?? room.title
-  const timeText = formatImTime(item.activityAt, nowMs)
 
   return (
     <li
@@ -605,7 +696,7 @@ const UnifiedRoomRow = memo(function UnifiedRoomRow({
       )}
     </li>
   )
-})
+}, sameRoomRowProps)
 
 /**
  * 我的 Agent's unified IM sidebar:
@@ -640,29 +731,16 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const activeRoomId = route.entry === 'agents' ? route.roomId : undefined
   const activeKey = activeRoomId ? `room:${activeRoomId}` : activeAgentId ? `agent:${activeAgentId}` : undefined
 
-  const refreshShell = useStableCallback(() => {
-    void shell.refresh()
-  })
+  const refreshShell = useStableCallback(() => shell.refresh())
   const toastError = useStableCallback((text: string) => {
     shell.setToast({ text, tone: 'error' })
   })
-  const { optimisticPins, togglePin } = useUnifiedPins(refreshShell, toastError)
+  const serverPins = useMemo(() => serverPinsMap(snapshot, rooms), [snapshot.customAgents, snapshot.generalAgent, rooms])
+  const { optimisticPins, togglePin } = useUnifiedPins(snapshot.host?.hostId, serverPins, refreshShell, toastError)
 
-  // First pass without unread to drive `useUnifiedSeen`, then project unread flags in O(N).
-  const baseProjection = useMemo(
-    () =>
-      buildUnifiedChats({
-        snapshot,
-        rows,
-        rooms,
-        frozen,
-        optimisticPins,
-        seenMap: {},
-        activeKey,
-      }),
-    [snapshot, rows, rooms, frozen, optimisticPins, activeKey],
-  )
-  const seenState = useUnifiedSeen(snapshot.host?.hostId, activeKey, baseProjection.feed)
+  // Single O(A + R) pass: O(1) active reply timestamp drives `useUnifiedSeen`, then `buildUnifiedChats` runs ONCE.
+  const activeReplyAt = useMemo(() => activeChatReplyAt(snapshot, rooms, activeKey), [snapshot.agentChats, rooms, activeKey])
+  const seenState = useUnifiedSeen(snapshot.host?.hostId, activeKey, activeReplyAt)
   const { pinned, feed } = useMemo(
     () =>
       buildUnifiedChats({
@@ -690,6 +768,23 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const handleOpenItem = useStableCallback((item: UnifiedChatItem) => {
     if (item.kind === 'room') shell.openAgentRoom(item.id)
     else if (item.row) openRow(shell, item.row)
+  })
+  const handleOpenAgent = useStableCallback((row: RosterRow, continuing?: TaskSummary) => {
+    if (continuing && shell.delegation.pendingFor(row.id) === null) shell.choose(continuing.id)
+    else openRow(shell, row)
+  })
+  const handleOpenHome = useStableCallback((agentId: string) => {
+    shell.openMyAgent({ id: agentId, tab: 'home' })
+  })
+  const handleOpenSettings = useStableCallback((agentId: string) => {
+    shell.openMyAgent({ id: agentId, tab: 'settings' })
+  })
+  const handleOpenWork = useStableCallback((agentId: string, work: 'code' | 'collaboration') => {
+    shell.openMyAgent({ id: agentId, tab: 'home', work })
+  })
+  const handleRequestDeleteAgent = useStableCallback((row: Pick<RosterRow, 'id' | 'name'>) => {
+    shell.agentRemovals.clear()
+    setRemoving(row)
   })
   const handleOpenRoom = useStableCallback((roomId: string) => {
     shell.openAgentRoom(roomId)
@@ -790,24 +885,65 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
           ) : (
             <>
               <ul className="agent-roster unified-im-list" aria-label={AGENT_SPACE_COPY.myAgents} data-page={page ? '' : undefined}>
-                {orderedFeed.map(item =>
-                  item.kind === 'agent' ? (
-                    <UnifiedAgentRow
-                      key={item.key}
-                      item={item}
-                      shell={shell}
-                      selected={activeAgentId === item.id}
-                      page={page}
-                      frozen={frozen}
-                      canWrite={canWrite}
-                      canDelete={canDelete}
-                      offline={offline}
-                      continuing={resume && topicOwner(resume) === item.id ? resume : undefined}
-                      storageKey={storageKey}
-                      onTogglePin={handleTogglePin}
-                      onRequestDelete={setRemoving}
-                    />
-                  ) : (
+                {orderedFeed.map(item => {
+                  const timeText = formatImTime(item.activityAt, shell.now)
+                  if (item.kind === 'agent') {
+                    const row = item.row!
+                    const selected = activeAgentId === item.id
+                    const shortcuts = selected && !row.gone && !row.confirming && !row.workComputer && !shell.phone && !page
+                    const activeWork = shortcuts && route.entry === 'agents' ? route.myAgent?.work : undefined
+                    const continuing = resume && topicOwner(resume) === item.id ? resume : undefined
+                    const active = agentActiveCode(snapshot, row.id)
+                    const chat = personalChat(snapshot, row.id)
+                    const prefetchTaskId =
+                      continuing?.id
+                      ?? (row.gone || row.confirming ? row.topics[0]?.id : chat?.state === 'ready' ? chat.sessionId : undefined)
+                    const nextAt = page ? nextRun(snapshot.automations, row.id) : undefined
+                    const nextText = nextAt ? COPY.next(whenWords(nextAt, shell.now)) : undefined
+                    return (
+                      <UnifiedAgentRow
+                        key={item.key}
+                        item={item}
+                        selected={selected}
+                        shortcuts={shortcuts}
+                        activeWork={activeWork}
+                        page={page}
+                        frozen={frozen}
+                        canPin={canWrite && !row.gone && !row.confirming && item.revision !== undefined}
+                        canDelete={canDelete}
+                        deleteDisabled={offline || writes.held || writes.saving}
+                        timeText={timeText}
+                        nextRunAt={nextAt}
+                        nextRunText={nextText}
+                        prefetchTaskId={prefetchTaskId}
+                        activeDelegatedCount={active.length}
+                        activeDelegatedWarn={active[0]?.group === 'attention'}
+                        continuing={continuing}
+                        rowActionNode={
+                          page && !frozen && row.state === 'waiting' ? <RowAction shell={shell} row={row} frozen={frozen} /> : undefined
+                        }
+                        activeTasksNode={
+                          shortcuts && active.length > 0 ? (
+                            <AgentActiveTasks
+                              key={storageKey}
+                              shell={shell}
+                              owner={row.id}
+                              items={active}
+                              frozen={frozen}
+                              storageKey={storageKey}
+                            />
+                          ) : undefined
+                        }
+                        onOpenAgent={handleOpenAgent}
+                        onOpenHome={handleOpenHome}
+                        onOpenSettings={handleOpenSettings}
+                        onOpenWork={handleOpenWork}
+                        onTogglePin={handleTogglePin}
+                        onRequestDelete={handleRequestDeleteAgent}
+                      />
+                    )
+                  }
+                  return (
                     <UnifiedRoomRow
                       key={item.key}
                       item={item}
@@ -815,15 +951,15 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                       page={page}
                       frozen={frozen}
                       canWrite={canWrite}
-                      nowMs={shell.now}
+                      timeText={timeText}
                       forceRenameSignal={renameTrigger.roomId === item.id ? renameTrigger.seq : 0}
                       onOpen={handleOpenRoom}
                       onTogglePin={handleTogglePin}
                       onRename={handleRenameRoom}
                       onRequestDelete={handleRequestDeleteRoom}
                     />
-                  ),
-                )}
+                  )
+                })}
               </ul>
               {snapshot.customAgents === undefined && (
                 <p className="space-quiet" role="status">

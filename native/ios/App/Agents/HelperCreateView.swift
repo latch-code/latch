@@ -393,9 +393,9 @@ struct HelperAvatarPickerSheet: View {
                         update(preview)
                     } label: {
                         AgentFace(avatar: preview, size: 36)
-                            .padding(4)
+                            .padding(3)
                             .background(
-                                RoundedRectangle(cornerRadius: 12)
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .stroke(selected ? PhoneTheme.ink : Color.clear, lineWidth: 2)
                             )
                     }
@@ -404,6 +404,9 @@ struct HelperAvatarPickerSheet: View {
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
+            .frame(minHeight: 168, alignment: .top)
+            .animation(.easeInOut(duration: 0.14), value: current.hue)
+            .animation(.easeInOut(duration: 0.14), value: current.tone)
 
             HStack {
                 Text("着墨").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
@@ -456,9 +459,9 @@ struct HelperAvatarPickerSheet: View {
                             update(preview)
                         } label: {
                             AgentFace(avatar: preview, size: 40)
-                                .padding(4)
+                                .padding(3)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 12)
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
                                         .stroke(selected ? PhoneTheme.ink : Color.clear, lineWidth: 2)
                                 )
                         }
@@ -478,9 +481,9 @@ struct HelperAvatarPickerSheet: View {
                             update(preview)
                         } label: {
                             AgentFace(avatar: preview, size: 40)
-                                .padding(4)
+                                .padding(3)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 12)
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
                                         .stroke(selected ? PhoneTheme.ink : Color.clear, lineWidth: 2)
                                 )
                         }

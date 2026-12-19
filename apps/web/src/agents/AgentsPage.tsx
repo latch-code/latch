@@ -105,7 +105,7 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
     shell.setRoute({ entry: 'agents' })
   }
   const pushed = phone && !home
-  useBackLayer(pushed, back)
+  useBackLayer(pushed && !shell.board, back)
   const escape = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Escape' || !phone || !pushed || event.defaultPrevented) return
     if (event.target instanceof Element && event.target.closest('dialog, [popover]')) return
@@ -119,6 +119,8 @@ export function AgentsPage({ shell }: { shell: ShellState }) {
       data-entry="agents"
       data-view={home ? 'home' : roomId ? 'room' : topics ? 'topics' : schedules ? 'schedules' : chat ? 'chat' : 'new'}
       data-chat={chat || roomId ? '' : undefined}
+      aria-hidden={shell.board || undefined}
+      inert={shell.board || undefined}
       onKeyDown={escape}>
       {!locked && id !== 'new' && writes.held && writes.state?.write.key === 'agent:new' && (
         <InlineNotice

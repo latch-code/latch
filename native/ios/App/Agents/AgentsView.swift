@@ -143,7 +143,8 @@ private struct AgentList: View {
     @State private var renamingRoom: PhoneRoomSummary?
     @State private var roomTitleDraft = ""
     @State private var deletingRoom: PhoneRoomSummary?
-    @State private var optimisticPins: [String: String?] = [:]
+    @State private var optimisticPins: [String: (stamp: String?, settled: Bool, seq: Int)] = [:]
+    @State private var pinSeq = 0
     @State private var pinsExpanded = false
     @State private var query = ""
     @State private var reply: PhoneSourceReply.Target?
@@ -195,11 +196,12 @@ private struct AgentList: View {
             $0.title.lowercased().contains(needle)
                 || ($0.lastMessage?.preview.lowercased().contains(needle) ?? false)
         }
+        let optimisticPinStamps: [String: String?] = optimisticPins.mapValues(\.stamp)
         let unifiedAll = PhoneAgentsDashboard.unifiedChats(
             rows: allRows,
             rooms: allRooms,
             connected: model.connected,
-            optimisticPins: optimisticPins
+            optimisticPins: optimisticPinStamps
         )
         let unifiedFiltered = needle.isEmpty
             ? unifiedAll
@@ -207,8 +209,15 @@ private struct AgentList: View {
                 rows: rows,
                 rooms: rooms,
                 connected: model.connected,
-                optimisticPins: optimisticPins
+                optimisticPins: optimisticPinStamps
             )
+        let serverPinDigest: [String: Bool] = {
+            guard !optimisticPins.isEmpty else { return [:] }
+            var map: [String: Bool] = [:]
+            for row in allRows { map["agent:\(row.id)"] = row.entry.pinnedAt != nil }
+            for room in allRooms { map["room:\(room.id)"] = room.pinnedAt != nil }
+            return map
+        }()
         let pinnedItems = filtering ? [] : unifiedAll.pinned
         let feedItems = unifiedFiltered.feed
         let roomAttention = filtering ? [] : allRooms.filter { $0.attention != nil }
@@ -450,6 +459,20 @@ private struct AgentList: View {
             creating = false; query = ""; reply = nil; topicsSheet = nil; schedulesSheet = false; larkInbox = nil
             renamingRoom = nil; deletingRoom = nil; optimisticPins = [:]
         }
+        .onChange(of: serverPinDigest) { _, digest in
+            guard !optimisticPins.isEmpty, !digest.isEmpty else { return }
+            var next = optimisticPins
+            var changed = false
+            for (key, entry) in optimisticPins where entry.settled {
+                let serverPinned = digest[key] ?? false
+                let targetPinned = entry.stamp != nil
+                if serverPinned == targetPinned {
+                    next.removeValue(forKey: key)
+                    changed = true
+                }
+            }
+            if changed { optimisticPins = next }
+        }
         .alert(
             "重命名聊天室",
             isPresented: Binding(get: { renamingRoom != nil }, set: { if !$0 { renamingRoom = nil } })
@@ -664,8 +687,10 @@ private struct AgentList: View {
         let nextPinned = item.pinnedAt == nil
         let key = item.id
         let stamp: String? = nextPinned ? Date().ISO8601Format() : nil
+        pinSeq &+= 1
+        let seq = pinSeq
         withAnimation(PhoneMotion.moving(.sheet, reduce: reduceMotion)) {
-            optimisticPins[key] = stamp
+            optimisticPins[key] = (stamp: stamp, settled: false, seq: seq)
         }
         Task {
             var ok = false
@@ -682,11 +707,19 @@ private struct AgentList: View {
                     }
                 }
             }
+            guard optimisticPins[key]?.seq == seq else { return }
             if ok {
+                optimisticPins[key] = (stamp: stamp, settled: true, seq: seq)
                 _ = await model.refresh()
-            }
-            withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) {
-                optimisticPins.removeValue(forKey: key)
+                // Fallback cleanup in case snapshot never reflects the change while offline.
+                try? await Task.sleep(for: .seconds(10))
+                if optimisticPins[key]?.seq == seq {
+                    optimisticPins.removeValue(forKey: key)
+                }
+            } else {
+                withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) {
+                    optimisticPins.removeValue(forKey: key)
+                }
             }
         }
     }
@@ -1374,9 +1407,10 @@ private struct UnifiedPinnedTileView: View, @MainActor Equatable {
                         .offset(x: 2, y: -2)
                 }
             }
+            .padding(2)
             .overlay(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .stroke(active ? PhoneTheme.accent : Color.clear, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: 14.5, style: .continuous)
+                    .stroke(active ? PhoneTheme.ink : Color.clear, lineWidth: 1.5)
             )
             Text(PhoneConversation.visible(item.title))
                 .font(.caption2.weight(active ? .semibold : .regular))

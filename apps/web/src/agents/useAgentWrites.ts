@@ -313,6 +313,9 @@ export function useDelegation(
   const key = `latch.delegation.${location.origin}.${snapshot.device.id}`
   const [pendingByOwner, setPendingByOwner] = useState<ReadonlyMap<string, PendingSubmission>>(() => readPendingMap(key, delegationSlot))
   const [sendingOwners, setSendingOwners] = useState<ReadonlySet<string>>(() => new Set())
+  const [outgoingByOwner, setOutgoingByOwner] = useState<ReadonlyMap<string, { submission: PendingSubmission; startedAt: number }>>(
+    () => new Map(),
+  )
   const [refusedByOwner, setRefusedByOwner] = useState<ReadonlyMap<string, { customAgentId: string; message: string; code?: string }>>(
     () => new Map(),
   )
@@ -347,6 +350,7 @@ export function useDelegation(
       return undefined
     }
     setPendingByOwner(previous => new Map(previous).set(owner, submission))
+    setOutgoingByOwner(previous => new Map(previous).set(owner, { submission, startedAt: Date.now() }))
     setRefusedByOwner(previous => {
       if (!previous.has(owner)) return previous
       const next = new Map(previous)
@@ -405,12 +409,19 @@ export function useDelegation(
       }
       return undefined
     } finally {
+      setOutgoingByOwner(previous => {
+        if (previous.get(owner)?.submission.requestId !== submission.requestId) return previous
+        const next = new Map(previous)
+        next.delete(owner)
+        return next
+      })
       setSendingOwner(owner, false)
     }
   }
   const firstPending = pendingByOwner.values().next().value ?? null
   const firstRefused = refusedByOwner.values().next().value ?? null
   const pendingFor = useCallback((owner: string) => pendingByOwner.get(owner) ?? null, [pendingByOwner])
+  const outgoingFor = useCallback((owner: string) => outgoingByOwner.get(owner) ?? null, [outgoingByOwner])
   const sendingFor = useCallback((owner: string) => sendingOwners.has(owner), [sendingOwners])
   const isBusy = useCallback((owner: string) => sendingOwners.has(owner) || pendingByOwner.has(owner), [sendingOwners, pendingByOwner])
   const refusedFor = useCallback((owner: string) => refusedByOwner.get(owner) ?? null, [refusedByOwner])
@@ -420,6 +431,7 @@ export function useDelegation(
     sending: sendingOwners.size > 0,
     refused: firstRefused,
     pendingFor,
+    outgoingFor,
     sendingFor,
     isBusy,
     refusedFor,

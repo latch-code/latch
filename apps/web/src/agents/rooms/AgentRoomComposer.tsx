@@ -17,6 +17,7 @@ import { shellComputers } from '../../core/shell.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { mentionMarker } from '../../fileMentions.ts'
 import { useMentionFileSearch } from '../../hooks/useMentionFileSearch.ts'
+import { useDelayedFlag } from '../../hooks/useSteady.ts'
 import type { ShellState } from '../../shell/useShellLayout.tsx'
 import { AgentAvatar } from '../AgentAvatar.tsx'
 import { RoomRemoteBadge } from './RoomRichCards.tsx'
@@ -112,6 +113,9 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   const [sessionRefs, setSessionRefs] = useState<Array<{ id: string; title: string }>>([])
   const [fileRefs, setFileRefs] = useState<AgentRoomFileRef[]>([])
   const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
+  // Optimistic user bubble is already visible at 0ms; wait 450ms before swapping the send button to a spinner so normal local/cold-start POSTs never strobe.
+  const showSpinner = useDelayedFlag(sending, 450)
   const [mentionTrigger, setMentionTrigger] = useState<MentionTrigger | null>(null)
   const [mentionIdx, setMentionIdx] = useState(0)
 
@@ -307,7 +311,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
 
   const submitMessage = async (event?: FormEvent) => {
     event?.preventDefault()
-    if (!canWrite || sending) return
+    if (!canWrite || sendingRef.current) return
     const clean = draft.trim()
     if (!clean) return
     const requestId = newRequestId()
@@ -315,6 +319,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     const refs = savedSessionRefs.map(r => r.id)
     const activeFiles = fileRefs.filter(ref => clean.includes(mentionMarker(ref)))
     const replyToId = replyTarget?.id
+    sendingRef.current = true
     setSending(true)
     setDraft('')
     setSessionRefs([])
@@ -360,6 +365,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       setFileRefs(activeFiles)
       shell.setToast({ text: errorMessage(cause), tone: 'error' })
     } finally {
+      sendingRef.current = false
       setSending(false)
     }
   }
@@ -542,7 +548,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                 autocomplete: showSuggestPopover && mentionCount > 0 ? 'list' : undefined,
               }}
               placeholder={placeholderText}
-              disabled={!canWrite || sending}
+              disabled={!canWrite}
               onKeyDown={onComposerKeyDown}
             />
           </div>
@@ -558,7 +564,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                   aria-pressed={mentionTrigger?.kind === 'agent'}
                   label={ROOM_COPY.mentionPick}
                   tooltip={ROOM_COPY.mentionPick}
-                  disabled={!canWrite || sending}
+                  disabled={!canWrite}
                   onClick={triggerAtButton}
                 />
                 <IconButton
@@ -569,7 +575,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                   aria-pressed={mentionTrigger?.kind === 'session'}
                   label={ROOM_COPY.sessionPick}
                   tooltip={ROOM_COPY.sessionPick}
-                  disabled={!canWrite || sending}
+                  disabled={!canWrite}
                   onClick={triggerHashButton}
                 />
               </div>
@@ -591,8 +597,8 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                   onClick={event => {
                     if (!canWrite || sending || !draft.trim()) event.preventDefault()
                   }}>
-                  <Swap value={sending ? 'sending' : 'idle'}>
-                    {sending ? (
+                  <Swap value={showSpinner ? 'sending' : 'idle'}>
+                    {showSpinner ? (
                       <Spinner size={14} />
                     ) : (
                       <SendGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />

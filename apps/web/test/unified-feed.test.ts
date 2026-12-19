@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentRoomSummary, AppSnapshot, CustomAgentSummary } from '@latch-code/protocol'
-import { buildUnifiedChats, formatImTime } from '../src/agents/unifiedFeed.ts'
+import { activeChatReplyAt, buildUnifiedChats, formatImTime, reconcileOptimisticPins, serverPinsMap } from '../src/agents/unifiedFeed.ts'
 import type { RosterRow } from '../src/agents/roster.ts'
 
 function makeAgentSummary(id: string, name: string, extra: Partial<CustomAgentSummary> = {}): CustomAgentSummary {
@@ -161,5 +161,49 @@ describe('unified IM pinned grid & real-IM recent-reply feed', () => {
     expect(formatImTime(yesterday, now)).toBe('昨天')
     expect(formatImTime(older, now)).toMatch(/11\/3|11月3日/u)
     expect(formatImTime(undefined, now)).toBe('')
+  })
+
+  it('keeps settled optimistic pins alive until the Host snapshot matches, eliminating pin/unpin flicker', () => {
+    const entries = {
+      'room:rm_1': { value: '2026-12-19T12:00:00.000Z', settled: true, seq: 1 },
+      'agent:agt_a': { value: null, settled: true, seq: 2 },
+      'agent:agt_b': { value: '2026-12-19T12:00:01.000Z', settled: false, seq: 1 },
+    }
+
+    // Stale snapshot (before refresh/SSE catches up): NOTHING is evicted, so the UI never flickers!
+    const staleServer = { 'agent:agt_a': '2026-12-18T08:00:00.000Z' }
+    expect(reconcileOptimisticPins(entries, staleServer)).toBe(entries)
+
+    // Partial catch-up: rm_1 now pinned on server, agt_a still stale, agt_b still in-flight.
+    const partialServer = { 'room:rm_1': '2026-12-19T12:00:00.000Z', 'agent:agt_a': '2026-12-18T08:00:00.000Z' }
+    const afterPartial = reconcileOptimisticPins(entries, partialServer)
+    expect(Object.keys(afterPartial)).toEqual(['agent:agt_a', 'agent:agt_b'])
+
+    // Full catch-up for settled entries: rm_1 pinned and agt_a unpinned; in-flight agt_b stays intact.
+    const fullServer = { 'room:rm_1': '2026-12-19T12:00:00.000Z' }
+    const afterFull = reconcileOptimisticPins(afterPartial, fullServer)
+    expect(Object.keys(afterFull)).toEqual(['agent:agt_b'])
+  })
+
+  it('extracts activeChatReplyAt and serverPinsMap in O(1) without running a second feed build', () => {
+    const a1 = makeAgentSummary('agt_a', '奶猫研究官', { pinnedAt: '2026-12-19T01:00:00.000Z' })
+    const r1 = makeRoom('rm_1', '测试', {
+      pinnedAt: '2026-12-19T02:00:00.000Z',
+      lastMessage: { id: 'rmsg_1', at: '2026-12-19T03:00:00.000Z', authorKind: 'agent', authorName: '奶猫研究官', preview: 'ok' },
+    })
+    const snapshot = {
+      customAgents: [a1],
+      agentChats: {
+        agt_a: { state: 'ready', sessionId: 's1', lastMessage: { at: '2026-12-19T04:00:00.000Z', role: 'assistant', preview: 'hi' } },
+      },
+    } as unknown as AppSnapshot
+
+    expect(serverPinsMap(snapshot, [r1])).toEqual({
+      'agent:agt_a': '2026-12-19T01:00:00.000Z',
+      'room:rm_1': '2026-12-19T02:00:00.000Z',
+    })
+    expect(activeChatReplyAt(snapshot, [r1], 'agent:agt_a')).toBe('2026-12-19T04:00:00.000Z')
+    expect(activeChatReplyAt(snapshot, [r1], 'room:rm_1')).toBe('2026-12-19T03:00:00.000Z')
+    expect(activeChatReplyAt(snapshot, [r1], undefined)).toBeUndefined()
   })
 })

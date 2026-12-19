@@ -37,6 +37,7 @@ import { FileReferences } from '../../components/FileReferences.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { useHeightTransition } from '../../hooks/useHeightTransition.ts'
 import { observeSize } from '../../hooks/sharedResize.ts'
+import { useDelayedFlag, useSteady } from '../../hooks/useSteady.ts'
 import { ReplyViewport } from '../../MessageContent.tsx'
 import { backdropLevel } from '../../preferences.ts'
 import { WorkbenchDecision } from '../../shell/WorkbenchDecision.tsx'
@@ -57,6 +58,7 @@ import {
   extractReferencedSessionIds,
   groupRoomTimeline,
   handoffAgentRoomMember,
+  mergeOptimisticRoomMessages,
   patchAgentRoom,
   RELAY_LIMIT_STEPS,
   renameAgentRoom,
@@ -64,6 +66,7 @@ import {
   roomAgentsOf,
   roomHarnessLabel,
   roomMemberPermissionOptions,
+  roomMessageKey,
   useAgentRoomDetail,
   useRemoteRoomRefresh,
   type RoomComputerBadge,
@@ -517,6 +520,7 @@ const RoomPersonMessage = memo(function RoomPersonMessage({
   const [shown, setShown] = useState(false)
   const [tall, setTall] = useState(false)
   const [whole, setWhole] = useState(false)
+  const slowSending = useDelayedFlag(message.status === 'sending', 500)
   const sessionLabels = useMemo(
     () => (referencedSessions?.length ? new Map(referencedSessions.map(s => [s.task.id, s.task.title ?? s.task.id])) : undefined),
     [referencedSessions],
@@ -578,6 +582,11 @@ const RoomPersonMessage = memo(function RoomPersonMessage({
       </div>
       {referencedSessions && referencedSessions.length > 0 && (
         <RoomSessionRefCards sessions={referencedSessions} align="end" onOpenDiff={onOpenDiff} onOpenSession={onOpenSession} />
+      )}
+      {slowSending && (
+        <div className="agent-room-sending-note" role="status">
+          {ROOM_COPY.sendingHint}
+        </div>
       )}
       <div className="message-meta agent-room-person-meta">
         <time dateTime={message.at}>{shortClock(message.at)}</time>
@@ -669,12 +678,22 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   const hasSteps = (message.toolCount ?? 0) > 0
   const hasSideSession = Boolean(message.sideSessionId && sideTask)
   const quietTrace = !running && !retryable && !hasSteps && !isLatestAgent && !sideTask?.worktree?.branch
+  const rawLiveStatus = running ? (message.liveActivity ?? ROOM_COPY.speaking(authorName)) : ''
+  const steadyLiveStatus = useSteady(rawLiveStatus, rawLiveStatus, 650)
+
+  const liveStatusNode = running ? (
+    <div className="agent-room-live-status" role="status">
+      <span className="agent-room-pulse-dot" aria-hidden="true" />
+      <span className="ui-shimmer">{steadyLiveStatus || ROOM_COPY.speaking(authorName)}</span>
+    </div>
+  ) : null
 
   const renderedReply = (
     <RoomAgentText
       text={message.text}
       agents={agents}
       streaming={running}
+      liveStatus={liveStatusNode}
       sessionLabels={sessionLabels}
       onMentionClick={canWrite ? onMentionClick : undefined}
       onSessionClick={onOpenSession}
@@ -700,29 +719,14 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
 
       <div className="agent-room-agent-body">
         <div className="message-text agent-room-agent-content">
-          {running && !message.text ? (
-            <div className="agent-room-running-placeholder">
-              <span className="agent-room-pulse-dot" aria-hidden="true" />
-              <span>{message.liveActivity ? `${authorName} · ${message.liveActivity}` : ROOM_COPY.speaking(authorName)}</span>
-            </div>
+          {fileSession ? (
+            <FileSession.Provider value={fileSession}>
+              <FileReferences sessionId={fileSession.id} active={running}>
+                {renderedReply}
+              </FileReferences>
+            </FileSession.Provider>
           ) : (
-            <>
-              {fileSession ? (
-                <FileSession.Provider value={fileSession}>
-                  <FileReferences sessionId={fileSession.id} active={running}>
-                    {renderedReply}
-                  </FileReferences>
-                </FileSession.Provider>
-              ) : (
-                renderedReply
-              )}
-              {running && (
-                <div className="agent-room-live-status">
-                  <span className="agent-room-pulse-dot" aria-hidden="true" />
-                  <span>{message.liveActivity ?? ROOM_COPY.speaking(authorName)}</span>
-                </div>
-              )}
-            </>
+            renderedReply
           )}
         </div>
 
@@ -871,7 +875,7 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
   const lastMessage = detail?.messages.at(-1)
   const scrollStamp = `${roomId}:${detail?.messages.length ?? 0}:${optimisticMsg?.id ?? ''}:${lastMessage?.text.length ?? 0}`
   const prevRoomRef = useRef(roomId)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el) return
     const switchedRoom = prevRoomRef.current !== roomId
@@ -901,7 +905,7 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
 
   /** Memoized per-message timeline derivation so React.memo(AgentRoomMessageRow) keeps stable object references across UI updates. */
   const timelineDerived = useMemo(() => {
-    const messages = detail ? (optimisticMsg ? [...detail.messages, optimisticMsg] : detail.messages) : []
+    const messages = detail ? mergeOptimisticRoomMessages(detail.messages, optimisticMsg) : []
     const timelineBlocks = groupRoomTimeline(messages)
     const messageById = new Map(messages.map(m => [m.id, m]))
     let latestAgentIdx = -1
@@ -1368,7 +1372,7 @@ export function AgentRoomView({ shell, roomId, onBack }: { shell: ShellState; ro
                       const referencedSessions = referencedSessionsByMsgId.get(msg.id)
                       return (
                         <AgentRoomMessageRow
-                          key={msg.id}
+                          key={roomMessageKey(msg)}
                           message={msg}
                           avatar={agentInfo?.avatar ?? 'unknown'}
                           agents={allRoomAgents}

@@ -2,6 +2,7 @@ import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { MENTION_COPY, type AgentMentions } from '../agents/AgentMentions.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { useDelayedFlag } from '../hooks/useSteady.ts'
 import { defineCopy, plural } from '../core/i18n.ts'
 import { useFileMentions, type ConversationMentions, type FileMentionChoice, type MentionMembers } from '../hooks/useFileMentions.tsx'
 import type { AttachmentDraftController } from '../hooks/useAttachments.ts'
@@ -486,6 +487,7 @@ export function Composer({
   }
 
   const roundSending = members?.sending === true
+  const showSendSpinner = useDelayedFlag(sending || roundSending, outgoingInTranscript ? 450 : 180)
   const locked = sending || roundSending || peerHeld || pending !== null || attachments?.preparing === true
   // One unconfirmed write per device: nothing else is sent meanwhile, but only the input that holds its text is held.
   const textLocked =
@@ -977,8 +979,8 @@ export function Composer({
             onClick={event => {
               if (!sendable) event.preventDefault()
             }}>
-            <Swap value={sending || roundSending ? 'sending' : 'idle'}>
-              {sending || roundSending ? (
+            <Swap value={showSendSpinner ? 'sending' : 'idle'}>
+              {showSendSpinner ? (
                 <Spinner size={14} />
               ) : (
                 <SendGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />

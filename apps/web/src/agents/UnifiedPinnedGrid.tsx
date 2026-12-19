@@ -22,6 +22,39 @@ interface PinnedTileProps {
   onDeleteRoom?: (item: UnifiedChatItem) => void
 }
 
+function sameAvatar(a: UnifiedChatItem['row'], b: UnifiedChatItem['row']): boolean {
+  const av1 = a?.avatar
+  const av2 = b?.avatar
+  if (av1 === av2) return true
+  if (!av1 || !av2 || av1 === 'unknown' || av2 === 'unknown') return false
+  if (av1.kind !== av2.kind || av1.hue !== av2.hue || av1.bracket !== av2.bracket || av1.eyes !== av2.eyes) return false
+  if (av1.kind === 'matrix' && av2.kind === 'matrix') return av1.icon === av2.icon && av1.tone === av2.tone
+  if (av1.kind === 'image' && av2.kind === 'image') return av1.image === av2.image
+  return true
+}
+
+function samePinnedTileProps(prev: PinnedTileProps, next: PinnedTileProps): boolean {
+  return (
+    prev.active === next.active
+    && prev.frozen === next.frozen
+    && prev.canWrite === next.canWrite
+    && prev.item.key === next.item.key
+    && prev.item.kind === next.item.kind
+    && prev.item.title === next.item.title
+    && prev.item.state === next.item.state
+    && prev.item.unread === next.item.unread
+    && prev.item.pinnedAt === next.item.pinnedAt
+    && prev.item.revision === next.item.revision
+    && prev.item.memberSignature === next.item.memberSignature
+    && prev.item.row?.unavailable === next.item.row?.unavailable
+    && sameAvatar(prev.item.row, next.item.row)
+    && prev.onOpen === next.onOpen
+    && prev.onUnpin === next.onUnpin
+    && prev.onRenameRoom === next.onRenameRoom
+    && prev.onDeleteRoom === next.onDeleteRoom
+  )
+}
+
 const PinnedTile = memo(function PinnedTile({
   item,
   active,
@@ -114,9 +147,9 @@ const PinnedTile = memo(function PinnedTile({
       )}
     </li>
   )
-})
+}, samePinnedTileProps)
 
-export function UnifiedPinnedGrid({
+export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
   items,
   activeKey,
   frozen,
@@ -165,4 +198,4 @@ export function UnifiedPinnedGrid({
       )}
     </section>
   )
-}
+})

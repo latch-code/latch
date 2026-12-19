@@ -21,11 +21,13 @@ import {
   groupRoomTimeline,
   insertMentionToken,
   lastSettledMessageId,
+  mergeOptimisticRoomMessages,
   mergeRoomDelta,
   queueRoomSessionRef,
   roomAgentsOf,
   roomInboxItems,
   roomMemberPermissionOptions,
+  roomMessageKey,
   splitRoomMentions,
   subscribeRoomSessionRef,
   takeRoomSessionRef,
@@ -140,6 +142,46 @@ describe('agent rooms web model', () => {
       ['text', ' 顺便抄送 dev@小满.com，最后交给 '],
       ['agent', '老周'],
       ['text', '。'],
+    ])
+  })
+
+  it('highlights @用户 and @User as user chips while respecting agent names and word/email boundaries', () => {
+    const makeAgent = (id: string, name: string): CustomAgentSummary => ({
+      id,
+      name,
+      description: '',
+      harnessId: 'standard',
+      mode: 'agent',
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'pine' },
+      revision: 1,
+      skillCount: 0,
+      memoryCount: 0,
+      sessionCount: 0,
+      available: true,
+      canAutomate: false,
+    })
+    const agents = [makeAgent('agt_u', '用户助手')]
+    const segs = splitRoomMentions(
+      '@用户 你好呀！抄送 @用户助手，英文 @User. 跳过 @username @user_1 @user-api @user.name 和 a@用户.com',
+      agents,
+    )
+    expect(
+      segs.map(s =>
+        s.kind === 'text'
+          ? ['text', s.text]
+          : s.kind === 'agent'
+            ? ['agent', s.agent.name]
+            : s.kind === 'user'
+              ? ['user', s.label, s.raw]
+              : [s.kind, s.raw],
+      ),
+    ).toEqual([
+      ['user', '用户', '@用户'],
+      ['text', ' 你好呀！抄送 '],
+      ['agent', '用户助手'],
+      ['text', '，英文 '],
+      ['user', 'User', '@User'],
+      ['text', '. 跳过 @username @user_1 @user-api @user.name 和 a@用户.com'],
     ])
   })
 
@@ -597,5 +639,60 @@ describe('agent rooms web model', () => {
     expect(takeRoomSessionRef('rm_test')).toEqual({ id: 'same_running', title: 'Auth Fix' })
     expect(takeRoomSessionRef('rm_test')).toBeUndefined()
     unsub()
+  })
+
+  it('deduplicates optimistic person messages inline, keeps stable React keys across confirmation, and reuses untouched rows on full POST replies', () => {
+    const reqId = 'req_send_smooth_1'
+    const optimistic: AgentRoomMessage = {
+      id: `pending_${reqId}`,
+      at: '2026-12-19T04:30:00.000Z',
+      author: { kind: 'person', deviceId: 'dev_1' },
+      letter: 'chat',
+      text: '@文档助手 你好呀',
+      status: 'sending',
+      requestId: reqId,
+    }
+    const confirmed: AgentRoomMessage = {
+      id: 'rmsg_confirmed_1',
+      at: '2026-12-19T04:30:00.050Z',
+      author: { kind: 'person', deviceId: 'dev_1' },
+      letter: 'chat',
+      text: '@文档助手 你好呀',
+      requestId: reqId,
+    }
+    const earlier: AgentRoomMessage = {
+      id: 'rmsg_old_1',
+      at: '2026-12-19T04:00:00.000Z',
+      author: { kind: 'person', deviceId: 'dev_1' },
+      letter: 'chat',
+      text: '更早的一条消息',
+    }
+
+    // Same React key before and after Host confirmation so the DOM bubble never unmounts/remounts.
+    expect(roomMessageKey(optimistic)).toBe(`req:${reqId}`)
+    expect(roomMessageKey(confirmed)).toBe(`req:${reqId}`)
+
+    // Before server message arrives -> optimistic bubble appends cleanly.
+    expect(mergeOptimisticRoomMessages([earlier], optimistic)).toEqual([earlier, optimistic])
+    // The instant SSE delivers the confirmed message -> optimistic duplicate is suppressed in the exact same render.
+    const deduped = mergeOptimisticRoomMessages([earlier, confirmed], optimistic)
+    expect(deduped).toHaveLength(2)
+    expect(deduped[1]).toBe(confirmed)
+
+    // Full (non-delta) room payload returned by POST /messages preserves object identity for untouched earlier messages.
+    const prevDetail: AgentRoomDetail = {
+      room: makeRoom({ revision: 1 }),
+      members: [],
+      messages: [earlier],
+    }
+    const fullReply: AgentRoomDetail = {
+      room: makeRoom({ revision: 2 }),
+      members: [],
+      messages: [{ ...earlier }, confirmed],
+    }
+    const merged = mergeRoomDelta(prevDetail, fullReply)
+    expect(merged.messages).toHaveLength(2)
+    expect(merged.messages[0]).toBe(earlier)
+    expect(merged.messages[1]).toBe(confirmed)
   })
 })

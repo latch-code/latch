@@ -308,83 +308,229 @@ export function buildUnifiedChats({
   return { pinned, feed }
 }
 
-// ---- Host Pin API Helpers (with 409 single-retry for instant, conflict-free pinning) ----
+// ---- Host Pin API Helpers (with 409 single-retry, returning authoritative server pinnedAt) ----
 
-export async function pinAgentOnHost(agentId: string, baseRevision: number, pinned: boolean): Promise<void> {
-  const send = (rev: number) =>
-    api<{ agent: CustomAgent }>(`custom-agents/${encodeURIComponent(agentId)}`, {
+export async function pinAgentOnHost(agentId: string, baseRevision: number, pinned: boolean): Promise<string | null> {
+  const send = async (rev: number): Promise<string | null> => {
+    const res = await api<CustomAgent & { agent?: CustomAgent }>(`custom-agents/${encodeURIComponent(agentId)}`, {
       method: 'PATCH',
       body: { requestId: newRequestId(), baseRevision: rev, pinned },
     })
+    return res.agent?.pinnedAt ?? res.pinnedAt ?? null
+  }
   try {
-    await send(baseRevision)
+    return await send(baseRevision)
   } catch (cause) {
     if (cause instanceof ApiError && cause.status === 409) {
       const latest = await api<{ agent: CustomAgent }>(`custom-agents/${encodeURIComponent(agentId)}`)
-      await send(latest.agent.revision)
-      return
+      return await send(latest.agent.revision)
     }
     throw cause
   }
 }
 
-export async function pinAgentRoomOnHost(roomId: string, baseRevision: number, pinned: boolean): Promise<void> {
-  const send = (rev: number) =>
-    api<AgentRoomDetail>(`agent-rooms/${encodeURIComponent(roomId)}`, {
+export async function pinAgentRoomOnHost(roomId: string, baseRevision: number, pinned: boolean): Promise<string | null> {
+  const send = async (rev: number): Promise<string | null> => {
+    const res = await api<AgentRoomDetail>(`agent-rooms/${encodeURIComponent(roomId)}`, {
       method: 'PATCH',
       body: { requestId: newRequestId(), baseRevision: rev, pinned },
     })
+    return res.room.pinnedAt ?? null
+  }
   try {
-    await send(baseRevision)
+    return await send(baseRevision)
   } catch (cause) {
     if (cause instanceof ApiError && cause.status === 409) {
       const latest = await api<AgentRoomDetail>(`agent-rooms/${encodeURIComponent(roomId)}?limit=1`)
-      await send(latest.room.revision)
-      return
+      return await send(latest.room.revision)
     }
     throw cause
   }
 }
 
-/** Optimistic unified pin controller: updates the Pinned Grid in 0ms while syncing to Host in background. */
-export function useUnifiedPins(onRefresh: () => void, onError: (message: string) => void) {
-  const [optimistic, setOptimistic] = useState<Record<string, string | null>>({})
-  const inFlight = useRef(new Set<string>())
+export interface OptimisticPinEntry {
+  readonly value: string | null
+  readonly settled: boolean
+  readonly seq: number
+}
+
+/**
+ * Drops settled optimistic pin overrides ONLY once the Host snapshot reflects the same pinned state,
+ * eliminating the appear -> vanish -> reappear flicker while waiting for refresh/SSE.
+ */
+export function reconcileOptimisticPins(
+  entries: Readonly<Record<string, OptimisticPinEntry>>,
+  serverPins: Readonly<Record<string, string | undefined>>,
+): Readonly<Record<string, OptimisticPinEntry>> {
+  let changed = false
+  let next: Record<string, OptimisticPinEntry> | undefined
+  for (const key of Object.keys(entries)) {
+    const entry = entries[key]!
+    if (!entry.settled) continue
+    const serverValue = serverPins[key]
+    const matched = entry.value === null ? serverValue === undefined : serverValue !== undefined
+    if (matched) {
+      if (!next) next = { ...entries }
+      delete next[key]
+      changed = true
+    }
+  }
+  return changed && next ? next : entries
+}
+
+/** Extracts the server-authoritative `pinnedAt` map across Agents and Rooms for pin reconciliation. */
+export function serverPinsMap(
+  snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>,
+  rooms: readonly AgentRoomSummary[],
+): Record<string, string | undefined> {
+  const map: Record<string, string | undefined> = {}
+  const agents = listedAgents(snapshot)
+  if (agents) {
+    for (const a of agents) {
+      if (a.pinnedAt) map[`agent:${a.id}`] = a.pinnedAt
+    }
+  }
+  for (const r of rooms) {
+    if (r.pinnedAt) map[`room:${r.id}`] = r.pinnedAt
+  }
+  return map
+}
+
+/** O(1) lookup of the currently viewed chat's latest reply timestamp (avoids running `buildUnifiedChats` twice). */
+export function activeChatReplyAt(
+  snapshot: Pick<AppSnapshot, 'agentChats'>,
+  rooms: readonly AgentRoomSummary[],
+  activeKey: string | undefined,
+): string | undefined {
+  if (!activeKey) return undefined
+  if (activeKey.startsWith('agent:')) {
+    const id = activeKey.slice(6)
+    const slot = snapshot.agentChats?.[id]
+    if (slot?.state === 'ready' && slot.lastMessage?.role === 'assistant') return slot.lastMessage.at
+    return undefined
+  }
+  if (activeKey.startsWith('room:')) {
+    const id = activeKey.slice(5)
+    const room = rooms.find(r => r.id === id)
+    if (room?.lastMessage && room.lastMessage.authorKind !== 'person') return room.lastMessage.at
+  }
+  return undefined
+}
+
+const OPTIMISTIC_PIN_FALLBACK_MS = 12_000
+
+/**
+ * Snapshot-reconciled optimistic pin controller:
+ * - Updates the Pinned Grid in 0ms on click
+ * - Locks in the Host-returned `pinnedAt` upon PATCH success so tiles never vanish or shift before SSE/refresh arrives
+ * - Drops the override cleanly once the live snapshot catches up (zero flicker), or rolls back immediately on error
+ */
+export function useUnifiedPins(
+  hostId: string | undefined,
+  serverPins: Readonly<Record<string, string | undefined>>,
+  onRefresh: () => Promise<unknown>,
+  onError: (message: string) => void,
+) {
+  const [entries, setEntries] = useState<Record<string, OptimisticPinEntry>>({})
+  const seqRef = useRef(new Map<string, number>())
+  const timersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+
+  // Clear pending optimistic state when switching computers.
+  const hostRef = useRef(hostId)
+  useEffect(() => {
+    if (hostRef.current === hostId) return
+    hostRef.current = hostId
+    for (const timer of timersRef.current.values()) clearTimeout(timer)
+    timersRef.current.clear()
+    seqRef.current.clear()
+    setEntries({})
+  }, [hostId])
+
+  useEffect(
+    () => () => {
+      for (const timer of timersRef.current.values()) clearTimeout(timer)
+      timersRef.current.clear()
+    },
+    [],
+  )
+
+  // Reconcile settled entries as soon as the live Host snapshot matches.
+  useEffect(() => {
+    setEntries(prev => {
+      if (Object.keys(prev).length === 0) return prev
+      const reconciled = reconcileOptimisticPins(prev, serverPins)
+      if (reconciled === prev) return prev
+      for (const key of Object.keys(prev)) {
+        if (!(key in reconciled)) {
+          const timer = timersRef.current.get(key)
+          if (timer) {
+            clearTimeout(timer)
+            timersRef.current.delete(key)
+          }
+        }
+      }
+      return reconciled as Record<string, OptimisticPinEntry>
+    })
+  }, [serverPins])
+
+  const optimisticPins = useMemo<Record<string, string | null>>(() => {
+    const out: Record<string, string | null> = {}
+    for (const [key, entry] of Object.entries(entries)) out[key] = entry.value
+    return out
+  }, [entries])
 
   const togglePin = useCallback(
     async (item: Pick<UnifiedChatItem, 'kind' | 'key' | 'id' | 'pinnedAt' | 'revision'>) => {
-      if (inFlight.current.has(item.key) || item.revision === undefined) return
+      if (item.revision === undefined) return
       const nextPinned = !item.pinnedAt
-      const stamp = nextPinned ? new Date().toISOString() : null
-      inFlight.current.add(item.key)
-      setOptimistic(prev => ({ ...prev, [item.key]: stamp }))
+      const optimisticStamp = nextPinned ? new Date().toISOString() : null
+      const seq = (seqRef.current.get(item.key) ?? 0) + 1
+      seqRef.current.set(item.key, seq)
+      const prevTimer = timersRef.current.get(item.key)
+      if (prevTimer) {
+        clearTimeout(prevTimer)
+        timersRef.current.delete(item.key)
+      }
+      setEntries(prev => ({ ...prev, [item.key]: { value: optimisticStamp, settled: false, seq } }))
       try {
-        if (item.kind === 'agent') {
-          await pinAgentOnHost(item.id, item.revision, nextPinned)
-        } else {
-          await pinAgentRoomOnHost(item.id, item.revision, nextPinned)
-        }
-        onRefresh()
+        const authoritative =
+          item.kind === 'agent'
+            ? await pinAgentOnHost(item.id, item.revision, nextPinned)
+            : await pinAgentRoomOnHost(item.id, item.revision, nextPinned)
+        if (seqRef.current.get(item.key) !== seq) return
+        setEntries(prev => ({ ...prev, [item.key]: { value: authoritative, settled: true, seq } }))
+        // Safety fallback in case a network stall prevents snapshot catch-up.
+        const fallback = setTimeout(() => {
+          timersRef.current.delete(item.key)
+          setEntries(prev => {
+            const cur = prev[item.key]
+            if (!cur || cur.seq !== seq) return prev
+            const copy = { ...prev }
+            delete copy[item.key]
+            return copy
+          })
+        }, OPTIMISTIC_PIN_FALLBACK_MS)
+        timersRef.current.set(item.key, fallback)
+        await onRefresh()
       } catch (cause) {
-        onError(errorMessage(cause))
-      } finally {
-        inFlight.current.delete(item.key)
-        setOptimistic(prev => {
+        if (seqRef.current.get(item.key) !== seq) return
+        setEntries(prev => {
           if (!(item.key in prev)) return prev
           const copy = { ...prev }
           delete copy[item.key]
           return copy
         })
+        onError(errorMessage(cause))
       }
     },
     [onRefresh, onError],
   )
 
-  return { optimisticPins: optimistic, togglePin }
+  return { optimisticPins, togglePin }
 }
 
 /** Per-host seen-timestamp store so unread dots vanish the instant the user views that Agent or Room. */
-export function useUnifiedSeen(hostId: string | undefined, activeKey: string | undefined, items: readonly UnifiedChatItem[]) {
+export function useUnifiedSeen(hostId: string | undefined, activeKey: string | undefined, activeReplyAt: string | undefined) {
   const storageKey = hostId ? `latch.agent-im-seen.${hostId}` : undefined
   const [state, setState] = useState<{ baseline: string; seen: Record<string, string> }>(() => {
     const nowIso = new Date().toISOString()
@@ -433,8 +579,6 @@ export function useUnifiedSeen(hostId: string | undefined, activeKey: string | u
   }, [storageKey])
 
   // Clear unread immediately whenever an item is currently open and has a newer `lastReplyAt`.
-  const activeItem = useMemo(() => (activeKey ? items.find(i => i.key === activeKey) : undefined), [activeKey, items])
-  const activeReplyAt = activeItem?.lastReplyAt
   useEffect(() => {
     if (!activeKey || !activeReplyAt) return
     setState(prev => {

@@ -3829,10 +3829,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     startupCleanup.push(() => agentRooms.flush())
     /** Bounded O(1) cache of redacted 1:1 Agent chat previews, invalidated only when a session's `updatedAt` changes. */
     const agentChatPreviewCache = new Map<string, { updatedAt: string; message?: AgentChatLastMessage }>()
-    const readAgentChatPreview = async (sessionId: string, task: TaskSummary): Promise<AgentChatLastMessage | undefined> => {
+    const cachedAgentChatPreview = (sessionId: string, task: TaskSummary): { hit: boolean; message?: AgentChatLastMessage } => {
       const cached = agentChatPreviewCache.get(sessionId)
-      if (cached && cached.updatedAt === task.updatedAt) return cached.message
-      if (task.status === 'running' && cached) return cached.message
+      if (cached && cached.updatedAt === task.updatedAt) return { hit: true, message: cached.message }
+      if (task.status === 'running' && cached) return { hit: true, message: cached.message }
+      return { hit: false }
+    }
+    const readAgentChatPreview = async (sessionId: string, task: TaskSummary): Promise<AgentChatLastMessage | undefined> => {
+      const fast = cachedAgentChatPreview(sessionId, task)
+      if (fast.hit) return fast.message
+      const cached = agentChatPreviewCache.get(sessionId)
       try {
         const latest = await hub!.transcriptMessage(sessionId, 'latest')
         const msg = latest.message
@@ -22455,15 +22461,23 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const chats = customAgents.chats()
           if (hasBodyWindow()) {
             const taskMap = new Map(snapshot.tasks.map(t => [t.id, t]))
-            await Promise.all(
-              Object.entries(chats).map(async ([owner, slot]) => {
-                if (slot.state !== 'ready') return
-                const task = taskMap.get(slot.sessionId)
-                if (!task) return
-                const lastMessage = await readAgentChatPreview(slot.sessionId, task)
-                if (lastMessage) chats[owner] = { ...slot, lastMessage }
-              }),
-            )
+            const pending: Array<Promise<void>> = []
+            for (const [owner, slot] of Object.entries(chats)) {
+              if (slot.state !== 'ready') continue
+              const task = taskMap.get(slot.sessionId)
+              if (!task) continue
+              const fast = cachedAgentChatPreview(slot.sessionId, task)
+              if (fast.hit) {
+                if (fast.message) chats[owner] = { ...slot, lastMessage: fast.message }
+                continue
+              }
+              pending.push(
+                readAgentChatPreview(slot.sessionId, task).then(lastMessage => {
+                  if (lastMessage) chats[owner] = { ...slot, lastMessage }
+                }),
+              )
+            }
+            if (pending.length) await Promise.all(pending)
             const rooms = agentRoomRoutes.summaries(snapshot.tasks, snapshot.approvals)
             if (rooms.length) snapshot.agentRooms = rooms
           }

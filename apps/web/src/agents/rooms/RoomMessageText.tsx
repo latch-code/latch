@@ -1,5 +1,5 @@
 import { Fragment, memo, useMemo, type KeyboardEvent, type ReactNode } from 'react'
-import { FileText, Hash } from 'lucide-react'
+import { FileText, Hash, UserRound } from 'lucide-react'
 import type { AgentRoomFileRef, CustomAgentSummary } from '@latch-code/protocol'
 import { Icon } from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
@@ -101,6 +101,19 @@ function renderMentionSegments(
         <Fragment key={index}>
           <span className="agent-room-mention-chip" data-kind="session" title={seg.raw} aria-hidden="true">
             {chipBody}
+          </span>
+          <span className="prompt-chip-token">{seg.raw}</span>
+        </Fragment>
+      )
+    }
+    if (seg.kind === 'user') {
+      return (
+        <Fragment key={index}>
+          <span className="agent-room-mention-chip" data-kind="user" title={seg.raw} aria-hidden="true">
+            <Icon icon={UserRound} size={14} />
+            <span className="agent-room-mention-label">
+              <VisibleText text={seg.label} />
+            </span>
           </span>
           <span className="prompt-chip-token">{seg.raw}</span>
         </Fragment>
@@ -220,6 +233,7 @@ export const RoomAgentText = memo(function RoomAgentText({
   text,
   agents,
   streaming = false,
+  liveStatus,
   sessionLabels,
   onMentionClick,
   onSessionClick,
@@ -227,21 +241,33 @@ export const RoomAgentText = memo(function RoomAgentText({
   text: string
   agents: readonly CustomAgentSummary[]
   streaming?: boolean
+  liveStatus?: ReactNode
   sessionLabels?: ReadonlyMap<string, string>
   onMentionClick?: (agentName: string) => void
   onSessionClick?: (sessionId: string) => void
 }) {
   const paced = usePacedText(text, streaming)
+  const hasVisibleText = paced.length > 0
   const hasRoomTokens = text.includes('@') || text.includes('[code-session:')
   const decorate = useMemo<((chunk: string) => ReactNode) | undefined>(() => {
     if (!hasRoomTokens) return undefined
     return chunk => renderMentionSegments(chunk, agents, undefined, onMentionClick, false, sessionLabels, onSessionClick)
   }, [hasRoomTokens, agents, onMentionClick, sessionLabels, onSessionClick])
 
-  if (!decorate) return <MessageContent text={paced} streaming={streaming} />
-  return (
-    <MessageInlineTextContext.Provider value={decorate}>
+  const body = hasVisibleText ? (
+    decorate ? (
+      <MessageInlineTextContext.Provider value={decorate}>
+        <MessageContent text={paced} streaming={streaming} />
+      </MessageInlineTextContext.Provider>
+    ) : (
       <MessageContent text={paced} streaming={streaming} />
-    </MessageInlineTextContext.Provider>
+    )
+  ) : null
+
+  return (
+    <>
+      {body}
+      {liveStatus}
+    </>
   )
 })

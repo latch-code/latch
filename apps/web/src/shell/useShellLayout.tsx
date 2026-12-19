@@ -957,7 +957,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       : route.entry === 'sessions'
         ? topicOwner(summary)
         : undefined
-  const profileShown = profile !== null && profile.owner === profileOwner ? profile : null
+  const profileShown = !board && profile !== null && profile.owner === profileOwner ? profile : null
   // Another Agent in view lets the profile go: it opens again only when asked for.
   useEffect(() => {
     if (profile && profileOwner !== undefined && profile.owner !== profileOwner) setProfile(null)

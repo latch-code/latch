@@ -200,6 +200,51 @@ describe('the shell', () => {
     await page.context().close()
   })
 
+  it('switches cleanly between 我的 Agent and 看板 across desktop and tablet without leaving AgentsPage covering the board', async () => {
+    const page = await open(1440, 900, 'Agent 看板切换')
+    await page.getByRole('radio', { name: '我的 Agent', exact: true }).click()
+    await page.locator('.agents-page').waitFor({ state: 'visible' })
+
+    // Switching to 看板 from 我的 Agent hides and inerts AgentsPage so BoardSurface is visible and interactive on top.
+    await switchView(page, 'board')
+    await page.locator('.board-surface').waitFor({ state: 'visible' })
+    const boardState = await page.evaluate(() => {
+      const board = document.querySelector<HTMLElement>('.board-surface')!
+      const agents = document.querySelector<HTMLElement>('.agents-page')!
+      const rect = board.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      return {
+        agentsHidden: getComputedStyle(agents).visibility === 'hidden' && getComputedStyle(agents).opacity === '0',
+        agentsInert: agents.hasAttribute('inert'),
+        hitInsideBoard: Boolean(hit && board.contains(hit)),
+      }
+    })
+    expect(boardState).toEqual({ agentsHidden: true, agentsInert: true, hitInsideBoard: true })
+
+    // Switching back to 对话 restores 我的 Agent immediately.
+    await switchView(page, 'chat')
+    await expect
+      .poll(() => page.locator('.agents-page').evaluate(el => !el.hasAttribute('inert') && getComputedStyle(el).visibility === 'visible'))
+      .toBe(true)
+
+    // Tablet width: the titlebar view switch over 我的 Agent remains clickable and switches cleanly to 看板.
+    await page.setViewportSize({ width: 900, height: 820 })
+    await settleShell(page)
+    await page
+      .locator('.titlebar-lead .shell-view-switch')
+      .getByRole('radio', { name: /^看板/u })
+      .click()
+    await expect.poll(() => page.locator('.app-shell').getAttribute('data-view')).toBe('board')
+    const tabletHit = await page.evaluate(() => {
+      const board = document.querySelector<HTMLElement>('.board-surface')!
+      const rect = board.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      return Boolean(hit && board.contains(hit))
+    })
+    expect(tabletHit).toBe(true)
+    await page.context().close()
+  })
+
   it('opens on 看板 a device that had chosen the old 顶栏 layout, and remembers 对话 once chosen', async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
     context.setDefaultTimeout(15_000)

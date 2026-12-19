@@ -13,6 +13,7 @@ import {
   type AgentMatrixTone,
 } from '@latch-code/protocol'
 import { AgentAvatar } from '../src/agents/AgentAvatar.tsx'
+import { sameAvatarValue } from '../src/agents/AvatarPicker.tsx'
 import { avatarName, BRACKET_PATHS, type AvatarState } from '../src/agents/avatarFace.ts'
 import { COMPILED_MATRIX_ICONS } from '../src/agents/avatarMatrix.ts'
 import {
@@ -456,5 +457,17 @@ describe('the motion scheduler', () => {
         const off = face.looping[index + 1]
         if (item.value && off) expect(off.at - item.at).toBeLessThanOrEqual(LOOP_MS + TICK_MS)
       })
+  })
+})
+
+describe('avatar value reconciliation', () => {
+  it('treats omitted and explicit spark tone as equal while distinguishing icon, tone, and hue changes', () => {
+    const implicitSpark: Avatar = { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'pine', icon: 'cat' }
+    const explicitSpark: Avatar = { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'pine', icon: 'cat', tone: 'spark' }
+    const tinted: Avatar = { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'pine', icon: 'cat', tone: 'tint' }
+    const otherHue: Avatar = { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'coral', icon: 'cat', tone: 'spark' }
+    expect(sameAvatarValue(implicitSpark, explicitSpark)).toBe(true)
+    expect(sameAvatarValue(explicitSpark, tinted)).toBe(false)
+    expect(sameAvatarValue(explicitSpark, otherHue)).toBe(false)
   })
 })

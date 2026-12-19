@@ -534,6 +534,8 @@ private struct AgentRoomComposerView: View {
     @State private var draft = ""
     @State private var sessionRefs: [(id: String, title: String)] = []
     @State private var sending = false
+    @State private var showSpinner = false
+    @State private var spinnerTask: Task<Void, Never>?
     @FocusState private var composerFocused: Bool
 
     var body: some View {
@@ -828,7 +830,7 @@ private struct AgentRoomComposerView: View {
                     }
                 } label: {
                     Group {
-                        if sending {
+                        if showSpinner {
                             ProgressView().tint(PhoneTheme.ink2)
                         } else if showsStop {
                             Image(systemName: "stop.fill")
@@ -895,6 +897,11 @@ private struct AgentRoomComposerView: View {
         let refs = sessionRefs.map(\.id)
         let savedRefs = sessionRefs
         sending = true
+        spinnerTask?.cancel()
+        spinnerTask = Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            if !Task.isCancelled && sending { showSpinner = true }
+        }
         externalError = nil
         draft = ""
         replyTo = nil
@@ -907,6 +914,9 @@ private struct AgentRoomComposerView: View {
             sessionRefs = savedRefs
             externalError = error.localizedDescription
         }
+        spinnerTask?.cancel()
+        spinnerTask = nil
+        showSpinner = false
         sending = false
     }
 }
@@ -1100,7 +1110,7 @@ private struct AgentRoomMessageRowView: View, Equatable {
                         HStack(spacing: 6) {
                             ProgressView().controlSize(.mini)
                             Text(PhoneConversation.visible(message.liveActivity ?? "\(displayName) 正在回应…"))
-                                .font(.subheadline)
+                                .font(.caption)
                                 .foregroundStyle(PhoneTheme.muted)
                         }
                     } else if failed && !hasBody {
@@ -1406,6 +1416,12 @@ private struct RoomPersonBodyView: View {
                 var pill = AttributedString("\u{2009}@\(PhoneConversation.visible(name))\u{2009}")
                 pill.foregroundColor = PhoneTheme.agentHue(hueName)
                 pill.backgroundColor = PhoneTheme.agentPlate(hueName)
+                pill.font = PhoneTheme.body.weight(.medium)
+                result.append(pill)
+            case let .user(label):
+                var pill = AttributedString("\u{2009}@\(PhoneConversation.visible(label))\u{2009}")
+                pill.foregroundColor = PhoneTheme.accent
+                pill.backgroundColor = PhoneTheme.accent.opacity(0.14)
                 pill.font = PhoneTheme.body.weight(.medium)
                 result.append(pill)
             case let .session(label, _):

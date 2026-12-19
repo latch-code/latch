@@ -25,3 +25,19 @@ export function useSteady<T>(value: T, key: string, gap = 1000): T {
   }, [value, key, shown.key, gap])
   return key === shown.key ? value : shown.value
 }
+
+/**
+ * Turns true only after `active` has remained true continuously for `delayMs`.
+ * Fast roundtrips (< `delayMs`) never flash a transient spinner or "Sending…" label; when `active` clears, the flag
+ * drops synchronously on the same render.
+ */
+export function useDelayedFlag(active: boolean, delayMs: number): boolean {
+  const [shown, setShown] = useState(false)
+  if (!active && shown) setShown(false)
+  useEffect(() => {
+    if (!active) return undefined
+    const timer = setTimeout(() => setShown(true), delayMs)
+    return () => clearTimeout(timer)
+  }, [active, delayMs])
+  return active && shown
+}
