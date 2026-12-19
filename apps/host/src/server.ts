@@ -16909,6 +16909,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           prNotices,
           remoteWork: remoteWorkNotices(),
           ...(replyExcerpts.size > 0 ? { replyExcerpts } : {}),
+          isAttendedOpened: (sessionId, settle) => {
+            const mark = harnessHub.attendedOf(sessionId)
+            return mark?.settle === settle && mark.opened === true
+          },
           isPrivateSession: task => privateSession(task) || harnessHub.agentPrivate(task.id),
           settledApproval: id => harnessHub.receipts.approval(id) !== undefined,
           nowIso: hostTime,
@@ -19923,7 +19927,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           } catch {
             throw new AppError(503, 'audit-unavailable', '审计记录暂时无法保存，没有记下已核对，请重试。')
           }
-        json(res, { summary: await hub!.attend(id, input) })
+        const updated = await hub!.attend(id, input)
+        // Abnormal interruptions do not change `board.group`, so reconcile notifications and broadcast a refresh when
+        // `opened` clears an active notification without a board transition.
+        if (input.opened && updated.board?.group === summary.board?.group && updated.board?.reason === summary.board?.reason) {
+          scheduleNotificationReconcile()
+          if (privateSession(updated) || hub!.agentPrivate(id)) refreshPrivate()
+          else refresh()
+        }
+        json(res, { summary: updated })
         return true
       }
       if (method === 'POST' && action === 'browser-origins') {

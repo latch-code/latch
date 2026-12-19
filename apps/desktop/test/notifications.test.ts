@@ -1395,4 +1395,101 @@ describe('what waits, from Host snapshots', () => {
     await controller.poll()
     expect(closed).toContain('一个会话已完成。')
   })
+
+  it('prevents ghost Dock badges from archived, team-member, legacy personal, muted Agent failures, and disconnected local Hosts', async () => {
+    const snapshot = {
+      tasks: [
+        {
+          id: 't-archived-wait',
+          title: 'Archived waiting',
+          status: 'waiting-approval',
+          archived: true,
+          updatedAt: '2026-12-18T12:00:00.000Z',
+        },
+        {
+          id: 't-team-fail',
+          title: 'Team member failed',
+          status: 'failed',
+          teamOf: { teamId: 'tem_1', leadSessionId: 'lead-1' },
+          board: { group: 'attention', reason: 'failed', settle: 'r1' },
+          updatedAt: '2026-12-18T12:01:00.000Z',
+        },
+        {
+          id: 't-legacy-fail',
+          title: 'Legacy assistant failed',
+          status: 'failed',
+          personal: { assistantId: 'old' },
+          board: { group: 'attention', reason: 'failed', settle: 'r2' },
+          updatedAt: '2026-12-18T12:02:00.000Z',
+        },
+        {
+          id: 't-muted-fail',
+          title: 'Muted Agent failed',
+          status: 'failed',
+          agent: { customAgentId: 'agt_muted' },
+          board: { group: 'attention', reason: 'failed', settle: 'r3' },
+          updatedAt: '2026-12-18T12:03:00.000Z',
+        },
+      ],
+      approvals: [{ id: 'ap-archived', sessionId: 't-archived-wait', requestedAt: '2026-12-18T12:00:00.000Z' }],
+      customAgents: [{ id: 'agt_muted', notifications: { completed: true, failed: false, waiting: true } }],
+    }
+    expect(attentionOf(snapshot).count).toBe(0)
+    expect(dockBadgeCount(snapshot)).toBe(0)
+
+    // Deduplication stays exact even past ATTENTION_LIMIT (50) live waiting sessions.
+    const crowded = {
+      tasks: Array.from({ length: 55 }, (_, index) => ({
+        id: `crowd-${index}`,
+        title: `Session ${index}`,
+        status: 'waiting-approval',
+        board: { group: 'attention', reason: 'failed', settle: `r${index}` },
+        updatedAt: '2026-12-18T12:00:00.000Z',
+      })),
+      approvals: [],
+    }
+    expect(dockBadgeCount(crowded)).toBe(55)
+
+    // Two consecutive failed polls (or clearLocal) clear stale local Dock badge and notify onLocalOffline.
+    let current: Record<string, unknown> | undefined = {
+      tasks: [{ id: 's-fail', title: 'Visible fail', status: 'failed', board: { group: 'attention', reason: 'failed', settle: 'r1' } }],
+      approvals: [],
+    }
+    const badge = vi.fn()
+    const onLocalOffline = vi.fn()
+    const controller = createNotifications({
+      snapshot: async () => current,
+      focused: () => true,
+      supported: () => true,
+      show: vi.fn(),
+      open: vi.fn(),
+      badge,
+      onLocalOffline,
+    })
+    cleanup.push(() => controller.close())
+
+    await controller.poll()
+    expect(badge).toHaveBeenLastCalledWith(1)
+
+    // First transient failure does not flicker badge; second clears it and marks local offline.
+    current = undefined
+    await controller.poll()
+    expect(badge).toHaveBeenLastCalledWith(1)
+    expect(onLocalOffline).not.toHaveBeenCalled()
+
+    await controller.poll()
+    expect(badge).toHaveBeenLastCalledWith(0)
+    expect(onLocalOffline).toHaveBeenCalledTimes(1)
+
+    // Recovery restores exact count, and clearLocal clears immediately on Host stop.
+    current = {
+      tasks: [{ id: 's-fail', title: 'Visible fail', status: 'failed', board: { group: 'attention', reason: 'failed', settle: 'r1' } }],
+      approvals: [],
+    }
+    await controller.poll()
+    expect(badge).toHaveBeenLastCalledWith(1)
+    controller.clearLocal()
+    expect(badge).toHaveBeenLastCalledWith(0)
+    expect(onLocalOffline).toHaveBeenCalledTimes(2)
+  })
 })

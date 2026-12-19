@@ -2549,6 +2549,7 @@ async function start() {
       return response.status === 200 ? response.json : undefined
     },
     onSnapshot: (source, snapshot) => tray.observe(source, snapshot),
+    onLocalOffline: () => tray.forget('local'),
     focused: sourceKey => {
       if (!sourceKey) return BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && window.isFocused())
       if (sourceKey === 'local') {
@@ -2611,7 +2612,18 @@ async function start() {
     localSnapshot: async () => (await hostRequest(proxy, 'GET', ATTENTION_SNAPSHOT)).json,
     localState: () => (['running', 'unresponsive'].includes(supervisor.view().status) ? 'online' : 'offline'),
     onSnapshot: (hostId, name, snapshot) => void notifications.observeRemote(hostId, name, snapshot),
-    onChange: updateBadge,
+    onChange: () => {
+      updateBadge()
+      if (reach) {
+        const online = new Set(
+          reach.computers
+            .view()
+            .computers.filter(item => !item.local && item.state === 'online')
+            .map(item => item.hostId),
+        )
+        tray.syncOnlineRemotes(online)
+      }
+    },
     onForget: hostId => {
       tray.forget(`h-${hostId}`)
       notifications.forgetRemote(hostId)
@@ -2670,9 +2682,20 @@ async function start() {
     notificationEvents.close()
     clearInterval(notificationTimer)
     tray.close()
+    if (app.dock) app.dock.setBadge('')
     void notifications.close()
   })
   const lifecycle = startLifecycle({ supervisor, hooks, preferences: lifecyclePreferences })
+  const lifecycleOnChange = hooks.onChange
+  let lastHostStatus = supervisor.view().status
+  hooks.onChange = hostView => {
+    lifecycleOnChange(hostView)
+    const status = hostView?.status
+    if (status === lastHostStatus) return
+    lastHostStatus = status
+    if (status === 'running') pollNotifications()
+    else if (status && status !== 'unresponsive') notifications.clearLocal()
+  }
   startUpdates({ proxy, supervisor, preferences: updatePreferences })
   ready = true
   // Opened at login, Latch keeps running in the background; the Dock icon opens the window.
@@ -2683,6 +2706,7 @@ async function start() {
   try {
     showDockIcon()
     tray.start()
+    pollNotifications()
     await Promise.all([
       (store.current() ? proxy.renew() : Promise.resolve(false)).then(() => proxy.startRenewalTimer()),
       lifecycle.watch().then(() => reach?.load()),

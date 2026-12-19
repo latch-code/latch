@@ -16,12 +16,14 @@ import {
 import {
   addLedgerIds,
   buildNotificationCenter,
+  isActionRequiredEntry,
   notificationLedgerKey,
   readNotificationLedger,
   writeNotificationLedger,
   type NotificationCenterEntry,
   type NotificationLedgerState,
 } from '../core/notificationCenter.ts'
+import { attend, openedSettle, problemOpenedSettle } from '../core/attend.ts'
 import { snapshotAuthority, type useHarness } from '../core/useHarness.ts'
 import { forgetSessionMedia } from '../preview/mediaCache.ts'
 import { forgetTurnChanges } from '../conversation/useTurnChanges.ts'
@@ -252,6 +254,12 @@ function useReadMarkers(
 ) {
   const seenKey = `latch.seen.${location.origin}.${deviceId}`
   const [seen, setSeen] = useState<SeenState>(() => readSeen(seenKey) ?? emptySeen())
+  const loadedKey = useRef(seenKey)
+  useEffect(() => {
+    if (loadedKey.current === seenKey) return
+    loadedKey.current = seenKey
+    setSeen(readSeen(seenKey) ?? emptySeen())
+  }, [seenKey])
   const id = selected?.id
   const updatedAt = selected?.updatedAt
   useEffect(() => {
@@ -1337,6 +1345,7 @@ export function useSessionController({
           notifications: snapshot.notifications,
           catalog: snapshot.catalog,
           customAgents: snapshot.customAgents,
+          ...(snapshot.automations ? { automations: snapshot.automations } : {}),
           ...(snapshot.teams ? { teams: snapshot.teams } : {}),
           ...(snapshot.agentRooms ? { agentRooms: snapshot.agentRooms } : {}),
         },
@@ -1348,6 +1357,7 @@ export function useSessionController({
       snapshot.notifications,
       snapshot.catalog,
       snapshot.customAgents,
+      snapshot.automations,
       snapshot.teams,
       snapshot.agentRooms,
       notificationLedger,
@@ -1357,7 +1367,10 @@ export function useSessionController({
   const hasUnreadReady = useMemo(
     () =>
       notificationCenter.readyUnreadCount > 0
-      || snapshot.tasks.some(task => !task.archived && !task.reviewOf && !task.roomOf && task.status === 'idle' && unread(task)),
+      || snapshot.tasks.some(
+        task =>
+          !task.archived && !task.reviewOf && !task.roomOf && !task.teamOf && !task.personal && task.status === 'idle' && unread(task),
+      ),
     [notificationCenter.readyUnreadCount, snapshot.tasks, unread],
   )
   const title = windowTitle(
@@ -1510,63 +1523,168 @@ export function useSessionController({
   const { reveal, jumpToLatest } = reading
   /** The session that waits longest: its oldest request, or a run still waiting for another kind of input. */
   const openApprovals = () => {
-    const oldest = [...snapshot.approvals].sort((a, b) => a.requestedAt.localeCompare(b.requestedAt))[0]
+    const reviewIds = new Set(snapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id))
+    const oldest = snapshot.approvals
+      .filter(approval => !reviewIds.has(approval.sessionId))
+      .toSorted((a, b) => a.requestedAt.localeCompare(b.requestedAt))[0]
     if (oldest) {
       choose(oldest.sessionId)
       reading.show(oldest.sessionId, toolRowId(oldest))
       return
     }
     const awaiting = snapshot.tasks
-      .filter(waitsOnYou)
+      .filter(task => !task.reviewOf && waitsOnYou(task))
       .toSorted((a, b) => (a.live?.lastEventAt ?? '').localeCompare(b.live?.lastEventAt ?? ''))[0]
     // Else the newest session the Host keeps in 等你处理: a failure not yet opened, results not yet checked.
-    const settled = snapshot.tasks.filter(inAttention).toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+    const settled = snapshot.tasks
+      .filter(task => !task.archived && !task.reviewOf && !task.roomOf && !task.teamOf && !task.personal && inAttention(task))
+      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
     const next = awaiting ?? settled
     if (next) choose(next.id)
   }
 
   const visibleSessionId = inFront ? selectedId : null
-  // Auto-mark ready/problem notifications read when the user actively views that session in front.
+  const attendedProblemSent = useRef(new Set<string>())
+  const canAttendOpened = harness.connection === 'connected' && (access.legacy || access.scopes.has('view'))
+  /**
+   * Syncs `POST /tasks/:id/attend { opened: true }` to the Host when acknowledging or clearing failed/abnormally-interrupted
+   * notifications, so Dock, Tray, Window Title and other devices clear in lockstep with the Notification Center.
+   * Never marks `unknown-outcome` checked (that requires explicit user confirmation with `run` scope and audit).
+   */
+  const attendProblemTasks = useStableCallback((tasksToAttend: readonly TaskSummary[], shouldRefresh: boolean) => {
+    if (!canAttendOpened || !tasksToAttend.length) return
+    const requests: Promise<boolean>[] = []
+    for (const task of tasksToAttend) {
+      const settle = problemOpenedSettle(task)
+      if (!settle) continue
+      const key = `${task.id}\n${settle}`
+      if (attendedProblemSent.current.has(key)) continue
+      attendedProblemSent.current.add(key)
+      requests.push(
+        attend(task.id, { settle, opened: true })
+          .then(() => true)
+          .catch((cause: unknown) => {
+            if (!(cause instanceof ApiError && cause.code === 'attend-stale')) attendedProblemSent.current.delete(key)
+            return false
+          }),
+      )
+    }
+    if (!requests.length || !shouldRefresh) return
+    void Promise.all(requests).then(results => {
+      if (results.some(Boolean)) void refresh()
+    })
+  })
+  // Heal any previously-dismissed or locally-read failed session whose Host board/notification state is still open,
+  // so upgrading clients immediately drop stale Dock/Tray/Title counts without requiring the user to hunt down the session.
+  useEffect(() => {
+    if (!canAttendOpened) return
+    const clearedIds = new Set([...notificationLedger.readIds, ...notificationLedger.dismissedIds])
+    if (!clearedIds.size) return
+    const activeFeed = snapshot.notifications ? new Set(snapshot.notifications.activeIds) : undefined
+    const stale: TaskSummary[] = []
+    for (const task of snapshot.tasks) {
+      if (task.archived || task.reviewOf || task.roomOf || task.teamOf || task.personal) continue
+      const failedSettle = openedSettle(task)
+      if (failedSettle && clearedIds.has(`err:${task.id}:${failedSettle}`)) {
+        stale.push(task)
+        continue
+      }
+      const interruptSettle = problemOpenedSettle(task)
+      if (interruptSettle && activeFeed?.has(`err:${task.id}:${interruptSettle}`) && clearedIds.has(`err:${task.id}:${interruptSettle}`)) {
+        stale.push(task)
+      }
+    }
+    if (stale.length) attendProblemTasks(stale, false)
+  }, [canAttendOpened, snapshot.tasks, snapshot.notifications, notificationLedger, attendProblemTasks])
+  // Auto-mark ready/failed notifications read when the user actively views that session in front (never action-required items).
   useEffect(() => {
     if (!visibleSessionId || !pageVisible) return
-    const toRead = notificationCenter.entries
-      .filter(entry => entry.sessionId === visibleSessionId && entry.unread && entry.category !== 'decision')
-      .map(entry => entry.eventId)
-    if (!toRead.length) return
+    const matched = notificationCenter.entries.filter(
+      entry => entry.sessionId === visibleSessionId && entry.unread && !isActionRequiredEntry(entry),
+    )
+    if (!matched.length) return
+    const toRead = matched.map(entry => entry.eventId)
     updateNotificationLedger(previous => {
       const nextRead = addLedgerIds(previous.readIds, toRead)
       return nextRead.length === previous.readIds.length ? previous : { ...previous, readIds: nextRead }
     })
-  }, [visibleSessionId, pageVisible, notificationCenter.entries, updateNotificationLedger])
+    if (matched.some(entry => entry.kind === 'failed')) {
+      const task = snapshot.tasks.find(item => item.id === visibleSessionId)
+      if (task) attendProblemTasks([task], false)
+    }
+  }, [visibleSessionId, pageVisible, notificationCenter.entries, snapshot.tasks, updateNotificationLedger, attendProblemTasks])
+  const syncAcknowledgedEntry = useStableCallback((entry: NotificationCenterEntry | undefined) => {
+    if (!entry?.sessionId) return
+    const task = snapshot.tasks.find(item => item.id === entry.sessionId)
+    if (!task) return
+    if (entry.kind === 'failed') attendProblemTasks([task], true)
+    else if (entry.category === 'ready' && task.status === 'idle') {
+      setSeen(previous => markSeen(previous, task.id, task.updatedAt))
+    }
+  })
   const markNotificationRead = useStableCallback((eventId: string) => {
+    const entry = notificationCenter.entries.find(item => item.eventId === eventId)
+    if (entry && isActionRequiredEntry(entry)) return
     updateNotificationLedger(previous => {
       const nextRead = addLedgerIds(previous.readIds, [eventId])
       return nextRead.length === previous.readIds.length ? previous : { ...previous, readIds: nextRead }
     })
+    syncAcknowledgedEntry(entry)
   })
   const dismissNotification = useStableCallback((eventId: string) => {
+    const entry = notificationCenter.entries.find(item => item.eventId === eventId)
+    if (entry && isActionRequiredEntry(entry)) return
     updateNotificationLedger(previous => ({
       readIds: addLedgerIds(previous.readIds, [eventId]),
       dismissedIds: addLedgerIds(previous.dismissedIds, [eventId]),
     }))
+    syncAcknowledgedEntry(entry)
   })
   const markAllNotificationsRead = useStableCallback(() => {
-    const ids = notificationCenter.entries.filter(entry => entry.category !== 'decision').map(entry => entry.eventId)
+    const clearable = notificationCenter.entries.filter(entry => !isActionRequiredEntry(entry))
+    const ids = clearable.map(entry => entry.eventId)
     if (ids.length) {
       updateNotificationLedger(previous => ({
         ...previous,
         readIds: addLedgerIds(previous.readIds, ids),
       }))
     }
+    const failedIds = new Set(clearable.filter(entry => entry.kind === 'failed' && entry.sessionId).map(entry => entry.sessionId!))
+    const failedTasks = snapshot.tasks.filter(
+      task =>
+        !task.archived
+        && !task.reviewOf
+        && !task.roomOf
+        && !task.teamOf
+        && !task.personal
+        && (failedIds.has(task.id) || (task.board?.group === 'attention' && task.board.reason === 'failed')),
+    )
+    if (failedTasks.length) attendProblemTasks(failedTasks, true)
     setSeen(previous => {
       let next = previous
       for (const task of snapshot.tasks) {
-        if (!task.archived && !task.reviewOf && !task.roomOf && task.status === 'idle' && isUnread(task, next)) {
+        if (
+          !task.archived
+          && !task.reviewOf
+          && !task.roomOf
+          && !task.teamOf
+          && !task.personal
+          && task.status === 'idle'
+          && isUnread(task, next)
+        ) {
           next = markSeen(next, task.id, task.updatedAt)
         }
       }
       return next
     })
+  })
+  const clearReadNotifications = useStableCallback(() => {
+    const ids = notificationCenter.entries.filter(entry => !isActionRequiredEntry(entry) && !entry.unread).map(entry => entry.eventId)
+    if (!ids.length) return
+    updateNotificationLedger(previous => ({
+      readIds: addLedgerIds(previous.readIds, ids),
+      dismissedIds: addLedgerIds(previous.dismissedIds, ids),
+    }))
   })
   const previousApprovals = useRef(new Set(snapshot.approvals.map(item => item.id)))
   const feedWatermark = useRef<number | undefined>(snapshot.notifications?.sequence)
@@ -2754,6 +2872,7 @@ export function useSessionController({
     markNotificationRead,
     dismissNotification,
     markAllNotificationsRead,
+    clearReadNotifications,
     openNotification,
     approvalCursor,
     approvalFocus,

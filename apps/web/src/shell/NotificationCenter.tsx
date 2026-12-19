@@ -26,6 +26,7 @@ import { useTicker } from '../core/hostClock.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import {
   filterNotificationEntries,
+  isActionRequiredEntry,
   notificationDescription,
   notificationRelativeTime,
   remoteWorkItemOf,
@@ -41,6 +42,7 @@ const COPY = defineCopy(
     title: '通知',
     notifications: '通知中心',
     markAllRead: '全部已读',
+    clearRead: '清空已读',
     settings: '通知设置',
     all: '全部',
     decisions: '待处理',
@@ -76,6 +78,7 @@ const COPY = defineCopy(
     title: 'Notifications',
     notifications: 'Notification center',
     markAllRead: 'Mark all read',
+    clearRead: 'Clear read',
     settings: 'Notification settings',
     all: 'All',
     decisions: 'Needs you',
@@ -292,7 +295,17 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
   useLocale()
   const close = useLayerClose()
   const [filter, setFilter] = useState<NotificationFilter>('all')
-  const { notificationCenter, openNotification, dismissNotification, markAllNotificationsRead, openSettings, entries, snapshot } = shell
+  const {
+    notificationCenter,
+    openNotification,
+    dismissNotification,
+    markAllNotificationsRead,
+    clearReadNotifications,
+    openSettings,
+    entries,
+    snapshot,
+  } = shell
+  const hasClearableRead = notificationCenter.entries.some(entry => !isActionRequiredEntry(entry) && !entry.unread)
   const approvalsById = useMemo(() => new Map(snapshot.approvals.map(item => [item.id, item])), [snapshot.approvals])
   const prefs = useNotificationPreferences(snapshot.device.id)
   const shownPrefs = prefs.value ? effectiveSwitches(prefs.value, prefs.desktop) : undefined
@@ -395,7 +408,7 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
 
   return (
     <div className="notif-center" data-testid="notification-center">
-      {(!shell.phone || notificationCenter.unreadCount > 0 || canOpenSettings) && (
+      {(!shell.phone || notificationCenter.unreadCount > 0 || hasClearableRead || canOpenSettings) && (
         <div className="notif-center-head">
           {!shell.phone && (
             <div className="notif-center-title-group">
@@ -409,10 +422,16 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
             </div>
           )}
           <div className="notif-center-actions">
-            {notificationCenter.unreadCount > 0 && (
+            {notificationCenter.unreadCount > 0 ? (
               <Button size="xs" variant="ghost" icon={CheckCheck} onClick={markAllNotificationsRead}>
                 {COPY.markAllRead}
               </Button>
+            ) : (
+              hasClearableRead && (
+                <Button size="xs" variant="ghost" onClick={clearReadNotifications}>
+                  {COPY.clearRead}
+                </Button>
+              )
             )}
             {canOpenSettings && (
               <IconButton
@@ -443,7 +462,7 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
             const Glyph = entryIcon(entry)
             const timeLabel = notificationRelativeTime(entry.at, nowMs)
             const contextParts = [entry.projectName, entry.agentName].filter(Boolean)
-            const canDismiss = entry.category !== 'decision' || !entry.active
+            const canDismiss = !isActionRequiredEntry(entry)
             const liveApproval =
               entry.active && entry.kind === 'approval' && entry.targetId && !remoteWorkItemOf(entry)
                 ? approvalsById.get(entry.targetId)
@@ -509,7 +528,7 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
                       {body}
                     </div>
                   )}
-                  {!leadsTo(entry) && entry.unread && (
+                  {!leadsTo(entry) && entry.unread && !isActionRequiredEntry(entry) && (
                     <IconButton
                       size="xs"
                       className="notif-row-dismiss notif-row-mark"

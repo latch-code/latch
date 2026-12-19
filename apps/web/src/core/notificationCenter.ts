@@ -259,13 +259,21 @@ const isAgentTask = (task: Pick<TaskSummary, 'agent' | 'generalChat' | 'roomOf'>
   Boolean(task && (task.agent || task.generalChat || task.roomOf))
 
 /**
+ * Entries that require explicit user resolution on the Host (`decision` approvals/questions/proposals/stuck, or active
+ * `unknown-outcome` unverified actions needing 「已核对」). They cannot be dismissed or cleared by "Mark all read" while active.
+ */
+export function isActionRequiredEntry(entry: Pick<NotificationCenterEntry, 'category' | 'kind' | 'active'>): boolean {
+  return entry.active && (entry.category === 'decision' || entry.kind === 'unknown-outcome')
+}
+
+/**
  * Builds the Notification Center list & badge counts from the Host's authoritative `snapshot.notifications` feed
  * hydrated with any currently live pending decisions, unhandled failures/unknown outcomes, and unread finished sessions
  * so the inbox is immediately helpful even right after a cold reload.
  */
 export function buildNotificationCenter(
   snapshot: Pick<AppSnapshot, 'tasks' | 'approvals' | 'notifications' | 'catalog' | 'customAgents'>
-    & Partial<Pick<AppSnapshot, 'teams' | 'agentRooms'>>,
+    & Partial<Pick<AppSnapshot, 'teams' | 'agentRooms' | 'automations'>>,
   options: {
     ledger: NotificationLedgerState
     isSessionUnread: (task: TaskSummary) => boolean
@@ -283,6 +291,20 @@ export function buildNotificationCenter(
     (snapshot.catalog?.harnesses ?? []).map(item => [item.id, item.capabilities?.display?.label ? harnessName(item) : item.id]),
   )
   const agentNames = new Map((snapshot.customAgents ?? []).map(item => [item.id, item.name]))
+  const agentPrefs = new Map((snapshot.customAgents ?? []).filter(item => item.notifications).map(item => [item.id, item.notifications!]))
+  const automationOwners = new Map(
+    (snapshot.automations ?? [])
+      .filter((item): item is typeof item & { customAgentId: string } => typeof item.customAgentId === 'string')
+      .map(item => [item.id, item.customAgentId]),
+  )
+  const automationNotify = new Map((snapshot.automations ?? []).map(item => [item.id, item.notify]))
+  const isMuted = (task: TaskSummary, kind: 'failure' | 'completion'): boolean => {
+    if (kind === 'completion' && task.automationId && automationNotify.get(task.automationId) === false) return true
+    const ownerId = task.agent?.customAgentId ?? (task.automationId ? automationOwners.get(task.automationId) : undefined)
+    const pref = ownerId ? agentPrefs.get(ownerId) : undefined
+    if (!pref) return false
+    return kind === 'failure' ? pref.failed === false : pref.completed === false
+  }
 
   const resolveContext = (task: TaskSummary | undefined) => {
     const projectRaw = task?.workspaceId && task.workspaceId !== 'default' ? workspaceNames.get(task.workspaceId) : undefined
@@ -310,10 +332,11 @@ export function buildNotificationCenter(
   // 1. Ingest authoritative Host notification items (decisions, problems, completions, schedules, teams, PRs).
   for (const item of snapshot.notifications?.items ?? []) {
     const task = item.sessionId ? tasksById.get(item.sessionId) : undefined
-    // Skip items belonging to sessions that have been archived, deleted, or run as hidden review child sessions.
+    // Skip items belonging to sessions that have been archived, deleted, legacy read-only, or run as hidden review child sessions.
     // For chat-room backing sessions, only genuine live blocking decisions (approvals & questions) surface here.
-    if (item.sessionId && (task?.archived || task?.reviewOf !== undefined)) continue
+    if (item.sessionId && (task?.archived || task?.reviewOf !== undefined || task?.personal !== undefined)) continue
     if (task?.roomOf !== undefined && (item.category !== 'decision' || item.kind === 'stuck')) continue
+    if (task?.teamOf !== undefined && item.category !== 'decision') continue
     const active = activeFeedIds ? activeFeedIds.has(item.eventId) : item.active
     const readyTracked = item.category !== 'ready' || ACTIVE_TRACKED_READY.test(item.eventId)
     if (item.sessionId && !task && !active && readyTracked && !REMOTE_WORK_EVENT.test(item.eventId) && item.kind !== 'schedule-paused')
@@ -334,7 +357,8 @@ export function buildNotificationCenter(
     } else if (item.sessionId) {
       coveredSessionCategories.add(`${item.sessionId}\u0000${item.category}`)
     }
-    if (dismissedSet.has(item.eventId) && !(item.category === 'decision' && active)) continue
+    const actionRequired = active && (item.category === 'decision' || item.kind === 'unknown-outcome')
+    if (dismissedSet.has(item.eventId) && !actionRequired) continue
     if (item.sessionId && item.category !== 'decision' && item.kind !== 'schedule-paused') {
       latestSettledBySession.set(item.sessionId, item.eventId)
     }
@@ -342,7 +366,7 @@ export function buildNotificationCenter(
     const sessionTitle = titleForTask(task, item.sessionTitle)
     const excerpt = item.excerpt ? cleanNotificationExcerpt(item.excerpt, 120) || undefined : undefined
     const unread =
-      item.category === 'decision'
+      item.category === 'decision' || item.kind === 'unknown-outcome'
         ? active
         : item.category === 'problem'
           ? active && !readSet.has(item.eventId)
@@ -407,7 +431,7 @@ export function buildNotificationCenter(
   }
 
   for (const task of snapshot.tasks) {
-    if (task.archived || task.teamOf !== undefined || task.reviewOf !== undefined) continue
+    if (task.archived || task.reviewOf !== undefined) continue
     const ctx = resolveContext(task)
     const sessionTitle = titleForTask(task)
     const wait = waitKindOf(task)
@@ -456,13 +480,15 @@ export function buildNotificationCenter(
       continue
     }
 
+    // Team worker sub-sessions and legacy read-only assistant sessions never hydrate settled problem/ready entries.
+    if (task.teamOf !== undefined || task.personal !== undefined) continue
     if (task.status === 'running' || task.status === 'waiting-approval' || activeTeamLeads.has(task.id)) continue
 
     const unknownCount = task.runEnd?.unknownResultCount ?? task.runEnd?.unknownResults?.length ?? 0
     if (unknownCount > 0 && task.board?.reason === 'unknown' && !hasEntryForSessionCategory(task.id, 'problem')) {
-      const settle = task.board.settle ?? task.runId ?? task.updatedAt
-      const eventId = `unk:${task.id}:${settle}`
-      if (!dismissedSet.has(eventId)) {
+      if (!isMuted(task, 'failure')) {
+        const settle = task.board.settle ?? task.runId ?? task.updatedAt
+        const eventId = `unk:${task.id}:${settle}`
         markCovered(task.id, 'problem')
         byEventId.set(eventId, {
           eventId,
@@ -470,7 +496,7 @@ export function buildNotificationCenter(
           kind: 'unknown-outcome',
           at: task.runEnd?.at ?? task.updatedAt,
           active: true,
-          unread: !readSet.has(eventId),
+          unread: true,
           sessionId: task.id,
           ...(sessionTitle ? { sessionTitle } : {}),
           ...ctx,
@@ -486,7 +512,7 @@ export function buildNotificationCenter(
     if (isFailed && task.board?.group === 'attention' && !hasEntryForSessionCategory(task.id, 'problem')) {
       const settle = task.board.settle ?? task.runId ?? task.updatedAt
       const eventId = `err:${task.id}:${settle}`
-      if (!dismissedSet.has(eventId)) {
+      if (!dismissedSet.has(eventId) && !isMuted(task, 'failure')) {
         markCovered(task.id, 'problem')
         byEventId.set(eventId, {
           eventId,
@@ -512,7 +538,7 @@ export function buildNotificationCenter(
     if (task.status === 'idle' && hasSettledRun && options.isSessionUnread(task) && !hasEntryForSessionCategory(task.id, 'ready')) {
       const settle = task.board?.settle ?? task.runId ?? task.updatedAt
       const eventId = `rdy:${task.id}:${settle}`
-      if (!dismissedSet.has(eventId) && !readSet.has(eventId)) {
+      if (!dismissedSet.has(eventId) && !readSet.has(eventId) && !isMuted(task, 'completion')) {
         markCovered(task.id, 'ready')
         byEventId.set(eventId, {
           eventId,
@@ -531,11 +557,11 @@ export function buildNotificationCenter(
     }
   }
 
-  // Sort: live unresolved decisions first, then active/unread problems, then unread ready, then newest timestamp.
+  // Sort: live unresolved decisions & unverified outcomes first, then active/unread problems, then unread ready, then newest timestamp.
   const entries = [...byEventId.values()]
     .toSorted((a, b) => {
-      const aUrgent = a.category === 'decision' && a.active ? 2 : a.unread ? 1 : 0
-      const bUrgent = b.category === 'decision' && b.active ? 2 : b.unread ? 1 : 0
+      const aUrgent = isActionRequiredEntry(a) ? 2 : a.unread ? 1 : 0
+      const bUrgent = isActionRequiredEntry(b) ? 2 : b.unread ? 1 : 0
       if (aUrgent !== bUrgent) return bUrgent - aUrgent
       if (aUrgent > 0 && CATEGORY_PRIORITY[a.category] !== CATEGORY_PRIORITY[b.category]) {
         return CATEGORY_PRIORITY[b.category] - CATEGORY_PRIORITY[a.category]
@@ -552,7 +578,7 @@ export function buildNotificationCenter(
     if (entry.category === 'decision' && entry.active) decisionCount += 1
     else if (entry.category === 'problem' && entry.unread) problemCount += 1
     else if (entry.category === 'ready' && entry.unread) readyUnreadCount += 1
-    if (entry.unread && entry.category !== 'decision') unreadCount += 1
+    if (entry.unread && !isActionRequiredEntry(entry)) unreadCount += 1
   }
 
   return {

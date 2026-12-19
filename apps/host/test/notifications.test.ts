@@ -676,4 +676,96 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     const afterResume = advanceNotificationFeed(stepBase.watermark, hub.viewFor({ dataScope: 'all' }))
     expect(afterResume.fresh.some(i => i.sessionId === 'chat-touch')).toBe(false)
   })
+
+  it('clears abnormal-interrupt notices via isAttendedOpened, drops settled team-member/personal failures, and retracts muted Agent notices', () => {
+    const hub = new HostNotificationHub(() => false)
+    const agentId = 'agt_00000000-0000-4000-8000-000000000009'
+    const interrupted = makeTask({
+      id: 'sess-int',
+      title: 'Interruptible run',
+      status: 'running',
+      runId: 'run-i1',
+      agent: { customAgentId: agentId },
+    })
+    const teamWorker = makeTask({
+      id: 'sess-worker',
+      title: 'Team worker',
+      status: 'running',
+      runId: 'run-w1',
+      teamOf: { teamId: 'tem_1', leadSessionId: 'lead-1' },
+    })
+    const legacyPersonal = makeTask({
+      id: 'sess-legacy',
+      title: 'Old assistant',
+      status: 'running',
+      runId: 'run-p1',
+      personal: { assistantId: 'old-a' },
+    })
+    const activeAgents: Array<Pick<CustomAgentSummary, 'id' | 'notifications'>> = [
+      { id: agentId, notifications: { completed: true, failed: true, waiting: true } },
+    ]
+    hub.reconcile(makeInput({ tasks: [interrupted, teamWorker, legacyPersonal], customAgents: activeAgents }))
+
+    const settledInt: TaskSummary = {
+      ...interrupted,
+      status: 'interrupted',
+      runOutcome: 'interrupted',
+      runEnd: { reason: 'process-exited', at: '2026-12-01T12:01:00.000Z' },
+    }
+    const settledWorker: TaskSummary = {
+      ...teamWorker,
+      status: 'failed',
+      runOutcome: 'failed',
+      board: { group: 'attention', reason: 'failed', settle: 'run-w1' },
+    }
+    const settledLegacy: TaskSummary = {
+      ...legacyPersonal,
+      status: 'failed',
+      runOutcome: 'failed',
+      board: { group: 'attention', reason: 'failed', settle: 'run-p1' },
+    }
+    // Team worker and legacy personal settled failures do not emit notifications; abnormal interruption does.
+    expect(hub.pendingExcerptSessions([settledInt, settledWorker, settledLegacy])).toEqual(['sess-int'])
+    expect(hub.reconcile(makeInput({ tasks: [settledInt, settledWorker, settledLegacy], customAgents: activeAgents }))).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toEqual(['err:sess-int:run-i1'])
+
+    // Attending the abnormal interruption clears its active notice immediately across devices.
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [settledInt, settledWorker, settledLegacy],
+          customAgents: activeAgents,
+          isAttendedOpened: (id, settle) => id === 'sess-int' && settle === 'run-i1',
+        }),
+      ),
+    ).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toEqual([])
+
+    // Muting an Agent's failure notifications retracts any already-active failure notice from that Agent.
+    const failedRun = makeTask({
+      id: 'sess-mute',
+      title: 'Muted agent run',
+      status: 'running',
+      runId: 'run-m1',
+      agent: { customAgentId: agentId },
+    })
+    hub.reconcile(makeInput({ tasks: [failedRun], customAgents: activeAgents }))
+    const failedSettled: TaskSummary = {
+      ...failedRun,
+      status: 'failed',
+      runOutcome: 'failed',
+      board: { group: 'attention', reason: 'failed', settle: 'run-m1' },
+    }
+    expect(hub.reconcile(makeInput({ tasks: [failedSettled], customAgents: activeAgents }))).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toContain('err:sess-mute:run-m1')
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [failedSettled],
+          customAgents: [{ id: agentId, notifications: { completed: true, failed: false, waiting: true } }],
+        }),
+      ),
+    ).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).not.toContain('err:sess-mute:run-m1')
+  })
 })

@@ -195,6 +195,19 @@ describe("every delegation in exactly one of 我的 Agent's lists", () => {
     expect(waitingCount({ tasks: [failed, opened], approvals: [] })).toBe(1)
     // A live wait the Host has not grouped yet is not guessed here.
     expect(waitingCount({ tasks: [delegated('a3', { status: 'waiting-approval' })], approvals: [] })).toBe(0)
+    // Archived, team-member, and legacy personal settled failures never inflate waitingCount while live waits still count.
+    const archivedFail = task('af', { status: 'failed', archived: true, board: { group: 'attention', reason: 'failed' } })
+    const teamFail = task('tf', {
+      status: 'failed',
+      teamOf: { teamId: 'tem_1', leadSessionId: 'c1' },
+      board: { group: 'attention', reason: 'failed' },
+    })
+    const legacyFail = task('lf', {
+      status: 'failed',
+      personal: { assistantId: 'old' },
+      board: { group: 'attention', reason: 'failed' },
+    })
+    expect(waitingCount({ tasks: [archivedFail, teamFail, legacyFail], approvals: [] })).toBe(0)
   })
 
   it('keeps the delegations of a deleted Agent, under the name it can still give', () => {

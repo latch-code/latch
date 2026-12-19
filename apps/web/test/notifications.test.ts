@@ -6,6 +6,7 @@ import {
   buildNotificationCenter,
   emptyNotificationLedger,
   filterNotificationEntries,
+  isActionRequiredEntry,
   notificationDescription,
   remoteWorkItemOf,
 } from '../src/core/notificationCenter.ts'
@@ -760,5 +761,81 @@ describe('notification center model', () => {
       { appFocused: false, visibleSessionId: null },
     )
     expect(harness.shown[0]?.closed).toBe(true)
+  })
+
+  it('keeps active unknown-outcome action-required, honors Agent/schedule notification mutes during hydration, and skips personal/teamOf settled items', () => {
+    const agentMuted = 'agt_00000000-0000-4000-8000-000000000011'
+    const tasks: TaskSummary[] = [
+      makeTask({
+        id: 't-unk',
+        title: 'Unverified run',
+        status: 'interrupted',
+        runOutcome: 'interrupted',
+        runEnd: { reason: 'forced-stop', at: '2026-12-01T12:02:00.000Z', unknownResultCount: 2 },
+        board: { group: 'attention', reason: 'unknown', settle: 'r-unk' },
+        updatedAt: '2026-12-01T12:02:00.000Z',
+      }),
+      makeTask({
+        id: 't-muted-fail',
+        title: 'Muted failure',
+        status: 'failed',
+        runOutcome: 'failed',
+        agent: { customAgentId: agentMuted },
+        board: { group: 'attention', reason: 'failed', settle: 'r-mf' },
+        updatedAt: '2026-12-01T12:03:00.000Z',
+      }),
+      makeTask({
+        id: 't-quiet-cron',
+        title: 'Quiet schedule',
+        status: 'idle',
+        runId: 'r-cron',
+        runOutcome: 'completed',
+        automationId: 'auto-quiet',
+        updatedAt: '2026-12-01T12:04:00.000Z',
+      }),
+      makeTask({
+        id: 't-legacy',
+        title: 'Legacy personal',
+        status: 'failed',
+        runOutcome: 'failed',
+        personal: { assistantId: 'old' },
+        board: { group: 'attention', reason: 'failed', settle: 'r-leg' },
+        updatedAt: '2026-12-01T12:05:00.000Z',
+      }),
+      makeTask({
+        id: 't-team-q',
+        title: 'Team member question',
+        status: 'running',
+        pendingQuestions: 1,
+        teamOf: { teamId: 'tem_1', leadSessionId: 'lead-1' },
+        updatedAt: '2026-12-01T12:06:00.000Z',
+      }),
+    ]
+    const summary = buildNotificationCenter(
+      {
+        tasks,
+        approvals: [],
+        catalog: { workspaces: [], harnesses: [] } as never,
+        customAgents: [{ id: agentMuted, name: 'Quiet Agent', notifications: { completed: false, failed: false, waiting: true } }] as never,
+        automations: [{ id: 'auto-quiet', name: 'Silent Cron', notify: false }] as never,
+        notifications: { sequence: 0, activeIds: [], items: [] },
+      },
+      {
+        ledger: {
+          readIds: ['unk:t-unk:r-unk'],
+          dismissedIds: ['unk:t-unk:r-unk'],
+        },
+        isSessionUnread: () => true,
+      },
+    )
+    // Active unknown-outcome cannot be hidden or cleared by read/dismiss; muted fail, silent cron, and legacy personal stay out;
+    // live team-member questions still surface.
+    expect(summary.entries.map(e => e.eventId)).toEqual(['qst:live:t-team-q', 'unk:t-unk:r-unk'])
+    expect(summary.entries.every(e => isActionRequiredEntry(e))).toBe(true)
+    expect(summary.decisionCount).toBe(1)
+    expect(summary.problemCount).toBe(1)
+    expect(summary.readyUnreadCount).toBe(0)
+    expect(summary.badgeCount).toBe(2)
+    expect(summary.unreadCount).toBe(0)
   })
 })

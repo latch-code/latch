@@ -222,17 +222,21 @@ function attentionOf(snapshot, { limit = ATTENTION_LIMIT, now = Date.now() } = {
   // A Host's snapshot is data: entries that are not objects with a session ID of the accepted shape are left out.
   const listed = value => value !== null && typeof value === 'object' && !Array.isArray(value)
   const rawTasks = Array.isArray(snapshot?.tasks) ? snapshot.tasks : []
-  const reviewIds = new Set(
-    rawTasks.filter(task => listed(task) && typeof task.id === 'string' && listed(task.reviewOf)).map(task => task.id),
+  const excludedIds = new Set(
+    rawTasks
+      .filter(task => listed(task) && typeof task.id === 'string' && (listed(task.reviewOf) || task.archived === true))
+      .map(task => task.id),
   )
   const roomIds = new Set(rawTasks.filter(task => listed(task) && typeof task.id === 'string' && listed(task.roomOf)).map(task => task.id))
-  const tasks = rawTasks.filter(task => listed(task) && typeof task.id === 'string' && SESSION_ID.test(task.id) && !reviewIds.has(task.id))
+  const tasks = rawTasks.filter(
+    task => listed(task) && typeof task.id === 'string' && SESSION_ID.test(task.id) && !excludedIds.has(task.id),
+  )
   const approvals = (Array.isArray(snapshot?.approvals) ? snapshot.approvals : []).filter(
     approval =>
       listed(approval)
       && typeof approval.sessionId === 'string'
       && SESSION_ID.test(approval.sessionId)
-      && !reviewIds.has(approval.sessionId),
+      && !excludedIds.has(approval.sessionId),
   )
   const stopping = task => (task.status === 'running' || task.status === 'waiting-approval') && task.live?.activity === 'cancelling'
   const stopped = new Set(tasks.filter(stopping).map(task => task.id))
@@ -346,13 +350,26 @@ function waitingCount(snapshot) {
 }
 
 function dockBadgeCount(snapshot) {
-  const live = attentionOf(snapshot, { limit: ATTENTION_LIMIT })
+  const live = attentionOf(snapshot, { limit: Number.POSITIVE_INFINITY })
   const seen = new Set(live.items.map(item => item.taskId))
+  const silenced = agentSilenced(snapshot)
   let extra = 0
   for (const task of Array.isArray(snapshot?.tasks) ? snapshot.tasks : []) {
     if (!task || typeof task !== 'object' || typeof task.id !== 'string' || !SESSION_ID.test(task.id)) continue
-    if (task.archived === true || Boolean(task.reviewOf) || Boolean(task.roomOf) || seen.has(task.id)) continue
-    if (task.board?.group === 'attention' && (task.board.reason === 'failed' || task.board.reason === 'unknown')) {
+    if (
+      task.archived === true
+      || Boolean(task.teamOf)
+      || Boolean(task.reviewOf)
+      || Boolean(task.roomOf)
+      || Boolean(task.personal)
+      || seen.has(task.id)
+    )
+      continue
+    if (
+      task.board?.group === 'attention'
+      && (task.board.reason === 'failed' || task.board.reason === 'unknown')
+      && !silenced(task, 'failure')
+    ) {
       seen.add(task.id)
       extra += 1
     }
@@ -443,6 +460,7 @@ function validFeed(feed) {
 function createNotifications(options) {
   let polling = false,
     pollAgain = false,
+    pollFailures = 0,
     closed = false,
     state = fresh(),
     writes = Promise.resolve()
@@ -839,6 +857,12 @@ function createNotifications(options) {
     noteResume() {
       last.clear()
     },
+    clearLocal() {
+      pollFailures = 0
+      if (closed) return
+      options.badge?.(0)
+      options.onLocalOffline?.()
+    },
     async poll() {
       if (closed) return
       if (polling) {
@@ -850,7 +874,16 @@ function createNotifications(options) {
         do {
           pollAgain = false
           const snapshot = await options.snapshot()
-          if (closed || !valid(snapshot)) break
+          if (closed) break
+          if (!valid(snapshot)) {
+            pollFailures += 1
+            if (pollFailures >= 2) {
+              options.badge?.(0)
+              options.onLocalOffline?.()
+            }
+            break
+          }
+          pollFailures = 0
           const localSource = {
             key: 'local',
             open: (id, targetId) => (targetId ? options.open(id, targetId) : options.open(id)),
@@ -862,6 +895,11 @@ function createNotifications(options) {
         } while (pollAgain && !closed)
       } catch {
         /* A disconnected Host or failed preference write cannot authorize a new notification. */
+        pollFailures += 1
+        if (!closed && pollFailures >= 2) {
+          options.badge?.(0)
+          options.onLocalOffline?.()
+        }
       } finally {
         polling = false
       }

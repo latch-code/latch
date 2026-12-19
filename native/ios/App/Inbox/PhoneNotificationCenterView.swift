@@ -73,17 +73,17 @@ import SwiftUI
 
     @discardableResult
     func markSessionRead(_ sessionId: String, in summary: PhoneNotificationSummary) -> Bool {
-        let ids = summary.entries.filter { $0.sessionId == sessionId && $0.category != .decision && $0.unread }.map(\.id)
+        let ids = summary.entries.filter { $0.sessionId == sessionId && !$0.isActionRequired && $0.unread }.map(\.id)
         return ids.isEmpty ? false : markRead(ids)
     }
 
     func markAllRead(in summary: PhoneNotificationSummary) {
-        let ids = summary.entries.filter { $0.category != .decision && $0.unread }.map(\.id)
+        let ids = summary.entries.filter { !$0.isActionRequired && $0.unread }.map(\.id)
         if !ids.isEmpty { markRead(ids) }
     }
 
     func dismissAllRead(in summary: PhoneNotificationSummary) {
-        let ids = summary.entries.filter { ($0.category != .decision || !$0.active) && !$0.unread }.map(\.id)
+        let ids = summary.entries.filter { !$0.isActionRequired && !$0.unread }.map(\.id)
         guard let computer = computerId, !ids.isEmpty else { return }
         var changed = false
         for eventId in ids where !eventId.isEmpty {
@@ -239,7 +239,7 @@ struct PhoneNotificationCenterSheet: View {
     }
 
     private var hasClearableRead: Bool {
-        summary.entries.contains { ($0.category != .decision || !$0.active) && !$0.unread }
+        summary.entries.contains { !$0.isActionRequired && !$0.unread }
     }
 
     var body: some View {
@@ -307,7 +307,11 @@ struct PhoneNotificationCenterSheet: View {
                 if summary.unreadCount > 0 {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("全部已读") {
+                            let failedSessionIds = summary.entries
+                                .filter { !$0.isActionRequired && $0.kind == "failed" }
+                                .map(\.sessionId)
                             ledger.markAllRead(in: summary)
+                            model.attendFailedNotifications(sessionIds: failedSessionIds)
                         }
                     }
                 } else if hasClearableRead {
@@ -326,20 +330,26 @@ struct PhoneNotificationCenterSheet: View {
     private func notificationRows(_ entries: [PhoneNotificationEntry]) -> some View {
         ForEach(entries) { entry in
             row(entry)
-                .swipeActions(edge: .trailing, allowsFullSwipe: entry.category != .decision || !entry.active) {
-                    if entry.category != .decision || !entry.active {
+                .swipeActions(edge: .trailing, allowsFullSwipe: !entry.isActionRequired) {
+                    if !entry.isActionRequired {
                         Button("忽略", role: .destructive) {
                             ledger.dismiss(entry.id)
                             PhonePush.shared.retractDelivered(forSession: entry.sessionId, computer: model.selectedHost?.id)
+                            if entry.kind == "failed" {
+                                model.attendFailedNotifications(sessionIds: [entry.sessionId])
+                            }
                         }
                         .tint(PhoneTheme.redSolid)
                     }
                 }
                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                    if entry.category != .decision && entry.unread {
+                    if !entry.isActionRequired && entry.unread {
                         Button("已读") {
                             ledger.markRead([entry.id])
                             PhonePush.shared.retractDelivered(forSession: entry.sessionId, computer: model.selectedHost?.id)
+                            if entry.kind == "failed" {
+                                model.attendFailedNotifications(sessionIds: [entry.sessionId])
+                            }
                         }
                         .tint(PhoneTheme.accent)
                     }

@@ -683,6 +683,39 @@ extension PhoneModel {
     func decide(_ id: String, option: String, allows: Bool, context: PhoneDecisionContext? = nil) async {
         await decision(allows: allows, path: Self.approvalPath(id), fields: ["decision": .string(allows ? "allow" : "reject"), "optionId": .string(option)], context: context)
     }
+    /**
+     * Syncs `POST /tasks/:id/attend { opened: true }` to the Host when acknowledging or dismissing failed/abnormally-interrupted
+     * notifications in the iOS Notification Center so badges clear consistently across iPhone, Mac Dock and Tray.
+     */
+    func attendFailedNotifications(sessionIds: [String]) {
+        guard connected, hasContentWindow, let workspace, !sessionIds.isEmpty else { return }
+        let wanted = Set(sessionIds)
+        let abnormalReasons: Set<String> = ["process-exited", "login-required", "turn-ended"]
+        var targets: [(String, String)] = []
+        for task in snapshot["tasks"].array {
+            guard let id = task["id"].string, wanted.contains(id) else { continue }
+            guard !task["archived"].bool, task["reviewOf"] == .null, task["roomOf"] == .null,
+                  task["teamOf"] == .null, task["personal"] == .null else { continue }
+            let status = task["status"].string ?? ""
+            guard status != "running" && status != "waiting-approval" else { continue }
+            guard let settle = task["board"]["settle"].string, !settle.isEmpty else { continue }
+            let runOutcome = task["runOutcome"].string
+            let isFailed = (status == "failed" || (status == "idle" && runOutcome == "failed"))
+                && task["board"]["group"].string == "attention"
+            let isAbnormalInterrupted = (status == "interrupted" || (status == "idle" && runOutcome == "interrupted"))
+                && task["runEnd"]["reason"].string.map { abnormalReasons.contains($0) } == true
+            if isFailed || isAbnormalInterrupted {
+                targets.append((id, settle))
+            }
+        }
+        guard !targets.isEmpty else { return }
+        Task {
+            for (id, settle) in targets {
+                await workspace.attendOpened(sessionId: id, settle: settle)
+            }
+        }
+    }
+
     /** Felt only once the Host has the decision: success for allowing, warning for turning down, error when it failed. */
     private func decision(allows: Bool, path: String, fields: [String: NativeJSON], context: PhoneDecisionContext?) async {
         let failures = writeFailures, receipts = writeReceipts

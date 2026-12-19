@@ -157,6 +157,7 @@ export function waitingCount(snapshot: Pick<AppSnapshot, 'tasks' | 'approvals'>,
   const here = (id: string) => !reviewIds.has(id) && (space === undefined || placed.get(id) === space)
   const asking = snapshot.approvals.map(approval => approval.sessionId).filter(id => !stopping.has(id) && here(id))
   // For room backing sessions, only genuine live blocking waits (approval / question) count; failed/settled room states live in the room inbox.
+  // For archived, team-member, or legacy read-only sessions, only live waits count so settled/folded failures never leave ghost counts.
   const waitingTasks = snapshot.tasks
     .filter(task => {
       if (!here(task.id)) return false
@@ -164,7 +165,11 @@ export function waitingCount(snapshot: Pick<AppSnapshot, 'tasks' | 'approvals'>,
         const wait = waitKindOf(task)
         return wait === 'approval' || wait === 'question'
       }
-      return inAttention(task)
+      if (!inAttention(task)) return false
+      if (task.archived || task.teamOf !== undefined || task.personal !== undefined) {
+        return waitsOnYou(task)
+      }
+      return true
     })
     .map(task => task.id)
   return new Set([...asking, ...waitingTasks]).size

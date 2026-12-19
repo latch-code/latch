@@ -739,6 +739,11 @@ public struct PhoneNotificationEntry: Identifiable, Equatable, Sendable {
             return category == .problem ? "会话需要你查看" : "会话已完成"
         }
     }
+
+    /** True while the Host holds an unresolved decision or unverified `unknown-outcome` requiring explicit action. */
+    public var isActionRequired: Bool {
+        active && (category == .decision || kind == "unknown-outcome")
+    }
 }
 
 public struct PhoneNotificationSummary: Equatable, Sendable {
@@ -781,6 +786,23 @@ public enum PhoneNotificationInbox {
             return team["leadSessionId"].string
         })
 
+        var agentFailedMuted = Set<String>()
+        for agent in snapshot["customAgents"].array {
+            if let id = agent["id"].string, case .bool(false) = agent["notifications"]["failed"] {
+                agentFailedMuted.insert(id)
+            }
+        }
+        var automationOwners: [String: String] = [:]
+        for automation in snapshot["automations"].array {
+            if let id = automation["id"].string, let owner = automation["customAgentId"].string {
+                automationOwners[id] = owner
+            }
+        }
+        func isFailureMuted(_ task: NativeJSON) -> Bool {
+            let owner = task["agent"]["customAgentId"].string ?? task["automationId"].string.flatMap { automationOwners[$0] }
+            return owner.map { agentFailedMuted.contains($0) } ?? false
+        }
+
         var byId: [String: PhoneNotificationEntry] = [:]
         var latestSettledBySession: [String: String] = [:]
         var coveredSessionCategories = Set<String>()
@@ -798,8 +820,9 @@ public enum PhoneNotificationInbox {
                       let category = PhoneNotificationEntry.Category(rawValue: rawCat),
                       let kind = item["kind"].string else { continue }
                 let task = tasksById[sessionId]
-                if task?["archived"].bool == true || (task != nil && task?["reviewOf"] != .null) { continue }
+                if task?["archived"].bool == true || (task != nil && (task?["reviewOf"] != .null || task?["personal"] != .null)) { continue }
                 if task != nil && task?["roomOf"] != .null && (category != .decision || kind == "stuck") { continue }
+                if task != nil && task?["teamOf"] != .null && category != .decision { continue }
                 let active = activeFeedIds?.contains(eventId) ?? item["active"].bool
                 let readyTracked = category != .ready || PhoneForegroundFeed.isActiveTrackedReadyId(eventId)
                 if task == nil && !active && readyTracked && kind != "schedule-paused" { continue }
@@ -817,7 +840,8 @@ public enum PhoneNotificationInbox {
                 } else {
                     coveredSessionCategories.insert("\(sessionId)\u{0}\(category.rawValue)")
                 }
-                if dismissedIds.contains(eventId) && !(category == .decision && active) { continue }
+                let actionRequired = active && (category == .decision || kind == "unknown-outcome")
+                if dismissedIds.contains(eventId) && !actionRequired { continue }
                 if category != .decision && kind != "schedule-paused" {
                     latestSettledBySession[sessionId] = eventId
                 }
@@ -829,7 +853,7 @@ public enum PhoneNotificationInbox {
                 let agentName = item["agentName"].string
                 let unread: Bool = switch category {
                 case .decision: active
-                case .problem: active && !readIds.contains(eventId)
+                case .problem: kind == "unknown-outcome" ? active : (active && !readIds.contains(eventId))
                 case .ready: (readyTracked ? active : true) && !readIds.contains(eventId)
                 }
                 byId[eventId] = PhoneNotificationEntry(
@@ -884,7 +908,7 @@ public enum PhoneNotificationInbox {
 
         // 3. Hydrate live questions & unhandled failed/unknown sessions.
         for task in tasks {
-            guard !task["archived"].bool, task["teamOf"] == .null, task["reviewOf"] == .null, let sessionId = task["id"].string, PhoneComputers.listable(sessionId) else { continue }
+            guard !task["archived"].bool, task["reviewOf"] == .null, let sessionId = task["id"].string, PhoneComputers.listable(sessionId) else { continue }
             let isPrivate = task["agentPrivate"].bool || task["personal"] != .null || PhoneAgentChat.owner(task) != nil
             let cleanTitle = task["title"].string.map(PhoneConversation.visible)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let title = cleanTitle.flatMap { $0.isEmpty ? nil : $0 }
@@ -917,30 +941,31 @@ public enum PhoneNotificationInbox {
                 }
                 continue
             }
+            guard task["teamOf"] == .null, task["personal"] == .null else { continue }
             guard status != "running" && status != "waiting-approval" && !activeTeamLeads.contains(sessionId) else { continue }
             let boardGroup = task["board"]["group"].string
             let boardReason = task["board"]["reason"].string
             let settle = task["board"]["settle"].string ?? task["runId"].string ?? task["updatedAt"].string ?? ""
             if boardGroup == "attention", boardReason == "unknown" || boardReason == "failed",
-               !coveredSessionCategories.contains("\(sessionId)\u{0}problem") {
+               !coveredSessionCategories.contains("\(sessionId)\u{0}problem"), !isFailureMuted(task) {
                 let isUnknown = boardReason == "unknown"
                 let eventId = "\(isUnknown ? "unk" : "err"):\(sessionId):\(settle)"
-                if !dismissedIds.contains(eventId) {
+                if isUnknown || !dismissedIds.contains(eventId) {
                     let unknownCount = isUnknown ? Int(clamping: task["runEnd"]["unknownResultCount"].integer ?? 0) : nil
                     byId[eventId] = PhoneNotificationEntry(
                         id: eventId, category: .problem, kind: isUnknown ? "unknown-outcome" : "failed", sessionId: sessionId,
                         sessionTitle: title, projectName: projectName, agentName: nil, endReason: task["runEnd"]["reason"].string,
                         unknownCount: unknownCount, questionCount: nil, risk: nil,
                         at: PhoneTime.parse(task["runEnd"]["at"]) ?? PhoneTime.parse(task["updatedAt"]),
-                        active: true, unread: !readIds.contains(eventId), isPrivate: isPrivate
+                        active: true, unread: isUnknown ? true : !readIds.contains(eventId), isPrivate: isPrivate
                     )
                 }
             }
         }
 
         let sorted = Array(byId.values.sorted { a, b in
-            let aUrg = a.category == .decision && a.active ? 2 : (a.unread ? 1 : 0)
-            let bUrg = b.category == .decision && b.active ? 2 : (b.unread ? 1 : 0)
+            let aUrg = a.isActionRequired ? 2 : (a.unread ? 1 : 0)
+            let bUrg = b.isActionRequired ? 2 : (b.unread ? 1 : 0)
             if aUrg != bUrg { return aUrg > bUrg }
             if aUrg > 0 && a.category.rank != b.category.rank { return a.category.rank > b.category.rank }
             return (a.at ?? .distantPast) > (b.at ?? .distantPast)
@@ -954,7 +979,7 @@ public enum PhoneNotificationInbox {
             if entry.category == .decision && entry.active { decisionCount += 1 }
             else if entry.category == .problem && entry.unread { problemCount += 1 }
             else if entry.category == .ready && entry.unread { readyUnreadCount += 1 }
-            if entry.unread && entry.category != .decision { unreadCount += 1 }
+            if entry.unread && !entry.isActionRequired { unreadCount += 1 }
         }
         return PhoneNotificationSummary(
             entries: sorted,
@@ -988,7 +1013,7 @@ public enum PhoneNotificationInbox {
                     let stuck = status == "running" && PhoneSessions.stuckOnRequest(task["live"]) ? ":stk" : ""
                     liveSig.append("\(id):\(status)\(stuck)")
                 }
-                if task["board"]["group"].string == "attention" {
+                if task["teamOf"] == .null, task["personal"] == .null, task["board"]["group"].string == "attention" {
                     let reason = task["board"]["reason"].string
                     if reason == "failed" || reason == "unknown" { attentionProblems += 1 }
                 }

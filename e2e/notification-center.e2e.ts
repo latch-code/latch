@@ -203,9 +203,33 @@ describe('Notification Center and floating session reminders', () => {
     await page.locator(`[data-task-id="${failTask.sessionId}"][aria-current="page"]`).waitFor()
     await expect.poll(() => bell.textContent()).toContain('2')
 
-    // Open Notification Center again, jump to Notification Settings via gear icon, verify all 5 switches render!
+    // Trigger a second background failure and verify "全部已读" syncs Host attend (`opened: true`) so Dock/board leave attention.
+    const fail2Gate = createDeferred()
+    gates.set('TRIGGER_FAIL_2', fail2Gate)
+    const failTask2 = await enrolled.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: {
+        prompt: '二次构建失败 TRIGGER_FAIL_2',
+        requestId: randomUUID(),
+        mode: 'chat',
+        model: { providerId: 'notif-center-fixture', model: 'fixture' },
+      },
+    })
+    fail2Gate.resolve()
+    await expect.poll(async () => (await enrolled.json<TaskDetail>(`tasks/${failTask2.sessionId}`)).summary.board?.reason).toBe('failed')
+
     await bell.click()
     await center.waitFor()
+    await center.getByRole('button', { name: '全部已读', exact: true }).click()
+    // Host board attention clears automatically across devices without opening the failed session!
+    await expect
+      .poll(async () => (await enrolled.json<TaskDetail>(`tasks/${failTask2.sessionId}`)).summary.board?.group)
+      .not.toBe('attention')
+    // "清空已读" appears once all non-decision items are read and dismisses them cleanly.
+    await center.getByRole('button', { name: '清空已读', exact: true }).click()
+    await expect.poll(() => center.locator('[role="listitem"]').count()).toBe(1)
+
+    // Jump to Notification Settings via gear icon, verify all 5 switches render!
     await center.getByRole('button', { name: '通知设置', exact: true }).click()
     await page.getByText('会话完成时通知', { exact: true }).waitFor()
     await page.getByText('会话异常或失败时通知', { exact: true }).waitFor()

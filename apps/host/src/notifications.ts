@@ -74,6 +74,8 @@ export interface HostNotificationInput {
   remoteWork?: readonly RemoteWorkNoticeInput[]
   /** Latest assistant reply excerpts keyed by session ID for runs settling in this pass. */
   replyExcerpts?: ReadonlyMap<string, string>
+  /** True when a viewer already marked this settlement opened (`POST /tasks/:id/attend`), clearing abnormal-interrupt notices too. */
+  isAttendedOpened?: (sessionId: string, settle: string) => boolean
   isPrivateSession: (task: TaskSummary) => boolean
   settledApproval: (approvalId: string) => boolean
   nowIso: () => string
@@ -163,7 +165,15 @@ export class HostNotificationHub {
     )
     const candidates: string[] = []
     for (const task of tasks) {
-      if (task.archived || task.reviewOf !== undefined || task.roomOf !== undefined || isLive(task)) continue
+      if (
+        task.archived
+        || task.personal !== undefined
+        || task.teamOf !== undefined
+        || task.reviewOf !== undefined
+        || task.roomOf !== undefined
+        || isLive(task)
+      )
+        continue
       const settle = boardSettleOf(task)
       if (!settle) continue
       const previous = this.tasks.get(task.id)
@@ -541,8 +551,21 @@ export class HostNotificationHub {
         continue
       }
 
-      if (task.archived) {
+      if (task.archived || task.personal !== undefined) {
         this.tasks.delete(task.id)
+        continue
+      }
+
+      // Team worker sub-sessions surface live decisions in steps 1-3 above; settled member outcomes roll up to the team lead.
+      if (task.teamOf !== undefined) {
+        this.tasks.set(task.id, {
+          status: task.status,
+          ...(task.runId ? { runId: task.runId } : {}),
+          ...(settle ? { settle } : {}),
+          wasLive: false,
+          ...(previous?.completedSettle ? { completedSettle: previous.completedSettle } : {}),
+          ...(previous?.problemKey ? { problemKey: previous.problemKey } : {}),
+        })
         continue
       }
 
@@ -562,11 +585,14 @@ export class HostNotificationHub {
       const activeReadySettle = !startedSinceSeed && previous?.completedSettle ? previous.completedSettle : settle
       const readyEventId = settle ? readyNotificationId(task.id, settle) : undefined
       const trackedReadyEventId = activeReadySettle ? readyNotificationId(task.id, activeReadySettle) : undefined
-      if (!hasPendingContinuation && trackedReadyEventId && this.byEventId.get(trackedReadyEventId)?.active) {
+      const readyAutomation = task.automationId ? automationsById.get(task.automationId) : undefined
+      const readyAllowed = (readyAutomation === undefined || readyAutomation.notify === true) && !silenced(task, task.automationId, 'ready')
+      if (!hasPendingContinuation && readyAllowed && trackedReadyEventId && this.byEventId.get(trackedReadyEventId)?.active) {
         stillActive.add(trackedReadyEventId)
       }
+      const problemAllowed = !silenced(task, task.automationId, 'problem')
       const unknownEventId = settle ? `unk:${task.id}:${settle}` : undefined
-      if (unknownEventId && task.board?.group === 'attention' && task.board.reason === 'unknown') {
+      if (unknownEventId && problemAllowed && task.board?.group === 'attention' && task.board.reason === 'unknown') {
         stillActive.add(unknownEventId)
       }
       const failedEventId = settle ? `err:${task.id}:${settle}` : undefined
@@ -576,10 +602,12 @@ export class HostNotificationHub {
         !isFailed
         && (task.status === 'interrupted' || (task.status === 'idle' && task.runOutcome === 'interrupted'))
         && abnormalEndReason !== undefined
+      const attendedOpened = settle !== undefined && input.isAttendedOpened?.(task.id, settle) === true
       if (
         failedEventId
-        && ((isFailed && (task.board === undefined || task.board.group === 'attention'))
-          || (isAbnormalInterrupted && this.byEventId.get(failedEventId)?.active))
+        && problemAllowed
+        && ((isFailed && !attendedOpened && (task.board === undefined || task.board.group === 'attention'))
+          || (isAbnormalInterrupted && !attendedOpened && this.byEventId.get(failedEventId)?.active))
       ) {
         stillActive.add(failedEventId)
       }
@@ -608,7 +636,6 @@ export class HostNotificationHub {
                 active: true,
                 sessionId: task.id,
                 ...(task.itemId ? { itemId: task.itemId } : {}),
-                ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
                 ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
                 ...excerptOf(input.replyExcerpts?.get(task.id)),
@@ -627,7 +654,7 @@ export class HostNotificationHub {
           if (previous?.problemKey !== problemKey && failedEventId && !this.byEventId.has(failedEventId)) {
             nextObserved.problemKey = problemKey
             if (!silenced(task, task.automationId, 'problem')) {
-              const active = isFailed ? task.board === undefined || task.board.group === 'attention' : true
+              const active = !attendedOpened && (isFailed ? task.board === undefined || task.board.group === 'attention' : true)
               this.append({
                 eventId: failedEventId,
                 category: 'problem',
@@ -636,7 +663,6 @@ export class HostNotificationHub {
                 active,
                 sessionId: task.id,
                 ...(task.itemId ? { itemId: task.itemId } : {}),
-                ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
                 ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
                 ...excerptOf(input.replyExcerpts?.get(task.id)),
