@@ -148,6 +148,7 @@ public struct PhoneRoomMessage: Equatable, Sendable, Identifiable {
     public let text: String
     public let mentions: [String]
     public let sessionRefs: [String]
+    public let attachments: [PhoneAttachChip]
     public let replyToId: String?
     public let sideSessionId: String?
     public let status: String?
@@ -404,6 +405,7 @@ public enum PhoneAgentRooms {
             text: json["text"].string ?? "",
             mentions: json["mentions"].array.compactMap(\.string),
             sessionRefs: json["sessionRefs"].array.compactMap(\.string),
+            attachments: PhoneAttachments.chips(json),
             replyToId: json["replyToId"].string,
             sideSessionId: json["sideSessionId"].string,
             status: json["status"].string,

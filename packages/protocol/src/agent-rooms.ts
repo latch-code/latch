@@ -1,3 +1,4 @@
+import type { AttachmentRef } from './attachments.ts'
 import type { ModelRef } from './settings.ts'
 
 /** Bounds enforced by Host schemas and displayed/guarded by clients for Agent Chat Rooms. */
@@ -10,6 +11,7 @@ export const AGENT_ROOM_LIMITS = {
   replyChars: 12_000,
   sessionRefs: 8,
   fileRefs: 8,
+  attachments: 8,
   relayLimitDefault: 6,
   relayLimitMin: 1,
   relayLimitMax: 12,
@@ -104,6 +106,8 @@ export interface AgentRoomMessage {
   sessionRefs?: string[]
   /** Workspace file paths referenced via `@root:path` in this message. */
   fileRefs?: AgentRoomFileRef[]
+  /** Immutable private attachments bound to this room message (same ref contract as Code sessions). */
+  attachments?: AttachmentRef[]
   /** Optional message ID this message replies to directly. */
   replyToId?: string
   /** Backing Latch session ID for live side-thread inspection, diff & direct steering. */
@@ -232,6 +236,7 @@ export interface AgentRoomPost {
   targetAgentId?: string
   sessionRefs?: string[]
   fileRefs?: AgentRoomFileRef[]
+  attachmentIds?: string[]
   replyToId?: string
 }
 

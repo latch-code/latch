@@ -69,7 +69,7 @@ struct AgentRoomView: View {
     }
 
     private func timelineDerived(for detail: PhoneRoomDetail) -> (blocks: [PhoneRoomTimelineBlock], byId: [String: PhoneRoomMessage]) {
-        let sig = "\(detail.room.id)|\(detail.room.revision)|\(detail.room.liveRevision)|\(detail.messages.count)|\(detail.messages.last?.id ?? "")|\(detail.messages.last?.text.count ?? 0)"
+        let sig = "\(detail.room.id)|\(detail.room.revision)|\(detail.room.liveRevision)|\(detail.messages.count)|\(detail.messages.last?.id ?? "")|\(detail.messages.last?.text.count ?? 0)|\(detail.messages.last?.attachments.count ?? 0)"
         if let cachedBlocks, cachedBlocks.signature == sig {
             return (cachedBlocks.blocks, cachedBlocks.byId)
         }
@@ -80,7 +80,7 @@ struct AgentRoomView: View {
 
     private func refreshTimelineCache(_ detail: PhoneRoomDetail?) {
         guard let detail else { cachedBlocks = nil; return }
-        let sig = "\(detail.room.id)|\(detail.room.revision)|\(detail.room.liveRevision)|\(detail.messages.count)|\(detail.messages.last?.id ?? "")|\(detail.messages.last?.text.count ?? 0)"
+        let sig = "\(detail.room.id)|\(detail.room.revision)|\(detail.room.liveRevision)|\(detail.messages.count)|\(detail.messages.last?.id ?? "")|\(detail.messages.last?.text.count ?? 0)|\(detail.messages.last?.attachments.count ?? 0)"
         if cachedBlocks?.signature == sig { return }
         cachedBlocks = (
             signature: sig,
@@ -255,6 +255,7 @@ struct AgentRoomView: View {
         }
         .confirmationDialog("删除聊天室？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("删除聊天室", role: .destructive) {
+                model.dropAttachments(PhoneModel.roomTray(roomId))
                 Task {
                     try? await model.deleteAgentRoom(roomId)
                 }
@@ -320,7 +321,12 @@ struct AgentRoomView: View {
                                     case let .agent(aid, name, _, _): refAuthor = index.agentById[aid]?.name ?? name ?? "Agent"
                                     case .system: refAuthor = "系统"
                                     }
-                                    return PhoneRoomReplyPreview(id: ref.id, author: refAuthor, text: ref.text)
+                                    let refText = !ref.text.isEmpty
+                                        ? ref.text
+                                        : ref.attachments.count == 1
+                                            ? "[附件] \(ref.attachments[0].name)"
+                                            : ref.attachments.isEmpty ? "" : "[\(ref.attachments.count) 个附件]"
+                                    return PhoneRoomReplyPreview(id: ref.id, author: refAuthor, text: refText)
                                 }
                                 let refIds = PhoneAgentRooms.extractReferencedSessionIds(
                                     in: msg.text,
@@ -359,6 +365,7 @@ struct AgentRoomView: View {
                                         onOpenCodeDiff: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 1, isCodeSession: true) },
                                         onOpenSession: { sid in model.openAppOriginSession(sid) },
                                         onOpenFile: { ref, root, sid in files.open(model, reference: ref, root: root, session: sid) },
+                                        onOpenAttachment: { chip in files.open(model, reference: chip.id, root: PreviewFiles.attachmentRoot, session: roomId) },
                                         onReply: { replyTo = msg },
                                         onRetry: {
                                             if case let .agent(aid, _, _, _) = msg.author {
@@ -513,8 +520,8 @@ struct AgentRoomView: View {
 }
 
 /**
- * Isolated composer subview owning `draft`, `sessionRefs`, `sending`, and `@FocusState` so typing never re-evaluates
- * `AgentRoomView`'s timeline `LazyVStack` or `groupTimeline`.
+ * Isolated composer subview owning `draft`, `sessionRefs`, `sending`, dictation, and attachments so typing never
+ * re-evaluates `AgentRoomView`'s timeline `LazyVStack` or `groupTimeline`.
  */
 private struct AgentRoomComposerView: View {
     @EnvironmentObject private var model: PhoneModel
@@ -536,7 +543,84 @@ private struct AgentRoomComposerView: View {
     @State private var sending = false
     @State private var showSpinner = false
     @State private var spinnerTask: Task<Void, Never>?
-    @FocusState private var composerFocused: Bool
+    @State private var focused = false
+    @State private var editorSelection = NSRange(location: 0, length: 0)
+    @State private var editorComposing = false
+    @State private var editorSelectionRequest: EditorSelectionRequest?
+    @State private var attachSource: AttachSource?
+    @StateObject private var dictation = LocalDictation()
+
+    private var attachKey: String { PhoneModel.roomTray(roomId) }
+
+    private var localAttachmentTarget: (harnessId: String, hasLocal: Bool) {
+        let memberById = Dictionary(uniqueKeysWithValues: detail.members.map { ($0.agentId, $0) })
+        // Prefer the latest local Agent who spoke in this room, falling back to the first local member.
+        for msg in detail.messages.reversed() {
+            if case let .agent(aid, _, _, _) = msg.author,
+               let member = memberById[aid],
+               let entry = index.agentById[aid],
+               entry.destination == .local {
+                let record = PhoneAgents.record(model.snapshot, id: aid)
+                let hid = member.harnessOverride ?? record["harnessId"].string ?? "builtin"
+                return (hid, true)
+            }
+        }
+        for member in detail.members {
+            if let entry = index.agentById[member.agentId], entry.destination == .local {
+                let record = PhoneAgents.record(model.snapshot, id: member.agentId)
+                let hid = member.harnessOverride ?? record["harnessId"].string ?? "builtin"
+                return (hid, true)
+            }
+        }
+        return ("builtin", false)
+    }
+
+    private var attachHarness: NativeJSON {
+        PhoneStart.harness(model.snapshot["catalog"], localAttachmentTarget.harnessId)
+    }
+
+    private var attachSelection: NativeJSON? {
+        guard localAttachmentTarget.hasLocal else { return nil }
+        return PhoneAttachments.selection(
+            harnessId: localAttachmentTarget.harnessId,
+            workspaceId: detail.room.workspaceId,
+            model: nil
+        )
+    }
+
+    private var imagePasteHandler: (@MainActor ([NSItemProvider]) async -> Void)? {
+        guard canWrite, localAttachmentTarget.hasLocal else { return nil }
+        let key = attachKey
+        let selection = attachSelection
+        let harness = attachHarness
+        let host = model.generation, reading = model.contentGeneration, window = model.privateSnapshot.epoch
+        return { providers in
+            guard model.generation == host, model.contentGeneration == reading, model.privateSnapshot.accepts(window) else { return }
+            model.pasteAttachments(providers, key: key, selection: selection, harness: harness)
+        }
+    }
+
+    private func triggerMention(hit: (atIndex: String.Index, query: String)?) {
+        if let hit, hit.query.isEmpty {
+            draft = String(draft[..<hit.atIndex]).trimmingCharacters(in: .whitespaces)
+        } else if draft.isEmpty || draft.last?.isWhitespace == true {
+            draft += "@"
+        } else {
+            draft += " @"
+        }
+        focused = true
+    }
+
+    private func triggerSession(hit: (startIndex: String.Index, query: String)?) {
+        if let hit, hit.query.isEmpty {
+            draft = String(draft[..<hit.startIndex]).trimmingCharacters(in: .whitespaces)
+        } else if draft.isEmpty || draft.last?.isWhitespace == true {
+            draft += "#"
+        } else {
+            draft += " #"
+        }
+        focused = true
+    }
 
     var body: some View {
         let sessionHit = PhoneAgentRooms.trailingSessionQuery(in: draft)
@@ -565,8 +649,17 @@ private struct AgentRoomComposerView: View {
         }()
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasDraft = !trimmed.isEmpty
-        let showsStop = !hasDraft && !detail.room.activeSpeakers.isEmpty && canWrite
-        let composerShape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        let hasAttachments = model.hasAttachments(attachKey)
+        let hasContent = hasDraft || hasAttachments
+        let canDictate = canWrite && !sending && attachSource == nil
+        let canSend = dictation.phase == .idle
+            && !editorComposing
+            && canWrite
+            && !sending
+            && hasContent
+            && (!hasAttachments || model.canBeginAttachmentSend(attachKey))
+        let showsStop = !hasContent && !detail.room.activeSpeakers.isEmpty && canWrite && dictation.phase == .idle
+        let placeholder = "发消息，@ 成员，# 代码会话…"
 
         VStack(spacing: 8) {
             if let actionError = externalError {
@@ -581,7 +674,7 @@ private struct AgentRoomComposerView: View {
                 .padding(.horizontal, 16)
             }
 
-            if let hit = sessionHit {
+            if !dictation.isActive, let hit = sessionHit {
                 if sessionSuggestions.isEmpty {
                     HStack(spacing: 6) {
                         Image(systemName: "number").font(.caption2).foregroundStyle(PhoneTheme.muted)
@@ -685,7 +778,7 @@ private struct AgentRoomComposerView: View {
                 }
             }
 
-            if !suggestions.isEmpty, let hit = mentionHit {
+            if !dictation.isActive, !suggestions.isEmpty, let hit = mentionHit {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(suggestions, id: \.id) { entry in
@@ -728,6 +821,11 @@ private struct AgentRoomComposerView: View {
                     case .system: return "系统"
                     }
                 }()
+                let refExcerpt = !replyTo.text.isEmpty
+                    ? replyTo.text
+                    : replyTo.attachments.count == 1
+                        ? "[附件] \(replyTo.attachments[0].name)"
+                        : replyTo.attachments.isEmpty ? "" : "[\(replyTo.attachments.count) 个附件]"
                 HStack(spacing: 8) {
                     RoundedRectangle(cornerRadius: 1.5)
                         .fill(PhoneTheme.accent)
@@ -736,7 +834,7 @@ private struct AgentRoomComposerView: View {
                         Text("回复 \(PhoneConversation.visible(refName))")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(PhoneTheme.ink2)
-                        Text(PhoneConversation.visible(replyTo.text))
+                        Text(PhoneConversation.visible(refExcerpt))
                             .font(.caption)
                             .foregroundStyle(PhoneTheme.muted)
                             .lineLimit(1)
@@ -757,70 +855,51 @@ private struct AgentRoomComposerView: View {
                 .padding(.horizontal, 12)
             }
 
-            HStack(alignment: .bottom, spacing: 4) {
-                Button {
-                    if let hit = mentionHit, hit.query.isEmpty {
-                        draft = String(draft[..<hit.atIndex]).trimmingCharacters(in: .whitespaces)
-                    } else if draft.isEmpty || draft.last?.isWhitespace == true {
-                        draft += "@"
-                    } else {
-                        draft += " @"
-                    }
-                    composerFocused = true
-                } label: {
-                    Image(systemName: "at")
-                        .font(.system(size: 16, weight: mentionHit != nil ? .semibold : .medium))
-                        .foregroundStyle(mentionHit != nil ? PhoneTheme.accent : PhoneTheme.ink2)
-                        .frame(width: 34, height: 34)
-                        .background(mentionHit != nil ? PhoneTheme.accent.opacity(0.12) : .clear, in: Circle())
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!canWrite || sending)
-                .accessibilityLabel("提及成员")
+            AttachmentRows(key: attachKey, selection: attachSelection)
 
-                Button {
-                    if let hit = sessionHit, hit.query.isEmpty {
-                        draft = String(draft[..<hit.startIndex]).trimmingCharacters(in: .whitespaces)
-                    } else if draft.isEmpty || draft.last?.isWhitespace == true {
-                        draft += "#"
-                    } else {
-                        draft += " #"
+            DictationInputSurface(dictation: dictation, focused: $focused) {
+                ComposerMenu(
+                    key: localAttachmentTarget.hasLocal ? attachKey : nil,
+                    harness: attachHarness,
+                    selection: attachSelection,
+                    source: $attachSource
+                ) {
+                    Section {
+                        Button("提及成员 (@)", systemImage: "at") { triggerMention(hit: mentionHit) }
+                        Button("引用代码会话 (#)", systemImage: "number") { triggerSession(hit: sessionHit) }
                     }
-                    composerFocused = true
-                } label: {
-                    Image(systemName: "number")
-                        .font(.system(size: 15, weight: sessionHit != nil ? .semibold : .medium))
-                        .foregroundStyle(sessionHit != nil ? PhoneTheme.accent : PhoneTheme.ink2)
-                        .frame(width: 34, height: 34)
-                        .background(sessionHit != nil ? PhoneTheme.accent.opacity(0.12) : .clear, in: Circle())
-                        .contentShape(Circle())
+                    DictationLanguageMenu()
                 }
-                .buttonStyle(.plain)
                 .disabled(!canWrite || sending)
-                .accessibilityLabel("引用代码会话")
-
-                TextField("发消息，@ 成员，# 代码会话…", text: $draft, axis: .vertical)
-                    .lineLimit(1...6)
-                    .font(PhoneTheme.body)
-                    .focused($composerFocused)
-                    .padding(.vertical, 8)
+            } editor: {
+                DictationEditor(state: dictation, empty: draft.isEmpty, placeholder: placeholder) {
+                    LocalTextEditor(
+                        text: $draft,
+                        placeholder: placeholder,
+                        maximumLines: 6,
+                        focused: $focused,
+                        selection: $editorSelection,
+                        composing: $editorComposing,
+                        selectionRequest: $editorSelectionRequest,
+                        onPasteImages: imagePasteHandler
+                    )
                     .disabled(!canWrite || sending)
-
-                if composerFocused {
-                    Button {
-                        composerFocused = false
-                    } label: {
-                        Image(systemName: "keyboard.chevron.compact.down")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(PhoneTheme.muted)
-                            .frame(width: 34, height: 34)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("收起键盘")
                 }
-
+            } microphone: {
+                if canWrite {
+                    let host = model.generation, reading = model.contentGeneration, opening = model.privateSnapshot.epoch
+                    DictationControl(
+                        state: dictation,
+                        draft: $draft,
+                        selection: { focused ? editorSelection : nil },
+                        selectionRequest: $editorSelectionRequest,
+                        enabled: canDictate
+                    ) {
+                        canDictate && !editorComposing && model.generation == host && model.contentGeneration == reading
+                            && model.privateSnapshot.accepts(opening)
+                    }
+                }
+            } action: {
                 Button {
                     if showsStop {
                         onStopAll()
@@ -831,7 +910,7 @@ private struct AgentRoomComposerView: View {
                 } label: {
                     Group {
                         if showSpinner {
-                            ProgressView().tint(PhoneTheme.ink2)
+                            ProgressView().controlSize(.small).tint(PhoneTheme.ink2)
                         } else if showsStop {
                             Image(systemName: "stop.fill")
                                 .font(.system(size: 12, weight: .bold))
@@ -839,37 +918,33 @@ private struct AgentRoomComposerView: View {
                         } else {
                             Image(systemName: "arrow.up")
                                 .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(hasDraft && canWrite ? Color.white : PhoneTheme.faint)
+                                .foregroundStyle(canSend ? Color.white : PhoneTheme.faint)
                         }
                     }
-                    .frame(width: 34, height: 34)
+                    .frame(width: 36, height: 36)
                     .background(
-                        showsStop ? PhoneTheme.ink : (hasDraft && canWrite ? PhoneTheme.accent : PhoneTheme.bubble),
+                        showsStop ? PhoneTheme.ink : (canSend ? PhoneTheme.accent : PhoneTheme.bubble),
                         in: Circle()
                     )
+                    .padding(4)
+                    .contentShape(.interaction, Rectangle())
+                    .contentShape(.hoverEffect, Circle().inset(by: 4))
                 }
                 .buttonStyle(.plain)
-                .disabled(showsStop ? sending : (sending || !canWrite || !hasDraft))
+                .disabled(showsStop ? sending : !canSend)
                 .accessibilityLabel(showsStop ? "停止回应" : "发送消息")
             }
-            .padding(.leading, 8)
-            .padding(.trailing, 7)
-            .padding(.vertical, 7)
-            .background {
-                composerShape.fill(PhoneTheme.raised)
-                    .shadow(color: colorScheme == .dark ? .clear : .black.opacity(0.06), radius: 8, y: 2)
-            }
-            .overlay {
-                composerShape.strokeBorder(PhoneTheme.lineStrong).allowsHitTesting(false)
-            }
-            .padding(.horizontal, 12)
         }
         .padding(.top, 6)
         .padding(.bottom, 8)
         .background(PhoneTheme.canvas)
+        .modifier(AttachSupport(key: attachKey, selection: attachSelection, harness: attachHarness, source: $attachSource))
         .onChange(of: replyTo?.id) { _, next in
-            if next != nil { composerFocused = true }
+            if next != nil { focused = true }
         }
+        .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
+        .onChange(of: model.privateSnapshot.epoch) { _, _ in dictation.cancel() }
+        .onDisappear { dictation.cancel() }
         .onChange(of: insertion, initial: true) { _, next in
             guard let next else { return }
             switch next.kind {
@@ -885,14 +960,16 @@ private struct AgentRoomComposerView: View {
                 let token = "@#\(labelStr) "
                 if !draft.contains(token) { draft = token + draft }
             }
-            composerFocused = true
+            focused = true
             insertion = nil
         }
     }
 
     private func sendMessage() async {
         let clean = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, !sending else { return }
+        let hasAttachments = model.hasAttachments(attachKey)
+        guard (!clean.isEmpty || hasAttachments), !sending, canWrite, dictation.phase == .idle else { return }
+        dictation.cancel()
         let replyId = replyTo?.id
         let refs = sessionRefs.map(\.id)
         let savedRefs = sessionRefs
@@ -903,13 +980,47 @@ private struct AgentRoomComposerView: View {
             if !Task.isCancelled && sending { showSpinner = true }
         }
         externalError = nil
+
+        var attachmentIds: [String] = []
+        var sendOwner: UUID?
+        if hasAttachments {
+            let owner = UUID()
+            sendOwner = owner
+            let result = await model.attachmentsToSend(attachKey, target: nil, owner: owner)
+            switch result {
+            case let .success(ids):
+                attachmentIds = ids
+            case let .failure(block):
+                model.endAttachmentSend(attachKey, owner: owner)
+                if case let .reason(words) = block { externalError = words }
+                spinnerTask?.cancel()
+                spinnerTask = nil
+                showSpinner = false
+                sending = false
+                return
+            }
+        }
+
         draft = ""
         replyTo = nil
         sessionRefs = []
         do {
-            let next = try await model.postAgentRoomMessage(roomId: roomId, text: clean, replyToId: replyId, sessionRefs: refs)
+            let next = try await model.postAgentRoomMessage(
+                roomId: roomId,
+                text: clean,
+                replyToId: replyId,
+                sessionRefs: refs,
+                attachmentIds: attachmentIds
+            )
+            if let owner = sendOwner {
+                model.endAttachmentSend(attachKey, owner: owner)
+                model.attachmentsSent(attachKey)
+            }
             onDetailUpdated(next)
         } catch {
+            if let owner = sendOwner {
+                model.endAttachmentSend(attachKey, owner: owner)
+            }
             draft = clean
             sessionRefs = savedRefs
             externalError = error.localizedDescription
@@ -992,6 +1103,7 @@ private struct AgentRoomMessageRowView: View, Equatable {
     let onOpenCodeDiff: (String) -> Void
     let onOpenSession: (String) -> Void
     let onOpenFile: (String, String?, String) -> Void
+    let onOpenAttachment: (PhoneAttachChip) -> Void
     let onReply: () -> Void
     let onRetry: () -> Void
     let onStop: () -> Void
@@ -1031,28 +1143,47 @@ private struct AgentRoomMessageRowView: View, Equatable {
             .padding(.vertical, 4)
 
         case .person:
+            let pictures = message.attachments.filter(\.drawn)
+            let fileChips = message.attachments.filter { !$0.drawn }
             VStack(alignment: .trailing, spacing: 4) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let replyPreview {
-                        RoomReplyQuoteStrip(preview: replyPreview)
-                    }
-                    RoomPersonBodyView(
-                        text: message.text,
-                        mentionAgents: mentionAgents,
-                        agentHueById: agentHueById,
-                        sessionTitles: sessionTitlesById
-                    )
+                if !pictures.isEmpty {
+                    MessagePictures(chips: pictures, alignment: .trailing) { chip in onOpenAttachment(chip) }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in width * 0.86 }
-                .contextMenu {
-                    Button("复制", systemImage: "doc.on.doc") {
-                        LocalClipboard.copy(message.text)
+                if !message.text.isEmpty || replyPreview != nil || !fileChips.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let replyPreview {
+                            RoomReplyQuoteStrip(preview: replyPreview)
+                        }
+                        if !message.text.isEmpty {
+                            RoomPersonBodyView(
+                                text: message.text,
+                                mentionAgents: mentionAgents,
+                                agentHueById: agentHueById,
+                                sessionTitles: sessionTitlesById
+                            )
+                        }
+                        if !fileChips.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(fileChips) { chip in
+                                    SentAttachmentChip(chip: chip) { onOpenAttachment(chip) }
+                                }
+                            }
+                        }
                     }
-                    if canWrite {
-                        Button("引用回复", systemImage: "arrowshape.turn.up.left", action: onReply)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in width * 0.86 }
+                    .contextMenu {
+                        if !message.text.isEmpty {
+                            Button("复制", systemImage: "doc.on.doc") {
+                                LocalClipboard.copy(message.text)
+                            }
+                        }
+                        if canWrite {
+                            Button("引用回复", systemImage: "arrowshape.turn.up.left", action: onReply)
+                        }
                     }
                 }
 

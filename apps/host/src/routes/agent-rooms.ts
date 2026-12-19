@@ -14,6 +14,7 @@ import {
   type AgentRoomRemoteStatus,
   type AgentRoomSummary,
   type Approval,
+  type AttachmentRef,
   type HostFeatures,
   type ModelRef,
   type TaskDetail,
@@ -98,14 +99,41 @@ export interface AgentRoomRouteDeps {
       workspaceId: string
       worktree: boolean
       prompt: string
+      attachmentIds?: string[]
       requestId: string
     },
   ) => Promise<{ sessionId: string }>
   sendMemberPrompt: (
     caller: DeviceCaller,
     sessionId: string,
-    input: { requestId: string; prompt: string; outsideContent?: boolean; steer?: boolean; queue?: boolean },
+    input: {
+      requestId: string
+      prompt: string
+      attachmentIds?: string[]
+      outsideContent?: boolean
+      steer?: boolean
+      queue?: boolean
+    },
   ) => Promise<{ queueId?: string }>
+  prepareRoomAttachments?: (
+    caller: DeviceCaller,
+    roomId: string,
+    attachmentIds: readonly string[],
+    targets: readonly { harnessId: string; model?: ModelRef; sessionId?: string }[],
+    requestId: string,
+  ) => Promise<AttachmentRef[]>
+  bindRoomAttachments?: (caller: DeviceCaller, roomId: string, attachmentIds: readonly string[], requestId: string) => Promise<void>
+  cloneRoomAttachmentsForTurn?: (
+    caller: DeviceCaller,
+    roomId: string,
+    messageId: string,
+    targetAgentId: string,
+    refs: readonly AttachmentRef[],
+    selection: { harnessId: string; model?: ModelRef },
+    sessionId?: string,
+  ) => Promise<string[]>
+  releaseTurnAttachments?: (caller: DeviceCaller, ids: readonly string[]) => Promise<void>
+  removeRoomAttachments?: (roomId: string) => Promise<void>
   setMemberSessionMode: (caller: DeviceCaller, sessionId: string, harnessId: string, mode: string) => Promise<boolean>
   retireSession: (sessionId: string) => Promise<void>
   cancelSession: (caller: DeviceCaller, sessionId: string, res: ServerResponse) => Promise<void>
@@ -171,6 +199,7 @@ const fileRefSchema = z.strictObject({
   root: z.string().min(1).max(64),
   path: z.string().min(1).max(512),
 })
+const attachmentIdSchema = z.string().regex(/^[A-Za-z0-9_-]{22}$/u)
 
 const createRoomSchema = z.strictObject({
   requestId: reqIdSchema,
@@ -205,13 +234,11 @@ const patchRoomSchema = z.strictObject({
 
 const postMessageSchema = z.strictObject({
   requestId: reqIdSchema,
-  text: z
-    .string()
-    .min(1)
-    .max(AGENT_ROOM_LIMITS.messageChars * 2),
+  text: z.string().max(AGENT_ROOM_LIMITS.messageChars * 2),
   targetAgentId: agentIdSchema.optional(),
   sessionRefs: z.array(z.string().min(1).max(256)).max(AGENT_ROOM_LIMITS.sessionRefs).optional(),
   fileRefs: z.array(fileRefSchema).max(AGENT_ROOM_LIMITS.fileRefs).optional(),
+  attachmentIds: z.array(attachmentIdSchema).max(AGENT_ROOM_LIMITS.attachments).optional(),
   replyToId: msgIdSchema.optional(),
 })
 
@@ -705,6 +732,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     relayDepth: number
     sessionBriefs?: readonly RoomSessionRefBrief[]
     fileRefs?: readonly AgentRoomFileRef[]
+    attachments?: readonly AttachmentRef[]
     replyTo?: { speaker: string; text: string }
     forceFullPrompt?: boolean
     dispatchGroupId?: string
@@ -734,139 +762,171 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     const staleToRetire: string[] = []
     const failures: Array<{ agentId: string; agentName: string; harnessId: string; message: string }> = []
 
-    const results = await Promise.allSettled(
-      uniqueTargets.map(async targetAgentId => {
-        const member = room.members.find(m => m.agentId === targetAgentId)
-        if (!member) throw new AppError(404, 'room-member-not-found', '该 Agent 不在当前房间内。')
-        const agentInfo = validateLocalAgent(targetAgentId)
-        const resolved = deps.resolveMemberHarness(input.caller, targetAgentId, {
-          ...(member.harnessOverride ? { harnessId: member.harnessOverride } : {}),
-          ...(member.modelOverride ? { model: member.modelOverride } : {}),
-          ...(member.modeOverride ? { mode: member.modeOverride } : {}),
-        })
-        const { recipient, roster, names } = resolveRosterForPrompt(input.caller, room, targetAgentId)
+    const runTarget = async (targetAgentId: string): Promise<void> => {
+      const member = room.members.find(m => m.agentId === targetAgentId)
+      if (!member) throw new AppError(404, 'room-member-not-found', '该 Agent 不在当前房间内。')
+      const agentInfo = validateLocalAgent(targetAgentId)
+      const resolved = deps.resolveMemberHarness(input.caller, targetAgentId, {
+        ...(member.harnessOverride ? { harnessId: member.harnessOverride } : {}),
+        ...(member.modelOverride ? { model: member.modelOverride } : {}),
+        ...(member.modeOverride ? { mode: member.modeOverride } : {}),
+      })
+      const { recipient, roster, names } = resolveRosterForPrompt(input.caller, room, targetAgentId)
 
-        // Reuse existing detached room session only when harness, workspace folder class, and expected permission mode match.
-        // If an older session is stuck in a stricter mode (or legacy throwaway folder), sync in place or retire & replace it cleanly.
-        let sessionId = member.sessionId
-        const priorMessageIds = new Set<string>()
-        if (sessionId) {
-          const existing = await hub.detail(sessionId).catch(() => undefined)
-          const legacyOwnFolder = !room.workspaceId && existing?.summary.sessionFolder === true
-          const existingMode =
-            existing?.permission?.expectedMode ?? existing?.config?.find(opt => opt.category === 'mode' || opt.id === 'mode')?.currentValue
-          const invalid =
-            !existing
-            || existing.summary.archived
-            || existing.summary.status === 'failed'
-            || existing.summary.harnessId !== resolved.harnessId
-            || Boolean(existing.permission?.drift)
-            || legacyOwnFolder
-          if (invalid) {
-            if (existing && !existing.summary.archived) staleToRetire.push(sessionId)
-            sessionId = undefined
-          } else if (resolved.mode && existingMode !== resolved.mode) {
-            const synced = await deps.setMemberSessionMode(input.caller, sessionId, resolved.harnessId, resolved.mode).catch(() => false)
-            if (synced) {
-              for (const m of existing.messages) priorMessageIds.add(m.id)
-            } else {
-              staleToRetire.push(sessionId)
-              sessionId = undefined
-            }
-          } else {
+      // Reuse existing detached room session only when harness, workspace folder class, and expected permission mode match.
+      // If an older session is stuck in a stricter mode (or legacy throwaway folder), sync in place or retire & replace it cleanly.
+      let sessionId = member.sessionId
+      const priorMessageIds = new Set<string>()
+      if (sessionId) {
+        const existing = await hub.detail(sessionId).catch(() => undefined)
+        const legacyOwnFolder = !room.workspaceId && existing?.summary.sessionFolder === true
+        const existingMode =
+          existing?.permission?.expectedMode ?? existing?.config?.find(opt => opt.category === 'mode' || opt.id === 'mode')?.currentValue
+        const invalid =
+          !existing
+          || existing.summary.archived
+          || existing.summary.status === 'failed'
+          || existing.summary.harnessId !== resolved.harnessId
+          || Boolean(existing.permission?.drift)
+          || legacyOwnFolder
+        if (invalid) {
+          if (existing && !existing.summary.archived) staleToRetire.push(sessionId)
+          sessionId = undefined
+        } else if (resolved.mode && existingMode !== resolved.mode) {
+          const synced = await deps.setMemberSessionMode(input.caller, sessionId, resolved.harnessId, resolved.mode).catch(() => false)
+          if (synced) {
             for (const m of existing.messages) priorMessageIds.add(m.id)
-          }
-        }
-
-        let promptMode: 'full' | 'delta' = 'full'
-        let promptMessages: readonly AgentRoomMessage[] = room.messages
-        if (sessionId && member.lastSeenMessageId && !input.forceFullPrompt) {
-          const seenIdx = room.messages.findIndex(m => m.id === member.lastSeenMessageId)
-          if (seenIdx >= 0) {
-            const delta = room.messages.slice(seenIdx + 1).filter(m => m.text.trim().length > 0)
-            if (delta.length > 0) {
-              promptMode = 'delta'
-              promptMessages = delta
-            }
-          }
-        }
-
-        const prompt = buildRoomTurnPrompt({
-          room,
-          ...(projectName ? { projectName } : {}),
-          recipient,
-          roster,
-          recentMessages: promptMessages,
-          agentNames: names,
-          ...(input.sessionBriefs?.length ? { sessionBriefs: input.sessionBriefs } : {}),
-          ...(input.fileRefs?.length ? { fileRefs: input.fileRefs } : {}),
-          ...(input.replyTo ? { replyTo: input.replyTo } : {}),
-          isRelay: input.isRelay,
-          mode: promptMode,
-        })
-
-        const msgId = newRoomMessageId()
-        const turnReqId = derivedUuid(['agent-room-turn', room.id, msgId])
-
-        await audited({
-          action: 'agent.room.posted',
-          actor: actorOf(input.caller),
-          detail: {
-            roomId: room.id,
-            messageId: msgId,
-            authorKind: 'agent',
-            targetAgentId,
-            relayDepth: input.relayDepth,
-            textHash: sha256Hex(prompt),
-          },
-        })
-
-        try {
-          if (!sessionId) {
-            const started = await deps.startMemberSession(input.req, input.res, input.caller, {
-              roomId: room.id,
-              roomTitle: room.title,
-              agentId: targetAgentId,
-              agentName: agentInfo.name,
-              harnessId: resolved.harnessId,
-              ...(resolved.model ? { model: resolved.model } : {}),
-              ...(resolved.config?.length ? { config: resolved.config } : {}),
-              workspaceId: room.workspaceId ?? 'default',
-              worktree: room.worktree === true && Boolean(room.workspaceId && room.workspaceId !== 'default'),
-              prompt,
-              requestId: turnReqId,
-            })
-            sessionId = started.sessionId
-            newlyStartedIds.push(sessionId)
           } else {
-            await deps.sendMemberPrompt(input.caller, sessionId, {
-              requestId: turnReqId,
-              prompt,
-              outsideContent: input.isRelay || room.messages.some(m => m.author.kind === 'agent'),
-            })
+            staleToRetire.push(sessionId)
+            sessionId = undefined
           }
-        } catch (cause) {
-          if (uniqueTargets.length === 1) throw cause
-          failures.push({
+        } else {
+          for (const m of existing.messages) priorMessageIds.add(m.id)
+        }
+      }
+
+      let promptMode: 'full' | 'delta' = 'full'
+      let promptMessages: readonly AgentRoomMessage[] = room.messages
+      if (sessionId && member.lastSeenMessageId && !input.forceFullPrompt) {
+        const seenIdx = room.messages.findIndex(m => m.id === member.lastSeenMessageId)
+        if (seenIdx >= 0) {
+          const delta = room.messages.slice(seenIdx + 1).filter(m => m.text.trim().length > 0 || (m.attachments?.length ?? 0) > 0)
+          if (delta.length > 0) {
+            promptMode = 'delta'
+            promptMessages = delta
+          }
+        }
+      }
+
+      const prompt = buildRoomTurnPrompt({
+        room,
+        ...(projectName ? { projectName } : {}),
+        recipient,
+        roster,
+        recentMessages: promptMessages,
+        agentNames: names,
+        ...(input.sessionBriefs?.length ? { sessionBriefs: input.sessionBriefs } : {}),
+        ...(input.fileRefs?.length ? { fileRefs: input.fileRefs } : {}),
+        ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+        isRelay: input.isRelay,
+        mode: promptMode,
+      })
+
+      const msgId = newRoomMessageId()
+      const turnReqId = derivedUuid(['agent-room-turn', room.id, msgId])
+
+      await audited({
+        action: 'agent.room.posted',
+        actor: actorOf(input.caller),
+        detail: {
+          roomId: room.id,
+          messageId: msgId,
+          authorKind: 'agent',
+          targetAgentId,
+          relayDepth: input.relayDepth,
+          textHash: sha256Hex(prompt),
+        },
+      })
+
+      let turnAttachmentIds: string[] = []
+      try {
+        if (input.attachments?.length && deps.cloneRoomAttachmentsForTurn) {
+          turnAttachmentIds = await deps.cloneRoomAttachmentsForTurn(
+            input.caller,
+            room.id,
+            msgId,
+            targetAgentId,
+            input.attachments,
+            { harnessId: resolved.harnessId, ...(resolved.model ? { model: resolved.model } : {}) },
+            sessionId,
+          )
+        }
+        if (!sessionId) {
+          const started = await deps.startMemberSession(input.req, input.res, input.caller, {
+            roomId: room.id,
+            roomTitle: room.title,
             agentId: targetAgentId,
             agentName: agentInfo.name,
             harnessId: resolved.harnessId,
-            message: cause instanceof Error ? cause.message : String(cause),
+            ...(resolved.model ? { model: resolved.model } : {}),
+            ...(resolved.config?.length ? { config: resolved.config } : {}),
+            workspaceId: room.workspaceId ?? 'default',
+            worktree: room.worktree === true && Boolean(room.workspaceId && room.workspaceId !== 'default'),
+            prompt,
+            ...(turnAttachmentIds.length ? { attachmentIds: turnAttachmentIds } : {}),
+            requestId: turnReqId,
           })
-          return
+          sessionId = started.sessionId
+          newlyStartedIds.push(sessionId)
+        } else {
+          await deps.sendMemberPrompt(input.caller, sessionId, {
+            requestId: turnReqId,
+            prompt,
+            ...(turnAttachmentIds.length ? { attachmentIds: turnAttachmentIds } : {}),
+            outsideContent: input.isRelay || room.messages.some(m => m.author.kind === 'agent'),
+          })
         }
-
-        prepared.push({
+      } catch (cause) {
+        if (turnAttachmentIds.length) {
+          await deps.releaseTurnAttachments?.(input.caller, turnAttachmentIds).catch(() => {})
+        }
+        if (uniqueTargets.length === 1) throw cause
+        failures.push({
           agentId: targetAgentId,
           agentName: agentInfo.name,
           harnessId: resolved.harnessId,
-          msgId,
-          sessionId,
-          priorMessageIds,
-          startedAt: new Date(now()).toISOString(),
+          message: cause instanceof Error ? cause.message : String(cause),
         })
-      }),
-    )
+        return
+      }
+
+      prepared.push({
+        agentId: targetAgentId,
+        agentName: agentInfo.name,
+        harnessId: resolved.harnessId,
+        msgId,
+        sessionId,
+        priorMessageIds,
+        startedAt: new Date(now()).toISOString(),
+      })
+    }
+
+    // When delivering attachments to multiple local members, kick off each target sequentially so per-device
+    // upload-stream and draft-count quotas are never tripped; the spawned agent runs still execute concurrently.
+    let results: PromiseSettledResult<void>[]
+    if (input.attachments?.length && uniqueTargets.length > 1) {
+      results = []
+      for (const targetAgentId of uniqueTargets) {
+        try {
+          await runTarget(targetAgentId)
+          results.push({ status: 'fulfilled', value: undefined })
+        } catch (reason) {
+          results.push({ status: 'rejected', reason })
+        }
+      }
+    } else {
+      results = await Promise.allSettled(uniqueTargets.map(runTarget))
+    }
 
     // Propagate error directly if a single-target dispatch failed; clean up any newly created orphan session first.
     for (const r of results) {
@@ -1366,6 +1426,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             deps.auditFailed(seq, caller)
           }
           await store.delete(roomId)
+          await deps.removeRoomAttachments?.(roomId).catch(() => {})
           if (ownedIds.size) {
             await Promise.allSettled([...ownedIds].map(sid => deps.retireSession(sid)))
           }
@@ -1383,7 +1444,8 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         deps.agentAccess(caller, true)
         limits.classC.take(caller.device.id)
         const body = postMessageSchema.parse(await jsonBody(req, BODY_LIMIT))
-        const text = sanitizeRoomText(body.text)
+        const attachmentIds = body.attachmentIds ?? []
+        const text = sanitizeRoomText(body.text, attachmentIds.length > 0)
         const fileRefs = sanitizeRoomFileRefs(body.fileRefs)
         const current = store.get(roomId)
         if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
@@ -1393,6 +1455,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             targetAgentId: body.targetAgentId ?? null,
             sessionRefs: body.sessionRefs ?? [],
             fileRefs,
+            ...(attachmentIds.length ? { attachmentIds } : {}),
             replyToId: body.replyToId ?? null,
           }),
         )
@@ -1432,6 +1495,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             : [resolveDefaultRoomTarget(current)]
 
         const localTargets: string[] = []
+        const localTargetSelections: Array<{ harnessId: string; model?: ModelRef; sessionId?: string }> = []
         const remoteTargets: Array<{ info: RoomAgentInfo; workComputer: { hostId: string; agentId: string } }> = []
         for (const agentId of targetAgentIds) {
           const info = validateRoomAgent(agentId)
@@ -1440,15 +1504,34 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           } else {
             localTargets.push(agentId)
             const targetMember = current.members.find(m => m.agentId === agentId)
-            deps.resolveMemberHarness(caller, agentId, {
+            const resolvedTarget = deps.resolveMemberHarness(caller, agentId, {
               ...(targetMember?.harnessOverride ? { harnessId: targetMember.harnessOverride } : {}),
               ...(targetMember?.modelOverride ? { model: targetMember.modelOverride } : {}),
               ...(targetMember?.modeOverride ? { mode: targetMember.modeOverride } : {}),
             })
+            localTargetSelections.push({
+              harnessId: resolvedTarget.harnessId,
+              ...(resolvedTarget.model ? { model: resolvedTarget.model } : {}),
+              ...(targetMember?.sessionId ? { sessionId: targetMember.sessionId } : {}),
+            })
           }
         }
         if (remoteTargets.length) {
+          if (attachmentIds.length) {
+            throw new AppError(
+              400,
+              'room-remote-attachments-unsupported',
+              '工作电脑上的成员暂不支持直接接收附件，请只发给本机成员或移除附件后重试。',
+            )
+          }
           checkRemoteRoomText(text)
+        }
+        let attachmentRefs: AttachmentRef[] = []
+        if (attachmentIds.length) {
+          if (!deps.prepareRoomAttachments) {
+            throw new AppError(415, 'attachments-unsupported', '当前 Host 暂不支持聊天室附件。')
+          }
+          attachmentRefs = await deps.prepareRoomAttachments(caller, roomId, attachmentIds, localTargetSelections, body.requestId)
         }
 
         const replyTarget = body.replyToId ? current.messages.find(m => m.id === body.replyToId) : undefined
@@ -1571,6 +1654,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             ...(mentions.length ? { mentions } : {}),
             ...(sessionBriefs.length ? { sessionRefs: sessionBriefs.map(b => b.sessionId) } : {}),
             ...(fileRefs.length ? { fileRefs } : {}),
+            ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
             ...(replyTarget ? { replyToId: replyTarget.id } : {}),
             requestId: body.requestId,
           }
@@ -1613,6 +1697,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           }
         })
 
+        if (attachmentIds.length) {
+          await deps.bindRoomAttachments?.(caller, roomId, attachmentIds, body.requestId)
+        }
+
         // Dispatch local Agent(s) in parallel; remote turns are delivered by the authenticated desktop client via `remoteDispatches`.
         if (localTargets.length) {
           await dispatchAgentTurns({
@@ -1625,6 +1713,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             relayDepth: 0,
             sessionBriefs,
             fileRefs,
+            ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
             ...(replyTo ? { replyTo } : {}),
             ...(dispatchGroupId ? { dispatchGroupId } : {}),
             triggerMessageId: msgId,
@@ -1947,6 +2036,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               }
             }
           }
+          const triggerMsg = failedMsg?.triggerMessageId ? current.messages.find(m => m.id === failedMsg.triggerMessageId) : undefined
           await dispatchAgentTurns({
             req,
             res,
@@ -1955,6 +2045,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             caller,
             isRelay: false,
             relayDepth: 0,
+            ...(triggerMsg?.attachments?.length ? { attachments: triggerMsg.attachments } : {}),
             forceFullPrompt: true,
           })
           const latest = store.get(roomId)!

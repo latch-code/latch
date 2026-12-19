@@ -227,7 +227,7 @@ export function AgentsPage({ shell, active = true }: { shell: ShellState; active
           }
           aria-hidden={(phone && !pushed) || undefined}
           inert={(phone && !pushed) || undefined}>
-          {roomId && (!phone || pushed) && <AgentRoomView key={roomId} shell={shell} roomId={roomId} onBack={back} />}
+          {roomId && (!phone || pushed) && <AgentRoomView key={roomId} shell={shell} roomId={roomId} active={active} onBack={back} />}
           {chat
             && (!phone || pushed)
             && (target?.tab === 'home' ? (

@@ -263,6 +263,28 @@
   background: var(--canvas);
   overflow: hidden;
 }
+.agent-room-shell[data-in-titlebar] {
+  border-top: 1px solid var(--line);
+}
+.app-shell[data-entry='agents'] .titlebar-page:has(.agent-room-titlebar-inner) {
+  flex: 1 1 0;
+  min-width: 0;
+  position: relative;
+  z-index: 3;
+}
+.agent-room-titlebar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-12);
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+.agent-room-titlebar-inner .agent-room-title {
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
 .agent-room-loading {
   flex-direction: column;
   gap: var(--sp-12);
@@ -1878,6 +1900,48 @@
 }
 .agent-room-composer-tool[data-active='true']::before {
   background-color: var(--accent-soft);
+}
+/* Modal host for previewing non-image room attachments in place without leaving the chat room. */
+.agent-room-attachment-modal.ui-modal-page {
+  width: min(860px, calc(100vw - 56px));
+  height: min(740px, calc(100dvh - 56px));
+  margin: auto;
+}
+.agent-room-attachment-modal > .ui-modal-surface {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--modal-radius);
+  box-shadow: var(--sh-dialog);
+  overflow: hidden;
+}
+.agent-room-attachment-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  min-height: 48px;
+  padding: var(--sp-4) var(--sp-10) var(--sp-4) var(--sp-16);
+  border-bottom: 1px solid var(--line);
+  background: var(--raised);
+  flex-shrink: 0;
+}
+.agent-room-attachment-modal-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  font-weight: 600;
+}
+.agent-room-attachment-modal-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--canvas);
 }
 .agent-room-drawer-code-icon {
   display: inline-flex;

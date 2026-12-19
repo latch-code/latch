@@ -7,6 +7,7 @@ import {
   AGENT_ROOM_LETTER_KINDS,
   AGENT_ROOM_LIMITS,
   containsSecret,
+  isAttachmentRef,
   type AgentRoomActiveSpeaker,
   type AgentRoomAttention,
   type AgentRoomDetail,
@@ -17,6 +18,7 @@ import {
   type AgentRoomMembership,
   type AgentRoomMessage,
   type AgentRoomSummary,
+  type AttachmentRef,
   type ModelRef,
   type TaskSummary,
 } from '@latch-code/protocol'
@@ -86,6 +88,7 @@ const messageSchema = z.strictObject({
   mentions: z.array(z.string().regex(AGENT_ID_RE)).max(AGENT_ROOM_LIMITS.members).optional(),
   sessionRefs: z.array(z.string().min(1).max(256)).max(AGENT_ROOM_LIMITS.sessionRefs).optional(),
   fileRefs: z.array(fileRefSchema).max(AGENT_ROOM_LIMITS.fileRefs).optional(),
+  attachments: z.array(z.custom<AttachmentRef>(isAttachmentRef)).max(AGENT_ROOM_LIMITS.attachments).optional(),
   replyToId: z.string().regex(MSG_ID_RE).optional(),
   sideSessionId: z.string().min(1).max(256).optional(),
   status: z.enum(['sending', 'running', 'waiting-approval', 'completed', 'failed', 'cancelled', 'unknown']).optional(),
@@ -174,9 +177,13 @@ export function sanitizeRoomTitle(raw: string): string {
   return trimmed
 }
 
-export function sanitizeRoomText(raw: string): string {
+export function sanitizeRoomText(raw: string, allowEmpty = false): string {
   const trimmed = raw.trim()
-  if (!trimmed || trimmed.length > AGENT_ROOM_LIMITS.messageChars || CTRL_BODY.test(trimmed)) {
+  if (!trimmed) {
+    if (allowEmpty) return ''
+    throw new AppError(400, 'room-message-invalid', `发言需为 1–${AGENT_ROOM_LIMITS.messageChars} 个字符，不能包含控制字符。`)
+  }
+  if (trimmed.length > AGENT_ROOM_LIMITS.messageChars || CTRL_BODY.test(trimmed)) {
     throw new AppError(400, 'room-message-invalid', `发言需为 1–${AGENT_ROOM_LIMITS.messageChars} 个字符，不能包含控制字符。`)
   }
   if (containsSecret(trimmed)) {
@@ -319,7 +326,9 @@ function formatTranscriptBlock(messages: readonly AgentRoomMessage[], agentNames
   const lines: string[] = []
   let chars = 0
   for (const msg of messages) {
-    if (!msg.text.trim()) continue
+    const hasText = msg.text.trim().length > 0
+    const hasAttachments = Boolean(msg.attachments?.length)
+    if (!hasText && !hasAttachments) continue
     const speaker =
       msg.author.kind === 'person'
         ? '用户'
@@ -327,7 +336,9 @@ function formatTranscriptBlock(messages: readonly AgentRoomMessage[], agentNames
           ? '系统'
           : (agentNames.get(msg.author.agentId) ?? msg.author.agentName ?? 'Agent')
     const snippet = msg.text.length > 1200 ? `${msg.text.slice(0, 1200)}…` : msg.text
-    const line = `[${speaker}] ${snippet}`
+    const filesNote = msg.attachments?.length ? `[附件: ${msg.attachments.map(a => a.name).join(', ')}]` : ''
+    const body = snippet && filesNote ? `${snippet} ${filesNote}` : snippet || filesNote
+    const line = `[${speaker}] ${body}`
     if (chars + line.length > maxChars) break
     chars += line.length
     lines.push(line)
@@ -502,12 +513,23 @@ export function summarizeImPreview(raw: string): string {
   return cleaned.length > IM_PREVIEW_CHARS ? `${cleaned.slice(0, IM_PREVIEW_CHARS - 1).trimEnd()}…` : cleaned
 }
 
+function summarizeAttachmentsPreview(attachments: readonly AttachmentRef[] | undefined): string {
+  if (!attachments?.length) return ''
+  const allImages = attachments.every(a => a.kind === 'image')
+  if (allImages) return attachments.length === 1 ? '[图片]' : `[${attachments.length} 张图片]`
+  if (attachments.length === 1) {
+    const raw = `[附件] ${redactKnownSecrets(attachments[0]!.name)}`.trim()
+    return raw.length > IM_PREVIEW_CHARS ? `${raw.slice(0, IM_PREVIEW_CHARS - 1).trimEnd()}…` : raw
+  }
+  return `[${attachments.length} 个附件]`
+}
+
 /** O(1) tail scan for the latest non-empty message preview in a room (scans at most the last 6 entries). */
 function projectRoomLastMessage(messages: readonly AgentRoomRecord['messages'][number][]): AgentRoomLastMessage | undefined {
   const floor = Math.max(0, messages.length - 6)
   for (let i = messages.length - 1; i >= floor; i--) {
     const msg = messages[i]!
-    const preview = summarizeImPreview(msg.text)
+    const preview = summarizeImPreview(msg.text) || summarizeAttachmentsPreview(msg.attachments)
     if (!preview) continue
     return {
       id: msg.id,

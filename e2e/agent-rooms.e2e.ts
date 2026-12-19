@@ -37,6 +37,7 @@ it(
           '收到，已补全空值边界检查。',
           '小满并行汇报：前端流式渲染与增量同步已就绪。',
           '收到直插补充：已优先补齐重试日志字段。',
+          '小满已收到你上传的截图附件并核对完成。',
         ]),
       )
       const reviewerReplies = join(host.root, 'e2e-reviewer.json')
@@ -46,6 +47,7 @@ it(
           '已审查完成：逻辑清晰，建议补充一处重试日志，@小满 确认后即可交付。',
           '老周并行汇报：边界单测与并发锁定已全部通过。',
           '收到直插纠偏：已补充重试日志字段。',
+          '老周已收到你上传的截图附件并核对完成。',
         ]),
       )
 
@@ -118,8 +120,10 @@ it(
       await dialog.getByLabel('名称（选填）').fill('桌面端联调')
       await dialog.getByRole('button', { name: '开始聊天' }).click()
 
-      // Room opens immediately with clean empty state & member avatar stack.
+      // Room opens immediately with clean empty state & member avatar stack unified into the single 52px desktop titlebar (no stacked empty double bar!).
       await page.getByRole('heading', { name: '桌面端联调' }).waitFor({ state: 'visible', timeout: 5_000 })
+      await expect.poll(() => page.locator('.titlebar .agent-room-titlebar-inner').count(), { timeout: 5_000 }).toBe(1)
+      expect(await page.locator('.agent-room-header').count()).toBe(0)
       await expect.poll(() => page.getByRole('button', { name: '2 位成员' }).count(), { timeout: 5_000 }).toBe(1)
 
       // Type `@小` in PromptEditor to trigger autocomplete popup, pick `@小满`, and verify live highlight chip appears inside composer!
@@ -231,17 +235,42 @@ it(
       await noHorizontalOverflow(page)
       await page.screenshot({ path: join(OUT, 'desktop-dark-chat.png') })
 
+      // Verify room composer exposes BOTH attachment upload (`+`) AND voice dictation microphone buttons,
+      // uploads a real PNG image, sends an attachment-only message, and renders `<MessageAttachments>` in the room!
+      await page.locator('.agent-room-composer .attachment-button').waitFor({ state: 'visible', timeout: 5_000 })
+      await page.locator('.agent-room-composer .composer-microphone').waitFor({ state: 'visible', timeout: 5_000 })
+      const samplePng = join(host.root, 'room-sample.png')
+      await writeFile(
+        samplePng,
+        Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+      )
+      await page.locator('.agent-room-composer input[type="file"]').setInputFiles(samplePng)
+      await page.locator('.agent-room-composer .attachment-draft[data-state="ready"]').waitFor({ state: 'visible', timeout: 5_000 })
+      await page.screenshot({ path: join(OUT, 'desktop-dark-attachment-staged.png') })
+      await page.getByRole('button', { name: '发送' }).click({ timeout: 5_000 })
+      await page
+        .locator('.agent-room-msg-person .message-attachments .message-attachment')
+        .first()
+        .waitFor({ state: 'visible', timeout: 5_000 })
+      await expect
+        .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
+        .toContain('老周已收到你上传的截图附件并核对完成')
+      await page.screenshot({ path: join(OUT, 'desktop-dark-attachment-sent.png') })
+
       // Governance assertions: ZERO spurious notifications on the Bell badge and ZERO leaked room sessions in the Code sidebar!
       await expect.poll(() => page.locator('[data-testid="notification-center-trigger"] .ui-count').count(), { timeout: 5_000 }).toBe(0)
       await page.getByRole('radio', { name: 'Code', exact: true }).first().click()
       await page.waitForTimeout(200)
       expect(await page.locator('aside').filter({ hasText: '桌面端联调 ·' }).count()).toBe(0)
+      expect(await page.locator('.titlebar .agent-room-titlebar-inner').count()).toBe(0)
       await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
       await page
+        .locator('aside')
         .getByRole('button', { name: /桌面端联调/u })
         .first()
         .click({ timeout: 5_000 })
       await page.getByRole('heading', { name: '桌面端联调' }).waitFor({ state: 'visible', timeout: 5_000 })
+      await expect.poll(() => page.locator('.titlebar .agent-room-titlebar-inner').count(), { timeout: 5_000 }).toBe(1)
 
       // Rename the room inline from the sidebar row menu and verify both sidebar and header update.
       const roomNavRow = page.locator('.agent-room-nav-item').filter({ hasText: '桌面端联调' }).first()
@@ -265,6 +294,74 @@ it(
       await page.setViewportSize({ width: 390, height: 844 })
       await noHorizontalOverflow(page)
       await page.screenshot({ path: join(OUT, 'phone-dark.png') })
+
+      await context.close()
+    } finally {
+      await browser.close()
+      await host.close()
+    }
+  },
+)
+
+it(
+  'keeps New Agent Step 1 completely free of outer vertical scroll jitter on tall screens while expanding the Harness picker smoothly',
+  SLOW,
+  async () => {
+    const host = await startTestHost({ demo: true })
+    const browser = await chromium.launch(browserLaunchOptions())
+    await mkdir(OUT, { recursive: true })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      // Register 8 extra ACP Harnesses so Step 1 has a realistic multi-row Harness list (10+ cards).
+      for (let i = 1; i <= 8; i += 1) {
+        expect(
+          (
+            await owner.confirmed('agents', {
+              method: 'POST',
+              body: {
+                id: `harness-opt-${i}`,
+                name: `Engine Option ${i}`,
+                command: process.execPath,
+                args: [FAKE_ACP_AGENT],
+              },
+            })
+          ).status,
+        ).toBe(201)
+      }
+
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+      const page = await context.newPage()
+      await fullScopeBrowser(page, host, owner, 'New Agent Viewport Check')
+
+      await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+      await page.getByRole('button', { name: '新建 Agent' }).first().click({ timeout: 5_000 })
+      await page.locator('.helper-create[data-step="1"] .helper-cards-frame').waitFor({ state: 'visible', timeout: 5_000 })
+
+      const measure = () =>
+        page.evaluate(() => {
+          const scroll = document.querySelector<HTMLElement>('.agents-page[data-view="new"] .settings-scroll')
+          const frame = document.querySelector<HTMLElement>('.helper-create[data-step="1"] .helper-cards-frame')
+          return {
+            outerOverflow: scroll ? scroll.scrollHeight - scroll.clientHeight : -1,
+            frameHeight: frame ? Math.round(frame.getBoundingClientRect().height) : 0,
+            frameOverflow: frame ? frame.scrollHeight - frame.clientHeight : -1,
+          }
+        })
+
+      // At 1440x900: outer page has ZERO vertical overflow/jitter while the Harness frame scrolls internally!
+      const at900 = await measure()
+      expect(at900.outerOverflow).toBeLessThanOrEqual(1)
+      expect(at900.frameHeight).toBeGreaterThanOrEqual(140)
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: join(OUT, 'new-agent-1440x900.png') })
+
+      // At 1440x1150: Harness frame expands smoothly to use the taller viewport with ZERO outer overflow!
+      await page.setViewportSize({ width: 1440, height: 1150 })
+      await page.waitForTimeout(100)
+      const at1150 = await measure()
+      expect(at1150.outerOverflow).toBeLessThanOrEqual(1)
+      expect(at1150.frameHeight).toBeGreaterThan(at900.frameHeight)
+      await page.screenshot({ path: join(OUT, 'new-agent-1440x1150.png') })
 
       await context.close()
     } finally {

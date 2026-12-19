@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AgentRoomDetail, AgentRoomSummary, AppSnapshot, TaskDetail } from '@latch-code/protocol'
+import type { AgentRoomDetail, AgentRoomMessage, AgentRoomSummary, AppSnapshot, AttachmentRef, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import {
   AgentRoomStore,
@@ -1260,6 +1260,172 @@ describe('Host Agent Chat Rooms integration', () => {
       })
       expect(unpinRes.status).toBe(200)
       expect(((await unpinRes.json()) as AgentRoomDetail).room.pinnedAt).toBeUndefined()
+    },
+  )
+
+  it(
+    'supports room attachments (attachment-only, multi-agent parallel fan-out, roomAccess resolution, remote guard, and cleanup on room delete)',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+      const peerViewer = await host.enroll({ listener: 'loopback-tcp', scopes: ['view'], dataScope: 'all' })
+      const restricted = await host.enroll({ listener: 'loopback-tcp', scopes: ['view'], dataScope: 'work' })
+
+      const repliesA = join(host.root, 'attach-a-replies.json')
+      const repliesB = join(host.root, 'attach-b-replies.json')
+      await writeFile(repliesA, JSON.stringify(['小甲已查看图片附件。', '小甲已查看并行文本附件。']))
+      await writeFile(repliesB, JSON.stringify(['小乙已查看并行文本附件。']))
+
+      for (const [id, name, queue] of [
+        ['attach-acp-a', 'Attach ACP A', repliesA],
+        ['attach-acp-b', 'Attach ACP B', repliesB],
+      ] as const) {
+        expect(
+          (
+            await owner.confirmed('agents', {
+              method: 'POST',
+              body: {
+                id,
+                name,
+                command: process.execPath,
+                args: [FAKE_ACP_AGENT],
+                env: { FAKE_ACP_REPLY_QUEUE: queue },
+              },
+            })
+          ).status,
+        ).toBe(201)
+      }
+
+      const makeAgent = async (name: string, harnessId: string, workComputer?: { hostId: string; agentId: string }) => {
+        const res = await owner.request('custom-agents', {
+          method: 'POST',
+          body: {
+            requestId: randomUUID(),
+            name,
+            description: `${name}助手`,
+            harnessId,
+            mode: 'agent',
+            instructions: `你是${name}`,
+            skills: [],
+            ...(workComputer ? { workComputer } : {}),
+          },
+        })
+        expect(res.status).toBeLessThan(300)
+        const body = (await res.json()) as { id?: string; agent?: { id: string } }
+        return body.id ?? body.agent!.id
+      }
+      const agentA = await makeAgent('小甲', 'attach-acp-a')
+      const agentB = await makeAgent('小乙', 'attach-acp-b')
+      const remoteAgent = await makeAgent('远端丙', 'standard', { hostId: 'c'.repeat(52), agentId: `agt_${randomUUID()}` })
+
+      const uploadDraft = async (name: string, bytes: Buffer, harnessId: string) => {
+        const res = await owner.json<{ attachment: AttachmentRef }>('attachments', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/octet-stream',
+            'x-latch-attachment': Buffer.from(
+              JSON.stringify({
+                requestId: randomUUID(),
+                name,
+                size: bytes.length,
+                selection: { harnessId },
+              }),
+            ).toString('base64url'),
+          },
+          rawBody: bytes,
+        })
+        return res.attachment
+      }
+
+      const roomRes = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '附件协作群', memberIds: [agentA, agentB, remoteAgent] },
+      })
+      expect(roomRes.status).toBe(201)
+      const roomId = ((await roomRes.json()) as { room: AgentRoomDetail }).room.room.id
+
+      // 1. Attachment-only message (empty text + PNG image) succeeds, delivers to 小甲, and previews as [图片].
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+      const imgRef = await uploadDraft('screenshot.png', png, 'attach-acp-a')
+      const post1ReqId = randomUUID()
+      const post1Res = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: post1ReqId, text: '', targetAgentId: agentA, attachmentIds: [imgRef.id] },
+      })
+      expect(post1Res.status).toBe(201)
+      const post1 = (await post1Res.json()) as { room: AgentRoomDetail; message: AgentRoomMessage }
+      expect(post1.message.attachments).toHaveLength(1)
+      expect(post1.message.attachments![0]!.id).toBe(imgRef.id)
+      expect(post1.message.text).toBe('')
+
+      // Idempotent replay with the same requestId and attachmentIds returns the exact same message.
+      const replayRes = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: post1ReqId, text: '', targetAgentId: agentA, attachmentIds: [imgRef.id] },
+      })
+      expect(replayRes.status).toBe(200)
+      expect(((await replayRes.json()) as { message: AgentRoomMessage }).message.id).toBe(post1.message.id)
+
+      const settled1 = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+      const sidA = settled1.members.find(m => m.agentId === agentA)!.sessionId!
+      const taskA1 = await owner.json<TaskDetail>(`tasks/${sidA}`)
+      expect(taskA1.messages.some(m => m.role === 'user' && (m.attachments?.length ?? 0) === 1)).toBe(true)
+
+      // Room attachment resolves for BOTH owner AND another dataScope='all' viewer, but NOT restricted dataScope='work'.
+      const ownerResolve = await owner.json<{ files: Array<{ id: string; status: string }> }>('attachments/resolve', {
+        method: 'POST',
+        body: { ids: [imgRef.id] },
+      })
+      expect(ownerResolve.files[0]?.status).toBe('ok')
+      const peerResolve = await peerViewer.json<{ files: Array<{ id: string; status: string }> }>('attachments/resolve', {
+        method: 'POST',
+        body: { ids: [imgRef.id] },
+      })
+      expect(peerResolve.files[0]?.status).toBe('ok')
+      const restrictedResolve = await restricted.json<{ files: Array<{ id: string; status: string }> }>('attachments/resolve', {
+        method: 'POST',
+        body: { ids: [imgRef.id] },
+      })
+      expect(restrictedResolve.files[0]?.status).toBe('missing')
+
+      // 2. Remote work-computer member refuses attachments cleanly (400).
+      const noteBytes = Buffer.from('hello room attachment\n', 'utf8')
+      const noteRef = await uploadDraft('spec.txt', noteBytes, 'attach-acp-a')
+      const remoteRefused = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@远端丙 请看附件', attachmentIds: [noteRef.id] },
+      })
+      expect(remoteRefused.status).toBe(400)
+
+      // 3. Multi-agent parallel fan-out delivers independent attachment copies to BOTH 小甲 and 小乙!
+      const post2Res = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@小甲 @小乙 请核对这份说明文档', attachmentIds: [noteRef.id] },
+      })
+      expect(post2Res.status).toBe(201)
+      const settled2 = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        return done.length >= 3 ? d : undefined
+      })
+      const sidA2 = settled2.members.find(m => m.agentId === agentA)!.sessionId!
+      const sidB2 = settled2.members.find(m => m.agentId === agentB)!.sessionId!
+      const [taskA2, taskB2] = await Promise.all([owner.json<TaskDetail>(`tasks/${sidA2}`), owner.json<TaskDetail>(`tasks/${sidB2}`)])
+      expect(taskA2.messages.some(m => m.role === 'user' && m.attachments?.some(a => a.name === 'spec.txt'))).toBe(true)
+      expect(taskB2.messages.some(m => m.role === 'user' && m.attachments?.some(a => a.name === 'spec.txt'))).toBe(true)
+
+      // 4. Deleting the room cleans up room-bound attachments cleanly.
+      expect((await owner.request(`agent-rooms/${roomId}`, { method: 'DELETE' })).status).toBe(200)
+      const afterDeleteResolve = await owner.json<{ files: Array<{ id: string; status: string }> }>('attachments/resolve', {
+        method: 'POST',
+        body: { ids: [imgRef.id, noteRef.id] },
+      })
+      expect(afterDeleteResolve.files.every(f => f.status === 'missing')).toBe(true)
     },
   )
 })

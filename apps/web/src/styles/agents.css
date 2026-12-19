@@ -2075,7 +2075,7 @@ button.agent-library-file:focus-visible {
   color: var(--faint);
 }
 .helper-cards-frame {
-  max-height: clamp(184px, calc(100dvh - 608px), 680px);
+  max-height: clamp(184px, 38dvh, 360px);
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: var(--sp-6);
@@ -2086,6 +2086,73 @@ button.agent-library-file:focus-visible {
 .helper-cards-frame[data-compact] {
   max-height: none;
   overflow-y: visible;
+}
+/*
+ * On desktop/tablet viewports with enough vertical room, distribute Step 1's height through Flexbox so the Harness
+ * picker takes every remaining pixel (no scrollbar when everything fits, internal-only scroll when Harnesses overflow)
+ * and the outer page never jitters with a small scroll overflow.
+ */
+@media (min-width: 768px) and (min-height: 760px) {
+  .agents-page[data-view='new'] .settings-scroll:has(.helper-create[data-step='1']) {
+    display: flex;
+    flex-direction: column;
+  }
+  .agents-page[data-view='new'] .agents-content:has(.helper-create[data-step='1']) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 0;
+    height: 100%;
+    min-height: 0;
+    gap: var(--sp-12);
+    padding-bottom: 0;
+    animation: none;
+  }
+  .agents-page[data-view='new'] .agent-page:has(.helper-create[data-step='1']) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    gap: var(--sp-12);
+  }
+  .agents-page[data-view='new'] .agent-page:has(.helper-create[data-step='1']) > :not(.helper-create) {
+    flex-shrink: 0;
+  }
+  .agents-page[data-view='new'] .helper-create[data-step='1'] {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+  }
+  .agents-page[data-view='new'] .helper-create[data-step='1'] > .helper-steps {
+    flex-shrink: 0;
+  }
+  .agents-page[data-view='new'] .helper-create[data-step='1'] > .helper-step-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+  }
+  .agents-page[data-view='new'] .helper-create[data-step='1'] > .helper-step-body > :not(.helper-engine-section) {
+    flex-shrink: 0;
+  }
+  .agents-page[data-view='new'] .helper-create[data-step='1'] .helper-engine-section {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+  .agents-page[data-view='new'] .helper-create[data-step='1'] .helper-engine-head,
+  .agents-page[data-view='new'] .helper-create[data-step='1'] .helper-engine-foot {
+    flex-shrink: 0;
+  }
+  .agents-page[data-view='new'] .helper-create[data-step='1'] .helper-cards-frame {
+    flex: 0 1 auto;
+    min-height: 140px;
+    max-height: none;
+  }
+  .agents-page[data-view='new'] .helper-create[data-step='1'] .helper-step-actions {
+    padding-bottom: var(--sp-12);
+  }
 }
 .helper-cards-empty {
   display: flex;

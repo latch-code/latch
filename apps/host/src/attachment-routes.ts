@@ -56,6 +56,8 @@ export interface AttachmentRoutesOptions<Caller extends AttachmentCaller> {
   authorize(caller: Caller, scope: DeviceScope): void
   recheck(caller: Caller, scope: DeviceScope): void
   sessionAccess(caller: Caller, id: string): Promise<TaskDetail>
+  /** Checks whether `caller` may read an attachment published on a message inside an Agent Chat Room. */
+  roomAccess?(caller: Caller, roomId: string, id: string): boolean
   queuedImageAccess(caller: Caller, sessionId: string, id: string, owner: string, requestId: string): Promise<boolean>
   capabilities(caller: Caller, selection: AttachmentSelection, sessionId?: string): Promise<AttachmentCapabilities>
   /** Of this device's reserved uploads, the IDs the Host proves now that no saved message or request needs. */
@@ -124,29 +126,33 @@ export function createAttachmentRoutes<Caller extends AttachmentCaller>(options:
         : undefined
     const sessionId = entry.taskId ?? claim?.sessionId
     if (sessionId) {
-      let detail: TaskDetail | null | undefined = sessions?.get(sessionId)
-      if (detail === undefined) {
-        try {
-          detail = await options.sessionAccess(caller, sessionId)
-          sessions?.set(sessionId, detail)
-        } catch (cause) {
-          if ((sessions || claim) && cause instanceof AppError && (cause.status === 403 || cause.status === 404)) {
-            sessions?.set(sessionId, null)
-            detail = null
-          } else throw cause
+      if (options.roomAccess && entry.taskId && sessionId.startsWith('rm_')) {
+        if (!options.roomAccess(caller, sessionId, id)) throw new AppError(404, 'attachment-missing', '聊天室中没有这个附件。')
+      } else {
+        let detail: TaskDetail | null | undefined = sessions?.get(sessionId)
+        if (detail === undefined) {
+          try {
+            detail = await options.sessionAccess(caller, sessionId)
+            sessions?.set(sessionId, detail)
+          } catch (cause) {
+            if ((sessions || claim) && cause instanceof AppError && (cause.status === 403 || cause.status === 404)) {
+              sessions?.set(sessionId, null)
+              detail = null
+            } else throw cause
+          }
         }
-      }
-      const published = detail?.messages.some(
-        message =>
-          (!claim || message.role === 'user')
-          && message.attachments?.some(ref => ref.id === id && (!claim || ref.sha256 === entry.ref.sha256)),
-      )
-      if (!published) {
-        if (entry.taskId) throw new AppError(404, 'attachment-missing', '会话中没有这个附件。')
-        if (!detail || !claim || !(await options.queuedImageAccess(caller, sessionId, id, entry.owner, claim.requestId)))
-          throw new AppError(404, 'attachment-missing', '附件已过期或不存在。')
-        options.recheck(caller, 'view')
-        return { ...entry, queued: true }
+        const published = detail?.messages.some(
+          message =>
+            (!claim || message.role === 'user')
+            && message.attachments?.some(ref => ref.id === id && (!claim || ref.sha256 === entry.ref.sha256)),
+        )
+        if (!published) {
+          if (entry.taskId) throw new AppError(404, 'attachment-missing', '会话中没有这个附件。')
+          if (!detail || !claim || !(await options.queuedImageAccess(caller, sessionId, id, entry.owner, claim.requestId)))
+            throw new AppError(404, 'attachment-missing', '附件已过期或不存在。')
+          options.recheck(caller, 'view')
+          return { ...entry, queued: true }
+        }
       }
     } else if (entry.owner !== device.id) throw new AppError(404, 'attachment-missing', '附件已过期或不存在。')
     options.recheck(caller, 'view')

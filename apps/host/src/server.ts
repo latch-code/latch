@@ -4179,6 +4179,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         checkPrivateSession(caller, id)
         return detail
       },
+      roomAccess: (caller, roomId, id) => {
+        requireScope(caller, 'view')
+        if (!caller.device || caller.device.dataScope !== 'all') return false
+        try {
+          agentAccess(caller, false)
+        } catch (cause) {
+          if (cause instanceof AppError && cause.status < 500) return false
+          throw cause
+        }
+        const room = agentRooms.get(roomId)
+        if (!room || room.archived) return false
+        return room.messages.some(message => message.attachments?.some(ref => ref.id === id))
+      },
     })
     /**
      * Of a device's reserved uploads, those the Host proves now that nothing needs, by the rules of the startup cleanup
@@ -4855,6 +4868,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (refs.length) await attachmentStore.recoverSession(task.id, refs)
         listed.set(task.id, new Set([...refs.map(ref => ref.id), ...promptQueues.heldAttachmentIds(task.id)]))
       }
+      for (const room of agentRooms.list()) {
+        const refs = room.messages.flatMap(message => message.attachments ?? [])
+        if (refs.length) await attachmentStore.recoverSession(room.id, refs)
+      }
       await attachmentStore.pruneAbandonedClaims(listed)
     }
     await attachmentStore.prune()
@@ -5330,6 +5347,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 ...(input.config?.length ? { config: input.config } : {}),
                 workspaceId: input.workspaceId,
                 ...(input.worktree ? { worktree: true } : {}),
+                ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
                 mode,
               }),
               res,
@@ -5352,6 +5370,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               queuedPromptSchema.parse({
                 requestId: input.requestId,
                 prompt: input.prompt,
+                ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
                 ...(input.steer ? { steer: true } : {}),
                 ...(input.queue ? { queue: true } : {}),
               }),
@@ -5360,6 +5379,56 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             )
           const answer = membership ? await roomTurnInput.run({ caller, ...membership }, runPrompt) : await runPrompt()
           return typeof answer === 'object' && 'queued' in answer.queued ? { queueId: answer.queued.queued.id } : {}
+        },
+        async prepareRoomAttachments(caller, roomId, attachmentIds, targets, requestId) {
+          requireScope(caller, 'run')
+          const refs = attachmentStore.refs(caller.device.id, attachmentIds, roomId, requestId)
+          for (const target of targets) {
+            const caps = await attachmentCapabilities(
+              caller,
+              { harnessId: target.harnessId, ...(target.model ? { model: target.model } : {}) },
+              target.sessionId,
+            )
+            for (const ref of refs) assertAttachmentCapability(ref, caps)
+          }
+          return refs
+        },
+        async bindRoomAttachments(caller, roomId, attachmentIds, requestId) {
+          await attachmentStore.bind(caller.device.id, attachmentIds, roomId, requestId).catch(() => {
+            throw new AppError(503, 'attachment-publish-unknown', '消息已接收，附件记录尚未确认。请重试同一次提交。')
+          })
+        },
+        async cloneRoomAttachmentsForTurn(caller, roomId, messageId, targetAgentId, refs, selection, sessionId) {
+          const copiedIds: string[] = []
+          try {
+            const caps = await attachmentCapabilities(caller, selection, sessionId)
+            for (const ref of refs) {
+              const stored = attachmentStore.get(ref.id)
+              if (!stored) throw new AppError(404, 'attachment-missing', '聊天室附件不可用，请重新添加。')
+              const copy = await attachmentStore.copy({
+                owner: caller.device.id,
+                requestId: derivedUuid(['agent-room-turn-attach', roomId, messageId, targetAgentId, ref.id]),
+                source: stored.ref,
+                secretAcknowledged: stored.secret,
+                recheck: () => {
+                  recheck(caller, 'run')
+                  agentAccess(caller, true)
+                },
+                accept: candidate => assertAttachmentCapability(candidate, caps),
+              })
+              copiedIds.push(copy.id)
+            }
+            return copiedIds
+          } catch (cause) {
+            await Promise.allSettled(copiedIds.map(id => attachmentStore.remove(id, caller.device.id)))
+            throw cause
+          }
+        },
+        async releaseTurnAttachments(caller, ids) {
+          await Promise.allSettled(ids.map(id => attachmentStore.remove(id, caller.device.id)))
+        },
+        async removeRoomAttachments(roomId) {
+          await attachmentStore.removeTask(roomId).catch(() => logNoted('cleanup-failed', {}, '未能清理已删除聊天室的附件'))
         },
         async setMemberSessionMode(caller, sessionId, harnessId, modeValue) {
           const detail = await hub!.detail(sessionId).catch(() => undefined)

@@ -4,20 +4,32 @@ import type {
   AgentRoomDetail,
   AgentRoomFileRef,
   AgentRoomMessage,
+  AttachmentRef,
+  AttachmentSelection,
   ComputerSummary,
   CustomAgentSummary,
   FileContext,
   TaskSummary,
 } from '@latch-code/protocol'
 import { Button, CloseGlyph, ICON_STROKE, Icon, IconButton, SendGlyph, Spinner, Swap, Tooltip } from '@latch-code/ui'
+import { AttachmentButton, AttachmentDrafts, dropAttachments, pasteAttachments } from '../../composer/AttachmentDrafts.tsx'
+import {
+  CancelDictationButton,
+  ComposerDictationStatus,
+  ComposerMicrophone,
+  ComposerVoiceToolbar,
+  useComposerDictation,
+} from '../../composer/ComposerDictation.tsx'
 import { PromptEditor, type PromptInput } from '../../composer/PromptEditor.tsx'
 import type { PromptCatalogue } from '../../composer/prompt-tokens.ts'
 import { errorMessage, newRequestId } from '../../core/api.ts'
 import { shellComputers } from '../../core/shell.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { mentionMarker } from '../../fileMentions.ts'
+import { useAttachments } from '../../hooks/useAttachments.ts'
 import { useMentionFileSearch } from '../../hooks/useMentionFileSearch.ts'
 import { useDelayedFlag } from '../../hooks/useSteady.ts'
+import { peekLocalAttachmentRefs } from '../../preview/mediaCache.ts'
 import type { ShellState } from '../../shell/useShellLayout.tsx'
 import { AgentAvatar } from '../AgentAvatar.tsx'
 import { RoomRemoteBadge } from './RoomRichCards.tsx'
@@ -75,6 +87,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   workspaceNameById,
   computers,
   fileSearchHarnessId,
+  defaultResponder,
   defaultResponderName,
   canWrite,
   backdropClear = false,
@@ -94,6 +107,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   workspaceNameById: ReadonlyMap<string, string>
   computers: readonly ComputerSummary[] | undefined
   fileSearchHarnessId: string
+  defaultResponder: CustomAgentSummary | undefined
   defaultResponderName: string | undefined
   canWrite: boolean
   backdropClear?: boolean
@@ -125,6 +139,40 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   useEffect(() => {
     draftRef.current = draft
   }, [draft])
+
+  const attachmentTarget = useMemo(() => {
+    const defaultLocal =
+      defaultResponder && !defaultResponder.workComputer ? detail.members.find(m => m.agentId === defaultResponder.id) : undefined
+    const chosenMember =
+      defaultLocal
+      ?? detail.members.find(m => {
+        const info = allRoomAgents.find(a => a.id === m.agentId)
+        return Boolean(info && !info.workComputer)
+      })
+    const info = chosenMember ? allRoomAgents.find(a => a.id === chosenMember.agentId) : undefined
+    const harnessId = chosenMember?.harnessOverride ?? info?.harnessId ?? fileSearchHarnessId
+    const model = chosenMember?.modelOverride ?? info?.model
+    return {
+      selection: { harnessId, ...(model ? { model } : {}) } as AttachmentSelection,
+      sessionId: chosenMember?.sessionId,
+      hasLocalMember: Boolean(chosenMember),
+    }
+  }, [defaultResponder, detail.members, allRoomAgents, fileSearchHarnessId])
+
+  const attachments = useAttachments({
+    enabled: canWrite && attachmentTarget.hasLocalMember,
+    selection: attachmentTarget.selection,
+    ...(attachmentTarget.sessionId ? { sessionId: attachmentTarget.sessionId } : {}),
+    trayKey: `room:${roomId}`,
+    locked: sending,
+    connectionReported: shell.connection === 'offline' || shell.connection === 'reconnecting',
+  })
+
+  const dictationScope = `room:${roomId}`
+  const showDictation = canWrite
+  const dictation = useComposerDictation(inputRef, dictationScope, showDictation && !sending && !attachments.preparing)
+  const dictating = dictation.phase !== undefined
+  const dictationPreview = dictation.preview(draft)
 
   const applyDraftEdit = useCallback((nextText: string, nextCaret: number) => {
     setDraft(nextText)
@@ -309,11 +357,35 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     setMentionIdx(0)
   }
 
+  const hasContent = Boolean(draft.trim() || attachments.items.length > 0)
+  const sendable = canWrite && !sending && !dictating && !attachments.preparing && hasContent
+
   const submitMessage = async (event?: FormEvent) => {
     event?.preventDefault()
-    if (!canWrite || sendingRef.current) return
+    if (!canWrite || sendingRef.current || dictating) return
     const clean = draft.trim()
-    if (!clean) return
+    if (!clean && attachments.items.length === 0) return
+
+    let attachmentIds: string[] = []
+    if (attachments.items.length > 0) {
+      const immediate = attachments.readyIds()
+      const resolved = immediate === 'wait' ? await attachments.wait() : immediate
+      if (!resolved) return
+      attachmentIds = resolved
+    }
+
+    const optimisticAttachments: AttachmentRef[] = attachmentIds.length
+      ? (() => {
+          const cached = peekLocalAttachmentRefs(attachmentIds)
+          if (cached.length === attachmentIds.length) return cached
+          const byId = new Map(attachments.items.flatMap(item => (item.ref ? [[item.ref.id, item.ref] as const] : [])))
+          return attachmentIds.flatMap(id => {
+            const ref = byId.get(id)
+            return ref ? [ref] : []
+          })
+        })()
+      : []
+
     const requestId = newRequestId()
     const savedSessionRefs = sessionRefs
     const refs = savedSessionRefs.map(r => r.id)
@@ -334,6 +406,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       text: clean,
       ...(refs.length ? { sessionRefs: refs } : {}),
       ...(activeFiles.length ? { fileRefs: activeFiles } : {}),
+      ...(optimisticAttachments.length ? { attachments: optimisticAttachments } : {}),
       ...(replyToId ? { replyToId } : {}),
       status: 'sending',
       requestId,
@@ -344,8 +417,10 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         text: clean,
         ...(refs.length ? { sessionRefs: refs } : {}),
         ...(activeFiles.length ? { fileRefs: activeFiles } : {}),
+        ...(attachmentIds.length ? { attachmentIds } : {}),
         ...(replyToId ? { replyToId } : {}),
       })
+      if (attachmentIds.length) attachments.clear()
       onDetailUpdated(result.room)
       onOptimisticMessage(null)
       if (result.remoteDispatches?.length && computersBridge?.dispatchRoomTurns) {
@@ -509,6 +584,17 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
 
         <form
           className={`composer agent-room-composer${activeSpeakers.length > 0 ? ' is-running' : ''}`}
+          onDragOver={event => {
+            if ([...event.dataTransfer.types].includes('Files')) event.preventDefault()
+          }}
+          onDrop={event => dropAttachments(event, attachments)}
+          onKeyDownCapture={event => {
+            if (event.key !== 'Escape' || event.nativeEvent.isComposing || !dictation.cancel()) return
+            if (event.target instanceof HTMLElement && event.target.classList.contains('composer-dictation-cancel'))
+              dictation.button.current?.focus({ preventScroll: true })
+            event.preventDefault()
+            event.stopPropagation()
+          }}
           onSubmit={e => void submitMessage(e)}>
           {replyBanner && (
             <div className="agent-room-reply-bar" data-hue={replyBanner.hue}>
@@ -535,7 +621,28 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
             </div>
           )}
 
-          <div className="composer-input agent-room-input-wrap">
+          {canWrite && (
+            <AttachmentDrafts
+              controller={attachments}
+              locked={sending}
+              onRestore={text => {
+                const input = inputRef.current
+                if (!input?.insertText(text)) return false
+                requestAnimationFrame(() => {
+                  if (inputRef.current === input && !input.disabled) input.focus({ preventScroll: true })
+                })
+                return true
+              }}
+              onAppendNotes={notesText => {
+                const current = inputRef.current?.value ?? draftRef.current
+                const prefix = current.trim().length > 0 ? (current.endsWith('\n') ? '\n' : '\n\n') : ''
+                const next = `${current}${prefix}${notesText}`
+                applyDraftEdit(next, next.length)
+              }}
+            />
+          )}
+
+          <div className="composer-input agent-room-input-wrap" data-dictating={dictating ? '' : undefined}>
             <PromptEditor
               inputRef={inputRef}
               value={draft}
@@ -543,19 +650,28 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
               onCaret={handleCaretChange}
               catalogue={composerCatalogue}
               refs={fileRefs}
+              dictationPreview={dictationPreview}
               attributes={{
                 label: placeholderText,
                 autocomplete: showSuggestPopover && mentionCount > 0 ? 'list' : undefined,
               }}
               placeholder={placeholderText}
-              disabled={!canWrite}
+              disabled={!canWrite || sending || attachments.preparing}
               onKeyDown={onComposerKeyDown}
+              onPaste={event => {
+                if (!attachments.canAdd || !event.clipboardData) return false
+                pasteAttachments(event, attachments)
+                return event.defaultPrevented
+              }}
             />
           </div>
 
-          <div className="composer-toolbar">
+          {showDictation && <ComposerDictationStatus dictation={dictation} />}
+
+          <div className="composer-toolbar" data-dictating={dictating ? '' : undefined}>
             <div className="composer-leading">
-              <div className="composer-controls">
+              <div className="composer-controls" inert={dictating || undefined}>
+                <AttachmentButton controller={attachments} disabled={!canWrite || sending} />
                 <IconButton
                   size="sm"
                   round
@@ -565,7 +681,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                   aria-pressed={mentionTrigger?.kind === 'agent'}
                   label={ROOM_COPY.mentionPick}
                   tooltip={ROOM_COPY.mentionPick}
-                  disabled={!canWrite}
+                  disabled={!canWrite || sending}
                   onClick={triggerAtButton}
                 />
                 <IconButton
@@ -577,37 +693,53 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                   aria-pressed={mentionTrigger?.kind === 'session'}
                   label={ROOM_COPY.sessionPick}
                   tooltip={ROOM_COPY.sessionPick}
-                  disabled={!canWrite}
+                  disabled={!canWrite || sending}
                   onClick={triggerHashButton}
                 />
               </div>
+              <ComposerVoiceToolbar dictation={dictation} />
             </div>
 
             <div className="composer-end">
-              {activeSpeakers.length > 0 && (
+              {!dictating && activeSpeakers.length > 0 && (
                 <Button size="xs" variant="ghost" icon={Square} disabled={!canWrite} onClick={onStopAll}>
                   {activeSpeakers.length > 1 ? ROOM_COPY.stopAll : ROOM_COPY.stop}
                 </Button>
               )}
-              <Tooltip side="bottom" content={activeSpeakers.length > 0 ? ROOM_COPY.interruptSend : ROOM_COPY.send}>
-                <button
-                  type="submit"
-                  className="send-button"
-                  aria-label={activeSpeakers.length > 0 ? ROOM_COPY.interruptSend : ROOM_COPY.send}
-                  aria-disabled={!canWrite || sending || !draft.trim() || undefined}
-                  aria-busy={sending || undefined}
-                  onClick={event => {
-                    if (!canWrite || sending || !draft.trim()) event.preventDefault()
-                  }}>
-                  <Swap value={showSpinner ? 'sending' : 'idle'}>
-                    {showSpinner ? (
+              {dictating && <CancelDictationButton dictation={dictation} />}
+              {showDictation && (
+                <ComposerMicrophone key={dictationScope} dictation={dictation} disabled={sending || attachments.preparing} />
+              )}
+              {!dictating && (
+                <div className="composer-slot">
+                  {attachments.preparing ? (
+                    <Button size="sm" onClick={attachments.cancel}>
                       <Spinner size={14} />
-                    ) : (
-                      <SendGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-                    )}
-                  </Swap>
-                </button>
-              </Tooltip>
+                      {ROOM_COPY.cancel}
+                    </Button>
+                  ) : (
+                    <Tooltip side="bottom" content={activeSpeakers.length > 0 ? ROOM_COPY.interruptSend : ROOM_COPY.send}>
+                      <button
+                        type="submit"
+                        className="send-button"
+                        aria-label={activeSpeakers.length > 0 ? ROOM_COPY.interruptSend : ROOM_COPY.send}
+                        aria-disabled={!sendable || undefined}
+                        aria-busy={sending || undefined}
+                        onClick={event => {
+                          if (!sendable) event.preventDefault()
+                        }}>
+                        <Swap value={showSpinner ? 'sending' : 'idle'}>
+                          {showSpinner ? (
+                            <Spinner size={14} />
+                          ) : (
+                            <SendGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+                          )}
+                        </Swap>
+                      </button>
+                    </Tooltip>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </form>

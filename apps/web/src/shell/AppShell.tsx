@@ -462,7 +462,8 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   // Both surfaces can stay mounted. Never redirect a drop if its editor changed during the drag.
   const conversationDrop = useRef<AttachmentReceiver | null>(null)
   const homeDrop = useRef<AttachmentReceiver | null>(null)
-  const dropTarget = start ? homeDrop : conversationDrop
+  const agentsDrop = useRef<AttachmentReceiver | null>(null)
+  const dropTarget = agentsActive ? agentsDrop : start ? homeDrop : conversationDrop
   // null means the drag entered a locked editor. It stays blocked even if saving finishes before drop.
   const [fileDrag, setFileDrag] = useState<{ key: string; queued: boolean } | null>()
   const receiver = () => {
@@ -959,7 +960,11 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                 </div>
               )}
               {hasConnectionStrip && <WorkbenchConnection shell={shell} inert={drawer.open || !!settings} />}
-              {keepAgents && <AgentsPage shell={shell} active={agentsActive} />}
+              {keepAgents && (
+                <AttachmentDropTarget.Provider value={agentsDrop}>
+                  <AgentsPage shell={shell} active={agentsActive} />
+                </AttachmentDropTarget.Provider>
+              )}
               {route.entry === 'apps' && <AppsPage shell={shell} />}
               {shell.showCreatorDraft && <SessionDraftEntry shell={shell} creator />}
               {settings && (

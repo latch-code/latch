@@ -212,11 +212,15 @@ extension PhoneModel {
         return detail
     }
 
+    /** Attachment draft tray key isolated per Agent Chat Room (starts with NUL so it never collides with session IDs). */
+    static func roomTray(_ roomId: String) -> String { "\u{0}room:\(roomId)" }
+
     func postAgentRoomMessage(
         roomId: String,
         text: String,
         replyToId: String? = nil,
-        sessionRefs: [String] = []
+        sessionRefs: [String] = [],
+        attachmentIds: [String] = []
     ) async throws -> PhoneRoomDetail {
         guard let workspace, connected, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
         var fields: [String: NativeJSON] = [
@@ -228,6 +232,9 @@ extension PhoneModel {
         }
         if !sessionRefs.isEmpty {
             fields["sessionRefs"] = .array(sessionRefs.map(NativeJSON.string))
+        }
+        if !attachmentIds.isEmpty {
+            fields["attachmentIds"] = .array(attachmentIds.map(NativeJSON.string))
         }
         let raw = try await workspace.agentRoomAction(
             method: .post,
