@@ -256,11 +256,11 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const [agentsKeepAlive, setAgentsKeepAlive] = useState(agentsActive)
   useEffect(() => {
     if (agentsActive) setAgentsKeepAlive(true)
-    else if (phone || shell.marketplace || shell.space === 'agents') setAgentsKeepAlive(false)
-  }, [agentsActive, phone, shell.marketplace, shell.space])
+    else if (phone || shell.marketplace || settings || shell.space === 'agents') setAgentsKeepAlive(false)
+  }, [agentsActive, phone, shell.marketplace, settings, shell.space])
   // Keep desktop AgentsPage mounted when stepping from an AgentsPage view (overview/room/schedules) to Code for
-  // instant return, while unmounting cleanly on Agent chats, phones, or Marketplace without remounting on Code clicks.
-  const keepAgents = agentsActive || (!phone && agentsKeepAlive && shell.space === 'code' && !shell.marketplace)
+  // instant return, while unmounting cleanly on Agent chats, phones, Settings, or Marketplace without remounting on Code clicks.
+  const keepAgents = agentsActive || (!phone && agentsKeepAlive && shell.space === 'code' && !shell.marketplace && !settings)
   const canEmbedStage =
     !shell.embeddedStage && sidebarColumn && !sidebarCollapsed && route.entry === 'sessions' && !board && !shell.marketplace && !settings
   const [stageInsets, setStageInsets] = useState<StageInsets | null>(null)

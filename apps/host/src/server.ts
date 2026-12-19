@@ -16348,9 +16348,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // Equal revisions are valid for different events in the same batch.
       if (event.revision < stream.lastSentRevision) return
       // Disconnect lagging readers; native readers accept windowed frames up to ~400 KiB.
-      // Allow a bounded 2 s / 2 MiB drain window so clients reading through chunked proxy/fetch buffers are not cut mid-burst.
+      // Allow a bounded 2 s / 4 MiB drain window so clients draining a >2 MiB full-history frame are not cut mid-burst.
       const writableLimit = stream.nativeOpening ? 524_288 : 262_144
-      const maxDrainingBytes = 2 * 1024 * 1024
+      const maxDrainingBytes = 4 * 1024 * 1024
       const drainGraceMs = 2_000
       if (res.writableLength <= writableLimit) {
         delete stream.drainingSince
@@ -16434,7 +16434,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     function write(res: ServerResponse, stream: EventStream, kind: FrameKind, frame: string, sessionId?: string): boolean {
       const writableLimit = stream.nativeOpening ? 524_288 : 262_144
-      const maxDrainingBytes = 2 * 1024 * 1024
+      const maxDrainingBytes = 4 * 1024 * 1024
       const drainGraceMs = 2_000
       const bytes = Buffer.byteLength(frame)
       if (res.writableLength <= writableLimit) {

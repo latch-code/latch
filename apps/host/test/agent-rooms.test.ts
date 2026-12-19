@@ -1139,7 +1139,9 @@ describe('Host Agent Chat Rooms integration', () => {
       const failedSnap = await waitFor(async () => {
         const snap = await owner.json<AppSnapshot>('snapshot')
         const rm = snap.agentRooms?.find(r => r.id === roomId)
-        return rm?.attention?.kind === 'failed' ? rm : undefined
+        if (rm?.attention?.kind !== 'failed' || rm.activeSpeakers?.length) return undefined
+        const detail = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return detail.messages.some(m => m.status === 'failed') ? rm : undefined
       })
       expect(failedSnap.attention?.kind).toBe('failed')
       expect(failedSnap.attention?.messageId).toBeDefined()
