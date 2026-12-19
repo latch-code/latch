@@ -74,8 +74,7 @@ jobs:
       - name: Host tests
         env:
           SHARD: ${{ matrix.shard }}
-        # Exclude manual *.live.test.ts suites (require real external CLIs/models and always skip in CI).
-        run: pnpm test --project @latch-code/host --exclude '**/*.live.test.ts' --shard="${SHARD}/3"
+        run: pnpm test --project @latch-code/host --shard="${SHARD}/3"
 
   unit-packages:
     name: unit-packages
@@ -94,7 +93,7 @@ jobs:
       - name: Build the pages
         run: pnpm build:web
       - name: Core, harness, relay, and desktop tests
-        # Negation guarantees any newly added Linux project runs automatically; skip macOS/Android-only and manual live suites.
+        # Negation guarantees any newly added Linux project runs automatically; skip macOS/Android-only projects.
         run: >-
           pnpm test
           --project '!@latch-code/host'
@@ -105,7 +104,6 @@ jobs:
           --project '!@latch-code/ui-touch'
           --project '!@latch-code/app-sdk'
           --project '!@latch-code/site'
-          --exclude '**/*.live.test.ts'
 
   unit-web-ui:
     name: unit-web-ui
@@ -125,7 +123,6 @@ jobs:
           # The design system's tests run in a browser: Google Chrome from the runner image, instead of downloading
           # Playwright's Chromium.
           LATCH_BROWSER_PATH: /usr/bin/google-chrome
-        # Exclude the manual v9 performance harness (opt-in via VITE_LATCH_UI_PERF=1, always skips in CI).
         run: >-
           pnpm test
           --project @latch-code/web
@@ -133,7 +130,6 @@ jobs:
           --project @latch-code/ui-touch
           --project @latch-code/app-sdk
           --project @latch-code/site
-          --exclude packages/ui/test/v9-performance.test.tsx
 
   build:
     name: build

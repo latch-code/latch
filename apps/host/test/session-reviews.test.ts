@@ -4,7 +4,7 @@ import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, SessionReview, SessionReviewList, TaskDetail, WorkspaceInfo } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, startFakeModels, type FakeModels } from '@latch-code/testkit'
 import { SessionReviews, buildReviewApplyPrompt, parseReviewReply } from '../src/session-reviews.ts'
@@ -704,7 +704,21 @@ describe('Host cross-agent session reviews integration', () => {
     const { sessionId } = (await startRes.json()) as { sessionId: string }
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status, SLOW).toBe('idle')
 
-    // Case A: Start review on `slow-rev` (doesn't await yet) and press Stop WHILE `status === 'starting'`!
+    // Case A: Hold `createTask` for `slow-rev` on a deterministic gate so the review stays `starting` until Stop lands.
+    let releaseSlowCreate!: () => void
+    const slowCreateGate = new Promise<void>(resolve => {
+      releaseSlowCreate = resolve
+    })
+    const origCreateTask = host.host.bridge.createTask.bind(host.host.bridge)
+    let interceptedSlow = false
+    const createTaskSpy = vi.spyOn(host.host.bridge, 'createTask').mockImplementation(async input => {
+      if (input.harnessId === 'slow-rev' && !interceptedSlow) {
+        interceptedSlow = true
+        await slowCreateGate
+      }
+      return origCreateTask(input)
+    })
+
     const inflightStartPromise = owner.request(`tasks/${sessionId}/reviews`, {
       method: 'POST',
       body: {
@@ -714,24 +728,29 @@ describe('Host cross-agent session reviews integration', () => {
     })
 
     let startingReviewId = ''
-    await expect
-      .poll(
-        async () => {
-          const list = await owner.json<SessionReviewList>(`tasks/${sessionId}/reviews`)
-          const first = list.reviews[0]
-          if (first?.status === 'starting') startingReviewId = first.id
-          return first?.status
-        },
-        { ...SLOW, interval: 15 },
-      )
-      .toBe('starting')
+    try {
+      await expect
+        .poll(
+          async () => {
+            const list = await owner.json<SessionReviewList>(`tasks/${sessionId}/reviews`)
+            const first = list.reviews[0]
+            if (first?.status === 'starting') startingReviewId = first.id
+            return first?.status
+          },
+          { ...SLOW, interval: 15 },
+        )
+        .toBe('starting')
 
-    const stopDuringStartRes = await owner.request(`tasks/${sessionId}/reviews/${startingReviewId}/stop`, {
-      method: 'POST',
-      body: { requestId: randomUUID() },
-    })
-    expect(stopDuringStartRes.status).toBe(200)
-    expect(((await stopDuringStartRes.json()) as { review: SessionReview }).review.status).toBe('cancelled')
+      const stopDuringStartRes = await owner.request(`tasks/${sessionId}/reviews/${startingReviewId}/stop`, {
+        method: 'POST',
+        body: { requestId: randomUUID() },
+      })
+      expect(stopDuringStartRes.status).toBe(200)
+      expect(((await stopDuringStartRes.json()) as { review: SessionReview }).review.status).toBe('cancelled')
+    } finally {
+      releaseSlowCreate()
+      createTaskSpy.mockRestore()
+    }
 
     const settledStartRes = await inflightStartPromise
     expect(settledStartRes.status).toBe(201)
