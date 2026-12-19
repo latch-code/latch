@@ -416,7 +416,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
   return (
     <div className={compact ? 'agents-home agents-home-compact' : 'workbench-home agents-home'}>
       <div className="agents-home-content">
-        {!compact && <ConnectionBanners shell={shell} />}
+        {!compact && shell.route.entry === 'agents' && <ConnectionBanners shell={shell} />}
         {attentionTotal > 0 && (
           <section className="work-overview work-overview-group agents-home-waiting" data-group="attention" aria-label={COPY.needsYou}>
             <header className="work-overview-group-heading">

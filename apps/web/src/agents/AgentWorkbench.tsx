@@ -469,7 +469,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
           {!locked && !missing && <TopicFrame shell={shell} owner={owner} current={null} viewMode="home" />}
         </header>
         <div className="agent-wb-scroll">
-          {!phone && <ConnectionBanners shell={shell} />}
+          {!phone && shell.route.entry === 'agents' && <ConnectionBanners shell={shell} />}
           <div className="agent-wb-content">
             {locked ? (
               <LockedAgents />
