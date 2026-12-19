@@ -1037,7 +1037,8 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       await page.locator('.agents-page').waitFor()
       await shell.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById('space-code')?.click())
       await expect.poll(() => place('Code').getAttribute('aria-checked')).toBe('true')
-      await page.locator('.agents-page').waitFor({ state: 'detached' })
+      // Desktop keeps AgentsPage mounted (hidden + inert) for instant space return without remount flicker.
+      await page.locator('.agents-page').waitFor({ state: 'hidden' })
       // The foot's row says so with a small glyph after its icons, the reason behind its hover; the footer keeps no
       // line or button of its own for it.
       const awake = page.locator('.sidebar-foot .sidebar-awake[role="img"][aria-label="保持唤醒中"]')
