@@ -527,26 +527,28 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                   </div>
                 </section>
 
-                <SegmentedControl<'overview' | 'code' | 'collaboration'>
-                  className="agent-wb-views"
-                  label={COPY.workViews}
-                  size="md"
-                  value={view}
-                  options={[
-                    {
-                      value: 'overview',
-                      label: AGENT_SPACE_COPY.overview,
-                      badge: data.needsYouCount > 0 ? <Count value={data.needsYouCount} tone="warn" /> : undefined,
-                    },
-                    {
-                      value: 'code',
-                      label: AGENT_SPACE_COPY.codeSessions,
-                      badge: work.code.length ? <Count value={work.code.length} /> : undefined,
-                    },
-                    { value: 'collaboration', label: AGENT_SPACE_COPY.collaboration },
-                  ]}
-                  onValueChange={next => shell.openMyAgent({ id: owner, tab: 'home', ...(next === 'overview' ? {} : { work: next }) })}
-                />
+                {phone && (
+                  <SegmentedControl<'overview' | 'code' | 'collaboration'>
+                    className="agent-wb-views"
+                    label={COPY.workViews}
+                    size="md"
+                    value={view}
+                    options={[
+                      {
+                        value: 'overview',
+                        label: AGENT_SPACE_COPY.overview,
+                        badge: data.needsYouCount > 0 ? <Count value={data.needsYouCount} tone="warn" /> : undefined,
+                      },
+                      {
+                        value: 'code',
+                        label: AGENT_SPACE_COPY.codeSessions,
+                        badge: work.code.length ? <Count value={work.code.length} /> : undefined,
+                      },
+                      { value: 'collaboration', label: AGENT_SPACE_COPY.collaboration },
+                    ]}
+                    onValueChange={next => shell.openMyAgent({ id: owner, tab: 'home', ...(next === 'overview' ? {} : { work: next }) })}
+                  />
+                )}
                 {view === 'code' && (
                   <AgentSessions
                     shell={shell}

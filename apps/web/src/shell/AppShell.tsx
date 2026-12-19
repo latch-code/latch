@@ -607,6 +607,12 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   ref={navigation}
                   id="session-navigation"
                   className={`sidebar ${drawer.open ? 'is-open' : ''}`}
+                  aria-hidden={
+                    (route.entry !== 'sessions' && (drawerMode || route.entry !== 'agents') && !shell.marketplace)
+                    || board
+                    || (drawerMode && !drawer.open)
+                    || undefined
+                  }
                   inert={
                     (route.entry !== 'sessions' && (drawerMode || route.entry !== 'agents') && !shell.marketplace) || board || undefined
                   }

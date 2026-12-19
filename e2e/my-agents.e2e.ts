@@ -764,33 +764,26 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     }
     const chatTop = await rosterTop()
 
-    // Only the open destination is current when moving between chat and the Agent's home.
-    const shortcuts = agentsNav(page).getByRole('group', { name: '晨报', exact: true })
+    // Clicking an Agent row in the sidebar must NEVER expand jarring sub-links underneath it; instead, the Agent's own
+    // top bar offers a single calm segmented switcher (`对话 | 主页 | 代码会话 | 协作`), keeping the roster rock-steady.
+    expect(await agentsNav(page).locator('.agent-work-links').count()).toBe(0)
+    const switcher = () => page.getByRole('radiogroup', { name: '视图切换' }).filter({ visible: true }).first()
     for (const name of ['代码会话', '协作']) {
-      const link = shortcuts.getByRole('button', { name, exact: true })
-      await reachable(link)
-      await link.press('Enter')
-      await expect.poll(() => link.getAttribute('aria-current')).toBe('page')
+      const tab = switcher().getByRole('radio', { name, exact: true })
+      await reachable(tab)
+      await tab.click()
+      await expect.poll(() => tab.getAttribute('aria-checked')).toBe('true')
       expect(Math.abs((await rosterTop()) - chatTop)).toBeLessThan(1)
-      expect(await agentsNav(page).locator('[aria-current="page"]').count()).toBe(1)
-      expect(await current.count()).toBe(0)
+      expect(await current.count()).toBe(1)
+      expect(await agentsNav(page).locator('.agent-work-links').count()).toBe(0)
     }
-    await page.mouse.move(0, 0)
-    const active = shortcuts.getByRole('button', { name: '协作', exact: true })
-    expect(await active.evaluate(node => node.matches(':focus-visible') && getComputedStyle(node).outlineStyle !== 'none')).toBe(true)
-    await agentsNav(page).screenshot({ path: `${OUT}/roster-shortcuts-keyboard.png`, animations: 'disabled' })
-    await shortcuts.getByRole('button', { name: '代码会话', exact: true }).click()
-    await active.click()
-    await page.mouse.move(0, 0)
-    await expect.poll(() => active.getAttribute('aria-current')).toBe('page')
-    expect(await active.evaluate(node => node.matches(':focus-visible'))).toBe(false)
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme })
       await settleShell(page)
-      await agentsNav(page).screenshot({ path: `${OUT}/roster-shortcuts-${colorScheme}.png`, animations: 'disabled' })
       await agentsNav(page)
         .locator('.space-group')
         .screenshot({ path: `${OUT}/agent-selection-${colorScheme}.png`, animations: 'disabled' })
+      await page.screenshot({ path: `${OUT}/agent-header-views-${colorScheme}.png`, animations: 'disabled' })
     }
     await page.emulateMedia({ colorScheme: 'light' })
     await agentRow(page, agent.id).click()
@@ -806,20 +799,20 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await expect.poll(() => page.locator('.app-shell').getAttribute('data-entry')).toBe('sessions')
     await expect.poll(() => current.count()).toBe(1)
     expect(await promptValue(draft)).toBe('写到一半的话')
-    // The tablet's Agent pane is narrower than the desktop minimum. Keep the longer English targets on one line.
-    await shortcuts.getByRole('button', { name: '协作', exact: true }).click()
+    // On tablet width in English, the header view switcher keeps all 4 targets on one clean line with zero overflow.
+    await switcher().getByRole('radio', { name: '协作', exact: true }).click()
     await page.setViewportSize({ width: 820, height: 1024 })
     await page.evaluate(() => {
       Object.defineProperty(navigator, 'languages', { configurable: true, get: () => ['en-US'] })
       window.dispatchEvent(new Event('languagechange'))
     })
-    const links = page.locator('.agents-page .agent-work-links').filter({ visible: true })
-    const chats = links.getByRole('button', { name: 'Code chats', exact: true })
-    const collaboration = links.getByRole('button', { name: 'Collaboration', exact: true })
+    const enSwitcher = page.getByRole('radiogroup', { name: 'Switch view' }).filter({ visible: true }).first()
+    const chats = enSwitcher.getByRole('radio', { name: 'Code chats', exact: true })
+    const collaboration = enSwitcher.getByRole('radio', { name: 'Collaboration', exact: true })
     await reachable(chats)
     await reachable(collaboration)
     expect((await chats.boundingBox())!.y).toBe((await collaboration.boundingBox())!.y)
-    expect(await links.evaluate(item => item.scrollWidth <= item.clientWidth)).toBe(true)
+    expect(await enSwitcher.evaluate(item => item.scrollWidth <= item.clientWidth)).toBe(true)
     await context.close()
 
     // A phone: the roster is the root page; a topic is pushed over it and the way back returns to the roster.

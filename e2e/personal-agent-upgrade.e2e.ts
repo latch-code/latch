@@ -375,12 +375,11 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
           await draft.fill(before)
           await expect.poll(() => promptValue(draft)).toBe(before)
         }
-        if (name === 'phone') await page.locator('.topbar').getByRole('button', { name: '主页', exact: true }).click()
-        else {
-          await page.getByRole('radiogroup', { name: '视图切换', exact: true }).getByRole('radio', { name: '主页', exact: true }).click()
-        }
         const workbench = page.locator('[data-agent-workbench]')
-        const sessions = workbench.getByRole('radio', { name: /^代码会话/u })
+        const views = page.getByRole('radiogroup', { name: '视图切换', exact: true })
+        const sessions =
+          name === 'phone' ? workbench.getByRole('radio', { name: /^代码会话/u }) : views.getByRole('radio', { name: /^代码会话/u })
+        if (name === 'phone') await page.locator('.topbar').getByRole('button', { name: '主页', exact: true }).click()
         let reads = 0
         page.on('request', request => {
           if (new URL(request.url()).pathname.endsWith(`/handoffs/${firstDispatch.id}`)) reads++
@@ -497,8 +496,6 @@ it('renders delegated worktree Code tasks, Code-space jump, L3 interval schedule
           await expect.poll(() => promptValue(draft)).toBe(changed)
           await card.waitFor()
           if (name === 'phone') await page.locator('.topbar').getByRole('button', { name: '主页', exact: true }).click()
-          else
-            await page.getByRole('radiogroup', { name: '视图切换', exact: true }).getByRole('radio', { name: '主页', exact: true }).click()
           await sessions.click()
         } else {
           if (name === 'phone') {
@@ -641,9 +638,11 @@ it('keeps a first-message dispatch card in the Agent draft until sent and render
     await page.getByRole('list', { name: '我的 Agent', exact: true }).locator(`[data-agent-id="${agent.id}"]`).click()
     const draft = page.getByRole('textbox', { name: '给支付巡检发消息', exact: true })
     await draft.waitFor()
-    await page.getByRole('radiogroup', { name: '视图切换' }).getByRole('radio', { name: '主页', exact: true }).click()
+    await page
+      .getByRole('radiogroup', { name: '视图切换' })
+      .getByRole('radio', { name: /^代码会话/u })
+      .click()
     const workbench = page.locator('[data-agent-workbench]')
-    await workbench.getByRole('radio', { name: /^代码会话/u }).click()
     await workbench.getByRole('button', { name: '派发任务', exact: true }).click()
     const plan = page.getByRole('dialog', { name: '派发任务', exact: true })
     await plan.getByLabel('项目', { exact: true }).selectOption('default')
@@ -814,10 +813,16 @@ it('confirms a mixed plan once, checks dependencies and shows the same six resul
     expect(new Set((await dispatches()).map(item => item.targetSessionId)).size).toBe(4)
     for (const { page, viewport } of devices) {
       await page.locator('.workspace .question-card').filter({ visible: true }).waitFor({ state: 'hidden' })
-      if (viewport.name === 'phone') await page.locator('.topbar').getByRole('button', { name: '主页', exact: true }).click()
-      else await page.getByRole('radiogroup', { name: '视图切换', exact: true }).getByRole('radio', { name: '主页', exact: true }).click()
       const workbench = page.locator('[data-agent-workbench]')
-      await workbench.getByRole('radio', { name: /^协作/u }).click()
+      if (viewport.name === 'phone') {
+        await page.locator('.topbar').getByRole('button', { name: '主页', exact: true }).click()
+        await workbench.getByRole('radio', { name: /^协作/u }).click()
+      } else {
+        await page
+          .getByRole('radiogroup', { name: '视图切换', exact: true })
+          .getByRole('radio', { name: /^协作/u })
+          .click()
+      }
       const batch = workbench.locator('[data-agent-batch-id]')
       await batch.getByText('已完成 6 / 6', { exact: true }).waitFor()
       expect(await batch.locator('.agent-batch-item').count()).toBe(6)
@@ -1096,7 +1101,7 @@ it('opens a live Code request from the selected Agent and returns to its chat or
         await expect.poll(() => toggle.evaluate(node => node === document.activeElement)).toBe(true)
         expect(await toggle.getAttribute('aria-expanded')).toBe('false')
         await items.first().waitFor({ state: 'hidden' })
-        await roster.getByRole('button', { name: '协作', exact: true }).click()
+        await page.getByRole('radiogroup', { name: '视图切换', exact: true }).getByRole('radio', { name: '协作', exact: true }).click()
         await workbench.waitFor()
         expect(await toggle.getAttribute('aria-expanded')).toBe('false')
         await person.click()
@@ -1113,7 +1118,13 @@ it('opens a live Code request from the selected Agent and returns to its chat or
       await page.locator('[data-project-return]').click()
       await expect.poll(() => trigger.evaluate(node => node === document.activeElement)).toBe(true)
       if (desktop) await expect.poll(() => promptValue(draft)).toBe(reminder)
-      else expect(await workbench.getByRole('radio', { name: /^总览/u }).getAttribute('aria-checked')).toBe('true')
+      else
+        expect(
+          await page
+            .getByRole('radiogroup', { name: '视图切换', exact: true })
+            .getByRole('radio', { name: /^主页/u })
+            .getAttribute('aria-checked'),
+        ).toBe('true')
 
       await live.locator('.agent-live-all').click()
       const list = workbench.locator('.agent-wb-sessions')

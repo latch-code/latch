@@ -29,7 +29,7 @@ import { draftConfig, withLadderMode, type ComposerChoice } from '../composerCho
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { dispatchMark } from './dispatchLevels.ts'
 import { supportsDelegation } from './helpers.ts'
-import { agentNeedsYouCount } from './workbench.ts'
+import { agentNeedsYouCount, agentWork } from './workbench.ts'
 import { reachesHost, unreachableWords } from './connection.ts'
 import { wakeChip } from './wakes.ts'
 
@@ -188,6 +188,16 @@ export function TopicFrame({
     <PermissionNote words={topicPanel.view.label} detail={topicPanel.view.line} tone="neutral" panel={topicPanel} />
   ) : null
   const needsYou = canReadProfile ? agentNeedsYouCount(snapshot, owner, shell.stopping) : 0
+  const showWorkTabs = canReadProfile && !phone && !found?.workComputer
+  const codeCount = showWorkTabs ? agentWork(snapshot, owner).code.length : 0
+  const activeTab: 'chat' | 'overview' | 'code' | 'collaboration' =
+    viewMode === 'chat'
+      ? 'chat'
+      : shell.route.entry === 'agents' && shell.route.myAgent?.work === 'code'
+        ? 'code'
+        : shell.route.entry === 'agents' && shell.route.myAgent?.work === 'collaboration'
+          ? 'collaboration'
+          : 'overview'
   // A topic GitHub started says so beside its title, with the way out to what woke it.
   const woken = current !== null && detail?.summary.id === current ? wakeChip(detail.summary.wake) : undefined
   return (
@@ -214,7 +224,35 @@ export function TopicFrame({
       onProfile={canReadProfile ? () => shell.toggleProfile(owner) : undefined}
       actions={
         <>
-          {canReadProfile && !phone && (
+          {showWorkTabs && (
+            <SegmentedControl<'chat' | 'overview' | 'code' | 'collaboration'>
+              className="agent-view-switch"
+              label={COPY.viewSwitch}
+              size="sm"
+              value={activeTab}
+              options={[
+                { value: 'chat', label: COPY.chatTab },
+                {
+                  value: 'overview',
+                  label: COPY.homeTab,
+                  ...(needsYou > 0 && activeTab !== 'overview' ? { badge: <Count value={needsYou} tone="warn" /> } : {}),
+                },
+                {
+                  value: 'code',
+                  label: AGENT_SPACE_COPY.codeSessions,
+                  ...(codeCount > 0 ? { badge: <Count value={codeCount} /> } : {}),
+                },
+                { value: 'collaboration', label: AGENT_SPACE_COPY.collaboration },
+              ]}
+              onValueChange={next => {
+                if (next === activeTab) return
+                if (next === 'chat') shell.openMyAgent({ id: owner, tab: 'delegate' })
+                else if (next === 'overview') shell.openMyAgent({ id: owner, tab: 'home' })
+                else shell.openMyAgent({ id: owner, tab: 'home', work: next })
+              }}
+            />
+          )}
+          {canReadProfile && !phone && found?.workComputer && (
             <SegmentedControl<'chat' | 'home'>
               className="agent-view-switch"
               label={COPY.viewSwitch}

@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Laptop, Pin, PinOff, Users } from 'lucide-react'
 import {
   AGENT_ROOM_LIMITS,
@@ -260,8 +260,6 @@ function sameAgentAvatar(a: RosterRow['avatar'], b: RosterRow['avatar']): boolea
 interface UnifiedAgentRowProps {
   item: UnifiedChatItem
   selected: boolean
-  shortcuts: boolean
-  activeWork?: 'code' | 'collaboration' | undefined
   page: boolean
   frozen: boolean
   canPin: boolean
@@ -289,8 +287,6 @@ function sameAgentRowProps(prev: UnifiedAgentRowProps, next: UnifiedAgentRowProp
   const nr = next.item.row!
   return (
     prev.selected === next.selected
-    && prev.shortcuts === next.shortcuts
-    && prev.activeWork === next.activeWork
     && prev.page === next.page
     && prev.frozen === next.frozen
     && prev.canPin === next.canPin
@@ -329,8 +325,6 @@ function sameAgentRowProps(prev: UnifiedAgentRowProps, next: UnifiedAgentRowProp
 const UnifiedAgentRow = memo(function UnifiedAgentRow({
   item,
   selected,
-  shortcuts,
-  activeWork,
   page,
   frozen,
   canPin,
@@ -354,7 +348,6 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
 }: UnifiedAgentRowProps) {
   useLocale()
   const row = item.row!
-  const currentName = useId()
   const showTasks = Boolean(activeTasksNode)
 
   return (
@@ -367,14 +360,14 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
         data-gone={row.gone || row.confirming ? '' : undefined}
         data-unavailable={row.unavailable && row.state === 'idle' ? '' : undefined}
         data-state={page && !frozen ? row.state : undefined}
-        aria-current={selected && !activeWork ? 'page' : undefined}
+        aria-current={selected ? 'page' : undefined}
         onClick={() => onOpenAgent(row, continuing)}>
         <span className="unified-im-avatar-wrap">
           <AgentAvatar avatar={row.avatar} size={36} state={faceState(row, frozen)} />
         </span>
         <span className="unified-im-body">
           <span className="unified-im-top">
-            <span className="space-agent-name unified-im-title" id={shortcuts ? currentName : undefined}>
+            <span className="space-agent-name unified-im-title">
               <VisibleText text={row.name} />
             </span>
             {row.workComputer && <span className="agent-work-computer-label">{AGENT_SPACE_COPY.workComputer}</span>}
@@ -435,6 +428,22 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
                   leading: <Icon icon={OverviewGlyph} size={14} />,
                   onSelect: () => onOpenHome(row.id),
                 },
+                ...(!row.workComputer
+                  ? [
+                      {
+                        id: 'code',
+                        label: AGENT_SPACE_COPY.codeSessions,
+                        leading: <Icon icon={CodeGlyph} size={14} />,
+                        onSelect: () => onOpenWork(row.id, 'code'),
+                      },
+                      {
+                        id: 'collaboration',
+                        label: AGENT_SPACE_COPY.collaboration,
+                        leading: <Icon icon={Users} size={14} />,
+                        onSelect: () => onOpenWork(row.id, 'collaboration'),
+                      },
+                    ]
+                  : []),
                 {
                   id: 'settings',
                   label: COPY.settings,
@@ -466,20 +475,6 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
             />
           )}
         />
-      )}
-      {shortcuts && (
-        <div className="agent-work-links" role="group" aria-labelledby={currentName}>
-          {(['code', 'collaboration'] as const).map(work => (
-            <button
-              type="button"
-              key={work}
-              aria-current={activeWork === work ? 'page' : undefined}
-              onClick={() => onOpenWork(row.id, work)}>
-              <Icon icon={work === 'code' ? CodeGlyph : Users} size={14} />
-              {work === 'code' ? AGENT_SPACE_COPY.codeSessions : AGENT_SPACE_COPY.collaboration}
-            </button>
-          ))}
-        </div>
       )}
       {activeTasksNode}
     </li>
@@ -892,8 +887,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                   if (item.kind === 'agent') {
                     const row = item.row!
                     const selected = activeAgentId === item.id
-                    const shortcuts = selected && !row.gone && !row.confirming && !row.workComputer && !shell.phone && !page
-                    const activeWork = shortcuts && route.entry === 'agents' ? route.myAgent?.work : undefined
+                    const showLiveTasks = selected && !row.gone && !row.confirming && !row.workComputer && !shell.phone && !page
                     const continuing = resume && topicOwner(resume) === item.id ? resume : undefined
                     const active = agentActiveCode(snapshot, row.id)
                     const chat = personalChat(snapshot, row.id)
@@ -907,8 +901,6 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                         key={item.key}
                         item={item}
                         selected={selected}
-                        shortcuts={shortcuts}
-                        activeWork={activeWork}
                         page={page}
                         frozen={frozen}
                         canPin={canWrite && !row.gone && !row.confirming && item.revision !== undefined}
@@ -925,7 +917,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                           page && !frozen && row.state === 'waiting' ? <RowAction shell={shell} row={row} frozen={frozen} /> : undefined
                         }
                         activeTasksNode={
-                          shortcuts && active.length > 0 ? (
+                          showLiveTasks && active.length > 0 ? (
                             <AgentActiveTasks
                               key={storageKey}
                               shell={shell}

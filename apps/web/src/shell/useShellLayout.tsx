@@ -1671,11 +1671,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const frame = requestAnimationFrame(() => {
       const selector = `[data-project-session-link="${CSS.escape(target.sessionId)}"]`
       if (origin.kind === 'roster') {
-        const source = typeof origin.source === 'string' ? navigation.current : appShell.current?.querySelector('.agents-page')
+        const agentsPane = appShell.current?.querySelector('.agents-page')
+        const source = typeof origin.source === 'string' || (!drawerMode && !phone) ? navigation.current : agentsPane
         const name = source?.querySelector<HTMLElement>(`[data-agent-id="${CSS.escape(origin.owner)}"]`)
         const row = name?.closest('.agent-row')
         const sidebar = row?.closest('.space-list')
-        const pane = source?.querySelector('.agent-wb-scroll')
+        const pane = agentsPane?.querySelector('.agent-wb-scroll')
         if (pane) pane.scrollTop = origin.paneTop
         if (sidebar) sidebar.scrollTop = origin.scrollTop
         // The original task may have settled or moved out of the first three.
@@ -1695,7 +1696,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
             ? pane?.querySelector<HTMLElement>(`[data-delegated-handoff="${CSS.escape(origin.handoffId)}"]`)
             : pane
         const row = section?.querySelector<HTMLElement>(`[data-agent-session="${CSS.escape(target.sessionId)}"]`)
-        const focus = row ?? pane?.querySelector<HTMLElement>('[aria-checked="true"]')
+        const focus =
+          row
+          ?? pane?.querySelector<HTMLElement>('[aria-checked="true"]')
+          ?? appShell.current?.querySelector<HTMLElement>('.agent-view-switch [aria-checked="true"]')
         focus?.focus({ preventScroll: true })
         focus?.scrollIntoView({ block: 'nearest' })
       } else if (origin.kind === 'overview') {

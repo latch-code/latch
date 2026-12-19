@@ -358,10 +358,9 @@ it('keeps personal and Agent requests separate in the collaboration view and ret
     expect(original).toMatchObject({ initiator: 'agent', targetAgentId: target.id, reply: { text: reviewAnswer } })
 
     const workbench = page.locator('[data-agent-workbench]')
-    const collaboration = workbench.getByRole('radio', { name: /^协作/u })
+    const views = page.getByRole('radiogroup', { name: '视图切换', exact: true }).filter({ visible: true })
+    const collaboration = views.getByRole('radio', { name: /^协作/u })
     const showExchanges = async () => {
-      const views = page.getByRole('radiogroup', { name: '视图切换', exact: true }).filter({ visible: true })
-      await views.getByRole('radio', { name: /^主页/u }).click()
       await collaboration.click()
       await workbench.locator('[data-workbench-exchanges]').waitFor()
     }
@@ -413,7 +412,7 @@ it('keeps personal and Agent requests separate in the collaboration view and ret
     expect(await collaboration.getAttribute('aria-checked')).toBe('true')
     expect(await summary.getAttribute('aria-expanded')).toBe('true')
     expect(await records()).toHaveLength(2)
-    await workbench.getByRole('radio', { name: /^代码会话/u }).click()
+    await views.getByRole('radio', { name: /^代码会话/u }).click()
     await workbench.getByRole('button', { name: '前往设置' }).click()
     const grant = page.getByRole('switch', { name: '允许派出代码会话', exact: true }).filter({ visible: true })
     await expect.poll(() => grant.evaluate(node => node === document.activeElement)).toBe(true)

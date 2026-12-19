@@ -3027,8 +3027,17 @@ button.helper-card:focus-visible {
     padding-bottom: var(--sp-4);
   }
 }
+.agent-frame:not([data-phone]) {
+  flex-wrap: wrap;
+  row-gap: var(--sp-8);
+}
+.agent-frame:not([data-phone]) .agent-frame-who {
+  max-width: 100%;
+}
 .agent-frame:not([data-phone]) .agent-frame-actions {
   flex-shrink: 0;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 @media (max-width: 1023.98px) {
   .agent-topic-title {
@@ -3087,9 +3096,7 @@ button.helper-card:focus-visible {
     max-width: none;
   }
   .agent-frame:not([data-phone]) .agent-frame-actions {
-    flex: 0 0 auto;
-    flex-wrap: wrap;
-    max-width: 100%;
+    flex: 0 1 auto;
     margin-inline-start: 0;
   }
 }
@@ -3247,68 +3254,6 @@ button.helper-card:focus-visible {
 .agent-row[data-current] .space-agent {
   color: var(--ink);
   font-weight: 600;
-}
-.agent-work-links {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-evenly;
-  gap: var(--sp-6);
-  margin-bottom: var(--sp-4);
-}
-.agent-work-links button {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--sp-6);
-  min-height: var(--touch);
-  padding: 0 var(--sp-8);
-  border: 0;
-  border-radius: var(--r-6);
-  color: var(--muted);
-  background: transparent;
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color var(--m-micro) var(--e-micro),
-    color var(--m-micro) var(--e-micro);
-}
-.agent-work-links button[aria-current='page'] {
-  color: var(--ink);
-  font-weight: 600;
-}
-.agent-work-links button[aria-current='page']:not(:focus-visible)::after {
-  content: '';
-  position: absolute;
-  bottom: var(--sp-2);
-  width: var(--sp-16);
-  border-bottom: 2px solid currentColor;
-  border-radius: var(--r-full);
-}
-@container (width > 224px) {
-  .agent-work-links:not(:lang(en)) {
-    justify-content: flex-start;
-    margin-inline-start: var(--sp-28);
-  }
-}
-@container (max-width: 224px) {
-  .agent-work-links:lang(en) button {
-    padding-inline: var(--sp-4);
-  }
-  .agent-work-links:lang(en) .ui-icon {
-    display: none;
-  }
-}
-@media (hover: hover) {
-  .agent-work-links button:not([aria-current]):hover {
-    color: var(--ink);
-    background: var(--hover);
-  }
-}
-.agent-work-links button:active {
-  background: var(--press);
 }
 @media (pointer: coarse) {
   .agent-roster:not([data-page]) .agent-row:has(.agent-row-more) .space-agent {
@@ -4280,6 +4225,7 @@ button.helper-card:focus-visible {
 
 .agent-view-switch {
   flex-shrink: 0;
+  max-width: 100%;
 }
 .agent-view-toggle-phone {
   position: relative;

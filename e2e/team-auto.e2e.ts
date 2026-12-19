@@ -335,7 +335,10 @@ it('a personal first message borrows only selected instructions, and a follow-up
   await overview.click()
   await page.locator('[data-project-return]').click()
   await expect.poll(() => overview.evaluate(node => node === document.activeElement)).toBe(true)
-  const collaboration = page.locator('.agent-work-links').getByRole('button', { name: '协作', exact: true }).filter({ visible: true })
+  const collaboration = page
+    .getByRole('radiogroup', { name: '视图切换' })
+    .getByRole('radio', { name: '协作', exact: true })
+    .filter({ visible: true })
   await collaboration.click()
   const workbench = page.locator('[data-agent-workbench]')
   const pendingTeam = workbench.locator(`[data-agent-team="${pending.id}"]`)
