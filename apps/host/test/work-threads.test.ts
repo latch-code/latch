@@ -540,7 +540,7 @@ describe('a 待办’s thread', () => {
       await vi.waitFor(async () => expect((await proposals()).length).toBe(1))
       expect(await proposals()).toMatchObject([{ content: '我喜欢短回答', origin: 'user', external: false }])
       // Never a new session for it: still its one chat.
-      expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toEqual({ state: 'ready', sessionId: chat })
+      expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toMatchObject({ state: 'ready', sessionId: chat })
 
       // What the Agent proposes in that turn and after it says 「来自外部内容」.
       await posted(owner, made.id, { text: 'propose 用户喜欢短回答', target: { customAgentId: agent.id } })

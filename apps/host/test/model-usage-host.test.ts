@@ -1049,7 +1049,7 @@ describe('usage, prices and budgets in the Host', () => {
     expect(b.requests).toHaveLength(0)
     expect(await budgetOf(agent.id)).toMatchObject({ used: 15, state: 'over' })
     expect(await budgetOf(other.id)).toMatchObject({ used: 15 })
-    expect((await desktop.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toEqual({ state: 'ready', sessionId: one.sessionId })
+    expect((await desktop.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toMatchObject({ state: 'ready', sessionId: one.sessionId })
     await vi.waitFor(async () => {
       const lines = (await ledgerText(t))
         .trim()

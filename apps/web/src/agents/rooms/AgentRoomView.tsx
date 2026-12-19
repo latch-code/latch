@@ -52,6 +52,7 @@ import { backdropLevel } from '../../preferences.ts'
 import { WorkbenchDecision } from '../../shell/WorkbenchDecision.tsx'
 import type { ShellState } from '../../shell/useShellLayout.tsx'
 import { AgentAvatar } from '../AgentAvatar.tsx'
+import { RoomAvatarCollage } from '../RoomAvatarCollage.tsx'
 import { findAgent } from '../model.ts'
 import { AgentRoomComposer, type AgentRoomComposerHandle } from './AgentRoomComposer.tsx'
 import { AgentRoomDrawer } from './AgentRoomDrawer.tsx'
@@ -1218,51 +1219,90 @@ export function AgentRoomView({
   const drawerOpen = drawerSessionId !== undefined
   const backdrop = backdropLevel(shell.preferences, phone)
   const showBackdrop = backdrop !== 'off'
-  const inTitlebar = Boolean(active && !phone && !shell.drawerMode && shell.titleSlot)
+  const inTitlebar = Boolean(active && !phone && !shell.drawerMode && !shell.sidebarCollapsed && shell.titleSlot)
+
+  const headerAvatars = detail.members.slice(0, 4).map(member => findAgent(snapshot, member.agentId)?.avatar ?? 'unknown')
+  const headerAvatarSig = headerAvatars
+    .map(avatar => {
+      if (avatar === 'unknown') return 'u'
+      if (avatar.kind === 'matrix') return `m:${avatar.icon}:${avatar.tone ?? 'spark'}:${avatar.hue}`
+      if (avatar.kind === 'image') return `i:${avatar.image.slice(0, 8)}:${avatar.hue}`
+      return `f:${avatar.bracket}:${avatar.eyes}:${avatar.hue}`
+    })
+    .join('|')
+  const nameOf = (agentId: string) => findAgent(snapshot, agentId)?.name ?? allRoomAgents.find(a => a.id === agentId)?.name
+  const memberNames = detail.members.map(member => nameOf(member.agentId)).filter((name): name is string => Boolean(name))
+  const speakerSubtitle =
+    activeSpeakers.length === 1
+      ? ROOM_COPY.speaking(nameOf(activeSpeakers[0]!.agentId) ?? activeSpeakers[0]!.agentId)
+      : activeSpeakers.length > 1
+        ? ROOM_COPY.speakingMany(activeSpeakers.length)
+        : null
+  const roomSubtitleText = speakerSubtitle ?? ROOM_COPY.memberSummary(memberNames, detail.members.length)
 
   const headerContent = (
     <>
       <div className="agent-room-header-left">
         {phone && <IconButton label="返回" icon={ChevronLeftGlyph} onClick={onBack} />}
-        {editingTitle ? (
-          <input
-            type="text"
-            className="ui-input agent-room-title-input"
-            aria-label={ROOM_COPY.roomTitleField}
-            maxLength={AGENT_ROOM_LIMITS.titleChars}
-            value={titleDraft}
-            autoFocus
-            onFocus={e => e.currentTarget.select()}
-            onChange={e => setTitleDraft(e.target.value)}
-            onBlur={() => void saveTitle()}
-            onKeyDown={e => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return
-              if (e.key === 'Enter') void saveTitle()
-              if (e.key === 'Escape') setEditingTitle(false)
-            }}
-          />
-        ) : (
-          <h1 className="agent-room-title">
-            <button
-              type="button"
-              className="agent-room-title-btn"
-              title={ROOM_COPY.clickToRename}
-              onClick={() => {
-                if (!canWrite) return
-                setTitleDraft(currentRoom.title)
-                setEditingTitle(true)
-              }}>
-              <VisibleText text={currentRoom.title} />
-            </button>
-          </h1>
-        )}
-
-        {projectName && (
-          <span className="agent-room-project-crumb">
-            <Icon icon={FolderGlyph} size={12} />
-            <VisibleText text={projectName} />
-          </span>
-        )}
+        <RoomAvatarCollage
+          avatars={headerAvatars}
+          signature={headerAvatarSig}
+          size={phone ? 28 : 32}
+          className="agent-room-header-avatar"
+        />
+        <div className="agent-room-identity-text">
+          {editingTitle ? (
+            <input
+              type="text"
+              className="ui-input agent-room-title-input"
+              aria-label={ROOM_COPY.roomTitleField}
+              maxLength={AGENT_ROOM_LIMITS.titleChars}
+              value={titleDraft}
+              autoFocus
+              onFocus={e => e.currentTarget.select()}
+              onChange={e => setTitleDraft(e.target.value)}
+              onBlur={() => void saveTitle()}
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'Enter') void saveTitle()
+                if (e.key === 'Escape') setEditingTitle(false)
+              }}
+            />
+          ) : (
+            <h1 className="agent-room-title">
+              <button
+                type="button"
+                className="agent-room-title-btn"
+                disabled={!canWrite}
+                title={canWrite ? ROOM_COPY.clickToRename : undefined}
+                onClick={() => {
+                  if (!canWrite) return
+                  setTitleDraft(currentRoom.title)
+                  setEditingTitle(true)
+                }}>
+                <VisibleText text={currentRoom.title} />
+              </button>
+            </h1>
+          )}
+          <div className="agent-room-subtitle" data-tone={speakerSubtitle ? 'running' : undefined}>
+            {projectName && (
+              <span className="agent-room-project-crumb">
+                <Icon icon={FolderGlyph} size={12} />
+                <VisibleText text={projectName} />
+              </span>
+            )}
+            {projectName && roomSubtitleText && (
+              <span className="agent-room-subtitle-sep" aria-hidden="true">
+                ·
+              </span>
+            )}
+            {roomSubtitleText && (
+              <span className="agent-room-subtitle-text">
+                <VisibleText text={roomSubtitleText} />
+              </span>
+            )}
+          </div>
+        </div>
       </div>
 
       <div className="agent-room-header-right">

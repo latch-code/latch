@@ -431,5 +431,19 @@ describe('a helper’s frame on an open topic', () => {
     expect(helperPermissionBlocked({ ...detail, config: [{ ...config[0]!, currentValue: 'read-only' }] })).toBe(false)
     expect(helperPermissionBlocked({ ...detail, permission: { ...permission, readback: 'none' } })).toBe(false)
     expect(helperPermissionBlocked({ ...detail, summary: { ...detail.summary, agent: undefined } })).toBe(false)
+    // While the Harness is still booting (activity.phase === 'starting') and has not reported its config yet,
+    // or while startChoices is actively applying expectedMode, do not flash a locked composer.
+    expect(helperPermissionBlocked({ ...detail, config: [], activity: { phase: 'starting', since: '2026-01-01T00:00:00Z' } })).toBe(false)
+    expect(
+      helperPermissionBlocked({
+        ...detail,
+        activity: { phase: 'starting', since: '2026-01-01T00:00:00Z' },
+        startChoices: [{ configId: 'mode', value: 'read-only' }],
+      }),
+    ).toBe(false)
+    // Even during starting, a reported mismatch without a matching startChoice still blocks.
+    expect(helperPermissionBlocked({ ...detail, activity: { phase: 'starting', since: '2026-01-01T00:00:00Z' } })).toBe(true)
+    // Once startup ends without reporting config, missing readback blocks as before.
+    expect(helperPermissionBlocked({ ...detail, config: [], activity: { phase: 'model', since: '2026-01-01T00:00:00Z' } })).toBe(true)
   })
 })

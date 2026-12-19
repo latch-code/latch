@@ -346,6 +346,7 @@ export function NewTopic({
         ...(ids.length ? { attachmentIds: ids } : {}),
       },
       accepted,
+      { choice: modelChoice ?? choice, catalog },
     )
     opened(sessionId)
     return sessionId !== undefined
@@ -428,7 +429,14 @@ export function NewTopic({
       : draftPermView
         ? { view: draftPermView, onChoose: () => {} }
         : undefined
-  const showDraftControls = Boolean(agent && !agent.workComputer && harness && chat?.state === 'empty' && modelChoice)
+  // Keep permission and model chips steady while the first message is starting/sending so the input bar never jumps.
+  const showDraftControls = Boolean(
+    agent
+    && !agent.workComputer
+    && harness
+    && modelChoice
+    && (chat?.state === 'empty' || chat?.state === 'starting' || sending || pending !== null),
+  )
   const computer = access.local ? undefined : computerName(snapshot.hostName)
   const chooseProject = (workspaceId: string) => {
     setChoice(previous => ({ ...previous, workspaceId }))
@@ -478,7 +486,7 @@ export function NewTopic({
           error={refused ? COPY.refused(refused.message) : defaultsError}
           {...(reason ? { pendingReason: reason } : {})}
           onRetry={() => {
-            void delegation.retry(owner, accepted).then(opened)
+            void delegation.retry(owner, accepted, { choice: modelChoice ?? choice, catalog }).then(opened)
           }}
           {...(pending !== null
             ? {

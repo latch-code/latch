@@ -282,7 +282,12 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
             )}
             {!locked && !missing && !confirming && sendingView && (
               <div className="agent-chat-sending">
-                <SendingMessage key={sendingView.submission.requestId} view={sendingView} showUnknown={false} />
+                <SendingMessage
+                  key={sendingView.submission.requestId}
+                  view={sendingView}
+                  showUnknown={false}
+                  speaker={agent ? { name: agent.name, avatar: agent.avatar ?? 'unknown' } : undefined}
+                />
               </div>
             )}
             {locked ? (

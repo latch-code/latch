@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useMemo, type ReactNode } from 'react'
 import {
   Button,
   ButtonLink,
@@ -99,9 +99,9 @@ export function TopicFrame({
   }, [warmable, owner, current])
   const named = sessionAgent(snapshot, owner === GENERAL_AGENT_ID ? { generalChat: true } : { agent: { customAgentId: owner } })
   const name = named?.name ?? 'Agent'
-  const state = agentActivity(snapshot, found ?? { id: owner, available: false })
+  const state = useMemo(() => agentActivity(snapshot, found ?? { id: owner, available: false }), [snapshot, found, owner])
   const gone = snapshot.customAgents !== undefined && !found
-  const schedules = snapshot.automations?.filter(item => item.customAgentId === owner) ?? []
+  const schedules = useMemo(() => snapshot.automations?.filter(item => item.customAgentId === owner) ?? [], [snapshot.automations, owner])
   // The permission chip is not in a helper's input, so what it would warn of (and 1-click mode switching on an open chat)
   // lives here: the open topic's own mode as its session reports it, or on a new topic what the helper's Harness declares.
   const detail = shell.current
@@ -144,18 +144,24 @@ export function TopicFrame({
           },
         }
       : undefined
-  const note = permissionNote(
+  const freshPermission =
+    freshHarness && fresh
+      ? draftPermission(
+          freshHarness,
+          fresh.mode ?? 'agent',
+          withLadderMode(freshHarness, draftConfig(freshHarness, fresh.config)?.config, fresh.config),
+          undefined,
+          access.scopes,
+        )
+      : undefined
+  const topicStartingWithoutMode =
     current !== null
-      ? topicPermission
-      : freshHarness && fresh
-        ? draftPermission(
-            freshHarness,
-            fresh.mode ?? 'agent',
-            withLadderMode(freshHarness, draftConfig(freshHarness, fresh.config)?.config, fresh.config),
-            undefined,
-            access.scopes,
-          )
-        : undefined,
+    && (!detail
+      || detail.summary.id !== current
+      || ((detail.activity?.phase === 'starting' || detail.activity?.phase === 'tracking')
+        && !detail.config?.some(option => option.category === 'mode')))
+  const note = permissionNote(
+    current !== null && !topicStartingWithoutMode ? topicPermission : (freshPermission ?? topicPermission),
     current !== null
       && detail?.summary.id === current
       && helperPermissionBlocked(detail, configFeedback?.kind === 'unknown' ? configFeedback.configId : undefined),
@@ -187,9 +193,12 @@ export function TopicFrame({
   ) : topicPanel ? (
     <PermissionNote words={topicPanel.view.label} detail={topicPanel.view.line} tone="neutral" panel={topicPanel} />
   ) : null
-  const needsYou = canReadProfile ? agentNeedsYouCount(snapshot, owner, shell.stopping) : 0
+  const needsYou = useMemo(
+    () => (canReadProfile ? agentNeedsYouCount(snapshot, owner, shell.stopping) : 0),
+    [canReadProfile, snapshot, owner, shell.stopping],
+  )
   const showWorkTabs = canReadProfile && !phone && !found?.workComputer
-  const codeCount = showWorkTabs ? agentWork(snapshot, owner).code.length : 0
+  const codeCount = useMemo(() => (showWorkTabs ? agentWork(snapshot, owner).code.length : 0), [showWorkTabs, snapshot, owner])
   const activeTab: 'chat' | 'overview' | 'code' | 'collaboration' =
     viewMode === 'chat'
       ? 'chat'

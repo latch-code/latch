@@ -766,7 +766,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
           ...(general ? { general: { ...agent, id: GENERAL_AGENT_ID } } : {}),
           memories: agents.memories(id),
           memoryChanges: agents.memoryChanges(id),
-          sessions: tasks.filter(task => task.agent?.customAgentId === id),
+          sessions: tasks.filter(task => !task.roomOf && !task.reviewOf && task.agent?.customAgentId === id),
         }
         json(res, detail)
       } else if (method === 'PATCH') {

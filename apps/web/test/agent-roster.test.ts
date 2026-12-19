@@ -401,11 +401,13 @@ describe('what the rows draw', () => {
     expect(list({ route: { entry: 'agents' } } as never)).not.toContain('aria-current="page"')
   })
 
-  it.each(['code', 'collaboration'] as const)('marks only the active %s shortcut as the current page', work => {
+  it.each(['code', 'collaboration'] as const)('keeps the Agent row highlighted on %s views and puts shortcuts in its row menu', work => {
     const html = list({ route: { entry: 'agents', myAgent: { id: 'man', tab: 'home', work } } })
     expect(html.match(/aria-current="page"/gu)).toHaveLength(1)
-    expect(html).not.toMatch(/data-agent-id="man"[^>]*aria-current/u)
-    expect(html.match(/<button[^>]*aria-current="page"[^>]*>.*?<\/button>/u)?.[0]).toContain(work === 'code' ? '代码会话' : '协作')
+    expect(html).toMatch(/data-agent-id="man"[^>]*aria-current="page"/u)
+    expect(html).not.toContain('agent-work-links')
+    const menu = html.slice(html.indexOf('role="menu" aria-label="小满 的操作"'))
+    expect(menu).toContain(work === 'code' ? 'data-label="代码会话"' : 'data-label="协作"')
   })
 
   it('offers row settings and deletion for every visible Agent, a kept 通用 too, and none on view-only menus', () => {

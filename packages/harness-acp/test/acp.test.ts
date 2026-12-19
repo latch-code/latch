@@ -1166,10 +1166,12 @@ describe('ACP agent environment', () => {
       // exit handler to release the slot, after the real idle timer has reclaimed the process.
       expect((await wires[0]!.exited).reason).toBe('stop')
       const prompts = received(await fixture.log(), 'session/prompt').length
+      const updatedAtBeforeWarm = (await bridge.detail(first.sessionId)).summary.updatedAt
       // Keep the newly warmed process in its idle window while checking it, regardless of test-runner load.
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       expect(await bridge.warm!(first.sessionId)).toBe(true)
       expect(await bridge.warm!(first.sessionId)).toBe(false)
+      expect((await bridge.detail(first.sessionId)).summary.updatedAt).toBe(updatedAtBeforeWarm)
       const log = await fixture.log()
       expect(log.filter(entry => entry.event === 'start')).toHaveLength(2)
       expect(received(log, 'session/resume')).toHaveLength(1)

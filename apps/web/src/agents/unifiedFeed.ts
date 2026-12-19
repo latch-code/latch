@@ -163,7 +163,11 @@ export function buildUnifiedChats({
     const pinnedAt = optPin !== undefined ? (optPin ?? undefined) : summary?.pinnedAt
     const slot = chats[row.id]
     const last = slot?.state === 'ready' ? slot.lastMessage : undefined
-    const activityAt = last?.at ?? row.updatedAt
+    const personalTask = slot?.state === 'ready' ? row.topics.find(t => t.id === slot.sessionId) : undefined
+    // When the Host confirms an Agent's 1:1 chat is empty (`state === 'empty'`), never show a timestamp borrowed from
+    // unrelated background/retired topics; when ready, prefer the real message timestamp over any non-message touch.
+    const activityAt =
+      slot?.state === 'empty' ? undefined : slot?.state === 'ready' ? (last?.at ?? personalTask?.updatedAt) : (last?.at ?? row.updatedAt)
     const lastReplyFromOther = last ? last.role === 'assistant' : false
 
     let previewPrefix: string | undefined
@@ -223,10 +227,13 @@ export function buildUnifiedChats({
 
     const last = room.lastMessage
     const speakers = room.activeSpeakers?.length ? room.activeSpeakers : room.activeSpeaker ? [room.activeSpeaker] : []
+    const latestSpeakerAt = speakers.reduce<string | undefined>(
+      (newest, speaker) => (!newest || speaker.startedAt > newest ? speaker.startedAt : newest),
+      undefined,
+    )
     // Real IM ordering uses last actual message timestamp (or creation time for brand-new empty rooms),
     // never jumping an idle room simply because the user pinned or renamed it.
-    const activityAt =
-      speakers[0]?.startedAt && (!last?.at || speakers[0].startedAt > last.at) ? speakers[0].startedAt : (last?.at ?? room.createdAt)
+    const activityAt = latestSpeakerAt && (!last?.at || latestSpeakerAt > last.at) ? latestSpeakerAt : (last?.at ?? room.createdAt)
     const lastReplyFromOther = last ? last.authorKind !== 'person' : false
 
     let previewPrefix: string | undefined

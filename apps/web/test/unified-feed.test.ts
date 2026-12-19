@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentRoomSummary, AppSnapshot, CustomAgentSummary } from '@latch-code/protocol'
+import type { AgentRoomSummary, AppSnapshot, CustomAgentSummary, TaskSummary } from '@latch-code/protocol'
+import { topicOwner } from '../src/agents/chat.ts'
+import { agentActivity, agentLiveWord } from '../src/agents/model.ts'
+import { rosterRows, type RosterRow } from '../src/agents/roster.ts'
 import { activeChatReplyAt, buildUnifiedChats, formatImTime, reconcileOptimisticPins, serverPinsMap } from '../src/agents/unifiedFeed.ts'
-import type { RosterRow } from '../src/agents/roster.ts'
 
 function makeAgentSummary(id: string, name: string, extra: Partial<CustomAgentSummary> = {}): CustomAgentSummary {
   return {
@@ -205,5 +207,112 @@ describe('unified IM pinned grid & real-IM recent-reply feed', () => {
     expect(activeChatReplyAt(snapshot, [r1], 'agent:agt_a')).toBe('2026-12-19T04:00:00.000Z')
     expect(activeChatReplyAt(snapshot, [r1], 'room:rm_1')).toBe('2026-12-19T03:00:00.000Z')
     expect(activeChatReplyAt(snapshot, [r1], undefined)).toBeUndefined()
+  })
+
+  it('never leaks roomOf/reviewOf sessions or empty 1:1 slots into an Agent row timestamp, status, or feed order', () => {
+    const doc = makeAgentSummary('agt_doc', '文档助手', { description: 'latch（main 分支）的只读文档助手' })
+    const rev = makeAgentSummary('agt_rev', '专业 Reviewer')
+    const room = makeRoom('rm_test', '测试', {
+      memberIds: ['agt_doc', 'agt_rev'],
+      activeSpeakers: [
+        {
+          agentId: 'agt_doc',
+          sessionId: 'room_sess_doc',
+          messageId: 'rmsg_live',
+          startedAt: '2026-12-19T14:52:00.000Z',
+          activity: '正在回复…',
+        },
+      ],
+      lastMessage: {
+        id: 'rmsg_user',
+        at: '2026-12-19T14:52:00.000Z',
+        authorKind: 'person',
+        preview: '@文档助手 帮我看下这个文档',
+      },
+    })
+    const roomBackingTask = {
+      id: 'room_sess_doc',
+      title: '测试 · 文档助手',
+      status: 'running',
+      harnessId: 'standard',
+      updatedAt: '2026-12-19T14:52:00.000Z',
+      live: { runId: 'r1', activity: 'command', since: '2026-12-19T14:52:00.000Z', lastEventAt: '2026-12-19T14:52:00.000Z' },
+      // Even if a legacy/malformed room backing task carries `agent`, it must stay isolated from 1:1 DM state.
+      agent: { customAgentId: 'agt_doc' },
+      roomOf: { roomId: 'rm_test', agentId: 'agt_doc' },
+    } as TaskSummary
+    const reviewBackingTask = {
+      id: 'review_sess_doc',
+      title: '审查 · 会话',
+      status: 'running',
+      harnessId: 'standard',
+      updatedAt: '2026-12-19T14:51:00.000Z',
+      agent: { customAgentId: 'agt_doc' },
+      reviewOf: { reviewId: 'rev_1', sourceSessionId: 'code_1' },
+    } as TaskSummary
+    const scheduledTask = {
+      id: 'sched_sess_doc',
+      title: '每日巡检',
+      status: 'idle',
+      harnessId: 'standard',
+      updatedAt: '2026-12-19T14:50:00.000Z',
+      automationId: 'auto_1',
+      agent: { customAgentId: 'agt_doc' },
+    } as TaskSummary
+    const revDmTask = {
+      id: 'dm_rev',
+      title: '专业 Reviewer',
+      status: 'idle',
+      harnessId: 'standard',
+      updatedAt: '2026-12-19T10:00:00.000Z',
+      agent: { customAgentId: 'agt_rev' },
+    } as TaskSummary
+
+    const snapshot = {
+      customAgents: [doc, rev],
+      tasks: [roomBackingTask, reviewBackingTask, scheduledTask, revDmTask],
+      approvals: [],
+      agentChats: {
+        agt_doc: { state: 'empty' },
+        agt_rev: {
+          state: 'ready',
+          sessionId: 'dm_rev',
+          lastMessage: { at: '2026-12-19T10:00:00.000Z', role: 'assistant', preview: '这是上午的评审结论' },
+        },
+      },
+      agentRooms: [room],
+    } as unknown as AppSnapshot
+
+    // Hidden roomOf / reviewOf backing tasks never map to a 1:1 Agent topic owner or live face state.
+    expect(topicOwner(roomBackingTask)).toBeUndefined()
+    expect(topicOwner(reviewBackingTask)).toBeUndefined()
+    expect(agentActivity(snapshot, doc)).toBe('idle')
+    expect(agentLiveWord(snapshot, doc.id)).toBeUndefined()
+
+    const rows = rosterRows(snapshot)
+    const docRow = rows.find(r => r.id === 'agt_doc')!
+    expect(docRow.state).toBe('idle')
+    expect(docRow.topics.map(t => t.id)).toEqual(['sched_sess_doc'])
+
+    const { feed } = buildUnifiedChats({
+      snapshot,
+      rows,
+      rooms: [room],
+      frozen: false,
+      optimisticPins: {},
+      seenMap: {},
+      seenBaseline: '2026-12-19T00:00:00.000Z',
+    })
+
+    // Room updates to 14:52 and rises to the top; empty 1:1 DM for 文档助手 keeps NO timestamp, stays idle, and stays below rev!
+    expect(feed.map(item => item.key)).toEqual(['room:rm_test', 'agent:agt_rev', 'agent:agt_doc'])
+    const docItem = feed.find(item => item.key === 'agent:agt_doc')!
+    expect(docItem.state).toBe('idle')
+    expect(docItem.activityAt).toBeUndefined()
+    expect(docItem.unread).toBe(false)
+    expect(docItem.previewText).toBe('latch（main 分支）的只读文档助手')
+    const roomItem = feed.find(item => item.key === 'room:rm_test')!
+    expect(roomItem.state).toBe('running')
+    expect(roomItem.activityAt).toBe('2026-12-19T14:52:00.000Z')
   })
 })

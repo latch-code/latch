@@ -638,7 +638,7 @@ export function SessionHeader({
     </div>
   )
   return (
-    <header className="topbar">
+    <header className={frame ? 'topbar topbar-frame' : 'topbar'}>
       <div className="topbar-title">
         {startingTitle && (
           <>

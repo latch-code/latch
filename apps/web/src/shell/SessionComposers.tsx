@@ -69,7 +69,8 @@ import { AutoTeamEntry } from '../teams/AutoTeamEntry.tsx'
 import { TeamEntry } from '../teams/TeamEntry.tsx'
 import { TeamStartComposer } from '../teams/TeamStartComposer.tsx'
 import { canHostAutoTeam, canStartTeam, supportsAutoTeam, supportsAutoTeamEdits, teamOpen, teamSpecialists } from '../teams/model.ts'
-import { isPersonalChat } from '../agents/chat.ts'
+import { isPersonalChat, topicOwner } from '../agents/chat.ts'
+import { agentDefaultChoice, delegationMode, findAgent } from '../agents/model.ts'
 import { draftRound, leadTeamOf, memberChoices, useTeamRound } from '../teams/rounds.ts'
 import { MemberTile } from '../teams/TeamGraph.tsx'
 import { TEAM_COPY, memberWords } from '../teams/copy.ts'
@@ -657,7 +658,43 @@ export function SessionComposer({
   const answersQuestion = asked !== undefined && !asked.question.dispatch && !asked.locked && gate.kind === 'open' && !earlierDraft.held
   const draftReading = useReading(chosenHarness)
   const startingChoice = selectedId === null ? undefined : shell.startingChoice
-  const displayedChoice = startingChoice?.choice ?? choice
+  const delegationAccepted = selectedId === null ? undefined : shell.delegation.acceptedForSession(selectedId)
+  // A personal Agent's persistent chat exposes model, thinking and permission directly on its composer bar while
+  // keeping its Harness fixed; old read-only helper topics keep no live controls.
+  const speaker =
+    selectedId !== null
+      ? speakerOf(shell.snapshot, summary ?? (delegationAccepted ? { agent: { customAgentId: delegationAccepted.owner } } : undefined))
+      : undefined
+  const personalAgentChat =
+    speaker !== undefined
+    && gate.kind !== 'stopped'
+    && ((!!summary && isPersonalChat(shell.snapshot, summary)) || delegationAccepted !== undefined)
+  const personalAgentRecord = personalAgentChat
+    ? findAgent(shell.snapshot, (summary ? topicOwner(summary) : undefined) ?? delegationAccepted?.owner ?? '')
+    : undefined
+  const delegationStart =
+    selectedId !== null
+    && (!current || ((current.activity?.phase === 'starting' || current.activity?.phase === 'tracking') && !current.config?.length))
+      ? delegationAccepted?.choice && delegationAccepted.catalog
+        ? { choice: delegationAccepted.choice, catalog: delegationAccepted.catalog }
+        : personalAgentRecord && !personalAgentRecord.workComputer && catalog
+          ? {
+              choice: agentDefaultChoice(catalog, {
+                name: personalAgentRecord.name,
+                description: personalAgentRecord.description,
+                instructions: '',
+                harnessId: personalAgentRecord.harnessId,
+                mode: delegationMode(findHarness(catalog, personalAgentRecord.harnessId), personalAgentRecord.mode),
+                ...(personalAgentRecord.model ? { model: personalAgentRecord.model } : {}),
+                ...(personalAgentRecord.engineOptions ? { engineOptions: personalAgentRecord.engineOptions } : {}),
+                ...(personalAgentRecord.defaultProjectId ? { defaultProjectId: personalAgentRecord.defaultProjectId } : {}),
+                skills: [],
+              }),
+              catalog,
+            }
+          : undefined
+      : undefined
+  const displayedChoice = startingChoice?.choice ?? delegationStart?.choice ?? choice
   // What the Host still holds of the session's start, which the next send sets first: after a first turn stopped before
   // it was set, and on a page or device that did not send it. This page's own start under way shows its submitted choices.
   const heldChoices = selectedId !== null && !startingChoice && current?.summary.id === selectedId ? current.startChoices : undefined
@@ -682,7 +719,7 @@ export function SessionComposer({
           catalog,
         }
       : undefined
-  const shownStart = startingChoice ?? pendingStart
+  const shownStart = startingChoice ?? pendingStart ?? delegationStart
   const shownChoice = shownStart?.choice ?? choice
   const draftHarness = shownStart ? findHarness(shownStart.catalog, shownChoice.harnessId) : chosenHarness
   // The mode the Harness's own CLI is configured for, where this start would take it: shown as the one it starts in.
@@ -702,7 +739,7 @@ export function SessionComposer({
         )
       : undefined
   const shownStartHint =
-    startingChoice || current?.activity?.phase === 'starting' || current?.activity?.phase === 'tracking'
+    startingChoice || delegationStart || current?.activity?.phase === 'starting' || current?.activity?.phase === 'tracking'
       ? COMPOSER_COPY.startingSettings
       : COMPOSER_COPY.pendingSettings
   const permission =
@@ -734,10 +771,6 @@ export function SessionComposer({
   const otherOptions = composerOptions(sessionConfig, harnessInfo?.capabilities.models.owner === 'latch')
   // A new-context send that did not start has cleared it on the Host already: there is nothing left to keep.
   const hostCleared = current?.contextCleared === true && current.summary.id === selectedId
-  // A personal Agent's persistent chat exposes model, thinking and permission directly on its composer bar while
-  // keeping its Harness fixed; old read-only helper topics keep no live controls.
-  const speaker = selectedId !== null ? speakerOf(shell.snapshot, summary) : undefined
-  const personalAgentChat = speaker !== undefined && !!summary && isPersonalChat(shell.snapshot, summary) && gate.kind !== 'stopped'
   const showControls =
     (speaker === undefined && (selectedId === null || (!!summary && !summary.personal && gate.kind !== 'stopped'))) || personalAgentChat
   const activeRunning = runningInfo ?? harnessInfo
@@ -751,7 +784,7 @@ export function SessionComposer({
       : rawAccounts
   const composerAccounts = filteredAccounts.length > 1 ? filteredAccounts : []
   // After the start receipt the first summary can still be in flight. Only the submitted controls may be drawn then.
-  const awaitingSummary = !!startingChoice && !summary && gate.kind === 'open'
+  const awaitingSummary = (!!startingChoice || !!delegationStart) && !summary && gate.kind === 'open'
   const permissionChange = selectedId !== null ? configFeedback.get(selectedId) : undefined
   // The permission is a control of its own, right after the Harness: its glyph on the line, its modes in its popover.
   const configRequest = selectedId === null ? undefined : shell.configRequests.current.get(selectedId)
@@ -1363,7 +1396,13 @@ export function SessionComposer({
         referenceWait={references.waiting ?? referenceBlock}
         referenceNotice={references.notice ?? (referenceBlock && <InlineNotice>{referenceBlock}</InlineNotice>)}
         agentMentions={
-          !home && visible && speaker && !asked && !sideQuestion && gate.kind === 'open' && selectedId === current?.summary.id
+          !home
+          && visible
+          && speaker
+          && !asked
+          && !sideQuestion
+          && gate.kind === 'open'
+          && (selectedId === current?.summary.id || (current === null && (selectedId === summary?.id || delegationAccepted !== undefined)))
             ? shell.agentMentions
             : undefined
         }
@@ -1656,7 +1695,7 @@ export function SessionComposer({
             ) : null
           ) : (
             <>
-              {selectedId === null || awaitingSummary ? (
+              {!personalAgentChat && (selectedId === null || awaitingSummary) ? (
                 <ComposerControl name="harness">
                   <DraftHarnessControl
                     catalog={startingChoice?.catalog ?? catalog}
@@ -1692,20 +1731,20 @@ export function SessionComposer({
                 <ComposerPermission
                   permission={composerPermission}
                   submitted={shownStart && draftMode ? { view: draftMode, hint: shownStartHint } : undefined}
-                  named={selectedId === null}
+                  named={selectedId === null || personalAgentChat}
                 />
               </ComposerControl>
               <ComposerControl name="model">
                 {selectedId === null || awaitingSummary ? (
                   <DraftModelControl
-                    chooseAccount
+                    chooseAccount={!personalAgentChat}
                     withLevel
-                    catalog={startingChoice?.catalog ?? catalog}
+                    catalog={startingChoice?.catalog ?? delegationStart?.catalog ?? catalog}
                     choice={displayedChoice}
                     onChoice={submission.updateChoice}
                     access={access}
-                    disabled={!!startingChoice || newChoicesLocked}
-                    readbackHint={startingChoice ? COMPOSER_COPY.startingSettings : undefined}
+                    disabled={!!startingChoice || !!delegationStart || newChoicesLocked}
+                    readbackHint={startingChoice || delegationStart ? COMPOSER_COPY.startingSettings : undefined}
                     onManageModels={manageProviders}
                     onProvidersChanged={() => {
                       void refresh()
@@ -1717,7 +1756,11 @@ export function SessionComposer({
                   <SessionModelControl
                     withLevel
                     // A service's model is the route's, which the start's picks do not name.
-                    submitted={shownStart && (startingChoice || !summary.modelRoute) ? { ...shownStart, hint: shownStartHint } : undefined}
+                    submitted={
+                      shownStart && (startingChoice || delegationStart || !summary.modelRoute)
+                        ? { ...shownStart, hint: shownStartHint }
+                        : undefined
+                    }
                     catalog={catalog}
                     harness={runningInfo}
                     model={effectiveModel}

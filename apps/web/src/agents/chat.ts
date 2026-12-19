@@ -12,10 +12,12 @@ const COPY = defineCopy(
 
 /**
  * The Agent a session belongs to in 我的 Agent: one of yours, or none (Code). A kept 通用's chat carries no `agent`, only
- * its own mark (`generalChat`), so it is named by that Agent's ID here.
+ * its own mark (`generalChat`), so it is named by that Agent's ID here. Host-managed auxiliary sessions (`roomOf` chat-room
+ * backing sessions and `reviewOf` cross-agent review children) never belong to an Agent's 1:1 chat roster.
  */
-export function topicOwner(task: Pick<TaskSummary, 'agent' | 'generalChat'> | undefined): string | undefined {
-  return task?.agent?.customAgentId ?? (task?.generalChat ? GENERAL_AGENT_ID : undefined)
+export function topicOwner(task: Pick<TaskSummary, 'agent' | 'generalChat' | 'roomOf' | 'reviewOf'> | undefined): string | undefined {
+  if (!task || task.roomOf || task.reviewOf) return undefined
+  return task.agent?.customAgentId ?? (task.generalChat ? GENERAL_AGENT_ID : undefined)
 }
 
 const newestFirst = (a: TaskSummary, b: TaskSummary) => b.updatedAt.localeCompare(a.updatedAt)

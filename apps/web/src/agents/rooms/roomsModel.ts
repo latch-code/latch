@@ -62,6 +62,14 @@ export const ROOM_COPY = defineCopy(
     roomActions: (title: string) => `${title} 的操作`,
     moreRoomActions: (title: string) => `更多操作：${title}`,
     memberCount: (n: number) => `${n} 位成员`,
+    memberSummary: (names: readonly string[], total: number) =>
+      total === 0
+        ? '还没有成员'
+        : names.length === 0
+          ? `${total} 位成员`
+          : total <= 3
+            ? names.join('、')
+            : `${names.slice(0, 2).join('、')} 等 ${total} 位成员`,
     moreActions: '聊天室设置',
     pause: '暂停自动回应',
     resume: '恢复自动回应',
@@ -89,6 +97,7 @@ export const ROOM_COPY = defineCopy(
     send: '发送',
     interruptSend: '插话',
     speaking: (name: string) => `${name} 正在回应…`,
+    speakingMany: (count: number) => `${count} 位成员正在回应…`,
     sendingHint: '正在发送…',
     processTitle: (name: string) => `${name} · 执行过程`,
     closePanel: '关闭',
@@ -191,6 +200,14 @@ export const ROOM_COPY = defineCopy(
     roomActions: (title: string) => `Actions for ${title}`,
     moreRoomActions: (title: string) => `More actions for ${title}`,
     memberCount: (n: number) => `${n} members`,
+    memberSummary: (names: readonly string[], total: number) =>
+      total === 0
+        ? 'No members yet'
+        : names.length === 0
+          ? `${total} members`
+          : total <= 3
+            ? names.join(', ')
+            : `${names.slice(0, 2).join(', ')} +${total - 2}`,
     moreActions: 'Room settings',
     pause: 'Pause auto-replies',
     resume: 'Resume auto-replies',
@@ -218,6 +235,7 @@ export const ROOM_COPY = defineCopy(
     send: 'Send',
     interruptSend: 'Chime in',
     speaking: (name: string) => `${name} is responding…`,
+    speakingMany: (count: number) => `${count} agents responding…`,
     sendingHint: 'Sending…',
     processTitle: (name: string) => `${name} · Activity`,
     closePanel: 'Close',

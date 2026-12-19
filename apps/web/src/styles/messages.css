@@ -1618,6 +1618,10 @@ button.summary-file:hover {
 .sending-message .message-meta {
   display: none;
 }
+.sending-message-reply > .thinking-line {
+  position: static;
+  margin-top: var(--sp-6);
+}
 /* Before resending a turn that may have changed something, one line says what may run again. */
 .turn-retry-confirm {
   display: grid;

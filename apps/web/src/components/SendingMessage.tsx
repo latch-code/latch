@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Count } from '@latch-code/ui'
+import { Count, Spinner } from '@latch-code/ui'
 import type { SendingMessage as SendingView } from '../core/sendingMessage.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { peekLocalAttachmentRefs } from '../preview/mediaCache.ts'
-import { MessageRow } from './MessageRow.tsx'
+import { MessageRow, SpeakerLine, type Speaker } from './MessageRow.tsx'
 
 const COPY = defineCopy(
   {
@@ -14,6 +14,7 @@ const COPY = defineCopy(
     ),
     unknown: '未确认送达 · 在输入框重试或放弃这次提交',
     sending: '发送中…',
+    preparing: '在准备',
   },
   {
     attachments: (count: number) => (
@@ -23,6 +24,7 @@ const COPY = defineCopy(
     ),
     unknown: 'Delivery unconfirmed · Retry or discard from the input box',
     sending: 'Sending…',
+    preparing: 'Getting ready',
   },
 )
 
@@ -37,7 +39,16 @@ export function wasSendingBubblePainted(requestId: string): boolean {
 }
 
 /** The text is immediate; the quiet delivery label waits 500ms to avoid flicker on a fast acknowledgement. */
-export function SendingMessage({ view, showUnknown = true }: { view: SendingView; showUnknown?: boolean }) {
+export function SendingMessage({
+  view,
+  showUnknown = true,
+  speaker,
+}: {
+  view: SendingView
+  showUnknown?: boolean
+  /** When starting a personal Agent's turn, show the calm in-message reply loading state right under the bubble. */
+  speaker?: Speaker | undefined
+}) {
   const [slow, setSlow] = useState(false)
   useEffect(() => {
     setSlow(false)
@@ -48,6 +59,7 @@ export function SendingMessage({ view, showUnknown = true }: { view: SendingView
   const totalAttachments = view.submission.attachmentIds?.length ?? shownAttachments.length
   const unshownAttachments = Math.max(0, totalAttachments - shownAttachments.length)
   const showMessage = Boolean(view.submission.prompt) || shownAttachments.length > 0
+  const showReplyLoading = speaker !== undefined && (view.state === 'sending' || view.state === 'accepted')
   return (
     <div
       className="sending-message"
@@ -68,9 +80,18 @@ export function SendingMessage({ view, showUnknown = true }: { view: SendingView
         />
       )}
       {unshownAttachments > 0 && <p className="sending-attachments">{COPY.attachments(unshownAttachments)}</p>}
-      {((view.state === 'unknown' && showUnknown) || (view.state === 'sending' && slow)) && (
+      {((view.state === 'unknown' && showUnknown) || (!showReplyLoading && view.state === 'sending' && slow)) && (
         <div className="sending-message-status" data-state={view.state} role="status">
           {view.state === 'unknown' ? COPY.unknown : COPY.sending}
+        </div>
+      )}
+      {showReplyLoading && (
+        <div className="turn-reply sending-message-reply">
+          <SpeakerLine speaker={speaker} />
+          <div className="thinking-line" role="status">
+            <Spinner size={12} />
+            <span>{COPY.preparing}</span>
+          </div>
         </div>
       )}
     </div>

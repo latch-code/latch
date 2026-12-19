@@ -513,7 +513,7 @@ export function summarizeImPreview(raw: string): string {
   return cleaned.length > IM_PREVIEW_CHARS ? `${cleaned.slice(0, IM_PREVIEW_CHARS - 1).trimEnd()}…` : cleaned
 }
 
-function summarizeAttachmentsPreview(attachments: readonly AttachmentRef[] | undefined): string {
+export function summarizeAttachmentsPreview(attachments: readonly AttachmentRef[] | undefined): string {
   if (!attachments?.length) return ''
   const allImages = attachments.every(a => a.kind === 'image')
   if (allImages) return attachments.length === 1 ? '[图片]' : `[${attachments.length} 张图片]`

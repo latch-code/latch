@@ -399,7 +399,7 @@ test('context.agents triggers dedicated unattended topic sessions with idempoten
     expect(first.created).toBe(true)
     expect(first.replayed).toBe(false)
     expect(first.sessionId).not.toBe(uniqueChat.sessionId)
-    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toEqual({
+    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toMatchObject({
       state: 'ready',
       sessionId: uniqueChat.sessionId,
     })

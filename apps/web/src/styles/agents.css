@@ -15,8 +15,66 @@
   .app-shell > .agents-page {
     grid-area: 2 / 2 / 3 / -1;
   }
+  /* AgentChat and AgentWorkbench share the exact same 52px topbar-frame geometry as active Agent chats and Group
+     Chat Rooms, spanning row 1 on desktop for zero vertical jump across 对话 / 主页 / 代码会话 / 协作 and room
+     switching. Keep z-index below `.titlebar-views` (z-index: 3) so top-right window controls remain clickable. */
+  .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage]) > .agents-page[data-view='chat'] {
+    grid-row: 1 / 3;
+    z-index: 2;
+  }
+  .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage])
+    > .agents-page[data-view='chat']
+    .agent-chat-main
+    > .topbar-frame:not([data-phone]) {
+    -webkit-app-region: drag;
+  }
+  .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage])
+    > .agents-page[data-view='chat']
+    .agent-chat:not([data-profile])
+    .agent-chat-main
+    > .topbar-frame:not([data-phone]) {
+    padding-right: max(var(--sp-16), calc(var(--window-controls) + var(--sp-16)));
+  }
+  .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage]):has(> .titlebar > .titlebar-views:not(:empty))
+    > .agents-page[data-view='chat']
+    .agent-chat:not([data-profile])
+    .agent-chat-main
+    > .topbar-frame:not([data-phone])::after {
+    content: '';
+    position: absolute;
+    top: calc(var(--title-row) / 2);
+    inset-inline-end: calc(var(--window-controls) + var(--sp-8));
+    width: 1px;
+    height: 16px;
+    transform: translateY(-50%);
+    background: var(--line);
+    pointer-events: none;
+  }
+  .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage]) > .agents-page[data-view='chat'] .agent-chat-profile {
+    padding-top: var(--title-row);
+  }
   .app-shell > .agents-page > .settings-layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (min-width: 1280px) {
+  .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage]) > .agents-page[data-view='chat'] .agent-chat-profile {
+    padding-top: 0;
+  }
+  .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage])
+    > .agents-page[data-view='chat']
+    .agent-chat-profile
+    .agent-profile-head {
+    height: var(--title-row);
+    padding-inline-end: calc(var(--window-controls) + var(--sp-12));
+    border-bottom: 1px solid var(--line);
+  }
+  .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage])
+    > .agents-page[data-view='chat']
+    .agent-chat-profile
+    .agent-profile-head
+    :is(button, [tabindex]) {
+    -webkit-app-region: no-drag;
   }
 }
 .app-shell > .agents-page[hidden] {
@@ -859,7 +917,7 @@ button.agent-memory-topic:hover {
   text-align: left;
 }
 /* The Agent header overlaps Electron's draggable title row even when it lives outside the titlebar DOM. */
-.agent-frame :is(button, [tabindex]) {
+.agent-frame :is(button, a, input, select, textarea, [tabindex]) {
   -webkit-app-region: no-drag;
 }
 button.agent-frame-who {
@@ -1058,6 +1116,7 @@ button.agent-frame-who:focus-visible {
   .app-shell:not([data-inspector='sheet']) .inspector-column .agent-profile-head {
     height: var(--title-row);
     padding-inline-end: calc(var(--window-controls) + var(--sp-12));
+    border-bottom: 1px solid var(--line);
   }
   .app-shell:not([data-inspector='sheet']) .inspector-column .agent-profile-head :is(button, [tabindex]) {
     -webkit-app-region: no-drag;
@@ -1521,10 +1580,16 @@ button.agent-library-file:focus-visible {
   margin-inline: auto;
 }
 /* The Agent speaks first: its first message stands where its replies will, just above the input. */
-.agent-chat-body:has(> .agent-opening),
-.agent-chat-body:has(> .agent-chat-sending) {
+.agent-chat-body:has(> .agent-opening) {
   place-items: end center;
   align-content: end;
+  gap: var(--sp-16);
+}
+/* Once the first message is sent, start it at the top of the transcript column where ConversationView will continue it. */
+.agent-chat-body:has(> .agent-chat-sending) {
+  place-items: start center;
+  align-content: start;
+  padding-top: var(--sp-16);
   gap: var(--sp-16);
 }
 .agent-chat-sending {
@@ -2075,7 +2140,8 @@ button.agent-library-file:focus-visible {
   color: var(--faint);
 }
 .helper-cards-frame {
-  max-height: clamp(184px, 38dvh, 360px);
+  --helper-cards-max: clamp(184px, 38dvh, 360px);
+  max-height: var(--helper-cards-max);
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: var(--sp-6);
@@ -2088,70 +2154,15 @@ button.agent-library-file:focus-visible {
   overflow-y: visible;
 }
 /*
- * On desktop/tablet viewports with enough vertical room, distribute Step 1's height through Flexbox so the Harness
- * picker takes every remaining pixel (no scrollbar when everything fits, internal-only scroll when Harnesses overflow)
- * and the outer page never jitters with a small scroll overflow.
+ * Step 1 keeps natural downward document flow (so resizing the instructions textarea always pushes the bottom of the
+ * page downward into .settings-scroll instead of crushing or colliding with the Harness picker above it).
+ * HelperCreate sets --helper-cards-max from the scroll viewport's resting height so tall screens open with zero outer
+ * scroll jitter and expand the Harness frame smoothly on window resize.
  */
 @media (min-width: 768px) and (min-height: 760px) {
-  .agents-page[data-view='new'] .settings-scroll:has(.helper-create[data-step='1']) {
-    display: flex;
-    flex-direction: column;
-  }
   .agents-page[data-view='new'] .agents-content:has(.helper-create[data-step='1']) {
-    display: flex;
-    flex-direction: column;
-    flex: 1 0 0;
-    height: 100%;
-    min-height: 0;
-    gap: var(--sp-12);
-    padding-bottom: 0;
+    padding-bottom: var(--sp-16);
     animation: none;
-  }
-  .agents-page[data-view='new'] .agent-page:has(.helper-create[data-step='1']) {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 0;
-    min-height: 0;
-    gap: var(--sp-12);
-  }
-  .agents-page[data-view='new'] .agent-page:has(.helper-create[data-step='1']) > :not(.helper-create) {
-    flex-shrink: 0;
-  }
-  .agents-page[data-view='new'] .helper-create[data-step='1'] {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 0;
-    min-height: 0;
-  }
-  .agents-page[data-view='new'] .helper-create[data-step='1'] > .helper-steps {
-    flex-shrink: 0;
-  }
-  .agents-page[data-view='new'] .helper-create[data-step='1'] > .helper-step-body {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 0;
-    min-height: 0;
-  }
-  .agents-page[data-view='new'] .helper-create[data-step='1'] > .helper-step-body > :not(.helper-engine-section) {
-    flex-shrink: 0;
-  }
-  .agents-page[data-view='new'] .helper-create[data-step='1'] .helper-engine-section {
-    display: flex;
-    flex-direction: column;
-    flex: 0 1 auto;
-    min-height: 0;
-  }
-  .agents-page[data-view='new'] .helper-create[data-step='1'] .helper-engine-head,
-  .agents-page[data-view='new'] .helper-create[data-step='1'] .helper-engine-foot {
-    flex-shrink: 0;
-  }
-  .agents-page[data-view='new'] .helper-create[data-step='1'] .helper-cards-frame {
-    flex: 0 1 auto;
-    min-height: 140px;
-    max-height: none;
-  }
-  .agents-page[data-view='new'] .helper-create[data-step='1'] .helper-step-actions {
-    padding-bottom: var(--sp-12);
   }
 }
 .helper-cards-empty {
@@ -2954,9 +2965,9 @@ button.helper-card:focus-visible {
 }
 .agent-frame-actions > .agent-activity {
   flex-shrink: 0;
-  margin-inline-end: var(--sp-8);
-  font-size: var(--fs-ui);
-  line-height: var(--lh-ui);
+  margin-inline-end: var(--sp-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
 }
 .agent-unavailable {
   display: inline-flex;
@@ -3027,17 +3038,8 @@ button.helper-card:focus-visible {
     padding-bottom: var(--sp-4);
   }
 }
-.agent-frame:not([data-phone]) {
-  flex-wrap: wrap;
-  row-gap: var(--sp-8);
-}
-.agent-frame:not([data-phone]) .agent-frame-who {
-  max-width: 100%;
-}
 .agent-frame:not([data-phone]) .agent-frame-actions {
   flex-shrink: 0;
-  flex-wrap: wrap;
-  max-width: 100%;
 }
 @media (max-width: 1023.98px) {
   .agent-topic-title {
@@ -3085,21 +3087,7 @@ button.helper-card:focus-visible {
 .agent-frame[data-phone] .agent-wake-words {
   display: none;
 }
-/*
- * A tablet's header is narrow: when the state (不可用 with 去修复, or a long word), the schedule chip and the topic do not
- * fit beside the face and name, they take a second row whole instead of being squeezed or running under the session's
- * own buttons.
- */
-@media (max-width: 1023.98px) {
-  .agent-frame:not([data-phone]) .agent-schedule-chip.ui-button {
-    flex: none;
-    max-width: none;
-  }
-  .agent-frame:not([data-phone]) .agent-frame-actions {
-    flex: 0 1 auto;
-    margin-inline-start: 0;
-  }
-}
+/* Narrow-width wrap is driven by `@container agent-topbar (max-width: 580px)` in workbench-v8.css. */
 .agent-unavailable .ui-hint,
 .agent-unavailable .ui-hint-label {
   flex-shrink: 0;

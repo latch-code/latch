@@ -237,7 +237,7 @@ describe('Host web search routes, external tainting, General Harness switching, 
     })
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${firstGeneral.sessionId}`)).summary.status).toBe('idle')
     const ready = { state: 'ready', sessionId: firstGeneral.sessionId }
-    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toEqual(ready)
+    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toMatchObject(ready)
     expect((await owner.json<TaskDetail>(`tasks/${firstGeneral.sessionId}`)).summary).toMatchObject({
       harnessId: 'standard',
       generalChat: true,
@@ -261,7 +261,7 @@ describe('Host web search routes, external tainting, General Harness switching, 
       harnessId: 'standard',
       revision: initialGeneral.revision,
     })
-    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toEqual(ready)
+    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toMatchObject(ready)
 
     // The chat it had is still its chat, and takes the next message.
     const next = await owner.request(`tasks/${firstGeneral.sessionId}/prompt`, {
@@ -311,7 +311,7 @@ describe('Host web search routes, external tainting, General Harness switching, 
       agentPrivate: true,
       cwd: join(host.workspaceRoot, 'helpers', 'general'),
     })
-    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toEqual({ state: 'ready', sessionId: started.sessionId })
+    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toMatchObject({ state: 'ready', sessionId: started.sessionId })
   })
 
   it('tracks per-session external origins in BrowserBroker, rejecting private LAN and supporting grant, revoke, and forgetSession', () => {

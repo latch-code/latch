@@ -667,12 +667,15 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const agentRemovals = useAgentRemoval(snapshot, readsAgents(snapshot) && access.scopes.has('view') && access.scopes.has('run'), refresh)
   // Back on the conversation (from a page, or a tab shown again): its approval cards arm again before they take a press.
   const conversationVisible = route.entry === 'sessions' && !route.start && !board
+  const acceptedDelegation = selectedId !== null ? delegation.acceptedForSession(selectedId) : undefined
   const mentionSource =
     route.entry === 'agents'
       ? route.myAgent?.id
       : conversationVisible && summary && summary.id === selectedId && isPersonalChat(snapshot, summary)
         ? topicOwner(summary)
-        : undefined
+        : conversationVisible && acceptedDelegation
+          ? acceptedDelegation.owner
+          : undefined
   const projectWorkAllowed = readsAgents(snapshot) && access.scopes.has('view')
   // Search terms can contain private project names. Keep only the last list, in this authorized window.
   const sessionListScope = snapshotAuthority(snapshot)

@@ -1372,3 +1372,168 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
     await host.close()
   }
 })
+
+it('shows in-message loading and keeps the personal Agent composer rock-steady through first-send handoff', async () => {
+  await mkdir(OUT, { recursive: true })
+  const host = await startTestHost({ plugins: [fixture] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        name: '值班交接',
+        description: '把这一班发生的事、处理到哪一步和留给下一班的事写成一页交接',
+        requestId: randomUUID(),
+        harnessId: 'standard',
+        mode: 'agent',
+        model: { providerId: 'agents-fixture', model: 'fixture' },
+        skills: [],
+        canConsultAgents: true,
+        canConsultLocalAgents: true,
+      },
+    })
+    await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { name: '架构师', requestId: randomUUID(), harnessId: 'standard', mode: 'agent', skills: [] },
+    })
+
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' })
+    const page = await context.newPage()
+    await fullScopeBrowser(page, host, owner, '首条发送稳定态')
+
+    let releaseStart: (() => void) | undefined
+    const startHeld = new Promise<void>(resolve => {
+      releaseStart = resolve
+    })
+    let startIntercepted = false
+    let releaseDetail: (() => void) | undefined
+    let detailReleased = false
+    const detailHeld = new Promise<void>(resolve => {
+      releaseDetail = () => {
+        detailReleased = true
+        resolve()
+      }
+    })
+    let detailIntercepted = false
+    await page.route('**/link/api/tasks', async route => {
+      if (route.request().method() === 'POST' && !startIntercepted) {
+        startIntercepted = true
+        await startHeld
+      }
+      await route.continue()
+    })
+    await page.route(/\/link\/api\/tasks\/[^/?]+(?:\/history)?(?:\?.*)?$/u, async route => {
+      if (route.request().method() === 'GET' && !detailReleased) {
+        detailIntercepted = true
+        await detailHeld
+      }
+      await route.continue()
+    })
+
+    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await agentsNav(page).locator(`[data-agent-id="${agent.id}"]`).click()
+    const input = page.getByRole('textbox', { name: '给值班交接发消息', exact: true })
+    await input.waitFor()
+    await input.fill('你好呀')
+    await input.press('Meta+Enter')
+
+    // Stage 1: in-flight POST /tasks on AgentChat — loading appears in the message area at the top; composer stays steady.
+    const sending = page.locator('.sending-message').filter({ visible: true })
+    await sending.getByText('你好呀', { exact: true }).waitFor()
+    await sending.locator('.sending-message-reply').getByText('在准备', { exact: true }).waitFor()
+    const inFlight = await page.evaluate(() => {
+      const bubble = document.querySelector<HTMLElement>('.sending-message .user-bubble')!
+      const composer = document.querySelector<HTMLElement>('.agent-chat-composer .composer')!
+      const modelChip = composer.querySelector<HTMLElement>('.model-picker')
+      const viewSwitch = document.querySelector<HTMLElement>('.titlebar-lead .shell-view-switch')!
+      const leadSidebarToggle = document.querySelectorAll('.titlebar-lead button[aria-label="收起侧栏"]').length
+      const paneToggleEl = document.querySelector<HTMLElement>('.workbench-pane-controls button[aria-label="收起侧栏"]')
+      const paneRect = paneToggleEl?.getBoundingClientRect()
+      const paneClickable = Boolean(
+        paneToggleEl
+        && paneRect
+        && document.elementFromPoint(paneRect.x + paneRect.width / 2, paneRect.y + paneRect.height / 2)?.closest('button') === paneToggleEl,
+      )
+      return {
+        bubbleTop: Math.round(bubble.getBoundingClientRect().top),
+        readOnly: composer.getAttribute('data-variant'),
+        peerBtn: composer.querySelectorAll('.composer-peer-trigger').length,
+        controls: composer.querySelectorAll('.composer-control').length,
+        modelText: modelChip?.textContent?.trim() ?? '',
+        viewSwitchLeft: Math.round(viewSwitch.getBoundingClientRect().left),
+        leadSidebarToggle,
+        paneSidebarToggle: paneToggleEl ? 1 : 0,
+        paneClickable,
+      }
+    })
+    expect(inFlight.bubbleTop).toBeLessThan(160)
+    expect(inFlight.readOnly).toBeNull()
+    expect(inFlight.peerBtn).toBe(1)
+    expect(inFlight.controls).toBeGreaterThanOrEqual(2)
+    expect(inFlight.modelText).toContain('fixture')
+    expect(inFlight.leadSidebarToggle).toBe(0)
+    expect(inFlight.paneSidebarToggle).toBe(1)
+    expect(inFlight.paneClickable).toBe(true)
+    await page.screenshot({ path: `${OUT}/agent-first-send-in-flight-dark.png`, animations: 'disabled' })
+
+    // Stage 2: POST /tasks settles -> ConversationView opens while GET /tasks/:id is still in flight.
+    // No TranscriptSkeleton flash, no dashed lock, no vanished @peer/model/permission controls, and bubble stays at top.
+    releaseStart?.()
+    await expect.poll(() => detailIntercepted, { timeout: 10_000 }).toBe(true)
+    await page.locator('.app-shell[data-entry="sessions"] main.workspace .composer').filter({ visible: true }).waitFor()
+    await page.screenshot({ path: `${OUT}/agent-first-send-handoff-dark.png`, animations: 'disabled' })
+    const handoff = await page.evaluate(() => {
+      const bubble = document.querySelector<HTMLElement>('main.workspace .user-bubble')
+      const skeleton = document.querySelectorAll('main.workspace .transcript-skeleton').length
+      const composer = document.querySelector<HTMLElement>('main.workspace .composer')!
+      const modelChip = composer.querySelector<HTMLElement>('.model-picker')
+      const viewSwitch = document.querySelector<HTMLElement>('.titlebar-lead .shell-view-switch')!
+      const leadSidebarToggle = document.querySelectorAll('.titlebar-lead button[aria-label="收起侧栏"]').length
+      const paneSidebarToggle = document.querySelectorAll('.workbench-pane-controls button[aria-label="收起侧栏"]').length
+      const topbar = document.querySelector<HTMLElement>('main.workspace .topbar.topbar-frame')
+      const topbarActions = topbar?.querySelector<HTMLElement>('.topbar-actions')
+      const tabs = topbar?.querySelector<HTMLElement>('.agent-view-switch')
+      const views = document.querySelector<HTMLElement>('.titlebar .titlebar-views')
+      const topbarRect = topbar?.getBoundingClientRect()
+      const actionsRect = topbarActions?.getBoundingClientRect()
+      const tabsRect = tabs?.getBoundingClientRect()
+      const viewsRect = views?.getBoundingClientRect()
+      return {
+        bubbleTop: bubble ? Math.round(bubble.getBoundingClientRect().top) : -1,
+        skeleton,
+        readOnly: composer.getAttribute('data-variant'),
+        peerBtn: composer.querySelectorAll('.composer-peer-trigger').length,
+        controls: composer.querySelectorAll('.composer-control').length,
+        modelText: modelChip?.textContent?.trim() ?? '',
+        viewSwitchLeft: Math.round(viewSwitch.getBoundingClientRect().left),
+        leadSidebarToggle,
+        paneSidebarToggle,
+        topbarHeight: topbarRect ? Math.round(topbarRect.height) : -1,
+        actionsMidY: actionsRect ? Math.round(actionsRect.top + actionsRect.height / 2) : -1,
+        tabsMidY: tabsRect ? Math.round(tabsRect.top + tabsRect.height / 2) : -1,
+        viewsMidY: viewsRect ? Math.round(viewsRect.top + viewsRect.height / 2) : -1,
+      }
+    })
+    expect(handoff.skeleton).toBe(0)
+    expect(Math.abs(handoff.bubbleTop - inFlight.bubbleTop)).toBeLessThanOrEqual(8)
+    expect(handoff.readOnly).toBeNull()
+    expect(handoff.peerBtn).toBe(1)
+    expect(handoff.controls).toBeGreaterThanOrEqual(2)
+    expect(Math.abs(handoff.topbarHeight - 52)).toBeLessThanOrEqual(2)
+    expect(Math.abs(handoff.actionsMidY - handoff.viewsMidY)).toBeLessThanOrEqual(3)
+    expect(Math.abs(handoff.tabsMidY - handoff.viewsMidY)).toBeLessThanOrEqual(3)
+    expect(handoff.modelText).toBe(inFlight.modelText)
+    expect(handoff.leadSidebarToggle).toBe(0)
+    expect(handoff.paneSidebarToggle).toBe(1)
+    expect(handoff.viewSwitchLeft).toBe(inFlight.viewSwitchLeft)
+
+    // Stage 3: GET /tasks/:id completes and the real reply arrives.
+    releaseDetail?.()
+    await page.locator('.transcript').getByText('已收到。', { exact: true }).waitFor({ timeout: 10_000 })
+    await context.close()
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})

@@ -1247,37 +1247,171 @@ button.overview-agent-line:hover {
 .workspace .composer-stack {
   --stack-gap: var(--sp-12);
 }
-.agent-chat-main > .topbar-frame {
+/*
+ * Single Personal Agent header (active chat, empty chat, workbench): shares the exact 52px single-row
+ * titlebar rhythm, 32px avatar anchor, typography, and right-action midline with Group Chat Rooms.
+ */
+.workspace .topbar.topbar-frame:not([data-phone]),
+.agent-chat-main > .topbar-frame:not([data-phone]) {
+  position: relative;
+  container-type: inline-size;
+  container-name: agent-topbar;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  min-height: var(--title-row);
   height: auto;
-  min-height: 100px;
-  padding: var(--sp-24) var(--gutter);
+  padding: 0 var(--sp-16);
   border-bottom: 1px solid var(--line);
+  background: var(--canvas);
+}
+.workspace .topbar.topbar-frame:not([data-phone]) .topbar-title {
+  flex-wrap: nowrap;
+  align-items: center;
+  align-content: center;
+  gap: var(--sp-8);
+}
+.workspace .topbar.topbar-frame:not([data-phone]) .topbar-actions {
+  align-self: center;
+  gap: var(--sp-4);
+  flex-shrink: 0;
 }
 .agent-frame:not([data-phone]) {
-  gap: var(--sp-16);
+  gap: var(--sp-8);
+  flex-wrap: nowrap;
 }
-/* The face stays on the page's edge: the inset that gives the hover fill and the focus ring room is given back outside. */
+/* The avatar stays on the 16px edge shared with Group Chat Rooms; negative inline-start gives hover fill room. */
 .agent-frame:not([data-phone]) .agent-frame-who {
-  height: auto;
-  margin-block: calc(-1 * var(--sp-6));
-  margin-inline-start: calc(-1 * var(--sp-6));
-  padding: var(--sp-6) var(--sp-12) var(--sp-6) var(--sp-6);
-  gap: var(--sp-12);
-  max-width: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(320px, 38cqi);
+  height: 38px;
+  min-height: 38px;
+  margin-block: 0;
+  margin-inline-start: calc(-1 * var(--sp-4));
+  padding: var(--sp-2) var(--sp-8) var(--sp-2) var(--sp-4);
+  gap: var(--sp-10);
   border-radius: var(--r-8);
 }
 .agent-frame:not([data-phone]) .agent-frame-text {
-  gap: var(--sp-4);
+  display: grid;
+  gap: 0;
+  min-width: 0;
 }
 .agent-frame:not([data-phone]) .agent-frame-name {
-  font-size: var(--fs-work-lane);
-  line-height: var(--lh-work-lane);
-}
-.agent-frame-duty {
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);
+  font-weight: 600;
+}
+.agent-frame-duty {
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
   color: var(--muted);
   font-weight: 400;
+}
+.agent-frame:not([data-phone]) .agent-frame-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.agent-frame:not([data-phone]) .agent-boundary-trigger.ui-button {
+  height: 24px;
+  min-height: 24px;
+  padding-inline: var(--sp-8);
+  border-radius: var(--r-full);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  gap: var(--sp-4);
+}
+.agent-frame:not([data-phone]) .agent-boundary-trigger.is-warn.ui-button {
+  border: 1px solid var(--amber-line);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.agent-frame:not([data-phone]) .agent-boundary-trigger.is-neutral:not([data-icon-only]).ui-button {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .agent-frame:not([data-phone]) .agent-boundary-trigger.is-neutral:not([data-icon-only]).ui-button:hover {
+    border-color: var(--line-strong);
+    background: var(--hover);
+    color: var(--ink);
+  }
+}
+.agent-frame:not([data-phone]) .agent-boundary-trigger[data-icon-only].ui-button {
+  width: 24px;
+  padding-inline: 0;
+  border-radius: var(--r-full);
+}
+/* Graceful degradation based on actual topbar width: keeps a single crisp 52px row across desktop sizes. */
+@container agent-topbar (max-width: 840px) {
+  .agent-frame:not([data-phone]) .agent-dispatch-note.is-neutral > .agent-dispatch-note-words {
+    display: none;
+  }
+  .agent-frame:not([data-phone]) .agent-dispatch-note.is-neutral.ui-button {
+    width: 24px;
+    padding-inline: 0;
+  }
+}
+@container agent-topbar (max-width: 790px) {
+  .agent-frame:not([data-phone]) .agent-frame-duty {
+    display: none;
+  }
+  .agent-frame:not([data-phone]) .agent-frame-who {
+    max-width: min(220px, 40cqi);
+  }
+}
+@container agent-topbar (max-width: 720px) {
+  .agent-frame:not([data-phone]):has(.agent-schedule-chip, .agent-wake-chip) {
+    flex-wrap: wrap;
+    row-gap: var(--sp-6);
+    padding-block: var(--sp-6);
+  }
+  .agent-frame:not([data-phone]):has(.agent-schedule-chip, .agent-wake-chip) .agent-frame-who {
+    max-width: 100%;
+  }
+  .agent-frame:not([data-phone]):has(.agent-schedule-chip, .agent-wake-chip) .agent-schedule-chip.ui-button {
+    flex: none;
+    max-width: none;
+  }
+  .agent-frame:not([data-phone]):has(.agent-schedule-chip, .agent-wake-chip) .agent-frame-actions {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    max-width: 100%;
+    margin-inline-start: 0;
+  }
+  .workspace .topbar.topbar-frame:not([data-phone]) .topbar-title:has(.agent-schedule-chip, .agent-wake-chip) + .topbar-actions {
+    align-self: flex-start;
+    margin-top: var(--sp-12);
+  }
+}
+@container agent-topbar (max-width: 580px) {
+  .agent-frame:not([data-phone]) {
+    flex-wrap: wrap;
+    row-gap: var(--sp-6);
+    padding-block: var(--sp-6);
+  }
+  .agent-frame:not([data-phone]) .agent-frame-who {
+    max-width: 100%;
+  }
+  .agent-frame:not([data-phone]) .agent-schedule-chip.ui-button {
+    flex: none;
+    max-width: none;
+  }
+  .agent-frame:not([data-phone]) .agent-frame-actions {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    max-width: 100%;
+    margin-inline-start: 0;
+  }
+  .workspace .topbar.topbar-frame:not([data-phone]) .topbar-actions {
+    align-self: flex-start;
+    margin-top: var(--sp-12);
+  }
 }
 .agent-chat-composer {
   padding-bottom: var(--sp-24);
@@ -1488,6 +1622,27 @@ button.overview-agent-line:hover {
   .app-shell:not([data-inspector='open']) .workspace .topbar {
     padding-right: max(var(--gutter), calc(var(--window-controls) + var(--sp-12)));
   }
+  .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage], [data-inspector='open'])
+    .workspace
+    .topbar.topbar-frame:not([data-phone]) {
+    padding-right: max(var(--sp-16), calc(var(--window-controls) + var(--sp-16)));
+  }
+  .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage], [data-inspector='open']):has(> .titlebar > .titlebar-views:not(:empty))
+    .workspace
+    .topbar.topbar-frame:not([data-phone])::after {
+    content: '';
+    position: absolute;
+    top: calc(var(--title-row) / 2);
+    inset-inline-end: calc(var(--window-controls) + var(--sp-8));
+    width: 1px;
+    height: 16px;
+    transform: translateY(-50%);
+    background: var(--line);
+    pointer-events: none;
+  }
+  .app-shell:is([data-sidebar='collapsed'], [data-embedded-stage]) .workspace .topbar.topbar-frame:not([data-phone]) {
+    padding-right: var(--sp-16);
+  }
   .app-shell .titlebar {
     pointer-events: none;
   }
@@ -1588,6 +1743,22 @@ button.overview-agent-line:hover {
   }
   .app-shell:not([data-inspector='open']) .workspace .topbar {
     padding-right: max(var(--gutter), calc(var(--window-controls) + var(--sp-12)));
+  }
+  .app-shell:not([data-embedded-stage], [data-inspector='open']) .workspace .topbar.topbar-frame:not([data-phone]) {
+    padding-right: max(var(--sp-16), calc(var(--window-controls) + var(--sp-16)));
+  }
+  .app-shell:not([data-embedded-stage], [data-inspector='open']):has(> .titlebar > .titlebar-views:not(:empty))
+    .workspace
+    .topbar.topbar-frame:not([data-phone])::after {
+    content: '';
+    position: absolute;
+    top: calc(var(--title-row) / 2);
+    inset-inline-end: calc(var(--window-controls) + var(--sp-8));
+    width: 1px;
+    height: 16px;
+    transform: translateY(-50%);
+    background: var(--line);
+    pointer-events: none;
   }
   .workbench-home .work-overview-lanes {
     display: none;

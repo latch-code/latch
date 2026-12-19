@@ -114,7 +114,7 @@ export function agentSessions(tasks: readonly TaskSummary[], id: string): TaskSu
 /** The Agent a session belongs to in 我的 Agent, by its summary: one of yours, a kept 通用 included. */
 export function sessionAgent(
   snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>,
-  task: Pick<TaskSummary, 'agent' | 'generalChat'> | undefined,
+  task: Pick<TaskSummary, 'agent' | 'generalChat' | 'roomOf' | 'reviewOf'> | undefined,
 ): { id: string; name: string; avatar?: AgentAvatar } | undefined {
   const id = topicOwner(task)
   if (!id) return undefined
@@ -132,7 +132,7 @@ export function sessionAgent(
  */
 export function speakerOf(
   snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>,
-  task: Pick<TaskSummary, 'agent' | 'generalChat'> | undefined,
+  task: Pick<TaskSummary, 'agent' | 'generalChat' | 'roomOf' | 'reviewOf'> | undefined,
 ): { name: string; avatar: AgentAvatar | 'unknown' } | undefined {
   const named = sessionAgent(snapshot, task)
   return named ? { name: named.name, avatar: named.avatar ?? 'unknown' } : undefined

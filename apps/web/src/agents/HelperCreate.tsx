@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 
 import type {
   AgentAvatar as AvatarValue,
@@ -740,6 +740,8 @@ export function HelperCreate({
   const [harnessQuery, setHarnessQuery] = useState('')
   const [abandon, setAbandon] = useState<AgentCreationToken>()
   const formRef = useRef<HTMLFormElement>(null)
+  const cardsFrameRef = useRef<HTMLDivElement>(null)
+  const baseInstructionsHeightRef = useRef<number | null>(null)
   const state = writeFor(writes.state, 'agent:new')
   const hadCreation = useRef(false)
   if (state) hadCreation.current = true
@@ -800,6 +802,58 @@ export function HelperCreate({
   const locked = disabled || writes.saving || writes.held
   const chosen = (draft ? ready.find(item => item.harness.id === draft.harnessId) : undefined) ?? ready[0]
   const activeTemplate = findAgentTemplate(templateId)
+
+  // Size Step 1's Harness list to the viewport's resting space without clamping the outer form height, so dragging the
+  // instructions textarea taller always scrolls the page smoothly downward instead of squeezing the section above it.
+  const hasWriteNotice = state !== null
+  const chosenUnasked = Boolean(chosen?.unasked)
+  useLayoutEffect(() => {
+    if (step !== 1 || workComputer || writes.creationAvailable === false || ((writes.held || writes.saving) && hasWriteNotice)) return
+    const form = formRef.current
+    const frame = cardsFrameRef.current
+    if (!form || !frame) return
+    const scroll = form.closest<HTMLElement>('.settings-scroll')
+    const content = form.closest<HTMLElement>('.agents-content')
+    if (!scroll || !content) return
+    const updateFrameMax = () => {
+      const tall = window.innerWidth >= 768 && window.innerHeight >= 760
+      if (!tall) {
+        frame.style.removeProperty('--helper-cards-max')
+        return
+      }
+      const textarea = form.querySelector<HTMLTextAreaElement>('.helper-instructions-field textarea')
+      if (textarea && !textarea.style.height && textarea.offsetHeight > 0) {
+        baseInstructionsHeightRef.current = textarea.offsetHeight
+      }
+      const extraTextarea =
+        textarea && textarea.style.height && baseInstructionsHeightRef.current !== null
+          ? Math.max(0, textarea.offsetHeight - baseInstructionsHeightRef.current)
+          : 0
+      const chromeHeight = Math.ceil(content.getBoundingClientRect().height - frame.getBoundingClientRect().height - extraTextarea)
+      const available = Math.floor(scroll.clientHeight - chromeHeight)
+      frame.style.setProperty('--helper-cards-max', `${Math.max(140, available)}px`)
+    }
+    updateFrameMax()
+    const observer = new ResizeObserver(updateFrameMax)
+    observer.observe(scroll)
+    window.addEventListener('resize', updateFrameMax)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', updateFrameMax)
+      frame.style.removeProperty('--helper-cards-max')
+    }
+  }, [
+    step,
+    workComputer,
+    writes.creationAvailable,
+    writes.held,
+    writes.saving,
+    hasWriteNotice,
+    ready.length,
+    templateId,
+    chosen?.harness.id,
+    chosenUnasked,
+  ])
   const update = (patch: Partial<Omit<HelperDraft, 'name' | 'description'>>) => {
     setDraft(previous => {
       const base = previous ?? makeInitialDraft(chosen, agents, activeTemplate)
@@ -1085,7 +1139,7 @@ export function HelperCreate({
               </div>
             </header>
             {ready.length ? (
-              <div className="helper-cards-frame" data-compact={ready.length <= 2 ? '' : undefined}>
+              <div ref={cardsFrameRef} className="helper-cards-frame" data-compact={ready.length <= 2 ? '' : undefined}>
                 {filteredReady.length ? (
                   <ul className="helper-cards is-selectable" aria-label={COPY.candidates}>
                     {filteredReady.map(candidate => (

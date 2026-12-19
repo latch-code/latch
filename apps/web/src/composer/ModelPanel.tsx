@@ -1650,11 +1650,16 @@ function submittedBoardFace(board: Board, submitted: { choice: ComposerChoice; c
   const { choice, catalog, hint } = submitted
   const harness = findHarness(catalog, choice.harnessId)
   const config = draftConfig(harness, choice.config)?.config
-  const service = servicePick(catalog, harness, choice.config)
+  const service = servicePick(catalog, harness, choice.config) ?? choice.model
   const provider = findProvider(catalog, service?.providerId)
   const model = service?.model ?? ownModelName(config)
   const id = config?.find(option => option.category === 'model')?.currentValue
   const thinking = config?.find(option => option.category === 'thought_level')
+  const thinkingText = thinking
+    ? escapeHiddenCharacters(agentConfigLabel(thinking))
+    : choice.model?.effort
+      ? thinkingWord(choice.model.effort)
+      : REASONING_COPY.defaultLevel
   return {
     ...board,
     model: {
@@ -1666,7 +1671,7 @@ function submittedBoardFace(board: Board, submitted: { choice: ComposerChoice; c
     },
     thinking: {
       ...board.thinking,
-      valueText: thinking ? escapeHiddenCharacters(agentConfigLabel(thinking)) : REASONING_COPY.defaultLevel,
+      valueText: thinkingText,
       hint: undefined,
     },
     fast: !service && config?.some(option => option.id === 'service_tier' && option.currentValue === 'priority') === true,

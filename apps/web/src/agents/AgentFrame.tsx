@@ -40,7 +40,7 @@ export function AgentFrame({
 }) {
   const identity = (
     <>
-      <AgentAvatar avatar={avatar} size={phone ? 28 : 40} state={state} />
+      <AgentAvatar avatar={avatar} size={phone ? 28 : 32} state={state} />
       <span className="agent-frame-text">
         <span className="agent-frame-name">
           <VisibleText text={name} />
@@ -71,7 +71,7 @@ export function AgentFrame({
       ) : (
         <span className="agent-frame-who">{identity}</span>
       )}
-      {!phone && note}
+      {!phone && note && <span className="agent-frame-chips">{note}</span>}
       {phone && (note || unavailable) && (
         <span className="agent-frame-notices" data-unavailable={unavailable ? '' : undefined}>
           {note}

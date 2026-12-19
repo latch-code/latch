@@ -178,7 +178,7 @@ describe.skipIf(process.platform !== 'darwin')("General's managed home on macOS"
     expect(await lstat(home, { bigint: true })).toMatchObject({ dev: original.dev, ino: original.ino })
     expect(await readFile(join(home, 'keep.txt'), 'utf8')).toBe('original file')
     await expect(lstat(legacy.home)).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toEqual({ state: 'ready', sessionId })
+    expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toMatchObject({ state: 'ready', sessionId })
     expect(
       await answer(await request(`tasks/${sessionId}/prompt`, 'POST', { prompt: 'after migration', requestId: randomUUID() })),
     ).toEqual([200, { accepted: true }])
@@ -223,7 +223,7 @@ describe.skipIf(process.platform !== 'darwin')("General's managed home on macOS"
     expect(await readdir(home)).toEqual([])
     expect((await lstat(home)).mode & 0o777).toBe(0o700)
     await expect(lstat(workspace)).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toEqual({ state: 'ready', sessionId })
+    expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toMatchObject({ state: 'ready', sessionId })
     expect(
       await answer(await request(`tasks/${sessionId}/prompt`, 'POST', { prompt: 'after migration', requestId: randomUUID() })),
     ).toEqual([200, { accepted: true }])
@@ -435,7 +435,7 @@ test('sets up a deleted home again on the next message, and the same chat contin
     { homeHash: expect.any(String) },
     { homeHash: expect.any(String), recreated: true },
   ])
-  expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toEqual({ state: 'ready', sessionId })
+  expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toMatchObject({ state: 'ready', sessionId })
   expect(await (await request('custom-agents/general/home')).json()).toMatchObject({ available: true, state: 'ready' })
   const opened = await request(`tasks/${sessionId}/terminals`, 'POST', { cols: 80, rows: 24 })
   expect(opened.status).toBe(201)
@@ -486,7 +486,7 @@ test.each(['widened', 'replaced', 'link'] as const)(
     // Nor does a first start get around it, nor does the chat move.
     const start = await answer(await request('tasks', 'POST', { customAgentId: 'general', prompt: 'new', requestId: randomUUID(), model }))
     expect(start).toEqual([409, expect.objectContaining({ error: 'agent-chat-exists' })])
-    expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toEqual({ state: 'ready', sessionId })
+    expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toMatchObject({ state: 'ready', sessionId })
     expect(await (await request('custom-agents/general/home')).json()).toMatchObject({ available: false, state: 'refused' })
     const terminal = await answer(await request(`tasks/${sessionId}/terminals`, 'POST', { cols: 80, rows: 24 }))
     expect(terminal).toEqual([409, expect.objectContaining({ error: 'terminal-folder-unavailable' })])
@@ -520,7 +520,7 @@ test('moves the one chat to the home under a new start directory on the next mes
   const detail = (await (await request(`tasks/${sessionId}`)).json()) as TaskDetail
   expect(detail.summary).toMatchObject({ generalChat: true, cwd: join(moved.options.workspaceRoot, 'helpers', 'general') })
   expect(detail.messages.filter(row => row.role === 'user').map(row => row.text)).toEqual(['after the move'])
-  expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toEqual({ state: 'ready', sessionId })
+  expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toMatchObject({ state: 'ready', sessionId })
   // A retry of the same message gets the same answer; the old chat stays to read and takes no new message.
   expect(await answer(await request(`tasks/${first.sessionId}/prompt`, 'POST', message))).toEqual([200, { accepted: true, sessionId }])
   const old = await answer(await request(`tasks/${first.sessionId}/prompt`, 'POST', { prompt: 'x', requestId: randomUUID() }))
@@ -664,7 +664,7 @@ test('answers a retry of the moving message while its start is still being confi
   const request = as(moved.host, credential)
   expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toEqual({ state: 'starting' })
   expect(await answer(await request(`tasks/${first.sessionId}/prompt`, 'POST', message))).toEqual([200, { accepted: true, sessionId }])
-  expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toEqual({ state: 'ready', sessionId })
+  expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toMatchObject({ state: 'ready', sessionId })
   const detail = (await (await request(`tasks/${sessionId}`)).json()) as TaskDetail
   expect(detail.messages.filter(row => row.role === 'user').map(row => row.text)).toEqual(['after the move'])
 })
@@ -755,7 +755,7 @@ test('gives the chat back when the move is refused before it starts: the update 
   expect((await request('host/update-window', 'POST', { open: true })).status).toBe(200)
   const updating = await answer(await request(`tasks/${first.sessionId}/prompt`, 'POST', { prompt: 'now', requestId: randomUUID() }))
   expect(updating).toEqual([409, expect.objectContaining({ error: 'host-updating' })])
-  expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toEqual({
+  expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toMatchObject({
     state: 'ready',
     sessionId: first.sessionId,
   })
@@ -771,7 +771,7 @@ test('gives the chat back when the move is refused before it starts: the update 
   )
   expect(missing[0]).toBeGreaterThanOrEqual(400)
   expect(missing[0]).toBeLessThan(500)
-  expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toEqual({
+  expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toMatchObject({
     state: 'ready',
     sessionId: first.sessionId,
   })
@@ -817,7 +817,7 @@ test('moves a chat only once, whoever sends at the same time, and answers retrie
     const changed = await answer(await mine(`tasks/${first.sessionId}/prompt`, 'POST', { ...winning, prompt: 'changed' }))
     expect(changed).toEqual([409, expect.objectContaining({ error: 'request-conflict' })])
   }
-  expect(((await (await mine('snapshot')).json()) as AppSnapshot).agentChats?.general).toEqual({ state: 'ready', sessionId })
+  expect(((await (await mine('snapshot')).json()) as AppSnapshot).agentChats?.general).toMatchObject({ state: 'ready', sessionId })
 })
 
 test('does not move a chat that still has a queued message, and says so with nothing changed', async () => {
@@ -853,7 +853,7 @@ test('does not move a chat that still has a queued message, and says so with not
   const request = as(moved.host, credential)
   const refused = await answer(await request(`tasks/${first.sessionId}/prompt`, 'POST', { prompt: 'now', requestId: randomUUID() }))
   expect(refused).toEqual([409, expect.objectContaining({ error: 'agent-chat-move-pending' })])
-  expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toEqual({
+  expect(((await (await request('snapshot')).json()) as AppSnapshot).agentChats?.general).toMatchObject({
     state: 'ready',
     sessionId: first.sessionId,
   })

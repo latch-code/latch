@@ -78,7 +78,7 @@ import { loginSurface } from '../panel/terminal/loginRuns.ts'
 import { useOpenedMark } from '../core/attend.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { useEditFrom } from '../conversation/EditFrom.tsx'
-import type { SendingMessage as SendingView } from '../core/sendingMessage.ts'
+import { sendingMessageFor, type SendingMessage as SendingView } from '../core/sendingMessage.ts'
 import { SendingMessage } from '../components/SendingMessage.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { hostNow } from '../core/hostClock.ts'
@@ -247,7 +247,22 @@ export function ConversationView({
   )
   const projection = useTranscriptProjection(current, historyRefresh?.messages)
   const displayedHistory = historyRefresh ? historyRefresh.history : current?.history
-  const loadingTranscript = !starting && (preparingHistory || (current === null && !shell.sendingView))
+  const delegationAccepted = selectedId !== null ? shell.delegation.acceptedForSession(selectedId) : undefined
+  const delegationSendingView = delegationAccepted
+    ? sendingMessageFor(
+        snapshot,
+        {
+          sessionId: selectedId,
+          submission: delegationAccepted.submission,
+          state: 'accepted',
+          startedAt: delegationAccepted.startedAt,
+        },
+        selectedId,
+        current,
+      )
+    : null
+  const activeSendingView = shell.sendingView ?? delegationSendingView
+  const loadingTranscript = !starting && (preparingHistory || (current === null && !activeSendingView))
   const printFailed = (text: string) => shell.setToast({ text, tone: 'error' })
   usePrintWholeHistory(current, printFailed)
   const findComplete = useFindWholeHistory(current, findOpen)
@@ -255,8 +270,9 @@ export function ConversationView({
   const handing = catalog?.features?.handoffs === true && current !== null && !current.summary.personal
   // A topic of 我的 Agent is a conversation with the helper: it answers, under its own face and name.
   const { customAgents, generalAgent } = snapshot
-  const agent = current?.summary.agent
-  const generalChat = current?.summary.generalChat
+  const speakerSummary = current?.summary ?? summary
+  const agent = speakerSummary?.agent ?? (delegationAccepted ? { customAgentId: delegationAccepted.owner } : undefined)
+  const generalChat = speakerSummary?.generalChat
   const speaker = useMemo(
     () =>
       agent === undefined && generalChat === undefined ? undefined : speakerOf({ customAgents, generalAgent }, { agent, generalChat }),
@@ -892,7 +908,15 @@ export function ConversationView({
                 {starting ? (
                   <SendingMessage view={starting} showUnknown={false} />
                 ) : current === null ? (
-                  <SendingBubble shell={shell} />
+                  activeSendingView ? (
+                    <SendingMessage
+                      key={activeSendingView.submission.requestId}
+                      view={activeSendingView}
+                      {...(speaker ? { speaker } : {})}
+                    />
+                  ) : (
+                    <SendingBubble shell={shell} />
+                  )
                 ) : (
                   <FillPlace.Provider
                     value={shell.canTerminal && shell.terminalTarget?.sessionId === current.summary.id ? current.summary.id : undefined}>

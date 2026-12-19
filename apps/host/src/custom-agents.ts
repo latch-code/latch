@@ -1957,7 +1957,8 @@ export class CustomAgents {
   async migrateChats(tasks: readonly TaskSummary[], authorize: () => void): Promise<void> {
     const latest = new Map<string, TaskSummary>()
     for (const task of tasks) {
-      const owner = task.agent?.customAgentId ?? (task.generalChat ? GENERAL_AGENT_ID : undefined)
+      const owner =
+        task.roomOf || task.reviewOf ? undefined : (task.agent?.customAgentId ?? (task.generalChat ? GENERAL_AGENT_ID : undefined))
       if (!owner || task.archived || task.automationId || task.forkOf) continue
       const chosen = latest.get(owner)
       if (!chosen || task.updatedAt > chosen.updatedAt || (task.updatedAt === chosen.updatedAt && task.id < chosen.id))

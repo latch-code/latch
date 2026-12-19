@@ -560,9 +560,12 @@ describe('Host cross-agent session reviews integration', () => {
     expect(childDetail.summary.worktree).toBeUndefined()
     expect(childDetail.summary.branch).toBe(sourceDetail.summary.worktree?.branch)
 
-    // Verify the Personal Agent's own persistent home chat slot was NOT hijacked!
+    // Verify the Personal Agent's own persistent home chat slot and 1:1 roster ownership were NOT hijacked!
+    expect(childDetail.summary.agent).toBeUndefined()
+    expect(childDetail.summary.agentPrivate).toBe(true)
     const snapAfterReview = await owner.json<AppSnapshot>('snapshot')
     expect(snapAfterReview.agentChats?.[personalAgentId]?.state ?? 'empty').toBe('empty')
+    expect(snapAfterReview.customAgents?.find(a => a.id === personalAgentId)?.sessionCount).toBe(0)
 
     // Verify the Personal Agent's instructions reached the model request!
     expect(JSON.stringify(models.requests[0]?.body)).toContain('重点审查并发与状态一致性')

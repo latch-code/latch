@@ -122,7 +122,7 @@ export class AgentPlans {
       ...rest,
       skillCount: skills.length + (ownSkills?.length ?? 0),
       memoryCount: this.options.agents.memories(agent.id).length,
-      sessionCount: tasks.filter(task => task.agent?.customAgentId === agent.id).length,
+      sessionCount: tasks.filter(task => !task.roomOf && !task.reviewOf && task.agent?.customAgentId === agent.id).length,
       available: unavailableReason === undefined,
       ...(unavailableReason ? { unavailableReason } : {}),
       canAutomate: unavailableReason === undefined && this.options.automationAllowed(agent.harnessId),

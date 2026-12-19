@@ -6117,9 +6117,9 @@ export class AgentRuntime implements Bridge {
     return task
   }
 
-  private touch(task: AcpTask, write: 'soon' | 'progress' = 'soon'): void {
+  private touch(task: AcpTask, write: 'soon' | 'progress' = 'soon', options?: { preserveUpdatedAt?: boolean }): void {
     task.revision++
-    task.summary.updatedAt = this.now()
+    if (!options?.preserveUpdatedAt) task.summary.updatedAt = this.now()
     if (write === 'soon') this.unwritten.add(task.summary.id)
     this.staleDetailMessages(task.summary.id)
     this.detailStaticCache.delete(task.summary.id)
@@ -9645,7 +9645,8 @@ export class AgentRuntime implements Bridge {
     }
     this.askQuota(live)
     // What the process was answered for before this session was on record goes into it now.
-    for (const note of live.heldNotes?.splice(0) ?? [])
+    const heldNotes = live.heldNotes?.splice(0) ?? []
+    for (const note of heldNotes)
       target.messages.push({ id: randomUUID(), role: 'system', text: clip(this.redact(note), 4000), createdAt: this.now() })
     target.acp.acpSessionId = acpSessionId
     const parsed = sessionState.safeParse(result)
@@ -9712,7 +9713,9 @@ export class AgentRuntime implements Bridge {
     if (target.config?.some(item => this.isModeOption(target, item)) && (folded || live.processModes?.has(acpSessionId)))
       this.unconfirmed.delete(taskId)
     else if (current) this.unconfirmed.add(taskId)
-    this.touch(target)
+    // Background warming or reattaching an idle session with no new messages must not rewrite its conversation timestamp.
+    const passiveWarm = this.warming.has(taskId) && Boolean(current) && !carried && heldNotes.length === 0 && !this.runs.has(taskId)
+    this.touch(target, 'soon', { preserveUpdatedAt: passiveWarm })
     this.mark(target.summary.id)
     this.notify(taskId)
     if (!current || carried) {
@@ -10808,7 +10811,7 @@ export class AgentRuntime implements Bridge {
         this.configReported(task.summary.id)
         this.unconfirmed.delete(task.summary.id)
         this.observeMode(task, before, processMode.mode)
-        this.touch(task)
+        this.touch(task, 'soon', { preserveUpdatedAt: !this.runs.has(task.summary.id) })
         this.mark(task.summary.id)
         this.notify(task.summary.id)
       }

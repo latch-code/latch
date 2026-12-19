@@ -281,7 +281,7 @@ test('a work computer belongs to one assistant, prevents local dispatch and can 
   })
   expect(restored.workComputer).toBeUndefined()
   expect((await readSchedule()).enabled).toBe(false)
-  expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toEqual({ state: 'ready', sessionId })
+  expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toMatchObject({ state: 'ready', sessionId })
   await owner.json(`tasks/${sessionId}/prompt`, { method: 'POST', body: { prompt: 'Continue locally', requestId: randomUUID() } })
   await settled(owner, sessionId)
   expect(seen).toHaveLength(2)
@@ -533,7 +533,7 @@ test('accepts only one first Personal Agent chat across devices and preserves it
     await settled(owner, sessionId)
     const snapshot = await owner.json<AppSnapshot>('snapshot')
     expect(snapshot.catalog?.features?.singleAgentChat).toBe(true)
-    expect(snapshot.agentChats?.[id]).toEqual({ state: 'ready', sessionId })
+    expect(snapshot.agentChats?.[id]).toMatchObject({ state: 'ready', sessionId })
     expect(await devices[winner]!.json('tasks', { method: 'POST', body: inputs[winner] })).toMatchObject({ sessionId })
     expect((await devices[winner]!.request('tasks', { method: 'POST', body: { ...inputs[winner], prompt: 'changed' } })).status).toBe(409)
     expect((await devices[loser]!.request('tasks', { method: 'POST', body: inputs[loser] })).status).toBe(409)
@@ -609,7 +609,7 @@ test('keeps old Personal Agent sessions readable and adopts a stable slot withou
         ...(body ? { body } : {}),
       })
     const snapshot = (await (await request('snapshot')).json()) as AppSnapshot
-    expect(snapshot.agentChats?.[agent.id]).toEqual({ state: 'ready', sessionId: b.sessionId })
+    expect(snapshot.agentChats?.[agent.id]).toMatchObject({ state: 'ready', sessionId: b.sessionId })
     expect(snapshot.tasks.map(task => task.id)).toEqual(expect.arrayContaining([a.sessionId, b.sessionId]))
     const newMessage = await request(`tasks/${a.sessionId}/prompt`, 'POST', {
       prompt: 'Do not start another path',
@@ -677,7 +677,7 @@ test('recovers an accepted General chat after restarting before the Host binding
     expect(recovered.status).toBe(201)
     expect(await recovered.json()).toEqual(started)
     const snapshot = (await (await request('snapshot')).json()) as AppSnapshot
-    expect(snapshot.agentChats?.general).toEqual({ state: 'ready', sessionId: started.sessionId })
+    expect(snapshot.agentChats?.general).toMatchObject({ state: 'ready', sessionId: started.sessionId })
     const detail = (await (await request(`tasks/${started.sessionId}`)).json()) as TaskDetail
     expect(detail.messages.filter(message => message.role === 'user').map(message => message.text)).toEqual([input.prompt])
   } finally {
@@ -1109,7 +1109,7 @@ test('uses the saved Standard model on the next chat turn unless that turn expli
   expect((await prompt('second')).summary).toMatchObject(second)
   expect((await prompt('explicit once', model)).summary).toMatchObject(model)
   expect((await prompt('profile again')).summary).toMatchObject(second)
-  expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toEqual({ state: 'ready', sessionId })
+  expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toMatchObject({ state: 'ready', sessionId })
 })
 
 test('adding an engine changes nothing a live 通用 automation receives', async () => {

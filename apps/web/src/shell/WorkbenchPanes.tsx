@@ -24,8 +24,11 @@ const COPY = defineCopy(
 
 export function workbenchPanes(shell: ShellState) {
   // 看板 has no session list, panel or terminal of its own. An embedded remote stage has no sidebar of its own.
+  // Keep the sidebar toggle permanently anchored in `WorkbenchPanes` across every desktop view that owns the sidebar
+  // (sessions, 我的 Agent rooms/empty chats/overview, apps, marketplace) so it never teleports between `.titlebar-lead`
+  // and `.titlebar-views` when switching between empty Agents, rooms, and active chats.
   const code = shell.route.entry === 'sessions' && !shell.board
-  const left = code && shell.sidebarColumn && !shell.embeddedStage
+  const left = !shell.board && shell.sidebarColumn && !shell.embeddedStage
   const right = code && !shell.phone && (shell.route.start ? shell.homeInspector : Boolean(shell.summary || shell.canBrowseFiles))
   return { left, terminal: shell.canTerminal, right }
 }

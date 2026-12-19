@@ -3,7 +3,15 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { AgentRoomDetail, AgentRoomMessage, AgentRoomSummary, AppSnapshot, AttachmentRef, TaskDetail } from '@latch-code/protocol'
+import type {
+  AgentRoomDetail,
+  AgentRoomMessage,
+  AgentRoomSummary,
+  AppSnapshot,
+  AttachmentRef,
+  TaskDetail,
+  TaskSummary,
+} from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import {
   AgentRoomStore,
@@ -1247,10 +1255,52 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(roomWithReply.lastMessage?.preview.length).toBeLessThanOrEqual(80)
       expect(roomWithReply.lastMessage?.authorName).toBe('奶猫研究官')
 
+      // Mentioning/running an Agent inside a room updates ONLY the room, never its 1:1 chat slot or sessionCount!
+      const snapAfterRoom = await owner.json<AppSnapshot>('snapshot')
+      expect(snapAfterRoom.agentChats?.[agentId]).toEqual({ state: 'empty' })
+      expect(snapAfterRoom.customAgents?.find(a => a.id === agentId)?.sessionCount).toBe(0)
+      const detailAfterRoom = await owner.json<{ sessions: TaskSummary[] }>(`custom-agents/${agentId}`)
+      expect(detailAfterRoom.sessions).toEqual([])
+
       // Restricted device without privateAgentView never sees agentRooms or agentChats previews.
       const restrictedSnap = await restricted.json<AppSnapshot>('snapshot')
       expect(restrictedSnap.agentRooms).toBeUndefined()
       expect(restrictedSnap.agentChats).toBeUndefined()
+
+      // Starting a real 1:1 DM populates `agentChats[agentId].lastMessage.at` from the actual message timestamp,
+      // and later room activity on the same Agent never changes its 1:1 chat's `lastMessage` or timestamp.
+      const dmStartRes = await owner.request('tasks', {
+        method: 'POST',
+        body: { requestId: randomUUID(), customAgentId: agentId, prompt: '这是私聊第一条消息' },
+      })
+      expect(dmStartRes.status).toBe(201)
+      const { sessionId: dmSessionId } = (await dmStartRes.json()) as { sessionId: string }
+      const dmSettled = await waitFor(async () => {
+        const snap = await owner.json<AppSnapshot>('snapshot')
+        const task = snap.tasks.find(t => t.id === dmSessionId)
+        const slot = snap.agentChats?.[agentId]
+        return task?.status === 'idle' && slot?.state === 'ready' && slot.lastMessage?.role === 'assistant' ? slot.lastMessage : undefined
+      })
+      const dmDetail = await owner.json<TaskDetail>(`tasks/${dmSessionId}`)
+      const lastAssistant = dmDetail.messages.findLast(m => m.role === 'assistant')
+      expect(dmSettled.at).toBe(lastAssistant?.completedAt ?? lastAssistant?.createdAt)
+
+      // Post another `@` message in the room after a short tick: ONLY the room updates, NOT the Agent's 1:1 `lastMessage`!
+      const postRes2 = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@奶猫研究官 再给一句群聊回复' },
+      })
+      expect(postRes2.status).toBe(201)
+      await waitFor(async () => {
+        const detail = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return detail.room.messageCount >= 4 && detail.messages.at(-1)?.status === 'completed' ? detail : undefined
+      })
+      const snapAfterSecondRoomTurn = await owner.json<AppSnapshot>('snapshot')
+      expect(snapAfterSecondRoomTurn.agentChats?.[agentId]).toEqual({
+        state: 'ready',
+        sessionId: dmSessionId,
+        lastMessage: dmSettled,
+      })
 
       // Unpin room cleanly.
       const latest = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)

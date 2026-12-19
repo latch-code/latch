@@ -474,6 +474,22 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
                 "updatedAt": .string("2026-12-10T09:00:00Z"),
                 "agent": .object(["customAgentId": .string(agentDocId)]),
             ]),
+            .object([
+                "id": .string("ses_room_doc"),
+                "title": .string("测试 · 文档助手"),
+                "status": .string("running"),
+                "updatedAt": .string("2026-12-19T14:52:00Z"),
+                "agent": .object(["customAgentId": .string(agentDocId)]),
+                "roomOf": .object(["roomId": .string("rm_1111111111111111111111"), "agentId": .string(agentDocId)]),
+            ]),
+            .object([
+                "id": .string("ses_review_doc"),
+                "title": .string("审查 · 会话"),
+                "status": .string("running"),
+                "updatedAt": .string("2026-12-19T14:51:00Z"),
+                "agent": .object(["customAgentId": .string(agentDocId)]),
+                "reviewOf": .object(["reviewId": .string("rev_1"), "sourceSessionId": .string("ses_code")]),
+            ]),
         ]),
         "approvals": .array([
             .object(["id": .string("apr_1"), "sessionId": .string("ses_wait")]),
@@ -514,11 +530,45 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
     ])
     let builtDash = PhoneAgentsDashboard.build(dashSnapshot, windowOpen: true, connected: true)
     let closedDash = PhoneAgentsDashboard.build(dashSnapshot, windowOpen: false, connected: true)
+    let roomSummary = PhoneAgentRooms.parseSummary(.object([
+        "id": .string("rm_1111111111111111111111"),
+        "title": .string("测试"),
+        "memberIds": .array([.string(agentDocId), .string(agentRecId)]),
+        "autoRelay": .bool(true),
+        "relayLimit": .number(6),
+        "consecutiveBotTurns": .number(0),
+        "activeSpeakers": .array([
+            .object([
+                "agentId": .string(agentDocId),
+                "sessionId": .string("ses_room_doc"),
+                "messageId": .string("rmsg_1"),
+                "startedAt": .string("2026-12-19T14:52:00Z"),
+                "activity": .string("正在回复…"),
+            ]),
+        ]),
+        "messageCount": .number(1),
+        "revision": .number(1),
+        "liveRevision": .number(1),
+        "createdAt": .string("2026-12-19T14:50:00Z"),
+        "updatedAt": .string("2026-12-19T14:52:00Z"),
+        "lastMessage": .object([
+            "id": .string("rmsg_u1"),
+            "at": .string("2026-12-19T14:52:00Z"),
+            "authorKind": .string("person"),
+            "preview": .string("@文档助手 帮我看下"),
+        ]),
+    ]))
+    let unifiedFeed = PhoneAgentsDashboard.unifiedChats(rows: builtDash.rows, rooms: roomSummary.map { [$0] } ?? [], connected: true).feed
     let startersRec = PhoneAgentOpening.starters(snapshot: dashSnapshot, owner: agentRecId)
     let larkRows = PhoneSourceReply.conversations(larkPayload, snapshot: dashSnapshot)
     let agentsDashboardOk = closedDash == .empty
         && builtDash.rows.count == 2
         && builtDash.rows[0].entry.name == "文档助手"
+        && builtDash.rows[0].entry.face == .idle
+        && PhoneAgents.face(dashSnapshot, id: agentDocId, available: true) == .idle
+        && unifiedFeed.map(\.id) == ["room:rm_1111111111111111111111", "agent:\(agentRecId)", "agent:\(agentDocId)"]
+        && unifiedFeed.last?.activityDate == nil
+        && unifiedFeed.last?.face == .idle
         && builtDash.rows[1].entry.name == "Latch 推荐官"
         && builtDash.rows[1].entry.face == .waiting
         && builtDash.rows[1].liveWords == "等你批准"

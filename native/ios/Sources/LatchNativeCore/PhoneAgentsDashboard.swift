@@ -213,6 +213,8 @@ public struct PhoneAgentOverviewRow: Equatable, Identifiable, Sendable {
     public let needsYouCount: Int
     public let waitingSessionId: String?
     public let personalSessionId: String?
+    public let personalChatEmpty: Bool
+    public let personalChatUpdatedAt: Date?
     public let prefetchSessionId: String?
     public let openTopicCount: Int
     public let capabilities: [String]
@@ -867,6 +869,7 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
 
             let waitingSessionId = ownAttention.first?.id
             let prefetchSessionId = waitingSessionId ?? personalSession ?? latestTopic?.id
+            let personalChatUpdatedAt = personalSession.flatMap { sid in ownTopics.first(where: { $0.id == sid })?.updatedAt }
 
             let overviewRow = PhoneAgentOverviewRow(
                 entry: entry,
@@ -884,6 +887,8 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
                 needsYouCount: needsYouCount,
                 waitingSessionId: waitingSessionId,
                 personalSessionId: personalSession,
+                personalChatEmpty: personalChatEmpty,
+                personalChatUpdatedAt: personalChatUpdatedAt,
                 prefetchSessionId: prefetchSessionId,
                 openTopicCount: ownTopics.count,
                 capabilities: capabilities
@@ -1140,8 +1145,13 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
                 return row.entry.pinnedAt
             }()
             let last = row.entry.lastMessage
-            let activityAt = last?.at
-            let activityDate = last.flatMap { PhoneTime.parse(.string($0.at)) } ?? row.updatedAt
+            let activityAt = row.personalChatEmpty ? nil : last?.at
+            let activityDate: Date? = {
+                if row.personalChatEmpty { return nil }
+                if let last, let parsed = PhoneTime.parse(.string(last.at)) { return parsed }
+                if row.personalSessionId != nil { return row.personalChatUpdatedAt }
+                return row.updatedAt
+            }()
 
             let prefix: String?
             let preview: String
@@ -1196,7 +1206,9 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
                 if let override = optimisticPins[key] { return override }
                 return room.pinnedAt
             }()
-            let activityAt = room.lastMessage?.at ?? (room.messageCount > 0 ? room.updatedAt : room.createdAt)
+            let baseRoomAt = room.lastMessage?.at ?? (room.messageCount > 0 ? room.updatedAt : room.createdAt)
+            let latestSpeakerAt = room.activeSpeakers.map(\.startedAt).max()
+            let activityAt = (latestSpeakerAt != nil && latestSpeakerAt! > baseRoomAt) ? latestSpeakerAt! : baseRoomAt
             let activityDate = PhoneTime.parse(.string(activityAt))
 
             let face: PhoneAgentFace = {

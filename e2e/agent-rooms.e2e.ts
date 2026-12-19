@@ -257,13 +257,107 @@ it(
         .toContain('老周已收到你上传的截图附件并核对完成')
       await page.screenshot({ path: join(OUT, 'desktop-dark-attachment-sent.png') })
 
-      // Governance assertions: ZERO spurious notifications on the Bell badge and ZERO leaked room sessions in the Code sidebar!
+      // Governance assertions: ZERO spurious notifications on the Bell badge, ZERO leaked room sessions in Code sidebar,
+      // and the sidebar toggle stays permanently anchored in WorkbenchPanes (never teleporting to .titlebar-lead).
       await expect.poll(() => page.locator('[data-testid="notification-center-trigger"] .ui-count').count(), { timeout: 5_000 }).toBe(0)
+      const roomTitlebar = await page.evaluate(() => ({
+        leadToggle: document.querySelectorAll('.titlebar-lead button[aria-label="收起侧栏"]').length,
+        paneToggle: document.querySelectorAll('.workbench-pane-controls button[aria-label="收起侧栏"]').length,
+        switchLeft: Math.round(document.querySelector<HTMLElement>('.titlebar-lead .shell-view-switch')!.getBoundingClientRect().left),
+      }))
+      expect(roomTitlebar.leadToggle).toBe(0)
+      expect(roomTitlebar.paneToggle).toBe(1)
       await page.getByRole('radio', { name: 'Code', exact: true }).first().click()
       await page.waitForTimeout(200)
+      const codeTitlebar = await page.evaluate(() => ({
+        leadToggle: document.querySelectorAll('.titlebar-lead button[aria-label="收起侧栏"]').length,
+        paneToggle: document.querySelectorAll('.workbench-pane-controls button[aria-label="收起侧栏"]').length,
+        switchLeft: Math.round(document.querySelector<HTMLElement>('.titlebar-lead .shell-view-switch')!.getBoundingClientRect().left),
+      }))
+      expect(codeTitlebar).toEqual(roomTitlebar)
       expect(await page.locator('aside').filter({ hasText: '桌面端联调 ·' }).count()).toBe(0)
       expect(await page.locator('.titlebar .agent-room-titlebar-inner').count()).toBe(0)
       await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+      await page
+        .locator('aside')
+        .getByRole('button', { name: /桌面端联调/u })
+        .first()
+        .click({ timeout: 5_000 })
+      await page.getByRole('heading', { name: '桌面端联调' }).waitFor({ state: 'visible', timeout: 5_000 })
+      await expect.poll(() => page.locator('.titlebar .agent-room-titlebar-inner').count(), { timeout: 5_000 }).toBe(1)
+
+      // Unified 52px header parity: Group Chat Room and Single Personal Agent share the exact same desktop height,
+      // 32px left avatar anchor, title typography, and single-row midline with top-right window controls.
+      const roomHeaderMetrics = await page.evaluate(() => {
+        const bar = document.querySelector<HTMLElement>('.titlebar .titlebar-page:has(.agent-room-titlebar-inner)')!
+        const avatar = bar.querySelector<HTMLElement>('.agent-room-header-avatar')!
+        const title = bar.querySelector<HTMLElement>('.agent-room-title')!
+        const subtitle = bar.querySelector<HTMLElement>('.agent-room-subtitle')!
+        const stack = bar.querySelector<HTMLElement>('.agent-room-avatar-stack')!
+        const views = document.querySelector<HTMLElement>('.titlebar .titlebar-views')!
+        const barRect = bar.getBoundingClientRect()
+        const avatarRect = avatar.getBoundingClientRect()
+        const stackRect = stack.getBoundingClientRect()
+        const viewsRect = views.getBoundingClientRect()
+        return {
+          height: Math.round(barRect.height),
+          avatarSize: Math.round(avatarRect.width),
+          avatarLeft: Math.round(avatarRect.left),
+          titleSize: getComputedStyle(title).fontSize,
+          subtitleText: subtitle.textContent?.trim() ?? '',
+          stackMidY: Math.round(stackRect.top + stackRect.height / 2),
+          viewsMidY: Math.round(viewsRect.top + viewsRect.height / 2),
+        }
+      })
+      expect(Math.abs(roomHeaderMetrics.height - 52)).toBeLessThanOrEqual(2)
+      expect(roomHeaderMetrics.avatarSize).toBe(32)
+      expect(roomHeaderMetrics.subtitleText).toContain('小满')
+      expect(Math.abs(roomHeaderMetrics.stackMidY - roomHeaderMetrics.viewsMidY)).toBeLessThanOrEqual(3)
+
+      // Collapsing the sidebar steps the Group Chat Room header cleanly to row 2 below the shut titlebar (matching Single Agent).
+      await page.getByRole('button', { name: '收起侧栏', exact: true }).click()
+      await expect.poll(() => page.locator('.titlebar .agent-room-titlebar-inner').count(), { timeout: 5_000 }).toBe(0)
+      await expect.poll(() => page.locator('.agent-room-header').count(), { timeout: 5_000 }).toBe(1)
+      await page.getByRole('button', { name: '展开侧栏', exact: true }).click()
+      await expect.poll(() => page.locator('.titlebar .agent-room-titlebar-inner').count(), { timeout: 5_000 }).toBe(1)
+
+      // Switch to a Single Personal Agent and confirm pixel-level header parity with Group Chat Room.
+      await page
+        .locator('aside')
+        .getByRole('button', { name: /小满/u })
+        .first()
+        .click({ timeout: 5_000 })
+      await page.locator('.topbar-frame .agent-frame-who').first().waitFor({ state: 'visible', timeout: 5_000 })
+      await page.screenshot({ path: join(OUT, 'desktop-dark-single-agent.png') })
+      const agentHeaderMetrics = await page.evaluate(() => {
+        const bar = document.querySelector<HTMLElement>('.topbar-frame')!
+        const avatar = bar.querySelector<HTMLElement>('.agent-frame-who .agent-avatar')!
+        const name = bar.querySelector<HTMLElement>('.agent-frame-name')!
+        const tabs = bar.querySelector<HTMLElement>('.agent-view-switch')!
+        const views = document.querySelector<HTMLElement>('.titlebar .titlebar-views')!
+        const barRect = bar.getBoundingClientRect()
+        const avatarRect = avatar.getBoundingClientRect()
+        const tabsRect = tabs.getBoundingClientRect()
+        const viewsRect = views.getBoundingClientRect()
+        return {
+          height: Math.round(barRect.height),
+          avatarSize: Math.round(avatarRect.width),
+          avatarLeft: Math.round(avatarRect.left),
+          titleSize: getComputedStyle(name).fontSize,
+          tabsMidY: Math.round(tabsRect.top + tabsRect.height / 2),
+          viewsMidY: Math.round(viewsRect.top + viewsRect.height / 2),
+          tabsRight: Math.round(tabsRect.right),
+          viewsLeft: Math.round(viewsRect.left),
+        }
+      })
+      expect(Math.abs(agentHeaderMetrics.height - roomHeaderMetrics.height)).toBeLessThanOrEqual(2)
+      expect(agentHeaderMetrics.avatarSize).toBe(roomHeaderMetrics.avatarSize)
+      expect(Math.abs(agentHeaderMetrics.avatarLeft - roomHeaderMetrics.avatarLeft)).toBeLessThanOrEqual(2)
+      expect(agentHeaderMetrics.titleSize).toBe(roomHeaderMetrics.titleSize)
+      expect(Math.abs(agentHeaderMetrics.tabsMidY - agentHeaderMetrics.viewsMidY)).toBeLessThanOrEqual(3)
+      expect(agentHeaderMetrics.tabsRight).toBeLessThan(agentHeaderMetrics.viewsLeft)
+
+      // Return to the room for rename + responsive checks.
       await page
         .locator('aside')
         .getByRole('button', { name: /桌面端联调/u })
@@ -362,6 +456,54 @@ it(
       expect(at1150.outerOverflow).toBeLessThanOrEqual(1)
       expect(at1150.frameHeight).toBeGreaterThan(at900.frameHeight)
       await page.screenshot({ path: join(OUT, 'new-agent-1440x1150.png') })
+
+      // Dragging the instructions textarea taller at 1440x900 must grow the page smoothly downward into
+      // .settings-scroll without shrinking the Harness picker, pushing the top up, or overlapping labels.
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.waitForTimeout(100)
+      const beforeDrag = await page.evaluate(() => {
+        const frame = document.querySelector<HTMLElement>('.helper-create[data-step="1"] .helper-cards-frame')!
+        const foot = document.querySelector<HTMLElement>('.helper-create[data-step="1"] .helper-engine-foot')!
+        const label = document.querySelector<HTMLElement>('.helper-instructions-field .ui-field-label')!
+        const textarea = document.querySelector<HTMLTextAreaElement>('.helper-instructions-field textarea')!
+        return {
+          frameTop: Math.round(frame.getBoundingClientRect().top),
+          frameHeight: Math.round(frame.getBoundingClientRect().height),
+          footBottom: Math.round(foot.getBoundingClientRect().bottom),
+          labelTop: Math.round(label.getBoundingClientRect().top),
+          textareaTop: Math.round(textarea.getBoundingClientRect().top),
+        }
+      })
+      await page.evaluate(() => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        const textarea = document.querySelector<HTMLTextAreaElement>('.helper-instructions-field textarea')!
+        textarea.style.height = '380px'
+      })
+      await page.waitForTimeout(80)
+      const afterDrag = await page.evaluate(() => {
+        const scroll = document.querySelector<HTMLElement>('.agents-page[data-view="new"] .settings-scroll')!
+        const frame = document.querySelector<HTMLElement>('.helper-create[data-step="1"] .helper-cards-frame')!
+        const foot = document.querySelector<HTMLElement>('.helper-create[data-step="1"] .helper-engine-foot')!
+        const label = document.querySelector<HTMLElement>('.helper-instructions-field .ui-field-label')!
+        const textarea = document.querySelector<HTMLTextAreaElement>('.helper-instructions-field textarea')!
+        return {
+          outerOverflow: scroll.scrollHeight - scroll.clientHeight,
+          frameTop: Math.round(frame.getBoundingClientRect().top),
+          frameHeight: Math.round(frame.getBoundingClientRect().height),
+          footBottom: Math.round(foot.getBoundingClientRect().bottom),
+          labelTop: Math.round(label.getBoundingClientRect().top),
+          textareaTop: Math.round(textarea.getBoundingClientRect().top),
+          textareaHeight: Math.round(textarea.getBoundingClientRect().height),
+        }
+      })
+      expect(afterDrag.textareaHeight).toBeGreaterThanOrEqual(370)
+      expect(afterDrag.outerOverflow).toBeGreaterThan(200)
+      expect(Math.abs(afterDrag.frameTop - beforeDrag.frameTop)).toBeLessThanOrEqual(1)
+      expect(Math.abs(afterDrag.frameHeight - beforeDrag.frameHeight)).toBeLessThanOrEqual(1)
+      expect(Math.abs(afterDrag.labelTop - beforeDrag.labelTop)).toBeLessThanOrEqual(1)
+      expect(Math.abs(afterDrag.textareaTop - beforeDrag.textareaTop)).toBeLessThanOrEqual(1)
+      expect(afterDrag.footBottom).toBeLessThanOrEqual(afterDrag.labelTop)
+      await page.screenshot({ path: join(OUT, 'new-agent-textarea-resized-dark.png') })
 
       await context.close()
     } finally {

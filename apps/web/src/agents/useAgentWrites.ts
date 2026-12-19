@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { withConfirmation } from '../core/confirmations.ts'
-import type { AppSnapshot, CustomAgentCreate } from '@latch-code/protocol'
+import type { AppSnapshot, CustomAgentCreate, HostCatalog } from '@latch-code/protocol'
+import type { ComposerChoice } from '../composerChoice.ts'
 import {
   api,
   ApiError,
@@ -304,6 +305,14 @@ const delegationSlot = (submission: PendingSubmission): string => submission.cus
  * and cleared only on the Host's definitive answer, so one slow or unconfirmed Agent never blocks another Agent or the
  * new-session draft.
  */
+export interface AcceptedDelegation {
+  owner: string
+  submission: PendingSubmission
+  startedAt: number
+  choice?: ComposerChoice
+  catalog?: HostCatalog
+}
+
 export function useDelegation(
   snapshot: Pick<AppSnapshot, 'device'>,
   refresh: () => Promise<void>,
@@ -316,6 +325,7 @@ export function useDelegation(
   const [outgoingByOwner, setOutgoingByOwner] = useState<ReadonlyMap<string, { submission: PendingSubmission; startedAt: number }>>(
     () => new Map(),
   )
+  const [acceptedBySession, setAcceptedBySession] = useState<ReadonlyMap<string, AcceptedDelegation>>(() => new Map())
   const [refusedByOwner, setRefusedByOwner] = useState<ReadonlyMap<string, { customAgentId: string; message: string; code?: string }>>(
     () => new Map(),
   )
@@ -336,7 +346,11 @@ export function useDelegation(
       return next
     })
   }, [])
-  const send = async (submission: PendingSubmission, onAccepted?: (sessionId: string | undefined) => void): Promise<string | undefined> => {
+  const send = async (
+    submission: PendingSubmission,
+    onAccepted?: (sessionId: string | undefined) => void,
+    startDisplay?: { choice: ComposerChoice; catalog: HostCatalog },
+  ): Promise<string | undefined> => {
     const owner = delegationSlot(submission)
     if (busyOwners.current.has(owner)) return undefined
     setSendingOwner(owner, true)
@@ -349,8 +363,9 @@ export function useDelegation(
       )
       return undefined
     }
+    const startedAt = Date.now()
     setPendingByOwner(previous => new Map(previous).set(owner, submission))
-    setOutgoingByOwner(previous => new Map(previous).set(owner, { submission, startedAt: Date.now() }))
+    setOutgoingByOwner(previous => new Map(previous).set(owner, { submission, startedAt }))
     setRefusedByOwner(previous => {
       if (!previous.has(owner)) return previous
       const next = new Map(previous)
@@ -374,6 +389,21 @@ export function useDelegation(
         next.delete(owner)
         return next
       })
+      if (result.sessionId) {
+        const sid = result.sessionId
+        setAcceptedBySession(previous => {
+          const next = new Map(previous)
+          next.delete(sid)
+          next.set(sid, {
+            owner,
+            submission,
+            startedAt,
+            ...(startDisplay ? { choice: startDisplay.choice, catalog: startDisplay.catalog } : {}),
+          })
+          while (next.size > 8) next.delete(next.keys().next().value!)
+          return next
+        })
+      }
       if (result.memoryRefused) onMemoryRefused?.(result.memoryRefused)
       onAccepted?.(result.sessionId)
       await refresh()
@@ -426,12 +456,17 @@ export function useDelegation(
   const isBusy = useCallback((owner: string) => sendingOwners.has(owner) || pendingByOwner.has(owner), [sendingOwners, pendingByOwner])
   const refusedFor = useCallback((owner: string) => refusedByOwner.get(owner) ?? null, [refusedByOwner])
   const reasonFor = useCallback((owner: string) => reasonsByOwner.get(owner) ?? '', [reasonsByOwner])
+  const acceptedForSession = useCallback(
+    (sessionId: string | null) => (sessionId ? acceptedBySession.get(sessionId) : undefined),
+    [acceptedBySession],
+  )
   return {
     pending: firstPending,
     sending: sendingOwners.size > 0,
     refused: firstRefused,
     pendingFor,
     outgoingFor,
+    acceptedForSession,
     sendingFor,
     isBusy,
     refusedFor,
@@ -451,11 +486,16 @@ export function useDelegation(
     start: (
       submission: Omit<PendingSubmission, 'requestId'> & { customAgentId: string },
       onAccepted?: (sessionId: string | undefined) => void,
-    ) => send({ ...submission, requestId: newRequestId() }, onAccepted),
-    retry: (ownerOrAccepted?: string | ((sessionId: string | undefined) => void), onAccepted?: (sessionId: string | undefined) => void) => {
+      startDisplay?: { choice: ComposerChoice; catalog: HostCatalog },
+    ) => send({ ...submission, requestId: newRequestId() }, onAccepted, startDisplay),
+    retry: (
+      ownerOrAccepted?: string | ((sessionId: string | undefined) => void),
+      onAccepted?: (sessionId: string | undefined) => void,
+      startDisplay?: { choice: ComposerChoice; catalog: HostCatalog },
+    ) => {
       const target = typeof ownerOrAccepted === 'string' ? (pendingByOwner.get(ownerOrAccepted) ?? null) : firstPending
       const callback = typeof ownerOrAccepted === 'string' ? onAccepted : ownerOrAccepted
-      return target ? send(target, callback) : Promise.resolve(undefined)
+      return target ? send(target, callback, startDisplay) : Promise.resolve(undefined)
     },
     reason: firstPending ? (reasonsByOwner.get(delegationSlot(firstPending)) ?? '') : '',
     /**

@@ -399,7 +399,9 @@ public enum PhoneAgents {
      * 休息 while it cannot start, then a failure of its latest unarchived session.
      */
     public static func face(_ snapshot: NativeJSON, id: String, available: Bool) -> PhoneAgentFace {
-        let own = snapshot["tasks"].array.filter { $0["agent"]["customAgentId"].string == id }
+        let own = snapshot["tasks"].array.filter {
+            $0["roomOf"] == .null && $0["reviewOf"] == .null && $0["agent"]["customAgentId"].string == id
+        }
         let asking = Set(snapshot["approvals"].array.compactMap { $0["sessionId"].string })
         if own.contains(where: { PhoneSessions.waitsOnYou($0) || ($0["status"].string == "running" && asking.contains($0["id"].string ?? "")) }) {
             return .waiting

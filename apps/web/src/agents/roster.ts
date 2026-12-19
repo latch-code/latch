@@ -178,7 +178,10 @@ export function waitingTopic(row: Pick<RosterRow, 'topics'>, cancelling: Readonl
 }
 
 /** The Agent a topic's row is signed with: its roster row, found by the topic's owner. */
-export function rowFor(rows: readonly RosterRow[], task: Pick<TaskSummary, 'agent' | 'generalChat'>): RosterRow | undefined {
+export function rowFor(
+  rows: readonly RosterRow[],
+  task: Pick<TaskSummary, 'agent' | 'generalChat' | 'roomOf' | 'reviewOf'>,
+): RosterRow | undefined {
   const owner = topicOwner(task)
   return rows.find(row => row.id === owner)
 }
