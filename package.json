@@ -36,6 +36,7 @@
     "build:plugin-sdk": "tsx apps/host/scripts/build-plugin-sdk.ts",
     "build:plugin-cli": "tsx apps/host/scripts/build-plugin-cli.ts",
     "package:desktop": "tsx apps/host/scripts/package-desktop.ts",
+    "release": "node --disable-sigusr1 --import tsx apps/host/scripts/release.ts",
     "release:feed": "node --disable-sigusr1 --import tsx apps/host/scripts/release-feed.ts",
     "typecheck": "tsc -b",
     "lint": "oxlint",

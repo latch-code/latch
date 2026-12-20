@@ -20,6 +20,7 @@
     "./policy": "./src/policy.ts",
     "./plugins/standard": "./src/plugins/standard/index.ts",
     "./transports": "./src/transport-api.ts",
+    "./update-feed": "./scripts/update-feed.ts",
     "./desktop-host": "./scripts/desktop-host.ts",
     "./simulators": "./src/simulators.ts",
     "./simulator-live": "./src/simulator-live.ts",

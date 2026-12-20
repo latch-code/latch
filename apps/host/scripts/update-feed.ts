@@ -21,11 +21,16 @@ const UPDATE_REDIRECT_HOSTS: readonly string[] = ['github.com', 'release-assets.
  * half never enters the repository. Null until the owner has made the key: no release is built without it.
  */
 export const UPDATE_PUBLIC_KEY: string | null = 'MCowBQYDK2VwAyEApIdqXRc/mYZz9886H/RJB1rvp4G1XsYUeq+dGLNDdrA='
+/**
+ * The Apple Developer Team that signs releases. Public, like the key above: it is in every signature. The disk image is
+ * not covered by the feed's signature, so this is what ties a downloaded one to the owner when a release is checked.
+ */
+export const RELEASE_TEAM = '63F8B7HD5F'
 
 /** A feed is refused after this long, so an old signed one cannot hold updates back forever; the owner signs it again before. */
 export const FEED_VALID_DAYS = 90
 const VERSION = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/u
-const NOTES_LIMIT = 4_000
+export const NOTES_LIMIT = 4_000
 
 export interface UpdateSource {
   feedUrl: string
@@ -117,10 +122,16 @@ export async function feedRelease(input: {
 
 /** `{ payload, sig }`: the release as JSON and an Ed25519 signature over those bytes, checked against `publicKey`. */
 export function signFeed(release: FeedRelease, privateKey: KeyObject, publicKey: string): string {
+  checkReleaseKey(privateKey, publicKey)
   const payload = Buffer.from(JSON.stringify(release))
   const signature = sign(null, payload, privateKey)
-  if (!verify(null, payload, publicKeyOf(publicKey), signature)) throw new Error('这把私钥与仓库里的更新公钥不是一对。')
   return `${JSON.stringify({ payload: payload.toString('base64'), sig: signature.toString('base64') })}\n`
+}
+
+/** Throws unless the private key is the pair of the public one: found before a build, not after it. */
+export function checkReleaseKey(privateKey: KeyObject, publicKey: string): void {
+  const probe = Buffer.from('latch-release-key')
+  if (!verify(null, probe, publicKeyOf(publicKey), sign(null, probe, privateKey))) throw new Error('这把私钥与仓库里的更新公钥不是一对。')
 }
 
 /** The release inside a feed this key signed, for signing again with a later expiry. */

@@ -1,0 +1,89 @@
+name: release-check
+
+on:
+  # A published release is looked at from outside: the files anyone downloads and the feed installed apps read.
+  release:
+    types: [published]
+  # Every day: the feed is still reachable, still accepted, and more than three weeks from the date it expires. A feed
+  # that expires stops every installed app from seeing updates, and nothing else would say so.
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+# Jobs get only the scopes they list. Nothing here signs, publishes or holds a secret: the checks use the public
+# key and Team ID in the repository and the public downloads.
+permissions: {}
+
+cache-mode: none
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name || github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  feed:
+    name: feed
+    if: github.event_name != 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Before the first release there is no feed to read. After it, a missing feed is a failure.
+      - name: Look for a release
+        id: released
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if gh api "repos/$REPOSITORY/releases/latest" --silent 2>/dev/null; then
+            echo "any=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No release is published yet."
+            echo "any=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Set up
+        if: steps.released.outputs.any == 'true'
+        uses: $/.github/actions/setup
+      - name: Read the feed the way an installed app does
+        if: steps.released.outputs.any == 'true'
+        env:
+          LATCH_RELEASE_LIVE: '1'
+        run: pnpm exec vitest run --config vitest.config.ts apps/desktop/test/published-release.test.ts
+
+  files:
+    name: files
+    if: github.event_name == 'release'
+    # Apple silicon: the signature, the notarization ticket and Gatekeeper's verdict are checked with the system's tools.
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        uses: $/.github/actions/setup
+      # The same addresses a browser and the updater use, with no token.
+      - name: Download the release
+        env:
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          for name in Latch-arm64.dmg Latch-arm64.zip SHA256SUMS latch-update.json; do
+            curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+              --output "$RUNNER_TEMP/release/$name" "https://github.com/$REPOSITORY/releases/download/$TAG/$name"
+          done
+      - name: Check the files and the feed
+        env:
+          LATCH_RELEASE_ARTIFACTS: ${{ runner.temp }}/release
+          LATCH_RELEASE_TAG: ${{ github.event.release.tag_name }}
+          LATCH_RELEASE_LIVE: '1'
+        run: pnpm exec vitest run --config vitest.config.ts apps/desktop/test/published-release.test.ts

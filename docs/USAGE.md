@@ -251,7 +251,7 @@ Mac 桌面端的本机工作区和 iPhone、iPad 使用 Apple 的本机识别和
 
 `pnpm package:desktop -- --out /绝对路径/Latch.app --artifacts /绝对路径/新目录` 生成 ad-hoc 签名的应用，并在新目录写出 `Latch-<架构>.dmg`、`Latch-<架构>.zip` 与 `SHA256SUMS`。首次打包会从 nodejs.org 下载固定版本的 Node.js 并核对 SHA-256。这样的包只供本机验收，不能自动更新，也不放到发布页。
 
-发布的文件只在所有者的 Mac 上生成。加上 `--release --presence-team <Team ID>` 后，命令用你的 Developer ID 签名 Latch.app 与包内每个原生组件（加固运行时、安全时间戳，由内向外），经 `notarytool` 公证并装订票据，再对磁盘映像签名、公证、装订一次，并把更新源地址与更新公钥写进应用。命令只读两个名字，证书与公证密码都留在你的钥匙串里；缺证书名、公证配置名或仓库里的更新公钥时，在复制任何文件之前退出。
+发布的文件只在所有者的 Mac 上生成，证书、公证凭据与更新私钥不进 CI。`pnpm package:desktop` 加上 `--release --presence-team <Team ID>` 后，用你的 Developer ID 签名 Latch.app 与包内每个原生组件（加固运行时、安全时间戳，由内向外），经 `notarytool` 公证并装订票据，再对磁盘映像签名、公证、装订一次，并把更新源地址与更新公钥写进应用。命令只读两个名字，证书与公证密码都留在你的钥匙串里；缺证书名、公证配置名或仓库里的更新公钥时，在复制任何文件之前退出。
 
 只做一次的准备：
 
@@ -259,16 +259,21 @@ Mac 桌面端的本机工作区和 iPhone、iPad 使用 Apple 的本机识别和
 2. 保存公证凭据（App 专用密码）：`xcrun notarytool store-credentials latch-notary --apple-id <Apple ID> --team-id <Team ID>`。
 3. 生成更新私钥：`pnpm release:feed -- key --out <仓库外的新文件>`。私钥写成 0600 文件，命令只打印公钥；把公钥写入 `apps/host/scripts/update-feed.ts` 的 `UPDATE_PUBLIC_KEY` 并提交。离线备份私钥：丢失或更换后，已安装的版本收不到更新。
 
-每次发布：
+每次发布用一条命令 `pnpm release`。它读三个环境变量，都是名字或路径，不是秘密：`LATCH_SIGN_IDENTITY`（证书全名）、`LATCH_NOTARY_PROFILE`（公证配置名）、`LATCH_UPDATE_KEY_FILE`（更新私钥文件的路径）。
 
-1. 把根 `package.json` 的 `version` 改成新的 `x.y.z` 并合入 `main`。应用内更新只认稳定的 `x.y.z`，不发带后缀的版本。
-2. 在该提交的干净检出里运行 `pnpm build`，再运行 `LATCH_SIGN_IDENTITY='Developer ID Application: 名称 (Team ID)' LATCH_NOTARY_PROFILE=latch-notary pnpm package:desktop -- --release --presence-team <Team ID> --out /绝对路径/Latch.app --artifacts /绝对路径/新目录`。
-3. 写两份更新说明（中文、英文，各不超过 4000 字符），运行 `LATCH_UPDATE_KEY_FILE=<私钥文件> pnpm release:feed -- sign --artifacts /绝对路径/新目录 --notes-zh <文件> --notes-en <文件>`，目录里多出已签名的 `latch-update.json`。
-4. 在另一台 Mac 上用浏览器下载 DMG 并打开一次，确认系统不拦。
-5. 推送标签 `v<x.y.z>`。`release` 工作流只核对这个提交能构建、打包并运行，不发布任何文件。
-6. `gh release create v<x.y.z> --draft --verify-tag --generate-notes` 并附上目录里的四个文件，工作流通过后发布草稿。四个文件要在发布之前都在草稿里：发布后应用就从 `releases/latest/download/latch-update.json` 读到新版本。
+1. `pnpm release -- version <x.y.z>` 把根、`apps/desktop` 与 `apps/host` 的 `package.json` 一起改成新版本，提交并合入 `main`。应用内更新只认稳定的 `x.y.z`，不发带后缀的版本；新版本必须高于所有已发布的版本，应用不会降级。
+2. 写两份更新说明（中文、英文，各不超过 4000 字符），在 `main` 最新提交的干净检出里运行 `pnpm release -- build --out <新目录> --notes-zh <文件> --notes-en <文件>`。它先核对版本、提交、标签、证书、公证凭据、更新私钥与说明，都通过后才开始：`pnpm build`、签名并公证应用、生成并公证磁盘映像、签出 `latch-update.json`，最后校验产物。四个文件在 `<新目录>/artifacts`。中途失败（例如公证时断网）后用同一个 `--out` 重跑，已完成的步骤不再做。
+3. 在另一台 Mac 上用浏览器下载 DMG 并打开一次，确认系统不拦。
+4. `pnpm release -- draft --out <同一目录>` 再校验一次，给构建的提交打标签 `v<x.y.z>` 并推送，然后用 `gh` 建一个带四个文件的发布草稿。`--dry-run` 只打印这三条命令。标签触发 `release` 工作流，它只核对这个提交能构建、打包并运行，不发布任何文件。
+5. 工作流通过后发布草稿：`gh release edit v<x.y.z> --draft=false --latest`。四个文件随草稿一起公开，应用从这一刻起在 `releases/latest/download/latch-update.json` 读到新版本。`release-check` 工作流随即从外部下载这四个文件，核对签名、公证与更新源。
 
-`latch-update.json` 签出后 90 天到期，过期的更新源会被应用拒绝。期间没有新版本时，在到期前运行 `pnpm release:feed -- renew --feed <已发布的 latch-update.json> --out <新文件>`，再用 `gh release upload v<x.y.z> <新文件> --clobber` 换掉最新 Release 里的那一份。
+`pnpm release -- build --rehearsal` 在任意提交上走完同样的步骤，用来演练；它的产物不能进草稿。`pnpm release -- verify --out <目录>` 单独再校验一次。
+
+校验（`apps/desktop/test/published-release.test.ts`）用应用自己的更新器读 `latch-update.json`，核对归档的大小与 SHA-512、`SHA256SUMS`、归档内应用的版本与更新源配置，并用系统工具核对应用与磁盘映像由本项目的 Team ID 签名、已公证且票据已装订。
+
+发布出了问题时发一个更高的版本修复。删除有问题的 Release 只让还没更新的应用不再看到它，已经更新的应用不会回退。本仓库里其他不带 `latch-update.json` 的 Release 要用 `--latest=false` 发布，否则应用读不到更新源。
+
+`latch-update.json` 签出后 90 天到期，过期的更新源会被应用拒绝。`release-check` 工作流每天读一次线上的更新源，离到期不足 21 天时失败并通知。期间没有新版本时，运行 `pnpm release:feed -- renew --feed <已发布的 latch-update.json> --out <新文件>`，再用 `gh release upload v<x.y.z> <新文件> --clobber` 换掉最新 Release 里的那一份。
 
 Info.plist 带「本地网络」用途说明与 `NSBonjourServices`（`_latch._tcp`）。签名后的应用第一次让手机直连时，macOS 询问是否允许 Latch 访问本地网络。
 
