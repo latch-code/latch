@@ -275,14 +275,19 @@ const LOCAL_NETWORK_SETTINGS = 'x-apple.systempreferences:com.apple.preference.s
 /** 系统设置 › 通知, for 「打开系统设置」 beside the notification switches; the pane itself, no app is preselected. */
 const NOTIFICATION_SETTINGS = 'x-apple.systempreferences:com.apple.Notifications-Settings.extension'
 
+/** 系统设置 › 隐私与安全性 › 麦克风 / 语音识别, for 「打开系统设置」 after macOS refused dictation. */
+const MICROPHONE_SETTINGS = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'
+const SPEECH_SETTINGS = 'x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition'
+const SYSTEM_SETTINGS = new Set([LOCAL_NETWORK_SETTINGS, NOTIFICATION_SETTINGS, MICROPHONE_SETTINGS, SPEECH_SETTINGS])
+
 /**
  * Requested web/mail links use the system handler; unprompted requests are HTTPS-only with a confirmation.
- * The serialized URL is printable ASCII, without credentials or privileged system protocols, except the one
- * Local Network and Notifications settings pages, compared whole and only on a click in this Mac's own window.
+ * The serialized URL is printable ASCII, without credentials or privileged system protocols, except the four
+ * system-settings pages above, compared whole and only on a click in this Mac's own window.
  */
 function externalUrl(raw, userGesture = false) {
   if (typeof raw !== 'string' || raw.length > EXTERNAL_URL_LIMIT) return undefined
-  if (raw === LOCAL_NETWORK_SETTINGS || raw === NOTIFICATION_SETTINGS) return userGesture ? raw : undefined
+  if (SYSTEM_SETTINGS.has(raw)) return userGesture ? raw : undefined
   let url
   try {
     url = new URL(raw)
@@ -1681,6 +1686,8 @@ module.exports = {
   createAssetCache,
   LOCAL_NETWORK_SETTINGS,
   NOTIFICATION_SETTINGS,
+  MICROPHONE_SETTINGS,
+  SPEECH_SETTINGS,
   LOCAL_HOME,
   REMOTE_HOME,
   CLEARING_CODES,

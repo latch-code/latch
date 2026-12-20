@@ -64,13 +64,15 @@ const {
   isTrustedSender,
 } = require('./folders.cjs')
 const {
+  activeReadyIds,
   createNotifications,
+  createUnreadReady,
   watchNotificationEvents,
   readPreferences: readNotificationPreferences,
   writePreferences: writeNotificationPreferences,
   handleNotificationRequests,
 } = require('./notifications.cjs')
-const { createTrayController } = require('./tray.cjs')
+const { createTrayController, markImage } = require('./tray.cjs')
 const { createFileActions } = require('./files.cjs')
 const { createEditors, readEditorChoice, writeEditorChoice } = require('./editors.cjs')
 const { execFile } = require('node:child_process')
@@ -138,6 +140,8 @@ const {
   LOCAL_HOME,
   LOCAL_NETWORK_SETTINGS,
   NOTIFICATION_SETTINGS,
+  MICROPHONE_SETTINGS,
+  SPEECH_SETTINGS,
   unexpectedArguments,
 } = require('./proxy.cjs')
 const { handleOnboardingRequests } = require('./onboarding.cjs')
@@ -260,6 +264,8 @@ function appWebPreferences({
   sshManaged = false,
 } = {}) {
   const additionalArguments = []
+  // The preload cannot load update-source.cjs from its sandbox; main tells it which build this is.
+  if (updates.signedRelease({ packaged: app.isPackaged })) additionalArguments.push('--latch-signed-release')
   if (separateWindow) additionalArguments.push('--latch-switch-in-main-window')
   else if (embeddedStage) additionalArguments.push('--latch-embedded-stage')
   else if (preload && !partition && app.isPackaged) additionalArguments.push(`--latch-cli-executable=${PACKAGED_CLI}`)
@@ -2459,6 +2465,9 @@ async function start() {
     windowFor: event =>
       mainWindow && !mainWindow.isDestroyed() && trusted(event) && event.senderFrame === event.sender.mainFrame ? mainWindow : undefined,
     takeGesture: contents => dictationGestures.get(contents)?.take() === true,
+    pressed: contents => gestures.get(contents)?.take() === true,
+    openSettings: permission =>
+      openExternal(permission === 'speech' ? SPEECH_SETTINGS : MICROPHONE_SETTINGS, mainWindow, { userGesture: true }),
   })
   app.once('will-quit', () => dictation?.close())
   localNetworkGuide = createLocalNetworkGuide({
@@ -2512,16 +2521,20 @@ async function start() {
   let localWaiting = 0
   /** @type {ReturnType<typeof startComputers> | undefined} */
   let reach
+  // Finished sessions nobody read on this Mac count too, as they do on the page's bell.
+  const unreadReady = createUnreadReady()
+  /** The local page that last said what is unread on it. @type {Electron.WebContents | undefined} */
+  let unreadPage
   const updateBadge = () => {
-    const total = localWaiting + (reach?.computers.waitingTotal() ?? 0)
+    const unread = unreadReady.count()
+    const total = Math.min(999, localWaiting + unread + (reach?.computers.waitingTotal() ?? 0))
     if (app.dock) app.dock.setBadge(total ? String(total) : '')
+    tray.setUnread(unread)
   }
   const tray = createTrayController({
     createTray: () => {
       if (process.platform !== 'darwin' || process.env.LATCH_ELECTRON_E2E === '1') return null
-      const trayIcon = icon.isEmpty() ? icon : icon.resize({ width: 18, height: 18 })
-      if (!trayIcon.isEmpty()) trayIcon.setTemplateImage(true)
-      return new Tray(trayIcon)
+      return new Tray(markImage(nativeImage, icon) ?? icon)
     },
     buildMenu: template => Menu.buildFromTemplate(template),
     onOpenSession: (id, targetId) => {
@@ -2550,8 +2563,17 @@ async function start() {
       const response = await hostRequest(proxy, 'GET', ATTENTION_SNAPSHOT)
       return response.status === 200 ? response.json : undefined
     },
-    onSnapshot: (source, snapshot) => tray.observe(source, snapshot),
-    onLocalOffline: () => tray.forget('local'),
+    onSnapshot: (source, snapshot) => {
+      tray.observe(source, snapshot)
+      if (source.key !== 'local') return
+      unreadReady.observe(activeReadyIds(snapshot))
+      updateBadge()
+    },
+    onLocalOffline: () => {
+      tray.forget('local')
+      unreadReady.offline()
+      updateBadge()
+    },
     focused: sourceKey => {
       if (!sourceKey) return BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && window.isFocused())
       if (sourceKey === 'local') {
@@ -2638,6 +2660,21 @@ async function start() {
     trusted,
     controller: notifications,
     gesture: event => gestures.get(event.sender)?.take() === true,
+    localPage,
+    onUnread: (sender, ids) => {
+      if (unreadPage !== sender) {
+        unreadPage = sender
+        // With the window closed nothing reads a session, so main counts from here on.
+        sender.once('destroyed', () => {
+          if (unreadPage !== sender) return
+          unreadPage = undefined
+          unreadReady.leave()
+          updateBadge()
+        })
+      }
+      unreadReady.report(ids)
+      updateBadge()
+    },
     ...(process.platform === 'darwin'
       ? { openSettings: () => openExternal(NOTIFICATION_SETTINGS, mainWindow, { userGesture: true }) }
       : {}),

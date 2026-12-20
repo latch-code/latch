@@ -90,6 +90,11 @@ app.on('browser-window-created', (_event, window) => {
 dictation.handleDictationRequests = options => register({
   ...options,
   installed: () => true,
+  // System Settings is never opened from a test: the pane main would open is recorded instead.
+  openSettings: async permission => {
+    globalThis.dictationSettings = permission
+    return true
+  },
   launch(_defaultPath, locale) {
     fixture.launches++
     const waiting = ${holdReady} && fixture.launches === 1
@@ -157,7 +162,7 @@ const { createInterface } = require('node:readline')
 const { Socket } = require('node:net')
 const send = value => process.stdout.write(JSON.stringify(value) + '\n')
 if (process.argv[2] === 'denied') {
-  send({ type: 'error', reason: 'denied' })
+  send({ type: 'error', reason: 'denied', permission: 'speech' })
 } else {
   send({ type: 'authorized' })
   createInterface({ input: process.stdin }).on('line', value => {
@@ -220,8 +225,13 @@ it.skipIf(!enabled)('inserts only completed click dictation and stops on cancel,
       await expect.poll(() => promptValue(draft)).toBe(first)
 
       await clickDictation(application, begin)
-      await page.getByText(/无法使用听写|Dictation needs microphone/u).waitFor()
+      await page.getByText(/无法使用听写|Dictation is off/u).waitFor()
       expect(await promptValue(draft)).toBe(first)
+      // The refusal names where to allow it; a real press opens the pane of the permission the helper was refused.
+      const settings = page.getByRole('button', { name: /^(打开系统设置|Open System Settings)$/u })
+      await page.locator('.composer-stack').screenshot({ path: `${results}/electron-denied.png`, animations: 'disabled' })
+      await settings.click()
+      await expect.poll(() => application.evaluate(() => Reflect.get(globalThis, 'dictationSettings'))).toBe('speech')
       await page.getByRole('button', { name: /^(关闭听写提示|Dismiss dictation message)$/u }).click()
       await expect.poll(() => application.evaluate(() => Reflect.get(globalThis, 'dictationFixture'))).toEqual({ launches: 2, closes: 2 })
       await clickDictation(application, begin)

@@ -823,6 +823,16 @@ function unsupportedReason({ packaged, platform, source = SOURCE }) {
   return undefined
 }
 
+/**
+ * Whether this is the app the owner signed and notarized: packaged, with the release's `update-source.cjs` inside the
+ * sealed bundle. Anything else (a source run, a local ad-hoc package) is a development build, whose code other programs
+ * of this user can rewrite.
+ * @param {{ packaged: boolean, source?: { signed?: unknown } }} input
+ */
+function signedRelease({ packaged, source = SOURCE }) {
+  return packaged === true && source.signed === true
+}
+
 /** How long Squirrel.Mac may take to take the file before the install counts as failed. */
 const INSTALLER_TIMEOUT_MS = 2 * 60_000
 
@@ -928,6 +938,7 @@ module.exports = {
   parseHostStatus,
   createHostGate,
   createUpdater,
+  signedRelease,
   unsupportedReason,
   createElectronInstaller,
   INSTALLER_TIMEOUT_MS,

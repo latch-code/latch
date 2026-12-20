@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { promisify } from 'node:util'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { BUNDLED_NODE, ensureBundledNode } from '../scripts/bundled-node.ts'
 import {
   BONJOUR_SERVICES,
+  electronEntitlements,
   LOCAL_NETWORK_USAGE,
   notaryRefusal,
   releaseSigning,
@@ -16,6 +17,7 @@ import {
   writeArtifacts,
   writeInfoPlist,
 } from '../scripts/desktop-release.ts'
+import { hostBundleOptions } from '../scripts/host-bundle.ts'
 import { MACOS_MINIMUM, swiftTarget } from '../scripts/native-target.ts'
 import {
   createReleaseKey,
@@ -70,7 +72,10 @@ it.skipIf(process.platform !== 'darwin')('writes the Local Network description a
   const plist = join(folder, 'Info.plist')
   await writeFile(
     plist,
-    '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleName</key><string>Electron</string></dict></plist>\n',
+    '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleName</key><string>Electron</string>'
+      // Electron's stock requests: a permission Latch never uses must not be on offer under its name.
+      + '<key>NSCameraUsageDescription</key><string>This app needs access to the camera</string>'
+      + '<key>NSAudioCaptureUsageDescription</key><string>This app needs access to audio capture</string></dict></plist>\n',
   )
   await writeInfoPlist(plist, { CFBundleName: 'Latch' })
   const { stdout } = await run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plist], { env: {} })
@@ -80,6 +85,39 @@ it.skipIf(process.platform !== 'darwin')('writes the Local Network description a
     NSBonjourServices: BONJOUR_SERVICES,
   })
   expect(BONJOUR_SERVICES).toEqual(['_latch._tcp'])
+})
+
+it('lets only the app record, since macOS answers dictation’s helper by the app that started it', () => {
+  const helper = electronEntitlements()
+  const app = electronEntitlements({ microphone: true })
+  expect(helper).toContain('com.apple.security.cs.allow-jit')
+  expect(helper).not.toContain('com.apple.security.device')
+  expect(helper).not.toContain('disable-library-validation')
+  expect(app).toContain('<key>com.apple.security.device.audio-input</key>\n    <true/>')
+  // Only an ad-hoc package loads frameworks without a Team ID.
+  expect(app).not.toContain('disable-library-validation')
+  expect(electronEntitlements({ adHoc: true })).toContain('com.apple.security.cs.disable-library-validation')
+})
+
+it('calls only the Host of a release package a release', async () => {
+  const flag = async (options: Parameters<typeof hostBundleOptions>[0]) => (await hostBundleOptions(options)).define?.__LATCH_RELEASE__
+  expect(await flag({ packaged: true, release: true })).toBe('true')
+  expect(await flag({ packaged: true })).toBe('false')
+  expect(await flag({ release: true })).toBe('false')
+  expect(await flag({})).toBe('false')
+  // The Host reads it from the build alone, and calls itself a development build without it.
+  const read = async () => {
+    vi.resetModules()
+    return (await import('../src/distribution.ts')).RELEASE
+  }
+  try {
+    expect(await read()).toBe(false)
+    vi.stubGlobal('__LATCH_RELEASE__', true)
+    expect(await read()).toBe(true)
+  } finally {
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  }
 })
 
 it('signs every Mach-O piece inside out and skips links and other files', async () => {

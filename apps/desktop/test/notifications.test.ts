@@ -6,7 +6,9 @@ import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 const require = createRequire(import.meta.url)
 const {
+  activeReadyIds,
   createNotifications,
+  createUnreadReady,
   watchNotificationEvents,
   validPreferences,
   readPreferences,
@@ -307,6 +309,73 @@ describe('Host-authorized notifications', () => {
       consent: 'accepted',
     })
     expect(handlers.get('latch:notifications:get')!('child-frame')).toBeUndefined()
+  })
+  it('takes the bell’s count for the Dock from this Mac’s page only, as a bounded number', () => {
+    const controller = createNotifications({
+      snapshot: async () => undefined,
+      focused: () => true,
+      supported: () => true,
+      show: vi.fn(),
+      open: vi.fn(),
+    })
+    cleanup.push(() => controller.close())
+    const listeners = new Map<string, (event: { sender: string }, ids?: unknown) => void>()
+    const onUnread = vi.fn()
+    handleNotificationRequests({
+      ipcMain: {
+        handle: vi.fn(),
+        on: (channel: string, listener: (event: { sender: string }, ids?: unknown) => void) => listeners.set(channel, listener),
+      },
+      trusted: () => true,
+      controller,
+      localPage: (event: { sender: string }) => event.sender === 'local',
+      onUnread,
+    })
+    const report = listeners.get('latch:notifications:unread')!
+    report({ sender: 'h-other' }, ['rdy:a'])
+    expect(onUnread).not.toHaveBeenCalled()
+    report({ sender: 'local' }, ['rdy:a', 'rdy:a', 7, '', 'x'.repeat(321), { toString: () => 'rdy:b' }, 'rdy:c'])
+    expect(onUnread).toHaveBeenLastCalledWith('local', ['rdy:a', 'rdy:c'])
+    report(
+      { sender: 'local' },
+      Array.from({ length: 2000 }, (_, at) => `rdy:${at}`),
+    )
+    expect(onUnread.mock.lastCall![1]).toHaveLength(500)
+    // Anything but a list is not a report.
+    onUnread.mockClear()
+    for (const forged of [3, 'rdy:a', null, undefined, { length: 1, 0: 'rdy:a' }]) report({ sender: 'local' }, forged)
+    expect(onUnread).not.toHaveBeenCalled()
+  })
+
+  it('counts finished sessions nobody read, with a page and without one', () => {
+    const feed = (...activeIds: string[]) => ({ notifications: { sequence: 1, activeIds, items: [] } })
+    expect(activeReadyIds(feed('rdy:a', 'apr:b', 'prf:c', 'fal:d', 'x'.repeat(400)))).toEqual(['rdy:a', 'prf:c'])
+    expect(activeReadyIds({ notifications: { activeIds: 'rdy:a' } })).toEqual([])
+    expect(activeReadyIds(undefined)).toEqual([])
+
+    // Opened at login, no window: what had finished before is not counted, what finishes from now on is.
+    const unread = createUnreadReady()
+    unread.observe(['rdy:old'])
+    expect(unread.count()).toBe(0)
+    unread.observe(['rdy:old', 'rdy:new'])
+    expect(unread.count()).toBe(1)
+    // The window opens: the page knows what was read on it, and its list is the count.
+    unread.report(['rdy:old', 'rdy:new'])
+    expect(unread.count()).toBe(2)
+    unread.report(['rdy:new'])
+    unread.observe(['rdy:old', 'rdy:new', 'rdy:later'])
+    expect(unread.count()).toBe(1)
+    // The window closes: its last list stays, later ones add to it, and the session going on elsewhere withdraws one.
+    unread.report(['rdy:new', 'rdy:later'])
+    unread.leave()
+    expect(unread.count()).toBe(2)
+    unread.observe(['rdy:old', 'rdy:later', 'rdy:third'])
+    expect(unread.count()).toBe(2)
+    // A stopped Host leaves no number; the next snapshot brings it back.
+    unread.offline()
+    expect(unread.count()).toBe(0)
+    unread.observe(['rdy:later', 'rdy:third'])
+    expect(unread.count()).toBe(2)
   })
   it('sends a test notification with fixed words and opens system settings only after a real press in the top frame', async () => {
     const show = vi.fn((_options: { title: string; body: string }) => ({ close: vi.fn() }))

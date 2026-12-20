@@ -118,6 +118,21 @@ describe.skipIf(!artifacts)('the files of a release', () => {
 
       const packaged = createRequire(import.meta.url)(join(app, 'Contents/Resources/app/apps/desktop/src/update-source.cjs')) as unknown
       expect(packaged).toEqual(source)
+
+      // Dictation's helper asks for the microphone in the app's name: without the entitlement macOS refuses it with no
+      // prompt, and without the two texts it has nothing to show. Electron's stock requests are for nothing Latch does.
+      const entitled = await run('/usr/bin/codesign', ['-d', '--entitlements', '-', '--xml', app], tools)
+      expect(entitled.stdout).toContain('com.apple.security.device.audio-input')
+      const info = JSON.parse((await run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plist], tools)).stdout) as Record<
+        string,
+        unknown
+      >
+      const usage = Object.keys(info).filter(key => key.endsWith('UsageDescription'))
+      expect(usage.toSorted()).toEqual([
+        'NSLocalNetworkUsageDescription',
+        'NSMicrophoneUsageDescription',
+        'NSSpeechRecognitionUsageDescription',
+      ])
     },
     900_000,
   )

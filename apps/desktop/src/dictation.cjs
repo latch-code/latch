@@ -9,6 +9,7 @@ const CHANNELS = Object.freeze({
   stop: 'latch:dictation:stop',
   cancel: 'latch:dictation:cancel',
   event: 'latch:dictation:event',
+  settings: 'latch:dictation:open-settings',
 })
 const ID = /^[A-Za-z0-9_-]{1,80}$/u
 const LANGUAGE_TAG = /^[A-Za-z0-9-]{1,80}$/u
@@ -16,6 +17,7 @@ const MAX_LINE = 128 * 1024
 const ERROR = Object.freeze({ type: 'error', reason: 'failed' })
 const FINAL = Object.freeze({ type: 'final', text: '' })
 const ERROR_REASONS = new Set(['denied', 'unavailable', 'failed'])
+const PERMISSIONS = new Set(['microphone', 'speech'])
 
 function localeOf(value) {
   if (typeof value !== 'string' || !LANGUAGE_TAG.test(value)) return undefined
@@ -76,7 +78,8 @@ function executable(path) {
  * @param {{ ipcMain: Pick<Electron.IpcMain, 'handle'>, path: string,
  *   windowFor: (event: Pick<Electron.IpcMainInvokeEvent, 'sender' | 'senderFrame'>) => Electron.BrowserWindow | undefined,
  *   takeGesture: (contents: Electron.WebContents) => boolean, installed?: (path: string) => boolean,
- *   launch?: (path: string, locale: string) => import('node:child_process').ChildProcessByStdio<import('node:stream').Writable, import('node:stream').Readable, null>
+ *   launch?: (path: string, locale: string) => import('node:child_process').ChildProcessByStdio<import('node:stream').Writable, import('node:stream').Readable, null>,
+ *   pressed?: (contents: Electron.WebContents) => boolean, openSettings?: (permission: 'microphone' | 'speech') => Promise<boolean>
  * }} options
  */
 function handleDictationRequests({
@@ -86,7 +89,11 @@ function handleDictationRequests({
   takeGesture,
   installed = executable,
   launch = (file, locale) => spawn(file, [locale], { env: {}, stdio: ['pipe', 'pipe', 'ignore'] }),
+  pressed,
+  openSettings,
 }) {
+  /** The permission macOS last refused the helper; 「打开系统设置」 opens its pane. The page names none. */
+  let refused = /** @type {'microphone' | 'speech'} */ ('microphone')
   /** @type {{ id: string, sender: Electron.WebContents, frame: Electron.WebFrameMain,
    *   stop: () => void, cancel: (notify?: boolean) => void } | undefined} */
   let current
@@ -202,6 +209,7 @@ function handleDictationRequests({
           emit({ type: 'ready' })
         }
       } else if (data?.type === 'error' && ERROR_REASONS.has(data.reason)) {
+        if (data.reason === 'denied' && PERMISSIONS.has(data.permission)) refused = data.permission
         finish({ type: 'error', reason: data.reason })
       } else if (
         (phase === 'recording' || phase === 'finishing')
@@ -241,6 +249,11 @@ function handleDictationRequests({
   }
   ipcMain.handle(CHANNELS.stop, (event, id) => active(event, id)?.stop())
   ipcMain.handle(CHANNELS.cancel, (event, id) => active(event, id)?.cancel())
+  // Takes no input: a real press on this Mac's page, then the pane of the permission the helper was refused.
+  ipcMain.handle(CHANNELS.settings, async event => {
+    if (!openSettings || !pressed || !windowFor(event) || pressed(event.sender) !== true) return false
+    return (await openSettings(refused)) === true
+  })
 
   return {
     /** @param {Electron.WebContents} contents */

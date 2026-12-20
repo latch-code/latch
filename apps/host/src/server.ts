@@ -636,6 +636,7 @@ import {
   TASK_MESSAGES_PROTOCOL,
 } from '@latch-code/protocol'
 import { DiagnosticLog, NativeCloseLog, diagnosticsBundle, type DiagnosticCategory } from './diagnostics.ts'
+import { RELEASE } from './distribution.ts'
 import {
   checkProvider,
   isPresetKeyOrigin,
@@ -9354,7 +9355,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const current = policy.get()
       return {
         hostId,
-        devMode: true,
+        devMode: !RELEASE,
         runtime: runtimeInfo(),
         presence: await presenceStatus(),
         tls: tlsOrigin ? { origin: tlsOrigin } : null,
@@ -17337,7 +17338,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           startedAt,
           loopbackOrigin,
           tlsOrigin: tlsOrigin ?? null,
-          devMode: true,
+          devMode: !RELEASE,
           presence: presenceView,
           activeSessions: running + waiting,
           activity: { running, waiting },
@@ -23602,7 +23603,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         version: LATCH_VERSION,
         policyHash: policy.hash(),
         settingsHash: sha256Hex(canonicalJson(config.settings())),
-        devMode: true,
+        devMode: !RELEASE,
       },
     })
     // Warm presence codesign check in the background so the first /link/api/host-info liveness probe answers immediately.

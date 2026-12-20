@@ -5,6 +5,8 @@ struct DictationEvent: Encodable {
   let type: String
   var text: String? = nil
   var reason: String? = nil
+  /// With `denied`: which system permission refused, so the app can open that pane.
+  var permission: String? = nil
 
   func send() {
     guard let data = try? JSONEncoder().encode(self) else { return }

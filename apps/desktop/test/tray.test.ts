@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'
 import { describe, expect, it, vi } from 'vitest'
 const require = createRequire(import.meta.url)
-const { createTrayController, summarizeForTray } = require('../src/tray.cjs')
+const { createTrayController, markGlyph, summarizeForTray } = require('../src/tray.cjs')
 
 describe('macOS menu bar tray controller', () => {
   it('memoizes title, tooltip and native menu builds across repeated streaming updates (zero redundant AppKit rebuilds)', () => {
@@ -166,5 +166,52 @@ describe('macOS menu bar tray controller', () => {
     expect(setTitle).toHaveBeenLastCalledWith('')
     expect(setToolTip).toHaveBeenLastCalledWith('Latch · 全部空闲')
     tray.close()
+  })
+
+  it('counts finished sessions nobody read beside the icon and names them in the menu', () => {
+    const setTitle = vi.fn()
+    const setContextMenu = vi.fn()
+    const tray = createTrayController({
+      createTray: () => ({ setTitle, setToolTip: vi.fn(), setContextMenu, destroy: vi.fn() }),
+      buildMenu: (template: unknown) => template,
+    })
+    tray.start()
+    tray.observe(
+      { key: 'local' },
+      {
+        tasks: [{ id: 't-apr', title: 'Deploy', status: 'waiting-approval', updatedAt: '2026-12-01T12:02:00.000Z' }],
+        approvals: [{ id: 'ap-1', sessionId: 't-apr' }],
+      },
+    )
+    expect(setTitle).toHaveBeenLastCalledWith('1')
+    // A finished session nobody read here adds to the number and has its own words in the menu.
+    tray.setUnread(2)
+    expect(setTitle).toHaveBeenLastCalledWith('3')
+    expect(setContextMenu.mock.lastCall![0][0]).toMatchObject({ label: '1 个等你处理 · 2 个已完成未读' })
+    tray.setUnread(0)
+    expect(setTitle).toHaveBeenLastCalledWith('1')
+    tray.close()
+  })
+
+  it('draws the mark, not the tile, as the menu bar glyph', () => {
+    // An 8×8 icon: transparent corner, dark tile, a light shape at (2..5, 3..4) and one accent pixel beside it.
+    const size = 8
+    const icon = new Uint8Array(size * size * 4)
+    const put = (x: number, y: number, [b, g, r, a]: number[]) => icon.set([b!, g!, r!, a!], (y * size + x) * 4)
+    for (let y = 0; y < size; y += 1) for (let x = 0; x < size; x += 1) put(x, y, x === 0 && y === 0 ? [0, 0, 0, 0] : [26, 26, 26, 255])
+    for (let y = 3; y <= 4; y += 1) for (let x = 2; x <= 5; x += 1) put(x, y, [231, 245, 252, 255])
+    put(6, 4, [24, 101, 227, 255])
+    const glyph = markGlyph(icon, size, size)
+    const alpha = (x: number, y: number) => glyph.data[(y * size + x) * 4 + 3]
+    expect(alpha(1, 1)).toBe(0)
+    expect(alpha(0, 0)).toBe(0)
+    expect(alpha(3, 3)).toBe(255)
+    expect(alpha(6, 4)).toBeGreaterThan(64)
+    expect(alpha(6, 4)).toBeLessThan(192)
+    // Only alpha is drawn: a template image must carry no colour.
+    expect(glyph.data.filter((_: number, index: number) => index % 4 !== 3).every((value: number) => value === 0)).toBe(true)
+    expect(glyph.box).toEqual({ x: 2, y: 2, width: 5, height: 5 })
+    expect(markGlyph(new Uint8Array(size * size * 4), size, size)).toBeUndefined()
+    expect(markGlyph(icon, size, size + 1)).toBeUndefined()
   })
 })

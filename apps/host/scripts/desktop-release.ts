@@ -15,9 +15,41 @@ const run = promisify(execFile)
 export const LOCAL_NETWORK_USAGE = '让附近已配对的手机找到并直接连接这台 Mac。'
 export const BONJOUR_SERVICES = ['_latch._tcp']
 
+/** Electron's stock Info.plist asks for these in English; Latch uses none of them, so macOS must have nothing to offer. */
+const UNUSED_USAGE = [
+  'NSCameraUsageDescription',
+  'NSBluetoothAlwaysUsageDescription',
+  'NSBluetoothPeripheralUsageDescription',
+  'NSAudioCaptureUsageDescription',
+]
+
+/**
+ * Hardened-runtime entitlements. macOS decides a microphone request by the app responsible for the asking process, so
+ * dictation's helper is refused without a prompt unless Latch itself may record; Electron's helpers get JIT only.
+ */
+export function electronEntitlements(options: { microphone?: boolean; adHoc?: boolean } = {}): string {
+  const keys = [
+    'com.apple.security.cs.allow-jit',
+    // An ad-hoc Electron process also loads the bundled frameworks, which have no Team ID.
+    ...(options.adHoc ? ['com.apple.security.cs.disable-library-validation'] : []),
+    ...(options.microphone ? ['com.apple.security.device.audio-input'] : []),
+  ]
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+  <dict>
+${keys.map(key => `    <key>${key}</key>\n    <true/>`).join('\n')}
+  </dict>
+</plist>
+`
+}
+
 export async function writeInfoPlist(plist: string, strings: Record<string, string>): Promise<void> {
   for (const [key, value] of Object.entries({ ...strings, NSLocalNetworkUsageDescription: LOCAL_NETWORK_USAGE }))
     await run('/usr/bin/plutil', ['-replace', key, '-string', value, plist], { env: {} })
+  const { stdout } = await run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plist], { env: {}, maxBuffer: 1024 * 1024 })
+  const present: unknown = JSON.parse(stdout)
+  if (typeof present !== 'object' || present === null) throw new Error('Info.plist 不是字典')
+  for (const key of UNUSED_USAGE) if (key in present) await run('/usr/bin/plutil', ['-remove', key, plist], { env: {} })
   // An array needs -json; -array only inserts an empty one.
   await run('/usr/bin/plutil', ['-replace', 'NSBonjourServices', '-json', JSON.stringify(BONJOUR_SERVICES), plist], { env: {} })
 }
@@ -106,21 +138,14 @@ export async function signingOrder(app: string): Promise<{ files: string[]; bund
 /**
  * Signs Latch.app for distribution with the owner's Developer ID: hardened runtime and a secure timestamp on every
  * piece, inside out. Loose binaries keep their identifiers and entitlements (`codes.latch.network`, `codes.latch.cli`, …);
- * the app and Electron's helpers get JIT only. Library validation stays on: every framework now carries the same Team ID.
+ * Electron's helpers get JIT only and the app adds the microphone, which dictation's helper asks for in its name.
+ * Library validation stays on: every framework now carries the same Team ID.
  */
 export async function signForRelease(app: string, signing: ReleaseSigning, temporary: string): Promise<void> {
+  const helper = join(temporary, 'ReleaseHelper.plist')
   const entitlements = join(temporary, 'ReleaseElectron.plist')
-  await writeFile(
-    entitlements,
-    `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0">
-  <dict>
-    <key>com.apple.security.cs.allow-jit</key>
-    <true/>
-  </dict>
-</plist>
-`,
-  )
+  await writeFile(helper, electronEntitlements())
+  await writeFile(entitlements, electronEntitlements({ microphone: true }))
   const sign = (path: string, flags: string[]) =>
     run('/usr/bin/codesign', ['--force', '--timestamp', '--options', 'runtime', '--sign', signing.identity, ...flags, path], {
       env: ownerEnv(),
@@ -129,7 +154,7 @@ export async function signForRelease(app: string, signing: ReleaseSigning, tempo
     })
   const { files, bundles } = await signingOrder(app)
   for (const file of files) await sign(file, ['--preserve-metadata=identifier,entitlements'])
-  for (const bundle of bundles) await sign(bundle, bundle.endsWith('.app') ? ['--entitlements', entitlements] : [])
+  for (const bundle of bundles) await sign(bundle, bundle.endsWith('.app') ? ['--entitlements', helper] : [])
   await sign(app, ['--entitlements', entitlements])
   await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app], { env: {}, timeout: 120_000, maxBuffer: 1024 * 1024 })
 }

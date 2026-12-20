@@ -96,6 +96,7 @@ interface UpdaterModule {
     platform: string
     source: { feedUrl: string | null; publicKey: string | null; signed: boolean }
   }): string | undefined
+  signedRelease(input: { packaged: boolean; source?: { signed?: unknown } }): boolean
 }
 interface MenuModule {
   menuTemplate(input: {
@@ -750,6 +751,15 @@ describe('plans and Host answers', () => {
     expect(updates.parseHostStatus(answer)).toMatchObject({ protocol: 1 })
     expect(updates.parseHostStatus({ ...answer, busy: { running: -1, waiting: 0, unknown: 0 } })).toBeUndefined()
     expect(updates.parseHostStatus({ ...answer, plugins: [{ id: '../x', name: 'x' }] })).toBeUndefined()
+  })
+
+  it('calls only the packaged app with the release source a signed release', () => {
+    expect(updates.signedRelease({ packaged: true, source: { signed: true } })).toBe(true)
+    expect(updates.signedRelease({ packaged: false, source: { signed: true } })).toBe(false)
+    expect(updates.signedRelease({ packaged: true, source: { signed: false } })).toBe(false)
+    expect(updates.signedRelease({ packaged: true, source: { signed: 'true' } })).toBe(false)
+    // The checked-in source carries no release: a source run and a local package stay development builds.
+    expect(updates.signedRelease({ packaged: true })).toBe(false)
   })
 
   it('is unsupported in a development run, without a feed, unsigned or on another system', () => {

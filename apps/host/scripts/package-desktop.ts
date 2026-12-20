@@ -9,7 +9,7 @@ import { build } from 'esbuild'
 import { z } from 'zod'
 import { presenceIdentity } from '../src/presence-identity.ts'
 import { ensureBundledNode } from './bundled-node.ts'
-import { notarize, releaseSigning, signForRelease, writeArtifacts, writeInfoPlist } from './desktop-release.ts'
+import { electronEntitlements, notarize, releaseSigning, signForRelease, writeArtifacts, writeInfoPlist } from './desktop-release.ts'
 import { hostBundleOptions, REPOSITORY_ROOT } from './host-bundle.ts'
 import { MACOS_MINIMUM, swiftTarget } from './native-target.ts'
 import { releaseUpdateSource, updateSourceModule } from './update-feed.ts'
@@ -95,21 +95,11 @@ async function electronNodeFuses(contents: string, operation: 'disable' | 'verif
 }
 
 async function signLocalElectronApp(app: string, temporary: string): Promise<void> {
-  // V8 uses JIT. An ad-hoc Electron process also needs to load the bundled frameworks, which have no Team ID.
+  const helper = join(temporary, 'AdHocHelper.plist')
   const entitlements = join(temporary, 'AdHocElectron.plist')
-  await writeFile(
-    entitlements,
-    `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0">
-  <dict>
-    <key>com.apple.security.cs.allow-jit</key>
-    <true/>
-    <key>com.apple.security.cs.disable-library-validation</key>
-    <true/>
-  </dict>
-</plist>
-`,
-  )
+  await writeFile(helper, electronEntitlements({ adHoc: true }))
+  await writeFile(entitlements, electronEntitlements({ adHoc: true, microphone: true }))
+  const helperFlags = ['--options', 'runtime', '--entitlements', helper]
   const electronFlags = ['--options', 'runtime', '--entitlements', entitlements]
   const frameworks = join(app, 'Contents/Frameworks')
   // Electron's installed archive lacks resource seals on its bundles. Seal each framework version and helper
@@ -123,7 +113,7 @@ async function signLocalElectronApp(app: string, temporary: string): Promise<voi
         if (version.isDirectory()) await signAdHoc(join(versions, version.name))
       }
     } else if (entry.name.endsWith('.app')) {
-      await signAdHoc(path, electronFlags)
+      await signAdHoc(path, helperFlags)
     }
   }
   await signAdHoc(app, electronFlags)
@@ -233,7 +223,7 @@ async function packageDesktop(): Promise<void> {
         2,
       )}\n`,
     )
-    const bundle = await hostBundleOptions({ packaged: true, ...(team ? { presenceTeam: team } : {}) })
+    const bundle = await hostBundleOptions({ packaged: true, release: release !== undefined, ...(team ? { presenceTeam: team } : {}) })
     const built = await build({
       ...bundle,
       absWorkingDir: REPOSITORY_ROOT,

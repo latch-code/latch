@@ -1364,6 +1364,19 @@ export function useSessionController({
       unread,
     ],
   )
+  // The Dock and the menu bar count finished work nobody read: read marks are this page's, so main cannot tell by itself.
+  const reportUnread = shell?.notifications?.unread
+  const unreadReady = useMemo(
+    () =>
+      notificationCenter.entries
+        .filter(entry => entry.category === 'ready' && entry.unread)
+        .map(entry => entry.eventId)
+        .join('\n'),
+    [notificationCenter.entries],
+  )
+  useEffect(() => {
+    reportUnread?.(unreadReady ? unreadReady.split('\n') : [])
+  }, [reportUnread, unreadReady])
   const hasUnreadReady = useMemo(
     () =>
       notificationCenter.readyUnreadCount > 0
