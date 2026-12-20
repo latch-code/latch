@@ -1239,7 +1239,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       const navigation = page.locator('#session-navigation')
       const open = navigation.getByRole('button', { name: '插件市场', exact: true })
       const newSession = navigation.getByRole('button', { name: '新建会话', exact: true })
-      expect(await open.evaluate(element => Boolean(element.closest('.sidebar-foot')))).toBe(true)
+      expect(await open.evaluate(element => Boolean(element.closest('.sidebar-top')))).toBe(true)
       const market = page.getByRole('region', { name: '插件市场', exact: true })
       const sources = market.getByRole('tablist', { name: '插件来源', exact: true })
       const bundled = sources.getByRole('tab', { name: 'Latch 官方', exact: true })

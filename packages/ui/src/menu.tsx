@@ -58,8 +58,8 @@ export type LayerSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
 export interface LayerPlacement {
   /** Settings rows and the inspector line the layer's right edge up with the trigger; the composer its left edge. */
   align?: 'start' | 'end'
-  /** `auto` opens toward the side with more room, for a picker that can sit anywhere on the page. */
-  side?: 'bottom' | 'top' | 'auto'
+  /** `auto` opens toward the side with more room; `right` opens beside a sidebar row without covering it. */
+  side?: 'bottom' | 'top' | 'right' | 'auto'
   /** Scrolls within past this height. */
   maxHeight?: number
   /**

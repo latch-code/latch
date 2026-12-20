@@ -680,7 +680,6 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     clearing={shell.selectedClearing}
                     now={now}
                     apps={entries.includes('apps') ? { current: false, onOpen: () => shell.openApp() } : undefined}
-                    marketplace={shell.canBrowseMarketplace ? { current: shell.marketplace, onOpen: shell.openMarketplace } : undefined}
                     computerChip={computers => <SidebarComputer shell={shell} computers={computers} />}
                     computersView={shell.desktopComputers}
                     activeHostId={shell.activeHostId}

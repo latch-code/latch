@@ -50,7 +50,7 @@ import { api, inlineError, isUncertain, newRequestId, type ApiOptions } from '..
 import { withConfirmation } from '../core/confirmations.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
-import { NavTop, NewSessionRow, ShellNewAgent, ShellNavFoot, shellSpaces } from '../shell/SpaceNav.tsx'
+import { NavTop, NewSessionRow, ShellNewAgent, ShellNavFoot, shellSidebarLinks, shellSpaces } from '../shell/SpaceNav.tsx'
 import { SidebarComputer } from '../shell/WorkbenchNav.tsx'
 import { settingsSections } from '../settings/SettingsPage.tsx'
 import {
@@ -200,9 +200,10 @@ function AppsNav({ shell, current }: { shell: ShellState; current: AppTarget | u
         className="apps-nav-top"
         snapshot={shell.snapshot}
         spaces={spaces && { ...spaces, onSpace: shell.goSpace }}
+        links={shellSidebarLinks(shell)}
         primary={
           shell.space === 'agents' && spaces ? (
-            <ShellNewAgent shell={shell} />
+            <ShellNewAgent shell={shell} compact size="sm" className="sidebar-compact-action is-primary" />
           ) : (
             <NewSessionRow onNew={shell.startNew} active={false} drawer={false} />
           )

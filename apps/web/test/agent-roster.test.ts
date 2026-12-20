@@ -481,20 +481,43 @@ describe('总览 in the navigation', () => {
     expect(calls).toEqual(['agents'])
   })
 
-  it('scopes 定时任务 strictly to 我的 Agent so Code never jumps across spaces', () => {
+  it('pins 插件市场 in Code and 定时任务 in 我的 Agent by default, tucking the rest into 更多 and honoring custom preferences', () => {
     const openAgentSchedules = () => {}
+    const openMarketplace = () => {}
+    const openSettings = () => {}
+    const openAgentTopics = () => {}
     const base = {
-      catalog: { features: { automations: true } },
+      snapshot: { device: { dataScope: 'all' } },
+      entries: ['sessions', 'agents', 'settings'] as ShellState['entries'],
+      catalog: { features: { automations: true, teamPresets: true } },
+      canBrowseMarketplace: true,
+      openMarketplace,
       openAgentSchedules,
+      openSettings,
+      openAgentTopics,
     }
     const inCode = shellSidebarLinks({ ...shell('code', { entry: 'sessions' }), ...base } as never)
     expect(inCode.overview).toBeUndefined()
-    expect(inCode.onSchedules).toBeUndefined()
+    expect(inCode.nav.pinned.map(item => item.id)).toEqual(['marketplace'])
+    expect(inCode.nav.overflow.map(item => item.id)).toEqual(['schedules', 'teams'])
+    expect(inCode.nav.custom).toBe(false)
 
     const inAgents = shellSidebarLinks({ ...shell('agents', { entry: 'agents', schedules: true }), ...base } as never)
     expect(inAgents.overview?.active).toBe(false)
-    expect(inAgents.onSchedules).toBe(openAgentSchedules)
-    expect(inAgents.schedulesActive).toBe(true)
+    expect(inAgents.nav.pinned.map(item => item.id)).toEqual(['schedules'])
+    expect(inAgents.nav.pinned[0]?.active).toBe(true)
+    expect(inAgents.nav.overflow.map(item => item.id)).toEqual(['marketplace', 'teams', 'topics'])
+
+    const customized = shellSidebarLinks({
+      ...shell('agents', { entry: 'agents' }),
+      ...base,
+      marketplace: true,
+      preferences: { sidebarNav: { agents: ['marketplace', 'schedules'] } },
+    } as never)
+    expect(customized.nav.pinned.map(item => item.id)).toEqual(['marketplace', 'schedules'])
+    expect(customized.nav.pinned[0]?.active).toBe(true)
+    expect(customized.nav.overflow.map(item => item.id)).toEqual(['teams', 'topics'])
+    expect(customized.nav.custom).toBe(true)
   })
 })
 

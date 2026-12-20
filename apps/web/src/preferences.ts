@@ -41,6 +41,21 @@ export type DensityPreference = 'standard' | 'compact'
 export type SessionLayout = 'project' | 'computer' | 'merged'
 /** 聊天排序方式: what orders a shelf's sessions after the pinned ones, the latest change or when each was started. */
 export type SessionSort = 'updated' | 'created'
+/** Secondary destinations that can be pinned to the sidebar top or kept inside 更多, per space on this device. */
+export type SidebarNavItemId = 'marketplace' | 'schedules' | 'teams' | 'topics'
+export type SidebarNavSpace = 'code' | 'agents'
+export interface SidebarNavPreference {
+  code?: SidebarNavItemId[]
+  agents?: SidebarNavItemId[]
+}
+export const SIDEBAR_NAV_ALLOWED: Record<SidebarNavSpace, readonly SidebarNavItemId[]> = {
+  code: ['marketplace', 'schedules', 'teams'],
+  agents: ['schedules', 'marketplace', 'teams', 'topics'],
+}
+export const DEFAULT_SIDEBAR_NAV: Record<SidebarNavSpace, readonly SidebarNavItemId[]> = {
+  code: ['marketplace'],
+  agents: ['schedules'],
+}
 const APPEARANCE_COPY = defineCopy(
   {
     mono: '黑白',
@@ -149,6 +164,8 @@ export interface Preferences {
   computerOrder: string[]
   /** Remote projects ordered per hostId on this device (local only, never sent to the Host). */
   remoteProjectOrder: Record<string, string[]>
+  /** Secondary destinations pinned in the sidebar top per space on this device; absent uses defaults. */
+  sidebarNav?: SidebarNavPreference
   /** The card of words for people who come from chat bots was dismissed on this device; absent until then. */
   botWordsDismissed?: boolean
 }
@@ -210,6 +227,7 @@ export function parsePreferences(raw: string | null): Preferences {
     const value: unknown = JSON.parse(raw ?? 'null')
     if (typeof value !== 'object' || value === null) return { ...defaults }
     const item = value as Record<string, unknown>
+    const sidebarNav = parseSidebarNav(item.sidebarNav)
     return {
       autoOpenDocuments: typeof item.autoOpenDocuments === 'boolean' ? item.autoOpenDocuments : defaults.autoOpenDocuments,
       diffLayout: item.diffLayout === 'split' ? 'split' : 'unified',
@@ -249,6 +267,7 @@ export function parsePreferences(raw: string | null): Preferences {
         ? [...new Set(item.computerOrder.filter((id): id is string => typeof id === 'string' && id.length > 0))].slice(0, 64)
         : [],
       remoteProjectOrder: parseRemoteProjectOrder(item.remoteProjectOrder),
+      ...(sidebarNav ? { sidebarNav } : {}),
       ...(item.botWordsDismissed === true ? { botWordsDismissed: true } : {}),
     }
   } catch {
@@ -269,6 +288,52 @@ function parseRemoteProjectOrder(raw: unknown): Record<string, string[]> {
     if (hosts >= 64) break
   }
   return out
+}
+
+function sameSidebarNavIds(a: readonly SidebarNavItemId[], b: readonly SidebarNavItemId[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index])
+}
+
+function cleanSidebarNavIds(space: SidebarNavSpace, raw: readonly unknown[]): SidebarNavItemId[] {
+  const allowed = new Set<string>(SIDEBAR_NAV_ALLOWED[space])
+  const out: SidebarNavItemId[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string' || !allowed.has(entry)) continue
+    const id = entry as SidebarNavItemId
+    if (!out.includes(id)) out.push(id)
+  }
+  return out
+}
+
+function parseSidebarNav(raw: unknown): SidebarNavPreference | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const record = raw as Record<string, unknown>
+  const out: SidebarNavPreference = {}
+  for (const space of ['code', 'agents'] as const) {
+    const value = record[space]
+    if (!Array.isArray(value)) continue
+    const cleaned = cleanSidebarNavIds(space, value)
+    if (!sameSidebarNavIds(cleaned, DEFAULT_SIDEBAR_NAV[space])) out[space] = cleaned
+  }
+  return out.code !== undefined || out.agents !== undefined ? out : undefined
+}
+
+export function setSidebarNav(space: SidebarNavSpace, ids: readonly SidebarNavItemId[] | undefined): void {
+  const previous = snapshot().sidebarNav ?? {}
+  const next: SidebarNavPreference = { ...previous }
+  if (ids === undefined) {
+    delete next[space]
+  } else {
+    const cleaned = cleanSidebarNavIds(space, ids)
+    if (sameSidebarNavIds(cleaned, DEFAULT_SIDEBAR_NAV[space])) delete next[space]
+    else next[space] = cleaned
+  }
+  const updated: Preferences = { ...snapshot() }
+  if (next.code !== undefined || next.agents !== undefined) updated.sidebarNav = next
+  else delete updated.sidebarNav
+  current = updated
+  storageSet(KEY, JSON.stringify(current))
+  for (const listener of listeners) listener()
 }
 
 export function setRemoteProjectOrder(hostId: string, ids: string[]): void {

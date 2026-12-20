@@ -772,7 +772,6 @@ export function Sidebar({
   now,
   keepAwake,
   apps,
-  marketplace,
   computerChip,
   spaces,
   agents,
@@ -802,8 +801,6 @@ export function Sidebar({
   onManageComputers?: (() => void) | undefined
   /** 应用 at the foot, where plugin pages are applied. */
   apps?: { current: boolean; onOpen: () => void } | undefined
-  /** 插件市场 at the foot, shared across both spaces at zero top-nav height cost. */
-  marketplace?: { current: boolean; onOpen: () => void } | undefined
   /** The two places, where the Host has 我的 Agent; without it there is only Code and no switch. */
   spaces?: SpacesProps | undefined
   /** 我的 Agent's primary (委托…) and list, drawn in its place. */
@@ -924,7 +921,6 @@ export function Sidebar({
       </div>
       <NavFoot
         apps={apps}
-        marketplace={marketplace}
         quota={quota}
         settings={onSettings}
         trouble={connectionTrouble(connection, hostProblem)}

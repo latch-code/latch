@@ -273,4 +273,56 @@ describe('对话 or 看板 on this device', () => {
     expect(preferences.readPreferences().computerOrder).toEqual(['h2', 'h1'])
     expect(preferences.readPreferences().remoteProjectOrder).toEqual({ h2: ['p2', 'p1'] })
   })
+
+  it('validates, toggles, reorders and resets device-local sidebarNav preferences per space', async () => {
+    expect(parsePreferences(null).sidebarNav).toBeUndefined()
+    // Default arrays normalize away; unknown or cross-space IDs are dropped; explicit empty arrays are kept.
+    expect(
+      parsePreferences(
+        JSON.stringify({
+          sidebarNav: {
+            code: ['marketplace'],
+            agents: ['schedules'],
+          },
+        }),
+      ).sidebarNav,
+    ).toBeUndefined()
+    expect(
+      parsePreferences(
+        JSON.stringify({
+          sidebarNav: {
+            code: ['teams', 'topics', 'marketplace', 'teams', 'bogus'],
+            agents: [],
+          },
+        }),
+      ).sidebarNav,
+    ).toEqual({ code: ['teams', 'marketplace'], agents: [] })
+
+    const entries = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: (key: string, value: string) => entries.set(key, value),
+    })
+    vi.resetModules()
+    const preferences = await import('../src/preferences.ts')
+    const sidebarNav = await import('../src/shell/sidebarNav.ts')
+
+    // Pin marketplace in 我的 Agent, reorder it above schedules, then reset back to default.
+    sidebarNav.toggleSidebarNavItem('agents', preferences.readPreferences().sidebarNav?.agents, 'marketplace', true)
+    expect(preferences.readPreferences().sidebarNav).toEqual({ agents: ['schedules', 'marketplace'] })
+    sidebarNav.moveSidebarNavItem(
+      'agents',
+      preferences.readPreferences().sidebarNav?.agents,
+      ['schedules', 'marketplace', 'teams'],
+      'marketplace',
+      -1,
+    )
+    expect(preferences.readPreferences().sidebarNav).toEqual({ agents: ['marketplace', 'schedules'] })
+    // Unpinning all items preserves an explicit empty list instead of falling back to defaults.
+    sidebarNav.toggleSidebarNavItem('code', preferences.readPreferences().sidebarNav?.code, 'marketplace', false)
+    expect(preferences.readPreferences().sidebarNav).toEqual({ code: [], agents: ['marketplace', 'schedules'] })
+    sidebarNav.resetSidebarNav('agents')
+    sidebarNav.resetSidebarNav('code')
+    expect(preferences.readPreferences().sidebarNav).toBeUndefined()
+  })
 })

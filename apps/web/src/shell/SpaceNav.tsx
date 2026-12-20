@@ -1,9 +1,9 @@
 import { SHELL_COPY } from './copy.ts'
-import { defineCopy } from '../core/i18n.ts'
+import { defineCopy, useLocale } from '../core/i18n.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { OverviewGlyph, ScheduleGlyph } from '@latch-code/ui'
+import { HistoryGlyph, OverviewGlyph, ScheduleGlyph } from '@latch-code/ui'
 import { Store } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import type { AppSnapshot } from '@latch-code/protocol'
 import {
   Button,
@@ -22,6 +22,7 @@ import {
   CloseGlyph,
 } from '@latch-code/ui'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
+import { readsAgents } from '../agents/model.ts'
 import { useComputers } from '../core/computers.ts'
 import { deviceAccess } from '../core/permissions.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
@@ -32,6 +33,8 @@ import type { Space } from '../sessions.ts'
 import { shortcutButtonKeys, shortcutKeys } from '../workbenchShortcuts.ts'
 import { UsageEntry } from '../usage/UsageEntry.tsx'
 import { useCutText } from '../components/MiddleEllipsis.tsx'
+import { SidebarMore, type SidebarMoreHandle } from './SidebarMore.tsx'
+import { resolveSidebarNav, type SidebarNavItem } from './sidebarNav.ts'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 
@@ -235,8 +238,10 @@ export function NavTop({
   links?: SidebarLinks | undefined
   computerAtFoot?: boolean
 }) {
+  useLocale()
   useShortcutBindings()
-  const { overview, onSchedules, schedulesActive } = links ?? {}
+  const { overview, nav } = links ?? {}
+  const moreRef = useRef<SidebarMoreHandle>(null)
   const computers = useComputers()
   const several = computers !== undefined && computers.computers.length > 1
   // 「这台电脑」 is only the Latch app on the Host's own socket; a loopback browser is told which computer it is reading.
@@ -255,17 +260,6 @@ export function NavTop({
           <Button variant="ghost" className="sidebar-nav-row" icon={OverviewGlyph} aria-pressed={overview.active} onClick={overview.open}>
             {SHELL_COPY.overview}
           </Button>
-          {onSchedules && (
-            <IconButton
-              size="sm"
-              className="sidebar-compact-action"
-              label={SHELL_COPY.schedules}
-              icon={ScheduleGlyph}
-              pressed={schedulesActive === true}
-              aria-current={schedulesActive ? 'page' : undefined}
-              onClick={onSchedules}
-            />
-          )}
           {primary}
         </div>
       ) : (
@@ -278,6 +272,28 @@ export function NavTop({
         <SearchGlyph size={16} nonScalingStroke strokeWidth={ICON_STROKE[16]} aria-hidden="true" />
         <span>{SHELL_COPY.search}</span>
       </Button>
+      {nav?.pinned.map(item => (
+        <Button
+          key={item.id}
+          variant="ghost"
+          className="sidebar-nav-row"
+          icon={item.icon}
+          aria-current={item.active ? 'page' : undefined}
+          data-marketplace-nav={item.marketplace ? '' : undefined}
+          onClick={item.onSelect}
+          onContextMenu={event => {
+            event.preventDefault()
+            moreRef.current?.openCustomize(item.id)
+          }}
+          onKeyDown={event => {
+            if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return
+            event.preventDefault()
+            moreRef.current?.openCustomize(item.id)
+          }}>
+          {item.label}
+        </Button>
+      ))}
+      {nav && nav.available.length > 0 && <SidebarMore ref={moreRef} nav={nav} showSpaceName={spaces !== undefined} />}
     </div>
   )
 }
@@ -300,7 +316,6 @@ export function connectionTrouble(
  */
 export function NavFoot({
   apps,
-  marketplace,
   quota,
   settings,
   trouble,
@@ -308,7 +323,6 @@ export function NavFoot({
   update,
 }: {
   apps?: { current: boolean; onOpen: () => void } | undefined
-  marketplace?: { current: boolean; onOpen: () => void } | undefined
   quota?: ReactNode
   settings?: (() => void) | undefined
   trouble: { tone: 'warn' | 'error'; text: string } | null
@@ -342,15 +356,6 @@ export function NavFoot({
       {quota}
       {apps && (
         <IconButton label={SHELL_COPY.apps} icon={PluginsGlyph} aria-current={apps.current ? 'page' : undefined} onClick={apps.onOpen} />
-      )}
-      {marketplace && (
-        <IconButton
-          label={SHELL_COPY.marketplace}
-          icon={Store}
-          aria-current={marketplace.current ? 'page' : undefined}
-          data-marketplace-nav=""
-          onClick={marketplace.onOpen}
-        />
       )}
       {awake}
       <span className="sidebar-foot-spacer" />
@@ -414,15 +419,63 @@ export function shellOverview(
   }
 }
 
-/** Keep both spaces' sidebar tops identical in height so Code ⇄ 我的 Agent never jumps. */
+/**
+ * Keeps both spaces aligned by default (3 primary rows + 更多: 新会话/搜索/插件市场 in Code, 总览/搜索/定时任务 in 我的
+ * Agent) while letting each device pin, hide or reorder secondary destinations per space.
+ */
 export function shellSidebarLinks(shell: ShellState) {
   const overview = shellOverview(shell)
+  const space: Space = overview ? 'agents' : 'code'
   const features = shell.catalog?.features
+  const marketplace: SidebarNavItem | undefined = shell.canBrowseMarketplace
+    ? {
+        id: 'marketplace',
+        label: SHELL_COPY.marketplace,
+        icon: Store,
+        active: Boolean(shell.marketplace),
+        onSelect: shell.openMarketplace,
+        marketplace: true,
+      }
+    : undefined
+  const schedules: SidebarNavItem | undefined =
+    shell.entries.includes('agents') && features?.automations
+      ? {
+          id: 'schedules',
+          label: SHELL_COPY.schedules,
+          icon: ScheduleGlyph,
+          active: !shell.marketplace && shell.route.entry === 'agents' && shell.route.schedules === true,
+          onSelect: shell.openAgentSchedules,
+        }
+      : undefined
+  const teams: SidebarNavItem | undefined =
+    features?.teamPresets && shell.entries.includes('settings')
+      ? {
+          id: 'teams',
+          label: SHELL_COPY.teamPresets,
+          icon: AgentsGlyph,
+          active: !shell.marketplace && shell.settings?.section === 'teams',
+          onSelect: () => {
+            shell.openSettings('teams')
+          },
+        }
+      : undefined
+  const topics: SidebarNavItem | undefined =
+    space === 'agents' && shell.snapshot && readsAgents(shell.snapshot)
+      ? {
+          id: 'topics',
+          label: SHELL_COPY.allChats,
+          icon: HistoryGlyph,
+          active: !shell.marketplace && shell.route.entry === 'agents' && shell.route.topics === true,
+          onSelect: () => {
+            shell.openAgentTopics()
+          },
+        }
+      : undefined
+  const ordered = space === 'agents' ? [schedules, marketplace, teams, topics] : [marketplace, schedules, teams]
+  const available = ordered.filter((item): item is SidebarNavItem => item !== undefined)
   return {
     overview,
-    // Schedules are organized per Agent, so they belong strictly to 我的 Agent (never jumping from Code).
-    onSchedules: overview && features?.automations ? shell.openAgentSchedules : undefined,
-    schedulesActive: shell.route.entry === 'agents' && shell.route.schedules === true,
+    nav: resolveSidebarNav(space, available, shell.preferences?.sidebarNav),
   }
 }
 
@@ -433,7 +486,6 @@ export function ShellNavFoot({ shell }: { shell: ShellState }) {
   return (
     <NavFoot
       apps={shell.entries.includes('apps') ? { current: shell.route.entry === 'apps', onOpen: () => shell.openApp() } : undefined}
-      marketplace={shell.canBrowseMarketplace ? { current: shell.marketplace, onOpen: shell.openMarketplace } : undefined}
       quota={shell.access.scopes.has('view') ? <UsageEntry /> : undefined}
       settings={shell.entries.includes('settings') ? () => shell.goEntry('settings') : undefined}
       trouble={connectionTrouble(shell.connection, shell.hostProblem)}
