@@ -12,6 +12,7 @@ import {
   markImageLoaded,
   peekAttachmentMedia,
   peekFileMedia,
+  preloadImage,
   resetMediaCaches,
   resolveAttachmentMedia,
   resolveFileMediaCached,
@@ -264,6 +265,42 @@ describe('authority-bound media cache and micro-batching', () => {
     expect(isImageLoaded(`/link/api/files/${HANDLE_A}?v=${'a'.repeat(32)}`)).toBe(false)
     expect(peekDiagramCache('mermaid', 'light', 'graph TD; A-->B')).toBeUndefined()
   })
+
+  it('retries a single missing image once and keeps editor previews out of the published message cache', async () => {
+    const ref = attachmentRef(HANDLE_A)
+    const original = imageMeta({ source: 'attachment', attachmentId: ref.id })
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ error: 'attachment-missing' }, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ file: original }))
+      .mockResolvedValueOnce(Response.json({ file: { ...original, handle: HANDLE_B } }))
+    vi.stubGlobal('fetch', read)
+    const queued = await resolveAttachmentMedia('session-1', ref, 'image', undefined, { queued: true })
+    expect(queued.url).toContain(HANDLE_A)
+    expect(peekAttachmentMedia('session-1', ref.id, ref.sha256)).toBeUndefined()
+    const sent = await resolveAttachmentMedia('session-1', ref, 'image')
+    expect(sent.url).toContain(HANDLE_B)
+    expect(read).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not retry an explicit denial or an image miss after the editor is closed', async () => {
+    const ref = attachmentRef(HANDLE_A)
+    const controller = new AbortController()
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ error: 'scope-required' }, { status: 403 }))
+      .mockImplementationOnce(() => {
+        controller.abort()
+        return Response.json({ error: 'attachment-missing' }, { status: 404 })
+      })
+    vi.stubGlobal('fetch', read)
+    await expect(resolveAttachmentMedia('session-1', ref, 'image')).rejects.toMatchObject({ status: 403 })
+    await expect(resolveAttachmentMedia('session-1', ref, 'image', controller.signal, { queued: true })).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    await new Promise<void>(resolve => setTimeout(resolve, 300))
+    expect(read).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('session media pre-warming and streaming block settlement', () => {
@@ -301,5 +338,73 @@ describe('session media pre-warming and streaming block settlement', () => {
       { source: '![a](out/a.png)\n\n', settled: true },
       { source: 'Next paragraph', settled: false },
     ])
+  })
+
+  it('deduplicates image preloads, awaits off-thread decode, bounds concurrency, and drops stale authority preloads', async () => {
+    interface FakeImg {
+      src: string
+      decoding: string
+      onload: (() => void) | null
+      onerror: (() => void) | null
+      decode: () => Promise<void>
+      resolveDecode: () => void
+      removeAttribute: (name: string) => void
+    }
+    const created: FakeImg[] = []
+    class MockImage implements FakeImg {
+      src = ''
+      decoding = 'auto'
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      resolveDecode!: () => void
+      private decoded = new Promise<void>(resolve => {
+        this.resolveDecode = resolve
+      })
+      constructor() {
+        created.push(this)
+      }
+      decode(): Promise<void> {
+        return this.decoded
+      }
+      removeAttribute(name: string): void {
+        if (name === 'src') this.src = ''
+      }
+    }
+    vi.stubGlobal('Image', MockImage)
+    try {
+      resetMediaCaches()
+      bindMediaAuthority('auth-a')
+      const u1 = `/link/api/files/${HANDLE_A}?v=${'1'.repeat(32)}`
+      const u2 = `/link/api/files/${HANDLE_A}?v=${'2'.repeat(32)}`
+      const u3 = `/link/api/files/${HANDLE_A}?v=${'3'.repeat(32)}`
+
+      // Duplicate preload requests for the same URL reuse one in-flight Image.
+      preloadImage(u1)
+      preloadImage(u1)
+      expect(created).toHaveLength(1)
+
+      // Exceeding the 2-slot preload cap cancels the oldest in-flight preload.
+      preloadImage(u2)
+      preloadImage(u3)
+      expect(created).toHaveLength(3)
+      expect(created[0]!.src).toBe('')
+
+      // Marks loaded only after decode() settles.
+      created[1]!.onload?.()
+      expect(isImageLoaded(u2)).toBe(false)
+      created[1]!.resolveDecode()
+      await Promise.resolve()
+      expect(isImageLoaded(u2)).toBe(true)
+
+      // Authority switch cancels in-flight u3 and ignores its decode completion.
+      bindMediaAuthority('auth-b')
+      expect(created[2]!.src).toBe('')
+      created[2]!.resolveDecode()
+      await Promise.resolve()
+      expect(isImageLoaded(u3)).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+      resetMediaCaches()
+    }
   })
 })

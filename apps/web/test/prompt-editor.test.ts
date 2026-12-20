@@ -74,6 +74,64 @@ function mount(initial: string, overrides: Partial<PromptEditorProps> = {}) {
   return { state, view, input: () => inputRef.current!, chips, key, paste, render }
 }
 
+describe('dispatch cards in the prompt editor', () => {
+  const verify = '请先核对所选项目和执行方式，如有不符请先问我。完成后汇总结果和证据，等我确认交付。'
+  const solo = ['请在项目 "收银台" (checkout) 派出一个代码会话。', '任务目标\n修复重复扣款', verify].join('\n\n')
+  const team = [
+    '请在项目 "收银台" (checkout) 按团队编制 "审阅组" (tpr_abcdefghijklmnopqrstuv) 派发任务，保留全部角色和前置依赖。',
+    '任务目标\n请 @输出-1 核对支付流程',
+    '验收要求\n覆盖超时重试',
+    verify,
+  ].join('\n\n')
+
+  it.each([
+    ['solo', solo],
+    ['team', team],
+  ])('keeps the %s instructions intact behind one card and removes them in one undoable edit', (_, draft) => {
+    const { view, input, chips, key } = mount(draft)
+    const cards = () => view.contentDOM.querySelectorAll('.dispatch-draft-card')
+    expect(cards()).toHaveLength(1)
+    expect(view.contentDOM.textContent).toContain('收银台')
+    expect(view.contentDOM.textContent).not.toContain('请在项目')
+    expect(view.contentDOM.textContent).not.toContain('tpr_')
+    expect(chips()).toEqual([])
+    expect(input().value).toBe(draft)
+    act(() => input().setSelectionRange(draft.length, draft.length))
+    key('Backspace')
+    expect(input().value).toBe('')
+    expect(cards()).toHaveLength(0)
+    key('z', mod)
+    expect(input().value).toBe(draft)
+    expect(cards()).toHaveLength(1)
+    act(() => input().setSelectionRange(0, 0))
+    key('Delete')
+    expect(input().value).toBe('')
+  })
+
+  it('keeps typing on both sides outside the card and treats a member name inside as literal text', () => {
+    const { view, input, chips } = mount(team)
+    const type = (text: string) => act(() => view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.type' }))
+    type('补充')
+    act(() => input().setSelectionRange(0, 0))
+    type('前文')
+    expect(input().value.split(/\n+/u)).toEqual(['前文', ...team.split(/\n+/u), '补充'])
+    expect(input().value).toContain(team)
+    expect(view.contentDOM.querySelectorAll('.dispatch-draft-card')).toHaveLength(1)
+    expect(chips()).toEqual([])
+  })
+
+  it.each([
+    ['similar prose', solo.replace('派出一个代码会话。', '派出一个代码会话？')],
+    ['incomplete draft', solo.slice(0, -verify.length)],
+    ['fenced example', ['```text', solo, '```'].join('\n')],
+  ])('leaves a %s as ordinary editable text', (_, text) => {
+    const { view, input } = mount(text)
+    expect(view.contentDOM.querySelector('.dispatch-draft-card')).toBeNull()
+    expect(view.contentDOM.textContent).toContain('请在项目')
+    expect(input().value).toBe(text)
+  })
+})
+
 describe('the prompt editor', () => {
   it('colours a web address as editable text, preserving code and undo', () => {
     const address = 'https://example.com/sets/42'

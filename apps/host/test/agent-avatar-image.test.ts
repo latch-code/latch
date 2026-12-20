@@ -249,11 +249,9 @@ test('an uploaded picture is stored by its hash, private, and read only through 
   expect(response.status).toBe(200)
   const saved = (await response.json()) as CustomAgent
   expect(saved.avatar).toEqual({
+    ...agent.avatar,
     kind: 'image',
     image: expect.stringMatching(/^[a-f0-9]{64}$/u),
-    bracket: agent.avatar.bracket,
-    eyes: agent.avatar.eyes,
-    hue: agent.avatar.hue,
   })
   expect(saved.revision).toBe(agent.revision + 1)
   const hash = saved.avatar.kind === 'image' ? saved.avatar.image : ''

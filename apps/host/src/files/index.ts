@@ -33,7 +33,7 @@ import { canTruncate, contentLimit, fileEtag, fileFormat } from './metadata.ts'
 import { isReferenced, isReferenceListed, outsideReference, sessionReferences } from './references.ts'
 import { outsideKey, resolveOutside, type OutsideBinding, type OutsideGuard } from './outside.ts'
 import { openContent, sendContent } from './read.ts'
-import { parseThumbnailRequest, sendThumbnail, thumbnailOf } from './thumbnail.ts'
+import { parseThumbnailRequest, sendThumbnail, THUMBNAIL_SOURCE_BYTES, thumbnailOf } from './thumbnail.ts'
 import { FileReadQuota } from './quota.ts'
 import { FileSearchIndex, tooManyHung, trackHung } from './search.ts'
 import { GREP_LIMITS, GREP_QUERY_MAX, grepFiles, type GrepLimits } from './grep.ts'
@@ -178,7 +178,7 @@ export interface FileRoutesOptions {
   actorOf(caller: FileCaller): AuditActor
   /** Persisted session history supplies the references a work-scope device may read. */
   sessionDetail?(sessionId: string): Promise<TaskDetail>
-  referencePaths?(sessionId: string, roots: readonly FileRoot[]): Promise<ReadonlySet<string>>
+  referencePaths?(sessionId: string, roots: readonly FileRoot[], requested: readonly string[]): Promise<ReadonlySet<string>>
   /** Test seam only; the Host never sets it. */
   hooks?: ResolveOptions['hooks']
   /** Test seam only: runs after an edit's temporary file is written, before the final check and the rename. */
@@ -405,8 +405,12 @@ export function createFileRoutes(options: FileRoutesOptions) {
     }
   }
 
-  async function referencesOf(sessionId: string, roots: readonly FileRoot[]): Promise<ReadonlySet<string>> {
-    if (options.referencePaths) return options.referencePaths(sessionId, roots)
+  async function referencesOf(
+    sessionId: string,
+    roots: readonly FileRoot[],
+    requested: readonly string[] = [],
+  ): Promise<ReadonlySet<string>> {
+    if (options.referencePaths) return options.referencePaths(sessionId, roots, requested)
     return options.sessionDetail ? sessionReferences(await options.sessionDetail(sessionId), roots, options.home) : new Set()
   }
 
@@ -429,7 +433,7 @@ export function createFileRoutes(options: FileRoutesOptions) {
     if (
       context.kind !== 'session'
       || !options.sessionDetail
-      || !(await referencesOf(context.sessionId, roots)).has(outsideKey(binding.path))
+      || !(await referencesOf(context.sessionId, roots, [binding.path])).has(outsideKey(binding.path))
     )
       throw new AppError(403, 'file-not-referenced', '这台设备只能查看本会话提到过的文件')
   }
@@ -549,7 +553,7 @@ export function createFileRoutes(options: FileRoutesOptions) {
     const { roots } = access
     const references =
       context.kind === 'session' && caller.device.dataScope === 'work' && options.sessionDetail
-        ? await referencesOf(context.sessionId, roots)
+        ? await referencesOf(context.sessionId, roots, input.paths)
         : undefined
     access.check()
     const resolveOptions: ResolveOptions = {
@@ -564,7 +568,7 @@ export function createFileRoutes(options: FileRoutesOptions) {
       if (context.kind !== 'session' || !outsideGuard || !options.sessionDetail) return undefined
       const parsed = parseReference(path, options.home)
       if (!parsed || !isAbsolute(parsed.path)) return undefined
-      named ??= await referencesOf(context.sessionId, roots)
+      named ??= await referencesOf(context.sessionId, roots, input.paths)
       access.check()
       return outsideReference(path, named, options.home)
     }
@@ -847,7 +851,7 @@ export function createFileRoutes(options: FileRoutesOptions) {
             mime: format.mime,
             maxPixels: thumbSize,
             readSource: async () => {
-              if (file.size > Math.min(limit, 8 * 1024 * 1024)) return undefined
+              if (file.size > Math.min(limit, THUMBNAIL_SOURCE_BYTES)) return undefined
               const buf = Buffer.alloc(file.size)
               for (let at = 0; at < file.size;) {
                 const { bytesRead } = await fd.read(buf, at, file.size - at, at)

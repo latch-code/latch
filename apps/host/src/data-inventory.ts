@@ -19,7 +19,6 @@ import { ATTACHMENT_UPLOAD_TTL } from './attachment-uploads.ts'
 import { PRUNE_AFTER } from './auth.ts'
 import { MAX_RESULTS, MAX_RUNS } from './automations.ts'
 import { DEFAULT_LIMITS } from './changes/engine.ts'
-import { MAX_HANDOFFS } from './handoffs.ts'
 import { ROLLBACK_REVISIONS } from './plugin-assets.ts'
 import { USAGE_KEEP_DAYS } from './usage-log.ts'
 
@@ -40,6 +39,7 @@ export function dataKinds(): Array<Omit<DataKind, 'bytes' | 'files' | 'truncated
         'queues.json',
         'questions.json',
         'review-notes',
+        'session-reviews',
         'file-references',
         'session-folders.json',
         'history-imports.json',
@@ -65,7 +65,7 @@ export function dataKinds(): Array<Omit<DataKind, 'bytes' | 'files' | 'truncated
     automations: {
       label: '定时任务与交接',
       entries: ['automations.json', 'handoffs'],
-      retention: `每个定时任务最近 ${MAX_RUNS} 次运行（另记最近 ${MAX_RUNS} 次错过或跳过的），结果最多 ${MAX_RESULTS} 条；交接最多 ${MAX_HANDOFFS} 个，超出先删最早结束的`,
+      retention: `每个定时任务最近 ${MAX_RUNS} 次运行（另记最近 ${MAX_RUNS} 次错过或跳过的），结果最多 ${MAX_RESULTS} 条；交接按存储占用优先清理最早已结束的记录`,
     },
     usage: {
       label: '用量记录',

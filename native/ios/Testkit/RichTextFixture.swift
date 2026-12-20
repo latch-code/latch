@@ -126,24 +126,38 @@ func phoneRichStreamFixture(_ input: Data) throws -> [String: Any] {
  * changes only the previous detail's live text, as a streaming delta does, so its messages keep their storage.
  */
 func phoneTranscriptTurnsFixture(_ input: Data) throws -> [String: Any] {
+    func sharesFirstReplies(_ a: PhoneTurn?, _ b: PhoneTurn?) -> Bool {
+        guard let a, let b, a.id == b.id, a.replies.count == b.replies.count, !a.replies.isEmpty else { return false }
+        return a.replies.withUnsafeBufferPointer { first in b.replies.withUnsafeBufferPointer { first.baseAddress == $0.baseAddress } }
+    }
     let vectors = try NativeJSON.decode(input)
-    var memo = PhoneTranscriptTurns(), current = NativeJSON.null
-    var matches: [Bool] = [], rebuilt: [Bool] = []
+    var memo = PhoneTranscriptTurns(), current = NativeJSON.null, held: [NativeJSON] = []
+    var counts: [Int] = []
+    var matches: [Bool] = [], rebuilt: [Bool] = [], keptFirst: [Bool] = []
     for step in vectors["details"].array {
+        if case let .array(nextHeld) = step["earlier"] {
+            held = nextHeld
+        }
         if let text = step["delta"].string {
             var detail = current.object
             detail["liveText"] = .string(text)
             current = .object(detail)
+        } else if step["detail"] != .null {
+            current = step["detail"]
         } else {
             current = step
         }
         let generation = memo.settledGeneration
-        memo.update(current)
-        let expected = PhoneConversation.turns(PhoneConversation.rendered(current))
+        let priorFirst = memo.turns.first
+        memo.update(current, earlier: held)
+        counts.append(memo.messageCount)
+        let combined = held.isEmpty ? PhoneConversation.rendered(current) : held + PhoneConversation.rendered(current)
+        let expected = PhoneConversation.turns(combined)
         matches.append(memo.turns == expected && memo.switches == PhoneConversation.switches(expected))
         rebuilt.append(memo.settledGeneration != generation)
+        keptFirst.append(sharesFirstReplies(priorFirst, memo.turns.first))
     }
-    return ["matches": matches, "rebuilt": rebuilt]
+    return ["matches": matches, "rebuilt": rebuilt, "keptFirst": keptFirst, "counts": counts]
 }
 
 /** Team results as the phone reads them: which message is one, its rows, a member's reply to a round. */

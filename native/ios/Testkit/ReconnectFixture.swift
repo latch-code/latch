@@ -59,8 +59,104 @@ actor ReconnectBox {
 
 private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name: name) }
 
+@MainActor private func routeWaitRules() async throws {
+    let probes = FixtureCounter()
+    let timeout = PhoneRouteWait { duration in
+        if duration == .seconds(30) { await probes.increment() }
+    }
+    try await timeout.beforeDial(offline: true, manual: true)
+    try await timeout.beforeDial(offline: false, manual: false)
+    guard await probes.value == 0 else { throw fixtureFailure("manual-or-online-paused") }
+    try await timeout.beforeDial(offline: true, manual: false)
+    guard await probes.value == 1, !timeout.routeAvailable() else { throw fixtureFailure("missing-route-callback") }
+
+    for cancelled in [false, true] {
+        let timer = FixtureGate()
+        let pause = PhoneRouteWait { _ in try await timer.wait() }
+        guard !pause.isWaiting else { throw fixtureFailure("route-wait-initial") }
+        let attempt = Task { try await pause.beforeDial(offline: true, manual: false) }
+        defer { attempt.cancel() }
+        for _ in 0..<200 {
+            if await timer.waiting { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard await timer.waiting, pause.isWaiting else { throw fixtureFailure("offline-retry-not-held") }
+        if cancelled {
+            attempt.cancel()
+            do { try await attempt.value; throw fixtureFailure("cancelled-retry-ran") } catch is CancellationError {}
+        } else {
+            guard pause.routeAvailable(), !pause.routeAvailable() else { throw fixtureFailure("route-wake-once") }
+            try await attempt.value
+        }
+        guard !pause.routeAvailable(), !pause.isWaiting else { throw fixtureFailure("stale-route-wait") }
+    }
+}
+
 /** Retry and relay timing, the path filter, last winners, the timeline ring, the background hold and PING liveness. */
 @MainActor func runReconnectRules() async throws -> [String: Any] {
+    // A cold start owns the retry even while the workspace is being prepared. Only the most recent route wins.
+    let first = PhoneInitialDial()
+    first.retry()
+    var attempts = 0
+    try await first.run(mode: nil) { mode, manual in
+        attempts += 1
+        guard manual, attempts <= 2 else { throw fixtureFailure("cold-retry-count") }
+        if attempts == 1 {
+            guard mode == nil else { throw fixtureFailure("cold-retry-preference") }
+            first.retry()
+            first.retry(via: .relayOnly)
+            try Task.checkCancellation()
+            throw fixtureFailure("cold-retry-not-cancelled")
+        }
+        guard mode == .relayOnly else { throw fixtureFailure("cold-retry-relay") }
+        // An installation which won before cancellation must not start a second connection.
+        first.retry()
+    }
+    guard attempts == 2 else { throw fixtureFailure("cold-retry-missed") }
+    let normal = PhoneInitialDial()
+    guard !normal.isDialing else { throw fixtureFailure("cold-dial-idle") }
+    do {
+        try await normal.run(mode: .relayPreferred) { mode, manual in
+            guard normal.isDialing, mode == .relayPreferred, !manual else { throw fixtureFailure("cold-dial") }
+            throw NativeFailure.unavailable
+        }
+        throw fixtureFailure("cold-dial-swallowed-failure")
+    } catch NativeFailure.unavailable {}
+    guard !normal.isDialing else { throw fixtureFailure("cold-dial-finished") }
+
+    // A primary network switch during cold start restarts dialing automatically (manual: false) up to 3 times instead of dropping to offline.
+    let netRestart = PhoneInitialDial()
+    var netAttempts = 0
+    var fourthRefused = false
+    try await netRestart.run(mode: .auto) { mode, manual in
+        netAttempts += 1
+        guard !manual, mode == .auto else { throw fixtureFailure("cold-net-restart-args") }
+        if netAttempts <= 3 {
+            guard netRestart.restartForNetworkChange() else { throw fixtureFailure("cold-net-restart-allowed") }
+            try Task.checkCancellation()
+            throw fixtureFailure("cold-net-restart-not-cancelled")
+        }
+        fourthRefused = !netRestart.restartForNetworkChange()
+    }
+    guard netAttempts == 4, fourthRefused, !netRestart.isDialing else { throw fixtureFailure("cold-net-restart-cap") }
+
+    // Other computers have their own list-only connections. The selected computer's mode must not leak into them.
+    let lan = try NativePathCandidate(id: "lan", kind: .direct) { throw NativeFailure.unavailable }
+    let relay = try NativePathCandidate(id: "relay", kind: .relay) { throw NativeFailure.unavailable }
+    let backup = try NativePathCandidate(id: "backup", kind: .relay) { throw NativeFailure.unavailable }
+    let extra = try NativePathCandidate(id: "extra", kind: .relay) { throw NativeFailure.unavailable }
+    let choices = [lan, relay, backup, extra]
+    guard NativeListWatcher.orderedCandidates(choices, mode: .auto).map(\.id) == ["lan", "relay", "backup"],
+          NativeListWatcher.orderedCandidates(choices, mode: .relayPreferred).map(\.id) == ["relay", "backup", "lan"],
+          NativeListWatcher.orderedCandidates(choices, mode: .relayOnly).map(\.id) == ["relay", "backup"],
+          NativeListWatcher.orderedCandidates([lan], mode: .relayOnly).isEmpty else { throw fixtureFailure("watch-mode") }
+
+    let lookups = NativeRelayLookups()
+    guard lookups.begin("first"), !lookups.begin("first"),
+          (1...5).allSatisfy({ lookups.begin("other-\($0)") }), !lookups.begin("excess") else { throw fixtureFailure("dns-limit") }
+    lookups.finish("first")
+    guard lookups.begin("first") else { throw fixtureFailure("dns-stale") }
+
     // The Host's first list can be partial while the Harness starts. A confirmed empty list is already final.
     let partial: NativeJSON = .object(["tasks": .array([])])
     let complete: NativeJSON = .object(["tasks": .array([]), "tasksComplete": .bool(true)])
@@ -140,6 +236,32 @@ private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name:
         filter.observe(NativeNetworkSignature(usable: false, interfaces: [], gateways: []))]
     filter.reset()
     guard changes == [.baseline, .unchanged, .changed, .unchanged, .changed], filter.observe(cellular) == .baseline else { throw fixtureFailure("filter") }
+    // Repeated callbacks may reorder the same secondary routes. Never discard an active dial or short hold for those.
+    let interfaces = ["wifi/en0", "other/utun1", "other/utun2"]
+    let gateways = ["192.0.2.1:0", "192.0.2.2:0", "192.0.2.3:0"]
+    filter.reset()
+    var resets = 0
+    for i in 0..<20 {
+        let links = i.isMultiple(of: 2) ? interfaces : [interfaces[0], interfaces[2], interfaces[1]]
+        let routes = i.isMultiple(of: 3) ? gateways : [gateways[0], gateways[2], gateways[1]]
+        if filter.observe(NativeNetworkSignature(usable: true, interfaces: links, gateways: routes)) == .changed { resets += 1 }
+    }
+    guard resets == 0 else { throw fixtureFailure("secondary-routes-\(resets)-false-changes") }
+    let otherPrimary = [interfaces[1], interfaces[0], interfaces[2]]
+    guard filter.observe(NativeNetworkSignature(usable: true, interfaces: otherPrimary, gateways: gateways)) == .changed,
+          filter.observe(NativeNetworkSignature(usable: true, interfaces: otherPrimary, gateways: Array(gateways.reversed()))) == .changed,
+          filter.observe(NativeNetworkSignature(usable: true, interfaces: otherPrimary, gateways: [])) == .changed
+    else { throw fixtureFailure("routing-changes") }
+    // Secondary interface/gateway churn keeps the same primary route and must not disrupt live dials or watchers.
+    let primaryA = NativeNetworkSignature(usable: true, interfaces: ["wifi/en0", "other/utun1"], gateways: ["192.0.2.1:0", "10.0.0.1:0"])
+    let primarySecondaryChurn = NativeNetworkSignature(usable: true, interfaces: ["wifi/en0", "other/utun9"], gateways: ["192.0.2.1:0", "10.0.0.9:0"])
+    let primaryGwChanged = NativeNetworkSignature(usable: true, interfaces: ["wifi/en0"], gateways: ["192.0.2.254:0"])
+    let primaryDown = NativeNetworkSignature(usable: false, interfaces: ["wifi/en0"], gateways: ["192.0.2.1:0"])
+    guard primaryA.samePrimaryRoute(as: primarySecondaryChurn),
+          !primaryA.samePrimaryRoute(as: cellular),
+          !primaryA.samePrimaryRoute(as: primaryGwChanged),
+          !primaryA.samePrimaryRoute(as: primaryDown) else { throw fixtureFailure("primary-route-comparison") }
+    try await routeWaitRules()
     let ring = NativeConnectionTimeline()
     ring.begin()
     for _ in 0..<100 { ring.record(.connect, path: .direct, ordinal: 300) }
@@ -263,8 +385,79 @@ private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name:
           !editor(["agentPrivate": .bool(true)]), !editor(["agent": .object([:])]), !editor(["personal": .object([:])]),
           !editor(["generalChat": .bool(true)]), !editor(["automationId": .string("auto")]), !editor(["imported": .object([:])]),
           !editor(["permissionDrift": .bool(true)]), !editor(permission: .object(["drift": .object([:])])) else { throw fixtureFailure("draft-offline-editor") }
+    try attachmentDraftRules()
+    try preparingPromptRules()
     return ["windowHidesText": true, "recreatedFieldKeepsDraft": true, "editingCanClear": true, "resetRejectsOldWriter": true, "onlyPermittedCodeEditsOffline": true,
-        "archiveBoundToAccess": true]
+        "archiveBoundToAccess": true, "uploadKeepsNextDraft": true, "unsentUploadSurvivesLock": true]
+}
+
+@MainActor private func preparingPromptRules() throws {
+    let drafts = PhoneConversationDrafts(), opening = drafts.opening, owner = UUID()
+    let text = "下一条草稿", id = "first"
+    drafts.set(text, for: id, opening: opening, permitted: true)
+    guard drafts.reserve(for: id, owner: owner, matching: text, followUp: .send),
+          let visible = drafts.preparingPrompt(for: id, requestId: owner.uuidString), visible.showsDraft,
+          visible.text == text, drafts.preparingPrompt(for: "other", requestId: owner.uuidString) == nil,
+          drafts.preparingPrompt(for: id, requestId: UUID().uuidString) == nil else { throw fixtureFailure("draft-preparing") }
+    drafts.set(text, for: id, opening: opening, permitted: true)
+    let write = try NativePendingWrite(method: .post, path: "/link/api/tasks/first/prompt", fields: ["prompt": .string(text)], requestId: owner.uuidString)
+    let detail: NativeJSON = .object(["summary": .object(["id": .string(id)])])
+    guard drafts.claim(for: id, owner: owner) == text, drafts.preparingPrompt(for: id, requestId: owner.uuidString) == nil,
+          let pending = PhoneSubmittingPrompt(requestId: write.requestId, pending: [write], session: id, detail: detail),
+          pending.requestId == visible.requestId, pending.text == visible.text, pending.status == visible.status,
+          pending.showsDraft else { throw fixtureFailure("draft-preparing-handoff") }
+    drafts.restoreReservation(for: id, owner: owner)
+    guard drafts.text(for: id, visible: true) == text else { throw fixtureFailure("draft-preparing-next") }
+    let later = UUID()
+    guard drafts.reserve(for: id, owner: later, matching: text, followUp: .queue),
+          let queued = drafts.preparingPrompt(for: id, requestId: later.uuidString), !queued.newTurn,
+          queued.status == "正在排队…" else { throw fixtureFailure("draft-preparing-queue") }
+    drafts.set("再补一句", for: id, opening: opening, permitted: true)
+    drafts.restoreReservation(for: id, owner: later)
+    drafts.restoreReservation(for: id, owner: later)
+    guard drafts.text(for: id, visible: true) == text + "\n\n再补一句" else { throw fixtureFailure("draft-preparing-interrupted") }
+}
+
+@MainActor private func attachmentDraftRules() throws {
+    let drafts = PhoneConversationDrafts(), opening = drafts.opening, owner = UUID(), other = UUID()
+    let original = "e\u{301}"
+    drafts.set(original, for: "first", opening: opening, permitted: true)
+    guard !drafts.reserve(for: "first", owner: owner, matching: "é"),
+          drafts.reserve(for: "first", owner: owner, matching: original),
+          drafts.text(for: "first", visible: true).isEmpty,
+          !drafts.reserve(for: "first", owner: other, matching: ""),
+          drafts.reserved(for: "first", owner: other) == nil,
+          drafts.claim(for: "first", owner: other) == nil else { throw fixtureFailure("draft-reservation-owner") }
+    drafts.set(original, for: "first", opening: opening, permitted: true)
+    guard drafts.claim(for: "first", owner: owner)?.utf8.elementsEqual(original.utf8) == true,
+          drafts.claim(for: "first", owner: owner) == nil else { throw fixtureFailure("draft-reservation-claim") }
+    drafts.restoreReservation(for: "first", owner: owner)
+    guard drafts.text(for: "first", visible: true) == original,
+          drafts.reserve(for: "first", owner: other, matching: original),
+          drafts.reserve(for: "second", owner: owner, matching: ""),
+          drafts.reserved(for: "second", owner: owner) == "" else { throw fixtureFailure("draft-reservation-next") }
+
+    // A vault read can finish while an upload has left the visible field empty.
+    guard let saved = drafts.archive() else { throw fixtureFailure("draft-reservation-archive") }
+    drafts.adopt(saved, opening: opening)
+    drafts.restoreReservation(for: "first", owner: owner)
+    guard drafts.text(for: "first", visible: true).isEmpty else { throw fixtureFailure("draft-reservation-early-restore") }
+    drafts.set("next", for: "first", opening: opening, permitted: true)
+    drafts.set("other", for: "second", opening: opening, permitted: true)
+    let combined = original + "\n\nnext"
+    guard let sealed = drafts.archive(), PhoneDraftArchive.decode(sealed)?.drafts == ["first": combined, "second": "other"],
+          drafts.reserved(for: "first", owner: other) == original else { throw fixtureFailure("draft-reservation-sealed") }
+    drafts.restoreReservation(for: "first", owner: other)
+    drafts.restoreReservation(for: "first", owner: other)
+    guard drafts.text(for: "first", visible: true) == combined,
+          drafts.reserve(for: "first", owner: owner, matching: combined) else { throw fixtureFailure("draft-reservation-recover-once") }
+    drafts.clear()
+    drafts.restoreReservation(for: "first", owner: owner)
+    guard drafts.claim(for: "second", owner: owner) == nil, drafts.archive() == nil else { throw fixtureFailure("draft-reservation-expired") }
+    drafts.adopt(sealed, opening: drafts.opening)
+    guard drafts.text(for: "first", visible: true) == combined, drafts.text(for: "second", visible: true) == "other" else {
+        throw fixtureFailure("draft-reservation-lock")
+    }
 }
 
 private func reconnectPresentationRules() throws -> [String: Bool] {
@@ -358,6 +551,22 @@ func livenessRules() throws -> [String: Any] {
         guard direct.isActive == recovered else { throw fixtureFailure("liveness-path-recovery") }
         _ = try? direct.finish()
     }
+    // Relay path probes use a 5 s deadline to tolerate padded downloads and cellular handoffs without false disconnects.
+    for recovered in [false, true] {
+        let relay = EmbeddedChannel(handler: NativeLivenessHandler(fast: false, pathProbe: true))
+        try relay.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
+        guard let old = try pings(relay).first else { throw fixtureFailure("liveness-relay-first-ping") }
+        relay.embeddedEventLoop.advanceTime(by: .milliseconds(500))
+        relay.pipeline.fireUserInboundEventTriggered(pathLoss)
+        guard let probe = try pings(relay).first, probe != old else { throw fixtureFailure("liveness-relay-path-probe") }
+        try acknowledge(old, on: relay)
+        relay.embeddedEventLoop.advanceTime(by: .milliseconds(4999))
+        guard relay.isActive else { throw fixtureFailure("liveness-relay-early-close") }
+        if recovered { try acknowledge(probe, on: relay) }
+        relay.embeddedEventLoop.advanceTime(by: .milliseconds(1))
+        guard relay.isActive == recovered else { throw fixtureFailure("liveness-relay-path-recovery") }
+        _ = try? relay.finish()
+    }
     let ordinary = EmbeddedChannel(handler: NativeLivenessHandler())
     try ordinary.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 9)).wait()
     _ = try pings(ordinary)
@@ -440,7 +649,7 @@ func livenessRules() throws -> [String: Any] {
         result["emptyBrowseLeavesNoMemory"] = emptyFailed && retried["device"]["id"].string == paired.device.deviceId
         await workspace.closeOpening()
     }
-    // Without a usable direct candidate the relay starts at once; behind one it waits 250 ms, behind a direct winner 600 ms.
+    // A pending direct candidate still gets 250 ms, a previous direct winner 600 ms.
     do {
         let workspace = try paired.workspace(prefetch: false), paths = NativePathOwner()
         func relayStart(_ candidates: [NativePathCandidate], delay: Duration?) async throws -> Double {
@@ -451,14 +660,93 @@ func livenessRules() throws -> [String: Any] {
             _ = try await paths.migrate(candidates + [relay], relayDelay: delay, workspace: workspace)
             return await box.starts.first ?? -1
         }
-        let faultPort = try fixturePort(["port": input["faultPort"] ?? 0])
-        let failing = try NativePathCandidate(id: "lan-gone", kind: .direct) { try await paired.open(port: faultPort) }
+        let busy = FixtureGate()
+        let pending = try NativePathCandidate(id: "lan-busy", kind: .direct) {
+            try await busy.wait()
+            throw NativeFailure.unavailable
+        }
         let alone = try await relayStart([], delay: nil)
-        let behindDirect = try await relayStart([failing], delay: nil)
+        let behindDirect = try await relayStart([pending], delay: nil)
         let behindWinner = try await relayStart([], delay: NativeReconnectPolicy.relayDelay(directKnown: false, lastWinner: .direct))
         timings["relayStartAloneMs"] = alone; timings["relayStartBehindDirectMs"] = behindDirect; timings["relayStartBehindWinnerMs"] = behindWinner
         result["relayStartsAtOnce"] = alone >= 0 && alone < 100 && behindDirect >= 250 && behindWinner >= 600
         await workspace.closeOpening()
+    }
+    // Freeze all stagger timers. Only actual failures can release the next path, and cancellation must drain every timer.
+    do {
+        let workspace = try paired.workspace(prefetch: false), timers = FixtureGate()
+        let paths = NativePathOwner(wait: { _ in try await timers.wait() })
+        let faultPort = try fixturePort(["port": input["faultPort"] ?? 0])
+        let order = ReconnectBox()
+        let gone = try NativePathCandidate(id: "gone", kind: .direct) {
+            await order.started(1)
+            return try await paired.open(port: faultPort)
+        }
+        let fallback = try NativePathCandidate(id: "fallback", kind: .relay) {
+            await order.started(2)
+            return try await paired.open()
+        }
+        let unused = try NativePathCandidate(id: "unused", kind: .relay) {
+            await order.started(0)
+            throw NativeFailure.unavailable
+        }
+        _ = try await paths.migrate([gone, fallback, unused], workspace: workspace)
+        let fastRelay = await order.starts == [1, 2]
+        let primary = try NativePathCandidate(id: "primary", kind: .relay) {
+            await order.started(3)
+            throw NativeFailure.unavailable
+        }
+        let backup = try NativePathCandidate(id: "backup", kind: .relay) {
+            await order.started(4)
+            throw NativeFailure.unavailable
+        }
+        let lan = try NativePathCandidate(id: "direct", kind: .direct) {
+            await order.started(5)
+            return try await paired.open()
+        }
+        let headStart = NativeReconnectPolicy.directDelay(mode: .relayPreferred, hasRelay: true)
+        _ = try await paths.migrate([lan, primary, backup], relayDelay: .zero, directDelay: headStart, workspace: workspace)
+        let fastDirect = await order.starts == [1, 2, 3, 4, 5]
+        // Both relays are now cooling. A late Bonjour result does not wait for a relay that never started.
+        _ = try await paths.migrate([primary, backup], later: NativeLateDirects { [lan] }, directDelay: headStart, workspace: workspace)
+        let lateDirect = await order.starts == [1, 2, 3, 4, 5, 5]
+        let held = FixtureGate()
+        let waiting = try NativePathCandidate(id: "held", kind: .relay) {
+            try await held.wait()
+            throw NativeFailure.unavailable
+        }
+        let attempt = Task { try await paths.migrate([waiting, unused], workspace: workspace) }
+        for _ in 0..<400 {
+            if await held.waiting { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let started = await held.waiting
+        attempt.cancel()
+        let cancelled = (try? await attempt.value) == nil
+        let kept = await workspace.installedPathKind() == .direct
+        result["fallbacks"] = ["failedDirect": fastRelay, "failedRelays": fastDirect, "lateDirect": lateDirect,
+                               "cancelled": started && cancelled && kept, "unusedStayedIdle": await order.starts == [1, 2, 3, 4, 5, 5]]
+        await workspace.closeOpening()
+    }
+    // The list-only watcher falls back sequentially. No direct attempt, content window or write is permitted.
+    do {
+        let (states, observer) = AsyncStream<NativeComputerState>.makeStream()
+        let watcher = NativeListWatcher(limit: 1) { reading in observer.yield(reading.state) }
+        let order = ReconnectBox()
+        let target = NativeWatchTarget(id: "watch", device: paired.device, mode: .relayOnly) {
+            [
+                try NativePathCandidate(id: "lan", kind: .direct) { await order.started(0); throw NativeFailure.unavailable },
+                try NativePathCandidate(id: "offline", kind: .relay) { await order.started(1); throw NativeFailure.unavailable },
+                try NativePathCandidate(id: "online", kind: .relay) { await order.started(2); return try await paired.open() },
+            ]
+        }
+        await watcher.watch([target], token: UUID())
+        var online = false
+        for await state in states where state != .connecting { online = state == .online; break }
+        await watcher.close()
+        observer.finish()
+        let requests = await watcher.requests(), attempts = await order.starts
+        result["watcherBackup"] = online && attempts == [1, 2] && requests == ["GET /link/api/native/revocation", "GET /link/api/snapshot"]
     }
     do {
         let workspace = try paired.workspace(prefetch: false), paths = NativePathOwner()
@@ -476,6 +764,12 @@ func livenessRules() throws -> [String: Any] {
             let connection = try await paired.open(); await ready.keep(connection); return connection
         }
         let failed = try? await paths.migrate([failedDirect, failedRelay], relayDelay: .zero, workspace: workspace)
+        guard let relayWake = await paths.upgradeDeadline([failedDirect], preferredRelay: retryRelay),
+              let directWake = await paths.upgradeDeadline([failedDirect], preferredRelay: nil),
+              relayWake < directWake,
+              await paths.upgradeDeadline([failedDirect], preferredRelay: readyRelay) == nil else {
+            throw fixtureFailure("upgrade-waits-for-earliest-path")
+        }
         let ordinary = try? await paths.migrate([failedDirect, retryRelay], workspace: workspace)
         let skippedOnOrdinaryDial = await relay.starts == [1] && ordinary == nil && failed == nil
         _ = try await paths.migrate([failedDirect, retryRelay, readyRelay], recovering: true, workspace: workspace)
@@ -484,8 +778,30 @@ func livenessRules() throws -> [String: Any] {
         await readyConnection.close()
         _ = try await paths.migrate([failedDirect, retryRelay], recovering: true, workspace: workspace)
         let retriedOnlyRelay = await relay.starts == [1, 2]
+        let directStillCools = await direct.starts == [1]
+        // Successful recovery is stronger evidence than the failed dial from a moment ago.
+        let probe = try NativePathCandidate(id: retryRelay.id, kind: .relay) {
+            await relay.started(3); throw NativeFailure.unavailable
+        }
+        _ = try? await paths.migrate([probe], workspace: workspace)
+        let reused = await relay.starts == [1, 2, 3]
+        guard let wake = await paths.upgradeDeadline([], preferredRelay: probe), wake > .now else { throw fixtureFailure("relay-failed-again") }
+        let retryDirect = try NativePathCandidate(id: failedDirect.id, kind: .direct) {
+            await direct.started(2); return try await paired.open()
+        }
+        // With no relay, recovery backoff must eventually make a real attempt even inside the LAN cooldown.
+        let directOnly = try? await paths.migrate([retryDirect], recovering: true, workspace: workspace)
+        let secondDirect = try NativePathCandidate(id: "second-direct", kind: .direct) {
+            await direct.started(3); throw NativeFailure.unavailable
+        }
+        _ = try? await paths.migrate([failedDirect], workspace: workspace)
+        _ = try? await paths.migrate([secondDirect], workspace: workspace)
+        let late = NativeLateDirects { [secondDirect, retryDirect] }
+        let lateOnly = try? await paths.migrate([], later: late, recovering: true, workspace: workspace)
+        let retriedEarliest = await direct.starts == [1, 2, 1, 3, 2]
         result["relayCooldown"] = ["ordinaryDialSkipsCooling": skippedOnOrdinaryDial, "readyRelayPreferred": preferredReady,
-                                   "onlyRelayRetried": retriedOnlyRelay, "directStillCools": await direct.starts == [1]]
+                                   "onlyRelayRetried": retriedOnlyRelay, "directStillCools": directStillCools,
+                                   "recoveredRelayReady": reused, "directOnly": directOnly != nil, "lateOnly": lateOnly != nil && retriedEarliest]
         await workspace.closeOpening()
     }
     // Test the real workspace liveness settings with a proxy that drops traffic without sending FIN or changing the path.
@@ -605,14 +921,122 @@ func livenessRules() throws -> [String: Any] {
         await workspace.closeOpening()
         let freshInstalls = ReconnectInstalls()
         let fresh = try paired.workspace(prefetch: true) { _ in freshInstalls.count += 1 }
+        let deferredRelay = ReconnectBox(), timer = FixtureGate()
+        let backup = try NativePathCandidate(id: "unused-after-revoke", kind: .relay) {
+            await deferredRelay.started(1)
+            throw NativeFailure.unavailable
+        }
+        let revokedPaths = NativePathOwner(wait: { _ in try await timer.wait() })
         var revoked = false
-        do { _ = try await NativePathOwner().migrate([NativePathCandidate(id: "lan-after-revoke", kind: .direct) { try await paired.open() }], workspace: fresh) }
+        do { _ = try await revokedPaths.migrate([NativePathCandidate(id: "lan-after-revoke", kind: .direct) { try await paired.open() }, backup], workspace: fresh) }
         catch { revoked = (error as? NativeFailure) == .revoked }
         let proof = await fresh.verifiedRevocation(), freshKind = await fresh.installedPathKind()
-        result["revocationFirst"] = revoked && freshInstalls.count == 0 && proof != nil && freshKind == nil
+        let relaySkipped = await deferredRelay.starts.isEmpty
+        result["revocationFirst"] = revoked && freshInstalls.count == 0 && proof != nil && freshKind == nil && relaySkipped
         await fresh.closeOpening()
     }
     result["timings"] = timings
     result["verifications"] = verifications
     return result
+}
+
+/**
+ * Against a loopback Host with a controllable clock:
+ * 1. Pre-hydrates a cached snapshot directly from the encrypted vault via `NativeWorkspace.readCachedSnapshot`.
+ * 2. Verifies `renewWindow()` returns `.early` without signing while >5 min remain.
+ * 3. Verifies `canSign: { false }` refuses renewal without signing.
+ * 4. Verifies silent in-place renewal inside the 5-min lead updates `BodyLease.verifiedUntil` atomically with `sameWindow == true`.
+ * 5. Verifies body reads and `recheckWindow()` succeed past the original deadline over the same HTTP/2 transport without re-verifying.
+ */
+@MainActor func runNativeRenewal(_ input: [String: Any]) async throws -> [String: Any] {
+    func waitMarker(_ key: String) async throws {
+        guard let path = input[key] as? String, !path.isEmpty else { throw fixtureFailure("missing-marker-\(key)") }
+        for _ in 0..<400 {
+            if FileManager.default.fileExists(atPath: path) { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        throw fixtureFailure("timeout-marker-\(key)")
+    }
+    func writeMarker(_ key: String) throws {
+        guard let path = input[key] as? String, !path.isEmpty else { throw fixtureFailure("missing-marker-\(key)") }
+        FileManager.default.createFile(atPath: path, contents: Data("ok".utf8))
+    }
+
+    let paired = try await reconnectDevice(input)
+    defer { try? FileManager.default.removeItem(at: paired.directory) }
+    let vaultKey = try LinkBytes.random(32)
+    let vaultDir = paired.directory.appendingPathComponent("renewal-vault")
+    let vault = try EncryptedVault(directory: vaultDir, key: vaultKey, binding: paired.device.hostId)
+    let workspace = try NativeWorkspace(device: paired.device, keys: paired.keys, vault: vault)
+    defer { Task { await workspace.closeOpening() } }
+
+    let initialSnap = try await workspace.install { try await paired.open() }
+    let prehydrated = try await NativeWorkspace.readCachedSnapshot(from: vault, deviceId: paired.device.deviceId)
+    let prehydratedOk = prehydrated != nil && prehydrated?["instanceId"].string == initialSnap["instanceId"].string
+
+    let openedLease = try await workspace.verify()
+    let openedMs = Int64((openedLease.verifiedUntil.timeIntervalSince1970 * 1000).rounded())
+    let callsAfterOpen = await paired.keys.verificationCalls.value
+    let silentAfterOpen = await paired.keys.silentVerificationCalls.value
+
+    // Immediately after opening (10 min remaining), Host must answer 409 native-renewal-early before signing.
+    let early = try await workspace.renewWindow()
+    let earlyReturnedEarly: Bool = {
+        if case .early = early { return true }
+        return false
+    }()
+    let signedForEarlyAttempt = await paired.keys.verificationCalls.value - callsAfterOpen
+
+    try writeMarker("openedMarker")
+    try await waitMarker("nearEndMarker")
+
+    // Inside lead window: when canSign returns false (e.g. Face ID enabled or backgrounded), renewal cancels without signing.
+    var refusedCancelled = false
+    do {
+        _ = try await workspace.renewWindow(canSign: { false })
+    } catch is CancellationError {
+        refusedCancelled = true
+    }
+    let signedForRefused = await paired.keys.verificationCalls.value - callsAfterOpen
+
+    // Inside lead window with canSign == true: silent renewal extends the existing lease in place.
+    let renewedResult = try await workspace.renewWindow(canSign: { true })
+    guard case let .renewed(renewedUntil) = renewedResult else { throw fixtureFailure("renewal-not-renewed") }
+    let renewedMs = Int64((renewedUntil.timeIntervalSince1970 * 1000).rounded())
+    let leaseAfter = await workspace.lease()
+    let leaseUpdatedInPlace = leaseAfter.map {
+        $0.sameWindow(as: openedLease)
+            && Int64(($0.verifiedUntil.timeIntervalSince1970 * 1000).rounded()) == renewedMs
+            && Int64((openedLease.verifiedUntil.timeIntervalSince1970 * 1000).rounded()) == renewedMs
+    } ?? false
+    let signedForRenewal = await paired.keys.verificationCalls.value - callsAfterOpen
+    let silentSignsForRenewal = await paired.keys.silentVerificationCalls.value - silentAfterOpen
+
+    try writeMarker("renewedMarker")
+    try await waitMarker("pastOriginalMarker")
+
+    // Past the original 10-minute deadline: body-gated route and resume recheck must still succeed on the same connection.
+    let bodyAfterOriginal = (try? await workspace.read("/link/api/custom-agents", body: true)) != nil
+    let recheckedAfterOriginal = try await workspace.recheckWindow()
+    let leaseAfterRecheck = await workspace.lease()
+    let recheckKeptRenewedDeadline = leaseAfterRecheck.map {
+        $0.sameWindow(as: openedLease) && Int64(($0.verifiedUntil.timeIntervalSince1970 * 1000).rounded()) == renewedMs
+    } ?? false
+
+    await workspace.closeOpening()
+    return [
+        "deviceId": paired.device.deviceId,
+        "prehydratedOk": prehydratedOk,
+        "earlyReturnedEarly": earlyReturnedEarly,
+        "signedForEarlyAttempt": signedForEarlyAttempt,
+        "refusedWithoutSigning": refusedCancelled && signedForRefused == 0,
+        "signedForRenewal": signedForRenewal,
+        "silentSignsForRenewal": silentSignsForRenewal,
+        "openedExpiresAtMs": openedMs,
+        "renewedExpiresAtMs": renewedMs,
+        "leaseUpdatedInPlace": leaseUpdatedInPlace,
+        "bodyAfterOriginal": bodyAfterOriginal,
+        "recheckedAfterOriginal": recheckedAfterOriginal,
+        "recheckKeptRenewedDeadline": recheckKeptRenewedDeadline,
+    ]
 }

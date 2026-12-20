@@ -51,13 +51,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: pnpm check:workflows
 
-  unit:
-    name: unit
+  unit-host:
+    name: unit-host (${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
-    # About twelve minutes of tests after a one-minute page build.
-    timeout-minutes: 20
+    timeout-minutes: 15
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,12 +71,65 @@ jobs:
       # Test Hosts serve the built pages (dist/web), preview frames included.
       - name: Build the pages
         run: pnpm build:web
-      - name: Unit and integration tests
+      - name: Host tests
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: pnpm test --project @latch-code/host --shard="${SHARD}/3"
+
+  unit-packages:
+    name: unit-packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        uses: $/.github/actions/setup
+      # Desktop proxy tests boot a Host serving dist/web.
+      - name: Build the pages
+        run: pnpm build:web
+      - name: Core, harness, relay, and desktop tests
+        # Negation guarantees any newly added Linux project runs automatically; skip macOS/Android-only projects.
+        run: >-
+          pnpm test
+          --project '!@latch-code/host'
+          --project '!@latch-code/host-swift'
+          --project '!@latch-code/host-android'
+          --project '!@latch-code/web'
+          --project '!@latch-code/ui'
+          --project '!@latch-code/ui-touch'
+          --project '!@latch-code/app-sdk'
+          --project '!@latch-code/site'
+
+  unit-web-ui:
+    name: unit-web-ui
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        uses: $/.github/actions/setup
+      - name: Web, UI, SDK, and site tests
         env:
           # The design system's tests run in a browser: Google Chrome from the runner image, instead of downloading
           # Playwright's Chromium.
           LATCH_BROWSER_PATH: /usr/bin/google-chrome
-        run: pnpm test
+        run: >-
+          pnpm test
+          --project @latch-code/web
+          --project @latch-code/ui
+          --project @latch-code/ui-touch
+          --project @latch-code/app-sdk
+          --project @latch-code/site
 
   build:
     name: build
@@ -94,7 +150,7 @@ jobs:
       # build:presence only logs a warning when it cannot build the helper; here it must exist and be signed.
       - name: Check the confirmation helper
         run: codesign --verify --strict dist/native/latch-presence
-      # The unit job runs on Linux, so the helper's --self-test against the shared vectors runs here.
+      # The unit jobs run on Linux, so the helper's --self-test against the shared vectors runs here.
       - name: Self-test the confirmation helper
         run: pnpm exec vitest run --config vitest.config.ts apps/host/test/presence.test.ts
       # The Host build already fails on test code (apps/host/scripts/host-bundle.ts); this also covers dist/web and

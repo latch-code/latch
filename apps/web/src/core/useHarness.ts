@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { publishAppData, publishAppUpdated } from './appEvents.ts'
-import type { AppSnapshot, ChangeEvent, TaskDetail, TaskHistoryPage } from '@latch-code/protocol'
+import type { AppSnapshot, ChangeEvent, CustomAgent, TaskDetail, TaskHistoryPage } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, setAuthHooks } from './api.ts'
 import { browserRenewal, RenewalScheduler } from './credentials.ts'
 import type { EnrolledResult } from './enrollment.ts'
@@ -12,6 +12,7 @@ import { hostView } from './permissions.ts'
 import { observeHostTime } from './hostClock.ts'
 import {
   detailOwnsSummary,
+  mergeCustomAgentSnapshot,
   mergeTaskSnapshot,
   ProjectionGuard,
   shareSnapshot,
@@ -196,6 +197,8 @@ export function useHarness(startAtHome = false) {
   } | null>(null)
   /** Fresh detail returned inline with `POST /tasks` or `POST /tasks/:id/prompt`; cleared on any global refresh or re-select. */
   const seededDetail = useRef<{ sessionId: string; instanceId: string; revision: number } | null>(null)
+  /** Newly created/imported Agents confirmed by HTTP, retained over older in-flight listings until a fresh pass settles. */
+  const seededAgents = useRef(new Map<string, { agent: CustomAgent; afterPass: number; instanceId: string; deviceId: string }>())
   const selectionSync = useRef<{ ticket: ProjectionTicket; done: Promise<boolean> } | null>(null)
   const detailRequest = useRef<AbortController | null>(null)
   const globalInvalidations = useRef(0)
@@ -257,8 +260,23 @@ export function useHarness(startAtHome = false) {
     },
     [liveDetail, drawRoot, cancelOlderRead],
   )
-  const publishSnapshot = useCallback((next: AppSnapshot | null, resync: boolean) => {
-    const shared = next === null ? null : shareSnapshot(latestSnapshot.current, next)
+  const publishSnapshot = useCallback((next: AppSnapshot | null, resync: boolean, listingPass?: number) => {
+    let resolved = next
+    if (resolved !== null && listingPass !== undefined && seededAgents.current.size > 0) {
+      for (const [id, entry] of seededAgents.current) {
+        if (resolved.instanceId !== entry.instanceId || resolved.device.id !== entry.deviceId) {
+          seededAgents.current.delete(id)
+          continue
+        }
+        if (resolved.customAgents === undefined) continue
+        if (resolved.customAgents.some(item => item.id === id) || listingPass > entry.afterPass) {
+          seededAgents.current.delete(id)
+          continue
+        }
+        resolved = mergeCustomAgentSnapshot(resolved, entry.agent)
+      }
+    }
+    const shared = resolved === null ? null : shareSnapshot(latestSnapshot.current, resolved)
     latestSnapshot.current = shared
     setSnapshot(shared)
     if (resync) setResyncs(count => count + 1)
@@ -350,6 +368,7 @@ export function useHarness(startAtHome = false) {
       restoredDevice.current = null
       guard.current.invalidate()
       seededDetail.current = null
+      seededAgents.current.clear()
       guard.current.bind(null)
       guard.current.select(null)
       setSelectedId(null)
@@ -442,6 +461,7 @@ export function useHarness(startAtHome = false) {
               // Revoke the old reader/shadow before React commits the new permission projection and runs effect cleanup.
               guard.current.invalidate()
               seededDetail.current = null
+              seededAgents.current.clear()
               activeStream.current?.clear()
               activeStream.current?.stream.close()
               publishDetail(null)
@@ -480,7 +500,7 @@ export function useHarness(startAtHome = false) {
               && activeDetail !== null
               && activeDetail.summary.id === id
               && !detailOwnsSummary(next, activeDetail)
-            if (!holdForDetail) publishSnapshot(mergeTaskSnapshot(next, activeDetail), currentResync)
+            if (!holdForDetail) publishSnapshot(mergeTaskSnapshot(next, activeDetail), currentResync, pass)
             // An incomplete or older listing still leaves the detail to confirm the selection.
             if (currentMode === 'list' && id !== null && !listed) pending.current = 'all'
             if (currentMode !== 'list') {
@@ -564,6 +584,7 @@ export function useHarness(startAtHome = false) {
                     publishSnapshot(
                       mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail),
                       currentResync,
+                      pass,
                     )
                   throw cause
                 }
@@ -579,6 +600,7 @@ export function useHarness(startAtHome = false) {
                     publishSnapshot(
                       mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail),
                       currentResync,
+                      pass,
                     )
                   if (missingMeansDeleted(next)) {
                     guard.current.forget(detailTicket.sessionId)
@@ -588,7 +610,11 @@ export function useHarness(startAtHome = false) {
                 } else if ((shownRead = guard.current.admit(detailTicket, nextDetail))) {
                   publishDetail(shownRead)
                   setConfirmedDetailRead({ sessionId: detailTicket.sessionId, pass })
-                  publishSnapshot(mergeTaskSnapshot(holdForDetail ? next : (latestSnapshot.current ?? next), shownRead), currentResync)
+                  publishSnapshot(
+                    mergeTaskSnapshot(holdForDetail ? next : (latestSnapshot.current ?? next), shownRead),
+                    currentResync,
+                    pass,
+                  )
                 } else {
                   // Authoritative HTTP/304 confirmed an equal-revision warm cached detail: clear `cached` so 30s polls
                   // use the `unchanged` fast path instead of re-fetching forever.
@@ -605,11 +631,16 @@ export function useHarness(startAtHome = false) {
                     publishSnapshot(
                       mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail),
                       currentResync,
+                      pass,
                     )
                 }
               } else {
                 if (holdForDetail)
-                  publishSnapshot(mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail), currentResync)
+                  publishSnapshot(
+                    mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail),
+                    currentResync,
+                    pass,
+                  )
                 if (detailTicket.sessionId === null) publishDetail(null)
                 else if (unchanged) {
                   setConfirmedDetailRead({ sessionId: detailTicket.sessionId, pass })
@@ -859,6 +890,23 @@ export function useHarness(startAtHome = false) {
         if (ahead.current?.controller === controller) ahead.current = null
       })
   }, [])
+  const adoptAgent = useCallback(
+    (agent: CustomAgent): void => {
+      const current = latestSnapshot.current
+      if (!current) return
+      const merged = mergeCustomAgentSnapshot(current, agent)
+      if (merged !== current || current.customAgents === undefined) {
+        seededAgents.current.set(agent.id, {
+          agent,
+          afterPass: syncPass.current,
+          instanceId: current.instanceId,
+          deviceId: current.device.id,
+        })
+      }
+      if (merged !== current) publishSnapshot(merged, false)
+    },
+    [publishSnapshot],
+  )
   const adoptDetail = useCallback(
     (next: TaskDetail): boolean => {
       if (guard.current.sessionId !== next.summary.id) return false
@@ -1365,6 +1413,7 @@ export function useHarness(startAtHome = false) {
     currentSyncPass,
     selectedId,
     select,
+    adoptAgent,
     adoptDetail,
     prefetch,
     forgetSession,

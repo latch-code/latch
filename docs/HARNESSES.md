@@ -351,9 +351,10 @@ Agent 详情页的「测试启动」：`POST /link/api/agents/:id/probe { reques
 
 ## 进程与环境
 
-- **每会话一个进程。** 首次需要时启动，工作目录是会话的主文件夹，在独立进程组中运行。同一定义最多同时 8 个进程（`AcpAgentOptions.maxProcesses`）：到上限时停掉最久未用、可恢复的空闲进程，没有可停的返回 503 `agent-busy`。
-- **空闲。** 空闲 10 分钟且 Agent 支持恢复会话时优雅停止，下次需要时再启动。我的 Agent 的会话放宽到 30 分钟（`agentIdleMs`，不短于 `idleMs`）；后台定时运行（`acp.unattended`，无论能否提议都记下）仍是 10 分钟。
-- **预热（`Bridge.warm`）。** 打开某个 Agent 的唯一聊天时，Host 可以让驱动先启动这个会话的进程并恢复会话，与下一轮的绑定相同，但不发提示、不调模型。只在同一定义的进程数低于 `maxProcesses` 时做：到上限时放弃，从不为它停掉别的会话的进程；会话在运行、等你处理或另有操作时不做；先做一轮会做的检查（`assertUsable`、`assertWorkspace`、`assertLaunch`），不通过就不启动。失败只是没有预热，下一轮照常启动并说明原因；预热的进程在第一轮用到它之前崩溃不计入连续崩溃暂停。只有 `run` 加数据范围 `all` 的设备能触发，先审计 `agent.warm.requested`，写不进就不预热；Host 只用自己记录的聊天槽，不接受客户端给的会话 ID。
+- **每会话一个进程。** 首次需要时启动，工作目录是会话的主文件夹，在独立进程组中运行。默认以同一定义 8 个进程作为预热和回收目标。达到目标时优先回收最久未用、可恢复的空闲进程。还有未结算子 Agent 的进程不参与这种回收。其余进程都在忙或无法恢复时，照常为新会话启动进程，超出目标的进程在可恢复且空闲后回收。仅显式设置 `AcpAgentOptions.maxProcesses` 时，达到上限且无可回收进程才拒绝新会话（503 `agent-busy`）。
+- **空闲。** 空闲 10 分钟且 Agent 支持恢复会话时优雅停止，下次需要时再启动。我的 Agent 的会话放宽到 30 分钟（`agentIdleMs`，不短于 `idleMs`）；后台定时运行（`acp.unattended`，无论能否提议都记下）仍是 10 分钟。OpenCode 直连仍报告有后台执行时，空闲检查延后，不中断子会话。
+- **在内置终端续开（`Bridge.prepareTerminalResume`）。** 非隔离默认配置且支持官方 CLI 续开命令（`claude --resume`、`codex resume`、`opencode -s`）的原生会话，在空闲、无待处理审批、无未结算子 Agent 且未走 Latch 模型网关时，可从会话的 Harness 菜单选择「在终端中续开」：驱动先优雅结束当前空闲进程，再把续开命令填进内置终端提示符，由人运行，结束后回到对话发消息会重新恢复同一原生会话。交出去以后、人在对话里发下一轮之前，驱动不会自己为这个会话再起进程（`Bridge.warm` 也不起），这份记录只在内存里，Host 重启后不保留；终端里的 CLI 是否还在运行 Latch 并不知道，所以输入框下会留一行提示，请人先在终端退出 CLI 再回来发送，这行提示到对话出现新消息为止。
+- **预热（`Bridge.warm`）。** 打开某个 Agent 的唯一聊天时，Host 可以让驱动先启动这个会话的进程并恢复会话，与下一轮的绑定相同，但不发提示、不调模型。只在同一定义的进程数低于预热目标（默认 8，显式配置时用 `maxProcesses`）时做。达到目标就放弃，从不为它停掉别的会话的进程；会话在运行、等你处理或另有操作时不做；先做一轮会做的检查（`assertUsable`、`assertWorkspace`、`assertLaunch`），不通过就不启动。失败只是没有预热，下一轮照常启动并说明原因；预热的进程在第一轮用到它之前崩溃不计入连续崩溃暂停。只有 `run` 加数据范围 `all` 的设备能触发，先审计 `agent.warm.requested`，写不进就不预热；Host 只用自己记录的聊天槽，不接受客户端给的会话 ID。
 - **崩溃。** 会话转为 `failed`，`runEnd` 为 `process-exited` 并列出结果未知的调用，`runOutcome` 仍是 `interrupted`（见 [STREAMING.md](./STREAMING.md#运行的真实状态)）。重启从 250 ms 起按最近崩溃次数加倍（最多 5 秒）；同一定义一分钟内崩溃 3 次，暂停自动重启一分钟（503 `agent-paused`）。
 - **stderr。** 持续读入 64 KiB 环形缓冲，只在启动失败或崩溃时以脱敏的短摘要写进 Host 日志，不进会话记录。
 - **脱敏。** 回复、思考与工具输出按 Agent 上报的内容进入会话，只先按确切值遮蔽 Host 已登记的秘密值（如 MCP 服务器的秘密变量）；子 Agent 上报的、审批请求里的调用与选项名称也一样，选项 ID 原样答回。Codex、Claude 和 Cursor 的原生命令输出写入主会话或子 Agent 的工具记录前，先遮蔽 Host 已登记的秘密值和可识别的凭据。Agent 报告的错误、提示、压缩失败与停止原因还会遮蔽定义的变量值、Host 的秘密变量与网关凭据，再经 `redactSecrets` 处理。
@@ -401,7 +402,7 @@ Agent 发来的请求只处理 `session/request_permission` 与提问，其他�
 **`mcpServers`**（`session/new`、`session/resume`、`session/load` 与分叉）依次是：
 
 1. `latch-skills`（`skills-server.ts`）：会话带技能、或属于某个 Agent 或「和通用的对话」时有；Latch 内置的指引（如[操控这台 Mac](MCP.md#给-agent-的指引)）排在 Agent 的技能之后。后一种另有 `propose_memory` 与 `propose_schedule` 两个写工具；Host 给了 `workProposals` 的会话（Code 会话也是）另有看板的 `propose_todo`、`propose_todos`、`propose_card`（[ARCHITECTURE.md](ARCHITECTURE.md#agent-的提议)），为此没有技能的会话也接上它。写工具只往会话私有目录的 `proposals.jsonl` 追加提议（文件的规则见 [ARCHITECTURE.md](ARCHITECTURE.md#我的-agent-与定时)）；不联网。这些会话还带 `team` 模式：只在 Host 写下的 `team.json` 在时列出团队工具。带队会话的 `team.json` 是名单，列出 `list_members` 与 `send_to_members`；团队成员的是 `{ role: 'member', contract }`，列出 `team_contract` 与 `team_note`。派活与成员说明都写进单独的 `rounds.jsonl`（说明各占一行），Host 的答复写进 `round-answers.jsonl`；`team_contract` 读的是其他 Agent 的话，不算服务器自己的工具，读它把上下文标为外部内容（规则见 [ARCHITECTURE.md](ARCHITECTURE.md#团队与交接)）。
-2. `latch-browser`（`browser-server.ts`）：打开、恢复、载入或分叉有项目的会话时，已登记的桌面浏览器提供方可提供浏览器工具。个人 Agent 即使没有桌面提供方，也可获得仅限协作工具的连接；主动联系对方须开关开启且处于人直接发起的当前轮次。`initialize` 带几条 `instructions`：要看布局先 `browser_viewport` 再 `browser_read`；只用最新一次读到的引用；只开本机地址；登录与密码交给人；最后用截图与控制台错误验证。Codex 直连把它列为延迟加载的工具时，模型看不到这段文字（真实 CLI 核对，Claude Agent 与 OpenCode 能看到）。令牌 `lbt1.` 在网关目录的 0600 文件里，服务只拿到文件路径，读出即删，参数与 `env` 里没有它，每次换新。会话启动时没有桌面提供方，这个进程就不会获得浏览器工具。DSH 0.2.2-rc.5 的个人聊天已用 `deepseek-flash` 验证可以通过协作工具联系 Latch 内置 Agent，并在同一轮读到对方的答复（工具与令牌的规则见 [ARCHITECTURE.md](ARCHITECTURE.md#设备与浏览器)）。
+2. `latch-browser`（`browser-server.ts`）：打开、恢复、载入或分叉有项目的会话时，已登记的桌面浏览器提供方可提供浏览器工具。新 Code 会话使用会话引用时，支持 MCP 的 ACP 在发出首条提示前检查工具网关租约。拿不到租约时首轮失败，提示不会发给 Agent。没有桌面提供方时，有授权的普通会话仅获得 `read_conversation_reference`。个人 Agent 即使没有桌面提供方，也可获得仅限协作工具的连接；主动联系对方须开关开启且处于人直接发起的当前轮次。`initialize` 带几条 `instructions`：要看布局先 `browser_viewport` 再 `browser_read`；只用最新一次读到的引用；只开本机地址；登录与密码交给人；最后用截图与控制台错误验证。Codex 直连把它列为延迟加载的工具时，模型看不到这段文字（真实 CLI 核对，Claude Agent 与 OpenCode 能看到）。令牌 `lbt1.` 在网关目录的 0600 文件里，服务只拿到文件路径，读出即删，参数与 `env` 里没有它，每次换新。会话启动时没有桌面提供方，这个进程就不会获得浏览器工具。DSH 0.2.2-rc.5 的个人聊天已用 `deepseek-flash` 验证可以通过协作工具联系 Latch 内置 Agent，并在同一轮读到对方的答复（工具与令牌的规则见 [ARCHITECTURE.md](ARCHITECTURE.md#设备与浏览器)）。
 3. 会话「用在」的每个 Latch MCP 服务器各一个 `latch-mcp` 桥：命令是 Host 的 Node，参数只有网关套接字与令牌文件的路径，`env` 为空；坏掉的服务器不挡会话（见 [MCP.md](MCP.md)）。
 
 - 都没有时传空列表。pi 的预设写了 `skillServer: false`，三者都不给。
@@ -480,7 +481,7 @@ Agent 发来的请求只处理 `session/request_permission` 与提问，其他�
 - **事件。** 回答与推理增量流式显示；`commandExecution`、`fileChange`、`mcpToolCall`、`webSearch` 是工具调用；`turn/plan/updated` 是计划，`thread/tokenUsage/updated` 是用量；`willRetry` 的 `error` 是一条重试提示。推理摘要分段到达而段间没有分隔，Latch 在换段时补一个空行。命令结算时优先采用 Codex 给的完整输出；完整输出为空时保留本次调用已收到的输出。退出码单独记录在工具详情，主 Agent 与子 Agent 的同名调用按 thread 分开。
 - **窗口归属。** `thread/tokenUsage/updated` 的原生 `turnId` 与这轮 Codex 输入匹配时，窗口样本才归入这轮。上一轮迟到的累计用量可补上新一轮的计量起点。旧版省略 `turnId` 时按会话报告处理。
 - **系统错误。** Codex 遇到错误就把 thread 标为 `systemError`（`thread/status/changed`）；会结束一轮的错误另发一条不带 `willRetry` 的 `error`，之后 Codex 可能不再报告这一轮结束。两者都到了、3 秒内这一轮既没有结束也没有新的条目时，Latch 发 `turn/interrupt`（最多等 2 秒），然后以 Codex 最后一条 `error` 的原话（没有时写「Codex 报告这个会话出了内部错误，这一轮没有结束」）结束为失败，不是取消；thread 照常可以继续。只有状态、没有 `error` 的（回滚失败、拒绝追加之类，Codex 不为它结束一轮）不动这一轮。
-- **生成的图片（`imageGeneration`）。** 开始时是一行「生成图片」，`_meta` 带 `latch/imageGeneration`（`IMAGE_GENERATION_META`，运行时只认 Latch 自己的 Codex 线路），行上记 `ToolDetail.imageGeneration`：这一行就是图片的位置。结束时 `failure` 或 `failed` 写「图片生成失败」（用量上限另写），不交图片。字节先取条目的 `result`（base64）；为空时（迁移期只带 `fileId`）按 `savedPath` 发 Codex 自己的 `fs/readFile {path}`，回答 `{dataBase64}`（Codex 0.170 `generate-json-schema`）。由 Codex 自己读，所以 `CODEX_HOME` 改过也读得到；只接受绝对路径、扩展名 png/jpg/jpeg/gif/webp。字节须是规范 base64、开头是 PNG、JPEG、GIF（Codex 0.170 会生成 GIF）或 WebP，解码后不超过 5 MiB（Host 的图片附件上限），每轮最多 8 张；不合格的不交，在行上写原因。合格的放进这一行结算的 `tool_call_update`（内容里的 `image` 块）。运行时把图片块从行的内容里取出（字节不留在行上），经 `saveAttachment` 存为会话附件，作为这一行自己的 `attachments`，和 Agent 的其他图片共用每轮 8 张；存好之前行保持运行，存好后才带着图片结算，所以客户端不会看到结束了却没有图片的行，同一轮多张图各在各的行上，重读、换进程续接后图片仍在原处。存不下时行上写「图片未保存」。这一轮在图片到之前停下：行以「图片未生成」安静结束（`cancelled`，不是结果未知）；Host 重启时的恢复同样处理。读取期间这一轮不结算，30 秒超时；子 Agent 的与读回历史（`thread/read`）里的不交。回复里指向 `savedPath` 的链接按会话文件夹外的已提到文件打开（见 [ARCHITECTURE](ARCHITECTURE.md#会话文件)）；这一轮已经画出生成的图片时，指向图片的链接只留路径标记，不画第二遍。
+- **生成的图片（`imageGeneration`）。** 开始时是一行「生成图片」，`_meta` 带 `latch/imageGeneration`（`IMAGE_GENERATION_META`，运行时只认 Latch 自己的 Codex 线路），行上记 `ToolDetail.imageGeneration`：这一行就是图片的位置。结束时 `failure` 或 `failed` 写「图片生成失败」（用量上限另写），不交图片。字节先取条目的 `result`（base64）；为空时（迁移期只带 `fileId`）按 `savedPath` 发 Codex 自己的 `fs/readFile {path}`，回答 `{dataBase64}`（Codex 0.170 `generate-json-schema`）。由 Codex 自己读，所以 `CODEX_HOME` 改过也读得到；只接受绝对路径、扩展名 png/jpg/jpeg/gif/webp。字节须是规范 base64、开头是 PNG、JPEG、GIF（Codex 0.170 会生成 GIF）或 WebP，解码后不超过 5 MiB（Host 的图片附件上限），不合格的不交，在行上写原因。合格的放进这一行结算的 `tool_call_update`（内容里的 `image` 块）。运行时把图片块从行的内容里取出（字节不留在行上），经 `saveAttachment` 存为会话附件，作为这一行自己的 `attachments`，和 Agent 的其他图片按到达顺序串行保存，不限制每轮总张数。等待落盘的编码数据合计最多相当于 8 张 5 MiB 图片，超出时在对应消息提示，写入完成或失败后释放容量。存好之前行保持运行，存好后才带着图片结算，所以客户端不会看到结束了却没有图片的行，同一轮多张图各在各的行上，重读、换进程续接后图片仍在原处。存不下时行上写「图片未保存」。这一轮在图片到之前停下：行以「图片未生成」安静结束（`cancelled`，不是结果未知）；Host 重启时的恢复同样处理。读取期间这一轮不结算，30 秒超时；子 Agent 的与读回历史（`thread/read`）里的不交。回复里指向 `savedPath` 的链接按会话文件夹外的已提到文件打开（见 [ARCHITECTURE](ARCHITECTURE.md#会话文件)）；这一轮已经画出生成的图片时，指向图片的链接只留路径标记，不画第二遍。
 - **命令的解析（`commandActions`）。** 全部动作都是读取、列出或搜索时，作为工具条目的可选字段 `actions` 带给客户端；有一项 `unknown` 或不认得的形状就不带，命令原文照旧保存。这个字段只从 Codex 线接受（[STREAMING.md](STREAMING.md#工作过程的行)）。
 - **模型。** `model/list`（最多 5 页）给出模型与各自的思考深度；开始前的读取用同一个程序的 `codex app-server`，不开 thread。同一次读取的 `config/read` 给出默认的模型、思考与速度，以及配置里 MCP 服务器的名字（是否停用、远程的源，不取命令、变量与请求头），再加 `hooks/list`；没有会话或读取的报告时，「设置 › 扩展」先显示这些名字（`namesOnly`）。不用不带 thread 的 `mcpServerStatus/list`：0.170 为回答它会启动配置的服务器（实测）。
 - **预热不做。** 实测（0.170，临时 `CODEX_HOME`，各 6 次）：起进程到 `initialize`、`account/read`、`model/list`、`configRequirements/read` 都答完，常用的家目录中位 150 ms（72–920 ms，只有第一次慢），全新的家 468 ms；已在运行的进程上同样几个请求中位 6 ms。会话还要在项目目录开 thread（0.5–1.3 s），预热省不了那部分，而进程按项目目录与启动指纹启动，提前起的进程不能直接给会话用，所以收益约 0.1 s，不值得多一个常驻进程。
@@ -736,7 +737,7 @@ Claude Agent 与 OpenCode 的预设原先保存的是适配器路线（`claude-a
 | Antigravity | Gemini Enterprise ADC 目录 | 在原生工具配置好 `application_default_credentials.json` 后绑定它所在的目录。CLI 使用 `AGY_ADC_AUTH` 和这份文件，Host 只检查文件元数据。个人 Google 登录继续使用系统钥匙串。ADC 实例不提供个人订阅的额度或退出登录，原生历史目录仍由 CLI 管理。[Google 的 ADC 说明](https://antigravity.google/docs/enterprise) |
 | Latch 内置 | 各自的模型服务 | 在「设置 › 模型服务」给每个服务命名并分别配置密钥，在模型选择器中按服务选择。 |
 
-在新对话选账号后，模型、思考档位、额度和登录状态均按该实例读取。界面和 API 启动时都默认使用所选账号自己的模型，明确指定的模型服务优先。会话仍属于创建它的 Harness ID。Codex（app-server 线）与 Claude Agent 的会话空闲时可以换到同一预设的另一个可用账号（`capabilities.models.accountSwitch`），需要 `run` 权限，并写入审计 `session.account.changed`。目标账号已有缓存目录且不需要跨模型来源分叉会话时，驱动在校验完目录、工作区、版本与模型选项后立即落盘新账号、新启动指纹、目录选项与待应用的 `startConfig`，旧进程在后台停止（不同存储立即解绑，共用存储在下次恢复前等旧进程退出），新进程推迟到下一条消息发送前启动并逐项核对 `startConfig` 与权限模式；在进程尚未重新附着前继续改模型、思考深度或速度同样直接写入 `startConfig` 并在下一轮前核对。目标账号没有缓存目录、选择自定义模型或需要跨来源分叉时，驱动仍当场停掉旧进程并按目标账号重开核对，失败时恢复原账号、路线、原生会话和待发记录。`HarnessInfo.sessionStore` 相同的两个账号共用会话存储（`sharedSessions`，Codex 的 SQLite 家也指向共用目录），新进程恢复同一个原生会话。存储不同，或选择带文字记录重新开始时，旧会话 ID 记在原账号名下，目标账号在下一轮新开会话，Host 的文字记录随下一条消息发送（`Message.accountSeed`）。会话在模型服务上时，选择目标账号自己的模型，换账号与回到自己的登录一次完成。别的账号的进程报告的额度和登录状态不写进所属定义，这一轮结束后由该账号刷新额度；用量记在执行账号名下；删除会话时，每个原生会话在它所在账号的存储里删除。执行账号被移除或停用后，会话拒绝发送，换回所属账号或换到其他账号即可继续。Agent 的服务拒绝原生会话的记录（Codex 的 `invalid_encrypted_content`、Claude 的 thinking 签名错误）时，这一轮按真实失败报错，失败行带 `errorCode: native-session-rejected`，客户端据此只给「带文字记录重新开始」（`reseed`）。其他 Harness 仍用「换到 X 继续」。CLI 没有提供稳定账号标识时，Host 只能核对绑定目录。因此，请为新身份另建目录；在同一目录直接改登，Latch 无法可靠发现身份已经变化。额度页只列 Harness 实际报告的额度。
+在新对话选账号后，模型、思考档位、额度和登录状态均按该实例读取。界面和 API 启动时都默认使用所选账号自己的模型，明确指定的模型服务优先。会话仍属于创建它的 Harness ID。Codex（app-server 线）与 Claude Agent 的会话空闲时可以换到同一预设的另一个可用账号（`capabilities.models.accountSwitch`），需要 `run` 权限，并写入审计 `session.account.changed`；个人 Agent 及其固定聊天在设置页和输入框中仅允许在同预设且共用会话存储（`sessionStore` 相同）的可用账号间切换，不改 Harness，也不跨独立存储切换。目标账号已有缓存目录且不需要跨模型来源分叉会话时，驱动在校验完目录、工作区、版本与模型选项后立即落盘新账号、新启动指纹、目录选项与待应用的 `startConfig`，旧进程在后台停止（不同存储立即解绑，共用存储在下次恢复前等旧进程退出），新进程推迟到下一条消息发送前启动并逐项核对 `startConfig` 与权限模式；在进程尚未重新附着前继续改模型、思考深度或速度同样直接写入 `startConfig` 并在下一轮前核对。目标账号没有缓存目录、选择自定义模型或需要跨来源分叉时，驱动仍当场停掉旧进程并按目标账号重开核对，失败时恢复原账号、路线、原生会话和待发记录。`HarnessInfo.sessionStore` 相同的两个账号共用会话存储（`sharedSessions`，Codex 的 SQLite 家也指向共用目录），新进程恢复同一个原生会话。存储不同，或选择带文字记录重新开始时，旧会话 ID 记在原账号名下，目标账号在下一轮新开会话，Host 的文字记录随下一条消息发送（`Message.accountSeed`）。会话在模型服务上时，选择目标账号自己的模型，换账号与回到自己的登录一次完成。别的账号的进程报告的额度和登录状态不写进所属定义，这一轮结束后由该账号刷新额度；用量记在执行账号名下；删除会话时，每个原生会话在它所在账号的存储里删除。执行账号被移除或停用后，会话拒绝发送，换回所属账号或换到其他账号即可继续。Agent 的服务拒绝原生会话的记录（Codex 的 `invalid_encrypted_content`、Claude 的 thinking 签名错误）时，这一轮按真实失败报错，失败行带 `errorCode: native-session-rejected`，客户端据此只给「带文字记录重新开始」（`reseed`）。其他 Harness 仍用「换到 X 继续」。CLI 没有提供稳定账号标识时，Host 只能核对绑定目录。因此，请为新身份另建目录；在同一目录直接改登，Latch 无法可靠发现身份已经变化。额度页只列 Harness 实际报告的额度。
 
 **Qwen Code 的项目配置。** 独立账号保留原生的项目信任和取值顺序。可信项目自己的 `.qwen/.env` 或 `.env` 可以给这次会话提供模型凭据，并优先于绑定目录的 `.env`。Latch 只用这些项目文件的身份、大小和时间计算启动指纹，变更后须新建会话。Qwen Code 还会向上查找同名文件。Latch 在启动与复用进程前发现项目祖先目录里的候选文件，或项目文件通过链接指向范围外时，就拒绝使用该项目。Qwen Code 运行期间可以重新读取文件，因此检查只覆盖启动与复用时的文件状态。默认账号沿用原生路径与版本规则。[Qwen Code 0.27.4 的环境加载](https://github.com/QwenLM/qwen-code/blob/v0.27.4/packages/cli/src/config/environment.ts#L390-L501)
 
@@ -1025,9 +1026,13 @@ Harness 先给出计划、等人同意再动手时，profile 的 `readPlan` 认�
 2. 继续接收 Agent 的更新，等本轮 `session/prompt` 结算后才确认取消；状态记为 `cancelled`，不论 Agent 返回什么 stopReason。
 3. 30 秒内仍未结算时终止该会话的进程组，会话转为 `interrupted`。执行中的工具标为结果未知；`TaskSummary.runEnd`（`forced-stop`）与取消回执列出它们（见 [STREAMING.md](./STREAMING.md#运行的真实状态)）。
 
+## 步骤清单
+
+内置 `update_plan`、ACP `plan`、Antigravity `update_steps`、Codex 计划和 Cursor 待办按收到的有效条目投影并保存在所属回合。保留各字段和传输体积的校验，映射和持久化不再按条数截取前缀。工具调用已经报告清单后，迟到的状态或相同输入不重写后续计划。输入确实改变才重新投影。Cursor 的合并更新按 ID 保留原顺序，匿名条目独立追加。
+
 ## 运行中追加
 
-内置 `standard` 可以在当前轮次接收文字。已发给模型的请求继续执行，已提出的工具调用照常审批、结算。下一次模型请求会带上补充。即使上一步只有文字回答，这一轮也会继续，并沿用原步数上限。附件可以排队留到下一轮。
+内置 `standard` 可以在当前轮次接收文字。已发给模型的请求继续执行，已提出的工具调用照常审批、结算。下一次模型请求会带上补充。即使上一步只有文字回答，这一轮也会继续。默认不限步数，显式设置的 `maxSteps` 计入引导后的请求。附件可以排队留到下一轮。
 
 ACP Agent 在 `initialize` 的 `_meta.steering = { supported: true }` 声明后，运行中的输入经 `_session/steering` 加入当前一轮，始终带 `_meta.steering.idleBehavior: "promptRequired"`：Agent 在没有轮次时不自己开新一轮，完成、用量与失败都留在原来的 `session/prompt` 上。
 
@@ -1057,6 +1062,7 @@ ACP Agent 在 `initialize` 的 `_meta.steering = { supported: true }` 声明后�
 直连 Codex 报告已开启原生 `multi_agent` 时，Codex 在对话里按需派出自己的子 Agent，自己通信与汇总；团队面板只开 Latch 会话，不再有「Codex 子 Agent」一项。较早从团队面板发出的轮次在用户消息上留有 `teamRequest: true`，重试时沿用。
 
 - **概要中的归属。** 「团队成员」只列 Latch 为当前会话建立的团队成员；Codex 派出的成员一律进入「子 Agent」，带不带分工标记都一样。Codex 的父轮委派由 `collabAgentToolCall` 或 `subAgentActivity` 与直接父关系确认，成员身份取自 Harness 报告。
+- **并发核对。** 未确认的子线程按 ID 合并查询，最多同时发出 8 个 `thread/read`，其余排队。核对父关系后才回放本轮更新、处理审批。核对前每个线程暂存有限的普通进度，优先保留终态、最后回复和已记录命令的结算。核对中父轮不会提前结束。
 - **自主派出的成员。** 直连 Codex 报告子轮或最终文字时，已确认属于当前会话的子线程就会出现在记录里。后到的父轮委派信息补到原行。孙成员在已报告的父成员下显示，最终回复进入它自己的步骤。重开时仍可读上次保存的记录。
 - **结算。** 根线程完成可以先显示答复，这一轮仍等已证实活跃的成员及其命令真正结算。
 - **停止。** 输入框的停止操作针对当前运行的一轮。Host 向仍活跃的根、已证身份的成员及其已证实的后代发 `turn/interrupt`，等实际终态与命令结束。成员没有单独的停止按钮。
@@ -1075,7 +1081,7 @@ ACP Agent 在 `initialize` 的 `_meta.steering = { supported: true }` 声明后�
 
 Latch 在 `initialize` 声明 `clientCapabilities.subagents: {}`（ACP 子 Agent 草案）。Agent 用 `subagent_update` 宣告它启动的子 Agent，或经 profile 的 `readSubagentCall` 报告父轮委派调用（`Agent`、`Task`、`subagent`、`delegate`、`invoke_subagent`、追问 `send_message`、终止 `manage_subagents`）后，Latch 在宣告到达的位置放一行 `Message.subagent`：名字、角色、模型、工作区模式（`workspaceMode`）、可观测性（`observability`：`streamed` 或 `envelope`）、委托指令（`prompt`）、最后报告的状态、汇总结论（`result` / `error`）、步骤统计（`stats`）以及它的回复与工具调用（不含思考）。已识别的父轮委派、追问与终止调用并入该行（除非父轮正在就该委派调用本身请求权限），不在旁边再留一条重复的普通工具行。子 Agent 不是 Latch 会话，不能直接由人发消息、不进侧栏会话列表。
 
-- **上限。** 每个子 Agent 最多 200 步、每段文字 64 KiB；最多 4 层；同一进程同时最多 64 行。超出的部分不显示并写一条说明，但它们请求的审批照常出现，不会被替人取消。
+- **长记录。** 实时上报的成员和步骤不按数量截断，步骤按 ID 更新。最多嵌套显示 4 层，更深的成员在会话外层单列，事件和审批仍按原父子关系处理。每段工具输出和子 Agent 的流式文字保留约 64 KiB，旧记录的 `truncated` 标记仍有效。
 - **审批。** 子 Agent 在自己的会话上请求权限时，审批出现在启动它的会话里，`Approval.subagent` 写明是谁；规则与会话自己的审批相同。它只是提示性审批，从不经本机确认；挂起时会话处于等你处理，`PRESENCE_ACTIONS` 全部被拒。
 - **模型的判断**与会话自己的一样标出并记录（见「权限菜单」）。Latch 不知道子 Agent 自己的模式，按启动它的会话的模式判断。不显示的调用记录照写。
 - 没有宣告的会话 ID 的更新丢弃，不猜归属；未登记委派协议的 Agent 仍把子 Agent 的工作当普通工具调用报告。
@@ -1108,10 +1114,10 @@ Latch 在 `initialize` 声明 `clientCapabilities.subagents: {}`（ACP 子 Agent
 - 一轮结束后 OpenCode 不再发子 Agent 的更新，所以后台子 Agent 之后是「未回报结果」。
 - 后来的一轮里用 `sessionID` 继续一个已有的子 Agent 时，经 `opencode acp` 不转发它的更新与权限请求：它要批准时这一轮一直显示运行中，只能停止。按 2.x 的源码确认，尚未在真实运行中核对。直连记住见过的子会话，照常转发（见「OpenCode 的服务接口」）。
 
-**Antigravity** 不发 `subagent_update`，后台子 Agent 经响应式唤醒续写（`reactiveSubagentWakeup`）。
+**Antigravity** 不发 `subagent_update`，后台子 Agent 与后台异步任务经响应式唤醒续写（`reactiveSubagentWakeup`）。
 
-- `invoke_subagent` 启动后台子会话后，父轮的首个 `session/prompt` 常先以 `end_turn` 返回并等待子会话完成后的自动唤醒续写。Latch 在仍有运行中或等批准的后台子 Agent 时保持这一轮为 `running`（`RunLive.awaitingSubagents` 记数量），把唤醒后到达的文字、思考与调用原位并入同一轮，等后台子 Agent 与唤醒回复都安静结算后才结束；取消或进程退出时未确认结算的后台子 Agent 记为 `unknown`。
-- 当 Host 启用 `cliStores` 且会话未走网关路由时，Latch 只读解析 `<home>/<geminiDir>/<appDataDir>/brain/<conversationId>/.system_generated/logs/transcript.jsonl`（`O_RDONLY | O_NOFOLLOW | O_NONBLOCK`，逐段核对目录属主且拒绝符号链接，单文件上限 16 MiB、2 万行，过滤内部 `update_steps` 与全部 `thinking`，所有文本与参数经 `redactKnownSecrets` 脱敏），补齐子 Agent 的工具步骤、文件编辑差异、嵌套子会话、tokens 用量与最终结论（`observability: 'streamed'`）；未启用 `cliStores` 时退回信封模式（`observability: 'envelope'`），如实标明未流式上报内部步骤。
+- `invoke_subagent`、`run_workflow`（异步转后台）、非守护进程且转入后台的 `run_command` 以及 `swarm`（`action: "add"`）启动后台工作后，父轮的首个 `session/prompt` 常先以 `end_turn` 返回并等待完成后的自动唤醒续写。Latch 在仍有运行中或等批准的后台子 Agent / 后台任务时保持这一轮为 `running`（`RunLive.awaitingSubagents` 记子 Agent 数量），不设总等待时限。结束信号和唤醒续写即使同批到达，文字、思考与调用也并入同一轮。工具运行、待答及父转录处于 `midTurn` 期间不按静默收尾，`usage_update` 仅在已输出助手正文后才视为唤醒轮次收尾。若某一轮已落为 `idle`（且未被取消）后，仍在运行的 ACP 进程又推来后台任务、定时或延迟唤醒的新思考、工具调用或正文，Latch 自动重新进入 `running` 轮次（保留上一用户轮次统计，允许用户随时停止），避免继续在「已完成」状态下后台执行。追问已完成的子会话时，旧日志里的完成状态不算这次追问的答复。如果始终没有回报，可以手动停止。取消或进程退出时未确认结算的子 Agent 记为 `unknown`。
+- 当 Host 启用 `cliStores` 且会话未走网关路由时，Latch 只读解析 `<home>/<geminiDir>/<appDataDir>/brain/<conversationId>/.system_generated/logs/transcript.jsonl`（`O_RDONLY | O_NOFOLLOW | O_NONBLOCK`，逐段核对目录属主且拒绝符号链接，单文件上限 16 MiB、2 万行，过滤内部 `update_steps` 与全部 `thinking`，所有文本与参数经 `redactKnownSecrets` 脱敏），补齐子 Agent 的工具步骤、文件编辑差异、嵌套子会话、tokens 用量与最终结论（`observability: 'streamed'`）；只轮询还在工作的成员，按文件身份、大小和修改时间复用未变化的叶子记录。日志超出读取范围时不用前缀判断终态，已读到步骤但失去日志的成员在父轮唤醒后标为未回报结果。未启用 `cliStores` 时通过事件等候唤醒，退回信封模式（`observability: 'envelope'`），如实标明未流式上报内部步骤。
 
 ## Agent 自己的请求
 
@@ -1177,6 +1183,7 @@ Latch 只处理 Agent 发来的 `session/request_permission` 与上一节的提�
 
 **附件与文件引用。**
 
+- 停止当前轮次会中止正在为这轮准备的附件副本。尚未交付的追加按错过本轮处理，停止仍等执行端结算。
 - ACP 附件走 `session/prompt` 的内容块，按本轮运行中的 Agent 在 `initialize` 报告的能力逐个决定（`attachmentDelivery`）：`promptCapabilities.image` 为 true 时图片是 base64 image；`embeddedContext` 为 true 时 256 KiB 以内的文本是带 `latch-attachment:<id>` URI 的 embedded resource。探测缺少字段不代表支持。
 - 其余的（PDF、音视频、压缩包、Office、HEIC、二进制，以及 Agent 不原生收的图片和文本）保存为会话附件目录里的文件，提示末尾一个 text 块列出名称、类型、大小与绝对路径，Agent 用自己的工具打开（规则见 [ARCHITECTURE.md](ARCHITECTURE.md#附件)）。所有 ACP 线路都收 text 块，所以没有附件因类型被拒。Agent 输出的图片经 Host 回调存为会话附件。
 - 带附件会话的 stderr 不进 Host 日志，RPC 失败也不回显附件。
@@ -1412,7 +1419,7 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 | OpenCode 2.x 的私有子会话通道 | Latch 不声明 `opencode/child-session-updates`，改读发在启动会话上的更新（见「子 Agent」） |
 | OpenCode 1.x 的子 Agent | 1.x 的 ACP 不回答子会话的权限请求，`task` 保持禁用 |
 | OpenCode 2.x 经 `opencode acp` 在后来的一轮里继续的子 Agent 的请求 | OpenCode 的 ACP 不转发，这一轮会一直等到停止；直连转发同一进程里见过的子会话 |
-| 单独停止没有宣告 `capabilities.cancel` 的子 Agent | ACP 不允许。OpenCode 2.x 不宣告：它的后台子 Agent 在一轮结束或停止后仍可能继续，直到空闲进程被结束 |
+| 单独停止没有宣告 `capabilities.cancel` 的子 Agent | ACP 不允许。OpenCode 2.x 不宣告：它的后台子 Agent 在一轮结束或停止后仍可能继续。直连能观察到后台执行，普通 ACP 路线在父轮后没有这项信号 |
 | 让启动子 Agent 的 Agent 回答子 Agent 的请求 | ACP 没有把客户端收到的权限请求交给另一个 Agent 回答的方法 |
 | goose 的运行中追加 | 它的私有方法要 goose 自己的运行标识，也没有声明字段，未经真实核对 |
 | 按会话放行 OpenCode 访问其他文件夹 | 需要按会话改变 OpenCode 的配置并提高 profile 版本；2.x 的 ACP 字段尚未使用 |

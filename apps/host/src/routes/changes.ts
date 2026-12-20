@@ -5,6 +5,8 @@ import {
   CHANGE_SCOPES,
   isFileMention,
   type ChangedFile,
+  type ChangeList,
+  type ChangePatch,
   type ChangeScope,
   type DiscardPreview,
   type FileChangeDetail,
@@ -126,6 +128,15 @@ function queryOf(url: string | undefined): { scope: ChangeScope; turnId?: string
   return { scope: scope as ChangeScope, ...(turnId ? { turnId } : {}), params }
 }
 
+/** The image digests a reader says it holds (`held=<sha256>,<sha256>`): a file has two sides, so two at most. */
+function heldImagesOf(value: string | null): string[] {
+  if (!value) return []
+  return value
+    .split(',', 3)
+    .slice(0, 2)
+    .filter(digest => /^[0-9a-f]{64}$/u.test(digest))
+}
+
 async function fileDetail(request: Parameters<ChangesEngine['file']>[0], changes: ChangesEngine): Promise<FileChangeDetail> {
   const detail = await changes.file(request)
   return detail.hunks ? { ...detail, revision: sha256Hex(canonicalJson(detail)) } : detail
@@ -165,6 +176,8 @@ export type ChangeRoutes = RouteModule & {
   changed(sessionId: string): Promise<boolean>
   /** Host-computed file and line counts from the session's Git snapshot; undefined when unavailable. */
   sessionTotals(sessionId: string): Promise<{ files: number; added: number; removed: number } | undefined>
+  /** Diff list and patch of a session or turn for cross-agent review; undefined when the session has no folder record. */
+  reviewDiff(sessionId: string, scope: 'session' | 'turn', turnId?: string): Promise<{ list: ChangeList; patch: ChangePatch } | undefined>
 }
 
 export function createChangeRoutes(context: RouteContext): ChangeRoutes {
@@ -329,7 +342,16 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
       const file = { root: params.get('root') ?? session.folders[0]?.id ?? '', path: params.get('path') ?? '' }
       if (!isFileMention(file)) throw new AppError(400, 'change-file-invalid', '文件引用无效。')
       const lines = params.get('context')
-      return fileDetail({ ...target, file, ...(lines === null ? {} : { context: Math.min(Number(lines), WHOLE_FILE_CONTEXT) }) }, changes)
+      const heldImages = heldImagesOf(params.get('held'))
+      return fileDetail(
+        {
+          ...target,
+          file,
+          ...(lines === null ? {} : { context: Math.min(Number(lines), WHOLE_FILE_CONTEXT) }),
+          ...(heldImages.length > 0 ? { heldImages } : {}),
+        },
+        changes,
+      )
     }
     const body = await answer()
     assertFilesVisible(caller, 'view')
@@ -628,6 +650,20 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
     recording,
     changed,
     sessionTotals,
+    async reviewDiff(sessionId, scope, turnId) {
+      try {
+        await settling.get(sessionId)
+        const { session } = await sessionOf(sessionId)
+        const changes = await engine()
+        const [list, patch] = await Promise.all([
+          changes.list({ session, scope, ...(turnId ? { turnId } : {}) }),
+          changes.patch({ session, scope, ...(turnId ? { turnId } : {}) }),
+        ])
+        return { list, patch }
+      } catch {
+        return undefined
+      }
+    },
     cleanupTemporary: (caller, sessionId, confirm, requestId, recheckDeletion) =>
       clean(caller, sessionId, 'temporary', confirm, requestId, recheckDeletion),
   }

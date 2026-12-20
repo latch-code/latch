@@ -1,6 +1,6 @@
 'use strict'
 const { currentLocale, defineCopy } = require('./locale.cjs')
-const { attentionOf, attentionTitle } = require('./notifications.cjs')
+const { agentSilenced, attentionOf, attentionTitle } = require('./notifications.cjs')
 
 const COPY = defineCopy(
   {
@@ -51,10 +51,12 @@ function safeRowTitle(task) {
   return attentionTitle(task.title, TITLE_LIMIT) || COPY.untitled
 }
 
-function isUnhandledProblem(task) {
-  if (task.archived || task.teamOf !== undefined) return false
+function isUnhandledProblem(task, silenced) {
+  if (task.archived || task.teamOf !== undefined || task.reviewOf !== undefined || task.roomOf !== undefined || task.personal !== undefined)
+    return false
   if (task.board?.group !== 'attention') return false
-  return task.board.reason === 'failed' || task.board.reason === 'unknown'
+  if (task.board.reason !== 'failed' && task.board.reason !== 'unknown') return false
+  return !silenced(task, 'failure')
 }
 
 /**
@@ -63,6 +65,8 @@ function isUnhandledProblem(task) {
  */
 function summarizeForTray(source, snapshot) {
   const attention = attentionOf(snapshot)
+  const silenced = agentSilenced(snapshot)
+  const isRemote = Boolean(source.hostId)
   const waitingItems = attention.items
   const waitingSessionIds = new Set(waitingItems.map(item => item.taskId))
   const approvalsBySession = new Map()
@@ -77,10 +81,18 @@ function summarizeForTray(source, snapshot) {
   const rows = []
 
   for (const task of snapshot.tasks ?? []) {
-    if (!task || typeof task.id !== 'string' || task.archived || task.teamOf !== undefined) continue
+    if (
+      !task
+      || typeof task.id !== 'string'
+      || task.archived
+      || task.teamOf !== undefined
+      || task.reviewOf !== undefined
+      || task.roomOf !== undefined
+    )
+      continue
     tasksById.set(task.id, task)
     if (waitingSessionIds.has(task.id)) continue
-    if (isUnhandledProblem(task)) {
+    if (!isRemote && isUnhandledProblem(task, silenced)) {
       problemCount += 1
       rows.push({
         priority: 2,
@@ -266,6 +278,18 @@ function createTrayController(options) {
     forget(sourceKey) {
       if (!sources.delete(sourceKey)) return
       if (tray) sync()
+    },
+    /** Drops cached summaries for any remote computer (`h-*`) no longer online so offline hosts leave no stale count. */
+    syncOnlineRemotes(onlineHostIds) {
+      let removed = false
+      for (const key of [...sources.keys()]) {
+        if (!key.startsWith('h-')) continue
+        if (!onlineHostIds.has(key.slice(2))) {
+          sources.delete(key)
+          removed = true
+        }
+      }
+      if (removed && tray) sync()
     },
     refresh() {
       if (tray) sync()

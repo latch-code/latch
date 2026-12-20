@@ -22,22 +22,36 @@ public struct NativeLateDirects: Sendable {
 }
 
 /**
- * The sole dial owner: two direct slots and one relay slot, finite negative memory, and generation cancellation. A round
- * may wait for direct candidates while the relay dials; a background upgrade round holds only direct candidates and builds
- * the new path before the installed one goes.
+ * The sole dial owner: two direct slots and two staggered relay slots, finite negative memory and generation cancellation.
+ * A background upgrade builds the new path before the installed one goes.
  */
 public actor NativePathOwner {
     private enum Outcome: Sendable {
         case path(NativePathCandidate, QualifiedNativePath?)
         case late([NativePathCandidate])
+        case directDeadline
+        case relayDeadline(Int)
     }
+    /** Stagger before dialing a secondary usable relay if the primary relay has not qualified yet. */
+    public static let backupRelayStagger: Duration = .milliseconds(1500)
+    /** Failed direct candidates cool for 60 s; transient relay glitches recover faster (15 s). */
+    public static let directCooldown: Duration = .seconds(60)
+    public static let relayCooldown: Duration = .seconds(15)
     private var round: Task<NativeJSON, Error>?
     private var upgrading: Task<NativeJSON, Error>?
     private var generation = UUID()
     private var failures: [String: ContinuousClock.Instant] = [:]
     private weak var workspace: NativeWorkspace?
     private let timeline: NativeConnectionTimeline?
-    public init(timeline: NativeConnectionTimeline? = nil) { self.timeline = timeline }
+    private let wait: @Sendable (Duration) async throws -> Void
+    public init(timeline: NativeConnectionTimeline? = nil) {
+        self.timeline = timeline
+        self.wait = { try await Task.sleep(for: $0) }
+    }
+    package init(wait: @escaping @Sendable (Duration) async throws -> Void) {
+        self.timeline = nil
+        self.wait = wait
+    }
     /** A new network can make a rejected candidate reachable without disrupting the installed connection. */
     public func forgetFailures() { failures.removeAll() }
     public func networkChanged() async {
@@ -52,7 +66,7 @@ public actor NativePathOwner {
     }
     public func close() async { await networkChanged() }
     public func migrate(_ candidates: [NativePathCandidate], later: NativeLateDirects? = nil, relayDelay: Duration? = nil,
-        recovering: Bool = false, workspace: NativeWorkspace) async throws -> NativeJSON {
+        directDelay: Duration = .zero, recovering: Bool = false, workspace: NativeWorkspace) async throws -> NativeJSON {
         guard candidates.count <= 12 else { throw NativeFailure.invalidRecord }
         self.workspace = workspace
         let current = UUID(); generation = current
@@ -62,20 +76,18 @@ public actor NativePathOwner {
         if let upgrade { _ = await upgrade.result }
         guard generation == current, !Task.isCancelled else { throw NativeFailure.unavailable }
         round = nil; upgrading = nil
-        let directs = Array(candidates.filter { $0.kind == .direct && usable($0) }.prefix(2))
-        let relays = candidates.filter { $0.kind == .relay }
-        var relay = relays.first(where: usable)
-        if recovering, relay == nil {
-            // The reconnect loop already backs off. Without a ready relay, retry the one whose cooldown ends first.
-            let now = ContinuousClock.now
-            relay = relays.min { (failures[$0.id] ?? now) < (failures[$1.id] ?? now) }
-        }
-        var selected = directs
-        if let relay { selected.append(relay) }
+        let relays = pathsForRound(candidates.filter { $0.kind == .relay }, retryCooling: recovering)
+        let directOnlyRecovery = recovering && relays.isEmpty
+        let directs = pathsForRound(candidates.filter { $0.kind == .direct }, retryCooling: directOnlyRecovery)
+        let selected = directs + relays
         guard !selected.isEmpty || later != nil else { throw NativeFailure.unavailable }
-        let delay = relayDelay ?? NativeReconnectPolicy.relayDelay(directKnown: !directs.isEmpty, lastWinner: nil)
+        let allDirectsCooling = directs.isEmpty && later == nil && candidates.contains { $0.kind == .direct }
+        let delay = allDirectsCooling ? .zero : relayDelay ?? NativeReconnectPolicy.relayDelay(directKnown: !directs.isEmpty, lastWinner: nil)
         timeline?.record(.candidates, ordinal: selected.count)
-        let task = Task { try await self.dial(selected, later: later, relayDelay: delay, upgrade: false, workspace: workspace, generation: current) }
+        let task = Task {
+            try await self.dial(selected, later: later, relayDelay: delay, directDelay: directDelay, upgrade: false,
+                retryLateDirect: directOnlyRecovery && directs.isEmpty, workspace: workspace, generation: current)
+        }
         round = task
         do {
             let result = try await withTaskCancellationHandler {
@@ -107,7 +119,7 @@ public actor NativePathOwner {
         self.workspace = workspace
         let current = generation
         let relayDelay: Duration = directs.isEmpty ? .zero : .milliseconds(250)
-        let task = Task { try await self.dial(targets, later: nil, relayDelay: relayDelay, upgrade: true, workspace: workspace, generation: current) }
+        let task = Task { try await self.dial(targets, later: nil, relayDelay: relayDelay, directDelay: .zero, upgrade: true, workspace: workspace, generation: current) }
         upgrading = task
         let result = await withTaskCancellationHandler {
             await task.result
@@ -116,25 +128,54 @@ public actor NativePathOwner {
         if case .success = result { return true }
         return false
     }
+    /** A cooldown is not a dial attempt. Wake when any better path is eligible, then recheck the current book and network. */
+    public func upgradeDeadline(_ directs: [NativePathCandidate], preferredRelay: NativePathCandidate?) -> ContinuousClock.Instant? {
+        let targets = directs + (preferredRelay.map { [$0] } ?? [])
+        let now = ContinuousClock.now
+        guard let first = targets.map({ failures[$0.id] ?? now }).min(), first > now else { return nil }
+        return first
+    }
+    /** The reconnect loop already backs off. If nothing is ready, retry at most one path, preferring a relay. */
+    private func pathsForRound(_ candidates: [NativePathCandidate], retryCooling: Bool) -> [NativePathCandidate] {
+        let ready = Array(candidates.filter(usable).prefix(2))
+        guard retryCooling, ready.isEmpty else { return ready }
+        let now = ContinuousClock.now
+        guard let first = candidates.min(by: { (failures[$0.id] ?? now) < (failures[$1.id] ?? now) }) else { return [] }
+        return [first]
+    }
     private func usable(_ candidate: NativePathCandidate) -> Bool { failures[candidate.id].map { ContinuousClock.now >= $0 } ?? true }
-    private func remember(_ id: String) {
-        failures[id] = ContinuousClock.now.advanced(by: .seconds(60))
+    private func remember(_ candidate: NativePathCandidate) {
+        let cooldown = candidate.kind == .relay ? Self.relayCooldown : Self.directCooldown
+        failures[candidate.id] = ContinuousClock.now.advanced(by: cooldown)
         if failures.count > 64 { failures.removeAll() }
     }
-    private func dial(_ candidates: [NativePathCandidate], later: NativeLateDirects?, relayDelay: Duration, upgrade: Bool,
-        workspace: NativeWorkspace, generation current: UUID) async throws -> NativeJSON {
+    private func dial(_ candidates: [NativePathCandidate], later: NativeLateDirects?, relayDelay: Duration, directDelay: Duration, upgrade: Bool,
+        retryLateDirect: Bool = false, workspace: NativeWorkspace, generation current: UUID) async throws -> NativeJSON {
         if await workspace.verifiedRevocation() != nil { throw NativeFailure.revoked }
+        guard generation == current, !Task.isCancelled else { throw NativeFailure.unavailable }
         let ticket = await workspace.beginPathRound(cancelTransfers: !upgrade)
-        let timeline = timeline
+        guard generation == current, !Task.isCancelled else { throw NativeFailure.unavailable }
+        let timeline = timeline, wait = wait
         return try await withThrowingTaskGroup(of: Outcome.self) { group in
-            var dialed = Set<String>(), directs = 0
+            let relays = candidates.filter { $0.kind == .relay }
+            var pendingDirects = candidates.filter { $0.kind == .direct }, waitingForBrowse = later != nil
+            var directReady = relays.isEmpty || directDelay <= .zero
+            var dialed = Set<String>(), directs = 0, nextRelay = 0
+            var activeDirects = 0, activeRelays = 0
+            func schedule(_ deadline: Outcome, after delay: Duration) {
+                group.addTask {
+                    try? await wait(delay)
+                    return deadline
+                }
+            }
             func start(_ candidate: NativePathCandidate) {
                 dialed.insert(candidate.id)
-                if candidate.kind == .direct { directs += 1 }
+                if candidate.kind == .direct { directs += 1; activeDirects += 1 }
+                else { activeRelays += 1 }
                 let ordinal = dialed.count
                 group.addTask {
                     do {
-                        if candidate.kind == .relay, relayDelay > .zero { try await Task.sleep(for: relayDelay) }
+                        try Task.checkCancellation()
                         let connection = try await NativeHTTPConnection.$workspaceDirectDial.withValue(candidate.kind == .direct) { try await candidate.connect() }
                         guard !Task.isCancelled else { await connection.close(); return .path(candidate, nil) }
                         timeline?.record(.connect, path: candidate.kind, ordinal: ordinal)
@@ -147,22 +188,35 @@ public actor NativePathOwner {
                     }
                 }
             }
-            for candidate in candidates { start(candidate) }
+            func releaseDirects() {
+                directReady = true
+                for candidate in pendingDirects where directs < 2 && !dialed.contains(candidate.id) { start(candidate) }
+                pendingDirects.removeAll()
+            }
+            func releaseRelay(_ index: Int) {
+                // A deadline can arrive after a failure already released this slot.
+                guard index == nextRelay, relays.indices.contains(index) else { return }
+                start(relays[index])
+                nextRelay += 1
+                if nextRelay < relays.count { schedule(.relayDeadline(nextRelay), after: Self.backupRelayStagger) }
+            }
+            if directReady { releaseDirects() }
+            else if !pendingDirects.isEmpty || waitingForBrowse { schedule(.directDeadline, after: directDelay) }
+            if !relays.isEmpty {
+                if relayDelay > .zero { schedule(.relayDeadline(0), after: relayDelay) }
+                else { releaseRelay(0) }
+            }
             if let later { group.addTask { .late(await later.wait()) } }
             var installed: NativeJSON?
             var revoked = false
             while let outcome = try await group.next() {
-                switch outcome {
-                case let .late(found):
-                    guard installed == nil, !revoked, generation == current, !Task.isCancelled else { break }
-                    for candidate in found.filter({ $0.kind == .direct && !dialed.contains($0.id) && usable($0) }) where directs < 2 {
-                        start(candidate)
-                    }
-                case let .path(candidate, path):
+                if case let .path(candidate, path) = outcome {
+                    if candidate.kind == .direct { activeDirects -= 1 } else { activeRelays -= 1 }
                     if let path {
                         if installed == nil, !revoked, generation == current, !Task.isCancelled {
                             do {
                                 installed = try await workspace.installQualified(path)
+                                if generation == current { failures.removeValue(forKey: candidate.id) }
                                 timeline?.record(.install, path: candidate.kind)
                                 group.cancelAll()
                                 await candidate.didInstall?()
@@ -170,11 +224,32 @@ public actor NativePathOwner {
                                 if (error as? NativeFailure) == .revoked { revoked = true; group.cancelAll() }
                             }
                         } else { await path.connection.close() }
-                    } else if !Task.isCancelled, installed == nil, generation == current {
-                        remember(candidate.id)
+                    } else if !Task.isCancelled, !group.isCancelled, installed == nil, generation == current {
+                        remember(candidate)
                     }
                 }
                 if await workspace.verifiedRevocation() != nil { revoked = true; group.cancelAll() }
+                guard !Task.isCancelled, !group.isCancelled, generation == current, installed == nil else { continue }
+                // Head starts are upper bounds. A failed path must not leave the rest of the round asleep.
+                switch outcome {
+                case .directDeadline: releaseDirects()
+                case let .relayDeadline(index): releaseRelay(index)
+                case let .late(found):
+                    waitingForBrowse = false
+                    pendingDirects += pathsForRound(found.filter { $0.kind == .direct }, retryCooling: retryLateDirect)
+                    if directReady { releaseDirects() }
+                    if activeDirects == 0 && pendingDirects.isEmpty { releaseRelay(0) }
+                case let .path(candidate, _):
+                    if candidate.kind == .direct {
+                        if activeDirects == 0 && !waitingForBrowse { releaseRelay(0) }
+                    } else if activeRelays == 0 {
+                        if nextRelay < relays.count { releaseRelay(nextRelay) }
+                        else { releaseDirects() }
+                    }
+                }
+                if activeDirects == 0, activeRelays == 0, !waitingForBrowse, pendingDirects.isEmpty, nextRelay == relays.count {
+                    group.cancelAll()
+                }
             }
             if revoked { throw NativeFailure.revoked }
             guard generation == current, !Task.isCancelled, let installed else { throw NativeFailure.unavailable }

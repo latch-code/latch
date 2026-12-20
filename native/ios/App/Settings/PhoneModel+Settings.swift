@@ -31,11 +31,15 @@ extension PhoneModel {
     /** Enums and whole numbers only: no names, addresses, keys or session content. */
     func diagnostics() -> String {
         let info = Bundle.main.infoDictionary
+        let path = activePathKind?.rawValue ?? "none"
+        let mode = selectedHost.map { connectionMode(for: $0.id).rawValue } ?? "auto"
         return [
             "Latch \(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))",
             "iOS \(UIDevice.current.systemVersion)",
             "macs \(hosts.count)",
             "connected \(connected)",
+            "path \(path)",
+            "mode \(mode)",
             "pairing \(draft != nil)",
             "contentWindow \(verifiedUntil != nil)",
         ].joined(separator: "\n")

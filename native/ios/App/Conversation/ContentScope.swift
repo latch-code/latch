@@ -42,6 +42,13 @@ struct ReplyFileScope: Equatable {
               PhoneWorkItems.canReadFiles(model.snapshot), PhoneSessions.mayReadBody(snapshot: model.snapshot, sessionId: session) else { return nil }
         return ReplyFileScope(session: session, context: model.filesContext(session), dataScope: model.snapshot["device"]["dataScope"].string)
     }
+
+    /** File-reference lookup scope for a side session shown outside the active Code conversation (e.g. an Agent Room reply). */
+    @MainActor static func forSession(_ model: PhoneModel, session: String) -> ReplyFileScope? {
+        guard !session.isEmpty, model.currentFileAccess != nil, model.privateSnapshot.confirmed,
+              PhoneWorkItems.canReadFiles(model.snapshot), PhoneSessions.mayReadBody(snapshot: model.snapshot, sessionId: session) else { return nil }
+        return ReplyFileScope(session: session, context: model.filesContext(session), dataScope: model.snapshot["device"]["dataScope"].string)
+    }
 }
 
 /** What a subagent row shows besides its message: the run's approvals, stops already asked for, and whether 停止 is offered. */

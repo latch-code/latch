@@ -4,7 +4,25 @@ import { assertPresentationComplexity, inspectZip, readOfficeZip } from '../src/
 import { isFrameCommand, isFrameEvent } from '../src/preview/types.ts'
 import { parseCsv } from '../src/preview/csv.ts'
 import { sheetPage, type ParsedSheet } from '../src/preview/xlsx.ts'
+import { decodeTextPage } from '../src/preview/attachmentText.ts'
 describe('document data boundaries', () => {
+  it('reads a character split over two overlapping attachment pages exactly once in UTF-8 and UTF-16', () => {
+    const text = 'abcdef📹录屏'
+    const utf8 = new TextEncoder().encode(text)
+    const wide = Buffer.from('\ufeff' + text, 'utf16le')
+    for (const [bytes, cut] of [
+      [utf8, 6],
+      [utf8, 7],
+      [utf8, 9],
+      [utf8, 11],
+      [wide, 16],
+      [Buffer.from(wide).swap16(), 16],
+    ] as const) {
+      const first = decodeTextPage(bytes.slice(0, cut), undefined, false)
+      const second = decodeTextPage(bytes.slice(cut - 4), first.encoding)
+      expect(first.text + second.text).toBe(text)
+    }
+  })
   it('refuses excessive presentation shapes before DOM parsing, for arbitrary prefixes and inherited layouts', () => {
     expect(() => assertPresentationComplexity({ 'ppt/slides/slide1.xml': strToU8('<p:sp/>'.repeat(10_000)) })).toThrow(
       'document-too-complex',

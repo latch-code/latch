@@ -102,12 +102,14 @@ export class RunSilence {
     if (this.timer && this.armedFor !== undefined && this.armedFor <= due) return
     this.disarm()
     this.armedFor = due
+    // A skewed driver clock or repeated "keep waiting" can exceed a Node timer. Node turns overflow
+    // into a 1 ms delay, so wait in chunks and let sweep re-evaluate the actual deadline.
     this.timer = setTimeout(
       () => {
         this.disarm()
         this.sweep(true)
       },
-      Math.max(0, due - this.options.now()),
+      Math.min(2_147_483_647, Math.max(0, due - this.options.now())),
     )
     this.timer.unref()
   }

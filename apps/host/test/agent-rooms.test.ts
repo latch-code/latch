@@ -1,0 +1,1483 @@
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type {
+  AgentRoomDetail,
+  AgentRoomMessage,
+  AgentRoomSummary,
+  AppSnapshot,
+  AttachmentRef,
+  TaskDetail,
+  TaskSummary,
+} from '@latch-code/protocol'
+import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import {
+  AgentRoomStore,
+  buildRoomTurnPrompt,
+  classifyRoomLetter,
+  newRoomId,
+  newRoomMessageId,
+  parseRoomMentions,
+  projectRoomSummary,
+  resolveDefaultRoomTarget,
+  resolveMentionDispatchTargets,
+  sanitizeRoomFileRefs,
+  sanitizeRoomText,
+  sanitizeRoomTitle,
+  summarizeImPreview,
+  unseenRoomFailures,
+  type AgentRoomRecord,
+} from '../src/agent-rooms.ts'
+import { startTestHost, type TestHost } from './helpers/host.ts'
+
+const SLOW = { timeout: 25_000 }
+const hosts: TestHost[] = []
+const tempDirs: string[] = []
+
+afterEach(async () => {
+  for (const host of hosts.splice(0)) await host.close()
+  for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true })
+})
+
+async function waitFor<T>(fn: () => Promise<T | undefined>, timeoutMs = 12_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const val = await fn()
+    if (val !== undefined) return val
+    await new Promise(resolve => setTimeout(resolve, 120))
+  }
+  throw new Error(`waitFor timed out after ${timeoutMs}ms`)
+}
+
+describe('agent-rooms helpers and persistence', () => {
+  it('parses Chinese and ASCII @mentions longest-first, skips emails, and preserves mention order', () => {
+    const candidates = [
+      { id: 'agt_1', name: '小满' },
+      { id: 'agt_2', name: '小满Pro' },
+      { id: 'agt_3', name: 'Reviewer' },
+    ]
+    const found = parseRoomMentions('请 @小满Pro 先看接口，然后让 @Reviewer 复查，发到 dev@小满.com 不算，最后 @小满 汇总。', candidates)
+    expect(found).toEqual(['agt_2', 'agt_3', 'agt_1'])
+  })
+
+  it('classifies structured room letters accurately', () => {
+    expect(classifyRoomLetter('请问这里要不要保留旧接口？', [])).toBe('question')
+    expect(classifyRoomLetter('审查发现两处边界问题需要修改。', [])).toBe('review')
+    expect(classifyRoomLetter('实现完毕，@审查员 请复核。', ['agt_2'])).toBe('handoff')
+    expect(classifyRoomLetter('已完成全部单元测试并验证通过。', [])).toBe('status')
+  })
+
+  it('rejects secret-shaped strings in titles and room messages', () => {
+    expect(() => sanitizeRoomTitle('  产品协作房  ')).not.toThrow()
+    expect(() => sanitizeRoomText('正常协作内容')).not.toThrow()
+    expect(() => sanitizeRoomText('token is sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890')).toThrow()
+  })
+
+  it('persists rooms atomically and recovers interrupted running turns to unknown on reopen', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-rooms-'))
+    tempDirs.push(dir)
+    const store = await AgentRoomStore.open(dir)
+    const roomId = newRoomId()
+    await store.create({
+      id: roomId,
+      title: '持久性测试房',
+      memberIds: ['general'],
+      receipt: { deviceId: 'dev_test', requestId: 'req-create-1', payloadHash: 'a'.repeat(64) },
+    })
+    await store.update(roomId, (record, at) => ({
+      ...record,
+      messages: [
+        ...record.messages,
+        {
+          id: newRoomMessageId(),
+          at,
+          author: { kind: 'agent', agentId: 'general', agentName: '通用', harnessId: 'standard', sessionId: 'sess-1' },
+          text: '',
+          status: 'running',
+        },
+      ],
+    }))
+    await store.flush()
+
+    const reopened = await AgentRoomStore.open(dir)
+    const recovered = reopened.get(roomId)
+    expect(recovered?.title).toBe('持久性测试房')
+    expect(recovered?.messages[0]?.status).toBe('unknown')
+  })
+
+  it('distinguishes parallel multi-@mentions from sequential handoff pipelines', () => {
+    const candidates = [
+      { id: 'agt_1', name: '小满' },
+      { id: 'agt_2', name: '老周' },
+    ]
+    expect(resolveMentionDispatchTargets('@小满 @老周 各自给一份实现建议', candidates)).toEqual({
+      mentions: ['agt_1', 'agt_2'],
+      targets: ['agt_1', 'agt_2'],
+      parallel: true,
+    })
+    expect(resolveMentionDispatchTargets('@小满 负责前端，@老周 负责后端单测', candidates)).toEqual({
+      mentions: ['agt_1', 'agt_2'],
+      targets: ['agt_1', 'agt_2'],
+      parallel: true,
+    })
+    expect(resolveMentionDispatchTargets('@小满 请给出改造方案并交给 @老周 复核', candidates)).toEqual({
+      mentions: ['agt_1', 'agt_2'],
+      targets: ['agt_1'],
+      parallel: false,
+    })
+    expect(resolveMentionDispatchTargets('@小满 先修复边界，完成后 @老周 验收', candidates)).toEqual({
+      mentions: ['agt_1', 'agt_2'],
+      targets: ['agt_1'],
+      parallel: false,
+    })
+  })
+
+  it('builds compact delta prompts for reused sessions and validates file references', () => {
+    const names = new Map([['agt_1', '小满']])
+    const roster = [{ agentId: 'agt_1', name: '小满', harnessLabel: 'Coder', isSelf: true }]
+    const full = buildRoomTurnPrompt({
+      room: { title: '联调房', relayLimit: 6, consecutiveBotTurns: 0 },
+      recipient: roster[0]!,
+      roster,
+      recentMessages: [
+        { id: newRoomMessageId(), at: '2026-12-18T00:00:00.000Z', author: { kind: 'person', deviceId: 'd1' }, text: '第一条' },
+      ],
+      agentNames: names,
+      isRelay: false,
+      mode: 'full',
+    })
+    const delta = buildRoomTurnPrompt({
+      room: { title: '联调房', relayLimit: 6, consecutiveBotTurns: 0 },
+      recipient: roster[0]!,
+      roster,
+      recentMessages: [
+        { id: newRoomMessageId(), at: '2026-12-18T00:01:00.000Z', author: { kind: 'person', deviceId: 'd1' }, text: '第二条增量' },
+      ],
+      agentNames: names,
+      fileRefs: [{ root: 'w1', path: 'src/app.ts' }],
+      replyTo: { speaker: '老周', text: '请看边界' },
+      isRelay: false,
+      mode: 'delta',
+    })
+    expect(full).toContain('房间成员：')
+    expect(full).toContain('协作约定：')
+    expect(delta).not.toContain('房间成员：')
+    expect(delta).not.toContain('协作约定：')
+    expect(delta).toContain('第二条增量')
+    expect(delta).toContain('@w1:src/app.ts')
+    expect(delta).toContain('引用自 [老周]')
+
+    expect(sanitizeRoomFileRefs([{ root: 'w1', path: 'src/index.ts' }])).toEqual([{ root: 'w1', path: 'src/index.ts' }])
+    expect(() => sanitizeRoomFileRefs([{ root: 'w1', path: '../etc/passwd' }])).toThrow()
+  })
+
+  it('continues with the latest active Agent speaker when no @mention is written', () => {
+    expect(
+      resolveDefaultRoomTarget({
+        members: [
+          { agentId: 'agt_1', addedAt: '2026-12-18T00:00:00.000Z' },
+          { agentId: 'agt_2', addedAt: '2026-12-18T00:00:00.000Z' },
+        ],
+        messages: [
+          {
+            id: newRoomMessageId(),
+            at: '2026-12-18T00:01:00.000Z',
+            author: { kind: 'agent', agentId: 'agt_2', harnessId: 'h1', sessionId: 's2' },
+            text: '我来看',
+          },
+        ],
+      }),
+    ).toBe('agt_2')
+  })
+})
+
+describe('Host Agent Chat Rooms integration', () => {
+  it(
+    'supports group chat rooms, auto-invite, detached private sessions, @mention auto-relay, anti-loop limit, mid-task handoff, live steer, dataScope gating, and secret-free audit',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+
+      const owner = await host.enroll({ listener: 'unix' })
+      const workDevice = await host.enroll({
+        listener: 'loopback-tcp',
+        scopes: ['view', 'run'],
+        dataScope: 'work',
+      })
+
+      // Register two deterministic ACP Harnesses.
+      const coderReplies = join(host.root, 'coder-replies.json')
+      await writeFile(
+        coderReplies,
+        JSON.stringify([
+          '我已拆解重构方案并完成第一版，@老周 请帮我审查边界条件。',
+          '收到补充说明，已调整边界逻辑。',
+          '小满并行方案：先抽离存储层接口。',
+          '小满重试结果：已重新核验通过。',
+          '小满跟进：已复核无遗漏。',
+        ]),
+      )
+      const reviewerReplies = join(host.root, 'reviewer-replies.json')
+      await writeFile(
+        reviewerReplies,
+        JSON.stringify([
+          '审查完成，发现一处空值处理需要补充，@小满 请再补一条用例。',
+          '收到直插纠偏指令，已补充验证说明。',
+          '老周并行方案：建议补齐并发冲突用例。',
+          '老周跟进：已确认无新增风险。',
+        ]),
+      )
+
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'coder-acp',
+              name: 'Coder ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: coderReplies },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'reviewer-acp',
+              name: 'Reviewer ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: reviewerReplies },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      // Create two Personal Agents: 小满 (coder-acp) and 老周 (reviewer-acp).
+      const createAgent = async (name: string, harnessId: string, description: string) => {
+        const res = await owner.request('custom-agents', {
+          method: 'POST',
+          body: {
+            requestId: randomUUID(),
+            name,
+            description,
+            harnessId,
+            mode: 'agent',
+            instructions: `你是${name}，负责${description}。`,
+            skills: [],
+          },
+        })
+        expect(res.status).toBeLessThan(300)
+        const body = (await res.json()) as { id?: string; agent?: { id: string } }
+        return body.id ?? body.agent!.id
+      }
+      const xiaomanId = await createAgent('小满', 'coder-acp', '架构与代码实现')
+      const laozhouId = await createAgent('老周', 'reviewer-acp', '代码审查与边界核验')
+
+      // Narrower `work` device cannot see feature flag or call room endpoints.
+      const workSnap = await workDevice.json<AppSnapshot>('snapshot')
+      expect(workSnap.catalog?.features?.agentRooms).toBeUndefined()
+      expect(workSnap.agentRooms).toBeUndefined()
+      expect((await workDevice.request('agent-rooms')).status).toBe(403)
+
+      // Full-scope owner sees `agentRooms` feature flag.
+      const ownerSnap0 = await owner.json<AppSnapshot>('snapshot')
+      expect(ownerSnap0.catalog?.features?.agentRooms).toBe(true)
+
+      // Create a room with ONLY 小满 first (relayLimit: 1 to test anti-loop cap deterministically!).
+      const createReqId = randomUUID()
+      const createRes = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: createReqId,
+          title: '核心模块重构房',
+          memberIds: [xiaomanId],
+          autoRelay: true,
+          relayLimit: 1,
+        },
+      })
+      expect(createRes.status).toBe(201)
+      const created = (await createRes.json()) as { room: AgentRoomDetail }
+      const roomId = created.room.room.id
+      expect(created.room.members.map(m => m.agentId)).toEqual([xiaomanId])
+
+      // Idempotent retry succeeds; conflicting payload returns 409.
+      const replayRes = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: createReqId,
+          title: '核心模块重构房',
+          memberIds: [xiaomanId],
+          autoRelay: true,
+          relayLimit: 1,
+        },
+      })
+      expect(replayRes.status).toBe(200)
+      const conflictRes = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: createReqId,
+          title: '完全不同的标题',
+          memberIds: [xiaomanId],
+        },
+      })
+      expect(conflictRes.status).toBe(409)
+
+      // Patch room with stale baseRevision returns 409.
+      const stalePatch = await owner.request(`agent-rooms/${roomId}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: 999, title: '不会生效' },
+      })
+      expect(stalePatch.status).toBe(409)
+
+      // Human posts mentioning both @小满 and non-member @老周 -> auto-invites @老周, runs @小满,
+      // then @小满 replies mentioning @老周 -> auto-relay wakes @老周 (hop 1),
+      // then @老周 replies mentioning @小满 -> hits relayLimit=1 and pauses with pausedReason='relay-limit'!
+      const secretFreeText = '@小满 请先输出方案并交给 @老周 复核。'
+      const postRes = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: secretFreeText },
+      })
+      expect(postRes.status).toBe(201)
+
+      const afterRelay = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const agentMsgs = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        if (agentMsgs.length >= 2 && d.room.pausedReason === 'relay-limit') return d
+        return undefined
+      })
+
+      // Auto-invite added 老周 automatically!
+      expect(afterRelay.members.map(m => m.agentId)).toContain(laozhouId)
+      const completedAgents = afterRelay.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+      expect(completedAgents[0]?.author.kind === 'agent' && completedAgents[0].author.agentId).toBe(xiaomanId)
+      expect(completedAgents[0]?.letter).toBe('handoff')
+      expect(completedAgents[1]?.author.kind === 'agent' && completedAgents[1].author.agentId).toBe(laozhouId)
+      expect(completedAgents[1]?.relayDepth).toBe(1)
+      expect(afterRelay.room.autoRelay).toBe(false)
+      expect(afterRelay.room.pausedReason).toBe('relay-limit')
+
+      // Verify room sessions are tagged with `roomOf`, use persistent helper home (no throwaway `sessionFolder`),
+      // stay off the board, never trigger completion notifications, and NEVER hijack customAgents.chats() slots!
+      const snapMid = await owner.json<AppSnapshot>('snapshot')
+      expect(snapMid.agentChats?.[xiaomanId]).toEqual({ state: 'empty' })
+      expect(snapMid.agentChats?.[laozhouId]).toEqual({ state: 'empty' })
+      expect(snapMid.agentRooms?.some((r: AgentRoomSummary) => r.id === roomId && r.pausedReason === 'relay-limit')).toBe(true)
+
+      const xiaomanTaskMid = snapMid.tasks.find(t => t.id === afterRelay.members.find(m => m.agentId === xiaomanId)?.sessionId)
+      const laozhouTaskMid = snapMid.tasks.find(t => t.id === afterRelay.members.find(m => m.agentId === laozhouId)?.sessionId)
+      expect(xiaomanTaskMid?.roomOf).toEqual({ roomId, agentId: xiaomanId })
+      expect(laozhouTaskMid?.roomOf).toEqual({ roomId, agentId: laozhouId })
+      expect(xiaomanTaskMid?.board?.card).toBeUndefined()
+      expect(laozhouTaskMid?.board?.card).toBeUndefined()
+      expect(xiaomanTaskMid?.sessionFolder).toBeUndefined()
+      expect(laozhouTaskMid?.sessionFolder).toBeUndefined()
+
+      // Room backing sessions MUST NOT emit ready/problem completion notifications into HostNotificationHub!
+      const roomSessionSet = new Set([xiaomanTaskMid!.id, laozhouTaskMid!.id])
+      const leakedNotifs = (snapMid.notifications?.items ?? []).filter(
+        item => item.sessionId && roomSessionSet.has(item.sessionId) && item.category !== 'decision',
+      )
+      expect(leakedNotifs).toEqual([])
+
+      // Global search excludes room backing sessions.
+      const searchRes = await owner.request('search', { method: 'POST', body: { q: '核心模块' } })
+      expect(searchRes.status).toBe(200)
+      const searchHits = (await searchRes.json()) as { hits: Array<{ sessionId: string }> }
+      expect(searchHits.hits.some(hit => roomSessionSet.has(hit.sessionId))).toBe(false)
+
+      // Work device still sees neither the room nor the private detached backing sessions!
+      const workSnapMid = await workDevice.json<AppSnapshot>('snapshot')
+      expect(workSnapMid.agentRooms).toBeUndefined()
+      const memberSessionIds = afterRelay.members.map(m => m.sessionId).filter(Boolean)
+      expect(memberSessionIds.length).toBe(2)
+      for (const sid of memberSessionIds) {
+        expect(workSnapMid.tasks.some(t => t.id === sid)).toBe(false)
+      }
+
+      // 1-click `continue-limit` resumes the pending relay to @小满!
+      const contRes = await owner.request(`agent-rooms/${roomId}/control`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), action: 'continue-limit' },
+      })
+      expect(contRes.status).toBe(200)
+      const afterContinue = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        return done.length >= 3 ? d : undefined
+      })
+      expect(afterContinue.room.pausedReason).toBeUndefined()
+      expect(afterContinue.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')).toHaveLength(3)
+
+      // Direct side-thread live steering sends prompt straight to 老周's detached session!
+      const laozhouSessionId = afterContinue.members.find(m => m.agentId === laozhouId)!.sessionId!
+      const steerRes = await owner.request(`agent-rooms/${roomId}/steer`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), sessionId: laozhouSessionId, text: '补充核验一下空字符串分支' },
+      })
+      expect(steerRes.status).toBe(200)
+      const steeredDetail = await waitFor<TaskDetail>(async () => {
+        const td = await owner.json<TaskDetail>(`tasks/${laozhouSessionId}`)
+        return td.summary.status === 'idle'
+          && td.messages.some(m => m.text.includes('补充核验一下空字符串分支'))
+          && td.messages.some(m => m.text.includes('收到直插纠偏指令'))
+          ? td
+          : undefined
+      })
+      expect(steeredDetail.messages.some(m => m.text.includes('补充核验一下空字符串分支'))).toBe(true)
+
+      // Verify incremental `?after=<id>` delta sync returns only newer messages.
+      const anchorId = afterContinue.messages[0]!.id
+      const deltaRes = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}?after=${anchorId}`)
+      expect(deltaRes.delta).toBe(true)
+      expect(deltaRes.messages.some(m => m.id === anchorId)).toBe(false)
+      expect(deltaRes.messages.length).toBe(afterContinue.messages.length - 1)
+
+      // True parallel fan-out: `@小满 @老周` without a sequential cue launches BOTH members concurrently!
+      const parallelPost = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@小满 @老周 各自给一句并行建议' },
+      })
+      expect(parallelPost.status).toBe(201)
+      const afterParallel = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const doneTexts = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed').map(m => m.text)
+        if (
+          (d.room.activeSpeakers?.length ?? 0) === 0
+          && doneTexts.some(t => t.includes('小满并行方案'))
+          && doneTexts.some(t => t.includes('老周并行方案'))
+        )
+          return d
+        return undefined
+      })
+      // Confirm delta prompt was sent on 小满's reused session (did NOT re-include the full roster preamble).
+      const xiaomanSessionId = afterParallel.members.find(m => m.agentId === xiaomanId)!.sessionId!
+      const xiaomanSession = await owner.json<TaskDetail>(`tasks/${xiaomanSessionId}`)
+      const deltaPrompts = xiaomanSession.messages.filter(m => m.role === 'user' && m.text.startsWith('房间「'))
+      expect(deltaPrompts.length).toBeGreaterThanOrEqual(1)
+
+      // Sticky default speaker: follow-up with no `@` continues with whichever Agent spoke last!
+      const lastAgentMsg = [...afterParallel.messages].reverse().find(m => m.author.kind === 'agent')!
+      const expectedStickyId = lastAgentMsg.author.kind === 'agent' ? lastAgentMsg.author.agentId : xiaomanId
+      const stickyCountBefore = afterParallel.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed').length
+      const stickyPost = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '好的，确认一下没有遗漏？', replyToId: lastAgentMsg.id },
+      })
+      expect(stickyPost.status).toBe(201)
+      const afterSticky = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        return (d.room.activeSpeakers?.length ?? 0) === 0 && done.length > stickyCountBefore ? d : undefined
+      })
+      const newestAgent = [...afterSticky.messages].reverse().find(m => m.author.kind === 'agent')!
+      expect(newestAgent.author.kind === 'agent' && newestAgent.author.agentId).toBe(expectedStickyId)
+      expect(afterSticky.messages.some(m => m.replyToId === lastAgentMsg.id)).toBe(true)
+
+      // One-click retry control re-dispatches a member cleanly.
+      const completedBeforeRetry = afterSticky.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed').length
+      const retryRes = await owner.request(`agent-rooms/${roomId}/control`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), action: 'retry', agentId: xiaomanId },
+      })
+      expect(retryRes.status).toBe(200)
+      await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        return (d.room.activeSpeakers?.length ?? 0) === 0 && done.length > completedBeforeRetry ? d : undefined
+      })
+
+      // Mid-task Harness Handoff switches 小满 in this room to `reviewer-acp` and retires 小满's old backing session!
+      const handoffRes = await owner.request(`agent-rooms/${roomId}/members/${xiaomanId}/handoff`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), harnessId: 'reviewer-acp' },
+      })
+      expect(handoffRes.status).toBe(200)
+      const handedOff = (await handoffRes.json()) as AgentRoomDetail
+      const updatedXiaoman = handedOff.members.find(m => m.agentId === xiaomanId)
+      expect(updatedXiaoman?.harnessOverride).toBe('reviewer-acp')
+      expect(updatedXiaoman?.sessionId).toBeUndefined()
+      expect(handedOff.messages.at(-1)?.letter).toBe('handoff')
+
+      const snapAfterHandoff = await owner.json<AppSnapshot>('snapshot')
+      expect(snapAfterHandoff.tasks.some(t => t.id === xiaomanSessionId)).toBe(false)
+      expect(snapAfterHandoff.tasks.some(t => t.id === laozhouSessionId)).toBe(true)
+
+      // Delete room cleanly and verify ALL remaining backing sessions are retired!
+      const delRes = await owner.request(`agent-rooms/${roomId}`, { method: 'DELETE' })
+      expect(delRes.status).toBe(200)
+      expect((await owner.request(`agent-rooms/${roomId}`)).status).toBe(404)
+
+      const snapAfterDelete = await owner.json<AppSnapshot>('snapshot')
+      expect(snapAfterDelete.tasks.some(t => t.id === xiaomanSessionId || t.id === laozhouSessionId)).toBe(false)
+
+      // Audit log on disk contains all 4 room actions and ZERO plaintext message content!
+      const rawAudit = await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8')
+      const auditEvents = rawAudit
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line) as { action: string; detail: Record<string, unknown> })
+      const roomAudits = auditEvents.filter(e => e.action.startsWith('agent.room.'))
+      const actionSet = new Set(roomAudits.map(e => e.action))
+      expect(actionSet.has('agent.room.changed')).toBe(true)
+      expect(actionSet.has('agent.room.posted')).toBe(true)
+      expect(actionSet.has('agent.room.handoff')).toBe(true)
+      expect(actionSet.has('agent.room.control')).toBe(true)
+      expect(rawAudit).not.toContain(secretFreeText)
+      expect(rawAudit).not.toContain('补充核验一下空字符串分支')
+    },
+  )
+
+  it(
+    'preserves a Personal Agent configured permission mode in room sessions (gated by device scopes) and updates mode in-place',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: true })
+      hosts.push(host)
+
+      const owner = await host.enroll({ listener: 'unix' })
+      const runOnlyOwner = await host.enroll({
+        listener: 'loopback-tcp',
+        scopes: ['view', 'run'],
+        dataScope: 'all',
+      })
+
+      const createRes = await owner.request('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: '自动执行助手',
+          description: '按规则自动放行工作区读写',
+          harnessId: 'standard',
+          mode: 'agent',
+          engineOptions: { mode: 'rule' },
+          instructions: '你是自动执行助手。',
+          skills: [],
+        },
+      })
+      expect(createRes.status).toBeLessThan(300)
+      const createdAgent = (await createRes.json()) as { id?: string; agent?: { id: string } }
+      const agentId = createdAgent.id ?? createdAgent.agent!.id
+
+      // 1. Full-scope owner starts room turn -> backing session inherits the Agent's explicit `rule` permission mode!
+      const roomRes = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '权限继承房', memberIds: [agentId] },
+      })
+      expect(roomRes.status).toBe(201)
+      const room = ((await roomRes.json()) as { room: AgentRoomDetail }).room
+      const roomId = room.room.id
+
+      expect(
+        (
+          await owner.request(`agent-rooms/${roomId}/messages`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), text: '帮我确认一下当前权限档位' },
+          })
+        ).status,
+      ).toBe(201)
+
+      const settled = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+      const sid = settled.members.find(m => m.agentId === agentId)!.sessionId!
+      const detail1 = await owner.json<TaskDetail>(`tasks/${sid}`)
+      expect(detail1.summary.roomOf).toEqual({ roomId, agentId })
+      expect(detail1.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('rule')
+
+      // 2. Switching permission mode on the same Harness while idle updates the existing session IN PLACE (no extra session spawned)!
+      const modeRes = await owner.request(`agent-rooms/${roomId}/members/${agentId}/handoff`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), harnessId: 'standard', mode: 'plan' },
+      })
+      expect(modeRes.status).toBe(200)
+      const afterMode = (await modeRes.json()) as AgentRoomDetail
+      expect(afterMode.members.find(m => m.agentId === agentId)?.sessionId).toBe(sid)
+      expect(afterMode.members.find(m => m.agentId === agentId)?.modeOverride).toBe('plan')
+      const detail2 = await owner.json<TaskDetail>(`tasks/${sid}`)
+      expect(detail2.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('plan')
+
+      // 3. A device lacking `approve:standard` cannot set `rule` mode explicitly (403) and safely falls back to `ask` on start!
+      const deniedMode = await runOnlyOwner.request(`agent-rooms/${roomId}/members/${agentId}/handoff`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), harnessId: 'standard', mode: 'rule' },
+      })
+      expect(deniedMode.status).toBe(403)
+
+      const narrowRoomRes = await runOnlyOwner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '窄权限房', memberIds: [agentId] },
+      })
+      expect(narrowRoomRes.status).toBe(201)
+      const narrowRoomId = ((await narrowRoomRes.json()) as { room: AgentRoomDetail }).room.room.id
+      expect(
+        (
+          await runOnlyOwner.request(`agent-rooms/${narrowRoomId}/messages`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), text: '窄权限设备发言' },
+          })
+        ).status,
+      ).toBe(201)
+      const narrowSettled = await waitFor<AgentRoomDetail>(async () => {
+        const d = await runOnlyOwner.json<AgentRoomDetail>(`agent-rooms/${narrowRoomId}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+      const narrowSid = narrowSettled.members.find(m => m.agentId === agentId)!.sessionId!
+      const narrowDetail = await owner.json<TaskDetail>(`tasks/${narrowSid}`)
+      expect(narrowDetail.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('ask')
+    },
+  )
+
+  it(
+    'applies ACP full-access permission mode from both ~mode and mode engineOptions on Turn 1 and auto-upgrades stale read-only room sessions when Agent settings change',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+
+      const owner = await host.enroll({ listener: 'unix' })
+      const repliesFile = join(host.root, 'acp-mode-replies.json')
+      await writeFile(
+        repliesFile,
+        JSON.stringify([
+          '第一轮已按完整权限执行。',
+          '第二轮用 mode 键也按完整权限执行。',
+          '旧会话初始在只读模式运行。',
+          '权限升级后已自动同步到完整权限运行。',
+        ]),
+      )
+
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'codex-like-acp',
+              name: 'Codex-like ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: {
+                FAKE_ACP_CONFIG: 'options',
+                FAKE_ACP_MODES: 'read-only,workspace-write,agent,agent-full-access',
+                FAKE_ACP_INITIAL_MODE: 'read-only',
+                FAKE_ACP_REPLY_QUEUE: repliesFile,
+              },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      const makeAgent = async (name: string, engineOptions?: Record<string, string>) => {
+        const res = await owner.request('custom-agents', {
+          method: 'POST',
+          body: {
+            requestId: randomUUID(),
+            name,
+            description: name,
+            harnessId: 'codex-like-acp',
+            mode: 'agent',
+            ...(engineOptions ? { engineOptions } : {}),
+            instructions: `你是${name}`,
+            skills: [],
+          },
+        })
+        expect(res.status).toBeLessThan(300)
+        const body = (await res.json()) as { id?: string; agent?: { id: string } }
+        return body.id ?? body.agent!.id
+      }
+
+      // Case 1: Agent configured with `~mode: agent-full-access` gets full-access on Turn 1.
+      const tildeAgentId = await makeAgent('全权审查员A', { '~mode': 'agent-full-access' })
+      const room1Res = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '全权测试房A', memberIds: [tildeAgentId] },
+      })
+      expect(room1Res.status).toBe(201)
+      const room1Id = ((await room1Res.json()) as { room: AgentRoomDetail }).room.room.id
+      expect(
+        (
+          await owner.request(`agent-rooms/${room1Id}/messages`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), text: '帮我检查变更' },
+          })
+        ).status,
+      ).toBe(201)
+      const settled1 = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room1Id}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+      const sid1 = settled1.members.find(m => m.agentId === tildeAgentId)!.sessionId!
+      const detail1 = await owner.json<TaskDetail>(`tasks/${sid1}`)
+      expect(detail1.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('agent-full-access')
+
+      // Case 2: Agent configured with `mode: agent-full-access` (raw option ID) ALSO gets full-access on Turn 1.
+      const rawModeAgentId = await makeAgent('全权审查员B', { mode: 'agent-full-access' })
+      const room2Res = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '全权测试房B', memberIds: [rawModeAgentId] },
+      })
+      expect(room2Res.status).toBe(201)
+      const room2Id = ((await room2Res.json()) as { room: AgentRoomDetail }).room.room.id
+      expect(
+        (
+          await owner.request(`agent-rooms/${room2Id}/messages`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), text: '帮我检查第二个变更' },
+          })
+        ).status,
+      ).toBe(201)
+      const settled2 = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room2Id}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+      const sid2 = settled2.members.find(m => m.agentId === rawModeAgentId)!.sessionId!
+      const detail2 = await owner.json<TaskDetail>(`tasks/${sid2}`)
+      expect(detail2.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('agent-full-access')
+
+      // Case 3: Existing room backing session stuck in `read-only` automatically upgrades to `agent-full-access`
+      // on the next turn after the Agent's settings are updated to `agent-full-access`!
+      const upgradeAgentId = await makeAgent('升级审查员', { '~mode': 'read-only' })
+      const room3Res = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '旧会话自愈房', memberIds: [upgradeAgentId] },
+      })
+      expect(room3Res.status).toBe(201)
+      const room3Id = ((await room3Res.json()) as { room: AgentRoomDetail }).room.room.id
+      expect(
+        (
+          await owner.request(`agent-rooms/${room3Id}/messages`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), text: '先跑一轮' },
+          })
+        ).status,
+      ).toBe(201)
+      const settled3a = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+      const sid3 = settled3a.members.find(m => m.agentId === upgradeAgentId)!.sessionId!
+      const detail3a = await owner.json<TaskDetail>(`tasks/${sid3}`)
+      expect(detail3a.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('read-only')
+
+      // User changes the Agent's global setting to Full Access (`agent-full-access`).
+      const currentAgent = await owner.json<{ agent: { revision: number } }>(`custom-agents/${upgradeAgentId}`)
+      expect(
+        (
+          await owner.request(`custom-agents/${upgradeAgentId}`, {
+            method: 'PATCH',
+            body: {
+              requestId: randomUUID(),
+              baseRevision: currentAgent.agent.revision,
+              engineOptions: { '~mode': 'agent-full-access' },
+            },
+          })
+        ).status,
+      ).toBe(200)
+
+      // Next retry/message in the SAME room automatically syncs the existing backing session to `agent-full-access`!
+      expect(
+        (
+          await owner.request(`agent-rooms/${room3Id}/control`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), action: 'retry', agentId: upgradeAgentId },
+          })
+        ).status,
+      ).toBe(200)
+      const settled3b = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room3Id}`)
+        const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        return done.length >= 2 ? d : undefined
+      })
+      const sid3After = settled3b.members.find(m => m.agentId === upgradeAgentId)!.sessionId!
+      const detail3b = await owner.json<TaskDetail>(`tasks/${sid3After}`)
+      expect(detail3b.config?.find(opt => opt.id === 'mode')?.currentValue).toBe('agent-full-access')
+    },
+  )
+
+  it(
+    'supports cross-computer / SSH workComputer Agents in rooms, mixed local+remote fan-out, bounded receipt lifecycle, and desktop-only remote routes',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+
+      const owner = await host.enroll({ listener: 'unix' })
+      const remoteDevice = await host.enroll({
+        listener: 'loopback-tcp',
+        scopes: ['view', 'run'],
+        dataScope: 'all',
+      })
+
+      const localReplies = join(host.root, 'local-mixed-replies.json')
+      await writeFile(localReplies, JSON.stringify(['本机前端已完成接口类型对齐。']))
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'mixed-local-acp',
+              name: 'Local ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: localReplies },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      const localAgentRes = await owner.request('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: '本地前端',
+          description: '负责本机 Web 改动',
+          harnessId: 'mixed-local-acp',
+          mode: 'agent',
+          instructions: '你是本地前端。',
+          skills: [],
+        },
+      })
+      expect(localAgentRes.status).toBeLessThan(300)
+      const localBody = (await localAgentRes.json()) as { id?: string; agent?: { id: string } }
+      const localAgentId = localBody.id ?? localBody.agent!.id
+
+      const sshHostId = 'b'.repeat(52)
+      const sshRemoteAgentId = `agt_${randomUUID()}`
+      const remoteAgentRes = await owner.request('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: 'SSH后端',
+          description: '运行在远端 SSH 开发机',
+          harnessId: 'standard',
+          mode: 'agent',
+          instructions: '你是 SSH 后端。',
+          skills: [],
+          workComputer: { hostId: sshHostId, agentId: sshRemoteAgentId },
+        },
+      })
+      expect(remoteAgentRes.status).toBeLessThan(300)
+      const remoteBody = (await remoteAgentRes.json()) as { id?: string; agent?: { id: string } }
+      const remoteAgentId = remoteBody.id ?? remoteBody.agent!.id
+
+      // Feature flag exposes both `agentRooms` and `agentRoomsRemote` for full-scope callers.
+      const snap0 = await owner.json<AppSnapshot>('snapshot')
+      expect(snap0.catalog?.features?.agentRooms).toBe(true)
+      expect(snap0.catalog?.features?.agentRoomsRemote).toBe(true)
+
+      // Create room containing BOTH local and remote/SSH workComputer Agents.
+      const createRes = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          title: '跨机联调房',
+          memberIds: [localAgentId, remoteAgentId],
+        },
+      })
+      expect(createRes.status).toBe(201)
+      const created = (await createRes.json()) as { room: AgentRoomDetail }
+      const roomId = created.room.room.id
+      expect(created.room.room.remoteHosts).toEqual([sshHostId])
+
+      // Local Harness handoff is refused on a remote workComputer member.
+      const badHandoff = await owner.request(`agent-rooms/${roomId}/members/${remoteAgentId}/handoff`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), harnessId: 'mixed-local-acp' },
+      })
+      expect(badHandoff.status).toBe(409)
+
+      // Mixed local + remote parallel fan-out!
+      const postRes = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@本地前端 @SSH后端 各自核对一下接口兼容' },
+      })
+      expect(postRes.status).toBe(201)
+      const posted = (await postRes.json()) as {
+        room: AgentRoomDetail
+        message: { id: string }
+        remoteDispatches?: Array<{ messageId: string; customAgentId: string; hostId: string; agentId: string }>
+      }
+      expect(posted.remoteDispatches).toHaveLength(1)
+      const remoteMsgId = posted.remoteDispatches![0]!.messageId
+      expect(posted.remoteDispatches![0]).toMatchObject({
+        customAgentId: remoteAgentId,
+        hostId: sshHostId,
+        agentId: sshRemoteAgentId,
+      })
+
+      // Wait for local turn to settle and verify shared dispatchGroupId + durationMs.
+      const settledLocal = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return d.messages.some(m => m.author.kind === 'agent' && !m.remote && m.status === 'completed') ? d : undefined
+      })
+      const localMsg = settledLocal.messages.find(m => m.author.kind === 'agent' && !m.remote)!
+      const remoteMsg = settledLocal.messages.find(m => m.id === remoteMsgId)!
+      expect(localMsg.dispatchGroupId).toBeTruthy()
+      expect(remoteMsg.dispatchGroupId).toBe(localMsg.dispatchGroupId)
+      expect(typeof localMsg.durationMs).toBe('number')
+      expect(remoteMsg.remote?.status).toBe('prepared')
+
+      // Non-desktop device CANNOT read or patch remote turn receipts or remote-turns list!
+      expect((await remoteDevice.request('agent-rooms/remote-turns')).status).toBe(403)
+      expect((await remoteDevice.request(`agent-rooms/${roomId}/messages/${remoteMsgId}/remote`)).status).toBe(403)
+
+      // Desktop reads receipt for dispatch, transitions prepared -> unknown -> waiting-approval -> completed!
+      const readDispatch = await owner.request(`agent-rooms/${roomId}/messages/${remoteMsgId}/remote?dispatch=1`)
+      expect(readDispatch.status).toBe(200)
+      const dispatchInfo = (await readDispatch.json()) as {
+        dispatchId: string
+        promptText: string
+        message: { remote: { revision: number } }
+      }
+      expect(dispatchInfo.promptText).toBe('@本地前端 @SSH后端 各自核对一下接口兼容')
+
+      const remoteDevId = `dev_${'R'.repeat(22)}`
+      const mentionUuid = randomUUID()
+      const p1 = await owner.request(`agent-rooms/${roomId}/messages/${remoteMsgId}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 1, status: 'prepared', deviceId: remoteDevId },
+      })
+      expect(p1.status).toBe(200)
+      const p2 = await owner.request(`agent-rooms/${roomId}/messages/${remoteMsgId}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 2, status: 'waiting-approval', mentionId: mentionUuid, sessionId: 'remote-ses-1' },
+      })
+      expect(p2.status).toBe(200)
+
+      // Waiting remote turn appears in `/remote-turns`, `activeSpeakers`, AND `attention`!
+      const followed = await owner.json<{ turns: Array<{ roomId: string; messageId: string }> }>('agent-rooms/remote-turns')
+      expect(followed.turns).toEqual([{ roomId, messageId: remoteMsgId }])
+      const midSnap = await owner.json<AppSnapshot>('snapshot')
+      const midRoom = midSnap.agentRooms?.find(r => r.id === roomId)
+      expect(midRoom?.attention).toMatchObject({ kind: 'approval', count: 1, remoteHostId: sshHostId, messageId: remoteMsgId })
+      expect(midRoom?.activeSpeakers?.some(s => s.remoteHostId === sshHostId && s.waitingApproval === true)).toBe(true)
+
+      // Complete remote turn -> leaves `/remote-turns` and clears approval attention!
+      const p3 = await owner.request(`agent-rooms/${roomId}/messages/${remoteMsgId}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 3, status: 'completed', mentionId: mentionUuid, sessionId: 'remote-ses-1', messageId: 'remote-reply-1' },
+      })
+      expect(p3.status).toBe(200)
+      const followedAfter = await owner.json<{ turns: Array<{ roomId: string; messageId: string }> }>('agent-rooms/remote-turns')
+      expect(followedAfter.turns).toEqual([])
+      const finalDetail = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+      const doneRemote = finalDetail.messages.find(m => m.id === remoteMsgId)
+      expect(doneRemote?.status).toBe('completed')
+      expect(doneRemote?.remote).toMatchObject({ status: 'completed', sessionId: 'remote-ses-1', messageId: 'remote-reply-1' })
+    },
+  )
+
+  it('tracks unseen current-round room failures and clears them on attend or when superseded by a newer message or retry', () => {
+    const base: AgentRoomRecord = {
+      version: 1,
+      id: newRoomId(),
+      title: '评审房间',
+      members: [
+        { agentId: 'agt_11111111-1111-1111-1111-111111111111', addedAt: '2026-12-18T10:00:00.000Z', sessionId: 'ses-a' },
+        { agentId: 'agt_22222222-2222-2222-2222-222222222222', addedAt: '2026-12-18T10:00:00.000Z', sessionId: 'ses-b' },
+      ],
+      autoRelay: true,
+      relayLimit: 6,
+      consecutiveBotTurns: 0,
+      pausedReason: 'error',
+      messages: [
+        { id: 'rmsg_0000000000000001', at: '2026-12-18T10:00:00.000Z', author: { kind: 'person', deviceId: 'd1' }, text: '@A 评审' },
+        {
+          id: 'rmsg_0000000000000002',
+          at: '2026-12-18T10:00:01.000Z',
+          author: { kind: 'agent', agentId: 'agt_11111111-1111-1111-1111-111111111111', harnessId: 'h', sessionId: 'ses-a' },
+          sideSessionId: 'ses-a',
+          status: 'failed',
+          text: '（本轮未完成：failed）',
+        },
+      ],
+      receipts: [],
+      revision: 2,
+      createdAt: '2026-12-18T10:00:00.000Z',
+      updatedAt: '2026-12-18T10:00:01.000Z',
+    }
+
+    // Current-round failure surfaces cleanly before being seen.
+    expect(unseenRoomFailures(base)).toEqual([{ messageId: 'rmsg_0000000000000002', sessionId: 'ses-a' }])
+    expect(projectRoomSummary(base).attention).toEqual({
+      kind: 'failed',
+      count: 1,
+      sessionId: 'ses-a',
+      messageId: 'rmsg_0000000000000002',
+    })
+
+    // Once marked seen, failed attention clears.
+    const seen: AgentRoomRecord = { ...base, pausedReason: undefined, seenFailureIds: ['rmsg_0000000000000002'] }
+    expect(unseenRoomFailures(seen)).toEqual([])
+    expect(projectRoomSummary(seen).attention).toBeUndefined()
+
+    // Retrying the same member in the same round supersedes its earlier failed turn.
+    const retried: AgentRoomRecord = {
+      ...base,
+      pausedReason: undefined,
+      messages: [
+        ...base.messages,
+        {
+          id: 'rmsg_0000000000000003',
+          at: '2026-12-18T10:00:02.000Z',
+          author: { kind: 'agent', agentId: 'agt_11111111-1111-1111-1111-111111111111', harnessId: 'h', sessionId: 'ses-a' },
+          sideSessionId: 'ses-a',
+          status: 'completed',
+          text: '重试成功',
+        },
+      ],
+    }
+    expect(unseenRoomFailures(retried)).toEqual([])
+
+    // Moving on with a new person message to member B supersedes member A's prior failure even if ses-a is still failed.
+    const movedOn: AgentRoomRecord = {
+      ...base,
+      pausedReason: undefined,
+      messages: [
+        ...base.messages,
+        { id: 'rmsg_0000000000000004', at: '2026-12-18T10:05:00.000Z', author: { kind: 'person', deviceId: 'd1' }, text: '@B 接手' },
+        {
+          id: 'rmsg_0000000000000005',
+          at: '2026-12-18T10:05:01.000Z',
+          author: { kind: 'agent', agentId: 'agt_22222222-2222-2222-2222-222222222222', harnessId: 'h', sessionId: 'ses-b' },
+          sideSessionId: 'ses-b',
+          status: 'running',
+          text: '',
+        },
+      ],
+    }
+    expect(
+      unseenRoomFailures(movedOn, [
+        { id: 'ses-a', status: 'failed', board: { group: 'attention', reason: 'failed', settle: 'run-1' } } as AppSnapshot['tasks'][number],
+      ]),
+    ).toEqual([])
+  })
+
+  it(
+    'clears failed room attention on POST /agent-rooms/:id/attend (view scope) and when user moves on to another member',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+      const viewer = await host.enroll({ listener: 'unix', scopes: ['view'], name: 'Room Viewer' })
+      const viewerDev = host.host.security.devices.list().find(d => d.name === 'Room Viewer')!
+      expect((await owner.confirmed(`devices/${viewerDev.id}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
+
+      const failQueue = join(host.root, 'fail-queue.json')
+      const okQueue = join(host.root, 'ok-queue.json')
+      await writeFile(failQueue, JSON.stringify([{ error: 'upstream temporary failure' }, { error: 'second failure' }]))
+      await writeFile(okQueue, JSON.stringify(['已接手并完成评审。']))
+
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'room-fail-h',
+              name: 'Fail Harness',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: failQueue },
+            },
+          })
+        ).status,
+      ).toBe(201)
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'room-ok-h',
+              name: 'OK Harness',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: okQueue },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      const mkAgent = async (name: string, harnessId: string) => {
+        const res = await owner.request('custom-agents', {
+          method: 'POST',
+          body: { requestId: randomUUID(), name, description: name, harnessId, mode: 'agent', instructions: name, skills: [] },
+        })
+        expect(res.status).toBe(201)
+        return ((await res.json()) as { id: string }).id
+      }
+      const failAgentId = await mkAgent('专业 Reviewer', 'room-fail-h')
+      const okAgentId = await mkAgent('Latch 推荐官', 'room-ok-h')
+
+      const created = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '专业 Reviewer', memberIds: [failAgentId, okAgentId], autoRelay: true, relayLimit: 4 },
+      })
+      expect(created.status).toBe(201)
+      const roomId = ((await created.json()) as { room: AgentRoomDetail }).room.room.id
+
+      // Trigger failure on member 1 -> attention.kind === 'failed'.
+      expect(
+        (
+          await owner.request(`agent-rooms/${roomId}/messages`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), text: '@专业 Reviewer 请评审' },
+          })
+        ).status,
+      ).toBe(201)
+
+      const failedSnap = await waitFor(async () => {
+        const snap = await owner.json<AppSnapshot>('snapshot')
+        const rm = snap.agentRooms?.find(r => r.id === roomId)
+        if (rm?.attention?.kind !== 'failed' || rm.activeSpeakers?.length) return undefined
+        const detail = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return detail.messages.some(m => m.status === 'failed') ? rm : undefined
+      })
+      expect(failedSnap.attention?.kind).toBe('failed')
+      expect(failedSnap.attention?.messageId).toBeDefined()
+
+      // A `view`-only device opening the room clears the failed attention across every device while preserving the failed message.
+      const attendRes = await viewer.request(`agent-rooms/${roomId}/attend`, { method: 'POST', body: {} })
+      expect(attendRes.status).toBe(200)
+      const attendedBody = (await attendRes.json()) as { room: AgentRoomSummary }
+      expect(attendedBody.room.attention).toBeUndefined()
+      expect(attendedBody.room.pausedReason).toBeUndefined()
+
+      const afterAttendSnap = await owner.json<AppSnapshot>('snapshot')
+      expect(afterAttendSnap.agentRooms?.find(r => r.id === roomId)?.attention).toBeUndefined()
+      const detailAfterAttend = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+      expect(detailAfterAttend.messages.some(m => m.status === 'failed')).toBe(true)
+
+      // A second failure surfaces again, and moving on to member 2 clears it immediately even without calling /attend or re-running member 1.
+      const secondPost = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@专业 Reviewer 再试一次' },
+      })
+      expect(secondPost.status, await secondPost.text()).toBe(201)
+      await waitFor(async () => {
+        const snap = await owner.json<AppSnapshot>('snapshot')
+        const rm = snap.agentRooms?.find(r => r.id === roomId)
+        return rm?.attention?.kind === 'failed' ? rm : undefined
+      })
+
+      expect(
+        (
+          await owner.request(`agent-rooms/${roomId}/messages`, {
+            method: 'POST',
+            body: { requestId: randomUUID(), text: '@Latch 推荐官 换你来评审' },
+          })
+        ).status,
+      ).toBe(201)
+      const movedSnap = await waitFor(async () => {
+        const detail = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        if (!detail.messages.some(m => m.text.includes('已接手并完成评审'))) return undefined
+        const snap = await owner.json<AppSnapshot>('snapshot')
+        return snap.agentRooms?.find(r => r.id === roomId)
+      })
+      expect(movedSnap.attention).toBeUndefined()
+    },
+  )
+
+  it(
+    'supports room pinning, exposes O(1) redacted lastMessage previews, and gates agentChats.lastMessage inside body windows',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: true })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+      const restricted = await host.enroll({ listener: 'loopback-tcp', scopes: ['view'], dataScope: 'work' })
+
+      const createdAgentRes = await owner.request('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name: '奶猫研究官',
+          description: '快速调研',
+          harnessId: 'standard',
+          mode: 'agent',
+          instructions: '简短回答。',
+          skills: [],
+        },
+      })
+      expect(createdAgentRes.status).toBeLessThan(300)
+      const agentBody = (await createdAgentRes.json()) as { id?: string; agent?: { id: string } }
+      const agentId = agentBody.id ?? agentBody.agent!.id
+
+      const roomRes = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: 'IM 置顶验证群', memberIds: [agentId] },
+      })
+      expect(roomRes.status).toBe(201)
+      const createdRoom = ((await roomRes.json()) as { room: AgentRoomDetail }).room
+      const roomId = createdRoom.room.id
+      expect(createdRoom.room.pinnedAt).toBeUndefined()
+      expect(createdRoom.room.lastMessage).toBeUndefined()
+
+      // Pin & unpin room via PATCH.
+      const pinRes = await owner.request(`agent-rooms/${roomId}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: createdRoom.room.revision, pinned: true },
+      })
+      expect(pinRes.status).toBe(200)
+      const pinnedDetail = (await pinRes.json()) as AgentRoomDetail
+      expect(pinnedDetail.room.pinnedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u)
+
+      // Pure preview sanitizer strips markdown, redacts secret-shaped strings, and caps length to 80 chars.
+      const fakeToken = 'sk-proj-1234567890abcdefghijklmnop'
+      const redactedPreview = summarizeImPreview(`**重点结论**：请忽略密钥 \`${fakeToken}\` 并继续\n第二行补充`)
+      expect(redactedPreview).not.toContain(fakeToken)
+      expect(redactedPreview).not.toContain('**')
+      expect(redactedPreview.length).toBeLessThanOrEqual(80)
+      expect(summarizeImPreview('甲'.repeat(120)).length).toBeLessThanOrEqual(80)
+
+      // Post a clean room message -> summary.lastMessage updates in O(1) when the Agent replies!
+      const postRes = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '**重点结论**：请输出架构验证摘要' },
+      })
+      expect(postRes.status).toBe(201)
+
+      const roomWithReply = await waitFor(async () => {
+        const snap = await owner.json<AppSnapshot>('snapshot')
+        const summary = snap.agentRooms?.find(r => r.id === roomId)
+        return summary?.lastMessage?.authorKind === 'agent' ? summary : undefined
+      })
+      expect(roomWithReply.pinnedAt).toBe(pinnedDetail.room.pinnedAt)
+      expect(roomWithReply.lastMessage?.preview.length).toBeGreaterThan(0)
+      expect(roomWithReply.lastMessage?.preview.length).toBeLessThanOrEqual(80)
+      expect(roomWithReply.lastMessage?.authorName).toBe('奶猫研究官')
+
+      // Mentioning/running an Agent inside a room updates ONLY the room, never its 1:1 chat slot or sessionCount!
+      const snapAfterRoom = await owner.json<AppSnapshot>('snapshot')
+      expect(snapAfterRoom.agentChats?.[agentId]).toEqual({ state: 'empty' })
+      expect(snapAfterRoom.customAgents?.find(a => a.id === agentId)?.sessionCount).toBe(0)
+      const detailAfterRoom = await owner.json<{ sessions: TaskSummary[] }>(`custom-agents/${agentId}`)
+      expect(detailAfterRoom.sessions).toEqual([])
+
+      // Restricted device without privateAgentView never sees agentRooms or agentChats previews.
+      const restrictedSnap = await restricted.json<AppSnapshot>('snapshot')
+      expect(restrictedSnap.agentRooms).toBeUndefined()
+      expect(restrictedSnap.agentChats).toBeUndefined()
+
+      // Starting a real 1:1 DM populates `agentChats[agentId].lastMessage.at` from the actual message timestamp,
+      // and later room activity on the same Agent never changes its 1:1 chat's `lastMessage` or timestamp.
+      const dmStartRes = await owner.request('tasks', {
+        method: 'POST',
+        body: { requestId: randomUUID(), customAgentId: agentId, prompt: '这是私聊第一条消息' },
+      })
+      expect(dmStartRes.status).toBe(201)
+      const { sessionId: dmSessionId } = (await dmStartRes.json()) as { sessionId: string }
+      const dmSettled = await waitFor(async () => {
+        const snap = await owner.json<AppSnapshot>('snapshot')
+        const task = snap.tasks.find(t => t.id === dmSessionId)
+        const slot = snap.agentChats?.[agentId]
+        return task?.status === 'idle' && slot?.state === 'ready' && slot.lastMessage?.role === 'assistant' ? slot.lastMessage : undefined
+      })
+      const dmDetail = await owner.json<TaskDetail>(`tasks/${dmSessionId}`)
+      const lastAssistant = dmDetail.messages.findLast(m => m.role === 'assistant')
+      expect(dmSettled.at).toBe(lastAssistant?.completedAt ?? lastAssistant?.createdAt)
+
+      // Post another `@` message in the room after a short tick: ONLY the room updates, NOT the Agent's 1:1 `lastMessage`!
+      const postRes2 = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@奶猫研究官 再给一句群聊回复' },
+      })
+      expect(postRes2.status).toBe(201)
+      await waitFor(async () => {
+        const detail = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return detail.room.messageCount >= 4 && detail.messages.at(-1)?.status === 'completed' ? detail : undefined
+      })
+      const snapAfterSecondRoomTurn = await owner.json<AppSnapshot>('snapshot')
+      expect(snapAfterSecondRoomTurn.agentChats?.[agentId]).toEqual({
+        state: 'ready',
+        sessionId: dmSessionId,
+        lastMessage: dmSettled,
+      })
+
+      // Unpin room cleanly.
+      const latest = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+      const unpinRes = await owner.request(`agent-rooms/${roomId}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: latest.room.revision, pinned: false },
+      })
+      expect(unpinRes.status).toBe(200)
+      expect(((await unpinRes.json()) as AgentRoomDetail).room.pinnedAt).toBeUndefined()
+    },
+  )
+
+  it(
+    'supports room attachments (attachment-only, multi-agent parallel fan-out, roomAccess resolution, remote guard, and cleanup on room delete)',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+      const peerViewer = await host.enroll({ listener: 'loopback-tcp', scopes: ['view'], dataScope: 'all' })
+      const restricted = await host.enroll({ listener: 'loopback-tcp', scopes: ['view'], dataScope: 'work' })
+
+      const repliesA = join(host.root, 'attach-a-replies.json')
+      const repliesB = join(host.root, 'attach-b-replies.json')
+      await writeFile(repliesA, JSON.stringify(['小甲已查看图片附件。', '小甲已查看并行文本附件。']))
+      await writeFile(repliesB, JSON.stringify(['小乙已查看并行文本附件。']))
+
+      for (const [id, name, queue] of [
+        ['attach-acp-a', 'Attach ACP A', repliesA],
+        ['attach-acp-b', 'Attach ACP B', repliesB],
+      ] as const) {
+        expect(
+          (
+            await owner.confirmed('agents', {
+              method: 'POST',
+              body: {
+                id,
+                name,
+                command: process.execPath,
+                args: [FAKE_ACP_AGENT],
+                env: { FAKE_ACP_REPLY_QUEUE: queue },
+              },
+            })
+          ).status,
+        ).toBe(201)
+      }
+
+      const makeAgent = async (name: string, harnessId: string, workComputer?: { hostId: string; agentId: string }) => {
+        const res = await owner.request('custom-agents', {
+          method: 'POST',
+          body: {
+            requestId: randomUUID(),
+            name,
+            description: `${name}助手`,
+            harnessId,
+            mode: 'agent',
+            instructions: `你是${name}`,
+            skills: [],
+            ...(workComputer ? { workComputer } : {}),
+          },
+        })
+        expect(res.status).toBeLessThan(300)
+        const body = (await res.json()) as { id?: string; agent?: { id: string } }
+        return body.id ?? body.agent!.id
+      }
+      const agentA = await makeAgent('小甲', 'attach-acp-a')
+      const agentB = await makeAgent('小乙', 'attach-acp-b')
+      const remoteAgent = await makeAgent('远端丙', 'standard', { hostId: 'c'.repeat(52), agentId: `agt_${randomUUID()}` })
+
+      const uploadDraft = async (name: string, bytes: Buffer, harnessId: string) => {
+        const res = await owner.json<{ attachment: AttachmentRef }>('attachments', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/octet-stream',
+            'x-latch-attachment': Buffer.from(
+              JSON.stringify({
+                requestId: randomUUID(),
+                name,
+                size: bytes.length,
+                selection: { harnessId },
+              }),
+            ).toString('base64url'),
+          },
+          rawBody: bytes,
+        })
+        return res.attachment
+      }
+
+      const roomRes = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '附件协作群', memberIds: [agentA, agentB, remoteAgent] },
+      })
+      expect(roomRes.status).toBe(201)
+      const roomId = ((await roomRes.json()) as { room: AgentRoomDetail }).room.room.id
+
+      // 1. Attachment-only message (empty text + PNG image) succeeds, delivers to 小甲, and previews as [图片].
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+      const imgRef = await uploadDraft('screenshot.png', png, 'attach-acp-a')
+      const post1ReqId = randomUUID()
+      const post1Res = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: post1ReqId, text: '', targetAgentId: agentA, attachmentIds: [imgRef.id] },
+      })
+      expect(post1Res.status).toBe(201)
+      const post1 = (await post1Res.json()) as { room: AgentRoomDetail; message: AgentRoomMessage }
+      expect(post1.message.attachments).toHaveLength(1)
+      expect(post1.message.attachments![0]!.id).toBe(imgRef.id)
+      expect(post1.message.text).toBe('')
+
+      // Idempotent replay with the same requestId and attachmentIds returns the exact same message.
+      const replayRes = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: post1ReqId, text: '', targetAgentId: agentA, attachmentIds: [imgRef.id] },
+      })
+      expect(replayRes.status).toBe(200)
+      expect(((await replayRes.json()) as { message: AgentRoomMessage }).message.id).toBe(post1.message.id)
+
+      const settled1 = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed') ? d : undefined
+      })
+      const sidA = settled1.members.find(m => m.agentId === agentA)!.sessionId!
+      const taskA1 = await owner.json<TaskDetail>(`tasks/${sidA}`)
+      expect(taskA1.messages.some(m => m.role === 'user' && (m.attachments?.length ?? 0) === 1)).toBe(true)
+
+      // Room attachment resolves for BOTH owner AND another dataScope='all' viewer, but NOT restricted dataScope='work'.
+      const ownerResolve = await owner.json<{ files: Array<{ id: string; status: string }> }>('attachments/resolve', {
+        method: 'POST',
+        body: { ids: [imgRef.id] },
+      })
+      expect(ownerResolve.files[0]?.status).toBe('ok')
+      const peerResolve = await peerViewer.json<{ files: Array<{ id: string; status: string }> }>('attachments/resolve', {
+        method: 'POST',
+        body: { ids: [imgRef.id] },
+      })
+      expect(peerResolve.files[0]?.status).toBe('ok')
+      const restrictedResolve = await restricted.json<{ files: Array<{ id: string; status: string }> }>('attachments/resolve', {
+        method: 'POST',
+        body: { ids: [imgRef.id] },
+      })
+      expect(restrictedResolve.files[0]?.status).toBe('missing')
+
+      // 2. Remote work-computer member refuses attachments cleanly (400).
+      const noteBytes = Buffer.from('hello room attachment\n', 'utf8')
+      const noteRef = await uploadDraft('spec.txt', noteBytes, 'attach-acp-a')
+      const remoteRefused = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@远端丙 请看附件', attachmentIds: [noteRef.id] },
+      })
+      expect(remoteRefused.status).toBe(400)
+
+      // 3. Multi-agent parallel fan-out delivers independent attachment copies to BOTH 小甲 and 小乙!
+      const post2Res = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@小甲 @小乙 请核对这份说明文档', attachmentIds: [noteRef.id] },
+      })
+      expect(post2Res.status).toBe(201)
+      const settled2 = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        return done.length >= 3 ? d : undefined
+      })
+      const sidA2 = settled2.members.find(m => m.agentId === agentA)!.sessionId!
+      const sidB2 = settled2.members.find(m => m.agentId === agentB)!.sessionId!
+      const [taskA2, taskB2] = await Promise.all([owner.json<TaskDetail>(`tasks/${sidA2}`), owner.json<TaskDetail>(`tasks/${sidB2}`)])
+      expect(taskA2.messages.some(m => m.role === 'user' && m.attachments?.some(a => a.name === 'spec.txt'))).toBe(true)
+      expect(taskB2.messages.some(m => m.role === 'user' && m.attachments?.some(a => a.name === 'spec.txt'))).toBe(true)
+
+      // 4. Deleting the room cleans up room-bound attachments cleanly.
+      expect((await owner.request(`agent-rooms/${roomId}`, { method: 'DELETE' })).status).toBe(200)
+      const afterDeleteResolve = await owner.json<{ files: Array<{ id: string; status: string }> }>('attachments/resolve', {
+        method: 'POST',
+        body: { ids: [imgRef.id, noteRef.id] },
+      })
+      expect(afterDeleteResolve.files.every(f => f.status === 'missing')).toBe(true)
+    },
+  )
+})

@@ -16,6 +16,7 @@ import {
   runEndLine,
   runStatus,
   turnBlocks,
+  gatheredWork,
   appendLiveReasoning,
   runWords,
   capRows,
@@ -663,6 +664,63 @@ describe('folded work sections', () => {
     const steps = work(replies).find(item => item.kind === 'steps')
     return steps?.kind === 'steps' ? steps.items : []
   }
+  const shot = (id: string, extra: Partial<Message> = {}) =>
+    tool(id, {
+      toolName: 'browser_screenshot',
+      tool: { kind: 'read', toolTitle: '浏览器截图' },
+      attachments: [{ id, name: `${id}.png`, mime: 'image/png', kind: 'image', size: 3, sha256: '0'.repeat(64) }],
+      ...extra,
+    })
+
+  it('gathers adjacent screenshots by source, leaving decisions, other tools and unsuccessful calls in place', () => {
+    const first = shot('a')
+    const second = shot('b')
+    const simulator = [shot('c', { toolName: 'device_screenshot' }), shot('d', { toolName: 'device_screenshot' })]
+    expect(gatheredWork(work([first, second, ...simulator, run('check'), shot('last')]), [])).toEqual([
+      { kind: 'screenshots', messages: [first, second] },
+      { kind: 'screenshots', messages: simulator },
+      { kind: 'steps', items: [{ kind: 'tool', message: run('check') }] },
+      { kind: 'tool', message: shot('last') },
+    ])
+    for (const between of [
+      shot('failed', { state: 'failed' }),
+      shot('unknown', { state: 'failed', text: 'TOOL_OUTCOME_UNKNOWN: check' }),
+      shot('running', { state: 'running' }),
+      shot('ask', { state: 'awaiting-approval' }),
+      shot('judged', { tool: { judged: { by: 'reviewer', outcome: 'denied' } } }),
+      shot('decision', { tool: { decision: { outcome: 'allowed', at: at(0) } } }),
+      shot('edit', { tool: { kind: 'edit' } }),
+      shot('external', { toolName: 'other' }),
+      shot('none', { attachments: [] }),
+      shot('file', { attachments: [{ id: 'text', name: 'log.txt', mime: 'text/plain', kind: 'text', size: 1, sha256: '0'.repeat(64) }] }),
+    ]) {
+      const original = work([first, between, second])
+      expect(gatheredWork(original, [])).toEqual(original)
+    }
+    const awaiting = work([first, shot('tool:pending'), second])
+    expect(
+      gatheredWork(awaiting, [
+        { id: 'approval', sessionId: 's', toolCallId: 'pending', toolName: 'browser_screenshot', reason: 'Confirm', requestedAt: at(0) },
+      ]),
+    ).toEqual(awaiting)
+  })
+
+  it('counts the pictures once and keeps each tool row addressable below the gallery', () => {
+    const first = shot('first')
+    const pair = shot('pair', { attachments: [...shot('second').attachments!, ...shot('third').attachments!] })
+    const messages = [user('u'), first, pair, reply('end', '完成。')]
+    const html = settledTranscript(messages, 'idle')
+    expect(html).toContain('浏览器截图 · 3 张')
+    expect(html.match(/截图会发给模型服务/gu)).toHaveLength(1)
+    expect(html.match(/data-message-id="(?:first|pair)"/gu)).toEqual(['data-message-id="first"', 'data-message-id="pair"'])
+    expect(html.match(/class="message-attachment"/gu)).toHaveLength(3)
+    setLocale('en')
+    try {
+      expect(settledTranscript(messages, 'idle')).toContain('3 browser screenshots')
+    } finally {
+      setLocale('zh-CN')
+    }
+  })
 
   it('keeps an announced call in its folded section, so no row is drawn apart and then taken in', () => {
     const states = ['queued', 'running', 'completed'] as const

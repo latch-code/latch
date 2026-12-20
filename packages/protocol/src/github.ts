@@ -117,3 +117,87 @@ export interface GitHubCliHost {
   host: string
   login?: string
 }
+
+/** GitHub label names are at most this long. */
+export const GITHUB_LABEL_MAX = 50
+/** The label 「Issue 打上标签」 starts with. */
+export const GITHUB_WAKE_LABEL_DEFAULT = 'agent'
+
+/**
+ * A label name as an Agent's wake setting stores it: trimmed, 1–`GITHUB_LABEL_MAX` characters, no control character, and
+ * no comma (the issues API reads a comma as a second label). Undefined for anything else.
+ */
+export function githubLabelName(value: string): string | undefined {
+  const label = value.trim()
+  if (!label || [...label].length > GITHUB_LABEL_MAX || /[\p{Cc}\p{Zl}\p{Zp},]/u.test(label)) return undefined
+  return label
+}
+
+/**
+ * What on GitHub starts one of this Agent's turns by itself, in the repositories it watches (`githubRepos`). Each is off
+ * while absent. Only an Agent with GitHub on and at least one watched repository can hold any.
+ */
+export interface AgentWakeOn {
+  /** Someone asked the person's own GitHub account to review a pull request (never one the person wrote). */
+  reviewRequested?: true
+  /** A check on the default branch's head commit failed: once per commit. */
+  ciFailed?: true
+  /** An open issue carries this label (`githubLabelName`). */
+  issueLabel?: string
+}
+
+/** Whether any event is switched on. */
+export function agentWakesOn(wakeOn: AgentWakeOn | undefined): boolean {
+  return !!wakeOn && (!!wakeOn.reviewRequested || !!wakeOn.ciFailed || wakeOn.issueLabel !== undefined)
+}
+
+export type GitHubWakeKind = 'review' | 'ci' | 'issue'
+
+/**
+ * A session GitHub started (`TaskSummary.wake`): what happened and where. `repo` is in its stored form; `number` is the
+ * pull request or issue, absent for a CI failure. The Host builds `url` from the validated repository and number, never
+ * from text GitHub returned.
+ */
+export interface SessionWake {
+  source: 'github'
+  kind: GitHubWakeKind
+  repo: string
+  number?: number
+  url: string
+}
+
+/**
+ * The page a wake points at: the pull request, the issue, or the repository's Actions page for a CI failure. Undefined
+ * when `repo` is not a repository.
+ */
+export function githubWakeUrl(kind: GitHubWakeKind, repoText: string, number?: number): string | undefined {
+  const repo = parseGitHubRepo(repoText)
+  if (!repo) return undefined
+  const base = `https://${repo.host}/${repo.owner}/${repo.name}`
+  if (kind === 'ci') return `${base}/actions`
+  if (number === undefined || !Number.isSafeInteger(number) || number < 1) return undefined
+  return `${base}/${kind === 'review' ? 'pull' : 'issues'}/${number}`
+}
+
+/** Whether `wake.url` is exactly the address its repository, kind and number give: a client links only to that. */
+export function sessionWakeLink(wake: SessionWake): string | undefined {
+  const url = githubWakeUrl(wake.kind, wake.repo, wake.number)
+  return url !== undefined && url === wake.url ? url : undefined
+}
+
+/** Why the last look at a repository for wake events failed. */
+export type GitHubWakeFailure = 'gh-missing' | 'gh-logged-out' | 'gh-unreachable' | 'gh-not-found' | 'gh-failed'
+/** Why an event woke nobody. */
+export type GitHubWakeSkip = 'hour-limit' | 'day-limit' | 'not-allowed' | 'start-failed'
+
+/** `GET /github/wakes`: how looking for wake events is going on this Host. Empty lists while all is well. */
+export interface GitHubWakeStatus {
+  /** Repositories (stored form) whose last look failed, with when the Host looks again. */
+  failing: Array<{ repo: string; reason: GitHubWakeFailure; retryAt: string }>
+  /** Each Agent's latest event that started nothing, within the last day. */
+  skipped: Array<{ agentId: string; reason: GitHubWakeSkip; at: string }>
+}
+
+/** Wake-ups one Agent may get: per rolling hour and per rolling day. */
+export const GITHUB_WAKES_PER_HOUR = 6
+export const GITHUB_WAKES_PER_DAY = 30

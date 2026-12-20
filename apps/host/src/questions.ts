@@ -2,9 +2,19 @@ import { randomUUID } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { AgentQuestion, QuestionReceipt, QuestionResult, TaskDetail } from '@latch-code/protocol'
+import {
+  TEAM_LIMITS,
+  type AgentQuestion,
+  type DispatchReview,
+  type DispatchSelection,
+  type QuestionReceipt,
+  type QuestionResult,
+  type TaskDetail,
+} from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
+import type { DeviceCaller } from './routes/registry.ts'
+import { dispatchProfileSchema } from './custom-agents.ts'
 
 const key = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/u)
 const id = z.string().min(1).max(256)
@@ -17,7 +27,31 @@ const questionSchema = z.strictObject({
   options: z.array(optionSchema).max(20),
 })
 const inputSchema = z.strictObject({ prompt: z.string().trim().min(1).max(2000), questions: z.array(questionSchema).min(1).max(10) })
+const selection = z.strictObject({
+  tasks: z.array(
+    z.strictObject({
+      id: key,
+      worktree: z.boolean(),
+      returnScope: z.enum(['summary', 'summary-and-evidence', 'none']),
+      roles: z
+        .array(
+          z.strictObject({
+            id: key,
+            profile: dispatchProfileSchema,
+            goal: z.string().trim().min(1).max(TEAM_LIMITS.promptChars).optional(),
+          }),
+        )
+        .min(1)
+        .max(TEAM_LIMITS.members + 1),
+    }),
+  ),
+  excluded: z.array(key).optional(),
+  consulted: z.array(key).optional(),
+  allowAdditions: z.literal(true).optional(),
+  remember: z.boolean().optional(),
+})
 export const questionSubmissionSchema = z.strictObject({
+  dispatch: selection.optional(),
   requestId: z.string().uuid(),
   answers: z
     .array(z.strictObject({ questionId: key, optionIds: z.array(key).max(20), other: z.string().trim().min(1).max(2000).optional() }))
@@ -41,7 +75,17 @@ const recordSchema = z.strictObject({
 // Each record is read on its own: one that cannot be read is skipped, never a reason the Host cannot start.
 const fileSchema = z.strictObject({ version: z.literal(1), items: z.array(z.unknown()).max(100_000) })
 type Record = z.infer<typeof recordSchema>
+interface Accepted {
+  caller: DeviceCaller
+  requestId: string
+  selection: DispatchSelection | undefined
+}
+interface Review {
+  plan: DispatchReview
+  validate(choice: DispatchSelection, caller: DeviceCaller): void
+}
 interface Flight {
+  review?: Review & { accepted?: Accepted }
   signal: AbortSignal
   resolve(value: { text: string }): void
   reject(error: Error): void
@@ -60,7 +104,7 @@ export interface QuestionsOptions {
   log?: (text: string) => void
 }
 
-/** A durable answer is acknowledged only after the runtime commits the corresponding tool result. */
+/** Tool answers wait for a committed result. A dispatch review records the decision before handing off to the launcher. */
 export class Questions {
   private active: Record[]
   private serial: Promise<void> = Promise.resolve()
@@ -124,10 +168,48 @@ export class Questions {
         toolCallId: item.toolCallId,
         state: item.state as AgentQuestion['state'],
         ...structuredClone(item.input!),
+        ...(this.flights.get(item.id)?.review ? { dispatch: this.flights.get(item.id)!.review!.plan } : {}),
       }))
   }
 
+  /** Where one question stands, also after it left `view`; undefined once its session was forgotten. */
+  stateOf(questionId: string): Record['state'] | undefined {
+    return this.items.get(questionId)?.state
+  }
+
   async ask(args: unknown, context: { sessionId: string; callId: string; signal: AbortSignal }): Promise<{ text: string }> {
+    return this.publish(args, context)
+  }
+
+  /** Only this Host path can issue a dispatch review. The model never sees the submitted configuration as a prompt. */
+  async reviewDispatch(sessionId: string, signal: AbortSignal, review: Review) {
+    const flight: Review & { accepted?: Accepted } = { ...review }
+    await this.publish(
+      {
+        prompt: review.plan.consultations?.length ? '确认本次分工' : '确认派发代码任务',
+        questions: [
+          {
+            id: 'dispatch',
+            label: '确认派发',
+            options: [
+              { id: 'confirm', label: '确认派发' },
+              { id: 'cancel', label: '取消派发' },
+            ],
+          },
+        ],
+      },
+      { sessionId, signal, callId: `dispatch-${randomUUID()}` },
+      flight,
+    )
+    if (!flight.accepted) throw new AppError(409, 'question-closed', '本次派发已结束')
+    return flight.accepted
+  }
+
+  private async publish(
+    args: unknown,
+    context: { sessionId: string; callId: string; signal: AbortSignal },
+    review?: Review,
+  ): Promise<{ text: string }> {
     const input = inputSchema.parse(args)
     // What the record keeps must read back: a call ID it could not store would make the file unreadable.
     if (!id.safeParse(context.callId).success || !id.safeParse(context.sessionId).success)
@@ -150,7 +232,13 @@ export class Questions {
       reject(new AppError(409, 'question-closed', '本次提问已结束'))
       void this.withdraw(questionId).catch(() => undefined)
     }
-    const flight: Flight = { signal: context.signal, resolve, reject, cleanup: () => context.signal.removeEventListener('abort', abort) }
+    const flight: Flight = {
+      ...(review ? { review } : {}),
+      signal: context.signal,
+      resolve,
+      reject,
+      cleanup: () => context.signal.removeEventListener('abort', abort),
+    }
     this.flights.set(questionId, flight)
     context.signal.addEventListener('abort', abort, { once: true })
     try {
@@ -183,9 +271,10 @@ export class Questions {
     audit: () => Promise<void>,
     /** Called once, just before the answer goes to the agent: never for a refusal or for a retry of an answer it has. */
     delivering?: () => void,
+    respondent?: DeviceCaller,
   ): Promise<QuestionReceipt> {
     const input = questionSubmissionSchema.parse(raw)
-    const hash = sha256Hex(canonicalJson(input.answers))
+    const hash = sha256Hex(canonicalJson(input.dispatch ? [input.answers, input.dispatch] : input.answers))
     const prepared = await this.lock(async (): Promise<{ wait: Promise<QuestionReceipt> }> => {
       await authorize()
       const item = this.items.get(questionId)
@@ -236,9 +325,32 @@ export class Questions {
           }
         }),
       }
+      const choice = input.dispatch as DispatchSelection | undefined
+      if (producer.review) {
+        if (!respondent || respondent.device.id !== deviceId) throw new AppError(403, 'question-invalid', '未能确认回答设备')
+        const answer = input.answers[0]!
+        if (answer.other || answer.optionIds.length !== 1 || (answer.optionIds[0] === 'confirm') !== Boolean(choice))
+          throw new AppError(400, 'question-invalid', '请在派发卡片中核对执行配置')
+        if (choice) producer.review.validate(choice, respondent)
+      } else if (choice) throw new AppError(400, 'question-invalid', '这个问题不接受派发配置')
       await audit()
       await authorize()
       if (producer.signal.aborted) throw new AppError(409, 'question-closed', '本次提问已结束')
+      // Here the receipt acknowledges the Host's decision, not the later launch. A restart never replays a launch.
+      if (producer.review) {
+        if (choice) producer.review.validate(choice, respondent!)
+        const accepted: Record = { ...item, state: 'answered', input: undefined, deviceId, requestId: input.requestId, hash }
+        const next = new Map(this.items)
+        next.set(questionId, accepted)
+        await this.commit(next)
+        producer.cleanup()
+        this.flights.delete(questionId)
+        delivering?.()
+        producer.review.accepted = { caller: respondent!, requestId: input.requestId, selection: choice }
+        producer.resolve({ text: '' })
+        this.options.changed(sessionId)
+        return { wait: Promise.resolve(this.receipt(accepted)) }
+      }
       const result = JSON.stringify(value)
       const next = new Map(this.items)
       next.set(questionId, { ...item, state: 'answering', deviceId, requestId: input.requestId, hash, result })

@@ -38,6 +38,8 @@ export interface FakeGhPr {
   author?: { login: string }
   body?: string
   labels?: Array<{ name: string }>
+  /** A review is asked of the account `gh` is logged in as (the `review-requested:@me` search finds it). */
+  reviewRequested?: boolean
 }
 
 /** An issue as `gh issue view --json` reads it. */
@@ -78,6 +80,10 @@ export interface FakeGhState {
   issues?: FakeGhIssue[]
   /** `pr view` waits this long before it answers. */
   readDelayMs?: number
+  /** The default branch's newest commit and its check runs, as `gh api repos/…/commits/HEAD/check-runs` reads them. */
+  headChecks?: { sha: string; runs: Array<{ name: string; conclusion: string | null }> }
+  /** The list calls of `gh api` (review requests, labelled issues, check runs) fail with this on standard error. */
+  apiFails?: string
 }
 
 export interface FakeGh {

@@ -14,11 +14,17 @@ public struct PhoneSubagentRow: Equatable, Sendable, Identifiable {
     public let error: String?
     public let ticker: String?
     public let stepCount: Int
+    /** Raw Host status (`running`, `waiting`, `done`, `failed`, `cancelled`, `unknown`). */
+    public let rawStatus: String?
     /** Nothing said, nothing shown. */
     public let status: String?
     public let waiting: Bool
     public let stopping: Bool
     public let canStop: Bool
+    public let truncated: Bool
+    public let durationMs: UInt64?
+    public let startedAt: Date?
+    public let tokens: UInt64?
     public let steps: [NativeJSON]
 }
 
@@ -43,6 +49,32 @@ public enum PhoneSubagents {
         return line.count > max ? String(line.prefix(max)) + "…" : line
     }
 
+    /** Avoids duplicating "子 Agent 子 Agent" when an unnamed child uses the default title outside a group. */
+    public static func displayTitle(_ title: String, inGroup: Bool) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "子 Agent" }
+        if inGroup || trimmed == "子 Agent" || trimmed.hasPrefix("子 Agent ") { return trimmed }
+        return "子 Agent " + trimmed
+    }
+
+    /** Formats subagent duration concisely with tabular digits (`42s`, `1m 18s`). */
+    public static func formatDuration(seconds: TimeInterval) -> String? {
+        guard seconds.isFinite, seconds >= 1 else { return nil }
+        let whole = Int(seconds.rounded(.down))
+        if whole < 60 { return "\(whole)s" }
+        let mins = whole / 60, secs = whole % 60
+        if mins < 60 { return secs == 0 ? "\(mins)m" : "\(mins)m \(secs)s" }
+        let hours = mins / 60, remMins = mins % 60
+        return remMins == 0 ? "\(hours)h" : "\(hours)h \(remMins)m"
+    }
+
+    public static func formatTokens(_ count: UInt64) -> String? {
+        guard count > 0 else { return nil }
+        if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000) }
+        if count >= 1_000 { return String(format: "%.1fk", Double(count) / 1_000) }
+        return "\(count)"
+    }
+
     public static func ticker(_ agent: NativeJSON, approval: NativeJSON? = nil) -> String? {
         if let approval, case .object = approval {
             let heading = PhoneConversation.toolHeading(approval["tool"], toolName: approval["toolName"].string)
@@ -62,8 +94,13 @@ public enum PhoneSubagents {
         let said = agent["result"].string ?? agent["team"]["result"].string ?? agent["error"].string ?? agent["team"]["failure"].string
             ?? steps.last(where: { $0["role"].string != "tool" && $0["role"].string != "user" && $0["subagent"] == .null && !($0["text"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?["text"].string
         if let summary = firstLine(said) { return summary }
-        if ["running", "waiting"].contains(agent["status"].string ?? ""), agent["observability"].string == "envelope" {
-            return "后台运行中"
+        // While running between tool calls, show the latest completed tool step instead of going blank.
+        if ["running", "waiting"].contains(agent["status"].string ?? "") {
+            if let recentTool = steps.last(where: { $0["role"].string == "tool" && $0["subagent"] == .null }) {
+                let label = PhoneConversation.toolLabel(recentTool)
+                if let text = firstLine([label.verb, label.object].compactMap { $0 }.joined(separator: " ")) { return text }
+            }
+            if agent["observability"].string == "envelope" { return "后台运行中" }
         }
         return nil
     }
@@ -85,6 +122,23 @@ public enum PhoneSubagents {
         let reportedTools = Int(agent["stats"]["toolCount"].integer ?? 0)
         let rawRole = agent["role"].string?.trimmingCharacters(in: .whitespacesAndNewlines)
         let role = (rawRole?.isEmpty == false && rawRole != title) ? rawRole : nil
+        let startedAt = PhoneTime.parse(agent["stats"]["startedAt"])
+            ?? PhoneTime.parse(message["startedAt"])
+            ?? PhoneTime.parse(message["createdAt"])
+        let completedAt = PhoneTime.parse(agent["stats"]["completedAt"])
+            ?? PhoneTime.parse(message["completedAt"])
+        let durationMs: UInt64? = agent["stats"]["durationMs"].integer ?? {
+            guard let start = startedAt, let end = completedAt, end >= start else { return nil }
+            return UInt64((end.timeIntervalSince(start) * 1000).rounded())
+        }()
+        let usage = agent["stats"]["usage"]
+        let tokens: UInt64? = {
+            if let direct = agent["stats"]["totalTokens"].integer ?? agent["stats"]["tokens"].integer, direct > 0 { return direct }
+            let input = usage["inputTokens"].integer ?? 0
+            let output = usage["outputTokens"].integer ?? 0
+            let sum = input + output
+            return sum > 0 ? sum : nil
+        }()
         return PhoneSubagentRow(
             id: id,
             title: title,
@@ -98,10 +152,15 @@ public enum PhoneSubagents {
             error: (agent["error"].string ?? agent["team"]["failure"].string)?.trimmingCharacters(in: .whitespacesAndNewlines),
             ticker: ticker(agent, approval: hasApproval ? approval : nil),
             stepCount: max(reportedTools, observedTools),
+            rawStatus: rawStatus,
             status: stopping ? "正在停止…" : rawStatus.flatMap { words[$0] },
             waiting: !stopping && rawStatus == "waiting",
             stopping: stopping,
             canStop: canStop && stoppable && !stopping,
+            truncated: agent["truncated"].bool,
+            durationMs: durationMs,
+            startedAt: startedAt,
+            tokens: tokens,
             steps: steps
         )
     }
@@ -127,14 +186,41 @@ public enum PhoneSubagents {
         }
     }
 
-    public static func groupCounts(_ messages: [NativeJSON], approvals: [NativeJSON] = []) -> [(status: String, words: String, count: Int)] {
+    public struct Delegation: Identifiable, Sendable {
+        public let id: String
+        public let userMessageId: String?
+        public fileprivate(set) var members: [NativeJSON] = []
+    }
+
+    /** Reuse the reader's joined pages and turn boundaries, including steered prompts. */
+    public static func delegations(_ turns: [PhoneTurn]) -> [Delegation] {
+        var groups: [Delegation] = []
+        var indices: [String: Int] = [:]
+        var seen = Set<String>()
+        for turn in turns {
+            for message in turn.replies {
+                guard case .object = message["subagent"], let row = message["id"].string, seen.insert(row).inserted else { continue }
+                let team = message["subagent"]["team"]
+                let user = turn.user?["id"].string
+                let id = team["id"].string ?? user ?? "lead"
+                if indices[id] == nil {
+                    indices[id] = groups.count
+                    groups.append(Delegation(id: id, userMessageId: team["userMessageId"].string ?? user))
+                }
+                if let index = indices[id] { groups[index].members.append(message) }
+            }
+        }
+        return groups.reversed()
+    }
+
+    public static func groupCounts(_ messages: [NativeJSON], approvals: [NativeJSON] = [], connected: Bool = true) -> [(status: String, words: String, count: Int)] {
+        let waiting = Set(approvals.compactMap { $0["subagentId"].string })
         var counts: [String: Int] = [:]
         for message in messages {
-            let id = message["id"].string
-            let hasApproval = id != nil && approvals.contains { $0["subagentId"].string == id }
-            if let status = hasApproval ? "waiting" : message["subagent"]["status"].string, words[status] != nil {
-                counts[status, default: 0] += 1
-            }
+            let hasApproval = message["id"].string.map(waiting.contains) == true
+            let reported = hasApproval ? "waiting" : message["subagent"]["status"].string ?? "unknown"
+            let stale = !connected && (reported == "running" || reported == "waiting")
+            counts[stale || words[reported] == nil ? "unknown" : reported, default: 0] += 1
         }
         return groupOrder.compactMap { status in
             guard let count = counts[status], let label = words[status] else { return nil }
@@ -265,7 +351,7 @@ public struct PhoneTurnActions: Equatable, Sendable {
 
 /** Queue writes are bound to the order and running turn shown by the Host. */
 public enum PhoneQueueControl {
-    case reorder, steer
+    case reorder, steer, edit, remove, send
 
     public init?(_ write: NativePendingWrite) {
         guard let method = NativeHTTPMethod(rawValue: write.method), let action = Self.action(method, write.path) else { return nil }
@@ -275,14 +361,19 @@ public enum PhoneQueueControl {
         let id = "[A-Za-z0-9_-]{1,160}"
         let queue = "/link/api/tasks/" + id + "/queue"
         if method == .put, LinkBytes.matches(path, queue) { return .reorder }
-        if method == .post, LinkBytes.matches(path, queue + "/" + id + "/steer") { return .steer }
+        let item = queue + "/" + id
+        if method == .patch, LinkBytes.matches(path, item) { return .edit }
+        if method == .delete, LinkBytes.matches(path, item) { return .remove }
+        if method == .post, LinkBytes.matches(path, item + "/send") { return .send }
+        if method == .post, LinkBytes.matches(path, item + "/steer") { return .steer }
         return nil
     }
 
     public static func reorder(session: String, revision: UInt64, base: [String], order: [String]) throws -> NativePendingWrite {
         let path = "/link/api/tasks/\(session)/queue"
-        guard action(.put, path) == .reorder, revision <= LinkBytes.maximumInteger, (1...5).contains(base.count), base.count == order.count, Set(base).count == base.count,
-              Set(base) == Set(order), base.allSatisfy({ LinkBytes.matches($0, "[A-Za-z0-9_-]{1,160}") }) else { throw NativeFailure.invalidRecord }
+        let ids = Set(base)
+        guard action(.put, path) == .reorder, revision <= LinkBytes.maximumInteger, !base.isEmpty, base.count == order.count, ids.count == base.count,
+              ids == Set(order), base.allSatisfy({ LinkBytes.matches($0, "[A-Za-z0-9_-]{1,160}") }) else { throw NativeFailure.invalidRecord }
         return try NativePendingWrite(method: .put, path: path, fields: [
             "baseRevision": .number(Double(revision)), "baseOrder": .array(base.map(NativeJSON.string)), "order": .array(order.map(NativeJSON.string)),
         ])
@@ -291,10 +382,113 @@ public enum PhoneQueueControl {
     public static func steer(session: String, item: String, run: String, contentRevision: UInt64) throws -> NativePendingWrite {
         let path = "/link/api/tasks/\(session)/queue/\(item)/steer"
         guard action(.post, path) == .steer, contentRevision <= LinkBytes.maximumInteger, LinkBytes.matches(run, "[A-Za-z0-9_-]{1,128}") else { throw NativeFailure.invalidRecord }
-        return try NativePendingWrite(method: .post, path: path, fields: ["runId": .string(run), "contentRevision": .number(Double(contentRevision))])
+        return try NativePendingWrite(method: .post, path: path, fields: [
+            "runId": .string(run), "contentRevision": .number(Double(contentRevision)),
+        ])
     }
 
-    func confirmed(by answer: NativeJSON) -> Bool { answer[self == .steer ? "steered" : "ordered"] == .bool(true) }
+    /** Resolves the active run ID from the freshest summary or detail payload, including `live.runId`. */
+    public static func activeRunId(detail: NativeJSON, summary: NativeJSON) -> String? {
+        for source in [summary, detail["summary"]] {
+            if let run = source["runId"].string, !run.isEmpty { return run }
+            if let live = source["live"]["runId"].string, !live.isEmpty { return live }
+        }
+        return nil
+    }
+
+    var pendingWords: String {
+        switch self {
+        case .reorder: "队列顺序待确认"
+        case .steer: "追加结果待确认"
+        case .edit: "排队消息的修改结果待确认"
+        case .remove: "排队消息的移除结果待确认"
+        case .send: "排队消息的发送结果待确认"
+        }
+    }
+
+    func confirmed(by answer: NativeJSON) -> Bool {
+        let key = switch self {
+        case .reorder: "ordered"
+        case .steer: "steered"
+        case .edit: "edited"
+        case .remove: "removed"
+        case .send: "accepted"
+        }
+        return answer[key] == .bool(true)
+    }
+}
+
+/** A tap follows the item across edits, never across turns or between steering and starting a turn. */
+public enum PhoneQueueDelivery: Sendable, Equatable {
+    case steer(String), send, retry
+
+    public init?(item: NativeJSON, detail: NativeJSON, summary: NativeJSON, control: Bool, stopping: Bool) {
+        guard !stopping, let id = item["id"].string, let state = item["state"].string,
+              state == "waiting" || state == "parked" else { return nil }
+        if PhoneSessionMenu.active(summary) || PhoneSessionMenu.active(detail["summary"]) {
+            guard item["delivery"] == .null, control, detail["steer"].bool, item["canSteer"].bool,
+                  (item["attachmentCount"].integer ?? 0) == 0 || detail["steerAttachments"].bool,
+                  let run = PhoneFollowUp.attachmentSteerRun(summary: summary, detail: detail) else { return nil }
+            self = .steer(run)
+        } else {
+            guard state == "parked", detail["queue"].array.first?["id"].string == id,
+                  detail["approvals"].array.isEmpty else { return nil }
+            switch item["delivery"] {
+            case .null: self = .send
+            case .string("uncertain"): self = .retry
+            default: return nil
+            }
+        }
+    }
+
+    public func request(session: String, row: PhoneQueueEdit) throws -> NativePendingWrite {
+        switch self {
+        case .steer(let run):
+            try PhoneQueueControl.steer(session: session, item: row.id, run: run, contentRevision: row.contentRevision)
+        case .send, .retry: try row.send()
+        }
+    }
+}
+
+/** A native transcript window may carry only a preview. Never put that preview into an editable field. */
+public struct PhoneQueueEdit: Identifiable, Sendable {
+    public let id: String
+    public let path: String
+    public let contentRevision: UInt64
+    public let attachmentCount: UInt64
+    public let initialText: String?
+
+    public init?(session: String, item: NativeJSON) {
+        guard let id = item["id"].string, LinkBytes.matches(id, "[A-Za-z0-9_-]{1,160}"),
+              LinkBytes.matches(session, "[A-Za-z0-9_-]{1,160}"),
+              item["contentRevision"] == .null || item["contentRevision"].integer != nil else { return nil }
+        self.id = id
+        path = "/link/api/tasks/\(session)/queue/\(id)"
+        contentRevision = item["contentRevision"].integer ?? 0
+        attachmentCount = item["attachmentCount"].integer ?? 0
+        initialText = item["textClipped"].bool ? nil : item["text"].string
+    }
+
+    public func matches(_ item: NativeJSON) -> Bool {
+        item["id"].string == id && (item["contentRevision"] == .null ? 0 : item["contentRevision"].integer) == contentRevision
+    }
+
+    public func fullText(_ content: NativeJSON) throws -> String {
+        guard content["contentRevision"].integer == contentRevision else { throw NativeFailure.changedElsewhere }
+        guard !content["textClipped"].bool, let text = content["text"].string else { throw NativeFailure.invalidRecord }
+        return text
+    }
+
+    public func send() throws -> NativePendingWrite {
+        try NativePendingWrite(method: .post, path: path + "/send", fields: [
+            "contentRevision": .number(Double(contentRevision)),
+        ])
+    }
+
+    public func save(_ text: String) throws -> NativePendingWrite {
+        // Leaving out attachmentIds keeps the Host's originals, including uploads owned by another device.
+        try NativePendingWrite(method: .patch, path: path, fields: ["text": .string(text), "contentRevision": .number(Double(contentRevision))])
+    }
 }
 
 public enum PhoneFollowUpDefault: String, Sendable {
@@ -305,6 +499,37 @@ public enum PhoneFollowUpDefault: String, Sendable {
 /** The keyboard and primary button use the preference when both actions can carry this draft. */
 public enum PhoneFollowUp: Equatable, Sendable {
     case send, steer, queue, none
+
+    /** A new list can arrive before the body that advertises attachment support for that turn. */
+    public static func attachmentSteerRun(summary: NativeJSON, detail: NativeJSON) -> String? {
+        let body = detail["summary"]
+        guard PhoneSessionMenu.active(summary), PhoneSessionMenu.active(body) else { return nil }
+        let listed = PhoneQueueControl.activeRunId(detail: .null, summary: summary)
+        let shown = PhoneQueueControl.activeRunId(detail: .null, summary: body)
+        if let listed, let shown, listed != shown { return nil }
+        return listed ?? shown
+    }
+
+    /** A queued upload can outlive a turn. A steer belongs only to the turn shown at the tap. */
+    public func attachmentIssue(steerRun: String?, summary: NativeJSON, detail: NativeJSON, stopping: Bool, queueAttachments: Bool) -> String? {
+        switch self {
+        case .queue:
+            return queueAttachments ? nil : "附件暂时不能排队。草稿已保留，请等本轮结束后发送。"
+        case .steer:
+            guard let steerRun, !stopping, Self.attachmentSteerRun(summary: summary, detail: detail) == steerRun else {
+                return "原来的轮次已结束或变化。草稿已保留，请核对后重新发送。"
+            }
+            guard detail["steer"].bool, detail["steerAttachments"].bool else {
+                return queueAttachments ? "本轮不再接收附件。请确认后排到下一轮。" : "本轮不再接收附件。请等本轮结束后发送。"
+            }
+            return nil
+        case .send:
+            return PhoneSessionMenu.active(summary) ? "已开始新一轮。草稿已保留，请确认发送方式。" : nil
+        case .none:
+            return "草稿已保留，请等本轮结束后发送。"
+        }
+    }
+
     public static func of(detail: NativeJSON, status: String?, queues: Bool, attached: Bool = false, nextTurnOnly: Bool = false) -> PhoneFollowUp {
         choices(detail: detail, status: status, queues: queues, attached: attached, nextTurnOnly: nextTurnOnly).primary
     }
@@ -945,7 +1170,7 @@ extension PhoneSessions {
     /** 已归档, newest first. */
     public static func archived(_ tasks: [NativeJSON], query: String = "") -> [NativeJSON] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return tasks.filter { $0["archived"].bool && (needle.isEmpty || ($0["title"].string ?? "").lowercased().contains(needle)) }
+        return tasks.filter { $0["archived"].bool && !PhoneSpaces.isHiddenAuxiliary($0) && (needle.isEmpty || ($0["title"].string ?? "").lowercased().contains(needle)) }
             .sorted { (PhoneTime.parse($0["updatedAt"]) ?? .distantPast) > (PhoneTime.parse($1["updatedAt"]) ?? .distantPast) }
     }
     /** The list in 已归档's place: one shelf without a heading. */
@@ -959,5 +1184,106 @@ extension PhoneSessions {
             }
         }
         return [PhoneShelf(id: "archived", label: "", tasks: found, order: teams.map(PhoneTeamOrder.init), projects: projects)]
+    }
+}
+
+/**
+ * Specific, honest reasons a file or image reference could not be previewed on iOS, replacing the old catch-all
+ * "unsupported format" banner that fired even for missing, oversized, or outside-workspace images.
+ */
+public enum PhonePreviewFailure: Error, Equatable, Sendable {
+    public static let imageByteLimit: UInt64 = 20 * 1_048_576
+    public static func supportsRaster(_ mime: String) -> Bool {
+        ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(mime.lowercased())
+    }
+    case missing
+    case outside
+    case protectedPath
+    case folder
+    case notFile
+    case unreadable
+    case notReferenced
+    case invalidPath
+    case secret
+    case tooLarge(isImage: Bool)
+    case imageDimensions
+    case imageDecode
+    case changed
+    case unsupported
+
+    public static func fromResolveStatus(_ status: String?) -> Self {
+        switch status {
+        case "missing": .missing
+        case "outside": .outside
+        case "protected": .protectedPath
+        case "folder": .folder
+        case "not-file": .notFile
+        case "unreadable": .unreadable
+        case "not-referenced": .notReferenced
+        case "invalid": .invalidPath
+        default: .unsupported
+        }
+    }
+
+    /** Returns `nil` when `meta` is eligible for mobile preview, or the specific refusal reason. */
+    public static func checkMetadata(
+        _ meta: NativeJSON,
+        maxTextBytes: UInt64 = 524_288,
+        maxFileBytes: UInt64 = 8_388_608,
+        maxImageBytes: UInt64 = imageByteLimit
+    ) -> Self? {
+        if meta["secret"].bool { return .secret }
+        let kind = meta["kind"].string ?? ""
+        let mime = (meta["mime"].string ?? "").lowercased()
+        let name = (meta["name"].string ?? "").lowercased()
+        let refused = meta["refused"]["preview"].string
+        if refused == "file-too-large" { return .tooLarge(isImage: kind == "image") }
+        if refused == "file-image-dimensions" { return .imageDimensions }
+        if refused == "file-secret" { return .secret }
+        guard meta["handle"].string != nil, meta["etag"].string != nil, !kind.isEmpty, !name.isEmpty,
+              let size = meta["size"].integer else { return .unsupported }
+        let isText = ["text", "code", "markdown", "csv", "html"].contains(kind) || mime == "text/html"
+        let isPdf = kind == "pdf" || mime == "application/pdf" || name.hasSuffix(".pdf")
+        let isRaster = kind == "image" && supportsRaster(mime)
+        if !meta["actions"]["preview"].bool {
+            if let limit = meta["limit"].integer, size > limit { return .tooLarge(isImage: kind == "image") }
+            return .unsupported
+        }
+        if isRaster {
+            if size == 0 { return .imageDecode }
+            if size > maxImageBytes { return .tooLarge(isImage: true) }
+            return nil
+        }
+        if isText {
+            if size > maxTextBytes { return .tooLarge(isImage: false) }
+            return nil
+        }
+        if isPdf {
+            if size > maxFileBytes { return .tooLarge(isImage: false) }
+            return nil
+        }
+        return .unsupported
+    }
+
+    public var retryable: Bool { self == .changed }
+
+    public var userMessage: String {
+        switch self {
+        case .missing: "Mac 上找不到这个文件，可能已被移动或删除。"
+        case .outside: "文件不在当前会话的文件夹内，无法直接预览。"
+        case .protectedPath: "这是受保护的路径，不能在手机预览。"
+        case .folder: "这是一个文件夹，请从右上角文件列表打开。"
+        case .notFile: "这不是可预览的普通文件。"
+        case .unreadable: "Mac 暂时没有读取这个文件的权限。"
+        case .notReferenced: "当前设备权限只能查看对话里提及的文件。"
+        case .invalidPath: "文件路径无效，无法预览。"
+        case .secret: "文件可能包含敏感内容，请在 Mac 上查看。"
+        case .tooLarge(true): "图片体积或像素超过手机预览上限，请在 Mac 上查看。"
+        case .tooLarge(false): "文件超过手机预览上限，请在 Mac 上查看。"
+        case .imageDimensions: "无法识别这张图片的尺寸，请在 Mac 上查看。"
+        case .imageDecode: "图片无法解码，请在 Mac 上查看。"
+        case .changed: "文件内容已变化，请重新打开。"
+        case .unsupported: "暂不支持在手机预览此格式。"
+        }
     }
 }

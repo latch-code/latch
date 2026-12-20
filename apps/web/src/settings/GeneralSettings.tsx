@@ -13,6 +13,7 @@ import { backdropLevel, setPreference, usePreferences, type FollowUpDefault, typ
 import { SettingsFold, SettingsGroup, SettingsRow } from './common.tsx'
 import { SETTINGS_COPY } from './settings.copy.ts'
 import { NotificationSettings } from './NotificationSettings.tsx'
+import { PushChannelsSection } from './PushChannelsSection.tsx'
 import { chooseEditor, useEditors } from '../components/OpenInEditor.tsx'
 import { PromptTemplatesSettings } from './PromptTemplatesSettings.tsx'
 import { CustomizationSettings } from './CustomizationSettings.tsx'
@@ -308,6 +309,7 @@ export function GeneralSettings({ snapshot, admin, onChanged }: { snapshot: AppS
         )}
       </SettingsGroup>
       <NotificationSettings deviceId={snapshot.device.id} />
+      <PushChannelsSection enabled={admin && deviceAccess(snapshot, currentShell()).local} />
       <ThisMac hostName={snapshot.hostName} local={deviceAccess(snapshot, currentShell()).local} />
       {admin && snapshot.catalog?.features?.promptTemplates && <PromptTemplatesSettings snapshot={snapshot} onChanged={onChanged} />}
     </>

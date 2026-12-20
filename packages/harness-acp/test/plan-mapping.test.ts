@@ -1,7 +1,39 @@
 import { describe, expect, it } from 'vitest'
 import { planEntries, toolPlanEntries } from '../src/mapping.ts'
+import { cursorProfile } from '../src/profiles/cursor.ts'
 
 describe('checklist plan mapping', () => {
+  it('keeps the full Cursor checklist through partial updates, replacements and cancellations', () => {
+    const notify = cursorProfile.extensions!.notifications!['cursor/update_todos']!
+    const todos = Array.from({ length: 300 }, (_, index) => ({ id: String(index), content: String(index), status: 'pending' }))
+    const key = 'cursor-long-plan'
+    const entries = todos.map(({ content, status }) => ({ content, status }))
+    expect(notify({ todos }, key)?.entries).toEqual(entries)
+    entries[0]!.status = 'completed'
+    entries[299]!.status = 'in_progress'
+    const updates = [
+      { id: '0', status: 'completed' },
+      { id: '299', status: 'in_progress' },
+      { id: '123', status: 'cancelled' },
+    ]
+    expect(notify({ todos: updates, merge: true }, key)?.entries).toEqual(entries.filter(entry => entry.content !== '123'))
+    expect(notify({ todos: [{ content: 'a' }, { content: 'b' }] }, key)?.entries).toEqual([
+      { content: 'a', status: 'pending' },
+      { content: 'b', status: 'pending' },
+    ])
+  })
+
+  it('reads the Cursor SDK updateTodos tool and its camel-case active status', () => {
+    const todos = [
+      { content: 'Read', status: 'completed' },
+      { content: 'Run checks', status: 'inProgress' },
+    ]
+    expect(toolPlanEntries('updateTodos', { todos })).toEqual([
+      { content: 'Read', status: 'completed' },
+      { content: 'Run checks', status: 'in_progress' },
+    ])
+  })
+
   it('normalizes step statuses, priorities and notes in planEntries', () => {
     expect(
       planEntries([

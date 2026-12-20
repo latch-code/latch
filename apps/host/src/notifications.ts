@@ -1,6 +1,7 @@
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
 import {
   boardSettleOf,
+  cleanNotificationExcerpt,
   cleanNotificationTitle,
   notificationCategoryOf,
   waitKindOf,
@@ -20,6 +21,8 @@ import {
   type WorkPostRemote,
   type WorkProposalSummary,
 } from '@latch-code/protocol'
+
+export const readyNotificationId = (sessionId: string, settle: string) => 'rdy:' + sessionId + ':' + settle
 
 const MAX_RETAINED_ITEMS = 64
 const MAX_ACTIVE_ITEMS = 256
@@ -69,6 +72,10 @@ export interface HostNotificationInput {
   prNotices: readonly PrFollowNoticeInput[]
   /** Delegations to a work computer's Agent; absent where the Host has none to say. */
   remoteWork?: readonly RemoteWorkNoticeInput[]
+  /** Latest assistant reply excerpts keyed by session ID for runs settling in this pass. */
+  replyExcerpts?: ReadonlyMap<string, string>
+  /** True when a viewer already marked this settlement opened (`POST /tasks/:id/attend`), clearing abnormal-interrupt notices too. */
+  isAttendedOpened?: (sessionId: string, settle: string) => boolean
   isPrivateSession: (task: TaskSummary) => boolean
   settledApproval: (approvalId: string) => boolean
   nowIso: () => string
@@ -94,6 +101,18 @@ function sanitizedTitle(raw: string | undefined, limit = 80): string | undefined
   if (!raw) return undefined
   const cleaned = cleanNotificationTitle(redactKnownSecrets(raw), limit)
   return cleaned || undefined
+}
+
+function sanitizedExcerpt(raw: string | undefined, limit = 120): string | undefined {
+  if (!raw) return undefined
+  const cleaned = cleanNotificationExcerpt(redactKnownSecrets(raw), limit)
+  return cleaned || undefined
+}
+
+/** The `excerpt` field of a notification, absent when nothing readable is left; redacts and trims once. */
+function excerptOf(raw: string | undefined): { excerpt?: string } {
+  const excerpt = sanitizedExcerpt(raw)
+  return excerpt ? { excerpt } : {}
 }
 
 function approvalScope(approval: Pick<Approval, 'advisory' | 'risk'>): DeviceScope {
@@ -130,6 +149,75 @@ export class HostNotificationHub {
     return this.seeded
   }
 
+  /**
+   * Lists session IDs whose newly settled run may emit a ready or problem notification on the upcoming `reconcile`
+   * pass, so callers only load message details for those newly finished sessions. A turn that settles with a prompt
+   * queued behind it or while its team is still running gets no ready notification, so its reply is not asked for.
+   */
+  pendingExcerptSessions(
+    tasks: readonly TaskSummary[],
+    hasQueuedNext: (sessionId: string) => boolean = () => false,
+    teams: readonly Pick<TeamSummary, 'leadSessionId' | 'state'>[] = [],
+  ): string[] {
+    if (!this.seeded && this.startedInInstance.size === 0) return []
+    const teamOpenLeads = new Set(
+      teams.filter(team => team.state === 'running' || team.state === 'returning').map(team => team.leadSessionId),
+    )
+    const candidates: string[] = []
+    for (const task of tasks) {
+      if (
+        task.archived
+        || task.personal !== undefined
+        || task.teamOf !== undefined
+        || task.reviewOf !== undefined
+        || task.roomOf !== undefined
+        || isLive(task)
+      )
+        continue
+      const settle = boardSettleOf(task)
+      if (!settle) continue
+      const previous = this.tasks.get(task.id)
+      const hadPendingStart = this.startedInInstance.has(task.id)
+      const createdMs = Date.parse(task.createdAt ?? '')
+      const startedSinceSeed =
+        previous?.wasLive === true
+        || (previous !== undefined && task.runId !== undefined && task.runId !== previous.runId)
+        || (hadPendingStart && (previous === undefined || settle !== previous.settle))
+        || (previous === undefined
+          && Number.isFinite(createdMs)
+          && createdMs >= this.seededAtMs
+          && (task.runOutcome !== undefined || task.runId !== undefined))
+      if (!startedSinceSeed) continue
+      const unknownCount = task.runEnd?.unknownResultCount ?? task.runEnd?.unknownResults?.length ?? 0
+      if (unknownCount > 0 && task.board?.reason === 'unknown') {
+        if (previous?.problemKey !== `unk:${settle}` && !this.byEventId.has(`unk:${task.id}:${settle}`)) candidates.push(task.id)
+        continue
+      }
+      const isFailed = task.status === 'failed' || (task.status === 'idle' && task.runOutcome === 'failed')
+      const isAbnormalInterrupted =
+        !isFailed
+        && (task.status === 'interrupted' || (task.status === 'idle' && task.runOutcome === 'interrupted'))
+        && task.runEnd?.reason !== undefined
+        && ABNORMAL_END_REASONS.has(task.runEnd.reason)
+      if (isFailed || isAbnormalInterrupted) {
+        if (previous?.problemKey !== `err:${settle}` && !this.byEventId.has(`err:${task.id}:${settle}`)) candidates.push(task.id)
+        continue
+      }
+      if (
+        task.status === 'idle'
+        && (task.runOutcome === undefined || task.runOutcome === 'completed')
+        && previous?.completedSettle !== settle
+        && task.teamOf === undefined
+        && !this.byEventId.has(readyNotificationId(task.id, settle))
+        && !hasQueuedNext(task.id)
+        && !teamOpenLeads.has(task.id)
+      ) {
+        candidates.push(task.id)
+      }
+    }
+    return candidates
+  }
+
   /** Records that a session began a run in this Host instance, even before the first lazy reconciliation pass. */
   noteRunStarted(sessionId: string, runId?: string): void {
     this.startedInInstance.add(sessionId)
@@ -163,7 +251,8 @@ export class HostNotificationHub {
     const contextOf = (task: TaskSummary | undefined, automationId?: string): { projectName?: string; agentName?: string } => {
       const workspaceId = task?.workspaceId
       const projectName = workspaceId && workspaceId !== 'default' ? sanitizedTitle(workspaceNames.get(workspaceId), 60) : undefined
-      const ownerId = task?.agent?.customAgentId ?? (automationId ? automationsById.get(automationId)?.customAgentId : undefined)
+      const ownerId =
+        task?.agent?.customAgentId ?? task?.roomOf?.agentId ?? (automationId ? automationsById.get(automationId)?.customAgentId : undefined)
       const agentName = sanitizedTitle(
         ownerId ? agentNames.get(ownerId) : task?.harnessId ? harnessNames.get(task.harnessId) : undefined,
         60,
@@ -175,7 +264,8 @@ export class HostNotificationHub {
     }
 
     const silenced = (task: TaskSummary | undefined, automationId: string | undefined, category: NotificationCategory): boolean => {
-      const ownerId = task?.agent?.customAgentId ?? (automationId ? automationsById.get(automationId)?.customAgentId : undefined)
+      const ownerId =
+        task?.agent?.customAgentId ?? task?.roomOf?.agentId ?? (automationId ? automationsById.get(automationId)?.customAgentId : undefined)
       const pref = ownerId ? agentPrefs.get(ownerId) : undefined
       if (!pref) return false
       if (category === 'decision') return pref.waiting === false
@@ -217,7 +307,7 @@ export class HostNotificationHub {
     for (const approval of input.approvals) {
       if (input.settledApproval(approval.id)) continue
       const task = tasksById.get(approval.sessionId)
-      if (!task || task.archived || !isLive(task) || task.live?.activity === 'cancelling') continue
+      if (!task || task.archived || task.reviewOf !== undefined || !isLive(task) || task.live?.activity === 'cancelling') continue
       const eventId = `apr:${approval.id}`
       const kind: NotificationKind = approval.plan || approval.tool?.plan ? 'plan-approval' : 'approval'
       if (silenced(task, task.automationId, 'decision')) continue
@@ -239,7 +329,7 @@ export class HostNotificationHub {
 
     // 2. Pending Agent questions.
     for (const task of input.tasks) {
-      if (task.archived || !isLive(task) || task.live?.activity === 'cancelling') continue
+      if (task.archived || task.reviewOf !== undefined || !isLive(task) || task.live?.activity === 'cancelling') continue
       const pendingQuestions = input.questions(task.id).filter(question => question.state === 'pending')
       for (const question of pendingQuestions) {
         const eventId = `qst:${question.id}`
@@ -263,7 +353,7 @@ export class HostNotificationHub {
 
     // 3. Stuck on unrecognized request.
     for (const task of input.tasks) {
-      if (task.archived) continue
+      if (task.archived || task.reviewOf !== undefined || task.roomOf !== undefined) continue
       const questionsCount = input.questions(task.id).filter(q => q.state === 'pending').length
       const hasApproval = input.approvals.some(a => a.sessionId === task.id && !input.settledApproval(a.id))
       if (waitKindOf(task, { questions: questionsCount, approval: hasApproval }) === 'unrecognized') {
@@ -286,11 +376,15 @@ export class HostNotificationHub {
     }
 
     // 4. Team blockers, held members (when a predecessor failed), and team-ready rounds.
+    const teamOpenLeads = new Set<string>()
     const teamReturnedLeads = new Set<string>()
     for (const team of input.teams) {
       const lead = tasksById.get(team.leadSessionId)
       const isPrivate = input.isTeamPrivate(team.id) || (lead ? input.isPrivateSession(lead) : false)
       const round = team.round ?? 1
+      if (team.state === 'running' || team.state === 'returning') {
+        teamOpenLeads.add(team.leadSessionId)
+      }
       if (team.state === 'running') {
         for (const note of team.notes ?? []) {
           if (note.round !== round || note.kind !== 'blocker') continue
@@ -315,9 +409,9 @@ export class HostNotificationHub {
         teamReturnedLeads.add(team.leadSessionId)
         if (team.state === 'kept' && team.kept !== 'stopped') {
           const roundKey = `${team.id}:${round}:kept`
+          const eventId = `rdy:team:${team.id}:${round}`
           if (!this.teamSettledRounds.has(roundKey)) {
             this.teamSettledRounds.add(roundKey)
-            const eventId = `rdy:team:${team.id}:${round}`
             if (!lead || !silenced(lead, undefined, 'ready')) {
               this.append({
                 eventId,
@@ -328,6 +422,7 @@ export class HostNotificationHub {
                 sessionId: team.leadSessionId,
                 teamId: team.id,
                 ...(sanitizedTitle(lead?.title ?? team.goal) ? { sessionTitle: sanitizedTitle(lead?.title ?? team.goal)! } : {}),
+                ...excerptOf(input.replyExcerpts?.get(team.leadSessionId)),
                 ...contextOf(lead),
                 private: isPrivate,
                 requiredScope: 'view',
@@ -335,6 +430,8 @@ export class HostNotificationHub {
               stillActive.add(eventId)
               changed = true
             }
+          } else if (this.byEventId.get(eventId)?.active && (!lead || (!lead.archived && !isLive(lead)))) {
+            stillActive.add(eventId)
           }
         }
       }
@@ -432,7 +529,13 @@ export class HostNotificationHub {
 
     // 8. Session run settlements: Session Ready (`completed` / `team-ready` / `schedule-result`) and Problems (`unknown-outcome` / `failed`).
     for (const task of input.tasks) {
+      if (task.reviewOf !== undefined || task.roomOf !== undefined) {
+        this.startedInInstance.delete(task.id)
+        this.tasks.delete(task.id)
+        continue
+      }
       const previous = this.tasks.get(task.id)
+      const hadPendingStart = this.startedInInstance.delete(task.id)
       const settle = boardSettleOf(task)
       const currentlyLive = isLive(task)
 
@@ -448,18 +551,48 @@ export class HostNotificationHub {
         continue
       }
 
-      if (task.archived) {
+      if (task.archived || task.personal !== undefined) {
         this.tasks.delete(task.id)
         continue
       }
 
-      // Keep existing unread ready/problem items active while the session stays settled at the same run.
-      const readyEventId = settle ? `rdy:${task.id}:${settle}` : undefined
-      if (readyEventId && this.byEventId.get(readyEventId)?.active) {
-        stillActive.add(readyEventId)
+      // Team worker sub-sessions surface live decisions in steps 1-3 above; settled member outcomes roll up to the team lead.
+      if (task.teamOf !== undefined) {
+        this.tasks.set(task.id, {
+          status: task.status,
+          ...(task.runId ? { runId: task.runId } : {}),
+          ...(settle ? { settle } : {}),
+          wasLive: false,
+          ...(previous?.completedSettle ? { completedSettle: previous.completedSettle } : {}),
+          ...(previous?.problemKey ? { problemKey: previous.problemKey } : {}),
+        })
+        continue
       }
+
+      const hasPendingContinuation = input.hasQueuedNext(task.id) || teamOpenLeads.has(task.id)
+      const createdMs = Date.parse(task.createdAt ?? '')
+      const startedSinceSeed =
+        previous?.wasLive === true
+        || (previous !== undefined && task.runId !== undefined && task.runId !== previous.runId)
+        || (hadPendingStart && (previous === undefined || (settle !== undefined && settle !== previous.settle)))
+        || (previous === undefined
+          && Number.isFinite(createdMs)
+          && createdMs >= this.seededAtMs
+          && (task.runOutcome !== undefined || task.runId !== undefined))
+
+      // Keep existing unread ready/problem items active while the session stays settled at the same run with no continuation waiting.
+      // For runId-less sessions (e.g. chat mode), a title rename moves `updatedAt` without starting a run, so keep `previous.completedSettle`.
+      const activeReadySettle = !startedSinceSeed && previous?.completedSettle ? previous.completedSettle : settle
+      const readyEventId = settle ? readyNotificationId(task.id, settle) : undefined
+      const trackedReadyEventId = activeReadySettle ? readyNotificationId(task.id, activeReadySettle) : undefined
+      const readyAutomation = task.automationId ? automationsById.get(task.automationId) : undefined
+      const readyAllowed = (readyAutomation === undefined || readyAutomation.notify === true) && !silenced(task, task.automationId, 'ready')
+      if (!hasPendingContinuation && readyAllowed && trackedReadyEventId && this.byEventId.get(trackedReadyEventId)?.active) {
+        stillActive.add(trackedReadyEventId)
+      }
+      const problemAllowed = !silenced(task, task.automationId, 'problem')
       const unknownEventId = settle ? `unk:${task.id}:${settle}` : undefined
-      if (unknownEventId && task.board?.group === 'attention' && task.board.reason === 'unknown') {
+      if (unknownEventId && problemAllowed && task.board?.group === 'attention' && task.board.reason === 'unknown') {
         stillActive.add(unknownEventId)
       }
       const failedEventId = settle ? `err:${task.id}:${settle}` : undefined
@@ -469,20 +602,15 @@ export class HostNotificationHub {
         !isFailed
         && (task.status === 'interrupted' || (task.status === 'idle' && task.runOutcome === 'interrupted'))
         && abnormalEndReason !== undefined
+      const attendedOpened = settle !== undefined && input.isAttendedOpened?.(task.id, settle) === true
       if (
         failedEventId
-        && ((isFailed && (task.board === undefined || task.board.group === 'attention'))
-          || (isAbnormalInterrupted && this.byEventId.get(failedEventId)?.active))
+        && problemAllowed
+        && ((isFailed && !attendedOpened && (task.board === undefined || task.board.group === 'attention'))
+          || (isAbnormalInterrupted && !attendedOpened && this.byEventId.get(failedEventId)?.active))
       ) {
         stillActive.add(failedEventId)
       }
-
-      const createdMs = Date.parse(task.createdAt ?? '')
-      const startedSinceSeed =
-        previous?.wasLive === true
-        || (previous !== undefined && task.runId !== undefined && task.runId !== previous.runId)
-        || (previous !== undefined && this.startedInInstance.has(task.id) && settle !== undefined && settle !== previous.settle)
-        || (previous === undefined && (this.startedInInstance.has(task.id) || (Number.isFinite(createdMs) && createdMs >= this.seededAtMs)))
 
       const nextObserved: ObservedTask = {
         status: task.status,
@@ -508,9 +636,9 @@ export class HostNotificationHub {
                 active: true,
                 sessionId: task.id,
                 ...(task.itemId ? { itemId: task.itemId } : {}),
-                ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
                 ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+                ...excerptOf(input.replyExcerpts?.get(task.id)),
                 ...contextOf(task, task.automationId),
                 ...(task.runEnd?.reason ? { endReason: task.runEnd.reason } : {}),
                 unknownCount,
@@ -526,7 +654,7 @@ export class HostNotificationHub {
           if (previous?.problemKey !== problemKey && failedEventId && !this.byEventId.has(failedEventId)) {
             nextObserved.problemKey = problemKey
             if (!silenced(task, task.automationId, 'problem')) {
-              const active = isFailed ? task.board === undefined || task.board.group === 'attention' : true
+              const active = !attendedOpened && (isFailed ? task.board === undefined || task.board.group === 'attention' : true)
               this.append({
                 eventId: failedEventId,
                 category: 'problem',
@@ -535,9 +663,9 @@ export class HostNotificationHub {
                 active,
                 sessionId: task.id,
                 ...(task.itemId ? { itemId: task.itemId } : {}),
-                ...(task.teamOf ? { teamId: task.teamOf.teamId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
                 ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+                ...excerptOf(input.replyExcerpts?.get(task.id)),
                 ...contextOf(task, task.automationId),
                 ...(task.runEnd?.reason ? { endReason: task.runEnd.reason } : {}),
                 private: input.isPrivateSession(task),
@@ -554,9 +682,9 @@ export class HostNotificationHub {
           && readyEventId
           && !this.byEventId.has(readyEventId)
         ) {
-          // Suppress intermediate turns when a queued prompt is about to dispatch automatically, and suppress
-          // individual team-member completions in favor of the lead session's summary turn.
-          if (!input.hasQueuedNext(task.id) && task.teamOf === undefined) {
+          // Suppress intermediate turns when a queued prompt is about to dispatch automatically or the session's team
+          // is still running/returning, and suppress individual team-member or review-child completions.
+          if (!hasPendingContinuation && task.teamOf === undefined && task.reviewOf === undefined && task.roomOf === undefined) {
             nextObserved.completedSettle = settle
             const automation = task.automationId ? automationsById.get(task.automationId) : undefined
             const allowAutomation = automation === undefined || automation.notify === true
@@ -577,6 +705,7 @@ export class HostNotificationHub {
                 ...(task.itemId ? { itemId: task.itemId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
                 ...(title ? { sessionTitle: title } : {}),
+                ...excerptOf(input.replyExcerpts?.get(task.id)),
                 ...contextOf(task, task.automationId),
                 private: input.isPrivateSession(task),
                 requiredScope: 'view',
@@ -620,7 +749,7 @@ export class HostNotificationHub {
   }
 
   /** Projects the notification feed for one caller, hiding private items from narrower data scopes and windowless native reads. */
-  viewFor(options: { dataScope: DataScope; nativeWithoutWindow?: boolean }): HostNotificationsView {
+  viewFor(options: { dataScope: DataScope; nativeWithoutWindow?: boolean; attentionOnly?: boolean }): HostNotificationsView {
     const privateItem = (item: StoredNotification): boolean =>
       item.private || (item.sessionId !== undefined && this.isPrivateNow(item.sessionId))
     const canSee = (item: StoredNotification): boolean => {
@@ -639,10 +768,11 @@ export class HostNotificationHub {
       if (activeIds.length >= MAX_ACTIVE_ITEMS) break
     }
 
+    const stripBody = options.nativeWithoutWindow === true || options.attentionOnly === true
     const items = this.history
       .filter(canSee)
       .slice(-MAX_RETAINED_ITEMS)
-      .map(item => toPublicItem(item, options.nativeWithoutWindow === true, privateItem(item)))
+      .map(item => toPublicItem(item, options.nativeWithoutWindow === true, privateItem(item), stripBody))
     return {
       sequence: this.seq,
       activeIds,
@@ -691,6 +821,7 @@ export class HostNotificationHub {
     this.seeded = true
     this.seededAtMs = seededAtMs
     for (const task of input.tasks) {
+      if (task.reviewOf !== undefined || task.roomOf !== undefined) continue
       if (this.startedInInstance.has(task.id)) {
         this.tasks.set(task.id, {
           status: 'running',
@@ -715,10 +846,12 @@ export class HostNotificationHub {
       }
     }
     for (const approval of input.approvals) {
+      if (tasksById.get(approval.sessionId)?.reviewOf !== undefined) continue
       if (this.startedInInstance.has(approval.sessionId)) continue
       if (!input.settledApproval(approval.id)) this.baselineApprovals.add(`apr:${approval.id}`)
     }
     for (const task of input.tasks) {
+      if (task.reviewOf !== undefined) continue
       if (this.startedInInstance.has(task.id)) continue
       for (const question of input.questions(task.id)) {
         if (question.state === 'pending') this.baselineQuestions.add(`qst:${question.id}`)
@@ -769,7 +902,7 @@ export class HostNotificationHub {
   }
 }
 
-function toPublicItem(item: StoredNotification, nativeWithoutWindow = false, isPrivate = false): HostNotificationItem {
+function toPublicItem(item: StoredNotification, nativeWithoutWindow = false, isPrivate = false, stripBody = false): HostNotificationItem {
   return {
     seq: item.seq,
     eventId: item.eventId,
@@ -786,6 +919,7 @@ function toPublicItem(item: StoredNotification, nativeWithoutWindow = false, isP
     ...(item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
     ...(!nativeWithoutWindow && item.projectName ? { projectName: item.projectName } : {}),
     ...(!nativeWithoutWindow && item.agentName ? { agentName: item.agentName } : {}),
+    ...(!nativeWithoutWindow && !stripBody && item.excerpt ? { excerpt: item.excerpt } : {}),
     // Always explicit: a client treats a missing marker (an older Host) as private.
     private: isPrivate,
     ...(item.endReason ? { endReason: item.endReason } : {}),

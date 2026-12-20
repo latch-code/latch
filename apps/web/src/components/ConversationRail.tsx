@@ -20,24 +20,34 @@ interface Marker {
   excerpt: string
 }
 
-function excerptFor(message: Message): string {
+const excerptCache = new WeakMap<Message, { locale: string; excerpt: string }>()
+
+function excerptFor(message: Message, locale: string): string {
+  const cached = excerptCache.get(message)
+  if (cached?.locale === locale) return cached.excerpt
   const text = splitChangeNote(message.text.slice(ownTextStart(message))).text.trim()
-  if (!text) return message.attachments?.length ? COPY.attachments : COPY.userMessage
-  const prefix = text
-    .slice(0, PREVIEW_LIMIT)
-    .replace(/[\uD800-\uDBFF]$/u, '')
-    .trimEnd()
-  return escapeHiddenCharacters(prefix) + (prefix.length < text.length ? '…' : '')
+  let excerpt: string
+  if (!text) {
+    excerpt = message.attachments?.length ? COPY.attachments : COPY.userMessage
+  } else {
+    const prefix = text
+      .slice(0, PREVIEW_LIMIT)
+      .replace(/[\uD800-\uDBFF]$/u, '')
+      .trimEnd()
+    excerpt = escapeHiddenCharacters(prefix) + (prefix.length < text.length ? '…' : '')
+  }
+  excerptCache.set(message, { locale, excerpt })
+  return excerpt
 }
 
-function projectMarkers(turns: readonly Turn[]) {
+function projectMarkers(turns: readonly Turn[], locale: string) {
   const markers: Marker[] = []
   const byMessage = new Map<string, number>()
   for (const turn of turns) {
     const target = turn.user ?? turn.replies.find(message => message.role === 'assistant' && message.text.trim())
     if (!target) continue
     const index = markers.length
-    markers.push({ id: target.id, excerpt: excerptFor(target) })
+    markers.push({ id: target.id, excerpt: excerptFor(target, locale) })
     byMessage.set(target.id, index)
     for (const reply of turn.replies) byMessage.set(reply.id, index)
   }
@@ -82,7 +92,7 @@ export const ConversationRail = memo(function ConversationRail({
   onReveal: (messageId: string) => void
 }) {
   const locale = useLocale()
-  const { markers, byMessage, markerOrder } = useMemo(() => projectMarkers(turns), [turns, locale])
+  const { markers, byMessage, markerOrder } = useMemo(() => projectMarkers(turns, locale), [turns, locale])
   const visible = earlierTurns + markers.length >= MIN_TURNS
   const readCurrentIndex = useCallback(() => {
     const anchor = getReadingMessageId()

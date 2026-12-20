@@ -1,0 +1,683 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Bell, Pencil, Plus, Send, Smartphone, Trash2, Webhook } from 'lucide-react'
+import type { PushChannelEvents, PushChannelKind, PushChannelView, PushStatusResponse } from '@latch-code/protocol'
+import { Button, Dialog, IconButton, InlineNotice, SegmentedControl, StatusWord, Switch, SwitchRow, TextField } from '@latch-code/ui'
+import { api, inlineError } from '../core/api.ts'
+import { currentLocale, defineCopy, useLocale } from '../core/i18n.ts'
+import { IconTile, SettingsGroup, SettingsRow } from './common.tsx'
+
+const COPY = defineCopy(
+  {
+    sectionTitle: '低功耗推送',
+    sectionMeta: '本机生效',
+    sectionCaption:
+      '手机锁屏或离开 App 超过 30 秒后，中继通道会自动休眠省电；完成、异常与审批提醒通过下方低功耗推送即时送达，无需保持后台长连接。',
+    apnsTitle: 'Apple 原生锁屏推送 (APNs)',
+    apnsReadyDirect: (count: number) => (count > 0 ? `已就绪 · 已登记 ${count} 台设备` : '已就绪 · 等待手机在 App 内开启'),
+    apnsReadyBridge: (count: number) =>
+      count > 0 ? `已就绪（中继推送桥）· 已登记 ${count} 台设备` : '已就绪（中继推送桥）· 等待手机在 App 内开启',
+    apnsNotConfigured: '未配置 Apple 推送证书；可直接使用下方 Bark / ntfy / Webhook 零门槛接收手机提醒。',
+    apnsUnusable: 'Apple 推送配置存在异常，请查看这台 Mac 的 host.log。',
+    statusReady: '已就绪',
+    statusOff: '未配置',
+    statusWarn: '配置异常',
+    lastDelivered: (time: string) => `最近送达：${time}`,
+    lastFailed: (reason: string) => `最近失败：${reason}`,
+    noChannels: '尚未添加通用低功耗推送通道',
+    noChannelsHint: '推荐 Bark（iOS 免费极速直推）或 ntfy，配置后即使没有 Apple 开发者账号也能及时收到任务完成、失败与审批提醒。',
+    addChannel: '添加推送通道',
+    editChannel: '编辑推送通道',
+    test: '测试',
+    testing: '发送中…',
+    testSent: '测试推送已发出',
+    testFailed: (reason: string) => `发送失败：${reason}`,
+    edit: '编辑',
+    remove: '删除',
+    enable: '启用推送通道',
+    kind: '通道类型',
+    kindLabels: { bark: 'Bark', ntfy: 'ntfy', webhook: 'Webhook' } as Record<PushChannelKind, string>,
+    name: '名称',
+    namePlaceholder: '例如：我的 iPhone',
+    barkServer: 'Bark 服务地址',
+    barkServerPlaceholder: 'https://api.day.app',
+    barkKey: 'Device Key',
+    barkKeyPlaceholder: '从 Bark App 复制设备 Key',
+    barkKeyKeepPlaceholder: '留空则保留已保存的 Key',
+    barkGroup: '通知分组（可选）',
+    barkSound: '提示音（可选）',
+    ntfyServer: 'ntfy 服务地址',
+    ntfyServerPlaceholder: 'https://ntfy.sh',
+    ntfyTopic: 'Topic 主题名',
+    ntfyTopicPlaceholder: '建议使用不易猜到的随机主题名',
+    ntfyToken: '访问令牌（可选）',
+    ntfyTokenPlaceholder: '私有服务填写 Bearer Token',
+    ntfyTokenKeepPlaceholder: '留空则保留已保存的令牌',
+    webhookUrl: 'Webhook URL',
+    webhookUrlPlaceholder: 'https://example.com/latch-hook',
+    webhookToken: 'Bearer Token（可选）',
+    webhookTokenPlaceholder: '以 Authorization: Bearer 发送',
+    webhookTokenKeepPlaceholder: '留空则保留已保存的令牌',
+    eventsHeading: '触发提醒的事件',
+    eventApproval: '待审批与方案确认',
+    eventQuestion: 'Agent 提问与阻塞',
+    eventCompleted: '会话完成与汇总',
+    eventFailed: '执行异常与失败',
+    eventTags: {
+      approval: '审批',
+      question: '提问',
+      completed: '完成',
+      failed: '异常',
+    } as Record<keyof PushChannelEvents, string>,
+    includeTitle: '推送中包含非私有会话标题',
+    includeTitleDetail: '关闭时仅发送类型与项目名；私有会话永远不会包含会话标题。',
+    allowPrivate: '允许局域网 / Tailscale 内网地址',
+    allowPrivateDetail: '仅在自建内网 Bark / ntfy / Webhook 时开启；云主机元数据地址始终禁止。',
+    cancel: '取消',
+    save: '保存',
+    saving: '保存中…',
+    loadFailed: '无法读取低功耗推送状态。',
+  },
+  {
+    sectionTitle: 'Low-power push',
+    sectionMeta: 'This Mac',
+    sectionCaption:
+      'When your phone leaves the app for over 30 s, the relay tunnel sleeps to save battery and completion, failure, and approval alerts arrive via low-power push.',
+    apnsTitle: 'Apple native lock-screen push (APNs)',
+    apnsReadyDirect: (count: number) => (count > 0 ? `Ready · ${count} subscribed device(s)` : 'Ready · turn on in the iOS app'),
+    apnsReadyBridge: (count: number) =>
+      count > 0 ? `Ready (relay bridge) · ${count} subscribed device(s)` : 'Ready (relay bridge) · turn on in the iOS app',
+    apnsNotConfigured: 'Apple push is not configured. Use Bark, ntfy, or a custom webhook below without an Apple Developer account.',
+    apnsUnusable: 'Apple push configuration is unusable. Check host.log on this Mac.',
+    statusReady: 'Ready',
+    statusOff: 'Not configured',
+    statusWarn: 'Unusable',
+    lastDelivered: (time: string) => `Last delivered: ${time}`,
+    lastFailed: (reason: string) => `Last error: ${reason}`,
+    noChannels: 'No universal low-power push channels yet',
+    noChannelsHint: 'Add Bark (iOS) or ntfy to receive completion, failure, and approval alerts without an Apple Developer account.',
+    addChannel: 'Add push channel',
+    editChannel: 'Edit push channel',
+    test: 'Test',
+    testing: 'Sending…',
+    testSent: 'Test push sent',
+    testFailed: (reason: string) => `Failed: ${reason}`,
+    edit: 'Edit',
+    remove: 'Delete',
+    enable: 'Enable push channel',
+    kind: 'Channel type',
+    kindLabels: { bark: 'Bark', ntfy: 'ntfy', webhook: 'Webhook' } as Record<PushChannelKind, string>,
+    name: 'Name',
+    namePlaceholder: 'e.g. My iPhone',
+    barkServer: 'Bark server URL',
+    barkServerPlaceholder: 'https://api.day.app',
+    barkKey: 'Device Key',
+    barkKeyPlaceholder: 'Paste your Bark device key',
+    barkKeyKeepPlaceholder: 'Leave blank to keep saved key',
+    barkGroup: 'Notification group (optional)',
+    barkSound: 'Sound (optional)',
+    ntfyServer: 'ntfy server URL',
+    ntfyServerPlaceholder: 'https://ntfy.sh',
+    ntfyTopic: 'Topic',
+    ntfyTopicPlaceholder: 'Use a hard-to-guess topic name',
+    ntfyToken: 'Auth token (optional)',
+    ntfyTokenPlaceholder: 'Bearer token for private servers',
+    ntfyTokenKeepPlaceholder: 'Leave blank to keep saved token',
+    webhookUrl: 'Webhook URL',
+    webhookUrlPlaceholder: 'https://example.com/latch-hook',
+    webhookToken: 'Bearer token (optional)',
+    webhookTokenPlaceholder: 'Sent as Authorization: Bearer',
+    webhookTokenKeepPlaceholder: 'Leave blank to keep saved token',
+    eventsHeading: 'Events to push',
+    eventApproval: 'Approvals & plan reviews',
+    eventQuestion: 'Agent questions & blockers',
+    eventCompleted: 'Session completions & summaries',
+    eventFailed: 'Failures & unexpected stops',
+    eventTags: {
+      approval: 'Approval',
+      question: 'Question',
+      completed: 'Done',
+      failed: 'Error',
+    } as Record<keyof PushChannelEvents, string>,
+    includeTitle: 'Include non-private session titles',
+    includeTitleDetail: 'When off, only event type and project name are sent. Private sessions never include titles.',
+    allowPrivate: 'Allow LAN / Tailscale private addresses',
+    allowPrivateDetail: 'Enable only for self-hosted private Bark/ntfy/Webhook servers. Cloud metadata IPs are always blocked.',
+    cancel: 'Cancel',
+    save: 'Save',
+    saving: 'Saving…',
+    loadFailed: 'Could not load mobile push status.',
+  },
+)
+
+const DEFAULT_EVENTS: PushChannelEvents = {
+  approval: true,
+  question: true,
+  completed: true,
+  failed: true,
+}
+
+type ChannelFormState = {
+  editingId: string | null
+  kind: PushChannelKind
+  name: string
+  serverUrl: string
+  deviceKey: string
+  group: string
+  sound: string
+  topic: string
+  token: string
+  url: string
+  includeTitle: boolean
+  allowPrivate: boolean
+  events: PushChannelEvents
+}
+
+function emptyForm(kind: PushChannelKind = 'bark'): ChannelFormState {
+  return {
+    editingId: null,
+    kind,
+    name: '',
+    serverUrl: kind === 'bark' ? 'https://api.day.app' : 'https://ntfy.sh',
+    deviceKey: '',
+    group: 'Latch',
+    sound: '',
+    topic: '',
+    token: '',
+    url: '',
+    includeTitle: false,
+    allowPrivate: false,
+    events: { ...DEFAULT_EVENTS },
+  }
+}
+
+function editFormFor(channel: PushChannelView): ChannelFormState {
+  return {
+    editingId: channel.id,
+    kind: channel.kind,
+    name: channel.name,
+    serverUrl: channel.serverUrl ?? (channel.kind === 'bark' ? 'https://api.day.app' : 'https://ntfy.sh'),
+    deviceKey: '',
+    group: channel.group ?? '',
+    sound: channel.sound ?? '',
+    topic: channel.topic ?? '',
+    token: '',
+    url: channel.kind === 'webhook' ? channel.endpointSummary : '',
+    includeTitle: channel.includeTitle,
+    allowPrivate: channel.allowPrivate,
+    events: { ...channel.events },
+  }
+}
+
+function formatTime(value: string | number): string {
+  const ms = typeof value === 'number' ? value : Date.parse(value)
+  return Number.isFinite(ms) ? new Date(ms).toLocaleString(currentLocale()) : String(value)
+}
+
+function channelIcon(kind: PushChannelKind) {
+  if (kind === 'webhook') return Webhook
+  return kind === 'bark' ? Smartphone : Bell
+}
+
+/**
+ * Local Mac admin controls for zero-barrier low-power mobile push channels (Bark / ntfy / Custom Webhook)
+ * and live APNs health visibility.
+ */
+export function PushChannelsSection({ enabled }: { enabled: boolean }) {
+  useLocale()
+  const [status, setStatus] = useState<PushStatusResponse | null>(null)
+  const [error, setError] = useState('')
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [testState, setTestState] = useState<Record<string, { busy: boolean; ok?: boolean; message?: string }>>({})
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [form, setForm] = useState<ChannelFormState>(() => emptyForm('bark'))
+  const [saving, setSaving] = useState(false)
+  const [formError, setFormError] = useState('')
+
+  const load = useCallback(async () => {
+    if (!enabled) return
+    try {
+      const next = await api<PushStatusResponse>('native/push/status')
+      setStatus(next)
+      setError('')
+    } catch (cause) {
+      setError(inlineError(cause) || COPY.loadFailed)
+    }
+  }, [enabled])
+
+  useEffect(() => {
+    if (!enabled) return undefined
+    void load()
+    const onVisible = () => {
+      if (!document.hidden) void load()
+    }
+    window.addEventListener('focus', onVisible)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.removeEventListener('focus', onVisible)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [enabled, load])
+
+  if (!enabled) return null
+
+  const apns = status?.health.apns
+  const channels = status?.channels ?? []
+
+  const openCreate = () => {
+    setForm(emptyForm('bark'))
+    setFormError('')
+    setDialogOpen(true)
+  }
+
+  const openEdit = (channel: PushChannelView) => {
+    setForm(editFormFor(channel))
+    setFormError('')
+    setDialogOpen(true)
+  }
+
+  const toggleChannel = async (channel: PushChannelView, nextEnabled: boolean) => {
+    setBusyId(channel.id)
+    setError('')
+    try {
+      await api(`native/push-channels/${channel.id}`, { method: 'PUT', body: { enabled: nextEnabled } })
+      await load()
+    } catch (cause) {
+      setError(inlineError(cause))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const deleteChannel = async (channel: PushChannelView) => {
+    setBusyId(channel.id)
+    setError('')
+    try {
+      await api(`native/push-channels/${channel.id}`, { method: 'DELETE' })
+      await load()
+    } catch (cause) {
+      setError(inlineError(cause))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const testChannel = async (channel: PushChannelView) => {
+    setTestState(current => ({ ...current, [channel.id]: { busy: true } }))
+    try {
+      const result = await api<{ ok: boolean; error?: string }>('native/push/test', {
+        method: 'POST',
+        body: { target: 'channel', channelId: channel.id },
+      })
+      setTestState(current => ({
+        ...current,
+        [channel.id]: {
+          busy: false,
+          ok: result.ok,
+          message: result.ok ? COPY.testSent : COPY.testFailed(result.error ?? 'error'),
+        },
+      }))
+      await load()
+    } catch (cause) {
+      setTestState(current => ({
+        ...current,
+        [channel.id]: { busy: false, ok: false, message: COPY.testFailed(inlineError(cause)) },
+      }))
+    }
+  }
+
+  const submitForm = async () => {
+    setSaving(true)
+    setFormError('')
+    try {
+      const base = {
+        name: form.name.trim(),
+        events: form.events,
+        includeTitle: form.includeTitle,
+        allowPrivate: form.allowPrivate,
+      }
+      if (form.editingId) {
+        const patch: Record<string, unknown> = { ...base }
+        if (form.kind === 'bark') {
+          patch.serverUrl = form.serverUrl.trim()
+          if (form.deviceKey.trim()) patch.deviceKey = form.deviceKey.trim()
+          patch.group = form.group.trim() || null
+          patch.sound = form.sound.trim() || null
+        } else if (form.kind === 'ntfy') {
+          patch.serverUrl = form.serverUrl.trim()
+          patch.topic = form.topic.trim()
+          if (form.token.trim()) patch.token = form.token.trim()
+        } else {
+          if (form.url.trim()) patch.url = form.url.trim()
+          if (form.token.trim()) patch.token = form.token.trim()
+        }
+        await api(`native/push-channels/${form.editingId}`, { method: 'PUT', body: patch })
+      } else {
+        const payload =
+          form.kind === 'bark'
+            ? {
+                kind: 'bark',
+                ...base,
+                serverUrl: form.serverUrl.trim() || 'https://api.day.app',
+                deviceKey: form.deviceKey.trim(),
+                ...(form.group.trim() ? { group: form.group.trim() } : {}),
+                ...(form.sound.trim() ? { sound: form.sound.trim() } : {}),
+              }
+            : form.kind === 'ntfy'
+              ? {
+                  kind: 'ntfy',
+                  ...base,
+                  serverUrl: form.serverUrl.trim() || 'https://ntfy.sh',
+                  topic: form.topic.trim(),
+                  ...(form.token.trim() ? { token: form.token.trim() } : {}),
+                }
+              : {
+                  kind: 'webhook',
+                  ...base,
+                  url: form.url.trim(),
+                  ...(form.token.trim() ? { token: form.token.trim() } : {}),
+                }
+        await api('native/push-channels', { method: 'POST', body: payload })
+      }
+      setDialogOpen(false)
+      await load()
+    } catch (cause) {
+      setFormError(inlineError(cause))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const apnsDescription = () => {
+    if (!apns) return COPY.apnsNotConfigured
+    if (apns.state === 'unusable') return COPY.apnsUnusable
+    if (apns.state === 'not-configured') return COPY.apnsNotConfigured
+    const base = apns.mode === 'relay-bridge' ? COPY.apnsReadyBridge(apns.subscribedDevices) : COPY.apnsReadyDirect(apns.subscribedDevices)
+    if (apns.lastError) return `${base} · ${COPY.lastFailed(apns.lastError)}`
+    if (apns.lastSentAt) return `${base} · ${COPY.lastDelivered(formatTime(apns.lastSentAt))}`
+    return base
+  }
+
+  const canSubmit =
+    form.name.trim().length > 0
+    && (form.kind === 'bark'
+      ? form.serverUrl.trim().length > 0 && (form.editingId !== null || form.deviceKey.trim().length > 0)
+      : form.kind === 'ntfy'
+        ? form.serverUrl.trim().length > 0 && form.topic.trim().length > 0
+        : form.url.trim().length > 0)
+
+  return (
+    <>
+      <SettingsGroup
+        title={COPY.sectionTitle}
+        anchor="mobile-push"
+        meta={COPY.sectionMeta}
+        caption={COPY.sectionCaption}
+        captionIcon="info">
+        <SettingsRow
+          leading={<IconTile icon={Smartphone} />}
+          title={COPY.apnsTitle}
+          record
+          description={apnsDescription()}
+          trailing={
+            <StatusWord tone={apns?.state === 'ready' ? 'done' : apns?.state === 'unusable' ? 'warn' : 'neutral'}>
+              {apns?.state === 'ready' ? COPY.statusReady : apns?.state === 'unusable' ? COPY.statusWarn : COPY.statusOff}
+            </StatusWord>
+          }
+        />
+        {channels.length === 0 ? (
+          <SettingsRow
+            title={COPY.noChannels}
+            description={COPY.noChannelsHint}
+            trailing={
+              <Button size="sm" variant="primary" icon={Plus} onClick={openCreate}>
+                {COPY.addChannel}
+              </Button>
+            }
+          />
+        ) : (
+          <>
+            {channels.map(channel => {
+              const test = testState[channel.id]
+              const rowBusy = busyId === channel.id || test?.busy === true
+              const activeEvents = (Object.keys(COPY.eventTags) as Array<keyof PushChannelEvents>)
+                .filter(key => channel.events[key])
+                .map(key => COPY.eventTags[key])
+              const deliveryLine = channel.lastError
+                ? COPY.lastFailed(channel.lastError)
+                : channel.lastSentAt
+                  ? COPY.lastDelivered(formatTime(channel.lastSentAt))
+                  : undefined
+              return (
+                <div key={channel.id} className="push-channel-row" data-testid="push-channel-row">
+                  <SettingsRow
+                    leading={<IconTile icon={channelIcon(channel.kind)} />}
+                    title={`${channel.name} · ${COPY.kindLabels[channel.kind]}`}
+                    record
+                    description={
+                      <span className="push-channel-meta">
+                        <span>{channel.endpointSummary}</span>
+                        {activeEvents.length > 0 && <span className="push-channel-events">{activeEvents.join(' · ')}</span>}
+                        {deliveryLine && <span>{deliveryLine}</span>}
+                      </span>
+                    }
+                    trailing={
+                      <span className="push-channel-actions">
+                        <Button
+                          size="xs"
+                          icon={Send}
+                          loading={test?.busy === true}
+                          disabled={rowBusy}
+                          onClick={() => void testChannel(channel)}>
+                          {test?.busy ? COPY.testing : COPY.test}
+                        </Button>
+                        <IconButton size="xs" icon={Pencil} label={COPY.edit} disabled={rowBusy} onClick={() => openEdit(channel)} />
+                        <IconButton
+                          size="xs"
+                          icon={Trash2}
+                          label={COPY.remove}
+                          disabled={rowBusy}
+                          onClick={() => void deleteChannel(channel)}
+                        />
+                        <Switch
+                          label={COPY.enable}
+                          checked={channel.enabled}
+                          disabled={rowBusy}
+                          onCheckedChange={checked => void toggleChannel(channel, checked)}
+                        />
+                      </span>
+                    }
+                  />
+                  {test && !test.busy && test.message && (
+                    <div className="push-channel-feedback">
+                      <StatusWord tone={test.ok ? 'done' : 'warn'}>{test.message}</StatusWord>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+            <div className="notification-tools">
+              <Button size="sm" icon={Plus} onClick={openCreate}>
+                {COPY.addChannel}
+              </Button>
+            </div>
+          </>
+        )}
+      </SettingsGroup>
+      {error && <InlineNotice tone="error">{error}</InlineNotice>}
+      <Dialog
+        open={dialogOpen}
+        size="md"
+        title={form.editingId ? COPY.editChannel : COPY.addChannel}
+        onClose={() => {
+          if (!saving) setDialogOpen(false)
+        }}
+        footer={
+          <>
+            <Button disabled={saving} onClick={() => setDialogOpen(false)}>
+              {COPY.cancel}
+            </Button>
+            <Button variant="primary" loading={saving} disabled={!canSubmit || saving} onClick={() => void submitForm()}>
+              {saving ? COPY.saving : COPY.save}
+            </Button>
+          </>
+        }>
+        <div className="push-channel-form">
+          {!form.editingId && (
+            <SegmentedControl<PushChannelKind>
+              label={COPY.kind}
+              value={form.kind}
+              options={[
+                { value: 'bark', label: COPY.kindLabels.bark },
+                { value: 'ntfy', label: COPY.kindLabels.ntfy },
+                { value: 'webhook', label: COPY.kindLabels.webhook },
+              ]}
+              onValueChange={nextKind => {
+                setForm(current => ({
+                  ...emptyForm(nextKind),
+                  name: current.name,
+                  events: current.events,
+                  includeTitle: current.includeTitle,
+                  allowPrivate: current.allowPrivate,
+                }))
+                setFormError('')
+              }}
+            />
+          )}
+          <TextField
+            label={COPY.name}
+            placeholder={COPY.namePlaceholder}
+            value={form.name}
+            disabled={saving}
+            onChange={event => setForm(current => ({ ...current, name: event.currentTarget.value }))}
+          />
+          {form.kind === 'bark' && (
+            <>
+              <TextField
+                label={COPY.barkServer}
+                placeholder={COPY.barkServerPlaceholder}
+                value={form.serverUrl}
+                disabled={saving}
+                onChange={event => setForm(current => ({ ...current, serverUrl: event.currentTarget.value }))}
+              />
+              <TextField
+                label={COPY.barkKey}
+                type="password"
+                placeholder={form.editingId ? COPY.barkKeyKeepPlaceholder : COPY.barkKeyPlaceholder}
+                value={form.deviceKey}
+                disabled={saving}
+                onChange={event => setForm(current => ({ ...current, deviceKey: event.currentTarget.value }))}
+              />
+              <div className="push-channel-grid">
+                <TextField
+                  label={COPY.barkGroup}
+                  value={form.group}
+                  disabled={saving}
+                  onChange={event => setForm(current => ({ ...current, group: event.currentTarget.value }))}
+                />
+                <TextField
+                  label={COPY.barkSound}
+                  value={form.sound}
+                  disabled={saving}
+                  onChange={event => setForm(current => ({ ...current, sound: event.currentTarget.value }))}
+                />
+              </div>
+            </>
+          )}
+          {form.kind === 'ntfy' && (
+            <>
+              <TextField
+                label={COPY.ntfyServer}
+                placeholder={COPY.ntfyServerPlaceholder}
+                value={form.serverUrl}
+                disabled={saving}
+                onChange={event => setForm(current => ({ ...current, serverUrl: event.currentTarget.value }))}
+              />
+              <TextField
+                label={COPY.ntfyTopic}
+                placeholder={COPY.ntfyTopicPlaceholder}
+                value={form.topic}
+                disabled={saving}
+                onChange={event => setForm(current => ({ ...current, topic: event.currentTarget.value }))}
+              />
+              <TextField
+                label={COPY.ntfyToken}
+                type="password"
+                placeholder={form.editingId ? COPY.ntfyTokenKeepPlaceholder : COPY.ntfyTokenPlaceholder}
+                value={form.token}
+                disabled={saving}
+                onChange={event => setForm(current => ({ ...current, token: event.currentTarget.value }))}
+              />
+            </>
+          )}
+          {form.kind === 'webhook' && (
+            <>
+              <TextField
+                label={COPY.webhookUrl}
+                placeholder={COPY.webhookUrlPlaceholder}
+                value={form.url}
+                disabled={saving}
+                onChange={event => setForm(current => ({ ...current, url: event.currentTarget.value }))}
+              />
+              <TextField
+                label={COPY.webhookToken}
+                type="password"
+                placeholder={form.editingId ? COPY.webhookTokenKeepPlaceholder : COPY.webhookTokenPlaceholder}
+                value={form.token}
+                disabled={saving}
+                onChange={event => setForm(current => ({ ...current, token: event.currentTarget.value }))}
+              />
+            </>
+          )}
+          <div className="push-channel-switches">
+            <span className="push-channel-subheading">{COPY.eventsHeading}</span>
+            <SwitchRow
+              className="settings-row"
+              title={COPY.eventApproval}
+              checked={form.events.approval}
+              disabled={saving}
+              onCheckedChange={approval => setForm(current => ({ ...current, events: { ...current.events, approval } }))}
+            />
+            <SwitchRow
+              className="settings-row"
+              title={COPY.eventQuestion}
+              checked={form.events.question}
+              disabled={saving}
+              onCheckedChange={question => setForm(current => ({ ...current, events: { ...current.events, question } }))}
+            />
+            <SwitchRow
+              className="settings-row"
+              title={COPY.eventCompleted}
+              checked={form.events.completed}
+              disabled={saving}
+              onCheckedChange={completed => setForm(current => ({ ...current, events: { ...current.events, completed } }))}
+            />
+            <SwitchRow
+              className="settings-row"
+              title={COPY.eventFailed}
+              checked={form.events.failed}
+              disabled={saving}
+              onCheckedChange={failed => setForm(current => ({ ...current, events: { ...current.events, failed } }))}
+            />
+            <SwitchRow
+              className="settings-row"
+              title={COPY.includeTitle}
+              description={COPY.includeTitleDetail}
+              checked={form.includeTitle}
+              disabled={saving}
+              onCheckedChange={includeTitle => setForm(current => ({ ...current, includeTitle }))}
+            />
+            <SwitchRow
+              className="settings-row"
+              title={COPY.allowPrivate}
+              description={COPY.allowPrivateDetail}
+              checked={form.allowPrivate}
+              disabled={saving}
+              onCheckedChange={allowPrivate => setForm(current => ({ ...current, allowPrivate }))}
+            />
+          </div>
+          {formError && <InlineNotice tone="error">{formError}</InlineNotice>}
+        </div>
+      </Dialog>
+    </>
+  )
+}

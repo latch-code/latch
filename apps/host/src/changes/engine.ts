@@ -56,7 +56,7 @@ import {
   type TurnRecord,
 } from './records.ts'
 import { removeFrom, writeInto, type Source } from './restore.ts'
-import { Contents, compareSides, describe, hunksOf, patchOf, readWorkFile, sha256, type Pair, type Side } from './sides.ts'
+import { Contents, compareSides, describe, hunksOf, imagesOf, patchOf, readWorkFile, sha256, type Pair, type Side } from './sides.ts'
 import type { ChangeWritePlan, DiscardTarget } from './types.ts'
 import { ProtectedIndex, fileKey, realRoots, signature, splitKey, walkFolders } from './walk.ts'
 
@@ -1057,6 +1057,8 @@ export class ChangesEngine {
     turnId?: string
     file: FileMention
     context?: number
+    /** Digests of images the reader already holds: those sides come back without their bytes. */
+    heldImages?: readonly string[]
   }): Promise<FileChangeDetail> {
     checkSession(input.session)
     checkScope(input.scope)
@@ -1068,12 +1070,14 @@ export class ChangesEngine {
       if (!pair) throw new AppError(404, 'change-file-missing', '这个文件在这个范围里没有改动。')
       const contents = await this.contentsFor(scoped, [pair], TEXT_LIMIT * 2)
       const compared = await compareSides(pair, contents)
+      const images = imagesOf(pair, compared, new Set(input.heldImages))
       const context = typeof input.context === 'number' && !Number.isNaN(input.context) ? Math.max(0, Math.floor(input.context)) : 3
       return {
         scope: input.scope,
         ...(scoped.turn ? { turnId: scoped.turn.turnId } : {}),
         file: describe(pair, compared),
         ...(compared.ops ? { hunks: hunksOf(pair, compared.ops, context) } : {}),
+        ...(images ? { images } : {}),
       }
     })
   }

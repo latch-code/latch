@@ -163,8 +163,12 @@
 }
 .ui-dialog-surface[data-bare] .ui-dialog-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-8);
   padding: var(--sp-24);
+}
+.ui-dialog-surface[data-bare] .ui-dialog-body > * {
+  min-width: 0;
 }
 .ui-dialog-surface[data-placement='dock'] {
   width: min(var(--layer-md), calc(100vw - 2 * var(--sp-16)));

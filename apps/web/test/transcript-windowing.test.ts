@@ -212,6 +212,101 @@ describe('a long transcript mounts only the turns near the viewport', () => {
     }
   })
 
+  it('keeps the active plan step visible, expands by batch and restores the reader’s range after find', async () => {
+    const plan = Array.from({ length: 137 }, (_, i) => ({
+      content: 'Task ' + i,
+      status: i === 83 ? ('in_progress' as const) : ('pending' as const),
+    }))
+    const detail = longDetail(1, { plan })
+    const view = await open(detail)
+    try {
+      const count = () => scroller.querySelectorAll('.plan-entry').length
+      const select = (text: string) =>
+        act(() =>
+          [...scroller.querySelectorAll<HTMLButtonElement>('.plan-card-body button')].find(button => button.textContent === text)!.click(),
+        )
+      expect(scroller.querySelector('.plan-card-count')?.textContent).toBe('0/137')
+      expect(scroller.querySelector('.plan-in_progress .plan-text')?.textContent).toBe('Task 83')
+      expect(scroller.querySelector('.plan-in_progress')?.getAttribute('aria-posinset')).toBe('84')
+      expect(count()).toBe(24)
+      select('查看前面的 24 步')
+      select('查看后面的 24 步')
+      expect(count()).toBe(72)
+      await view.draw(detail, { findOpen: true })
+      expect(count()).toBe(plan.length)
+      expect(scroller.querySelector('.plan-text')?.textContent).toBe('Task 0')
+      await view.draw(detail, { findOpen: false })
+      expect(count()).toBe(72)
+      select('显示全部 137 步')
+      expect(count()).toBe(plan.length)
+      select('收起更多步骤')
+      expect(count()).toBe(24)
+    } finally {
+      await view.close()
+    }
+  })
+
+  it('keeps the previous turn checklist open in place without jumping when a new turn starts, and folds it on fresh mount', async () => {
+    const turn1Plan = [
+      { content: 'Audit', status: 'completed' as const },
+      { content: 'Ship', status: 'completed' as const },
+    ]
+    const firstTurn: TaskDetail = {
+      summary: { id: 'plan-turns', harnessId: 'claude', title: 'Plan turns', status: 'idle', updatedAt: TIME },
+      messages: [
+        { id: 'u0', role: 'user', text: 'First turn', createdAt: TIME, turn: { endedAt: TIME, activeMs: 100, plan: turn1Plan } },
+        { id: 'a0', role: 'assistant', text: 'Done.', createdAt: TIME },
+      ],
+      plan: turn1Plan,
+      approvals: [],
+      liveText: '',
+      cursor: 1,
+      sync: { instanceId: 'host', revision: 1 },
+    }
+    const view = await open(firstTurn)
+    try {
+      const turn0Head = () => scroller.querySelector('[data-turn="u0"] .plan-card-head')
+      expect(turn0Head()?.getAttribute('aria-expanded')).toBe('true')
+      expect(scroller.querySelectorAll('.plan-card')).toHaveLength(1)
+
+      // Start Turn 2: Turn 1 keeps its already-open checklist in place (no layout jump), and Turn 2 gets no ghost checklist.
+      const secondTurn: TaskDetail = {
+        ...firstTurn,
+        summary: { ...firstTurn.summary, status: 'running', runId: 'r2' },
+        messages: [...firstTurn.messages, { id: 'u1', role: 'user', text: 'Second turn', createdAt: TIME, turnId: 'r2' }],
+        plan: undefined,
+        cursor: 2,
+        sync: { instanceId: 'host', revision: 2 },
+      }
+      await view.draw(secondTurn, { active: true })
+      expect(scroller.querySelectorAll('.plan-card')).toHaveLength(1)
+      expect(turn0Head()?.getAttribute('aria-expanded')).toBe('true')
+      expect(scroller.querySelector('[data-turn="u1"] .plan-card')).toBeNull()
+
+      // Even if a stale detail.plan lingers from an older Host, Turn 2 still renders no ghost checklist.
+      await view.draw({ ...secondTurn, plan: turn1Plan }, { active: true })
+      expect(scroller.querySelectorAll('.plan-card')).toHaveLength(1)
+      expect(scroller.querySelector('[data-turn="u1"] .plan-card')).toBeNull()
+    } finally {
+      await view.close()
+    }
+
+    // Reopening the 2-turn conversation mounts Turn 1 folded by default while keeping Turn 2 clear.
+    const reopened = await open({
+      ...firstTurn,
+      messages: [...firstTurn.messages, { id: 'u1', role: 'user', text: 'Second turn', createdAt: TIME }],
+      plan: undefined,
+      cursor: 2,
+    })
+    try {
+      expect(scroller.querySelectorAll('.plan-card')).toHaveLength(1)
+      expect(scroller.querySelector('[data-turn="u0"] .plan-card-head')?.getAttribute('aria-expanded')).toBe('false')
+      expect(scroller.querySelector('[data-turn="u1"] .plan-card')).toBeNull()
+    } finally {
+      await reopened.close()
+    }
+  })
+
   it('mounts the turn of a row being revealed, and of a row asked for by ID', async () => {
     const detail = longDetail(1000)
     const view = await open(detail)

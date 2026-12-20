@@ -108,6 +108,42 @@ export function readAntigravitySubagentCall(fields: ToolFields): SubagentCallAct
   return undefined
 }
 
+const BACKGROUND_OUTPUT_RE =
+  /\b(?:running in (?:the )?background|continu(?:e|ing) running in (?:the )?background|background(?:ed)?(?:\s+(?:at once|as a? ?task|command|workflow|process)))\b/iu
+const COMMAND_EXITED_RE = /^Command exited with code \d+/mu
+
+/**
+ * Recognizes non-subagent Antigravity tool calls that launch background work (`run_workflow`, backgrounded non-daemon
+ * `run_command`, or `swarm` `add`) whose completion later arrives as an unsolicited reactive wakeup after `end_turn`.
+ */
+export function isAntigravityBackgroundToolCall(fields: ToolFields): boolean {
+  if (fields.status === 'failed') return false
+  const tool = antigravityToolName(fields)
+  if (!tool) return false
+  const input = isRecord(fields.rawInput) ? fields.rawInput : undefined
+  const output = outputTextOf(fields)
+
+  if (tool === 'run_workflow') {
+    if (output && BACKGROUND_OUTPUT_RE.test(output)) return true
+    const wait = input?.WaitMsBeforeAsync
+    const waitsSync = typeof wait === 'number' && Number.isFinite(wait) && wait > 0
+    if (!waitsSync && !output) return true
+    return false
+  }
+
+  if (tool === 'run_command') {
+    if (input?.IsDaemon === true) return false
+    if (!output || COMMAND_EXITED_RE.test(output)) return false
+    return BACKGROUND_OUTPUT_RE.test(output)
+  }
+
+  if (tool === 'swarm') {
+    return nonEmptyString(input?.action)?.toLowerCase() === 'add'
+  }
+
+  return false
+}
+
 /** Recognizes Claude Code's `Agent` / `Task` delegation call (adapter and direct SDK wire alike). */
 export function readClaudeSubagentCall(fields: ToolFields, rawUpdate: SessionUpdate): SubagentCallAction | undefined {
   const metaTool =

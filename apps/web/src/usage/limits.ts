@@ -32,6 +32,8 @@ const COPY = defineCopy(
     quota: '额度',
     resetSoon: '即将重置',
     resetAfter: (value1: string | number) => `${value1}后重置`,
+    notStarted: '本周期尚未开始',
+    resetUnknown: '未提供重置时间',
     gemini: 'Gemini 模型',
     claudeGpt: 'Claude 与 GPT 模型',
     shortFiveHour: '5 小时',
@@ -69,6 +71,8 @@ const COPY = defineCopy(
     quota: 'Limit',
     resetSoon: 'Resets soon',
     resetAfter: (value1: string | number) => `Resets in ${value1}`,
+    notStarted: 'Period not started yet',
+    resetUnknown: 'Reset time unavailable',
     gemini: 'Gemini models',
     claudeGpt: 'Claude and GPT models',
     shortFiveHour: '5h',
@@ -117,6 +121,9 @@ export interface LimitView {
   status?: string
   /** 「2 小时 5 分钟后重置」; absent for a window that has not started, whose reset would only follow the clock. */
   reset?: string
+  /** The fixed reset instant for the tooltip, or a panel-only explanation when there is no countdown. */
+  resetsAt?: string
+  resetHint?: string
 }
 
 /** A window's length in words: whole days where it is a whole number of them, else hours. */
@@ -216,15 +223,14 @@ export function expiryWords(expiresAt: string | undefined, now: number): string 
   return span === 'soon' ? COPY.expiresSoon : COPY.expiresAfter(span)
 }
 
-/**
- * When a window resets, unless it has not started: nothing used of it and a whole window still to go, so its reset time
- * would only move with the clock.
- */
-function windowReset(window: QuotaWindow, now: number): string | undefined {
+function windowReset(window: QuotaWindow, observedAt: number, now: number): Pick<LimitView, 'reset' | 'resetsAt' | 'resetHint'> {
+  if (!window.resetsAt) return { resetHint: COPY.resetUnknown }
+  // Judge a full, unused window at observation time. Leaving the panel open cannot start the period.
   const length = windowLength(window)
-  const left = window.resetsAt === undefined ? Number.NaN : Date.parse(window.resetsAt) - now
-  if (window.usedPercent === 0 && length !== undefined && Math.abs(left - length) <= MINUTE) return undefined
-  return resetWords(window.resetsAt, now)
+  const left = Date.parse(window.resetsAt) - observedAt
+  if (window.usedPercent === 0 && length !== undefined && Math.abs(left - length) <= MINUTE) return { resetHint: COPY.notStarted }
+  const reset = resetWords(window.resetsAt, now)
+  return reset ? { reset, resetsAt: window.resetsAt } : { resetHint: COPY.resetUnknown }
 }
 
 /** A whole figure that never reads 100 before the limit is reached. */
@@ -283,9 +289,8 @@ function modelWindows(windows: readonly QuotaWindow[], model: string | undefined
   return byGroup
 }
 
-function windowView(window: QuotaWindow, now: number): LimitView {
+function windowView(window: QuotaWindow, observedAt: number, now: number): LimitView {
   const state = quotaWindowState(window)
-  const reset = windowReset(window, now)
   return {
     key: `${window.group ?? ''}:${window.kind}:${window.windowMinutes ?? ''}`,
     ...(window.group ? { group: GROUPS[window.group] } : {}),
@@ -294,7 +299,7 @@ function windowView(window: QuotaWindow, now: number): LimitView {
     state,
     ...(window.usedPercent !== undefined ? { percent: shownPercent(window.usedPercent) } : {}),
     ...(window.usedPercent === undefined && state !== 'ok' ? { status: LIMIT_WORDS[state] } : {}),
-    ...(reset ? { reset } : {}),
+    ...windowReset(window, observedAt, now),
   }
 }
 
@@ -344,11 +349,13 @@ export function harnessLimits(quota: HarnessQuota | undefined, now: number, mode
   const resetPasses: ResetPassView | undefined = held.resetCredits
     ? { availableCount: held.resetCredits.availableCount, ...(expires ? { expires } : {}) }
     : undefined
+  const observedAt = Date.parse(held.observedAt)
+  const view = (window: QuotaWindow) => windowView(window, observedAt, now)
   return {
     state,
-    windows: held.windows.map(window => windowView(window, now)),
-    ...(lead ? { tightest: windowView(lead, now) } : {}),
-    shown: lead && scoped ? markWindows(scoped, lead).map(window => windowView(window, now)) : [],
+    windows: held.windows.map(view),
+    ...(lead ? { tightest: view(lead) } : {}),
+    shown: lead && scoped ? markWindows(scoped, lead).map(view) : [],
     account,
     hasUsage,
     ...(resetPasses ? { resetPasses } : {}),

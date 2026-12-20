@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import { escapeSecurityText } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 
@@ -88,6 +89,22 @@ export function VisibleText({ text }: { text: string }) {
         const code = codePoint(segment.text)
         return <span key={index} className="hidden-char" title={VISIBLE_TEXT_COPY.hidden(code)}>{`\\u{${code}}`}</span>
       })}
+    </>
+  )
+}
+
+/** Path text with hidden-character marking and break opportunities after path separators, keeping copies intact. */
+export function VisiblePath({ path }: { path: string }) {
+  if (!/[/\\]/u.test(path)) return <VisibleText text={path} />
+  const parts = path.split(/(?<=[/\\])/u)
+  return (
+    <>
+      {parts.map((part, index) => (
+        <Fragment key={index}>
+          <VisibleText text={part} />
+          {index < parts.length - 1 && <wbr />}
+        </Fragment>
+      ))}
     </>
   )
 }

@@ -30,7 +30,6 @@ const {
   FILE_EDIT_PATH,
   PLUGIN_DRAFT_BODY_LIMIT,
   REQUEST_BODY_LIMIT,
-  UPLOAD_BODY_LIMIT,
   ProxyError,
   authFailureAction,
   bufferUpstream,
@@ -46,9 +45,12 @@ const {
   previewFrameName,
   readRequestBody,
   streamedResponse,
+  uploadOptions,
   upstreamTarget,
 } = require('./proxy.cjs')
 
+const ATTACHMENT_PROCESS_PATH = /^\/link\/api\/attachments\/(?:uploads\/[A-Za-z0-9_-]{22}\/complete|[A-Za-z0-9_-]{22}\/reuse)$/u
+const ATTACHMENT_CONTENT_PATH = /^\/link\/api\/attachments\/[A-Za-z0-9_-]{22}\/content$/u
 const HOST_ID = /^[a-z2-7]{52}$/
 const INVITATION = /^lpi1-[A-Z2-7]{26}$/
 /** An invitation link as another computer's 「复制链接」 or `pnpm latch device invite --code-file` writes it. */
@@ -1010,15 +1012,18 @@ function createRemoteProxy(options) {
       pluginDraft ? PLUGIN_DRAFT_BODY_LIMIT : fileEdit ? FILE_EDIT_BODY_LIMIT : REQUEST_BODY_LIMIT,
     )
     if (api && (renewing || (renewAfter !== 0 && renewDue()))) await renew()
-    // Static files are public: they go without a credential.
-    const combinedSignal = request.signal && signal ? AbortSignal.any([request.signal, signal]) : (request.signal ?? signal)
+    // The Host can check the entire file before answering. As on this Mac, the page bounds that wait.
+    const processingAttachment =
+      (request.method === 'POST' && ATTACHMENT_PROCESS_PATH.test(target.path))
+      || ((request.method === 'GET' || request.method === 'HEAD') && ATTACHMENT_CONTENT_PATH.test(target.path))
     const accept = request.headers.get('accept') ?? ''
     const isEventStream = accept.toLowerCase().includes('text/event-stream')
+    // Static files are public: they go without a credential.
     let cookie = api ? credentialCookie() : undefined
     const send = () =>
       upstream(request.method, target.path, remoteRequestHeaders(request.headers, cookie), body, {
-        ...(combinedSignal ? { signal: combinedSignal } : {}),
-        ...(isEventStream ? {} : { timeoutMs: 30_000 }),
+        ...(signal ? { signal } : {}),
+        ...(isEventStream || processingAttachment ? {} : { timeoutMs: 30_000 }),
       })
     let result = await send()
     if (api && result.response.statusCode === 401) {
@@ -1054,31 +1059,30 @@ function createRemoteProxy(options) {
     return streamedResponse(result, method, observe)
   }
 
-  async function forwardUpload(request, target) {
+  async function forwardUpload(request, target, signal) {
     const cookie = credentialCookie()
     if (!cookie) {
       await discardRequestBody(request)
       return errorResponse(401, revoked ? 'device-revoked' : 'unauthorized', STATE_MESSAGES.revoked)
     }
+    const upload = await uploadOptions(request, target)
     let result
     try {
-      result = await upstream('POST', target.path, remoteRequestHeaders(request.headers, cookie), undefined, {
-        bodyStream: request.body,
-        bodyLimit: UPLOAD_BODY_LIMIT,
-        timeoutMs: 60_000,
-        signal: request.signal,
+      result = await upstream(request.method, target.path, remoteRequestHeaders(request.headers, cookie), undefined, {
+        ...upload,
+        signal,
       })
     } catch (error) {
       if (error && typeof error === 'object' && Reflect.get(error, 'code') === 'body-too-large')
         throw new ProxyError(413, 'body-too-large', '请求内容过长')
       throw error
     }
-    if (result.response.statusCode !== 401) return finish(result, 'POST', { kind: 'forward' }, target)
+    if (result.response.statusCode !== 401) return finish(result, request.method, { kind: 'forward' }, target)
     const failure = await bufferUpstream(result)
     const action = await judge(401, failure.json, cookie.slice(cookieName.length + 1))
     if (action === 'renew' && (renewing || now() >= retryAt) && (await renew()))
       return errorResponse(409, 'upload-retry', '连接凭据已更新，请重试上传。')
-    return bufferedResponse(failure, 'POST')
+    return bufferedResponse(failure, request.method)
   }
 
   function refused(pathname, error) {
@@ -1128,8 +1132,9 @@ function createRemoteProxy(options) {
         await discardRequestBody(request)
         return errorResponse(403, 'shell-managed', REMOTE_MANAGED)
       }
-      if (route.kind === 'attachment-upload') return await forwardUpload(request, target)
-      return await forward(request, target, route, signal)
+      const combinedSignal = request.signal && signal ? AbortSignal.any([request.signal, signal]) : (request.signal ?? signal)
+      if (route.kind === 'attachment-upload') return await forwardUpload(request, target, combinedSignal)
+      return await forward(request, target, route, combinedSignal)
     } catch (error) {
       if (error instanceof ProxyError) return errorResponse(error.status, error.code, error.message)
       if (!(error instanceof RemoteError)) log(`转发到另一台电脑的请求失败：${error instanceof Error ? error.message : '未知错误'}`)

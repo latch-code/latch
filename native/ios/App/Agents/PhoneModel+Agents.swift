@@ -6,14 +6,171 @@ enum PhoneAgentWrite: Equatable {
     case done, unknown, changed, refused(String)
 }
 
+enum AgentViewMode: String, Equatable {
+    case chat
+    case home
+}
+
 struct CreatedHelper: Equatable {
     let requestId: String
     let id: String
 }
 
 extension PhoneModel {
+    private var stoppingAgentSessions: Set<String> {
+        var ids = Set<String>()
+        for path in controlsInFlight where path.hasPrefix("/link/api/tasks/") && path.hasSuffix("/cancel") {
+            let parts = path.split(separator: "/")
+            if parts.count == 5, parts[2] == "tasks" { ids.insert(String(parts[3])) }
+        }
+        return ids
+    }
+
+    /** Snapshot-memoized single-pass projection for 应用 and per-App detail pages. */
+    func appsDashboard() -> PhoneAppsDashboard {
+        let controls = controlsInFlight
+        if let hit = appsDashboardCache,
+           hit.connected == connected,
+           hit.controls == controls {
+            return hit.value
+        }
+        let built = PhoneAppsDashboard.build(
+            snapshot,
+            connected: connected,
+            stoppingSessionIds: stoppingAgentSessions
+        )
+        appsDashboardCache = (connected, controls, built)
+        return built
+    }
+
+    /** Switches to Code and opens an App-originated session with synchronous Frame-0 cache hydration. */
+    func openAppOriginSession(_ targetId: String) {
+        guard PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: targetId) else { return }
+        cancelInboxPrefetch()
+        if workItemsShown { workItemsShown = false }
+        if canHydrateSelectedBody, sessionId != targetId {
+            sessionId = targetId
+            if detailFailed != nil { detailFailed = nil }
+            contentGeneration = UUID()
+            PreviewFiles.clear()
+            if transportReady, projectListConfirmed, hasContentWindow, let hit = cachedSessionBody(targetId) {
+                applyCachedDetail(hit)
+            } else if detail != .null {
+                detail = .null
+            }
+        }
+        if tab != .code { tab = .code }
+        Task { await openSession(targetId, fromInbox: true) }
+    }
+
+    /** Snapshot-memoized single-pass projection for 我的 Agent and per-Agent workbenches. */
+    func agentsDashboard() -> PhoneAgentsDashboard {
+        let windowOpen = hasContentWindow && privateSnapshot.confirmed
+        let controls = controlsInFlight
+        if let hit = agentsDashboardCache,
+           hit.windowOpen == windowOpen,
+           hit.connected == connected,
+           hit.controls == controls {
+            return hit.value
+        }
+        let built = PhoneAgentsDashboard.build(
+            snapshot,
+            windowOpen: windowOpen,
+            connected: connected,
+            stoppingSessionIds: stoppingAgentSessions
+        )
+        agentsDashboardCache = (windowOpen, connected, controls, built)
+        return built
+    }
+
+    /** Memoized Lark inbox projection scoped to the active content window and snapshot revision. */
+    func larkConversations(from response: NativeJSON) -> [PhoneSourceReply.Conversation] {
+        guard hasContentWindow, privateSnapshot.confirmed else { return [] }
+        let window = privateSnapshot.epoch
+        let replyRev = snapshot["sourceReplyRevision"].string ?? ""
+        if let hit = larkConversationsCache,
+           hit.window == window,
+           hit.snapshotVersion == snapshotVersion,
+           hit.replyRevision == replyRev,
+           hit.raw == response {
+            return hit.value
+        }
+        let built = PhoneSourceReply.conversations(response, snapshot: snapshot)
+        larkConversationsCache = (window, snapshotVersion, replyRev, response, built)
+        return built
+    }
+
+    /**
+     * Opens an Agent (or a specific topic / workbench mode of it) with synchronous Frame-0 session cache hydration
+     * when a verified content window is open, eliminating cold push flashes and double `openSession` races.
+     */
+    func selectAgent(
+        _ owner: String,
+        topic: String? = nil,
+        mode: AgentViewMode = .chat,
+        profilePart: AgentProfileSheet.Part? = nil
+    ) {
+        cancelInboxPrefetch()
+        let resolvedTopic: String? = {
+            if let topic, PhoneAgentChat.home(snapshot["tasks"].array, session: topic, owner: owner) == .agents {
+                return topic
+            }
+            if pending.contains(where: { PhonePending.kind($0) == .topic(owner: owner) }) {
+                return nil
+            }
+            return PhoneAgentChat.session(snapshot, owner: owner)
+        }()
+
+        if let targetId = resolvedTopic,
+           canHydrateSelectedBody,
+           PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: targetId) {
+            if sessionId != targetId {
+                sessionId = targetId
+                if detailFailed != nil { detailFailed = nil }
+                contentGeneration = UUID()
+                PreviewFiles.clear()
+                if transportReady, projectListConfirmed, hasContentWindow, let hit = cachedSessionBody(targetId) {
+                    applyCachedDetail(hit)
+                } else if detail != .null {
+                    detail = .null
+                }
+            }
+        }
+
+        agentInitialMode = (token: UUID(), owner: owner, mode: mode, profilePart: profilePart)
+        if let topic {
+            agentTopicToOpen = topic
+        } else if agentTopicToOpen != nil {
+            agentTopicToOpen = nil
+        }
+        if selectedRoomId != nil { selectedRoomId = nil }
+        if tab != .agents { tab = .agents }
+        if agentPath != [owner] { agentPath = [owner] }
+    }
+
+    /** Best-effort background warm-up of an Agent's process when opening its active personal chat, matching web `TopicFrame`. */
+    func warmAgentIfNeeded(owner: String, sessionId: String) {
+        #if LATCH_SCREENS
+        if staged { return }
+        #endif
+        guard owner != PhoneAgents.generalId,
+              PhoneAgents.validId(owner),
+              agentAccess == .ready,
+              connected, transportReady, hasContentWindow, canRun,
+              agentDestination(owner) == .local,
+              PhoneAgentChat.session(snapshot, owner: owner) == sessionId,
+              let workspace else { return }
+        let key = "\(generation.uuidString)|\(privateSnapshot.epoch.uuidString)|\(owner)|\(sessionId)"
+        guard warmedAgentSessions.insert(key).inserted else { return }
+        Task {
+            guard let lease = await workspace.lease(), lease.valid else { return }
+            _ = try? await workspace.freeAction(path: "/link/api/custom-agents/\(owner)/warm", fields: [:])
+        }
+    }
+
     func delegatedAttention(sourceId: String? = nil) -> [PhoneDelegatedTask] {
         guard agentAccess == .ready else { return [] }
+        if sourceId == nil { return agentsDashboard().delegatedAttention }
         return PhoneHandoffs.delegatedAttention(snapshot, sourceId: sourceId) { self.controlsInFlight.contains(Self.cancelPath($0)) }
     }
 
@@ -173,6 +330,10 @@ extension PhoneModel {
         // Busy for the whole check, so no retry of the same request starts meanwhile.
         busy = true; defer { if generation == current { busy = false } }
         var proposals: [PhoneProposal]?
+        if let owner = PhoneAgentBatch.owner(of: write) {
+            guard let path = PhoneAgentBatch.path(owner), case let .ready(list) = await readAgentPart(path),
+                  case .array = list["batches"] else { return nil }
+        }
         if let owner = PhoneAgentWrites.owner(write) ?? PhoneAgentWrites.decisionOwner(write) {
             guard let read = await readProposals(owner) else { return nil }
             proposals = read
@@ -248,8 +409,8 @@ extension PhoneModel {
     }
     /** The first try, or a retry of the very same request; true once the Host answered with the new topic, now open. */
     func finishTopic(_ write: NativePendingWrite) async -> Bool {
-        guard await submit(write), pending.isEmpty, sessionId != nil else { return false }
-        startEvents()
+        guard await submit(write), pending.isEmpty, let active = sessionId else { return false }
+        if !hasLiveBodyStream(for: active) { startEvents() }
         return true
     }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The editor and the UIKit press target remain the same views when the controls move into the footer.
 struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action: View>: View {
@@ -18,9 +19,10 @@ struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action:
 
     var body: some View {
         let active = dictation.isActive
+        let showsDismissButton = focused && !active
         let shape = RoundedRectangle(cornerRadius: active ? 18 : inSheet ? 16 : 26, style: .continuous)
-        return DictationInputLayout(active: active, inSheet: inSheet) {
-            ZStack { if !active { menu() } }
+        return DictationInputLayout(active: active, inSheet: inSheet, showsDismissButton: showsDismissButton) {
+            ZStack { if !active { menu() } }.transaction { if !active { $0.animation = nil } }
             ZStack {
                 editor()
                     .background {
@@ -28,8 +30,11 @@ struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action:
                             .onTapGesture { focused = true }.accessibilityHidden(true)
                     }
             }
-            ZStack { microphone() }
-            ZStack { if !active { action() } }
+            HStack(spacing: 0) {
+                if showsDismissButton { DismissKeyboardButton(focused: $focused) }
+                microphone()
+            }.transaction { if !active { $0.animation = nil } }
+            ZStack { if !active { action() } }.transaction { if !active { $0.animation = nil } }
             ZStack {
                 if active { DictationRecordingStatus(state: dictation).transition(arrival) }
             }.animation(PhoneMotion.fading(.enter, reduce: reduceMotion), value: active)
@@ -49,23 +54,75 @@ struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action:
     }
 }
 
+/** Keep the microphone and primary action anchored while the editor gains a keyboard control. */
+private struct DismissKeyboardButton: UIViewRepresentable {
+    @Binding var focused: Bool
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setImage(UIImage(systemName: "keyboard.chevron.compact.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)), for: .normal)
+        button.accessibilityIdentifier = "composer.dismiss-keyboard"
+        button.accessibilityLabel = "收起键盘"
+        button.accessibilityHint = "保留草稿，继续查看消息"
+        button.addAction(UIAction { [weak button] _ in
+            button?.window?.endEditing(true)
+            focused = false
+        }, for: .primaryActionTriggered)
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        button.tintColor = UIColor(PhoneTheme.ink2)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
+        CGSize(width: 44, height: 44)
+    }
+}
+
 private struct DictationInputLayout: Layout {
     private enum Slot: Int, CaseIterable { case menu, editor, microphone, action, status, cancel }
+    struct Cache {
+        var key: Key?
+        var frames: [CGRect] = []
+    }
+    struct Key: Equatable {
+        let width: CGFloat
+        let active: Bool
+        let inSheet: Bool
+        let showsDismissButton: Bool
+    }
     let active: Bool
     let inSheet: Bool
+    let showsDismissButton: Bool
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) { cache.key = nil }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let width = proposal.width ?? 320
-        let positions = positions(width: width, subviews: subviews)
+        let positions = resolvedPositions(width: width, subviews: subviews, cache: &cache)
         let height = positions.map(\.maxY).max() ?? 0
         return CGSize(width: width, height: height + (active ? 7 : inSheet ? 8 : 4))
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (subview, frame) in zip(subviews, positions(width: bounds.width, subviews: subviews)) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let frames = resolvedPositions(width: bounds.width, subviews: subviews, cache: &cache)
+        for (subview, frame) in zip(subviews, frames) {
             subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
                 anchor: .topLeading, proposal: ProposedViewSize(frame.size))
         }
+    }
+
+    private func resolvedPositions(width: CGFloat, subviews: Subviews, cache: inout Cache) -> [CGRect] {
+        let key = Key(width: width, active: active, inSheet: inSheet, showsDismissButton: showsDismissButton)
+        if cache.key == key { return cache.frames }
+        let computed = positions(width: width, subviews: subviews)
+        cache.key = key
+        cache.frames = computed
+        return computed
     }
 
     private func positions(width: CGFloat, subviews: Subviews) -> [CGRect] {

@@ -59,13 +59,18 @@ extension PhoneModel {
         let others = otherHosts, ids = Set(others.map(\.id))
         let token = computerDesk.watch(selected: selectedHost?.id, others: others.map(\.id))
         for (id, browser) in watchDiscoveries where !ids.contains(id) { browser.stop(); watchDiscoveries[id] = nil }
-        for host in others where watchDiscoveries[host.id] == nil { watchDiscoveries[host.id] = browse(host) }
         let watcher = self.watcher ?? NativeListWatcher { [weak self] reading in Task { @MainActor in await self?.receive(reading) } }
         self.watcher = watcher
         let targets = others.map { host in
-            NativeWatchTarget(id: host.id, device: host.device) { [weak self] in
+            let mode = effectiveConnectionMode(for: host)
+            if mode == .relayOnly {
+                watchDiscoveries.removeValue(forKey: host.id)?.stop()
+            } else if watchDiscoveries[host.id] == nil {
+                watchDiscoveries[host.id] = browse(host)
+            }
+            return NativeWatchTarget(id: host.id, device: host.device, mode: mode) { [weak self] in
                 guard let self else { return [] }
-                return try await self.watchCandidates(host)
+                return try await self.watchCandidates(host, mode: mode)
             }
         }
         let previous = watchTail
@@ -115,9 +120,9 @@ extension PhoneModel {
         } else { center.removeAllDeliveredNotifications() }
     }
     /** Bonjour for that computer's own key, a fresh pairing's LAN hints, then its own relay; never the selected computer's ways in. */
-    private func watchCandidates(_ host: RegisteredHost) async throws -> [NativePathCandidate] {
+    private func watchCandidates(_ host: RegisteredHost, mode: NativeConnectionMode) async throws -> [NativePathCandidate] {
         let keys = PhoneKeys.provider(host.keys)
-        let result = try await directCandidates(host, browser: watchDiscoveries[host.id])
+        let result = mode == .relayOnly ? [] : (try await directCandidates(host, browser: watchDiscoveries[host.id]))
         return result + NativeListWatcher.relayCandidates(device: host.device, keys: keys)
     }
     private func receive(_ reading: NativeWatchReading) async {

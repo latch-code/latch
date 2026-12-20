@@ -355,6 +355,7 @@ async function main(): Promise<void> {
     pathDirectories: personPathDirectories,
     agentsDir: paths.agentsDir,
     uiDir: resolve(codeRoot, 'dist/web'),
+    headless: argv.includes('--headless') || process.platform === 'linux',
     ...(build ? { codeBuild: build } : {}),
     port,
     demo,

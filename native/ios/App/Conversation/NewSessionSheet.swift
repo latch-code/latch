@@ -39,6 +39,8 @@ struct NewSessionSheet: View {
     @State private var askedDraftCatalogue: Set<String> = []
     @State private var declinedDraftCatalogue: Set<String> = []
     @State private var askedThinkingModels: Set<String> = []
+    @State private var draftCommandsMemo = DraftCommandsKeyMemo()
+    @State private var slashSpaceBox = NewSessionSlashSpaceBox()
     private var draftKey: String { fork.map { "fork-" + $0.id } ?? PhoneModel.newSessionTray }
     private var bodyOpen: Bool { model.connected && model.hasContentWindow && model.verifiedUntil.map { $0 > Date() } == true }
     private var draftCatalogue: NativeJSON? {
@@ -70,20 +72,29 @@ struct NewSessionSheet: View {
     private var slashMenu: PhoneSlashMenu? { slashSpace < 44 ? nil : slash.menu(prompt, commands: draftCommands, context: slashContext, focused: focused) }
     private var slashRead: SlashReadKey { SlashReadKey(model: model, enabled: focused && slashContext.bodyOpen, retry: slash.retry) }
     private var draftCommandsKey: String {
-        guard fork == nil, bodyOpen, choice.harnessId != nil,
-              harness["status"].string == "ready", harness["commandCatalogue"] != .null else { return "" }
-        let fields = PhoneStart.commandCatalogueFields(catalog, choice: choice)
-        let project = choice.workspaceId ?? "default"
-        let snapshot = model.snapshot
-        let reports = snapshot["tasks"].array.compactMap { task -> String? in
-            guard task["harnessId"].string == choice.harnessId, (task["workspaceId"].string ?? "default") == project,
-                  let id = task["id"].string else { return nil }
-            return "\(id)|\(task["commandsVersion"].string ?? "")"
-        }.sorted()
-        let inputs: NativeJSON = .array([.object(fields), harness["commandCatalogue"], snapshot["device"]["dataScope"],
-            snapshot["device"]["scopes"], .array(reports.map(NativeJSON.string))])
-        let encoded = (try? inputs.encoded()).flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        return "\(draftCatalogueScope)\(encoded)"
+        guard fork == nil else { return "" }
+        return draftCommandsMemo.resolve(
+            snapshotVersion: model.snapshotVersion,
+            generation: model.generation,
+            epoch: model.privateSnapshot.epoch,
+            bodyOpen: bodyOpen,
+            choice: choice
+        ) {
+            guard bodyOpen, choice.harnessId != nil,
+                  harness["status"].string == "ready", harness["commandCatalogue"] != .null else { return "" }
+            let fields = PhoneStart.commandCatalogueFields(catalog, choice: choice)
+            let project = choice.workspaceId ?? "default"
+            let snapshot = model.snapshot
+            let reports = snapshot["tasks"].array.compactMap { task -> String? in
+                guard task["harnessId"].string == choice.harnessId, (task["workspaceId"].string ?? "default") == project,
+                      let id = task["id"].string else { return nil }
+                return "\(id)|\(task["commandsVersion"].string ?? "")"
+            }.sorted()
+            let inputs: NativeJSON = .array([.object(fields), harness["commandCatalogue"], snapshot["device"]["dataScope"],
+                snapshot["device"]["scopes"], .array(reports.map(NativeJSON.string))])
+            let encoded = (try? inputs.encoded()).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            return "\(draftCatalogueScope)\(encoded)"
+        }
     }
     private var draftCatalogueScope: String {
         "\(model.generation)|\(model.privateSnapshot.epoch)|\(choice.harnessId ?? "")|"
@@ -148,7 +159,7 @@ struct NewSessionSheet: View {
         PhoneStart.blocker(catalog, choice: choice) ?? (PhoneSlash.actionOf(prompt) == nil ? PhoneConversation.promptLengthIssue(prompt) : nil)
     }
     private var canStart: Bool {
-        guard dictation.phase == .idle else { return false }
+        guard dictation.phase == .idle, !attaches || model.canSubmitAttachments(attachKey) else { return false }
         if PhoneSlash.actionOf(prompt) != nil {
             if case .open = PhoneSlash.action(prompt, context: slashContext) { return !slash.composing }; return false
         }
@@ -156,7 +167,7 @@ struct NewSessionSheet: View {
         return blocker == nil && (!phonePromptTrim(prompt).isEmpty || attached) && (fork == nil ? model.canRun : model.canFork) && !starting && model.pending.isEmpty
     }
     private var canDictate: Bool {
-        bodyOpen && (fork == nil ? model.canRun : model.canFork) && !starting && !slash.composing
+        bodyOpen && (fork == nil ? model.canRun : model.canFork) && !starting
             && importing == nil && !modelPicker && attachSource == nil
     }
     private var supportsAutoTeam: Bool {
@@ -193,7 +204,7 @@ struct NewSessionSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
                 }
                 // Rows above the field, as in the composer: they stay in view with the keyboard up.
-                if attaches && (!model.tray(attachKey).isEmpty || model.tray(attachKey).note != nil) {
+                if attaches && (model.hasAttachments(attachKey) || model.tray(attachKey).note != nil) {
                     AttachmentRows(key: attachKey, selection: attachSelection, inset: 0).padding(.vertical, 2)
                 }
                 if let slashReason { Text(slashReason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).frame(maxWidth: .infinity, alignment: .leading) }
@@ -225,28 +236,36 @@ struct NewSessionSheet: View {
                         let host = model.generation, reading = model.contentGeneration, opening = model.privateSnapshot.epoch
                         DictationControl(state: dictation, draft: $prompt, selection: { focused ? slash.selection : nil },
                             selectionRequest: $slash.selectionRequest, enabled: canDictate) {
-                            canDictate && model.generation == host && model.contentGeneration == reading
+                            canDictate && !slash.composing && model.generation == host && model.contentGeneration == reading
                                 && model.privateSnapshot.accepts(opening)
                         }
                     }
                 } action: {
                     EmptyView()
                 }
-                    .background(GeometryReader { proxy in Color.clear.onChange(of: proxy.frame(in: .global).minY, initial: true) { _, value in slashSpace = max(0, value - proxy.safeAreaInsets.top - 12) } })
+                    .background(GeometryReader { proxy in
+                        Color.clear.onChange(of: proxy.frame(in: .global).minY, initial: true) { _, value in
+                            let next = max(0, (value - proxy.safeAreaInsets.top - 12).rounded())
+                            slashSpaceBox.latest = next
+                            let popupRelevant = (next < 44) != (slashSpace < 44)
+                                || (focused && (prompt.hasPrefix("/") || prompt.contains("@")))
+                            if popupRelevant, abs(next - slashSpace) >= 2 { slashSpace = next }
+                        }
+                    })
                 if fork == nil { HistoryEntryRow(entry: PhoneHistory.entry(model.snapshot, workspaceId: choice.workspaceId)) { importing = HistoryScope(model.snapshot, workspaceId: choice.workspaceId) } }
                 ForEach(model.writesAwaitingConfirmation, id: \.requestId) { pending in
-                    HStack {
-                        Label(PhonePending.words(pending), systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                        Spacer()
-                        if pending.teamRound == nil {
-                            Button("重试这次提交") { Task { if PhoneHistory.isImport(pending) { await model.retryPending(pending); if model.pending.isEmpty { dismiss() } } else if await model.submit(pending), model.pending.isEmpty { dismiss() } } }
-                                .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            Label(PhonePending.words(pending), systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                            Spacer(minLength: 8)
+                            sheetPendingActions(pending)
                         }
-                        if PhonePending.prompt(pending) != nil, PhonePending.kind(pending) == .start {
-                            Button("放弃这次提交") {
-                                Task { if case let .text(back, _) = await model.abandonPrompt(pending) { prompt = PhonePending.joined(prompt, back) } }
-                            }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
-                            InfoHint(text: PromptComposer.abandonStartHint)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label(PhonePending.words(pending), systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                            HStack(spacing: 8) {
+                                sheetPendingActions(pending)
+                                Spacer(minLength: 0)
+                            }
                         }
                     }
                 }
@@ -288,13 +307,22 @@ struct NewSessionSheet: View {
                 choice.model = PhoneStart.newSessionModel(catalog, harnessId: choice.harnessId, workspaceId: new)
             }
         }
-        .onChange(of: prompt) { _, value in slash.changed(value); holdTyped(value) }
+        .onChange(of: focused) { _, now in
+            if now, abs(slashSpaceBox.latest - slashSpace) >= 2 { slashSpace = slashSpaceBox.latest }
+        }
+        .onChange(of: prompt) { _, value in
+            if (value.hasPrefix("/") || value.contains("@")), abs(slashSpaceBox.latest - slashSpace) >= 2 {
+                slashSpace = slashSpaceBox.latest
+            }
+            slash.changed(value)
+            holdTyped(value)
+        }
         // A start that did not go leaves its text in the sheet; it is held again from there.
         .onChange(of: starting) { _, now in if !now { holdTyped(prompt) } }
         .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
             dictation.cancel()
-            slash.clear(); draftCommandResult = nil; readingDraftCatalogue = nil
+            draftCommandsMemo.clear(); slash.clear(); draftCommandResult = nil; readingDraftCatalogue = nil
             askedDraftCatalogue = []; declinedDraftCatalogue = []; askedThinkingModels = []
             if !model.hasContentWindow || model.generation != openedHost { modelPicker = false }
         }
@@ -405,7 +433,7 @@ struct NewSessionSheet: View {
         Task {
             let submission = UUID()
             var ids: [String] = []
-            if attaches, !model.tray(attachKey).isEmpty {
+            if attaches, model.hasAttachments(attachKey) {
                 // Waits for uploads still on their way; one that cannot go, or rows taken away meanwhile, keep the sheet open.
                 guard case let .success(value) = await model.attachmentsToSend(attachKey, target: nil, owner: submission) else { model.endAttachmentSend(attachKey, owner: submission); starting = false; return }
                 ids = value
@@ -623,6 +651,28 @@ struct NewSessionSheet: View {
     @ViewBuilder private func menuLabel(_ name: String, line: String?, on: Bool) -> some View {
         if on { Label(line.map { name + " · " + $0 } ?? name, systemImage: "checkmark") }
         else { Text(line.map { name + " · " + $0 } ?? name) }
+    }
+
+    @ViewBuilder private func sheetPendingActions(_ pending: NativePendingWrite) -> some View {
+        if pending.teamRound == nil {
+            Button("重试这次提交") {
+                Task {
+                    if PhoneHistory.isImport(pending) {
+                        await model.retryPending(pending)
+                        if model.pending.isEmpty { dismiss() }
+                    } else if await model.submit(pending), model.pending.isEmpty {
+                        dismiss()
+                    }
+                }
+            }
+            .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
+        }
+        if PhonePending.prompt(pending) != nil, PhonePending.kind(pending) == .start {
+            Button("放弃这次提交") {
+                Task { if case let .text(back, _) = await model.abandonPrompt(pending) { prompt = PhonePending.joined(prompt, back) } }
+            }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
+            InfoHint(text: PromptComposer.abandonStartHint)
+        }
     }
 }
 

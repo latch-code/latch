@@ -68,6 +68,7 @@ export class NativeSettings {
       directManaged: Boolean(this.options.managedDirect),
       listening: this.options.native.direct,
       directory: Boolean(state.directory),
+      ...(state.paddingMode ? { paddingMode: state.paddingMode } : {}),
       ...(this.options.sourceCheckout ? { sourceCheckout: true } : {}),
       ...(EDGE_RELAY_AVAILABLE ? { edgeRelayAvailable: true } : {}),
       ...(localNetwork ? { localNetwork } : {}),
@@ -365,6 +366,25 @@ export class NativeSettings {
       )
       this.options.changed?.()
       this.options.controller.reconcile()
+      return result
+    })
+  }
+  /** Switches relay cover-traffic pacing live across all connected relay sockets and persists the choice. */
+  setPaddingMode(
+    mode: 'adaptive' | 'strict',
+    actor: AuditActor,
+    authorize: () => void,
+    auditFailed?: () => void,
+  ): Promise<{ audited: boolean }> {
+    return this.serial(async () => {
+      const entry = (detail: { before: string; after: string; relayCount: number }) => ({
+        action: 'native.config.changed' as const,
+        actor,
+        detail: { ...detail, lowering: mode === 'adaptive', direct: false },
+      })
+      const result = await this.options.profiles.setPaddingMode(mode, authorize, detail => this.recordLowering(entry(detail), auditFailed))
+      this.options.native.setPaddingMode(mode)
+      this.options.changed?.()
       return result
     })
   }

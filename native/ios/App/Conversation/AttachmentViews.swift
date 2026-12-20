@@ -20,7 +20,7 @@ struct SentAttachmentChip: View {
             .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().stroke(PhoneTheme.line))
             .frame(minHeight: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(!chip.opens)
+        .buttonStyle(PhonePressStyle()).disabled(!chip.opens)
         .accessibilityLabel(chip.name + "，" + chip.size).accessibilityHint(chip.opens ? "预览" : "这种格式不能在手机预览")
     }
 }
@@ -148,21 +148,22 @@ struct ComposerMenu<Options: View>: View {
     }
 
     @ViewBuilder private func attachments(_ key: String) -> some View {
+        let total = model.attachmentCount(key)
         if model.attachLocked(key) {
-            Button("添加附件") { model.attachTrays[key, default: PhoneAttachTray()].note = PhoneAttachments.lockedWords }
-        } else if model.tray(key).items.count >= PhoneAttachments.perMessage {
-            Button("添加附件") { model.attachTrays[key]?.note = PhoneAttachments.tooMany }
-        } else if let caps = model.attachState(key).caps, caps.any {
+            Label("附件确认前不能添加", systemImage: "paperclip").disabled(true)
+        } else if total >= PhoneAttachments.perMessage {
+            Button("添加附件", systemImage: "paperclip") { model.attachTrays[key, default: PhoneAttachTray()].note = PhoneAttachments.tooMany }
+        } else if let caps = model.effectiveAttachCaps(key, selection: selection, harness: harness), caps.any {
             if caps.takesImages {
-                Button(caps.takesVideos ? "照片与视频" : "照片", systemImage: "photo.on.rectangle") { source = .photos }
                 if UIImagePickerController.isSourceTypeAvailable(.camera) {
                     let cameraVideos = caps.takesVideos && Self.cameraSupportsVideo
                     Button(cameraVideos ? "拍照或录像" : "拍照", systemImage: "camera") { source = .camera }
                 }
+                Button(caps.takesVideos ? "照片与视频" : "照片", systemImage: "photo.on.rectangle") { source = .photos }
             }
-            Button("文件", systemImage: "folder") { source = .files }
+            Button("文件", systemImage: "paperclip") { source = .files }
         } else {
-            Button("添加附件") { model.explainAttach(key, harness: harness, selection: selection) }
+            Button("添加附件", systemImage: "paperclip") { model.explainAttach(key, harness: harness, selection: selection) }
         }
     }
 
@@ -171,54 +172,220 @@ struct ComposerMenu<Options: View>: View {
     }
 
     private var plus: some View {
-        Image(systemName: "plus").scaledFont(18, weight: .medium, relativeTo: .body).foregroundStyle(PhoneTheme.ink2)
-            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        ZStack {
+            Circle()
+                .fill(PhoneTheme.sunken)
+                .frame(width: 34, height: 34)
+                .overlay(Circle().strokeBorder(PhoneTheme.line, lineWidth: 0.5))
+            Image(systemName: "plus")
+                .scaledFont(16, weight: .semibold, relativeTo: .body)
+                .foregroundStyle(PhoneTheme.ink2)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        .transaction { $0.animation = nil }
     }
 }
 
-/** The attachments waiting to go with the message, each with its own progress, retry and removal. */
+/** The same rows follow the prompt into the transcript until the Host supplies the message. */
+struct SendingAttachmentMessage: View {
+    @EnvironmentObject private var model: PhoneModel
+    let key: String
+    let text: String
+    let status: String
+    var count: Int = 0
+
+    var body: some View {
+        let tray = model.tray(key)
+        let preparing = model.attachPreparingCount(key) > 0
+        VStack(alignment: .trailing, spacing: 8) {
+            if !text.isEmpty { UserBubble(message: .object(["text": .string(text)]), delivery: nil) }
+            if preparing || !tray.isEmpty {
+                AttachmentRows(key: key, selection: nil, inset: 0, inMessage: true)
+            } else if count > 0 {
+                AttachmentCountPill(count: count)
+            }
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini).tint(PhoneTheme.muted).accessibilityHidden(true)
+                Text(preparing ? "正在准备附件…" : tray.busy ? "正在上传附件…" : status)
+            }
+            .font(PhoneTheme.caption.weight(.medium)).foregroundStyle(PhoneTheme.muted)
+            if preparing || tray.busy {
+                Text(PhoneAttachments.stayWords)
+                    .font(.caption).foregroundStyle(PhoneTheme.muted).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityIdentifier("conversation.sending-attachments")
+    }
+}
+
+/**
+ * The attachments waiting to go with the message: compact 64×64 media tiles with circular upload rings
+ * and quick remove badges, paired with sleek compact document/error cards for non-media files or recovery actions.
+ */
 struct AttachmentRows: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.colorScheme) private var colorScheme
     let key: String
     let selection: NativeJSON?
     /** Side inset: a full-width composer insets its rows; a sheet's padded column does not. */
     var inset: CGFloat = 12
+    var inMessage = false
     var body: some View {
         let tray = model.tray(key)
+        let preparing = model.attachPreparingCount(key)
         VStack(alignment: .leading, spacing: 6) {
-            if !tray.items.isEmpty {
+            if !tray.items.isEmpty || preparing > 0 {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) { ForEach(tray.items) { item in row(item) } }.padding(.horizontal, inset)
+                    HStack(spacing: 10) {
+                        ForEach(tray.items) { item in
+                            if usesCompactMediaTile(item) { mediaTile(item) }
+                            else { fileCard(item) }
+                        }
+                        ForEach(0..<preparing, id: \.self) { index in
+                            preparingTile(index: index)
+                        }
+                    }
+                    .padding(.horizontal, inset)
+                    .padding(.top, inMessage ? 0 : 6)
+                    .padding(.bottom, 2)
                 }
+                .defaultScrollAnchor(inMessage ? .trailing : .leading)
             }
-            if tray.busy, tray.note == nil {
+            if !inMessage && (tray.busy || preparing > 0) {
                 // iOS gives no moment to ask before the App leaves, so the warning stands while it is still true.
-                Text(PhoneAttachments.stayWords).font(.caption).foregroundStyle(PhoneTheme.muted)
+                Text((preparing > 0 ? "附件准备中。\n" : "") + PhoneAttachments.stayWords)
+                    .font(.caption).foregroundStyle(PhoneTheme.muted)
                     .fixedSize(horizontal: false, vertical: true).padding(.horizontal, inset + 4)
             }
-            if let note = tray.note {
+            if !inMessage, let note = tray.note {
                 HStack(spacing: 8) {
                     Text(note).font(.caption).foregroundStyle(PhoneTheme.amber).fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button { model.attachTrays[key]?.note = nil } label: { icon("xmark") }
-                        .buttonStyle(.plain).accessibilityLabel("关闭附件提示")
+                        .buttonStyle(PhonePressStyle()).accessibilityLabel("关闭附件提示")
                 }.padding(.horizontal, inset + 4)
             }
         }
     }
-    private func row(_ item: PhoneAttachDraft) -> some View {
+
+    /** Images and videos with a thumbnail use compact square tiles unless an error/confirm status requires inline text. */
+    private func usesCompactMediaTile(_ item: PhoneAttachDraft) -> Bool {
+        guard item.thumbnail != nil else { return false }
+        switch item.status {
+        case .preparing, .uploading, .ready: return true
+        case .failed, .refused, .unknown, .confirm: return false
+        }
+    }
+
+    private func mediaTile(_ item: PhoneAttachDraft) -> some View {
+        let locked = inMessage || model.attachLocked(key)
+        return ZStack(alignment: .topTrailing) {
+            ZStack {
+                if let preview = item.thumbnail, let image = PhonePictures.draftThumbnail(id: item.id, data: preview) {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    PhoneTheme.sunken
+                    Image(systemName: item.icon.symbol).font(.system(size: 18)).foregroundStyle(PhoneTheme.muted)
+                }
+                if item.icon == .video, case .ready = item.status {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 24, height: 24)
+                        .background(.black.opacity(0.58), in: Circle())
+                }
+                switch item.status {
+                case .preparing:
+                    Color.black.opacity(0.35)
+                    ProgressView().controlSize(.small).tint(.white)
+                case let .uploading(done):
+                    Color.black.opacity(0.42)
+                    ZStack {
+                        Circle()
+                            .stroke(Color.white.opacity(0.28), lineWidth: 2.5)
+                        Circle()
+                            .trim(from: 0, to: max(0.08, min(1, done)))
+                            .stroke(Color.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 24, height: 24)
+                default:
+                    EmptyView()
+                }
+            }
+            .frame(width: 64, height: 64)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(mediaAccessibilityLabel(item))
+
+            if !locked {
+                Button {
+                    if isUploading(item) {
+                        Task { await model.cancelUpload(item.id) }
+                    } else {
+                        model.removeAttachment(key, id: item.id)
+                    }
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(colorScheme == .dark ? Color(white: 0.14) : Color(white: 0.18))
+                        Circle()
+                            .strokeBorder(PhoneTheme.canvas, lineWidth: 1.5)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: 22, height: 22)
+                    .frame(width: 36, height: 36, alignment: .topTrailing)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .offset(x: 6, y: -6)
+                .accessibilityLabel(isUploading(item) ? "取消上传" : "移除附件")
+                .accessibilityHint(PhoneConversation.visible(item.name, preservingLayout: false))
+            }
+        }
+        .frame(width: 64, height: 64)
+    }
+
+    private func mediaAccessibilityLabel(_ item: PhoneAttachDraft) -> String {
+        let label = PhoneConversation.visible(item.name, preservingLayout: false)
+        switch item.status {
+        case .preparing: return label + "，准备中"
+        case let .uploading(done): return label + "，正在上传 \(Int((done * 100).rounded()))%"
+        case .ready: return label + "，" + PhoneAttachments.sizeText(item.size)
+        default: return label
+        }
+    }
+
+    private func preparingTile(index: Int) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(PhoneTheme.raised)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(PhoneTheme.line, lineWidth: 0.75)
+            ProgressView().controlSize(.small).tint(PhoneTheme.muted)
+        }
+        .frame(width: 64, height: 64)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在准备附件 \(index + 1)")
+    }
+
+    private func fileCard(_ item: PhoneAttachDraft) -> some View {
         HStack(spacing: 8) {
             thumbnail(item)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name).font(.footnote.weight(.medium)).foregroundStyle(PhoneTheme.ink).lineLimit(1).truncationMode(.middle)
                 status(item)
-            }.frame(width: 120, alignment: .leading)
+            }.frame(minWidth: 64, maxWidth: 136, alignment: .leading)
             trailing(item)
         }
-        .padding(.leading, 6).padding(.trailing, 4).frame(minHeight: 52)
-        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(borderColor(item)))
+        .padding(.leading, 8).padding(.trailing, 4).frame(minHeight: 56)
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(borderColor(item), lineWidth: 0.75))
     }
     @ViewBuilder private func thumbnail(_ item: PhoneAttachDraft) -> some View {
         if let preview = item.thumbnail, let image = PhonePictures.draftThumbnail(id: item.id, data: preview) {
@@ -232,10 +399,10 @@ struct AttachmentRows: View {
                         .background(.black.opacity(0.55), in: Circle())
                 }
             }
-            .frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
+            .frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous)).accessibilityHidden(true)
         } else {
             Image(systemName: item.icon.symbol).font(.system(size: 16)).foregroundStyle(PhoneTheme.muted).frame(width: 40, height: 40)
-                .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
+                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 9, style: .continuous)).accessibilityHidden(true)
         }
     }
     @ViewBuilder private func status(_ item: PhoneAttachDraft) -> some View {
@@ -253,7 +420,7 @@ struct AttachmentRows: View {
     /** Refused rows offer only 移除; 结果未知 and other failures offer 重试 with the same request. */
     @ViewBuilder private func trailing(_ item: PhoneAttachDraft) -> some View {
         // A row its message is being sent with, or an unconfirmed write carries, stays as it is: no retry, cancel or removal.
-        if !model.attachLocked(key) { controls(item) }
+        if !inMessage && !model.attachLocked(key) { controls(item) }
     }
     @ViewBuilder private func controls(_ item: PhoneAttachDraft) -> some View {
         HStack(spacing: 2) {
@@ -279,7 +446,7 @@ struct AttachmentRows: View {
                 Button { model.removeAttachment(key, id: item.id) } label: { icon("xmark") }
                     .accessibilityLabel("移除附件").accessibilityHint(PhoneConversation.visible(item.name, preservingLayout: false))
             }
-        }.buttonStyle(.plain)
+        }.buttonStyle(PhonePressStyle())
     }
     private func isUploading(_ item: PhoneAttachDraft) -> Bool { if case .uploading = item.status { true } else { false } }
     private func icon(_ name: String) -> some View {
@@ -295,6 +462,9 @@ struct AttachmentRows: View {
     }
 }
 
+/** Background preparation closure streamed out of a picker right as it dismisses. */
+typealias AttachmentPrepStream = @Sendable (@escaping @MainActor @Sendable (PhonePicked) -> Void) async -> Void
+
 /** The pickers. Photos and videos need no library permission; files come as this App's own copy, moved into the stage and read once. */
 struct AttachPicker: View {
     @Environment(\.dismiss) private var dismiss
@@ -308,6 +478,7 @@ struct AttachPicker: View {
     let onPresent: @MainActor @Sendable () -> Void
     let onEnd: @MainActor @Sendable () -> Void
     let onClose: @MainActor @Sendable () -> Void
+    var onStream: (@MainActor @Sendable (Int, @escaping AttachmentPrepStream) -> Void)? = nil
     let done: @MainActor @Sendable (PhoneAttachPick, [PhonePicked]) -> Void
     @State private var delivery = PickDelivery()
     @State private var showPreparing = false
@@ -315,13 +486,13 @@ struct AttachPicker: View {
         Group {
             switch source {
             case .photos:
-                PhotoPicker(limit: imageLimit, largest: largest, allowsVideos: files, remaining: remaining, onStart: track(cancelOnDisappear: true), done: deliver)
+                PhotoPicker(limit: imageLimit, largest: largest, allowsVideos: files, remaining: remaining, onStart: track(cancelOnDisappear: true), onStream: onStream != nil ? streamAndDismiss : nil, done: deliver)
                     .ignoresSafeArea()
             case .camera:
-                CameraPicker(limit: imageLimit, largest: largest, allowsVideos: files, onStart: track(cancelOnDisappear: true), done: deliver)
+                CameraPicker(limit: imageLimit, largest: largest, allowsVideos: files, onStart: track(cancelOnDisappear: true), onStream: onStream != nil ? streamAndDismiss : nil, done: deliver)
                     .ignoresSafeArea()
             case .files:
-                FilePicker(imageLimit: imageLimit, largest: largest, files: files, remaining: remaining, onStart: track(cancelOnDisappear: false), done: deliver)
+                FilePicker(imageLimit: imageLimit, largest: largest, files: files, remaining: remaining, onStart: track(cancelOnDisappear: false), onStream: onStream != nil ? streamAndDismiss : nil, done: deliver)
                     .ignoresSafeArea()
             }
         }
@@ -394,6 +565,17 @@ struct AttachPicker: View {
                 try? await Task.sleep(for: .milliseconds(150))
                 if delivery.isLoading { showPreparing = true }
             }
+        }
+    }
+    private var streamAndDismiss: @MainActor @Sendable (Int, @escaping AttachmentPrepStream) -> Void {
+        let delivery = delivery, onStream = onStream, onClose = onClose, dismiss = dismiss
+        return { count, work in
+            showPreparing = false
+            // Mark this picker presentation answered so onDisappear does not emit a false `.lost` note.
+            guard delivery.deliver(nil).action.report != nil else { return }
+            onClose()
+            if delivery.mounted { dismiss() }
+            onStream?(count, work)
         }
     }
     private var deliver: @MainActor @Sendable ([PhonePicked]?) -> Void {
@@ -473,8 +655,87 @@ private struct PickerItem: @unchecked Sendable {
     let provider: NSItemProvider
 }
 
+extension PhoneModel {
+    /** The receipt can open the new conversation before onChange or onDisappear runs. */
+    func firstMessageEditor(_ field: Binding<String>, key: String) -> Binding<String> {
+        guard attachLocked(key) else { return field }
+        let host = generation, window = privateSnapshot.epoch, opening = heldDrafts.opening
+        return Binding(get: { field.wrappedValue }, set: { value in
+            guard self.generation == host, self.privateSnapshot.accepts(window), self.hasContentWindow,
+                  self.attachLocked(key), self.heldDrafts.opening == opening else { return }
+            field.wrappedValue = value
+            self.heldDrafts.set(value, for: key, opening: opening, permitted: true)
+        })
+    }
+
+    /** Pasted media and picker results reserve their slots before decoding starts. */
+    func pasteAttachments(_ providers: [NSItemProvider], key: String, selection: NativeJSON?, harness: NativeJSON) {
+        guard let selection, canRun, hasContentWindow, transportReady else { return }
+        guard !attachLocked(key) else { notify(PhoneAttachments.lockedWords); return }
+        let remaining = PhoneAttachments.perMessage - attachmentCount(key)
+        guard remaining > 0 else {
+            attachTrays[key, default: PhoneAttachTray()].note = PhoneAttachments.tooMany
+            return
+        }
+        let items = providers.prefix(remaining).enumerated().map { PickerItem(index: $0.offset, provider: $0.element) }
+        let count = providers.count
+        // Keep one excess slot until the overflow notice is visible. Never silently send a truncated paste.
+        beginAttachmentPrep(key: key, selection: selection, harness: harness, host: generation, reading: contentGeneration,
+                            window: privateSnapshot.epoch, count: min(count, remaining + 1)) { [weak self] emit in
+            await self?.preparePaste(items, count: count, key: key, emit: emit)
+        }
+    }
+
+    private func preparePaste(_ items: [PickerItem], count: Int, key: String, emit: @MainActor (PhonePicked) -> Void) async {
+        guard !Task.isCancelled else { return }
+        guard let caps = attachState(key).caps, caps.any else {
+            let caps = attachState(key).caps
+            attachTrays[key, default: PhoneAttachTray()].note = caps?.reason ?? (caps == nil
+                ? "没能读取这个会话能收的附件，请再粘贴一次。" : "当前 Harness 不接收附件。")
+            return
+        }
+        var added = 0
+        for item in items {
+            guard !Task.isCancelled else { return }
+            let picked = await pickedMedia(item.provider, index: item.index, caps: caps, paste: true)
+            let before = tray(key).items.count
+            emit(picked)
+            added += max(0, tray(key).items.count - before)
+        }
+        if !Task.isCancelled, count > items.count {
+            let reason = tray(key).note ?? PhoneAttachments.tooMany
+            attachTrays[key, default: PhoneAttachTray()].note = "已添加 \(added) 个附件，\(count - added) 个未添加。\(reason)"
+        }
+    }
+}
+
 /** Caps simultaneous picker item preparation to balance multi-core throughput against peak RAM/disk use. */
 private let pickerPrepConcurrency = 3
+
+/** Keep references such as "the second screenshot" meaningful when a later image finishes encoding first. */
+func streamPickerItems(count: Int, prepare: @escaping @Sendable (Int) async -> PhonePicked,
+                       emit: @MainActor @Sendable (PhonePicked) -> Void) async {
+    await withTaskGroup(of: (Int, PhonePicked).self) { group in
+        var next = 0, head = 0
+        var ready = [Int: PhonePicked]()
+        func enqueue() {
+            guard next < count, !Task.isCancelled else { return }
+            let index = next
+            next += 1
+            group.addTask { (index, await prepare(index)) }
+        }
+        for _ in 0..<min(pickerPrepConcurrency, count) { enqueue() }
+        while let (index, item) = await group.next() {
+            enqueue()
+            ready[index] = item
+            while let picked = ready.removeValue(forKey: head) {
+                head += 1
+                if Task.isCancelled { PhoneAttachStage.remove(picked.file) }
+                else { await emit(picked) }
+            }
+        }
+    }
+}
 
 private struct PhotoPicker: UIViewControllerRepresentable {
     let limit: Int
@@ -482,6 +743,7 @@ private struct PhotoPicker: UIViewControllerRepresentable {
     let allowsVideos: Bool
     let remaining: Int
     let onStart: @MainActor @Sendable (Task<Void, Never>) -> Void
+    var onStream: (@MainActor @Sendable (Int, @escaping AttachmentPrepStream) -> Void)? = nil
     let done: @MainActor @Sendable ([PhonePicked]?) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIViewController(context: Context) -> PHPickerViewController {
@@ -489,6 +751,7 @@ private struct PhotoPicker: UIViewControllerRepresentable {
         var configuration = PHPickerConfiguration()
         configuration.filter = allowsVideos ? .any(of: [.images, .videos]) : .images
         configuration.selectionLimit = max(1, remaining)
+        configuration.selection = .ordered
         // Avoid slow Photos-side HEVC -> H.264 / HEIC -> JPEG transcoding; images are re-encoded in ImageIO and videos are remuxed.
         configuration.preferredAssetRepresentationMode = .current
         let controller = PHPickerViewController(configuration: configuration); controller.delegate = context.coordinator
@@ -519,9 +782,17 @@ private struct PhotoPicker: UIViewControllerRepresentable {
             return await pickedImage(entry.provider, name: name, limit: limit)
         }
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-            let limit = parent.limit, largest = parent.largest, onStart = parent.onStart, done = parent.done
+            let limit = parent.limit, largest = parent.largest, onStart = parent.onStart, onStream = parent.onStream, done = parent.done
             if results.isEmpty { done(nil); return }
             let items = results.prefix(PhoneAttachments.perMessage).enumerated().map { PickerItem(index: $0.offset, provider: $0.element.itemProvider) }
+            if let onStream {
+                onStream(items.count) { emit in
+                    await streamPickerItems(count: items.count, prepare: { index in
+                        await Coordinator.prepareOnMain(items[index], limit: limit, largest: largest)
+                    }, emit: emit)
+                }
+                return
+            }
             let task = Task { @MainActor in
                 var ordered = Array<PhonePicked?>(repeating: nil, count: items.count)
                 await withTaskGroup(of: (Int, PhonePicked).self) { group in
@@ -674,6 +945,7 @@ private struct FilePicker: UIViewControllerRepresentable {
     let files: Bool
     let remaining: Int
     let onStart: @MainActor @Sendable (Task<Void, Never>) -> Void
+    var onStream: (@MainActor @Sendable (Int, @escaping AttachmentPrepStream) -> Void)? = nil
     let done: @MainActor @Sendable ([PhonePicked]?) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
@@ -704,10 +976,21 @@ private struct FilePicker: UIViewControllerRepresentable {
             }
         }
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            let imageLimit = parent.imageLimit, largest = parent.largest, onStart = parent.onStart, done = parent.done
+            let imageLimit = parent.imageLimit, largest = parent.largest, onStart = parent.onStart, onStream = parent.onStream, done = parent.done
             release()
             let kept = Array(urls.prefix(PhoneAttachments.perMessage))
             for extra in urls.dropFirst(PhoneAttachments.perMessage) { try? FileManager.default.removeItem(at: extra) }
+            if let onStream, !kept.isEmpty {
+                onStream(kept.count) { emit in
+                    await streamPickerItems(count: kept.count, prepare: { index in
+                        await PhoneAttachLoader.pickedFile(url: kept[index], imageLimit: imageLimit, largest: largest)
+                    }, emit: emit)
+                    if Task.isCancelled {
+                        for url in kept { try? FileManager.default.removeItem(at: url) }
+                    }
+                }
+                return
+            }
             let task = Task.detached {
                 var ordered = Array<PhonePicked?>(repeating: nil, count: kept.count)
                 await withTaskGroup(of: (Int, PhonePicked).self) { group in
@@ -737,6 +1020,7 @@ private struct CameraPicker: UIViewControllerRepresentable {
     let largest: Int
     let allowsVideos: Bool
     let onStart: @MainActor @Sendable (Task<Void, Never>) -> Void
+    var onStream: (@MainActor @Sendable (Int, @escaping AttachmentPrepStream) -> Void)? = nil
     let done: @MainActor @Sendable ([PhonePicked]?) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIViewController(context: Context) -> UIImagePickerController {
@@ -762,9 +1046,17 @@ private struct CameraPicker: UIViewControllerRepresentable {
         init(_ parent: CameraPicker) { self.parent = parent; super.init(); hold = self }
         func release() { hold = nil }
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            let limit = parent.limit, largest = parent.largest, onStart = parent.onStart, done = parent.done
+            let limit = parent.limit, largest = parent.largest, onStart = parent.onStart, onStream = parent.onStream, done = parent.done
             if let mediaType = info[.mediaType] as? String, UTType(mediaType)?.conforms(to: .movie) == true,
                let mediaURL = info[.mediaURL] as? URL {
+                if let onStream {
+                    onStream(1) { emit in
+                        let picked = await PhoneAttachLoader.video(url: mediaURL, name: "视频", largest: largest, removeSource: true)
+                        if Task.isCancelled { PhoneAttachStage.remove(picked.file); return }
+                        await emit(picked)
+                    }
+                    return
+                }
                 let task = Task.detached {
                     let picked = await PhoneAttachLoader.video(url: mediaURL, name: "视频", largest: largest, removeSource: true)
                     if Task.isCancelled { PhoneAttachStage.remove(picked.file); return }
@@ -774,6 +1066,14 @@ private struct CameraPicker: UIViewControllerRepresentable {
                 return
             }
             let original = (info[.originalImage] as? UIImage)?.jpegData(compressionQuality: 0.95)
+            if let onStream {
+                onStream(1) { emit in
+                    let picked = PhoneAttachLoader.camera(original, limit: limit)
+                    if Task.isCancelled { PhoneAttachStage.remove(picked.file); return }
+                    await emit(picked)
+                }
+                return
+            }
             let task = Task.detached {
                 // The photo's metadata dictionary is never read; only its pixels are re-encoded.
                 let picked = PhoneAttachLoader.camera(original, limit: limit)
@@ -791,6 +1091,7 @@ private struct AttachPickerOrigin: Sendable {
     let presentation: UUID
     let key: String?
     let selection: NativeJSON?
+    let harness: NativeJSON
     let host: UUID
     let reading: UUID
     let window: UUID
@@ -828,7 +1129,19 @@ private struct AttachPickerSheet: View {
         AttachPicker(source: source, imageLimit: imageLimit, largest: largest, files: files, remaining: remaining,
             onPresent: { onPresent(origin.presentation) },
             onEnd: { onEnd(origin.presentation) },
-            onClose: { onClose(origin.presentation) }) { pick, picked in
+            onClose: { onClose(origin.presentation) },
+            onStream: { count, work in
+                model.beginAttachmentPrep(
+                    key: origin.key,
+                    selection: origin.selection,
+                    harness: origin.harness,
+                    host: origin.host,
+                    reading: origin.reading,
+                    window: origin.window,
+                    count: count,
+                    work: work
+                )
+            }) { pick, picked in
             // Intake still enforces host/window/target binding (and deletes rejected staged files),
             // while dismissal runs unconditionally via `onClose` + `dismiss()` so × never depends on session readiness.
             _ = model.finishAttachmentIntake(origin.key, selection: origin.selection, host: origin.host,
@@ -854,13 +1167,14 @@ struct AttachSupport: ViewModifier {
             .onChange(of: model.contentGeneration) { _, _ in source = nil }
             .onChange(of: model.privateSnapshot.epoch) { _, _ in source = nil }
             .sheet(item: $source) { source in
-                let caps = key.flatMap { model.attachState($0).caps }, count = key.map { model.tray($0).items.count } ?? 0
-                let opening = AttachPickerOrigin(presentation: UUID(), key: key, selection: selection,
+                let caps = key.flatMap { model.effectiveAttachCaps($0, selection: selection, harness: harness) }
+                let count = key.map { model.tray($0).items.count + model.attachPreparingCount($0) } ?? 0
+                let opening = AttachPickerOrigin(presentation: UUID(), key: key, selection: selection, harness: harness,
                     host: model.generation, reading: model.contentGeneration, window: model.privateSnapshot.epoch)
                 AttachPickerSheet(source: source, origin: opening,
                     imageLimit: caps.map { PhoneAttachments.limit(.image, $0) } ?? PhoneAttachments.streamBytes,
-                    largest: caps.map { PhoneAttachments.limit($0.files ? .file : .text, $0) } ?? 0,
-                    files: caps?.files == true, remaining: PhoneAttachments.perMessage - count,
+                    largest: caps.map { PhoneAttachments.limit($0.files ? .file : .text, $0) } ?? PhoneAttachments.largestFile,
+                    files: caps?.files == true, remaining: max(1, PhoneAttachments.perMessage - count),
                     onPresent: { id in activePresentation = id },
                     onEnd: { id in if PhoneAttachPickerGate.dismisses(presentation: id, active: activePresentation) { activePresentation = nil } },
                     onClose: { id in

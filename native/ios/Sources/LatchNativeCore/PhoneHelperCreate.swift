@@ -76,16 +76,39 @@ public enum PhoneHelperCreate {
         return (sorted.filter { $0["status"].string == "ready" }.compactMap(entry), sorted.filter { $0["status"].string != "ready" }.compactMap(entry))
     }
     public static func firstFace(_ card: NativeJSON, agents: [NativeJSON]) -> NativeJSON {
-        let used = Set(agents.compactMap { $0["avatar"]["hue"].string })
-        let hue = PhoneAgentAvatar.hues.first { !used.contains($0) } ?? PhoneAgentAvatar.hues[agents.count % PhoneAgentAvatar.hues.count]
+        let usedHues = Set(agents.compactMap { $0["avatar"]["hue"].string })
+        let usedIcons = Set(agents.compactMap { agent -> String? in
+            let parsed = PhoneAgentAvatar.parse(agent["avatar"])
+            return parsed.icon ?? PhoneAgentMatrix.fallbackIcon(bracket: parsed.bracket, eyes: parsed.eyes)
+        })
+        let hue = PhoneAgentAvatar.hues.first { !usedHues.contains($0) } ?? PhoneAgentAvatar.hues[agents.count % PhoneAgentAvatar.hues.count]
         let bracket = card["face"]["bracket"].string.flatMap { PhoneAgentAvatar.brackets.contains($0) ? $0 : nil } ?? "round"
         let eyes = card["face"]["eyes"].string.flatMap { PhoneAgentAvatar.eyeKinds.contains($0) ? $0 : nil } ?? "dot"
-        return .object(["kind": .string("face"), "bracket": .string(bracket), "eyes": .string(eyes), "hue": .string(hue)])
+        let preferred = PhoneAgentMatrix.fallbackIcon(bracket: bracket, eyes: eyes)
+        let icon = !usedIcons.contains(preferred)
+            ? preferred
+            : (PhoneAgentMatrix.defaultIcons.first { !usedIcons.contains($0) }
+                ?? PhoneAgentMatrix.defaultIcons[agents.count % PhoneAgentMatrix.defaultIcons.count])
+        return .object([
+            "kind": .string("matrix"),
+            "bracket": .string(bracket),
+            "eyes": .string(eyes),
+            "hue": .string(hue),
+            "icon": .string(icon),
+            "tone": .string("spark"),
+        ])
     }
     public static func choose(_ catalog: NativeJSON, harnessId: String, agents: [NativeJSON], previous: PhoneHelperDraft? = nil) throws -> PhoneHelperDraft {
         guard let selected = harness(catalog, id: harnessId) else { throw NativeFailure.invalidRecord }
         var draft = previous ?? PhoneHelperDraft(harnessId: harnessId)
-        if !same(draft.harnessId, harnessId) { draft.model = nil; draft.engineOptions = [:] }
+        if !same(draft.harnessId, harnessId) {
+            draft.model = nil
+            draft.engineOptions = [:]
+            if let projectId = draft.defaultProjectId, projectId != "default",
+               !projects(catalog, harnessId: harnessId).contains(where: { $0.id == projectId && $0.unavailable == nil }) {
+                draft.defaultProjectId = nil
+            }
+        }
         draft.harnessId = harnessId
         if draft.avatar == .null { draft.avatar = firstFace(selected["helperCard"], agents: agents) }
         return draft
@@ -169,9 +192,7 @@ public enum PhoneHelperCreate {
         var fields: [String: NativeJSON] = ["name": .string(name), "description": .string(description), "instructions": .string(draft.instructions),
             "harnessId": .string(draft.harnessId), "mode": .string(mode), "skills": .array([])]
         if draft.avatar != .null {
-            guard Set(draft.avatar.object.keys) == Set(["kind", "bracket", "eyes", "hue"]), draft.avatar["kind"].string == "face",
-                  PhoneAgentAvatar.brackets.contains(draft.avatar["bracket"].string ?? ""), PhoneAgentAvatar.eyeKinds.contains(draft.avatar["eyes"].string ?? ""),
-                  PhoneAgentAvatar.hues.contains(draft.avatar["hue"].string ?? "") else { throw NativeFailure.invalidRecord }
+            try validateAvatar(draft.avatar)
             fields["avatar"] = draft.avatar
         }
         if let model = draft.model { try validateModel(model, catalog: catalog, harnessId: draft.harnessId); fields["model"] = model }
@@ -182,6 +203,62 @@ public enum PhoneHelperCreate {
             fields["defaultProjectId"] = .string(project)
         }
         return try NativePendingWrite(method: .post, path: base, fields: fields, requestId: requestId)
+    }
+    /** True when a pending write modifies this Agent's defaults (model, engineOptions, or defaultProjectId), not avatar/pin/notifications. */
+    public static func isDefaultsWrite(_ write: NativePendingWrite, agentId: String, general: Bool) -> Bool {
+        if general {
+            return write.method == "PATCH" && write.path == "/link/api/general-agent"
+        }
+        guard write.method == "PATCH", write.path == "\(base)/\(agentId)",
+              let fields = (try? NativeJSON.decode(write.body))?.object else { return false }
+        return fields["model"] != nil || fields["engineOptions"] != nil || fields["defaultProjectId"] != nil
+    }
+
+    /** Validates an avatar payload before creating or patching an Agent (strict keys, known icon/tone/hue). */
+    public static func validateAvatar(_ avatar: NativeJSON) throws {
+        let keys = Set(avatar.object.keys)
+        guard PhoneAgentAvatar.brackets.contains(avatar["bracket"].string ?? ""),
+              PhoneAgentAvatar.eyeKinds.contains(avatar["eyes"].string ?? ""),
+              PhoneAgentAvatar.hues.contains(avatar["hue"].string ?? "") else { throw NativeFailure.invalidRecord }
+        switch avatar["kind"].string {
+        case "face":
+            guard keys == Set(["kind", "bracket", "eyes", "hue"]) else { throw NativeFailure.invalidRecord }
+        case "matrix":
+            let required = Set(["kind", "bracket", "eyes", "hue", "icon"])
+            let allowed = required.union(["tone"])
+            guard keys.isSuperset(of: required), keys.isSubset(of: allowed),
+                  let icon = avatar["icon"].string, PhoneAgentMatrix.spec(for: icon) != nil else { throw NativeFailure.invalidRecord }
+            if let tone = avatar["tone"].string {
+                guard PhoneAgentMatrix.tones.contains(tone) else { throw NativeFailure.invalidRecord }
+            } else if avatar.object["tone"] != nil {
+                throw NativeFailure.invalidRecord
+            }
+        default:
+            throw NativeFailure.invalidRecord
+        }
+    }
+    /** Patches only an Agent's avatar (including 通用), requiring its current revision. */
+    public static func changeAvatar(agent: NativeJSON, avatar: NativeJSON, requestId: String = UUID().uuidString) throws -> NativePendingWrite {
+        guard let id = agent["id"].string, PhoneAgents.validId(id),
+              let revision = agent["revision"].integer, revision > 0 else { throw NativeFailure.invalidRecord }
+        try validateAvatar(avatar)
+        return try NativePendingWrite(
+            method: .patch,
+            path: base + "/" + id,
+            fields: ["baseRevision": .number(Double(revision)), "avatar": avatar],
+            requestId: requestId
+        )
+    }
+    /** Patches only an Agent's pinned state in the unified IM top bar (including 通用), requiring its current revision. */
+    public static func setPinned(agent: NativeJSON, pinned: Bool, requestId: String = UUID().uuidString) throws -> NativePendingWrite {
+        guard let id = agent["id"].string, PhoneAgents.validId(id),
+              let revision = agent["revision"].integer, revision > 0 else { throw NativeFailure.invalidRecord }
+        return try NativePendingWrite(
+            method: .patch,
+            path: base + "/" + id,
+            fields: ["baseRevision": .number(Double(revision)), "pinned": .bool(pinned)],
+            requestId: requestId
+        )
     }
     public static func isCreation(_ write: NativePendingWrite) -> Bool { write.method == "POST" && write.path == base }
     public static func defaults(_ agent: NativeJSON, general: Bool = false) -> PhoneHelperDraft {

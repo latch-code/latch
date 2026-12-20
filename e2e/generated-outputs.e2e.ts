@@ -184,6 +184,18 @@ it('separates gitignored outputs from code changes, opens the Generated panel fr
       await panel.locator('.outputs-card-media img').first().waitFor()
       await settleShell(page)
       await page.screenshot({ path: `${OUT}/panel-grid-1440-light.png`, animations: 'disabled' })
+      const thumbnail = panel
+        .locator('.outputs-card-open')
+        .filter({ has: page.locator('img') })
+        .first()
+      await thumbnail.click()
+      const large = page.locator('dialog.picture-viewer')
+      await expect
+        .poll(() => large.locator('.picture-viewer-image').evaluate((node: HTMLImageElement) => node.naturalWidth))
+        .toBeGreaterThan(0)
+      await page.keyboard.press('Escape')
+      await large.waitFor({ state: 'detached' })
+      await expect.poll(() => thumbnail.evaluate(element => document.activeElement === element)).toBe(true)
       await panel.getByRole('button', { name: '列表视图', exact: true }).click()
 
       // Click one-click cleanup for temporary/ignored files.
@@ -302,6 +314,96 @@ it.each([
     expect(existsSync(join(host.workspaceRoot, removable))).toBe(!clean)
     expect(await readFile(join(host.workspaceRoot, edited), 'utf8')).toBe('edited since generation')
     expect(await readFile(join(host.workspaceRoot, report), 'utf8')).toBe('<h1>Project report</h1>')
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('wraps long unbroken paths inside the generated-files cleanup confirmation dialog across viewports', async () => {
+  const longPaths = [
+    'test-results/native/android/.gradle/9.1.0/checksums/checksums.lock',
+    'test-results/native/android/.gradle/9.1.0/checksums/md5-checksums.lock',
+    'test-results/native/android/.gradle/9.1.0/checksums/sha1-checksums.lock',
+    'test-results/native/android/.gradle/9.1.0/executionHistory/executionHistory.bin',
+    'test-results/native/android/.gradle/9.1.0/executionHistory/executionHistory.lock',
+    'test-results/native/android/.gradle/9.1.0/fileChanges/last-build.bin',
+    'test-results/native/android/.gradle/9.1.0/fileHashes/fileHashes.bin',
+    'test-results/native/android/.gradle/9.1.0/fileHashes/fileHashes.lock',
+    'test-results/native/android/.gradle/9.1.0/fileHashes/resourceHashesCache.bin',
+    'test-results/native/android/.gradle/9.1.0/dependencies-accessors/veryLongUnbrokenGeneratedHashSegment0123456789abcdef.bin',
+    'test-results/native/android/.gradle/9.1.0/vcsMetadata/metadata.bin',
+    'test-results/native/android/.gradle/9.1.0/gc.properties',
+    'test-results/native/android/.gradle/9.1.0/extra/trailing.bin',
+  ]
+  const host = await startOutputsHost(async workspace => {
+    for (const rel of longPaths) {
+      const full = join(workspace, rel)
+      await mkdir(join(full, '..'), { recursive: true })
+      await writeFile(full, 'generated cache payload\n'.repeat(120))
+    }
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    await prepareWorkspace(host)
+    const sessionId = await createSettledSession(host)
+    await mkdir(OUT, { recursive: true })
+    for (const [width, height, theme] of [
+      [1440, 900, 'light'],
+      [1440, 900, 'dark'],
+      [768, 900, 'light'],
+      [390, 844, 'dark'],
+    ] as const) {
+      const context = await browser.newContext({
+        viewport: { width, height },
+        colorScheme: theme,
+        reducedMotion: 'reduce',
+        locale: 'zh-CN',
+      })
+      const page = await context.newPage()
+      try {
+        await enrollBrowser(page, host, { name: `Confirm ${width} ${theme}`, scopes: ['admin'], dataScope: 'all' })
+        await openSession(page, sessionId)
+        await page
+          .getByRole('region', { name: '这一轮生成的文件', exact: true })
+          .getByRole('button', { name: '查看与清理', exact: true })
+          .click()
+        const panel = page.getByRole('region', { name: '生成文件', exact: true })
+        await panel.getByRole('button', { name: `清理临时文件 (${longPaths.length})`, exact: true }).click()
+        const dialog = page.getByRole('dialog', { name: `删除 ${longPaths.length} 个生成文件？`, exact: true })
+        await dialog.getByText(longPaths[0]!, { exact: true }).waitFor()
+        await settleShell(page)
+        await noHorizontalOverflow(page, dialog)
+        const geometry = await dialog.evaluate(element => {
+          const surface = element.querySelector<HTMLElement>('.ui-modal-surface, .ui-sheet-surface')!
+          const body = element.querySelector<HTMLElement>('.ui-modal-body')!
+          const message = element.querySelector<HTMLElement>('.ui-confirm-message')!
+          const paths = element.querySelector<HTMLElement>('.outputs-confirm-paths')!
+          const surfaceBox = surface.getBoundingClientRect()
+          const bodyBox = body.getBoundingClientRect()
+          const messageBox = message.getBoundingClientRect()
+          const pathsBox = paths.getBoundingClientRect()
+          return {
+            bodyOverflow: body.scrollWidth - body.clientWidth,
+            pathsOverflow: paths.scrollWidth - paths.clientWidth,
+            messageRightGap: surfaceBox.right - messageBox.right,
+            pathsRightGap: surfaceBox.right - pathsBox.right,
+            pathsOutsideBody: pathsBox.right - bodyBox.right,
+          }
+        })
+        expect(geometry.bodyOverflow).toBeLessThanOrEqual(1)
+        expect(geometry.pathsOverflow).toBeLessThanOrEqual(1)
+        expect(geometry.messageRightGap).toBeGreaterThanOrEqual(15)
+        expect(geometry.pathsRightGap).toBeGreaterThanOrEqual(15)
+        expect(geometry.pathsOutsideBody).toBeLessThanOrEqual(1)
+        await reachable(dialog.getByRole('button', { name: '永久删除', exact: true }))
+        await page.screenshot({ path: `${OUT}/confirm-long-paths-${width}-${theme}.png`, animations: 'disabled' })
+        await dialog.getByRole('button', { name: '取消', exact: true }).click()
+        await dialog.waitFor({ state: 'detached' })
+      } finally {
+        await context.close()
+      }
+    }
   } finally {
     await browser.close()
     await host.close()

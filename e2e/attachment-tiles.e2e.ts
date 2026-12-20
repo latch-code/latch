@@ -299,12 +299,30 @@ describe('attachment tiles', () => {
       await page.screenshot({ path: `${OUT}/large-image-1440-light.png`, animations: 'disabled' })
       await large.getByRole('button', { name: '关闭', exact: true }).click()
       await expect.poll(() => large.count()).toBe(0)
-      // A sent video opens in the file pane.
-      await page
-        .locator('.message-user')
-        .getByRole('button', { name: /^screen-recording\.webm / })
-        .click()
+      // A sent video plays here too. Only the explicit file action changes panes.
+      const tile = page.locator('.message-user').getByRole('button', { name: /^screen-recording\.webm / })
       const preview = page.getByRole('region', { name: '文件预览', exact: true })
+      for (const width of [390, 820, 1440]) {
+        await page.setViewportSize({ width, height: 960 })
+        await tile.click()
+        const player = dialog.locator('video')
+        await expect.poll(() => player.evaluate((node: HTMLVideoElement) => node.controls && node.readyState >= 2)).toBe(true)
+        expect(await preview.count()).toBe(0)
+        for (const theme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme: theme })
+          const box = (await player.boundingBox())!
+          expect(box.x).toBeGreaterThanOrEqual(0)
+          expect(box.x + box.width).toBeLessThanOrEqual(width + 0.5)
+          await page.screenshot({ path: `${OUT}/sent-video-${width}-${theme}.png`, animations: 'disabled' })
+        }
+        await page.keyboard.press('Escape')
+        await dialog.waitFor({ state: 'detached' })
+        await expect.poll(() => tile.evaluate(el => el === document.activeElement)).toBe(true)
+      }
+      await page.emulateMedia({ colorScheme: 'light' })
+      await tile.click()
+      await dialog.getByRole('button', { name: '在文件中打开', exact: true }).click()
+      await dialog.waitFor({ state: 'detached' })
       await preview.waitFor()
       await page.screenshot({ path: `${OUT}/preview-video-1440-light.png`, animations: 'disabled' })
     } finally {

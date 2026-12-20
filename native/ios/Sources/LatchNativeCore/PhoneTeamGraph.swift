@@ -48,7 +48,7 @@ public enum PhoneAutoTeam {
         guard let session, summary["id"].string == session,
               supports(snapshot, harnessId: summary["harnessId"].string, mode: summary["mode"].string),
               supportsProject(snapshot, workspaceId: summary["workspaceId"].string), !summary["archived"].bool,
-              summary["personal"] == .null, summary["teamOf"] == .null, summary["automationId"] == .null,
+              summary["personal"] == .null, summary["teamOf"] == .null, !PhoneSpaces.isHiddenAuxiliary(summary), summary["automationId"] == .null,
               !["running", "waiting-approval"].contains(summary["status"].string ?? ""),
               detail["permission"]["drift"] == .null, detail["permission"]["expectedMode"].string != "plan",
               !snapshot["teams"].array.contains(where: {

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { GitFork } from 'lucide-react'
 import {
   modelIdKey,
@@ -34,6 +34,8 @@ import {
   UnpinGlyph,
   PlusGlyph,
   HarnessGlyph,
+  TerminalGlyph,
+  ICON_STROKE,
 } from '@latch-code/ui'
 import { api, errorMessage } from '../core/api.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
@@ -69,10 +71,14 @@ const COPY = defineCopy(
     chooseHarness: '选择 Harness',
     addHarnessMenu: '添加 Harness…',
     manageHarnesses: '管理 Harness…',
-    fixedHarnessDetail: (value1: string) => `${value1}开始后不能换 Harness。`,
-    fixedHarness: '开始后不能换 Harness',
+    fixedHarnessDetail: (value1: string) => `${value1}开始后不能换 Harness；点开可换到其他 Harness 继续或分叉。`,
+    fixedHarness: '开始后不能换 Harness；点开可换到其他 Harness 继续或分叉',
     newSession: '新会话',
     fork: '分叉',
+    terminalResume: '在终端中续开',
+    terminalResumeBusy: '这一轮结束后才能在终端中续开',
+    terminalResumeRouted: '经 Latch 网关的会话不能在终端中续开',
+    terminalResumeHandedOff: '这个会话正在终端里续开。回到这里发送前，先在终端里退出 CLI，免得两边同时写同一个会话。',
     moveTo: (name: string) => `换到 ${name} 继续`,
     unsupported: '不再支持',
     offerStopped: '提供它的插件没有在运行',
@@ -121,10 +127,16 @@ const COPY = defineCopy(
     chooseHarness: 'Choose Harness',
     addHarnessMenu: 'Add Harness…',
     manageHarnesses: 'Manage Harnesses…',
-    fixedHarnessDetail: (value1: string) => `${value1} The Harness stays fixed after the session starts.`,
-    fixedHarness: 'Harness is fixed once started',
+    fixedHarnessDetail: (value1: string) =>
+      `${value1} The Harness stays fixed after the session starts; open to continue on another Harness or fork.`,
+    fixedHarness: 'Harness is fixed once started; open to continue on another Harness or fork',
     newSession: 'New session',
     fork: 'Fork',
+    terminalResume: 'Continue in terminal',
+    terminalResumeBusy: 'Wait for this turn to finish before continuing in the terminal',
+    terminalResumeRouted: 'Sessions routed through the Latch gateway cannot continue in the terminal',
+    terminalResumeHandedOff:
+      'This session continues in the terminal. Quit the CLI there before you send here, so the two never write to the same session at once.',
     moveTo: (name: string) => `Continue with ${name}`,
     unsupported: 'No longer supported',
     offerStopped: 'The plugin that provides it is not running',
@@ -339,26 +351,16 @@ export function DraftHarnessControl({
   computer?: string | undefined
 }) {
   const [adding, setAdding] = useState(false)
-  const entries = engineEntries(catalog, choice.workspaceId)
+  const entries = useMemo(() => engineEntries(catalog, choice.workspaceId), [catalog, choice.workspaceId])
   const chosen = entries.find(entry => entry.harness.id === choice.harnessId)
   const harness = chosen?.harness
   // Accounts of one preset are one row here; the trigger keeps the chosen account's own name.
-  const menu = harnessMenuEntries(entries, choice.harnessId)
+  const menu = useMemo(() => harnessMenuEntries(entries, choice.harnessId), [entries, choice.harnessId])
   const shownLabel = chosen && menu.find(entry => entry.harness.id === chosen.harness.id)?.label !== chosen.label ? chosen.label : undefined
-  const canAdd = !access.legacy && access.admin && presetsToAdd(catalog).length > 0
-  const noService = harness?.capabilities.models.owner === 'latch' && !choice.model
-  // A pin names a saved Harness; one still on offer is saved by its first session.
-  const canPin =
-    !access.legacy && access.local && access.admin && catalog.features?.pinnedDefaults === true && !noService && !harness?.offer
-  const boundary = harness && isolationTip(harness)
-  return (
-    <ValuePicker
-      label="Harness"
-      frosted={!adding}
-      placeholder={COPY.chooseHarness}
-      value={harness?.id}
-      {...(shownLabel ? { valueText: shownLabel } : {})}
-      options={menu.map(entry => ({
+  const canAdd = useMemo(() => !access.legacy && access.admin && presetsToAdd(catalog).length > 0, [access.legacy, access.admin, catalog])
+  const options = useMemo(
+    () =>
+      menu.map(entry => ({
         value: entry.harness.id,
         label: entry.label,
         // Where its program is belongs to the hover, not to a line under every name.
@@ -366,7 +368,24 @@ export function DraftHarnessControl({
         ...(access.admin && entry.harness.bound?.path ? { hint: escapeHiddenCharacters(entry.harness.bound.path) } : {}),
         media: <HarnessTile harness={entry.harness} size={20} />,
         ...(entry.disabledReason ? { disabledReason: entry.disabledReason } : {}),
-      }))}
+      })),
+    [menu, access.admin, computer],
+  )
+  const noService = harness?.capabilities.models.owner === 'latch' && !choice.model
+  // A pin names a saved Harness; one still on offer is saved by its first session.
+  const canPin =
+    !access.legacy && access.local && access.admin && catalog.features?.pinnedDefaults === true && !noService && !harness?.offer
+  const hasFooter = Boolean((canPin && harness) || canAdd || onManage)
+  const boundary = harness && isolationTip(harness)
+  return (
+    <ValuePicker
+      label="Harness"
+      frosted={!adding}
+      lazy
+      placeholder={COPY.chooseHarness}
+      value={harness?.id}
+      {...(shownLabel ? { valueText: shownLabel } : {})}
+      options={options}
       header={{ title: 'Harness' }}
       width={adding ? 'md' : 'sm'}
       leading={harness ? <HarnessTile harness={harness} size={16} /> : HarnessGlyph}
@@ -384,24 +403,26 @@ export function DraftHarnessControl({
         if (readsOnSelect(chosen, access)) readOnSelect(chosen, onRead)
       }}
       footer={
-        <div className="model-footer">
-          {canPin && harness && <PinChoiceRow catalog={catalog} harness={harness} model={choice.model} onChanged={onDefaultsChanged} />}
-          {canAdd && (
-            <MenuFooterLink
-              icon={PlusGlyph}
-              chevron={false}
-              onClick={() => {
-                setAdding(true)
-              }}>
-              {COPY.addHarnessMenu}
-            </MenuFooterLink>
-          )}
-          {onManage && (
-            <MenuFooterLink icon={HarnessGlyph} chevron={false} closes onClick={onManage}>
-              {COPY.manageHarnesses}
-            </MenuFooterLink>
-          )}
-        </div>
+        hasFooter ? (
+          <div className="model-footer">
+            {canPin && harness && <PinChoiceRow catalog={catalog} harness={harness} model={choice.model} onChanged={onDefaultsChanged} />}
+            {canAdd && (
+              <MenuFooterLink
+                icon={PlusGlyph}
+                chevron={false}
+                onClick={() => {
+                  setAdding(true)
+                }}>
+                {COPY.addHarnessMenu}
+              </MenuFooterLink>
+            )}
+            {onManage && (
+              <MenuFooterLink icon={HarnessGlyph} chevron={false} closes onClick={onManage}>
+                {COPY.manageHarnesses}
+              </MenuFooterLink>
+            )}
+          </div>
+        ) : undefined
       }
       panel={
         adding ? (
@@ -425,6 +446,16 @@ export function DraftHarnessControl({
 
 /** Why 分叉 is off while the latest turn runs: the Host refuses a fork from a turn that has not ended. */
 export const forkBusy = () => CONTROL_COPY.forkBusy
+export const terminalResumeBusy = () => COPY.terminalResumeBusy
+export const terminalResumeRouted = () => COPY.terminalResumeRouted
+/** Under the input after a hand-off, until the conversation moves on here. */
+export const terminalResumeHandedOff = () => COPY.terminalResumeHandedOff
+
+/** 在终端中续开 in the session's Harness popover: stops any idle driver process and pastes the CLI resume command into the built-in terminal. */
+export interface SessionTerminalResume {
+  onResume: () => void
+  blocked?: string | undefined
+}
 
 /** 分叉 in the session's Harness popover: the latest turn into a new session, which may pick another Harness. */
 export interface SessionFork {
@@ -437,18 +468,20 @@ export interface SessionFork {
 
 /**
  * The Harness of a running session: its mark and name, locked (the chip's tooltip says so). It opens to a fork of the
- * latest turn, where the Host can make one, and a new session.
+ * latest turn, where the Host can make one, continuing in the built-in terminal where supported, and a new session.
  */
 export function SessionHarnessControl({
   harness,
   admin,
   onNewSession,
   fork,
+  terminalResume,
 }: {
   harness: HarnessInfo
   admin: boolean
   onNewSession: () => void
   fork?: SessionFork | undefined
+  terminalResume?: SessionTerminalResume | undefined
 }) {
   const name = harnessName(harness)
   const boundary = isolationTip(harness)
@@ -482,6 +515,7 @@ export function SessionHarnessControl({
           <MoveRow key={move.harness.id} move={move} blocked={fork.blocked} />
         ))}
         {fork && <ForkRow fork={fork} />}
+        {terminalResume && <TerminalResumeRow resume={terminalResume} />}
         <MenuFooterLink icon={PlusGlyph} chevron={false} closes onClick={onNewSession}>
           {COPY.newSession}
         </MenuFooterLink>
@@ -509,7 +543,7 @@ function MoveRow({ move, blocked }: { move: NonNullable<SessionFork['moves']>[nu
         <span className="ui-menu-item-lead">
           <HarnessTile harness={move.harness} size={16} />
         </span>
-        <span className="harness-fork-text">{harnessName(move.harness)}</span>
+        <span className="harness-fork-text">{COPY.moveTo(harnessName(move.harness))}</span>
       </button>
     </Tooltip>
   )
@@ -534,6 +568,29 @@ function ForkRow({ fork }: { fork: SessionFork }) {
           <Icon icon={GitFork} size={14} />
         </span>
         <span className="harness-fork-text">{COPY.fork}</span>
+      </button>
+    </Tooltip>
+  )
+}
+
+function TerminalResumeRow({ resume }: { resume: SessionTerminalResume }) {
+  const close = useLayerClose()
+  const off = resume.blocked !== undefined
+  return (
+    <Tooltip content={resume.blocked}>
+      <button
+        type="button"
+        className="ui-menu-footer-link harness-fork harness-terminal-resume"
+        aria-disabled={off || undefined}
+        onClick={() => {
+          if (off) return
+          close()
+          resume.onResume()
+        }}>
+        <span className="ui-menu-item-lead">
+          <TerminalGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} />
+        </span>
+        <span className="harness-fork-text">{COPY.terminalResume}</span>
       </button>
     </Tooltip>
   )

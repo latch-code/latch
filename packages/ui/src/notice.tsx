@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { CircleX } from 'lucide-react'
 import { InfoGlyph, WarningGlyph, CloseGlyph } from './glyphs/index.tsx'
 import { IconButton } from './button.tsx'
-import { Icon } from './icon.tsx'
+import { Icon, type IconComponent } from './icon.tsx'
 import { cx } from './internal.ts'
 import { Tooltip } from './tooltip.tsx'
 
@@ -19,6 +19,7 @@ const NOTICE_GLYPH = { neutral: InfoGlyph, warn: WarningGlyph, error: CircleX } 
  */
 export function InlineNotice({
   tone = 'neutral',
+  icon,
   title,
   children,
   action,
@@ -28,6 +29,8 @@ export function InlineNotice({
   className,
 }: {
   tone?: NoticeTone
+  /** Replaces the neutral glyph where the notice names a specific state (such as a fork); warnings, errors and security notices keep their own. */
+  icon?: IconComponent
   title?: ReactNode
   children?: ReactNode
   action?: ReactNode
@@ -38,6 +41,7 @@ export function InlineNotice({
   className?: string
 }) {
   useUiLocale()
+  const glyph = !secure && tone === 'neutral' && icon ? icon : NOTICE_GLYPH[tone]
   return (
     <div
       className={cx('ui-notice', className)}
@@ -48,7 +52,7 @@ export function InlineNotice({
       data-tint={tone === 'warn' ? 'warn' : tone === 'error' ? 'err' : undefined}
       role={tone === 'error' ? 'alert' : 'status'}>
       <div className="ui-notice-body">
-        <Icon icon={NOTICE_GLYPH[tone]} size={14} className="ui-notice-glyph" />
+        <Icon icon={glyph} size={14} className="ui-notice-glyph" />
         <div className="ui-notice-text">
           {title && <strong className="ui-notice-title">{title}</strong>}
           {children}
@@ -127,11 +131,11 @@ export function Hint({
 export type ToastTone = 'neutral' | 'error'
 const TOAST_GLYPH = { neutral: InfoGlyph, error: CircleX } as const
 /** How long a toast stays unless told otherwise; a failure stays until it is closed. */
-const TOAST_MS = { neutral: 2200, error: null } as const
+const TOAST_MS = { neutral: 1800, error: null } as const
 
 /**
  * A toast: a 36px floating pill, 13/18 text after a 14px glyph in its tone. Only for what happened elsewhere (「已由
- * 「iPhone」处理」) or failed; a local action that succeeded shows its result in place instead. It goes after 2.2 seconds
+ * 「iPhone」处理」) or failed; a local action that succeeded shows its result in place instead. It goes after 1.8 seconds
  * unless `duration` says otherwise (null: never by itself); the time stops while a mouse is over it or focus is inside,
  * and starts again in full when both have left. A failure stays until it is closed: with `onDismiss` it has 关闭, and
  * Escape with focus inside closes it too. `placement="bottom"` puts it at the bottom centre of the window; otherwise the

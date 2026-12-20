@@ -78,13 +78,19 @@ struct ConversationView: View {
             }
             else if !model.offline && (model.waitingForTappedSession || model.isLoadingSession(id)
                 || (model.verifiedUntil != nil && model.detailFailed != id && model.connected)) {
+                let reconnecting = model.restoringTransport || !model.connected
                 PhoneLoadingSkeleton(
                     style: .conversation,
-                    label: model.resumingHold ? "正在重新连接…"
+                    label: model.restoringTransport ? "连接中断，正在重连…"
+                        : model.resumingHold ? "正在重新连接…"
                         : !model.connected ? "正在连接…"
                         : model.waitingForTappedSession ? "正在同步会话列表…"
                         : "正在读取会话…",
-                    immediate: model.resumingHold || model.retryInitiated
+                    immediate: model.resumingHold || model.retryInitiated || model.restoringTransport || model.isLoadingSession(id),
+                    slowHint: reconnecting ? "正在等待电脑恢复响应" : "网络较慢，仍在等待响应",
+                    slowAction: reconnecting
+                        ? ("立即重试", { model.retryConnection() })
+                        : ("重新读取", { Task { await model.openSession(id) } })
                 )
             }
             else if model.verifiedUntil == nil { locked }
@@ -122,6 +128,7 @@ struct ConversationView: View {
                         .navigationDestination(for: SubagentDestination.self) { SubagentConversationPage(target: $0, followUp: ask) }
                 }
                 .presentationDetents([.large])
+                .presentationBackground(PhoneTheme.canvas)
             }
         }
         .sheet(item: $preview, onDismiss: { PreviewFiles.clear() }) { NativePreviewView(item: $0) }
@@ -144,7 +151,7 @@ struct ConversationView: View {
         .sheet(isPresented: $rebuilding, onDismiss: { model.openPendingImport() }) { RebuildLostSheet(summary: hasContent ? model.detail["summary"] : summary).presentationCornerRadius(28) }
         // The handoffs this session is part of, read again when the snapshot says they changed.
         .task(id: [id, PhoneHandoffs.involved(model.snapshot, sessionId: id), model.verifiedUntil == nil ? "closed" : "open"]) { await model.loadHandoffs(id) }
-        .sheet(item: $model.fullText) { FullTextSheet(request: $0) }
+        .sheet(item: $model.fullText) { FullTextSheet(request: $0).presentationBackground(PhoneTheme.canvas) }
         .onChange(of: model.verifiedUntil) { _, value in
             // The field goes with the content; its keyboard must not outlive it and hold the dock halfway up the screen.
             if value == nil { subagent = nil; preview = nil; panelPreview = nil; filePanel = nil; model.fullText = nil; PhoneKeyboard.dismiss() }
@@ -158,7 +165,12 @@ struct ConversationView: View {
         .onDisappear { cancelFile(); preview = nil; PreviewFiles.clear() }
         #if LATCH_SCREENS
         .onAppear {
-            if model.staged, ScreensStage.scene == "subagent-conversation" { subagent = SubagentDestination(session: id, path: ["m2"]) }
+            if model.staged, ScreensStage.scene == "subagent-conversation" || ScreensStage.scene == "subagent-running" {
+                Task { @MainActor in subagent = SubagentDestination(session: id, path: ["m2"]) }
+            }
+            if model.staged, ScreensStage.scene == "subagent-missing" {
+                Task { @MainActor in subagent = SubagentDestination(session: id, path: ["missing_child"]) }
+            }
             if model.staged, ScreensStage.conversationFindQuery != nil, canFind { finding = .search }
             if model.staged, ScreensStage.scene == "conversation-clipped-full" { model.fullText = PhoneFullText(session: id, message: model.detail["messages"].array.last ?? .null) }
         }
@@ -166,8 +178,15 @@ struct ConversationView: View {
     }
     private var canFind: Bool { hasContent && model.hasContentWindow && work == nil }
     private var canOpenFiles: Bool { hasContent && (model.detailDerived().hasFiles || model.filesContext(id).browse) }
-    private var warmKey: String { "\(id)|\(hasContent)|\(model.transcriptTurns.settledGeneration)|\(model.hasContentWindow)|\(colorScheme == .dark)" }
-    private var topic: NativeJSON { hasContent ? model.detail["summary"] : summary }
+    private var warmKey: String {
+        let turns = model.transcriptTurns.turns
+        let active = ["running", "waiting-approval"].contains((summary["status"].string ?? model.detail["summary"]["status"].string) ?? "")
+        let turnStamp = active ? "\(turns.count):\(turns.first?.id ?? "")" : "\(model.transcriptTurns.settledGeneration)"
+        return "\(id)|\(hasContent)|\(turnStamp)|\(model.hasContentWindow)|\(colorScheme == .dark)"
+    }
+    private var topic: NativeJSON {
+        PhoneSessions.resolvedTopicSummary(currentSummary: summary, detailSummary: model.detail["summary"], hasContent: hasContent)
+    }
     private var showsTopicActions: Bool { frame != nil && !PhoneSessionMenu.sections(topic, canRun: model.canRun).isEmpty }
     private var filesInTopicMenu: Bool { width == .compact && showsTopicActions && canOpenFiles }
 
@@ -196,18 +215,19 @@ struct ConversationView: View {
                 .accessibilityLabel("\(model.currentComputerName) 不在线，重试连接")
             }
         }
+        let chatToolbarVisible = frame?.viewMode != .home
         ToolbarItemGroup(placement: .topBarTrailing) {
-            if canFind {
+            if chatToolbarVisible && canFind {
                 Button {
                     PhoneKeyboard.dismiss()
                     finding = .search
                 } label: { ConversationHeaderIcon("在会话中查找", systemImage: "magnifyingglass") }
                 .keyboardShortcut("f", modifiers: .command)
             }
-            if canOpenFiles && !filesInTopicMenu {
+            if chatToolbarVisible && canOpenFiles && !filesInTopicMenu {
                 Button(action: openSessionFiles) { ConversationHeaderIcon("文件", systemImage: "folder") }
             }
-            if showsTopicActions {
+            if chatToolbarVisible && showsTopicActions {
                 Menu {
                     if filesInTopicMenu {
                         Section { Button("文件", systemImage: "folder", action: openSessionFiles) }
@@ -224,8 +244,55 @@ struct ConversationView: View {
     /** The title opens the session menu, as the web's title row does; a phone that may not run sessions has none. */
     @ViewBuilder private var titleMenu: some View {
         let task = summary
-        if work == nil && !PhoneSessionMenu.sections(task, canRun: model.canRun).isEmpty {
-            Menu { SessionMenuButtons(task: task, open: true) } label: { title }.accessibilityHint("会话操作")
+        let canBridge = work == nil
+            && frame == nil
+            && !task["archived"].bool
+            && task["personal"] == .null
+            && task["agent"] == .null
+            && !task["agentPrivate"].bool
+            && !task["generalChat"].bool
+            && task["reviewOf"] == .null
+            && task["roomOf"] == .null
+            && model.canRun
+            && model.connected
+            && model.hasContentWindow
+            && model.agentAccess == .ready
+        let bridgeIndex = canBridge ? model.roomSnapshotIndex() : nil
+        let bridgeRooms = canBridge && model.offersAgentRooms ? Array(model.agentRooms().prefix(4)) : []
+        let bridgeAgents = bridgeIndex.map { Array($0.allAgents.filter { $0.destination == .local && $0.available }.prefix(4)) } ?? []
+        let hasBridge = !bridgeRooms.isEmpty || !bridgeAgents.isEmpty
+        if work == nil && (!PhoneSessionMenu.sections(task, canRun: model.canRun).isEmpty || hasBridge) {
+            Menu {
+                SessionMenuButtons(task: task, open: true)
+                if hasBridge {
+                    let sessionTitle = task["title"].string ?? "未命名会话"
+                    let wsId = task["workspaceId"].string
+                    let projectName = wsId.flatMap { bridgeIndex?.workspaceNameById[$0] }
+                    let branch = task["worktree"]["branch"].string
+                    Section("带入我的 Agent") {
+                        ForEach(bridgeRooms) { room in
+                            Button {
+                                model.bringCodeSessionToRoom(roomId: room.id, sessionId: id, title: sessionTitle)
+                            } label: {
+                                Label("带入聊天室 · \(PhoneConversation.visible(room.title))", systemImage: "bubble.left.and.bubble.right")
+                            }
+                        }
+                        ForEach(bridgeAgents, id: \.id) { agent in
+                            Button {
+                                model.askAgentAboutCodeSession(
+                                    owner: agent.id,
+                                    sessionId: id,
+                                    title: sessionTitle,
+                                    projectName: projectName,
+                                    branch: branch
+                                )
+                            } label: {
+                                Label("问 \(PhoneConversation.visible(agent.name))", systemImage: "sparkles")
+                            }
+                        }
+                    }
+                }
+            } label: { title }.accessibilityHint("会话操作")
         } else { title }
     }
     private var title: some View {
@@ -233,11 +300,12 @@ struct ConversationView: View {
             hasContent ? PhoneConversation.subtitle(model.detail, engine: engine) : ([engine], false, nil)
         let delegated = PhoneAgents.ownerName(model.snapshot, task: hasContent ? model.detail["summary"] : summary, windowOpen: model.verifiedUntil != nil)
         let current = hasContent ? model.detail["summary"] : summary
+        let originApp = PhoneApps.originLabel(current, snapshot: model.snapshot)
         let imported = PhoneHistory.mark(current, sourceLabel: current["imported"]["from"].string.flatMap { from in
             model.engineInfo(from) != .null ? model.engineName(from) : nil
         })
         return HeaderTitle(title: (hasContent ? model.detail["summary"]["title"].string : nil) ?? model.summary(of: id)["title"].string ?? "会话",
-            subtitle: (([delegated, imported?.label].compactMap { $0 }) + line.parts, line.neverAsks, line.amber), detail: imported?.detail)
+            subtitle: (([delegated, originApp, imported?.label].compactMap { $0 }) + line.parts, line.neverAsks, line.amber), detail: imported?.detail)
     }
     /** After a declined Face ID or a closed window: the session's name stays, and one plain way back in. There is no unlock screen before the first try. */
     @ViewBuilder private var locked: some View {
@@ -248,7 +316,7 @@ struct ConversationView: View {
     }
     private var macAway: some View { PhoneStateView(title: "\(model.currentComputerName) 不在线", detail: "连上后可以查看内容", symbol: "wifi.slash") }
     private var unreadable: some View {
-        PhoneStateView(title: "没能读取这个会话", symbol: "exclamationmark.triangle", action: ("重试", { Task { await model.openSession(id) } }), tone: .failure)
+        PhoneStateView(title: "没能读取这个会话", detail: "网络响应较慢或连接短暂中断，可再次尝试读取。", symbol: "exclamationmark.triangle", action: ("重试", { Task { await model.openSession(id) } }), tone: .failure)
     }
     private var transcript: some View {
         #if LATCH_SCREENS
@@ -264,8 +332,11 @@ struct ConversationView: View {
         let switches = model.transcriptTurns.switches
         let status = summary["status"].string ?? model.detail["summary"]["status"].string
         let running = status == "running" || status == "waiting-approval"
-        let submission = PhoneSubmittingPrompt(requestId: model.submittingPromptId, pending: model.pending, session: id, detail: model.detail)
-        let sendingTurn = submission?.showsDraft == true
+        let submission = PhoneSubmittingPrompt(requestId: model.submittingRequestId, pending: model.pending, session: id, detail: model.detail)
+            ?? (model.hasContentWindow && model.detail["summary"]["id"].string == id
+                ? model.heldDrafts.preparingPrompt(for: id, requestId: model.submittingRequestId) : nil)
+        let upload = model.uploadingPrompt(for: id)
+        let sendingTurn = submission?.showsDraft == true || (upload != nil && !running)
         let liveTurn = PhoneConversation.liveTurn(last: turns.last, running: running, summary: summary, submitting: submission)
         let endSummary = model.detail["summary"]
         let runEnd = !running && !sendingTurn ? PhoneConversation.runEnd(endSummary, engine: engine) : nil
@@ -276,16 +347,26 @@ struct ConversationView: View {
         let canFork = model.transportReady && model.canFork && summary["personal"] == .null
         let canCite = model.canRun && !model.currentSummary["archived"].bool && model.currentSummary["personal"] == .null && !model.detailCached
         let reseedBlocked = model.busy || !model.pending.isEmpty || !model.connected
+        let retryBlocked = model.busy || !model.pending.isEmpty
+        let canHandOffBase = model.canRun && model.connected && model.snapshot["catalog"]["features"]["handoffs"].bool && model.currentSummary["personal"] == .null
+        let canCopyTranscript = PhoneConversation.messageWindow(model.detail) == nil
         let harnesses = model.snapshot["catalog"]["harnesses"].array
+        let nextPage = PhoneEarlierMessages.next(detail: model.detail, held: model.earlier)
+        let mark = model.engineMark(model.runningEngine(summary))
+        let engineName = engine
+        let fileScope = PhoneFileScope(model.detail["summary"])
         return ConversationReader(session: id, contentEpoch: model.privateSnapshot.epoch,
             offersTurnIndex: canFind && turns.lazy.compactMap(\.user).dropFirst().first != nil, finding: $finding,
-            submittedPrompt: submission?.newTurn == true ? submission?.requestId : nil, prepends: model.earlierPrepends,
-            turnIds: { if #available(iOS 18, *) { [] } else { turns.map(\.id) } }(), live: running,
+            submittedPrompt: upload?.requestId ?? (submission?.newTurn == true ? submission?.requestId : nil), prepends: model.earlierPrepends,
+            turnIds: { if #available(iOS 18, *) { [] } else { turns.map(\.id) } }(),
+            tailTurnId: turns.last?.id,
+            turnIndexOf: { [weak model] targetId in model?.transcriptTurns.turns.firstIndex(where: { $0.id == targetId }) },
+            messageCount: model.transcriptTurns.messageCount,
             prefetchEarlier: { model.prefetchEarlier() },
-            nearStart: { if model.earlierState == .idle { Task { await model.loadEarlier() } } }) {
+            nearStart: { model.loadEarlierIfIdle(for: id) }) {
             LazyVStack(alignment: .leading, spacing: 20) {
-                if let next = PhoneEarlierMessages.next(detail: model.detail, held: model.earlier) {
-                    EarlierMessagesRow(count: next.before, state: model.earlierState) { Task { await model.loadEarlier() } }
+                if let next = nextPage {
+                    EarlierMessagesRow(count: next.before, session: id)
                 }
                 if !model.workItemsShown, model.tab == .code, let itemId = summary["itemId"].string, let item = model.workItem(itemId) {
                     Button {
@@ -305,7 +386,10 @@ struct ConversationView: View {
                         Label(crumb.words, systemImage: "arrow.turn.down.right").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                     }.buttonStyle(.plain).disabled(!crumb.listed).accessibilityHint("返回来源会话")
                 }
-                let returned = model.openHandoffs.isEmpty ? [:] : PhoneHandoffs.place(PhoneHandoffs.results(model.openHandoffs, sessionId: id), turns: turns)
+                let batches = visibleBatches
+                let receipts = PhoneHandoffs.results(model.openHandoffs, sessionId: id)
+                let grouped = Dictionary(receipts.filter { batches.handoffs.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+                let returned = receipts.isEmpty ? [:] : PhoneHandoffs.place(receipts.filter { !batches.handoffs.contains($0.id) }, turns: turns)
                 ForEach(returned[""] ?? []) { ReturnedResultCard(result: $0, sessionId: id) }
                 let proposals = placedProposals(turns)
                 let results = placedResults(turns)
@@ -313,57 +397,104 @@ struct ConversationView: View {
                 ForEach(proposals[""] ?? []) { proposalRow($0) }
                 let teams = model.hasContentWindow && model.privateSnapshot.confirmed ? model.snapshot["teams"].array : []
                 let graphs = hasContent ? model.cachedTeamGraphs(session: id) : [:]
-                let sessionPlan = hasContent ? model.detailDerived().plan : []
+                let sessionPlan = hasContent && !model.detail["plan"].array.isEmpty && PhoneConversation.needsSessionPlan(turns) ? model.detailDerived().plan : []
                 ForEach(graphs[""] ?? []) { teamGraph($0) }
                 if turns.isEmpty && !sessionPlan.isEmpty {
-                    PlanCardView(plan: sessionPlan, active: running)
+                    PlanCardView(plan: sessionPlan, active: running).equatable()
                 }
-                ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
-                    let live = turn.id == liveTurn?.id
-                    let latest = index == turns.count - 1 && !sendingTurn && (!running || live)
-                    let reseedNote = PhoneSessionAccounts.reseedNote(turn, latest: latest, detail: model.detail, harnesses: harnesses)
-                    TurnView(session: id, turn: turn, latest: latest, status: latest ? status : nil, running: live, frozen: !model.connected,
-                        delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: switches[turn.id],
-                        mark: model.engineMark(model.runningEngine(summary)), engine: engine, helper: frame?.entry, fileScope: PhoneFileScope(model.detail["summary"]),
-                        teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: teams) },
-                        plan: latest ? sessionPlan : [],
-                        endSaid: latest && runEnd != nil,
-                        actions: (model.detailCached && !model.revalidatingDetail) ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork,
-                            reseeds: canSend && reseedNote != nil),
-                        actionsDisabled: model.detailCached,
-                        index: index, canCite: canCite, reseedNote: live || !model.canRun ? nil : reseedNote, reseedBlocked: reseedBlocked,
-                        open: { openFile($0, $1) }).equatable().id(turn.id)
-                        .background(TurnAnchorMarker(turnId: turn.id))
-                        .onAppear {
-                            model.conversationPrefetcher.noteVisible(index: index, session: id, turns: turns, model: model, dark: colorScheme == .dark)
+                if turns.isEmpty && sessionPlan.isEmpty && !sendingTurn
+                    && (model.isLoadingSession(id) || model.revalidatingDetail || model.waitingForTappedSession) {
+                    PhoneLoadingSkeleton(style: .conversation, label: "正在同步会话内容…", immediate: true)
+                        .frame(minHeight: 320)
+                }
+                // Measure the status and any trailing cards with the last turn. A separate lazy child can
+                // inherit an entire turn’s estimated height and strand the viewport below the final row.
+                let footer = Group {
+                    if let side, side.session == id {
+                        let rows = side.rows.filter { $0["anchor"]["kind"].string == "session" && $0["anchor"]["messageId"].string == nil }
+                        if !rows.isEmpty { CodeSideQuestionTurns(rows: rows, session: id) }
+                    }
+                    if let frame, PhoneAgentChat.isCurrent(model.snapshot, task: summary) {
+                        // The source can precede the loaded transcript window. Keep it reachable, never guess a turn by time.
+                        if !batches.rows.isEmpty {
+                            let loaded = Set(turns.map(\.id))
+                            ForEach(batches.rows.filter { !loaded.contains($0.message) }) {
+                                AgentBatchCard(frame: frame, batch: $0, returns: grouped)
+                            }
                         }
-                    if let sources = historySources[turn.id] { ChatHistorySources(session: id, sources: sources) }
-                    if let sources = projectSources[turn.id] { ProjectSessionSources(chat: id, sources: sources) }
-                    ForEach(graphs[turn.id] ?? []) { teamGraph($0) }
-                    ForEach(returned[turn.id] ?? []) { ReturnedResultCard(result: $0, sessionId: id) }
-                    if let placed = results[turn.id] { resultStack(placed) }
-                    ForEach(proposals[turn.id] ?? []) { proposalRow($0) }
+                        if batches.failed {
+                            HStack {
+                                Text("暂时无法读取分工").font(.caption).foregroundStyle(PhoneTheme.muted)
+                                Button("重试") { frame.mentions.batchRevision += 1 }.buttonStyle(PhoneActionStyle(.quiet))
+                            }
+                        }
+                        AgentConsultations(consultation: frame.mentions, grouped: batches.mentions)
+                    }
+                    if let upload {
+                        SendingAttachmentMessage(key: id, text: upload.text, status: "正在发送…")
+                    } else if let submission, submission.awaitingEcho {
+                        if submission.attachmentCount > 0, model.attachSending[id] != nil {
+                            SendingAttachmentMessage(key: id, text: submission.text, status: submission.status, count: submission.attachmentCount)
+                        } else if submission.newTurn, submission.attachmentCount == 0, !submission.text.isEmpty {
+                            SendingTextMessage(submission: submission, connected: model.connected)
+                                .id(submission.requestId)
+                        } else {
+                            submittingRow(submission)
+                        }
+                    }
+                    if running && !sendingTurn {
+                        RunStatusLine(person: frame != nil, waitingForReply: liveTurn.map(PhoneConversation.waitingForReply) ?? true,
+                            showsGenericStatus: !dictation.isActive).id("status")
+                    } else if let runEnd {
+                        RunEndView(end: runEnd, offersComputerCheck: offersComputerCheck)
+                    }
+                    if model.detailCached && !model.revalidatingDetail {
+                        Text("这是之前读到的内容，连上 \(model.currentComputerName) 后更新").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    }
+                    if model.detail["permission"]["drift"] != .null || summary["permissionDrift"].bool {
+                        Text("这个会话的权限被改变了，已停止接受输入。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                    }
                 }
-                if let side, side.session == id {
-                    let rows = side.rows.filter { $0["anchor"]["kind"].string == "session" && $0["anchor"]["messageId"].string == nil }
-                    if !rows.isEmpty { CodeSideQuestionTurns(rows: rows, session: id) }
-                }
-                if let frame, PhoneAgentChat.isCurrent(model.snapshot, task: summary) { AgentConsultations(consultation: frame.mentions) }
-                if let submission, submission.awaitingEcho { submittingRow(submission) }
-                if running && !sendingTurn {
-                    RunStatusLine(person: frame != nil, waitingForReply: liveTurn.map { PhoneConversation.blocks($0, settled: false).isEmpty } ?? false,
-                        showsGenericStatus: !dictation.isActive).id("status")
-                } else if let runEnd {
-                    RunEndView(end: runEnd, offersComputerCheck: offersComputerCheck)
-                }
-                if model.detailCached && !model.revalidatingDetail {
-                    Text("这是之前读到的内容，连上 \(model.currentComputerName) 后更新").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                }
-                if model.detail["permission"]["drift"] != .null || summary["permissionDrift"].bool {
-                    Text("这个会话的权限被改变了，已停止接受输入。").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                if turns.isEmpty { footer }
+                ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
+                    // One lazy child per turn, regardless of the number of cards attached to it.
+                    VStack(alignment: .leading, spacing: 20) {
+                        let isLast = index == turns.count - 1
+                        let live = turn.id == liveTurn?.id
+                        let latest = isLast && !sendingTurn && (!running || live)
+                        let reseedNote = latest ? PhoneSessionAccounts.reseedNote(turn, latest: true, detail: model.detail, harnesses: harnesses) : nil
+                        TurnView(session: id, turn: turn, latest: latest, status: latest ? status : nil, running: live, frozen: !model.connected,
+                            delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: switches[turn.id],
+                            mark: mark, engine: engineName, helper: frame?.entry, fileScope: fileScope,
+                            teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: teams) },
+                            plan: hasContent && !turn.plan.isEmpty ? turn.plan : (isLast ? sessionPlan : []),
+                            endSaid: latest && runEnd != nil,
+                            actions: (model.detailCached && !model.revalidatingDetail) ? .none : PhoneTurnActions.of(turn, latest: latest, running: latest && running, canSend: canSend, canFork: canFork,
+                                reseeds: canSend && reseedNote != nil),
+                            actionsDisabled: model.detailCached,
+                            retryBlocked: retryBlocked, canHandOffBase: canHandOffBase, canCopyTranscript: canCopyTranscript,
+                            index: index, canCite: canCite, reseedNote: live || !model.canRun ? nil : reseedNote, reseedBlocked: reseedBlocked,
+                            open: { openFile($0, $1) }).equatable()
+                            .onAppear {
+                                model.conversationPrefetcher.noteVisible(index: index, session: id, turns: turns, model: model, dark: colorScheme == .dark)
+                            }
+                        if let sources = historySources[turn.id] { ChatHistorySources(session: id, sources: sources) }
+                        if let sources = projectSources[turn.id] { ProjectSessionSources(chat: id, sources: sources) }
+                        ForEach(graphs[turn.id] ?? []) { teamGraph($0) }
+                        if let frame, let rows = batches.byMessage[turn.id] {
+                            ForEach(rows) { AgentBatchCard(frame: frame, batch: $0, returns: grouped) }
+                        }
+                        ForEach(returned[turn.id] ?? []) { ReturnedResultCard(result: $0, sessionId: id) }
+                        if let placed = results[turn.id] { resultStack(placed) }
+                        ForEach(proposals[turn.id] ?? []) { proposalRow($0) }
+                        if index == turns.count - 1 { footer }
+                    }
+                    .padding(.bottom, index == turns.count - 1 ? TurnAnchorMarker.tailPadding : 0)
+                    .background(TurnAnchorMarker(turnId: turn.id))
+                    .id(turn.id)
                 }
             }
-            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 24)
+            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, turns.isEmpty ? 24 : 0)
             .frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
         }
         .id(id)
@@ -381,15 +512,19 @@ struct ConversationView: View {
                     UserBubble(message: .object(["text": .string(preview.prompt)]), delivery: nil)
                 }
                 if preview.attachmentCount > 0 {
-                    Label("\(preview.attachmentCount) 个附件", systemImage: "paperclip")
-                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    AttachmentCountPill(count: preview.attachmentCount)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 HStack(spacing: 6) {
-                    ProgressView().controlSize(.mini).accessibilityHidden(true)
+                    ProgressView().controlSize(.mini).tint(PhoneTheme.muted).accessibilityHidden(true)
                     Text("正在开始会话…")
                 }
-                .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                .font(PhoneTheme.caption.weight(.medium))
+                .foregroundStyle(PhoneTheme.muted)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(PhoneTheme.raised, in: Capsule())
+                .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: 0.5))
             }
             .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 24)
             .frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
@@ -399,15 +534,21 @@ struct ConversationView: View {
         if submission.newTurn {
             if !submission.text.isEmpty { UserBubble(message: .object(["text": .string(submission.text)]), delivery: nil) }
             if submission.attachmentCount > 0 {
-                Label("\(submission.attachmentCount) 个附件", systemImage: "paperclip").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                AttachmentCountPill(count: submission.attachmentCount)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
         if model.connected {
             HStack(spacing: 6) {
-                ProgressView().controlSize(.mini).accessibilityHidden(true)
+                ProgressView().controlSize(.mini).tint(PhoneTheme.muted).accessibilityHidden(true)
                 Text(submission.status)
-            }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            }
+            .font(PhoneTheme.caption.weight(.medium))
+            .foregroundStyle(PhoneTheme.muted)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(PhoneTheme.raised, in: Capsule())
+            .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: 0.5))
         }
     }
     private func workTranscript(_ work: PhoneWorkDecisionContext) -> some View {
@@ -468,86 +609,99 @@ struct ConversationView: View {
     }
 
     @ViewBuilder private var dock: some View {
+        let rebuiltInto = PhoneHistory.rebuiltFrom(model.snapshot["tasks"].array, taskId: id)
+        let running = ["running", "waiting-approval"].contains(summary["status"].string ?? "")
         VStack(spacing: 8) {
-            ControlPendingBar()
-            if let progress = model.previewProgress {
-                HStack(spacing: 12) {
-                    if progress.total > 0 { ProgressView(value: Double(progress.completed), total: Double(progress.total)).frame(width: 72).tint(PhoneTheme.muted) }
-                    else { ProgressView().controlSize(.small) }
-                    Text(progress.total > 0 ? "读取文件 · " + ByteCountFormatter.string(fromByteCount: Int64(progress.completed), countStyle: .file) + " / " + ByteCountFormatter.string(fromByteCount: Int64(progress.total), countStyle: .file) : "正在打开文件…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                    Spacer()
-                    Button("取消预览") { cancelFile() }.buttonStyle(PhoneActionStyle(.quiet))
-                }.padding(.horizontal, 16)
-            }
-            if hasContent {
-                if let side, side.session == id {
-                    let anchored = side.rows.filter {
-                        $0["anchor"]["kind"].string != "session" || $0["anchor"]["messageId"].string != nil
-                    }
-                    if !anchored.isEmpty {
-                        BoundedScroll(limit: 184) {
-                            DisclosureGroup("提问记录") { CodeSideQuestionTurns(rows: anchored, session: id) }.font(PhoneTheme.caption)
-                        }.padding(.horizontal, 16)
-                    }
+            VStack(spacing: 8) {
+                ControlPendingBar()
+                if model.showsReconnectingBanner {
+                    ConversationReconnectingBanner()
+                        .transition(PhoneMotion.rise(reduce: reduceMotion))
                 }
-                if let focus = model.decisionFocus, focus.target.session == id {
-                    if model.revalidatingDetail {
-                        PhoneInlineLoadingRow(title: "正在同步提醒")
-                    } else if !model.connected || model.detailCached || !model.hasContentWindow {
-                        Text("连接并验证电脑后才能处理这条提醒。").font(PhoneTheme.caption)
-                    } else if let record = focus.target.record(in: model.detail) {
-                        if focus.target.approval {
-                            // The answer chosen on the notification is marked, never sent: the request is read here first.
-                            ApprovalDrawer(approval: record, total: 1, noteHarness: noteHarness, emphasis: ApprovalEmphasis(focus.intent))
-                                .id(focus.target.id).transition(.identity)
-                        } else {
-                            QuestionDrawer(question: record, sessionId: id, total: 1, asker: engine).id(focus.target.id)
+                if let progress = model.previewProgress {
+                    HStack(spacing: 12) {
+                        if progress.total > 0 { ProgressView(value: Double(progress.completed), total: Double(progress.total)).frame(width: 72).tint(PhoneTheme.muted) }
+                        else { ProgressView().controlSize(.small) }
+                        Text(progress.total > 0 ? "读取文件 · " + ByteCountFormatter.string(fromByteCount: Int64(progress.completed), countStyle: .file) + " / " + ByteCountFormatter.string(fromByteCount: Int64(progress.total), countStyle: .file) : "正在打开文件…")
+                            .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                        Spacer(minLength: 8)
+                        Button("取消预览") { cancelFile() }.buttonStyle(PhoneActionStyle(.quiet))
+                    }.padding(.horizontal, 16)
+                }
+                if hasContent {
+                    if let side, side.session == id {
+                        let anchored = side.rows.filter {
+                            $0["anchor"]["kind"].string != "session" || $0["anchor"]["messageId"].string != nil
                         }
-                    } else {
-                        Text("这条审批或提问已经处理。").font(PhoneTheme.caption)
+                        if !anchored.isEmpty {
+                            BoundedScroll(limit: 184) {
+                                DisclosureGroup("提问记录") { CodeSideQuestionTurns(rows: anchored, session: id) }.font(PhoneTheme.caption)
+                            }.padding(.horizontal, 16)
+                        }
                     }
-                    Button("查看会话中的其他事项") { model.decisionFocus = nil }.buttonStyle(PhoneActionStyle(.quiet))
-                } else if PhoneSessions.presentsApprovalFirst(summary, detail: model.detail), let approval = model.detail["approvals"].array.first {
-                    // A security surface appears and leaves where it stands: no slide, no fade (DESIGN.md).
-                    ApprovalDrawer(approval: approval, total: model.detail["approvals"].array.count, noteHarness: noteHarness).transition(.identity)
-                } else if let question = model.detail["questions"].array.first {
-                    QuestionDrawer(question: question, sessionId: id, total: model.detail["questions"].array.count, asker: engine)
-                        .transition(PhoneMotion.rise(reduce: reduceMotion))
-                }
-                if model.hasContentWindow, !model.detail["queue"].array.isEmpty {
-                    QueueChips(items: model.detail["queue"].array, sessionId: id, canSend: inputReason == nil && !model.lostSessions.contains(id)
-                        && PhoneHistory.rebuiltFrom(model.snapshot["tasks"].array, taskId: id) == nil)
-                        .transition(PhoneMotion.rise(reduce: reduceMotion))
-                }
-                if frame != nil {
-                    let delegated = model.delegatedAttention(sourceId: id)
-                    if delegated.count == 1, let task = delegated.first {
-                        DelegatedTaskRow(task: task, sourceId: id).padding(.horizontal, 16)
-                    } else if !delegated.isEmpty {
-                        BoundedScroll(limit: 144) {
-                            VStack(spacing: 4) {
-                                ForEach(delegated) { DelegatedTaskRow(task: $0, sourceId: id) }
+                    if let focus = model.decisionFocus, focus.target.session == id {
+                        if model.revalidatingDetail {
+                            PhoneInlineLoadingRow(title: "正在同步提醒")
+                        } else if !model.connected || model.detailCached || !model.hasContentWindow {
+                            Text("连接并验证电脑后才能处理这条提醒。").font(PhoneTheme.caption)
+                        } else if let record = focus.target.record(in: model.detail) {
+                            if focus.target.approval {
+                                // The answer chosen on the notification is marked, never sent: the request is read here first.
+                                ApprovalDrawer(approval: record, total: 1, noteHarness: noteHarness, emphasis: ApprovalEmphasis(focus.intent))
+                                    .id(focus.target.id).transition(.identity)
+                            } else {
+                                QuestionDrawer(question: record, sessionId: id, total: 1, asker: engine).id(focus.target.id)
                             }
-                        }.padding(.horizontal, 16)
+                        } else {
+                            Text("这条审批或提问已经处理。").font(PhoneTheme.caption)
+                        }
+                        Button("查看会话中的其他事项") { model.decisionFocus = nil }.buttonStyle(PhoneActionStyle(.quiet))
+                    } else if PhoneSessions.presentsApprovalFirst(summary, detail: model.detail), let approval = model.detail["approvals"].array.first {
+                        // A security surface appears and leaves where it stands: no slide, no fade (DESIGN.md).
+                        ApprovalDrawer(approval: approval, total: model.detail["approvals"].array.count, noteHarness: noteHarness).transition(.identity)
+                    } else if let question = model.detail["questions"].array.first {
+                        QuestionDrawer(question: question, sessionId: id, total: model.detail["questions"].array.count, asker: engine)
+                            .transition(PhoneMotion.rise(reduce: reduceMotion))
                     }
+                    if model.hasContentWindow, !model.detail["queue"].array.isEmpty {
+                        QueueChips(items: model.detail["queue"].array, sessionId: id, canSend: inputReason == nil && !model.lostSessions.contains(id)
+                            && rebuiltInto == nil)
+                            .id(id)
+                            .transition(PhoneMotion.rise(reduce: reduceMotion))
+                    }
+                    if frame != nil {
+                        let delegated = model.delegatedAttention(sourceId: id)
+                        if delegated.count == 1, let task = delegated.first {
+                            DelegatedTaskRow(task: task, sourceId: id).padding(.horizontal, 16)
+                        } else if !delegated.isEmpty {
+                            BoundedScroll(limit: 144) {
+                                VStack(spacing: 4) {
+                                    ForEach(delegated) { DelegatedTaskRow(task: $0, sourceId: id) }
+                                }
+                            }.padding(.horizontal, 16)
+                        }
+                    }
+                    ClearingDrawer(sessionId: id, engine: engine)
+                    if let handoff = PhoneHandoffs.returnable(model.openHandoffs, sessionId: id, status: summary["status"].string) { HandBackDrawer(handoff: handoff) }
                 }
-                ClearingDrawer(sessionId: id, engine: engine)
-                if let handoff = PhoneHandoffs.returnable(model.openHandoffs, sessionId: id, status: summary["status"].string) { HandBackDrawer(handoff: handoff) }
+                if let rebuiltInto, let target = rebuiltInto["id"].string {
+                    HStack(spacing: 8) {
+                        Image(systemName: "clock.arrow.circlepath").font(.footnote).foregroundStyle(PhoneTheme.muted)
+                        Text("已按文字重建为新会话")
+                            .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
+                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 4)
+                        Button("打开「\(rebuiltInto["title"].string ?? "未命名会话")」") { Task { await model.openSession(target) } }
+                            .lineLimit(1).truncationMode(.middle).buttonStyle(PhoneActionStyle(.secondary))
+                    }.padding(.horizontal, 16).transition(PhoneMotion.rise(reduce: reduceMotion))
+                } else if hasContent, PhoneHistory.seedWaiting(model.detail["summary"], messages: model.detail["messages"].array) {
+                    Label(PhoneHistory.seedWords(service: model.seedService(model.detail["summary"])), systemImage: "clock.arrow.circlepath")
+                        .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
+                }
             }
-            let rebuiltInto = PhoneHistory.rebuiltFrom(model.snapshot["tasks"].array, taskId: id)
-            let running = ["running", "waiting-approval"].contains(summary["status"].string ?? "")
-            if let rebuiltInto, let target = rebuiltInto["id"].string {
-                HStack(spacing: 8) {
-                    Image(systemName: "clock.arrow.circlepath").font(.footnote).foregroundStyle(PhoneTheme.muted)
-                    Text("已按文字重建为新会话").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2)
-                    Spacer(minLength: 4)
-                    Button("打开「\(rebuiltInto["title"].string ?? "未命名会话")」") { Task { await model.openSession(target) } }
-                        .lineLimit(1).buttonStyle(PhoneActionStyle(.secondary))
-                }.padding(.horizontal, 16).transition(PhoneMotion.rise(reduce: reduceMotion))
-            } else if hasContent, PhoneHistory.seedWaiting(model.detail["summary"], messages: model.detail["messages"].array) {
-                Label(PhoneHistory.seedWords(service: model.seedService(model.detail["summary"])), systemImage: "clock.arrow.circlepath")
-                    .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
-            }
+            // Only what the Host put above the composer moves, and only while no approval card is up: the composer itself stays anchored without sliding.
+            .animation(dockMotion.approval ? nil : PhoneMotion.fading(.sheet, reduce: reduceMotion), value: dockMotion)
+
             if rebuiltInto == nil, model.lostSessions.contains(id), !running {
                 // The Harness lost its own session: input stops here, as the web's stop row says.
                 HStack(spacing: 8) {
@@ -556,30 +710,31 @@ struct ConversationView: View {
                     Spacer(minLength: 4)
                     if PhoneHistory.offersRebuild(hasContent ? model.detail["summary"] : summary, lost: true, snapshot: model.snapshot) {
                         Button("按文字重建", systemImage: "clock.arrow.circlepath") { rebuilding = true }
-                            .buttonStyle(PhoneActionStyle(.secondary)).disabled(!model.connected)
+                            .buttonStyle(PhoneActionStyle(.secondary, capsule: true)).disabled(!model.connected)
                     }
                 }
                 .padding(.leading, 16).padding(.trailing, 8).frame(minHeight: 52)
                 .background(PhoneTheme.raised, in: Capsule()).overlay(Capsule().strokeBorder(PhoneTheme.lineStrong))
                 .padding(.horizontal, 12).padding(.bottom, 8)
             } else {
-                QuotaLimitLine(harnessId: model.runningEngine(summary) ?? "")
-                // Keep PromptComposer mounted with stable height across loading so the bottom dock never pops 0 -> 68 pt,
-                // while keeping Stop in reach for running sessions and avoiding flashing "查看内容后可以回复".
-                let composerGate: String? = rebuiltInto != nil ? "已按文字重建为新会话 · 这个会话只能查看"
-                    : hasContent || !model.connected ? inputReason
-                    : model.isLoadingSession(id) ? (inputReason ?? "正在读取会话…")
-                    : PromptComposer.closedWindow
-                PromptComposer(drafts: model.heldDrafts, dictation: dictation, draftId: id, placeholder: frame.map { PhoneAgentChat.placeholder($0.entry.name) },
-                    gate: composerGate,
-                    editsOffline: !model.connected && rebuiltInto == nil && frame == nil && model.tab == .code && !model.workItemsShown
-                        && PhoneConversation.keepsOfflineEditor(summary: summary, permission: model.detail["permission"], device: model.snapshot["device"], bodyOpen: hasContent && model.hasContentWindow),
-                    engine: engine, person: frame != nil, agent: frame,
-                    openChanges: openChanges, focusRequest: composerFocusRequest)
+                // An empty quota timeline must not add a second stack gap between the queue and the input.
+                VStack(spacing: 0) {
+                    QuotaLimitLine(harnessId: model.runningEngine(summary) ?? "")
+                    // Keep PromptComposer mounted with stable height across loading so the bottom dock never pops 0 -> 68 pt,
+                    // while keeping Stop in reach for running sessions and avoiding flashing "查看内容后可以回复".
+                    let composerGate: String? = rebuiltInto != nil ? "已按文字重建为新会话 · 这个会话只能查看"
+                        : hasContent || !model.connected ? inputReason
+                        : (model.isLoadingSession(id) || (model.verifiedUntil != nil && model.detailFailed != id)) ? (inputReason ?? "正在读取会话…")
+                        : PromptComposer.closedWindow
+                    PromptComposer(drafts: model.heldDrafts, dictation: dictation, draftId: id, placeholder: frame.map { PhoneAgentChat.placeholder($0.entry.name) },
+                        gate: composerGate,
+                        editsOffline: !model.connected && rebuiltInto == nil && frame == nil && model.tab == .code && !model.workItemsShown
+                            && PhoneConversation.keepsOfflineEditor(summary: summary, permission: model.detail["permission"], device: model.snapshot["device"], bodyOpen: hasContent && model.hasContentWindow),
+                        engine: engine, person: frame != nil, agent: frame,
+                        openChanges: openChanges, focusRequest: composerFocusRequest)
+                }
             }
         }
-        // Only what the Host put there moves, and only while no approval card is up: that card never shifts.
-        .animation(dockMotion.approval ? nil : PhoneMotion.fading(.sheet, reduce: reduceMotion), value: dockMotion)
         .frame(maxWidth: 760).frame(maxWidth: .infinity)
     }
     /** What the bottom area shows, by Host identity: a question, the queue, the row naming a rebuilt session. */
@@ -590,11 +745,16 @@ struct ConversationView: View {
         let question = hasContent && focus == nil && !approval ? model.detail["questions"].array.first?["id"].string : nil
         return DockMotion(approval: approval, question: question,
             queue: hasContent && model.hasContentWindow && !model.detail["queue"].array.isEmpty,
-            rebuilt: PhoneHistory.rebuiltFrom(model.snapshot["tasks"].array, taskId: id)?["id"].string)
+            rebuilt: PhoneHistory.rebuiltFrom(model.snapshot["tasks"].array, taskId: id)?["id"].string,
+            reconnecting: model.showsReconnectingBanner)
     }
     /** A team this session started, after the turn its latest round came from. */
     private func teamGraph(_ card: PhoneTeamGraph.Card) -> some View {
         TeamGraphView(card: card, leadName: engine, leadMark: model.engineMark(model.runningEngine(summary)))
+    }
+    private var visibleBatches: AgentBatchPage {
+        guard let frame, hasContent, frame.batches.visible(model, owner: frame.owner, session: id) else { return .init() }
+        return frame.batches
     }
     /** This topic's proposals and the 「记住…」 the Host did not keep, each after its turn; none outside 我的 Agent. */
     private func placedProposals(_ turns: [PhoneTurn]) -> [String: [PhoneProposal]] {
@@ -622,13 +782,10 @@ struct ConversationView: View {
     }
     private var sessionFiles: [PhoneChangedFile] {
         guard hasContent else { return [] }
-        var seen = Set<String>(), result: [PhoneChangedFile] = []
-        for turn in PhoneConversation.turns(model.detail["messages"].array).reversed() {
-            let outputs = turn.replies.flatMap { $0["outputs"].array }
-            for file in PhoneConversation.summary(turn, outputs: outputs, scope: PhoneFileScope(model.detail["summary"])).files
-                where !file.deleted && seen.insert(file.id).inserted { result.append(file) }
-        }
-        return result
+        let turns = model.detail["summary"]["id"].string == id && !model.transcriptTurns.turns.isEmpty
+            ? model.transcriptTurns.turns
+            : PhoneConversation.turns(model.detail["messages"].array)
+        return PhoneConversation.sessionFiles(turns: turns, scope: PhoneFileScope(model.detail["summary"]))
     }
     private func cancelFile() {
         previewTask?.cancel(); previewTask = nil; previewRequest = nil; readingPanel = nil; model.cancelPreview()
@@ -654,7 +811,11 @@ struct ConversationView: View {
                     panelPreview = item
                 } else { preview = item }
             }
-            catch { if !Task.isCancelled, previewRequest == request, model.contentGeneration == generation { model.previewFailed(error) } }
+            catch {
+                if !Task.isCancelled, previewRequest == request, model.contentGeneration == generation {
+                    model.previewFailed(error, retry: { openFile(path, root, session: session, panel: panel) })
+                }
+            }
         }
     }
 }
@@ -674,6 +835,17 @@ private struct ConversationTabBar: ViewModifier {
 }
 
 @MainActor enum PhoneKeyboard {
+    // Ask the editor that received focus. A responder-chain action can be rejected by its edit menu policy.
+    private static let editors = NSHashTable<UIView>.weakObjects()
+
+    static func editing(_ input: UIView, active: Bool) {
+        if active { editors.add(input) } else { editors.remove(input) }
+    }
+
+    static func activeInput(in window: UIWindow) -> UIView? {
+        editors.allObjects.first { $0.window === window && $0.isFirstResponder }
+    }
+
     static func dismiss() {
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
@@ -694,7 +866,18 @@ struct KeyboardDismissExclusion: UIViewRepresentable {
     func updateUIView(_ view: KeyboardDismissExcludedView, context: Context) {}
 }
 
-final class KeyboardDismissExcludedView: UIView {}
+@MainActor final class KeyboardDismissExcludedView: UIView {
+    fileprivate static let mounted = NSHashTable<KeyboardDismissExcludedView>.weakObjects()
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            Self.mounted.add(self)
+        } else {
+            Self.mounted.remove(self)
+        }
+    }
+}
 
 /** Resigns the focused editor when tapping anywhere in the transcript area without delaying buttons, links or scrolling. */
 private struct KeyboardDismissOnTap: UIViewRepresentable {
@@ -750,12 +933,13 @@ private struct KeyboardDismissOnTap: UIViewRepresentable {
         }
 
         @objc private func handleTap() {
-            attachedWindow?.endEditing(true)
+            guard let window = attachedWindow else { return }
+            _ = PhoneKeyboard.activeInput(in: window)?.resignFirstResponder()
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard let anchor, let window = attachedWindow, anchor.window === window, !anchor.isHidden else { return false }
-            guard Self.hasActiveTextInput(in: window), !Self.isCoveredByPresentedModal(anchor) else { return false }
+            guard PhoneKeyboard.activeInput(in: window) != nil, !Self.isCoveredByPresentedModal(anchor) else { return false }
             let point = touch.location(in: anchor)
             guard anchor.bounds.contains(point) else { return false }
             if Self.hitsExcludedRegion(at: touch.location(in: window), in: window) { return false }
@@ -773,11 +957,6 @@ private struct KeyboardDismissOnTap: UIViewRepresentable {
             true
         }
 
-        private static func hasActiveTextInput(in view: UIView) -> Bool {
-            if view.isFirstResponder, (view as? UITextView)?.isEditable == true || view is UITextField { return true }
-            return view.subviews.contains { hasActiveTextInput(in: $0) }
-        }
-
         private static func isCoveredByPresentedModal(_ view: UIView) -> Bool {
             var responder: UIResponder? = view
             while let current = responder {
@@ -793,12 +972,22 @@ private struct KeyboardDismissOnTap: UIViewRepresentable {
             return false
         }
 
-        private static func hitsExcludedRegion(at windowPoint: CGPoint, in root: UIView) -> Bool {
-            if let marker = root as? KeyboardDismissExcludedView, !marker.isHidden, marker.alpha > 0.01 {
+        private static func hitsExcludedRegion(at windowPoint: CGPoint, in window: UIWindow) -> Bool {
+            for marker in KeyboardDismissExcludedView.mounted.allObjects where marker.window === window {
+                guard isEffectivelyVisible(marker, in: window) else { continue }
                 let local = marker.convert(windowPoint, from: nil)
                 if marker.bounds.contains(local) { return true }
             }
-            return root.subviews.contains { hitsExcludedRegion(at: windowPoint, in: $0) }
+            return false
+        }
+
+        private static func isEffectivelyVisible(_ view: UIView, in window: UIWindow) -> Bool {
+            var current: UIView? = view
+            while let node = current, node !== window {
+                if node.isHidden || node.alpha <= 0.01 { return false }
+                current = node.superview
+            }
+            return true
         }
     }
 }
@@ -809,6 +998,7 @@ extension View {
         VStack(spacing: 0) {
             self.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
+                .scrollBounceBehavior(.always, axes: .vertical)
                 .scrollDismissesKeyboard(.interactively)
                 .background(KeyboardDismissOnTap())
             dock()
@@ -836,42 +1026,74 @@ private struct HeaderTitle: View {
             Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
             line.font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                 .accessibilityHint(detail ?? "")
-        }.frame(maxWidth: width == .compact ? 188 : 420, alignment: .leading)
+        }.cappedWidth(width == .compact ? 184 : 420)
+    }
+}
+
+/** Keep the timestamp line ready without flashing a progress indicator for a fast receipt. */
+private struct SendingTextMessage: View {
+    let submission: PhoneSubmittingPrompt
+    let connected: Bool
+    @State private var slow = false
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            UserBubble(message: .object(["text": .string(submission.text)]), delivery: nil)
+            Text(submission.status)
+                .font(PhoneTheme.caption)
+                .foregroundStyle(PhoneTheme.muted)
+                .opacity(slow && connected ? 1 : 0)
+                .accessibilityHidden(!slow || !connected)
+        }
+        .task {
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            slow = true
+        }
     }
 }
 
 /** Above a long session's newest messages: loads the ones before them as the reader nears it, or when tapped. */
 private struct EarlierMessagesRow: View {
     let count: Int
-    let state: PhoneEarlierState
-    let load: () -> Void
-    @State private var showSpinner = false
+    let session: String
+    @EnvironmentObject private var model: PhoneModel
+    @State private var offerLoad = false
+
     var body: some View {
-        Button(action: load) {
-            HStack(spacing: PhoneSpace.s) {
-                switch state {
-                case .loading:
-                    if showSpinner { ProgressView().controlSize(.small).accessibilityHidden(true) }
-                    else { Image(systemName: "arrow.up").font(.footnote.weight(.semibold)).accessibilityHidden(true) }
-                case .failed: Image(systemName: "arrow.clockwise").font(.footnote.weight(.semibold)).accessibilityHidden(true)
-                case .idle: Image(systemName: "arrow.up").font(.footnote.weight(.semibold)).accessibilityHidden(true)
-                }
-                Text(state == .failed ? "更早的消息 · 重试" : "更早的消息").font(.subheadline.weight(.medium))
+        let state = model.history.state
+        let syncing = model.revalidatingDetail
+        let loading = syncing || state == .loading
+        let failed = !syncing && state == .failed
+        let available = model.earlierPage != nil
+        HStack(spacing: PhoneSpace.s) {
+            if failed {
+                Text("更早的消息加载失败").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                Button("重试", systemImage: "arrow.clockwise", action: load)
+                    .buttonStyle(PhoneActionStyle(.quiet))
+                    .accessibilityLabel("重试加载更早的消息")
+                    .disabled(!available)
+            } else if loading || !offerLoad {
+                PhoneInlineLoadingRow(title: syncing ? "正在更新会话…" : "正在加载更早的消息…")
+                    .accessibilityHidden(!loading)
+            } else {
+                Button("更早的消息", systemImage: "arrow.up", action: load)
+                    .buttonStyle(PhoneActionStyle(.quiet))
+                    .accessibilityValue("\(count) 条")
+                    .disabled(!available)
             }
-            .foregroundStyle(state == .failed ? PhoneTheme.amber : PhoneTheme.ink2)
-            .padding(.horizontal, PhoneSpace.page).frame(minHeight: 44)
-            .background(PhoneTheme.bubble, in: Capsule())
-            .contentShape(Capsule())
         }
-        .buttonStyle(.plain).frame(maxWidth: .infinity)
-        .disabled(state == .loading)
-        .accessibilityValue("\(count) 条")
-        .task(id: state) {
-            guard state == .loading else { showSpinner = false; return }
-            try? await Task.sleep(for: .milliseconds(250))
-            if !Task.isCancelled { showSpinner = true }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        // Keep the same progress row mounted across the brief idle gaps between automatic reads.
+        .task(id: loading) {
+            guard !loading else { offerLoad = false; return }
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            offerLoad = true
         }
-        .modifier(LoadsWhileVisible(state: state, load: load))
+        .modifier(LoadsWhileVisible(state: state) { model.loadEarlierIfIdle(for: session) })
+    }
+
+    private func load() {
+        Task { if model.sessionId == session { await model.loadEarlier() } }
     }
 }
 
@@ -892,36 +1114,54 @@ private struct ConversationHeaderIcon: View {
     init(_ title: LocalizedStringKey, systemImage: String) { self.title = title; self.systemImage = systemImage }
 
     var body: some View {
-        Label(title, systemImage: systemImage).labelStyle(.iconOnly).font(.body.weight(.medium))
-            .frame(width: 44, height: 44).contentShape(Rectangle())
+        Label(title, systemImage: systemImage).labelStyle(.iconOnly)
     }
 }
 
 /** What the run is really doing. While the phone cannot hear the Mac nothing here ticks: it says when it was last true. */
 private struct RunStatusLine: View {
     @EnvironmentObject private var model: PhoneModel
-    var person = false
+    let person: Bool
     let waitingForReply: Bool
-    var showsGenericStatus = true
+    let showsGenericStatus: Bool
+
+    private var status: PhoneRunStatus {
+        let engine = model.engineName(model.runningEngine(model.currentSummary))
+        let project = person ? PhoneHelperSpeech.status : PhoneConversation.runStatus
+        return project(model.detail, model.stoppingCurrent, engine, model.hostNow(), waitingForReply)
+    }
+
     var body: some View {
         if !model.connected {
-            Text(model.lastConfirmed.map { "上次确认 " + PhoneTime.message($0) } ?? "状态未更新").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            Label(model.lastConfirmed.map { "上次确认 " + PhoneTime.message($0) } ?? "状态未更新", systemImage: "wifi.slash")
+                .font(PhoneTheme.caption)
+                .foregroundStyle(PhoneTheme.muted)
         } else {
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                let status = person
-                    ? PhoneHelperSpeech.status(model.detail, stopping: model.stoppingCurrent, engine: model.engineName(model.runningEngine(model.currentSummary)), hostNow: model.hostNow())
-                    : PhoneConversation.runStatus(model.detail, stopping: model.stoppingCurrent, engine: model.engineName(model.runningEngine(model.currentSummary)), hostNow: model.hostNow())
-                if status.tone != .quiet {
-                    let phase = model.detail["activity"]["phase"].string ?? model.currentSummary["live"]["activity"].string
-                    let thinking = waitingForReply && phase == "model" && !model.stoppingCurrent && status.tone == .plain
-                    if showsGenericStatus || status.text != "运行中" || status.clock != nil || thinking {
-                        HStack(spacing: 6) {
-                            if thinking { ProgressView().controlSize(.mini).accessibilityHidden(true) }
-                            (Text(thinking && !person ? "思考中" : status.text) + Text(status.clock.map { " · " + $0 } ?? "").monospacedDigit())
-                        }.font(PhoneTheme.caption).foregroundStyle(status.tone == .amber ? PhoneTheme.amber : PhoneTheme.muted)
-                    }
-                }
+            let initial = status
+            // Current Hosts publish silence transitions. Older Hosts need a local time check.
+            let legacy = model.detail["summary"]["live"] == .null && model.detail["lastOutputAt"] != .null
+            if initial.clock != nil || model.detail["activity"]["phase"].string == "starting" {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in line(status) }
+            } else if initial.tone == .passive || legacy {
+                TimelineView(.periodic(from: .now, by: 30)) { _ in line(status) }
+            } else {
+                line(initial)
             }
+        }
+    }
+
+    @ViewBuilder private func line(_ status: PhoneRunStatus) -> some View {
+        if status.tone != .quiet && (showsGenericStatus || status.text != "运行中") {
+            HStack(spacing: 6) {
+                if status.tone == .amber {
+                    Image(systemName: "clock").accessibilityHidden(true)
+                } else if status.tone == .plain {
+                    ProgressView().controlSize(.mini).tint(PhoneTheme.muted).accessibilityHidden(true)
+                }
+                (Text(status.text) + Text(status.clock.map { " · " + $0 } ?? "").monospacedDigit())
+            }
+            .font(PhoneTheme.caption)
+            .foregroundStyle(status.tone == .amber ? PhoneTheme.amber : PhoneTheme.muted)
         }
     }
 }
@@ -947,8 +1187,19 @@ struct FileRowLabel: View {
         let parts = file.path.split(separator: "/").map(String.init)
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(parts.last ?? file.path).foregroundStyle(file.deleted ? PhoneTheme.muted : PhoneTheme.ink).strikethrough(file.deleted).scaledFont(14).lineLimit(1)
-                if parts.count > 1 { Text(parts.dropLast().joined(separator: "/")).font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1).truncationMode(.head) }
+                Text(PhoneConversation.visible(parts.last ?? file.path))
+                    .foregroundStyle(file.deleted ? PhoneTheme.muted : PhoneTheme.ink)
+                    .strikethrough(file.deleted)
+                    .scaledFont(14)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if parts.count > 1 {
+                    Text(PhoneConversation.visible(parts.dropLast().joined(separator: "/")))
+                        .font(.caption)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
             }
             Spacer(minLength: 6)
             DiffStatText(add: file.add, del: file.del)
@@ -990,11 +1241,58 @@ private struct QuotaLimitLine: View {
                     .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
                     .padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).padding(.horizontal, 12)
+                .buttonStyle(.plain).padding(.horizontal, 12).padding(.bottom, 8)
                 .accessibilityHint("打开额度与用量")
             }
         }
         .sheet(isPresented: $showing) { UsageSheet().environmentObject(model) }
+    }
+}
+
+/** Calm inline recovery pill above the composer during sustained Relay recovery so the transcript and draft stay intact. */
+private struct ConversationReconnectingBanner: View {
+    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.mini).tint(PhoneTheme.amber).accessibilityHidden(true)
+            Text("连接中断，正在重连…")
+                .font(PhoneTheme.caption.weight(.medium))
+                .foregroundStyle(PhoneTheme.amber)
+                .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+            Button { model.retryConnection() } label: {
+                Text("立即重试")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(PhoneTheme.ink)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(PhoneTheme.raised, in: Capsule())
+                    .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(model.busy)
+            .accessibilityLabel("立即重试连接")
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .padding(.vertical, 0)
+        .background(
+            PhoneTheme.amber.opacity(colorScheme == .dark ? 0.14 : 0.10),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.34 : 0.24), lineWidth: 0.75)
+        )
+        .padding(.horizontal, 12)
     }
 }
 
@@ -1003,4 +1301,5 @@ private struct DockMotion: Equatable {
     let question: String?
     let queue: Bool
     let rebuilt: String?
+    let reconnecting: Bool
 }

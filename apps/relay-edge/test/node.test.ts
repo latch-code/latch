@@ -319,6 +319,32 @@ describe('edge relay node', () => {
     expect(batch.reduce((sum, payload) => sum + frameBytes(payload.length, false), 0) % 4096).toBe(0)
   })
 
+  it('tolerates high-RTT cover PAD from an authenticated phone while still closing pads past the cap', async () => {
+    const t = setup()
+    const value = await t.credentials()
+    const host = await t.open('host')
+    await t.register(host, value)
+    const client = await t.open('client', '198.51.100.0/24')
+    // Simulate a 600 ms one-way cellular delay before the first client frame reaches the edge node.
+    await t.clock.advance(600)
+    const challenge = await t.hello(client, 'client')
+    client.send({
+      type: 'bound-admit',
+      proof: await makeProof(nodeCrypto, value.device.seed, value.pass, challenge.timeMs, challenge.nonce),
+    })
+    expect(await client.next(t.clock, 1)).toEqual({ type: 'admitted' })
+    // Last cover PAD arrives 3.4 s after the first client frame (4.0 s after ws.accept): must stay open.
+    await t.clock.advance(3300)
+    client.send({ type: 'pad', data: new Uint8Array(16) })
+    await settle()
+    expect(client.closed).toBeUndefined()
+    // Past the 4.5 s authenticated cover cap, a late PAD is still rejected with 4400.
+    await t.clock.advance(1300)
+    client.send({ type: 'pad', data: new Uint8Array(16) })
+    await settle()
+    expect(client.closed).toBe(4400)
+  })
+
   it('arms its alarm only while sockets are connected', async () => {
     const t = setup()
     await t.objects.object('n')
@@ -605,5 +631,53 @@ describe('edge relay node', () => {
     const after = await ask(4)
     await settle()
     expect(after.closed).toBe(4100)
+  })
+
+  it('hibernates cleanly with zero idle timers/alarms, answers text keepalives at the edge without waking DO, and seamlessly wakes to splice a phone', async () => {
+    const t = setup()
+    const value = await t.credentials()
+    const host = await t.open('host')
+    const { reply } = await t.register(host, value)
+    if (reply.type !== 'registered') throw new Error('Expected registered')
+    const beforeNode = await t.objects.object('n')
+    expect(beforeNode.status()).toMatchObject({
+      ready: true,
+      hibernatable: true,
+      hibernationReady: true,
+      activeTimers: 0,
+      routes: 1,
+    })
+    expect(t.objects.alarms.has('n')).toBe(false)
+    expect(t.clock.activeTimers()).toBe(0)
+
+    // Simulate Cloudflare DO Hibernation: memory evicted, accepted Host socket & SQLite kept intact.
+    const wakesBefore = t.objects.wakes.get('n') ?? 0
+    t.objects.hibernate('n')
+    expect(t.objects.nodes.has('n')).toBe(false)
+
+    // Text keepalive ('latch-ping') is answered by edge AutoResponse ('latch-pong') with ZERO DO wakeups!
+    host.raw('latch-ping')
+    await settle()
+    expect(host.receivedTexts).toEqual(['latch-pong'])
+    expect(t.objects.nodes.has('n')).toBe(false)
+    expect(t.objects.wakes.get('n')).toBe(wakesBefore)
+    expect(t.objects.autoResponseHits).toBe(1)
+
+    // Now a phone dials in: DO wakes up, rehydrates Host control route from WebSocket attachment, sends OPEN to Host, and splices!
+    const { client, data, proof } = await t.pair(host, value, reply.token, '198.51.100.0/24')
+    expect(t.objects.wakes.get('n')).toBe(wakesBefore + 1)
+    client.send({ type: 'data', data: Uint8Array.of(42, 99) })
+    expect(await data.next(t.clock, 3)).toEqual({ type: 'data', data: Uint8Array.of(42, 99) })
+
+    // Even after another hibernation cycle, replaying the same proof nonce is rejected via SQLite replay store!
+    client.close()
+    data.close()
+    await settle()
+    t.objects.hibernate('n')
+    const replayClient = await t.open('client', '198.51.100.0/24')
+    await t.hello(replayClient, 'client')
+    replayClient.send({ type: 'bound-admit', proof })
+    for (let step = 0; step < 10 && replayClient.closed === undefined; step++) await t.clock.advance(40)
+    expect(replayClient.closed).toBe(4100)
   })
 })

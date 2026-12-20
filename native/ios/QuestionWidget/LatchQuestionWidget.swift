@@ -301,13 +301,22 @@ struct LatchQuestionWidget: Widget {
                 SessionActivityTitle(title: title, agent: state.runningAgent, agentName: state.runningAgentName)
                     .privacySensitive()
             }
-            Label {
-                Text(state.terminalHeadline)
-                    .font(title == nil ? .headline : .subheadline.weight(.medium))
-                    .foregroundStyle(status == .failed ? PhoneTheme.red : .primary)
-                    .lineLimit(1)
-            } icon: {
-                status.icon
+            HStack(spacing: 6) {
+                Label {
+                    Text(state.terminalHeadline)
+                        .font(title == nil ? .headline : .subheadline.weight(.medium))
+                        .foregroundStyle(status == .failed ? PhoneTheme.red : .primary)
+                        .lineLimit(1)
+                } icon: {
+                    status.icon
+                }
+                if let duration = state.terminalDurationLabel {
+                    Text("·").foregroundStyle(.tertiary)
+                    Text("用时 \(duration)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
     }
@@ -469,7 +478,7 @@ struct LatchQuestionWidget: Widget {
             if let count {
                 Text("\(min(count, 99))")
                     .font(.system(size: 9, weight: .bold).monospacedDigit())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(status == .running ? Color.white : PhoneTheme.canvas)
                     .padding(.horizontal, 3)
                     .background(status == .running ? PhoneTheme.accent : PhoneTheme.amber, in: Capsule())
                     .offset(x: 2, y: 2)
@@ -518,7 +527,7 @@ struct LatchQuestionWidget: Widget {
         switch status {
         case .running: return state.isMultiRunning ? LatchQuestionAttributes.listLink : LatchQuestionAttributes.runningLink
         case .approval, .question: return LatchQuestionAttributes.decisionLink
-        case .completed, .failed: return LatchQuestionAttributes.listLink
+        case .completed, .failed: return LatchQuestionAttributes.settledLink
         case .stale: return LatchQuestionAttributes.link
         }
     }
@@ -634,9 +643,9 @@ struct LatchQuestionWidget: Widget {
                 activityLink("打开会话", icon: "arrow.up.forward.app", destination: LatchQuestionAttributes.runningLink, primary: true, compactHeight: compactHeight)
             }
         case .completed:
-            activityLink("查看结果", icon: "checkmark.circle", destination: LatchQuestionAttributes.listLink, primary: true, compactHeight: compactHeight)
+            activityLink("查看结果", icon: "checkmark.circle", destination: LatchQuestionAttributes.settledLink, primary: true, compactHeight: compactHeight)
         case .failed:
-            activityLink("去查看", icon: "exclamationmark.circle", destination: LatchQuestionAttributes.listLink, primary: true, compactHeight: compactHeight)
+            activityLink("去查看", icon: "exclamationmark.circle", destination: LatchQuestionAttributes.settledLink, primary: true, compactHeight: compactHeight)
         case .stale:
             activityLink("打开 Latch 查看最新状态", icon: "arrow.up.forward.app", destination: attributes.link(), compactHeight: compactHeight)
         }

@@ -383,6 +383,7 @@ export function ProjectPicker({
   catalog,
   harness,
   access,
+  headless = false,
   variant,
   inline = false,
   value,
@@ -400,6 +401,7 @@ export function ProjectPicker({
   catalog: HostCatalog
   harness?: HarnessInfo | undefined
   access?: Pick<DeviceAccess, 'local' | 'legacy'>
+  headless?: boolean
   variant?: 'row'
   /** Inside the new-session question: only the name, underlined under the pointer. */
   inline?: boolean
@@ -432,6 +434,7 @@ export function ProjectPicker({
       variant={variant}
       label={COPY.project}
       frosted={inline}
+      lazy
       className={inline ? 'project-inline' : variant === 'row' ? 'new-sheet-row' : undefined}
       menuChevron={variant !== 'row'}
       openRequest={openRequest}
@@ -471,7 +474,7 @@ export function ProjectPicker({
               {COPY.addProject}
             </MenuFooterLink>
           ) : (
-            <MenuFooterNote>{SETUP_COPY.addProjectElsewhere(computer)}</MenuFooterNote>
+            <MenuFooterNote>{headless ? SETUP_COPY.addProjectHeadless(computer) : SETUP_COPY.addProjectElsewhere(computer)}</MenuFooterNote>
           )}
           {onManage && (
             <MenuFooterLink closes onClick={onManage}>

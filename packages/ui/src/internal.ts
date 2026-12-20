@@ -149,14 +149,16 @@ const WINDOW_MARGIN = 8
 
 /**
  * Which side of its trigger a layer `height` tall goes: the preferred side when it fits there whole, else the other
- * side when it fits there whole, else the preferred side unless that has less than 240 (or the layer's height) and the
- * other side has more. Exported for its test.
+ * side when it fits there whole. When neither side fits whole, initial placement chooses whichever side has more room;
+ * once settled on a side, it stays there while at least 240px remain so resizing content does not jump across.
+ * Exported for its test.
  */
-export function layerSide(height: number, above: number, below: number, side: 'bottom' | 'top'): 'bottom' | 'top' {
+export function layerSide(height: number, above: number, below: number, side: 'bottom' | 'top', settled = false): 'bottom' | 'top' {
   const [preferred, other] = side === 'top' ? [above, below] : [below, above]
   const flip = side === 'top' ? 'bottom' : 'top'
   if (height <= preferred) return side
   if (height <= other) return flip
+  if (!settled) return other > preferred ? flip : side
   return preferred < Math.min(height, 240) && other > preferred ? flip : side
 }
 
@@ -189,18 +191,31 @@ export function pinLayer(
   const start = visibleWindow()
   let chosen: 'bottom' | 'top' =
     side === 'auto' ? (box.top - start.top > start.top + start.height - box.bottom ? 'top' : 'bottom') : side === 'top' ? 'top' : 'bottom'
+  let settled = false
   const place = (initialTarget?: DOMRect, initialView?: ReturnType<typeof visibleWindow>) => {
     const target = initialTarget ?? anchor.getBoundingClientRect()
     const view = initialView ?? visibleWindow()
     const margin = sizing === 'window' ? 0 : WINDOW_MARGIN
     if (sizing === 'anchor') layer.style.width = `${Math.min(target.width, Math.max(0, view.width - 2 * WINDOW_MARGIN))}px`
     else if (sizing === 'window') layer.style.width = `${view.width}px`
-    // The whole height, past any max-height it has now: a layer that scrolls in a list of its own reports only the
-    // clamped height while clamped, so the clamp comes off for the measurement.
-    const clamp = layer.style.maxHeight
-    if (clamp) layer.style.maxHeight = ''
-    const height = layer.scrollHeight
-    if (clamp) layer.style.maxHeight = clamp
+    // The whole height, past any max-height it has now. A menu with its own marked scroller reports its unclamped
+    // height directly without toggling max-height (avoiding an extra layout pass and preserving its scroll position);
+    // other clamped layers (such as a board with fixed height) briefly lift the clamp to measure.
+    const rawInnerScroll = layer.querySelector<HTMLElement>('[data-layer-scroll]')
+    const innerScroll = rawInnerScroll?.closest('.ui-popover') === layer ? rawInnerScroll : null
+    let height: number
+    if (innerScroll) {
+      height = Math.max(layer.scrollHeight, layer.offsetHeight) + Math.max(0, innerScroll.scrollHeight - innerScroll.clientHeight)
+    } else {
+      const clamp = layer.style.maxHeight
+      const savedTop = clamp ? layer.scrollTop : 0
+      if (clamp) layer.style.maxHeight = ''
+      height = layer.scrollHeight
+      if (clamp) {
+        layer.style.maxHeight = clamp
+        if (savedTop > 0 && layer.scrollTop !== savedTop) layer.scrollTop = savedTop
+      }
+    }
     const width = layer.offsetWidth
     if (side === 'right') {
       const room = Math.min(maxHeight, Math.max(0, view.height - 2 * WINDOW_MARGIN))
@@ -223,14 +238,21 @@ export function pinLayer(
     }
     const below = view.top + view.height - target.bottom - gap - WINDOW_MARGIN
     const above = target.top - view.top - gap - WINDOW_MARGIN
-    chosen = layerSide(height, above, below, chosen)
+    chosen = layerSide(height, above, below, chosen, settled)
+    settled = true
     const up = chosen === 'top'
     // A context menu has no trigger to leave visible. Slide it within the window before making its items scroll.
     const atPointer = !(anchor instanceof Element)
-    const room = Math.min(maxHeight, atPointer ? Math.max(0, view.height - 2 * WINDOW_MARGIN) : Math.max(120, up ? above : below))
+    // At phone zoom the composer can be outside the visible viewport. Keep the sheet and its filters in reach.
+    const sheet = sizing === 'window'
+    const viewportRoom = Math.max(0, view.height - 2 * WINDOW_MARGIN)
+    const sideRoom = Math.max(0, up ? above : below)
+    // When even the roomier side has less than 120px, borrow room within the viewport instead of clipping off-screen.
+    const slideIntoView = atPointer || sheet || sideRoom < 120
+    const room = Math.min(maxHeight, viewportRoom, atPointer || sheet ? viewportRoom : Math.max(Math.min(120, viewportRoom), sideRoom))
     const drawnHeight = Math.min(height, room)
     const adjacentTop = up ? target.top - gap - drawnHeight : target.bottom + gap
-    const top = atPointer
+    const top = slideIntoView
       ? Math.max(view.top + WINDOW_MARGIN, Math.min(adjacentTop, view.top + view.height - WINDOW_MARGIN - drawnHeight))
       : adjacentTop
     const preferred = align === 'end' ? target.right - width : align === 'center' ? target.left + (target.width - width) / 2 : target.left
@@ -238,7 +260,8 @@ export function pinLayer(
     if (up && growAway && !atPointer) {
       // A fixed layer's `bottom` counts from the layout viewport's bottom edge, the frame `target` is measured in.
       layer.style.top = 'auto'
-      layer.style.bottom = `${Math.round(document.documentElement.clientHeight - (target.top - gap))}px`
+      const bottom = slideIntoView ? top + drawnHeight : target.top - gap
+      layer.style.bottom = `${Math.round(document.documentElement.clientHeight - bottom)}px`
     } else {
       layer.style.bottom = ''
       layer.style.top = `${Math.round(top)}px`

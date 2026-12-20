@@ -2,17 +2,19 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import type { AttachmentSelection, QueuedPromptContent } from '@latch-code/protocol'
 import { Button, InlineNotice } from '@latch-code/ui'
 import { api, inlineError, isUncertain } from '../core/api.ts'
-import { defineCopy } from '../core/i18n.ts'
+import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { useAttachments } from '../hooks/useAttachments.ts'
 import type { SendKey } from '../preferences.ts'
 import { escapeIsLeftover } from '../escapeGrace.ts'
-import { AttachmentButton, AttachmentDrafts, dropAttachments, pasteAttachments } from './AttachmentDrafts.tsx'
+import { AttachmentButton, AttachmentDrafts, pasteAttachments } from './AttachmentDrafts.tsx'
 import { PromptEditor, type PromptInput } from './PromptEditor.tsx'
 import { promptLengthError } from './promptLength.ts'
 
 const COPY = defineCopy(
   {
     title: '正在编辑排队消息',
+    position: (index: number) => `正在编辑第 ${formatNumber(index)} 条排队消息`,
+    stale: '这条消息已更新。请复制要保留的内容，关闭后重新编辑。',
     message: '排队消息',
     cancel: '取消',
     save: '保存',
@@ -23,6 +25,8 @@ const COPY = defineCopy(
   },
   {
     title: 'Editing queued message',
+    position: (index: number) => `Editing queued message ${formatNumber(index)}`,
+    stale: 'This message has changed. Copy what you want to keep, then close and reopen the editor.',
     message: 'Queued message',
     cancel: 'Cancel',
     save: 'Save',
@@ -36,6 +40,8 @@ const COPY = defineCopy(
 export function QueueEditForm({
   sessionId,
   itemId,
+  position,
+  stale,
   original,
   selection,
   allowAttachments,
@@ -48,6 +54,8 @@ export function QueueEditForm({
 }: {
   sessionId: string
   itemId: string
+  position: number
+  stale: boolean
   original: QueuedPromptContent
   selection: AttachmentSelection
   allowAttachments: boolean
@@ -64,12 +72,15 @@ export function QueueEditForm({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [retry, setRetry] = useState<{ text: string; contentRevision: number; attachmentIds: string[] }>()
-  const locked = saving || !!retry
+  // The Host may publish our own edit before its reply arrives. A lost reply still needs the exact original retry.
+  const conflict = stale && !saving && !retry
+  const locked = saving || !!retry || !writable || conflict
   const live = useRef(false)
   const writing = useRef(false)
   const uploads = useAttachments({
-    enabled: allowAttachments && writable,
+    enabled: allowAttachments && writable && online,
     ephemeral: true,
+    trayKey: `queue:${itemId}`,
     sessionId,
     selection,
     locked,
@@ -88,7 +99,8 @@ export function QueueEditForm({
   }, [])
   const lengthError = promptLengthError(text)
   const changed = text.trim() !== original.text || retained.length !== original.attachments.length || uploads.items.length > 0
-  const canSave = online && writable && changed && !lengthError && (!!text.trim() || retained.length + uploads.items.length > 0)
+  const canSave =
+    online && writable && !conflict && changed && !lengthError && (!!text.trim() || retained.length + uploads.items.length > 0)
   const save = async () => {
     if (!canSave || writing.current) return
     writing.current = true
@@ -125,13 +137,9 @@ export function QueueEditForm({
       onSubmit={event => {
         event.preventDefault()
         void save()
-      }}
-      onDragOver={event => {
-        if ([...event.dataTransfer.types].includes('Files')) event.preventDefault()
-      }}
-      onDrop={event => dropAttachments(event, uploads)}>
-      <div className="run-bar">{COPY.title}</div>
-      {!writable && <InlineNotice>{COPY.unavailable}</InlineNotice>}
+      }}>
+      <div className="run-bar">{position > 0 ? COPY.position(position) : COPY.title}</div>
+      {!writable ? <InlineNotice>{COPY.unavailable}</InlineNotice> : conflict && <InlineNotice tone="warn">{COPY.stale}</InlineNotice>}
       {retry ? <InlineNotice tone="warn">{COPY.unknown}</InlineNotice> : error && <InlineNotice tone="error">{error}</InlineNotice>}
       {lengthError && <InlineNotice>{lengthError}</InlineNotice>}
       <AttachmentDrafts
@@ -173,18 +181,16 @@ export function QueueEditForm({
             return true
           }}
           onPaste={event => {
-            if (allowAttachments) pasteAttachments(event, uploads)
+            if (uploads.canAdd) pasteAttachments(event, uploads)
             return event.defaultPrevented
           }}
         />
       </div>
       <div className="composer-toolbar">
-        <div className="composer-controls">
-          {allowAttachments && <AttachmentButton controller={uploads} disabled={locked || !writable || !online} />}
-        </div>
+        <div className="composer-controls">{allowAttachments && <AttachmentButton controller={uploads} disabled={!uploads.canAdd} />}</div>
         <div className="composer-end">
           <Button size="sm" variant="ghost" disabled={saving} onClick={onClose}>
-            {retry ? COPY.close : COPY.cancel}
+            {retry || !writable || conflict ? COPY.close : COPY.cancel}
           </Button>
           <Button size="sm" variant="primary" type="submit" disabled={!canSave} loading={saving}>
             {retry ? COPY.retry : COPY.save}

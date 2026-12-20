@@ -1,0 +1,273 @@
+import { Fragment, memo, useMemo, type KeyboardEvent, type ReactNode } from 'react'
+import { FileText, Hash, UserRound } from 'lucide-react'
+import type { AgentRoomFileRef, CustomAgentSummary } from '@latch-code/protocol'
+import { Icon } from '@latch-code/ui'
+import { VisibleText } from '../../components/VisibleText.tsx'
+import { fencedParts } from '../../conversation/fencedParts.ts'
+import { usePacedText } from '../../hooks/usePacedText.ts'
+import { MessageContent, MessageInlineTextContext } from '../../MessageContent.tsx'
+import { webLinks } from '../../webLinks.ts'
+import { AgentAvatar } from '../AgentAvatar.tsx'
+import { splitRoomMentions } from './roomsModel.ts'
+
+function renderLinkedText(text: string): ReactNode {
+  const links = webLinks(text)
+  if (!links.length) return <VisibleText text={text} />
+  const out: ReactNode[] = []
+  let cursor = 0
+  for (const { start, end } of links) {
+    if (start > cursor) out.push(<VisibleText key={`t:${cursor}`} text={text.slice(cursor, start)} />)
+    const address = text.slice(start, end)
+    out.push(
+      <a key={`a:${start}`} href={address} target="_blank" rel="noopener noreferrer">
+        <VisibleText text={address} />
+      </a>,
+    )
+    cursor = end
+  }
+  if (cursor < text.length) out.push(<VisibleText key={`t:${cursor}`} text={text.slice(cursor)} />)
+  return out
+}
+
+function renderMentionSegments(
+  text: string,
+  agents: readonly CustomAgentSummary[],
+  fileRefs?: readonly AgentRoomFileRef[],
+  onMentionClick?: (agentName: string) => void,
+  linkify = true,
+  sessionLabels?: ReadonlyMap<string, string>,
+  onSessionClick?: (sessionId: string) => void,
+): ReactNode {
+  const segments = splitRoomMentions(text, agents, fileRefs, sessionLabels)
+  if (segments.length === 1 && segments[0]!.kind === 'text') {
+    return linkify ? renderLinkedText(text) : <VisibleText text={text} />
+  }
+  const onChipKeyDown = (agentName: string) => (event: KeyboardEvent<HTMLSpanElement>) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      onMentionClick?.(agentName)
+    }
+  }
+  const onSessionKeyDown = (sessionId: string) => (event: KeyboardEvent<HTMLSpanElement>) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      onSessionClick?.(sessionId)
+    }
+  }
+  return segments.map((seg, index) => {
+    if (seg.kind === 'text')
+      return <Fragment key={index}>{linkify ? renderLinkedText(seg.text) : <VisibleText text={seg.text} />}</Fragment>
+    if (seg.kind === 'file') {
+      return (
+        <Fragment key={index}>
+          <span className="agent-room-mention-chip" data-kind="file" title={seg.ref.path} aria-hidden="true">
+            <Icon icon={FileText} size={12} />
+            <span className="agent-room-mention-label">
+              <VisibleText text={seg.name} />
+            </span>
+          </span>
+          <span className="prompt-chip-token">{seg.raw}</span>
+        </Fragment>
+      )
+    }
+    if (seg.kind === 'session') {
+      const chipBody = (
+        <>
+          <Icon icon={Hash} size={12} />
+          <span className="agent-room-mention-label">
+            <VisibleText text={seg.label} />
+          </span>
+        </>
+      )
+      return seg.sessionId && onSessionClick ? (
+        <Fragment key={index}>
+          <span
+            role="button"
+            tabIndex={0}
+            className="agent-room-mention-chip"
+            data-interactive=""
+            data-kind="session"
+            title={seg.label}
+            aria-label={seg.label}
+            onClick={() => onSessionClick(seg.sessionId!)}
+            onKeyDown={onSessionKeyDown(seg.sessionId)}>
+            {chipBody}
+          </span>
+          <span className="prompt-chip-token" aria-hidden="true">
+            {seg.raw}
+          </span>
+        </Fragment>
+      ) : (
+        <Fragment key={index}>
+          <span className="agent-room-mention-chip" data-kind="session" title={seg.raw} aria-hidden="true">
+            {chipBody}
+          </span>
+          <span className="prompt-chip-token">{seg.raw}</span>
+        </Fragment>
+      )
+    }
+    if (seg.kind === 'user') {
+      return (
+        <Fragment key={index}>
+          <span className="agent-room-mention-chip" data-kind="user" title={seg.raw} aria-hidden="true">
+            <Icon icon={UserRound} size={12} />
+            <span className="agent-room-mention-label">
+              <VisibleText text={seg.label} />
+            </span>
+          </span>
+          <span className="prompt-chip-token">{seg.raw}</span>
+        </Fragment>
+      )
+    }
+    const hue = seg.agent.avatar.hue
+    const content = (
+      <>
+        <AgentAvatar avatar={seg.agent.avatar} size={16} bare />
+        <span className="agent-room-mention-label" aria-hidden="true">
+          <VisibleText text={seg.agent.name} />
+        </span>
+      </>
+    )
+    // Keep the visual `inline-flex` pill `user-select: none` and place `.prompt-chip-token` outside it as a plain inline
+    // sibling so Chromium drag-copy across a message stays on one line with zero inserted `\n` breaks.
+    return onMentionClick ? (
+      <Fragment key={index}>
+        <span
+          role="button"
+          tabIndex={0}
+          className="agent-room-mention-chip"
+          data-interactive=""
+          data-kind="agent"
+          data-hue={hue}
+          title={seg.raw}
+          aria-label={seg.raw}
+          onClick={() => onMentionClick(seg.agent.name)}
+          onKeyDown={onChipKeyDown(seg.agent.name)}>
+          {content}
+        </span>
+        <span className="prompt-chip-token" aria-hidden="true">
+          {seg.raw}
+        </span>
+      </Fragment>
+    ) : (
+      <Fragment key={index}>
+        <span className="agent-room-mention-chip" data-kind="agent" data-hue={hue} title={seg.raw} aria-hidden="true">
+          {content}
+        </span>
+        <span className="prompt-chip-token">{seg.raw}</span>
+      </Fragment>
+    )
+  })
+}
+
+/** Person bubble text with Code-session fenced code blocks, clickable web links, and per-agent `@mention` chips. */
+export const RoomPersonText = memo(function RoomPersonText({
+  text,
+  agents,
+  fileRefs,
+  sessionLabels,
+  onMentionClick,
+  onSessionClick,
+}: {
+  text: string
+  agents: readonly CustomAgentSummary[]
+  fileRefs?: readonly AgentRoomFileRef[]
+  sessionLabels?: ReadonlyMap<string, string>
+  onMentionClick?: (agentName: string) => void
+  onSessionClick?: (sessionId: string) => void
+}) {
+  const parts = fencedParts(text)
+  if (!parts.some(part => part.kind === 'code')) {
+    return (
+      <p className="agent-room-person-text">
+        {renderMentionSegments(text, agents, fileRefs, onMentionClick, true, sessionLabels, onSessionClick)}
+      </p>
+    )
+  }
+  return (
+    <div className="agent-room-person-text">
+      {parts.map((part, index) =>
+        part.kind === 'code' ? (
+          <pre key={index} className="user-code">
+            <code>
+              <VisibleText text={part.text} />
+            </code>
+          </pre>
+        ) : (
+          <Fragment key={index}>
+            {renderMentionSegments(
+              part.text.replace(/^\n|\n$/gu, ''),
+              agents,
+              fileRefs,
+              onMentionClick,
+              true,
+              sessionLabels,
+              onSessionClick,
+            )}
+          </Fragment>
+        ),
+      )}
+    </div>
+  )
+})
+
+/** Quiet system event line with inline per-agent tinted `@Agent` chips. */
+export const RoomSystemText = memo(function RoomSystemText({
+  text,
+  agents,
+  onMentionClick,
+}: {
+  text: string
+  agents: readonly CustomAgentSummary[]
+  onMentionClick?: (agentName: string) => void
+}) {
+  return <span className="agent-room-sys-text">{renderMentionSegments(text, agents, undefined, onMentionClick)}</span>
+})
+
+/**
+ * Agent reply text: always reuses Code session's full `<MessageContent>` pipeline (file chips & icons, KaTeX math,
+ * Mermaid diagrams, syntax-highlighted code cards, copy/fold, media preview, block streaming cache, and paced reveal),
+ * layering inline `@Agent` / `#session` chips through `MessageInlineTextContext`.
+ */
+export const RoomAgentText = memo(function RoomAgentText({
+  text,
+  agents,
+  streaming = false,
+  liveStatus,
+  sessionLabels,
+  onMentionClick,
+  onSessionClick,
+}: {
+  text: string
+  agents: readonly CustomAgentSummary[]
+  streaming?: boolean
+  liveStatus?: ReactNode
+  sessionLabels?: ReadonlyMap<string, string>
+  onMentionClick?: (agentName: string) => void
+  onSessionClick?: (sessionId: string) => void
+}) {
+  const paced = usePacedText(text, streaming)
+  const hasVisibleText = paced.length > 0
+  const hasRoomTokens = text.includes('@') || text.includes('[code-session:')
+  const decorate = useMemo<((chunk: string) => ReactNode) | undefined>(() => {
+    if (!hasRoomTokens) return undefined
+    return chunk => renderMentionSegments(chunk, agents, undefined, onMentionClick, false, sessionLabels, onSessionClick)
+  }, [hasRoomTokens, agents, onMentionClick, sessionLabels, onSessionClick])
+
+  const body = hasVisibleText ? (
+    decorate ? (
+      <MessageInlineTextContext.Provider value={decorate}>
+        <MessageContent text={paced} streaming={streaming} />
+      </MessageInlineTextContext.Provider>
+    ) : (
+      <MessageContent text={paced} streaming={streaming} />
+    )
+  ) : null
+
+  return (
+    <>
+      {body}
+      {liveStatus}
+    </>
+  )
+})

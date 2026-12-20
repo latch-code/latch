@@ -1044,6 +1044,35 @@ export type WorkStep = { kind: 'tool'; message: Message } | { kind: 'thinking'; 
 /** An individual row or the consecutive steps within an in-place disclosure. */
 export type WorkItem = WorkStep | { kind: 'steps'; items: WorkStep[] }
 
+type WorkRow = WorkItem | { kind: 'team'; messages: Message[] } | { kind: 'screenshots'; messages: Message[] }
+
+/** Only pictures returned by screenshot calls count. A file path or a picture sent to the agent says nothing about what it saw. */
+function screenshot(message: Message, approvals: readonly Approval[]): boolean {
+  if (message.toolName !== 'browser_screenshot' && message.toolName !== 'device_screenshot') return false
+  const { tool, attachments } = message
+  if (message.state !== 'completed' || message.interrupted || !attachments?.length || (tool?.kind && tool.kind !== 'read')) return false
+  if (tool?.decision || tool?.judged || tool?.blocked || tool?.imageGeneration || tool?.diffs?.length || tool?.plan) return false
+  return attachments.every(ref => ref.kind === 'image') && !approvals.some(approval => toolRowId(approval) === message.id)
+}
+
+/** Adjacent subagents and successive screenshots of the same kind share a row. A single call keeps its own controls. */
+export function gatheredWork(items: readonly WorkItem[], approvals: readonly Approval[]): WorkRow[] {
+  const rows: WorkRow[] = []
+  for (const item of items) {
+    const last = rows.at(-1)
+    if (item.kind === 'tool' && item.message.subagent) {
+      if (last?.kind === 'team') last.messages.push(item.message)
+      else rows.push({ kind: 'team', messages: [item.message] })
+    } else if (item.kind === 'tool' && screenshot(item.message, approvals)) {
+      if (last?.kind === 'screenshots' && last.messages[0]!.toolName === item.message.toolName) last.messages.push(item.message)
+      else rows.push({ kind: 'screenshots', messages: [item.message] })
+    } else rows.push(item)
+  }
+  return rows.map(row =>
+    (row.kind === 'team' || row.kind === 'screenshots') && row.messages.length === 1 ? { kind: 'tool', message: row.messages[0]! } : row,
+  )
+}
+
 /**
  * A turn in reading order. The work is what folds; prose and notes never do, so they are blocks of their own, and an
  * answer keeps its place in the tree from its first word to its last.
@@ -1220,6 +1249,7 @@ const CHECKLIST_TOOL_NAMES = new Set([
   'write_todos',
   'todowrite',
   'TodoWrite',
+  'updateTodos',
 ])
 
 /**

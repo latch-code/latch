@@ -288,6 +288,20 @@ function parseHostInfo(value) {
     return undefined
   // Optional: the build it started from (apps/host/src/ui-build.ts readCodeBuild), which the desktop launcher compares.
   if (value.build !== undefined && !(typeof value.build === 'string' && /^[0-9a-f]{64}$/u.test(value.build))) return undefined
+  // Optional: runtime platform/headless info and active terminal count (as in hostInfoSchema in host-state.ts).
+  if (value.runtime !== undefined) {
+    const rt = value.runtime
+    if (
+      !rt
+      || typeof rt !== 'object'
+      || Array.isArray(rt)
+      || !['darwin', 'linux', 'other'].includes(rt.platform)
+      || typeof rt.headless !== 'boolean'
+      || !['macos-helper', 'cli', 'none'].includes(rt.presenceBackend)
+    )
+      return undefined
+  }
+  if (value.terminals !== undefined && !(Number.isInteger(value.terminals) && value.terminals >= 0)) return undefined
   return value
 }
 

@@ -9,6 +9,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   connectNative,
   PaddedStream,
+  RelaySocket,
+  RelayTunnel,
   createTransportCertificate,
   renewDeviceCertificate,
   NativeWorkspace,
@@ -480,9 +482,16 @@ describe('native Host entry with existing authorization', () => {
     20_000,
   )
 
-  it.each([undefined, 'delta-v0', 'delta-v1', 'delta-v2'])(
-    'negotiates native text frames without changing canonical replay: %s',
-    async protocol => {
+  const nativeFrameCases = [
+    [undefined, false],
+    ['delta-v0', false],
+    ['delta-v1', false],
+    ['delta-v2', false],
+    ['delta-v2', true],
+  ] as const
+  it.each(nativeFrameCases)(
+    'negotiates native text frames without changing canonical replay: %s with a windowed history: %s',
+    async (protocol, oversized) => {
       let currentTime = Date.now()
       const steps = Array.from({ length: 5 }, () => {
         let release!: () => void
@@ -594,6 +603,13 @@ describe('native Host entry with existing authorization', () => {
           ...value,
           messages: [
             ...value.messages,
+            ...(oversized ? [{ id: 'long-history', role: 'assistant' as const, text: 'x'.repeat(401_000) }] : []),
+            {
+              id: 'reported-read',
+              role: 'tool',
+              text: 'NATIVE_READ_BODY_9125',
+              tool: { kind: 'read', output: 'NATIVE_READ_BODY_9125', outputWithoutFiles: 'READ_COMPLETED' },
+            },
             {
               id: 'reported-edit',
               role: 'tool' as const,
@@ -625,6 +641,7 @@ describe('native Host entry with existing authorization', () => {
       expect(JSON.stringify(first.value)).toContain('NATIVE_FILE_BODY_6281')
       expect(JSON.stringify(first.value)).not.toContain('outputWithoutFiles')
       expect(JSON.stringify(first.value)).not.toContain('NATIVE_SAFE_STATUS')
+      if (oversized) expect(first.value).toMatchObject({ detail: { messageWindow: { total: 4 } } })
       // The retained work view must be a value, even if the trusted driver later mutates a returned nested object.
       for (const detail of reported) detail.messages.at(-1)!.tool!.decision!.at = 'LATE_DRIVER_MUTATION'
       steps[1]!.release()
@@ -669,10 +686,14 @@ describe('native Host entry with existing authorization', () => {
         expect(JSON.stringify(selected.body()[3]!.value)).not.toContain('NATIVE_FILE_BODY_6281')
         expect(JSON.stringify(selected.body()[3]!.value)).toContain('notes.txt')
         const limitedReplay = await open(protocol, `&resumeEpoch=${epoch}&resumeAfter=${sequence}`)
-        await expect.poll(() => limitedReplay.body().length).toBe(3)
-        expect(limitedReplay.body()[0]!.id).toBe(selected.body()[1]!.id)
+        // Above the replay budget a single windowed frame carries the newest canonical cursor.
+        await expect.poll(() => limitedReplay.body().length).toBe(oversized ? 1 : 3)
+        expect(limitedReplay.body()[0]!.id).toBe(selected.body()[oversized ? 3 : 1]!.id)
         expect(limitedReplay.body()[0]!.value).toMatchObject({ type: 'task-state', stream: { stateSeq: 1 } })
         expect(JSON.stringify(limitedReplay.body())).not.toContain('NATIVE_FILE_BODY_6281')
+        expect(JSON.stringify(limitedReplay.body())).not.toContain('NATIVE_READ_BODY_9125')
+        expect(JSON.stringify(limitedReplay.body()[0]!.value)).toContain('READ_COMPLETED')
+        if (oversized) expect(limitedReplay.body()[0]!.value).toMatchObject({ detail: { messageWindow: { total: 4 } } })
         expect(JSON.stringify(limitedReplay.body())).toContain('NATIVE_SAFE_STATUS')
         expect(JSON.stringify(limitedReplay.body())).not.toContain('LATE_DRIVER_MUTATION')
         expect(JSON.stringify(limitedReplay.body())).toContain('2026-11-14T00:00:00.000Z')
@@ -776,6 +797,7 @@ describe('native Host entry with existing authorization', () => {
       const frames: Array<{ id: string | undefined; type: string; value: Record<string, unknown> }> = []
       const decoder = new TextDecoder()
       let pending = ''
+      let replayEnd: number | undefined
       response.on('data', (chunk: Buffer) => {
         pending += decoder.decode(chunk, { stream: true })
         let end: number
@@ -783,6 +805,7 @@ describe('native Host entry with existing authorization', () => {
           const raw = pending.slice(0, end)
           pending = pending.slice(end + 2)
           const lines = raw.split('\n')
+          if (lines.includes(': resumed')) replayEnd ??= frames.length
           const data = lines.find(line => line.startsWith('data: '))?.slice(6)
           const eventType = lines.find(line => line.startsWith('event: '))?.slice(7) ?? ''
           if (data) {
@@ -797,7 +820,7 @@ describe('native Host entry with existing authorization', () => {
       const status = await new Promise<number>(resolve => response.once('response', headers => resolve(Number(headers[':status']))))
       response.end()
       expect(status).toBe(200)
-      return { response, frames }
+      return { response, frames, replayEnd: () => replayEnd }
     }
 
     const live = await openStream(`/link/api/events?sessionId=${firstTurn.sessionId}`, 'delta-v2')
@@ -860,16 +883,17 @@ describe('native Host entry with existing authorization', () => {
     }
     const [epoch, after] = anchorCursor.split(':')
     const replayed = await openStream(`/link/api/events?resumeEpoch=${epoch}&resumeAfter=${after}`)
-    await expect.poll(() => replayed.frames.length).toBeGreaterThan(0)
-    await new Promise(resolve => setTimeout(resolve, 60))
+    // Live invalidations can share a packet with the replay. Only the prefix before the resume marker is compacted.
+    await expect.poll(replayed.replayEnd).toBeGreaterThan(0)
+    const replay = replayed.frames.slice(0, replayed.replayEnd())
     let adjacentInvalidations = 0
-    for (let i = 1; i < replayed.frames.length; i++) {
-      if (replayed.frames[i - 1]!.type === 'tasks-invalidated' && replayed.frames[i]!.type === 'tasks-invalidated') {
+    for (let i = 1; i < replay.length; i++) {
+      if (replay[i - 1]!.type === 'tasks-invalidated' && replay[i]!.type === 'tasks-invalidated') {
         adjacentInvalidations++
       }
     }
     expect(adjacentInvalidations).toBe(0)
-    expect(replayed.frames.filter(frame => frame.type === 'tasks-invalidated').length).toBeLessThan(
+    expect(replay.filter(frame => frame.type === 'tasks-invalidated').length).toBeLessThan(
       observer.frames.filter(frame => frame.type === 'tasks-invalidated').length,
     )
   })
@@ -1134,6 +1158,17 @@ describe('native Host entry with existing authorization', () => {
     const resumed = await open(`?sessionId=${sessionId}&resumeEpoch=${epoch}&resumeAfter=${after}`)
     await expect.poll(() => resumed.frames.length).toBeGreaterThan(0)
     expect(resumed.frames[0]!.value).toMatchObject({ type: 'refresh', resumeRequired: true })
+
+    // A valid cursor is still unsafe to resume if the replay and its final cursor overflow the phone's ledger.
+    const beforeBurst = replay.sequence()
+    const revision = Number(resumed.frames[0]!.value.revision)
+    for (let i = 0; i < 4; i++) {
+      replay.bodyRefresh(replay.epoch, revision, sessionId)
+      replay.publish({ type: 'refresh', instanceId: replay.epoch, revision })
+    }
+    const checkpoint = await open(`?sessionId=${sessionId}&resumeEpoch=${epoch}&resumeAfter=${beforeBurst}`)
+    await expect.poll(() => checkpoint.frames[0]?.value).toMatchObject({ type: 'refresh', resumeRequired: true })
+    expect(sequenceOf(checkpoint.frames[0]!.id)).toBeGreaterThanOrEqual(beforeBurst + 8)
   })
 
   it('grants the fixed phone scopes and all data through exactly one confirmation', async () => {
@@ -1517,7 +1552,7 @@ describe('native Host entry with existing authorization', () => {
     })
     await expect.poll(() => continued).toBe(1)
   })
-  it('parks original App window queues and hides bodies from unverified snapshots', async () => {
+  async function nativeQueue() {
     let time = Date.now(),
       calls = 0
     let release: (() => void) | undefined
@@ -1568,6 +1603,99 @@ describe('native Host entry with existing authorization', () => {
       201,
     )
     await expect.poll(() => calls).toBe(1)
+    const path = `/link/api/tasks/${sessionId}`
+    const detail = () => owner.json<TaskDetail>(`tasks/${sessionId}`)
+    const verify = () => verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
+    const expire = () => {
+      time = Date.parse(receipt.verifiedUntil) + 1
+    }
+    return { host, owner, registered, sessionId, path, detail, verify, expire, calls: () => calls, release: () => release!() }
+  }
+
+  it.each(['expired', 'replaced'] as const)(
+    'drains three verified phone prompts once in order after the reading window is %s',
+    async change => {
+      const { owner, sessionId, registered, path, detail, verify, expire, calls, release } = await nativeQueue()
+      const prompts = ['Follow-up one', 'Follow-up two', 'Follow-up three']
+      const requests = prompts.map(prompt => ({ prompt, requestId: randomUUID(), queue: true }))
+      const enqueue = (request: (typeof requests)[number]) => registered.client.request('POST', path + '/prompt', request)
+      for (const request of requests) expect((await enqueue(request)).status).toBe(202)
+      const first = (await detail()).queue![0]!
+      expect(body(await enqueue(requests[0]!), 202)).toMatchObject({ queued: { id: first.id } })
+      if (change === 'expired') {
+        expire()
+        expect((await registered.client.request('GET', path)).status).toBe(403)
+        expect((await enqueue({ ...requests[0]!, requestId: randomUUID() })).status).toBe(403)
+      } else {
+        await verify()
+        registered.client.close()
+      }
+      const item = `tasks/${sessionId}/queue/${first.id}`
+      prompts[0] = 'Updated from the desktop'
+      expect((await owner.request(item, { method: 'PATCH', body: { text: prompts[0], contentRevision: 0 } })).status).toBe(200)
+      const before = await detail()
+      expect(before.queue?.[0]).toMatchObject({ id: first.id, state: 'waiting', contentRevision: 1, text: prompts[0] })
+      const attempt = await owner.request(`${item}/steer`, {
+        method: 'POST',
+        body: { runId: before.summary.runId, contentRevision: 0 },
+      })
+      expect(attempt.status).toBe(409)
+      expect(await attempt.json()).toMatchObject({ error: 'queue-content-changed' })
+      expect((await detail()).queue).toEqual(before.queue)
+      for (let i = 0; i < prompts.length; i++) {
+        release()
+        await expect
+          .poll(async () => {
+            const rows = (await detail()).queue!
+            return rows.some(row => row.state !== 'waiting') ? rows.map(row => row.reason ?? row.state) : calls()
+          })
+          .toBe(i + 2)
+      }
+      await expect.poll(async () => (await detail()).queue).toEqual([])
+      expect((await detail()).messages.filter(m => m.role === 'user').map(m => m.text)).toEqual(['First', ...prompts])
+      release()
+      await expect.poll(async () => (await detail()).summary.runOutcome).toBe('completed')
+      expect(calls()).toBe(4)
+    },
+  )
+
+  it.each(['revoked', 'narrowed', 'missing run'] as const)('blocks accepted phone prompts when the device is %s', async change => {
+    const { owner, registered, path, detail, expire, calls, release } = await nativeQueue()
+    for (const prompt of ['First queued', 'Second queued']) {
+      expect((await registered.client.request('POST', path + '/prompt', { prompt, requestId: randomUUID(), queue: true })).status).toBe(202)
+    }
+    expire()
+    const route = `devices/${registered.deviceId}`
+    const response =
+      change === 'revoked'
+        ? await owner.request(route, { method: 'DELETE' })
+        : await owner.request(route, { method: 'PATCH', body: change === 'narrowed' ? { dataScope: 'work' } : { scopes: ['view'] } })
+    expect(response.status).toBe(200)
+    release()
+    await expect.poll(async () => (await detail()).queue?.map(row => row.state)).toEqual(['dropped', 'parked'])
+    expect(calls()).toBe(1)
+  })
+
+  it('allows a desktop to steer an admitted phone item once after the window expires, including a PC edit', async () => {
+    const { owner, registered, path, sessionId, detail, expire, release, calls } = await nativeQueue()
+    const request = { prompt: 'From the phone', requestId: randomUUID(), queue: true }
+    const { queued } = body<{ queued: { id: string } }>(await registered.client.request('POST', path + '/prompt', request), 202)
+    expire()
+    const item = `tasks/${sessionId}/queue/${queued.id}`
+    const text = 'Latest desktop edit'
+    expect((await owner.request(item, { method: 'PATCH', body: { text, contentRevision: 0 } })).status).toBe(200)
+    const action = { runId: (await detail()).summary.runId, contentRevision: 1 }
+    expect((await registered.client.request('POST', `${path}/queue/${queued.id}/steer`, action)).status).toBe(403)
+    for (let i = 0; i < 2; i++) expect((await owner.request(`${item}/steer`, { method: 'POST', body: action })).status).toBe(200)
+    const after = await detail()
+    expect(after.messages.filter(message => message.steered).map(message => message.text)).toEqual([text])
+    expect(after.queue).toEqual([])
+    expect(calls()).toBe(1)
+    release()
+  })
+
+  it('resumes a stopped App queue directly with the latest desktop edit and hides bodies from unverified snapshots', async () => {
+    const { host, owner, registered, sessionId, path, expire, calls } = await nativeQueue()
     const nextText = 'A private queued follow-up'
     const queued = body<{ queued: { id: string } }>(
       await registered.client.request('POST', `/link/api/tasks/${sessionId}/prompt`, {
@@ -1583,18 +1711,50 @@ describe('native Host entry with existing authorization', () => {
     cleanup.push(() => unverified.close())
     expect(JSON.stringify(body(await unverified.request('GET', '/link/api/snapshot')))).not.toContain(nextText)
     expect((await unverified.request('GET', `/link/api/tasks/${sessionId}`)).status).toBe(403)
-    time = Date.parse(receipt.verifiedUntil) + 1
-    release!()
+    expect((await registered.client.request('POST', path + '/cancel', { requestId: randomUUID() })).status).toBe(200)
+    expire()
     await expect
       .poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).queue)
       .toMatchObject([{ id: queued.queued.id, text: nextText, state: 'parked' }])
-    expect(calls).toBe(1)
+    expect(calls()).toBe(1)
+    const item = `tasks/${sessionId}/queue/${queued.queued.id}`
+    const updated = 'Edited after stop'
+    expect((await owner.request(item, { method: 'PATCH', body: { text: updated, contentRevision: 0 } })).status).toBe(200)
+    const send = `${item}/send`
+    expect((await registered.client.request('POST', `/link/api/${send}`, {})).status).toBe(403)
     await verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
-    expect((await registered.client.request('POST', `/link/api/tasks/${sessionId}/queue/${queued.queued.id}/send`, {})).status).toBe(200)
-    expect(calls).toBe(1)
+    const confirm = { confirmWindow: true, contentRevision: 0 }
+    expect(body(await registered.client.request('POST', `/link/api/${send}`, confirm), 409)).toMatchObject({
+      error: 'queue-content-changed',
+    })
+    expect(calls()).toBe(1)
     const detail = await owner.json<TaskDetail>(`tasks/${sessionId}`)
     expect(JSON.stringify(detail)).not.toContain('nativeWindowHash')
-    expect(detail.queue).toMatchObject([{ text: nextText, state: 'parked' }])
+    expect(detail.queue).toMatchObject([{ text: updated, state: 'parked', contentRevision: 1 }])
+    const revision = { contentRevision: 1 }
+    expect(body(await registered.client.request('POST', `/link/api/${send}`, revision))).toMatchObject({ accepted: true })
+    await expect.poll(calls).toBe(2)
+    expect(body(await registered.client.request('POST', `/link/api/${send}`, { ...confirm, ...revision }))).toMatchObject({
+      accepted: true,
+    })
+    expect((await owner.request(send, { method: 'POST', body: {} })).status).toBe(200)
+    expect((await owner.json<TaskDetail>(`tasks/${sessionId}`)).messages.filter(m => m.role === 'user').map(m => m.text)).toEqual([
+      'First',
+      updated,
+    ])
+    const pending = body<{ queued: { id: string } }>(
+      await registered.client.request('POST', `${path}/prompt`, { prompt: 'Into this turn', requestId: randomUUID(), queue: true }),
+      202,
+    )
+    const runId = (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.runId
+    await verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
+    const steer = `${path}/queue/${pending.queued.id}/steer`
+    for (let i = 0; i < 2; i++)
+      expect(body(await registered.client.request('POST', steer, { ...confirm, runId }))).toMatchObject({ steered: true })
+    const after = await owner.json<TaskDetail>(`tasks/${sessionId}`)
+    expect(after.messages.filter(message => message.steered && message.text === 'Into this turn')).toHaveLength(1)
+    expect(after.queue).toEqual([])
+    expect(calls()).toBe(2)
   })
 
   it('notifies another verified phone after a durable discovery rotation without changing epochs when books are issued', async () => {
@@ -2393,6 +2553,177 @@ describe('native Host entry with existing authorization', () => {
       await vi.waitFor(() => expect(late.isClosed()).toBe(true))
     }, 60_000)
   })
+  describe('how each phone connection ended, for 诊断导出', () => {
+    type Ending = {
+      at: string
+      path: string
+      role: string
+      reason: string
+      openSeconds: number
+      idleSeconds: number
+      handshakeMs?: number
+      code?: string
+    }
+    async function fixture() {
+      let now = Date.now()
+      const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, now: () => now })
+      cleanup.push(() => host.close())
+      const native = nativeHosts.at(-1)!
+      const registered = await pair(host)
+      const binding = { path: 'relay' as const, relayId: new Uint8Array(16).fill(7), routeId: new Uint8Array(16).fill(8) }
+      const relay = createServer(socket => {
+        socket.on('error', () => {})
+        void native.acceptRelay(socket, binding as never).catch(() => {})
+      })
+      relay.listen(0, '127.0.0.1')
+      await new Promise(done => relay.once('listening', done))
+      cleanup.push(() => new Promise<void>(done => relay.close(() => done())))
+      const viaRelay = async () => {
+        const raw = connect((relay.address() as AddressInfo).port, '127.0.0.1')
+        raw.on('error', () => {})
+        const client = new NativeHttpClient(await connectNative(raw, binding, registered.clientOptions))
+        cleanup.push(() => client.close())
+        return client
+      }
+      const exported = async () => {
+        const response = await (await desktopOf(host)).request('diagnostics', { method: 'POST', body: {} })
+        expect(response.status).toBe(200)
+        const text = await response.text()
+        const bundle = JSON.parse(text) as { connections: { native: { closed: Record<string, number>; recent: Ending[] } } }
+        return { text, ...bundle.connections.native }
+      }
+      return {
+        host,
+        native,
+        binding,
+        registered,
+        viaRelay,
+        exported,
+        advance: (ms: number) => {
+          now += ms
+        },
+      }
+    }
+    it('names the expired window that ended a relay connection, apart from a phone that left by itself', async () => {
+      const { host, registered, viaRelay, exported, advance } = await fixture()
+      const phone = await viaRelay()
+      await verifyDevice(host, phone, registered.deviceId, registered.verification.privateKey)
+      expect((await phone.request('GET', '/link/api/snapshot')).status).toBe(200)
+      // Nothing has ended but the pairing connection, which the phone closed once it was registered.
+      await vi.waitFor(async () => expect((await exported()).closed).toEqual({ 'direct/pairing/peer-closed': 1 }))
+      advance(10 * 60_000 + 1)
+      await phone.request('GET', '/link/api/snapshot').catch(() => {})
+      await vi.waitFor(() => expect(phone.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
+      registered.client.close()
+      await vi.waitFor(async () =>
+        expect((await exported()).closed).toEqual({
+          'direct/pairing/peer-closed': 1,
+          'direct/session/peer-closed': 1,
+          'relay/session/window-expired': 1,
+        }),
+      )
+      const { recent, text } = await exported()
+      expect(recent.map(ending => `${ending.path}/${ending.role}/${ending.reason}`)).toEqual([
+        'direct/pairing/peer-closed',
+        'relay/session/window-expired',
+        'direct/session/peer-closed',
+      ])
+      // Enumerations and durations only: no device, address or request path.
+      for (const ending of recent) {
+        expect(Object.keys(ending).sort()).toEqual(['at', 'handshakeMs', 'idleSeconds', 'openSeconds', 'path', 'reason', 'role'])
+        expect(ending.handshakeMs).toBeGreaterThan(0)
+        expect(ending.openSeconds).toBeLessThan(60)
+      }
+      expect(text).not.toContain(registered.deviceId)
+      expect(text).not.toContain('127.0.0.1')
+    }, 30_000)
+    it('tells a window that a newer App open replaced from one that expired, and names a revocation', async () => {
+      const { host, registered, viaRelay, exported } = await fixture()
+      const first = await viaRelay()
+      await verifyDevice(host, first, registered.deviceId, registered.verification.privateKey)
+      // The same phone opens the App again on a second connection: the first one's window is no longer current.
+      const second = await viaRelay()
+      await verifyDevice(host, second, registered.deviceId, registered.verification.privateKey)
+      await first.request('GET', '/link/api/snapshot').catch(() => {})
+      await vi.waitFor(() => expect(first.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
+      await vi.waitFor(async () => expect((await exported()).closed).toMatchObject({ 'relay/session/window-replaced': 1 }))
+      expect((await host.raw('unix', `api/devices/${registered.deviceId}`, { method: 'DELETE' })).status).toBe(200)
+      await vi.waitFor(() => expect(second.isClosed() && registered.client.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
+      await vi.waitFor(async () =>
+        expect((await exported()).closed).toEqual({
+          'direct/pairing/peer-closed': 1,
+          'direct/session/revoked': 1,
+          'relay/session/revoked': 1,
+          'relay/session/window-replaced': 1,
+        }),
+      )
+    }, 30_000)
+    it('counts a socket that never finished its handshake without listing it', async () => {
+      const { host, exported } = await fixture()
+      const stranger = connect(host.host.nativePort!, '127.0.0.1')
+      stranger.on('error', () => {})
+      await new Promise(done => stranger.once('connect', done))
+      stranger.end(Buffer.alloc(32, 1))
+      await vi.waitFor(async () => expect((await exported()).closed).toMatchObject({ 'direct/unauthenticated/handshake-failed': 1 }))
+      expect((await exported()).recent.every(ending => ending.role !== 'unauthenticated')).toBe(true)
+    }, 30_000)
+    it('distinguishes RelayTunnel transport errors and relay close codes from a clean phone disconnect', async () => {
+      const { host, native, binding, registered, exported } = await fixture()
+      const openTunnelPair = async () => {
+        let hostOuter!: import('node:net').Socket
+        const pipe = createServer(socket => {
+          socket.on('error', () => {})
+          hostOuter = socket
+          const hostPeer = new RelaySocket(socket, true)
+          void native.acceptRelay(new RelayTunnel(hostPeer), binding as never).catch(() => {})
+        })
+        pipe.listen(0, '127.0.0.1')
+        await new Promise(done => pipe.once('listening', done))
+        cleanup.push(() => new Promise<void>(done => pipe.close(() => done())))
+        const clientOuter = connect((pipe.address() as AddressInfo).port, '127.0.0.1')
+        clientOuter.on('error', () => {})
+        const clientPeer = new RelaySocket(clientOuter, false)
+        const client = new NativeHttpClient(await connectNative(new RelayTunnel(clientPeer), binding, registered.clientOptions))
+        cleanup.push(() => client.close())
+        expect((await client.request('GET', '/link/api/snapshot')).status).toBe(200)
+        return { client, clientPeer, hostOuter }
+      }
+      // 1. An underlying socket reset on the Host's relay leg must surface as transport-error with ECONNRESET, not peer-closed.
+      const reset = await openTunnelPair()
+      reset.hostOuter.destroy(Object.assign(new Error('reset by peer'), { code: 'ECONNRESET' }))
+      await vi.waitFor(() => expect(reset.client.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
+      // 2. An abnormal relay close code (4302) must surface as transport-error with RELAY_CLOSE_4302.
+      const kicked = await openTunnelPair()
+      kicked.clientPeer.close(4302)
+      await vi.waitFor(() => expect(kicked.client.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
+      // 3. A normal WebSocket close (1000) stays peer-closed without an error code.
+      const clean = await openTunnelPair()
+      clean.clientPeer.close(1000)
+      await vi.waitFor(() => expect(clean.client.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
+      await vi.waitFor(async () =>
+        expect((await exported()).closed).toMatchObject({
+          'relay/session/transport-error': 2,
+          'relay/session/peer-closed': 1,
+        }),
+      )
+      const relayEndings = (await exported()).recent.filter(ending => ending.path === 'relay')
+      expect(relayEndings.map(ending => [ending.reason, ending.code])).toEqual([
+        ['transport-error', 'ECONNRESET'],
+        ['transport-error', 'RELAY_CLOSE_4302'],
+        ['peer-closed', undefined],
+      ])
+    }, 30_000)
+    it('records bulk-failed when bulk activation is refused on a relay connection', async () => {
+      const { viaRelay, exported } = await fixture()
+      const bulk = await viaRelay()
+      await bulk
+        .request('POST', '/link/api/native/bulk', { handle: 'a'.repeat(22), etag: `"${'0'.repeat(32)}"`, requestId: randomUUID() })
+        .catch(() => {})
+      await vi.waitFor(() => expect(bulk.isClosed()).toBe(true), { timeout: 10_000, interval: 50 })
+      await vi.waitFor(async () => expect((await exported()).closed).toMatchObject({ 'relay/session/bulk-failed': 1 }))
+      expect((await exported()).closed['relay/session/host-closed']).toBeUndefined()
+    }, 30_000)
+  })
   it('reclaims the oldest pending handshake and bounds the authenticated connection pool per device', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
     cleanup.push(() => host.close())
@@ -2585,6 +2916,117 @@ describe('native Host entry with existing authorization', () => {
     expect((await workspace.request('GET', '/link/api/tasks/missing')).status).toBe(403)
     expect(signStatement).toHaveBeenCalledOnce()
   })
+  it('renews a workspace window before it ends and reads a renewal whose answer was lost from the next path', async () => {
+    let now = Date.now()
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, now: () => now })
+    cleanup.push(() => host.close())
+    const registered = await pair(host)
+    const workspace = new NativeWorkspace({ ...registered.clientOptions, hostId: host.host.hostId, deviceId: registered.deviceId })
+    cleanup.push(() => workspace.close())
+    const paths = [{ id: 'current-lan', kind: 'direct' as const, address: '127.0.0.1', port: host.host.nativePort! }]
+    expect(await workspace.migrate(paths)).toBe('connected')
+    const signStatement = vi.fn(async (statement: string) =>
+      sign('sha256', Buffer.from(statement), { key: registered.verification.privateKey, dsaEncoding: 'ieee-p1363' }),
+    )
+    // The phone's wall clock moves with the Host's: both bound a challenge to about a minute.
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    expect(await workspace.renew(signStatement)).toBe('expired')
+    expect(await workspace.verify(signStatement)).toBe('verified')
+    const first = workspace.bodyVerifiedUntil()
+    expect(first).toBe(now + 10 * 60_000)
+    expect(await workspace.renew(signStatement)).toBe('early')
+    expect(signStatement).toHaveBeenCalledOnce()
+    now += 9 * 60_000
+    const renewal = workspace.renew(signStatement)
+    expect(workspace.renew(signStatement)).toBe(renewal)
+    expect(await renewal).toBe('renewed')
+    expect(signStatement).toHaveBeenCalledTimes(2)
+    const second = workspace.bodyVerifiedUntil()
+    expect(second).toBe(now + 10 * 60_000)
+    // The same token resumes on a new path under the extended deadline.
+    workspace.networkChanged()
+    expect(await workspace.migrate(paths)).toBe('connected')
+    expect(workspace.bodyVerifiedUntil()).toBe(second)
+    expect((await workspace.request('GET', '/link/api/tasks/missing')).status).toBe(404)
+    // The Host extends the window, the answer is lost with the connection, and the receipt keeps its older deadline.
+    now += 9 * 60_000
+    const request = NativeHttpClient.prototype.request
+    let lose = true
+    vi.spyOn(NativeHttpClient.prototype, 'request').mockImplementation(async function (this: NativeHttpClient, ...input) {
+      const result = await request.apply(this, input)
+      if (input[1] === '/link/api/native/verification/renew' && lose) {
+        lose = false
+        this.close()
+        throw new Error('Acknowledgement lost in the fixture')
+      }
+      return result
+    })
+    expect(await workspace.renew(signStatement)).toBe('unknown')
+    workspace.networkChanged()
+    expect(await workspace.migrate(paths)).toBe('connected')
+    expect(workspace.bodyVerifiedUntil()).toBe(now + 10 * 60_000)
+    now += 5 * 60_000
+    expect((await workspace.request('GET', '/link/api/tasks/missing')).status).toBe(404)
+    expect(signStatement).toHaveBeenCalledTimes(3)
+  })
+  it('keeps the extended window across concurrent renewal and path migration, and clears a Host-rejected window before re-verifying', async () => {
+    let now = Date.now()
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, now: () => now })
+    cleanup.push(() => host.close())
+    const registered = await pair(host)
+    const workspace = new NativeWorkspace({ ...registered.clientOptions, hostId: host.host.hostId, deviceId: registered.deviceId })
+    cleanup.push(() => workspace.close())
+    const paths = [{ id: 'current-lan', kind: 'direct' as const, address: '127.0.0.1', port: host.host.nativePort! }]
+    expect(await workspace.migrate(paths)).toBe('connected')
+    const signStatement = vi.fn(async (statement: string) =>
+      sign('sha256', Buffer.from(statement), { key: registered.verification.privateKey, dsaEncoding: 'ieee-p1363' }),
+    )
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    expect(await workspace.verify(signStatement)).toBe('verified')
+    now += 9 * 60_000
+    // Pause migrate() right after /verification/resume returns the old deadline, let renew() complete on the old path,
+    // then let migrate() finish installing the new path. The extended deadline must remain bound to the new path.
+    const request = NativeHttpClient.prototype.request
+    let resumeReached!: () => void
+    const reached = new Promise<void>(resolve => {
+      resumeReached = resolve
+    })
+    let releaseSnapshot!: () => void
+    const gate = new Promise<void>(resolve => {
+      releaseSnapshot = resolve
+    })
+    let heldSnapshot = false
+    const spy = vi.spyOn(NativeHttpClient.prototype, 'request').mockImplementation(async function (this: NativeHttpClient, ...input) {
+      if (input[1] === '/link/api/snapshot' && !heldSnapshot) {
+        heldSnapshot = true
+        resumeReached()
+        await gate
+      }
+      return request.apply(this, input)
+    })
+    workspace.networkChanged()
+    const migrating = workspace.migrate(paths)
+    await reached
+    expect(await workspace.renew(signStatement)).toBe('renewed')
+    const renewedDeadline = now + 10 * 60_000
+    releaseSnapshot()
+    expect(await migrating).toBe('connected')
+    spy.mockRestore()
+    expect(workspace.bodyVerifiedUntil()).toBe(renewedDeadline)
+    expect((await workspace.request('GET', '/link/api/tasks/missing')).status).toBe(404)
+    // Another opening supersedes the window while its original deadline has not passed yet.
+    const raw = connect(host.host.nativePort!, '127.0.0.1')
+    raw.on('error', () => {})
+    const other = await openNativeHttp(raw, { path: 'direct' }, registered.clientOptions)
+    cleanup.push(() => other.close())
+    expect((await other.request('POST', '/link/api/native/verification/challenge', { appOpenId: 'newer-app-opening-01' })).status).toBe(200)
+    // renew() sees the explicit 403 and discards the stale window & proof so verify() actually re-verifies with the Host.
+    expect(await workspace.renew(signStatement)).toBe('expired')
+    expect(workspace.bodyVerifiedUntil()).toBe(0)
+    expect(await workspace.verify(signStatement)).toBe('verified')
+    expect(signStatement).toHaveBeenCalledTimes(3)
+    expect((await workspace.request('GET', '/link/api/tasks/missing')).status).toBe(404)
+  })
   it('keeps a write outcome unknown across path replacement and never resends it automatically', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
     cleanup.push(() => host.close())
@@ -2699,6 +3141,170 @@ describe('native Host entry with existing authorization', () => {
     await verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
     const renewed = body<{ device: { scopes: string[] } }>(await registered.client.request('GET', '/link/api/snapshot'))
     expect(renewed.device.scopes).toContain('run')
+  })
+  it('renews a reading window in place near its end, keeping its token, its app opening and other connections', async () => {
+    let now = Date.now()
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, now: () => now })
+    cleanup.push(() => host.close())
+    const registered = await pair(host)
+    const { client, deviceId, verification } = registered
+    const receipt = await verifyDevice(host, client, deviceId, verification.privateKey)
+    const raw = connect(host.host.nativePort!, '127.0.0.1')
+    raw.on('error', () => {})
+    const second = await openNativeHttp(raw, { path: 'direct' }, registered.clientOptions)
+    cleanup.push(() => second.close())
+    const resume = (via: NativeHttpClient) =>
+      via.request('POST', '/link/api/native/verification/resume', { appOpenId: receipt.appOpenId, windowToken: receipt.windowToken })
+    expect(body<{ verifiedUntil: string }>(await resume(second)).verifiedUntil).toBe(receipt.verifiedUntil)
+    const challenge = (via: NativeHttpClient, appOpenId = receipt.appOpenId) =>
+      via.request('POST', '/link/api/native/verification/renew/challenge', { appOpenId })
+    const signed = (value: { nonce: string; expiresAt: number }, key = verification.privateKey) =>
+      sign('sha256', Buffer.from(nativeVerificationText(host.host.hostId, deviceId, value.nonce, value.expiresAt, receipt.appOpenId)), {
+        key,
+        dsaEncoding: 'ieee-p1363',
+      }).toString('base64url')
+    // A fresh window is not renewed: one signature and one audit entry per five minutes at most.
+    expect(body<{ error: string }>(await challenge(client), 409).error).toBe('native-renewal-early')
+    now += 9 * 60_000
+    expect((await challenge(client, 'another-application-open')).status).toBe(403)
+    // A forged signature consumes the challenge and extends nothing.
+    const forged = body<{ nonce: string; expiresAt: number }>(await challenge(client))
+    const stranger = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey
+    expect((await client.request('POST', '/link/api/native/verification/renew', { signature: signed(forged, stranger) })).status).toBe(403)
+    expect((await client.request('POST', '/link/api/native/verification/renew', { signature: signed(forged) })).status).toBe(403)
+    const issued = body<{ nonce: string; expiresAt: number; appOpenId: string; generation?: number }>(await challenge(client))
+    expect(issued).toEqual({ nonce: expect.any(String), expiresAt: now + 60_000, appOpenId: receipt.appOpenId })
+    // Unlike a verification challenge, this one leaves the window open on every connection that holds it.
+    expect((await second.request('GET', '/link/api/tasks/missing')).status).toBe(404)
+    const signature = signed(issued)
+    // A renewal signature is not a verification: no verification challenge was issued on this opening.
+    expect((await client.request('POST', '/link/api/native/verification', { signature })).status).toBe(403)
+    const renewed = body<{ verifiedUntil: string }>(await client.request('POST', '/link/api/native/verification/renew', { signature }))
+    expect(renewed).toEqual({ verifiedUntil: new Date(now + 10 * 60_000).toISOString() })
+    expect((await client.request('POST', '/link/api/native/verification/renew', { signature })).status).toBe(403)
+    // Past the original deadline both connections still read, under the same token and the extended deadline.
+    now += 5 * 60_000
+    expect(Date.parse(receipt.verifiedUntil)).toBeLessThan(now)
+    expect((await client.request('GET', '/link/api/tasks/missing')).status).toBe(404)
+    expect((await second.request('GET', '/link/api/tasks/missing')).status).toBe(404)
+    expect(body<{ verifiedUntil: string }>(await resume(second)).verifiedUntil).toBe(renewed.verifiedUntil)
+    const snapshot = body<{ device: { native: { bodyVerifiedUntil?: string } } }>(await client.request('GET', '/link/api/snapshot'))
+    expect(snapshot.device.native.bodyVerifiedUntil).toBe(renewed.verifiedUntil)
+    // A verification challenge from a newer opening supersedes the window, and a renewal in flight with it.
+    const late = body<{ nonce: string; expiresAt: number }>(await challenge(client))
+    expect((await second.request('POST', '/link/api/native/verification/challenge', { appOpenId: 'next-application-open' })).status).toBe(
+      200,
+    )
+    expect((await client.request('POST', '/link/api/native/verification/renew', { signature: signed(late) })).status).toBe(403)
+    expect((await challenge(client)).status).toBe(403)
+    expect((await client.request('GET', '/link/api/tasks/missing')).status).toBe(403)
+  })
+  it('keeps a padded relay connection across the original deadline once its window is renewed, and closes it when it is not', async () => {
+    let now = Date.now()
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, now: () => now })
+    cleanup.push(() => host.close())
+    const native = nativeHosts.at(-1)!
+    const registered = await pair(host)
+    const binding = { path: 'relay' as const, relayId: new Uint8Array(16).fill(5), routeId: new Uint8Array(16).fill(6) }
+    const relay = createServer(socket => {
+      socket.on('error', () => {})
+      void native.acceptRelay(socket, binding as never).catch(() => {})
+    })
+    relay.listen(0, '127.0.0.1')
+    await new Promise(done => relay.once('listening', done))
+    cleanup.push(() => new Promise<void>(done => relay.close(() => done())))
+    const raw = connect((relay.address() as AddressInfo).port, '127.0.0.1')
+    raw.on('error', () => {})
+    const client = new NativeHttpClient(await connectNative(raw, binding, registered.clientOptions))
+    cleanup.push(() => client.close())
+    const receipt = await verifyDevice(host, client, registered.deviceId, registered.verification.privateKey)
+    now += 9 * 60_000
+    const issued = body<{ nonce: string; expiresAt: number }>(
+      await client.request('POST', '/link/api/native/verification/renew/challenge', { appOpenId: receipt.appOpenId }),
+    )
+    const signature = sign(
+      'sha256',
+      Buffer.from(nativeVerificationText(host.host.hostId, registered.deviceId, issued.nonce, issued.expiresAt, receipt.appOpenId)),
+      { key: registered.verification.privateKey, dsaEncoding: 'ieee-p1363' },
+    ).toString('base64url')
+    expect((await client.request('POST', '/link/api/native/verification/renew', { signature })).status).toBe(200)
+    // Two minutes past the deadline the window first had: the Host's padding clock has ticked many times and still sends.
+    now += 3 * 60_000
+    await new Promise(done => setTimeout(done, 600))
+    expect(client.isClosed()).toBe(false)
+    expect((await client.request('GET', '/link/api/tasks/missing')).status).toBe(404)
+    // Without a renewal the same clock closes the whole connection at the deadline, which is what a phone then reconnects from.
+    now += 8 * 60_000
+    await vi.waitFor(() => expect(client.isClosed()).toBe(true), { timeout: 5000, interval: 50 })
+  })
+  it('never renews an expired window or a revoked phone', async () => {
+    let now = Date.now()
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, now: () => now })
+    cleanup.push(() => host.close())
+    const { client, deviceId, verification } = await pair(host)
+    const receipt = await verifyDevice(host, client, deviceId, verification.privateKey)
+    const challenge = () => client.request('POST', '/link/api/native/verification/renew/challenge', { appOpenId: receipt.appOpenId })
+    const signed = (value: { nonce: string; expiresAt: number }) =>
+      sign('sha256', Buffer.from(nativeVerificationText(host.host.hostId, deviceId, value.nonce, value.expiresAt, receipt.appOpenId)), {
+        key: verification.privateKey,
+        dsaEncoding: 'ieee-p1363',
+      }).toString('base64url')
+    now += 10 * 60_000 - 1000
+    const issued = body<{ nonce: string; expiresAt: number }>(await challenge())
+    // The signature arrives after the deadline: an expired window needs a fresh verification, with its own confirmation.
+    now += 1001
+    expect((await client.request('POST', '/link/api/native/verification/renew', { signature: signed(issued) })).status).toBe(403)
+    expect((await challenge()).status).toBe(403)
+    expect((await client.request('GET', '/link/api/tasks/missing')).status).toBe(403)
+    await verifyDevice(host, client, deviceId, verification.privateKey)
+    now += 9 * 60_000
+    const pending = body<{ nonce: string; expiresAt: number }>(await challenge())
+    const desktop = await desktopOf(host)
+    expect((await desktop.confirmed(`devices/${deviceId}`, { method: 'DELETE' })).status).toBe(200)
+    const answer = await client
+      .request('POST', '/link/api/native/verification/renew', { signature: signed(pending) })
+      .catch(() => undefined)
+    expect(answer?.status ?? 401).not.toBe(200)
+  })
+  it('allows only one renewal and one audit entry when sibling connections hold concurrent renewal challenges', async () => {
+    let now = Date.now()
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, now: () => now })
+    cleanup.push(() => host.close())
+    const registered = await pair(host)
+    const { client, deviceId, verification } = registered
+    const receipt = await verifyDevice(host, client, deviceId, verification.privateKey)
+    const raw = connect(host.host.nativePort!, '127.0.0.1')
+    raw.on('error', () => {})
+    const second = await openNativeHttp(raw, { path: 'direct' }, registered.clientOptions)
+    cleanup.push(() => second.close())
+    expect(
+      (
+        await second.request('POST', '/link/api/native/verification/resume', {
+          appOpenId: receipt.appOpenId,
+          windowToken: receipt.windowToken,
+        })
+      ).status,
+    ).toBe(200)
+    const signChallenge = (value: { nonce: string; expiresAt: number }) =>
+      sign('sha256', Buffer.from(nativeVerificationText(host.host.hostId, deviceId, value.nonce, value.expiresAt, receipt.appOpenId)), {
+        key: verification.privateKey,
+        dsaEncoding: 'ieee-p1363',
+      }).toString('base64url')
+    const before = host.host.security.audit.head().seq
+    now += 6 * 60_000
+    const [firstChallenge, secondChallenge] = await Promise.all([
+      client.request('POST', '/link/api/native/verification/renew/challenge', { appOpenId: receipt.appOpenId }),
+      second.request('POST', '/link/api/native/verification/renew/challenge', { appOpenId: receipt.appOpenId }),
+    ])
+    const firstIssued = body<{ nonce: string; expiresAt: number }>(firstChallenge)
+    const secondIssued = body<{ nonce: string; expiresAt: number }>(secondChallenge)
+    const [firstAnswer, secondAnswer] = await Promise.all([
+      client.request('POST', '/link/api/native/verification/renew', { signature: signChallenge(firstIssued) }),
+      second.request('POST', '/link/api/native/verification/renew', { signature: signChallenge(secondIssued) }),
+    ])
+    expect([firstAnswer.status, secondAnswer.status].toSorted((a, b) => a - b)).toEqual([200, 409])
+    expect(host.host.security.audit.head().seq).toBe(before + 1)
+    expect(host.host.security.audit.lastOf('device.native.verified')?.seq).toBe(before + 1)
   })
   it('guards private work items and checks the window again after reading an exact reply', async () => {
     let now = Date.now()

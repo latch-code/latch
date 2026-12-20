@@ -1,5 +1,6 @@
 import type { Text } from '@codemirror/state'
 import { defineCopy } from '../core/i18n.ts'
+import { dispatchAt, type DispatchBlock } from './dispatchDraft.ts'
 import { quoteHeading } from './quotedExcerpt.ts'
 
 const COPY = defineCopy(
@@ -53,6 +54,7 @@ interface SourceExcerpt {
 /** Source ranges serve both the renderer and the decision about whom a message goes to. */
 export function readReferenceExcerpts(doc: Text) {
   const excerpts: SourceExcerpt[] = []
+  const dispatches: DispatchBlock[] = []
   const literal: { from: number; to: number }[] = []
   let fence = '',
     fenceStart = 0
@@ -72,6 +74,13 @@ export function readReferenceExcerpts(doc: Text) {
       continue
     }
     if (/^ {0,3}>/u.test(line.text)) literal.push({ from: line.from, to: line.to })
+    const dispatch = dispatchAt(doc, line)
+    if (dispatch) {
+      dispatches.push(dispatch)
+      literal.push(dispatch)
+      index = doc.lineAt(dispatch.to).number
+      continue
+    }
     const title = heading(line.text)
     if (!title) continue
     // A carried result starts after a blank line. The same words can occur inside a quoted reply.
@@ -104,5 +113,5 @@ export function readReferenceExcerpts(doc: Text) {
     index = end
   }
   if (fence) literal.push({ from: fenceStart, to: doc.length })
-  return { excerpts, literal }
+  return { excerpts, literal, dispatches }
 }

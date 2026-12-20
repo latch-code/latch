@@ -227,7 +227,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await sizeA(1440)
       await theme('light')
 
-      // The bottom-left switcher changes the active computer inside the original BrowserWindow.
+      // The bottom-left switcher changes the active computer inside the original BrowserWindow's right stage.
       const windowState = () =>
         app.evaluate(({ BrowserWindow, WebContentsView }, id) => {
           const window = BrowserWindow.fromId(id)
@@ -240,6 +240,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
             windowIds: BrowserWindow.getAllWindows().map(item => item.id),
             site: contents ? new URL(contents.getURL()).host : null,
             localPartition: !!contents && contents.session === root?.session,
+            embeddedBounds: active instanceof WebContentsView ? active.getBounds() : null,
           }
         }, windowId)
       const computerDialog = (target: Page) => target.getByRole('dialog', { name: '电脑', exact: true })
@@ -275,23 +276,34 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await chooseComputer(page, b.host.hostId)
       const inWindowB = await switched
       inWindowB.setDefaultTimeout(20_000)
-      await inWindowB.locator('.app-shell[data-connection="connected"]').waitFor()
+      await inWindowB.locator('.app-shell[data-connection="connected"][data-embedded-stage]').waitFor()
       await expect.poll(windowState).toMatchObject({ windowIds: [windowId], site: remoteSite, localPartition: false })
-      await switcher(inWindowB).getByText(bName, { exact: true }).waitFor()
+      expect((await windowState()).embeddedBounds!.x).toBeGreaterThan(180)
+      // This Mac's sidebar and status bar stay mounted while the right stage runs B's isolated view.
+      await switcher(page).getByText(bName, { exact: true }).waitFor()
+      await page.locator(`[data-other-computer="${b.host.hostId}"][data-active]`).waitFor()
+      await inWindowB.locator('.titlebar .workbench-computer-button').getByText(bName, { exact: true }).waitFor()
       expect(await snapshot(inWindowB)).toEqual({
         hostId: b.host.hostId,
         listener: 'lan-tls',
-        dataScope: 'files',
+        dataScope: 'all',
         scopes: [...COMPUTER_SCOPES].sort(),
       })
       expect(await inWindowB.locator(`[data-task-id="${aSession.sessionId}"], [data-other-computer]`).count()).toBe(0)
-      await openSession(inWindowB, bSession.sessionId)
+      // Clicking a remote session in the persistent sidebar opens it directly inside the embedded right stage.
+      await bRow.click()
+      await bRow
+        .locator('[aria-current="page"]')
+        .or(bShelf.locator(`[data-other-task="${bSession.sessionId}"][aria-current="page"]`))
+        .waitFor()
+      await expect.poll(windowState).toMatchObject({ windowIds: [windowId], site: remoteSite, localPartition: false })
       const remoteInputInWindow = conversationInput(inWindowB)
+      await remoteInputInWindow.waitFor()
       expect(await promptValue(remoteInputInWindow)).toBe('')
       const remoteReadingDraft = 'Draft stays on Build Bravo'
       await remoteInputInWindow.pressSequentially(remoteReadingDraft)
 
-      await chooseComputer(inWindowB, a.host.hostId)
+      await page.locator('.local-computer-select').click()
       await expect.poll(windowState).toMatchObject({ windowIds: [windowId], site: 'app', localPartition: true })
       await computerDialog(page).waitFor({ state: 'hidden' })
       await page.locator(`[data-task-id="${aSession.sessionId}"][aria-current="page"]`).waitFor()
@@ -302,7 +314,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await chooseComputer(page, b.host.hostId)
       await expect.poll(windowState).toMatchObject({ windowIds: [windowId], site: remoteSite, localPartition: false })
       await computerDialog(inWindowB).waitFor({ state: 'hidden' })
-      await inWindowB.locator(`[data-task-id="${bSession.sessionId}"][aria-current="page"]`).waitFor()
+      await remoteInputInWindow.waitFor()
       expect(await promptValue(remoteInputInWindow)).toBe(remoteReadingDraft)
 
       // A failed run can settle while its conversation is covered. Only returning to it marks that settlement opened.
@@ -314,28 +326,29 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       const attended = () => recorder.seen.some(entry => entry.text.startsWith(`POST /link/api/tasks/${aSession.sessionId}/attend\n`))
       expect(await attentionGroup()).toBe('attention')
       expect(attended()).toBe(false)
-      await chooseComputer(inWindowB, a.host.hostId)
+      await page.locator('.local-computer-select').click()
       await expect.poll(windowState).toMatchObject({ windowIds: [windowId], site: 'app', localPartition: true })
       await expect.poll(attended).toBe(true)
       await expect.poll(attentionGroup).not.toBe('attention')
 
-      // A row opens on ITS computer: B's window comes forward on that session.
+      // Explicit separate-window pop-out (⌘+click) still opens B in its own BrowserWindow, without leaking A's list.
       const opened = app.waitForEvent('window')
-      await bShelf.locator(`[data-other-task="${bSession.sessionId}"]`).click()
+      await bShelf.locator(`[data-other-task="${bSession.sessionId}"]`).click({ modifiers: ['Meta'] })
       const bPage: Page = await opened
       bPage.setDefaultTimeout(20_000)
       await bPage.locator('.app-shell[data-connection="connected"]').waitFor({ timeout: 30_000 })
       expect(new URL(bPage.url()).host).toBe(`h-${b.host.hostId}`)
       await expect.poll(async () => (await windowState()).windowIds.length).toBe(2)
       await bPage.locator(`[data-task-id="${bSession.sessionId}"][aria-current="page"]`).waitFor()
-      // B's own window gets no other computer's sessions.
       expect(await bPage.locator('[data-other-computer]').count()).toBe(0)
+      await bPage.close()
+      await expect.poll(async () => (await windowState()).windowIds.length).toBe(1)
 
-      // The start screen: 电脑 beside 项目; this Mac's draft stays here, B's start screen reads B's projects.
+      // The start screen: 电脑 beside 项目; switching computers happens in-window and carries plain-text drafts to B's start screen.
       await focusLocalWorkbench()
       await page.getByRole('button', { name: '新建会话', exact: true }).first().click()
       const aInput = page.locator('.workbench-home').getByRole('textbox', { name: '新会话消息', exact: true })
-      await aInput.fill('只在这台 Mac 的草稿')
+      await aInput.fill('跨电脑带走的草稿')
       const picker = page.locator('[data-start-computer]').getByRole('button').first()
       await picker.waitFor()
       for (const [width, look] of [
@@ -363,33 +376,27 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         .or(page.getByRole('option', { name: new RegExp(bName, 'u') }))
         .first()
         .click()
-      await vi.waitFor(async () =>
-        expect(
-          await app.evaluate(
-            ({ BrowserWindow }, home) => BrowserWindow.getFocusedWindow()?.webContents.getURL().startsWith(home) === true,
-            `latch://h-${b.host.hostId}/`,
-          ),
-        ).toBe(true),
-      )
-      const bInput = bPage.locator('.workbench-home').getByRole('textbox', { name: '新会话消息', exact: true })
+      await expect.poll(windowState).toMatchObject({ windowIds: [windowId], site: remoteSite, localPartition: false })
+      const bInput = inWindowB.locator('.workbench-home').getByRole('textbox', { name: '新会话消息', exact: true })
       await bInput.waitFor()
-      expect(await promptValue(bInput)).toBe('')
-      expect(await promptValue(page.locator('.workbench-home').getByRole('textbox', { name: '新会话消息', exact: true }))).toBe(
-        '只在这台 Mac 的草稿',
-      )
-      await bPage.locator('.home-headline').getByText('乙方项目').or(bPage.locator('.home-headline')).first().waitFor()
-      await bPage.screenshot({ path: join(SHOTS, 'start-on-b--light--1440.png'), animations: 'disabled' })
+      await expect.poll(async () => promptValue(bInput)).toBe('跨电脑带走的草稿')
+      await expect
+        .poll(async () => promptValue(page.locator('.workbench-home').getByRole('textbox', { name: '新会话消息', exact: true })))
+        .toBe('')
+      await inWindowB.locator('.home-headline').getByText('乙方项目').or(inWindowB.locator('.home-headline')).first().waitFor()
+      await inWindowB.screenshot({ path: join(SHOTS, 'start-on-b--light--1440.png'), animations: 'disabled' })
       const before = { a: (await a.host.bridge.listTasks()).length, b: (await b.host.bridge.listTasks()).length }
       await bInput.fill('在乙方电脑上开始')
-      await bPage.getByRole('button', { name: '发送', exact: true }).click()
+      await inWindowB.getByRole('button', { name: '发送', exact: true }).click()
       await vi.waitFor(async () => expect((await b.host.bridge.listTasks()).length).toBe(before.b + 1), { timeout: 20_000 })
       expect((await a.host.bridge.listTasks()).length).toBe(before.a)
 
       // Isolation: neither Host received anything carrying the other's identity, names, sessions or projects.
       const aDevice = (await page.evaluate(async () => (await (await fetch('/link/api/snapshot')).json()) as { device: { id: string } }))
         .device.id
-      const bDevice = (await bPage.evaluate(async () => (await (await fetch('/link/api/snapshot')).json()) as { device: { id: string } }))
-        .device.id
+      const bDevice = (
+        await inWindowB.evaluate(async () => (await (await fetch('/link/api/snapshot')).json()) as { device: { id: string } })
+      ).device.id
       await lookAtB()
       const listenersOf = (host: TestHost) =>
         new Set([host.host.socketPath, String(host.host.loopbackPort), ...(host === b ? [String(port)] : [])])
@@ -411,7 +418,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         aProject.id,
         '甲方项目',
         aDevice,
-        '只在这台 Mac 的草稿',
+        '跨电脑带走的草稿',
       ]
       const bMarks = [
         b.host.hostId,
@@ -538,10 +545,12 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await computersMenu.waitFor({ state: 'hidden' })
       await expect.poll(() => pick.evaluate(button => button === document.activeElement)).toBe(true)
 
+      await focusLocalWorkbench()
       await pick.click()
       await cloudComputer.click()
       await expect.poll(() => pick.getAttribute('aria-busy')).not.toBe('true')
       expect((await aOwner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === chief.id)?.workComputer).toBeUndefined()
+      await focusLocalWorkbench()
       await pick.click()
       await cloudComputer.click()
       await expect
@@ -564,25 +573,28 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       expect(await page.getByRole('button', { name: '去修复', exact: true }).filter({ visible: true }).count()).toBe(0)
       await page.screenshot({ path: join(SHOTS, 'assistant-work-computer-bound.png'), animations: 'disabled' })
       await openWorker.click()
-      const remoteInput = bPage.getByRole('textbox', { name: '给云端执行助手发消息', exact: true })
+      await expect.poll(windowState).toMatchObject({ windowIds: [windowId], site: remoteSite, localPartition: false })
+      const remoteInput = inWindowB.getByRole('textbox', { name: '给云端执行助手发消息', exact: true })
       await remoteInput.fill('只给云端执行助手的委托')
       const localCount = (await a.host.bridge.listTasks()).length
-      await bPage.getByRole('button', { name: '发送', exact: true }).filter({ visible: true }).first().click()
+      await inWindowB.getByRole('button', { name: '发送', exact: true }).filter({ visible: true }).first().click()
       await expect
         .poll(async () => (await bOwner.json<AppSnapshot>('snapshot')).tasks.some(item => item.agent?.customAgentId === worker.id))
         .toBe(true)
       expect((await a.host.bridge.listTasks()).length).toBe(localCount)
       expect(recorder.seen.some(entry => aListeners.has(entry.where) && entry.text.includes('只给云端执行助手的委托'))).toBe(false)
       expect(recorder.seen.some(entry => bListeners.has(entry.where) && entry.text.includes('只给云端执行助手的委托'))).toBe(true)
+      await inAgents.click()
+      await expect.poll(windowState).toMatchObject({ windowIds: [windowId], site: 'app', localPartition: true })
       await focusLocalWorkbench()
+      await openWorker.waitFor()
       // Revocation and a remote deletion both leave A's binding in place and no local composer.
       const remoteBlocked = async () => {
+        await focusLocalWorkbench()
         await openWorker.click()
         await destination.getByText(/^无法打开这个 Agent。/u).waitFor()
         await expect.poll(() => openWorker.isEnabled()).toBe(true)
-        expect(
-          await app.evaluate(({ BrowserWindow }) => BrowserWindow.getFocusedWindow()?.webContents.getURL().startsWith('latch://app/')),
-        ).toBe(true)
+        expect(await windowState()).toMatchObject({ windowIds: [windowId], site: 'app', localPartition: true })
         expect((await aOwner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === chief.id)?.workComputer).toEqual({
           hostId: b.host.hostId,
           agentId: worker.id,

@@ -47,7 +47,8 @@ const COPY = defineCopy(
     chooseFile: '选择文件…',
     updateWithApp: '随 App 一起更新',
     thisMac: '这台 Mac',
-    open: '打开',
+    switchTo: '切换',
+    open: '新窗口',
     trust: '信任新证书',
     trustFailed: '没有信任',
     remove: '移除',
@@ -81,6 +82,9 @@ const COPY = defineCopy(
     sshBootstrapKey: '同时配置免密公钥，用于后台隧道与断线自动重连（不保存密码）',
     sshHostKeyLead: '这台 Mac 尚未记录该主机密钥，核对无误后再继续：',
     sshTrustHost: '信任并继续',
+    sshStartHost: '启动远端 Latch',
+    sshStartingHost: '正在启动…',
+    sshStartAndConnect: '启动并连接',
   },
   {
     removed: 'That computer removed this device. Remove the connection to add it again.',
@@ -99,7 +103,8 @@ const COPY = defineCopy(
     chooseFile: 'Choose file…',
     updateWithApp: 'Updates with the app',
     thisMac: 'This Mac',
-    open: 'Open',
+    switchTo: 'Switch',
+    open: 'New window',
     trust: 'Trust new certificate',
     trustFailed: 'Not trusted',
     remove: 'Remove',
@@ -134,6 +139,9 @@ const COPY = defineCopy(
     sshBootstrapKey: 'Also install a passwordless SSH key for background tunnel reconnects (password isn’t saved)',
     sshHostKeyLead: 'This Mac hasn’t recorded that computer’s host key yet. Verify its fingerprint before continuing:',
     sshTrustHost: 'Trust & continue',
+    sshStartHost: 'Start remote Latch',
+    sshStartingHost: 'Starting…',
+    sshStartAndConnect: 'Start & connect',
   },
 )
 
@@ -323,6 +331,7 @@ function SshHosts({
   const [hosts, setHosts] = useState<SshHostView[]>([])
   const [customTarget, setCustomTarget] = useState('')
   const [showAll, setShowAll] = useState(false)
+  const [startingTarget, setStartingTarget] = useState<string | null>(null)
   const hiddenId = useId()
   useEffect(() => {
     if (!api.sshHosts) return undefined
@@ -347,10 +356,25 @@ function SshHosts({
     if (!trimmedCustom || adding !== null) return
     start('ssh-custom', () => addOverSsh(trimmedCustom))
   }
+  const startHostAndConnect = (source: Source, target: string) => {
+    if (!api.startSshHost || startingTarget !== null || adding !== null) return
+    setStartingTarget(source)
+    start(source, async () => {
+      try {
+        const started = await api.startSshHost!(target)
+        if (!started.ok) return { ok: false, error: started.error || 'ssh-host-unavailable' }
+        return await addOverSsh(target)
+      } finally {
+        setStartingTarget(null)
+      }
+    })
+  }
   const row = (item: SshHostView) => {
     const source: Source = `ssh:${item.alias}`
     const running = activeTarget === item.alias ? adding : null
-    const status = <AddStatus adding={running} outcome={outcomes[source]} />
+    const outcome = outcomes[source]
+    const canStartHost = Boolean(api.startSshHost && outcome?.kind === 'failed' && outcome.code === 'ssh-host-unavailable')
+    const status = <AddStatus adding={running} outcome={outcome} />
     const target = sshTarget(item)
     return (
       <Fragment key={item.alias}>
@@ -358,7 +382,7 @@ function SshHosts({
           data={{ 'data-ssh-host': item.alias }}
           leading={<IconTile icon={TerminalGlyph} />}
           title={item.alias}
-          description={running || outcomes[source] ? status : target}
+          description={running || outcome ? status : target}
           dim={item.hidden}
           label={item.alias}
           trailing={
@@ -367,9 +391,25 @@ function SshHosts({
                 {COPY.cancel}
               </Button>
             ) : (
-              <Button size="sm" variant="secondary" disabled={adding !== null} onClick={() => start(source, () => addOverSsh(item.alias))}>
-                {COPY.sshAdd}
-              </Button>
+              <span className="computers-actions">
+                {canStartHost && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={startingTarget === source}
+                    disabled={adding !== null || startingTarget !== null}
+                    onClick={() => startHostAndConnect(source, item.alias)}>
+                    {COPY.sshStartAndConnect}
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={adding !== null || startingTarget !== null}
+                  onClick={() => start(source, () => addOverSsh(item.alias))}>
+                  {COPY.sshAdd}
+                </Button>
+              </span>
             )
           }
         />
@@ -415,14 +455,29 @@ function SshHosts({
                 {COPY.cancel}
               </Button>
             ) : (
-              <Button
-                size="sm"
-                variant="secondary"
-                data-ssh-custom-connect=""
-                disabled={adding !== null || trimmedCustom.length === 0}
-                onClick={submitCustom}>
-                {COPY.sshConnect}
-              </Button>
+              <>
+                {api.startSshHost
+                  && outcomes['ssh-custom']?.kind === 'failed'
+                  && outcomes['ssh-custom'].code === 'ssh-host-unavailable'
+                  && trimmedCustom.length > 0 && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={startingTarget === 'ssh-custom'}
+                      disabled={adding !== null || startingTarget !== null}
+                      onClick={() => startHostAndConnect('ssh-custom', trimmedCustom)}>
+                      {COPY.sshStartAndConnect}
+                    </Button>
+                  )}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-ssh-custom-connect=""
+                  disabled={adding !== null || startingTarget !== null || trimmedCustom.length === 0}
+                  onClick={submitCustom}>
+                  {COPY.sshConnect}
+                </Button>
+              </>
             )}
           </div>
         }
@@ -465,12 +520,14 @@ const STATE_DETAIL: Partial<Record<ComputerView['state'], 'removed' | 'identityC
  * link), 选择文件… (a connection file, read by main) and the SSH hosts. Each way shows its progress, the code to compare
  * and how it ended on its own row. Another computer's page lists and opens them only.
  */
-export function ComputersSettings() {
+export function ComputersSettings({ onSwitched }: { onSwitched?: (() => void) | undefined }) {
   useLocale()
   const api = shellComputers()
   const [view, setView] = useSectionRead('computers')
   const [listFailed, setListFailed] = useState(false)
   const [removedComputer, setNotice] = useState('')
+  const [switchingHostId, setSwitchingHostId] = useState<string>()
+  const [startingHostId, setStartingHostId] = useState<string>()
   const [panel, setPanel] = useState(false)
   /** The row a link or file add started on: main's progress names an SSH alias, but not these two. */
   const [started, setStarted] = useState<'clipboard' | 'file' | null>(null)
@@ -608,9 +665,54 @@ export function ComputersSettings() {
               label={computer.local ? COPY.thisMac : computer.name}
               trailing={
                 <span className="computers-actions">
+                  {(!computer.local || location.hostname !== 'app') && api.switchTo && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-computer-switch=""
+                      disabled={switchingHostId !== undefined}
+                      onClick={() => {
+                        setSwitchingHostId(computer.hostId)
+                        void api.switchTo!(computer.hostId)
+                          .then(result => {
+                            if (result.ok) onSwitched?.()
+                          })
+                          .finally(() => {
+                            setSwitchingHostId(undefined)
+                          })
+                      }}>
+                      {COPY.switchTo}
+                    </Button>
+                  )}
                   {(!computer.local || location.hostname !== 'app') && (
-                    <Button size="sm" variant="ghost" onClick={() => void api.open(computer.hostId)}>
+                    <Button size="sm" variant="ghost" data-computer-open-window="" onClick={() => void api.open(computer.hostId)}>
                       {COPY.open}
+                    </Button>
+                  )}
+                  {!computer.local && computer.sshTarget && computer.state === 'offline' && api.startSshHost && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={startingHostId === computer.hostId}
+                      loadingLabel={COPY.sshStartingHost}
+                      disabled={startingHostId !== undefined}
+                      onClick={() => {
+                        setStartingHostId(computer.hostId)
+                        setTrustFailures(({ [computer.hostId]: _, ...rest }) => rest)
+                        void api.startSshHost!(computer.hostId)
+                          .then(result => {
+                            if (!result.ok) {
+                              setTrustFailures(current => ({
+                                ...current,
+                                [computer.hostId]: result.error || 'ssh-host-unavailable',
+                              }))
+                            }
+                          })
+                          .finally(() => {
+                            setStartingHostId(undefined)
+                          })
+                      }}>
+                      {COPY.sshStartHost}
                     </Button>
                   )}
                   {computer.state === 'cert-changed' && api.trustCertificate && (

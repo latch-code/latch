@@ -1,5 +1,7 @@
-import { useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import type { AttachmentRef } from '@latch-code/protocol'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { ATTACHMENT_FILE_BYTES, type AttachmentRef } from '@latch-code/protocol'
+import { IconButton, ChevronLeftGlyph, ChevronRightGlyph } from '@latch-code/ui'
+import { MediaPreview } from './MediaPreview.tsx'
 import { FileSession } from './FileChip.tsx'
 import { FileOpenContext } from '../preview/fileContext.ts'
 import { ReplyViewport } from '../MessageContent.tsx'
@@ -12,18 +14,24 @@ import {
   isImageLoaded,
   peekAttachmentMedia,
   peekLocalAttachmentPreview,
+  preloadImage,
   resolveAttachmentMedia,
   type ResolvedAttachmentMedia,
 } from '../preview/mediaCache.ts'
 import { useSeen } from '../preview/viewportGate.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { formatSize } from '../format.ts'
 
 const COPY = defineCopy(
   {
     attachments: '消息附件',
+    back: '查看前面的附件',
+    forward: '查看后面的附件',
   },
   {
     attachments: 'Message attachments',
+    back: 'Earlier attachments',
+    forward: 'Later attachments',
   },
 )
 
@@ -33,19 +41,22 @@ const sizeText = (bytes: number) =>
 /**
  * A stored attachment as a tile of the file itself. A picture, video or sound asks for its preview handle once the tile
  * nears the view (batched and cached in memory per authority) and draws from it; nothing that may hold a secret is drawn.
- * Pressing a drawn picture shows it large over the page, from where it can open in the file pane; anything else opens
- * the file pane.
+ * The file pane is a secondary action for playable media.
  */
 export function MessageAttachment({
   attachment,
   inline = false,
   sessionId: sourceSessionId,
+  queued = false,
   corner,
+  stripSeen,
 }: {
   attachment: AttachmentRef
   inline?: boolean
   sessionId?: string
+  queued?: boolean
   corner?: ReactNode
+  stripSeen?: boolean
 }) {
   const fileSession = useContext(FileSession),
     open = useContext(FileOpenContext),
@@ -53,25 +64,32 @@ export function MessageAttachment({
   const sessionId = sourceSessionId ?? fileSession?.id
   const anchor = useRef<HTMLElement>(null)
   const type = tileType(attachment)
+  const largeFile = attachment.size > ATTACHMENT_FILE_BYTES
+  const size = largeFile ? formatSize(attachment.size) : sizeText(attachment.size)
   const drawn = type === 'image' || type === 'video' || type === 'audio'
   const key = `${sessionId ?? ''}\n${attachment.id}\n${attachment.sha256}`
   const [media, setMedia] = useState<{ key: string; resolved: ResolvedAttachmentMedia }>()
   const [failed, setFailed] = useState<string>()
   // Its preview handle lapses (10 minutes): the first failure asks the Host once more and resumes where playback stood.
   const [retry, setRetry] = useState<{ key: string; at?: number }>()
-  const seen = useSeen(anchor, viewport)
+  const [playing, setPlaying] = useState<{ key: string; value: ResolvedMedia }>()
+  const visible = useSeen(anchor, viewport)
+  // Resolve a strip's handles together for keyboard navigation. The tiles still load bytes only when visible.
+  const seen = visible || stripSeen
   const cached =
-    drawn && sessionId && open && retry?.key !== key ? peekAttachmentMedia(sessionId, attachment.id, attachment.sha256) : undefined
+    !queued && drawn && sessionId && open && retry?.key !== key
+      ? peekAttachmentMedia(sessionId, attachment.id, attachment.sha256)
+      : undefined
   const resolved = failed === key ? undefined : media?.key === key ? media.resolved : cached && cached !== 'failed' ? cached : undefined
   const localSrc = drawn && !inline && failed !== key ? peekLocalAttachmentPreview(attachment.id, attachment.sha256, sessionId) : undefined
   const picture = type === 'image' ? (resolved ? resolved.url : localSrc) : undefined
-  const needsResolve = drawn && !!sessionId && !!open && (retry?.key === key || (!resolved && failed !== key && cached !== 'failed'))
+  const needsResolve = drawn && !!sessionId && !!open && !resolved && failed !== key && cached !== 'failed'
 
   useEffect(() => {
     const again = retry?.key === key
     if (!needsResolve || !sessionId || (!seen && !again && !localSrc)) return
     const controller = new AbortController()
-    void resolveAttachmentMedia(sessionId, attachment, type as MediaKind, controller.signal, again ? { force: true } : undefined)
+    void resolveAttachmentMedia(sessionId, attachment, type, controller.signal, { force: again, queued })
       .then(found => {
         if (!controller.signal.aborted) {
           setFailed(undefined)
@@ -84,17 +102,21 @@ export function MessageAttachment({
     return () => {
       controller.abort()
     }
-  }, [needsResolve, seen, localSrc, key, sessionId, attachment, type, retry])
+  }, [needsResolve, seen, localSrc, key, sessionId, attachment, type, retry, queued])
 
   const openPane = () => {
     if (sessionId) open?.({ sessionId, reference: attachment.name, attachmentId: attachment.id })
   }
   const renewHandle = (at?: number) => {
-    if (sessionId) invalidateAttachmentMedia(sessionId, attachment.id, attachment.sha256)
+    if (sessionId && !queued) invalidateAttachmentMedia(sessionId, attachment.id, attachment.sha256)
     setMedia(undefined)
     if (retry?.key === key) setFailed(key)
     else setRetry({ key, ...(at ? { at } : {}) })
   }
+  const refresh =
+    sessionId && open && drawn
+      ? (signal: AbortSignal) => resolveAttachmentMedia(sessionId, attachment, type, signal, { force: true, queued })
+      : undefined
   // An agent's picture, video or sound is drawn in its reply at its own size, as media a reply links to is; until the
   // Host answers, it holds its place with a calm breathing skeleton, and what cannot be drawn is the tile.
   const drawnInline = inline && drawn && failed !== key && cached !== 'failed' && !!sessionId && !!open
@@ -145,7 +167,8 @@ export function MessageAttachment({
             label={attachment.name}
             onFail={at => renewHandle(at)}
             {...(retry?.key === key && retry.at ? { startAt: retry.at } : {})}
-            {...(type === 'image' ? { openInFiles: openPane } : {})}
+            openInFiles={openPane}
+            {...(refresh ? { refresh } : {})}
           />
         </div>
       )
@@ -174,28 +197,44 @@ export function MessageAttachment({
   const tileSrc = resolved ? (type === 'image' && resolved.thumbUrl ? resolved.thumbUrl : resolved.url) : localSrc
   const tileFallback = resolved && type === 'image' && resolved.thumbUrl ? resolved.url : undefined
   const tilePlaceholder = resolved && type === 'image' && localSrc && localSrc !== tileSrc ? localSrc : undefined
-  const canOpen = Boolean(picture || (sessionId && open))
+  const playable = type === 'video' || type === 'audio'
+  const canOpen = !tileLoading && Boolean(tileSrc || (sessionId && open))
+  const warmLarge = picture && tileSrc !== picture ? () => preloadImage(picture) : undefined
   return (
-    <div className={corner ? 'attachment-draft' : 'message-attachment'} data-state={corner ? 'ready' : undefined} data-type={type}>
+    <div
+      className={corner ? 'attachment-draft' : 'message-attachment'}
+      data-state={corner ? 'ready' : undefined}
+      data-type={type}
+      onPointerEnter={warmLarge}
+      onFocus={warmLarge}>
       <AttachmentTile
         ref={anchor as RefObject<HTMLButtonElement>}
         name={attachment.name}
         type={type}
-        {...(tileSrc ? { src: tileSrc } : {})}
+        caption={largeFile ? size : undefined}
+        {...(tileSrc && (!playable || visible) ? { src: tileSrc } : {})}
         {...(tileFallback ? { fallbackSrc: tileFallback } : {})}
         {...(tilePlaceholder ? { placeholderSrc: tilePlaceholder } : {})}
         loading={tileLoading}
-        label={`${attachment.name} ${sizeText(attachment.size)}`}
-        title={`${attachment.name} · ${sizeText(attachment.size)}`}
+        label={`${attachment.name} ${size}`}
+        title={`${attachment.name} · ${size}`}
         disabled={!canOpen}
         corner={corner}
         onBroken={() => renewHandle()}
         onOpen={() => {
-          // A picture is looked at where it is, large; any other file opens in the file pane.
           if (picture) large.open()
+          else if (playable && tileSrc) setPlaying({ key, value: resolved ?? { kind: type, url: tileSrc } })
           else openPane()
         }}
       />
+      {playing?.key === key && playable && (
+        <MediaPreview
+          media={playing.value}
+          name={attachment.name}
+          onClose={() => setPlaying(undefined)}
+          {...(refresh ? { openInFiles: openPane, refresh } : {})}
+        />
+      )}
       {large.viewer}
       {large.menu}
     </div>
@@ -218,7 +257,16 @@ export function MessageAttachments({
 }) {
   const grouped = useInPictureGroup()
   if (!attachments?.length) return null
-  const list = (
+  const strip =
+    !inline
+    && attachments.length > 1
+    && attachments.every(ref => {
+      const kind = tileType(ref)
+      return kind === 'image' || kind === 'video' || kind === 'audio'
+    })
+  const list = strip ? (
+    <AttachmentStrip attachments={attachments} output={output} />
+  ) : (
     <div
       className="message-attachments"
       data-output={output ? '' : undefined}
@@ -231,4 +279,64 @@ export function MessageAttachments({
   )
   // An agent's pictures step with the rest of its turn's; what a person sent is looked through on its own.
   return inline && grouped ? list : <PictureGroup>{list}</PictureGroup>
+}
+
+/** Only the strip scrolls. A wheel or vertical swipe is left to the transcript. */
+function AttachmentStrip({ attachments, output }: { attachments: AttachmentRef[]; output: boolean }) {
+  const row = useRef<HTMLDivElement>(null)
+  const seen = useSeen(row)
+  const [edges, setEdges] = useState({ before: false, after: false })
+  useLayoutEffect(() => {
+    if (!seen) return undefined
+    const element = row.current!
+    const measure = () => {
+      const before = element.scrollLeft > 1
+      const after = element.scrollWidth - element.clientWidth - element.scrollLeft > 1
+      setEdges(last => (last.before === before && last.after === after ? last : { before, after }))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    observer.observe(element.firstElementChild!)
+    element.addEventListener('scroll', measure, { passive: true })
+    return () => {
+      observer.disconnect()
+      element.removeEventListener('scroll', measure)
+    }
+  }, [seen, attachments.length])
+  const move = (direction: number) => {
+    const element = row.current!
+    element.scrollBy({ left: direction * element.clientWidth * 0.8 })
+  }
+  return (
+    <div className="attachment-strip" data-before={edges.before ? '' : undefined} data-after={edges.after ? '' : undefined}>
+      <div
+        ref={row}
+        className="message-attachments"
+        data-output={output ? '' : undefined}
+        data-strip=""
+        role="group"
+        aria-label={COPY.attachments}
+        onKeyDown={event => {
+          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+          const tiles = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button.attachment-tile-face:enabled'))
+          const index = tiles.findIndex(tile => tile === event.target)
+          if (index < 0) return
+          event.preventDefault()
+          event.stopPropagation()
+          tiles[index + (event.key === 'ArrowRight' ? 1 : -1)]?.focus()
+        }}>
+        {attachments.map(ref => (
+          <MessageAttachment key={ref.id} attachment={ref} stripSeen={seen} />
+        ))}
+      </div>
+      {edges.before && (
+        <IconButton label={COPY.back} className="attachment-strip-back" icon={ChevronLeftGlyph} size="sm" onClick={() => move(-1)} />
+      )}
+      {edges.after && (
+        <IconButton label={COPY.forward} className="attachment-strip-forward" icon={ChevronRightGlyph} size="sm" onClick={() => move(1)} />
+      )}
+    </div>
+  )
 }

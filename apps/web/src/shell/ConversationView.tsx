@@ -41,7 +41,9 @@ import type { FailureStep } from '../conversation/failureAction.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { SourceHandoffDock, type HandoffRequest } from '../handoffs/SourceHandoff.tsx'
 import { TargetHandoffDock } from '../handoffs/TargetHandoff.tsx'
-import { AgentMentionHistory } from '../agents/AgentMentions.tsx'
+import { BatchCards, BatchProvider, BatchReadError } from '../agents/AgentBatches.tsx'
+import { batchPlacement } from '../agents/agentBatches.ts'
+import { AgentMentionHistory, EarlierMentions } from '../agents/AgentMentions.tsx'
 import { isPersonalChat, topicOwner } from '../agents/chat.ts'
 import { ProjectQuestion } from '../agents/ProjectWork.tsx'
 import { projectQueryAvailable } from '../agents/projectWork.ts'
@@ -61,6 +63,14 @@ import { RoundPageContext, type RoundPage } from '../teams/RoundControls.tsx'
 import { placeTeams } from '../teams/placeTeams.tsx'
 import { teamsOf } from '../teams/model.ts'
 import { SideQuestionPanel, useSideQuestion } from '../conversation/SideQuestion.tsx'
+import { SessionReviewCard } from '../conversation/SessionReviewCard.tsx'
+import {
+  TurnReviewContext,
+  defaultReviewerFor,
+  hasActiveSessionReview,
+  type TurnReviewActions,
+} from '../conversation/sessionReviewModel.ts'
+import { useSessionReviews } from '../conversation/useSessionReviews.ts'
 import { CodeSideQuestionHistory } from '../conversation/CodeSideQuestions.tsx'
 import { useTopicResults } from '../agents/TopicResults.tsx'
 import { speakerOf } from '../agents/model.ts'
@@ -68,7 +78,7 @@ import { loginSurface } from '../panel/terminal/loginRuns.ts'
 import { useOpenedMark } from '../core/attend.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { useEditFrom } from '../conversation/EditFrom.tsx'
-import type { SendingMessage as SendingView } from '../core/sendingMessage.ts'
+import { sendingMessageFor, type SendingMessage as SendingView } from '../core/sendingMessage.ts'
 import { SendingMessage } from '../components/SendingMessage.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { hostNow } from '../core/hostClock.ts'
@@ -237,7 +247,22 @@ export function ConversationView({
   )
   const projection = useTranscriptProjection(current, historyRefresh?.messages)
   const displayedHistory = historyRefresh ? historyRefresh.history : current?.history
-  const loadingTranscript = !starting && (preparingHistory || (current === null && !shell.sendingView))
+  const delegationAccepted = selectedId !== null ? shell.delegation.acceptedForSession(selectedId) : undefined
+  const delegationSendingView = delegationAccepted
+    ? sendingMessageFor(
+        snapshot,
+        {
+          sessionId: selectedId,
+          submission: delegationAccepted.submission,
+          state: 'accepted',
+          startedAt: delegationAccepted.startedAt,
+        },
+        selectedId,
+        current,
+      )
+    : null
+  const activeSendingView = shell.sendingView ?? delegationSendingView
+  const loadingTranscript = !starting && (preparingHistory || (current === null && !activeSendingView))
   const printFailed = (text: string) => shell.setToast({ text, tone: 'error' })
   usePrintWholeHistory(current, printFailed)
   const findComplete = useFindWholeHistory(current, findOpen)
@@ -245,8 +270,9 @@ export function ConversationView({
   const handing = catalog?.features?.handoffs === true && current !== null && !current.summary.personal
   // A topic of 我的 Agent is a conversation with the helper: it answers, under its own face and name.
   const { customAgents, generalAgent } = snapshot
-  const agent = current?.summary.agent
-  const generalChat = current?.summary.generalChat
+  const speakerSummary = current?.summary ?? summary
+  const agent = speakerSummary?.agent ?? (delegationAccepted ? { customAgentId: delegationAccepted.owner } : undefined)
+  const generalChat = speakerSummary?.generalChat
   const speaker = useMemo(
     () =>
       agent === undefined && generalChat === undefined ? undefined : speakerOf({ customAgents, generalAgent }, { agent, generalChat }),
@@ -343,6 +369,149 @@ export function ConversationView({
     () => (current && ownTeams.length ? placeTeams(ownTeams, current, { name: harnessName, harness: harnessInfo }) : undefined),
     [current, ownTeams, harnessName, harnessInfo],
   )
+  const sessionReviewsEnabled =
+    catalog?.features?.sessionReviews === true
+    && current !== null
+    && !current.summary.personal
+    && !current.summary.reviewOf
+    && access.scopes.has('view')
+  const sessionReviews = useSessionReviews({
+    sessionId: current?.summary.id,
+    detail: current,
+    snapshot,
+    catalog,
+    enabled: sessionReviewsEnabled,
+    onToast: (text, tone = 'ok') => setToast({ text, tone }),
+  })
+  const activeReviewPresent =
+    hasActiveSessionReview(snapshot.sessionReviews, current?.summary.id)
+    || sessionReviews.starting
+    || sessionReviews.reviews.some(item => item.status === 'starting' || item.status === 'running')
+  const defaultReviewer = useMemo(() => defaultReviewerFor(snapshot, catalog, current?.summary), [snapshot, catalog, current?.summary])
+  const latestTurnKey = projection.turns.at(-1)?.key
+  const turnReviewControl = useMemo<TurnReviewActions | null>(() => {
+    if (
+      !sessionReviewsEnabled
+      || !access.scopes.has('run')
+      || current?.summary.archived
+      || active
+      || activeReviewPresent
+      || !defaultReviewer
+    )
+      return null
+    return {
+      defaultReviewer,
+      otherReviewers: sessionReviews.reviewerOptions.filter(opt => opt.key !== defaultReviewer.key),
+      latestTurnKey,
+      onStart: opts => {
+        void sessionReviews.startReview(opts)
+      },
+    }
+  }, [
+    sessionReviewsEnabled,
+    access.scopes,
+    current?.summary.archived,
+    active,
+    activeReviewPresent,
+    defaultReviewer,
+    sessionReviews.reviewerOptions,
+    latestTurnKey,
+    sessionReviews.startReview,
+  ])
+  const insertReviewDraft = useStableCallback((text: string) => {
+    const append = (previous: string) => {
+      const gap = !previous || previous.endsWith('\n\n') ? '' : previous.endsWith('\n') ? '\n' : '\n\n'
+      return `${previous}${gap}${text}`
+    }
+    const input = composerRef.current
+    if (input && !input.disabled) {
+      const value = append(input.value)
+      input.edit(value, { start: value.length, end: value.length })
+    } else {
+      submission.setDraft(append)
+    }
+    requestAnimationFrame(() => composerRef.current?.focus())
+  })
+  const placeSessionReviews = useMemo(() => {
+    if (!sessionReviews.reviews.length) return undefined
+    const sourceAgentName = speaker?.name ?? harnessName
+    const canRunReview = access.scopes.has('run') && !current?.summary.archived && !sessionReadOnly(current?.summary)
+    return (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => {
+      const turnKeys = new Set(turns.map(t => t.key))
+      const fallbackKey = turns.at(-1)?.key ?? ''
+      const byTurn = new Map<string, ReactNode[]>()
+      for (const review of sessionReviews.reviews) {
+        const key = turnKeys.has(review.turnMessageId) ? review.turnMessageId : fallbackKey
+        const list = byTurn.get(key) ?? []
+        const childTask = review.reviewSessionId ? snapshot.tasks.find(t => t.id === review.reviewSessionId) : undefined
+        list.push(
+          <SessionReviewCard
+            key={review.id}
+            review={review}
+            harnesses={catalog?.harnesses ?? []}
+            childTask={childTask}
+            approvals={snapshot.approvals}
+            approvalBusy={shell.approvalBusy}
+            onDecide={(approval, decision, optionId) => {
+              shell.onDecide(approval, decision, optionId)
+            }}
+            sourceAgentName={sourceAgentName}
+            sourceActive={active}
+            canRun={canRunReview}
+            hasActiveReview={activeReviewPresent}
+            busy={sessionReviews.busyIds.has(review.id) || sessionReviews.starting}
+            phone={phone}
+            reviewerOptions={sessionReviews.reviewerOptions}
+            onStop={() => {
+              void sessionReviews.stopReview(review.id)
+            }}
+            onApply={opts => {
+              void sessionReviews.applyReview(review.id, opts)
+            }}
+            onReReview={reviewer => {
+              void sessionReviews.startReview({
+                scope: review.scope,
+                ...(review.scope === 'turn' ? { turnMessageId: review.turnMessageId } : {}),
+                reviewer:
+                  reviewer
+                  ?? (review.reviewer.kind === 'agent'
+                    ? { kind: 'agent', agentId: review.reviewer.id }
+                    : { kind: 'harness', harnessId: review.reviewer.harnessId }),
+              })
+            }}
+            onInsertDraft={canRunReview ? insertReviewDraft : undefined}
+            onRevealMessage={revealMessage}
+            onToast={text => setToast({ text, tone: 'ok' })}
+          />,
+        )
+        byTurn.set(key, list)
+      }
+      return new Map([...byTurn].map(([k, nodes]) => [k, <div className="session-review-stack">{nodes}</div>]))
+    }
+  }, [
+    sessionReviews.reviews,
+    sessionReviews.busyIds,
+    sessionReviews.starting,
+    sessionReviews.reviewerOptions,
+    sessionReviews.stopReview,
+    sessionReviews.applyReview,
+    sessionReviews.startReview,
+    speaker?.name,
+    harnessName,
+    access.scopes,
+    current?.summary,
+    snapshot.tasks,
+    snapshot.approvals,
+    catalog?.harnesses,
+    shell.approvalBusy,
+    shell.onDecide,
+    active,
+    activeReviewPresent,
+    phone,
+    insertReviewDraft,
+    revealMessage,
+    setToast,
+  ])
   const [handoffRequest, setHandoffRequest] = useState<HandoffRequest | null>(null)
   const [rebuilding, setRebuilding] = useState<string>()
   useEffect(() => setRebuilding(undefined), [selectedId])
@@ -377,11 +546,20 @@ export function ConversationView({
   )
   const mentions =
     shell.agentMentions.source && shell.agentMentions.source === topicOwner(current?.summary) ? shell.agentMentions : undefined
-  const placeMentions = (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => {
+  const batches = shell.agentBatches.source === projectOwner ? shell.agentBatches.rows : undefined
+  const placeMentions = (turns: ReadonlyArray<{ key: string; at: number | undefined }>, groupedIds?: ReadonlySet<string>) => {
     if (!mentions?.rows.length) return undefined
     const grouped = placeByTime(
       turns,
-      mentions.rows.map(item => ({ at: item.createdAt, item })),
+      mentions.rows
+        .filter(
+          item =>
+            !groupedIds?.has(item.id)
+            || item.sourceSessionId !== current?.summary.id
+            || item.sourceAgentId !== projectOwner
+            || item.initiator !== 'agent',
+        )
+        .map(item => ({ at: item.createdAt, item })),
     )
     return new Map(
       [...grouped].map(([key, rows]) => [
@@ -396,70 +574,68 @@ export function ConversationView({
       ]),
     )
   }
-  const placeReturned = (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => {
+  const renderResult = (item: (typeof returned)[number]) => {
+    const target = snapshot.tasks.find(task => task.id === item.targetSessionId)
+    const targetId = item.targetSessionId
+    return (
+      <ReturnedResult
+        key={item.id}
+        handoff={item}
+        targetTitle={target ? target.title || SHELL_COPY.untitled : undefined}
+        {...(target ? { onOpenTarget: () => choose(target.id) } : {})}
+        {...(targetId && catalog?.features?.filePreview
+          ? {
+              onOpenFile: (file: { root: string; path: string }) =>
+                shell.openFile({ sessionId: targetId, reference: file.path, rootId: file.root }),
+            }
+          : {})}
+        {...(target
+          ? {
+              onOpenMessage: (messageId: string) => {
+                shell.selectSearchHit({
+                  sessionId: target.id,
+                  messageId,
+                  title: target.title,
+                  snippet: '',
+                  match: { start: 0, end: 0 },
+                  updatedAt: target.updatedAt,
+                  archived: target.archived === true,
+                })
+              },
+            }
+          : {})}
+        {...(target
+        && catalog?.features?.gitDelivery === true
+        && access.scopes.has('run')
+        && !sessionReadOnly(target)
+        && target.mode !== 'chat'
+          ? {
+              delivery: {
+                canReadFiles: readsProjectFiles(snapshot.device.dataScope),
+                offline: connection === 'reconnecting' || connection === 'offline',
+                status: target.status,
+              },
+            }
+          : {})}
+        {...(access.scopes.has('run')
+          ? {
+              onQuote: (text: string) => {
+                submission.setDraft(previous => quotedSummary(previous, text))
+                requestAnimationFrame(() => composerRef.current?.focus())
+              },
+            }
+          : {})}
+      />
+    )
+  }
+  const placeReturned = (turns: ReadonlyArray<{ key: string; at: number | undefined }>, groupedIds?: ReadonlySet<string>) => {
     const placed = placeByTime(
       turns,
-      returned.map(item => ({ at: item.result?.at ?? item.updatedAt, item })),
+      returned
+        .filter(item => !groupedIds?.has(item.id) || item.contentRemoved || item.deliveryDraft)
+        .map(item => ({ at: item.result?.at ?? item.updatedAt, item })),
     )
-    return new Map(
-      [...placed].map(([key, items]) => [
-        key,
-        items.map(({ item }) => {
-          const target = snapshot.tasks.find(task => task.id === item.targetSessionId)
-          const targetId = item.targetSessionId
-          return (
-            <ReturnedResult
-              key={item.id}
-              handoff={item}
-              targetTitle={target ? target.title || SHELL_COPY.untitled : undefined}
-              {...(target ? { onOpenTarget: () => choose(target.id) } : {})}
-              {...(targetId && catalog?.features?.filePreview
-                ? {
-                    onOpenFile: (file: { root: string; path: string }) =>
-                      shell.openFile({ sessionId: targetId, reference: file.path, rootId: file.root }),
-                  }
-                : {})}
-              {...(target
-                ? {
-                    onOpenMessage: (messageId: string) => {
-                      shell.selectSearchHit({
-                        sessionId: target.id,
-                        messageId,
-                        title: target.title,
-                        snippet: '',
-                        match: { start: 0, end: 0 },
-                        updatedAt: target.updatedAt,
-                        archived: target.archived === true,
-                      })
-                    },
-                  }
-                : {})}
-              {...(target
-              && catalog?.features?.gitDelivery === true
-              && access.scopes.has('run')
-              && !sessionReadOnly(target)
-              && target.mode !== 'chat'
-                ? {
-                    delivery: {
-                      canReadFiles: readsProjectFiles(snapshot.device.dataScope),
-                      offline: connection === 'reconnecting' || connection === 'offline',
-                      status: target.status,
-                    },
-                  }
-                : {})}
-              {...(access.scopes.has('run')
-                ? {
-                    onQuote: (text: string) => {
-                      submission.setDraft(previous => quotedSummary(previous, text))
-                      requestAnimationFrame(() => composerRef.current?.focus())
-                    },
-                  }
-                : {})}
-            />
-          )
-        }),
-      ]),
-    )
+    return new Map([...placed].map(([key, items]) => [key, items.map(({ item }) => renderResult(item))]))
   }
   const transcriptPlaced = useMemo(() => {
     if (
@@ -469,21 +645,44 @@ export function ConversationView({
       && !placeBoard
       && !sourceReplies.cards
       && !placeOwnTeams
+      && !placeSessionReviews
       && !mentions?.rows.length
+      && !batches?.length
     )
       return undefined
-    return (turns: ReadonlyArray<{ key: string; at: number | undefined }>) =>
+    return (turns: ReadonlyArray<{ key: string; at: number | undefined }>) => {
+      const grouped = batches?.length ? batchPlacement(batches, current?.summary.id, turns) : undefined
+      const cards = grouped && new Map([...grouped.byTurn].map(([key, rows]) => [key, <BatchCards batches={rows} />]))
       // After a turn, what it proposed comes first (想定时), then the results of what was
       // set up since, which can only come later.
-      joinPlaced(
+      return joinPlaced(
         joinPlaced(
-          joinPlaced(joinPlaced(returned.length ? placeReturned(turns) : undefined, placeProposals?.(turns)), placeBoard?.(turns)),
-          // A team started from a turn's proposal stands where that proposal stood.
-          placeOwnTeams?.(turns),
+          joinPlaced(
+            joinPlaced(
+              joinPlaced(returned.length ? placeReturned(turns, grouped?.handoffs) : undefined, placeProposals?.(turns)),
+              placeBoard?.(turns),
+            ),
+            // A team started from a turn's proposal stands where that proposal stood.
+            placeOwnTeams?.(turns),
+          ),
+          placeSessionReviews?.(turns),
         ),
-        joinPlaced(joinPlaced(placeResults?.(turns), placeMentions(turns)), sourceReplies.cards),
+        joinPlaced(cards, joinPlaced(joinPlaced(placeResults?.(turns), placeMentions(turns, grouped?.mentions)), sourceReplies.cards)),
       )
-  }, [returned, placeProposals, placeBoard, placeOwnTeams, placeResults, mentions, sourceReplies.cards])
+    }
+  }, [
+    batches,
+    current?.summary.id,
+    projectOwner,
+    returned,
+    placeProposals,
+    placeBoard,
+    placeOwnTeams,
+    placeSessionReviews,
+    placeResults,
+    mentions,
+    sourceReplies.cards,
+  ])
   const forkChoice = () => ({
     harnessId: current?.summary.harnessId,
     workspaceId: projectFor(catalog, current?.summary),
@@ -709,7 +908,15 @@ export function ConversationView({
                 {starting ? (
                   <SendingMessage view={starting} showUnknown={false} />
                 ) : current === null ? (
-                  <SendingBubble shell={shell} />
+                  activeSendingView ? (
+                    <SendingMessage
+                      key={activeSendingView.submission.requestId}
+                      view={activeSendingView}
+                      {...(speaker ? { speaker } : {})}
+                    />
+                  ) : (
+                    <SendingBubble shell={shell} />
+                  )
                 ) : (
                   <FillPlace.Provider
                     value={shell.canTerminal && shell.terminalTarget?.sessionId === current.summary.id ? current.summary.id : undefined}>
@@ -718,82 +925,88 @@ export function ConversationView({
                         <OutputsOpenContext.Provider value={shell.openOutputs}>
                           <TeamPageContext.Provider value={teamPage}>
                             <RoundPageContext.Provider value={roundPage}>
-                              {olderHeld && <OlderHistoryRow detail={current} />}
-                              {!olderHeld && current.summary.worktree?.unfiltered !== undefined && (
-                                <div className="session-start-note" role="note">
-                                  <Hint label={COPY.unfiltered(current.summary.worktree.unfiltered)}>{COPY.unfilteredHint}</Hint>
-                                </div>
-                              )}
-                              {!olderHeld && current.summary.teamOf && (
-                                <MemberLine
-                                  summary={current.summary}
-                                  teams={snapshot.teams}
-                                  tasks={snapshot.tasks}
-                                  harnesses={catalog?.harnesses}
-                                  untitled={SHELL_COPY.untitled}
-                                  onOpen={choose}
-                                />
-                              )}
-                              {!olderHeld && current.summary.forkOf?.moved && (
-                                <MoveHistory
-                                  snapshot={snapshot}
-                                  currentId={current.summary.id}
-                                  fork={current.summary.forkOf}
-                                  harnesses={catalog?.harnesses}
-                                  to={{ name: harnessName, harness: harnessInfo }}
-                                  resumed={firstUserForked(current)}
-                                />
-                              )}
-                              <ReplyQuoteSource.Provider value={replyQuoteSource!}>
-                                <SentCatalogue.Provider value={sentCatalogue}>
-                                  <Transcript
-                                    detail={current}
-                                    refreshingHistory={historyRefresh !== undefined}
-                                    projectSessionContext={projectContext}
-                                    live={shell.liveDetail}
-                                    observeStream={showTranscript && frozenAt === undefined}
-                                    projection={projection}
-                                    wrapSourceTurn={sourceReplies.wrapTurn}
-                                    replyViewport={reading.containerRef}
-                                    getReadingMessageId={reading.getReadingMessageId}
-                                    onSource={choose}
-                                    failureSteps={failureSteps}
-                                    checkUnknown={access.scopes.has('run')}
-                                    onFailureStep={handleFailureStep}
-                                    onCopyError={handleCopyError}
-                                    {...(canEditFrom ? { onEditFrom: handleEditFrom } : {})}
-                                    onFork={canFork ? handleFork : undefined}
-                                    approvals={approvals}
-                                    harnessName={harnessName}
-                                    startingModel={startingModel}
-                                    {...(speaker ? { speaker } : {})}
-                                    login={transcriptLogin}
-                                    harness={topHarness}
-                                    demo={demo}
-                                    active={active}
-                                    changes={transcriptChanges}
-                                    {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
-                                    onReveal={reading.reveal}
-                                    onInspectSubagent={shell.inspectSubagent}
-                                    contextToolMessageId={shell.contextToolMessageId}
-                                    findOpen={findOpen}
-                                    revealMessageId={shell.revealMessageId}
-                                    {...(handing ? { onHandoff: handOff } : {})}
-                                    {...(stableOwnTeams ? { teams: stableOwnTeams } : {})}
-                                    {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
-                                    {...(frozenAt !== undefined ? { frozenAt } : {})}
-                                    cancelling={cancelState === 'cancelling'}
-                                    coarse={coarse}
-                                    providerName={providerName}
-                                    {...(fallbackStart !== undefined ? { fallbackStart } : {})}
-                                    {...(retry ? { retry } : {})}
+                              <TurnReviewContext.Provider value={turnReviewControl}>
+                                {olderHeld && <OlderHistoryRow detail={current} />}
+                                {mentions && <EarlierMentions mentions={mentions} />}
+                                {!olderHeld && current.summary.worktree?.unfiltered !== undefined && (
+                                  <div className="session-start-note" role="note">
+                                    <Hint label={COPY.unfiltered(current.summary.worktree.unfiltered)}>{COPY.unfilteredHint}</Hint>
+                                  </div>
+                                )}
+                                {!olderHeld && current.summary.teamOf && (
+                                  <MemberLine
+                                    summary={current.summary}
+                                    teams={snapshot.teams}
+                                    tasks={snapshot.tasks}
+                                    harnesses={catalog?.harnesses}
+                                    untitled={SHELL_COPY.untitled}
+                                    onOpen={choose}
                                   />
-                                </SentCatalogue.Provider>
-                              </ReplyQuoteSource.Provider>
-                              {mentions?.readError && (
-                                <AgentMentionHistory mentions={mentions} items={[]} snapshot={snapshot} open={shell.openMentionTarget} />
-                              )}
-                              <SendingBubble shell={shell} />
+                                )}
+                                {!olderHeld && current.summary.forkOf?.moved && (
+                                  <MoveHistory
+                                    snapshot={snapshot}
+                                    currentId={current.summary.id}
+                                    fork={current.summary.forkOf}
+                                    harnesses={catalog?.harnesses}
+                                    to={{ name: harnessName, harness: harnessInfo }}
+                                    resumed={firstUserForked(current)}
+                                  />
+                                )}
+                                <ReplyQuoteSource.Provider value={replyQuoteSource!}>
+                                  <SentCatalogue.Provider value={sentCatalogue}>
+                                    <BatchProvider shell={shell} returned={returned} renderResult={renderResult}>
+                                      <Transcript
+                                        detail={current}
+                                        refreshingHistory={historyRefresh !== undefined}
+                                        projectSessionContext={projectContext}
+                                        live={shell.liveDetail}
+                                        observeStream={showTranscript && frozenAt === undefined}
+                                        projection={projection}
+                                        wrapSourceTurn={sourceReplies.wrapTurn}
+                                        replyViewport={reading.containerRef}
+                                        getReadingMessageId={reading.getReadingMessageId}
+                                        onSource={choose}
+                                        failureSteps={failureSteps}
+                                        checkUnknown={access.scopes.has('run')}
+                                        onFailureStep={handleFailureStep}
+                                        onCopyError={handleCopyError}
+                                        {...(canEditFrom ? { onEditFrom: handleEditFrom } : {})}
+                                        onFork={canFork ? handleFork : undefined}
+                                        approvals={approvals}
+                                        harnessName={harnessName}
+                                        startingModel={startingModel}
+                                        {...(speaker ? { speaker } : {})}
+                                        login={transcriptLogin}
+                                        harness={topHarness}
+                                        demo={demo}
+                                        active={active}
+                                        changes={transcriptChanges}
+                                        {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
+                                        onReveal={reading.reveal}
+                                        onInspectSubagent={shell.inspectSubagent}
+                                        contextToolMessageId={shell.contextToolMessageId}
+                                        findOpen={findOpen}
+                                        revealMessageId={shell.revealMessageId}
+                                        {...(handing ? { onHandoff: handOff } : {})}
+                                        {...(stableOwnTeams ? { teams: stableOwnTeams } : {})}
+                                        {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
+                                        {...(frozenAt !== undefined ? { frozenAt } : {})}
+                                        cancelling={cancelState === 'cancelling'}
+                                        coarse={coarse}
+                                        providerName={providerName}
+                                        {...(fallbackStart !== undefined ? { fallbackStart } : {})}
+                                        {...(retry ? { retry } : {})}
+                                      />
+                                    </BatchProvider>
+                                  </SentCatalogue.Provider>
+                                </ReplyQuoteSource.Provider>
+                                {projectOwner && shell.agentBatches.source === projectOwner && <BatchReadError shell={shell} />}
+                                {mentions?.readError && (
+                                  <AgentMentionHistory mentions={mentions} items={[]} snapshot={snapshot} open={shell.openMentionTarget} />
+                                )}
+                                <SendingBubble shell={shell} />
+                              </TurnReviewContext.Provider>
                             </RoundPageContext.Provider>
                           </TeamPageContext.Provider>
                         </OutputsOpenContext.Provider>

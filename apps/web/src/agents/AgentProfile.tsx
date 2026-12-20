@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import {
   GENERAL_AGENT_ID,
   LADDER_MODE,
+  ownChoice,
   type AutomationSummary,
   type CustomAgent,
   type CustomAgentList,
@@ -78,6 +79,7 @@ const COPY = defineCopy(
     settings: '设置',
     openHome: '打开主页',
     runtimeFold: '电脑、通知与导出',
+    missedCount: (count: number) => `错过 ${formatNumber(count)} 次`,
   },
   {
     schedulesCount: (count: number) => `Schedules (${formatNumber(count)})`,
@@ -102,6 +104,7 @@ const COPY = defineCopy(
     settings: 'Settings',
     openHome: 'Open Home',
     runtimeFold: 'Computer, notifications & export',
+    missedCount: (count: number) => `${formatNumber(count)} missed`,
   },
 )
 
@@ -212,6 +215,10 @@ export function AgentProfile({
     home.reload()
     void refreshShell()
   }, [reloadList, detail.reload, reloadProposals, reloadComputer, home.reload, refreshShell])
+  const settleAvatar = useCallback(() => {
+    detail.reload()
+    void refreshShell()
+  }, [detail.reload, refreshShell])
   const writes = useAgentWrites(settle)
   const scheduleWrites = useAgentWrites(
     useCallback(() => {
@@ -220,7 +227,7 @@ export function AgentProfile({
     }, [reloadComputer, refreshShell]),
   )
   const viewOf = (wanted: ProfileSection | undefined): View =>
-    wanted === 'settings' ? 'settings' : wanted === 'schedules' ? 'schedules' : 'main'
+    wanted === 'settings' || wanted === 'dispatch' || wanted === 'consult' ? 'settings' : wanted === 'schedules' ? 'schedules' : 'main'
   const [view, setView] = useState<View>(() => viewOf(section))
   const [tab, setTab] = useState<ProfileTab>('memory')
   const [logOpen, setLogOpen] = useState(false)
@@ -237,6 +244,16 @@ export function AgentProfile({
   }, [owner, writes.clear])
   const locked = detail.read.state === 'locked'
   const value = detail.value
+  const canLocateGrant = !!value && view === 'settings'
+  useEffect(() => {
+    if (!canLocateGrant || (section !== 'dispatch' && section !== 'consult')) return
+    const frame = requestAnimationFrame(() => {
+      const row = body.current?.querySelector<HTMLElement>(`.agent-grant-${section}`)
+      row?.scrollIntoView({ block: 'center' })
+      row?.querySelector<HTMLElement>('[role="switch"]')?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [canLocateGrant, section, nonce])
   const summary = value ? value.detail.agent : findAgent(snapshot, owner)
   const name = summary?.name ?? ''
   const duty = dutyLine(summary ?? {})
@@ -247,9 +264,9 @@ export function AgentProfile({
   const canRun = access.scopes.has('run')
   const harness = catalog?.harnesses.find(item => item.id === summary?.harnessId)
   const plugins = 'value' in listRead && listRead.value ? listRead.value.plugins : NO_PLUGINS
-  const hasMissedRuns = 'value' in computerRead && (computerRead.value?.missed?.length ?? 0) > 0
-  const showRuntimeExpanded =
-    runtimeOpen || Boolean(summary?.workComputer || summary?.keepAwakeForSchedules || summary?.notifications || hasMissedRuns)
+  const missedRunsCount = 'value' in computerRead ? (computerRead.value?.missed?.length ?? 0) : 0
+  const hasMissedRuns = missedRunsCount > 0
+  const showRuntimeExpanded = runtimeOpen || hasMissedRuns
 
   const syncSavedToIdleChat = useCallback(
     async (saved: CustomAgent, patch?: Partial<CustomAgentPatch>) => {
@@ -260,40 +277,62 @@ export function AgentProfile({
       if (patch.model !== undefined && shell.current?.summary.id === chat.sessionId) {
         shell.submission.setOverride(chat.sessionId, saved.model)
       }
-      if (patch.engineOptions !== undefined && saved.engineOptions) {
-        if (shell.current?.summary.id === chat.sessionId) {
-          const liveConfig = shell.current.config ?? []
-          for (const [configId, nextVal] of Object.entries(saved.engineOptions)) {
-            const option =
-              configId === LADDER_MODE ? liveConfig.find(item => item.category === 'mode') : liveConfig.find(item => item.id === configId)
-            if (option && option.currentValue !== nextVal) {
-              await Promise.resolve(shell.setConfig(option.id, nextVal))
+      const needsAccountMove = patch.harnessId !== undefined && !saved.model && (chatTask.account ?? chatTask.harnessId) !== saved.harnessId
+      if (!needsAccountMove && !(patch.engineOptions !== undefined && saved.engineOptions)) return
+      const targetHarness = catalog?.harnesses.find(item => item.id === saved.harnessId)
+      const targetModelOptId = targetHarness?.catalogue?.options.find(item => item.category === 'model')?.id
+      const isCurrent = shell.current?.summary.id === chat.sessionId
+      try {
+        let targetConfig = isCurrent
+          ? (shell.current?.config ?? [])
+          : ((await api<TaskDetail>(`tasks/${encodeURIComponent(chat.sessionId)}`)).config ?? [])
+        let movedAccount = false
+        if (needsAccountMove) {
+          const modelOption = targetConfig.find(item => item.category === 'model')
+          if (modelOption) {
+            const wantedModel =
+              saved.engineOptions?.[modelOption.id] ?? (targetModelOptId ? saved.engineOptions?.[targetModelOptId] : undefined) ?? ''
+            const value = chatTask.modelRoute !== undefined ? ownChoice(wantedModel) : wantedModel
+            if (isCurrent) {
+              const ok = await Promise.resolve(shell.setConfig(modelOption.id, value, { account: saved.harnessId }))
+              movedAccount = ok !== false
+            } else {
+              await api(`tasks/${encodeURIComponent(chat.sessionId)}/config`, {
+                method: 'POST',
+                body: { requestId: newRequestId(), configId: modelOption.id, value, account: saved.harnessId },
+              })
+              movedAccount = true
+              targetConfig = (await api<TaskDetail>(`tasks/${encodeURIComponent(chat.sessionId)}`)).config ?? targetConfig
             }
-          }
-        } else {
-          try {
-            const targetDetail = await api<TaskDetail>(`tasks/${encodeURIComponent(chat.sessionId)}`)
-            const targetConfig = targetDetail.config ?? []
-            for (const [configId, nextVal] of Object.entries(saved.engineOptions)) {
-              const option =
-                configId === LADDER_MODE
-                  ? targetConfig.find(item => item.category === 'mode')
-                  : targetConfig.find(item => item.id === configId)
-              if (option && option.currentValue !== nextVal) {
-                await api(`tasks/${encodeURIComponent(chat.sessionId)}/config`, {
-                  method: 'POST',
-                  body: { requestId: newRequestId(), configId: option.id, value: nextVal },
-                })
-              }
-            }
-            void refreshShell()
-          } catch {
-            // Best-effort background sync; live session controls also expose direct retry/verification.
           }
         }
+        if (saved.engineOptions) {
+          for (const [configId, nextVal] of Object.entries(saved.engineOptions)) {
+            const option =
+              configId === LADDER_MODE
+                ? targetConfig.find(item => item.category === 'mode')
+                : targetConfig.find(item => item.id === configId)
+            if (!option) continue
+            if (movedAccount && option.category === 'model') continue
+            if (option.category !== 'model' && option.options.length > 0 && !option.options.some(item => item.value === nextVal)) continue
+            const shouldWrite = option.currentValue !== nextVal || (movedAccount && option.category === 'thought_level')
+            if (!shouldWrite) continue
+            if (isCurrent) {
+              await Promise.resolve(shell.setConfig(option.id, nextVal))
+            } else {
+              await api(`tasks/${encodeURIComponent(chat.sessionId)}/config`, {
+                method: 'POST',
+                body: { requestId: newRequestId(), configId: option.id, value: nextVal },
+              })
+            }
+          }
+        }
+        if (!isCurrent) void refreshShell()
+      } catch {
+        // Best-effort background sync; live session controls also expose direct retry/verification.
       }
     },
-    [settle, canRun, offline, chat, snapshot.tasks, shell, refreshShell],
+    [settle, canRun, offline, chat, snapshot.tasks, catalog, shell, refreshShell],
   )
 
   const back = (
@@ -312,6 +351,7 @@ export function AgentProfile({
     <section
       className="agent-profile"
       aria-label={AGENT_SPACE_COPY.profileOf(name)}
+      data-view={view}
       data-phone={phone ? '' : undefined}
       onKeyDown={event => {
         // Escape closes the panel, unless a menu, picker or dialog inside it takes it first.
@@ -344,7 +384,7 @@ export function AgentProfile({
           <>
             <div className="agent-profile-who">
               {summary && canRun ? (
-                <AvatarPicker agent={summary} state={activity} writes={writes} disabled={held} onReload={settle} />
+                <AvatarPicker agent={summary} state={activity} writes={writes} disabled={held} onReload={settleAvatar} />
               ) : (
                 <AgentAvatar avatar={summary?.avatar ?? 'unknown'} size={56} state={activity} />
               )}
@@ -506,62 +546,71 @@ export function AgentProfile({
               settle()
             }}
             {...(shell.owner ? { onManageProviders: shell.manageProviders } : {})}
+            afterSkills={
+              summary && catalog?.features?.mcp === true ? (
+                <McpSection
+                  agentId={owner}
+                  assignable={!general}
+                  harness={harness}
+                  builtin={harness !== undefined && harness.id === builtinHarness(catalog ?? undefined)?.id}
+                  access={access}
+                  disabled={held}
+                />
+              ) : undefined
+            }
+            afterAdvanced={
+              <div className="helper-fold agent-runtime-fold">
+                <FoldHeader
+                  open={showRuntimeExpanded}
+                  onOpenChange={setRuntimeOpen}
+                  meta={
+                    !showRuntimeExpanded && hasMissedRuns ? (
+                      <span className="agent-fold-warn" aria-hidden="true">
+                        {COPY.missedCount(missedRunsCount)}
+                      </span>
+                    ) : undefined
+                  }>
+                  {COPY.runtimeFold}
+                </FoldHeader>
+                <Collapse open={showRuntimeExpanded} onReveal={() => setRuntimeOpen(true)}>
+                  <div className="helper-more-stack">
+                    {summary && catalog?.features?.agentWorkComputer && access.local && canRun && (
+                      <>
+                        <AgentWorkComputerField
+                          target={summary.workComputer}
+                          disabled={held || offline || writes.saving || writes.held}
+                          onManage={() => shell.openSettings('computers')}
+                          onChange={async next => {
+                            await writes.run('work-computer', `custom-agents/${encodeURIComponent(owner)}`, 'PATCH', {
+                              baseRevision: summary.revision,
+                              workComputer: next ?? null,
+                            })
+                          }}
+                        />
+                        <WriteNotice state={writeFor(writes.state, 'work-computer')} onRetry={() => void writes.retry()} />
+                      </>
+                    )}
+                    {phone && summary?.workComputer && <AgentWorkDestination owner={owner} target={summary.workComputer} />}
+                    <ComputerSection
+                      hostName={snapshot.hostName}
+                      read={computerRead}
+                      reachable={connection === 'connected'}
+                      sleeping={shell.harness.hostNotice?.state === 'sleeping'}
+                      agent={summary}
+                      schedulesOn={schedulesOn}
+                      canRun={canRun}
+                      disabled={held}
+                      runBlock={scheduleBlock({ offline, unreachable, canRun, agent: summary, trigger: 'manual' })}
+                      writes={writes}
+                      scheduleWrites={scheduleWrites}
+                    />
+                    {summary && <NotificationSection agent={summary} canRun={canRun} disabled={held} writes={writes} />}
+                    {!general && <AgentExport agent={value.detail.agent} offline={offline} unreachable={unreachable} />}
+                  </div>
+                </Collapse>
+              </div>
+            }
           />
-        )}
-        {!locked && view === 'settings' && value && (
-          <div className="agent-settings-runtime">
-            {summary && catalog?.features?.mcp === true && (
-              <McpSection
-                agentId={owner}
-                assignable={!general}
-                harness={harness}
-                builtin={harness !== undefined && harness.id === builtinHarness(catalog ?? undefined)?.id}
-                access={access}
-                disabled={held}
-              />
-            )}
-            <div className="helper-fold">
-              <FoldHeader open={showRuntimeExpanded} onOpenChange={setRuntimeOpen}>
-                {COPY.runtimeFold}
-              </FoldHeader>
-              <Collapse open={showRuntimeExpanded}>
-                <div className="helper-more-stack">
-                  {summary && catalog?.features?.agentWorkComputer && access.local && canRun && (
-                    <>
-                      <AgentWorkComputerField
-                        target={summary.workComputer}
-                        disabled={held || offline || writes.saving || writes.held}
-                        onManage={() => shell.openSettings('computers')}
-                        onChange={async next => {
-                          await writes.run('work-computer', `custom-agents/${encodeURIComponent(owner)}`, 'PATCH', {
-                            baseRevision: summary.revision,
-                            workComputer: next ?? null,
-                          })
-                        }}
-                      />
-                      <WriteNotice state={writeFor(writes.state, 'work-computer')} onRetry={() => void writes.retry()} />
-                    </>
-                  )}
-                  {phone && summary?.workComputer && <AgentWorkDestination owner={owner} target={summary.workComputer} />}
-                  <ComputerSection
-                    hostName={snapshot.hostName}
-                    read={computerRead}
-                    reachable={connection === 'connected'}
-                    sleeping={shell.harness.hostNotice?.state === 'sleeping'}
-                    agent={summary}
-                    schedulesOn={schedulesOn}
-                    canRun={canRun}
-                    disabled={held}
-                    runBlock={scheduleBlock({ offline, unreachable, canRun, agent: summary, trigger: 'manual' })}
-                    writes={writes}
-                    scheduleWrites={scheduleWrites}
-                  />
-                  {summary && <NotificationSection agent={summary} canRun={canRun} disabled={held} writes={writes} />}
-                  {!general && <AgentExport agent={value.detail.agent} offline={offline} unreachable={unreachable} />}
-                </div>
-              </Collapse>
-            </div>
-          </div>
         )}
         {!locked && view === 'schedules' && schedulesOn && (
           <SchedulesTab

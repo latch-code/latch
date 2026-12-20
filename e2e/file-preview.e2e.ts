@@ -409,7 +409,13 @@ describe('authenticated file column', () => {
         await expect.poll(() => preview.locator('img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(40)
         expect(await page.evaluate(() => Reflect.get(globalThis, 'PREVIEW_SCRIPT_RAN'))).toBeUndefined()
         await closeFile()
-        await transcript.getByRole('button', { name: '预览文件：tone.wav', exact: true }).click()
+        const audioChip = transcript.getByRole('button', { name: '预览文件：tone.wav', exact: true })
+        await audioChip.click()
+        const audioViewer = page.locator('dialog.picture-viewer')
+        await expect.poll(() => audioViewer.locator('audio').evaluate((el: HTMLAudioElement) => el.duration)).toBe(1)
+        expect(await preview.isVisible()).toBe(false)
+        await audioViewer.getByRole('button', { name: '在文件中打开', exact: true }).click()
+        await audioViewer.waitFor({ state: 'detached' })
         await expect
           .poll(() =>
             preview.locator('audio').evaluate((audio: HTMLAudioElement) => (Number.isFinite(audio.duration) ? audio.duration : 0)),

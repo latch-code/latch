@@ -1,9 +1,22 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { AGENT_BRACKETS, AGENT_EYES, type AgentAvatar as Avatar, type AgentFace } from '@latch-code/protocol'
+import {
+  AGENT_BRACKETS,
+  AGENT_EYES,
+  AGENT_HUES,
+  AGENT_MATRIX_ICONS,
+  AGENT_MATRIX_SPECS,
+  fallbackMatrixIcon,
+  type AgentAvatar as Avatar,
+  type AgentFace,
+  type AgentMatrixIcon,
+  type AgentMatrixTone,
+} from '@latch-code/protocol'
 import { AgentAvatar } from '../src/agents/AgentAvatar.tsx'
-import { BRACKET_PATHS, type AvatarState } from '../src/agents/avatarFace.ts'
+import { sameAvatarValue } from '../src/agents/AvatarPicker.tsx'
+import { avatarName, type AvatarState } from '../src/agents/avatarFace.ts'
+import { COMPILED_MATRIX_ICONS } from '../src/agents/avatarMatrix.ts'
 import {
   AvatarScheduler,
   browserMotionHost,
@@ -15,30 +28,40 @@ import {
 } from '../src/agents/avatarMotion.ts'
 
 const face = (extra: Partial<AgentFace> = {}): Avatar => ({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'pine', ...extra })
+const matrix = (icon: AgentMatrixIcon, extra: { hue?: (typeof AGENT_HUES)[number]; tone?: AgentMatrixTone } = {}): Avatar => ({
+  kind: 'matrix',
+  icon,
+  tone: extra.tone ?? 'spark',
+  bracket: 'round',
+  eyes: 'dot',
+  hue: extra.hue ?? 'coral',
+})
 const render = (props: Parameters<typeof AgentAvatar>[0]) => renderToStaticMarkup(createElement(AgentAvatar, props))
 
-describe('the bracket face', () => {
-  it('draws all 16 brackets × eyes on the 40 grid, in the hue, with no words, mouth or gloss', () => {
+describe('legacy face fallback and state props', () => {
+  it('maps all 16 legacy bracket × eyes combinations deterministically to dot-matrix icons on the 40 grid', () => {
+    const mapped = new Set<AgentMatrixIcon>()
     for (const bracket of AGENT_BRACKETS)
       for (const eyes of AGENT_EYES) {
+        const expectedIcon = fallbackMatrixIcon({ bracket, eyes })
+        mapped.add(expectedIcon)
         const markup = render({ avatar: face({ bracket, eyes }), size: 40 })
         expect(markup).toContain('viewBox="0 0 40 40"')
         expect(markup).toContain('data-hue="pine"')
-        for (const d of BRACKET_PATHS[bracket]) expect(markup).toContain(`d="${d}"`)
-        const shape = { dot: '<circle cx="16.9"', oval: '<ellipse cx="16.9"', arc: 'M15.2 22.1 Q16.9 19.4', sleepy: 'M15.4 21.4 H18.4' }[
-          eyes
-        ]
-        expect(markup).toContain(shape)
+        expect(markup).toContain(`data-matrix="${expectedIcon}"`)
+        expect(markup).toContain('data-matrix-tone="spark"')
         expect(markup).not.toMatch(/<text|<image|gradient/u)
         expect(markup).toContain('aria-hidden="true"')
       }
+    expect(mapped.size).toBe(16)
   })
 
-  it('names a face only where it stands for itself, and draws 通用 in grey', () => {
+  it('names every avatar by its dot-matrix icon and hue, and draws unknown in grey', () => {
     expect(render({ avatar: face({ bracket: 'curly', eyes: 'arc', hue: 'plum' }), size: 32, decorative: false })).toContain(
-      'aria-label="花括号、弯眼、李"',
+      'aria-label="熊猫团子、李"',
     )
     expect(render({ avatar: 'unknown', size: 40 })).toContain('data-hue="neutral"')
+    expect(render({ avatar: 'unknown', size: 40 })).toContain('data-matrix="ghost"')
   })
 
   it('wears a prop for its state only from 32px; smaller faces leave the state to the word beside them', () => {
@@ -62,10 +85,67 @@ describe('the bracket face', () => {
     for (const size of [16, 20, 24])
       for (const state of ['idle', 'running', 'waiting', 'failed', 'resting'] as const) expect(props(state, size)).toEqual(none)
     // Resting closes the eyes at every size.
-    expect(render({ avatar: face(), size: 16, state: 'resting' })).toContain('M15.4 21.4 H18.4')
+    expect(render({ avatar: face(), size: 16, state: 'resting' })).toContain('agent-matrix-spark-line')
     expect(render({ avatar: face(), size: 40 })).toContain('data-tier="full"')
     expect(render({ avatar: face(), size: 24 })).toContain('data-tier="blink"')
     expect(render({ avatar: face(), size: 16 })).toContain('data-tier="still"')
+  })
+
+  it('crops a bare legacy avatar to tight 29x29 dot-matrix bounds without a square plate', () => {
+    const markup = render({ avatar: face({ bracket: 'curly', eyes: 'dot', hue: 'pine' }), size: 18, bare: true })
+    expect(markup).toContain('viewBox="5.5 5.5 29 29"')
+    expect(markup).toContain('data-bare=""')
+    expect(markup).toContain('data-matrix="orca"')
+    expect(markup).not.toContain('agent-avatar-plate')
+  })
+})
+
+describe('the 11x11 cartoon dot-matrix avatar', () => {
+  it('compiles and renders all 32 11x11 icons with single-path compression and running alt poses', () => {
+    expect(AGENT_MATRIX_ICONS).toHaveLength(32)
+    expect(AGENT_HUES).toHaveLength(13)
+    for (const icon of AGENT_MATRIX_ICONS) {
+      const spec = AGENT_MATRIX_SPECS[icon]
+      expect(spec.grid).toHaveLength(11)
+      for (const row of spec.grid) expect(row).toHaveLength(11)
+      expect(spec.alt).toHaveLength(11)
+      for (const row of spec.alt!) expect(row).toHaveLength(11)
+
+      const compiled = COMPILED_MATRIX_ICONS[icon]
+      expect(compiled.bodyPath.length).toBeGreaterThan(10)
+      expect(compiled.eyes.length > 0 || compiled.accentPath.length > 10).toBe(true)
+      const markup = render({ avatar: matrix(icon), size: 40 })
+      expect(markup).toContain('viewBox="0 0 40 40"')
+      expect(markup).toContain(`data-matrix="${icon}"`)
+      expect(markup).toContain('data-matrix-tone="spark"')
+      expect(markup).toContain('data-hue="coral"')
+      expect(markup).toContain('class="agent-matrix-body"')
+      // Only true blinking eyes use <circle>; body, shade, blush, halo & steady accents are compressed into single <path> nodes.
+      const circleCount = (markup.match(/<circle\b/gu) ?? []).length
+      expect(circleCount).toBe(compiled.eyes.length)
+      expect(markup).not.toMatch(/<text|<image|gradient/u)
+      // Running state includes alt pose layer on all 32 icons
+      const running = render({ avatar: matrix(icon), size: 40, state: 'running' })
+      expect(running).toContain('agent-matrix-pose-a')
+      expect(running).toContain('agent-matrix-pose-b')
+    }
+  })
+
+  it('supports tint mode, bare viewBox cropping, resting shut eyes, and localized accessible names', () => {
+    const tinted = render({ avatar: matrix('orca', { hue: 'teal', tone: 'tint' }), size: 32, decorative: false })
+    expect(tinted).toContain('data-matrix-tone="tint"')
+    expect(tinted).toContain('data-hue="teal"')
+    expect(tinted).toContain('aria-label="小虎鲸、青瓷"')
+    expect(avatarName(matrix('cat', { hue: 'coral' }))).toBe('小奶猫、暖陶')
+
+    const bare = render({ avatar: matrix('shiba', { hue: 'sand' }), size: 18, bare: true })
+    expect(bare).toContain('viewBox="5.5 5.5 29 29"')
+    expect(bare).toContain('data-bare=""')
+    expect(bare).not.toContain('agent-matrix-plate')
+
+    const resting = render({ avatar: matrix('cat', { hue: 'coral' }), size: 40, state: 'resting' })
+    expect(resting).toContain('agent-matrix-spark-line')
+    expect(resting).toContain('agent-avatar-sleep')
   })
 })
 
@@ -381,5 +461,17 @@ describe('the motion scheduler', () => {
         const off = face.looping[index + 1]
         if (item.value && off) expect(off.at - item.at).toBeLessThanOrEqual(LOOP_MS + TICK_MS)
       })
+  })
+})
+
+describe('avatar value reconciliation', () => {
+  it('treats omitted and explicit spark tone as equal while distinguishing icon, tone, and hue changes', () => {
+    const implicitSpark: Avatar = { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'pine', icon: 'cat' }
+    const explicitSpark: Avatar = { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'pine', icon: 'cat', tone: 'spark' }
+    const tinted: Avatar = { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'pine', icon: 'cat', tone: 'tint' }
+    const otherHue: Avatar = { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'coral', icon: 'cat', tone: 'spark' }
+    expect(sameAvatarValue(implicitSpark, explicitSpark)).toBe(true)
+    expect(sameAvatarValue(explicitSpark, tinted)).toBe(false)
+    expect(sameAvatarValue(explicitSpark, otherHue)).toBe(false)
   })
 })

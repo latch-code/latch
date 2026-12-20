@@ -21,7 +21,7 @@ import { currentShell, shellComputers, type ComputersView } from '../core/shell.
 import { ShellNewAgent, SpaceButtons, shellOverview, shellSpaces } from './SpaceNav.tsx'
 import { BrandMark } from '../components/ui.tsx'
 import { ComputerChip, SidebarComputerTrigger } from '../components/Computers.tsx'
-import { CONNECTION_WORDS, connectionTransport, useComputers } from '../core/computers.ts'
+import { activeDesktopComputer, computerState, CONNECTION_WORDS, connectionTransport } from '../core/computers.ts'
 import { connectWays } from '../settings/devices/deviceRows.ts'
 import { settingsSections } from '../settings/SettingsPage.tsx'
 import { hostView } from '../core/permissions.ts'
@@ -84,8 +84,13 @@ export function TabletRail({ shell, boardWaiting }: { shell: ShellState; boardWa
         <IconButton label={COPY.newSession} icon={NewSessionGlyph} onClick={shell.startNew} />
       )}
       <IconButton label={COPY.search} icon={SearchGlyph} onClick={shell.openSearch} />
-      {shell.catalog?.features?.automations && (
-        <IconButton label={COPY.scheduled} icon={ScheduleGlyph} onClick={shell.openAgentSchedules} />
+      {inAgents && shell.catalog?.features?.automations && (
+        <IconButton
+          label={COPY.scheduled}
+          icon={ScheduleGlyph}
+          pressed={shell.route.entry === 'agents' && shell.route.schedules === true}
+          onClick={shell.openAgentSchedules}
+        />
       )}
       {shell.canBrowseMarketplace && (
         <IconButton
@@ -123,7 +128,7 @@ const chipTrigger: ComponentProps<typeof ComputerChip>['trigger'] = (props, here
 
 /** The computer's name where 看板 and 我的 Agent stand it: the trigger of the computer popover. */
 export function WorkbenchComputer({ shell }: { shell: ShellState }) {
-  return <ShellComputer shell={shell} computers={useComputers()} trigger={chipTrigger} />
+  return <ShellComputer shell={shell} computers={shell.desktopComputers} trigger={chipTrigger} />
 }
 
 /** The sidebar head's computer row as the popover's trigger: 「这台 Mac」 or the computer's name, and its state. */
@@ -205,16 +210,21 @@ function shellTransport(shell: ShellState): string {
 /** Uses the connection of this page and the computers this desktop has actually listed. */
 export function WorkbenchConnection({ shell, inert }: { shell: ShellState; inert: boolean }) {
   useShortcutBindings()
-  const computers = useComputers()
+  const computers = shell.desktopComputers
   const desktop = currentShell()
-  const connected = shell.connection === 'connected'
-  const transport = shellTransport(shell)
+  const activeComputer = typeof window !== 'undefined' ? activeDesktopComputer(computers, window.location) : undefined
+  const viewingRemote = Boolean(shell.remoteStageActive && activeComputer && !activeComputer.local)
+  const connected = viewingRemote ? activeComputer!.state === 'online' : shell.connection === 'connected'
+  const transport = viewingRemote ? '' : shellTransport(shell)
+  const statusText = viewingRemote ? computerState(activeComputer!).text : CONNECTION_WORDS[shell.connection]
   const online =
-    connected && computers && !computers.problem ? computers.computers.filter(computer => computer.state === 'online').length : null
+    (viewingRemote || shell.connection === 'connected') && computers && !computers.problem
+      ? computers.computers.filter(computer => computer.state === 'online').length
+      : null
   const facts: StripFact[] = [
     {
       id: 'connection',
-      text: CONNECTION_WORDS[shell.connection],
+      text: statusText,
       lead: (
         <>
           <LiveDot live={connected} />

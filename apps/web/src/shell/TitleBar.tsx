@@ -1,6 +1,6 @@
 import { SHELL_COPY } from './copy.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
-import { ArrowLeft, Store } from 'lucide-react'
+import { ArrowLeft, ExternalLink, Store } from 'lucide-react'
 import type { ReactNode } from 'react'
 import {
   Count,
@@ -15,7 +15,8 @@ import {
   FolderGlyph,
   SettingsGlyph,
 } from '@latch-code/ui'
-import { currentShell, lightsStyle, useTrafficLights } from '../core/shell.ts'
+import { currentShell, lightsStyle, shellComputers, useTrafficLights } from '../core/shell.ts'
+import { hostView } from '../core/permissions.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { waitingCount } from '../sessions.ts'
 import { BrandMark } from '../components/ui.tsx'
@@ -34,9 +35,11 @@ import { defineCopy, plural } from '../core/i18n.ts'
 const COPY = defineCopy(
   {
     waiting: (count: number) => `${count} 项等你处理`,
+    openSeparateWindow: '在单独窗口打开',
   },
   {
     waiting: (count: number) => plural(count, { one: '{n} item needs your attention', other: '{n} items need your attention' }),
+    openSeparateWindow: 'Open in separate window',
   },
 )
 
@@ -73,8 +76,10 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
   const approvalsBefore = useLivePrevious(approvals)
   const sessions = route.entry === 'sessions'
   const board = shell.board
+  const embedded = shell.embeddedStage
+  const hostId = hostView(snapshot)?.hostId
   // What the shut panel would otherwise offer stays one click away here.
-  const shut = !board && (sidebarColumn ? sidebarCollapsed : drawerMode && sessions)
+  const shut = !board && (embedded || (sidebarColumn ? sidebarCollapsed : drawerMode && sessions))
   // With two places, the shut lead holds the way between them, and the place's own primary.
   const placed = spaces !== undefined && (sessions || route.entry === 'agents')
   const pendingStart =
@@ -82,19 +87,21 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
   const startContext = sessions && route.start && !board && !pendingStart
   const project = startContext && shell.catalog?.workspaces.find(item => item.id !== 'default' && item.id === shell.choice.workspaceId)
   // On tablets in sessions the 60px navigation rail carries the view switch; everywhere else the titlebar's lead does.
-  const viewInTabletRail = shell.viewport === 'tablet' && !board && sessions
+  const viewInTabletRail = !embedded && shell.viewport === 'tablet' && !board && sessions
   return (
     <div
       ref={titlebar}
       className="titlebar"
       data-board={board ? '' : undefined}
+      data-embedded={embedded ? '' : undefined}
       data-lights={lights ? '' : undefined}
       style={lightsStyle(desktop)}
       data-shut={shut ? '' : undefined}
       data-waiting={!board && approvals > 0 ? '' : undefined}
       data-spaces={shut && placed ? '' : undefined}>
       <div className="titlebar-lead">
-        {(board || (!shut && (sidebarColumn || !sessions))) && (
+        {embedded && !board && <WorkbenchComputer shell={shell} />}
+        {!embedded && (board || (!shut && (sidebarColumn || !sessions))) && (
           <span className="titlebar-wordmark">
             <BrandMark size={20} />
             <span className="titlebar-wordmark-text">Latch</span>
@@ -102,10 +109,19 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
         )}
         {!shell.marketplace && !viewInTabletRail && (
           <div className="titlebar-view-slot">
-            <ViewSwitch className="shell-view-switch" icons value={shell.preferences.workView} waiting={boardWaiting} />
+            <ViewSwitch
+              className="shell-view-switch"
+              icons
+              value={shell.preferences.workView}
+              waiting={boardWaiting}
+              onSwitch={view => {
+                if (!embedded && view === 'board') shell.returnToLocalStage()
+              }}
+            />
           </div>
         )}
         {!board
+          && !embedded
           && (sidebarColumn
             ? !workbenchPanes(shell).left && (
                 <IconButton
@@ -192,12 +208,14 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
               {shell.marketplace && !shell.marketplaceBackInPage && (
                 <IconButton label={SHELL_COPY.back} icon={ChevronLeftGlyph} onClick={shell.dismissMarketplace} />
               )}
-              {startContext && (
+              {startContext && (!embedded || project) && (
                 <div className="work-landing-context">
-                  <span>
-                    <Icon icon={LaptopGlyph} size={12} />
-                    {computerName(snapshot.hostName)}
-                  </span>
+                  {!embedded && (
+                    <span>
+                      <Icon icon={LaptopGlyph} size={12} />
+                      {computerName(snapshot.hostName)}
+                    </span>
+                  )}
                   {project && (
                     <span>
                       <Icon icon={FolderGlyph} size={12} />
@@ -209,7 +227,7 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
             </header>
           )}
           {/* Shut, the sidebar's foot stands here: 设置, 额度与用量 and 检查更新, left of an open right panel. */}
-          {sidebarColumn && sidebarCollapsed && (
+          {((sidebarColumn && sidebarCollapsed) || embedded) && (
             <div className="titlebar-foot">
               {shell.canBrowseMarketplace && (
                 <IconButton
@@ -237,6 +255,15 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
             {draftSummary}
             <NotificationCenter shell={shell} />
             <WorkbenchPanes shell={shell} />
+            {embedded && hostId && (
+              <IconButton
+                label={COPY.openSeparateWindow}
+                tooltip={COPY.openSeparateWindow}
+                icon={ExternalLink}
+                data-open-separate-window=""
+                onClick={() => void shellComputers()?.open(hostId)}
+              />
+            )}
           </div>
         </>
       )}

@@ -223,8 +223,10 @@ export function projectSessionCount(project: WorkspaceInfo, tasks: readonly Task
   const paths = new Set(projectFolders(project).map(folder => folder.path))
   return tasks.filter(
     task =>
-      task.workspaceId === project.id
-      || ((task.workspaceId === undefined || task.workspaceId === 'default') && task.cwd !== undefined && paths.has(task.cwd)),
+      !task.reviewOf
+      && !task.roomOf
+      && (task.workspaceId === project.id
+        || ((task.workspaceId === undefined || task.workspaceId === 'default') && task.cwd !== undefined && paths.has(task.cwd))),
   ).length
 }
 

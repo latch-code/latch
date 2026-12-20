@@ -102,12 +102,12 @@
     --panel-top: calc(var(--title-row) - 1px);
   }
   /* Where the head starts at the window's top, the title's first line sits on the window controls' centre line. */
-  .app-shell:not([data-sidebar='collapsed']) .workspace .topbar {
+  .app-shell:not([data-sidebar='collapsed']) .workspace .topbar:not(.topbar-frame) {
     align-items: flex-start;
     min-height: 0;
     padding-block-start: calc((var(--title-row) - var(--lh-work-title)) / 2);
   }
-  .app-shell:not([data-sidebar='collapsed']) .workspace .topbar-title {
+  .app-shell:not([data-sidebar='collapsed']) .workspace .topbar:not(.topbar-frame) .topbar-title {
     align-content: flex-start;
   }
   .app-shell .inspector-column-inner {

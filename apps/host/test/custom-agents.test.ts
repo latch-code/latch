@@ -4,10 +4,17 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, test, vi } from 'vitest'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
-import { AGENT_BRACKETS, AGENT_HUES, GENERAL_AGENT_ID, type CustomAgentCreate } from '@latch-code/protocol'
+import { AGENT_HUES, DEFAULT_MATRIX_ICONS, GENERAL_AGENT_ID, type CustomAgentCreate } from '@latch-code/protocol'
 import { writeLegacyAgents, type LegacyAgentsFile } from '@latch-code/testkit'
 import type { AuditLog } from '../src/audit.ts'
-import { avatarFor, CustomAgents, firstTurnBrief, privateInstructions, type AgentActor } from '../src/custom-agents.ts'
+import {
+  avatarFor,
+  CustomAgents,
+  dispatchPreferencesSchema,
+  firstTurnBrief,
+  privateInstructions,
+  type AgentActor,
+} from '../src/custom-agents.ts'
 
 type AuditEvent = Parameters<AuditLog['append']>[0]
 const roots: string[] = []
@@ -46,7 +53,7 @@ test('keeps agents and memories private on disk and audits ids and hashes only',
   const { dataDir, audit, store, open: reopen } = await fixture()
   const created = (await store.create(definition(), actor)).value
   expect(created.id).toMatch(/^agt_/u)
-  expect(created.avatar).toEqual({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' })
+  expect(created.avatar).toEqual({ kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'ink', icon: 'cat', tone: 'spark' })
   const memory = (await store.createMemory(created.id, { requestId: randomUUID(), content: 'SECRET MEMORY' }, actor)).value
   expect((await stat(join(dataDir, 'agents'))).mode & 0o777).toBe(0o700)
   expect((await stat(join(dataDir, 'agents/custom.json'))).mode & 0o777).toBe(0o600)
@@ -257,11 +264,36 @@ test('the Harness is fixed once created: another is refused, its own passes, and
   expect((await store.patch(id, same, actor)).value.revision).toBe(2)
 })
 
+test('a saved Agent may switch harnessId only when canSwitchAccount allows a shared-store account', async () => {
+  const { store, audit } = await fixture({
+    canSwitchAccount: (from, to) => from === 'codex' && to === 'codex-shared',
+  })
+  const { id } = (await store.create({ ...definition(), harnessId: 'codex' }, actor)).value
+  const hashBefore = store.definitionHash(id)
+  const calls = audit.append.mock.calls.length
+  await expect(store.patch(id, { requestId: randomUUID(), baseRevision: 1, harnessId: 'codex-separate' }, actor)).rejects.toMatchObject({
+    status: 409,
+    code: 'agent-harness-fixed',
+  })
+  expect(audit.append.mock.calls.length).toBe(calls)
+  const moved = await store.patch(id, { requestId: randomUUID(), baseRevision: 1, harnessId: 'codex-shared' }, actor)
+  expect(moved.value).toMatchObject({ harnessId: 'codex-shared', revision: 2 })
+  expect(store.definitionHash(id)).not.toBe(hashBefore)
+  expect(audit.append.mock.calls.length).toBeGreaterThan(calls)
+})
+
 test('a new Agent takes the face chosen while creating it, and the Host assigns one otherwise', async () => {
   const { store } = await fixture()
   const face = { kind: 'face' as const, bracket: 'angle' as const, eyes: 'oval' as const, hue: 'moss' as const }
   expect((await store.create({ ...definition(), avatar: face }, actor)).value.avatar).toEqual(face)
-  expect((await store.create(definition(), actor)).value.avatar).toEqual({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' })
+  expect((await store.create(definition(), actor)).value.avatar).toEqual({
+    kind: 'matrix',
+    bracket: 'round',
+    eyes: 'dot',
+    hue: 'ink',
+    icon: 'cat',
+    tone: 'spark',
+  })
   expect(() => store.create({ ...definition(), avatar: { ...face, hue: 'red' } } as never, actor)).toThrow()
 })
 
@@ -623,23 +655,31 @@ test('a version 1 file with an unknown glyph, or a version 2 file with an unknow
   }
 })
 
-test('a new agent gets a bracket and hue no other agent has, with dot eyes', async () => {
+test('a new agent gets a dot-matrix icon and hue no other agent has', async () => {
   const { store } = await fixture()
   const made = []
   for (let index = 0; index < 5; index++) made.push((await store.create(definition(), actor)).value.avatar)
-  expect(made.map(avatar => avatar.eyes)).toEqual(['dot', 'dot', 'dot', 'dot', 'dot'])
-  expect(made.map(avatar => avatar.bracket)).toEqual(['round', 'curly', 'square', 'angle', 'round'])
+  expect(made.map(avatar => (avatar.kind === 'matrix' ? avatar.icon : null))).toEqual(['cat', 'shiba', 'fox', 'owl', 'orca'])
   expect(made.map(avatar => avatar.hue)).toEqual(['ink', 'slate', 'pine', 'plum', 'wisteria'])
   // A pair freed by a change is offered again before any later one.
   const first = store.list()[0]!
   await store.patch(first.id, { requestId: randomUUID(), baseRevision: 1, avatar: { ...first.avatar, hue: 'moss' } }, actor)
-  expect((await store.create(definition(), actor)).value.avatar).toEqual({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' })
-  // All 36 pairs taken: it still answers, cycling.
-  const all = AGENT_BRACKETS.flatMap(bracket =>
-    AGENT_HUES.map(hue => ({ avatar: { kind: 'face' as const, bracket, eyes: 'dot' as const, hue } })),
+  expect((await store.create(definition(), actor)).value.avatar).toEqual({
+    kind: 'matrix',
+    bracket: 'round',
+    eyes: 'dot',
+    hue: 'ink',
+    icon: 'cat',
+    tone: 'spark',
+  })
+  // All pairs taken: it still answers, cycling.
+  const all = DEFAULT_MATRIX_ICONS.flatMap(icon =>
+    AGENT_HUES.map(hue => ({
+      avatar: { kind: 'matrix' as const, bracket: 'round' as const, eyes: 'dot' as const, hue, icon, tone: 'spark' as const },
+    })),
   )
-  expect(new Set(all.map(item => `${item.avatar.bracket}:${item.avatar.hue}`)).size).toBe(36)
-  expect(avatarFor(all)).toEqual({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' })
+  expect(new Set(all.map(item => `${item.avatar.icon}:${item.avatar.hue}`)).size).toBe(DEFAULT_MATRIX_ICONS.length * AGENT_HUES.length)
+  expect(avatarFor(all)).toEqual({ kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'ink', icon: 'cat', tone: 'spark' })
 })
 
 test('the avatar changes through the audited patch: strict, answered by its receipt on a retry, audited by hashes only', async () => {
@@ -669,10 +709,27 @@ test('the avatar changes through the audited patch: strict, answered by its rece
     { kind: 'face', bracket: 'round', eyes: 'dot' },
     { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink', blush: true },
     { kind: 'image', bracket: 'round', eyes: 'dot', hue: 'ink' },
+    { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'ink', icon: 'not-a-matrix-icon' },
+    { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'ink', icon: 'cat', tone: 'neon' },
   ])
     expect(() => store.patch(created.id, { requestId: randomUUID(), baseRevision: 2, avatar } as never, actor)).toThrow()
   expect(() => store.patch(created.id, { requestId: randomUUID(), baseRevision: 2, glyph: 'glasses' } as never, actor)).toThrow()
   expect(store.get(created.id).avatar).toEqual(request.avatar)
+
+  const matrixAvatar = {
+    kind: 'matrix' as const,
+    bracket: 'round' as const,
+    eyes: 'dot' as const,
+    hue: 'coral' as const,
+    icon: 'orca' as const,
+    tone: 'spark' as const,
+  }
+  const asMatrix = (await store.patch(created.id, { requestId: randomUUID(), baseRevision: 2, avatar: matrixAvatar }, actor)).value
+  expect(asMatrix).toMatchObject({ revision: 3, avatar: matrixAvatar })
+  const withPic = (await store.setAvatarImage(created.id, { requestId: randomUUID(), baseRevision: 3, image: 'a'.repeat(64) }, actor)).value
+  expect(withPic.avatar).toMatchObject({ kind: 'image', icon: 'orca', tone: 'spark', hue: 'coral' })
+  const restored = (await store.clearAvatarImage(created.id, { requestId: randomUUID(), baseRevision: 4 }, actor)).value
+  expect(restored.avatar).toEqual(matrixAvatar)
 })
 
 test('GitHub: turning it on or adding a repository is audited first; turning it off or removing one is not held up', async () => {
@@ -752,6 +809,75 @@ test('GitHub: turning it on or adding a repository is audited first; turning it 
   expect(restored.get(agent.id)).toMatchObject({ canUseGitHub: true, githubRepos: ['octo-org/example'], revision: on2.value.revision })
 })
 
+test('GitHub events wake an Agent only with GitHub on and a repository listed, and go when either goes', async () => {
+  const wakesChanged = vi.fn()
+  const { store, open: reopen } = await fixture({ wakesChanged })
+  const agent = (await store.create(definition(), actor)).value
+  const request = (baseRevision: number, body: Record<string, unknown>) => ({ requestId: randomUUID(), baseRevision, ...body })
+  // Off by default, and refused while the Agent has no GitHub access or no repository.
+  expect(agent).not.toHaveProperty('wakeOn')
+  await expect(async () => store.patch(agent.id, request(agent.revision, { wakeOn: { ciFailed: true } }), actor)).rejects.toMatchObject({
+    code: 'agent-wake-needs-github',
+  })
+  await expect(async () =>
+    store.patch(agent.id, request(agent.revision, { canUseGitHub: true, wakeOn: { reviewRequested: true } }), actor),
+  ).rejects.toMatchObject({ code: 'agent-wake-needs-github' })
+  await expect(async () =>
+    store.create({ ...definition(), requestId: randomUUID(), name: '事件', wakeOn: { ciFailed: true } }, actor),
+  ).rejects.toMatchObject({ code: 'agent-wake-needs-github' })
+  expect(wakesChanged).not.toHaveBeenCalled()
+
+  const on = await store.patch(
+    agent.id,
+    request(agent.revision, {
+      canUseGitHub: true,
+      githubRepos: ['octo-org/example'],
+      wakeOn: { reviewRequested: true, issueLabel: '  agent ' },
+    }),
+    actor,
+  )
+  expect(on.value.wakeOn).toEqual({ reviewRequested: true, issueLabel: 'agent' })
+  expect(wakesChanged).toHaveBeenCalledTimes(1)
+
+  // A label is one line of at most 50 characters, and never a list.
+  for (const issueLabel of ['', '   ', 'a'.repeat(51), 'bug,agent', 'two\nlines'])
+    await expect(async () => store.patch(agent.id, request(on.value.revision, { wakeOn: { issueLabel } }), actor)).rejects.toMatchObject({
+      code: 'agent-wake-label',
+    })
+  await expect(async () =>
+    store.patch(agent.id, request(on.value.revision, { wakeOn: { reviewRequested: false } }), actor),
+  ).rejects.toMatchObject({ name: 'ZodError' })
+
+  // A change that is about something else leaves the poller alone.
+  const renamed = await store.patch(agent.id, request(on.value.revision, { description: '看 PR' }), actor)
+  expect(renamed.value.wakeOn).toEqual(on.value.wakeOn)
+  expect(wakesChanged).toHaveBeenCalledTimes(1)
+
+  // Kept across a restart.
+  await store.close()
+  const restored = await reopen()
+  stores.push(restored)
+  expect(restored.get(agent.id).wakeOn).toEqual({ reviewRequested: true, issueLabel: 'agent' })
+
+  // An empty setting and null both switch every event off.
+  const none = await restored.patch(agent.id, request(renamed.value.revision, { wakeOn: {} }), actor)
+  expect(none.value).not.toHaveProperty('wakeOn')
+  const again = await restored.patch(agent.id, request(none.value.revision, { wakeOn: { ciFailed: true } }), actor)
+  expect(again.value.wakeOn).toEqual({ ciFailed: true })
+
+  // Removing the last repository, or switching GitHub off, takes the events with it: they do not come back by themselves.
+  const bare = await restored.patch(agent.id, request(again.value.revision, { githubRepos: [] }), actor)
+  expect(bare.value).not.toHaveProperty('wakeOn')
+  const back = await restored.patch(agent.id, request(bare.value.revision, { githubRepos: ['octo-org/example'] }), actor)
+  expect(back.value).not.toHaveProperty('wakeOn')
+  const armed = await restored.patch(agent.id, request(back.value.revision, { wakeOn: { ciFailed: true } }), actor)
+  const off = await restored.patch(agent.id, request(armed.value.revision, { canUseGitHub: false }), actor)
+  expect(off.value).not.toHaveProperty('wakeOn')
+  expect(off.value.githubRepos).toEqual(['octo-org/example'])
+  // Not carried in an exported file.
+  expect(JSON.stringify(restored.exportFile(agent.id, []).file)).not.toContain('wakeOn')
+})
+
 test('the GitHub guidance joins an Agent’s private instructions and first brief only when it is on', () => {
   const base = { instructions: '', memories: [] }
   expect(privateInstructions(base)).not.toContain('github_read')
@@ -824,6 +950,45 @@ test('supports explicit capability grants at creation time with consultation con
   expect(store.list()).toHaveLength(beforeCount)
 })
 
+test('dispatch defaults survive restarts and unrelated edits without granting dispatch or affecting schedules or exports', async () => {
+  const { store, open: reopen, audit } = await fixture()
+  const profile = {
+    harnessId: 'standard',
+    modelId: JSON.stringify(['service', 'private-model']),
+    effort: 'high',
+    permission: 'ask',
+  } as const
+  const dispatchPreferences = { mode: 'always', profile, worktree: false, returnScope: 'none' } as const
+  const created = (await store.create({ ...definition(), dispatchPreferences }, actor)).value
+  expect(created.canDispatchCode).toBeUndefined()
+  expect(created.dispatchPreferences).toEqual(dispatchPreferences)
+  const before = store.definitionHash(created.id)
+  const changed = { ...dispatchPreferences, mode: 'defaults' as const }
+  const input = { requestId: randomUUID(), baseRevision: created.revision, dispatchPreferences: changed }
+  const saved = await store.patch(created.id, input, actor)
+  expect(await store.patch(created.id, input, actor)).toEqual(saved)
+  expect(store.definitionHash(created.id)).toBe(before)
+  expect(store.exportFile(created.id, []).file.agent).not.toHaveProperty('dispatchPreferences')
+  expect(JSON.stringify(audit.append.mock.calls)).not.toContain('private-model')
+  await store.close()
+  const again = await reopen()
+  stores.push(again)
+  const renamed = await again.patch(created.id, { requestId: randomUUID(), baseRevision: saved.value.revision, name: '审阅' }, actor)
+  expect(renamed.value.dispatchPreferences).toEqual(changed)
+  const clear = { requestId: randomUUID(), baseRevision: renamed.value.revision, dispatchPreferences: null }
+  expect((await again.patch(created.id, clear, actor)).value.dispatchPreferences).toBeUndefined()
+})
+
+test('dispatch profiles accept opaque model IDs but reject invalid modes, wider permissions and arbitrary start config', () => {
+  const profile = { harnessId: 'standard', modelId: JSON.stringify(['p', 'm'.repeat(600)]), effort: 'high' }
+  const valid = { mode: 'smart', profile }
+  expect(dispatchPreferencesSchema.parse(valid)).toEqual(valid)
+  expect(dispatchPreferencesSchema.safeParse({ ...valid, mode: 'unknown' }).success).toBe(false)
+  for (const extra of [{ permission: 'never' }, { config: [] }, { modelId: 'm'.repeat(1025) }, { effort: 'e'.repeat(257) }]) {
+    expect(dispatchPreferencesSchema.safeParse({ ...valid, profile: { ...profile, ...extra } }).success).toBe(false)
+  }
+})
+
 test('personal skill edits persist per owner, participate in the run definition, and keep their text out of audit', async () => {
   const { store, open: reopen, audit } = await fixture()
   const skill = { id: randomUUID(), name: '周报方法', description: '整理周报时', content: '先写定案，再写待确认的问题。' }
@@ -843,4 +1008,32 @@ test('personal skill edits persist per owner, participate in the run definition,
   expect(saved.get(first.id).ownSkills).toEqual([skill])
   await saved.patch(first.id, { requestId: randomUUID(), baseRevision: saved.get(first.id).revision, ownSkills: [] }, actor)
   expect(saved.definitionHash(first.id)).toBe(before)
+})
+
+test('pinning and unpinning an Agent persists pinnedAt across reloads without mutating its run definition', async () => {
+  const { store, open: reopen } = await fixture()
+  const created = (await store.create(definition(), actor)).value
+  const before = store.definitionHash(created.id)
+  expect(created.pinnedAt).toBeUndefined()
+
+  const pinned = await store.patch(created.id, { requestId: randomUUID(), baseRevision: created.revision, pinned: true }, actor)
+  expect(pinned.value.pinnedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u)
+  expect(store.definitionHash(created.id)).toBe(before)
+
+  // Re-pinning an already pinned Agent preserves the original pinnedAt ordering stamp.
+  const firstStamp = pinned.value.pinnedAt
+  const repinned = await store.patch(created.id, { requestId: randomUUID(), baseRevision: pinned.value.revision, pinned: true }, actor)
+  expect(repinned.value.pinnedAt).toBe(firstStamp)
+
+  await store.close()
+  const reloaded = await reopen()
+  stores.push(reloaded)
+  expect(reloaded.get(created.id).pinnedAt).toBe(firstStamp)
+
+  const unpinned = await reloaded.patch(
+    created.id,
+    { requestId: randomUUID(), baseRevision: reloaded.get(created.id).revision, pinned: false },
+    actor,
+  )
+  expect(unpinned.value.pinnedAt).toBeUndefined()
 })

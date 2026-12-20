@@ -57,16 +57,17 @@ async function openConversation(page: Page) {
   const place = page.getByRole('radio', { name: '我的 Agent', exact: true }).first()
   await place.click()
   await expect.poll(() => place.getAttribute('aria-checked')).toBe('true')
-  // The list stands where the sidebar stands: on 我的 Agent's page, or beside one of its sessions.
-  const where = (await page.locator('.agents-page').count()) > 0 ? page.locator('.agents-page') : page.locator('#session-navigation')
-  await where
-    .getByRole('navigation', { name: '我的 Agent', exact: true })
+  // The list stands in 我的 Agent's drawer on tablets, or in the persistent sidebar on desktop.
+  const pageNav = page.locator('.agents-page').getByRole('navigation', { name: '我的 Agent', exact: true })
+  const nav =
+    (await pageNav.count()) > 0 ? pageNav : page.locator('#session-navigation').getByRole('navigation', { name: '我的 Agent', exact: true })
+  await nav
     .getByRole('region', { name: 'Agent', exact: true })
     .getByRole('button', { name: /^资料助手/u })
     .click()
 }
 
-/** 定时 is in the profile: its face opens it, and 编辑 (or 新建定时) opens the schedules' own editing. */
+/** The profile has a direct schedule action even before the first schedule exists. */
 async function openSchedules(page: Page) {
   await openConversation(page)
   // A profile left open since stays open on the same Agent: it starts again from its top.
@@ -75,7 +76,7 @@ async function openSchedules(page: Page) {
   await open.waitFor({ state: 'detached' })
   await page.getByRole('button', { name: '资料助手 的资料', exact: true }).first().click()
   const profile = page.getByRole('region', { name: '资料助手 的资料', exact: true }).last()
-  await profile.getByRole('group', { name: '即将进行' }).getByRole('button').first().click()
+  await profile.getByRole('button', { name: /^(?:新建定时|定时 \(\d+\))$/u }).click()
   return profile
 }
 
@@ -227,7 +228,14 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
     await agentBrowser(narrow, host, owner, '定时 390')
     await openSchedules(narrow)
     await narrow.getByRole('listitem', { name: '汇率周报' }).getByText('错过 1 次').waitFor()
-    await narrow.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => undefined))))
+    await narrow.evaluate(() =>
+      Promise.all(
+        document
+          .getAnimations()
+          .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+          .map(animation => animation.finished.catch(() => undefined)),
+      ),
+    )
     await noHorizontalOverflow(narrow)
     await narrow.screenshot({ path: `${OUT}/schedules-390-dark.png`, fullPage: true })
     await narrow.getByRole('button', { name: '新建定时', exact: true }).click()
@@ -255,7 +263,14 @@ it('creates, runs, pauses and resumes a schedule, shows a missed time, and deliv
       if (width >= 768 && width < 1024) await view.getByRole('button', { name: '打开会话列表', exact: true }).click()
       await openSchedules(view)
       await view.getByRole('listitem', { name: '汇率周报' }).getByText('错过 1 次').waitFor()
-      await view.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => undefined))))
+      await view.evaluate(() =>
+        Promise.all(
+          document
+            .getAnimations()
+            .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+            .map(animation => animation.finished.catch(() => undefined)),
+        ),
+      )
       await noHorizontalOverflow(view)
       await view.screenshot({ path: `${OUT}/schedules-${width}-${scheme}.png`, fullPage: true })
       if (width < 768) await view.locator('.agent-profile-sheet .ui-sheet-close').click()

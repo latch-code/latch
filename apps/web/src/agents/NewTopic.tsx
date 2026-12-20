@@ -197,6 +197,7 @@ export function NewTopic({
   draftState,
   lead,
   showing,
+  pendingInTranscript = false,
 }: {
   /** Whether this input's place is still what is shown when the Host answers a start; an Agent's own new topic by default. */
   showing?: (route: ShellState['route']) => boolean
@@ -205,6 +206,8 @@ export function NewTopic({
   draftState?: [string, Dispatch<SetStateAction<string>>]
   /** What stands over the input: the 总览's chip of who is addressed. */
   lead?: ReactNode
+  /** True when the enclosing AgentChat renders the sent message bubble in its body while starting. */
+  pendingInTranscript?: boolean
   owner: string
   /** Absent while the Host withholds it, or once it is gone. */
   agent: CustomAgentSummary | undefined
@@ -343,6 +346,7 @@ export function NewTopic({
         ...(ids.length ? { attachmentIds: ids } : {}),
       },
       accepted,
+      { choice: modelChoice ?? choice, catalog },
     )
     opened(sessionId)
     return sessionId !== undefined
@@ -425,7 +429,14 @@ export function NewTopic({
       : draftPermView
         ? { view: draftPermView, onChoose: () => {} }
         : undefined
-  const showDraftControls = Boolean(agent && !agent.workComputer && harness && chat?.state === 'empty' && modelChoice)
+  // Keep permission and model chips steady while the first message is starting/sending so the input bar never jumps.
+  const showDraftControls = Boolean(
+    agent
+    && !agent.workComputer
+    && harness
+    && modelChoice
+    && (chat?.state === 'empty' || chat?.state === 'starting' || sending || pending !== null),
+  )
   const computer = access.local ? undefined : computerName(snapshot.hostName)
   const chooseProject = (workspaceId: string) => {
     setChoice(previous => ({ ...previous, workspaceId }))
@@ -440,7 +451,7 @@ export function NewTopic({
     onCarry: () => setCarrying(true),
     onProject: chooseProject,
   })
-  const ready = chat?.state === 'ready' && pending === null ? chat : undefined
+  const ready = chat?.state === 'ready' && pending === null && !sending ? chat : undefined
   const continueChat = ready ? (
     <div className="agent-continue">
       <Button
@@ -469,11 +480,13 @@ export function NewTopic({
           draft={draft}
           onDraft={setDraft}
           pending={pending}
+          pendingInTranscript={pendingInTranscript}
+          outgoingInTranscript={pendingInTranscript}
           sending={sending}
           error={refused ? COPY.refused(refused.message) : defaultsError}
           {...(reason ? { pendingReason: reason } : {})}
           onRetry={() => {
-            void delegation.retry(owner, accepted).then(opened)
+            void delegation.retry(owner, accepted, { choice: modelChoice ?? choice, catalog }).then(opened)
           }}
           {...(pending !== null
             ? {

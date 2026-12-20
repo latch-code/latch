@@ -8,6 +8,8 @@ import type { SessionSelectionIntent } from './useSessionController.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { topicOwner } from '../agents/chat.ts'
 import { canStartTeam } from '../teams/model.ts'
+import { defaultReviewerFor, hasActiveSessionReview } from '../conversation/sessionReviewModel.ts'
+import { triggerSessionReviewCommand } from '../conversation/useSessionReviews.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -21,6 +23,8 @@ const COPY = defineCopy(
     cannotFork: '这个会话尚不能分叉',
     noReasoning: '这个模型没有思考档位',
     changesDenied: '这台设备看不到项目改动',
+    reviewRunning: '当前已有正在进行的审查',
+    cannotReview: '当前还没有可审查的轮次',
   },
   {
     check: 'Check the unconfirmed submission first',
@@ -32,6 +36,8 @@ const COPY = defineCopy(
     cannotFork: 'This session can’t be forked yet',
     noReasoning: 'This model has no reasoning levels',
     changesDenied: 'This device can’t view project changes',
+    reviewRunning: 'A review is already in progress',
+    cannotReview: 'Nothing to review in this session yet',
   },
 )
 
@@ -120,6 +126,9 @@ export function composerActions(
         document.querySelector<HTMLButtonElement>('.codex-team-entry')?.click()
       })
     },
+    review: argument => {
+      triggerSessionReviewCommand(selectedId, argument)
+    },
   }
   const reason: Partial<Record<LatchActionName, string | undefined>> = {
     clear: blocked ?? (shell.active ? COPY.afterTurn : !shell.clearable ? COPY.unsupported : undefined),
@@ -139,10 +148,22 @@ export function composerActions(
         : selectedId !== null && (!summary || !canStartTeam(summary, shell.snapshot.teams))
           ? COPY.locked
           : undefined),
+    review:
+      blocked
+      ?? (catalog?.features?.sessionReviews !== true
+        ? COPY.unsupported
+        : shell.active
+          ? COPY.afterTurn
+          : hasActiveSessionReview(shell.snapshot.sessionReviews, selectedId)
+            ? COPY.reviewRunning
+            : !current?.messages.some(msg => msg.role === 'user')
+                || !defaultReviewerFor(shell.snapshot, catalog, summary ?? current?.summary)
+              ? COPY.cannotReview
+              : undefined),
   }
   return LATCH_ACTIONS.flatMap(action => {
     if (action.name === 'new' && topicOwner(summary)) return []
-    if (['clear', 'btw', 'fork'].includes(action.name) && !session) return []
+    if (['clear', 'btw', 'fork', 'review'].includes(action.name) && !session) return []
     if (action.name === 'changes' && (!session || !projectFor(catalog, summary))) return []
     return [
       {

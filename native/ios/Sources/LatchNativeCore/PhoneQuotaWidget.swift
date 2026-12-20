@@ -21,9 +21,9 @@ public struct PhoneQuotaWidgetHarness: Equatable, Sendable, Identifiable {
 /**
  * The widgets' copy of the limits. The App writes it to its App Group as each live Host snapshot is adopted, and the widget
  * extension draws it with the 额度 tab's rules (`PhoneUsage.quotaPage`). It is the catalog cut down to an allow-list: a
- * Harness's id, label and mark; its account-wide state and when the Host read it; and each window's kind, length, figure,
- * state and reset. Plan, account, balance, pace, computer, session, project and any other text of the Host's never enter
- * it. Times are moved onto this device's clock, since the extension has no Host to correct them by.
+ * Harness's id, sanitized display label and mark; its account-wide state and when the Host read it; and each window's kind,
+ * length, figure, state and reset. Plan, account email, balance, pace, computer, session, project and any other text of the
+ * Host's never enter it. Times are moved onto this device's clock, since the extension has no Host to correct them by.
  */
 public enum PhoneQuotaWidget {
     public static let kind = "codes.latch.quota"
@@ -32,16 +32,27 @@ public enum PhoneQuotaWidget {
     /** The Host reads limits only as sessions open, turns end or someone looks; figures older than this are drawn as out of date. */
     public static let staleAfter: TimeInterval = 15 * 60
     static let maximumHarnesses = 12, maximumWindows = 8, maximumBytes = 32_768
+    private static let maximumLabelScalars = 48
+    /** Legacy hashed ID previously written for secondary accounts; kept to match existing widget configurations. */
     public static func anonymousId(_ id: String) -> String {
         "widget-" + LinkBytes.hex(LinkBytes.hash(Data(id.utf8)).prefix(16))
     }
-    /** WidgetKit can show these on the Lock Screen; even a user-defined Harness ID or display name may identify an account. */
+    private static func widgetLabel(_ value: NativeJSON) -> String? {
+        guard let raw = value.string else { return nil }
+        let cleaned = String(raw.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0)
+                && !CharacterSet.newlines.contains($0)
+                && $0.properties.generalCategory != .format
+        }).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        return String(cleaned.unicodeScalars.prefix(maximumLabelScalars))
+    }
     private static func widgetIdentity(_ harness: NativeJSON, id: String) -> (id: String, label: String, mark: NativeJSON) {
         let preset = harness["presetId"].string ?? (harness["capabilities"]["display"]["mark"].string == id ? id : "")
-        let name = PhoneStart.presetName(preset), mark = name == nil ? NativeJSON.null : .string(preset)
-        if !harness["account"].bool, id == preset, let name { return (id, name, mark) }
-        let local = anonymousId(id)
-        return (local, (name ?? "Harness") + " · " + local.suffix(4).uppercased(), mark)
+        let displayMark = word(harness["capabilities"]["display"]["mark"], "[a-z0-9-]{1,32}")
+        let mark = displayMark != .null ? displayMark : word(.string(preset), "[a-z0-9-]{1,32}")
+        let label = widgetLabel(harness["capabilities"]["display"]["label"]) ?? PhoneStart.presetName(preset) ?? id
+        return (id, label, mark)
     }
 
     private static func word(_ value: NativeJSON, _ pattern: String) -> NativeJSON {
@@ -133,14 +144,37 @@ public enum PhoneQuotaWidget {
 
     /** What a widget draws redacted while it loads, so these words never show. */
     public static let placeholder: PhoneQuotaWidgetHarness = {
-        let window = PhoneQuotaWindow(id: "placeholder", group: nil, name: "每 5 小时", state: .ok, percent: 40, status: nil, reset: "2 小时后重置", pace: nil)
+        let window = PhoneQuotaWindow(id: "placeholder", group: nil, name: "每 5 小时", shortName: "5h", state: .ok, percent: 40, status: nil,
+            reset: "2 小时后重置", briefReset: "2时", shortReset: "2时", pace: nil)
         return PhoneQuotaWidgetHarness(id: "placeholder", name: "Harness", mark: nil, state: .ok, windows: [window], accountLimited: false,
             leading: window, stale: false, observed: nil)
     }()
 
+    /** Single consolidated freshness caption for the widget header when any displayed Harness is stale. */
+    public static func staleCaption(_ harnesses: [PhoneQuotaWidgetHarness]) -> String? {
+        harnesses.first { $0.stale && $0.observed != nil }?.observed
+    }
+
+    /** Tightest Harnesses first for the Large widget's priority rows: worst state, then fullest, keeping prior order on ties. */
+    public static func urgentOrder(_ harnesses: [PhoneQuotaWidgetHarness]) -> [PhoneQuotaWidgetHarness] {
+        harnesses.enumerated().sorted { a, b in
+            let leftState = a.element.accountLimited ? 3 : (a.element.state?.rawValue ?? -1)
+            let rightState = b.element.accountLimited ? 3 : (b.element.state?.rawValue ?? -1)
+            if leftState != rightState { return leftState > rightState }
+            let leftPct = a.element.leading?.percent ?? -1
+            let rightPct = b.element.leading?.percent ?? -1
+            if leftPct != rightPct { return leftPct > rightPct }
+            return a.offset < b.offset
+        }.map(\.element)
+    }
+
     /** The person's choice first, then the rest in order; the first is shown when nothing or something since gone was chosen. */
     public static func ordered(_ harnesses: [PhoneQuotaWidgetHarness], chosen: String?) -> [PhoneQuotaWidgetHarness] {
-        guard let chosen, let index = harnesses.firstIndex(where: { $0.id == chosen }) ?? harnesses.firstIndex(where: { $0.id == anonymousId(chosen) }) else { return harnesses }
+        guard let chosen,
+              let index = harnesses.firstIndex(where: { $0.id == chosen })
+                ?? harnesses.firstIndex(where: { anonymousId($0.id) == chosen })
+                ?? harnesses.firstIndex(where: { $0.id == anonymousId(chosen) })
+        else { return harnesses }
         var result = harnesses
         result.insert(result.remove(at: index), at: 0)
         return result

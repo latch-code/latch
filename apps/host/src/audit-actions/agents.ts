@@ -54,6 +54,11 @@ export const AGENT_ACTIONS = {
     version: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     executionId: hex64,
   }),
+  'agent.batch.control': z.strictObject({
+    customAgentId: opaqueId,
+    batchId: opaqueId,
+    operation: z.enum(['pause', 'resume', 'stop', 'revoke']),
+  }),
   'agent.mentioned': z.strictObject({
     /** Absent on a person's delivery from a device, sent from no Agent's chat. */
     sourceAgentId: opaqueId.optional(),
@@ -61,6 +66,33 @@ export const AGENT_ACTIONS = {
     initiator: z.enum(['agent', 'person']),
     consultationMode: z.enum(['text-only', 'own-permissions']).optional(),
     textHash: hex64,
+  }),
+  'agent.room.changed': z.strictObject({
+    roomId: opaqueId,
+    operation: z.enum(['create', 'update', 'delete', 'archive', 'member-add', 'member-remove']),
+    memberCount: count,
+  }),
+  'agent.room.posted': z.strictObject({
+    roomId: opaqueId,
+    messageId: opaqueId,
+    authorKind: z.enum(['person', 'agent']),
+    targetAgentId: opaqueId.optional(),
+    hostId: opaqueId.optional(),
+    remoteAgentId: opaqueId.optional(),
+    relayDepth: count,
+    textHash: hex64,
+  }),
+  'agent.room.handoff': z.strictObject({
+    roomId: opaqueId,
+    agentId: opaqueId,
+    fromHarnessId: opaqueId,
+    toHarnessId: opaqueId,
+    sessionId: opaqueId.optional(),
+  }),
+  'agent.room.control': z.strictObject({
+    roomId: opaqueId,
+    operation: z.enum(['pause', 'resume', 'stop', 'continue-limit', 'steer', 'retry']),
+    sessionId: opaqueId.optional(),
   }),
   'agent.side-question.asked': z.strictObject({ requestHash: hex64 }),
   /**
@@ -82,12 +114,16 @@ export const AGENT_ACTIONS = {
     customAgentId: opaqueId.optional(),
     /** A memory saved from a proposal, put back by 撤销, or confirmed as the person's own (设为我说的). */
     via: z.enum(['proposal', 'undo', 'own']).optional(),
+    /** 「谁能找它」 after a change that touched it: everyone a plugin lets through, or the list and how many are on it. */
+    reach: z.enum(['open', 'listed']).optional(),
+    reachPeople: count.optional(),
   }),
   /** An Agent written to a file for the person, and one created from such a file: IDs and counts only. */
   'agent.exported': z.strictObject({ customAgentId: opaqueId, memories: count, schedules: count }),
   /**
    * `github_read`, before `gh` runs: which repository (`repoHash`, of its lower-case `host/owner/name`), which number,
-   * and whether it needed nobody's answer (`watched`, `named`) or was approved. Never what it read.
+   * and whether it needed nobody's answer (`watched`, `named`, or `woken`: the very item the session was woken for) or
+   * was approved. Never what it read.
    */
   'github.read': z.strictObject({
     customAgentId: opaqueId,
@@ -95,7 +131,21 @@ export const AGENT_ACTIONS = {
     repoHash: hex64,
     number: count,
     kind: z.enum(['issue', 'pull', 'either']),
-    grant: z.enum(['watched', 'named', 'approved']),
+    grant: z.enum(['watched', 'named', 'woken', 'approved']),
+  }),
+  /**
+   * A GitHub event about to start a turn nobody pressed for (`wakeOn`), written before the turn: which Agent, what kind
+   * of event, the repository (`repoHash`, as `github.read`) and the pull request or issue number (none for CI).
+   * `continued`: the turn goes to the topic session an earlier event of the same thing opened. Never a title.
+   */
+  'agent.wake.started': z.strictObject({
+    customAgentId: opaqueId,
+    kind: z.enum(['review', 'ci', 'issue']),
+    repoHash: hex64,
+    number: count.optional(),
+    continued: z.boolean(),
+    requestHash: hex64,
+    promptHash: hex64,
   }),
   'agent.imported': z.strictObject({ customAgentId: opaqueId, memories: count, schedules: count, fileHash: hex64 }),
   /** A memory proposal kept pending for the person; never its text. */

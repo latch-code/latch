@@ -47,6 +47,7 @@ import {
   useMediaQuery,
   useTypeahead,
 } from './internal.ts'
+import { onPointerMoved } from './pointer.ts'
 import { Tooltip } from './tooltip.tsx'
 
 // ---- The layer ----------------------------------------------------------------------------------------------------
@@ -57,8 +58,8 @@ export type LayerSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
 export interface LayerPlacement {
   /** Settings rows and the inspector line the layer's right edge up with the trigger; the composer its left edge. */
   align?: 'start' | 'end'
-  /** `auto` opens toward the side with more room, for a picker that can sit anywhere on the page. */
-  side?: 'bottom' | 'top' | 'auto'
+  /** `auto` opens toward the side with more room; `right` opens beside a sidebar row without covering it. */
+  side?: 'bottom' | 'top' | 'right' | 'auto'
   /** Scrolls within past this height. */
   maxHeight?: number
   /**
@@ -369,6 +370,101 @@ function itemsOf(container: HTMLElement): HTMLButtonElement[] {
   return Array.from(container.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]'))
 }
 
+/** At least three rows must fit before pinning header and footer; below that the whole popover scrolls instead. */
+const MIN_MENU_LIST_HEIGHT = 96
+/** Padding kept clear of the scroll edge fades when revealing the checked or focused item. */
+const MENU_SCROLL_EDGE_PAD = 20
+
+function setFlag(element: HTMLElement, name: string, on: boolean): void {
+  if (element.hasAttribute(name) !== on) element.toggleAttribute(name, on)
+}
+
+/** Updates only the scroll edge flags while the list scrolls, avoiding layout reads outside the scroller itself. */
+function syncScrollEdges(panel: HTMLElement, list: HTMLElement): void {
+  const maxScroll = list.scrollHeight - list.clientHeight
+  const overflow = maxScroll > 1
+  setFlag(panel, 'data-scrollable', overflow)
+  setFlag(panel, 'data-scroll-top', overflow && list.scrollTop > 1)
+  setFlag(panel, 'data-scroll-bottom', overflow && maxScroll - list.scrollTop > 1)
+}
+
+/**
+ * Splits a constrained floating menu so only its item list scrolls while its header and footer stay pinned.
+ * When everything fits, no scroll flags are set and the menu keeps its natural spacing; on extremely short
+ * viewports where pinning header/footer would squeeze the list below three rows, `data-tight` lets the popover scroll.
+ */
+function syncMenuScroll(panel: HTMLElement | null): void {
+  if (!panel) return
+  const list = panel.querySelector<HTMLElement>(':scope > .ui-menu-list')
+  const content = list?.querySelector<HTMLElement>(':scope > .ui-menu-content')
+  const layer = panel.closest<HTMLElement>('.ui-popover:popover-open')
+  if (!list || !content || !layer || layer.querySelector(':scope > .ui-menu') !== panel) {
+    setFlag(panel, 'data-tight', false)
+    setFlag(panel, 'data-scrollable', false)
+    setFlag(panel, 'data-scroll-top', false)
+    setFlag(panel, 'data-scroll-bottom', false)
+    return
+  }
+  const search = layer.querySelector<HTMLElement>(':scope > .ui-menu-search')
+  const header = panel.querySelector<HTMLElement>(':scope > .ui-menu-header')
+  const back = panel.querySelector<HTMLElement>(':scope > .ui-menu-item')
+  const footer = panel.querySelector<HTMLElement>(':scope > .ui-menu-footer')
+  // Outer popover padding (12px) plus optional footer and drilled-back gaps (8px each).
+  const gaps = (footer ? 8 : 0) + (back ? 8 : 0)
+  const chrome =
+    (search?.offsetHeight ?? 0) + (header?.offsetHeight ?? 0) + (back?.offsetHeight ?? 0) + (footer?.offsetHeight ?? 0) + 12 + gaps
+  const contentHeight = content.scrollHeight
+  const listRoom = layer.clientHeight - chrome
+  const overflowsLayer = contentHeight > listRoom + 1
+  const tight = overflowsLayer && listRoom < Math.min(contentHeight, MIN_MENU_LIST_HEIGHT)
+  setFlag(panel, 'data-tight', tight)
+  if (tight) {
+    setFlag(panel, 'data-scrollable', false)
+    setFlag(panel, 'data-scroll-top', false)
+    setFlag(panel, 'data-scroll-bottom', false)
+    return
+  }
+  syncScrollEdges(panel, list)
+}
+
+/** Scrolls only the menu's own list so `target` sits clear of the top and bottom fade zones without scrolling the page. */
+function revealInList(panel: HTMLElement | null, target: HTMLElement | null, mode: 'nearest' | 'center'): void {
+  if (!panel || !target) return
+  const list = panel.querySelector<HTMLElement>(':scope > .ui-menu-list')
+  if (!list || !list.contains(target)) return
+  const maxScroll = list.scrollHeight - list.clientHeight
+  if (maxScroll <= 1) return
+  const listBox = list.getBoundingClientRect()
+  const itemBox = target.getBoundingClientRect()
+  const topPad = list.scrollTop > 1 ? MENU_SCROLL_EDGE_PAD : 0
+  const bottomPad = maxScroll - list.scrollTop > 1 ? MENU_SCROLL_EDGE_PAD : 0
+  if (itemBox.top >= listBox.top + topPad && itemBox.bottom <= listBox.bottom - bottomPad) return
+  const offsetTop = itemBox.top - listBox.top + list.scrollTop
+  const next =
+    mode === 'center'
+      ? offsetTop - (list.clientHeight - itemBox.height) / 2
+      : itemBox.top < listBox.top + topPad
+        ? offsetTop - MENU_SCROLL_EDGE_PAD
+        : offsetTop + itemBox.height - list.clientHeight + MENU_SCROLL_EDGE_PAD
+  list.scrollTop = Math.max(0, Math.min(maxScroll, Math.round(next)))
+  syncScrollEdges(panel, list)
+}
+
+function syncAndRevealMenu(panel: HTMLElement | null): void {
+  if (!panel) return
+  syncMenuScroll(panel)
+  const checked = itemsOf(panel).find(item => item.getAttribute('aria-checked') === 'true')
+  if (checked) revealInList(panel, checked, 'center')
+}
+
+function focusMenuItem(panel: HTMLElement | null, target: HTMLElement | undefined): void {
+  if (!target) return
+  const list = panel?.querySelector<HTMLElement>(':scope > .ui-menu-list')
+  const ownScroll = list !== null && list !== undefined && list.contains(target) && list.scrollHeight - list.clientHeight > 1
+  target.focus({ preventScroll: ownScroll })
+  if (ownScroll) revealInList(panel, target, 'nearest')
+}
+
 /**
  * The list of a menu, inside the layer that draws its surface (glass, 8px corners and 4px inside, at least 220 wide;
  * the width a caller gives is the layer's outer width). Rows are 28 (44 with a description), radius 6; the
@@ -393,6 +489,8 @@ export function MenuPanel({
 }: PanelProps) {
   const id = useId()
   const panel = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const flyout = useRef<HTMLDivElement>(null)
   const flyoutPanel = useRef<HTMLDivElement>(null)
   const typeahead = useTypeahead()
@@ -439,6 +537,40 @@ export function MenuPanel({
   useLayoutEffect(() => {
     if (beside && open && choiceId && view.focus) focusInto(flyoutPanel.current)
   }, [beside, open, choiceId, view.focus])
+  useLayoutEffect(() => {
+    const element = panel.current
+    const list = listRef.current
+    const content = contentRef.current
+    if (!open || !element || !list || !content) return undefined
+    const sync = () => {
+      syncMenuScroll(element)
+    }
+    sync()
+    const onScroll = () => {
+      list.dataset.scrolling = ''
+      syncScrollEdges(element, list)
+    }
+    const stopPointer = onPointerMoved(() => {
+      delete list.dataset.scrolling
+    })
+    list.addEventListener('scroll', onScroll, { passive: true })
+    const layer = element.closest<HTMLElement>('.ui-popover')
+    const observer =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver(() => {
+            sync()
+          })
+        : undefined
+    observer?.observe(list)
+    observer?.observe(content)
+    if (layer) observer?.observe(layer)
+    return () => {
+      list.removeEventListener('scroll', onScroll)
+      stopPointer()
+      delete list.dataset.scrolling
+      observer?.disconnect()
+    }
+  }, [open, beside, choiceId])
   const rest = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(
     () => () => {
@@ -542,7 +674,7 @@ export function MenuPanel({
           ))
     if (next === undefined) return
     event.preventDefault()
-    items[next]?.focus()
+    focusMenuItem(panel.current, items[next])
     if (beside && choice && items[next]?.dataset.choice !== choice.id) setView({ open })
   }
 
@@ -567,31 +699,35 @@ export function MenuPanel({
           )}
         </div>
       )}
-      {ordered.map((section, index) => (
-        <div
-          key={section.id}
-          className="ui-menu-section"
-          role="group"
-          aria-label={section.label}
-          {...(section.hint ? { 'aria-description': section.hint } : {})}>
-          {index > 0 && section.items[0]?.danger && <div className="ui-menu-separator" role="separator" />}
-          {section.label && (
-            <div className="ui-menu-section-label" aria-hidden="true" {...(section.hint ? { title: section.hint } : {})}>
-              {section.media}
-              {section.label}
+      <div ref={listRef} className="ui-menu-list" data-layer-scroll="">
+        <div ref={contentRef} className="ui-menu-content">
+          {ordered.map((section, index) => (
+            <div
+              key={section.id}
+              className="ui-menu-section"
+              role="group"
+              aria-label={section.label}
+              {...(section.hint ? { 'aria-description': section.hint } : {})}>
+              {index > 0 && section.items[0]?.danger && <div className="ui-menu-separator" role="separator" />}
+              {section.label && (
+                <div className="ui-menu-section-label" aria-hidden="true" {...(section.hint ? { title: section.hint } : {})}>
+                  {section.media}
+                  {section.label}
+                </div>
+              )}
+              {section.items.map(item => (
+                <MenuRow
+                  key={item.id}
+                  item={item}
+                  selection={asRadios}
+                  expanded={beside && 'choices' in item ? choice?.id === item.id : undefined}
+                  onChoose={choose}
+                />
+              ))}
             </div>
-          )}
-          {section.items.map(item => (
-            <MenuRow
-              key={item.id}
-              item={item}
-              selection={asRadios}
-              expanded={beside && 'choices' in item ? choice?.id === item.id : undefined}
-              onChoose={choose}
-            />
           ))}
         </div>
-      ))}
+      </div>
       {footer && !drilled && (
         <div className="ui-menu-footer">
           <InMenu.Provider value>{footer}</InMenu.Provider>
@@ -834,7 +970,10 @@ function focusInto(panel: HTMLElement | null, scrollIntoView = false) {
   if (!panel) return
   const items = itemsOf(panel)
   const search = panel.querySelector<HTMLInputElement>('.ui-menu-search input')
-  ;(search ?? items.find(item => item.getAttribute('aria-checked') === 'true') ?? items[0])?.focus({ preventScroll: !scrollIntoView })
+  const target = search ?? items.find(item => item.getAttribute('aria-checked') === 'true') ?? items[0]
+  if (!target) return
+  target.focus({ preventScroll: !scrollIntoView })
+  if (!scrollIntoView) revealInList(panel, target, 'center')
 }
 
 /**
@@ -879,6 +1018,10 @@ export function Menu({
   const phone = useMediaQuery(previewOnHover ? TOUCH_PHONE_QUERY : PHONE_QUERY)
   const panel = useRef<HTMLDivElement>(null)
   const { trigger: triggerRef, layer, open, setOpen, close, openFrom } = useLayer(placement)
+  useLayoutEffect(() => {
+    if (!open || phone) return
+    syncAndRevealMenu(panel.current)
+  }, [open, phone])
   const { present } = usePresence(typeof sections !== 'function' || open, phone ? MOTION.sheetExit : MOTION.enterExit)
   const resolvedSections = typeof sections === 'function' ? (present ? sections() : undefined) : sections
   const preview = useRef(false)
@@ -1118,6 +1261,8 @@ export interface ValuePickerProps<T extends string> extends LayerPlacement {
   hint?: ReactNode
   /** Preferred side for the trigger's tooltip (`top` by default; `bottom` under an input box). */
   tipSide?: 'top' | 'bottom'
+  /** Mount the menu only while the layer is open (and through its exit fade), saving hidden DOM for long lists. */
+  lazy?: boolean
   /** row: the phone row of a settings sheet (label, value, arrow) that opens a single-choice sheet. */
   variant?: 'inline' | 'row'
   className?: string
@@ -1173,6 +1318,7 @@ export function ValuePicker<T extends string>({
   disabledReason,
   hint,
   tipSide,
+  lazy = false,
   variant = 'inline',
   align,
   side = 'bottom',
@@ -1191,12 +1337,19 @@ export function ValuePicker<T extends string>({
     setOpen,
     close: closeLayer,
   } = useLayer({ align: align ?? pickerAlign(size, bleed), side, maxHeight, anchor }, onOpenChange)
+  const { present } = usePresence(!lazy || open, sheet ? MOTION.sheetExit : MOTION.enterExit)
   const [waiting, setWaiting] = useState(false)
   const [query, setQuery] = useState('')
   const pending = pendingProp || waiting
   const all = groups ?? [{ id: 'options', options: options ?? [] }]
   const flat = all.flatMap(group => group.options)
   const current = flat.find(option => option.value === value)
+  const showingForm = form !== undefined
+
+  useLayoutEffect(() => {
+    if (!open || sheet || showingForm) return
+    syncAndRevealMenu(panel.current)
+  }, [open, sheet, showingForm])
 
   const close = (restoreFocus: boolean) => {
     closeLayer(restoreFocus)
@@ -1221,7 +1374,6 @@ export function ValuePicker<T extends string>({
     setOpen(true)
   }, [openRequest, setOpen, triggerRef])
 
-  const showingForm = form !== undefined
   const lastMenuFocus = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => {
     if (!open || sheet || showingForm) {
@@ -1299,8 +1451,9 @@ export function ValuePicker<T extends string>({
     )
   }
 
-  const visibleGroups =
-    searchable && query
+  const renderMenu = present && form === undefined
+  const visibleGroups = renderMenu
+    ? searchable && query
       ? all.map(group => ({
           ...group,
           options: group.options.filter(option =>
@@ -1308,26 +1461,29 @@ export function ValuePicker<T extends string>({
           ),
         }))
       : all
-  const sections: MenuSection[] = visibleGroups.map(group => ({
-    id: group.id,
-    label: group.label,
-    items: group.options.map(option => ({
-      id: option.value,
-      label: option.label,
-      description: option.description,
-      tag: option.tag,
-      meta: option.meta,
-      media: option.media,
-      checked: option.value === value,
-      disabledReason: option.disabledReason,
-      hint: option.hint,
-      onSelect: () => {
-        choose(option.value)
-      },
-    })),
-    media: group.media,
-    ...(group.hint ? { hint: group.hint } : {}),
-  }))
+    : []
+  const sections: MenuSection[] = renderMenu
+    ? visibleGroups.map(group => ({
+        id: group.id,
+        label: group.label,
+        items: group.options.map(option => ({
+          id: option.value,
+          label: option.label,
+          description: option.description,
+          tag: option.tag,
+          meta: option.meta,
+          media: option.media,
+          checked: option.value === value,
+          disabledReason: option.disabledReason,
+          hint: option.hint,
+          onSelect: () => {
+            choose(option.value)
+          },
+        })),
+        media: group.media,
+        ...(group.hint ? { hint: group.hint } : {}),
+      }))
+    : []
 
   const button = (
     <button
@@ -1381,19 +1537,20 @@ export function ValuePicker<T extends string>({
           }}>
           <LayerClose.Provider value={closeFromContent}>
             <LayerOpen.Provider value={open}>
-              {form ?? (
-                <>
-                  {searchable && <MenuSearch label={label} value={query} onValueChange={setQuery} />}
-                  <PickerSheetBody
-                    label={label}
-                    header={header}
-                    groups={visibleGroups}
-                    value={value}
-                    footer={footer}
-                    onValueChange={choose}
-                  />
-                </>
-              )}
+              {form
+                ?? (renderMenu ? (
+                  <>
+                    {searchable && <MenuSearch label={label} value={query} onValueChange={setQuery} />}
+                    <PickerSheetBody
+                      label={label}
+                      header={header}
+                      groups={visibleGroups}
+                      value={value}
+                      footer={footer}
+                      onValueChange={choose}
+                    />
+                  </>
+                ) : null)}
             </LayerOpen.Provider>
           </LayerClose.Provider>
         </Sheet>
@@ -1431,16 +1588,20 @@ export function ValuePicker<T extends string>({
         }}>
         <LayerClose.Provider value={closeFromContent}>
           <LayerOpen.Provider value={open}>{form}</LayerOpen.Provider>
-          {form === undefined && searchable && (
+          {renderMenu && searchable && (
             <MenuSearch
               label={label}
               value={query}
-              onValueChange={setQuery}
+              onValueChange={next => {
+                setQuery(next)
+                const list = panel.current?.querySelector<HTMLElement>(':scope > .ui-menu-list')
+                if (list) list.scrollTop = 0
+              }}
               onKeyDown={event => {
                 if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
                 if (event.key === 'ArrowDown') {
                   event.preventDefault()
-                  panel.current?.querySelector<HTMLButtonElement>('[role^="menuitem"]')?.focus()
+                  focusMenuItem(panel.current, panel.current?.querySelector<HTMLButtonElement>('[role^="menuitem"]') ?? undefined)
                 } else if (event.key === 'Escape' && !query) {
                   event.preventDefault()
                   close(true)
@@ -1448,12 +1609,13 @@ export function ValuePicker<T extends string>({
               }}
             />
           )}
-          {form === undefined && (
+          {renderMenu && (
             <MenuPanel
               label={label}
               header={header}
               sections={sections}
               selection
+              open={open}
               footer={footer}
               panelRef={panel}
               onChoose={item => {

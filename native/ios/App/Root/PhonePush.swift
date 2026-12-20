@@ -19,6 +19,7 @@ import UserNotifications
     private var activityUpdates: Task<Void, Never>?
     private var tokenUpdates: [String: Task<Void, Never>] = [:]
     private var acknowledged: [String: String] = [:]
+    private var acknowledgedToken: [String: String] = [:]
     private var updating = false
     /** A notification is being opened now; a change of place meanwhile is the opening's own, not the person's. */
     private(set) var opening = false
@@ -34,11 +35,15 @@ import UserNotifications
     private static let preferences = "LatchBackgroundAttentionRoutes"
     static let completionsKey = "LatchBackgroundAttentionCompletions"
     static let failuresKey = "LatchBackgroundAttentionFailures"
+    static let badgeModeKey = "LatchAppIconBadgeMode"
     @Published private(set) var completions: Bool = (UserDefaults.standard.object(forKey: PhonePush.completionsKey) as? Bool) ?? true
     @Published private(set) var failures: Bool = {
         if let saved = UserDefaults.standard.object(forKey: PhonePush.failuresKey) as? Bool { return saved }
         return (UserDefaults.standard.object(forKey: PhonePush.completionsKey) as? Bool) ?? true
     }()
+    @Published private(set) var badgeMode: PhoneBadgeMode = UserDefaults.standard.string(forKey: PhonePush.badgeModeKey)
+        .flatMap(PhoneBadgeMode.init(rawValue:)) ?? .allUnread
+    @Published private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
     /** Memoized last SpringBoard icon badge so unchanged snapshots trigger zero XPC calls. */
     private var lastAppliedBadge: Int?
     /** Memoized delivered-notification retraction key so we never poll `getDeliveredNotifications()` redundantly. */
@@ -78,6 +83,21 @@ import UserNotifications
         UserDefaults.standard.set(next, forKey: Self.failuresKey)
         changed()
     }
+    func setBadgeMode(_ next: PhoneBadgeMode) {
+        guard badgeMode != next else { return }
+        badgeMode = next
+        UserDefaults.standard.set(next.rawValue, forKey: Self.badgeModeKey)
+        if next == .off { syncBadge(count: 0) }
+        changed()
+    }
+    func refreshAuthorizationStatus() {
+        Task {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            if authorizationStatus != settings.authorizationStatus {
+                authorizationStatus = settings.authorizationStatus
+            }
+        }
+    }
     /** Updates the iOS home-screen icon badge only when the bounded count actually changes. */
     func syncBadge(count: Int) {
         let clamped = max(0, min(count, 999))
@@ -87,21 +107,42 @@ import UserNotifications
             try? await UNUserNotificationCenter.current().setBadgeCount(clamped)
         }
     }
-    /** Removes delivered APNs alerts for this computer once no unresolved decisions/problems remain. */
-    func retractDeliveredIfNeeded(activeCount: Int, host: RegisteredHost?) {
-        guard let route = route(host), activeCount == 0 else {
-            lastRetractKey = nil
-            return
-        }
-        let key = "\(route):0"
-        guard lastRetractKey != key else { return }
-        lastRetractKey = key
+    /** Removes delivered local fallback alerts for one session as soon as the user views or clears it. */
+    func retractDelivered(forSession sessionId: String, computer: String?) {
+        guard let computer, !sessionId.isEmpty else { return }
         Task {
             let center = UNUserNotificationCenter.current()
             let delivered = await center.deliveredNotifications()
             let stale = delivered.compactMap { note -> String? in
-                guard note.request.trigger is UNPushNotificationTrigger,
-                      (note.request.content.userInfo["route"] as? String) == route else { return nil }
+                guard !(note.request.trigger is UNPushNotificationTrigger) else { return nil }
+                let info = note.request.content.userInfo
+                guard (info["localComputer"] as? String) == computer,
+                      (info["localSession"] as? String) == sessionId else { return nil }
+                return note.request.identifier
+            }
+            if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
+        }
+    }
+    /** Removes delivered APNs and local fallback alerts for this computer once no unresolved notifications remain. */
+    func retractDeliveredIfNeeded(activeCount: Int, badgeCount: Int, host: RegisteredHost?) {
+        guard let host, activeCount == 0, badgeCount == 0 else {
+            lastRetractKey = nil
+            return
+        }
+        let routeId = route(host)
+        let key = "\(host.id):\(routeId ?? ""):0"
+        guard lastRetractKey != key else { return }
+        lastRetractKey = key
+        let hostId = host.id
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let delivered = await center.deliveredNotifications()
+            let stale = delivered.compactMap { note -> String? in
+                if note.request.trigger is UNPushNotificationTrigger {
+                    guard let routeId, (note.request.content.userInfo["route"] as? String) == routeId else { return nil }
+                    return note.request.identifier
+                }
+                guard (note.request.content.userInfo["localComputer"] as? String) == hostId else { return nil }
                 return note.request.identifier
             }
             if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
@@ -111,41 +152,86 @@ import UserNotifications
      * Local fallback alert during the app's existing 30s background connection window when APNs is not active
      * for this computer. Uses closed-vocabulary text only so Lock Screen privacy invariants stay intact.
      */
-    func postLocalGraceAlert(for banner: PhoneForegroundFeed.Banner) {
+    func postLocalGraceAlert(for banner: PhoneForegroundFeed.Banner, badgeCount: Int = 0) {
+        if banner.kind == .completed && !completions { return }
+        if banner.kind == .failed && !failures { return }
         let content = UNMutableNotificationContent()
         content.title = "Latch"
         content.sound = .default
+        if badgeCount > 0 {
+            content.badge = NSNumber(value: min(badgeCount, 999))
+        }
         let group: String
         switch banner.kind {
         case .approval:
             group = "decision"
-            content.body = banner.risk == "elevated"
-                ? "有一个高风险审批等你确认，解锁后查看。"
-                : banner.feedKind == "plan-approval" ? "实现方案已就绪，解锁后确认。" : "有审批等你处理，解锁后查看。"
+            content.categoryIdentifier = Self.approvalCategory
+            content.relevanceScore = 1.0
+            if banner.risk == "elevated" {
+                content.subtitle = "高风险审批"
+                content.body = "有一个高风险审批等你确认，解锁后查看。"
+            } else if banner.feedKind == "plan-approval" {
+                content.subtitle = "方案待确认"
+                content.body = "实现方案已就绪，解锁后确认。"
+            } else if banner.feedKind == "proposal-ready" {
+                content.subtitle = "分工待确认"
+                content.body = "团队分工草案待确认，解锁后查看。"
+            } else {
+                content.subtitle = "待审批"
+                content.body = "有审批等你处理，解锁后查看。"
+            }
             content.interruptionLevel = .timeSensitive
         case .question:
             group = "decision"
+            content.categoryIdentifier = Self.questionCategory
+            content.relevanceScore = 1.0
+            content.subtitle = banner.feedKind == "stuck" ? "会话遇阻" : "Agent 提问"
             content.body = banner.feedKind == "stuck" ? "一个会话遇到阻塞，点按处理。" : "Agent 有问题等你回答。"
             content.interruptionLevel = .timeSensitive
         case .failed:
             group = "problem"
+            content.categoryIdentifier = Self.problemCategory
+            content.relevanceScore = 0.85
             switch banner.endReason {
-            case "login-required": content.body = "一个会话需要重新登录才能继续。"
-            case "process-exited": content.body = "Agent 进程意外退出，点按查看。"
-            case "turn-ended": content.body = "一个会话回合意外中断，点按查看。"
+            case "login-required":
+                content.subtitle = "需要重新登录"
+                content.body = "一个会话需要重新登录才能继续。"
+            case "process-exited":
+                content.subtitle = "进程异常退出"
+                content.body = "Agent 进程意外退出，点按查看。"
+            case "turn-ended":
+                content.subtitle = "回合意外中断"
+                content.body = "一个会话回合意外中断，点按查看。"
             default:
-                content.body = banner.feedKind == "unknown-outcome"
-                    ? "一个会话有结果未知待核对。"
-                    : banner.feedKind == "schedule-paused" ? "定时任务已暂停，点按检查。" : "一个会话执行失败，点按查看。"
+                if banner.feedKind == "unknown-outcome" {
+                    content.subtitle = "结果待核对"
+                    content.body = "一个会话有结果未知待核对。"
+                } else if banner.feedKind == "schedule-paused" {
+                    content.subtitle = "定时任务已暂停"
+                    content.body = "定时任务已暂停，点按检查。"
+                } else {
+                    content.subtitle = "执行异常"
+                    content.body = "一个会话执行失败，点按查看。"
+                }
             }
             content.interruptionLevel = .timeSensitive
         case .completed:
             group = "ready"
+            content.categoryIdentifier = Self.readyCategory
+            content.relevanceScore = 0.65
             switch banner.feedKind {
-            case "schedule-result": content.body = "定时任务已完成，点按查看结果。"
-            case "team-ready": content.body = "团队本轮已完成汇总，点按查看。"
-            case "pr-feedback": content.body = "PR 有新反馈，点按查看。"
-            default: content.body = "一个会话已完成，点按查看结果。"
+            case "schedule-result":
+                content.subtitle = "定时任务已完成"
+                content.body = "定时任务已完成，点按查看结果。"
+            case "team-ready":
+                content.subtitle = "团队已完成汇总"
+                content.body = "团队本轮已完成汇总，点按查看。"
+            case "pr-feedback":
+                content.subtitle = "PR 有新反馈"
+                content.body = "PR 有新反馈，点按查看。"
+            default:
+                content.subtitle = "会话已完成"
+                content.body = "一个会话已完成，点按查看结果。"
             }
             content.interruptionLevel = .active
         }
@@ -166,17 +252,28 @@ import UserNotifications
     }
     func failed() { message = "无法登记 Apple 推送，请检查通知权限和 App 签名后重试。" }
     static let approvalCategory = "latch.pending.approval"
+    static let questionCategory = "latch.pending.question"
+    static let readyCategory = "latch.session.ready"
+    static let problemCategory = "latch.session.problem"
     static let declineAction = PhonePushHint.Intent.rejectAction
+    static let openAction = "latch.open.session"
     func launch() {
-        let actions = [
+        let approvalActions = [
             // Each opens the request in the App to read first; neither decides from the notification. A tap on the
             // notification itself opens it with neither marked.
             UNNotificationAction(identifier: PhonePushHint.Intent.approveAction, title: "核对并批准", options: [.foreground, .authenticationRequired]),
             UNNotificationAction(identifier: Self.declineAction, title: "核对并拒绝", options: [.foreground, .authenticationRequired])
         ]
+        let answerAction = UNNotificationAction(identifier: Self.openAction, title: "去回答", options: [.foreground, .authenticationRequired])
+        let viewResultAction = UNNotificationAction(identifier: Self.openAction, title: "查看结果", options: [.foreground, .authenticationRequired])
+        let inspectAction = UNNotificationAction(identifier: Self.openAction, title: "立即查看", options: [.foreground, .authenticationRequired])
         UNUserNotificationCenter.current().setNotificationCategories([
-            UNNotificationCategory(identifier: Self.approvalCategory, actions: actions, intentIdentifiers: [], options: [])
+            UNNotificationCategory(identifier: Self.approvalCategory, actions: approvalActions, intentIdentifiers: [], options: []),
+            UNNotificationCategory(identifier: Self.questionCategory, actions: [answerAction], intentIdentifiers: [], options: []),
+            UNNotificationCategory(identifier: Self.readyCategory, actions: [viewResultAction], intentIdentifiers: [], options: []),
+            UNNotificationCategory(identifier: Self.problemCategory, actions: [inspectAction], intentIdentifiers: [], options: []),
         ])
+        refreshAuthorizationStatus()
         guard !routes.isEmpty else { return }
         UIApplication.shared.registerForRemoteNotifications()
         listen()
@@ -210,6 +307,7 @@ import UserNotifications
             try await model.ensureVerified(whileCurrent: { model.selectedHost?.id == host.id })
             if next {
                 let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+                refreshAuthorizationStatus()
                 guard granted else { message = "请在系统设置中允许 Latch 通知。"; return }
                 guard model.selectedHost?.id == host.id, model.workspace === workspace else { return }
                 remember(route(host) ?? UUID().uuidString.lowercased(), for: host)
@@ -223,6 +321,7 @@ import UserNotifications
                 }
                 let previous = route(host)
                 acknowledged.removeValue(forKey: host.id)
+                acknowledgedToken.removeValue(forKey: host.id)
                 remember(nil, for: host)
                 if let previous {
                     previewSignatures.removeValue(forKey: previous)
@@ -238,6 +337,7 @@ import UserNotifications
         ApprovalSessionPreview.remove(route: old)
         remember(nil, for: host)
         acknowledged.removeValue(forKey: host.id)
+        acknowledgedToken.removeValue(forKey: host.id)
         if hint?.route == old { hint = nil }
         for activity in Live.activities where activity.attributes.route == old {
             let activityId = activity.id
@@ -268,8 +368,45 @@ import UserNotifications
             }
         }
     }
+    /** Rotates the APNs token on an already-subscribed route without waiting for a Face ID content window. */
+    func syncTokenOnly(_ model: PhoneModel) async {
+        guard !updating, !opening, model.connected,
+              let host = model.selectedHost, let route = route(host), let workspace = model.workspace, let token,
+              model.snapshot["host"]["native"]["attentionPush"].bool else { return }
+        let device = LinkBytes.hex(token)
+        let liveStart = ActivityAuthorizationInfo().areActivitiesEnabled ? start.map(LinkBytes.hex) : nil
+        let tokenSig = device + "-" + (liveStart ?? "")
+        if acknowledgedToken[host.id] == tokenSig || acknowledged[host.id]?.hasPrefix(tokenSig + "-") == true { return }
+        var value: [String: NativeJSON] = ["route": .string(route), "token": .string(device)]
+        if let liveStart { value["start"] = .string(liveStart) }
+        do {
+            try await workspace.refreshAttentionToken(.object(value))
+            guard self.route(host) == route, model.workspace === workspace else { return }
+            acknowledgedToken[host.id] = tokenSig
+        } catch {
+            // Unsubscribed or route changed on Host: full `sync(_:)` re-registers once a content window opens.
+        }
+    }
+    /** Sends a live end-to-end APNs test notification via the Host to verify token & relay-bridge/APNs health. */
+    func sendTestPush(_ model: PhoneModel) async -> (ok: Bool, message: String) {
+        guard let host = model.selectedHost, let workspace = model.workspace, model.connected else {
+            return (false, "请先连接电脑后再测试推送。")
+        }
+        do {
+            try await model.ensureVerified(whileCurrent: { model.selectedHost?.id == host.id })
+            let answer = try await workspace.sendTestPush()
+            if answer["ok"].bool {
+                return (true, "测试通知已发出，请留意锁屏或通知中心。")
+            }
+            let reason = answer["reason"].string ?? "请检查电脑推送配置"
+            return (false, "发送未成功（\(reason)）。")
+        } catch {
+            return (false, "暂时无法发送测试通知，请确认连接正常后重试。")
+        }
+    }
     func sync(_ model: PhoneModel) async {
         await syncActivities(model)
+        await syncTokenOnly(model)
         guard Date() >= retryAfter, !updating, !opening, model.connected, model.hasContentWindow, UIApplication.shared.applicationState == .active,
               let host = model.selectedHost, let route = route(host), let workspace = model.workspace, let token,
               model.snapshot["host"]["native"]["attentionPush"].bool else { return }
@@ -283,7 +420,7 @@ import UserNotifications
             if let previewKey { previewSignatures[route] = LinkBytes.hex(Data(SHA256.hash(data: previewKey))) }
         }
         let previewSignature = wantsPreview ? previewSignatures[route] ?? "" : ""
-        let signature = device + "-" + (liveStart ?? "") + "-" + previewSignature + "-" + (completions ? "1" : "0") + "-" + (failures ? "1" : "0")
+        let signature = device + "-" + (liveStart ?? "") + "-" + previewSignature + "-" + (completions ? "1" : "0") + "-" + (failures ? "1" : "0") + "-" + badgeMode.wireValue
         do {
             if acknowledged[host.id] != signature {
                 if wantsPreview, previewKey == nil, !previewSignature.isEmpty {
@@ -298,12 +435,14 @@ import UserNotifications
                     "token": .string(device),
                     "completions": .bool(completions),
                     "failures": .bool(failures),
+                    "badgeMode": .string(badgeMode.wireValue),
                 ]
                 if let liveStart { value["start"] = .string(liveStart) }
                 if let previewKey { value["previewKey"] = .string(previewKey.base64EncodedString()) }
                 try await workspace.setAttentionSubscription(.object(value))
                 guard self.route(host) == route, model.workspace === workspace else { return }
                 acknowledged[host.id] = signature
+                acknowledgedToken[host.id] = device + "-" + (liveStart ?? "")
                 changed()
             }
         } catch {
@@ -382,7 +521,7 @@ enum PhonePushOffer: Equatable {
     func reason(_ computer: String) -> String? {
         switch self {
         case .ready: return nil
-        case .notConfigured: return "\(computer) 还没配置推送，App 在后台时收不到提醒"
+        case .notConfigured: return "\(computer) 还没配置 Apple 推送，App 离开超过 30 秒后收不到原生锁屏提醒（也可在电脑端配置 Bark / ntfy / Webhook 低功耗推送）"
         case .unusable: return "\(computer) 上的推送配置不能用，App 在后台时收不到提醒。请在那台电脑上查看 host.log"
         }
     }

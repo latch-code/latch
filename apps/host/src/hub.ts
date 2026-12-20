@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { withHarnessPromptSource } from '@latch-code/harness-acp'
-import { pairRoute, PROVIDER_WIRES, readSessionSkills } from '@latch-code/protocol'
+import { githubWakeUrl, pairRoute, PROVIDER_WIRES, readSessionSkills } from '@latch-code/protocol'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import type {
+  AgentRoomMembership,
   Approval,
   AttachmentRef,
   BoardPlace,
@@ -24,6 +25,7 @@ import type {
   DriverTaskSummary,
   GitPrBinding,
   RunLive,
+  SessionReviewMembership,
   TaskSummary,
   TeamMembership,
 } from '@latch-code/protocol'
@@ -51,7 +53,15 @@ import {
 } from '@latch-code/sdk'
 import { notSentConfig } from './config-requests.ts'
 import { harnessFacts, trustOf, type HarnessKind, type HarnessTrust } from './harness-trust.ts'
-import { RUN_ID, SessionMetaStore, type ImportedMeta, type PageOrigin, type SessionReceipts, type StoredPrFollow } from './session-meta.ts'
+import {
+  RUN_ID,
+  SessionMetaStore,
+  type ImportedMeta,
+  type PageOrigin,
+  type SessionReceipts,
+  type StoredPrFollow,
+  type StoredWake,
+} from './session-meta.ts'
 import { SESSION_FOLDER_NAME } from './session-folders.ts'
 import { BranchReader } from './branch-reader.ts'
 import type { BoardAttended } from './board.ts'
@@ -86,10 +96,14 @@ export interface HubCreateInput extends CreateTaskInput {
   /** The name of the folder the Host made for this session alone in its start directory (`cwd`); never sent to the driver. */
   sessionFolder?: string
   /** The worktree the Host made for this session (`cwd`), its branch and its unfiltered count; never sent to the driver. */
-  worktree?: { path: string; branch: string; unfiltered?: number }
+  worktree?: { path: string; branch: string; unfiltered?: number; sharedFrom?: string }
   /** Kept in the Host's session metadata; never sent to the driver. */
   firstStart?: true
   forkOf?: TaskSummary['forkOf']
+  /** Kept in the Host's session metadata so a review child session is marked before its first SSE event leaves the hub. */
+  reviewOf?: SessionReviewMembership
+  /** Kept in the Host's session metadata so a room backing session is marked before its first SSE event leaves the hub. */
+  roomOf?: AgentRoomMembership
   /** Host-only provenance, written with the seeded session's first metadata. */
   historyImport?: ImportedMeta
   initialTitle?: string
@@ -99,8 +113,10 @@ export interface HubCreateInput extends CreateTaskInput {
   generalChat?: true
   /** Started from a 待办 whose 要求 came from outside content; kept in the Host's metadata, never sent to the driver. */
   outsideStart?: true
-  /** Only the plugin trigger service may start a reusable external conversation. */
+  /** Only the plugin trigger service and a GitHub wake may start a reusable external conversation. */
   pluginTopic?: true
+  /** The GitHub event that starts this session (`TaskSummary.wake`); kept in the Host's metadata, never sent to the driver. */
+  wake?: StoredWake
 }
 
 /** Host-level session metadata; it applies to every harness. `title: null` removes an override. */
@@ -170,6 +186,10 @@ export interface HubOptions {
   itemOf?: (sessionId: string) => string | undefined
   /** The team a session is a member of, as `TaskSummary.teamOf` shows it; read from memory, never waited on. */
   teamOf?: (sessionId: string) => TeamMembership | undefined
+  /** The cross-agent review a session runs for, as `TaskSummary.reviewOf` shows it; read from memory, never waited on. */
+  reviewOf?: (sessionId: string) => SessionReviewMembership | undefined
+  /** The Agent Chat Room a backing session belongs to, as `TaskSummary.roomOf` shows it; read from memory, never waited on. */
+  roomOf?: (sessionId: string) => AgentRoomMembership | undefined
   /** Before a session is removed, with whether it is private now: what holds it may need to remember that. A throw keeps it. */
   beforeRemove?: (sessionId: string, isPrivate: boolean) => Promise<void>
   /**
@@ -288,7 +308,11 @@ export class HarnessHub implements Bridge {
     workspaceId: string | undefined
     agentId: string | undefined
     automation: boolean
+    reviewOf: SessionReviewMembership | undefined
+    roomOf: AgentRoomMembership | undefined
   }>()
+  private readonly reviewMembers = new Map<string, SessionReviewMembership>()
+  private readonly roomMembers = new Map<string, AgentRoomMembership>()
   /** Sessions with a turn nobody pressed on its way (`holdUnattended`), by how many holds are open. */
   private readonly unattendedTurns = new Map<string, number>()
   private readonly personalOwners = new Map<string, NonNullable<TaskSummary['personal']>>()
@@ -1012,12 +1036,15 @@ export class HarnessHub implements Bridge {
       worktree,
       firstStart,
       forkOf,
+      reviewOf,
+      roomOf,
       historyImport,
       initialTitle,
       automationId,
       generalChat,
       outsideStart,
       pluginTopic,
+      wake,
       authorizeMention,
       extensionReportReady: _extensionReportReady,
       ...rest
@@ -1032,6 +1059,8 @@ export class HarnessHub implements Bridge {
       && !input.agentContext
       && !automationId
       && !generalChat
+      && !reviewOf
+      && !roomOf
       && !input.seed
       && !input.teamLeadWait
     let settleReportSource: (() => void) | undefined
@@ -1061,7 +1090,7 @@ export class HarnessHub implements Bridge {
     const result = await this.accept(entry as Member, bridge =>
       withHarnessPromptSource({ method: 'create', requestId: input.requestId, text: input.prompt }, () =>
         this.creatingTask.run(
-          { workspaceId, agentId: input.agentContext?.agent?.customAgentId, automation: automationId !== undefined },
+          { workspaceId, agentId: input.agentContext?.agent?.customAgentId, automation: automationId !== undefined, reviewOf, roomOf },
           () => {
             this.options.assertAgentWorksHere?.(input.agentContext?.agent?.customAgentId)
             authorizeMention?.()
@@ -1078,8 +1107,10 @@ export class HarnessHub implements Bridge {
       settleReportSource?.()
       throw new AppError(502, 'session-id-collision', `Harness ${id} 返回的会话标识已属于另一个 Harness`)
     }
+    if (reviewOf) this.reviewMembers.set(result.sessionId, structuredClone(reviewOf))
+    if (roomOf) this.roomMembers.set(result.sessionId, structuredClone(roomOf))
     if (historyImport && reserved === result.sessionId) this.rememberImport(result.sessionId, historyImport)
-    this.options.onSessionActive?.(result.sessionId)
+    if (!input.seed && !input.teamLeadWait) this.options.onSessionActive?.(result.sessionId)
     // Mark security-relevant flags in memory before any disk write so a failed write or early turn never widens visibility.
     const agentOwner = input.agentContext?.agent
     const agentPrivate = Boolean(input.agentContext && !agentOwner)
@@ -1133,12 +1164,15 @@ export class HarnessHub implements Bridge {
       || needsPrivateWrite
       || Boolean(automationId)
       || Boolean(outsideStart)
+      || Boolean(wake)
       || Boolean(input.workProposals)
       || proposals
       || needsGeneralWrite
       || Boolean(initialTitle && !automationId && !forkOf)
       || needsWorkspaceWrite
       || Boolean(forkOf)
+      || Boolean(reviewOf)
+      || Boolean(roomOf)
       || Boolean(historyImport)
     if (needsMetaWrite) {
       // Coalesce all create-time session metadata into one atomic write so starting a session does not stack fsyncs.
@@ -1158,6 +1192,8 @@ export class HarnessHub implements Bridge {
             ...(automationId ? { automationId, ...(trimmedTitle ? { title: trimmedTitle } : {}) } : {}),
             ...(outsideStart ? { outsideStart: true as const } : {}),
             ...(isolatedStart && !Object.keys(current).length ? { pluginContext: 'external' as const } : {}),
+            // Only with the first metadata of a session this start made: a retried create never relabels an older one.
+            ...(wake && !existing ? { wake: { ...wake } } : {}),
             ...(input.workProposals ? { workProposals: true as const } : {}),
             ...(proposals ? { proposals: true as const } : {}),
             ...(needsGeneralWrite ? { generalChat: true as const } : {}),
@@ -1176,6 +1212,7 @@ export class HarnessHub implements Bridge {
                           path: worktree.path,
                           branch: worktree.branch,
                           ...(worktree.unfiltered ? { unfiltered: worktree.unfiltered } : {}),
+                          ...(worktree.sharedFrom ? { sharedFrom: worktree.sharedFrom } : {}),
                         },
                       }
                     : {}),
@@ -1183,6 +1220,8 @@ export class HarnessHub implements Bridge {
                 }
               : {}),
             ...(forkOf && !current.forkOf ? { forkOf, ...(trimmedTitle ? { title: trimmedTitle } : {}) } : {}),
+            ...(reviewOf && !current.reviewOf ? { reviewOf: structuredClone(reviewOf) } : {}),
+            ...(roomOf && !current.roomOf ? { roomOf: structuredClone(roomOf) } : {}),
             ...(historyImport && !current.imported ? { imported: historyImport } : {}),
           }
         })
@@ -1202,6 +1241,18 @@ export class HarnessHub implements Bridge {
     // What was written above (title, fork, project) changes the session as listed since the driver last reported it.
     this.emit(result.sessionId)
     return result
+  }
+
+  /** Cross-agent review child membership, known synchronously from the moment creation starts. */
+  reviewOf(sessionId: string): SessionReviewMembership | undefined {
+    const found = this.reviewMembers.get(sessionId) ?? this.meta.get(sessionId)?.reviewOf ?? this.options.reviewOf?.(sessionId)
+    return found ? structuredClone(found) : undefined
+  }
+
+  /** Agent Chat Room backing session membership, known synchronously from creation and retroactively via the room store. */
+  roomOf(sessionId: string): AgentRoomMembership | undefined {
+    const found = this.roomMembers.get(sessionId) ?? this.meta.get(sessionId)?.roomOf ?? this.options.roomOf?.(sessionId)
+    return found ? structuredClone(found) : undefined
   }
 
   /** An assistant's or a group's session; available even when the driver cannot list its tasks. */
@@ -1250,6 +1301,10 @@ export class HarnessHub implements Bridge {
   /** The schedule a session is a run of, once its record is written. */
   automationOf(sessionId: string): string | undefined {
     return this.meta.get(sessionId)?.automationId
+  }
+  /** The GitHub event that started the session, once its record is written. */
+  wakeOf(sessionId: string): StoredWake | undefined {
+    return this.meta.get(sessionId)?.wake
   }
 
   /** A fork or a scheduled run cannot be the chat opened by a first mention. */
@@ -1473,14 +1528,22 @@ export class HarnessHub implements Bridge {
   }
 
   /** The worktrees the Host made for sessions, from the session metadata. */
-  worktrees(): Array<{ sessionId: string; path: string; workspaceId?: string; removed?: true }> {
+  worktrees(): Array<{ sessionId: string; path: string; workspaceId?: string; removed?: true; sharedFrom?: string }> {
     return this.meta.worktrees()
   }
 
   /** The worktree the Host made for this session, from its own records; never from the driver. */
-  worktreeOf(sessionId: string): { path: string; branch: string; removed?: true } | undefined {
+  worktreeOf(sessionId: string): { path: string; branch: string; unfiltered?: number; removed?: true; sharedFrom?: string } | undefined {
     const worktree = this.meta.get(sessionId)?.worktree
-    return worktree && { path: worktree.path, branch: worktree.branch, ...(worktree.removed ? { removed: true as const } : {}) }
+    return (
+      worktree && {
+        path: worktree.path,
+        branch: worktree.branch,
+        ...(worktree.unfiltered ? { unfiltered: worktree.unfiltered } : {}),
+        ...(worktree.removed ? { removed: true as const } : {}),
+        ...(worktree.sharedFrom ? { sharedFrom: worktree.sharedFrom } : {}),
+      }
+    )
   }
 
   /**
@@ -1496,12 +1559,19 @@ export class HarnessHub implements Bridge {
     }
   }
 
-  /** The session's worktree was removed: it stays, read-only for files, and says so. */
+  /** The session's worktree was removed: it stays, read-only for files, and says so (along with any session sharing it). */
   async worktreeRemoved(sessionId: string): Promise<void> {
-    await this.meta.update(sessionId, current =>
-      current.worktree ? { ...current, worktree: { ...current.worktree, removed: true } } : current,
-    )
-    this.emit(sessionId)
+    const affected = [
+      sessionId,
+      ...this.meta
+        .worktrees()
+        .filter(entry => !entry.removed && entry.sharedFrom === sessionId)
+        .map(entry => entry.sessionId),
+    ]
+    for (const id of affected) {
+      await this.meta.update(id, current => (current.worktree ? { ...current, worktree: { ...current.worktree, removed: true } } : current))
+      this.emit(id)
+    }
   }
 
   /** The person's markers on the session's latest marked settlement (`attend`). */
@@ -1874,6 +1944,8 @@ export class HarnessHub implements Bridge {
     await options.beforeDelete?.()
     await member.bridge.remove(sessionId, options.original ? { original: true } : undefined)
     this.routes.delete(sessionId)
+    this.reviewMembers.delete(sessionId)
+    this.roomMembers.delete(sessionId)
     this.dropImport(sessionId)
     // The session is already gone; a stale overlay entry is harmless, a reported failure would mislead.
     if (this.meta.has(sessionId)) await this.meta.remove(sessionId).catch(error => this.log(`会话设置清理失败：${message(error)}`))
@@ -1902,6 +1974,15 @@ export class HarnessHub implements Bridge {
     return this.accept(member, bridge =>
       bridge.readConfig ? bridge.readConfig(sessionId, configId, value) : Promise.resolve<ConfigReading>({ kind: 'unread' }),
     )
+  }
+
+  /** Stops any idle ACP process holding `sessionId` and returns the CLI resume command for the built-in terminal. */
+  async prepareTerminalResume(sessionId: string): Promise<{ command: string }> {
+    const member = await this.route(sessionId)
+    return this.accept(member, bridge => {
+      if (!bridge.prepareTerminalResume) throw new AppError(409, 'terminal-resume-unsupported', `${member.driver.name} 不支持在终端中续开`)
+      return bridge.prepareTerminalResume(sessionId)
+    })
   }
 
   /**
@@ -2120,6 +2201,7 @@ export class HarnessHub implements Bridge {
       imported: _imported,
       automationId: _automationId,
       generalChat: _generalChat,
+      wake: _wake,
       origin: _origin,
       tags: _tags,
       priority: _priority,
@@ -2127,6 +2209,8 @@ export class HarnessHub implements Bridge {
       board: _board,
       itemId: _itemId,
       teamOf: _teamOf,
+      reviewOf: _reviewOf,
+      roomOf: _roomOf,
       runId,
       live,
       modelRoute,
@@ -2136,6 +2220,9 @@ export class HarnessHub implements Bridge {
     const meta = this.meta.get(summary.id)
     const personal = this.personalOf(summary.id)
     const agent = this.agentOf(summary.id)
+    // The address is built here from the validated repository and number; nothing GitHub returned is in it.
+    const wakeUrl = meta?.wake && githubWakeUrl(meta.wake.kind, meta.wake.repo, meta.wake.number)
+    const wake = meta?.wake && wakeUrl ? { source: 'github' as const, ...meta.wake, url: wakeUrl } : undefined
     const authorized: TaskSummary = {
       ...rest,
       // A run ID a cancel could not carry is left out, so the page sends a plain stop rather than one the Host refuses.
@@ -2173,10 +2260,11 @@ export class HarnessHub implements Bridge {
       ...(this.agentPrivate(summary.id) && !agent ? { agentPrivate: true as const } : {}),
       ...(meta?.automationId ? { automationId: meta.automationId } : {}),
       ...(this.generalChatOf(summary.id) && !agent ? { generalChat: true as const } : {}),
+      ...(wake ? { wake } : {}),
       ...(meta?.origin ? { origin: { app: meta.origin.app, requestId: meta.origin.requestId } } : {}),
       ...(meta?.sessionFolder && SESSION_FOLDER_NAME.test(meta.sessionFolder) ? { sessionFolder: true as const } : {}),
       ...(meta?.pluginCreation ? { pluginCreation: true as const } : {}),
-      ...(meta?.worktree
+      ...(meta?.worktree && !meta.worktree.sharedFrom
         ? {
             worktree: {
               branch: meta.worktree.branch,
@@ -2192,6 +2280,17 @@ export class HarnessHub implements Bridge {
     if (itemId) presented.itemId = itemId
     const teamOf = this.options.teamOf?.(summary.id)
     if (teamOf) presented.teamOf = teamOf
+    const creating = this.creatingTask.getStore()
+    if (creating?.reviewOf && !this.reviewMembers.has(summary.id) && !meta && !this.routes.has(summary.id)) {
+      this.reviewMembers.set(summary.id, structuredClone(creating.reviewOf))
+    }
+    const reviewOf = this.reviewOf(summary.id)
+    if (reviewOf) presented.reviewOf = reviewOf
+    if (creating?.roomOf && !this.roomMembers.has(summary.id) && !meta && !this.routes.has(summary.id)) {
+      this.roomMembers.set(summary.id, structuredClone(creating.roomOf))
+    }
+    const roomOf = this.roomOf(summary.id)
+    if (roomOf) presented.roomOf = roomOf
     const board = this.options.board?.(presented, {
       ...(meta?.attended ? { attended: { ...meta.attended } } : {}),
       pr: meta?.pr !== undefined,
@@ -2309,6 +2408,7 @@ export class HarnessHub implements Bridge {
             },
           }
         : {}),
+      ...(driver.terminalResume ? { terminalResume: true as const } : {}),
     }
   }
 

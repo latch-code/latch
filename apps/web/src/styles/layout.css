@@ -140,10 +140,22 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
  * A page covers the session's columns; they stay laid out, so nothing about them moves. A protected approval card sets
  * its own visibility, so the covered surface is also made transparent: its card must not show through 设置 or 我的 Agent.
  */
-.app-shell:not([data-entry='sessions']) :is(.workspace, .inspector-column, .inspector-resize, .phone-list),
-.app-shell:not([data-entry='sessions'], [data-entry='marketplace']) .sidebar {
+.app-shell:not([data-entry='sessions']) :is(.workspace, .inspector-column, .inspector-resize, .phone-list) {
   visibility: hidden;
   opacity: 0;
+}
+/* On desktop (>= 1024px), the single persistent sidebar serves sessions, marketplace AND 我的 Agent without unmounting. */
+@media (min-width: 1024px) {
+  .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-entry='agents']) .sidebar {
+    visibility: hidden;
+    opacity: 0;
+  }
+}
+@media (max-width: 1023.98px) {
+  .app-shell:not([data-entry='sessions'], [data-entry='marketplace']) .sidebar {
+    visibility: hidden;
+    opacity: 0;
+  }
 }
 
 .marketplace-workspace {
@@ -216,6 +228,37 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   bottom: 0;
   left: max(0px, calc(var(--sidebar-width) - 3px));
   transition: left var(--m-panel) var(--e-panel);
+}
+/* While a remote computer occupies the right stage, keep the resize handle inside the local sidebar's edge so it stays grabbable. */
+.app-shell[data-remote-stage] .sidebar-resize {
+  left: max(0px, calc(var(--sidebar-width) - 5px));
+}
+/* Calm placeholder in the right stage while a local popover or dialog overlaps an embedded remote computer view. */
+.remote-stage-scrim {
+  position: absolute;
+  z-index: 6;
+  top: 0;
+  right: 0;
+  bottom: var(--workbench-connection-height, 0px);
+  left: var(--sidebar-width);
+  display: grid;
+  place-items: center;
+  background: var(--canvas);
+  pointer-events: none;
+}
+.remote-stage-scrim-card {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+  color: var(--muted);
+  font-size: var(--fs-ui);
+}
+.remote-stage-scrim-name {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+.remote-stage-scrim-state {
+  font-size: var(--fs-caption);
 }
 .app-shell[data-resizing] .sidebar-resize {
   transition: none;

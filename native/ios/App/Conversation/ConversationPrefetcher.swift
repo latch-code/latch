@@ -289,6 +289,10 @@ import UIKit
                 for chip in PhoneAttachments.chips(reply) where chip.drawn && seenAtt.insert(chip.id).inserted {
                     attachments.append((chip.id, chip.sha256))
                 }
+                if reply["role"].string == "tool", PhoneConversation.toolKind(reply) == "execute",
+                   let cmd = PhoneConversation.commandInfo(reply)?.command, cmd.utf16.count <= 8_192 {
+                    _ = CodeHighlight.shellLine(PhoneConversation.visible(cmd), size: 13)
+                }
                 guard reply["role"].string == "assistant", let text = reply["text"].string, !text.isEmpty,
                       text.utf8.count <= PhoneRichText.limit else { continue }
                 let blocks = PhoneRichText.blocks(text)

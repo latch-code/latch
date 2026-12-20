@@ -1,0 +1,2085 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { z } from 'zod'
+import { AppError } from '@latch-code/sdk'
+import {
+  AGENT_ROOM_LIMITS,
+  GENERAL_AGENT_ID,
+  type AgentQuestion,
+  type AgentRoomActiveSpeaker,
+  type AgentRoomAttention,
+  type AgentRoomDeliverySummary,
+  type AgentRoomFileRef,
+  type AgentRoomMessage,
+  type AgentRoomRemoteDispatchRef,
+  type AgentRoomRemoteStatus,
+  type AgentRoomSummary,
+  type Approval,
+  type AttachmentRef,
+  type HostFeatures,
+  type ModelRef,
+  type TaskDetail,
+  type TaskSummary,
+} from '@latch-code/protocol'
+import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
+import { mentionsConversationReference } from '../conversation-references.ts'
+import { json, jsonBody, KIB } from '../http-util.ts'
+import {
+  buildRoomTurnPrompt,
+  classifyRoomLetter,
+  cleanRoomReply,
+  MSG_ID_RE,
+  newDispatchGroupId,
+  newRoomId,
+  newRoomMessageId,
+  parseRoomMentions,
+  projectRoomDetail,
+  projectRoomMessage,
+  projectRoomSummary,
+  resolveDefaultRoomTarget,
+  resolveMentionDispatchTargets,
+  ROOM_ID_RE,
+  sanitizeRoomFileRefs,
+  sanitizeRoomText,
+  sanitizeRoomTitle,
+  unseenRoomFailures,
+  type AgentRoomRecord,
+  type AgentRoomStore,
+  type RoomLiveMessageOverlay,
+  type RoomLiveProjection,
+  type RoomPromptRosterItem,
+  type RoomSessionRefBrief,
+} from '../agent-rooms.ts'
+import { remoteWorkReport, updateRemoteWorkPost } from '../remote-work-posts.ts'
+import { derivedUuid } from '../teams.ts'
+import type { Caller, DeviceCaller, RouteContext, RouteModule } from './registry.ts'
+
+export interface RoomAgentInfo {
+  id: string
+  name: string
+  description: string
+  harnessId: string
+  model?: ModelRef
+  available: boolean
+  unavailableReason?: string
+  workComputer?: { hostId: string; agentId: string }
+}
+
+export interface AgentRoomRouteDeps {
+  store: () => AgentRoomStore
+  agentAccess: (caller: DeviceCaller, write?: boolean) => void
+  requireDesktop?: (caller: DeviceCaller) => void
+  listAgents: () => RoomAgentInfo[]
+  findAgent: (id: string) => RoomAgentInfo | undefined
+  projectName: (workspaceId: string) => string | undefined
+  assertWorkspace: (workspaceId: string) => void
+  resolveMemberHarness: (
+    caller: DeviceCaller,
+    agentId: string,
+    override?: { harnessId?: string; model?: ModelRef; mode?: string },
+  ) => {
+    harnessId: string
+    harnessLabel: string
+    model?: ModelRef
+    mode?: string
+    modeLabel?: string
+    config?: Array<{ configId: string; value: string }>
+  }
+  startMemberSession: (
+    req: IncomingMessage | undefined,
+    res: ServerResponse | undefined,
+    caller: DeviceCaller,
+    input: {
+      roomId: string
+      roomTitle: string
+      agentId: string
+      agentName: string
+      harnessId: string
+      model?: ModelRef
+      config?: Array<{ configId: string; value: string }>
+      workspaceId: string
+      worktree: boolean
+      prompt: string
+      attachmentIds?: string[]
+      requestId: string
+    },
+  ) => Promise<{ sessionId: string }>
+  sendMemberPrompt: (
+    caller: DeviceCaller,
+    sessionId: string,
+    input: {
+      requestId: string
+      prompt: string
+      attachmentIds?: string[]
+      outsideContent?: boolean
+      steer?: boolean
+      queue?: boolean
+    },
+  ) => Promise<{ queueId?: string }>
+  prepareRoomAttachments?: (
+    caller: DeviceCaller,
+    roomId: string,
+    attachmentIds: readonly string[],
+    targets: readonly { harnessId: string; model?: ModelRef; sessionId?: string }[],
+    requestId: string,
+  ) => Promise<AttachmentRef[]>
+  bindRoomAttachments?: (caller: DeviceCaller, roomId: string, attachmentIds: readonly string[], requestId: string) => Promise<void>
+  cloneRoomAttachmentsForTurn?: (
+    caller: DeviceCaller,
+    roomId: string,
+    messageId: string,
+    targetAgentId: string,
+    refs: readonly AttachmentRef[],
+    selection: { harnessId: string; model?: ModelRef },
+    sessionId?: string,
+  ) => Promise<string[]>
+  releaseTurnAttachments?: (caller: DeviceCaller, ids: readonly string[]) => Promise<void>
+  removeRoomAttachments?: (roomId: string) => Promise<void>
+  setMemberSessionMode: (caller: DeviceCaller, sessionId: string, harnessId: string, mode: string) => Promise<boolean>
+  retireSession: (sessionId: string) => Promise<void>
+  cancelSession: (caller: DeviceCaller, sessionId: string, res: ServerResponse) => Promise<void>
+  sessionBrief: (caller: DeviceCaller, sessionId: string) => Promise<RoomSessionRefBrief | undefined>
+  sessionDeliverySummary?: (sessionId: string) => Promise<AgentRoomDeliverySummary | undefined>
+  questionsOf: (sessionId: string) => readonly AgentQuestion[]
+  notifyChanged: () => void
+  auditFailed: (seq: number | undefined, caller: Caller) => void
+}
+
+export interface AgentRoomRoutes extends RouteModule {
+  summaries(tasks: readonly TaskSummary[], approvals: readonly Approval[]): AgentRoomSummary[]
+  close(): void
+}
+
+const ROOMS_ROOT = '/link/api/agent-rooms'
+const ROOMS_REMOTE_TURNS = '/link/api/agent-rooms/remote-turns'
+const ROOM_PATH = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})$/u
+const ROOM_MESSAGES = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/messages$/u
+const ROOM_MESSAGE_REMOTE = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/messages\/(rmsg_[A-Za-z0-9_-]{16,32})\/remote$/u
+const ROOM_CONTROL = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/control$/u
+const ROOM_ATTEND = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/attend$/u
+const ROOM_STEER = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/steer$/u
+const ROOM_HANDOFF = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/members\/(general|agt_[a-f0-9-]{36})\/handoff$/u
+
+const BODY_LIMIT = 64 * KIB
+const REMOTE_REPORT_LIMIT = 4 * KIB
+const REMOTE_TEXT_MAX = 4_000
+const ACTIVE_TASK_STATUSES = new Set(['running', 'waiting-approval'])
+const REMOTE_FOLLOWED_STATUSES = new Set<AgentRoomRemoteStatus>(['unknown', 'running', 'waiting-approval'])
+const STREAM_THROTTLE_MS = 120
+const WATCHDOG_MS = 15_000
+
+function roomStatusOfRemote(status: AgentRoomRemoteStatus): NonNullable<AgentRoomMessage['status']> {
+  if (status === 'prepared' || status === 'offline') return 'sending'
+  if (status === 'interrupted') return 'failed'
+  return status
+}
+
+function remoteTurnDispatchId(deviceId: string, roomId: string, messageId: string): string {
+  return derivedUuid(['agent-room-remote', deviceId, roomId, messageId])
+}
+
+function checkRemoteRoomText(text: string): void {
+  if (text.length > REMOTE_TEXT_MAX) {
+    throw new AppError(400, 'room-message-invalid', `发给远端工作电脑的消息最多 ${REMOTE_TEXT_MAX} 字。`)
+  }
+  if (mentionsConversationReference(text)) {
+    throw new AppError(400, 'agent-mention-reference', '跨电脑只发送文字，请先移除会话引用。')
+  }
+  if (redactKnownSecrets(text) !== text) {
+    throw new AppError(422, 'agent-mention-secret', '这条消息含有凭据，请移除后再发送。')
+  }
+}
+const reqIdSchema = z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u)
+const agentIdSchema = z.string().regex(/^(general|agt_[a-f0-9-]{36})$/u)
+const msgIdSchema = z.string().regex(MSG_ID_RE)
+const modelRefSchema = z.strictObject({
+  providerId: z.string().min(1).max(128),
+  model: z.string().min(1).max(256),
+})
+const fileRefSchema = z.strictObject({
+  root: z.string().min(1).max(64),
+  path: z.string().min(1).max(512),
+})
+const attachmentIdSchema = z.string().regex(/^[A-Za-z0-9_-]{22}$/u)
+
+const createRoomSchema = z.strictObject({
+  requestId: reqIdSchema,
+  title: z
+    .string()
+    .min(1)
+    .max(AGENT_ROOM_LIMITS.titleChars * 2),
+  workspaceId: z.string().min(1).max(128).optional(),
+  worktree: z.boolean().optional(),
+  memberIds: z.array(agentIdSchema).min(1).max(AGENT_ROOM_LIMITS.members),
+  autoRelay: z.boolean().optional(),
+  relayLimit: z.number().int().min(AGENT_ROOM_LIMITS.relayLimitMin).max(AGENT_ROOM_LIMITS.relayLimitMax).optional(),
+})
+
+const patchRoomSchema = z.strictObject({
+  requestId: reqIdSchema,
+  baseRevision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  title: z
+    .string()
+    .min(1)
+    .max(AGENT_ROOM_LIMITS.titleChars * 2)
+    .optional(),
+  workspaceId: z.string().min(1).max(128).nullable().optional(),
+  worktree: z.boolean().optional(),
+  autoRelay: z.boolean().optional(),
+  relayLimit: z.number().int().min(AGENT_ROOM_LIMITS.relayLimitMin).max(AGENT_ROOM_LIMITS.relayLimitMax).optional(),
+  addMemberId: agentIdSchema.optional(),
+  removeMemberId: agentIdSchema.optional(),
+  pinned: z.boolean().optional(),
+  archived: z.boolean().optional(),
+})
+
+const postMessageSchema = z.strictObject({
+  requestId: reqIdSchema,
+  text: z.string().max(AGENT_ROOM_LIMITS.messageChars * 2),
+  targetAgentId: agentIdSchema.optional(),
+  sessionRefs: z.array(z.string().min(1).max(256)).max(AGENT_ROOM_LIMITS.sessionRefs).optional(),
+  fileRefs: z.array(fileRefSchema).max(AGENT_ROOM_LIMITS.fileRefs).optional(),
+  attachmentIds: z.array(attachmentIdSchema).max(AGENT_ROOM_LIMITS.attachments).optional(),
+  replyToId: msgIdSchema.optional(),
+})
+
+const handoffSchema = z.strictObject({
+  requestId: reqIdSchema,
+  harnessId: z.string().min(1).max(128),
+  model: modelRefSchema.optional(),
+  mode: z.string().min(1).max(128).optional(),
+})
+
+const steerSchema = z.strictObject({
+  requestId: reqIdSchema,
+  sessionId: z.string().min(1).max(256),
+  text: z.string().min(1).max(AGENT_ROOM_LIMITS.messageChars),
+})
+
+const controlSchema = z.strictObject({
+  requestId: reqIdSchema,
+  action: z.enum(['pause', 'resume', 'stop', 'continue-limit', 'retry']),
+  agentId: agentIdSchema.optional(),
+  messageId: msgIdSchema.optional(),
+})
+
+interface ActiveRun {
+  roomId: string
+  agentId: string
+  sessionId: string
+  messageId: string
+  startedAt: string
+  caller: DeviceCaller
+  relayDepth: number
+  priorMessageIds: Set<string>
+  cancelled: boolean
+  liveText?: string
+  liveActivity?: string
+  toolCount: number
+  inFlight: boolean
+  dirty: boolean
+  lastSyncedAt: number
+  throttleTimer?: ReturnType<typeof setTimeout>
+  watchdog?: ReturnType<typeof setTimeout>
+}
+
+interface TurnTelemetry {
+  assistantText?: string
+  toolCount: number
+  activeTool?: string
+}
+
+/** Extracts safe live progress & final output from the turn's messages without leaking raw tool arguments. */
+function inspectTurn(detail: TaskDetail, priorIds: ReadonlySet<string>): TurnTelemetry {
+  let assistantText: string | undefined
+  let toolCount = 0
+  let activeTool: string | undefined
+  let startIdx = 0
+  for (let i = detail.messages.length - 1; i >= 0; i -= 1) {
+    if (priorIds.has(detail.messages[i]!.id)) {
+      startIdx = i + 1
+      break
+    }
+  }
+  for (let i = startIdx; i < detail.messages.length; i += 1) {
+    const msg = detail.messages[i]!
+    if (msg.role === 'tool') {
+      toolCount += 1
+      const rawName = (msg.toolName ?? msg.tool?.kind ?? '').trim()
+      const safeName = rawName.replace(/[^\p{L}\p{N}_.:/-]/gu, '').slice(0, 36)
+      if (safeName) activeTool = safeName
+    } else if (msg.role === 'assistant' && msg.text.trim()) {
+      assistantText = msg.text
+    }
+  }
+  return {
+    ...(assistantText !== undefined ? { assistantText } : {}),
+    toolCount,
+    ...(activeTool ? { activeTool } : {}),
+  }
+}
+
+export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRouteDeps): AgentRoomRoutes {
+  const { recheck, limits, audited, actorOf, hub, now } = context
+  /** Concurrent active runs per room (`roomId -> agentId -> ActiveRun`) for true parallel execution. */
+  const activeRuns = new Map<string, Map<string, ActiveRun>>()
+  /** O(1) lookup from backing session ID to active room run for event-driven `hub.subscribe`. */
+  const sessionRuns = new Map<string, ActiveRun>()
+  const pendingRelays = new Map<string, Array<{ agentId: string; caller: DeviceCaller; relayDepth: number }>>()
+  const roomLiveRevisions = new Map<string, number>()
+  const settling = new Set<string>()
+  let closed = false
+
+  const bumpLiveRevision = (roomId: string): void => {
+    roomLiveRevisions.set(roomId, (roomLiveRevisions.get(roomId) ?? 0) + 1)
+  }
+
+  const roomRunsOf = (roomId: string): Map<string, ActiveRun> | undefined => activeRuns.get(roomId)
+
+  const registerRun = (run: ActiveRun): void => {
+    let byAgent = activeRuns.get(run.roomId)
+    if (!byAgent) {
+      byAgent = new Map()
+      activeRuns.set(run.roomId, byAgent)
+    }
+    const prev = byAgent.get(run.agentId)
+    if (prev) unregisterRun(prev)
+    byAgent.set(run.agentId, run)
+    sessionRuns.set(run.sessionId, run)
+    armWatchdog(run)
+  }
+
+  const unregisterRun = (run: ActiveRun): void => {
+    if (run.throttleTimer) {
+      clearTimeout(run.throttleTimer)
+      delete run.throttleTimer
+    }
+    if (run.watchdog) {
+      clearTimeout(run.watchdog)
+      delete run.watchdog
+    }
+    if (sessionRuns.get(run.sessionId) === run) sessionRuns.delete(run.sessionId)
+    const byAgent = activeRuns.get(run.roomId)
+    if (byAgent?.get(run.agentId) === run) {
+      byAgent.delete(run.agentId)
+      if (byAgent.size === 0) activeRuns.delete(run.roomId)
+    }
+  }
+
+  const isRunCurrent = (run: ActiveRun): boolean => !closed && !run.cancelled && activeRuns.get(run.roomId)?.get(run.agentId) === run
+
+  const armWatchdog = (run: ActiveRun): void => {
+    if (run.watchdog) clearTimeout(run.watchdog)
+    if (!isRunCurrent(run)) return
+    run.watchdog = setTimeout(() => {
+      delete run.watchdog
+      if (isRunCurrent(run)) scheduleSync(run, true)
+    }, WATCHDOG_MS)
+    run.watchdog.unref?.()
+  }
+
+  const scheduleSync = (run: ActiveRun, immediate = false): void => {
+    if (!isRunCurrent(run)) return
+    if (run.inFlight) {
+      run.dirty = true
+      return
+    }
+    const elapsed = Date.now() - run.lastSyncedAt
+    if (immediate || elapsed >= STREAM_THROTTLE_MS) {
+      if (run.throttleTimer) {
+        clearTimeout(run.throttleTimer)
+        delete run.throttleTimer
+      }
+      void syncRun(run)
+      return
+    }
+    if (!run.throttleTimer) {
+      run.throttleTimer = setTimeout(() => {
+        delete run.throttleTimer
+        if (isRunCurrent(run)) void syncRun(run)
+      }, STREAM_THROTTLE_MS - elapsed)
+    }
+  }
+
+  // Event-driven subscription directly onto SessionHub: zero 450ms polling!
+  const unsubscribeHub = hub.subscribe(sessionId => {
+    if (closed) return
+    if (sessionId) {
+      const run = sessionRuns.get(sessionId)
+      if (run) scheduleSync(run)
+      return
+    }
+    for (const run of sessionRuns.values()) scheduleSync(run)
+  })
+
+  const liveOf = (room: AgentRoomRecord, tasks?: readonly TaskSummary[], approvals?: readonly Approval[]): RoomLiveProjection => {
+    const byAgent = activeRuns.get(room.id)
+    const activeSpeakers: AgentRoomActiveSpeaker[] = []
+    const liveMessages = new Map<string, RoomLiveMessageOverlay>()
+    const remoteHostSet = new Set<string>()
+    for (const member of room.members) {
+      const hostId = deps.findAgent(member.agentId)?.workComputer?.hostId
+      if (hostId) remoteHostSet.add(hostId)
+    }
+    if (byAgent?.size) {
+      for (const run of byAgent.values()) {
+        if (run.cancelled) continue
+        activeSpeakers.push({
+          agentId: run.agentId,
+          sessionId: run.sessionId,
+          messageId: run.messageId,
+          startedAt: run.startedAt,
+          ...(run.liveActivity ? { activity: run.liveActivity } : {}),
+          ...(run.toolCount > 0 ? { toolCount: run.toolCount } : {}),
+        })
+        if (run.liveText !== undefined || run.liveActivity !== undefined || run.toolCount > 0) {
+          liveMessages.set(run.messageId, {
+            ...(run.liveText !== undefined ? { text: run.liveText } : {}),
+            ...(run.liveActivity !== undefined ? { liveActivity: run.liveActivity } : {}),
+            ...(run.toolCount > 0 ? { toolCount: run.toolCount } : {}),
+          })
+        }
+      }
+    }
+    // Project active/waiting remote-computer turns into activeSpeakers & approval attention too.
+    const remoteApprovals: Array<{ hostId: string; messageId: string }> = []
+    for (const msg of room.messages) {
+      if (!msg.remote || msg.author.kind !== 'agent') continue
+      if (msg.remote.status === 'running' || msg.remote.status === 'waiting-approval') {
+        activeSpeakers.push({
+          agentId: msg.author.agentId,
+          sessionId: msg.remote.sessionId ?? '',
+          messageId: msg.id,
+          startedAt: msg.at,
+          remoteHostId: msg.remote.hostId,
+          ...(msg.remote.status === 'waiting-approval' ? { waitingApproval: true as const } : {}),
+        })
+      }
+      if (msg.remote.status === 'waiting-approval') {
+        remoteApprovals.push({ hostId: msg.remote.hostId, messageId: msg.id })
+      }
+    }
+    const memberSessions = new Set(room.members.map(m => m.sessionId).filter((id): id is string => Boolean(id)))
+    let attention: AgentRoomAttention | undefined
+    const localApprovals = approvals && memberSessions.size ? approvals.filter(a => memberSessions.has(a.sessionId)) : []
+    if (localApprovals.length || remoteApprovals.length) {
+      if (localApprovals.length) {
+        attention = {
+          kind: 'approval',
+          count: localApprovals.length + remoteApprovals.length,
+          sessionId: localApprovals[0]!.sessionId,
+        }
+      } else {
+        attention = {
+          kind: 'approval',
+          count: remoteApprovals.length,
+          remoteHostId: remoteApprovals[0]!.hostId,
+          messageId: remoteApprovals[0]!.messageId,
+        }
+      }
+    }
+    if (!attention && memberSessions.size) {
+      for (const sid of memberSessions) {
+        const qs = deps.questionsOf(sid)
+        if (qs.length) {
+          attention = { kind: 'question', count: qs.length, sessionId: sid }
+          break
+        }
+      }
+    }
+    if (!attention && room.pausedReason === 'relay-limit') {
+      attention = { kind: 'limit', count: 1 }
+    }
+    if (!attention) {
+      const failures = unseenRoomFailures(room, tasks)
+      if (failures.length > 0) {
+        attention = {
+          kind: 'failed',
+          count: failures.length,
+          ...(failures[0]!.sessionId ? { sessionId: failures[0]!.sessionId } : {}),
+          messageId: failures[0]!.messageId,
+        }
+      }
+    }
+    const liveRevision = roomLiveRevisions.get(room.id)
+    const remoteHosts = [...remoteHostSet]
+    return {
+      ...(activeSpeakers.length ? { activeSpeakers } : {}),
+      ...(attention ? { attention } : {}),
+      ...(liveRevision ? { liveRevision } : {}),
+      ...(liveMessages.size ? { liveMessages } : {}),
+      ...(remoteHosts.length ? { remoteHosts } : {}),
+    }
+  }
+
+  const validateRoomAgent = (agentId: string): RoomAgentInfo => {
+    const info = deps.findAgent(agentId)
+    if (!info) throw new AppError(404, 'agent-not-found', '找不到所选 Agent。')
+    return info
+  }
+
+  const validateLocalAgent = (agentId: string): RoomAgentInfo => {
+    const info = validateRoomAgent(agentId)
+    if (info.workComputer) throw new AppError(409, 'room-agent-remote', '远端工作电脑上的 Agent 需在目标电脑上调整 Harness 或权限。')
+    return info
+  }
+
+  const requireRemoteCaller = (caller: DeviceCaller, target?: { customAgentId: string; hostId: string; agentId: string }): void => {
+    if (!deps.requireDesktop) {
+      throw new AppError(403, 'local-only', '跨电脑委托仅在本机桌面端可用。')
+    }
+    deps.requireDesktop(caller)
+    recheck(caller, 'view')
+    deps.agentAccess(caller, true)
+    if (target) {
+      const info = deps.findAgent(target.customAgentId)
+      if (info?.workComputer?.hostId !== target.hostId || info?.workComputer?.agentId !== target.agentId) {
+        throw new AppError(409, 'post-target-gone', '这个 Agent 的工作电脑已变化，请重新选择。')
+      }
+    }
+  }
+
+  const resolveRosterForPrompt = (
+    caller: DeviceCaller,
+    room: AgentRoomRecord,
+    recipientId: string,
+  ): { recipient: RoomPromptRosterItem; roster: RoomPromptRosterItem[]; names: Map<string, string> } => {
+    const names = new Map<string, string>()
+    const roster: RoomPromptRosterItem[] = []
+    for (const member of room.members) {
+      const info = deps.findAgent(member.agentId)
+      const name = info?.name ?? (member.agentId === GENERAL_AGENT_ID ? '通用' : 'Agent')
+      names.set(member.agentId, name)
+      const resolved = info?.workComputer
+        ? { harnessLabel: '远端工作电脑' }
+        : info
+          ? (() => {
+              try {
+                return deps.resolveMemberHarness(caller, member.agentId, {
+                  ...(member.harnessOverride ? { harnessId: member.harnessOverride } : {}),
+                  ...(member.modelOverride ? { model: member.modelOverride } : {}),
+                  ...(member.modeOverride ? { mode: member.modeOverride } : {}),
+                })
+              } catch {
+                return { harnessLabel: member.harnessOverride ?? info.harnessId }
+              }
+            })()
+          : { harnessLabel: member.harnessOverride ?? 'unknown' }
+      roster.push({
+        agentId: member.agentId,
+        name,
+        ...(info?.description ? { duty: info.description } : {}),
+        harnessLabel: resolved.harnessLabel,
+        isSelf: member.agentId === recipientId,
+      })
+    }
+    const recipient = roster.find(item => item.isSelf) ?? roster[0]!
+    return { recipient, roster, names }
+  }
+
+  async function syncRun(run: ActiveRun): Promise<void> {
+    if (!isRunCurrent(run) || run.inFlight) return
+    run.inFlight = true
+    run.dirty = false
+    run.lastSyncedAt = Date.now()
+    try {
+      const detail = await hub.detail(run.sessionId).catch(() => undefined)
+      if (!detail || !isRunCurrent(run)) return
+      const status = detail.summary.status
+      const telemetry = inspectTurn(detail, run.priorMessageIds)
+      if (ACTIVE_TASK_STATUSES.has(status)) {
+        const nextText = telemetry.assistantText ? cleanRoomReply(telemetry.assistantText) : undefined
+        const nextActivity =
+          status === 'waiting-approval' ? '等待你的确认' : telemetry.activeTool ? `正在执行 ${telemetry.activeTool}` : undefined
+        const changed = nextText !== run.liveText || nextActivity !== run.liveActivity || telemetry.toolCount !== run.toolCount
+        run.liveText = nextText
+        run.liveActivity = nextActivity
+        run.toolCount = telemetry.toolCount
+        armWatchdog(run)
+        if (changed) {
+          bumpLiveRevision(run.roomId)
+          deps.notifyChanged()
+        }
+        return
+      }
+      await settleRun(run, detail, telemetry)
+    } finally {
+      run.inFlight = false
+      if (run.dirty && isRunCurrent(run)) {
+        run.dirty = false
+        scheduleSync(run)
+      }
+    }
+  }
+
+  async function settleRun(run: ActiveRun, detail: TaskDetail, telemetry: TurnTelemetry): Promise<void> {
+    if (closed || settling.has(run.messageId) || !isRunCurrent(run)) return
+    settling.add(run.messageId)
+    try {
+      unregisterRun(run)
+      const status = detail.summary.status
+      const outcome = detail.summary.runOutcome ?? (status === 'idle' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed')
+      const cleaned = telemetry.assistantText ? cleanRoomReply(telemetry.assistantText) : ''
+      const store = deps.store()
+      const currentRoom = store.get(run.roomId)
+      if (!currentRoom) return
+
+      const roomCandidates = currentRoom.members
+        .filter(m => m.agentId !== run.agentId)
+        .map(m => ({ id: m.agentId, name: deps.findAgent(m.agentId)?.name ?? '' }))
+        .filter(c => c.name.length > 0)
+      const mentions = cleaned ? parseRoomMentions(cleaned, roomCandidates) : []
+      const letter = cleaned ? classifyRoomLetter(cleaned, mentions) : 'status'
+      const msgStatus: AgentRoomMessage['status'] = outcome === 'completed' ? 'completed' : outcome === 'cancelled' ? 'cancelled' : 'failed'
+      const elapsedMs = now() - Date.parse(run.startedAt)
+      const durationMs = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? Math.min(86_400_000, Math.round(elapsedMs)) : undefined
+      const delivery =
+        msgStatus === 'completed' && deps.sessionDeliverySummary
+          ? await deps.sessionDeliverySummary(run.sessionId).catch(() => undefined)
+          : undefined
+
+      const updated = await store.update(run.roomId, current => ({
+        ...current,
+        ...(msgStatus === 'failed' ? { pausedReason: 'error' as const } : {}),
+        members: current.members.map(m => (m.agentId === run.agentId ? { ...m, lastSeenMessageId: run.messageId } : m)),
+        messages: current.messages.map(msg =>
+          msg.id === run.messageId
+            ? {
+                ...msg,
+                status: msgStatus,
+                letter,
+                text: cleaned || (msgStatus === 'completed' ? '（本轮已完成，无文字输出）' : `（本轮未完成：${msgStatus}）`),
+                ...(telemetry.toolCount > 0 ? { toolCount: telemetry.toolCount } : {}),
+                ...(mentions.length ? { mentions } : {}),
+                ...(delivery && delivery.files > 0 ? { delivery } : {}),
+                ...(durationMs !== undefined ? { durationMs } : {}),
+              }
+            : msg,
+        ),
+      }))
+      bumpLiveRevision(run.roomId)
+      deps.notifyChanged()
+
+      // Automatic `@mention` relay applies ONLY to local Agents; remote work-computer Agents require explicit human confirmation.
+      if (msgStatus !== 'completed' || !mentions.length || !updated.autoRelay || updated.archived || closed) return
+      const activeSet = activeRuns.get(run.roomId)
+      const candidates = mentions.filter(id => !activeSet?.has(id) && !deps.findAgent(id)?.workComputer)
+      if (!candidates.length) return
+
+      const remaining = updated.relayLimit - updated.consecutiveBotTurns
+      if (remaining <= 0) {
+        pendingRelays.set(
+          run.roomId,
+          candidates.map(agentId => ({ agentId, caller: run.caller, relayDepth: run.relayDepth + 1 })),
+        )
+        await store.update(run.roomId, current => ({
+          ...current,
+          autoRelay: false,
+          pausedReason: 'relay-limit',
+        }))
+        deps.notifyChanged()
+        return
+      }
+      // Verify originating device still holds `run` + `all` before triggering the next relay hop(s).
+      try {
+        recheck(run.caller, 'run')
+        deps.agentAccess(run.caller, true)
+      } catch {
+        await store.update(run.roomId, current => ({ ...current, autoRelay: false, pausedReason: 'error' }))
+        deps.notifyChanged()
+        return
+      }
+      const toDispatch = candidates.slice(0, remaining)
+      await dispatchAgentTurns({
+        roomId: run.roomId,
+        targetAgentIds: toDispatch,
+        caller: run.caller,
+        isRelay: true,
+        relayDepth: run.relayDepth + 1,
+      }).catch(async error => {
+        await store
+          .update(run.roomId, current => ({
+            ...current,
+            pausedReason: 'error',
+            messages: [
+              ...current.messages,
+              {
+                id: newRoomMessageId(),
+                at: new Date(now()).toISOString(),
+                author: { kind: 'system' },
+                text: `自动接力未能唤醒下位成员：${error instanceof Error ? error.message : String(error)}`,
+              },
+            ],
+          }))
+          .catch(() => {})
+        deps.notifyChanged()
+      })
+    } finally {
+      settling.delete(run.messageId)
+    }
+  }
+
+  /**
+   * Dispatches one or more room members IN PARALLEL, using incremental delta prompts for reused sessions
+   * and batching all spawned running placeholders into a single atomic room store write.
+   */
+  async function dispatchAgentTurns(input: {
+    req?: IncomingMessage
+    res?: ServerResponse
+    roomId: string
+    targetAgentIds: readonly string[]
+    caller: DeviceCaller
+    isRelay: boolean
+    relayDepth: number
+    sessionBriefs?: readonly RoomSessionRefBrief[]
+    fileRefs?: readonly AgentRoomFileRef[]
+    attachments?: readonly AttachmentRef[]
+    replyTo?: { speaker: string; text: string }
+    forceFullPrompt?: boolean
+    dispatchGroupId?: string
+    triggerMessageId?: string
+  }): Promise<void> {
+    const store = deps.store()
+    const room = store.get(input.roomId)
+    if (!room) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+    const uniqueTargets = [...new Set(input.targetAgentIds)]
+    if (!uniqueTargets.length) return
+
+    const latestMessageId = room.messages.at(-1)?.id
+    const projectName = room.workspaceId ? deps.projectName(room.workspaceId) : undefined
+
+    interface PreparedTurn {
+      agentId: string
+      agentName: string
+      harnessId: string
+      msgId: string
+      sessionId: string
+      priorMessageIds: Set<string>
+      startedAt: string
+    }
+
+    const prepared: PreparedTurn[] = []
+    const newlyStartedIds: string[] = []
+    const staleToRetire: string[] = []
+    const failures: Array<{ agentId: string; agentName: string; harnessId: string; message: string }> = []
+
+    const runTarget = async (targetAgentId: string): Promise<void> => {
+      const member = room.members.find(m => m.agentId === targetAgentId)
+      if (!member) throw new AppError(404, 'room-member-not-found', '该 Agent 不在当前房间内。')
+      const agentInfo = validateLocalAgent(targetAgentId)
+      const resolved = deps.resolveMemberHarness(input.caller, targetAgentId, {
+        ...(member.harnessOverride ? { harnessId: member.harnessOverride } : {}),
+        ...(member.modelOverride ? { model: member.modelOverride } : {}),
+        ...(member.modeOverride ? { mode: member.modeOverride } : {}),
+      })
+      const { recipient, roster, names } = resolveRosterForPrompt(input.caller, room, targetAgentId)
+
+      // Reuse existing detached room session only when harness, workspace folder class, and expected permission mode match.
+      // If an older session is stuck in a stricter mode (or legacy throwaway folder), sync in place or retire & replace it cleanly.
+      let sessionId = member.sessionId
+      const priorMessageIds = new Set<string>()
+      if (sessionId) {
+        const existing = await hub.detail(sessionId).catch(() => undefined)
+        const legacyOwnFolder = !room.workspaceId && existing?.summary.sessionFolder === true
+        const existingMode =
+          existing?.permission?.expectedMode ?? existing?.config?.find(opt => opt.category === 'mode' || opt.id === 'mode')?.currentValue
+        const invalid =
+          !existing
+          || existing.summary.archived
+          || existing.summary.status === 'failed'
+          || existing.summary.harnessId !== resolved.harnessId
+          || Boolean(existing.permission?.drift)
+          || legacyOwnFolder
+        if (invalid) {
+          if (existing && !existing.summary.archived) staleToRetire.push(sessionId)
+          sessionId = undefined
+        } else if (resolved.mode && existingMode !== resolved.mode) {
+          const synced = await deps.setMemberSessionMode(input.caller, sessionId, resolved.harnessId, resolved.mode).catch(() => false)
+          if (synced) {
+            for (const m of existing.messages) priorMessageIds.add(m.id)
+          } else {
+            staleToRetire.push(sessionId)
+            sessionId = undefined
+          }
+        } else {
+          for (const m of existing.messages) priorMessageIds.add(m.id)
+        }
+      }
+
+      let promptMode: 'full' | 'delta' = 'full'
+      let promptMessages: readonly AgentRoomMessage[] = room.messages
+      if (sessionId && member.lastSeenMessageId && !input.forceFullPrompt) {
+        const seenIdx = room.messages.findIndex(m => m.id === member.lastSeenMessageId)
+        if (seenIdx >= 0) {
+          const delta = room.messages.slice(seenIdx + 1).filter(m => m.text.trim().length > 0 || (m.attachments?.length ?? 0) > 0)
+          if (delta.length > 0) {
+            promptMode = 'delta'
+            promptMessages = delta
+          }
+        }
+      }
+
+      const prompt = buildRoomTurnPrompt({
+        room,
+        ...(projectName ? { projectName } : {}),
+        recipient,
+        roster,
+        recentMessages: promptMessages,
+        agentNames: names,
+        ...(input.sessionBriefs?.length ? { sessionBriefs: input.sessionBriefs } : {}),
+        ...(input.fileRefs?.length ? { fileRefs: input.fileRefs } : {}),
+        ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+        isRelay: input.isRelay,
+        mode: promptMode,
+      })
+
+      const msgId = newRoomMessageId()
+      const turnReqId = derivedUuid(['agent-room-turn', room.id, msgId])
+
+      await audited({
+        action: 'agent.room.posted',
+        actor: actorOf(input.caller),
+        detail: {
+          roomId: room.id,
+          messageId: msgId,
+          authorKind: 'agent',
+          targetAgentId,
+          relayDepth: input.relayDepth,
+          textHash: sha256Hex(prompt),
+        },
+      })
+
+      let turnAttachmentIds: string[] = []
+      try {
+        if (input.attachments?.length && deps.cloneRoomAttachmentsForTurn) {
+          turnAttachmentIds = await deps.cloneRoomAttachmentsForTurn(
+            input.caller,
+            room.id,
+            msgId,
+            targetAgentId,
+            input.attachments,
+            { harnessId: resolved.harnessId, ...(resolved.model ? { model: resolved.model } : {}) },
+            sessionId,
+          )
+        }
+        if (!sessionId) {
+          const started = await deps.startMemberSession(input.req, input.res, input.caller, {
+            roomId: room.id,
+            roomTitle: room.title,
+            agentId: targetAgentId,
+            agentName: agentInfo.name,
+            harnessId: resolved.harnessId,
+            ...(resolved.model ? { model: resolved.model } : {}),
+            ...(resolved.config?.length ? { config: resolved.config } : {}),
+            workspaceId: room.workspaceId ?? 'default',
+            worktree: room.worktree === true && Boolean(room.workspaceId && room.workspaceId !== 'default'),
+            prompt,
+            ...(turnAttachmentIds.length ? { attachmentIds: turnAttachmentIds } : {}),
+            requestId: turnReqId,
+          })
+          sessionId = started.sessionId
+          newlyStartedIds.push(sessionId)
+        } else {
+          await deps.sendMemberPrompt(input.caller, sessionId, {
+            requestId: turnReqId,
+            prompt,
+            ...(turnAttachmentIds.length ? { attachmentIds: turnAttachmentIds } : {}),
+            outsideContent: input.isRelay || room.messages.some(m => m.author.kind === 'agent'),
+          })
+        }
+      } catch (cause) {
+        if (turnAttachmentIds.length) {
+          await deps.releaseTurnAttachments?.(input.caller, turnAttachmentIds).catch(() => {})
+        }
+        if (uniqueTargets.length === 1) throw cause
+        failures.push({
+          agentId: targetAgentId,
+          agentName: agentInfo.name,
+          harnessId: resolved.harnessId,
+          message: cause instanceof Error ? cause.message : String(cause),
+        })
+        return
+      }
+
+      prepared.push({
+        agentId: targetAgentId,
+        agentName: agentInfo.name,
+        harnessId: resolved.harnessId,
+        msgId,
+        sessionId,
+        priorMessageIds,
+        startedAt: new Date(now()).toISOString(),
+      })
+    }
+
+    // When delivering attachments to multiple local members, kick off each target sequentially so per-device
+    // upload-stream and draft-count quotas are never tripped; the spawned agent runs still execute concurrently.
+    let results: PromiseSettledResult<void>[]
+    if (input.attachments?.length && uniqueTargets.length > 1) {
+      results = []
+      for (const targetAgentId of uniqueTargets) {
+        try {
+          await runTarget(targetAgentId)
+          results.push({ status: 'fulfilled', value: undefined })
+        } catch (reason) {
+          results.push({ status: 'rejected', reason })
+        }
+      }
+    } else {
+      results = await Promise.allSettled(uniqueTargets.map(runTarget))
+    }
+
+    // Propagate error directly if a single-target dispatch failed; clean up any newly created orphan session first.
+    for (const r of results) {
+      if (r.status === 'rejected') {
+        if (newlyStartedIds.length) {
+          await Promise.allSettled(newlyStartedIds.map(sid => deps.retireSession(sid)))
+        }
+        throw r.reason
+      }
+    }
+
+    if (!prepared.length && !failures.length) return
+
+    // Commit ALL spawned running placeholders & updated member session/cursor bindings in ONE atomic store write!
+    const preparedByAgent = new Map(prepared.map(p => [p.agentId, p]))
+    try {
+      await store.update(room.id, ({ pausedReason: _clearedPause, ...current }) => ({
+        ...current,
+        consecutiveBotTurns: input.isRelay ? current.consecutiveBotTurns + prepared.length : 0,
+        members: current.members.map(m => {
+          const hit = preparedByAgent.get(m.agentId)
+          if (!hit) return m
+          return {
+            ...m,
+            sessionId: hit.sessionId,
+            ...(latestMessageId ? { lastSeenMessageId: latestMessageId } : {}),
+          }
+        }),
+        messages: [
+          ...current.messages,
+          ...prepared.map((p): AgentRoomMessage => ({
+            id: p.msgId,
+            at: p.startedAt,
+            author: {
+              kind: 'agent',
+              agentId: p.agentId,
+              agentName: p.agentName,
+              harnessId: p.harnessId,
+              sessionId: p.sessionId,
+            },
+            sideSessionId: p.sessionId,
+            text: '',
+            status: 'running',
+            ...(input.relayDepth > 0 ? { relayDepth: input.relayDepth } : {}),
+            ...(input.dispatchGroupId ? { dispatchGroupId: input.dispatchGroupId } : {}),
+            ...(input.triggerMessageId ? { triggerMessageId: input.triggerMessageId } : {}),
+          })),
+          ...failures.map((f): AgentRoomMessage => ({
+            id: newRoomMessageId(),
+            at: new Date(now()).toISOString(),
+            author: {
+              kind: 'agent',
+              agentId: f.agentId,
+              agentName: f.agentName,
+              harnessId: f.harnessId,
+              sessionId: room.members.find(m => m.agentId === f.agentId)?.sessionId ?? '',
+            },
+            text: `（未能启动回应：${f.message}）`,
+            status: 'failed',
+            error: f.message.slice(0, 380),
+            ...(input.dispatchGroupId ? { dispatchGroupId: input.dispatchGroupId } : {}),
+            ...(input.triggerMessageId ? { triggerMessageId: input.triggerMessageId } : {}),
+          })),
+        ],
+      }))
+    } catch (cause) {
+      if (newlyStartedIds.length) {
+        await Promise.allSettled(newlyStartedIds.map(sid => deps.retireSession(sid)))
+      }
+      throw cause
+    }
+
+    if (staleToRetire.length) {
+      await Promise.allSettled(staleToRetire.map(sid => deps.retireSession(sid)))
+    }
+
+    for (const p of prepared) {
+      const run: ActiveRun = {
+        roomId: room.id,
+        agentId: p.agentId,
+        sessionId: p.sessionId,
+        messageId: p.msgId,
+        startedAt: p.startedAt,
+        caller: input.caller,
+        relayDepth: input.relayDepth,
+        priorMessageIds: p.priorMessageIds,
+        cancelled: false,
+        toolCount: 0,
+        inFlight: false,
+        dirty: false,
+        lastSyncedAt: 0,
+      }
+      registerRun(run)
+      // Trigger one initial check in case the turn already settled before registration completed.
+      scheduleSync(run, true)
+    }
+
+    bumpLiveRevision(room.id)
+    deps.notifyChanged()
+  }
+
+  return {
+    features(caller): Partial<HostFeatures> {
+      return caller.device?.dataScope === 'all' ? { agentRooms: true, agentRoomsRemote: true } : {}
+    },
+
+    summaries(tasks, approvals) {
+      const store = deps.store()
+      return store.list().map(room => projectRoomSummary(room, liveOf(room, tasks, approvals)))
+    },
+
+    close() {
+      closed = true
+      unsubscribeHub()
+      for (const byAgent of activeRuns.values()) {
+        for (const run of byAgent.values()) {
+          run.cancelled = true
+          if (run.throttleTimer) clearTimeout(run.throttleTimer)
+          if (run.watchdog) clearTimeout(run.watchdog)
+        }
+      }
+      activeRuns.clear()
+      sessionRuns.clear()
+      pendingRelays.clear()
+      roomLiveRevisions.clear()
+    },
+
+    async route({ req, res, path: pathname, method, caller }): Promise<boolean> {
+      if (!pathname.startsWith(ROOMS_ROOT)) return false
+      const store = deps.store()
+
+      // GET /link/api/agent-rooms/remote-turns (desktop background follower for active cross-computer turns)
+      if (pathname === ROOMS_REMOTE_TURNS) {
+        if (method !== 'GET') throw new AppError(405, 'method-not-allowed', '不支持此操作')
+        context.requireScope(caller, 'view')
+        requireRemoteCaller(caller)
+        const turns: Array<{ roomId: string; messageId: string }> = []
+        for (const room of store.list()) {
+          if (room.archived) continue
+          for (const msg of room.messages) {
+            if (
+              msg.remote
+              && msg.remote.deviceId
+              && msg.triggerDeviceId === caller.device.id
+              && REMOTE_FOLLOWED_STATUSES.has(msg.remote.status)
+            ) {
+              turns.push({ roomId: room.id, messageId: msg.id })
+            }
+          }
+        }
+        json(res, { turns })
+        return true
+      }
+
+      // GET/PATCH /link/api/agent-rooms/:id/messages/:msgId/remote (desktop-only cross-computer receipt lifecycle)
+      const remoteMatch = ROOM_MESSAGE_REMOTE.exec(pathname)
+      if (remoteMatch) {
+        const roomId = remoteMatch[1]!
+        const messageId = remoteMatch[2]!
+        context.requireScope(caller, 'view')
+        requireRemoteCaller(caller)
+        const authored = (record: AgentRoomRecord | undefined, allowClaimPrepared = false) => {
+          if (!record) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+          const msg = record.messages.find(m => m.id === messageId)
+          if (!msg?.remote) {
+            throw new AppError(404, 'room-message-not-found', '找不到这条远端投递。')
+          }
+          const unclaimedPrepared = allowClaimPrepared && !msg.remote.deviceId && msg.remote.status === 'prepared'
+          if (msg.triggerDeviceId !== caller.device.id && !unclaimedPrepared) {
+            throw new AppError(404, 'room-message-not-found', '找不到这条远端投递。')
+          }
+          const trigger = msg.triggerMessageId ? record.messages.find(m => m.id === msg.triggerMessageId) : undefined
+          const promptText = trigger?.text ?? ''
+          return { record, msg, remote: msg.remote, promptText }
+        }
+        if (method === 'GET') {
+          const dispatch = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('dispatch') === '1'
+          const { msg, remote, promptText } = authored(store.get(roomId), dispatch)
+          if (dispatch) {
+            context.requireScope(caller, 'run')
+            requireRemoteCaller(caller, remote)
+            checkRemoteRoomText(promptText)
+          }
+          json(res, {
+            roomId,
+            message: projectRoomMessage(msg),
+            promptText,
+            dispatchId: remoteTurnDispatchId(caller.device.id, roomId, msg.id),
+          })
+          return true
+        }
+        if (method === 'PATCH') {
+          const report = remoteWorkReport.parse(await jsonBody(req, REMOTE_REPORT_LIMIT))
+          let changed = false
+          const updated = await store.update(roomId, record => {
+            const claiming = Boolean(report.deviceId) || report.status === 'offline'
+            const { msg, remote } = authored(record, claiming)
+            if (!remote.deviceId && report.deviceId) {
+              context.requireScope(caller, 'run')
+              requireRemoteCaller(caller, remote)
+            }
+            const nextRemote = updateRemoteWorkPost(remote, report)
+            if (nextRemote === remote && msg.triggerDeviceId === caller.device.id) return undefined
+            changed = true
+            return {
+              ...record,
+              messages: record.messages.map(entry =>
+                entry.id === messageId
+                  ? {
+                      ...entry,
+                      triggerDeviceId: caller.device.id,
+                      remote: nextRemote,
+                      status: roomStatusOfRemote(nextRemote.status),
+                    }
+                  : entry,
+              ),
+            }
+          })
+          if (changed) {
+            bumpLiveRevision(roomId)
+            deps.notifyChanged()
+          }
+          const latestMsg = updated.messages.find(m => m.id === messageId)
+          if (!latestMsg) throw new AppError(404, 'room-message-not-found', '找不到这条远端投递。')
+          json(res, { message: projectRoomMessage(latestMsg) })
+          return true
+        }
+        throw new AppError(405, 'method-not-allowed', '不支持此操作')
+      }
+
+      // GET /link/api/agent-rooms
+      if (pathname === ROOMS_ROOT && method === 'GET') {
+        context.requireScope(caller, 'view')
+        deps.agentAccess(caller, false)
+        const tasks = await hub.listTasks()
+        const approvals = hub.approvals()
+        json(res, { rooms: store.list().map(room => projectRoomSummary(room, liveOf(room, tasks, approvals))) })
+        return true
+      }
+
+      // POST /link/api/agent-rooms
+      if (pathname === ROOMS_ROOT && method === 'POST') {
+        context.requireScope(caller, 'run')
+        deps.agentAccess(caller, true)
+        limits.classC.take(caller.device.id)
+        const body = createRoomSchema.parse(await jsonBody(req, BODY_LIMIT))
+        const title = sanitizeRoomTitle(body.title)
+        if (body.workspaceId && body.workspaceId !== 'default') deps.assertWorkspace(body.workspaceId)
+        const uniqueIds = [...new Set(body.memberIds)]
+        for (const agentId of uniqueIds) validateRoomAgent(agentId)
+
+        const payloadHash = sha256Hex(
+          canonicalJson({
+            title,
+            workspaceId: body.workspaceId ?? null,
+            worktree: body.worktree ?? false,
+            memberIds: uniqueIds,
+            autoRelay: body.autoRelay ?? true,
+            relayLimit: body.relayLimit ?? AGENT_ROOM_LIMITS.relayLimitDefault,
+          }),
+        )
+        const existing = store.findByCreateReceipt(caller.device.id, body.requestId)
+        if (existing) {
+          if (existing.payloadHash !== payloadHash) {
+            throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的房间配置。')
+          }
+          json(res, { room: projectRoomDetail(existing.room, liveOf(existing.room)) })
+          return true
+        }
+
+        const roomId = newRoomId()
+        await audited({
+          action: 'agent.room.changed',
+          actor: actorOf(caller),
+          detail: { roomId, operation: 'create', memberCount: uniqueIds.length },
+        })
+        const created = await store.create({
+          id: roomId,
+          title,
+          ...(body.workspaceId ? { workspaceId: body.workspaceId } : {}),
+          ...(body.worktree !== undefined ? { worktree: body.worktree } : {}),
+          memberIds: uniqueIds,
+          ...(body.autoRelay !== undefined ? { autoRelay: body.autoRelay } : {}),
+          ...(body.relayLimit !== undefined ? { relayLimit: body.relayLimit } : {}),
+          receipt: { deviceId: caller.device.id, requestId: body.requestId, payloadHash },
+        })
+        deps.notifyChanged()
+        json(res, { room: projectRoomDetail(created, liveOf(created)) }, 201)
+        return true
+      }
+
+      // Single room GET / PATCH / DELETE
+      const roomMatch = ROOM_PATH.exec(pathname)
+      if (roomMatch) {
+        const roomId = roomMatch[1]!
+        if (!ROOM_ID_RE.test(roomId)) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+
+        if (method === 'GET') {
+          context.requireScope(caller, 'view')
+          deps.agentAccess(caller, false)
+          const room = store.get(roomId)
+          if (!room) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+          const tasks = await hub.listTasks()
+          const approvals = hub.approvals()
+          const params = new URL(req.url ?? '/', 'http://latch.invalid').searchParams
+          const rawLimit = params.get('limit')
+          const limit = rawLimit && /^\d{1,3}$/u.test(rawLimit) ? Math.max(10, Math.min(400, Number(rawLimit))) : 120
+          const rawBefore = params.get('before')
+          const rawAfter = params.get('after')
+          const before = rawBefore && MSG_ID_RE.test(rawBefore) ? rawBefore : undefined
+          const after = rawAfter && MSG_ID_RE.test(rawAfter) ? rawAfter : undefined
+          json(
+            res,
+            projectRoomDetail(room, liveOf(room, tasks, approvals), {
+              limit,
+              ...(before ? { before } : {}),
+              ...(after ? { after } : {}),
+            }),
+          )
+          return true
+        }
+
+        if (method === 'PATCH') {
+          context.requireScope(caller, 'run')
+          deps.agentAccess(caller, true)
+          limits.classC.take(caller.device.id)
+          const body = patchRoomSchema.parse(await jsonBody(req, BODY_LIMIT))
+          const current = store.get(roomId)
+          if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+          const payloadHash = sha256Hex(canonicalJson(body))
+          const prior = current.receipts.find(r => r.deviceId === caller.device.id && r.requestId === body.requestId)
+          if (prior) {
+            if (prior.payloadHash !== payloadHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同修改。')
+            json(res, projectRoomDetail(current, liveOf(current)))
+            return true
+          }
+          if (current.revision !== body.baseRevision) {
+            throw new AppError(409, 'room-conflict', '房间已在别处更新，请刷新后再修改。')
+          }
+          const nextTitle = body.title !== undefined ? sanitizeRoomTitle(body.title) : current.title
+          if (body.workspaceId && body.workspaceId !== 'default') deps.assertWorkspace(body.workspaceId)
+          if (body.addMemberId) validateRoomAgent(body.addMemberId)
+
+          const op = body.addMemberId
+            ? 'member-add'
+            : body.removeMemberId
+              ? 'member-remove'
+              : body.archived !== undefined
+                ? 'archive'
+                : 'update'
+          const nextCount =
+            current.members.length
+            + (body.addMemberId && !current.members.some(m => m.agentId === body.addMemberId) ? 1 : 0)
+            - (body.removeMemberId && current.members.some(m => m.agentId === body.removeMemberId) ? 1 : 0)
+          if (nextCount < 1 || nextCount > AGENT_ROOM_LIMITS.members) {
+            throw new AppError(400, 'room-members-invalid', `房间需要保留 1–${AGENT_ROOM_LIMITS.members} 位 Agent 成员。`)
+          }
+
+          await audited({
+            action: 'agent.room.changed',
+            actor: actorOf(caller),
+            detail: { roomId, operation: op, memberCount: nextCount },
+          })
+
+          // Cancel active runs and collect detached backing sessions that will be retired after the room update commits.
+          const nextWorkspaceCheck =
+            body.workspaceId === undefined
+              ? current.workspaceId
+              : body.workspaceId === null || body.workspaceId === 'default'
+                ? undefined
+                : body.workspaceId
+          const workspaceWillChange = nextWorkspaceCheck !== current.workspaceId
+          const toRetire = new Set<string>()
+          const runsToStop: ActiveRun[] = []
+          const activeInRoom = roomRunsOf(roomId)
+          if (workspaceWillChange) {
+            for (const m of current.members) {
+              if (m.sessionId) toRetire.add(m.sessionId)
+            }
+            if (activeInRoom?.size) {
+              for (const r of activeInRoom.values()) {
+                r.cancelled = true
+                unregisterRun(r)
+                runsToStop.push(r)
+                toRetire.add(r.sessionId)
+              }
+            }
+            pendingRelays.delete(roomId)
+          } else if (body.removeMemberId) {
+            const removing = current.members.find(m => m.agentId === body.removeMemberId)
+            if (removing?.sessionId) toRetire.add(removing.sessionId)
+            const runningMember = activeInRoom?.get(body.removeMemberId)
+            if (runningMember) {
+              runningMember.cancelled = true
+              unregisterRun(runningMember)
+              runsToStop.push(runningMember)
+              toRetire.add(runningMember.sessionId)
+            }
+          }
+          if (runsToStop.length) {
+            await Promise.allSettled(runsToStop.map(r => deps.cancelSession(caller, r.sessionId, res)))
+          }
+
+          const updated = await store.update(roomId, (record, at) => {
+            let members = [...record.members]
+            const sysMsgs: AgentRoomMessage[] = []
+            if (body.addMemberId && !members.some(m => m.agentId === body.addMemberId)) {
+              const info = deps.findAgent(body.addMemberId)
+              members.push({ agentId: body.addMemberId, addedAt: at })
+              sysMsgs.push({
+                id: newRoomMessageId(),
+                at,
+                author: { kind: 'system' },
+                text: `已将 @${info?.name ?? 'Agent'} 拉入房间`,
+              })
+            }
+            if (body.removeMemberId && members.some(m => m.agentId === body.removeMemberId)) {
+              const info = deps.findAgent(body.removeMemberId)
+              members = members.filter(m => m.agentId !== body.removeMemberId)
+              sysMsgs.push({
+                id: newRoomMessageId(),
+                at,
+                author: { kind: 'system' },
+                text: `已将 @${info?.name ?? 'Agent'} 移出房间`,
+              })
+            }
+            const nextWorkspace =
+              body.workspaceId === undefined
+                ? record.workspaceId
+                : body.workspaceId === null || body.workspaceId === 'default'
+                  ? undefined
+                  : body.workspaceId
+            const workspaceChanged = nextWorkspace !== record.workspaceId
+            if (workspaceChanged) {
+              // Switching room project detaches old member sessions and resets delta cursors so next turns start clean.
+              members = members.map(({ sessionId: _old, lastSeenMessageId: _oldSeen, ...rest }) => rest)
+            }
+            const { pausedReason: _oldPause, archived: _oldArch, workspaceId: _oldWs, pinnedAt: _oldPin, ...base } = record
+            const nextPinnedAt = body.pinned === true ? (record.pinnedAt ?? at) : body.pinned === false ? undefined : record.pinnedAt
+            return {
+              ...base,
+              title: nextTitle,
+              ...(nextWorkspace ? { workspaceId: nextWorkspace } : {}),
+              ...(body.worktree !== undefined ? { worktree: body.worktree } : {}),
+              autoRelay: body.autoRelay ?? record.autoRelay,
+              relayLimit: body.relayLimit ?? record.relayLimit,
+              ...(body.autoRelay === true ? {} : record.pausedReason ? { pausedReason: record.pausedReason } : {}),
+              ...(nextPinnedAt ? { pinnedAt: nextPinnedAt } : {}),
+              ...(body.archived === true
+                ? { archived: true as const }
+                : body.archived === false
+                  ? {}
+                  : record.archived
+                    ? { archived: true as const }
+                    : {}),
+              members,
+              messages: [...record.messages, ...sysMsgs],
+              receipts: [...record.receipts, { deviceId: caller.device.id, requestId: body.requestId, payloadHash, at }],
+            }
+          })
+          if (toRetire.size) {
+            await Promise.allSettled([...toRetire].map(sid => deps.retireSession(sid)))
+          }
+          deps.notifyChanged()
+          json(res, projectRoomDetail(updated, liveOf(updated, undefined, hub.approvals())))
+          return true
+        }
+
+        if (method === 'DELETE') {
+          context.requireScope(caller, 'run')
+          deps.agentAccess(caller, true)
+          const current = store.get(roomId)
+          if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+          const ownedIds = new Set(store.ownedSessionIds(roomId))
+          const byAgent = roomRunsOf(roomId)
+          if (byAgent?.size) {
+            const runs = [...byAgent.values()]
+            for (const r of runs) {
+              r.cancelled = true
+              unregisterRun(r)
+              ownedIds.add(r.sessionId)
+            }
+            await Promise.allSettled(runs.map(r => deps.cancelSession(caller, r.sessionId, res)))
+          }
+          pendingRelays.delete(roomId)
+          roomLiveRevisions.delete(roomId)
+          const seq = await audited(
+            {
+              action: 'agent.room.changed',
+              actor: actorOf(caller),
+              detail: { roomId, operation: 'delete', memberCount: current.members.length },
+            },
+            res,
+          )
+          if (seq === undefined) {
+            res.setHeader('x-latch-audit', 'failed')
+            deps.auditFailed(seq, caller)
+          }
+          await store.delete(roomId)
+          await deps.removeRoomAttachments?.(roomId).catch(() => {})
+          if (ownedIds.size) {
+            await Promise.allSettled([...ownedIds].map(sid => deps.retireSession(sid)))
+          }
+          deps.notifyChanged()
+          json(res, { deleted: true })
+          return true
+        }
+      }
+
+      // POST /link/api/agent-rooms/:id/messages
+      const msgMatch = ROOM_MESSAGES.exec(pathname)
+      if (msgMatch && method === 'POST') {
+        const roomId = msgMatch[1]!
+        context.requireScope(caller, 'run')
+        deps.agentAccess(caller, true)
+        limits.classC.take(caller.device.id)
+        const body = postMessageSchema.parse(await jsonBody(req, BODY_LIMIT))
+        const attachmentIds = body.attachmentIds ?? []
+        const text = sanitizeRoomText(body.text, attachmentIds.length > 0)
+        const fileRefs = sanitizeRoomFileRefs(body.fileRefs)
+        const current = store.get(roomId)
+        if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+        const payloadHash = sha256Hex(
+          canonicalJson({
+            text,
+            targetAgentId: body.targetAgentId ?? null,
+            sessionRefs: body.sessionRefs ?? [],
+            fileRefs,
+            ...(attachmentIds.length ? { attachmentIds } : {}),
+            replyToId: body.replyToId ?? null,
+          }),
+        )
+        const prior = current.receipts.find(r => r.deviceId === caller.device.id && r.requestId === body.requestId)
+        if (prior) {
+          if (prior.payloadHash !== payloadHash) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同的消息内容。')
+          const existingMsg = current.messages.find(m => m.id === prior.resultId) ?? current.messages[current.messages.length - 1]!
+          const existingRemotes: AgentRoomRemoteDispatchRef[] = current.messages
+            .filter(
+              m => m.triggerMessageId === existingMsg.id && m.remote && (m.remote.status === 'prepared' || m.remote.status === 'offline'),
+            )
+            .map(m => ({
+              messageId: m.id,
+              customAgentId: m.remote!.customAgentId,
+              hostId: m.remote!.hostId,
+              agentId: m.remote!.agentId,
+            }))
+          json(res, {
+            room: projectRoomDetail(current, liveOf(current, undefined, hub.approvals())),
+            message: projectRoomMessage(existingMsg),
+            ...(existingRemotes.length ? { remoteDispatches: existingRemotes } : {}),
+          })
+          return true
+        }
+
+        // Parse `@mentions` against ALL Agents (local + paired work computers) so mentioning a non-member auto-invites them;
+        // multiple `@mentions` run in parallel unless separated by an explicit sequential handoff cue (`交给 / 然后 / 完成后`).
+        const allAgents = deps.listAgents()
+        const { mentions, targets: mentionTargets } = resolveMentionDispatchTargets(
+          text,
+          allAgents.map(a => ({ id: a.id, name: a.name })),
+        )
+        const targetAgentIds = body.targetAgentId
+          ? [body.targetAgentId]
+          : mentionTargets.length > 0
+            ? mentionTargets
+            : [resolveDefaultRoomTarget(current)]
+
+        const localTargets: string[] = []
+        const localTargetSelections: Array<{ harnessId: string; model?: ModelRef; sessionId?: string }> = []
+        const remoteTargets: Array<{ info: RoomAgentInfo; workComputer: { hostId: string; agentId: string } }> = []
+        for (const agentId of targetAgentIds) {
+          const info = validateRoomAgent(agentId)
+          if (info.workComputer) {
+            remoteTargets.push({ info, workComputer: info.workComputer })
+          } else {
+            localTargets.push(agentId)
+            const targetMember = current.members.find(m => m.agentId === agentId)
+            const resolvedTarget = deps.resolveMemberHarness(caller, agentId, {
+              ...(targetMember?.harnessOverride ? { harnessId: targetMember.harnessOverride } : {}),
+              ...(targetMember?.modelOverride ? { model: targetMember.modelOverride } : {}),
+              ...(targetMember?.modeOverride ? { mode: targetMember.modeOverride } : {}),
+            })
+            localTargetSelections.push({
+              harnessId: resolvedTarget.harnessId,
+              ...(resolvedTarget.model ? { model: resolvedTarget.model } : {}),
+              ...(targetMember?.sessionId ? { sessionId: targetMember.sessionId } : {}),
+            })
+          }
+        }
+        if (remoteTargets.length) {
+          if (attachmentIds.length) {
+            throw new AppError(
+              400,
+              'room-remote-attachments-unsupported',
+              '工作电脑上的成员暂不支持直接接收附件，请只发给本机成员或移除附件后重试。',
+            )
+          }
+          checkRemoteRoomText(text)
+        }
+        let attachmentRefs: AttachmentRef[] = []
+        if (attachmentIds.length) {
+          if (!deps.prepareRoomAttachments) {
+            throw new AppError(415, 'attachments-unsupported', '当前 Host 暂不支持聊天室附件。')
+          }
+          attachmentRefs = await deps.prepareRoomAttachments(caller, roomId, attachmentIds, localTargetSelections, body.requestId)
+        }
+
+        const replyTarget = body.replyToId ? current.messages.find(m => m.id === body.replyToId) : undefined
+        const replyTo = replyTarget
+          ? {
+              speaker:
+                replyTarget.author.kind === 'person'
+                  ? '用户'
+                  : replyTarget.author.kind === 'system'
+                    ? '系统'
+                    : (deps.findAgent(replyTarget.author.agentId)?.name ?? replyTarget.author.agentName ?? 'Agent'),
+              text: replyTarget.text,
+            }
+          : undefined
+
+        // Resolve optional `@#session` references (read-only briefs, used only for local turns — never sent to remote Hosts).
+        const sessionBriefs: RoomSessionRefBrief[] = []
+        if (localTargets.length && body.sessionRefs?.length) {
+          for (const sid of [...new Set(body.sessionRefs)]) {
+            const brief = await deps.sessionBrief(caller, sid).catch(() => undefined)
+            if (brief) sessionBriefs.push(brief)
+          }
+        }
+
+        // Targeted interruption: cancel active local runs (and any untracked running backing session, e.g. from `/steer`)
+        // for the local member(s) being re-addressed, while other members running in parallel continue uninterrupted.
+        const runningMap = roomRunsOf(roomId)
+        const toCancel: ActiveRun[] = []
+        if (runningMap?.size) {
+          for (const agentId of localTargets) {
+            const active = runningMap.get(agentId)
+            if (active) {
+              active.cancelled = true
+              unregisterRun(active)
+              toCancel.push(active)
+            }
+          }
+        }
+        const cancelSessionIds = new Set(toCancel.map(r => r.sessionId))
+        for (const agentId of localTargets) {
+          const member = current.members.find(m => m.agentId === agentId)
+          if (!member?.sessionId || cancelSessionIds.has(member.sessionId)) continue
+          const detail = await hub.detail(member.sessionId).catch(() => undefined)
+          if (detail && ACTIVE_TASK_STATUSES.has(detail.summary.status)) {
+            cancelSessionIds.add(member.sessionId)
+          }
+        }
+        if (cancelSessionIds.size) {
+          await Promise.allSettled([...cancelSessionIds].map(sid => deps.cancelSession(caller, sid, res)))
+        }
+        pendingRelays.delete(roomId)
+
+        const cancelledMsgIds = new Set(toCancel.map(r => r.messageId))
+        const msgId = newRoomMessageId()
+        const dispatchGroupId = targetAgentIds.length >= 2 || remoteTargets.length > 0 ? newDispatchGroupId() : undefined
+
+        await audited({
+          action: 'agent.room.posted',
+          actor: actorOf(caller),
+          detail: {
+            roomId,
+            messageId: msgId,
+            authorKind: 'person',
+            targetAgentId: targetAgentIds[0],
+            relayDepth: 0,
+            textHash: sha256Hex(text),
+          },
+        })
+
+        // Audit each prepared remote work-computer dispatch up front before persisting its receipt.
+        const preparedRemotes: Array<{
+          msgId: string
+          info: RoomAgentInfo
+          workComputer: { hostId: string; agentId: string }
+        }> = []
+        for (const target of remoteTargets) {
+          const remoteMsgId = newRoomMessageId()
+          await audited({
+            action: 'agent.room.posted',
+            actor: actorOf(caller),
+            detail: {
+              roomId,
+              messageId: remoteMsgId,
+              authorKind: 'agent',
+              targetAgentId: target.info.id,
+              hostId: target.workComputer.hostId,
+              remoteAgentId: target.workComputer.agentId,
+              relayDepth: 0,
+              textHash: sha256Hex(text),
+            },
+          })
+          preparedRemotes.push({ msgId: remoteMsgId, ...target })
+        }
+
+        let personMsg!: AgentRoomMessage
+        await store.update(roomId, (record, at) => {
+          const members = [...record.members]
+          const autoInviteMsgs: AgentRoomMessage[] = []
+          const toJoin = [...new Set([...targetAgentIds, ...mentions])]
+          for (const id of toJoin) {
+            if (!members.some(m => m.agentId === id) && members.length < AGENT_ROOM_LIMITS.members) {
+              const info = deps.findAgent(id)
+              if (info) {
+                members.push({ agentId: id, addedAt: at })
+                autoInviteMsgs.push({
+                  id: newRoomMessageId(),
+                  at,
+                  author: { kind: 'system' },
+                  text: `因 @提及，已自动拉 @${info.name} 进入房间`,
+                })
+              }
+            }
+          }
+          personMsg = {
+            id: msgId,
+            at,
+            author: { kind: 'person', deviceId: caller.device.id },
+            letter: 'chat',
+            text,
+            ...(mentions.length ? { mentions } : {}),
+            ...(sessionBriefs.length ? { sessionRefs: sessionBriefs.map(b => b.sessionId) } : {}),
+            ...(fileRefs.length ? { fileRefs } : {}),
+            ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
+            ...(replyTarget ? { replyToId: replyTarget.id } : {}),
+            requestId: body.requestId,
+          }
+          const remotePlaceholders = preparedRemotes.map(item => ({
+            id: item.msgId,
+            at,
+            author: {
+              kind: 'agent' as const,
+              agentId: item.info.id,
+              agentName: item.info.name,
+              harnessId: 'remote',
+              sessionId: '',
+            },
+            text: '',
+            status: 'sending' as const,
+            ...(dispatchGroupId ? { dispatchGroupId } : {}),
+            triggerMessageId: msgId,
+            triggerDeviceId: caller.device.id,
+            remote: {
+              customAgentId: item.info.id,
+              hostId: item.workComputer.hostId,
+              agentId: item.workComputer.agentId,
+              status: 'prepared' as const,
+              revision: 1,
+            },
+          }))
+          const priorMsgs = cancelledMsgIds.size
+            ? record.messages.map(m =>
+                cancelledMsgIds.has(m.id) ? { ...m, status: 'cancelled' as const, text: m.text || '（已被新消息打断）' } : m,
+              )
+            : record.messages
+          const { pausedReason: _clearPause, seenFailureIds: _clearSeen, ...base } = record
+          return {
+            ...base,
+            autoRelay: true,
+            consecutiveBotTurns: 0,
+            members,
+            messages: [...priorMsgs, ...autoInviteMsgs, personMsg, ...remotePlaceholders],
+            receipts: [...record.receipts, { deviceId: caller.device.id, requestId: body.requestId, payloadHash, at, resultId: msgId }],
+          }
+        })
+
+        if (attachmentIds.length) {
+          await deps.bindRoomAttachments?.(caller, roomId, attachmentIds, body.requestId)
+        }
+
+        // Dispatch local Agent(s) in parallel; remote turns are delivered by the authenticated desktop client via `remoteDispatches`.
+        if (localTargets.length) {
+          await dispatchAgentTurns({
+            req,
+            res,
+            roomId,
+            targetAgentIds: localTargets,
+            caller,
+            isRelay: false,
+            relayDepth: 0,
+            sessionBriefs,
+            fileRefs,
+            ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
+            ...(replyTo ? { replyTo } : {}),
+            ...(dispatchGroupId ? { dispatchGroupId } : {}),
+            triggerMessageId: msgId,
+          })
+        } else {
+          bumpLiveRevision(roomId)
+          deps.notifyChanged()
+        }
+
+        const remoteDispatches: AgentRoomRemoteDispatchRef[] = preparedRemotes.map(item => ({
+          messageId: item.msgId,
+          customAgentId: item.info.id,
+          hostId: item.workComputer.hostId,
+          agentId: item.workComputer.agentId,
+        }))
+        const fresh = store.get(roomId)!
+        json(
+          res,
+          {
+            room: projectRoomDetail(fresh, liveOf(fresh, undefined, hub.approvals())),
+            message: personMsg,
+            ...(remoteDispatches.length ? { remoteDispatches } : {}),
+          },
+          201,
+        )
+        return true
+      }
+
+      // POST /link/api/agent-rooms/:id/members/:agentId/handoff (Mid-task Harness Handoff)
+      const handoffMatch = ROOM_HANDOFF.exec(pathname)
+      if (handoffMatch && method === 'POST') {
+        const roomId = handoffMatch[1]!
+        const agentId = handoffMatch[2]!
+        context.requireScope(caller, 'run')
+        deps.agentAccess(caller, true)
+        limits.classC.take(caller.device.id)
+        const body = handoffSchema.parse(await jsonBody(req, BODY_LIMIT))
+        const current = store.get(roomId)
+        if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+        const member = current.members.find(m => m.agentId === agentId)
+        if (!member) throw new AppError(404, 'room-member-not-found', '该 Agent 不在当前房间内。')
+
+        const info = validateLocalAgent(agentId)
+        const fromHarnessId = member.harnessOverride ?? info.harnessId
+        const harnessChanged = body.harnessId !== fromHarnessId
+        const resolved = deps.resolveMemberHarness(caller, agentId, {
+          harnessId: body.harnessId,
+          ...(body.model ? { model: body.model } : !harnessChanged && member.modelOverride ? { model: member.modelOverride } : {}),
+          ...(body.mode !== undefined ? { mode: body.mode } : !harnessChanged && member.modeOverride ? { mode: member.modeOverride } : {}),
+        })
+
+        await audited({
+          action: 'agent.room.handoff',
+          actor: actorOf(caller),
+          detail: {
+            roomId,
+            agentId,
+            fromHarnessId,
+            toHarnessId: resolved.harnessId,
+            ...(member.sessionId ? { sessionId: member.sessionId } : {}),
+          },
+        })
+
+        const running = roomRunsOf(roomId)?.get(agentId)
+        let hadActiveBackingSession = false
+        if (running) {
+          running.cancelled = true
+          unregisterRun(running)
+          await deps.cancelSession(caller, running.sessionId, res).catch(() => {})
+        } else if (member.sessionId) {
+          const existing = await hub.detail(member.sessionId).catch(() => undefined)
+          if (existing && ACTIVE_TASK_STATUSES.has(existing.summary.status)) {
+            hadActiveBackingSession = true
+            await deps.cancelSession(caller, member.sessionId, res).catch(() => {})
+          }
+        }
+
+        // If only permission mode changed on the same Harness and a healthy idle session exists (not a legacy throwaway folder),
+        // update it in place without spawning a new session; otherwise detach & retire the old session so the next turn starts clean.
+        const modelChanged =
+          body.model !== undefined
+          && (body.model.providerId !== member.modelOverride?.providerId || body.model.model !== member.modelOverride?.model)
+        let keptSessionId: string | undefined
+        if (!harnessChanged && !modelChanged && body.mode !== undefined && member.sessionId && !running && !hadActiveBackingSession) {
+          const existing = await hub.detail(member.sessionId).catch(() => undefined)
+          const legacyOwnFolder = !current.workspaceId && existing?.summary.sessionFolder === true
+          if (existing && !legacyOwnFolder) {
+            const appliedLive = await deps.setMemberSessionMode(caller, member.sessionId, resolved.harnessId, body.mode).catch(() => false)
+            if (appliedLive) keptSessionId = member.sessionId
+          }
+        }
+        const retireOldSessionId = !keptSessionId && member.sessionId ? member.sessionId : undefined
+
+        const nextMode = body.mode !== undefined ? body.mode : harnessChanged ? undefined : member.modeOverride
+        const nextModel = body.model ?? (harnessChanged ? undefined : member.modelOverride)
+        const sysText = harnessChanged
+          ? `已将 @${info.name} 的 Harness 切换为 ${resolved.harnessLabel}`
+          : body.mode !== undefined
+            ? `已将 @${info.name} 的权限调整为 ${resolved.modeLabel ?? body.mode}`
+            : `已更新 @${info.name} 的 Harness 配置`
+        const cancelledNote = harnessChanged ? '（已更换 Harness，请重试）' : '（已调整权限，请重试）'
+
+        const updated = await store.update(roomId, (record, at) => ({
+          ...record,
+          members: record.members.map(m =>
+            m.agentId === agentId
+              ? {
+                  agentId: m.agentId,
+                  addedAt: m.addedAt,
+                  ...(keptSessionId ? { sessionId: keptSessionId } : {}),
+                  ...(keptSessionId && m.lastSeenMessageId ? { lastSeenMessageId: m.lastSeenMessageId } : {}),
+                  harnessOverride: resolved.harnessId,
+                  ...(nextModel ? { modelOverride: nextModel } : {}),
+                  ...(nextMode ? { modeOverride: nextMode } : {}),
+                }
+              : m,
+          ),
+          messages: [
+            ...(running
+              ? record.messages.map(m =>
+                  m.id === running.messageId ? { ...m, status: 'cancelled' as const, text: m.text || cancelledNote } : m,
+                )
+              : record.messages),
+            {
+              id: newRoomMessageId(),
+              at,
+              author: { kind: 'system' },
+              letter: 'handoff',
+              text: sysText,
+            },
+          ],
+        }))
+        if (retireOldSessionId) {
+          await deps.retireSession(retireOldSessionId)
+        }
+        deps.notifyChanged()
+        json(res, projectRoomDetail(updated, liveOf(updated, undefined, hub.approvals())))
+        return true
+      }
+
+      // POST /link/api/agent-rooms/:id/steer (Direct live side-thread steering without cluttering main room)
+      const steerMatch = ROOM_STEER.exec(pathname)
+      if (steerMatch && method === 'POST') {
+        const roomId = steerMatch[1]!
+        context.requireScope(caller, 'run')
+        deps.agentAccess(caller, true)
+        limits.classC.take(caller.device.id)
+        const body = steerSchema.parse(await jsonBody(req, BODY_LIMIT))
+        const text = sanitizeRoomText(body.text)
+        const current = store.get(roomId)
+        if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+        const ownsSession =
+          current.members.some(m => m.sessionId === body.sessionId) || current.messages.some(m => m.sideSessionId === body.sessionId)
+        if (!ownsSession) throw new AppError(404, 'session-not-found', '该会话不属于当前协作房间。')
+
+        await audited({
+          action: 'agent.room.control',
+          actor: actorOf(caller),
+          detail: { roomId, operation: 'steer', sessionId: body.sessionId },
+        })
+        const out = await deps.sendMemberPrompt(caller, body.sessionId, {
+          requestId: body.requestId,
+          prompt: text,
+          steer: true,
+        })
+        deps.notifyChanged()
+        json(res, { ok: true, sessionId: body.sessionId, ...(out.queueId ? { queueId: out.queueId } : {}) })
+        return true
+      }
+
+      // POST /link/api/agent-rooms/:id/attend (Mark viewed failed turn(s) opened across devices, matching /tasks/:id/attend)
+      const attendMatch = ROOM_ATTEND.exec(pathname)
+      if (attendMatch && method === 'POST') {
+        const roomId = attendMatch[1]!
+        context.requireScope(caller, 'view')
+        deps.agentAccess(caller, false)
+        limits.classC.take(caller.device.id)
+        const current = store.get(roomId)
+        if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+
+        const memberSessionIds = [...new Set(current.members.map(m => m.sessionId).filter((id): id is string => Boolean(id)))]
+        const memberSummaries = (await Promise.all(memberSessionIds.map(sid => hub.summary(sid).catch(() => undefined)))).filter(
+          (summary): summary is TaskSummary => summary !== undefined,
+        )
+        recheck(caller, 'view')
+        deps.agentAccess(caller, false)
+        const unseen = unseenRoomFailures(current, memberSummaries)
+
+        // Also mark failed backing sessions opened on the hub so nothing stale lingers in board/session metadata.
+        const attendPromises: Promise<unknown>[] = []
+        for (const summary of memberSummaries) {
+          const isFailed = summary.status === 'failed' || (summary.status === 'idle' && summary.runOutcome === 'failed')
+          if (isFailed && summary.board?.group === 'attention' && summary.board.settle) {
+            attendPromises.push(hub.attend(summary.id, { settle: summary.board.settle, opened: true }).catch(() => {}))
+          }
+        }
+        if (attendPromises.length) await Promise.all(attendPromises)
+
+        let latest = current
+        if (unseen.length > 0 || current.pausedReason === 'error') {
+          const liveIds = new Set(current.messages.map(m => m.id))
+          latest = await store.update(roomId, ({ pausedReason, seenFailureIds, ...record }) => {
+            const merged = [...new Set([...(seenFailureIds ?? []).filter(id => liveIds.has(id)), ...unseen.map(f => f.messageId)])].slice(
+              -(AGENT_ROOM_LIMITS.members + 1),
+            )
+            return {
+              ...record,
+              ...(pausedReason && pausedReason !== 'error' ? { pausedReason } : {}),
+              ...(merged.length ? { seenFailureIds: merged } : {}),
+            }
+          })
+          deps.notifyChanged()
+        } else if (attendPromises.length) {
+          deps.notifyChanged()
+        }
+
+        const refreshed = (await Promise.all(memberSessionIds.map(sid => hub.summary(sid).catch(() => undefined)))).filter(
+          (summary): summary is TaskSummary => summary !== undefined,
+        )
+        json(res, { room: projectRoomSummary(latest, liveOf(latest, refreshed, hub.approvals())) })
+        return true
+      }
+
+      // POST /link/api/agent-rooms/:id/control (pause / resume / stop / continue-limit / retry)
+      const ctrlMatch = ROOM_CONTROL.exec(pathname)
+      if (ctrlMatch && method === 'POST') {
+        const roomId = ctrlMatch[1]!
+        context.requireScope(caller, 'run')
+        deps.agentAccess(caller, true)
+        const body = controlSchema.parse(await jsonBody(req, BODY_LIMIT))
+        const current = store.get(roomId)
+        if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+
+        const tightening = body.action === 'pause' || body.action === 'stop'
+        const seq = await audited(
+          {
+            action: 'agent.room.control',
+            actor: actorOf(caller),
+            detail: { roomId, operation: body.action },
+          },
+          tightening ? res : undefined,
+        )
+        if (tightening && seq === undefined) {
+          res.setHeader('x-latch-audit', 'failed')
+          deps.auditFailed(seq, caller)
+        }
+
+        if (body.action === 'pause') {
+          const updated = await store.update(roomId, record => ({
+            ...record,
+            autoRelay: false,
+            pausedReason: 'manual',
+          }))
+          deps.notifyChanged()
+          json(res, projectRoomDetail(updated, liveOf(updated, undefined, hub.approvals())))
+          return true
+        }
+
+        if (body.action === 'stop') {
+          const byAgent = roomRunsOf(roomId)
+          const targets: ActiveRun[] = []
+          if (byAgent?.size) {
+            if (body.agentId) {
+              const single = byAgent.get(body.agentId)
+              if (single) targets.push(single)
+            } else {
+              targets.push(...byAgent.values())
+            }
+          }
+          for (const run of targets) {
+            run.cancelled = true
+            unregisterRun(run)
+          }
+          const stopSessionIds = new Set(targets.map(r => r.sessionId))
+          const stopMembers = body.agentId ? current.members.filter(m => m.agentId === body.agentId) : current.members
+          for (const member of stopMembers) {
+            if (!member.sessionId || stopSessionIds.has(member.sessionId)) continue
+            const detail = await hub.detail(member.sessionId).catch(() => undefined)
+            if (detail && ACTIVE_TASK_STATUSES.has(detail.summary.status)) {
+              stopSessionIds.add(member.sessionId)
+            }
+          }
+          if (stopSessionIds.size) {
+            await Promise.allSettled([...stopSessionIds].map(sid => deps.cancelSession(caller, sid, res)))
+          }
+          if (!body.agentId) pendingRelays.delete(roomId)
+          const stoppedMsgIds = new Set(targets.map(r => r.messageId))
+          const updated = await store.update(roomId, record => ({
+            ...record,
+            ...(!body.agentId ? { autoRelay: false, pausedReason: 'manual' as const } : {}),
+            messages: record.messages.map(m =>
+              stoppedMsgIds.has(m.id) ? { ...m, status: 'cancelled', text: m.text || '（已手动停止）' } : m,
+            ),
+          }))
+          bumpLiveRevision(roomId)
+          deps.notifyChanged()
+          json(res, projectRoomDetail(updated, liveOf(updated, undefined, hub.approvals())))
+          return true
+        }
+
+        if (body.action === 'retry') {
+          const failedMsg = body.messageId ? current.messages.find(m => m.id === body.messageId) : undefined
+          const targetAgentId =
+            body.agentId ?? (failedMsg?.author.kind === 'agent' ? failedMsg.author.agentId : resolveDefaultRoomTarget(current))
+          validateLocalAgent(targetAgentId)
+          if (!current.members.some(m => m.agentId === targetAgentId)) {
+            throw new AppError(404, 'room-member-not-found', '该 Agent 不在当前房间内。')
+          }
+          const running = roomRunsOf(roomId)?.get(targetAgentId)
+          if (running) {
+            running.cancelled = true
+            unregisterRun(running)
+            await deps.cancelSession(caller, running.sessionId, res).catch(() => {})
+          } else {
+            const targetMember = current.members.find(m => m.agentId === targetAgentId)
+            if (targetMember?.sessionId) {
+              const detail = await hub.detail(targetMember.sessionId).catch(() => undefined)
+              if (detail && ACTIVE_TASK_STATUSES.has(detail.summary.status)) {
+                await deps.cancelSession(caller, targetMember.sessionId, res).catch(() => {})
+              }
+            }
+          }
+          const triggerMsg = failedMsg?.triggerMessageId ? current.messages.find(m => m.id === failedMsg.triggerMessageId) : undefined
+          await dispatchAgentTurns({
+            req,
+            res,
+            roomId,
+            targetAgentIds: [targetAgentId],
+            caller,
+            isRelay: false,
+            relayDepth: 0,
+            ...(triggerMsg?.attachments?.length ? { attachments: triggerMsg.attachments } : {}),
+            forceFullPrompt: true,
+          })
+          const latest = store.get(roomId)!
+          json(res, projectRoomDetail(latest, liveOf(latest, undefined, hub.approvals())))
+          return true
+        }
+
+        if (body.action === 'resume' || body.action === 'continue-limit') {
+          const updated = await store.update(roomId, ({ pausedReason: _p, ...record }) => ({
+            ...record,
+            autoRelay: true,
+            ...(body.action === 'continue-limit' ? { consecutiveBotTurns: 0 } : {}),
+          }))
+          const pending = pendingRelays.get(roomId)
+          if (pending?.length && body.action === 'continue-limit') {
+            pendingRelays.delete(roomId)
+            await dispatchAgentTurns({
+              req,
+              res,
+              roomId,
+              targetAgentIds: pending.map(p => p.agentId),
+              caller,
+              isRelay: true,
+              relayDepth: pending[0]!.relayDepth,
+            })
+          }
+          deps.notifyChanged()
+          const latest = store.get(roomId) ?? updated
+          json(res, projectRoomDetail(latest, liveOf(latest, undefined, hub.approvals())))
+          return true
+        }
+      }
+
+      return false
+    },
+  }
+}

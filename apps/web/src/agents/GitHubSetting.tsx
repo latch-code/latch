@@ -167,7 +167,7 @@ export function GitHubSetting({
                 if (problem) setProblem('')
               }}
             />
-            <Button type="button" size="sm" disabled={disabled || full || !typed.trim()} onClick={add}>
+            <Button type="button" size="md" disabled={disabled || full || !typed.trim()} onClick={add}>
               {COPY.add}
             </Button>
           </div>

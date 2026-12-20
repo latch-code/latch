@@ -15,7 +15,9 @@ import {
   type TerminalTarget,
   type WorkspaceInfo,
 } from '@latch-code/protocol'
-import type { useHarness } from '../core/useHarness.ts'
+import { snapshotAuthority, type useHarness } from '../core/useHarness.ts'
+import type { AgentSessionView } from '../agents/agentSessionList.ts'
+import { agentActiveCode } from '../agents/workbench.ts'
 import type { PromptInput } from '../composer/PromptEditor.tsx'
 import { mentionMarker } from '../fileMentions.ts'
 import type { ChangeTotals, FileMention } from '@latch-code/protocol'
@@ -47,7 +49,7 @@ import { setSessionOpener } from '../core/blocking.ts'
 import { ArchiveUndo } from '../components/ArchiveUndo.tsx'
 import { ProjectSummary } from '../components/ProjectSummary.tsx'
 import { basename } from '../format.ts'
-import { readPreferences, setPreference, switchWorkView, toggleWorkView, usePreferences } from '../preferences.ts'
+import { readPreferences, setPreference, storageSet, switchWorkView, toggleWorkView, usePreferences } from '../preferences.ts'
 import { openItemPage, type WorkItemSessionTarget } from '../board/itemPage.ts'
 import { useProposalWrites } from '../board/proposals.ts'
 import {
@@ -83,6 +85,7 @@ import { backRoute, initialRoute, keepSwitchFocus, readHomeShown, useSpaces, wri
 import { visibleEntries, type AgentPageTarget, type AppTarget, type MyAgentTarget, type ShellEntry, type ShellRoute } from './routes.ts'
 import { useAgentRemoval, useDelegation } from '../agents/useAgentWrites.ts'
 import { useAgentMentions } from '../agents/AgentMentions.tsx'
+import { useAgentBatches } from '../agents/agentBatches.ts'
 import { openAgent, isPersonalChat, newTopicShowing, ownerName, personalChat, topicOwner, type ProfileSection } from '../agents/chat.ts'
 import type { SchedulePrefill } from '../agents/activity.ts'
 import { askDelegateFocus } from '../agents/delegateFocus.ts'
@@ -106,14 +109,25 @@ import { api, errorMessage, newRequestId, setErrorComputer } from '../core/api.t
 import type { Handoff } from '@latch-code/protocol'
 
 import type { PaletteLevel } from '../palette/model.ts'
-import { projectOf, listedSessions, readFolded, shelvesKey, spaceOf, steppedSession, type SessionFilter } from '../sessions.ts'
+import {
+  projectOf,
+  listedSessions,
+  projectOrderKey,
+  readFolded,
+  readShelfIds,
+  shelvesKey,
+  spaceOf,
+  steppedSession,
+  type SessionFilter,
+} from '../sessions.ts'
 import { connectionWords, hostNoticeCopy } from '../core/hostState.ts'
 import { hostNow } from '../core/hostClock.ts'
 import { computerLabel } from '../core/securityCopy.ts'
-import { deviceAccess } from '../core/permissions.ts'
+import { deviceAccess, hostView, isHeadlessHost } from '../core/permissions.ts'
 import { hostIsOlder, oldHostWords } from '../core/build.ts'
 import { hostLine, useShellLifecycle } from '../core/shellLifecycle.ts'
-import { currentShell, shellBrowser, shellFolders } from '../core/shell.ts'
+import { currentShell, shellBrowser, shellComputers, shellFolders, shellRemoteControl, useEmbeddedStage } from '../core/shell.ts'
+import { useComputers } from '../core/computers.ts'
 import { browserNotificationsFor } from '../core/browserNotifications.ts'
 import { useDrawer } from '../hooks/useDrawer.ts'
 import { useEndedSessionTabs } from '../panel/browser/useBrowserTabs.ts'
@@ -231,19 +245,33 @@ export const ignoresRepeat = (action: WorkbenchAction, repeat: boolean): boolean
 
 /** Everything the signed-in shell holds beside the open session: its columns, its pages, its keys and its lists. */
 export function useShellLayout({ harness, snapshot }: { harness: Harness; snapshot: AppSnapshot }) {
-  const { selectedId, refresh, resync, connection, confirmedDetailRead, currentSyncPass } = harness
+  const { selectedId, adoptAgent, refresh, resync, connection, confirmedDetailRead, currentSyncPass } = harness
   const proposalWrites = useProposalWrites(refresh, snapshot)
   const [projectBrowserOpen, setProjectBrowserOpen] = useState(false)
   const [projectWorkSelection, setProjectWorkSelection] = useState(DEFAULT_PROJECT_SELECTION)
   const [agentDraftSeed, setAgentDraftSeed] = useState<{ owner: string; text: string; scope: SessionDrafts; fromCode?: true }>()
   const [projectVisit, setProjectVisit] = useState<{
     target: ProjectSessionSource
-    origin: { kind: 'overview'; scrollTop: number } | { kind: 'chat'; owner: string; sessionId: string; anchor: string; offset?: number }
+    batch?: string
+    origin:
+      | { kind: 'overview'; scrollTop: number }
+      | {
+          kind: 'roster'
+          owner: string
+          source: string | MyAgentTarget
+          scrollTop: number
+          paneTop: number
+          drawer: boolean
+          scope: string
+        }
+      | { kind: 'chat'; owner: string; sessionId: string; anchor?: string; offset?: number }
+      | { kind: 'workbench'; owner: string; work: MyAgentTarget['work']; scrollTop: number; teamId?: string; handoffId?: string }
     phase: 'target' | 'returning'
   }>()
   const [mentionVisit, setMentionVisit] = useState<{
     source: string
     sourceSession: string | null
+    fromCollaboration?: true
     targetSession: string
     messageId?: string
     approval?: AgentMention['approval']
@@ -263,8 +291,54 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     && snapshot.tasks.some(task => task.id === itemVisit.target.sessionId)
       ? itemVisit
       : undefined
-  const viewport = useViewport()
+  const embeddedStage = useEmbeddedStage()
+  const rawViewport = useViewport()
+  // An embedded right-stage view inside a desktop main window keeps desktop chrome rather than dropping into phone/tablet rail.
+  const viewport = embeddedStage && (rawViewport === 'phone' || rawViewport === 'tablet') ? 'laptop' : rawViewport
   const phone = viewport === 'phone'
+  const desktopComputers = useComputers()
+  const localHostId = hostView(snapshot)?.hostId
+  const activeHostId = !currentShell()?.remote ? (desktopComputers?.activeHostId ?? localHostId) : localHostId
+  const remoteStageActive = Boolean(!currentShell()?.remote && localHostId && activeHostId && activeHostId !== localHostId)
+  const [activeRemoteSession, setActiveRemoteSession] = useState<{ hostId: string; taskId: string } | null>(null)
+  useEffect(() => {
+    if (!remoteStageActive) {
+      setActiveRemoteSession(null)
+      return
+    }
+    setActiveRemoteSession(previous => (previous && previous.hostId === activeHostId ? previous : null))
+  }, [activeHostId, remoteStageActive])
+  const returnToLocalStage = useStableCallback(() => {
+    setActiveRemoteSession(null)
+    if (remoteStageActive && localHostId) void shellComputers()?.switchTo?.(localHostId)
+  })
+  const switchToComputer = useStableCallback((targetHostId: string) => {
+    setActiveRemoteSession(null)
+    const api = shellComputers()
+    if (!api) return
+    void (api.switchTo ? api.switchTo(targetHostId) : api.open(targetHostId))
+  })
+  const openRemoteSession = useStableCallback((targetHostId: string, taskId: string, separateWindow = false) => {
+    const api = shellComputers()
+    if (!api) return
+    if (separateWindow || !api.switchTo) {
+      void api.open(targetHostId, taskId)
+      return
+    }
+    setActiveRemoteSession({ hostId: targetHostId, taskId })
+    void api.switchTo(targetHostId, taskId).then(result => {
+      if (!result.ok)
+        setActiveRemoteSession(previous => (previous?.hostId === targetHostId && previous.taskId === taskId ? null : previous))
+    })
+  })
+  const startOnComputer = useStableCallback((targetHostId: string) => {
+    const api = shellComputers()
+    if (!api) return
+    setActiveRemoteSession(null)
+    if (api.start) void api.start(targetHostId)
+    else if (api.switchTo) void api.switchTo(targetHostId)
+    else void api.open(targetHostId)
+  })
   const canBrowseMarketplace = marketplaceAvailable(snapshot, navigator)
   const marketAccess = deviceAccess(snapshot, currentShell())
   const canAddPlugins =
@@ -369,6 +443,16 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     },
     [hasStart, closeMarketplace],
   )
+  const prevRemoteStageActive = useRef(remoteStageActive)
+  useEffect(() => {
+    const entered = remoteStageActive && !prevRemoteStageActive.current
+    prevRemoteStageActive.current = remoteStageActive
+    if (!entered) return
+    closeSettings()
+    closeMarketplace()
+    leaveBoard()
+    if (routeRef.current.entry !== 'sessions') setRoute({ entry: 'sessions' })
+  }, [remoteStageActive, closeSettings, closeMarketplace, setRoute])
   const [appFocused, setAppFocused] = useState(
     () => typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus(),
   )
@@ -463,9 +547,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   // Rows that catch a cached conversation up to its first confirmed detail arrived while the reader was away.
   const conversationEpoch = harness.cachedDetail ? null : `${harness.resyncs}:${selectedId ?? ''}`
   const coarse = useCoarsePointer()
-  const drawerMode = usesDrawer(viewport)
-  // From 1024px the sidebar can be dragged wider or narrower, or shut.
-  const sidebarColumn = viewport === 'laptop' || viewport === 'desktop'
+  const drawerMode = !embeddedStage && usesDrawer(viewport)
+  // From 1024px the sidebar can be dragged wider or narrower, or shut. An embedded right stage hides its own sidebar.
+  const sidebarColumn = !embeddedStage && (viewport === 'laptop' || viewport === 'desktop')
   const windowWidth = useWindowWidth()
   const windowHeight = useWindowHeight()
   /** A drag in progress, and whether it is past the snap point; the width under the pointer goes straight to the page. */
@@ -565,7 +649,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const [search, setSearch] = useState('')
   const promptTemplates = usePromptTemplates(snapshot.catalog?.features?.promptTemplates === true, snapshot.catalog?.promptTemplatesVersion)
   const contentSearch = useSessionSearch(search, snapshot.catalog?.features?.search === true)
-  const [searchTarget, setSearchTarget] = useState<SearchHit | null>(null)
+  const [searchTarget, setSearchTarget] = useState<Pick<SearchHit, 'sessionId' | 'messageId'> | null>(null)
   const [filter, setFilter] = useState<SessionFilter>('all')
   /** 我的 Agent's list: 已归档 or not, and whether 最近委托 shows 全部; the keys step through what it shows. */
   const [agentsFilter, setAgentsFilter] = useState<SessionFilter>('all')
@@ -583,13 +667,23 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const agentRemovals = useAgentRemoval(snapshot, readsAgents(snapshot) && access.scopes.has('view') && access.scopes.has('run'), refresh)
   // Back on the conversation (from a page, or a tab shown again): its approval cards arm again before they take a press.
   const conversationVisible = route.entry === 'sessions' && !route.start && !board
+  const acceptedDelegation = selectedId !== null ? delegation.acceptedForSession(selectedId) : undefined
   const mentionSource =
     route.entry === 'agents'
       ? route.myAgent?.id
       : conversationVisible && summary && summary.id === selectedId && isPersonalChat(snapshot, summary)
         ? topicOwner(summary)
-        : undefined
+        : conversationVisible && acceptedDelegation
+          ? acceptedDelegation.owner
+          : undefined
   const projectWorkAllowed = readsAgents(snapshot) && access.scopes.has('view')
+  // Search terms can contain private project names. Keep only the last list, in this authorized window.
+  const sessionListScope = snapshotAuthority(snapshot)
+  const [sessionList, setSessionList] = useState<{ scope: string; owner: string; view: AgentSessionView }>()
+  const listValid = projectWorkAllowed && sessionList?.scope === sessionListScope && !!findAgent(snapshot, sessionList.owner)
+  if (sessionList && !listValid) setSessionList(undefined)
+  const agentSessionView = (owner: string) => (listValid && sessionList?.owner === owner ? sessionList.view : undefined)
+  const setAgentSessionView = (owner: string, view: AgentSessionView) => setSessionList({ owner, scope: sessionListScope, view })
   // Unsent first messages belong to this device and private window. Keep them in memory across visits.
   const firstChatDraftScope = JSON.stringify([
     snapshot.instanceId,
@@ -615,13 +709,29 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const projectWorkDecisions = useMemo(() => projectDecisions(projectView ? snapshot.approvals : []), [projectView, snapshot.approvals])
   const projectChat = projectVisit?.origin.kind === 'chat' ? projectVisit.origin : undefined
   const projectChatSlot = projectChat ? personalChat(snapshot, projectChat.owner) : undefined
+  const rosterVisit = projectVisit?.origin.kind === 'roster' ? projectVisit.origin : undefined
+  const rosterSource = rosterVisit?.source
   const projectVisitAuthorized =
-    projectWorkAllowed && (!projectChat || (projectChatSlot?.state === 'ready' && projectChatSlot.sessionId === projectChat.sessionId))
+    projectWorkAllowed
+    && (!projectChat || (projectChatSlot?.state === 'ready' && projectChatSlot.sessionId === projectChat.sessionId))
+    && (projectVisit?.origin.kind !== 'workbench' || !!findAgent(snapshot, projectVisit.origin.owner))
+    && (!rosterVisit
+      || (rosterVisit.scope === sessionListScope
+        && !!findAgent(snapshot, rosterVisit.owner)
+        && (typeof rosterSource !== 'string' || topicOwner(snapshot.tasks.find(item => item.id === rosterSource)) === rosterVisit.owner)))
   const projectReturn =
     projectVisit?.phase === 'target' && projectVisitAuthorized && conversationVisible && selectedId === projectVisit.target.sessionId
       ? projectVisit
       : undefined
   const restoringProject = projectVisit?.phase === 'returning' && projectVisitAuthorized ? projectVisit : undefined
+  const projectReturnLabel =
+    projectReturn?.origin.kind === 'workbench' || projectReturn?.origin.kind === 'roster'
+      ? COPY.backToAgent(escapeSecurityText(ownerName(listedAgents(snapshot), projectReturn.origin.owner)))
+      : projectReturn?.origin.kind === 'chat'
+        ? PROJECT_WORK_COPY.backToChat
+        : projectReturn
+          ? PROJECT_WORK_COPY.back
+          : undefined
   useEffect(() => {
     if (projectVisit && !projectReturn && !restoringProject) setProjectVisit(undefined)
     if (!canBrowseCodeProjects) setProjectBrowserOpen(false)
@@ -630,7 +740,18 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       setProjectWorkSelection(DEFAULT_PROJECT_SELECTION)
     }
   }, [projectVisit, projectReturn, restoringProject, projectWorkAllowed, canBrowseCodeProjects])
-  const agentMentions = useAgentMentions(snapshot, mentionSource, connection === 'connected', access.scopes.has('run'))
+  const agentMentions = useAgentMentions(
+    snapshot,
+    mentionSource,
+    connection === 'connected',
+    access.scopes.has('run'),
+    mentionVisit?.phase === 'returning' && mentionVisit.source === mentionSource ? mentionVisit.mentionId : undefined,
+  )
+  const agentBatches = useAgentBatches(
+    snapshot,
+    conversationVisible || route.myAgent?.work === 'collaboration' ? mentionSource : undefined,
+    connection === 'connected',
+  )
   const wasConversationVisible = useRef(conversationVisible)
   const settingsOpen = settings !== null && entries.includes('settings')
   const wereSettingsOpen = useRef(settingsOpen)
@@ -839,7 +960,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       : route.entry === 'sessions'
         ? topicOwner(summary)
         : undefined
-  const profileShown = profile !== null && profile.owner === profileOwner ? profile : null
+  const profileShown = !board && profile !== null && profile.owner === profileOwner ? profile : null
   // Another Agent in view lets the profile go: it opens again only when asked for.
   useEffect(() => {
     if (profile && profileOwner !== undefined && profile.owner !== profileOwner) setProfile(null)
@@ -859,9 +980,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }, [contextKey, fileAuthority])
   const storedSidebar = preferences.sidebar.width ?? SIDEBAR_DEFAULT
   const sidebarWidth = clampSidebar(storedSidebar, windowWidth)
-  const sidebarCollapsed = sidebarShut
+  const sidebarCollapsed = embeddedStage || sidebarShut
   // What stands left of the conversation: the open sidebar, or a tablet's rail.
-  const panelLeft = sidebarColumn && !sidebarCollapsed ? sidebarWidth : viewport === 'tablet' ? TABLET_RAIL : 0
+  const panelLeft = sidebarColumn && !sidebarCollapsed ? sidebarWidth : !embeddedStage && viewport === 'tablet' ? TABLET_RAIL : 0
   const homeInspector = hasStart && !phone && canBrowseDraftFiles
   const homeInspectorOpen = homeInspector && draftFilesOpen
   const showingChanges = panelSelected === 'changes'
@@ -1049,7 +1170,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     detail: current,
     available:
       snapshot.catalog?.features?.filePreview === true
-      && sidebarColumn
+      && (sidebarColumn || embeddedStage)
       && documentPlacement.kind !== 'page'
       && conversationVisible
       && !fileExpanded,
@@ -1063,6 +1184,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
    * position; an explicit action (a fork, a continuation) lets go of it and may replace the home's draft atomically.
    */
   const startNewDraft = (intent?: SessionSelectionIntent, afterSelect?: () => void) => {
+    returnToLocalStage()
     // A creator's private folder is only for authoring; the ordinary draft keeps the project the person picked.
     const project = session.inputId === null || summary?.pluginCreation ? undefined : projectFor(catalog, summary)
     const arrived = () => {
@@ -1139,12 +1261,14 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       }),
     [choose, closeSettings],
   )
-  const openSettings = (section?: SettingsSection, extra?: Pick<ShellRoute, 'providerId'>) => {
+  const openSettings = useStableCallback((section?: SettingsSection, extra?: Pick<ShellRoute, 'providerId'>) => {
+    returnToLocalStage()
     if (!marketplace) leaveBoard()
     setSettings(section ? { section, ...extra } : {})
-  }
+  })
   /** 会话 returns to the last open session. 设置 covers the current route without changing it. */
   const goEntry = (entry: ShellEntry) => {
+    returnToLocalStage()
     if (entry === 'marketplace') {
       openMarketplace()
       return
@@ -1174,30 +1298,13 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     },
   })
   const goSpace = (target: 'code' | 'agents') => {
+    returnToLocalStage()
     const refocus = keepSwitchFocus(document.activeElement)
     moveSpace(target)
     if (refocus) requestAnimationFrame(refocus)
   }
-  // Moving between Code and 我的 Agent fades the arriving page in; 对话 ⇄ 看板 cross-fades the whole window
-  // (`switchWorkView`) and unmounts nothing of 对话.
-  const shownSpace = useRef(space)
-  useLayoutEffect(() => {
-    if (shownSpace.current === space) return
-    shownSpace.current = space
-    const frame = appShell.current
-    if (!frame || !motionAllowed()) return
-    const target = frame.querySelector<HTMLElement>(
-      route.entry === 'agents' ? '.agents-page' : route.start ? '.workbench-home' : '.workspace-view',
-    )
-    if (!target) return
-    frame.dataset.layoutChanging = ''
-    const animation = target.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MOTION.micro, easing: EASING.micro })
-    void animation.finished
-      .catch(() => {})
-      .then(() => {
-        if (shownSpace.current === space) delete frame.dataset.layoutChanging
-      })
-  }, [space, route.entry, route.start])
+  // Code ⇄ 我的 Agent shares one persistent sidebar and keeps lists/pages mounted, so switching is instant with no
+  // opacity-0 blink; 对话 ⇄ 看板 still cross-fades the whole window via `switchWorkView`.
   // 对话 ⇄ 看板 keeps the focus where it can stay. Focus that stood on what the other view hides (a sidebar row, a card)
   // has nowhere to stay: it lands on the view itself, never on the document.
   const shownView = useRef(preferences.workView)
@@ -1265,6 +1372,16 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const showSpace = useStableCallback(keyToSpace)
   const spacesHere = entries.includes('agents')
   useEffect(() => (spacesHere ? currentShell()?.spaces?.onShow(showSpace) : undefined), [showSpace, spacesHere])
+  // The list and its shortcuts share the same order even when local storage is blocked.
+  const orderKey = projectOrderKey(snapshot.device.id)
+  const [projectOrder, setProjectOrder] = useState(() => readShelfIds(orderKey))
+  const reorderProjects = useCallback(
+    (ids: string[]) => {
+      setProjectOrder(ids)
+      storageSet(orderKey, JSON.stringify(ids))
+    },
+    [orderKey],
+  )
   /** The sessions the keys step through: the place's own, as its list draws them; all of them where there is one place. */
   const listSpace = entries.includes('agents')
     ? space === 'agents'
@@ -1282,6 +1399,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       search: phone ? search : '',
       folded: readFolded(shelvesKey(snapshot.device.id)),
       projectTree: !phone,
+      projectOrder,
       teams: snapshot.teams,
       layout: readPreferences().sessionLayout,
       sort: readPreferences().sessionSort,
@@ -1466,38 +1584,135 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     if (approval && !session.stopping.has(task.id)) session.openApproval(task.id, approval.id, retain)
     else choose(task.id, retain)
   })
+  const openAgentSession = useStableCallback(
+    (sessionId: string, control: HTMLElement, destination: 'request' | 'session' | { messageId: string } = 'request') => {
+      if (!projectWorkAllowed || !control.isConnected) return
+      const task = snapshot.tasks.find(item => item.id === sessionId)
+      if (!task) return
+      const pane = control.closest('.agent-wb-scroll')
+      const owner = route.myAgent?.id
+      const teamId = control.closest<HTMLElement>('[data-agent-team]')?.dataset.agentTeam
+      let origin: NonNullable<typeof projectVisit>['origin'] | undefined
+      const roster = control.closest('.agent-roster')
+      if (roster) {
+        // A page may still have an unrelated Code session selected underneath it.
+        const source = route.entry === 'agents' ? route.myAgent : conversationVisible ? selectedId : undefined
+        const agent = typeof source === 'string' ? topicOwner(snapshot.tasks.find(item => item.id === source)) : source?.id
+        if (!source || !agent || !agentActiveCode(snapshot, agent).some(item => item.task.id === sessionId)) return
+        origin = {
+          kind: 'roster',
+          owner: agent,
+          source,
+          scope: sessionListScope,
+          drawer: drawer.open,
+          scrollTop: roster.closest('.space-list')?.scrollTop ?? 0,
+          paneTop: appShell.current?.querySelector('.agent-wb-scroll')?.scrollTop ?? 0,
+        }
+      } else if (pane && owner && route.entry === 'agents') {
+        const handoffId = control.closest<HTMLElement>('[data-delegated-handoff]')?.dataset.delegatedHandoff
+        origin = {
+          kind: 'workbench',
+          owner,
+          work: route.myAgent?.work,
+          scrollTop: pane.scrollTop,
+          ...(teamId ? { teamId } : {}),
+          ...(handoffId ? { handoffId } : {}),
+        }
+      } else if (conversationVisible && mentionSource && selectedId && control.closest('.handoff-delegated, .agent-batch-card')) {
+        origin = { kind: 'chat', owner: mentionSource, sessionId: selectedId }
+      }
+      const retain = () => {
+        const batch = control.closest<HTMLElement>('[data-agent-batch-id]')?.dataset.agentBatchId
+        if (origin)
+          setProjectVisit({
+            origin,
+            target: { sessionId, projectId: task.workspaceId ?? 'default' },
+            phase: 'target',
+            ...(batch ? { batch } : {}),
+          })
+        if (typeof destination === 'object') {
+          setSearchTarget({ sessionId, messageId: destination.messageId })
+          reading.show(sessionId, destination.messageId)
+        }
+      }
+      const approval = destination === 'request' && snapshot.approvals.find(item => item.sessionId === sessionId)
+      if (approval && !session.stopping.has(sessionId)) session.openApproval(sessionId, approval.id, retain)
+      else choose(sessionId, retain)
+    },
+  )
   const returnToProjectWork = useStableCallback((): void => {
     if (!projectReturn) return
     const restore = () => setProjectVisit({ ...projectReturn, phase: 'returning' })
-    if (projectReturn.origin.kind === 'chat') {
-      if (selectedId && requestLeave(selectedId, returnToProjectWork)) return
-      choose(projectReturn.origin.sessionId, restore)
-    } else {
-      if (selectedId && requestLeave(selectedId, returnToProjectWork)) return
-      setProjectBrowserOpen(true)
-      restore()
-    }
+    if (selectedId && requestLeave(selectedId, returnToProjectWork)) return
+    const { origin } = projectReturn
+    if (origin.kind === 'chat') return choose(origin.sessionId, restore)
+    if (origin.kind === 'roster') {
+      if (typeof origin.source === 'string') return choose(origin.source, restore)
+      openMyAgent(origin.source)
+    } else if (origin.kind === 'workbench') {
+      const { owner, work } = origin
+      openMyAgent({ id: owner, tab: 'home', ...(work ? { work } : {}) })
+    } else setProjectBrowserOpen(true)
+    restore()
   })
   useLayoutEffect(() => {
     if (!restoringProject) return undefined
     const { origin, target } = restoringProject
+    if (restoringProject.batch && agentBatches.loading) return undefined
     if (origin.kind === 'chat' && (!conversationVisible || selectedId !== origin.sessionId || current?.summary.id !== selectedId))
       return undefined
-    if (origin.kind === 'chat') {
+    if (origin.kind === 'chat' && origin.anchor) {
       // Its turn may be in older history than the newest pages read: those are read first, then this runs again.
       if (awaitingHistory(current, [origin.anchor])) return undefined
       requestTranscriptRow(origin.anchor)
     }
+    if (origin.kind === 'chat' && restoringProject.batch) {
+      const prompt = agentBatches.rows.find(row => row.id === restoringProject.batch)?.sourceMessageId
+      if (prompt && awaitingHistory(current, [prompt])) return undefined
+      if (prompt) requestTranscriptRow(prompt)
+    }
     const frame = requestAnimationFrame(() => {
       const selector = `[data-project-session-link="${CSS.escape(target.sessionId)}"]`
-      if (origin.kind === 'overview') {
+      if (origin.kind === 'roster') {
+        const agentsPane = appShell.current?.querySelector('.agents-page')
+        const source = typeof origin.source === 'string' || (!drawerMode && !phone) ? navigation.current : agentsPane
+        const name = source?.querySelector<HTMLElement>(`[data-agent-id="${CSS.escape(origin.owner)}"]`)
+        const row = name?.closest('.agent-row')
+        const sidebar = row?.closest('.space-list')
+        const pane = agentsPane?.querySelector('.agent-wb-scroll')
+        if (pane) pane.scrollTop = origin.paneTop
+        if (sidebar) sidebar.scrollTop = origin.scrollTop
+        // The original task may have settled or moved out of the first three.
+        const focus =
+          row?.querySelector<HTMLElement>(`[data-agent-active-session="${CSS.escape(target.sessionId)}"]`)
+          ?? row?.querySelector<HTMLElement>('.agent-live-toggle')
+          ?? name
+        if (origin.drawer && drawerMode && !phone) drawer.show(focus)
+        else focus?.focus({ preventScroll: true })
+        focus?.scrollIntoView({ block: 'nearest' })
+      } else if (origin.kind === 'workbench') {
+        const pane = appShell.current?.querySelector<HTMLElement>('.agent-wb-scroll')
+        if (pane) pane.scrollTop = origin.scrollTop
+        const section = origin.teamId
+          ? pane?.querySelector<HTMLElement>(`[data-agent-team="${CSS.escape(origin.teamId)}"]`)
+          : origin.handoffId
+            ? pane?.querySelector<HTMLElement>(`[data-delegated-handoff="${CSS.escape(origin.handoffId)}"]`)
+            : pane
+        const row = section?.querySelector<HTMLElement>(`[data-agent-session="${CSS.escape(target.sessionId)}"]`)
+        const focus =
+          row
+          ?? pane?.querySelector<HTMLElement>('[aria-checked="true"]')
+          ?? appShell.current?.querySelector<HTMLElement>('.agent-view-switch [aria-checked="true"]')
+        focus?.focus({ preventScroll: true })
+        focus?.scrollIntoView({ block: 'nearest' })
+      } else if (origin.kind === 'overview') {
         const section = document.querySelector<HTMLElement>('.code-project-browser .project-work')
         const scroller = section?.closest<HTMLElement>('.ui-dialog-body')
         if (scroller) scroller.scrollTop = origin.scrollTop
         const trigger = section?.querySelector<HTMLButtonElement>(selector)
         const input = trigger && !trigger.disabled ? trigger : section?.querySelector<HTMLElement>('.project-work-project')
         input?.focus({ preventScroll: true })
-      } else {
+      } else if (origin.anchor) {
         const card = reading.contentRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(origin.anchor)}"]`)
         const trigger = card?.querySelector<HTMLButtonElement>(selector)
         if (card) {
@@ -1505,16 +1720,40 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
           const focus = trigger ?? card
           focus.focus({ preventScroll: true })
         } else composerRef.current?.focus({ preventScroll: true })
+      } else {
+        const trigger = restoringProject.batch
+          ? appShell.current?.querySelector<HTMLElement>(
+              `[data-agent-batch-id="${CSS.escape(restoringProject.batch)}"] [data-agent-session="${CSS.escape(target.sessionId)}"]`,
+            )
+          : appShell.current?.querySelector<HTMLElement>(`.handoff-delegated [data-delegated-session="${CSS.escape(target.sessionId)}"]`)
+        const focus = trigger ?? appShell.current?.querySelector<HTMLElement>('.agent-request-summary') ?? composerRef.current
+        focus?.focus({ preventScroll: true })
+        trigger?.scrollIntoView({ block: 'nearest' })
       }
       setProjectVisit(undefined)
     })
     return () => cancelAnimationFrame(frame)
-  }, [restoringProject, conversationVisible, selectedId, current, reading.contentRef, composerRef, reveal])
+  }, [
+    restoringProject,
+    agentBatches.loading,
+    agentBatches.rows,
+    conversationVisible,
+    selectedId,
+    current,
+    reading.contentRef,
+    composerRef,
+    reveal,
+    navigation,
+    drawer.show,
+    drawerMode,
+    phone,
+  ])
   const consumeAgentDraftSeed = useStableCallback((owner: string) => {
     if (agentDraftSeed?.owner === owner) setAgentDraftSeed(undefined)
   })
-  const showComputerDestination = useStableCallback((agentId?: string) => {
+  const showComputerDestination = useStableCallback((agentId?: string, draftText?: string) => {
     if (!agentId) {
+      if (draftText) session.receiveStartDraft(draftText)
       showHome()
       return
     }
@@ -1549,21 +1788,31 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   /** 全部聊天: every topic of 我的 Agent grouped by its Agent; `archived` opens it on the archived ones. */
   const openAgentTopics = (archived = false) => {
+    returnToLocalStage()
     drawer.setOpen(false)
     setAgentsFilter(archived ? 'archived' : 'all')
     setRoute({ entry: 'agents', topics: true })
   }
   /** 定时任务: every Agent's schedules grouped by its Agent. */
   const openAgentSchedules = () => {
+    returnToLocalStage()
     drawer.setOpen(false)
     setRoute({ entry: 'agents', schedules: true })
   }
+  /** 协作房间: an open Agent Chat Room inside 我的 Agent. */
+  const openAgentRoom = (roomId: string) => {
+    leaveBoard()
+    drawer.setOpen(false)
+    setRoute({ entry: 'agents', roomId })
+  }
   /** 应用, at a page or at the list. */
   const openApp = (target?: AppTarget) => {
+    returnToLocalStage()
     drawer.setOpen(false)
     setRoute({ entry: 'apps', ...(target ? { app: target } : {}) })
   }
   const openCreator = (seed = '') => {
+    returnToLocalStage()
     if (!session.creatorAvailable || session.creatorBlockedReason) return
     leaveBoard()
     drawer.setOpen(false)
@@ -1575,6 +1824,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     closeMarketplace()
   }
   const openMarketplace = () => {
+    returnToLocalStage()
     if (!canBrowseMarketplace) return
     if (!marketplace) {
       setMarketOrigin(null)
@@ -1585,6 +1835,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     closeSettings()
   }
   const openAddPlugin = () => {
+    returnToLocalStage()
     if (!canAddPlugins) return
     if (!marketplace) setMarketOrigin(canBrowseMarketplace ? 'settings' : 'settings-without-market')
     setMarketplaceSource('add')
@@ -1726,13 +1977,17 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }, [refresh, snapshot.device.id])
   useEffect(() => {
     browserNotificationsFor(snapshot.device.id)?.observe(
-      { notifications: snapshot.notifications },
+      {
+        notifications: snapshot.notifications,
+        tasks: snapshot.tasks,
+        ...(snapshot.teams ? { teams: snapshot.teams } : {}),
+      },
       {
         appFocused,
         visibleSessionId: sessionInFront ? selectedId : null,
       },
     )
-  }, [snapshot.device.id, snapshot.notifications, appFocused, sessionInFront, selectedId])
+  }, [snapshot.device.id, snapshot.notifications, snapshot.tasks, snapshot.teams, appFocused, sessionInFront, selectedId])
   // The ?sessionId= stream updates `current` directly without fetching a full snapshot; pull one snapshot when a hidden,
   // unfocused or covered selected session settles or asks for input so the Host notification feed catches up at once.
   const selectedFeedKey =
@@ -1811,7 +2066,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     [openSettings],
   )
   const manageProviders = owner ? openProvidersSettings : undefined
-  const openProjectBrowser = useCallback(() => setProjectBrowserOpen(true), [])
+  const openProjectBrowser = useCallback(() => {
+    returnToLocalStage()
+    setProjectBrowserOpen(true)
+  }, [returnToLocalStage])
   const closeProjectBrowser = useCallback(() => setProjectBrowserOpen(false), [])
   /** A project or 不选项目 from the list: the person was on their way to sending, so the input takes the keys again. */
   const chooseProject = (workspaceId: string) => {
@@ -1819,6 +2077,49 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     requestAnimationFrame(() => (route.start ? homeComposerRef : composerRef).current?.focus())
   }
   const folders = shellFolders()
+  const remoteControl = shellRemoteControl()
+  const headless = isHeadlessHost(snapshot)
+  const [remoteFolderDialog, setRemoteFolderDialog] = useState<{ start: boolean } | null>(null)
+  const [remoteRestarting, setRemoteRestarting] = useState(false)
+  const [remoteRestartBusy, setRemoteRestartBusy] = useState<{ running: number; waiting: number; terminals: number } | null>(null)
+  const closeRemoteFolderDialog = useCallback(() => setRemoteFolderDialog(null), [])
+  const onRemoteFolderAdded = useStableCallback(async (workspaceId: string) => {
+    const startAfter = remoteFolderDialog?.start === true
+    setRemoteFolderDialog(null)
+    await refresh()
+    if (startAfter) startNew()
+    chooseProject(workspaceId)
+  })
+  const restartRemoteHost = useStableCallback(async (force: boolean = false) => {
+    if (!remoteControl || remoteRestarting) return
+    setRemoteRestarting(true)
+    setRemoteRestartBusy(null)
+    try {
+      const res = await remoteControl.restartHost(force)
+      if (!res.ok) {
+        setToast({ text: res.message, tone: 'error' })
+        return
+      }
+      if (res.data.status === 'busy') {
+        setRemoteRestartBusy({
+          running: res.data.running ?? 0,
+          waiting: res.data.waiting ?? 0,
+          terminals: res.data.terminals ?? 0,
+        })
+        return
+      }
+      if (res.data.status === 'failed') {
+        setToast({ text: res.data.message || '远端 Latch 重启失败。', tone: 'error' })
+        return
+      }
+      setToast({ text: '远端 Latch 已重启，正在重新载入…', tone: 'ok' })
+      window.setTimeout(() => {
+        window.location.reload()
+      }, 400)
+    } finally {
+      setRemoteRestarting(false)
+    }
+  })
   const canEditProject = owner && connection === 'connected'
   const editProject = useCallback((id: string) => setProjectEditor({ id }), [])
   const openProjectEditor = canEditProject ? editProject : undefined
@@ -1888,15 +2189,24 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
           }
         }
       : undefined
+  const openRemoteProjectPicker = useStableCallback((start: boolean) => {
+    setRemoteFolderDialog({ start })
+  })
   const createProject = pickProject
     ? () => {
         void pickProject(false)
       }
-    : undefined
+    : remoteControl && catalog
+      ? () => {
+          openRemoteProjectPicker(false)
+        }
+      : undefined
   const pickAndStart = useStableCallback(() => {
-    void pickProject?.(true)
+    returnToLocalStage()
+    if (pickProject) void pickProject(true)
+    else if (remoteControl && catalog) openRemoteProjectPicker(true)
   })
-  const createProjectAndStart = pickProject ? pickAndStart : undefined
+  const createProjectAndStart = pickProject || (remoteControl && catalog) ? pickAndStart : undefined
   const newChoicesLocked =
     submission.pending !== null
     || submission.sending
@@ -2327,6 +2637,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     event.preventDefault()
     if (ignoresRepeat(action, event.repeat)) return
     if (action === 'view') {
+      returnToLocalStage()
       toggleWorkView()
       return
     }
@@ -2335,6 +2646,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       if (board) askBoardNew()
       else if (space === 'agents') delegate()
       else if (routeRef.current.entry === 'sessions' && routeRef.current.start) {
+        returnToLocalStage()
         drawer.setOpen(false)
         if (!homeComposerRef.current?.element.closest('.composer')?.querySelector(':popover-open:not([role="tooltip"])'))
           focusNextFrame(homeComposerRef)
@@ -2572,13 +2884,17 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const source = item.sourceAgentId
     if (!source || agentMentions.source !== source || !target || topicOwner(target) !== item.targetAgentId) return
     const sourceSession = route.entry === 'sessions' ? selectedId : null
-    const body = sourceSession ? reading.containerRef.current : appShell.current?.querySelector('.agent-chat-body')
+    const fromCollaboration = route.entry === 'agents' && route.myAgent?.work === 'collaboration'
+    const body = sourceSession
+      ? reading.containerRef.current
+      : appShell.current?.querySelector(fromCollaboration ? '.agent-wb-scroll' : '.agent-chat-body')
     const card = body?.querySelector(`[data-agent-mention-id="${CSS.escape(item.id)}"]`)
     const offset = card && body ? card.getBoundingClientRect().top - body.getBoundingClientRect().top : undefined
     choose(target.id, () => {
       setMentionVisit({
         source,
         sourceSession,
+        ...(fromCollaboration ? { fromCollaboration: true } : {}),
         targetSession: target.id,
         messageId: item.reply?.messageId ?? item.targetMessageId,
         approval: item.approval,
@@ -2615,17 +2931,20 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const returnToMention = useStableCallback(() => {
     if (!atMentionTarget) return
     const restoring = () => setMentionVisit({ ...mentionVisit, phase: 'returning' })
-    if (sourceSlot.state === 'ready') choose(sourceSlot.sessionId, restoring)
+    if (!mentionVisit.fromCollaboration && sourceSlot.state === 'ready') choose(sourceSlot.sessionId, restoring)
     else {
       const restorePage = () => {
-        setRoute({ entry: 'agents', myAgent: { id: mentionVisit.source } })
+        setRoute({
+          entry: 'agents',
+          myAgent: { id: mentionVisit.source, ...(mentionVisit.fromCollaboration ? { tab: 'home', work: 'collaboration' } : {}) },
+        })
         restoring()
       }
       if (!requestLeave(mentionVisit.targetSession, restorePage)) restorePage()
     }
   })
   useLayoutEffect(() => {
-    if (!returningToMention) return
+    if (!returningToMention || agentBatches.loading) return
     if (!agentMentions.rows.some(item => item.id === mentionVisit.mentionId)) {
       if (agentMentions.loaded) {
         setMentionVisit(undefined)
@@ -2635,7 +2954,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     }
     const frame = requestAnimationFrame(() => {
       const body =
-        route.entry === 'agents' ? appShell.current?.querySelector<HTMLElement>('.agent-chat-body') : reading.containerRef.current
+        route.entry === 'agents'
+          ? appShell.current?.querySelector<HTMLElement>(mentionVisit.fromCollaboration ? '.agent-wb-scroll' : '.agent-chat-body')
+          : reading.containerRef.current
       const card = body?.querySelector<HTMLElement>(`[data-agent-mention-id="${CSS.escape(mentionVisit.mentionId)}"]`)
       const control = card?.querySelector<HTMLElement>('[data-open-agent-mention]')
       if (!body || !card || !control) return
@@ -2648,6 +2969,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     return () => cancelAnimationFrame(frame)
   }, [
     returningToMention,
+    agentBatches.loading,
     mentionVisit,
     agentMentions.rows,
     agentMentions.loaded,
@@ -2919,7 +3241,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setErrorComputer(computer)
   }, [computer])
   // The Host started before this page was built: it may lack what the page calls (core/build.ts).
-  const oldHost = hostIsOlder(snapshot.build) ? oldHostWords(computer, shellHost !== undefined) : null
+  const oldHost = hostIsOlder(snapshot.build)
+    ? oldHostWords(computer, shellHost !== undefined, { headless, canRemoteRestart: remoteControl !== null })
+    : null
   const notice = harness.hostNotice ? hostNoticeCopy(harness.hostNotice, computer) : null
   // The title and 重试 say it; only a reason of the Host's own, or how it comes back, adds a line.
   const { title: connectionTitle, text: connectionText } = connectionWords(connection, notice, hostProblem, harness.failure, computer)
@@ -3084,13 +3408,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     askBoardNew,
     entries,
     goEntry,
-    phoneBackLabel: itemReturn
-      ? SHELL_COPY.backToItem
-      : projectReturn
-        ? projectReturn.origin.kind === 'chat'
-          ? PROJECT_WORK_COPY.backToChat
-          : PROJECT_WORK_COPY.back
-        : COPY.backToSessions,
+    phoneBackLabel: itemReturn ? SHELL_COPY.backToItem : (projectReturnLabel ?? COPY.backToSessions),
     space,
     goSpace,
     waits,
@@ -3099,12 +3417,22 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setTitleSlot,
     appShell,
     titlebar,
+    embeddedStage,
+    desktopComputers,
+    activeHostId,
+    remoteStageActive,
+    activeRemoteSession,
+    returnToLocalStage,
+    switchToComputer,
+    openRemoteSession,
+    startOnComputer,
     sidebarColumn,
     sidebarToggle,
     resetInspector,
     harness,
     snapshot,
     selectedId,
+    adoptAgent,
     refresh,
     resync,
     connection,
@@ -3117,6 +3445,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     phone,
     drawerMode,
     windowWidth,
+    projectOrder,
+    reorderProjects,
     sidebarDrag,
     setSidebarDrag,
     infoPage,
@@ -3272,6 +3602,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     openMyAgent,
     openAgentTopics,
     openAgentSchedules,
+    openAgentRoom,
     projectWorkIndex,
     projectWorkSelection,
     setProjectWorkSelection,
@@ -3289,8 +3620,20 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     canContinueCodeQuestion,
     continueCodeQuestion,
     openProjectSession,
-    projectReturnLabel:
-      projectReturn?.origin.kind === 'chat' ? PROJECT_WORK_COPY.backToChat : projectReturn ? PROJECT_WORK_COPY.back : undefined,
+    openAgentSession,
+    agentSessionView,
+    setAgentSessionView,
+    restoringBatch: restoringProject?.batch ? { id: restoringProject.batch, sessionId: restoringProject.target.sessionId } : undefined,
+    restoringDelegatedSession:
+      restoringProject?.origin.kind === 'chat' && !restoringProject.origin.anchor && !restoringProject.batch
+        ? restoringProject.target.sessionId
+        : undefined,
+    restoringAgentSession:
+      restoringProject?.origin.kind === 'workbench' && restoringProject.origin.work === 'code'
+        ? restoringProject.target.sessionId
+        : undefined,
+    restoringTeam: restoringProject?.origin.kind === 'workbench' ? restoringProject.origin.teamId : undefined,
+    projectReturnLabel,
     returnToProjectWork,
     profileOwner,
     profileShown,
@@ -3303,7 +3646,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     delegation,
     agentRemovals,
     agentMentions,
+    agentBatches,
     openMentionTarget,
+    restoringExchange: returningToMention ? mentionVisit.mentionId : undefined,
     mentionReturnLabel: atMentionTarget
       ? COPY.backToAgent(escapeSecurityText(ownerName(listedAgents(snapshot), mentionVisit.source)))
       : undefined,
@@ -3337,6 +3682,15 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     searchShortcut,
     manageProviders,
     folders,
+    remoteControl,
+    headless,
+    remoteFolderDialog,
+    closeRemoteFolderDialog,
+    onRemoteFolderAdded,
+    remoteRestarting,
+    remoteRestartBusy,
+    setRemoteRestartBusy,
+    restartRemoteHost,
     pickProject,
     createProject,
     chooseProject,

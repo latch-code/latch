@@ -1,5 +1,6 @@
-import type { AgentAvatar, AgentBracket, AgentEyes, AgentHue } from '@latch-code/protocol'
+import { fallbackMatrixIcon, type AgentAvatar, type AgentBracket, type AgentEyes, type AgentHue } from '@latch-code/protocol'
 import { defineCopy, listText } from '../core/i18n.ts'
+import { MATRIX_ICON_NAMES } from './avatarMatrix.ts'
 
 /**
  * The bracket face on a 40 grid: the two halves of each bracket, the eyes a little below the middle, every line with
@@ -17,10 +18,9 @@ export const BRACKET_PATHS: Record<AgentBracket, readonly [string, string]> = {
   ],
   angle: ['M13.4 14 L10 20.5 L13.4 27', 'M26.6 14 L30 20.5 L26.6 27'],
 }
-export const BRACKET_STROKE = 2.3
 export const EYE_X = [16.9, 23.1] as const
 
-export type EyeShape =
+type EyeShape =
   | { kind: 'circle'; cx: number; cy: number; r: number }
   | { kind: 'ellipse'; cx: number; cy: number; rx: number; ry: number }
   | { kind: 'line'; d: string; width: number }
@@ -60,17 +60,9 @@ export type AvatarState = 'idle' | 'running' | 'waiting' | 'failed' | 'resting'
 export type AvatarTier = 'full' | 'blink' | 'still'
 export const avatarTier = (size: number): AvatarTier => (size >= 32 ? 'full' : size >= 20 ? 'blink' : 'still')
 
-/** An Agent this device cannot name (deleted, or not yet known): the same face in a neutral grey. */
-export const UNKNOWN_AVATAR = { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'neutral' } as const
+/** An Agent this device cannot name (deleted, or not yet known): a calm neutral-grey dot-matrix ghost. */
+export const UNKNOWN_AVATAR = { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'neutral', icon: 'ghost', tone: 'spark' } as const
 
-export const BRACKET_NAMES = defineCopy<Record<AgentBracket, string>>(
-  { round: '圆括号', curly: '花括号', square: '方括号', angle: '尖括号' },
-  { round: 'Round brackets', curly: 'Curly brackets', square: 'Square brackets', angle: 'Angle brackets' },
-)
-export const EYES_NAMES = defineCopy<Record<AgentEyes, string>>(
-  { dot: '圆点', arc: '弯眼', oval: '椭圆', sleepy: '眯眼' },
-  { dot: 'Dots', arc: 'Arcs', oval: 'Ovals', sleepy: 'Sleepy eyes' },
-)
 export const HUE_NAMES = defineCopy<Record<AgentHue, string>>(
   {
     ink: '墨',
@@ -82,6 +74,10 @@ export const HUE_NAMES = defineCopy<Record<AgentHue, string>>(
     sand: '砂',
     moss: '苔',
     mist: '雾',
+    cobalt: '钴蓝',
+    teal: '青瓷',
+    rose: '雾玫',
+    coral: '暖陶',
   },
   {
     ink: 'Ink',
@@ -93,7 +89,13 @@ export const HUE_NAMES = defineCopy<Record<AgentHue, string>>(
     sand: 'Sand',
     moss: 'Moss',
     mist: 'Mist',
+    cobalt: 'Cobalt',
+    teal: 'Teal',
+    rose: 'Rose',
+    coral: 'Coral',
   },
 )
-export const avatarName = (avatar: AgentAvatar) =>
-  listText([BRACKET_NAMES[avatar.bracket], EYES_NAMES[avatar.eyes], HUE_NAMES[avatar.hue]], 'unit')
+export const avatarName = (avatar: AgentAvatar) => {
+  const icon = avatar.kind === 'matrix' ? avatar.icon : avatar.kind === 'image' && avatar.icon ? avatar.icon : fallbackMatrixIcon(avatar)
+  return listText([MATRIX_ICON_NAMES[icon], HUE_NAMES[avatar.hue]], 'unit')
+}

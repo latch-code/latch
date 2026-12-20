@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AppSnapshot, CurrentDevice, HostView, TaskDetail } from '@latch-code/protocol'
+import type { AppSnapshot, CurrentDevice, CustomAgent, HostView, TaskDetail } from '@latch-code/protocol'
 import { api, ApiTimeoutError } from '../src/core/api.ts'
 import {
   AHEAD_LIMIT,
   detailOwnsSummary,
   MAX_DETAIL_SLOTS,
   MAX_SINGLE_DETAIL_COST,
+  mergeCustomAgentSnapshot,
   mergeTaskSnapshot,
   parseTaskState,
   ProjectionGuard,
@@ -520,5 +521,71 @@ describe('authoritative stream projection', () => {
     expect(signal?.aborted).toBe(true)
     expect(new ApiTimeoutError().message).toContain('Latch 可能仍在处理')
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('folds a newly created Agent and its empty personal chat into the snapshot without overriding withheld or already-listed entries', () => {
+    const created: CustomAgent = {
+      id: 'agt_new',
+      name: '新助手',
+      description: '帮我整理文档',
+      instructions: '保持简洁',
+      harnessId: 'standard',
+      mode: 'agent',
+      skills: ['skill-a'],
+      ownSkills: [{ id: 'own-1', name: 'Own', description: 'own', content: 'body' }],
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'pine' },
+      revision: 1,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    const base: AppSnapshot = {
+      instanceId: 'host',
+      revision: 5,
+      device,
+      host,
+      tasks: [],
+      approvals: [],
+      demo: false,
+      hostName: 'node',
+      customAgents: [],
+      agentChats: {},
+      catalog: {
+        harnesses: [],
+        providers: [],
+        workspaces: [],
+        defaults: { harnessId: 'standard', mode: 'agent', workspaceId: 'default' },
+        features: { singleAgentChat: true },
+      },
+    }
+    const merged = mergeCustomAgentSnapshot(base, created)
+    expect(merged.customAgents).toEqual([
+      {
+        id: 'agt_new',
+        name: '新助手',
+        description: '帮我整理文档',
+        harnessId: 'standard',
+        mode: 'agent',
+        avatar: created.avatar,
+        revision: 1,
+        skillCount: 2,
+        memoryCount: 0,
+        sessionCount: 0,
+        available: true,
+        canAutomate: true,
+      },
+    ])
+    expect(merged.agentChats?.agt_new).toEqual({ state: 'empty' })
+    // Idempotent once listed and chat slot exists.
+    expect(mergeCustomAgentSnapshot(merged, created)).toBe(merged)
+    // Leaves withheld agent lists untouched while Host is confirming writes.
+    const withheld: AppSnapshot = { ...base, customAgents: undefined }
+    expect(mergeCustomAgentSnapshot(withheld, created)).toBe(withheld)
+    // Remote work-computer Agents are marked unavailable locally.
+    const remote = mergeCustomAgentSnapshot(base, {
+      ...created,
+      id: 'agt_remote',
+      workComputer: { hostId: 'host-b', agentId: 'agt_b' },
+    })
+    expect(remote.customAgents?.[0]).toMatchObject({ id: 'agt_remote', available: false, canAutomate: false })
   })
 })

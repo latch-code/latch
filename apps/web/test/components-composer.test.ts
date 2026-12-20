@@ -2,11 +2,27 @@ import { createElement } from 'react'
 import { testHarness } from '@latch-code/testkit'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentQuestion, Approval, AppSnapshot, HostCatalog, Message, TaskSummary } from '@latch-code/protocol'
+import type { AgentQuestion, Approval, AppSnapshot, DispatchReview, HostCatalog, Message, TaskSummary } from '@latch-code/protocol'
 import { useViewport } from '../src/breakpoints.ts'
 import { workspaceSections } from '../src/components/Pickers.tsx'
 import { Composer } from '../src/composer/Composer.tsx'
-import { meaningfulQuestionPrompt, parseOptionLabel, QuestionDrawer, type QuestionDrawerState } from '../src/composer/QuestionDrawer.tsx'
+import {
+  dispatchRefusal,
+  meaningfulQuestionPrompt,
+  parseOptionLabel,
+  QuestionDrawer,
+  storedQuestionDraft,
+  type QuestionDrawerState,
+} from '../src/composer/QuestionDrawer.tsx'
+import { changeDispatchModel, isDispatchProfileValid } from '../src/composer/DispatchProfileFields.tsx'
+import {
+  canConfirmDispatch,
+  dispatchAnswer,
+  initialDispatchSelection,
+  matchesDispatch,
+  selectDispatchItems,
+} from '../src/composer/DispatchReviewFields.tsx'
+import { ApiError } from '../src/core/api.ts'
 import { SessionFolders } from '../src/shell/SessionEnvironment.tsx'
 import { DiffView, PREVIOUS_NOTES } from '../src/components/DiffView.tsx'
 import { allowsByKey, approvalKeyCaps, ApprovalDrawer, isApprovalAllowKey, type ApprovalStatus } from '../src/composer/ApprovalDrawer.tsx'
@@ -1134,9 +1150,299 @@ describe('QuestionDrawer', () => {
     complete: false,
     choose: noop,
     answerOther: noop,
+    changeDispatch: noop,
+    decideDispatch: noop,
     back: noop,
     next: noop,
     send: noop,
+  })
+
+  const dispatchReview = (): DispatchReview => ({
+    catalog: {
+      defaultHarnessId: 'one',
+      harnesses: [
+        {
+          id: 'one',
+          label: 'Alpha',
+          models: [
+            { id: 'opaque-1', label: 'Model A', efforts: [{ id: 'low', label: 'Low' }] },
+            { id: 'opaque-2', label: 'Model B' },
+          ],
+          permissions: [{ id: 'ask', label: 'Ask' }],
+          efforts: [{ id: 'high', label: 'High' }],
+        },
+      ],
+    },
+    tasks: [
+      {
+        id: 'task1',
+        project: 'Payments',
+        goal: '核对退款流程',
+        worktree: true,
+        worktreeSupported: true,
+        returnScope: 'summary',
+        roles: [{ id: 'lead', name: '开发', profile: { harnessId: 'one' } }],
+      },
+    ],
+    canRemember: true,
+  })
+
+  function dispatchMarkup(review: DispatchReview, draft: Partial<QuestionDrawerState['draft']> = {}, canAnswer = true) {
+    setLocale('zh-CN')
+    const question: AgentQuestion = {
+      id: 'review',
+      toolCallId: 'start',
+      state: 'pending',
+      prompt: '确认派发',
+      dispatch: review,
+      questions: [
+        {
+          id: 'dispatch',
+          label: '确认派发',
+          multiple: false,
+          options: [
+            { id: 'confirm', label: '确认' },
+            { id: 'cancel', label: '取消' },
+          ],
+        },
+      ],
+    }
+    const state = questionState(question, { dispatch: initialDispatchSelection(review), ...draft })
+    state.locked = !canAnswer || !!draft.pending
+    return renderToStaticMarkup(createElement(QuestionDrawer, { state, asker: '发布统筹', canAnswer, onOther: noop }))
+  }
+
+  it('uses the chosen model’s own effort levels and drops incompatible choices', () => {
+    const review = dispatchReview()
+    const { catalog } = review
+    catalog.harnesses[0]!.defaultModelLabel = 'Model A'
+    expect(dispatchMarkup(review)).toContain('title="默认 · Model A"')
+    expect(dispatchMarkup(review)).toContain('思考强度')
+    review.tasks[0]!.roles[0]!.profile = { harnessId: 'one', modelId: 'opaque-2' }
+    expect(dispatchMarkup(review)).not.toContain('思考强度')
+    review.tasks[0]!.roles[0]!.profile.effort = 'high'
+    expect(dispatchMarkup(review)).toContain('已不可用，请重选')
+    const profile = { harnessId: 'one', permission: 'ask', effort: 'high' } as const
+    expect(isDispatchProfileValid(catalog, profile)).toBe(true)
+    expect(isDispatchProfileValid(catalog, { ...profile, modelId: 'opaque-2' })).toBe(false)
+    expect(isDispatchProfileValid(catalog, { ...profile, permission: 'rule' })).toBe(false)
+    const model = changeDispatchModel(profile, 'opaque-1')
+    expect(model).toEqual({ harnessId: 'one', modelId: 'opaque-1', permission: 'ask' })
+    expect(isDispatchProfileValid(catalog, { ...model, effort: 'low' })).toBe(true)
+    expect(changeDispatchModel(model, '')).toEqual({ harnessId: 'one', permission: 'ask' })
+    expect(isDispatchProfileValid(catalog, { ...model, harnessId: 'gone' })).toBe(false)
+  })
+
+  it('offers explicit dispatch controls and no numbered or free-text answers, including on retry', () => {
+    setLocale('zh-CN')
+    const review = dispatchReview()
+    const html = dispatchMarkup(review)
+    expect(html).toContain('Payments')
+    expect(html).toContain('核对退款流程')
+    expect(html).toContain('自动交回摘要')
+    expect(html).not.toContain('摘要和证据')
+    expect(html).toContain('记住这套执行配置')
+    expect(html).toContain('取消派发')
+    expect(html).not.toContain('question-option')
+    expect(html).not.toContain('aria-keyshortcuts')
+    const selection = initialDispatchSelection(review)
+    selection.remember = true
+    const answer = dispatchAnswer(selection, 'confirm')
+    expect(answer).toEqual({ answers: [{ questionId: 'dispatch', optionIds: ['confirm'] }], dispatch: selection })
+    expect(dispatchAnswer(selection, 'cancel')).toEqual({ answers: [{ questionId: 'dispatch', optionIds: ['cancel'] }] })
+    const retry = dispatchMarkup(review, { dispatch: selection, pending: { requestId: 'first', ...answer } })
+    expect(retry).toContain('重试确认派发')
+    expect(retry).not.toContain('取消派发')
+    expect(dispatchMarkup(review, {}, false)).toContain('此设备没有回答权限')
+    expect(dispatchMarkup(review, {}, false)).not.toContain('取消派发')
+  })
+
+  function collaborationReview(): DispatchReview {
+    const review = dispatchReview()
+    const task = review.tasks[0]!
+    return {
+      ...review,
+      canRemember: false,
+      allowAdditions: true,
+      consultations: [
+        { id: 'ask1', agentId: 'a', name: '流程顾问', question: '流程是否完整？', mode: 'text-only' },
+        { id: 'ask2', agentId: 'b', name: '产品顾问', question: '退款条件是什么？', mode: 'own-permissions' },
+      ],
+      tasks: [
+        task,
+        { ...task, id: 'task2', goal: '修复退款', after: [task.id] },
+        { ...task, id: 'task3', goal: '检查通知' },
+        { ...task, id: 'task4', goal: '验证', after: ['task2', 'task3'] },
+      ],
+    }
+  }
+
+  it('reviews all consultations and code tasks, cascading exclusions without silently adding dependents back', () => {
+    const review = collaborationReview()
+    const initial = initialDispatchSelection(review)
+    expect(initial.consulted).toEqual(['ask1', 'ask2'])
+    expect(initial.allowAdditions).toBeUndefined()
+    expect(canConfirmDispatch(review, initial)).toBe(true)
+    const html = dispatchMarkup(review)
+    expect(html).toContain('确认本次分工')
+    expect(html).toContain('确认 6 项')
+    expect(html).toContain('仅文字，不使用工具')
+    expect(html).toContain('可按自己的权限使用工具')
+    expect(html).toContain('退款条件是什么？')
+    expect(html).toContain('等任务 1 完成后执行')
+    expect(html).not.toContain('<select')
+    expect(html).not.toContain('记住这套执行配置')
+    const reduced = selectDispatchItems(review, { ...initial, allowAdditions: true }, false, 'task1')
+    expect(reduced.excluded).toEqual(['task1', 'task2', 'task4'])
+    expect(reduced.tasks).toEqual(initial.tasks)
+    expect(reduced.allowAdditions).toBeUndefined()
+    expect(canConfirmDispatch(review, reduced)).toBe(true)
+    expect(dispatchMarkup(review, { dispatch: reduced })).toContain('请先选择任务 1')
+    expect(selectDispatchItems(review, reduced, true, 'task1').excluded).toEqual(['task2', 'task4'])
+    expect(canConfirmDispatch(review, { ...initial, excluded: ['task1'] })).toBe(false)
+    const firstRemoved = selectDispatchItems(review, reduced, false, 'ask1')
+    expect(firstRemoved.consulted).toEqual(['ask2'])
+    const codeOnly = selectDispatchItems(review, firstRemoved, false, 'ask2')
+    expect(codeOnly.consulted).toEqual([])
+    expect(canConfirmDispatch(review, codeOnly)).toBe(true)
+    expect(dispatchAnswer(codeOnly, 'confirm').dispatch?.excluded).toEqual(['ask1', 'ask2', 'task1', 'task2', 'task4'])
+    expect(dispatchMarkup(review, { dispatch: codeOnly })).toContain('确认 1 项')
+    expect(matchesDispatch(review, { ...codeOnly, consulted: ['ask2'] })).toBe(false)
+    expect(matchesDispatch(review, { ...initial, excluded: ['task3', 'task3'] })).toBe(false)
+    expect(matchesDispatch(review, { ...initial, excluded: ['unrelated'] })).toBe(false)
+    expect(matchesDispatch(review, { tasks: initial.tasks })).toBe(false)
+  })
+
+  it('confirms consultation-only plans, requires explicit recipients and permits an empty draft but no empty confirmation', () => {
+    const review = collaborationReview()
+    review.tasks = []
+    delete review.allowAdditions
+    const initial = initialDispatchSelection(review)
+    expect(canConfirmDispatch(review, initial)).toBe(true)
+    expect(canConfirmDispatch(review, { ...initial, consulted: ['ask2', 'ask1'] })).toBe(false)
+    expect(canConfirmDispatch(review, { ...initial, allowAdditions: true })).toBe(false)
+    const html = dispatchMarkup(review)
+    expect(html).toContain('确认 2 项')
+    expect(html).not.toContain('继续原代码会话')
+    expect(html).not.toContain('仅本轮允许追加代码会话')
+    const empty = selectDispatchItems(review, initial, false)
+    expect(matchesDispatch(review, empty)).toBe(true)
+    expect(canConfirmDispatch(review, empty)).toBe(false)
+    expect(dispatchMarkup(review, { dispatch: empty })).toContain('请至少选择一项')
+    expect(selectDispatchItems(review, empty, true)).toEqual(initial)
+  })
+
+  it('limits additional code sessions to the unchanged settings and selected worktrees, including on retry', () => {
+    const review = collaborationReview()
+    const selected = initialDispatchSelection(review)
+    selected.allowAdditions = true
+    expect(canConfirmDispatch(review, selected)).toBe(true)
+    expect(dispatchMarkup(review, { dispatch: selected })).toContain('确认 6 项并允许追加')
+    const pending = { requestId: 'first', ...dispatchAnswer(selected, 'confirm') }
+    const retry = dispatchMarkup(review, { dispatch: selected, pending })
+    expect(retry).toContain('重试确认派发')
+    expect(retry).toContain('可能持续产生模型用量')
+    expect(JSON.parse(storedQuestionDraft({ step: 0, answers: [], other: [], dispatch: selected, pending }))).toMatchObject({ pending })
+    const first = selected.tasks[0]!
+    first.worktree = false
+    expect(canConfirmDispatch(review, selected)).toBe(false)
+    first.worktree = true
+    first.returnScope = 'none'
+    expect(canConfirmDispatch(review, selected)).toBe(false)
+    first.returnScope = 'summary'
+    first.roles[0]!.profile = { harnessId: 'one', modelId: 'opaque-1' }
+    expect(canConfirmDispatch(review, selected)).toBe(false)
+    delete selected.allowAdditions
+    expect(canConfirmDispatch(review, selected)).toBe(true)
+    first.roles[0]!.profile = { harnessId: 'removed' }
+    expect(canConfirmDispatch(review, selected)).toBe(false)
+    expect(canConfirmDispatch(review, selectDispatchItems(review, selected, false, 'task1'))).toBe(true)
+  })
+
+  it('keeps permission to add sessions separate from saving single-task settings', () => {
+    const review = dispatchReview()
+    review.allowAdditions = true
+    const selection = initialDispatchSelection(review)
+    expect(canConfirmDispatch(review, { ...selection, remember: true, allowAdditions: true })).toBe(false)
+    expect(canConfirmDispatch(review, { ...selection, remember: true })).toBe(true)
+    expect(canConfirmDispatch(review, { ...selection, allowAdditions: true })).toBe(true)
+    expect(dispatchMarkup(review, { dispatch: { ...selection, remember: true } })).toContain('仅本轮追加与记住配置只能选一项')
+  })
+
+  it('keeps each member’s task with its role and prevents clearing a required assignment or changing a fixed worktree', () => {
+    const review = dispatchReview()
+    review.canRemember = false
+    review.tasks[0]!.team = '发布团队'
+    review.tasks[0]!.roles.push({ id: 'test', name: '测试', after: ['lead'], profile: { harnessId: 'one' }, goal: '验证重复退款' })
+    const selection = initialDispatchSelection(review)
+    const html = dispatchMarkup(review)
+    expect(html).toContain('等待「开发」完成')
+    expect(html).toContain('验证重复退款')
+    expect(html).not.toContain('记住这套执行配置')
+    expect(canConfirmDispatch(review, selection)).toBe(true)
+    const task = selection.tasks[0]!
+    task.roles[1]!.goal = ' '
+    expect(canConfirmDispatch(review, selection)).toBe(false)
+    const sensitive = 'sk-' + 'proj-' + 'a'.repeat(28)
+    task.roles[1]!.goal = sensitive
+    expect(canConfirmDispatch(review, selection)).toBe(false)
+    expect(storedQuestionDraft({ step: 0, dispatch: selection, answers: [], other: [] })).not.toContain(sensitive)
+    expect(task.roles[1]!.goal === sensitive).toBe(true)
+    task.roles[1]!.goal = '核对重试次数'
+    expect(canConfirmDispatch(review, selection)).toBe(true)
+    task.worktree = false
+    expect(canConfirmDispatch(review, selection)).toBe(false)
+    task.worktree = true
+    task.roles.reverse()
+    expect(canConfirmDispatch(review, selection)).toBe(false)
+  })
+
+  it('preserves a restored selection for retry and requires an explicit fix if the worktree or model became unavailable', () => {
+    const review = dispatchReview()
+    const selection = initialDispatchSelection(review)
+    review.tasks[0]!.worktree = false
+    review.tasks[0]!.worktreeSupported = false
+    const chosen = selection.tasks[0]!
+    chosen.roles[0]!.profile = { harnessId: 'one', modelId: 'removed' }
+    expect(matchesDispatch(review, selection)).toBe(true)
+    const html = dispatchMarkup(review, { dispatch: selection })
+    expect(html).toContain('已不可用，请重选')
+    expect(html).toContain('取消勾选会直接在项目目录执行')
+    expect(canConfirmDispatch(review, selection)).toBe(false)
+    chosen.roles[0]!.profile = { harnessId: 'one' }
+    expect(canConfirmDispatch(review, selection)).toBe(false)
+    chosen.worktree = false
+    expect(canConfirmDispatch(review, selection)).toBe(true)
+  })
+
+  it('keeps the original session on follow-up even when its Harness is no longer offered for new sessions', () => {
+    const review = dispatchReview()
+    review.canRemember = false
+    review.tasks[0]!.continuation = true
+    review.tasks[0]!.continuationWarning = '项目里的改动直接做'
+    review.catalog.harnesses = []
+    const selection = initialDispatchSelection(review)
+    selection.tasks[0]!.returnScope = 'none'
+    expect(canConfirmDispatch(review, selection)).toBe(true)
+    const html = dispatchMarkup(review)
+    expect(html).toContain('继续原代码会话')
+    expect(html).toContain('项目里的改动直接做')
+    expect(html).toContain('自动交回摘要')
+    expect(html).not.toContain('<select')
+    expect(html).not.toContain('独立工作树')
+    selection.tasks[0]!.roles[0]!.profile = { harnessId: 'another' }
+    expect(canConfirmDispatch(review, selection)).toBe(false)
+  })
+
+  it('allows edits after a definite dispatch refusal, never on an uncertain write or receipt conflict', () => {
+    setLocale('zh-CN')
+    expect(dispatchRefusal(new ApiError(409, 'dispatch-stale', ''))?.()).toContain('取消派发')
+    expect(dispatchRefusal(new ApiError(400, 'dispatch-selection-invalid', ''))?.()).toContain('调整')
+    expect(dispatchRefusal(new ApiError(409, 'dispatch-profile-unavailable', ''))?.()).toContain('调整')
+    expect(dispatchRefusal(new ApiError(403, 'scope-required', ''))?.()).toContain('权限')
+    expect(dispatchRefusal(new ApiError(403, 'scope-required', ''), true)).toBeUndefined()
+    expect(dispatchRefusal(new ApiError(409, 'request-conflict', ''))).toBeUndefined()
+    expect(dispatchRefusal(new ApiError(503, 'dispatch-unavailable', ''))).toBeUndefined()
   })
 
   it('drops generic protocol boilerplate prompts while keeping real question context', () => {

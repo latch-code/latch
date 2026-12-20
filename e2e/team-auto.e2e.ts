@@ -47,10 +47,10 @@ const model: HarnessPlugin = {
                   {
                     name: '编辑',
                     title: '检查文档',
-                    prompt: goal === PRIVATE_CODE ? `核对文档的标点。${WRITE_REVIEW}` : '核对文档的标点。',
+                    prompt: goal === PRIVATE_CODE || goal === FOLLOWUP ? `核对文档的标点。${WRITE_REVIEW}` : '核对文档的标点。',
                     ...(goal === PERSONAL || goal === PRIVATE_CODE ? { specialist: 's1' } : {}),
                   },
-                  { name: '评审', title: '检查界面', prompt: '核对界面的操作。' },
+                  { name: '评审', title: '检查界面', prompt: '核对界面的操作。', ...(goal === FOLLOWUP ? { after: ['编辑'] } : {}) },
                 ],
               },
             },
@@ -312,11 +312,81 @@ it('a personal first message borrows only selected instructions, and a follow-up
   expect(response.ok(), await response.text()).toBe(true)
   const readDetail = () => owner.json<TaskDetail>(`tasks/${first.leadSessionId}`)
   await expect.poll(async () => (await readDetail()).messages.findLast(message => message.role === 'user')?.text).toBe(FOLLOWUP)
+  // The second team has no edit grant. The reviewer waits for the editor's real approval in its own session.
+  await expect
+    .poll(async () => (await teamFor(FOLLOWUP))?.members.map(member => member.state), { timeout: 20_000 })
+    .toEqual(['waiting', 'queued'])
+  const pending = (await teamFor(FOLLOWUP))!
+  const pendingId = pending.members[0]!.sessionId!
+  const approval = (await snapshot()).approvals.find(row => row.sessionId === pendingId)!
+  const currentMember = page.locator(`.handoff-delegated [data-delegated-session="${pendingId}"]`)
+  await currentMember.waitFor()
+  await currentMember.click()
+  await page.locator(`[data-approval-id="${approval.id}"]`).filter({ visible: true }).first().waitFor()
+  await page.locator('[data-project-return]').click()
+  await expect.poll(() => currentMember.evaluate(node => node === document.activeElement)).toBe(true)
+  await page
+    .getByRole('radiogroup', { name: '视图切换' })
+    .getByRole('radio', { name: /^主页/u })
+    .click()
+  const overview = page.locator(`[data-agent-workbench] [data-delegated-session="${pendingId}"]`)
+  await overview.waitFor()
+  expect(await overview.innerText()).toContain('编辑')
+  await overview.click()
+  await page.locator('[data-project-return]').click()
+  await expect.poll(() => overview.evaluate(node => node === document.activeElement)).toBe(true)
+  const collaboration = page
+    .getByRole('radiogroup', { name: '视图切换' })
+    .getByRole('radio', { name: '协作', exact: true })
+    .filter({ visible: true })
+  await collaboration.click()
+  const workbench = page.locator('[data-agent-workbench]')
+  const pendingTeam = workbench.locator(`[data-agent-team="${pending.id}"]`)
+  const waiting = pendingTeam.locator(`[data-agent-session="${pendingId}"]`)
+  await waiting.getByText('待审批', { exact: true }).waitFor()
+  await pendingTeam.getByText('已结束 0/2', { exact: true }).waitFor()
+  await pendingTeam.getByText('等「编辑」', { exact: true }).waitFor()
+  expect(await pendingTeam.locator('[data-state="queued"] button').count()).toBe(0)
+  await screenshots('agent-team-waiting', async () => {
+    await waiting.scrollIntoViewIfNeeded()
+    return waiting
+  })
+  await waiting.click()
+  const approve = page
+    .locator(`[data-approval-id="${approval.id}"]`)
+    .filter({ visible: true })
+    .getByRole('button', { name: '允许', exact: true })
+  await approve.click()
+  await page.locator('[data-project-return]').click()
+  await expect.poll(() => waiting.evaluate(node => node === document.activeElement)).toBe(true)
+  await pendingTeam.locator(`[data-agent-session="${first.leadSessionId}"]`).click()
   await seesResults(FOLLOWUP, first.leadSessionId)
   expect((await readDetail()).messages.filter(message => message.role === 'user').map(message => message.text)).toEqual(
     expect.arrayContaining([PERSONAL, FOLLOWUP]),
   )
   expect(specialistRuns).toBe(1)
+  await collaboration.click()
+  const team = workbench.locator(`[data-agent-team="${first.id}"]`)
+  const memberId = first.members[0]!.sessionId!
+  const member = team.locator(`[data-agent-session="${memberId}"]`)
+  await team.getByText('已结束 2/2', { exact: true }).waitFor()
+  expect(await member.count()).toBe(0)
+  await team.getByRole('button', { expanded: false }).click()
+  await member.waitFor()
+  await member.getByText('已完成核对。', { exact: true }).waitFor()
+  expect(await workbench.locator('[data-agent-team]').count()).toBe(2)
+  expect(await member.textContent()).toContain('文字编辑')
+  await screenshots('agent-team', async () => {
+    await member.scrollIntoViewIfNeeded()
+    return member
+  })
+  const memberReply = (await owner.json<TaskDetail>(`tasks/${memberId}`)).messages.at(-1)!
+  await member.click()
+  await page.locator(`.transcript [data-message-id="${memberReply.id}"]`).waitFor()
+  await page.locator('[data-project-return]').click()
+  await expect.poll(() => member.evaluate(node => node === document.activeElement)).toBe(true)
+  await team.locator(`[data-agent-session="${first.leadSessionId}"]`).click()
+  await page.locator(`.team-card[data-team="${first.id}"]`).waitFor()
 })
 
 it('borrows instructions and allows a real project edit in a private Code session', async () => {

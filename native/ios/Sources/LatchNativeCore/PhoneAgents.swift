@@ -22,17 +22,43 @@ public enum PhoneTabs {
     }
     /** The Code dot counts its listed rows; the total can also include an approval whose session is absent. */
     public static func waitingCount(_ snapshot: NativeJSON, space: PhoneSpace? = nil) -> Int {
-        let tasks = space.map { PhoneSpaces.tasks(snapshot, in: $0) } ?? snapshot["tasks"].array
-        let asking = PhoneSessions.listedApprovals(snapshot)
-        let shown = Set(tasks.compactMap { task -> String? in
-            guard let id = task["id"].string, !task["archived"].bool else { return nil }
+        let rawTasks = snapshot["tasks"].array
+        let reviewIds = Set(rawTasks.compactMap { $0["reviewOf"] != .null ? $0["id"].string : nil })
+        let roomIds = Set(rawTasks.compactMap { $0["roomOf"] != .null ? $0["id"].string : nil })
+        let split = PhoneSpaces.split(snapshot)
+        let placed = Dictionary(uniqueKeysWithValues: rawTasks.compactMap { task -> (String, PhoneSpace)? in
+            guard let id = task["id"].string, !reviewIds.contains(id) else { return nil }
+            return (id, split ? PhoneSpaces.of(task) : .code)
+        })
+        let here: (String) -> Bool = { id in
+            !reviewIds.contains(id) && (space == nil || placed[id] == space)
+        }
+        let asking = Set(PhoneSessions.listedApprovals(snapshot).filter(here))
+        let shown = Set(rawTasks.compactMap { task -> String? in
+            guard let id = task["id"].string, !task["archived"].bool, here(id) else { return nil }
+            if roomIds.contains(id) {
+                let kind = PhoneSessions.waitKind(task, listedApproval: asking.contains(id))
+                return (kind == "approval" || kind == "question") ? id : nil
+            }
             // 我的 Agent still signals live decisions, as its roster and chats do.
             let waiting = space == .agents ? PhoneSessions.waitsOnYou(task, listedApproval: asking.contains(id))
                 : PhoneSessions.inAttention(task, listedApproval: asking.contains(id))
             return waiting ? id : nil
         })
-        if space != nil { return shown.count }
-        return shown.count + asking.subtracting(tasks.compactMap { $0["id"].string }).count
+        var total = shown.count
+        if space == .agents || space == nil {
+            for room in snapshot["agentRooms"].array {
+                guard !room["archived"].bool else { continue }
+                let attention = room["attention"]
+                let hasAttention = attention != .null
+                let relayPaused = room["pausedReason"].string == "relay-limit"
+                guard hasAttention || relayPaused else { continue }
+                if let sid = attention["sessionId"].string, shown.contains(sid) { continue }
+                total += 1
+            }
+        }
+        if space != nil { return total }
+        return total + asking.subtracting(rawTasks.compactMap { $0["id"].string }).count
     }
     /** An amber dot on Code, never a number, while another place is on screen; it counts Code's own sessions. */
     public static func codeDot(_ snapshot: NativeJSON, current: PhoneTab) -> Bool {
@@ -48,15 +74,22 @@ public enum PhoneTabs {
 public enum PhoneSpace: String, Equatable, Sendable { case code, agents }
 
 /**
- * Where a session belongs, by the web's rule (`spaceOf`): one of your Agents' sessions and a conversation with 通用 are
- * 我的 Agent's; every other one is Code's. A Host without 我的 Agent has Code alone, and every session is there.
+ * Where a session belongs, by the web's rule (`spaceOf`): one of your Agents' sessions, a conversation with 通用, and
+ * chat-room backing sessions are 我的 Agent's; every other one is Code's. Review children and chat-room backing sessions
+ * never appear in ordinary session lists. A Host without 我的 Agent has Code alone, and every visible session is there.
  */
 public enum PhoneSpaces {
+    /** Hidden Host-managed backing sessions (`reviewOf` cross-agent review children and `roomOf` chat-room member sessions). */
+    public static func isHiddenAuxiliary(_ task: NativeJSON) -> Bool {
+        task["reviewOf"] != .null || task["roomOf"] != .null
+    }
     public static func split(_ snapshot: NativeJSON) -> Bool { snapshot["catalog"]["features"]["customAgents"].bool }
-    public static func of(_ task: NativeJSON) -> PhoneSpace { task["agent"] != .null || task["generalChat"].bool ? .agents : .code }
+    public static func of(_ task: NativeJSON) -> PhoneSpace {
+        task["agent"] != .null || task["generalChat"].bool || task["roomOf"] != .null ? .agents : .code
+    }
     /** The sessions a place lists. */
     public static func tasks(_ snapshot: NativeJSON, in space: PhoneSpace) -> [NativeJSON] {
-        let tasks = snapshot["tasks"].array
+        let tasks = snapshot["tasks"].array.filter { !isHiddenAuxiliary($0) }
         guard split(snapshot) else { return space == .code ? tasks : [] }
         return tasks.filter { of($0) == space }
     }
@@ -67,14 +100,35 @@ public enum PhoneSpaces {
     }
 }
 
-/** Applied plugin pages. The App lists them; it cannot show them yet. */
+/** Applied plugin pages (`formatVersion: 2`, `apps[]`). iOS does not execute plugin JS bundles; it inspects metadata, capabilities, originated sessions, data status, and diagnostics. */
 public struct PhoneAppEntry: Equatable, Sendable, Identifiable {
     public let pluginId: String
     public let appId: String
     public let title: String
+    public let pluginName: String
     public let plugin: String
+    public let version: String?
+    public let revision: String?
     public let icon: String?
+    public let status: PhoneAppPageStatus
+    public let dataVersion: Int
+    public let bundleHash: String?
+    public let hasStorage: Bool
+    public let canStartTasks: Bool
+    public let rawCapabilities: NativeJSON
     public var id: String { pluginId + "/" + appId }
+
+    public var isBuilt: Bool {
+        guard let bundleHash, !bundleHash.isEmpty else { return false }
+        return true
+    }
+
+    public var pluginLine: String {
+        if let version, !version.isEmpty {
+            return "\(plugin) · v\(version)"
+        }
+        return plugin
+    }
 }
 
 public enum PhoneApps {
@@ -83,9 +137,37 @@ public enum PhoneApps {
             // A plugin's settings page (`placement: settings`) belongs to 设置 › 插件, which this app does not show.
             guard page["status"].string != "disabled", page["placement"].string != "settings",
                 let pluginId = page["pluginId"].string, let appId = page["appId"].string else { return nil }
-            return PhoneAppEntry(pluginId: pluginId, appId: appId, title: page["title"].string ?? appId,
-                plugin: "插件 · " + (page["pluginName"].string ?? pluginId), icon: page["icon"].string)
+            let pluginName = page["pluginName"].string ?? pluginId
+            let caps = page["capabilities"]
+            let storageScopes = caps["storage"].array.compactMap(\.string)
+            return PhoneAppEntry(
+                pluginId: pluginId,
+                appId: appId,
+                title: page["title"].string ?? appId,
+                pluginName: pluginName,
+                plugin: "插件 · " + pluginName,
+                version: page["version"].string.flatMap { $0.isEmpty ? nil : $0 },
+                revision: page["revision"].string.flatMap { $0.isEmpty ? nil : $0 },
+                icon: page["icon"].string,
+                status: PhoneAppPageStatus(raw: page["status"].string),
+                dataVersion: Int(page["dataVersion"].integer ?? 1),
+                bundleHash: page["bundleHash"].string.flatMap { $0.isEmpty ? nil : $0 },
+                hasStorage: !storageScopes.isEmpty,
+                canStartTasks: caps["tasks.start"] != .null,
+                rawCapabilities: caps
+            )
         }
+    }
+
+    /** 「来自 <页面名>」 for a session originated by an App page, matching web `originTitle` in `plugin-pages/model.ts`. */
+    public static func originLabel(_ task: NativeJSON, snapshot: NativeJSON) -> String? {
+        guard let origin = task["origin"]["app"].string, !origin.isEmpty else { return nil }
+        let matched = snapshot["apps"].array.first { page in
+            guard let pid = page["pluginId"].string, let aid = page["appId"].string else { return false }
+            return "\(pid)/\(aid)" == origin
+        }
+        let title = matched?["title"].string ?? "插件页面"
+        return "来自 " + title
     }
 }
 
@@ -105,25 +187,70 @@ public enum PhoneAgentAccess: String, Equatable, Sendable {
 }
 
 /**
- * The bracket face the Host gave an Agent: brackets around two eyes in one muted hue, grey where it is unknown. An Agent
- * with a picture (`kind: "image"`) keeps its face beside it, and this App draws that face until it shows pictures.
+ * The face or dot-matrix icon the Host gave an Agent: brackets around two eyes or a 7x7 dot matrix in one muted hue,
+ * grey where it is unknown. An Agent with a picture (`kind: "image"`) keeps its face or dot-matrix icon beside it, and
+ * this App draws that fallback until it shows pictures.
  */
 public struct PhoneAgentAvatar: Equatable, Sendable {
     public static let brackets = ["round", "curly", "square", "angle"]
     public static let eyeKinds = ["dot", "arc", "oval", "sleepy"]
-    public static let hues = ["ink", "slate", "pine", "plum", "wisteria", "cocoa", "sand", "moss", "mist"]
-    public static let unknown = PhoneAgentAvatar(bracket: "round", eyes: "dot", hue: "neutral")
+    public static let hues = [
+        "ink", "slate", "pine", "plum", "wisteria", "cocoa", "sand", "moss", "mist",
+        "cobalt", "teal", "rose", "coral",
+    ]
+    public static let unknown = PhoneAgentAvatar(bracket: "round", eyes: "dot", hue: "neutral", kind: "matrix", icon: "ghost", tone: "spark")
+    public let kind: String
     public let bracket: String
     public let eyes: String
     public let hue: String
+    public let icon: String?
+    public let tone: String
+
+    public init(bracket: String, eyes: String, hue: String, kind: String = "matrix", icon: String? = nil, tone: String = "spark") {
+        self.kind = kind
+        self.bracket = bracket
+        self.eyes = eyes
+        self.hue = hue
+        self.icon = icon
+        self.tone = tone
+    }
+
+    /** Wire JSON accepted by Host create and patch endpoints (always saves dot-matrix). */
+    public func json() -> NativeJSON {
+        let resolvedIcon = icon.flatMap { PhoneAgentMatrix.spec(for: $0) != nil ? $0 : nil }
+            ?? PhoneAgentMatrix.fallbackIcon(bracket: bracket, eyes: eyes)
+        return .object([
+            "kind": .string("matrix"),
+            "bracket": .string(bracket),
+            "eyes": .string(eyes),
+            "hue": .string(hue),
+            "icon": .string(resolvedIcon),
+            "tone": .string(PhoneAgentMatrix.tones.contains(tone) ? tone : "spark"),
+        ])
+    }
+
     /**
-     * A face of known parts, alone or kept under a picture; the picture's own fields are not read. Anything else (a kind
-     * or value from a later Host) draws as the grey face: an Agent is never left out for its avatar.
+     * A dot-matrix icon of known parts (mapping legacy `face` records deterministically to dot-matrix).
+     * Anything else (a kind or value from a later Host) draws as the neutral grey fallback.
      */
     public static func parse(_ value: NativeJSON) -> PhoneAgentAvatar {
-        guard let kind = value["kind"].string, kind == "face" || kind == "image", let bracket = value["bracket"].string, brackets.contains(bracket),
-              let eyes = value["eyes"].string, eyeKinds.contains(eyes), let hue = value["hue"].string, hues.contains(hue) else { return unknown }
-        return PhoneAgentAvatar(bracket: bracket, eyes: eyes, hue: hue)
+        guard let kind = value["kind"].string, kind == "face" || kind == "matrix" || kind == "image",
+              let bracket = value["bracket"].string, brackets.contains(bracket),
+              let eyes = value["eyes"].string, eyeKinds.contains(eyes),
+              let hue = value["hue"].string, hues.contains(hue) else { return unknown }
+        if kind == "matrix" {
+            guard let icon = value["icon"].string, PhoneAgentMatrix.spec(for: icon) != nil else { return unknown }
+            let rawTone = value["tone"].string
+            if let rawTone, !PhoneAgentMatrix.tones.contains(rawTone) { return unknown }
+            return PhoneAgentAvatar(bracket: bracket, eyes: eyes, hue: hue, kind: "matrix", icon: icon, tone: rawTone ?? "spark")
+        }
+        if kind == "image", let icon = value["icon"].string, PhoneAgentMatrix.spec(for: icon) != nil {
+            let rawTone = value["tone"].string
+            let resolvedTone = (rawTone.flatMap { PhoneAgentMatrix.tones.contains($0) ? $0 : nil }) ?? "spark"
+            return PhoneAgentAvatar(bracket: bracket, eyes: eyes, hue: hue, kind: "matrix", icon: icon, tone: resolvedTone)
+        }
+        let fallback = PhoneAgentMatrix.fallbackIcon(bracket: bracket, eyes: eyes)
+        return PhoneAgentAvatar(bracket: bracket, eyes: eyes, hue: hue, kind: "matrix", icon: fallback, tone: "spark")
     }
 }
 
@@ -166,6 +293,26 @@ public enum PhoneAgentDestination: Equatable, Sendable {
     }
 }
 
+/** Bounded single-line preview of the latest reply in a 1:1 Agent's personal chat (only inside content window). */
+public struct PhoneAgentLastMessage: Equatable, Sendable {
+    public let at: String
+    public let role: String
+    public let preview: String
+
+    public init(at: String, role: String, preview: String) {
+        self.at = at
+        self.role = role
+        self.preview = preview
+    }
+
+    public static func parse(_ value: NativeJSON) -> PhoneAgentLastMessage? {
+        guard let at = value["at"].string, !at.isEmpty,
+              let role = value["role"].string, !role.isEmpty,
+              let preview = value["preview"].string, !preview.isEmpty else { return nil }
+        return PhoneAgentLastMessage(at: at, role: role, preview: preview)
+    }
+}
+
 public struct PhoneAgentEntry: Equatable, Sendable, Identifiable {
     public let id: String
     public let name: String
@@ -182,6 +329,9 @@ public struct PhoneAgentEntry: Equatable, Sendable, Identifiable {
     public let available: Bool
     public let unavailableReason: String?
     public var destination: PhoneAgentDestination = .local
+    public var pinnedAt: String? = nil
+    public var lastMessage: PhoneAgentLastMessage? = nil
+    public var revision: Int = 0
 }
 
 /** A read of private Agent data. A failed read never settles a pending write. */
@@ -213,7 +363,7 @@ public enum PhoneAgents {
     /** The snapshot with what only a content window may show taken out, for when a window closes. */
     public static func withoutPrivate(_ snapshot: NativeJSON) -> NativeJSON {
         guard case var .object(value) = snapshot else { return snapshot }
-        for key in ["customAgents", "generalAgent", "agentChats", "automations", "agentProposals", "agentResults", "pluginTopics", "sourceReplyAttention", "sourceReplyRevision", "computer"] { value.removeValue(forKey: key) }
+        for key in ["customAgents", "generalAgent", "agentChats", "agentRooms", "automations", "agentProposals", "agentResults", "pluginTopics", "sourceReplyAttention", "sourceReplyRevision", "computer"] { value.removeValue(forKey: key) }
         return PhoneWorkItems.withoutBody(PhoneSessions.withoutTeams(.object(value)))
     }
     public static func validId(_ id: String) -> Bool { id == generalId || LinkBytes.matches(id, "agt_[a-f0-9-]{36}") }
@@ -233,12 +383,16 @@ public enum PhoneAgents {
         // 通用 is not built in: it is shown only where this Host still has that Agent, as the Host describes it.
         let record = snapshot["generalAgent"]
         let generalAvailable = record["available"].bool
+        let agentChats = snapshot["agentChats"]
         let general = record == .null
             ? []
             : [PhoneAgentEntry(id: generalId, name: record["name"].string ?? "Agent", general: true, avatar: PhoneAgentAvatar.parse(record["avatar"]),
-                face: face(snapshot, id: generalId, available: generalAvailable), duty: duty(record), runs: runsWith(catalog, agent: record),
+                face: .idle, duty: duty(record), runs: runsWith(catalog, agent: record),
                 harnessId: record["harnessId"].string, place: nil, available: generalAvailable,
-                unavailableReason: generalAvailable ? nil : record["unavailableReason"].string)]
+                unavailableReason: generalAvailable ? nil : record["unavailableReason"].string,
+                pinnedAt: record["pinnedAt"].string,
+                lastMessage: PhoneAgentLastMessage.parse(agentChats[generalId]["lastMessage"]),
+                revision: Int(record["revision"].integer ?? 0))]
         return snapshot["customAgents"].array.compactMap { agent in
             guard let id = agent["id"].string, validId(id), id != generalId else { return nil }
             let available = agent["available"].bool
@@ -246,7 +400,10 @@ public enum PhoneAgents {
                 face: face(snapshot, id: id, available: available),
                 duty: duty(agent), runs: runsWith(catalog, agent: agent), harnessId: agent["harnessId"].string,
                 place: worksIn(catalog, projectId: agent["defaultProjectId"].string), available: available,
-                unavailableReason: available ? nil : agent["unavailableReason"].string, destination: PhoneAgentDestination(agent))
+                unavailableReason: available ? nil : agent["unavailableReason"].string, destination: PhoneAgentDestination(agent),
+                pinnedAt: agent["pinnedAt"].string,
+                lastMessage: PhoneAgentLastMessage.parse(agentChats[id]["lastMessage"]),
+                revision: Int(agent["revision"].integer ?? 0))
         } + general
     }
     /**
@@ -254,14 +411,16 @@ public enum PhoneAgents {
      * 休息 while it cannot start, then a failure of its latest unarchived session.
      */
     public static func face(_ snapshot: NativeJSON, id: String, available: Bool) -> PhoneAgentFace {
-        let own = snapshot["tasks"].array.filter { $0["agent"]["customAgentId"].string == id }
+        let own = snapshot["tasks"].array.filter {
+            !$0["archived"].bool && PhoneAgentChat.owner($0) == id
+        }
         let asking = Set(snapshot["approvals"].array.compactMap { $0["sessionId"].string })
         if own.contains(where: { PhoneSessions.waitsOnYou($0) || ($0["status"].string == "running" && asking.contains($0["id"].string ?? "")) }) {
             return .waiting
         }
         if own.contains(where: { ["running", "waiting-approval"].contains($0["status"].string ?? "") }) { return .running }
         if !available { return .resting }
-        let latest = own.filter { !$0["archived"].bool }.max { ($0["updatedAt"].string ?? "") < ($1["updatedAt"].string ?? "") }
+        let latest = own.max { ($0["updatedAt"].string ?? "") < ($1["updatedAt"].string ?? "") }
         if let latest, PhoneSessions.rowStatus(latest) == .failed { return .failed }
         return .idle
     }
@@ -308,9 +467,9 @@ public enum PhoneAgents {
         return PhoneStartChoice(harnessId: harnessId, workspaceId: project?.id, model: model)
     }
     /** Why a new topic cannot start now, in the web's words; nil when it can. */
-    public static func blocker(_ catalog: NativeJSON, agent: NativeJSON, choice: PhoneStartChoice, connected: Bool, canRun: Bool) -> String? {
+    public static func blocker(_ catalog: NativeJSON, agent: NativeJSON, choice: PhoneStartChoice, connected: Bool, canRun: Bool, computerName: String = "Mac") -> String? {
         if let reason = PhoneAgentDestination(agent).localBlocker { return reason }
-        if !connected { return "Mac 不在线，恢复后再发" }
+        if !connected { return "\(computerName) 不在线，恢复后再发" }
         if !canRun { return "这台设备不能开始会话" }
         if !agent["available"].bool { return agent["unavailableReason"].string ?? "现在不能开始" }
         guard let id = choice.harnessId, harnesses(catalog).contains(where: { $0.id == id }) else { return "先选 Harness" }
@@ -453,6 +612,7 @@ public enum PhonePendingKind: Equatable, Sendable {
 public enum PhonePending {
     public static func kind(_ write: NativePendingWrite) -> PhonePendingKind {
         if let round = write.teamRound { return .session(id: round.session) }
+        if let owner = PhoneAgentBatch.owner(of: write) { return .agent(id: owner) }
         if write.path == "/link/api/tasks" && write.method == "POST" {
             if let id = (try? NativeJSON.decode(write.body))?["customAgentId"].string { return .topic(owner: id) }
             return .start
@@ -470,10 +630,12 @@ public enum PhonePending {
     public static func words(_ write: NativePendingWrite) -> String {
         if let reply = PhoneSourceReply.Write(write) { return reply.step == "draft" ? "原消息草稿保存结果待确认" : "原消息回复决定待确认" }
         if write.teamRound != nil { return "派给团队成员的结果待确认" }
+        if PhoneAgentBatch.owner(of: write) != nil { return "分工操作结果待确认" }
+        if PhoneDispatchReview.isAnswer(write) { return "分工决定结果待确认" }
         if let teamControl = PhoneTeamControl(write) { return teamControl.pendingWords }
         if PhoneAgentMentions.owner(of: write) != nil { return "协作发送结果未知" }
         if let fields = try? NativeJSON.decode(write.body), fields.object["canConsultAgents"] != nil || fields.object["useOwnPermissionsForConsultations"] != nil { return "协作设置待确认" }
-        if let action = PhoneQueueControl(write) { return action == .steer ? "追加结果待确认" : "队列顺序待确认" }
+        if let action = PhoneQueueControl(write) { return action.pendingWords }
         if let words = PhoneHistory.pendingWords(write) { return words }
         switch kind(write) {
         case .topic: return "第一条消息结果待确认"
@@ -482,7 +644,14 @@ public enum PhonePending {
         case .schedule: return "定时任务的开关结果待确认"
         case .run: return "立即运行结果待确认"
         case .scheduleCreate: return "定时任务的保存结果待确认"
-        case .agent: return (try? NativeJSON.decode(write.body))?["keepAwakeForSchedules"] != .null ? "保持唤醒的开关结果待确认" : "通知开关的结果待确认"
+        case .agent:
+            let fields = (try? NativeJSON.decode(write.body))?.object ?? [:]
+            if fields["keepAwakeForSchedules"] != nil { return "保持唤醒的开关结果待确认" }
+            if fields["pinned"] != nil { return "置顶状态待确认" }
+            if fields["avatar"] != nil { return "头像修改结果待确认" }
+            if fields["canDispatchCode"] != nil || fields["canReadProjectSessionsExternally"] != nil { return "代码权限设置待确认" }
+            if fields["model"] != nil || fields["engineOptions"] != nil || fields["defaultProjectId"] != nil { return "默认设置修改结果待确认" }
+            return "通知开关的结果待确认"
         case .start: return (try? NativeJSON.decode(write.body))?["forkOf"] != .null ? "分叉结果待确认" : "提交结果待确认"
         case .session:
             return write.path.hasSuffix("/config") ? "切换结果待确认" : "提交结果待确认"
@@ -514,7 +683,7 @@ public enum PhonePending {
     public static func queuedTwin(_ write: NativePendingWrite, detail: NativeJSON) -> String? {
         guard case let .session(id) = kind(write), let text = prompt(write), detail["summary"]["id"].string == id,
               let body = try? NativeJSON.decode(write.body), body["queue"].bool || body["steer"].bool else { return nil }
-        let states = detail["queue"].array.filter { $0["text"].string == text }.compactMap { $0["state"].string }
+        let states = detail["queue"].array.filter { !$0["textClipped"].bool && $0["text"].string == text }.compactMap { $0["state"].string }
         return states.contains("waiting") ? "waiting" : states.contains("parked") ? "parked" : nil
     }
     /** Text 放弃这次提交 gives back, after what is already in the input and never in its place. */

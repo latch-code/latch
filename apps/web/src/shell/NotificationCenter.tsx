@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Bell, CheckCheck, CheckCircle2, CircleAlert, Clock, GitPullRequest, Hand, HelpCircle, Users } from 'lucide-react'
+import type { Approval, ApprovalOption } from '@latch-code/protocol'
 import {
   Button,
   CloseGlyph,
@@ -8,23 +9,31 @@ import {
   FilterPills,
   Icon,
   IconButton,
+  MOTION,
   Popover,
   SettingsGlyph,
   StatusDot,
   useLayerClose,
+  useLayerOpen,
   useLivePrevious,
+  usePresence,
   type IconComponent,
 } from '@latch-code/ui'
+import { hasHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
+import { useArmed } from '../composer/useArmed.ts'
+import { approvalCommand, toolHeading } from '../conversation.ts'
 import { useTicker } from '../core/hostClock.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import {
   filterNotificationEntries,
+  isActionRequiredEntry,
   notificationDescription,
   notificationRelativeTime,
   remoteWorkItemOf,
   type NotificationCenterEntry,
   type NotificationFilter,
 } from '../core/notificationCenter.ts'
+import type { ApprovalGate } from '../core/permissions.ts'
 import { effectiveSwitches, useNotificationPreferences } from '../settings/NotificationSettings.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 
@@ -33,6 +42,7 @@ const COPY = defineCopy(
     title: '通知',
     notifications: '通知中心',
     markAllRead: '全部已读',
+    clearRead: '清空已读',
     settings: '通知设置',
     all: '全部',
     decisions: '待处理',
@@ -58,11 +68,17 @@ const COPY = defineCopy(
     tooltipDecision: (n: number) => `${n} 项待处理`,
     tooltipProblem: (n: number) => `${n} 项异常`,
     tooltipReady: (n: number) => `${n} 个已完成`,
+    reject: '拒绝',
+    allowOnce: '允许',
+    retryDecision: '重试',
+    uncertainHint: '结果未知',
+    offline: '连接中断，重连后可以处理',
   },
   {
     title: 'Notifications',
     notifications: 'Notification center',
     markAllRead: 'Mark all read',
+    clearRead: 'Clear read',
     settings: 'Notification settings',
     all: 'All',
     decisions: 'Needs you',
@@ -88,6 +104,11 @@ const COPY = defineCopy(
     tooltipDecision: (n: number) => `${n} waiting`,
     tooltipProblem: (n: number) => `${n} errors`,
     tooltipReady: (n: number) => `${n} finished`,
+    reject: 'Reject',
+    allowOnce: 'Allow',
+    retryDecision: 'Retry',
+    uncertainHint: 'Unconfirmed',
+    offline: 'Connection lost. You can decide once it is back.',
   },
 )
 
@@ -116,11 +137,176 @@ function entryIcon(entry: Pick<NotificationCenterEntry, 'kind' | 'category'>): I
   }
 }
 
+export interface InlineApprovalView {
+  subject: string
+  mono: boolean
+  /**
+   * The arguments of a call that reports no command, as the Harness sent them: the heading alone may name only the
+   * tool, and the row must show all of what 允许 lets through. Set only when the row offers its buttons.
+   */
+  detail?: string
+  /** True only when this is an ordinary local approval whose whole request is shown in the row, without diffs or hidden text. */
+  inlineEligible: boolean
+  rejectOption?: ApprovalOption
+  allowOption?: ApprovalOption
+}
+
+const MAX_INLINE_SUBJECT_CHARS = 100
+const MAX_INLINE_ARGUMENT_CHARS = 140
+
+/**
+ * Summarizes a live local approval on this Host for the Notification Center row, and determines whether inline
+ * `拒绝` / `允许` buttons are safe to offer without opening the full drawer (never for elevated R2, plans, file diffs,
+ * hidden/bidi characters, or multi-line / truncated commands). A row with buttons draws its request wrapped and whole
+ * (`data-wrap`), and a call without a command adds its arguments (`detail`): nothing 允许 covers is cut or left out.
+ */
+export function resolveInlineApproval(approval: Approval, gate: ApprovalGate): InlineApprovalView | undefined {
+  if (approval.plan || approval.tool?.plan) return undefined
+  const diffs = approval.tool?.diffs ?? []
+  const hidden =
+    [approval.toolName, approval.reason, approval.subagent, approval.arguments, approval.tool?.input].some(hasHiddenCharacters)
+    || diffs.some(diff => hasHiddenCharacters(diff.path) || hasHiddenCharacters(diff.newText) || hasHiddenCharacters(diff.oldText))
+  const cmd = approvalCommand(approval.tool, approval.arguments)
+  const heading = toolHeading(approval.tool, approval.toolName, Boolean(approval.advisory))
+  const rawSubject = cmd ? cmd.command.trim() : heading.trim()
+  const firstLine = rawSubject.split(/\r?\n/u)[0]?.trim() ?? ''
+  if (!firstLine) return undefined
+  const singleLineCommand =
+    cmd !== undefined
+    && !cmd.reported.includes('\n')
+    && !cmd.reported.includes('\r')
+    && !cmd.command.includes('\n')
+    && !cmd.command.includes('\r')
+    && firstLine.length <= MAX_INLINE_SUBJECT_CHARS
+  const rawArgs = approval.tool?.input ?? approval.arguments ?? ''
+  const singleLineTool =
+    cmd === undefined
+    && !rawSubject.includes('\n')
+    && !rawSubject.includes('\r')
+    && firstLine.length <= MAX_INLINE_SUBJECT_CHARS
+    && !rawArgs.includes('\n')
+    && !rawArgs.includes('\r')
+    && rawArgs.length <= MAX_INLINE_ARGUMENT_CHARS
+  const ordinary = !(approval.risk === 'R2' && !approval.advisory)
+  const inlineEligible = ordinary && !hidden && diffs.length === 0 && (singleLineCommand || singleLineTool)
+  const shownArgs = cmd === undefined ? rawArgs.trim() : ''
+  const rejectOption = gate.options.find(option => option.kind === 'reject_once')
+  const allowOption = gate.options.find(option => option.kind === 'allow_once')
+  const displaySubject =
+    firstLine.length <= MAX_INLINE_SUBJECT_CHARS && !rawSubject.includes('\n')
+      ? firstLine
+      : `${[...firstLine]
+          .slice(0, MAX_INLINE_SUBJECT_CHARS - 1)
+          .join('')
+          .trimEnd()}…`
+  const offered = inlineEligible && Boolean(rejectOption || allowOption)
+  return {
+    subject: displaySubject,
+    mono: cmd !== undefined,
+    ...(offered && shownArgs && shownArgs !== '{}' ? { detail: shownArgs } : {}),
+    inlineEligible: offered,
+    ...(rejectOption ? { rejectOption } : {}),
+    ...(allowOption ? { allowOption } : {}),
+  }
+}
+
+/**
+ * The place whose row takes focus once the row that held it has left the list: the row that moved up into its place,
+ * or the last row when it was the last. `undefined` while the row is still listed; -1 when no row is left.
+ */
+export function focusSlotAfterLeave(rowIds: readonly string[], last: { eventId: string; slot: number } | undefined): number | undefined {
+  if (!last || rowIds.includes(last.eventId)) return undefined
+  return Math.min(last.slot, rowIds.length - 1)
+}
+
+function InlineApprovalActions({
+  approval,
+  view,
+  explicit,
+  shell,
+  slot,
+}: {
+  approval: Approval
+  view: InlineApprovalView
+  explicit: boolean
+  shell: ShellState
+  /** Where the row stands in the list: a row that moved under the pointer arms again, as a new request does. */
+  slot: number
+}) {
+  const armed = useArmed(`${approval.id}\n${slot}`)
+  const busy = shell.approvalBusy.get(approval.id)
+  const uncertain = shell.approvalStatuses.get(approval.id)?.uncertain
+  const offline = shell.connection !== 'connected'
+  const disabled = !armed || busy !== undefined || offline
+  // A disabled button stays focusable, so its tooltip can say what it waits for.
+  const why = offline ? { tooltip: COPY.offline } : {}
+
+  if (uncertain) {
+    return (
+      <div className="notif-row-inline-actions" data-arming={!armed ? '' : undefined}>
+        <span className="notif-row-uncertain">{COPY.uncertainHint}</span>
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={disabled || !shell.canRetryApproval(uncertain)}
+          {...why}
+          onClick={() => {
+            void shell.decide(approval, uncertain.decision, uncertain.optionId, uncertain.note, true)
+          }}>
+          {COPY.retryDecision}
+        </Button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="notif-row-inline-actions" data-arming={!armed ? '' : undefined}>
+      {view.rejectOption && (
+        <Button
+          size="xs"
+          variant="outline"
+          loading={busy === view.rejectOption.id}
+          disabled={disabled}
+          {...why}
+          onClick={() => {
+            void shell.decide(approval, 'reject', explicit ? view.rejectOption!.id : undefined)
+          }}>
+          {COPY.reject}
+        </Button>
+      )}
+      {view.allowOption && (
+        <Button
+          size="xs"
+          variant="secondary"
+          loading={busy === view.allowOption.id}
+          disabled={disabled}
+          {...why}
+          onClick={() => {
+            void shell.decide(approval, 'allow', explicit ? view.allowOption!.id : undefined)
+          }}>
+          {COPY.allowOnce}
+        </Button>
+      )}
+    </div>
+  )
+}
+
 function NotificationCenterBody({ shell }: { shell: ShellState }) {
   useLocale()
   const close = useLayerClose()
   const [filter, setFilter] = useState<NotificationFilter>('all')
-  const { notificationCenter, openNotification, dismissNotification, markAllNotificationsRead, openSettings, entries, snapshot } = shell
+  const {
+    notificationCenter,
+    openNotification,
+    dismissNotification,
+    markAllNotificationsRead,
+    clearReadNotifications,
+    openSettings,
+    entries,
+    snapshot,
+  } = shell
+  const hasClearableRead = notificationCenter.entries.some(entry => !isActionRequiredEntry(entry) && !entry.unread)
+  const approvalsById = useMemo(() => new Map(snapshot.approvals.map(item => [item.id, item])), [snapshot.approvals])
   const prefs = useNotificationPreferences(snapshot.device.id)
   const shownPrefs = prefs.value ? effectiveSwitches(prefs.value, prefs.desktop) : undefined
   const desktopAllOff =
@@ -133,6 +319,21 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
     && !shownPrefs.failure
 
   const filtered = filterNotificationEntries(notificationCenter.entries, filter)
+  const listRef = useRef<HTMLDivElement>(null)
+  /** The row focus was last in. */
+  const focusedRow = useRef<{ eventId: string; slot: number }>(undefined)
+  const rowKeys = filtered.map(entry => entry.eventId).join('\n')
+  // A row decided or dismissed from the keyboard leaves under its own button. Focus moves to the row that took its
+  // place, or to the list, so the next key still lands in the notifications and not on the page behind them.
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const slot = focusSlotAfterLeave(rowKeys ? rowKeys.split('\n') : [], focusedRow.current)
+    if (!list || slot === undefined) return
+    focusedRow.current = undefined
+    if (document.activeElement && document.activeElement !== document.body) return
+    const next = list.querySelectorAll<HTMLElement>('.notif-row')[slot]?.querySelector<HTMLElement>('button') ?? list
+    next.focus()
+  }, [rowKeys])
   const canOpenSettings = entries.includes('settings')
   // 「3 分钟前」 moves on while the list stays open.
   const nowMs = useTicker('minute')
@@ -169,22 +370,30 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
   }
 
   /**
-   * Where a row leads: its session, the 待办 of a delegation on a work computer, or the schedules for a scheduled task's
-   * run; a row with none is not a button.
+   * Where a row leads: its chat room, its session, the 待办 of a delegation on a work computer, or the schedules for a
+   * scheduled task's run; a row with none is not a button.
    */
-  const leadsTo = (entry: NotificationCenterEntry): 'session' | 'item' | 'schedules' | undefined =>
-    entry.sessionId
-      ? 'session'
-      : remoteItem(entry)
-        ? 'item'
-        : entry.automationId && shell.entries.includes('agents')
-          ? 'schedules'
-          : undefined
+  const leadsTo = (entry: NotificationCenterEntry): 'room' | 'session' | 'item' | 'schedules' | undefined =>
+    entry.roomId && shell.entries.includes('agents')
+      ? 'room'
+      : entry.sessionId
+        ? 'session'
+        : remoteItem(entry)
+          ? 'item'
+          : entry.automationId && shell.entries.includes('agents')
+            ? 'schedules'
+            : undefined
 
   const handleOpen = (entry: NotificationCenterEntry) => {
     const place = leadsTo(entry)
     if (place === undefined) return
     close()
+    if (place === 'room' && entry.roomId) {
+      shell.markNotificationRead(entry.eventId)
+      shell.dismissApprovalToast(entry.eventId)
+      shell.openAgentRoom(entry.roomId)
+      return
+    }
     if (place === 'session') {
       openNotification(entry)
       return
@@ -199,7 +408,7 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
 
   return (
     <div className="notif-center" data-testid="notification-center">
-      {(!shell.phone || notificationCenter.unreadCount > 0 || canOpenSettings) && (
+      {(!shell.phone || notificationCenter.unreadCount > 0 || hasClearableRead || canOpenSettings) && (
         <div className="notif-center-head">
           {!shell.phone && (
             <div className="notif-center-title-group">
@@ -213,10 +422,16 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
             </div>
           )}
           <div className="notif-center-actions">
-            {notificationCenter.unreadCount > 0 && (
+            {notificationCenter.unreadCount > 0 ? (
               <Button size="xs" variant="ghost" icon={CheckCheck} onClick={markAllNotificationsRead}>
                 {COPY.markAllRead}
               </Button>
+            ) : (
+              hasClearableRead && (
+                <Button size="xs" variant="ghost" onClick={clearReadNotifications}>
+                  {COPY.clearRead}
+                </Button>
+              )
             )}
             {canOpenSettings && (
               <IconButton
@@ -237,17 +452,26 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
         <FilterPills<NotificationFilter> label={COPY.notifications} value={filter} options={filterOptions} onValueChange={setFilter} />
       </div>
 
-      <div className="notif-center-list" role="list">
+      <div ref={listRef} className="notif-center-list" role="list" tabIndex={-1}>
         {filtered.length === 0 ? (
           <div className="notif-center-empty">
             <EmptyState title={emptyCopy.title} description={emptyCopy.detail} />
           </div>
         ) : (
-          filtered.map(entry => {
+          filtered.map((entry, slot) => {
             const Glyph = entryIcon(entry)
             const timeLabel = notificationRelativeTime(entry.at, nowMs)
             const contextParts = [entry.projectName, entry.agentName].filter(Boolean)
-            const canDismiss = entry.category !== 'decision' || !entry.active
+            const canDismiss = !isActionRequiredEntry(entry)
+            const liveApproval =
+              entry.active && entry.kind === 'approval' && entry.targetId && !remoteWorkItemOf(entry)
+                ? approvalsById.get(entry.targetId)
+                : undefined
+            const approvalGate = liveApproval ? shell.gateFor(liveApproval) : undefined
+            const approvalView = liveApproval && approvalGate ? resolveInlineApproval(liveApproval, approvalGate) : undefined
+            const excerptText = approvalView ? approvalView.subject : entry.excerpt
+            const excerptMono = approvalView?.mono === true
+            const secureRow = Boolean(approvalView)
             const body = (
               <>
                 <span className="notif-row-icon" data-category={entry.category} aria-hidden="true">
@@ -269,6 +493,16 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
                     </span>
                     {contextParts.length > 0 && <span className="notif-row-meta">{contextParts.join(' · ')}</span>}
                   </span>
+                  {excerptText && (
+                    <span className="notif-row-excerpt" data-mono={excerptMono ? '' : undefined} data-wrap={approvalView ? '' : undefined}>
+                      <VisibleText text={excerptText} />
+                    </span>
+                  )}
+                  {approvalView?.detail && (
+                    <span className="notif-row-excerpt" data-mono="" data-wrap="" data-detail="">
+                      <VisibleText text={approvalView.detail} />
+                    </span>
+                  )}
                 </span>
               </>
             )
@@ -278,33 +512,48 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
                 role="listitem"
                 className="notif-row"
                 data-category={entry.category}
-                data-unread={entry.unread ? '' : undefined}>
-                {leadsTo(entry) ? (
-                  <button type="button" className="notif-row-main" onClick={() => handleOpen(entry)}>
-                    {body}
-                  </button>
-                ) : (
-                  // Nothing to open: the words stay readable, and 标为已读 is its own button instead of a press that only hides the dot.
-                  <div className="notif-row-main" data-static="">
-                    {body}
-                  </div>
-                )}
-                {!leadsTo(entry) && entry.unread && (
-                  <IconButton
-                    size="xs"
-                    className="notif-row-dismiss notif-row-mark"
-                    label={COPY.markRead}
-                    icon={CheckCheck}
-                    onClick={() => shell.markNotificationRead(entry.eventId)}
-                  />
-                )}
-                {canDismiss && (
-                  <IconButton
-                    size="xs"
-                    className="notif-row-dismiss"
-                    label={COPY.dismiss}
-                    icon={CloseGlyph}
-                    onClick={() => dismissNotification(entry.eventId)}
+                data-unread={entry.unread ? '' : undefined}
+                data-secure={secureRow ? '' : undefined}
+                onFocus={() => {
+                  focusedRow.current = { eventId: entry.eventId, slot }
+                }}>
+                <div className="notif-row-top-wrap">
+                  {leadsTo(entry) ? (
+                    <button type="button" className="notif-row-main" onClick={() => handleOpen(entry)}>
+                      {body}
+                    </button>
+                  ) : (
+                    // Nothing to open: the words stay readable, and 标为已读 is its own button instead of a press that only hides the dot.
+                    <div className="notif-row-main" data-static="">
+                      {body}
+                    </div>
+                  )}
+                  {!leadsTo(entry) && entry.unread && !isActionRequiredEntry(entry) && (
+                    <IconButton
+                      size="xs"
+                      className="notif-row-dismiss notif-row-mark"
+                      label={COPY.markRead}
+                      icon={CheckCheck}
+                      onClick={() => shell.markNotificationRead(entry.eventId)}
+                    />
+                  )}
+                  {canDismiss && (
+                    <IconButton
+                      size="xs"
+                      className="notif-row-dismiss"
+                      label={COPY.dismiss}
+                      icon={CloseGlyph}
+                      onClick={() => dismissNotification(entry.eventId)}
+                    />
+                  )}
+                </div>
+                {liveApproval && approvalGate && approvalView?.inlineEligible && (
+                  <InlineApprovalActions
+                    approval={liveApproval}
+                    view={approvalView}
+                    explicit={approvalGate.explicit}
+                    shell={shell}
+                    slot={slot}
                   />
                 )}
               </div>
@@ -342,6 +591,13 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
       )}
     </div>
   )
+}
+
+function NotificationCenterGate({ shell }: { shell: ShellState }) {
+  const open = useLayerOpen()
+  const { present } = usePresence(open !== false, shell.phone ? MOTION.sheetExit : MOTION.enterExit)
+  if (!present) return null
+  return <NotificationCenterBody shell={shell} />
 }
 
 /** Bell button in the title bar / phone header that opens the unified Notification Center popover. */
@@ -388,7 +644,7 @@ export function NotificationCenter({ shell, size }: { shell: ShellState; size?: 
           badge={count > 0 ? <Count tone={badgeTone} value={count} from={previousCount} /> : undefined}
         />
       )}>
-      <NotificationCenterBody shell={shell} />
+      <NotificationCenterGate shell={shell} />
     </Popover>
   )
 }

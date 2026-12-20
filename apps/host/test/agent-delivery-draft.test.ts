@@ -119,7 +119,7 @@ async function agentWith(user: User, name: string, switches: { dispatch?: boolea
     body: {
       requestId: randomUUID(),
       baseRevision: agent.revision,
-      ...(switches.dispatch ? { canDispatchCode: true } : {}),
+      ...(switches.dispatch ? { canDispatchCode: true, dispatchPreferences: { mode: 'defaults' as const } } : {}),
       ...(switches.github ? { canUseGitHub: true } : {}),
     } satisfies CustomAgentPatch,
   })
@@ -334,7 +334,13 @@ test('through the ACP tool gateway: listed only with both switches, and a draft 
   expect(await lastReply(chat)).not.toContain(DRAFT_DELIVERY_TOOL)
   await user.json(`custom-agents/${agent.id}`, {
     method: 'PATCH',
-    body: { requestId: randomUUID(), baseRevision: agent.revision, canDispatchCode: true, canUseGitHub: true } satisfies CustomAgentPatch,
+    body: {
+      requestId: randomUUID(),
+      baseRevision: agent.revision,
+      canDispatchCode: true,
+      dispatchPreferences: { mode: 'defaults' as const },
+      canUseGitHub: true,
+    } satisfies CustomAgentPatch,
   })
   expect(await acpTurn('mcp-list latch-browser')).toContain(DRAFT_DELIVERY_TOOL)
 

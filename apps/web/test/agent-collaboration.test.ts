@@ -1,0 +1,189 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AgentMention, AppSnapshot } from '@latch-code/protocol'
+import { AgentCollaboration } from '../src/agents/AgentCollaboration.tsx'
+import { useAgentMentions, type AgentMentions } from '../src/agents/AgentMentions.tsx'
+import * as requests from '../src/core/api.ts'
+import type { ShellState } from '../src/shell/useShellLayout.tsx'
+
+const createdAt = '2026-12-01T12:30:00Z'
+const owner = 'agt_lead'
+const avatar = { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' }
+const exchange = (id: string, extra: Partial<AgentMention> = {}): AgentMention => ({
+  id,
+  requestId: `request-${id}`,
+  sourceAgentId: owner,
+  targetAgentId: 'agt_qa',
+  targetSessionId: 'qa-chat',
+  initiator: 'person',
+  text: `核对 ${id}`,
+  status: 'completed',
+  createdAt,
+  reply: { messageId: `message-${id}`, text: `**已核对 ${id}**` },
+  ...extra,
+})
+
+let unmount: (() => void) | undefined
+afterEach(() => {
+  unmount?.()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+function mount(overrides: Partial<AgentMentions> = {}, restoreId?: string, pendingQuestions = 0) {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  unmount = () => {
+    act(() => root.unmount())
+    host.remove()
+  }
+  const select = vi.fn()
+  const send = vi.fn()
+  const openMyAgent = vi.fn()
+  const openMentionTarget = vi.fn()
+  const shell = {
+    now: Date.parse(createdAt),
+    snapshot: {
+      catalog: { features: { singleAgentChat: true }, harnesses: [] },
+      customAgents: [
+        { id: owner, name: '统筹', avatar },
+        { id: 'agt_qa', name: '验收', avatar },
+      ],
+      agentChats: { [owner]: { state: 'ready', sessionId: 'main' }, agt_qa: { state: 'ready', sessionId: 'qa-chat' } },
+      tasks: [
+        { id: 'main', agent: { customAgentId: owner }, status: 'idle', pendingQuestions },
+        { id: 'qa-chat', agent: { customAgentId: 'agt_qa' }, status: 'idle' },
+      ],
+      approvals: [],
+    },
+    delegation: { isBusy: () => false },
+    submission: { isTargetBusy: () => false },
+    access: { scopes: new Set(['view', 'run']) },
+    openMyAgent,
+    openMentionTarget,
+    agentBatches: { rows: [] },
+    agentMentions: {
+      source: owner,
+      targets: [
+        { id: 'agt_qa', name: '验收', avatar, description: '复核测试' },
+        { id: 'agt_busy', name: '审阅', avatar, disabled: '正在处理另一轮' },
+      ],
+      select,
+      send,
+      online: true,
+      canRun: true,
+      loaded: true,
+      rows: [],
+      expanded: new Set(),
+      ...overrides,
+    },
+  } as unknown as ShellState
+  act(() => root.render(createElement(AgentCollaboration, { shell, owner, restoreId })))
+  const click = (selector: string) => act(() => host.querySelector<HTMLButtonElement>(selector)!.click())
+  return { host, click, select, send, openMyAgent, openMentionTarget }
+}
+
+describe('Agent collaboration in the workbench', () => {
+  it('keeps the earliest pending decision visible ahead of the current history page', () => {
+    const first = exchange('approval', { status: 'waiting-approval' })
+    const { host } = mount({ rows: [first, ...Array.from({ length: 50 }, (_, index) => exchange(String(index)))] })
+    expect(host.querySelector('[data-workbench-exchange]')?.getAttribute('data-workbench-exchange')).toBe('approval')
+  })
+
+  it('merges older pages by receipt, retains them on refresh and restores a missing exchange directly', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    unmount = () => {
+      act(() => root.unmount())
+      host.remove()
+    }
+    const snapshot = {
+      customAgents: [{ id: owner }, { id: 'agt_qa' }],
+      device: { id: 'viewer', status: 'active', scopes: ['view'], dataScope: 'all' },
+      catalog: { features: { agentMentions: true } },
+      tasks: [],
+    } as unknown as AppSnapshot
+    const latest = { mentions: [exchange('latest')], before: 'latest' }
+    const get = vi
+      .spyOn(requests, 'api')
+      .mockResolvedValueOnce(latest)
+      .mockResolvedValueOnce({ mentions: [exchange('older'), exchange('latest')] })
+      .mockResolvedValueOnce(latest)
+      .mockResolvedValueOnce(latest)
+      .mockResolvedValueOnce({ mention: exchange('restore') })
+    let current!: AgentMentions
+    function Reader({ restore }: { restore?: string }) {
+      current = useAgentMentions(snapshot, owner, true, false, restore)
+      return null
+    }
+    await act(async () => root.render(createElement(Reader, {})))
+    expect(get.mock.calls[0]?.[0]).toBe('custom-agents/' + owner + '/mentions?limit=50')
+    await act(async () => current.loadMore())
+    expect(get.mock.calls[1]?.[0]).toBe('custom-agents/' + owner + '/mentions?before=latest&limit=50')
+    expect(current.before).toBeUndefined()
+    await act(async () => current.reload())
+    expect(current.rows.map(item => item.id).toSorted()).toEqual(['latest', 'older'])
+    await act(async () => root.render(createElement(Reader, { restore: 'restore' })))
+    expect(get.mock.calls.at(-1)?.[0]).toBe('custom-agents/' + owner + '/mentions/restore')
+    expect(current.rows.some(item => item.id === 'restore')).toBe(true)
+  })
+
+  it('selects an available recipient in the originating chat without sending anything', () => {
+    const { host, click, select, openMyAgent, send } = mount()
+    expect(host.textContent).toContain('正在处理另一轮')
+    click('[data-workbench-contact="agt_busy"]')
+    expect(openMyAgent).not.toHaveBeenCalled()
+    click('[data-workbench-contact="agt_qa"]')
+    expect(select.mock.calls).toEqual([['agt_qa']])
+    expect(openMyAgent.mock.calls).toEqual([[{ id: owner }]])
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('keeps the addressee of an existing draft', () => {
+    const { host, click, select, openMyAgent } = mount({ targetId: 'agt_busy' })
+    click('[data-workbench-contact="agt_qa"]')
+    expect(select).not.toHaveBeenCalled()
+    expect(openMyAgent).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('回到对话')
+  })
+
+  it('does not select a recipient behind a question awaiting the person’s answer', () => {
+    const { host, click, select, openMyAgent } = mount({}, undefined, 1)
+    click('[data-workbench-contact="agt_qa"]')
+    expect(select).not.toHaveBeenCalled()
+    expect(openMyAgent).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('回到对话')
+  })
+
+  it('keeps the last receipt without presenting an offline exchange as live', () => {
+    const { host } = mount({ online: false, rows: [exchange('running', { status: 'running' })] })
+    const row = host.querySelector('[data-workbench-exchange="running"]')
+    expect(row?.textContent).toContain('不在线')
+    expect(row?.textContent).not.toContain('处理中')
+  })
+
+  it('distinguishes an Agent request from a manual one and reopens the exact reply past the first five rows', () => {
+    const first = exchange('first', { initiator: 'agent', consultationMode: 'text-only' })
+    const rows = [first, ...Array.from({ length: 5 }, (_, index) => exchange(String(index)))]
+    const { host, click, openMentionTarget } = mount({ rows, canRun: false }, first.id)
+    expect(host.querySelector('[data-workbench-contact]')).toBeNull()
+    expect(host.textContent).toContain('统筹联系了验收')
+    expect(host.textContent).toContain('你联系了验收')
+    expect(host.textContent).toContain('仅回复文字')
+    expect(host.querySelector('strong')?.textContent).toBe('已核对 first')
+    click('[data-open-agent-mention]')
+    expect(openMentionTarget).toHaveBeenCalledWith(first)
+    click('[data-workbench-exchange="4"]')
+    expect(host.querySelector('strong')?.textContent).toBe('已核对 4')
+    expect(host.textContent).not.toContain('已核对 first')
+  })
+
+  it('does not expose a previous Agent’s receipt while changing the active chat', () => {
+    const { host } = mount({ source: 'agt_other', rows: [exchange('private')] })
+    expect(host.childElementCount).toBe(0)
+  })
+})

@@ -1,15 +1,29 @@
 import { fileURLToPath } from 'node:url'
-import { checkBoundaries, checkScreensOnly, PROJECTS, readIosSources, readWorkspaceProjects } from './boundaries.ts'
+import {
+  checkAndroidScreensOnly,
+  checkBoundaries,
+  checkScreensOnly,
+  PROJECTS,
+  readAndroidSources,
+  readIosSources,
+  readWorkspaceProjects,
+} from './boundaries.ts'
 
 /**
  * `pnpm check:boundaries`: every workspace project declares the environment it runs in, and lists only the workspace
- * packages that scripts/boundaries.ts allows it; the iOS LatchScreens target's own code stays out of the Latch product.
+ * packages that scripts/boundaries.ts allows it; the iOS LatchScreens and Android screens targets stay out of the product.
  * Exits 1 on any problem.
  */
 const root = fileURLToPath(new URL('..', import.meta.url))
 const { projects, problems: listing } = await readWorkspaceProjects(root)
 const ios = await readIosSources(root)
-const problems = [...listing, ...checkBoundaries(projects), ...checkScreensOnly(ios.files, ios.project)]
+const android = await readAndroidSources(root)
+const problems = [
+  ...listing,
+  ...checkBoundaries(projects),
+  ...checkScreensOnly(ios.files, ios.project),
+  ...checkAndroidScreensOnly(android.files, android.appGradle),
+]
 for (const project of projects) {
   const name = typeof project.manifest.name === 'string' ? project.manifest.name : project.dir
   const env = PROJECTS[name]?.env

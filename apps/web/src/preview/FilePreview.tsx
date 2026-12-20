@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { GitCompare, MessageSquareQuote } from 'lucide-react'
-import { isFileMetadata, type FileMetadata, type FileMention } from '@latch-code/protocol'
+import { ATTACHMENT_FILE_BYTES, isFileMetadata, type FileMetadata, type FileMention } from '@latch-code/protocol'
 import {
   Button,
   IconButton,
@@ -31,6 +31,7 @@ import { TextPreview } from './TextPreview.tsx'
 import { MarkdownPreview } from './MarkdownPreview.tsx'
 import { HtmlPreview } from './HtmlPreview.tsx'
 import { ImagePreview } from './ImagePreview.tsx'
+import { decodeTextPage, TEXT_PAGE_BYTES } from './attachmentText.ts'
 import { FileOpenContext, FolderOpenContext, contextOf, fileContextBody, fileContextKey, fileRoute, targetIn } from './fileContext.ts'
 import { resolvedFolder } from './treeFiles.ts'
 import { resolveFileImageCached } from './mediaCache.ts'
@@ -48,6 +49,11 @@ import { defineCopy, formatNumber } from '../core/i18n.ts'
 const COPY = defineCopy(
   {
     largeFile: (size: number) => `文件较大，仅显示前 ${formatNumber(size)} MiB。`,
+    downloadLarge: '附件较大，请下载后查看。',
+    viewLargeOnHost: '附件较大，请在这段会话所在的电脑上查看。',
+    previousPart: '上一段',
+    nextPart: '下一段',
+    part: (current: number, count: number) => `第 ${formatNumber(current)} / ${formatNumber(count)} 段`,
     badAttachment: '附件响应无效。',
     cannotRead: '无法读取这个文件。',
     folder: '这是一个文件夹。',
@@ -86,6 +92,11 @@ const COPY = defineCopy(
   },
   {
     largeFile: (size: number) => `Large file · Showing the first ${formatNumber(size)} MiB.`,
+    downloadLarge: 'Download this large attachment to view it.',
+    viewLargeOnHost: 'View this large attachment on the computer running Latch.',
+    previousPart: 'Previous part',
+    nextPart: 'Next part',
+    part: (current: number, count: number) => `Part ${formatNumber(current)} of ${formatNumber(count)}`,
     badAttachment: 'Invalid attachment response.',
     cannotRead: 'Can’t read this file.',
     folder: 'This is a folder.',
@@ -127,6 +138,16 @@ const COPY = defineCopy(
 interface ResolveResult {
   files: Array<{ status: string; code?: string; line?: number; file?: unknown; directory?: unknown }>
 }
+
+async function resolveAttachment(id: string, signal?: AbortSignal): Promise<FileMetadata> {
+  const { file } = await api<{ file: unknown }>(`attachments/${encodeURIComponent(id)}/resolve`, {
+    method: 'POST',
+    ...(signal ? { signal } : {}),
+  })
+  if (!isFileMetadata(file) || file.source !== 'attachment' || file.attachmentId !== id) throw new MessageError(COPY.badAttachment)
+  return file
+}
+
 export function FilePreview({
   tab,
   local,
@@ -205,20 +226,28 @@ export function FilePreview({
     resolved = useRef(onResolved)
   current.current = file
   resolved.current = onResolved
-  const { reference, rootId, attachmentId } = tab.target
+  const { reference, attachmentId } = tab.target
+  // Resolving an attachment fills in the tab's root. Only its ID selects the file, so keep the current handle.
+  const rootId = attachmentId ? undefined : tab.target.rootId
   const context = contextOf(tab.target)
   const contextKey = fileContextKey(context)
+  const largeAttachment = file?.source === 'attachment' && file.size > ATTACHMENT_FILE_BYTES
+  const pagedText = largeAttachment && file.kind === 'text' && file.actions.preview && (!file.secret || showSecret)
+  const [part, setPart] = useState(0)
+  const textEncoding = useRef<string | undefined>(undefined)
+  const parts = pagedText ? Math.ceil(file.size / TEXT_PAGE_BYTES) : 0
+  const showPart = (index: number) => {
+    setSelection(undefined)
+    setText(undefined)
+    setPart(index)
+  }
   const load = useCallback(
     async (signal?: AbortSignal, announce = false) => {
       if (attachmentId) {
-        const result = await api<{ file: unknown }>(`attachments/${attachmentId}/resolve`, {
-          method: 'POST',
-          ...(signal ? { signal } : {}),
-        })
-        if (!isFileMetadata(result.file) || result.file.source !== 'attachment') throw new MessageError(COPY.badAttachment)
+        const attachment = await resolveAttachment(attachmentId, signal)
         if (signal?.aborted) return
-        setFile(result.file)
-        resolved.current(result.file)
+        setFile(attachment)
+        resolved.current(attachment)
         setError('')
         setRetained(false)
         return
@@ -366,6 +395,7 @@ export function FilePreview({
   useEffect(() => {
     if (
       !file
+      || (largeAttachment && !pagedText)
       || (!file.actions.preview && !(file.secret && showSecret))
       || (!file.secret
         && (['pptx', 'docx', 'xlsx', 'pdf', 'csv', 'image', 'audio', 'video'].includes(file.kind) || (file.kind === 'svg' && !sourceMode)))
@@ -376,12 +406,16 @@ export function FilePreview({
     const controller = new AbortController()
     setUpdatingText(true)
     setTextFailed(false)
-    void read(undefined, undefined, controller.signal).then(
+    // Overlap the previous page by one UTF-8 code point or UTF-16 surrogate pair.
+    const start = pagedText ? Math.max(0, part * TEXT_PAGE_BYTES - 4) : undefined
+    const end = pagedText ? Math.min(file.size, (part + 1) * TEXT_PAGE_BYTES) - 1 : undefined
+    void read(start, end, controller.signal).then(
       bytes => {
         if (controller.signal.aborted) return
         const head = new Uint8Array(bytes)
-        const encoding = head[0] === 0xff && head[1] === 0xfe ? 'utf-16le' : head[0] === 0xfe && head[1] === 0xff ? 'utf-16be' : 'utf-8'
-        setText(new TextDecoder(encoding).decode(bytes))
+        const decoded = decodeTextPage(head, pagedText && part > 0 ? textEncoding.current : undefined, part + 1 >= parts)
+        textEncoding.current = decoded.encoding
+        setText(decoded.text)
         setSelection(undefined)
         setError('')
         setUpdatingText(false)
@@ -403,7 +437,20 @@ export function FilePreview({
       },
     )
     return () => controller.abort()
-  }, [file?.etag, file?.handle, file?.kind, file?.actions.preview, showSecret, sourceMode, read, version])
+  }, [
+    file?.etag,
+    file?.handle,
+    file?.kind,
+    file?.actions.preview,
+    largeAttachment,
+    pagedText,
+    part,
+    parts,
+    showSecret,
+    sourceMode,
+    read,
+    version,
+  ])
   const refresh = () => {
     expiredRetry.current = false
     setError('')
@@ -416,18 +463,34 @@ export function FilePreview({
     const controller = new AbortController()
     downloadController.current = controller
     try {
-      const bytes = await read(undefined, undefined, controller.signal)
-      if (controller.signal.aborted) return
-      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }))
       const anchor = document.createElement('a')
-      anchor.href = url
       anchor.download = file.name
+      if (largeAttachment) {
+        // The preview handle may have expired. Give the browser a fresh one to stream directly to disk.
+        if (!attachmentId || file.attachmentId !== attachmentId) throw new MessageError(COPY.badAttachment)
+        const fresh = await resolveAttachment(attachmentId, controller.signal)
+        if (controller.signal.aborted || current.current !== file) return
+        if (fresh.etag !== file.etag || fresh.size !== file.size) throw new MessageError(COPY.badAttachment)
+        if (!fresh.actions.download) throw new MessageError(COPY.cannotRead)
+        anchor.href = `/link/api/attachments/${fresh.handle}/content`
+      } else {
+        const bytes = await read(undefined, undefined, controller.signal)
+        if (controller.signal.aborted) return
+        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }))
+        anchor.href = url
+        setTimeout(() => URL.revokeObjectURL(url), 60_000)
+      }
       anchor.click()
-      setTimeout(() => URL.revokeObjectURL(url), 60_000)
     } catch (cause) {
+      if (controller.signal.aborted || current.current !== file) return
+      if (largeAttachment && cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
+        setFile(undefined)
+        setText(undefined)
+        setSelection(undefined)
+      }
       setError(errorMessage(cause))
     } finally {
-      setDownloading(false)
+      if (downloadController.current === controller) setDownloading(false)
     }
   }
   // A file the conversation named outside the session's folders carries its own folder, which is never browsed.
@@ -757,7 +820,36 @@ export function FilePreview({
       {file && (
         <ViewerActionsProvider value={viewer.value}>
           {file.truncated && <InlineNotice tone="warn">{COPY.largeFile(Math.round(file.limit / 1024 / 1024))}</InlineNotice>}
-          {file.secret && !showSecret ? (
+          {pagedText && (
+            <div className="file-preview-controls file-text-pages">
+              <Button size="xs" variant="ghost" disabled={part === 0 || updatingText} onClick={() => showPart(part - 1)}>
+                {COPY.previousPart}
+              </Button>
+              <span>{COPY.part(part + 1, parts)}</span>
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={part + 1 >= parts || text === undefined || updatingText}
+                onClick={() => showPart(part + 1)}>
+                {COPY.nextPart}
+              </Button>
+            </div>
+          )}
+          {largeAttachment
+          && (!file.actions.preview || (file.secret && file.kind !== 'text') || !['video', 'audio', 'text', 'pdf'].includes(file.kind)) ? (
+            <InlineNotice
+              tone={file.secret ? 'warn' : undefined}
+              action={
+                file.actions.download ? (
+                  <Button size="xs" disabled={downloading} onClick={() => void download()}>
+                    {COPY.download}
+                  </Button>
+                ) : undefined
+              }>
+              {file.secret && <>{COPY.mayContainSecrets} </>}
+              {file.actions.download ? COPY.downloadLarge : COPY.viewLargeOnHost}
+            </InlineNotice>
+          ) : file.secret && !showSecret ? (
             <InlineNotice
               tone="warn"
               action={
@@ -786,7 +878,7 @@ export function FilePreview({
                     <Loading label={COPY.reading} />
                   )
                 ) : (
-                  <TextPreview text={text} path={file.path} line={tab.target.line} lineRequest={tab.target} sensitive />
+                  <TextPreview text={text} path={file.path} line={tab.target.line} lineRequest={tab.target} paged={pagedText} sensitive />
                 )
               ) : ['pptx', 'docx', 'xlsx', 'pdf', 'csv'].includes(file.kind) ? (
                 <DocumentPreview
@@ -825,7 +917,7 @@ export function FilePreview({
                   />
                 </div>
               ) : (
-                <TextPreview text={text} path={file.path} line={tab.target.line} lineRequest={tab.target} />
+                <TextPreview text={text} path={file.path} line={tab.target.line} lineRequest={tab.target} paged={pagedText} />
               )}
             </div>
           )}

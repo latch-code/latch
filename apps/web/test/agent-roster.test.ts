@@ -18,7 +18,7 @@ import { AgentsHome, agentsHomeData } from '../src/agents/AgentsHome.tsx'
 import { hasAgentTopics } from '../src/agents/AgentTopics.tsx'
 import { addressee, agentsOverview, defaultAddressee, rosterRows, rosterTopics, topicState, waitingTopic } from '../src/agents/roster.ts'
 import { TopicFrame } from '../src/agents/TopicFrame.tsx'
-import { shellOverview } from '../src/shell/SpaceNav.tsx'
+import { shellOverview, shellSidebarLinks } from '../src/shell/SpaceNav.tsx'
 import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 14, 9, minute)).toISOString()
@@ -392,13 +392,22 @@ describe('what the rows draw', () => {
   it('selects one Agent row, and leaves its history out of the roster', () => {
     const html = list()
     expect(html).toContain('data-people="roster"')
-    expect(html).toMatch(/data-agent-id="man" aria-current="page"/u)
+    expect(html).toMatch(/data-agent-id="man"[^>]*aria-current="page"/u)
     expect(html).not.toContain('agent-tree')
     expect(html).not.toContain('上周没看的 PR')
     // The row says its state by icon alone: the word is the header's, written once.
     expect(html).not.toMatch(/>等你点头</u)
     expect(html).not.toMatch(ENGINE_WORDS)
     expect(list({ route: { entry: 'agents' } } as never)).not.toContain('aria-current="page"')
+  })
+
+  it.each(['code', 'collaboration'] as const)('keeps the Agent row highlighted on %s views and puts shortcuts in its row menu', work => {
+    const html = list({ route: { entry: 'agents', myAgent: { id: 'man', tab: 'home', work } } })
+    expect(html.match(/aria-current="page"/gu)).toHaveLength(1)
+    expect(html).toMatch(/data-agent-id="man"[^>]*aria-current="page"/u)
+    expect(html).not.toContain('agent-work-links')
+    const menu = html.slice(html.indexOf('role="menu" aria-label="小满 的操作"'))
+    expect(menu).toContain(work === 'code' ? 'data-label="代码会话"' : 'data-label="协作"')
   })
 
   it('offers row settings and deletion for every visible Agent, a kept 通用 too, and none on view-only menus', () => {
@@ -463,10 +472,52 @@ describe('总览 in the navigation', () => {
     inTopic?.open()
     expect(shellOverview(shell('agents', { entry: 'agents' }))?.active).toBe(true)
     expect(shellOverview(shell('agents', { entry: 'agents', topics: true }))?.active).toBe(false)
+    expect(shellOverview(shell('agents', { entry: 'agents', schedules: true }))?.active).toBe(false)
+    expect(shellOverview(shell('agents', { entry: 'agents', roomId: 'room-1' }))?.active).toBe(false)
+    expect(shellOverview({ ...shell('agents', { entry: 'agents' }), marketplace: true })?.active).toBe(false)
     expect(shellOverview(shell('agents', { entry: 'agents', myAgent: { id: 'new' } }))?.active).toBe(false)
     expect(shellOverview(shell('code', { entry: 'sessions', start: true }))).toBeUndefined()
     expect(shellOverview(shell('agents', { entry: 'sessions' }, false))).toBeUndefined()
     expect(calls).toEqual(['agents'])
+  })
+
+  it('pins 插件市场 in Code and 定时任务 in 我的 Agent by default, tucking the rest into 更多 and honoring custom preferences', () => {
+    const openAgentSchedules = () => {}
+    const openMarketplace = () => {}
+    const openSettings = () => {}
+    const openAgentTopics = () => {}
+    const base = {
+      snapshot: { device: { dataScope: 'all' } },
+      entries: ['sessions', 'agents', 'settings'] as ShellState['entries'],
+      catalog: { features: { automations: true, teamPresets: true } },
+      canBrowseMarketplace: true,
+      openMarketplace,
+      openAgentSchedules,
+      openSettings,
+      openAgentTopics,
+    }
+    const inCode = shellSidebarLinks({ ...shell('code', { entry: 'sessions' }), ...base } as never)
+    expect(inCode.overview).toBeUndefined()
+    expect(inCode.nav.pinned.map(item => item.id)).toEqual(['marketplace'])
+    expect(inCode.nav.overflow.map(item => item.id)).toEqual(['schedules', 'teams'])
+    expect(inCode.nav.custom).toBe(false)
+
+    const inAgents = shellSidebarLinks({ ...shell('agents', { entry: 'agents', schedules: true }), ...base } as never)
+    expect(inAgents.overview?.active).toBe(false)
+    expect(inAgents.nav.pinned.map(item => item.id)).toEqual(['schedules'])
+    expect(inAgents.nav.pinned[0]?.active).toBe(true)
+    expect(inAgents.nav.overflow.map(item => item.id)).toEqual(['marketplace', 'teams', 'topics'])
+
+    const customized = shellSidebarLinks({
+      ...shell('agents', { entry: 'agents' }),
+      ...base,
+      marketplace: true,
+      preferences: { sidebarNav: { agents: ['marketplace', 'schedules'] } },
+    } as never)
+    expect(customized.nav.pinned.map(item => item.id)).toEqual(['marketplace', 'schedules'])
+    expect(customized.nav.pinned[0]?.active).toBe(true)
+    expect(customized.nav.overflow.map(item => item.id)).toEqual(['teams', 'topics'])
+    expect(customized.nav.custom).toBe(true)
   })
 })
 

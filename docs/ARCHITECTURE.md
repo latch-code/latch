@@ -20,6 +20,8 @@ sources:
   - native/ios/Latch.xcodeproj
   - native/ios/App/PrivacyInfo.xcprivacy
   - native/ios/App/Latch.entitlements
+  - native/android/app
+  - native/android/core
   - scripts/boundaries.ts
   - pnpm-workspace.yaml
   - tsconfig.json
@@ -30,7 +32,7 @@ sources:
 
 Latch 由一个 Host 与任意数量的客户端组成。Host 持有会话状态、执行权限、密钥与设备登记；Electron 窗口、浏览器和手机经 HTTP 与 SSE 连接 Host。工具始终在 Host 所在的电脑上执行。
 
-iOS 工作台优先尝试当前网络的直连入口，也可经配置好的中继连接。中继先连上时，后续发现直连且连接空闲，会在后台尝试切回。[原生选路](RELAY.md#同一网络怎样判断)
+iOS 与 Android 工作台优先尝试当前网络的直连入口，也可经配置好的中继连接。中继先连上时，后续发现直连且连接空闲，会在后台尝试切回。[原生选路](RELAY.md#同一网络怎样判断)
 
 信任在连接设备时建立一次：之后每台设备只受自己的设备权限（scope）限制，都不弹确认。需要在执行端电脑上经本机确认（Touch ID 或登录密码）的操作见「安全模型概览」。模型服务密钥只在桌面端填写。
 
@@ -106,6 +108,7 @@ Provider 负责模型协议转换；Tool 执行一种操作；HarnessDriver 提�
 - `@latch-code/` 下的名称只能是 workspace 项目；仓库根不能被依赖。
 - 标为只供测试的项目（`@latch-code/testkit`、`@latch-code/e2e`）只能写在 devDependencies。
 - iOS 的 `LatchScreens` 专用代码只出现在 `native/ios/Screens/` 或 `native/ios/App/` 的 `#if LATCH_SCREENS` 中，不进共享核心。
+- Android（`native/android/`）全项目纯 Kotlin（不含任何 `.java` 源码）；`screens` 变体专用代码与夹具标记只出现在 `native/android/app/src/screens/` 中，不进 `product` 变体或 `:core` 共享核心。
 
 `.oxlintrc.json` 的 `no-restricted-imports` 与 `import/no-cycle` 守住导入边界，违反时 `pnpm lint` 失败：
 
@@ -180,7 +183,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 
 数据范围有三档：`work` 只能打开会话提到过的文件；`files` 是会话与项目的文件：浏览、读写已保存项目与会话文件夹里的文件和改动，私有会话留下的工作树除外；`all` 还包括私有会话与 Agent、终端和接入其他 CLI 的会话。新登记的浏览器默认 `files`（可以在登记时要更少），这台 Mac 与手机是 `all`（iPhone App 把 `all` 以外都当作不能读文件）；已登记的设备保留原范围，扩大要在 Mac 上经 `device.grant`，缩小随时生效。
 
-`dataScope: 'work'` 的设备读取详情、历史、审批快照与事件流时，Host 省略文件差异正文及文件编辑参数中的内容，只保留动作、路径与结果元数据。`files` 的设备只在工具指名的路径都在会话文件夹内（解析符号链接后）时收到正文，否则同 `work`；`all` 保留完整内容。投影不改变 Driver 的历史、真正的审批参数与模型输入。快照读取期间数据范围变化时返回 `device-scope-changed`，要求重新读取。协议见 [STREAMING.md](STREAMING.md#文件差异的设备投影)。
+`dataScope: 'work'` 的设备读取详情、历史、审批快照与事件流时，Host 省略文件差异正文及文件编辑参数中的内容，只保留动作、路径与结果元数据。`files` 的设备只在工具指名的路径都在会话文件夹内（解析符号链接后）时收到正文，否则同 `work`；`all` 保留完整内容。实时发送和原生重放均按发送时的范围投影，重连时重新核对路径。投影不改变 Driver 的历史、真正的审批参数与模型输入。快照读取期间数据范围变化时返回 `device-scope-changed`，要求重新读取。协议见 [STREAMING.md](STREAMING.md#文件差异的设备投影)。
 
 这不是对会话文字的信息流隔离：消息正文、命令输出与 MCP 结果不凭文本猜测删除，可信本机 Agent 仍能在这些渠道转述内容。
 
@@ -214,7 +217,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 ### 我的 Agent 与定时
 
 - **Latch 不内置 Agent。** 新数据目录里没有任何 Agent，「我的 Agent」是空的，人自己创建第一个。旧版本留下的「通用」有内容（指令、记忆、提议、改动、聊天或家），或仍被别的记录引用（定时、插件话题）时，Host 启动时把它升级成 ID 为 `general` 的普通 Agent：保留名称（默认「通用」）、头像、创建时间与明确的 Harness，v3 省略 `skills` 按当时已启用的技能展开，此后与别的 Agent 一样改、一样删（先审计）。整个记录都空的「通用」不留痕迹。升级不回退到任何替身：没有这个 Agent 时，交互路由答 404 `agent-not-found`（合适处 409，如旁问的 `side-question-target-unavailable`），无人值守的路径照自己原来的方式失败并留记录，插件触发与旁问都到不了别的 Agent。没有指定 Agent 的会话不带任何 Agent 的指令与记忆，本身也不是私有会话（从某个 Agent 的聊天分叉出来的会话仍按来源私有，但不属于任何 Agent）。`agents/custom.json` v3 升到 v4：`MAX_AGENTS` 仍是 64，「通用」在 `agents` 之外、不占这个上限；没有 Agent 的旧定时在升级时记上 `customAgentId: 'general'` 并重算基准（不会因此暂停），新建定时必须指定 Agent（400 `automation-agent-required`）。升级幂等，文件读不出来时原样保留（500 `agent-journal-invalid`）。客户端（网页、桌面、iPhone 与 iPad）只列 Host 给的 `customAgents` 与 `generalAgent`：不补造「通用」那一行，不预选、不代发 `general`，选 Agent 的地方（问助手、`@` 提及、定时、待办发言、项目会话的收件人）在名单为空时只给「新建 Agent」或不出现。`agent-migration-pending`（503）在 Host 记下这一轮之前给出，归入 `NOT_ACCEPTED_5XX`；`agent-deleted` 不给重试。
-- **权限。** `/custom-agents…` 与 `/automations…` 读要 `view`、写要 `run`，都要数据范围 `all`（403 `agent-scope-required`）。Agent 会话的内容只给 `all`；只有 `all` 设备发出的一轮带上这个 Agent 与「认识你」的事实，`agentPrivate` 在模型收到这一轮之前设好，分叉与定时运行同样私有。快照的 `customAgents` 只有摘要（没有说明、技能与工具内容），`agentProposals`、`agentChats`、`agentResults` 与 `automations` 只给 `all`，不带正文与 `prompt`。原生连接不能导入或预览导入（403 `agent-import-device`）。
+- **权限。** `/custom-agents…` 与 `/automations…` 读要 `view`、写要 `run`，都要数据范围 `all`（403 `agent-scope-required`）。Agent 会话的内容只给 `all`；只有 `all` 设备发出的一轮带上这个 Agent 与「认识你」的事实，`agentPrivate` 在模型收到这一轮之前设好，分叉与定时运行同样私有。快照的 `customAgents` 只有摘要（没有说明、技能与工具内容），`agentProposals`、`agentChats`、`agentResults`、`agentReach` 与 `automations` 只给 `all`，不带正文与 `prompt`。原生连接不能导入或预览导入（403 `agent-import-device`）。
 - **审计。** Agent 的写入审计写不进就拒绝；删除 Agent、删除记忆、「不要」「清除」与定时提议的已保存标记照常完成。建家（`agent.home.assigned`）、导出、导入、预热与换下聊天（`agent.chat.retired`）都先审计；退回 `agent.chat.restored` 写不进也照常退回。**永久删除家先写 `agent.folder.removing`，写不进就留下它**：这是「删除从不因审计失败受阻」的唯一例外；导出家同样先写 `agent.folder.exporting`。
 - **密钥。** 像密钥的记忆、提议、导出与导入在审计之前拒绝（422 `agent-memory-secret`、`agent-export-secret`、`agent-import-secret`），什么都不存。
 - **外部内容。** ACP 的判断从宽：`fetch`、`search`、`execute`、`think`、`other`、没有 `kind` 的调用、子 Agent 与会话文件夹之外的读写（先解析 `..` 与链接）都算外部；技能服务的工具只按带前缀的精确名字豁免，ACP 也只把带这个前缀的 `propose_*` 认作 Latch 的。插件 Harness 说的 `external: false` 不采信；带 `automationId` 的会话一律外部；人自己的「记住…」从不标外部。导入的记忆与读过外部内容之后存的记忆不放在用户的记忆下，归为资料（不是用户的话，也不是指令）。近况摘要只用 Host 的记录，不抄模型的输出，每行标外部内容，名字经净化，不能伪造新的一行或字段。外部 Harness 不能自报 `generalChat`。
@@ -225,24 +228,24 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - **导出与导入。** 只由人显式操作，Agent 没有这个工具。文件不含模型、`engineOptions`、MCP 与秘密值、设备、审计、家、会话与提议；导入总是新建，导入的记忆算资料，定时以关闭状态创建。
 - **工作电脑。** 自建助手的可选 `workComputer` 只含已选择的目标 Host 指纹和助手 ID。创建或修改这个引用须经来源电脑的 `host.sock`，持有 `run` 与全部数据范围；引用隐藏在同一私有数据范围内。旧记录和显式清除用原电脑。绑定后新委托在目标助手的会话中输入，目标 Host 按自己的凭据、配置和审批执行。原 Host 拒绝新启动、普通续聊、追加和排队执行；已接收的回执仍可在原会话核对。已启用的原定时因工作定义改变而暂停，解除绑定后需人重新启用。历史、记忆、工作文件和草稿各属原电脑；导出文件也不携带这个引用。桌面只在真实点击后打开已配对的对应窗口；手机按完整 Host 指纹和助手 ID 定位。目标离线、未配对或助手已删除时显示原因。
 - **Agent 专属技能。** 在 Agent 设置的「技能」里添加工作方法，或从 Markdown 文件导入正文，填写适用时机后保存。方法随 Agent 的定义保存在执行电脑，更新使用定义修订并影响无人值守运行的授权基准。只有该 Agent 的详情返回正文，概览只含数量。内置 Harness 随该 Agent 的指令取得步骤，接入技能服务的 Harness 可从新会话的私有技能清单按需读取。导入不复制配套脚本、安装依赖或授予工具权限。
-- **内置 Harness 的聊天权限。** 人可在助手或「通用」的设置里选择新聊天的权限档位。保存档位和开始聊天时，Host 都核对该设备是否具备这个档位代答的审批权限。已有聊天通过当前聊天的权限控件修改。新续聊、追加和排队派发按聊天此刻的权限档位检查设备，已接收的相同请求仍返回回执。定时任务（含手动运行）和插件触发最多采用「先问你」，显式选择的「只看不改」继续生效。v1/v2 记录迁移时保留「只看不改」和「先问你」，实际执行配置相同的旧定时授权继续有效。旧记录没有保存宽松档位所需的设备授权凭据，已试用这些档位的人需为新聊天重新选择，旧定时也要重新启用。
+- **内置 Harness 的聊天权限。** 人可在助手或「通用」的设置里选择新聊天的权限档位。保存档位和开始聊天时，Host 都核对该设备是否具备这个档位代答的审批权限。已有聊天通过当前聊天的权限控件修改。新续聊、追加和排队派发按聊天此刻的权限档位检查设备，已接收的相同请求仍返回回执。定时任务（含手动运行）、插件触发和事件叫醒最多采用「先问你」，显式选择的「只看不改」继续生效。v1/v2 记录迁移时保留「只看不改」和「先问你」，实际执行配置相同的旧定时授权继续有效。旧记录没有保存宽松档位所需的设备授权凭据，已试用这些档位的人需为新聊天重新选择，旧定时也要重新启用。
 - **唯一聊天。** Host 只凭自己的记录决定聊天的状态与换下；设备不能让健康的聊天被换下，预热只用 Host 记录的聊天槽，不接受客户端给的会话 ID；开始请求不接受另传的 `config`（400 `config-unsupported`）。
 - **聊天里提及另一位 Agent。** 人在输入框选择同一 Host 的收件人，`POST /custom-agents/:sourceAgentId/mentions` 只取 `{ requestId, target: { kind: 'agent', customAgentId }, text }`。来源可以还没有聊天；目标有唯一聊天就续一轮，空时以这条消息开始它的聊天。来源不另起一轮。目标忙时拒绝，不排队；工作电脑在别处、收件人与来源相同、消息含已知凭据时拒绝。目标收到的上下文由它自己的 Agent、模型和 Harness 配置决定；当轮按外部内容处理，禁止模拟器输入授权。
-- `GET /custom-agents/:sourceAgentId/mentions` 在完整私有读取权限下按时间显示最近 100 项。每项在目标聊天中只取内部投递 ID 对应的这一轮，最多返回 16,000 个字符；遇下一条非追加输入即结束。目标的其他聊天、工具输出和推理不随回复返回。来源和目标 ID、发起方式、问题及投递回执在私有文件 `agents/mentions.json` 中，答复正文按读取时的权限从目标取。确定投递前先写审计；超时以同一个设备和请求 ID 核对。Host 重启不自动派发。源或目标 Agent 删除时移除记录，删除对应会话也清除相关记录。
+- `GET /custom-agents/:sourceAgentId/mentions` 在完整私有读取权限下按时间显示保留中的协作。设置 `limit` 后，首页包含全部未结算项和最新一页历史，`before` 查询更早的历史。`GET /custom-agents/:sourceAgentId/mentions/:id` 按需取一项。每项在目标聊天中只取内部投递 ID 对应的这一轮，最多返回 16,000 个字符；遇下一条非追加输入即结束。目标的其他聊天、工具输出和推理不随回复返回。来源和目标 ID、发起方式、问题及投递回执在私有文件 `agents/mentions.json` 中，答复正文按读取时的权限从目标取。确定投递前先写审计；超时以同一个设备和请求 ID 核对。Host 重启不自动派发。源或目标 Agent 删除时移除记录，删除对应会话也清除相关记录。
 - **人的投递。** `POST /agent-deliveries` 与提及同体、同权限（`run` 与完整数据范围）、同一套审计、幂等、`request-conflict`、引用与凭据拒绝、固定目标、结果跟踪和移出，只是没有来源 Agent：记录与 `agent.mentioned` 审计都不带 `sourceAgentId`，不出现在任何 Agent 聊天的提及列表里，只有目标 Agent 删除时随之移除。`GET /agent-deliveries/by-request/:requestId` 返回本设备以人发出、带该请求 ID 的一行，不论它有没有来源 Agent，也不要求来源存在。`?receipt=reference` 与提及路由一样只答投递证据，失败统一为 `agent-mention-unavailable` 或 `agent-mention-expired`。能力位 `agentDelivery`。空间不足时先移出已拒绝或已结算的旧项，其请求哈希再保留七天，未确认的请求仍可核对。
 - **定时。** 开启或恢复的设备成为 `grant.deviceId`，开启、恢复与每次运行前都要仍有 `run` 与 `all`（否则 403 `automation-owner` 并暂停）；超出 `policy.json` 的 `unattended.maxLevel` 返回 403 `automation-level`。`unattended.maxLevel` 默认 `L3`（用户添加的外部 Harness 可直接接收定时与插件触发，且每次敏感操作仍按审批停下），可在「我的 Agent › 定时」免确认收紧回 `L1`（外部 L3 Agent 的已启用定时在下一次到点时以 `level-over` 暂停），收紧后再放宽回 `L3` 须在这台 Mac 经 `host.sock` 与 `policy.change` 本机确认；旧版未曾手动收紧的 `L1` 策略在启动时一次性升级到 `L3`。调度支持 `daily`、`weekly`、`monthly`、`interval`（每 1/2/4/6/12 小时）与 `once`。只有 Host 调度器创建 `trigger: schedule` 并给会话 `unattended: true`，客户端不能指定。每次运行前重算 `grant.basis`（外部 Harness 额外包含可执行路径与启动参数指纹），不同就暂停而不运行；只有 `definitionHash` 变化才把授权换到修改的设备。无人值守审批按 `approvalTtlHours.standard` 或 `approvalTtlHours.acp` 到期取消；结果未知时暂停、不重发；错过的时间不补跑；`enabled: false` 不授后台权。
 - **查自己的聊天。** 人在「我的 Agent」或「通用」的固定聊天里直接发起回合时，内置 Agent 模式和带工具网关的外部 Harness 可用 `search_own_chat` 搜索本聊天。Host 按字面关键词或起止时间（含起、不含止）筛选最近 512 行中已结算回合的用户和助手正文，返回最近 8 条的摘录、会话 ID 与消息 ID；不填条件可查看近期消息。Standard 和 ACP 随首条与后续消息保存 Host 核过的发起来源，搜索只读人直接发起的轮次。超窗、超长正文、命中过多，或旧轮次缺少来源、按时间查找时缺少时间，结果标为不全。工具、推理、委托、导入、带会话引用的轮次与账号切换时携带的旧会话前缀不进入结果。执行与返回前复核原设备的 `view`、`run`、全部数据范围、固定聊天和当前回合。记录搜索审计，历史按引用资料处理。
 - **查看项目会话。** 本机个人 Agent 或「通用」的固定聊天在本人直接发起的 Agent 模式回合可调用 `list_project_sessions`。指定已保存项目的 ID 或确切名称，未指定、找不到或有重名时返回候选项目供人选择。工具查询普通 Code 会话的标题、状态、看板分组和更新时间，返回可定位的会话 ID。私有或从私有来源派生的会话、导入、个人聊天、插件和定时会话不进入结果。查询支持等人处理、运行中、最近更新、全部，以及明确的起始时间和标题关键词。每次最多返回 12 项，并区分当前可见数量、更多匹配和列表覆盖不全。更新时刻只表示会话有过变化。
 - 查询只用 Harness 的摘要，不启动命令、不取目标会话正文或 Git 分支。Host 在交给模型前再次核对人、设备权限、来源聊天和执行回合。设备须有查看、运行及完整数据范围。定时、其他 Agent 代问和子任务不能借用这次授权。查询会标记本轮读过外部资料；审计不写入搜索词、标题或正文。网页及手机的会话入口按当前快照再次核对项目、会话和权限。
-- **派出代码会话、团队编制与追问。** 人为 Agent 或「通用」打开 `canDispatchCode` 后，与人唯一聊天的一轮（非无人值守、非外部提及）在内置 Harness 与 ACP 工具网关均提供 `list_code_projects`、`start_code_session`、`list_team_presets`、`start_team_preset` 与 `continue_code_session`，经 `Handoffs` 在选定项目上启动 `Code` 会话、按已保存的 `TeamPreset` 派生带队会话与多角色独立工作树团队，或向同一 Agent 此前派出的已空闲代码会话发送后续追问指令；每轮合计至多 3 次派出/追问，继承 `privateFrom` 且不带模拟器输入授权，关闭开关立即停发。不指定 `harnessId` 时用这台电脑新建 Code 会话的默认 Harness（`defaultHarnessId`；团队编制角色优先用该角色或关联助手绑定的已确认 Harness），不随聊天的 Harness。`continue_code_session` 仅允许操作该 Agent 自己此前派出、未移除且当前没有运行中回合或未结束团队的目标会话（否则 403 / 409）。
+- **派出代码会话、团队编制与追问。** 人为 Agent 或「通用」打开 `canDispatchCode` 后，与人唯一聊天的一轮（非无人值守、非外部提及）在内置 Harness 与 ACP 工具网关均提供 `list_code_projects`、`start_code_session`、`list_team_presets`、`start_team_preset` 与 `continue_code_session`，经 `Handoffs` 在选定项目上启动 `Code` 会话、按已保存的 `TeamPreset` 派生带队会话与多角色独立工作树团队，或向同一 Agent 此前派出的已空闲代码会话发送后续追问指令；派出和追问不按轮计次，继承 `privateFrom` 且不带模拟器输入授权，关闭开关立即停发。团队记录的 `agentDispatched` 标明由个人 Agent 派出的团队，立即或排队启动成员及交回带队会话时均不传递模拟器输入授权。单个任务未指定 Harness 时，优先用 Agent 的派发偏好，否则用这台电脑新建 Code 会话的默认 Harness（`defaultHarnessId`；团队编制角色优先用该角色或关联助手绑定的已确认 Harness），不随聊天的 Harness。`continue_code_session` 仅允许操作该 Agent 自己此前派出、未移除且当前没有运行中回合或未结束团队的目标会话（否则 403 / 409）。
 - **代码会话与编制团队的结果自己回来。** `start_code_session`、`start_team_preset` 与 `continue_code_session` 开出的交接在 Host 记 `agentId` 与当次 `startRequestId`，客户端只见 `autoReturn` 与交回后的 `agentDelivery`（`waiting`、`carry`、`sent`、`carried` 或 `dropped`，`carry` 与 `dropped` 带记下的 `reason`：`stale`、`hourly-limit`、`unattended`、`refused`、`gone`，以及 `since`）。按团队编制派出的带队会话在其团队尚未结束交回（`teams.openOf` 非空）期间暂不触发交回，等全部成员交回并由带队会话完成核对汇总后再按当次 `startRequestId` 之后的回复生成交回。目标会话结束（完成、失败、取消、中断）时 `AgentCodeReturns` 写交回：结局、最后一条回复（经 `redactKnownSecrets`，至多 12000 字），`summary-and-evidence` 再加 Host 自己知道的分支、改动文件与行数和绑定的 PR，不取会话自己的说法。先写交回的审计（`by: 'host'`），每条交接只写一次，经 `handoffs.json` 的日志，重启不丢不重；人先按了「交回结果」时 Host 不再写，人交回的结果同样送给 Agent。送达（`delivery`：`pending` → `sending` → `sent`，或 `carry` → `carried`，或 `dropped`）是派出它的聊天里一轮没人按下的无人值守轮：开头固定一句说明这是它派出的代码会话交回的结果、不是人的指令，结果用围栏包住，会话标外部内容（`markOutsideContent` 与 `outsideContent`）；这一轮在任何人的轮次之外发出，不能派代码、派编制、追问会话、问别的 Agent 或做只有人亲手发的一轮才能做的事；审批按 `approvalTtlHours` 到期取消（`UnattendedRuns`）。先写送达的审计（`via: 'turn'`），只在聊天空闲、无排队时发，请求 ID 由交接决定，结果未知时先读聊天记录再决定是否重发。无人值守上限（与定时同一检查）、设备或权限模式不允许，这个聊天一小时内已有 12 轮，或 24 小时仍没空时不发：结果留在卡片上，人在这个聊天发下一条时随那一轮带上一次（`via: 'person'`，每轮至多 4 条，每条至多 4000 字）。Agent 或聊天已删、聊天换了、Agent 在别的电脑上时什么也不送，也不报错。
 - **代码会话的 PR 消息也回到派出它的 Agent。** 人对 `start_code_session` 开出的 Code 会话（普通 Code 会话，不是 Agent 自己的会话）开启 PR 跟进后，`followBatch` 每记下一次新反馈（新评论或新失败的检查），只要那个 Agent 在这台电脑上且 GitHub 开着，Host 就把它交给派出它的聊天，与交回的结果同一条路（`AgentCodeReturns`、同一个每小时 12 轮、空闲检查与 `carry`）。这一轮开头固定一句说明这是 GitHub 上关于它派出的代码会话 PR 的消息、不是人的指令；接着是 Host 读到的事实（会话标题、PR 编号与地址、状态、新评论与新失败检查的数目，开着自动续办时另有一行是否已自动继续）；失败检查的名字（至多 15 个，各 200 字）与最新的至多 8 条评论（作者、类别，各 850 字，去控制字符、经 `redactKnownSecrets`）放在一个围栏里。没发出去时随人的下一轮带上的只有事实与检查名，从不带评论（每轮与交回的结果合计至多 4 条）。每条交接至多一条未发的消息，新的反馈并入（数目相加）；正在发送时来的反馈等它有了结论再发或并入。消息存在 `handoffs.json` 该交接的 `prNews`，请求 ID 由交接与反馈时刻决定，重启不丢不重；先写这次送达的审计（`via: 'turn'` 或 `'person'`，只有 ID、数目与 PR 地址的哈希）。Agent 关了 GitHub、被删、聊天换了、去了别的电脑，跟进关闭、授权失效或换了 PR 时，未送出的消息静默丢弃，发送前再查一次；PR 合并或关闭的那一次读取也随跟进结束而不再送。跟进记录先写、消息后写，两次写之间崩溃只会丢这一次消息，不会重复。
-- **联网搜索与网页读取。** 「设置 › 模型服务」可配置联网搜索服务（预设 Tavily、Brave Search、Exa 或自建 SearXNG，密钥存 0600 `web-search.json` 并绑定源与路径，自建地址经 `provider.confirm-origin` 本机确认）。人为 Agent 或「通用」打开 `canSearchWeb` 后，提供 `web_search`（R0）与只读 `web_fetch`。人在个人聊天中直接发起的一轮按该授权读取公开网页（R0）；其他来源的 Standard 读取仍为 R2，外部 Harness 的工具网关拒绝代读。搜索词、网页地址与每跳重定向在出站前检查可识别的凭据；公网连接检查拒绝本机、内网与元数据地址，人机验证交由用户处理，返回内容标外部不可信并在当轮标记 `outsideContent`（使后续记忆提议归为资料）。关闭联网或变更 Agent 的工作电脑后，尚未交给 Agent 的旧联网结果作废。升级来的「通用」和别的 Agent 一样不改 Harness（409 `agent-harness-fixed`）；旧页面发来的改 Harness 请求因此被拒，旧聊天照旧是它的聊天。
-- **GitHub。** 资料设置的「GitHub」开关（`canUseGitHub`，默认关）与最多 16 个仓库（`githubRepos`，存为 `owner/name` 或小写主机的 `host/owner/name`）随 Agent 保存，「通用」同样可用，导出文件不带它们。打开或加仓库先写审计，写不成则不改；关闭或删仓库不等审计、立即生效，进行中的读取在每次运行 `gh` 前后与交回前复查。工作电脑在别处的 Agent 没有它。`GET /github/status`（与 Agent 路由同权限）运行 `gh auth status`（不带 `--show-token`），输出先经 `redactKnownSecrets`，只取主机与账号，答 `missing`、`logged-out` 或 `ready`；缓存 60 秒，`?refresh=1` 最多每 2 秒重读一次。开关打开、`gh` 已登录时，Standard 的回合与 ACP 工具网关提供 `github_read`：参数只收 issue 或 PR 链接，或仓库与编号，另可选 0–30 条评论；固定模板 `gh pr view` / `gh issue view <n> --repo <host/owner/name> --json … --jq …`，在 `/` 下经交付运行器以你的账户运行，不搜索、不列目录、不读文件、不写。输出最多 24 KB，正文与评论截断并注明，去控制字符、经 `redactKnownSecrets`，首行声明是外部内容；读后会话标 `outsideContent`。仓库在列表里且本轮尚无外部内容（`github_read`、联网结果、引用的对话、交回的代码结果、R2 工具）时为 R0；人这一轮亲手写的 issue 或 PR 链接始终 R0；其余为 R2，走常规审批，无人值守的轮次按其时限过期，ACP 工具网关拒绝。每轮最多 20 次，先写 `github.read` 审计（仓库只记哈希）。本轮读过 GitHub 之后，`web_fetch` 在人自己的一轮里也是 R2（网址可能带出读到的内容），ACP 工具网关拒绝；`web_search` 不变。开关打开时私有指令与首轮说明附一段固定的用法说明。
+- **联网搜索与网页读取。** 「设置 › 模型服务」可配置联网搜索服务（预设 Tavily、Brave Search、Exa 或自建 SearXNG，密钥存 0600 `web-search.json` 并绑定源与路径，自建地址经 `provider.confirm-origin` 本机确认）。人为 Agent 或「通用」打开 `canSearchWeb` 后，提供 `web_search`（R0）与只读 `web_fetch`。人在个人聊天中直接发起的一轮按该授权读取公开网页（R0）；其他来源的 Standard 读取仍为 R2，外部 Harness 的工具网关拒绝代读。搜索词、网页地址与每跳重定向在出站前检查可识别的凭据；公网连接检查拒绝本机、内网与元数据地址，人机验证交由用户处理，返回内容标外部不可信并在当轮标记 `outsideContent`（使后续记忆提议归为资料）。关闭联网或变更 Agent 的工作电脑后，尚未交给 Agent 的旧联网结果作废。升级来的「通用」和别的 Agent 一样不改 Harness（409 `agent-harness-fixed`），仅允许在同一预设且共用会话存储的可用账号间切换；旧页面发来的改 Harness 请求因此被拒，旧聊天照旧是它的聊天。
+- **GitHub。** 资料设置的「GitHub」开关（`canUseGitHub`，默认关）与最多 16 个仓库（`githubRepos`，存为 `owner/name` 或小写主机的 `host/owner/name`）随 Agent 保存，「通用」同样可用，导出文件不带它们。打开或加仓库先写审计，写不成则不改；关闭或删仓库不等审计、立即生效，进行中的读取在每次运行 `gh` 前后与交回前复查。工作电脑在别处的 Agent 没有它。`GET /github/status`（与 Agent 路由同权限）运行 `gh auth status`（不带 `--show-token`），输出先经 `redactKnownSecrets`，只取主机与账号，答 `missing`、`logged-out` 或 `ready`；缓存 60 秒，`?refresh=1` 最多每 2 秒重读一次。开关打开、`gh` 已登录时，Standard 的回合与 ACP 工具网关提供 `github_read`：参数只收 issue 或 PR 链接，或仓库与编号，另可选 0–30 条评论；固定模板 `gh pr view` / `gh issue view <n> --repo <host/owner/name> --json … --jq …`，在 `/` 下经交付运行器以你的账户运行，不搜索、不列目录、不读文件、不写。输出最多 24 KB，正文与评论截断并注明，去控制字符、经 `redactKnownSecrets`，首行声明是外部内容；读后会话标 `outsideContent`。仓库在列表里且本轮尚无外部内容（`github_read`、联网结果、引用的对话、交回的代码结果、R2 工具）时为 R0；人这一轮亲手写的 issue 或 PR 链接始终 R0；被 GitHub 事件叫醒的话题里，Host 点名的那一项在仓库仍在列表里时也是 R0（见「事件叫醒」）；其余为 R2，走常规审批，无人值守的轮次按其时限过期，ACP 工具网关拒绝。每轮最多 20 次，先写 `github.read` 审计（仓库只记哈希）。本轮读过 GitHub 之后，`web_fetch` 在人自己的一轮里也是 R2（网址可能带出读到的内容），ACP 工具网关拒绝；`web_search` 不变。开关打开时私有指令与首轮说明附一段固定的用法说明。
 - **创建时能力授权。** `POST /custom-agents` 与 `PATCH` 共用同一套能力开关与 `githubRepos` 校验，沿用同一份联系范围互斥与同意检查（400 `agent-consultation-consent`）、工作电脑禁止开启本机能力（400 `agent-work-computer-local`）、稀疏只存 `true` 规则以及写入前审计（审计失败不落盘）。
 - **交付草稿。** GitHub 与「允许派出代码会话」都打开、Agent 在这台电脑上时，Standard 的回合与 ACP 工具网关提供 `draft_delivery`（R0，交回的结果与 PR 消息那一轮也有，每轮最多 10 次）：参数只有 `session` 与提交信息、PR 标题、PR 正文，长度按提交与创建 PR 路由的上限（按字节），去首尾空白，提交信息与标题不能为空，标题一行，除换行与制表符外不收控制字符，像密钥的文字拒绝（`containsSecret`）。`session` 必须是这个 Agent 自己派出、仍在 `started` 或 `returned` 的交接的目标，否则一律同一个拒绝。先写审计（交接、Agent、两个会话与草稿哈希，不含文字），写不成就不存；草稿存在 `handoffs.json` 该交接的 `deliveryDraft`（文字、`at`、`hash`），新的替换旧的，交接关闭或会话删除时去掉。交接视图与快照摘要（`hasDeliveryDraft`）都只给能读目标会话内容的设备带上它。它不提交、不推送、不开 PR：卡片先按顺序列出按下后要做的事（提交 N 个文件、推送到哪个分支、向基础分支开 PR 或更新已绑定的 PR），「查看文件」展开要提交的已暂存文件；不能按时，按钮的悬停写第一个原因（不在线、正在读取、上一步结果未知、另一个 Git 操作在进行、缺提交信息或 PR 标题、没有可交付的内容）。「交付」由人按一下，在这台设备上按顺序调用已有的提交（有暂存的改动时）、推送与创建 PR 路由，用的是按下时卡上改过的文字（新的草稿只替换没人改过的文字；改过时卡上一行「有新草稿」，由人选「换成新草稿」或「保留我的」），各用自己的请求 ID，遇到第一个拒绝或失败就停；结果未知的那一步只能用原请求 ID 重试，确认后再接着走后面的步骤。有改动但没有暂存时按钮停用，卡上给出「暂存全部」，由人先按。PR 建好后卡上是它的编号链接，跟进仍由人自己打开（[DeliveryDraft.tsx](../apps/web/src/handoffs/DeliveryDraft.tsx)）。
 - **插件话题的可见性。** 普通私有快照的 `pluginTopics` 只含当前设备可见、未归档的 Agent 话题 ID 与最近一次接收时间。Host 从现有的插件触发回执和话题映射读取时间；旧记录只留下会话 ID 时使用创建时间。客户端据此打开原会话读取来信，索引本身不含正文或外部账号。
-- **插件触发。** 已发布且启用的插件经 `context.agents` 把外部事件投递到指定 Agent 的独立话题会话（`agents/plugin-triggers.json` 保存请求幂等回执与 `(pluginId, ownerKey, agentId, threadKey)` 连续话题映射），绝不触碰唯一聊天；须有一台仍可用（原生接入的凭据仍在有效期内）、带 `run` 与数据范围 `all`、在 `unattended.pauseAfterIdleDays` 内用过的已登记设备（任何接入方式，不限本机），遵守 `unattended.maxLevel` 与每插件每分钟 12 次限速（先核对授权，被拒的不占名额），正文经 `redactKnownSecrets` 并标明外部事件内容，执行前写 `plugin.agent.triggered`。话题会话有一轮在运行或等审批时，事件在 Host 里排在这一轮之后（每个话题至多 5 个，满了 429 `plugin-trigger-queue-full`；至多等 30 分钟，否则 409 `plugin-trigger-busy`），不另开会话、不改映射；审批与定时一样按 `approvalTtlHours` 到期取消（`UnattendedRuns`）。
+- **插件触发。** 已发布且启用的插件经 `context.agents` 把外部事件投递到指定 Agent 的独立话题会话（`agents/plugin-triggers.json` 保存请求幂等回执与 `(pluginId, ownerKey, agentId, threadKey)` 连续话题映射），绝不触碰唯一聊天；须有一台仍可用（原生接入的凭据仍在有效期内）、带 `run` 与数据范围 `all`、在 `unattended.pauseAfterIdleDays` 内用过的已登记设备（任何接入方式，不限本机），遵守 `unattended.maxLevel` 与每插件每分钟 12 次限速（先核对授权，被拒的不占名额），正文经 `redactKnownSecrets` 并标明外部事件内容，执行前写 `plugin.agent.triggered`。话题会话有一轮在运行或等审批时，事件在 Host 里排在这一轮之后（每个话题至多 5 个，满了 429 `plugin-trigger-queue-full`；至多等 30 分钟，否则 409 `plugin-trigger-busy`），不另开会话、不改映射；审批与定时一样按 `approvalTtlHours` 到期取消（`UnattendedRuns`）。Agent 设了名单时，名单外的事件不开始任何一轮，先留给所有者决定（见「谁能找它」）。
 - **结果卡**不是消息，Harness 收不到；运行的会话删除时，卡上取自它的内容随之抹去。
 
 ### 设备与浏览器
@@ -282,7 +285,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
   网页用上次读取的分支列表保留菜单高度，再读当前列表。Host 确认切换后，网页立即更新该项目的勾选，丢弃此前已发出的列表读取。重放回执只确认原请求的结果，当前分支仍按最新 Host 状态显示。
 
 - **团队的试合并。** 团队交回结果前，Host 在项目仓库里把成员的分支两两试合并，只为找冲突：`git merge-tree --write-tree`，不在任何工作区里合并，不建分支，不改引用。用受限 Git 并置空所有 filter；新对象写进临时对象库（仓库自己的对象库作 alternates），用完删除，仓库的对象库不变。配置了合并驱动（`merge.*.driver`）时什么也不运行，记作没有检查。只合并成员分支上比项目 HEAD 新的提交；未提交的文件不在其中，另行写明。
-- **工作树。** 工作树的根不在仓库、数据目录或 Latch 自己的目录里，也不包含它们；Driver 自报的位置被丢弃。新建时另关掉 attributes、LFS 下载与 replace 对象，`safe.bareRepository=explicit`，先 `--no-checkout`、置空 filter 再检出，不运行任何 setup 脚本；遇到名字含 `=` 或换行的 filter 与钩子、仓库的 `includeIf`、LFS 的程序设置或链接的位置就拒绝。`.worktreeinclude` 只复制既匹配又被忽略的文件，不跟随链接、不覆盖。只有带本用户标记的链接工作树算 Latch 的；嵌套仓库或检出的子模块拒绝，Latch 从不删 `modules/`；有未提交的文件时要带与当前一致的计数与摘要。分支从不强制删除：回滚只删这次新建且仍指向起点的分支，`existingBranch` 从不删，移除时只删 Latch 建的 `latch/<名字>`、已合并、人要求了的，经 `update-ref --stdin` 核对后删除。
+- **工作树。** 工作树的根不在仓库、数据目录或 Latch 自己的目录里，也不包含它们；Driver 自报的位置被丢弃。新建时另关掉 attributes、LFS 下载与 replace 对象，`safe.bareRepository=explicit`，先 `--no-checkout`、置空 filter 再检出，不运行任何 setup 脚本；遇到名字含 `=` 或换行的 filter 与钩子、仓库的 `includeIf`、LFS 的程序设置或链接的位置就拒绝。`.worktreeinclude` 只复制既匹配又被忽略的文件，不跟随链接、不覆盖。只有带本用户标记的链接工作树算 Latch 的；嵌套仓库或检出的子模块拒绝，Latch 从不删 `modules/`；有未提交的文件时要带与当前一致的计数与摘要。分支从不强制删除：回滚只删这次新建且仍指向起点的分支，`existingBranch` 从不删，移除时只删 Latch 建的 `latch/<名字>`、已合并、人要求了的，经 `update-ref --stdin` 核对后删除。原会话的工作树仍有效且未在移除中时，它的跨 Agent 只读审查子会话经 `worktree.sharedFrom` 共用该工作树目录（可读未提交改动，不转移工作树标记所有权，移除原会话工作树时一并置为 `removed`）；普通分叉仍按项目主文件夹开始，不共用原会话工作树。
 
 ### 终端
 
@@ -290,14 +293,21 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - **权限。** 只在 `host.sock`（其他入口 403 `local-only`），要 `run` 与数据范围 `all`（`work` 403 `terminal-scope`），读请求正文前后各查一次；先写 `terminal.open`，写入之后、启动之前再查一次设备授权；凭据失效或失去权限时流随之结束。输入的内容从不记录。更新窗口确定后新开终端与输入 409 `host-updating`。
 - **启动。** 组件缺失时不提供终端，也不以其他方式启动 shell；组件自身以空环境运行。调用方与页面从不传路径。环境是白名单（`terminalEnvironment`），最后去掉 `RESERVED_ENV_PREFIXES`（含 `LATCH_`、`NODE_`、`ELECTRON_`），模型密钥、设备凭据与 Host 设置都不进入 shell。`TERM_PROGRAM=Latch` 让 `pnpm latch` 只写 `--code-file`，只防无意显示。
 - **结束。** 会话还有终端时归档或删除 409 `terminal-running`，会话不变，也不结束 shell；项目还有终端时移除 409 `workspace-terminal-open`；进入移除流程的工作树里不能再开终端。
-- **加入对话**只返回文本，由人在草稿里发送；先脱敏（`redactLineSecrets` 与 `redactKnownSecrets`）再截断，脱敏只是按形状尽力，附加前页面让人看到原文。终端报告的本地服务网址只留协议、主机与端口。
+- **加入对话**只返回文本，由人在草稿里发送；先脱敏（`redactLineSecrets` 与 `redactKnownSecrets`）再截断，脱敏只是按形状尽力，附加前页面让人看到原文。终端报告的本地服务网址只留协议、主机与端口，并经字面量回环（`127.0.0.1` / `::1`）TCP 存活探测确认仍在监听；探测分三种结果：连上、被拒绝、说不准（超时或其它错误）。只有连续两次被拒绝才从列表撤掉，第一次被拒绝后很快再探一次，说不准的结果不算数，服务重新打印网址会清掉之前的拒绝记录；前台进程结束时立即探测一轮。无监听服务时不留空闲定时器。
+- **原生会话续开（`POST /link/api/tasks/:id/terminals/resume`）。** 只在 `host.sock`、要 `run` 与数据范围 `all`，复核私有会话可见性与文件夹仍可用。支持官方 CLI resume 命令的空闲非隔离原生会话先由 `Bridge.prepareTerminalResume` 优雅停止后台预热/空闲进程，避免同时挂载两个驱动，再只返回单行续开命令，由客户端按括号粘贴填进内置终端，由人自行运行。
 - “引用报错”从同一条受权限约束的输出读取路由中，提取有界缓存里的最近可识别诊断和相邻调用栈。登录终端拒绝读取。没有匹配时可查找当前终端的文字，选中行后加入草稿。
 - **登录终端。** 命令只由 Host 从定义得出，正文 strict；权限同其他终端。脚本是随机名的 0700 临时文件，shell 只拿到路径；`harness-login` 之下只能开登录命令。设备码不进日志、审计、会话或发给其他设备的事件，「加入对话」拒绝（409 `terminal-login-output`）。
 - **填入命令**只填不执行，从不带换行：多行、结尾的 `\`、控制、不可见与双向字符都拒绝；只填在提示符上空闲、不是登录终端的那一个。
 - **运行 Harness 更新。** 客户端从不向终端发送回车。只有「检查更新」的「更新」与「全部更新」通过 `POST /link/api/harnesses/update-terminal` 让 Host 运行更新：客户端只传 Harness ID 列表与窗口尺寸（strict 校验），Host 限 `host.sock`、`admin`、`run` 与数据范围 `all`，先写 `agent.update.opened` 与 `terminal.open` 审计，再按预设与安装布局自行得出命令（[HARNESSES](HARNESSES.md#新版本提示)）并逐词单引号写入 0700 自删脚本，以分离标准输入输出的登录交互 shell 载入用户环境后重新接回 `/dev/tty` 顺序执行，避免 `.zshrc`（如 oh-my-zsh 更新提示）或缺少括号粘贴的 shell 阻塞无界面终端。回复与代码块的命令只填不执行。
+- **运行中继设置终端。** 桌面端设置里的 Cloudflare Workers 登录与部署验收经 `POST /link/api/native/relay-setup-terminal` 启动：客户端只传 `provider`、`action`（`login` / `deploy`）、经校验的名称与位置及窗口尺寸（strict 校验），从不传命令或路径；Host 限 `host.sock`、`admin`、`run` 与数据范围 `all`，先写 `native.relay.setup.opened`（只记名称哈希，不记原文）与 `terminal.open` 审计，再在保留会话 `relay-setup` 下用 0700 自删脚本与静默启动的登录交互 shell 分别在 `$HOME` 执行 `wrangler login` 或在源码根目录执行 `--disable-sigusr1` 的 `setup.ts --check`。直接向 `relay-setup` 开普通终端返回 404，「加入对话」拒绝（409 `terminal-login-output`）。
 
 ### 附件
 
+- 支持按路径交付文件的 Harness 在网页和桌面端声明 `largeFiles`。单次上传和手机原生上传仍以 `fileBytes`（50 MiB）为限。更大的电脑附件没有固定大小上限，每条消息仍最多 8 个。Agent 收到文件路径，原生图片和嵌入文本的限制保持不变。
+- 大文件用 `POST /attachments/uploads` 开始，声明 `kind: file` 和 `partsSha256`。页面逐片计算 8 MiB 分片的 SHA-256，按序拼接每片的 32 字节摘要再取 SHA-256。同一设备和请求必须匹配名称、大小、类型和摘要。Host 在 `meta.json` 仅保存下一片序号和上一片摘要，允许重放上一片。重新开始时按 `next` 续传，`bitmap` 为空。完成时从磁盘分块复算分片摘要及整份 SHA-256，后者写入附件引用和审计。文本流式解码并跨块检查凭据。确认敏感内容时复用已上传的分片。
+- 每设备最多 32 个待发附件。普通草稿和未完成上传按设备 512 MiB、Host 2 GiB 计。大文件改按数据目录可用空间核算，预留私有文件、Agent 副本和 512 MiB 系统余量，写入时复查。绑定会话时大文件在私有目录内硬链接，索引持久化后释放草稿名。Agent 使用独立副本。副本和预览的完整性校验按文件身份缓存，变化后重验。
+- 开始分片上传前先释放过期草稿。主动移除大文件时，若最后一次响应丢失，Host 按设备、请求标识和摘要找回并删除未被认领的草稿；已认领或绑定会话的附件保留。
+- 桌面代理只对单次附件和指定上传的 PUT 分片流式转发原始字节。分片逐次限时，完成校验、复用和读取原件由页面取消。远程大附件读取按实际发送的块计入原有每分钟额度，用完后等待下一窗口并复核权限。第一次读取时，同一附件的并发读取共享完整性校验，各自核对打开的文件身份。下载大附件前重新申请句柄，核对附件、版本、大小与下载权限。
 - 附件的内容（`AttachmentContent`）不进快照、SSE、请求 URL 或 Host 日志。可能含密钥的文件名或文本要明确确认（`attachment-secret`），复用与分片完成同样要。
 - 种类只按内容判断，声明的种类必须一致；分片上传完成时做与单次上传相同的检查。上传按设备隔离（别的设备 404 `upload-missing`），要 `run`，逐块复查设备与权限，从开始就按声明的大小占用这台设备的额度。索引写入失败时停止接收，不把损坏的索引当作空。
 - 分片可乱序到达，只收第一个缺的段起四段以内的，按偏移写入；`meta.json`（strict）记已收段的位图，重放按位图只补缺的段。手机经中继的大块上传连接（`/native/bulk-upload`）只在没处理过业务的新中继连接、本设备这次上传的同一 `requestId`、`run` 下激活，此后只收这次上传的分段、进度与自身撤销或窗口恢复，别的请求关闭连接；与显式下载共用每设备一个大块槽，窗口流 2 MiB、连接 4 MiB，到期取正文窗口、15 秒无段字节与 10 分钟中最早的，不延长窗口。
@@ -322,11 +332,33 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - 开场扫描按文件身份识别改名和移动。清理需要核实文件自身的创建时间。Linux 上缺少创建时间或无法区分创建时间与状态变更时间时，新路径可以展示，这类记录只供查看。Host 仅为已核实新建的文档、媒体或临时产物计算清理摘要。每轮合计最多读取 128 MiB，默认时间预算为 2 秒。分块读取可取消，读取前后均核对最后观察到的版本。超过预算或版本变化时保留文件记录。
 - Standard 与 ACP 的 `outputs` 保留可选的 `fresh`（本轮出现的新路径）、`creationVerified`、`gitIgnored` 与 `sha256`。记录不完整时，`outputsReason` 保存首个已知原因的枚举值，运行中的对应字段是 `fileChanges.reason`。旧记录只有完整性标记时，界面给出通用说明。
 
+### 事件叫醒
+
+GitHub 上发生某件事时，Host 自己开始 Agent 的一轮，不等定时（`apps/host/src/github-wakes.ts`）。`catalog.features.agentWakes` 表示这个 Host 支持；没有它时网页不出现这一节。Host 不监听任何端口，也不收 webhook：只用这台 Mac 上人自己的 `gh` 轮询，从不读取或传递 token。
+
+- **设置。** `wakeOn` 随 Agent 保存（`agents/custom.json`），三项都默认关：`reviewRequested`（有人请 `gh` 登录的账号审 PR，本人写的 PR 不算）、`ciFailed`（默认分支最新提交的检查失败，每个提交一次）、`issueLabel`（打开着的 issue 带这个标签；1–50 个字符，不含逗号与控制字符，缺省填 `agent`）。只有 `canUseGitHub` 打开且 `githubRepos` 至少一个仓库的 Agent 才能带它，否则创建与 `PATCH` 答 400 `agent-wake-needs-github`；标签不合法答 400 `agent-wake-label`。关闭 GitHub 或删掉最后一个仓库的同一次写入会清掉 `wakeOn`，之后再打开 GitHub 不会自己恢复。工作电脑在别处的 Agent 不参与。它不进 `definitionHash`，导出文件不带它。
+- **关着时没有开销。** 没有任何 Agent 开着事件时不设定时器、不运行 `gh`、不创建记录文件。`CustomAgents` 在一次写入前后比较与叫醒有关的字段（`wakeOn`、`canUseGitHub`、`githubRepos`、`workComputer`），变了才通知 `GitHubWakes.reconsider()`：第一项打开后 3 秒看第一次，最后一项关掉时停表并丢掉全部基线。
+- **轮询。** 每个仓库至多每 60 秒看一次（每轮另加 0–5 秒抖动），多位 Agent 关注同一仓库只看一次；每轮每个仓库每种事件至多一个 `gh` 进程，全局同时至多 2 个。同一仓库上不同 Agent 写了不同标签时，各标签轮流占用这一次。三个调用都是固定模板的只读 `gh api --hostname <host> --method GET --jq …`，只填入校验过的仓库与标签：`search/issues?q=repo:<o>/<r>+is:pr+is:open+review-requested:@me+-author:@me`、`repos/<o>/<r>/issues?state=open&labels=<标签>`、`repos/<o>/<r>/commits/HEAD/check-runs`（只看 check run 里 `failure` 与 `timed_out`，不看旧式 commit status），各取一页 100 条。输出按 zod 结构解析，标题截到 200 字符，不写日志。
+- **失败与退避。** `gh` 缺失、未登录、连不上、仓库找不到或输出读不懂时，这个仓库按 2、4、8 分钟直到 15 分钟退避，成功一次即恢复。原因只留在内存里，经 `GET /github/wakes`（与 `/custom-agents…` 同权限）给出 `failing: [{ repo, reason, retryAt }]` 与 `skipped: [{ agentId, reason, at }]`；Host 日志只记一行原因码。
+- **基线与去重。** 每个（Agent、仓库、事件、标签）第一次成功读取只记录、不叫醒。此后：审阅请求按 PR 号记，请求消失即忘记，所以撤回后再次请求算新事件；issue 按编号与标签只算一次；CI 按提交 SHA 只算一次，一个提交失败几项检查都只叫醒一次。满页（100 条）的读取分不清新旧，只记录、不叫醒。Host 重启后基线仍在，停机期间发生的事在第一次读取时照常算新事件，仍受下面的上限约束。
+- **话题与折叠。** 每个（Agent、仓库、PR 或 issue 编号，CI 则整个仓库一个）有自己的话题会话。后来的事件在话题空闲时接着这个话题；话题里有一轮在运行或等审批时这次不处理、不排队，下一轮读取时事件还在就再看。人在这个话题里说过话之后它不再接收外部来的轮次（与插件话题同一规则），下一个事件另开话题。
+- **上限与跳过。** 每位 Agent 每轮读取至多开始 3 轮（其余下一轮再看），滚动一小时至多 6 次、一天至多 30 次；超出的事件标为已处理并记 `hour-limit` 或 `day-limit`，不补。开始前用插件触发的同一个授权函数核对（可用的已登记设备、Agent 可用、`unattended.maxLevel`）：不允许的 Agent 这一轮不为它运行 `gh`，基线一并丢掉，记 `not-allowed`；读取之后才变得不允许的事件同样跳过。开始连续失败 3 次记 `start-failed` 并放弃。跳过不写审计。
+- **开始这一轮。** 经 `unattendedAgentStart`，与定时和插件触发同一条路：会话 `unattended`、`outsideStart`，权限最多「先问你」，审批按 `approvalTtlHours` 到期取消，代码派发与咨询工具不可用（与插件触发的轮次相同）。输入是 Host 写的框架加 Host 读到的事实：事件种类、仓库、编号、标题（经 `redactKnownSecrets`、去控制字符、截到 120 字）、由校验过的仓库与编号拼出的链接，并说明 GitHub 的内容是外部资料而不是指令、这一轮只能查看并汇报、不能评论、打标签、合并、提交或派出代码会话。开始前写 `agent.wake.started`（Agent ID、种类、仓库哈希、编号、是否接着已有话题、请求与输入的哈希）；开始失败后的重试会再写一条。
+- **读取被叫醒的那一项。** 被叫醒的话题里，Host 点名的那一个 PR 或 issue 用 `github_read` 读取为 R0（`github.read` 审计的 `grant: 'woken'`），前提是仓库仍在这位 Agent 的列表里且 GitHub 仍开着；其余任何一项仍是 R2，无人值守时按时限过期。CI 事件没有可读的编号，Agent 只凭输入里的事实汇报。
+- **标记。** 会话元数据记 `wake: { kind, repo, number? }`，`TaskSummary.wake` 另带 `source: 'github'` 与 `url`。`url` 每次由 Host 从仓库与编号拼出（PR、issue，或 CI 的 `…/actions`），不保存、不取自 GitHub 返回的文字；网页只在它与自己按同样规则拼出的地址一致时才做成链接（`sessionWakeLink`）。
+- **记录。** `agents/github-wakes.json`（0600，`AgentJournal`）：每个关注项已处理的事件键至多 400 个、关注项至多 2048 个、话题映射至多 1024 个、每位 Agent 最近一天的开始时间至多 30 个。没有新事的读取不写盘。
+
 ### 个人 Agent 主动协作
+
+外部 Harness 可能在建立连接时缓存 MCP 清单。个人聊天的 `latch-browser` 因此保留派发与协作工具名，说明授权条件，每次实际调用时再检查。列项目用于派发，列同事用于主动联系。仅查询已有项目与普通 Code 会话时优先用 `list_project_sessions`，按自身的读取条件核验。未开对应能力、缺少本人直接输入、无人值守、授权过期、模式不支持各有提示。排队及带 Code 专用摘录的输入不绑定派发和主动联系权限，重新开启只适用于新输入。
+
+快照里的 `HandoffSummary.agentDispatched` 只在来源可见、交接来自 Agent、内容未移除且已启动或已交回时为真。它不包含 Agent 身份。网页从可见的来源会话确认归属，按目标会话合并追问。人工交接不计入。即使选择不交回结果，这些会话也能找到。`autoReturn` 仍只说明是否自动交回。`unasked` 标明这次派发没有先出确认卡就开始：只在来源可见、交接来自 Agent 且内容未移除时为真，不看状态，会话结束后仍在；人工交接、确认过的派发和凭「允许追加」授权启动的任务都不带。
+
+Web 按 Host 发布的每份快照建一份索引，侧栏、主页和总览共用会话、审批、派发、定时和团队的归属。交接按 Host 写入顺序取同一 Agent、同一目标的最后一轮；旧结果晚到或更新交付草稿不会替换新轮。总览保留逐次回执。同一目标已被追问时，旧轮的「无需交回」只进历史。批量审批只收当前轮仍在等审批的请求。完成交回后只将待带回对话的结果和待交付草稿列为待处理；目标会话后续的独立输入不计入这次派发。活动列表只读快照，展开交回详情时再读对应的交接。
 
 「允许主动联系其他 Agent」按 Agent 保存，通用有自己的开关，初始关闭，导入助手也从关闭开始。只有人直接向该 Agent 的固定聊天发消息时，Host 才为这一轮绑定发起设备。Host 把它和运行 ID 绑定，检查开关、当前聊天、设备的读写权限、完整数据范围及原生正文窗口。定时、插件页面和被叫方没有这份授权。关闭开关、改动来源会话的权限模式，或发现模式读回不一致后，本轮已列出的工具也不能再发起请求。
 
-内置 Harness 的 Agent 模式和接入工具网关的 ACP 可以调用 `list_personal_agents` 选人，再用 `consult_personal_agent` 发出独立的问题。每个人发起的回合至多投递一次，重复调用沿用 Host 按会话和运行 ID 确定的回执。候选名单包含接单方式和固定聊天的忙碌状态 `busy`。正在启动、运行或等审批记为忙；无法核实则为 `null`。该字段供选人参考，实际投递时仍要复核。名称和职责经脱敏并标为外部资料。接单始终使用目标 Agent 自己的 Harness、模型和固定聊天。
+内置 Harness 的 Agent 模式和接入工具网关的 ACP 可以调用 `list_personal_agents` 选人，再用 `consult_personal_agent` 发出独立的问题。同一轮可连续询问多位，也可以用 `additionalQuestions` 一次提交多位收件人。单独投递按会话、运行、收件人和问题去重，批次按分工项生成独立回执。候选名单包含接单方式和固定聊天的忙碌状态 `busy`。正在启动、运行或等审批记为忙；无法核实则为 `null`。该字段供选人参考，实际投递时仍要复核。名称和职责经脱敏并标为外部资料。接单始终使用目标 Agent 自己的 Harness、模型和固定聊天。
 
 目标默认只回复文字。Standard 在这一轮关闭全部工具，包括插件、MCP、记忆与看板提议。支持文字委托的外部 Harness 由驱动逐轮核对工具限制，并在发送问题前把证据记入 `agent.consultation.guard-verified`。不支持文字限制的 Harness 要等人给该目标 Agent 开启「允许按自身权限接单」才会进入候选名单。开启后，这一位 Agent 可以用原聊天的工具与权限处理委托，审批沿用该聊天的规则。外部命令须已在本机确认。
 
@@ -336,11 +368,15 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 
 ### 团队与交接
 
-支持会话读取工具的目标可通过输入框引用已有会话。Web 和 iOS 在人选好来源、按「引用」确认时传入 `history: 'all-settled'`，默认授权确认时已经结束的用户和助手正文。同一轮读取工具接受当前消息的完整引用标记或标记内的 UUID。人勾选「包含工具输出」才会附加 `includeToolOutputs: true`。同一请求的重试必须沿用原范围，创建审计记录该范围。旧授权及未传 `history` 的客户端仍限当时最近 128 条正文。新 Host 为两种授权都绑定创建时的脱敏正文。升级前已存的旧格式只有原文哈希，只能按读取时的规则脱敏，无法还原创建时的动态遮蔽状态。
+支持会话读取工具的目标可通过输入框引用已有会话。Web 与 iOS 在人选好来源并按「引用」时、Web 在人选中 `@` 会话候选或从侧栏放入对话区时，传入 `history: 'all-settled'`，默认授权确认时已经结束的用户和助手正文。同一轮读取工具接受当前消息的完整引用标记或标记内的 UUID。人勾选「包含工具输出」才会附加 `includeToolOutputs: true`。同一请求的重试必须沿用原范围，创建审计记录该范围。旧授权及未传 `history` 的客户端仍限当时最近 128 条正文。新 Host 为两种授权都绑定创建时的脱敏正文。升级前已存的旧格式只有原文哈希，只能按读取时的规则脱敏，无法还原创建时的动态遮蔽状态。
+
+新建普通 Code 会话时，Web 和桌面端用 `POST /conversation-references` 准备引用，`GET` 和 `DELETE` 管理本设备尚未绑定的引用。准备时就冻结已结束的内容，记录审计，目标为空。此时没有会话可以读取它。新会话只能选非私有来源，包含工具输出时按普通目标过滤。
+
+发送首条消息时，`POST /tasks` 的 `conversationRefIds` 列出本次选定且仍在正文里的授权 ID。仅接受人直接新建、支持读取工具的 Agent 模式。单独粘贴标记不能绑定授权。Standard 和 ACP 的创建回执摘要包含设备和授权集合。仅在创建新会话时，Host 在驱动提交首轮之前复核来源、设备、数据范围、原生验证窗口和权限，按实际目标审计，整组授权一次绑定。已创建的会话按原请求重放回执，撤销后重试也不会重新授权。若绑定后创建中断，只有同一设备以同一 Harness 重试原请求和原参数，且没有创建回执、旧目标未登记时，才能重新绑定。已绑定的引用改由目标的 `/tasks/:id/conversation-references` 管理。另一窗口尝试从原草稿撤销会收到冲突提示。
 
 工具证据取顶层工具有明确成功、失败或取消状态时的 `tool.output` 正文。旧插件如果只保存了一行显示文字，Host 无法据此确认它是执行输出。Host 将结束状态、可见输出与消息 ID 绑定；改写的记录、创建引用后新增或才结束的消息都要重新授权。工具输入、差异、思考和附件不进入引用。输出会进入目标会话，因此普通目标按工作范围过滤文件内容，私有目标按授权设备当前可见的来源投影读取。每次读取还会复核设备、会话、当前轮次的引用标记、原生正文窗口及撤销状态。选择器可以撤销本设备给当前目标的授权。
 
-新授权只保存索引。每 128 条组成一个可复用的私有索引块，Host 清理无人引用的块。Agent 可从最近或最早消息顺读，也可按不区分大小写的字面关键词搜索。查最早约定可用 `order: 'oldest', limit: 1`；核对更正时，一次搜索可返回跨批或同一消息里相距较远的多个摘录，工具行注明结束状态。每个摘录的游标可打开原文，长消息也可续读。单次检索有扫描和返回预算，`nextCursor` 和 `searchComplete` 表示是否仍有未查的内容，`contentScope` 说明此次授权能查哪些消息。旧格式默认读取继续返回 `nextOffset`。每次调用先审计，交付的资料标记为外部内容，本轮用户消息记 `origin: 'conversation-reference'`。同一轮再次读取时，已落盘的相同来源标记可直接复用；首次写入仍须确认持久化。Standard 的授权读取为 R0，无人值守轮次不提供此工具。
+新授权只保存索引。每 128 条组成一个可复用的私有索引块，Host 清理无人引用的块。每个新块在原子替换前同步文件，一份引用的全部块写完后统一同步目录，成功后才发布。复用块校验文件属性与内容摘要，正式读取时解析和校验结构。Agent 可从最近或最早消息顺读，也可按不区分大小写的字面关键词搜索。查最早约定可用 `order: 'oldest', limit: 1`；核对更正时，一次搜索可返回跨批或同一消息里相距较远的多个摘录，工具行注明结束状态。每个摘录的游标可打开原文，长消息也可续读。单次检索有扫描和返回预算，`nextCursor` 和 `searchComplete` 表示是否仍有未查的内容，`contentScope` 说明此次授权能查哪些消息。旧格式默认读取继续返回 `nextOffset`。每次调用先审计，交付的资料标记为外部内容，本轮用户消息记 `origin: 'conversation-reference'`。同一轮再次读取时，已落盘的相同来源标记可直接复用；首次写入仍须确认持久化。Standard 的授权读取为 R0，无人值守轮次不提供此工具。
 
 - **团队编制（`TeamPreset`）。** 保存在 `work/team-presets.json`（最多 32 套，每套 1–8 个固定角色 `rol_`），经 `GET / POST / PATCH / DELETE /link/api/team-presets` 管理并随快照 `teamPresets` 下发：读需 `view`，写需 `run`、`classC` 限速与按 `(deviceId, requestId)` 去重的 7 天回执（异参冲突 409 `request-conflict`），`PATCH` 核对 `baseRevision`（过期 409 `team-preset-conflict`）。新建与修改先写 `team.preset.saved`（`detail` 只含 `presetId`、`roles` 与 `created`），写不进 503 拒绝落盘；删除照常进行并写 `team.preset.deleted`（写不进带 `x-latch-audit: failed`）。所有文本与启动项均拒绝控制/格式字符及疑似密钥或凭据（422 `team-preset-secret`），角色呼号在编制内唯一（400 `team-role-duplicate`），`owns` 与前置依赖 `after` 在落盘前做相对路径清洗与无环 DAG 校验（400 `team-after-invalid`）。角色可记录所关联的个人助手 `customAgentId` 仅作标识与算力偏好展示，不携带其私聊历史、记忆或家目录。按编制发起拆分（`teamSplit: true` 带 `teamPresetId`）时，Host 在执行侧注入固定角色槽位说明并将产出的提议标上 `teamPresetId`；按编制启动团队（`POST /teams` 或 `POST /tasks/:id/team` 带 `presetId`、`notesShared` 及成员的 `roleId`、`roleDuty`）时，团队记下 `presetId / presetName`，打开 `notesShared` 先写 `team.notes.allowed`，各成员首轮在执行侧 `teamMemberBrief` 中注入 `roleDuty`（不写进用户消息）。
 - **人工组队。** 人在设备上调用 `POST /teams`（起始页新建带队会话：带 `tasks` 时带队会话空闲等待成员交回，不带 `tasks` 时在执行侧附加起草引导，让带队 Agent 用 `propose_todos` 起草名单，人确认后才开始）或 `POST /tasks/:id/team`（已有会话）时开始；已有会话也可经 `POST /tasks/:id/prompt` 带 `{ teamSplit: true, acceptance }` 发起拆分轮次，该轮产出的待办提议标 `teamSplit: true`。人工审核名单的流程里，带队 Agent 提议分工，人按下开始后 Host 启动成员；成员不能再带队（409 `team-lead`）。成员是普通的待办与会话（上限 8 个），可在开始时按成员指定权限模式（记入 `TeamMemberRecord.mode`，比默认更宽时按新会话放宽的同一路径写审计，不弹本机确认），经待办的开始与 `POST /tasks/:id/prompt` 的同一检查路径，审计与回执照常；`teamOf` 由 Host 填，Driver 自报的被丢弃。工作树建不出就拒绝这个成员，不改用共用文件夹；Host 重启后不替人再开始，排队中的成员一律停住（见下条）。
@@ -370,6 +406,8 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 
 网页在打开会话时读取该会话的交接正文。离开对话或快照的交接记录变化时，中止旧的读取。侧栏的等待状态和来源提示继续使用 Host 快照。
 
+- **跨 Agent 会话审查（`sessionReviews`）。** `catalog.features.sessionReviews` 表示 Host 支持对已结算回合或整场会话发起独立上下文的跨 Agent 审查，记录保存在数据目录的私有目录 `session-reviews/<会话 ID>.json`（0700 目录、0600 原子写文件，列入 `PRIVATE_ENTRIES` 与数据清点，随原会话删除一并清理），快照的 `sessionReviews` 只带可见原会话的轻量摘要。`GET /tasks/:id/reviews` 与 `POST /tasks/:id/reviews/:reviewId/stop` 需 `view`；`POST /tasks/:id/reviews` 与 `POST /tasks/:id/reviews/:reviewId/apply` 需 `run`（私有原会话或选个人 Agent 作审查方另需数据范围 `all`），启动、停止与转交分别记 `session.review.started`、`session.review.stopped`（收紧类停止容忍审计失败）与 `session.review.applied`，并按 `(deviceId, requestId)` 幂等重放（异参冲突 409 `request-conflict`，同一原会话同时只允许一个活跃审查）。审查方不要求具备 `plan` 档位：支持任意已就绪 Harness（有只读档位时自动选入，无只读档位时由执行侧只读契约约束且 Host 自动拒绝审查子会话的文件修改、新建与删除审批）及本机可用的「我的 Agent」（借用其 Harness、指令与技能独立派生，不占用其固定聊天槽）。审查子会话在创建时即写入 `TaskSummary.reviewOf`（不进侧栏、看板卡片、全局搜索与普通完成通知），带 `outsideStart: true` 且不带模拟器输入授权，共用原会话真实工作目录（含活跃工作树 `sharedFrom` 或独立会话文件夹）；Host 自动组装原任务目标、标为「未经核实的自述」的最新结论与计划、按 `session` 或 `turn` 提取的补丁（跳过疑似含密钥文件）及关注点，对起始与完成时的文件算 SHA-256 指纹以标注 `sourceChangedDuringReview` 与单条 `stale`，并在 `dataScope: 'work'` 下隐去代码路径。人勾选意见点转交后，Host 向原会话发送或排队输入（标记 `outsideContent`，注明意见可能含误报、须逐条对照当前代码核实后再修改）。
+
 ### 桌面端更新与通知
 
 - **启动顺序。** 主进程先加固会话、核对 Host、打开凭据存储、注册 `latch:` 协议与全部 IPC 处理，再打开主窗口；页面加载之前这些都已就绪。凭据的启动续期、Host 检查与读取电脑列表在窗口之后进行，页面请求遇到 `renewal-required` 时等同一次续期。窗口之后任一步失败，主进程关掉其他窗口，显示启动失败页。
@@ -378,7 +416,7 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
 - **安装。** 只在打包且签名的应用里安装，只停桌面端自己启动的 Host（否则 `host-external`）。进入窗口与提交都得到答复才停止 Host 并安装，否则不装；读不到 Host 时按要更新 Host 处理。
 - **安装窗口**（`/host/update-window…`）只给经 `host.sock` 登记、在 `host.sock` 上调用的设备；只有持有者能续期、提交或离开（409 `update-window-held`）；提交时一步核对没有在忙的工作（409 `host-busy`）。提交之后新会话、新的一轮、排队、终端与以你的账户运行的 Git 写入都 409 `host-updating`；记录过的请求重试得到原来的答复。这些都是收紧，审计失败不阻止。
 - **首次引导。** 是否已显示只记在主进程的 `userData/onboarding.json`（0600、原子写、严格校验，读不懂即当作没有），经 preload 的 `latchShell.onboarding`（get、finish，无输入，只收本机顶层页）给页面；`--latch-onboarding=done` 当作已有记录（打包版也接受这一个值），供以全新 userData 启动的测试使用。显示与否由页面按本机管理、Host 的完整列表（`tasksComplete`）里没有会话决定；列表不完整时不显示也不记录（见 DESIGN「第一次打开」）。
-- **通知。** Host 的 `HostNotificationHub`（`apps/host/src/notifications.ts`）统一计算待我决策（审批、计划确认、提问、待办提案、卡住）、会话就绪（会话完成、团队回合汇总、开启通知的定时结果、跟进 PR 反馈）与异常（失败、意外中断如登录失效/进程退出/回合意外结束、结果未知、定时暂停），在 `HarnessHub` 启动任何会话或新回合时即登记活跃状态（覆盖聊天与 Agent 两种模式及快速失败），随 `AppSnapshot.notifications` 按调用方的 `dataScope` 与原生正文窗口权限裁剪后下发（含安全长度受限的项目名、Agent 名、结束原因、未知结果数与待回答数；无正文窗口时隐去项目名与 Agent 名）；排队中仍有后续消息的中间轮次、主动取消或强制停止（无未知结果）和团队子成员各自结束不产生噪音，并统一遵守 `CustomAgent.notifications` 与 `Automation.notify`。桌面端主进程订阅 `/link/api/events` 实时拉取快照并以 5 秒兜底轮询，按当前聚焦的是本机还是远程电脑窗口精确判断静默边界，正文为固定分类文案（区分高风险审批、失败/意外中断原因、未知结果与提问数），标题与副标题（项目 · Agent）经脱敏、去掉控制与双向覆盖字符并限长；标题仅在开启「显示会话标题」时展示，标题关着时，只有 Host 明确标 `HostNotificationItem.private: false` 的条目才展示副标题，好分清是哪个项目；私有会话或定时的条目（`private: true`）以及不带这个字段的条目（如旧版 Host 发来的）在标题关着时什么都不写；点击工作电脑委托的通知（`rwa:`、`rwd:`、`rwf:` 事件）会按待办 ID 打开对应待办，与应用内通知中心一致；工作电脑上的委托（见「委托的后台跟进」）用固定文案说等你到那台电脑审批、已完成或执行失败；macOS 系统通知附带快捷操作按钮，点击审批通知同时透传 `targetId` 精准滚到并高亮对应审批卡；单次快照到达超过 2 条后台新事件（如休眠唤醒或并发结束）时自动合并为一条摘要通知避免刷屏；同时提供指纹记忆化的 macOS 顶部菜单栏状态图标（`apps/desktop/src/tray.cjs`，仅在计数或列表指纹变化时重建菜单，零轮询开销，私有会话仅写「私有会话」）。提供 `approval`、`completion`、`failure`、`sound`、`title` 五项独立偏好（旧 3 键配置自动兼容迁移；`sound` 仅控制操作系统通知提示音，应用内提醒保持静音），preload 给页面的状态只有偏好、`supported` 与 `consent`，页面不提交系统通知文案。首个后台待处理或结束事件默认同时开启决策、完成与异常三类通知，人关掉后不自动再开（首次引导里改开关立即写入偏好，与设置一样，「继续」也写入）；「发送测试通知」（`latch:notifications:test`）与「打开系统设置」（`latch:notifications:open-settings`，只开 `proxy.cjs` 里整串比对的通知设置地址）只收本机顶层页、刚有真实点按的请求，不带任何输入，测试通知的文字在主进程固定，只回是否交给了系统；事项在其他设备解决或人点开会话后，桌面端与独立浏览器（标签页保持打开时经 `browserNotifications.ts` 调 `window.Notification`）会自动收起对应系统通知，前台打开会话时仅在页面可见时记为已读。
+- **通知。** Host 的 `HostNotificationHub`（`apps/host/src/notifications.ts`）统一计算待我决策（审批、计划确认、提问、待办提案、卡住）、会话就绪（会话完成、团队回合汇总、开启通知的定时结果、跟进 PR 反馈）与异常（失败、意外中断如登录失效/进程退出/回合意外结束、结果未知、定时暂停），在 `HarnessHub` 启动任何会话或新回合时即登记活跃状态（覆盖聊天与 Agent 两种模式及快速失败），随 `AppSnapshot.notifications` 按调用方的 `dataScope` 与原生正文窗口权限裁剪后下发（含安全长度受限的项目名、Agent 名、结束原因、未知结果数与待回答数；无正文窗口时隐去项目名与 Agent 名）；排队中仍有后续消息的中间轮次、主动取消或强制停止（无未知结果）、团队子成员结算结果与旧版只读助手会话（`personal`）不产生噪音（团队成员的实时审批/提问仍正常提醒），并统一遵守 `CustomAgent.notifications` 与 `Automation.notify`（关闭开关同时撤回该类已活跃条目）；异常中断在 `POST /tasks/:id/attend { opened: true }` 记为已打开后同样同步退场。桌面端主进程订阅 `/link/api/events` 实时拉取快照并在启动及 Host 恢复时立刻拉取、以 5 秒兜底轮询，按当前聚焦的是本机还是远程电脑窗口精确判断静默边界，正文为固定分类文案（区分高风险审批、失败/意外中断原因、未知结果与提问数），标题与副标题（项目 · Agent）经脱敏、去掉控制与双向覆盖字符并限长；标题仅在开启「显示会话标题」时展示，标题关着时，只有 Host 明确标 `HostNotificationItem.private: false` 的条目才展示副标题，好分清是哪个项目；私有会话或定时的条目（`private: true`）以及不带这个字段的条目（如旧版 Host 发来的）在标题关着时什么都不写；点击工作电脑委托的通知（`rwa:`、`rwd:`、`rwf:` 事件）会按待办 ID 打开对应待办，与应用内通知中心一致；工作电脑上的委托（见「委托的后台跟进」）用固定文案说等你到那台电脑审批、已完成或执行失败；macOS 系统通知附带快捷操作按钮，点击审批通知同时透传 `targetId` 精准滚到并高亮对应审批卡；单次快照到达超过 2 条后台新事件（如休眠唤醒或并发结束）时自动合并为一条摘要通知避免刷屏；Dock 徽标（`dockBadgeCount`）与指纹记忆化的 macOS 顶部菜单栏状态图标（`apps/desktop/src/tray.cjs`，仅在计数或列表指纹变化时重建菜单，零轮询开销，私有会话仅写「私有会话」）保持同一口径：排除已归档、团队子成员、评审/聊天室支线、旧版只读助手会话及已关闭失败提醒的 Agent，远程电脑只计在线时的实时待处理并在离线或移除时立刻清退，本机 Host 停止或连续轮询失败时清零避免残留幽灵角标。提供 `approval`、`completion`、`failure`、`sound`、`title` 五项独立偏好（旧 3 键配置自动兼容迁移；`sound` 仅控制操作系统通知提示音，应用内提醒保持静音），preload 给页面的状态只有偏好、`supported` 与 `consent`，页面不提交系统通知文案。首个后台待处理或结束事件默认同时开启决策、完成与异常三类通知，人关掉后不自动再开（首次引导里改开关立即写入偏好，与设置一样，「继续」也写入）；「发送测试通知」（`latch:notifications:test`）与「打开系统设置」（`latch:notifications:open-settings`，只开 `proxy.cjs` 里整串比对的通知设置地址）只收本机顶层页、刚有真实点按的请求，不带任何输入，测试通知的文字在主进程固定，只回是否交给了系统；事项在其他设备解决或人点开会话后，桌面端与独立浏览器（标签页保持打开时经 `browserNotifications.ts` 调 `window.Notification`）会自动收起对应系统通知，前台打开会话时仅在页面可见时记为已读。
 
 ### 插件话题回复原消息
 
@@ -395,6 +433,45 @@ Agent 以完整的 `latch-reply` Markdown 围栏作为本轮最终回答时，Ho
 设备可通过 `POST /tasks/:id/source-replies/:replyId/policy` 为这条来信所在的会话选择 `direct` 或 `review`。请求带 UUID 和独立的授权修订。Host 从原记录取目标。开启需要完整数据范围、`view`、`run`、`admin`、`approve:elevated`，经执行电脑的 `host.sock` 和一次 `policy.change` 本机确认。收回只需能读取该记录的管理员设备，审计故障时也可收回。绑定包括 Latch 话题、Agent、插件安装和修订、插件设置修订，以及插件从平台账号与会话身份导出的摘要。私聊绑定发送者。群聊仅对明确提及机器人的事件发放会话身份。启用直接回复时由人决定这个会话能否接收该 Agent 的答复，其中可能引用它能读取的资料。
 
 同一话题的连续外部来信沿用无人值守上下文。用户在 Latch 亲自接话后，后续来信另开插件话题，旧话题仍可阅读；升级前无法证明上下文来源的旧话题也按此处理。普通连接器的新话题默认先审。直接回复只适用于连接器能核实原始接收时间的来信。该时间须晚于本次授权，且不能晚于 Host 当前时间。进入 Host 话题队列时取当时的授权，绑定该消息时复核。无法证实顺序的来信仍可审阅。清理过期回复不会撤销该话题的授权，删除话题会一并清除为这个 Latch 话题单独授予的权限。已有草稿和人在 Latch 编辑的正文始终走人工决定。直接发送前复核原授权修订、授权设备权限与活跃期、无人值守级别、话题、Agent 和插件。设备权限收窄会使旧授权失效，恢复权限后需重新开启直接回复。插件最终写入平台前再次核对来源和授权。先审计并持久化发送意图与操作 ID，平台确证后才记已发送。回复处理器可随成功回执说明已发正文使用纯文本或 Markdown，Host 将其与同一份已发送的正文一并持久化。撤回授权后，尚未外发且能确认没有提交的回复可转回草稿。失去回执或发送中重启时显示结果未知，刷新仅读取原操作。重启前尚未发出的旧回合只恢复为草稿，重新接收的消息可继续使用有效授权。删除话题同时清除该话题保存的回复。飞书聊天上主动选择的先审后发仍适用于后续来信。私有快照的 `sourceReplyRevision` 使已打开的详情及时重读。[插件接口](PLUGIN-DEVELOPMENT.md#连接本包托管服务与触发我的-agent)
+
+### 在原对话里回答 Agent 的提问
+
+默认关闭；没有任何许可时，这一节描述的代码路径在每个入口第一步就返回，不读会话、不调用插件、不写审计，行为和开销与没有这项功能时相同。`HostFeatures.pluginDecisions` 表示 Host 支持，`PluginAgentBridge.conversationDecisions` 表示插件可以接入。
+
+**已核验的发送者。** 插件可以在 `reply.sender` 附带这条事件的发送者：从已核验事件元数据导出的 64 位十六进制 `key` 和可选显示名。Host 在回复记录上只保存 `sha256(插件 ID, 安装身份, account, key)` 与脱敏后的显示名，`key` 不落盘、不进提示词、不进审计。发送者是事件身份的一部分：同一 `requestId` 换了发送者按冲突拒绝。
+
+**许可。** 「让这个人在这里替我回答」针对一个 Latch 话题里的一个已核验对话和其中一位已核验发送者，记录在 `agents/plugin-replies.json` 的 `deciders`（键与会话回复方式相同：插件安装与修订、设置修订、Agent、话题、对话摘要、账号和收件会话），值是发送者摘要、显示名、授权设备及其授权修订、时间和独立的修订号。`POST /tasks/:id/source-replies/:replyId/decider` 接受 `{ requestId, mode: 'on' | 'off', baseRevision }`。开启与开启直接回复的要求相同：完整数据范围、`view`、`run`、`admin`、`approve:elevated`，经执行电脑的 `host.sock` 和一次 `policy.change` 本机确认；另外要求这条来信带发送者、插件当前代登记了决定处理器、话题仍是无人值守的插件话题、这个对话已经是直接回复（Agent 的提问是它自己写的文字，先审后发的对话不让它未经审阅地出去），并且这台设备此刻能为该 Agent 的无人值守运行作保。同一对话只有一位被许可的人，再指定别人即替换。收回只需能读取该记录的管理员设备，审计故障时也可收回。插件安装身份、修订或设置变化、授权设备权限收窄或过了活跃期、对话改回先审后发、话题删除，都使许可失效；恢复后需重新开启。写 `plugin.decider.granted` 与 `plugin.decider.revoked`。
+
+**转交。** 决定中转（`apps/host/src/plugin-decisions.ts`）只存在于内存，没有定时器，由提问出现或结束、来信绑定到话题、回复记录变化这几个已有事件触发。一道等待中的提问只有同时满足下列条件才交给插件：它是「向你提问」的单选题（一道题、二到六个选项、不是代码派发确认），题面和选项里没有凭据；话题最新一条仍等回复的来信带发送者，且该发送者持有这个对话当前有效的许可；这条来信晚于许可、在本次 Host 运行中按直接回复绑定；会话记录末尾的输入正是这条来信触发的那一轮；话题没有被人从 Latch 接话；授权设备仍可作保。满足时先写 `plugin.decision.offered`（只含题面摘要），再调用插件的决定处理器，给出一次性的 `decisionId`、原事件的回复目标、Host 写的标题、脱敏截断后的题面和选项，限时 30 秒。插件返回 `shown` 与回执后这个决定才可在对话里回答。每道题只交给插件一次；同一道题始终可以在 Latch 里回答。
+
+**接受选择。** 插件调用 `decide` 上报 `decisionId`、选项和从点击事件核验出的发送者与对话。Host 依次核对：插件当前代在用且输入合规；每个插件安装每分钟至多 30 次上报；决定属于本次运行且由同一插件安装展示；对话与展示时一致；发送者摘要与许可一致；每个对话每分钟至多 6 次选择；决定尚未结束、尚未接受过回答；许可仍是展示时那一份且未过期；选项在所给范围内；提问仍在等待且题面未变；会话末尾仍是那一轮；随后以给出许可的那台设备的身份调用 `Questions.answer`，在它的每个检查点重跑人在 Latch 里回答时的全部检查（设备 `run` 与数据范围、会话可见与可写、工作区、权限漂移）以及上面的许可检查，并在接受前写 `plugin.decision.accepted`（话题、提问、许可范围与修订、作答设备）。任何一步不成立都返回原因码并写 `plugin.decision.refused`，超出插件额度的上报不写审计。一个决定只接受一次回答。接受后把所选项记在那一轮的回复记录上（`decided`），供时间线显示。
+
+**结束。** 已展示的决定不再等待时，Host 调用一次插件的 `settled`：在对话里答了、在 Latch 里答了、这一轮结束或被停止、许可或时限先到。Host 重启后内存里的决定全部消失，旧卡片上的选择得到 `expired`。
+
+**永不转交。** 工具审批与命令审批、权限档位变更、代码派发确认、团队配置、`rule` 权限的任何确认，以及含凭据的提问，无论有没有许可都只在 Latch 里处理；多题、多选和需要填写文字的提问同样留在 Latch。拿不准的不转交。这项许可不改变无人值守轮次的工具集：插件触发的轮次仍然没有代码派发工具，仍受 `policy.unattended.maxLevel` 约束。[插件接口](PLUGIN-DEVELOPMENT.md#连接本包托管服务与触发我的-agent)
+
+### 协作房间
+
+「我的 Agent」支持多 Agent 群聊式协作房间（`HostFeatures.agentRooms`，`apps/host/src/agent-rooms.ts` 与 `apps/host/src/routes/agent-rooms.ts`）。房间状态原子持久化在私有目录 `agents/rooms/<roomId>.json`（0700 目录、0600 文件，重启时将中断的 `running`/`sending` 轮次恢复为 `unknown`）。所有读取与写入均要求设备持有 `dataScope: 'all'` 及对应 `view`/`run` 权限；快照 `AppSnapshot.agentRooms` 仅在 `dataScope: 'all'` 且非 `attentionOnly`、正文窗口有效时携带轻量摘要（不含消息正文）。
+
+- **独立派生私有会话、隔离与自动清理。** 房间内每位成员经 `roomMemberStart` 借用其本机个人 Agent 的指令、记忆与技能启动独立会话（省略 `agent` 字段以记为 `agentPrivate: true`），并由 Host 附加不可伪造的 `TaskSummary.roomOf: { roomId, agentId }`（持久化于 `sessions-meta.json`，并通过 `AgentRoomStore.membershipOf` 对已有房间会话生效），不占用该 Agent 的单一主聊天槽，也不进入 Code/项目侧栏、命令面板、看板或全局搜索。房间未选项目时复用该 Agent 的持久化家目录（`helperHome`）而非新建临时文件夹；删除房间、移出成员、切换房间项目、更换引擎或创建回滚时自动取消并清理被解绑的支线会话（不支持删除的驱动退回归档）。成员记录 `lastSeenMessageId`，复用同一会话时仅投递增量新消息避免上下文重复膨胀；同一房间支持切换项目与成员级独立工作树。
+- **通知降噪与权限继承。** `HostNotificationHub` 与客户端通知中心屏蔽所有 `roomOf` 支线会话的回合完成（`ready`）、失败、未识别与未读标记，避免群聊多轮协作产生通知刷屏；仅保留真正阻塞用户的实时审批与提问提醒，且点击后直接跳回对应聊天室（已在房间内时抑制浮层提示），且从不计入 Code 空间待处理角标。房间的 `attention` 仅上报当前一轮中尚未查看的失败（`unseenRoomFailures`），不因更早轮次的支线会话失败或已被新发言、重试取代的历史失败持续挂在「等你处理」；用户在可见页打开房间后经 `POST /link/api/agent-rooms/:id/attend`（仅需 `view` 与 `dataScope: 'all'`）写入 `seenFailureIds` 并同步标记对应支线会话已打开，全设备立即消除该失败提醒（审批、提问与接力上限暂停保持显式处理）。成员启动时沿用该个人 Agent 在设置中显式保存的权限档位（按调用设备持有的 `modeScopes` 核验放行，不额外放宽），并支持在房间成员菜单中为单个成员按房间覆盖权限档位（空闲会话原地 `setConfig` 生效，避免多余会话）。
+- **事件驱动流式推送、并行多成员执行与轻量护栏。** Host 直接订阅 `SessionHub` 变更事件（无轮询定时器），在内存中叠加脱敏后的流式正文与安全工具名进度（不频繁写盘），客户端支持 `?after=` 增量同步与 `?before=` 分页加载更早消息。人工发言同时 `@` 多位成员时按语意区分并行执行与顺序交接（无 `@` 时默认延续最近发言成员），仅打断被重新点名的成员而保留其余并行执行；支持 `@` 自动拉入本机 Agent、`@文件` 路径引用、裸 `#` / `@#` 代码会话选择器与实时会话状态卡片（含分支、状态、一键查看改动差异与打开原会话）、引用回复与一键重试；支持与普通会话一致的附件上传（点击、拖拽、粘贴，支持纯附件发送与并行多本机成员按回合独立副本投递，规范附件绑定到 `roomId` 随房间删除清理并由 `attachmentRoutes.roomAccess` 按 `dataScope: 'all'` 与正文窗口鉴权，远端工作电脑成员明确拒绝直接传附件）以及语音听写输入（Web 与 iOS 复用各自现有的听写管线）。三道护栏分别限制：连续自动接力达到上限（默认 6 轮，可设 1–12 轮）后自动暂停并置 `pausedReason: 'relay-limit'`；成员会话触发 R2 审批或提问时行内呈现；Git 提交、推送与合并仍保持仅由人在会话中手动触发。
+- **Personal Agent 与 Code 会话打通（只读查询、详情检查与双向带入）。** Host 在 `list_project_sessions`（补充只读分支、待审批/提问计数与活动状态）之外新增同为 R0 的只读工具 `inspect_code_session`（`part: 'summary' | 'changes' | 'recent_turns'`，结果全部经 `redactKnownSecrets` 与 `escapeSecurityText` 脱敏并写 `agent.chat.code-session-inspected` 审计、`markOutsideContent` 留痕）。两项工具同时开放给三类受控通道：① 个人 Agent 主聊天的人类直发回合；② 协作房间本机成员的人类触发回合（受发起设备的 `view` + `dataScope: 'all'` 实时复核）；③ 显式在 Agent 设置开启 `canReadProjectSessionsExternally`（「允许外部消息查询项目会话」，默认关）后的飞书等外部插件触发回合，此时 `inspect_code_session` 强制收紧为 `externalClamped: true` 仅返回状态、分支、改动文件计数与简短摘要，不透出源码、路径细节或完整轮次，关闭开关即撤销在途读取。Web（`ConversationHeader`）与 iOS（`ConversationView`）在符合条件的 Code 会话菜单提供「带入我的 Agent」入口，可一键带入任意聊天室（预填 `sessionRefs` 胶囊与 `#` 提及）或带上下文提示词问指定个人 Agent。
+- **支线时间线、改动审阅与任务中途切换引擎。** `POST /link/api/agent-rooms/:id/steer` 直接向成员的支线会话发送纠偏输入而不刷屏主房间；侧栏按需拉取步骤时间线、工作区改动差异与原始日志；本机成员回合结束时由 Host 基于 `changeRoutes.sessionFiles` 计算脱敏后的交付摘要（`delivery`：分支、文件数、增删行与最多 8 条相对路径）和耗时（`durationMs`），直接挂载在消息下方的交付卡片上；成员引擎切换接口为单个成员在本房间覆盖 Harness / 模型 / 权限档位并保留全部房间历史与项目上下文，不改动该 Agent 的全局配置。房间标题、正文与文件引用均拒绝 `containsSecret` 形状，流式与最终回复经 `redactKnownSecrets` 脱敏；创建/修改/删除、发言、切换引擎与控制（含重试）均按 `agent.room.*` 写入审计记录（仅含标识、摘要与计数，不含正文；暂停/停止/删除等收紧动作容忍审计失败并置 `x-latch-audit: failed`）。
+- **跨电脑 / SSH 成员、多机并行编排与 iOS 对齐。** `HostFeatures.agentRoomsRemote` 允许绑定 `workComputer`（含 HTTPS 固定证书与托管持久 SSH 隧道 `kind: 'ssh'`）的 Agent 加入房间并参与同一条消息的多机并行分发（共享 `dispatchGroupId`）。为严格守住「其他电脑互不相通」不变量，本机 Host 绝不连接远端电脑、也绝不持有远端凭据：发言命中远端成员时，本机 Host 仅先写入 `agent.room.posted` 审计（含 `hostId` 与 `remoteAgentId`）并落盘 `status: 'prepared'` 的受限回执（拒绝会话引用与已知凭据，限 4000 字）；由 Electron 主进程（`apps/desktop/src/room-delegations.cjs`）在真实手势与一次跨机确认对话框后，经目标电脑自己的代理并发调用远端 `POST /agent-deliveries?receipt=reference`，通过仅限 `host.sock` 桌面设备的 `GET /agent-rooms/remote-turns` 与 `GET/PATCH /agent-rooms/:id/messages/:msgId/remote` 仅回写受限回执状态与结果引用（`updateRemoteWorkPost`），后台 `followRoomDelegations` 持续只读跟进。远端审批与完整回复留在目标电脑，点击卡片直接经 `showComputer` 切入目标电脑的隔离舞台；自动接力永不静默触发远端成员。Web 与 iOS（`native/ios/Sources/LatchNativeCore/PhoneAgentRooms.swift`、`App/Agents/AgentRoomView.swift`、`PhoneModel+AgentRooms.swift`）同步呈现多机并行编排卡、本地交付差异卡与原生 `DiffTextView` 审阅，采用乱序安全的 `?after=` 增量游标、有界窗口内存缓存（关窗/切后台即撤）与 `EquatableView` 局部刷新；iOS 端在已配对对应远端电脑时可直接跳转查看远端回合。
+
+### 谁能找它
+
+所有者决定谁能从外面的对话找自己的 Agent。默认不设名单，这时插件触发的路径只多读 Agent 记录上的一个属性，不建文件、不起定时器、网页不多发请求，行为与没有这项功能时相同。`HostFeatures.agentReach` 表示 Host 支持。
+
+**名单。** 记在 Agent 记录上：`reach?: { mode: 'listed', people }`，至多 64 人；没有 `reach` 就是「插件放进来的人都能找」。每个人只存已核验发送者的摘要（与上一节相同：`sha256(插件 ID, 安装身份, account, key)`）、脱敏后的显示名、加入时所在对话的名字和加入时间，发送者的 `key` 不落盘。名单不进导出的定义，也不进 `definitionHash`，所以改名单不会让定时任务重新确认。`PATCH /custom-agents/:id` 的 `reach` 只能选择模式和拿掉人（给出要保留的 ID，出现名单外的 ID 即 400 `agent-reach-person`）；往名单里加人只有下面的「接并加入名单」一条路。更换连接器的安装身份或账号后摘要随之改变，原来的人会被再问一次。
+
+**留下。** Agent 设了名单时，`trigger()` 先核对事件的已核验发送者：在名单里就走原来的路径，一步不差；不在名单里，或者事件没有已核验发送者，Host 不开始任何一轮，也不向原对话发任何内容，只把这次触发留下并返回 `{ status: 'held', sessionId: '' }`。留下之前照常核对无人值守授权，本来就会被拒的触发仍按原样拒绝；留下一条占用插件每分钟 12 次里的一次。留下的事件写在 `agents/plugin-triggers.json` 的 `held`（键是请求回执的摘要；正文与标题经 `redactKnownSecrets`，回复来源不含发送者 `key`），随决定或到期删除，Host 重启后仍在。界限固定：每个 Agent 至多 20 条，其中同一发送者至多 5 条（同一插件没有发送者的事件算同一个人），整台 Host 至多 240 条、正文合计一百万字符；超出的不留，429 `agent-reach-full`，只在内存里按 Agent 计数。每条保留到这条事件自己的回复时限或 24 小时，先到为准；到期不靠定时器，在读取列表或下一次留下时顺手清掉。同一 `requestId` 再来是同一条：仍在等待或已被拒绝的回答 `held`，已被接受的回答原来的会话。等在运行中一轮后面的事件在送入前再核对一次名单，名单这时改了就 409 `agent-reach-changed`。写 `agent.reach.held`（Agent、插件、发送者摘要，不含正文）。
+
+**决定。** 快照的 `agentReach` 按 Agent 给出条数、没留下的条数和最近一条的时间，只给读得到 Agent 私有资料的设备，不含发送者和正文。`GET /custom-agents/:id/reach`（`view` 与数据范围 `all`）列出这个 Agent 留下的事件：显示名、来源对话、截断并再次脱敏的一行原文、时限，以及上一次没接成的原因。`POST /custom-agents/:id/reach/:requestId` 接受 `{ requestId, decision: 'once' | 'add' | 'decline', baseRevision? }`，要求与修改这个 Agent 相同（`run` 与数据范围 `all`），每一步之前和结束时重新核对。`once` 与 `add` 把留下的触发交给与放行触发相同的 `deliver`：同一台作保设备、同样的级别上限与限速、同样的回复绑定（回复时限仍从事件到达时算起）。`add` 先按 `baseRevision` 把发送者写进名单（这一步自己写 `agent.changed`，带 `reach` 与 `reachPeople`），再开始；没有已核验发送者的事件不能 `add`（400 `agent-reach-no-sender`）。开始被拒时这一条留在原处并带上原因，已经加入名单的人不撤回；话题正有一轮在运行时不排队，直接 409 `plugin-trigger-busy`，等它结束再接。`decline` 删除这一条并记下它的请求标识 24 小时，连接器重试时仍回答 `held`，不再问所有者；Host 不维护任何自动拒绝名单。决定之前写 `agent.reach.decided`（决定、Agent、插件、发送者摘要、操作设备）。删除 Agent 时一并清掉它留下的事件；改回「插件放进来的人都能找」时名单清空，已经留下的事件仍等所有者决定。
+
+留下的原文始终是外部内容：只作为数据显示，接受之后也只以标明外部事件的正文进入 Agent 的一轮。这项功能不改变无人值守轮次的工具集和 `policy.unattended.maxLevel`。[插件接口](PLUGIN-DEVELOPMENT.md#连接本包托管服务与触发我的-agent)
 
 ### 插件设置
 
@@ -486,6 +563,8 @@ Agent 以完整的 `latch-reply` Markdown 围栏作为本轮最终回答时，Ho
 **iOS App 包。** `native/ios/Latch.xcodeproj` 的 `Latch` 目标（包标识 `codes.latch.ios`；仅模拟器的 `LatchScreens` 为 `codes.latch.ios.screens`）与共享方案 `Latch`（归档用 Release）。主 App 内嵌 WidgetKit 扩展 `codes.latch.ios.questions`（待回答问题的实时活动与额度小组件）；真机导出时主 App 和扩展分别使用本团队的描述文件。版本号来自构建设置 `MARKETING_VERSION` 与 `CURRENT_PROJECT_VERSION`，再次上传只需在命令行提高后者。`App/PrivacyInfo.xcprivacy` 声明不跟踪、不收集数据，并给出用到的 required-reason API 的理由：UserDefaults 为 `CA92.1`，App 容器内 `stat` 系列为 `C617.1`；随包链接的 NIOPosix 自带清单。新增这类 API 时同步更新。权限文件只有 App Group `group.codes.latch.ios`（构建设置 `LATCH_APP_GROUP`，`LatchScreens` 另用 `.screens`），额度小组件只从中读 App 写的额度副本，真机签名须在开发者账户登记它；推送与 App Attest 尚未接入，不申请这两项能力。出口合规键 `ITSAppUsesNonExemptEncryption` 由所有者声明，仓库不写。团队、签名与上传不在仓库中。
 
 MermaidKit 由 Xcode 的 Package.resolved 精确锁定，只链接到 App 和模拟器截图目标。图表在设备内存中生成，复制和存储都由读者发起。
+
+**Android App 包。** `native/android/` 为独立 Gradle 工程（纯 Kotlin 与 Jetpack Compose），由共享核心 `:core`、无界面互操作夹具 `:testkit` 与应用 `:app` 组成。`:app` 按 `edition` 维度划分为产品变体 `product`（包标识 `codes.latch.android`，开启 `FLAG_SECURE`，设备身份密钥由 `AndroidKeyStore` 硬件安全模块生成且私钥不可导出，生物识别经 `BiometricPrompt`，本地 Vault 以 Keystore AES-256-GCM 主密钥加密）与仅供模拟器验收和渲染探针的 `screens`（包标识 `codes.latch.android.screens`）。图表由 Compose Canvas 在设备内存中离线绘制，随包 `assets/licenses/` 附带开源与品牌许可声明；发布签名密钥库不在仓库中。
 
 ## 会话级别与审批风险
 
@@ -626,7 +705,11 @@ Host 按需检查每个项目的文件夹（文件夹规则与项目内的重叠
 
 在访达中显示、快速查看、用默认应用或编辑器打开这些本机动作只在 `host.sock` 上进行，先审计再给出真实路径。
 
-**会话文件夹之外的文件。** 本会话 Host 记录的消息（Agent 的回复、工具的输入输出与位置、人自己的消息）用绝对路径、`~/` 或 `file:` 写出、落在每个文件夹之外的文件，记为引用集合里的外部键（`@\n<路径>`，`files/outside.ts`），上限另计（2,000 个，文件夹内的仍是 10,000 个，互不挤占）；相对路径爬出文件夹的与 URL 的尾巴（`//主机/…`）不算，旧记录的每条消息按新规则再读一次。最后一段不能是链接；中间的目录链接只用来求出真实路径，排除规则对写出的路径与真实路径都判一次。只有这样写出过的路径能打开，任何数据范围都要求它在引用里（不只 `work`）；不列目录、不搜索、不给同目录的其他文件，只在会话上下文，不能编辑或引用到对话。每个文件是自己的单文件根：根 ID 是 `outside-` 加路径哈希，句柄绑定写出的路径、真实路径与设备号和 inode，换了文件就要重新解析；读取经同一 resolve → 句柄 → 内容路径，审计、限速、读取额度、私有会话的规则与文件夹内的引用相同。一律拒绝：Latch 的数据目录（整个）、运行目录、Agent 安装目录、TLS 密钥、程序目录、凭据目录（`CREDENTIAL_HOME_PATHS`：`.ssh`、`.aws`、钥匙串、`~/.latch` 等），按完整真实路径与写出的路径判为秘密的文件（本机的「仍然显示」也不放行），最后一段是符号链接、文件夹或其他非普通文件。Agent CLI 自己的目录（`CLI_FILE_HOMES`：`~/.codex`、`~/.claude`、`~/.grok`、`~/.dsh`、`~/.cursor`、OpenCode 与 goose 的目录等）里写出的文件都能打开（计划、日志、图片），只有登录文件（`auth.json`、`.credentials.json`、`oauth_creds.json` 等）与数据库文件（可能存着令牌）不给；`~/.claude.json` 可能存 API Key，整个排除。一台能发消息的设备在自己的消息里写出路径也算写出：它本来就能让 Agent 读任何文件，这不扩大它实际拿得到的东西。
+**会话文件夹之外的文件。** 本会话 Host 记录的消息（Agent 的回复、工具的输入输出与位置、人自己的消息）用绝对路径、`~/` 或 `file:` 写出、落在每个文件夹之外的文件，记为引用集合里的外部键（`@\n<路径>`，`files/outside.ts`）。相对路径爬出文件夹的与 URL 的尾巴（`//主机/…`）不算。Markdown 链接只取目标路径，去掉包住路径的尖括号和后面的引号标题。旧记录的每条消息按新规则再读一次。
+
+Host 分别保存最多 2,000 个外部路径和 10,000 个文件夹内的路径。外部记录已满时，Host 对未收录的请求路径从最新消息往前核对，每次最多扫描 4,194,304 个 UTF-16 码元。只认本次核对命中的路径，不挤掉原记录。读取内容和刷新文件信息时也要复核。
+
+最后一段不能是链接；中间的目录链接只用来求出真实路径，排除规则对写出的路径与真实路径都判一次。只有这样写出过的路径能打开，任何数据范围都要求它在引用里（不只 `work`）；不列目录、不搜索、不给同目录的其他文件，只在会话上下文，不能编辑或引用到对话。每个文件是自己的单文件根：根 ID 是 `outside-` 加路径哈希，句柄绑定写出的路径、真实路径与设备号和 inode，换了文件就要重新解析；读取经同一 resolve → 句柄 → 内容路径，审计、限速、读取额度、私有会话的规则与文件夹内的引用相同。一律拒绝：Latch 的数据目录（整个）、运行目录、Agent 安装目录、TLS 密钥、程序目录、凭据目录（`CREDENTIAL_HOME_PATHS`：`.ssh`、`.aws`、钥匙串、`~/.latch` 等），按完整真实路径与写出的路径判为秘密的文件（本机的「仍然显示」也不放行），最后一段是符号链接、文件夹或其他非普通文件。Agent CLI 自己的目录（`CLI_FILE_HOMES`：`~/.codex`、`~/.claude`、`~/.grok`、`~/.dsh`、`~/.cursor`、OpenCode 与 goose 的目录等）里写出的文件都能打开（计划、日志、图片），只有登录文件（`auth.json`、`.credentials.json`、`oauth_creds.json` 等）与数据库文件（可能存着令牌）不给；`~/.claude.json` 可能存 API Key，整个排除。一台能发消息的设备在自己的消息里写出路径也算写出：它本来就能让 Agent 读任何文件，这不扩大它实际拿得到的东西。
 
 **输入框的文件搜索。** 网页与桌面端在项目或会话的 `POST …/files/search` 请求中带 `page: true`。冷启动时，Host 先在靠近根目录的文件里找候选，沿用忽略规则，并逐个核验文件后返回。浅层没有合适结果时，会继续按整个项目的文件名和路径匹配。有可用索引时直接从索引排名。浅层结果返回后，整个项目的扫描在后台继续，不随被下一次按键取代的请求取消。macOS 上每个根只开一个递归监视器，只算扫描读过的目录里的变化；其他系统每个读过的目录一个，每个根最多 32 个、整个 Host 最多 256 个。扫描没能监视全部文件夹时，它的文件名 1 秒后不再算新：其他搜索重新扫描，输入框的搜索在 10 分钟内先用这份文件名回答，同时后台重扫，所以刚新建的文件可能要到下一次按键才出现；每个返回的文件仍逐个核验。遍历时受保护路径只读取一次，每个目录只核对一次。页面在 Host 回答前先留着已列出且仍匹配的文件，裸 `@` 先显示上一次按整个项目排出的列表（只读了浅层的回答带 `shallow`，不留作此用）；这些行可以直接选中，权限被撤回时清除。客户端将 `nextCursor` 作为 `cursor` 请求下一页，每页重新核对权限和文件。续页位置只在 Host 内存保留 60 秒，绑定设备、项目或会话、文件夹身份和查询。已取完可翻的页但仍有 `truncated` 时，页面提示缩小搜索范围。
 
@@ -658,12 +741,13 @@ Host 按需检查每个项目的文件夹（文件夹规则与项目内的重叠
 
 - 内容按固定字段生成（`apps/host/src/diagnostics.ts`）：版本、各 Harness 的状态、插件列表、策略的形状（条数，不含主机与密钥）、设备与连接计数，以及内存中最近 400 个事件与其中最近 100 个失败。
 - 事件不是日志行：Host 只在固定的一组日志处（`DIAGNOSTIC_CATEGORIES`）记下类别、按形状检查过的 ID 与错误代码。Agent 的 stderr、Agent 写的文字、提示词与出站主机从不进入。
+- 手机连接怎样结束另记一份（`NativeCloseLog`，写在 `connections.native`）：`closed` 是 Host 启动以来按「路径/角色/原因」的计数，`recent` 是最近 200 条已认证连接的结束。每条只有时间、路径（`direct`、`relay`、`carrier`）、角色（`session`、`bulk`、`pairing`）、原因、存活秒数、静默秒数、握手毫秒数与系统错误代码。原因取自固定列表（`NATIVE_CLOSE_REASONS`）：Host 主动关闭的每一处各有一个，如 `window-expired`（正文窗口到期）、`window-replaced`（同一设备新的 App 打开替换了窗口）、`idle-timeout`（45 秒没有请求或 PING）、`superseded`（同一设备的新连接顶替）、`revoked`、`address-changed`、`relay-removed`；Host 没有主动关闭时是 `peer-closed`，传输层报了系统错误时是 `transport-error`。没有完成握手的连接只计数，不进 `recent`。不含设备 ID、地址与请求路径。
 - 人自己定义的 Harness 不写 ID，写序号与预设（如 `harness-2`）。文字再经 `redactKnownSecrets`；设备名、项目名与文件夹、会话标题、数据目录与出站主机替换为「‹已隐去›」，主目录写作 `~`，其他绝对路径写作「‹路径›」。
 - 不含对话、文件内容、记忆与 `auth/`、`providers.json` 里的任何东西。先写审计 `diagnostics.exported`（只有计数）再回答。
 
 ## Harness 与会话路由
 
-Host 启动时挂载所有已启用的 Harness：`standard` 总是挂载，每个启用的 ACP Agent 与 `--plugin` 提供的 Harness 也会挂载。`--harness <id>` 指定必须成功启动的 Harness，并作为新会话的默认值；否则用保存的默认值（仅在它就绪时），再退回 `standard`。
+Host 启动时挂载所有已启用的 Harness：`standard` 总是挂载，每个启用的 ACP Agent 与 `--plugin` 提供的 Harness 也会挂载。无界面 Host（`headless: true`，Linux 默认开启或显式传 `--headless`）启动时另探测 `PATH` 上的官方 `AGENT_PRESETS`，将找到且未在 `presetBindings` 中记录过移除墓碑的预设自动绑定并写 `agent.defined`（`stepup: 'preset'`）审计，不自动绑定自定义命令。`--harness <id>` 指定必须成功启动的 Harness，并作为新会话的默认值；否则用保存的默认值（仅在它就绪时），再退回 `standard`。
 
 `HarnessHub` 实现 `Bridge`，对外表现为一个 Bridge：
 
@@ -841,11 +925,12 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | 模式 | 行为 |
 | --- | --- |
 | `chat` | 不向模型暴露工具，只租用模型服务插件。模型擅自请求工具时本次运行失败，不产生副作用 |
-| `agent` | 模型输出 → 收集完整工具调用 → Host 风险分级 → 必要审批 → 串行执行 → 结果交回模型。默认最多 50 步，每步最多 32 个调用 |
+| `agent` | 模型输出 → 收集完整工具调用 → Host 风险分级 → 必要审批 → 串行执行 → 结果交回模型。默认不限模型步数，执行循环不再按每批调用数截停 |
 
 - **模型。** 创建时使用请求中的 `model`，否则使用 Host 默认模型；所选模型必须在该服务启用的模型列表中。选择后固定在会话上，只有带 `model` 的后续输入才切换。配置缺失或服务失败不会改用演示模型。
 - **文件夹。** `cwd` 必须是 Host 登记的工作目录之一（按真实路径比较）。在项目中新建的会话收到项目标识与全部文件夹，运行时用 `projects()` 核对，不符时 400 `workspace-unavailable`；固定与失效规则见「会话与项目」，拒绝不受影响。
 - **文件工具。** `workspace-files` 的 `list_files`、`read_file`、`write_file` 带可选参数 `folder`（文件夹标识，缺省为主文件夹），路径相对于该文件夹；`list_folders` 不返回绝对路径。
+- **长轮次。** 模型结束调用且没有待处理的引导时正常结束。人可以随时停止。模型持续调用工具会继续产生用量，无人值守也一样。嵌入方可以显式设置正安全整数 `RuntimeOptions.maxSteps` 限制整轮请求次数。内置 Provider 仍校验响应格式、字节数与单次响应的调用数量（最多 128 个）。
 - **输出。** 模型输出必须以 `finish` 结束，截断的流不派发其中的工具调用。调用 ID 在会话历史中不能重复；未知工具、拒绝和异常都作为错误结果交回模型。
 - **展示。** 需要审批的工具在请求审批前调用可选的 `preview()`，生成标题与文件差异，同时显示在审批与工具卡片上。
 - **用量、思考与时间。** Provider 报告的用量累计到助手消息与会话，失败或取消的部分步骤也计入。思考内容不进入发给模型的历史；签过名或加密的推理只在同一轮的工具循环里原样带回。时间用 Host 的时钟，等待审批的时间不计入一轮的用时（[STREAMING.md](./STREAMING.md)「时间与用量」）。
@@ -905,7 +990,8 @@ iOS 遇到首次发言失去回执时保留原请求。用户点核对后，App 
 | `harnesses/<id>/`、`harnesses/quota-resets.json` | 外部 Harness 的私有数据与重置卡幂等回执；ACP 为 `acp-store/`（同样是 `index.json` 加每会话一个文件，核对、清理与迁移同上；旧 `acp.json` 迁移核对后删除）、`acp.lock`、命令目录缓存与每会话的 `skills/`；`harnesses/quota-resets.json`（0600，strict）按 `requestId` 持久化 `pending`/`done` 回执（最多 512 条） |
 | `queues.json`、`questions.json`、`prompt-templates.json` | 排队输入、Agent 提问、提示模板（见本文同名各节） |
 | `history-imports.json` | [接入已有会话](HARNESSES.md#接入已有会话)的回执。Host 结合 `sessions-meta.json` 与 Driver 已保存的会话恢复未结算的请求。挂载时复用 Driver 的任务列表，剔除只写了元数据、没有实际会话的接入索引，保留暂时无法读取的会话 |
-| `agents/custom.json`、`agents/computer.json`、`agents/plugin-triggers.json`、`agents/avatars/` | 我的 Agent 与「通用」的定义与记忆、电脑的睡眠与停止时段、插件触发的话题会话与回执、图片头像 |
+| `agents/custom.json`、`agents/computer.json`、`agents/plugin-triggers.json`、`agents/avatars/` | 我的 Agent 与「通用」的定义与记忆、电脑的睡眠与停止时段、插件触发的话题会话与回执（含名单外留给所有者决定的事件）、图片头像 |
+| `agents/github-wakes.json` | 事件叫醒的基线、话题映射与每位 Agent 最近的开始时间；第一次有事件打开时才创建（见「事件叫醒」） |
 | `automations.json` | 保存的任务、运行与回执 |
 | `handoffs/handoffs.json` | 交接记录与回执 |
 | `work/items.json` | 待办与它们新建、开始的回执（见「待办」） |
@@ -955,7 +1041,7 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 | 我的 Agent 与记忆 | `agents/` | 直到删除；删除的记忆文字可撤销 7 天 |
 | 待办与讨论 | `work/` | 直到删除待办 |
 | 附件 | `attachments/` | 随会话；没发出的 60 分钟，中断的上传 60 分钟 |
-| 定时任务与交接 | `automations.json`、`handoffs/` | 每个定时任务最近 50 次运行（另 50 次错过或跳过的）、结果 256 条；交接 256 个 |
+| 定时任务与交接 | `automations.json`、`handoffs/` | 每个定时任务最近 50 次运行（另 50 次错过或跳过的）、结果 256 条；交接文件超过 8 MiB 时优先清理最早已结束的记录 |
 | 用量记录 | `gateway/`、`usage/` | 明细 90 天，按月删去更早的；单价与预算一直保留 |
 | 审计记录 | `audit/` | 一直保留 |
 | 设备登记 | `auth/` | 撤销或凭据过期 90 天后删去登记；撤销记录一直保留 |
@@ -996,7 +1082,7 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 
 ## 桌面端与其他电脑
 
-桌面端除了经 `host.sock` 连接这台 Mac 的 Host，还可以经 HTTPS 或托管 SSH 隧道连接其他电脑的 Host（`apps/desktop/src/computers.cjs`、`remote-proxy.cjs`、`ssh-computers.cjs`）。每台 Host 仍是自己会话的唯一权威，Host 之间互不登记，也没有跨电脑的会话。
+桌面端除了经 `host.sock` 连接这台 Mac 的 Host，还可以经 HTTPS 或托管 SSH 隧道连接其他电脑的 Host（`apps/desktop/src/computers.cjs`、`remote-proxy.cjs`、`ssh-computers.cjs`、`ssh-control.cjs`）。每台 Host 仍是自己会话的唯一权威，Host 之间互不登记，也没有跨电脑的会话。
 
 **列表属于桌面端。** `userData/computers.json`（0600，原子写入，严格校验，不含凭据）最多 16 条记录，可添加 15 台其他电脑。
 
@@ -1018,6 +1104,7 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 - `--ssh --public-key <SPKI>` 在远端经 `host.sock` 签发 2 分钟有效、绑定该设备公钥 SHA-256 的预批准一次性邀请（活跃 L3 会话运行或等待审批时拒绝签发与核销，返回 409 `presence-blocked`，远端脚本退出 8；核销记 `stepup: 'shell-local'`，同时授予 `dataScope: 'all'` 以便访问「我的 Agent」与工作电脑委托）：始终生成回环入口邀请，若远端配置了 HTTPS 则同时生成互为兄弟单次失效的 HTTPS 邀请。
 - 远端提供 HTTPS 邀请时主进程优先尝试 HTTPS 直连固定证书；若远端未配置 HTTPS，或 HTTPS 地址不可达、证书不受信任（如跳板机后、内网无证书 Linux 机器），主进程自动回退到托管持久 SSH 隧道（`kind: 'ssh'`，`computers.json` 保存 `sshTarget` 与 `http://h-<hostId>.localhost:<port>`，`latch-devices/<hostId>.json` 以设备私钥 HMAC 密封 `{ kind: 'ssh', sshTarget, origin, managedKey? }`）：用 `ssh -N -T … -o ExitOnForwardFailure=yes -o StreamLocalBindMask=0177 -o StreamLocalBindUnlink=yes [-i <latch-ssh/id_ed25519>] -L /tmp/latch-ssh-XXXXXX/t.sock:127.0.0.1:<远端回环端口> -- <目标>` 把本机 0700 目录内的 0600 Unix 域套接字转发到远端 Host 的 `loopback-tcp` 入口（`managedKey: true` 时在建连瞬间按需经 `safeStorage` 解密口令喂给 `SSH_ASKPASS` 解锁托管私钥，不保明文口令与明文私钥；绝不触碰远端 `host.sock`，不开本机 TCP 端口），所有 HTTP keep-alive 请求与 SSE 事件流在单条 SSH 连接上多路复用并在断线或休眠唤醒时无感自动重连，远端 Host 仍按 `isLocalListener === false` 的远程设备边界与 `latch_<hostId8>` Cookie 隔离权限。
 - 失败只回主进程自己的码：ssh 退出 255 按它的诊断分成 `ssh-host-key-changed`（先判）、`ssh-host-key-unknown`、`ssh-login`、`ssh-forward-failed` 与 `ssh-unreachable`；远端脚本退出 3 为 `ssh-latch-missing`、5 为 `ssh-host-unavailable`、6 为 `ssh-no-https`、7 为 `ssh-invite-failed`、8 为 `presence-blocked`；无效目标为 `ssh-target-invalid`，超时 `ssh-timeout`，其余 `ssh-failed`。远端与 ssh 的原文留在那边或主进程内存里，不转给页面。
+- **SSH 控制面**（`ssh-control.cjs`）：仅对 `kind: 'ssh'` 的电脑开放。HTTP 数据面保持不变（隧道设备仍是受限非管理员），所有管理动作由主进程经按主机隔离的 `0700` OpenSSH `ControlMaster`（`ControlPersist=120`，`forgetPartition` 与 `will-quit` 时关闭清理）调用远端 `latch` 固定子命令（经远端 `host.sock` 完成 `fs browse`、`project`、`harness`、`provider` 与 `host restart`，或在本机 Mac 侧调用 `host start --daemon` 启动离线远端 Host）。全部参数与只写密钥只经 stdin JSON 传入，不进命令行、环境变量与日志，绝不做 shell 字符串拼接；远端 `latch` 版本过旧不支持 `fs browse` 时，只读目录浏览降级为带随机边界标记的有界 POSIX 列目录。IPC 核对顶层来源、`sshBinding(hostId)`，且所有写入与启停要求一秒内真实手势。
 
 **添加失败的码。** 剪贴板里没有链接为 `invalid-link`，文件不是连接文件为 `invalid-file`、读不到为 `file-unreadable`；hostId 是这台 Mac 自己为 `computer-self`、已在列表里为 `computer-added`。页面按码从 `securityCopy.ts` 的 `describeAddFailure` 取短标签与下一步，主语是那台电脑。
 
@@ -1030,9 +1117,9 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 
 **听写。** 这台 Mac 的主窗口用系统默认麦克风。前台本机顶层页面经一次真实手势启动随应用构建的 `latch-dictation`。Mac 上存在匹配语言资源时，支持 SpeechTranscriber 的构建在 macOS 26 及以上使用该引擎；其余情况要求系统识别器支持本机识别。主进程把识别事件返回发起它的页面，窗口隐藏、页面销毁或切到另一台电脑会结束这次听写。扩展页面与其他电脑的页面不能打开本机麦克风。iOS 直接在设备上识别；网页版只使用浏览器能保证离线的识别接口。三者都通过原输入框发送用户确认过的文字，Host 无音频接口。
 
-**在主窗口切换电脑。** 状态菜单的电脑行调用 `computers.switchTo(hostId)`。主进程在同一个主窗口里显示目标电脑自己的页面，保留离开的页面供切回。首次打开目标失败时保留原页面，菜单显示失败原因。切换只传目标电脑的 ID；每台电脑的当前会话和草稿各自保留。单独打开的窗口也可用这个菜单在主窗口切换。浏览器只连当前来源。
+**在主窗口切换电脑。** 状态菜单的电脑行、侧栏多电脑列表/待处理项、新会话页的电脑选择器以及「设置 › 电脑」的「切换」都调用 `computers.switchTo(hostId, taskId?)` 或 `start(hostId, draftText?)`，在同一个主窗口里切换目标电脑而不新建独立窗口。桌面宽屏且侧栏展开的 Code 布局下，主进程把本机页面保留为左侧栏与底部状态栏，仅把目标电脑自己隔离分区（`persist:latch-host-<hostId>`）的 `WebContentsView` 嵌入右侧主工作区（`--latch-embedded-stage`）；远程页上报就绪（`latch:computers:stage-ready`）且本机上报右侧舞台边距（`latch:computers:stage-insets`）后生效，窄屏、侧栏收起或未声明嵌入式舞台支持的旧版远程 Host 自动回落为整窗显示。本机浮层或弹窗覆盖右侧舞台时，主进程收到 `latch:computers:stage-occluded` 后暂时卸下远程 `WebContentsView` 并由本机显示中性占位，不截屏、不把远程像素交给本机页面。需要单独窗口时，可通过 ⌘+点按、右键菜单、嵌入标题栏的「在单独窗口打开」或「设置 › 电脑」的「新窗口」显式调用 `computers.open`。首次打开目标失败时保留原页面，菜单显示失败原因。每台电脑的当前会话和草稿各自保留；`activeHostId` 只发给本机主窗口，远程页面拿不到。浏览器只连当前来源。
 
-保留的页面可以继续接收各自 Host 的事件。`isWorkspaceActive` 与 `subscribeWorkspaceActive` 只向各自页面报告它是否被选中，用于防止隐藏的对话被标成「打开过」。
+保留的页面可以继续接收各自 Host 的事件。`isWorkspaceActive` 与 `subscribeWorkspaceActive` 只向各自页面报告它是否占据工作台主舞台，本机右侧被远程视图覆盖时本机页为 false，用于防止被覆盖的本机失败对话被误标成「打开过」。
 
 **恢复工作台页面。** 渲染进程退出或顶层工作台文档加载失败时，主进程在原窗口、原分区向该电脑的 `/link/` 发起 GET。每分钟最多自动尝试一次。再次失败时，原生对话框可「重新载入」或「回到起始页」，菜单也可重新载入。「回到起始页」只清当前设备在该视图的会话选择并打开 Code 起始页，原来的回执和已经保存的文字草稿都可读回。未选中的其他电脑视图出错后回收，下次切到它时重新打开。Host 上的工作继续执行，未确认的提交沿用页面原有的回执核对规则。
 
@@ -1062,8 +1149,8 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 
 本机设置里的 `latchShell.harnessAccounts.chooseConfigDirectory()` 由前台主窗口顶层页在用户操作时调用。主进程核对本机管理权限，用系统窗口选择一个账号配置目录，将选中的路径返回给原页面填表。绑定账号另走 Host 已有的本机确认流程。选择目录不会创建项目或授予项目访问权。
 
-- 远程页面的 `latchShell` 只有 `{ kind: 'electron', remote: true, devMode, platform, computers, spaces, settings, about?, lights? }`。`computers` 提供只读列表、当前页选中状态、切换、显式打开或开始及相应订阅。已登记工作台的顶层页可通过 `about.setAppearance` 上报本窗口的浅深色和四个不透明颜色。主进程只将它们用于该窗口打开的「关于 Latch」。那台 Host 判定 `access.local` 为 false。
-- 这台 Mac 的页面另有 `add`、`cancelAdd`、`remove`、`trustCertificate`。`switchTo`、`open`、`start`、`add`、`remove` 与 `trustCertificate` 只接受该页面一秒内的真实点按或按键；同一台电脑同时多次 `open` 只开一个窗口。
+- 远程页面的 `latchShell` 只有 `{ kind: 'electron', remote: true, devMode, platform, computers, spaces, settings, about?, lights?, remoteControl? }`。`remoteControl` 仅注入带 `--latch-ssh-managed` 的 SSH 托管电脑顶层页（HTTPS 远程页与子框均拿不到），只作用于该页绑定的那台 SSH 主机。`computers` 提供只读列表（不含 `activeHostId`、等待项与会话列表）、当前页选中状态、切换、显式打开或开始及相应订阅；仅嵌入主窗口右侧舞台的远程 `WebContentsView` 另有 `embeddedStage`、`reportStageReady`、`getStageMode` 与 `subscribeStageMode`。已登记工作台的顶层页可通过 `about.setAppearance` 上报本窗口的浅深色和四个不透明颜色。主进程只将它们用于该窗口打开的「关于 Latch」。那台 Host 判定 `access.local` 为 false。
+- 这台 Mac 的页面另有 `setStageInsets`、`setStageOccluded`、`add`、`cancelAdd`、`remove`、`trustCertificate` 与 `startSshHost`（仅限已保存的离线 SSH 电脑或刚报 `ssh-host-unavailable` 的目标），且只有本机页能在 `switchTo` / `open` 中传 `taskId`（仅接受主进程最近一次在该电脑看到的会话）。`switchTo`、`open`、`start`、`add`、`remove`、`trustCertificate` 与 `startSshHost` 只接受该页面一秒内的真实点按或按键；同一台电脑同时多次 `open` 只开一个窗口。
 - 电脑列表向页面提供电脑名、状态、上次在线、版本与 Host 宣布的停止原因；待办可显示本人明确委托的远端回执。
 
 **状态。** `online`、`connecting`、`offline`、`stopping` / `sleeping`（来自 `host-state`，到 `retryAfter` 前不算离线）、`revoked`（那台 Host 撤销或凭据过期，本地凭据随即删除）、`wrong-host`、`cert-error`、`cert-changed`、`outdated`（`health` 没有 hostId，不发凭据）。有 Latch 窗口在前台时主进程每 15 秒、没有时每 60 秒看一次在线的电脑；离线时从 15 秒退避到 5 分钟，`revoked` 不再看。
@@ -1075,17 +1162,17 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 - 看起来相同的电脑名（按 NFKC、去掉不可见字符并忽略大小写比较）都加 hostId 前 4 位；拉丁字母与有拉丁形近字的文字混写的名字总是加。
 - 代价（接受并记录）：这台 Mac 页面里运行的代码能读到其他电脑等你处理的标题，所以这里只给标题与种类，不给消息、路径或审批参数；项目名只随下面「一个会话列表」的行给出。插件页面在隔离框里，拿不到 `latchShell`。
 
-**一个会话列表。** 这台 Mac 窗口的 Code 侧栏在自己的项目之后，按电脑再按项目列出其他电脑的会话；点按一行，经 `open(hostId, taskId)` 在那台电脑自己的窗口里打开。
+**一个会话列表。** 这台 Mac 窗口的 Code 侧栏在有其他已配对电脑时展示本机设备条与全部已配对电脑（含当前 0 会话的在线电脑），各组显示实时连接状态点、状态词、活动标记与快捷「+ 新会话」，按电脑再按项目列出其他电脑的会话；点按会话行或电脑经 `switchTo(hostId, taskId?)` 在主窗口右侧舞台就地切换并保留左侧多设备列表，⌘+点按或右键菜单经 `open(hostId, taskId)` 在单独窗口打开。
 
 - 行由主进程从每台电脑经它自己的连接读到的已认证快照算出（`notifications.cjs` 的 `sessionsOf`）：未归档、不属于我的 Agent 的会话，每台最多最新 60 条，只留 `{ taskId, title, status: 'waiting' | 'running' | 'failed' | 'idle', updatedAt, project?: { id, name } }`；不留消息、文件夹、路径、参数或模型。只在内存，那台电脑撤销本设备时清除。
 - 列表在页面里拼起来：每台电脑的行只来自它自己的快照，一台电脑的任何内容都不发给另一台 Host，Host 上也不合并任何东西。其他电脑的行不进这台 Mac 的会话状态（不选中、不读详情、不进菜单与未读），点按只经主进程。
-- 行只进这台 Mac 的窗口（`ComputerSummary.sessions`），其他电脑的窗口拿不到（主进程不发，preload 也删掉）；preload 逐字段核对，一条不合格只丢那台电脑的行。`open` 只接受主进程最近一次在那台电脑上看到的会话。
+- 行只进这台 Mac 的窗口（`ComputerSummary.sessions`），其他电脑的窗口拿不到（主进程不发，preload 也删掉）；preload 逐字段核对，一条不合格只丢那台电脑的行。`switchTo` 与 `open` 的 `taskId` 只接受主进程最近一次在那台电脑上看到的会话。
 - 不在线的电脑保留上次读到的行，整组变灰、不显示状态词，标「不是实时」，组头写它的状态（例如「离线 · 上次在线 10:42」）。
 - 代价与等你处理相同：这台 Mac 页面里运行的代码能读到其他电脑的会话标题与项目名。
 
-**在哪台电脑上开始。** 列表里多于一台电脑时，开始页在项目前多一个「电脑」选择，值是这个窗口自己的电脑；只在两台以上在线时出现，不在线的电脑列出但不可选。选另一台经 `start(hostId)`：主进程把那台电脑的窗口带到前面，并让它显示自己的开始页（`latch:computers:start-here`，页面订阅前到达的留到第一次订阅）。
+**在哪台电脑上开始。** 这台 Mac 的桌面开始页在项目前常驻「电脑」选择（列表底部带「添加电脑…」，打开「设置 › 电脑」）；其他电脑自己的页面在多于一台在线时仅列本机与当前这台电脑，不在线的电脑列出但不可选。选另一台经 `start(hostId, draftText?)`：主进程在核对来源页面与真实点按手势后在主窗口就地切到目标电脑的开始页（`latch:computers:start-here`，页面订阅前到达的留到第一次订阅），不新建窗口。
 
-- 那台电脑的项目、Harness 与模型都由它自己的页面向它自己的 Host 读取；草稿仍按各自来源分开保存，输入的内容不随切换带走，发送前不发往任何地方。
+- 那台电脑的项目、Harness 与模型都由它自己的页面向它自己的 Host 读取；已输入的纯文字草稿（上限 64,000 字）随切换带入目标电脑开始页草稿（目标页已有草稿时追加合并、不覆盖），发送前不发往任何 Host。超过上限的草稿不截断也不带走：照常切换，草稿完整留在原窗口，电脑选择器旁写「草稿留在这里」。草稿附件保存在当前 Host 上，不随切换带走。
 - 浏览器页面始终只连一台电脑（同源），手机端不变。
 
 **助手的工作电脑。** 在本机桌面端新建助手或打开资料时，可把手动委托指定给一台已配对电脑上的具体助手；默认在本 Host 工作。设置由来源 Host 保存，只含目标 hostId 和助手 ID。桌面主进程核对来源窗口和真实点击，经目标电脑自己的已认证连接读取可运行的助手，在原生菜单里选择；页面只收到选定的一对 ID。菜单也能在那台电脑的窗口打开「新建助手」；创建后回原窗口选定。
@@ -1100,9 +1187,9 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 
 **移除。** 能以原身份连上时先 `DELETE /devices/current` 撤销这台设备；然后删除凭据文件、列表记录与分区存储，并关闭这个分区里的所有窗口。不在列表中的 `Partitions/latch-host-*` 在下次启动时删除。
 
-**更新与确认。** 桌面端只更新这台 Mac 的 Host；其他电脑的更新、重启、插件与模型密钥都在那台电脑上进行，本机确认留在各自的电脑上。
+**更新与确认。** 桌面端只更新这台 Mac 的 Host；HTTPS 电脑的重启、插件与模型密钥在那台电脑上进行。SSH 托管电脑可经主进程 SSH 控制面在界面内浏览/克隆远端项目、启用官方 Harness 预设、添加只写模型服务及启停远端 Host；HTTP 数据面不扩权，本机确认仍留在各自的电脑上（Linux 上经 `latch confirm`）。
 
-**iPhone/iPad。** 当前工作台的选择随本机加密登记保存，冷启动只恢复仍在登记列表中的电脑。地址簿刷新保留已有选择。选中的电脑保持完整工作台；其他电脑由核心的 `NativeListWatcher` 各开一个只读连接。
+**iPhone/iPad。** 当前工作台的选择随本机加密登记保存，冷启动只恢复仍在登记列表中的电脑。地址簿刷新保留已有选择。选中的电脑保持完整工作台；其他电脑由核心的 `NativeListWatcher` 各开一个只读连接。每台按偏好串行尝试至多两个直连和两个中继候选，拨号总预算默认 18 秒，单条至多 6 秒。仅中继模式不试直连。
 
 - 只发 `GET /link/api/native/revocation` 与 `GET /link/api/snapshot`：不开正文窗口、不读详情、不订阅 SSE、不发任何写入。
 - 读到绑定那台电脑与本设备、由其 Root 签名的撤销证明时，清除资料、密钥与加密缓存，之后不再拨这个身份。
@@ -1141,8 +1228,8 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 
 | 路径 | 谁可调用 | 说明 |
 | --- | --- | --- |
-| `GET /health` | 无 | `{ ok, hostId }`；hostId 本来就公开 |
-| `GET /host-info`、`POST /host/state` | 无，仅 `host.sock` | Host 实例信息；运行状态报告（见「Host 的生命周期」） |
+| `GET /health` | 无 | `{ ok, hostId, runtime? }`；hostId 与 `runtime`（`platform`、`headless`、`presenceBackend`）公开 |
+| `GET /host-info`、`POST /host/state` | 无，仅 `host.sock` | Host 实例信息（含 `runtime` 与 `terminals`）；运行状态报告（见「Host 的生命周期」） |
 | `GET /native/relay-files` | 本机 `admin` | 列出本 Mac 已发现、尚未接入的中继配置。页面只收到名称、公开连接信息与是否包含注册令牌。文件位置和导入流程见 [RELAY](RELAY.md#在-mac-上添加)。 |
 | `POST /host-proof` | 无，仅 HTTPS 入口，按对端地址限流 | 见「桌面端与其他电脑」 |
 | `GET /enrollment-info`、`POST /enrollment-invitation`、`POST /enrollments`、`GET`/`DELETE /enrollments/:id`、`POST /enrollments/:id/prepare`、`POST /enrollments/:id/complete` | 无（同一入口与来源；完成需设备签名） | 设备登记。新设备的名称与一台未移除的设备相同时，Host 加「 (2)」等序号再交给系统确认表单 |
@@ -1154,7 +1241,8 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `PATCH /devices/:id/name`、`GET /enrollments` | 本机 `admin` | 重命名任一设备；仍在等待的登记 |
 | `POST /pairings` | 本机 `admin` 或匿名 | 配对邀请 `{ scopes?, target?, publicKey? }`；`target: 'tls'` 未配置 HTTPS 入口时 409 `tls-not-configured`，`target: 'ssh'` 同时签发回环与（如已配置）HTTPS 邀请并可绑定 `publicKey` 预批准（L3 活跃时 409 `presence-blocked`）。桌面端只由主进程调用 |
 | `GET /presence/pending`、`POST /presence/decide` | 仅 `host.sock` 匿名命令行（带设备凭据的请求 403 `cli-only`，其他入口 404） | Linux 命令行本机确认（`latch confirm`）读取当前待确认预览与按 `nonce` + `previewHash` 提交批准或拒绝 |
-| `GET /native/info`、`/native/pairings…`、`/native/relays…`（含 `PATCH /native/relays/:id` 停用与启用、`POST /native/relays/:id/test` 测试）、`/native/relay-requests/:id`、`PUT /native/official-relay`、`DELETE /native/directory` | 本机 `admin`（`GET /native/info`：任何 `admin` 设备，或本机匿名；测试：本机 `admin` 或本机匿名）；添加中继需本机确认 | 手机配对二维码、设置 › 连接转发（[RELAY.md](RELAY.md)）。签发二维码要先打开局域网入口：没有网络时 409 `native-no-lan`；入口在 iPhone 的数据线热点上时回执带 `cable: true`（[RELAY.md](RELAY.md#同一网络怎样判断)）；桌面端配对在完全访问会话运行期间可继续并在系统确认单附带 L3 警告，匿名/未受邀登记仍返回 409 `presence-blocked` |
+| `/cli/fs/browse`、`/cli/projects…`、`/cli/harnesses…`、`/cli/providers…` | `routes/cli-admin.ts`；仅 `host.sock` 匿名命令行（设备凭据 403 `cli-only`，其他入口 404） | 在线 CLI 与 SSH 控制面使用：浏览目录（含 R1–R10 规则与项目归属标记）、增删/克隆项目、启停官方 Harness 预设、增删模型服务及设置只写密钥（`expectedOrigin` 按 `originOf` 校验）；所有扩权写入在活跃 L3 会话期间返回 409 `presence-blocked`，先审计再落盘，不返回密钥 |
+| `GET /native/info`、`/native/pairings…`、`/native/relays…`（含 `PATCH /native/relays/:id` 停用与启用、`POST /native/relays/:id/test` 测试）、`/native/relay-requests/:id`、`POST /native/relay-setup-terminal`、`PUT /native/official-relay`、`DELETE /native/directory` | 本机 `admin`（`GET /native/info`：任何 `admin` 设备，或本机匿名；测试：本机 `admin` 或本机匿名；`relay-setup-terminal`：另需 `run` 与数据范围 `all`）；添加中继需本机确认 | 手机配对二维码、设置 › 连接转发（[RELAY.md](RELAY.md)）。签发二维码要先打开局域网入口：没有网络时 409 `native-no-lan`；入口在 iPhone 的数据线热点上时回执带 `cable: true`（[RELAY.md](RELAY.md#同一网络怎样判断)）；桌面端配对在完全访问会话运行期间可继续并在系统确认单附带 L3 警告，匿名/未受邀登记仍返回 409 `presence-blocked` |
 | `/native/pairing`、`/native/verification…`、`/native/revocation…`、`/native/address-book`、`/native/proximity`、`/native/bulk`、`/native/bulk-upload` | 原生连接上的设备 | 手机 App 的验证窗口、撤销通知、地址簿、文件传输与附件上传 |
 | `GET`/`DELETE /confirmations/:id` | 发起确认的设备 | 查询或取消本机确认 |
 | `GET /audit/head`、`GET /audit/hash?seq=` | `view` | 审计检查点 |
@@ -1176,6 +1264,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `POST /approvals/:id` | 拒绝 `view`；允许 R1 `approve:standard`；允许 R2 `approve:elevated`；允许 L3 询问 `run` | 见「审批与取消」 |
 | `POST /tasks/:id/config`、`GET /tasks/:id/config-requests/:requestId`、`POST …/check` | 修改与核对 `run`（Latch 内置放宽档位另要该档代答的批准权限）；查询为原设备的 `view` | 见「会话配置修改回执」 |
 | `PUT /tasks/:id/queue`、`GET`/`PATCH`/`DELETE …/queue/:itemId`、`POST …/send`、`POST …/steer` | `run`，读编辑内容还需 `view` | 见「排队输入」 |
+| `GET /agent-dispatch/options` | `view`、`run`、`all` | 当前可用的派发配置 |
 | `POST /tasks/:id/questions/:questionId/answer` | `run` | 见「Agent 提问」 |
 | `POST /search` | `view` | 见「会话搜索与批处理」 |
 | `GET /prompts`；`PUT`/`DELETE /prompts/:id` | 读 `view`；写 `admin` | 见「提示模板」 |
@@ -1190,6 +1279,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `/tasks/:id/files/…`、`/workspaces/:id/files/…`、`/files/:handle…` | `files/index.ts` | 读 `view`；枚举与搜索另需数据范围 `files`；编辑 `run` + `files`；`POST /files/:handle/local` 只在本机 | 「会话文件」、「改动与文件编辑」 |
 | `/attachments…` | `attachment-routes.ts` | 读 `view`，上传与绑定 `run` | 「附件」 |
 | `/tasks/:id/changes…`、`/tasks/:id/turns/:turnId/(undo\|redo)`、`/tasks/:id/review-notes…` | `routes/changes.ts`、`routes/review-notes.ts` | 读 `view`；撤销、恢复与行级反馈的写入 `run`；都要数据范围 `files`；丢弃全部未提交的改动只在 `host.sock` | 「改动与文件编辑」 |
+| `/tasks/:id/reviews…` | `routes/session-reviews.ts` | 列表与停止 `view`，启动与转交 `run`；私有原会话或选个人 Agent 作审查方另需数据范围 `all` | 「团队与交接」 |
 | `/tasks/:id/git…`、`/workbench/delivery` | `routes/git.ts` | 读 `view`，写 `run`；状态、暂存、检查日志与历史另需数据范围 `files`，私有会话另需 `all` | 「Git 与工作树」 |
 | `/tasks/:id/terminals…`、`/workspaces/:id/terminals…` | `routes/terminal.ts` | 只在 `host.sock`；`run` + 数据范围 `all` | 「终端」 |
 | `/browser-provider/…`、`/tasks/:id/browser-tabs` | `routes/browser.ts` | 提供者：经 `host.sock` 登记的设备在 `host.sock` 上，`admin`；标签列表 `view`，要能读这个会话 | 「设备与浏览器」 |
@@ -1204,6 +1294,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `/custom-agents…` | `routes/agents.ts` | 读 `view`，写 `run`；都要数据范围 `all` | 「我的 Agent 与定时」 |
 | `/automations…` | `routes/automations.ts` | 读 `view`，写 `run`；都要数据范围 `all` | 「我的 Agent 与定时」 |
 | `GET /github/status` | `server.ts`、`github-read.ts` | 与 `/custom-agents…` 相同；只答主机与账号 | 「我的 Agent 与定时」 |
+| `GET /github/wakes` | `server.ts`、`github-wakes.ts` | 与 `/custom-agents…` 相同；只答读不到的仓库与没有叫醒的原因码 | 「事件叫醒」 |
 | `/apps/:pluginId/…`、`/app-modules/…` | `routes/apps.ts` | 读 `view`，写 `run`；本插件的方法按其 `access`，选项、状态、服务与登录同人自己的路由；先核对页面的修订与能力 | [APP-PAGES.md](APP-PAGES.md) |
 | `/ui-modules/:panelId/:sha256.mjs`、`/tasks/:id/ui-panels/:panelId` | `server.ts` | `view` | [PLUGIN-DEVELOPMENT.md](./PLUGIN-DEVELOPMENT.md) |
 | `/plugin-packages…` | `plugin-package-routes.ts` | 本机、管理与完整数据范围；保存 npm 新源经本机确认；更新绑定来源、安装身份与草稿基版，只写草稿；Host 审阅并核对应用的修订和权限 | [PLUGIN-DEVELOPMENT.md](./PLUGIN-DEVELOPMENT.md#应用内的自定义插件资产) |
@@ -1372,18 +1463,39 @@ Host 用所选 Standard Agent 的模型、名称和工作指令单独回答。�
 
 `catalog.features.queue` 表示 `POST /tasks/:id/prompt` 接受 `queue: true`：运行中返回 202 `{ queued: { id } }`，空闲且没有队列时立即发送。
 
-- **上限。** 每会话 5 项，每项 16,000 字符，Host 共 1000 项可见内容；设备绑定的回执每设备 10000 项、Host 共 100000 项，满时拒绝新增。已上传且目标支持的附件可随下一轮排队，Host 为原设备保留上传引用，派发时重新检查。当前轮次声明能接收附件时，输入框与队列均可把整条消息追加到本轮。项目文件引用仍须在新一轮发送。
+- **容量。** 同一会话可使用 Host 的全部剩余排队空间，每项 16,000 字符。Host 的 1,000 项可见内容用尽时返回 `queue-capacity`。为保证重试可核对，保留每设备 10,000 项、Host 共 100,000 项的回执容量，满时返回 `queue-full`。容量只影响新增，原请求仍可核对，已有项仍可修改、调序和移除。已上传且目标支持的附件可随下一轮排队，Host 为原设备保留上传引用，派发时重新检查。当前轮次声明能接收附件时，输入框与队列均可把整条消息追加到本轮。项目文件引用仍须在新一轮发送。
 - **编辑。** `GET /tasks/:id/queue/:itemId` 返回原文、附件引用、内容修订号，以及该项已指定的 `model`（如有）。`PATCH` 同一路径，带 `{ text, attachmentIds, contentRevision }` 保存。附件列表按交付顺序给出，传空列表移除全部，省略则保留原附件。有附件时文字可空。Host 按修订号拒绝覆盖其他设备的新修改，成功后沿用原位置与入队回执，更新内容修订号与实际派发的 requestId。
+- **排队图片。** 普通未发送草稿只供上传设备读取。对仍可编辑的排队项，本机桌面端经 `host.sock` 也能预览其他设备上传的非敏感图片。Host 按读取排队原文的规则核对 `view`、`run`、会话和项目，再核对当前排队项、图片 ID、上传设备和保留请求（含其他设备编辑时新增的图片）。待确认写入、派发中、派发结果未知和已丢弃的项不凭队列授权。跨设备句柄绑定查看设备、会话与本次占用。缩略图和每段原图输出前复核，移除后重新排队须重新获取句柄。预览不转移所有权，也不允许把他人草稿复用到其他消息。新上传图片即使超过模型的 5 MiB 图片上限，只要文件不超过 50 MiB、能从文件头确认尺寸且未超过像素限制，也保留预览尺寸，仍按文件路径交付。
 - **移除与继续。** `DELETE /tasks/:id/queue/:itemId` 移除该项，`POST …/send` 显式继续首项。任何仍有 `run` 的设备都可移除，审计失败也放行。
 - **调序。** 声明 `catalog.features.queueControl` 的 Host 接受 `PUT /tasks/:id/queue { baseRevision, baseOrder, order }`。两份列表包含同一组可见项的 ID。Host 核对当前顺序与修订，再把完整新顺序写进 `queues.json`，下次自动派发也按此顺序取首项。初始修订为 0。另一设备已经排成目标顺序时直接成功，已改成其他顺序时返回 409 `queue-order`。正在发送或结果未知时不能调序。
-- **从队列追加。** `POST /tasks/:id/queue/:itemId/steer { runId, contentRevision }` 可以把任意可追加的项交给指定轮次。另一台设备已改过该项文字或附件时，Host 拒绝旧版本，保留修改后的消息供人核对。Host 先写派发标识，复核原作者、编辑者和点击追加的设备，并由 Driver 在交付时核对轮次。Harness 确认接收后，该项移出队列，其他项保留顺序和暂停状态。轮次已结束或拒绝追加时，消息留在原位。结果未知时，只凭 Driver 已记录的消息确认送达，不能改走普通发送。已绑定特定模型或 Agent 上下文的消息仍等下一轮。内置 Harness 在下一次模型请求中交付引导文字，执行记录和文件改动继续归入原轮次。
+- **从队列追加。** `POST /tasks/:id/queue/:itemId/steer { runId, contentRevision }` 可以把任意可追加的项交给指定轮次。另一台设备已改过该项文字或附件时，Host 在交付前拒绝旧修订，保留更新后的文字和附件。Host 先写派发标识，复核原作者、编辑者和点击追加的设备，并由 Driver 在交付时核对轮次。Harness 确认接收后，该项移出队列，其他项保留顺序和暂停状态。轮次已结束或拒绝追加时，消息留在原位。结果未知时，只凭 Driver 已记录的消息确认送达，不能改走普通发送。已绑定特定模型或 Agent 上下文的消息仍等下一轮。内置 Harness 在下一次模型请求中交付引导文字，执行记录和文件改动继续归入原轮次。
 - **继续的条件。** 只有 Driver 明确报告 `runOutcome` 为 `completed`、runId 匹配且没有审批才继续；只报告 idle 不算完成。失败、停止、未知结束或 Host 重启都暂停。停止在交给 Driver 之前就暂停队列。
 - **派发前复查。** 原设备、最后编辑的设备及附件上传设备仍有效、有 `run`、数据范围未变，并核对会话、项目、Harness 指纹与模型。手动继续还复查当前设备。权限变化使该项 `dropped` 并暂停后续项。内置个人聊天在入队、编辑和派发时还核对相应设备是否能在当时的档位发消息。派发时缺少该档位的审批权限，保留并暂停排队项。
 - **审计与未知。** 排队和派发先审计，只写会话与队列 ID。派发前落盘 `sending`；结果未知时保留派发标识，公开为 `parked`，不能编辑；重启时 `sending` 同样按未知处理，人工重试由 Driver 的回执去重。
 - **存储。** `queues.json` 是 0600 的 strict 文件，顺序和内容的修订随排队项保存，旧项按修订 0 读取。它保留原设备、入口、数据范围、模型与两种请求标识，以及最后编辑的设备（`editor`）与文字里还有谁写过（`coauthors`：行级反馈的写下与修改设备、之前的编辑设备，只增不减，最多 256 台）；后两者只给 Host 核对模拟器输入授权，不发给设备。已发送或移除的回执不保留正文。删除会话清除其队列与回执。
-- 原生连接排队的项在正文窗口失效后保留为暂停项，不自动绑定新窗口。
+- **跨端排队。** 手机入队、编辑和主动操作时验证当前设备的正文窗口。Host 接收并保存后，自动派发、手动发送和引导都使用该项的最新内容。作者、编辑者和附件上传者无需维持当时的阅读窗口，离线、锁屏或重新验证不会打断派发。Host 对存储的各方身份仍按上面的规则复查权限。只有已接收的排队项能这样派发，不能用它获取正文、操作其他待办或继续 PR 跟进。
+- **暂停后继续。** 有权限的设备可直接发送已暂停的队首，后续项依次恢复等待。单独引导某一项不恢复其他暂停项。iOS 发送和引导都带当前内容修订，引导还带原轮次。Host 兼容旧客户端的空发送请求和旧字段 `confirmWindow: true`。它们不代替操作设备的权限检查。派发结果未知时沿用原派发标识。
+- 手动发送因授权不足或版本冲突被拒绝时，Host 返回明确错误。派发超时返回 503 `queue-send-unknown`，保留原派发标识。重试时即使授权已失效，也不解锁这条消息的编辑或当作未发送。
 
 ## Agent 提问
+
+### 派发确认
+
+只有 Host 在处理已授权的 `start_code_session`、`start_team_preset` 和 `continue_code_session` 时能附加 `AgentQuestion.dispatch`。普通 `ask_user` 不接受这个字段。Agent 可在 `list_code_projects` 指定 `modelsFor` 获取某个 Harness 最多 50 项模型标识，用 `modelId` 推荐给人；该推荐不能提升权限。多项任务须在一次工具调用中以 `additionalTasks` 一起提出，用 `after` 引用排在前面的代码任务编号（从 1 起），可附 `consultations`。已经分开发出的调用各自核对。团队同时展示带队与成员，按角色 ID 对齐。追问不重建会话，也不发送可选模型目录。Host 核对原会话当前的权限档位，能直接执行改动时每次询问，并复查发起和答复设备的审批范围。权限漂移时拒绝追问。
+
+`GET /agent-dispatch/options` 服务于个人设置，要求 `view`、`run`、完整数据范围。派发时按实际项目和已确认的 Harness 提供选项。模型、思考强度与权限由 Host 映射成启动值，不接受任意配置键。单个任务可保存 Agent 偏好；保存偏好不授予派发能力，导出不携带偏好。界面把 `DispatchPreferences.mode` 写成三档「放手程度」，协议值与默认值（`smart`）不变：`always`「先给我看」也询问追问；`smart`「熟活直接做」仅在同一 Host 运行期、同一发起设备和 Agent、项目与配置一致时复用上次确认；`defaults`「放手做」在任务与保存的默认配置一致时不询问。保存的配置选了常规编辑时，三档下每次新派发都询问。同一项目、相同配置、各用独立工作树且无前置依赖的多项工作沿用该规则。混合咨询、依赖、团队、允许常规编辑、跨项目、共享目录的多项工作以及失效配置需确认。
+
+回答沿用提问路由，`confirm` 同时提交 `dispatch`，`cancel` 不带配置。Host 在回答、写入与启动阶段复核授权，按所选项目重新解析，常规编辑同时要求原设备与答题设备的 `approve:standard`。回答回执只确认 Host 接受了决定，启动结果以交接记录为准。批量启动按顺序执行，已启动的任务不会因后续失败回滚。会话交接的待执行记录只保留 Host 解析的启动参数，公共交接接口不接收这些参数。未回答的计划仅在内存，重启后不自动重做。
+
+**没先问就开始的派发。** `start_code_session` 与 `continue_code_session` 的核对结果是不询问、且不含咨询和追加时，Host 直接启动，并在交接记录写 `unasked: true`（[handoffs.ts](../apps/host/src/handoffs.ts)，仅与 `agentId` 同存）。经确认卡启动的、凭本轮追加授权启动的和 `start_team_preset`（始终询问）都不带。该字段随交接详情与快照里的 `HandoffSummary` 下发给看得到来源会话的设备，创建交接的审计记录里 `unasked` 可见。它只陈述这次启动的方式，不改变权限：哪一档都不让 Agent 提交、推送或开 PR，这些仍由人在交回卡片上按下；合并 PR 不提供给 Agent；交回的结果照常经 Host 核对。旧客户端与原生端忽略这个未知字段。
+
+**我的 Agent 分工。** `agentBatches` 标识 Host 支持按项选择和管理分工。审阅时 `excluded` 列出不执行的项，混合清单另需按顺序提交已选咨询的 `consulted`，两者必须与原清单一致。旧客户端漏交收件人、空选择、跳过前置任务后仍选下游都拒绝。每次投递核对原会话和接收权限。追加仅对本轮、同一项目、原配置与独立工作树生效，不能借用团队或常规编辑权限。授权只在内存，收回、停止、配置变化或本轮结束后均失效。`appendTo` 绑定原分工，超出授权须重新确认。
+
+`GET /custom-agents/:id/batches` 只投影有权查看的原聊天分工。`POST /custom-agents/:id/batches/:batchId` 携带动作、修订号和请求 ID，按设备重放回执。`agents/agent-batches.json` 只保存来源消息、执行标识、前置关系、调度状态和控制回执。正文按权限读已有咨询与交接。启动串行提交，运行并行，按可用并行度和正在派发的批次调度。前置成功才继续，失败、取消或结果未知会阻止依赖项。不同工作树不自动合并。暂停只影响待启动项。停止撤销未启动项，并按原始启动回执和运行 ID 取消本批新建的代码首轮，不取消顾问聊天或后续输入。重启后未发出的项标为取消，正在启动的项核对原回执，不自动重发。
+
+同批应交回的代码结果按原设备、Agent 和来源会话合并，使用稳定请求 ID，摘要分配上下文空间，每项单独隔开。不能安全合并时保留为随人下次输入携带的结果。原始证据仍按各交接查看。若核对时已有后续输入，批次只取原轮的回复，结果标为未知，不借用后续轮次的结果或文件统计。人工提早交回内容也不能提前放行依赖。无人值守唤醒仍遵守费用和权限规则。
+
+### 普通提问
 
 内置 `user-questions:ask_user` 是 Host 明确列出的 R0 工具；第三方同名工具仍为 R2。
 

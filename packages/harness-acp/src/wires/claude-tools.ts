@@ -235,6 +235,22 @@ export function applyTaskResult(list: TaskList, tool: string, input: unknown, ou
       const activeForm = previous.get(task.id)?.activeForm
       list.set(task.id, { subject: task.subject, status: String(task.status), ...(activeForm ? { activeForm } : {}) })
     }
+    if (previous.size === list.size) {
+      let unchanged = true
+      for (const [id, nextTask] of list) {
+        const before = previous.get(id)
+        if (
+          !before
+          || before.subject !== nextTask.subject
+          || before.status !== nextTask.status
+          || before.activeForm !== nextTask.activeForm
+        ) {
+          unchanged = false
+          break
+        }
+      }
+      if (unchanged) return false
+    }
     return true
   }
   return false

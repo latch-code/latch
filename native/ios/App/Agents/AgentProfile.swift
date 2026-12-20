@@ -5,6 +5,8 @@ struct AgentProfileSheet: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
     let id: String
+    var initialPart: Part? = nil
+    var openWorkbench: (() -> Void)? = nil
     let openTopic: (String) -> Void
     enum Part: String, CaseIterable {
         case activity = "动态", library = "资料库", memory = "记忆", runSettings = "运行设置"
@@ -16,9 +18,16 @@ struct AgentProfileSheet: View {
     @State private var editing: MemoryDraft?
     @StateObject private var files = SessionFilePreview()
     @State private var detent = PresentationDetent.medium
+    @State private var editingAvatar = false
     private var general: Bool { id == PhoneAgents.generalId }
     private var summary: NativeJSON { PhoneAgents.record(model.snapshot, id: id) }
-    private var entry: PhoneAgentEntry? { PhoneAgents.entry(model.snapshot, id: id, windowOpen: model.verifiedUntil != nil) }
+    private var entry: PhoneAgentEntry? {
+        model.agentsDashboard().workbenches[id]?.entry ?? PhoneAgents.entry(model.snapshot, id: id, windowOpen: model.verifiedUntil != nil)
+    }
+    private var editableAgentRecord: NativeJSON {
+        if case let .ready(value) = read, value["agent"] != .null { return value["agent"] }
+        return summary
+    }
     var body: some View {
         NavigationStack {
             Group {
@@ -32,6 +41,17 @@ struct AgentProfileSheet: View {
             .navigationDestination(item: $editing) { draft in MemoryEditor(owner: id, draft: draft, saved: reload) }
         }
         .sessionFilePreview(files)
+        .sheet(isPresented: $editingAvatar) {
+            HelperAvatarPickerSheet(
+                initial: editableAgentRecord["avatar"],
+                mode: .save(
+                    submit: { nextAvatar, existingWrite in
+                        await saveAvatar(nextAvatar, existingWrite: existingWrite)
+                    },
+                    onSettled: { reload() }
+                )
+            )
+        }
         .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
         // A reload keeps what is shown until the answer comes, so the memory editor pushed over it stays alive.
@@ -65,12 +85,16 @@ struct AgentProfileSheet: View {
             case .none: break
             }
         }
-        #if LATCH_SCREENS
         .onAppear {
+            if let initialPart {
+                part = initialPart
+                if initialPart == .runSettings || initialPart == .memory { detent = .large }
+            }
+            #if LATCH_SCREENS
             if let staged = ScreensStage.profilePart { part = staged }
             if part == .runSettings { detent = .large }
+            #endif
         }
-        #endif
     }
     private func reload() { reading = UUID() }
     private func content(_ entry: PhoneAgentEntry) -> some View {
@@ -99,7 +123,10 @@ struct AgentProfileSheet: View {
                     }
                 }
                 .padding(.horizontal, 20).padding(.bottom, 24).frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity)
-            }.onChange(of: part) { _, _ in reader.scrollTo("profile-top", anchor: .top) }
+            }.onChange(of: part) { _, nextPart in
+                reader.scrollTo("profile-top", anchor: .top)
+                if nextPart == .memory || nextPart == .runSettings { detent = .large }
+            }
         }
     }
     @ViewBuilder private func runSettings(_ entry: PhoneAgentEntry) -> some View {
@@ -168,10 +195,37 @@ struct AgentProfileSheet: View {
         .background(PhoneTheme.canvas).navigationTitle("设置").navigationBarTitleDisplayMode(.inline)
     }
     private func header(_ entry: PhoneAgentEntry) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let canEditAvatar = entry.destination == .local && model.canRun && model.transportReady
+            && editableAgentRecord["revision"].integer != nil
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top) {
-                AgentFace(avatar: entry.avatar, size: 64, face: entry.face)
+                if canEditAvatar {
+                    Button { editingAvatar = true } label: {
+                        ZStack(alignment: .bottomTrailing) {
+                            AgentFace(avatar: entry.avatar, size: 64, face: entry.face)
+                            Image(systemName: "pencil")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(PhoneTheme.ink2)
+                                .frame(width: 22, height: 22)
+                                .background(PhoneTheme.raised, in: Circle())
+                                .overlay(Circle().stroke(PhoneTheme.lineStrong, lineWidth: 0.75))
+                                .offset(x: 3, y: 3)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("更换头像")
+                } else {
+                    AgentFace(avatar: entry.avatar, size: 64, face: entry.face)
+                }
                 Spacer()
+                if let openWorkbench {
+                    Button {
+                        openWorkbench()
+                    } label: {
+                        Label("打开主页", systemImage: "rectangle.grid.1x2")
+                    }
+                    .buttonStyle(PhoneActionStyle(.secondary, capsule: true))
+                }
                 NavigationLink { settings(entry) } label: {
                     PhoneActionLabel("Agent 设置", systemImage: "gearshape", iconOnly: true)
                 }.buttonStyle(.plain).foregroundStyle(PhoneTheme.ink)
@@ -183,6 +237,50 @@ struct AgentProfileSheet: View {
             if !entry.duty.isEmpty { Text(entry.duty).font(.system(size: 15)).foregroundStyle(PhoneTheme.ink2) }
             if entry.destination == .local, !entry.available { Unavailable(reason: entry.unavailableReason) }
             else if !model.connected { Label("\(model.currentComputerName) 不在线", systemImage: "wifi.slash").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+        }
+    }
+    private func saveAvatar(_ nextAvatar: NativeJSON, existingWrite: NativePendingWrite?) async -> (outcome: PhoneAgentWrite, write: NativePendingWrite?) {
+        let host = model.generation, window = model.privateSnapshot.epoch
+        let request: NativePendingWrite
+        if let existingWrite {
+            request = existingWrite
+        } else if let created = try? PhoneHelperCreate.changeAvatar(agent: editableAgentRecord, avatar: nextAvatar) {
+            request = created
+        } else {
+            return (.refused("当前无法保存头像，请稍后重试。"), nil)
+        }
+        var outcome = await model.writeAgent(request)
+        guard model.generation == host, model.privateSnapshot.accepts(window) else {
+            return (.refused("窗口已切换，请重试。"), nil)
+        }
+        // Auto-retry once on 409 revision conflict with the refreshed agent record.
+        if outcome == .changed, existingWrite == nil {
+            let freshRecord: NativeJSON = {
+                let snapRecord = PhoneAgents.record(model.snapshot, id: id)
+                return snapRecord != .null ? snapRecord : editableAgentRecord
+            }()
+            if let retryRequest = try? PhoneHelperCreate.changeAvatar(agent: freshRecord, avatar: nextAvatar) {
+                outcome = await model.writeAgent(retryRequest)
+                guard model.generation == host, model.privateSnapshot.accepts(window) else {
+                    return (.refused("窗口已切换，请重试。"), nil)
+                }
+                if outcome == .done { reload(); return (.done, nil) }
+                if outcome == .unknown { return (.unknown, retryRequest) }
+                if outcome == .changed { reload() }
+                return (outcome, nil)
+            }
+        }
+        switch outcome {
+        case .done:
+            reload()
+            return (.done, nil)
+        case .unknown:
+            return (.unknown, request)
+        case .changed:
+            reload()
+            return (.changed, nil)
+        case .refused:
+            return (outcome, nil)
         }
     }
     private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
@@ -392,11 +490,11 @@ private struct MemorySection: View {
                                 Text(PhoneConversation.visible(task["title"].string ?? "话题")).font(PhoneTheme.caption).underline().lineLimit(1)
                             }.buttonStyle(.plain).foregroundStyle(PhoneTheme.ink2).accessibilityHint("打开话题")
                         }
-                        if let at = source.at { Text(PhoneTime.relative(at)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+                        if let at = source.at { Text(PhoneTime.relative(at, now: model.hostNow())).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                         if memory["edited"].bool { Text("已修改").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                     }
                 } else {
-                    Text(PhoneTime.parse(memory["updatedAt"]).map { PhoneTime.relative($0) } ?? "").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    Text(PhoneTime.parse(memory["updatedAt"]).map { PhoneTime.relative($0, now: model.hostNow()) } ?? "").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                 }
             }
             Spacer(minLength: 4)
@@ -426,9 +524,11 @@ private struct MemorySection: View {
         .disabled(!canWrite || !held.isEmpty).padding(.vertical, 4)
     }
     private func send(_ memoryId: String, _ write: NativePendingWrite) {
+        let host = model.generation, window = model.privateSnapshot.epoch
         step = (memoryId, write, nil)
         Task {
             let outcome = await model.writeAgent(write)
+            guard model.generation == host, model.privateSnapshot.accepts(window) else { return }
             if outcome == .done { step = nil; reload() } else { step = (memoryId, write, outcome) }
         }
     }
@@ -509,7 +609,7 @@ private struct ConsultationPermission: View {
         model.pending.first { item in
             guard item.method == "PATCH", item.path == "/link/api/custom-agents/" + owner,
                   let fields = try? NativeJSON.decode(item.body).object else { return false }
-            return fields["canConsultAgents"] != nil || fields["useOwnPermissionsForConsultations"] != nil || fields["canDispatchCode"] != nil
+            return fields["canConsultAgents"] != nil || fields["useOwnPermissionsForConsultations"] != nil || fields["canDispatchCode"] != nil || fields["canReadProjectSessionsExternally"] != nil
         }
     }
     var body: some View {
@@ -520,7 +620,7 @@ private struct ConsultationPermission: View {
                     .disabled(locked)
                 Text(!supported ? "当前运行方式不支持主动联系其他 Agent。" : legacy
                      ? "当前沿用之前授权的联系范围。扩大后，它也可以联系按自身权限接单的本机 Agent。"
-                     : "你直接发消息时，它每轮可联系同一台电脑上的一位 Agent。对方使用自己的模型和接单设置。")
+                     : "你直接发消息时，它可以联系其他本机 Agent。对方使用自己的模型和接单权限，会增加用量。")
                     .font(.caption).foregroundStyle(PhoneTheme.muted)
                 if legacy && supported {
                     Button("允许联系其他本机 Agent") { setPermission(true) }.buttonStyle(PhoneActionStyle(.secondary)).disabled(locked)
@@ -535,9 +635,17 @@ private struct ConsultationPermission: View {
                 Toggle("允许派出代码会话", isOn: Binding(get: { agent["canDispatchCode"].bool },
                                              set: { write(["canDispatchCode": .bool($0)]) }))
                     .font(.body.weight(.medium)).disabled(locked)
-                Text(supportsAutoTeam
-                     ? "你直接发消息时，Agent 可以在已保存项目中开启独立工作树任务。还可以在发送时授权这一轮自动组队。"
-                     : "你直接发消息时，Agent 可以在已保存项目中开启独立工作树任务。")
+                Text("你直接发消息时，Agent 可以在已保存项目中派发代码任务，会增加模型用量。" +
+                     (model.snapshot["catalog"]["features"]["agentBatches"].bool
+                        ? "同项目、同配置的独立工作树可按派发偏好自动启动。咨询和代码一起派发时，需确认这次分工。" : "") +
+                     (supportsAutoTeam ? "发送时可单独授权本轮自动组队。" : ""))
+                    .font(.caption).foregroundStyle(PhoneTheme.muted)
+            }
+            if supported || agent["canReadProjectSessionsExternally"].bool {
+                Toggle("允许外部消息查询项目会话", isOn: Binding(get: { agent["canReadProjectSessionsExternally"].bool },
+                                                   set: { write(["canReadProjectSessionsExternally": .bool($0)]) }))
+                    .font(.body.weight(.medium)).disabled(locked)
+                Text("开启后，从飞书等外部消息触发这位 Agent 时，可只读查询已保存项目下的代码会话状态、分支与简短摘要；不含源码全文与密钥。")
                     .font(.caption).foregroundStyle(PhoneTheme.muted)
             }
             if let outcome = held == nil ? state : .unknown {

@@ -1,201 +1,232 @@
 import LatchNativeCore
 import SwiftUI
 
+struct ReviewFileKey: Hashable, Sendable {
+    let root: String
+    let path: String
+}
+
+/** Sort once per Host response. A row, line or note lookup must never sort the whole session again. */
+private struct ReviewListing: Sendable {
+    let value: NativeJSON
+    let files: [NativeJSON]
+    let keys: [ReviewFileKey]
+    let positions: [ReviewFileKey: Int]
+
+    init(_ value: NativeJSON) {
+        self.value = value
+        files = PhoneReview.files(value)
+        keys = files.map { ReviewFileKey(root: $0["root"].string ?? "", path: $0["path"].string ?? "") }
+        positions = Dictionary(keys.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
+private struct ReviewDiff: Sendable {
+    let detail: NativeJSON
+    let lines: [PhoneReviewLine]
+    init(_ detail: NativeJSON) {
+        self.detail = detail
+        lines = PhoneReview.lines(detail)
+    }
+}
+
 /** The review page's reads: the scope's list, the file shown, and the session's notes. Content: it lives with the window. */
 @MainActor final class ReviewStore: ObservableObject {
-    @Published var list: NativeJSON?
+    @Published private var listing: ReviewListing?
     @Published var listFailure: String?
     @Published var denied = false
-    @Published var current: String? {
-        didSet {
-            if oldValue != current {
-                fileFailure = nil
-                fileAsked += 1
-                if let current {
-                    let entryKey = cacheKey(for: current)
-                    if let cached = fileCache[entryKey] {
-                        lines = cached.lines
-                        fileDetail = cached.detail
-                        displayedFileKey = current
-                        loadingFile = false
-                    } else {
-                        // Never leave File A's diff lines visible under File B's filename header.
-                        lines = nil
-                        fileDetail = nil
-                        displayedFileKey = nil
-                        loadingFile = true
-                    }
-                } else {
-                    lines = nil
-                    fileDetail = nil
-                    displayedFileKey = nil
-                    loadingFile = false
-                }
-            }
-        }
-    }
-    @Published var lines: [PhoneReviewLine]?
-    @Published var fileDetail: NativeJSON?
-    @Published var displayedFileKey: String?
+    @Published private(set) var current: ReviewFileKey?
+    @Published private var displayed: ReviewDiff? { didSet { placeNotes() } }
+    private(set) var placed = PhoneReview.place([], old: [], new: [])
     @Published var fileFailure: String?
     @Published var loadingFile = false
-    @Published var loadingScope = false
     @Published var notes: [PhoneReviewNote]?
     @Published var noteList = NativeJSON.null
     @Published var notesFailure: String?
     @Published var error: String?
-    private var asked = 0, fileAsked = 0, notesAsked = 0
+    private var asked = 0, notesAsked = 0
     private var displayedScope: PhoneReviewScope?
-    /** Window-scoped LRU cache of parsed file diffs so Prev/Next navigation and prefetches render in 0 ms. */
-    private var fileCache: [String: (detail: NativeJSON, lines: [PhoneReviewLine])] = [:]
-    private var fileCacheOrder: [String] = []
+    private var publishedWindow: UUID?
+    private var fileCache: [ReviewFileKey: ReviewDiff] = [:]
+    private var fileCacheOrder: [ReviewFileKey] = []
+    private var fileTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
-    var files: [NativeJSON] { list.map(PhoneReview.files) ?? [] }
-    static func key(_ file: NativeJSON) -> String { (file["root"].string ?? "") + "\n" + (file["path"].string ?? "") }
+    private var notesByFile: [ReviewFileKey: [PhoneReviewNote]] = [:]
 
-    private func cacheKey(for fileKey: String, scope: PhoneReviewScope? = nil, turnId: String? = nil) -> String {
-        let activeScope = (scope ?? displayedScope)?.rawValue ?? ""
-        let turn = turnId ?? list?["turnId"].string ?? ""
-        return "\(activeScope)|\(turn)|\(fileKey)"
+    var list: NativeJSON? { listing?.value }
+    var files: [NativeJSON] { listing?.files ?? [] }
+    var keys: [ReviewFileKey] { listing?.keys ?? [] }
+    var index: Int? { current.flatMap { listing?.positions[$0] } }
+    var file: NativeJSON? { index.map { files[$0] } }
+    var lines: [PhoneReviewLine]? { displayed?.lines }
+    var fileDetail: NativeJSON? { displayed?.detail }
+    func notes(for key: ReviewFileKey) -> [PhoneReviewNote] { notesByFile[key] ?? [] }
+    var fileNotes: [PhoneReviewNote] { current.map { notes(for: $0) } ?? [] }
+    var outsideNotes: [PhoneReviewNote] {
+        (notes ?? []).filter { listing?.positions[ReviewFileKey(root: $0.root, path: $0.path)] == nil }
     }
 
-    private func rememberFile(_ key: String, detail: NativeJSON, lines: [PhoneReviewLine]) {
-        fileCache[key] = (detail, lines)
+    private func placeNotes() {
+        let notes = fileNotes
+        if !notes.isEmpty, let lines {
+            placed = PhoneReview.place(notes, old: PhoneReview.textLines(lines, side: .old), new: PhoneReview.textLines(lines, side: .new))
+        } else {
+            placed = PhoneReview.place([], old: [], new: [])
+        }
+    }
+
+    private func rememberFile(_ key: ReviewFileKey, _ diff: ReviewDiff) {
+        fileCache[key] = diff
         fileCacheOrder.removeAll { $0 == key }
         fileCacheOrder.append(key)
-        while fileCacheOrder.count > 24 {
+        while fileCacheOrder.count > 24 || (fileCacheOrder.count > 1 && fileCache.values.reduce(0, { $0 + $1.lines.count }) > 24_000) {
             fileCache.removeValue(forKey: fileCacheOrder.removeFirst())
         }
     }
 
-    func clearCache() {
+    private func cancelFiles() {
+        fileTask?.cancel(); fileTask = nil
         prefetchTask?.cancel(); prefetchTask = nil
+    }
+
+    func cancelReads() {
+        asked += 1; notesAsked += 1
+        cancelFiles()
+    }
+
+    // The first GET may itself open the window. Keep that read alive. reviewRead rejects answers from the old window.
+    func useWindow(_ epoch: UUID) {
+        if let publishedWindow, publishedWindow != epoch { clearCache() }
+        publishedWindow = epoch
+    }
+
+    private func clearCache() {
+        cancelFiles()
         fileCache.removeAll(); fileCacheOrder.removeAll()
-        fileDetail = nil; displayedFileKey = nil
+        listing = nil; displayed = nil; current = nil; displayedScope = nil
+        loadingFile = false; listFailure = nil; fileFailure = nil; notesFailure = nil; error = nil
+        notes = nil; noteList = .null; notesByFile.removeAll()
     }
 
     func load(_ model: PhoneModel, target: PhoneReviewTarget, force: Bool = false) async {
+        guard !Task.isCancelled else { return }
         asked += 1; let mine = asked
         let scopeChanged = displayedScope != target.scope
+        prefetchTask?.cancel()
         if scopeChanged {
-            listFailure = nil
-            loadingScope = list != nil
+            cancelFiles()
+            listFailure = nil; listing = nil; displayed = nil
+            fileCache.removeAll(); fileCacheOrder.removeAll()
             displayedScope = target.scope
         }
-        // Keep `fileCache` and currently displayed `lines` alive during SWR pull-to-refresh (`force == true`)
-        // so the diff never collapses into a blank loading state while revalidating!
         do {
-            let value = try await model.reviewRead(try PhoneReview.listPath(target.sessionId, scope: target.scope, turnId: target.turnId),
-                work: target.work)
+            let next = try await model.reviewRead(try PhoneReview.listPath(target.sessionId, scope: target.scope, turnId: target.turnId),
+                work: target.work, prepare: ReviewListing.init)
             guard mine == asked, !Task.isCancelled else { return }
-            if let turn = target.turnId, !turn.utf8.elementsEqual((value["turnId"].string ?? "").utf8) {
+            if let turn = target.turnId, !turn.utf8.elementsEqual((next.value["turnId"].string ?? "").utf8) {
                 throw PhoneWorkReadFailure.versionChanged
             }
-            var selectedChanged = false
             guard model.publishReview(target.work, {
-                let previousCurrent = current
-                list = value; listFailure = nil; denied = false; loadingScope = false
-                let files = PhoneReview.files(value)
-                if let wanted = target.file, let found = files.first(where: { $0["path"].string == wanted }) { current = Self.key(found) }
-                else if !files.contains(where: { Self.key($0) == current }) { current = files.first.map(Self.key) }
-                selectedChanged = current != previousCurrent
+                useWindow(model.privateSnapshot.epoch)
+                displayedScope = target.scope
+                let sameTurn = list?["turnId"].string == next.value["turnId"].string
+                // Only the visible file survives a refresh, while its replacement is in flight.
+                fileCache.removeAll(); fileCacheOrder.removeAll()
+                listing = next; listFailure = nil; denied = false
+                let wanted = force ? nil : target.file.flatMap { path in next.keys.first { $0.path == path } }
+                let retained = current.flatMap { next.positions[$0] == nil ? nil : $0 }
+                show(wanted ?? retained ?? next.keys.first, model: model, target: target, refreshing: sameTurn && !scopeChanged)
             }) else { return }
-            // Fetch directly when `current` stayed unchanged, or immediately on initial open so we save an extra SwiftUI turn.
-            if !selectedChanged || lines == nil {
-                await readFile(model, target: target, force: force)
-            }
+            await fileTask?.value
         } catch {
-            guard mine == asked, !Task.isCancelled, !(error is CancellationError) else { return }
-            loadingScope = false
+            guard mine == asked, !Task.isCancelled else { return }
             if (error as? PhoneWorkReadFailure) == .versionChanged {
-                list = nil; current = nil; listFailure = "这轮没有可读取的改动记录"
+                clearCache(); listFailure = "这轮没有可读取的改动记录"
                 return
             }
-            if (error as? NativeFailure) == .forbidden { denied = true; list = nil }
+            if (error as? NativeFailure) == .forbidden { clearCache(); denied = true }
             else if list == nil { listFailure = (error as? NativeFailure)?.errorDescription ?? "暂时无法完成，请稍后重试。" }
             else { listFailure = "没有刷新成功 · 这是上次的列表" }
         }
     }
 
-    private func fetchDiff(_ model: PhoneModel, target: PhoneReviewTarget, turnId: String?, root: String, path: String) async throws -> NativeJSON {
+    private func fetchDiff(_ model: PhoneModel, target: PhoneReviewTarget, turnId: String?, key: ReviewFileKey) async throws -> ReviewDiff {
         do {
             return try await model.reviewRead(
-                try PhoneReview.filePath(target.sessionId, scope: target.scope, turnId: turnId, root: root, path: path),
-                work: target.work)
-        } catch let failure as NativeFailure where failure == .invalidRecord {
-            // Very large files (>1 MiB decompressed) fall back automatically to focused 8-line hunk context instead of failing.
+                try PhoneReview.filePath(target.sessionId, scope: target.scope, turnId: turnId, root: key.root, path: key.path),
+                work: target.work, prepare: ReviewDiff.init)
+        } catch NativeFailure.invalidRecord {
+            try Task.checkCancellation()
             return try await model.reviewRead(
-                try PhoneReview.filePath(target.sessionId, scope: target.scope, turnId: turnId, root: root, path: path, context: 8),
-                work: target.work)
+                try PhoneReview.filePath(target.sessionId, scope: target.scope, turnId: turnId, root: key.root, path: key.path, context: 8),
+                work: target.work, prepare: ReviewDiff.init)
         }
     }
 
-    func readFile(_ model: PhoneModel, target: PhoneReviewTarget, force: Bool = false) async {
-        fileAsked += 1; let mine = fileAsked
-        guard let file = files.first(where: { Self.key($0) == current }), !PhoneReview.contentHidden(file), let root = file["root"].string,
-              let path = file["path"].string else {
-            lines = nil; fileDetail = nil; fileFailure = nil; loadingFile = false
+    func select(_ key: ReviewFileKey, model: PhoneModel, target: PhoneReviewTarget) {
+        guard key != current, displayedScope == target.scope, listing?.positions[key] != nil else { return }
+        show(key, model: model, target: target, refreshing: false)
+    }
+
+    func retryFile(_ model: PhoneModel, target: PhoneReviewTarget) {
+        guard fileFailure != nil, displayedScope == target.scope else { return }
+        show(current, model: model, target: target, refreshing: false)
+    }
+
+    /** One owner for both the initial read and pager navigation. Changing current never starts a second GET. */
+    private func show(_ key: ReviewFileKey?, model: PhoneModel, target: PhoneReviewTarget, refreshing: Bool) {
+        cancelFiles()
+        if !refreshing || key != current { displayed = nil }
+        current = key; fileFailure = nil
+        guard let key, let file, !PhoneReview.contentHidden(file) else {
+            displayed = nil; loadingFile = false
             return
         }
-        let key = Self.key(file)
         let turnId = list?["turnId"].string
-        let entryKey = cacheKey(for: key, scope: target.scope, turnId: turnId)
-        if !force, let cached = fileCache[entryKey] {
-            lines = cached.lines; fileDetail = cached.detail; displayedFileKey = key; fileFailure = nil; loadingFile = false
-            schedulePrefetchNeighbors(model, target: target, aroundKey: key, turnId: turnId)
+        if let cached = fileCache[key] {
+            displayed = cached; loadingFile = false
+            prefetch(model, target: target, turnId: turnId)
             return
-        }
-        if displayedFileKey != key {
-            lines = nil
-            fileDetail = nil
         }
         loadingFile = true
-        do {
-            let value = try await fetchDiff(model, target: target, turnId: turnId, root: root, path: path)
-            guard mine == fileAsked, key == current, !Task.isCancelled else { return }
-            let next = PhoneReview.lines(value)
-            model.publishReview(target.work) {
-                rememberFile(entryKey, detail: value, lines: next)
-                lines = next; fileDetail = value; displayedFileKey = key; fileFailure = nil; loadingFile = false
-            }
-            schedulePrefetchNeighbors(model, target: target, aroundKey: key, turnId: turnId)
-        } catch {
-            guard mine == fileAsked, !Task.isCancelled, !(error is CancellationError) else { return }
-            loadingFile = false
-            if lines == nil || fileDetail == nil {
-                lines = nil; displayedFileKey = nil
-                fileFailure = (error as? NativeFailure) == .invalidRecord ? "文件太大，到 Mac 上看" : "读不到这个文件"
+        fileTask = Task {
+            guard !Task.isCancelled else { return }
+            do {
+                let diff = try await fetchDiff(model, target: target, turnId: turnId, key: key)
+                guard !Task.isCancelled, current == key else { return }
+                guard model.publishReview(target.work, {
+                    rememberFile(key, diff)
+                    displayed = diff; loadingFile = false
+                }) else { return }
+                prefetch(model, target: target, turnId: turnId)
+            } catch {
+                guard !Task.isCancelled, current == key else { return }
+                loadingFile = false
+                if displayed == nil {
+                    fileFailure = (error as? NativeFailure) == .invalidRecord ? "文件太大，到 Mac 上看" : "读不到这个文件"
+                }
             }
         }
     }
 
-    private func schedulePrefetchNeighbors(_ model: PhoneModel, target: PhoneReviewTarget, aroundKey: String, turnId: String?) {
-        prefetchTask?.cancel()
-        guard let idx = files.firstIndex(where: { Self.key($0) == aroundKey }) else { return }
-        let neighborIndices = [idx + 1, idx - 1].filter { files.indices.contains($0) }
-        let candidates: [(entryKey: String, root: String, path: String)] = neighborIndices.compactMap { neighborIdx in
-            let candidate = files[neighborIdx]
-            guard !PhoneReview.contentHidden(candidate),
-                  let root = candidate["root"].string,
-                  let path = candidate["path"].string else { return nil }
-            let key = Self.key(candidate)
-            let entryKey = cacheKey(for: key, scope: target.scope, turnId: turnId)
-            guard fileCache[entryKey] == nil else { return nil }
-            return (entryKey, root, path)
+    private func prefetch(_ model: PhoneModel, target: PhoneReviewTarget, turnId: String?) {
+        // Session and working-tree reads walk the live directory. Reserve those reads for the selected file.
+        guard target.scope == .turn, let index else { return }
+        let candidates = [index + 1, index - 1].compactMap { i -> ReviewFileKey? in
+            guard files.indices.contains(i), !PhoneReview.contentHidden(files[i]), fileCache[keys[i]] == nil else { return nil }
+            return keys[i]
         }
         guard !candidates.isEmpty else { return }
         prefetchTask = Task(priority: .utility) { [weak self, weak model] in
-            try? await Task.sleep(for: .milliseconds(120))
-            for item in candidates {
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            for key in candidates {
                 guard !Task.isCancelled, let self, let model, model.connected, model.hasContentWindow else { return }
-                if self.fileCache[item.entryKey] != nil { continue }
-                guard let value = try? await self.fetchDiff(model, target: target, turnId: turnId, root: item.root, path: item.path),
-                      !Task.isCancelled else { continue }
-                let parsed = PhoneReview.lines(value)
-                self.rememberFile(item.entryKey, detail: value, lines: parsed)
+                guard let diff = try? await self.fetchDiff(model, target: target, turnId: turnId, key: key), !Task.isCancelled else { continue }
+                model.publishReview(target.work) { self.rememberFile(key, diff) }
             }
         }
     }
+
     func loadNotes(_ model: PhoneModel, sessionId: String, work: PhoneWorkReadStamp? = nil) async {
         guard model.snapshot["catalog"]["features"]["reviewNotes"].bool, model.snapshot["device"]["dataScope"].string == "all" else { return }
         notesAsked += 1; let mine = notesAsked
@@ -204,7 +235,10 @@ import SwiftUI
             guard mine == notesAsked, !Task.isCancelled else { return }
             let next = PhoneReview.notes(value)
             guard model.publishReview(work, {
+                useWindow(model.privateSnapshot.epoch)
                 noteList = value; notes = next; notesFailure = nil
+                notesByFile = Dictionary(grouping: next) { ReviewFileKey(root: $0.root, path: $0.path) }
+                placeNotes()
             }) else { return }
             // A send this device has no answer for, now held open (or done) on the Host: the Host answers it from here on.
             for write in model.pending where PhoneReview.heldByHost(write, list: value, sessionId: sessionId) { await model.settle(write) }
@@ -254,10 +288,10 @@ struct ReviewView: View {
     }
     private var running: Bool { ["running", "waiting-approval"].contains(summary["status"].string ?? "") }
     private var canWrite: Bool { model.canRun && model.connected && summary["personal"] == .null && model.snapshot["catalog"]["features"]["reviewNotes"].bool && canRead && model.snapshot["device"]["dataScope"].string == "all" }
-    private var file: NativeJSON? { store.files.first { ReviewStore.key($0) == store.current } }
-    private var index: Int { store.files.firstIndex { ReviewStore.key($0) == store.current } ?? 0 }
+    private var file: NativeJSON? { store.file }
+    private var index: Int { store.index ?? 0 }
     private var notes: [PhoneReviewNote] { store.notes ?? [] }
-    private var fileNotes: [PhoneReviewNote] { file.map { f in notes.filter { $0.same(root: f["root"].string ?? "", path: f["path"].string ?? "") } } ?? [] }
+    private var fileNotes: [PhoneReviewNote] { store.fileNotes }
     private var revision: UInt64 { PhoneReview.counts(model.snapshot, target.sessionId)["revision"].integer ?? 0 }
     private var showsToolbarTotals: Bool { wideToolbar && !textSize.isAccessibilitySize }
     private var totals: NativeJSON? {
@@ -326,6 +360,7 @@ struct ReviewView: View {
             #endif
         }
         #if LATCH_SCREENS
+        .task { if model.staged { await ScreensStage.measureReview(scope: $target.scope, step: step) } }
         .task(id: canSelectForQuestion && selection != nil) {
             if model.staged, ScreensStage.scene == "code-side-question-diff-inline", let side, let anchor = selectedQuestionAnchor {
                 side.ask(anchor, nil)
@@ -352,19 +387,18 @@ struct ReviewView: View {
                 }
             }
         }
-        .onChange(of: store.current) { _, next in
-            selection = nil; expanded = []
-            if next != nil, store.displayedFileKey != next {
-                Task { await store.readFile(model, target: target) }
-            }
+        .onChange(of: store.current) { _, _ in selection = nil; expanded = [] }
+        .onChange(of: store.fileDetail?["revision"].string) { previous, _ in
+            if previous != nil { selection = nil; expanded = []; writing = false }
         }
-        .onAppear {
-            model.markSeen(target.sessionId)
-            #if LATCH_SCREENS
-            #endif
-        }
+        .onChange(of: store.list?["turnId"].string) { _, _ in selection = nil; expanded = [] }
+        .onDisappear { store.cancelReads() }
+        .onAppear { model.markSeen(target.sessionId) }
         .onChange(of: model.summary(of: target.sessionId)["updatedAt"].string) { _, _ in model.markSeen(target.sessionId) }
-        .onChange(of: model.privateSnapshot.epoch) { _, _ in showFiles = false; writing = false; noteText = ""; selection = nil; store.clearCache() }
+        .onChange(of: model.privateSnapshot.epoch) { _, epoch in
+            showFiles = false; writing = false; noteText = ""; selection = nil; expanded = []
+            store.useWindow(epoch)
+        }
     }
 
     private func reviewLayout(fileColumn: CGFloat?) -> some View {
@@ -388,6 +422,7 @@ struct ReviewView: View {
                             content.padding(.horizontal, 12).padding(.bottom, 16)
                         }
                     }.background(PhoneTheme.canvas)
+                        .id(store.current)
                         .refreshable { await store.load(model, target: target, force: true) }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -400,29 +435,37 @@ struct ReviewView: View {
         }
     }
     private func fileList(_ chosen: @escaping () -> Void) -> some View {
-        List {
-            ForEach(store.files.indices, id: \.self) { index in
-                let file = store.files[index], key = ReviewStore.key(file), path = file["path"].string ?? ""
-                Button { store.current = key; chosen() } label: {
-                    HStack(alignment: .top, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(PhoneConversation.visible(path.split(separator: "/").last.map(String.init) ?? path))
-                                .font(.subheadline.weight(key == store.current ? .semibold : .regular))
-                            if let slash = path.lastIndex(of: "/") {
-                                Text(PhoneConversation.visible(String(path[..<slash]))).font(.caption).foregroundStyle(PhoneTheme.muted)
+        ScrollViewReader { reader in
+            List {
+                ForEach(Array(store.keys.enumerated()), id: \.element) { idx, key in
+                    let path = key.path
+                    Button { store.select(key, model: model, target: target); chosen() } label: {
+                        HStack(alignment: .top, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(PhoneConversation.visible(path.split(separator: "/").last.map(String.init) ?? path))
+                                    .font(.subheadline.weight(key == store.current ? .semibold : .regular))
+                                if let slash = path.lastIndex(of: "/") {
+                                    Text(PhoneConversation.visible(String(path[..<slash]))).font(.caption).foregroundStyle(PhoneTheme.muted)
+                                }
                             }
-                        }
-                        Spacer(minLength: 4)
-                        let count = notes.filter { $0.same(root: file["root"].string ?? "", path: path) }.count
-                        if count > 0 {
-                            Label("\(count)", systemImage: "text.bubble").labelStyle(TightLabel()).font(.caption).foregroundStyle(PhoneTheme.muted)
-                        }
-                    }.foregroundStyle(PhoneTheme.ink).frame(minHeight: 44).contentShape(Rectangle())
+                            Spacer(minLength: 4)
+                            let count = store.notes(for: key).count
+                            if count > 0 {
+                                Label("\(count)", systemImage: "text.bubble").labelStyle(TightLabel()).font(.caption).foregroundStyle(PhoneTheme.muted)
+                            }
+                        }.foregroundStyle(PhoneTheme.ink).frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityAddTraits(key == store.current ? .isSelected : [])
+                    .listRowBackground(key == store.current ? PhoneTheme.line.opacity(0.65) : Color.clear)
+                    .listRowSeparator(.hidden, edges: .top)
+                    .listRowSeparator(idx == store.keys.count - 1 ? .hidden : .visible, edges: .bottom)
+                    .listRowSeparatorTint(PhoneTheme.line)
                 }
-                .buttonStyle(.plain).accessibilityAddTraits(key == store.current ? .isSelected : [])
-                .listRowBackground(key == store.current ? PhoneTheme.line.opacity(0.65) : Color.clear)
+            }.listStyle(.plain).listSectionSeparator(.hidden).scrollContentBackground(.hidden).background(PhoneTheme.sunken)
+            .onChange(of: store.current, initial: true) { _, key in
+                if let key { reader.scrollTo(key) }
             }
-        }.listStyle(.plain).scrollContentBackground(.hidden).background(PhoneTheme.sunken)
+        }
     }
 
     private func pager(canTile: Bool) -> some View {
@@ -459,7 +502,7 @@ struct ReviewView: View {
     private func fileHeading(_ file: NativeJSON) -> some View {
         let path = file["path"].string ?? ""
         let folder = path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
-        let stale = store.lines.map { lines in PhoneReview.place(fileNotes, old: PhoneReview.textLines(lines, side: .old), new: PhoneReview.textLines(lines, side: .new)).stale.count } ?? 0
+        let stale = store.placed.stale.count
         return VStack(alignment: .leading, spacing: 4) {
             Text(PhoneConversation.visible(path.split(separator: "/").last.map(String.init) ?? path)).font(.subheadline.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
@@ -483,7 +526,7 @@ struct ReviewView: View {
     }
     private func step(_ by: Int) {
         guard let next = PhoneReview.step(index, count: store.files.count, by: by) else { return }
-        store.current = ReviewStore.key(store.files[next])
+        store.select(store.keys[next], model: model, target: target)
     }
 
     @ViewBuilder private var content: some View {
@@ -506,20 +549,20 @@ struct ReviewView: View {
                     if PhoneReview.contentHidden(file) {
                         PhoneStateView(title: PhoneReview.fileNote(file) ?? "没有可以显示的内容", symbol: "eye.slash", fill: false)
                     } else if let failure = store.fileFailure, store.lines == nil {
-                        PhoneStateView(title: failure, symbol: "exclamationmark.triangle", fill: false, tone: .failure)
-                    } else if let lines = store.lines, store.displayedFileKey == store.current {
+                        PhoneStateView(title: failure, symbol: "exclamationmark.triangle",
+                            action: ("重试", { store.retryFile(model, target: target) }), fill: false, tone: .failure)
+                    } else if let lines = store.lines {
                         diff(lines).opacity(store.loadingFile ? 0.65 : 1)
                     } else { PhoneStateView.loading("正在读取差异", fill: false) }
                     sideQuestionCards(file)
                 }
-                let apart = notes.filter { note in !store.files.contains { note.same(root: $0["root"].string ?? "", path: $0["path"].string ?? "") } }
+                let apart = store.outsideNotes
                 if !apart.isEmpty {
                     Text("不在这个范围的反馈").font(.system(size: 13, weight: .medium)).foregroundStyle(PhoneTheme.muted).padding(.top, 12)
                     ForEach(apart) { NoteCard(note: $0, where: $0.path, quote: true, sessionId: target.sessionId, canWrite: canWrite, write: write) }
                 }
                 if let failure = store.notesFailure, store.notes == nil { Label("读不到反馈 · " + failure, systemImage: "exclamationmark.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
             }
-            .opacity(store.loadingScope ? 0.55 : 1)
             .padding(.top, 8)
         } else { PhoneStateView.loading("正在读取改动", fill: false).padding(.top, 16) }
     }
@@ -559,33 +602,38 @@ struct ReviewView: View {
 
     /** The diff in runs: lines in view (each run a TextKit 2 view), folded unchanged lines, and the cards under their last line. */
     private func diff(_ lines: [PhoneReviewLine]) -> some View {
-        let placed = PhoneReview.place(fileNotes, old: PhoneReview.textLines(lines, side: .old), new: PhoneReview.textLines(lines, side: .new))
+        let placed = store.placed, fileNotes = store.fileNotes
         let segments = PhoneReview.segments(lines) { line in placed.noted(line, notes: fileNotes) || selection?.contains(line) == true }
-        return VStack(alignment: .leading, spacing: 0) {
+        return LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(placed.stale) { NoteCard(note: $0, where: nil, quote: true, stale: true, sessionId: target.sessionId, canWrite: canWrite, write: write) }
             ForEach(Array(segments.enumerated()), id: \.offset) { offset, segment in
                 switch segment {
                 case let .gap(folded):
-                    if expanded.contains(offset) { runs(folded, placed: placed) }
+                    if expanded.contains(offset) { runs(folded, placed: placed, fileNotes: fileNotes) }
                     else {
                         Button { expanded.insert(offset) } label: {
                             Text("\(folded.count) 行未改动").font(.caption).foregroundStyle(PhoneTheme.muted)
                                 .frame(maxWidth: .infinity, minHeight: 44).background(PhoneTheme.sunken).contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     }
-                case let .lines(shown): runs(shown, placed: placed)
+                case let .lines(shown): runs(shown, placed: placed, fileNotes: fileNotes)
                 }
             }
         }.background(PhoneTheme.raised).clipShape(RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).stroke(PhoneTheme.line))
     }
     /** Lines up to each one a card sits under, then the card. */
-    @ViewBuilder private func runs(_ lines: [PhoneReviewLine], placed: PhonePlacedNotes) -> some View {
+    @ViewBuilder private func runs(_ lines: [PhoneReviewLine], placed: PhonePlacedNotes, fileNotes: [PhoneReviewNote]) -> some View {
         let parts: [(lines: [PhoneReviewLine], cards: [PhoneReviewNote])] = {
             var out: [(lines: [PhoneReviewLine], cards: [PhoneReviewNote])] = [], run: [PhoneReviewLine] = []
+            // TextKit measures a whole non-scrolling view, including offscreen lines. Give the lazy stack bounded runs.
+            var bytes = 0
             for line in lines {
                 run.append(line)
-                let cards = placed.notes(under: line)
-                if !cards.isEmpty { out.append((run, cards)); run = [] }
+                bytes += line.text.utf8.count
+                let cards = fileNotes.isEmpty ? [] : placed.notes(under: line)
+                if !cards.isEmpty || run.count >= 64 || bytes >= 8192 {
+                    out.append((run, cards)); run = []; bytes = 0
+                }
             }
             if !run.isEmpty { out.append((run, [])) }
             return out

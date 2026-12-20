@@ -195,6 +195,19 @@ describe("every delegation in exactly one of 我的 Agent's lists", () => {
     expect(waitingCount({ tasks: [failed, opened], approvals: [] })).toBe(1)
     // A live wait the Host has not grouped yet is not guessed here.
     expect(waitingCount({ tasks: [delegated('a3', { status: 'waiting-approval' })], approvals: [] })).toBe(0)
+    // Archived, team-member, and legacy personal settled failures never inflate waitingCount while live waits still count.
+    const archivedFail = task('af', { status: 'failed', archived: true, board: { group: 'attention', reason: 'failed' } })
+    const teamFail = task('tf', {
+      status: 'failed',
+      teamOf: { teamId: 'tem_1', leadSessionId: 'c1' },
+      board: { group: 'attention', reason: 'failed' },
+    })
+    const legacyFail = task('lf', {
+      status: 'failed',
+      personal: { assistantId: 'old' },
+      board: { group: 'attention', reason: 'failed' },
+    })
+    expect(waitingCount({ tasks: [archivedFail, teamFail, legacyFail], approvals: [] })).toBe(0)
   })
 
   it('keeps the delegations of a deleted Agent, under the name it can still give', () => {
@@ -243,6 +256,28 @@ describe('going between the places', () => {
     expect(move('agents', { kind: 'page', myAgent: { id: 'review', tab: 'memory' } })).toEqual({
       route: { entry: 'agents', myAgent: { id: 'review', tab: 'memory' } },
     })
+    expect(
+      spaceMove({
+        target: 'agents',
+        left: { kind: 'page', roomId: 'room-live' },
+        selected: undefined,
+        selectedId: null,
+        tasks,
+        rooms: [{ id: 'room-live' }, { id: 'room-old', archived: true }],
+      }),
+    ).toEqual({ route: { entry: 'agents', roomId: 'room-live' } })
+    expect(
+      spaceMove({
+        target: 'agents',
+        left: { kind: 'page', roomId: 'room-old' },
+        selected: undefined,
+        selectedId: null,
+        tasks,
+        rooms: [{ id: 'room-live' }, { id: 'room-old', archived: true }],
+      }),
+    ).toEqual({ route: { entry: 'agents' } })
+    expect(move('agents', { kind: 'page', schedules: true })).toEqual({ route: { entry: 'agents', schedules: true } })
+    expect(move('agents', { kind: 'page', topics: true })).toEqual({ route: { entry: 'agents', topics: true } })
   })
 
   it('chooses no place on 应用, so either segment goes back to its place; 设置 covers the current place', () => {

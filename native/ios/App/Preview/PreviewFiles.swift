@@ -104,9 +104,9 @@ private struct PreviewTransferBox<T>: @unchecked Sendable {
             }
         }
         let meta = try await workspace.resolveAttachment(id)
-        guard meta["source"].string == "attachment", meta["attachmentId"].string == id, !meta["secret"].bool, meta["actions"]["preview"].bool,
-              meta["kind"].string == "image", ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(meta["mime"].string ?? ""),
-              let handle = meta["handle"].string, let etag = meta["etag"].string, let size = meta["size"].integer, size > 0, size <= 8_388_608 else { throw NativeFailure.unsupported }
+        guard meta["source"].string == "attachment", meta["attachmentId"].string == id,
+              let resolved = parseResolvedImage(meta) else { throw NativeFailure.unsupported }
+        let handle = resolved.handle, etag = resolved.etag
         let attKey = attachmentCacheKey(id: id, etagPrefix: etag, maxPixels: 960)
         if let hit = await cachedPictureFromVault(cacheName: attKey, maxPixels: 1200, lease: lease, workspace: workspace) {
             return hit
@@ -122,11 +122,13 @@ private struct PreviewTransferBox<T>: @unchecked Sendable {
         if let thumb = try? await workspace.fileThumbnail(handle: handle, etag: etag, maxPixels: 960, attachment: true) {
             data = thumb
             await workspace.storeCachedAsset(thumb, name: attKey, lease: lease)
-        } else {
-            data = try await workspace.fileWholeBytes(handle: handle, etag: etag, size: Int(size), attachment: true)
+        } else if resolved.size <= 8_388_608 {
+            data = try await workspace.fileWholeBytes(handle: handle, etag: etag, size: resolved.size, attachment: true)
             if data.count <= 524_288 {
                 await workspace.storeCachedAsset(data, name: attKey, lease: lease)
             }
+        } else {
+            throw PhonePreviewFailure.tooLarge(isImage: true)
         }
         try lease.requireValid()
         guard let image = await Task.detached(priority: .userInitiated, operation: { redrawn(data, maxPixels: 1200) }).value else { throw NativeFailure.unsupported }
@@ -142,9 +144,9 @@ private struct PreviewTransferBox<T>: @unchecked Sendable {
     }
     static func parseResolvedImage(_ meta: NativeJSON) -> ResolvedImageFile? {
         guard !meta["secret"].bool, meta["actions"]["preview"].bool, meta["kind"].string == "image",
-              ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(meta["mime"].string ?? ""),
+              PhonePreviewFailure.supportsRaster(meta["mime"].string ?? ""),
               let handle = meta["handle"].string, let etag = meta["etag"].string,
-              let size = meta["size"].integer, size > 0, size <= 8_388_608 else { return nil }
+              let size = meta["size"].integer, size > 0, size <= PhonePreviewFailure.imageByteLimit else { return nil }
         let hex = etag.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
         let width = meta["width"].integer.flatMap { (1...100_000).contains($0) ? CGFloat($0) : nil }
         let height = meta["height"].integer.flatMap { (1...100_000).contains($0) ? CGFloat($0) : nil }
@@ -162,14 +164,16 @@ private struct PreviewTransferBox<T>: @unchecked Sendable {
         if let thumb = try? await workspace.fileThumbnail(handle: meta.handle, etag: meta.etag, maxPixels: 960, attachment: false, access: access) {
             data = thumb
             await workspace.storeCachedAsset(thumb, name: cacheName, lease: lease)
-        } else {
+        } else if meta.size <= 8_388_608 {
             data = try await workspace.fileWholeBytes(handle: meta.handle, etag: meta.etag, size: meta.size, attachment: false, access: access)
             if data.count <= 524_288 {
                 await workspace.storeCachedAsset(data, name: cacheName, lease: lease)
             }
+        } else {
+            throw PhonePreviewFailure.tooLarge(isImage: true)
         }
         try lease.requireValid()
-        guard let image = await Task.detached(priority: .userInitiated, operation: { redrawn(data, maxPixels: 1200) }).value else { throw NativeFailure.unsupported }
+        guard let image = await Task.detached(priority: .userInitiated, operation: { redrawn(data, maxPixels: 1200) }).value else { throw PhonePreviewFailure.imageDecode }
         return UIImage(cgImage: image)
     }
     /**
@@ -199,19 +203,18 @@ private struct PreviewTransferBox<T>: @unchecked Sendable {
             return try await load(meta: meta, lease: lease, reference: reference, root: nil, session: session, workspace: workspace, attachment: true, progress: progress)
         }
         let resolved = try await workspace.resolveFile(sessionId: session, reference: reference, rootId: root, access: access)
-        guard let entry = resolved["files"].array.first, entry["status"].string == "ok" else { throw NativeFailure.unsupported }
+        guard let entry = resolved["files"].array.first else { throw PhonePreviewFailure.missing }
+        guard entry["status"].string == "ok" else { throw PhonePreviewFailure.fromResolveStatus(entry["status"].string) }
         return try await load(meta: entry["file"], lease: lease, reference: reference, root: root, session: session, workspace: workspace, attachment: false, access: access, progress: progress)
     }
     private static func load(meta: NativeJSON, lease: BodyLease, reference: String, root: String?, session: String, workspace: NativeWorkspace,
         attachment: Bool, access: NativeFileAccess? = nil, progress: (@Sendable (Int, Int) -> Void)?) async throws -> PreviewItem {
-        guard !meta["secret"].bool, meta["actions"]["preview"].bool,
-              let handle = meta["handle"].string, let etag = meta["etag"].string, let kind = meta["kind"].string,
-              let name = meta["name"].string, let size = meta["size"].integer, size <= 8_388_608 else { throw NativeFailure.unsupported }
+        if let problem = PhonePreviewFailure.checkMetadata(meta) { throw problem }
+        guard let handle = meta["handle"].string, let etag = meta["etag"].string, let kind = meta["kind"].string,
+              let name = meta["name"].string, let size = meta["size"].integer else { throw PhonePreviewFailure.unsupported }
         let mime = (meta["mime"].string ?? "").lowercased()
         let text = ["text", "code", "markdown", "csv", "html"].contains(kind) || mime == "text/html"
-        let pdf = kind == "pdf" || mime == "application/pdf" || name.lowercased().hasSuffix(".pdf")
-        let raster = kind == "image" && ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(mime)
-        guard text || pdf || raster, !text || size <= 524_288 else { throw NativeFailure.unsupported }
+        let raster = kind == "image" && PhonePreviewFailure.supportsRaster(mime)
         if raster {
             let previewKey = attachment ? attachmentCacheKey(id: reference, etagPrefix: etag, maxPixels: 1600) : thumbCacheKey(etag: etag, maxPixels: 1600)
             if let hit = PhonePictures.cachedPreview(previewKey, lease: lease) {
@@ -227,14 +230,20 @@ private struct PreviewTransferBox<T>: @unchecked Sendable {
                 data = thumb
                 await workspace.storeCachedAsset(thumb, name: previewKey, lease: lease)
                 progress?(Int(size), Int(size))
-            } else {
+            } else if size > 300_000, let thumb = try? await workspace.fileThumbnail(handle: handle, etag: etag, maxPixels: 960, attachment: attachment, access: access) {
+                data = thumb
+                await workspace.storeCachedAsset(thumb, name: previewKey, lease: lease)
+                progress?(Int(size), Int(size))
+            } else if size <= 8_388_608 {
                 data = try await workspace.fileWholeBytes(handle: handle, etag: etag, size: Int(size), explicitOpen: true, attachment: attachment, access: access, progress: progress)
                 if data.count <= 524_288 {
                     await workspace.storeCachedAsset(data, name: previewKey, lease: lease)
                 }
+            } else {
+                throw PhonePreviewFailure.tooLarge(isImage: true)
             }
             try Task.checkCancellation(); try lease.requireValid()
-            guard let cg = await Task.detached(priority: .userInitiated, operation: { redrawn(data, maxPixels: 4096) }).value else { throw NativeFailure.unsupported }
+            guard let cg = await Task.detached(priority: .userInitiated, operation: { redrawn(data, maxPixels: 4096) }).value else { throw PhonePreviewFailure.imageDecode }
             try Task.checkCancellation(); try lease.requireValid()
             let image = UIImage(cgImage: cg)
             PhonePictures.storePreview(image, for: previewKey, lease: lease)

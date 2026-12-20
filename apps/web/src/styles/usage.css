@@ -4,7 +4,7 @@
  * limit, the figure beside it in the same colour. The surface keeps its size whichever view it shows.
  */
 
-/* One limit window: the name and 「已用 N%」 on a line, the bar under them, the reset time under that. */
+/* The countdown wraps with its own label, leaving the figure and bar in place. */
 .limit-window {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -13,6 +13,13 @@
   color: var(--ink);
   font-size: var(--fs-ui);
   line-height: var(--lh-ui);
+}
+.limit-window-label {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-10);
+  min-width: 0;
 }
 .limit-window-name {
   min-width: 0;
@@ -32,18 +39,30 @@
   color: var(--red);
 }
 .limit-window > .limit-bar,
-.limit-window-reset {
+.limit-window-detail {
   grid-column: 1 / -1;
 }
+.limit-window-detail,
 .limit-window-reset {
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   font-variant-numeric: tabular-nums;
 }
+time.limit-window-reset {
+  cursor: help;
+  border-radius: var(--r-4);
+}
+time.limit-window-reset:hover,
+time.limit-window-reset:focus-visible {
+  color: var(--ink);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
 .limit-bar {
+  position: relative;
   display: block;
-  height: 6px;
+  height: 5px;
   min-width: 0;
   overflow: hidden;
   border-radius: var(--r-full);
@@ -55,7 +74,10 @@
   width: var(--used);
   height: 100%;
   border-radius: inherit;
-  background: var(--meter);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--meter) 76%, transparent) 0%, var(--meter) 100%);
+}
+.limit-bar-fill[data-nonzero] {
+  min-width: 4px;
 }
 .limit-bar[data-live] > .limit-bar-fill {
   transition:
@@ -66,13 +88,36 @@
   transition: none;
 }
 .limit-bar[data-state='near'] > .limit-bar-fill {
-  background: var(--amber-icon);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--amber-icon) 80%, var(--amber)) 0%, var(--amber-icon) 100%);
 }
 .limit-bar[data-state='limited'] > .limit-bar-fill {
-  background: var(--red);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--red) 82%, transparent) 0%, var(--red) 100%);
+}
+.limit-bar-threshold {
+  position: absolute;
+  inset: 0 auto 0 80%;
+  width: 1px;
+  background: color-mix(in srgb, var(--raised) 72%, transparent);
+  pointer-events: none;
+}
+.limit-bar-status {
+  grid-column: 1 / -1;
+  display: block;
+  height: 5px;
+  border-radius: var(--r-full);
+  background: var(--track);
+}
+.limit-bar-status[data-tone='near'] {
+  background: color-mix(in srgb, var(--amber-icon) 22%, transparent);
+  box-shadow: inset 0 0 0 1px var(--amber-line);
+}
+.limit-bar-status[data-tone='limited'] {
+  background: color-mix(in srgb, var(--red) 22%, transparent);
+  box-shadow: inset 0 0 0 1px var(--red-line);
 }
 @media (forced-colors: active) {
-  .limit-bar {
+  .limit-bar,
+  .limit-bar-status {
     forced-color-adjust: none;
     background: GrayText;
   }
@@ -225,29 +270,148 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption-para);
 }
-.usage-harness {
-  display: grid;
-  gap: var(--sp-12);
+/*
+ * Minimalist hairline quota sheet: one calm matte surface with 1px hairlines and zero nested boxes on desktop; clean
+ * native grouped cards on phones. Single-window accounts span full bar width with the reset inline; multi-window
+ * accounts sit side-by-side (5h + weekly simultaneously) with the reset tucked beneath each bar; balance-only accounts
+ * dock quietly in the top summary bar.
+ */
+.usage-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8) var(--sp-12);
+  padding-bottom: var(--sp-12);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.usage-meta-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.usage-meta-sep {
+  color: var(--faint);
+}
+.usage-meta-count[data-state='limited'] {
+  color: var(--red);
+}
+.usage-meta-count[data-state='near'] {
+  color: var(--amber);
+}
+.usage-balance-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8) var(--sp-16);
+  margin-left: auto;
   min-width: 0;
 }
-.usage-harness + .usage-harness {
-  padding-top: var(--sp-16);
+.usage-meta-bar[data-phone] {
+  flex-direction: column;
+  align-items: stretch;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.usage-meta-bar[data-phone] .usage-balance-strip {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-8);
+  margin-left: 0;
+}
+.usage-balance-chip {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+.usage-meta-bar[data-phone] .usage-balance-chip {
+  padding: var(--sp-10) var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--raised);
+}
+.usage-balance-name {
+  color: var(--ink);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.usage-balance-chip .usage-facts {
+  margin-left: auto;
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.usage-meta-bar:not([data-phone]) .usage-balance-chip .usage-facts {
+  margin-left: var(--sp-2);
+}
+
+.usage-deck {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.usage-deck[data-phone] {
+  gap: var(--sp-10);
+}
+.usage-harness {
+  display: grid;
+  grid-template-columns: minmax(176px, 210px) minmax(0, 1fr);
+  column-gap: var(--sp-24);
+  row-gap: var(--sp-10);
+  align-items: center;
+  min-width: 0;
+  padding-block: var(--sp-12);
+}
+.usage-harness[data-grouped] {
+  align-items: start;
+}
+.usage-deck:not([data-phone]) > .usage-harness:first-child {
+  padding-top: 0;
+}
+.usage-deck:not([data-phone]) > .usage-harness + .usage-harness {
   border-top: 1px solid var(--line);
+}
+.usage-deck[data-phone] > .usage-harness {
+  grid-template-columns: minmax(0, 1fr);
+  column-gap: 0;
+  row-gap: var(--sp-10);
+  padding: var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: color-mix(in srgb, var(--sunken) 45%, var(--raised));
 }
 .usage-harness-head {
   display: flex;
-  align-items: baseline;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.usage-harness-title {
+  display: flex;
+  align-items: center;
   gap: var(--sp-8);
   min-width: 0;
 }
-.usage-harness-head > :first-child {
-  align-self: center;
+.usage-harness-title > :first-child {
+  flex: none;
 }
 .usage-harness-head h3 {
+  min-width: 0;
   margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--ink);
-  font-size: var(--fs-ui);
-  line-height: var(--lh-ui);
+  font-size: var(--fs-work-ui);
+  line-height: var(--lh-work-ui);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -255,11 +419,22 @@
   display: flex;
   gap: var(--sp-4);
   min-width: 0;
-  margin-left: auto;
   color: var(--muted);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
+  font-size: var(--fs-strip);
+  line-height: var(--lh-strip);
   white-space: nowrap;
+}
+.usage-deck:not([data-phone]) .usage-harness-head > .usage-facts {
+  padding-inline-start: calc(var(--sp-20) + var(--sp-8));
+}
+.usage-deck[data-phone] .usage-harness-head {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+}
+.usage-deck[data-phone] .usage-harness-head > .usage-facts {
+  margin-left: auto;
 }
 /* The plan and a balance stay whole; the masked account gives way. */
 .usage-fact {
@@ -271,6 +446,12 @@
   text-overflow: ellipsis;
 }
 /* A row with no figure yet: the reading mark, or why there is none with 重试. */
+.usage-nolimits {
+  display: grid;
+  gap: var(--sp-6);
+  align-content: start;
+  min-width: 0;
+}
 .usage-reading,
 .usage-retry {
   display: flex;
@@ -290,11 +471,185 @@
   flex: none;
   color: var(--ink-2);
 }
-.usage-harness ~ .usage-silent {
-  padding-top: var(--sp-16);
+.usage-deck ~ .usage-silent {
+  padding-top: var(--sp-12);
   border-top: 1px solid var(--line);
 }
-.usage-windows,
+
+.usage-windows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-12);
+  min-width: 0;
+}
+.usage-window-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+.usage-window-section + .usage-window-section {
+  padding-top: var(--sp-12);
+  border-top: 1px solid var(--line);
+}
+.usage-window-band {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-12);
+  min-width: 0;
+}
+.usage-window-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-24);
+  align-items: start;
+  min-width: 0;
+}
+.usage-deck[data-phone] .usage-window-pair {
+  gap: var(--sp-12);
+}
+.usage-window-tail {
+  padding-top: var(--sp-10);
+  border-top: 1px solid var(--line);
+}
+
+/* Bare minimalist meters inside the quota sheet (zero boxes wrapping the bar). */
+.limit-window[data-layout] {
+  gap: var(--sp-6) var(--sp-8);
+  align-items: baseline;
+}
+.limit-window[data-layout] .limit-window-name {
+  color: var(--ink);
+  font-size: var(--fs-fact);
+  line-height: var(--lh-fact);
+  font-weight: 500;
+}
+.limit-window[data-layout] .limit-window-value {
+  color: var(--ink);
+  white-space: nowrap;
+}
+.limit-window[data-layout][data-state='near'] .limit-window-value {
+  color: var(--amber);
+}
+.limit-window[data-layout][data-state='limited'] .limit-window-value {
+  color: var(--red);
+}
+.limit-window[data-layout] .limit-window-verb {
+  color: var(--faint);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 400;
+}
+.limit-window[data-layout] .limit-window-num {
+  font-size: var(--fs-fact-count);
+  line-height: var(--lh-fact-count);
+  font-weight: 600;
+  letter-spacing: var(--ls-fact);
+}
+.limit-window[data-layout][data-words] .limit-window-value {
+  font-size: var(--fs-work-ui);
+  line-height: var(--lh-work-ui);
+  font-weight: 600;
+}
+.limit-window[data-layout] .limit-window-group-tag {
+  flex-basis: 100%;
+  color: var(--faint);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 500;
+}
+
+/* Paired compact layout: window name & figure on row 1, matte bar on row 2, reset countdown cleanly on row 3. */
+.limit-window[data-layout='compact'] {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto;
+  row-gap: var(--sp-6);
+  column-gap: var(--sp-6);
+}
+.limit-window[data-layout='compact'] > .limit-window-label {
+  display: contents;
+}
+.limit-window[data-layout='compact'] .limit-window-group-tag {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+.limit-window[data-layout='compact'] .limit-window-name {
+  grid-column: 1;
+  grid-row: 1;
+}
+.limit-window[data-layout='compact'] > .limit-window-value {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+}
+.limit-window[data-layout='compact'] > .limit-bar,
+.limit-window[data-layout='compact'] > .limit-bar-status {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+.limit-window[data-layout='compact'] .limit-window-reset {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  justify-self: start;
+  color: var(--faint);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+}
+.limit-window[data-layout='compact']:has(.limit-window-group-tag) {
+  grid-template-rows: auto auto auto auto;
+}
+.limit-window[data-layout='compact']:has(.limit-window-group-tag) .limit-window-name,
+.limit-window[data-layout='compact']:has(.limit-window-group-tag) > .limit-window-value {
+  grid-row: 2;
+}
+.limit-window[data-layout='compact']:has(.limit-window-group-tag) > .limit-bar,
+.limit-window[data-layout='compact']:has(.limit-window-group-tag) > .limit-bar-status {
+  grid-row: 3;
+}
+.limit-window[data-layout='compact']:has(.limit-window-group-tag) .limit-window-reset {
+  grid-row: 4;
+}
+
+.usage-harness > .quota-pass {
+  grid-column: 1 / -1;
+  padding-top: var(--sp-10);
+  border-top: 1px solid var(--line);
+}
+.usage-deck:not([data-phone]) > .usage-harness > .quota-pass {
+  grid-column: 2;
+  margin-top: var(--sp-2);
+  border-top-color: color-mix(in srgb, var(--line) 68%, transparent);
+}
+
+@media (max-width: 640px) {
+  .usage-deck:not([data-phone]) > .usage-harness {
+    grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
+  }
+  .usage-deck:not([data-phone]) > .usage-harness > .quota-pass {
+    grid-column: 1 / -1;
+    border-top-color: var(--line);
+  }
+  .usage-deck:not([data-phone]) .usage-harness-head {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-8);
+  }
+  .usage-deck:not([data-phone]) .usage-harness-head > .usage-facts {
+    padding-inline-start: 0;
+    margin-left: auto;
+  }
+  .usage-window-pair {
+    gap: var(--sp-12);
+  }
+}
+@media (max-width: 360px) {
+  .usage-window-pair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-10);
+  }
+}
 .usage-budgets {
   display: grid;
   gap: var(--sp-12);
@@ -498,28 +853,17 @@
   color: var(--ink-2);
 }
 
-/*
- * Perforated rate-limit reset pass tray (.quota-pass): a quiet sunken ticket strip under a Harness's windows that steps
- * up onto a card surface when armed for confirmation, with micro-ticket pips on the left stub, a dashed perforation
- * divider above its disclosure drawer, and one sheen sweep on completion as the bars above drain back to zero.
- */
+/* A quiet pass summary below all windows. Only the expanded confirmation needs its own surface. */
 .quota-pass {
   position: relative;
   display: grid;
   min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: var(--r-12);
-  background: var(--work-sunken);
-  transition:
-    background-color var(--m-panel) var(--e-panel),
-    border-color var(--m-panel) var(--e-panel),
-    box-shadow var(--m-panel) var(--e-panel);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--ink-2);
 }
-.quota-pass[data-armed] {
-  border-color: var(--line-strong);
-  background: var(--card);
-  box-shadow: var(--work-card-shadow);
+.quota-pass[data-sheen] {
+  overflow: hidden;
 }
 .quota-pass[data-sheen]::after {
   content: '';
@@ -543,102 +887,43 @@
 }
 .quota-pass-bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-8) var(--sp-12);
+  gap: var(--sp-12);
   min-width: 0;
-  padding: var(--sp-8) var(--sp-12);
 }
-.quota-pass-stub {
+.quota-pass-summary,
+.quota-pass-status {
   display: flex;
   align-items: center;
-  gap: var(--sp-8);
+  gap: var(--sp-6);
   min-width: 0;
-}
-.quota-pass-pips-swap {
-  display: inline-flex;
-  flex: none;
-}
-.quota-pass-pips {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-2);
-  flex: none;
-}
-.quota-pass-pip {
-  display: inline-block;
-  width: 7px;
-  height: 12px;
-  border: 1px solid var(--ink-2);
-  border-radius: var(--r-2);
-  background: color-mix(in srgb, var(--ink) 16%, transparent);
-}
-.quota-pass-pip[data-spent] {
-  border-style: dashed;
-  border-color: var(--muted);
-  background: transparent;
-}
-.quota-pass-pip-more {
-  margin-inline-start: var(--sp-2);
-  color: var(--muted);
-  font-size: var(--fs-fact);
-  line-height: var(--lh-fact);
-  letter-spacing: var(--ls-fact);
-  font-variant-numeric: tabular-nums;
 }
 .quota-pass-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--sp-4) var(--sp-8);
+  gap: var(--sp-2) var(--sp-8);
   min-width: 0;
+  font-variant-numeric: tabular-nums;
 }
 .quota-pass-count {
-  color: var(--ink);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-.quota-pass-count[data-empty] {
-  color: var(--muted);
-  font-weight: 400;
-}
-.quota-pass-expiry,
-.quota-pass-unused {
-  color: var(--muted);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
-  font-variant-numeric: tabular-nums;
-}
-.quota-pass-status {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-4);
-  color: var(--ink-2);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
   font-weight: 500;
 }
-.quota-pass-status[data-tone='done'] {
+.quota-pass-expiry {
+  color: var(--muted);
+}
+.quota-pass-status[data-tone='done'] > svg {
   color: var(--green);
 }
 .quota-pass-status[data-tone='warn'] {
   color: var(--amber);
 }
-.quota-pass-side {
-  display: flex;
-  align-items: center;
-  flex: none;
-  padding-inline-start: var(--sp-10);
-  border-inline-start: 1px dashed var(--line-strong);
-}
 .quota-pass-drawer {
-  display: grid;
-  gap: var(--sp-10);
-  padding: var(--sp-10) var(--sp-12) var(--sp-12);
-  border-top: 1px dashed var(--line-strong);
+  margin-top: var(--sp-8);
+  padding: var(--sp-12);
+  border-radius: var(--r-12);
+  background: var(--work-sunken);
 }
 .quota-pass-confirm,
 .quota-pass-feedback {
@@ -690,17 +975,11 @@
   .limit-bar[data-live] > .limit-bar-fill {
     transition: none;
   }
-  .quota-pass {
-    transition: none;
-  }
   .quota-pass[data-sheen]::after {
     animation: none;
   }
 }
 :root[data-motion='reduce'] .limit-bar[data-live] > .limit-bar-fill {
-  transition: none;
-}
-:root[data-motion='reduce'] .quota-pass {
   transition: none;
 }
 :root[data-motion='reduce'] .quota-pass[data-sheen]::after {

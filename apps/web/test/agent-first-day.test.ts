@@ -1,0 +1,143 @@
+// @vitest-environment happy-dom
+import { act, createElement, type ReactElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { OpeningReach, OpeningSteps } from '../src/agents/OpeningFirstDay.tsx'
+import { firstSteps, reachRows, type FirstStep } from '../src/agents/opening.ts'
+import { setLocale } from '../src/core/i18n.ts'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+describe('under a new Agent’s opening', () => {
+  let root: Root | undefined
+  let host: HTMLElement | undefined
+
+  const mount = (element: ReactElement) => {
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+    act(() => {
+      root!.render(element)
+    })
+    return host
+  }
+  const press = (element: Element | null | undefined) => {
+    if (!(element instanceof HTMLElement)) throw new Error('nothing to press')
+    act(() => {
+      element.click()
+    })
+  }
+
+  afterEach(() => {
+    act(() => {
+      root?.unmount()
+    })
+    root = undefined
+    host?.remove()
+    host = undefined
+    setLocale('zh-CN')
+  })
+
+  describe('它会这样来找你', () => {
+    const rows = () => reachRows({ canAutomate: true, canDispatchCode: true })
+    const shown = (container: HTMLElement) =>
+      [...container.querySelectorAll<HTMLElement>('[data-reach]')].map(row => [row.dataset.reach, row.querySelector('dt')?.textContent])
+
+    it('shows a short row per kind of news, under a title that folds', () => {
+      const container = mount(createElement(OpeningReach, { rows: rows(), folded: false }))
+      const title = container.querySelector('button')!
+      expect(title.textContent).toBe('它会这样来找你')
+      expect(title.getAttribute('aria-expanded')).toBe('true')
+      expect(shown(container)).toEqual([
+        ['decide', '要你拍板时'],
+        ['schedule', '到点自己开始时'],
+        ['returned', '派出的活做完时'],
+      ])
+      expect(container.querySelector('[data-reach="decide"] dd')?.textContent).toContain('「需要你」')
+      // Words only: one button, the title.
+      expect(container.querySelectorAll('button')).toHaveLength(1)
+    })
+
+    it('is one line on a phone until its title is pressed', () => {
+      const container = mount(createElement(OpeningReach, { rows: rows(), folded: true }))
+      const title = container.querySelector('button')!
+      expect(title.getAttribute('aria-expanded')).toBe('false')
+      expect(shown(container)).toEqual([])
+      press(title)
+      expect(title.getAttribute('aria-expanded')).toBe('true')
+      expect(shown(container)).toHaveLength(3)
+    })
+  })
+
+  describe('上手三步', () => {
+    const view = (steps: FirstStep[], disabled = false) => {
+      const onStep = vi.fn<(id: FirstStep['id']) => void>()
+      const onHide = vi.fn<() => void>()
+      const container = mount(createElement(OpeningSteps, { steps, disabled, onStep, onHide }))
+      const step = (id: FirstStep['id']) => container.querySelector<HTMLElement>(`[data-step="${id}"]`)
+      const listed = () => [...container.querySelectorAll<HTMLElement>('[data-step]')]
+      return { container, onStep, onHide, step, listed }
+    }
+
+    it('lists the steps in order, each a quiet button that only leads to its place', () => {
+      const { container, onStep, onHide, step, listed } = view(firstSteps({ canConnect: true, canSchedule: true, scheduled: false }))
+      const group = container.querySelector('[data-opening-steps]')!
+      expect(group.getAttribute('role')).toBe('group')
+      expect(document.getElementById(group.getAttribute('aria-labelledby')!)?.textContent).toBe('上手三步')
+      expect(listed().map(item => item.dataset.step)).toEqual(['connect', 'schedule', 'first-task'])
+      expect(listed().map(item => item.querySelector('.agent-opening-step-label')?.textContent)).toEqual([
+        '连上飞书或别的聊天工具',
+        '选好它什么时候自己开始',
+        '交给它第一件事',
+      ])
+      // Nothing is done yet: each mark is its number.
+      expect(listed().map(item => item.querySelector('.agent-opening-step-mark')?.textContent)).toEqual(['1', '2', '3'])
+      expect(container.querySelector('[data-done]')).toBeNull()
+      expect(container.textContent).not.toContain('已完成')
+      // No primary action here: the one on this screen is the input's own.
+      expect(container.querySelector('[data-variant="primary"]')).toBeNull()
+
+      for (const id of ['connect', 'schedule', 'first-task'] as const) press(step(id))
+      expect(onStep.mock.calls.map(call => call[0])).toEqual(['connect', 'schedule', 'first-task'])
+      expect(onHide).not.toHaveBeenCalled()
+    })
+
+    it('marks a step done from what the snapshot says, in words as well as the mark', () => {
+      const { step, listed } = view(firstSteps({ canConnect: true, canSchedule: true, scheduled: true }))
+      expect(listed().map(item => item.hasAttribute('data-done'))).toEqual([false, true, false])
+      expect(step('schedule')?.querySelector('.agent-opening-step-state')?.textContent).toBe('已完成')
+      expect(step('schedule')?.querySelector('.agent-opening-step-mark')?.textContent).toBe('')
+      expect(step('schedule')?.querySelector('.agent-opening-step-mark svg')).not.toBeNull()
+      // The step without a state keeps its number, and the last one waits for the first message.
+      expect(step('connect')?.querySelector('.agent-opening-step-mark')?.textContent).toBe('1')
+      expect(step('first-task')?.querySelector('.agent-opening-step-state')).toBeNull()
+    })
+
+    it('goes with 收起, and names as many steps as it has', () => {
+      const { container, onHide, onStep } = view(firstSteps({ canConnect: false, canSchedule: false, scheduled: false }))
+      const group = container.querySelector('[data-opening-steps]')!
+      expect(document.getElementById(group.getAttribute('aria-labelledby')!)?.textContent).toBe('上手第一步')
+      press([...container.querySelectorAll('button')].find(item => item.textContent === '收起'))
+      expect(onHide).toHaveBeenCalledTimes(1)
+      expect(onStep).not.toHaveBeenCalled()
+    })
+
+    it('holds only the step that writes while this device cannot send', () => {
+      const { onStep, step } = view(firstSteps({ canConnect: true, canSchedule: true, scheduled: false }), true)
+      expect(step('first-task')?.getAttribute('aria-disabled')).toBe('true')
+      expect(step('connect')?.getAttribute('aria-disabled')).toBeNull()
+      press(step('first-task'))
+      expect(onStep).not.toHaveBeenCalled()
+      press(step('connect'))
+      expect(onStep.mock.calls.map(call => call[0])).toEqual(['connect'])
+    })
+
+    it('reads in English', () => {
+      setLocale('en')
+      const { container, step } = view(firstSteps({ canConnect: true, canSchedule: true, scheduled: true }))
+      const group = container.querySelector('[data-opening-steps]')!
+      expect(document.getElementById(group.getAttribute('aria-labelledby')!)?.textContent).toBe('Three steps to get going')
+      expect(step('schedule')?.textContent).toBe('Choose when it starts by itselfDone')
+      expect(container.textContent).not.toMatch(/\p{Script=Han}/u)
+    })
+  })
+})

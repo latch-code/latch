@@ -515,7 +515,8 @@ extension NativeHTTPConnection {
         let knock = NWProtocolFramer.Options(definition: KnockFramer.definition); knock["latch.state"] = state
         let relay = NWProtocolFramer.Options(definition: RelayFramer.definition); relay["latch.relay"] = try RelaySetup(endpoint: endpoint, admission: admission, origin: origin, race: race, deadline: deadline)
         let tcp = NWProtocolTCP.Options(); tcp.noDelay = true; tcp.connectionTimeout = 5
-        tcp.enableKeepalive = true; tcp.keepaliveIdle = 60; tcp.keepaliveInterval = 15; tcp.keepaliveCount = 4
+        // Mobile carrier NAT mappings often drop idle TCP flows after 30-45 s; keep them warm.
+        tcp.enableKeepalive = true; tcp.keepaliveIdle = 30; tcp.keepaliveInterval = 10; tcp.keepaliveCount = 3
         let parameters = NWParameters(tls: outer, tcp: tcp)
         parameters.defaultProtocolStack.applicationProtocols.insert(contentsOf: [inner, knock, relay], at: 0)
         parameters.includePeerToPeer = false

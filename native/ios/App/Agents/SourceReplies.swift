@@ -60,7 +60,13 @@ struct SourceReplyTopicEntry: ViewModifier {
                             }
                         }
                     } label: { Label("回复原消息", systemImage: "arrowshape.turn.up.left") }
-                        .font(.subheadline).padding(.horizontal, 16).frame(minHeight: 44)
+                        .font(.subheadline)
+                        .padding(.horizontal, 16)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .background(PhoneTheme.canvas)
+                        .overlay(alignment: .bottom) {
+                            Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                        }
                 }
             }
             .task(id: [session, String(visible), model.generation.uuidString, model.privateSnapshot.epoch.uuidString, signature, model.snapshot["sourceReplyRevision"].string ?? "", model.currentSummary["status"].string ?? ""]) {
@@ -185,21 +191,35 @@ struct DeliveredLarkReply: View {
     let original: String?
     @State private var details = false
     @State private var copied = false
+    @State private var copyTask: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let reply = read.reply, reply.status == .sent {
                 SourceReplyBody(reply: reply)
                 HStack(spacing: 12) {
-                    Button { details = true } label: { Label("已发送到飞书", systemImage: "checkmark") }
+                    Button { details = true } label: {
+                        Label("已发送到飞书", systemImage: "checkmark")
+                            .frame(minHeight: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                     Button {
                         guard let epoch = window.epoch, let model = phone.model, model.connected, model.sessionId == target.session,
                               model.privateSnapshot.accepts(epoch) else { return }
                         LocalClipboard.copy(reply.text); copied = true
-                        Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+                        copyTask?.cancel()
+                        copyTask = Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            if !Task.isCancelled { copied = false }
+                        }
                     } label: {
-                        Label(copied ? "已复制" : "复制已发送的回复", systemImage: copied ? "checkmark" : "doc.on.doc").labelStyle(.iconOnly)
+                        Label(copied ? "已复制" : "复制已发送的回复", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: 32, minHeight: 32)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             } else if read.failed {
                 Button("重新读取已发送回复", action: read.reload).font(PhoneTheme.caption)
@@ -207,6 +227,7 @@ struct DeliveredLarkReply: View {
                 Text("正在读取已发送回复…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             }
         }
+        .onDisappear { copyTask?.cancel() }
         .sheet(isPresented: $details) { SourceReplySheet(target: target, agentOriginal: original) }
     }
 }
@@ -264,13 +285,30 @@ struct SourceReplySheet: View {
                                     .padding(8).background(PhoneTheme.selectedRow, in: RoundedRectangle(cornerRadius: 10))
                                 if editRevision != reply.revision {
                                     Text("草稿已在其他设备修改，请核对新版本。").foregroundStyle(PhoneTheme.amber)
-                                    Button("载入最新草稿") { edit = reply.text; editRevision = reply.revision }.buttonStyle(PhoneActionStyle(.secondary))
+                                    HStack(spacing: 10) {
+                                        Button("载入最新草稿") { edit = reply.text; editRevision = reply.revision }
+                                            .buttonStyle(PhoneActionStyle(.secondary))
+                                        Button("取消编辑") { edit = nil; editRevision = nil }
+                                            .buttonStyle(PhoneActionStyle(.quiet)).disabled(working)
+                                        Spacer(minLength: 0)
+                                    }
                                 } else {
-                                    Button("保存草稿") { submit(try? reply.write(.save(editing))) }
-                                        .buttonStyle(PhoneActionStyle(.primary))
-                                        .disabled(blocked || !model.canRun || editing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editing.utf16.count > 4000)
+                                    HStack(spacing: 10) {
+                                        Button {
+                                            submit(try? reply.write(.save(editing)))
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                if working { ProgressView().controlSize(.mini) }
+                                                Text("保存草稿")
+                                            }
+                                        }
+                                            .buttonStyle(PhoneActionStyle(.primary))
+                                            .disabled(blocked || !model.canRun || editing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editing.utf16.count > 4000)
+                                        Button("取消编辑") { edit = nil; editRevision = nil }
+                                            .buttonStyle(PhoneActionStyle(.quiet)).disabled(working)
+                                        Spacer(minLength: 0)
+                                    }
                                 }
-                                Button("取消编辑") { edit = nil; editRevision = nil }.buttonStyle(PhoneActionStyle(.quiet)).disabled(working)
                             } else {
                                 if reply.deliveredMarkdown {
                                     VStack(alignment: .leading, spacing: 4) {
@@ -279,19 +317,55 @@ struct SourceReplySheet: View {
                                     }
                                 } else if !reply.text.isEmpty { field("完整回复正文", reply.text) }
                                 if reply.status.editable {
-                                    if model.canRun {
-                                        Button(reply.status == .available ? "起草回复" : "编辑草稿") { edit = reply.text; editRevision = reply.revision }
-                                            .buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
-                                        if reply.status == .available, let words = selectedAnswer {
-                                            Button("用这轮助手答复起草") { edit = words; editRevision = reply.revision }
-                                                .buttonStyle(PhoneActionStyle(.quiet)).disabled(blocked)
-                                        }
-                                    }
                                     if reply.status == .draft {
-                                        Button("批准并发送") { submit(try? reply.write(.approve)) }
-                                            .buttonStyle(PhoneActionStyle(.primary)).disabled(blocked || !model.canApproveElevated)
-                                        if !model.canApproveElevated { Text("这台设备没有高风险审批权限").font(.footnote).foregroundStyle(PhoneTheme.muted) }
-                                        Button("拒绝") { submit(try? reply.write(.reject)) }.buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
+                                        ViewThatFits(in: .horizontal) {
+                                            HStack(spacing: 10) {
+                                                Button("批准并发送") { submit(try? reply.write(.approve)) }
+                                                    .buttonStyle(PhoneActionStyle(.primary)).disabled(blocked || !model.canApproveElevated)
+                                                if model.canRun {
+                                                    Button("编辑草稿") { edit = reply.text; editRevision = reply.revision }
+                                                        .buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
+                                                }
+                                                Button("拒绝") { submit(try? reply.write(.reject)) }
+                                                    .buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
+                                                Spacer(minLength: 0)
+                                            }
+                                            VStack(alignment: .leading, spacing: 8) {
+                                                Button("批准并发送") { submit(try? reply.write(.approve)) }
+                                                    .buttonStyle(PhoneActionStyle(.primary)).disabled(blocked || !model.canApproveElevated)
+                                                HStack(spacing: 10) {
+                                                    if model.canRun {
+                                                        Button("编辑草稿") { edit = reply.text; editRevision = reply.revision }
+                                                            .buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
+                                                    }
+                                                    Button("拒绝") { submit(try? reply.write(.reject)) }
+                                                        .buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
+                                                }
+                                            }
+                                        }
+                                        if !model.canApproveElevated {
+                                            Text("这台设备没有高风险审批权限").font(.footnote).foregroundStyle(PhoneTheme.muted)
+                                        }
+                                    } else if model.canRun {
+                                        ViewThatFits(in: .horizontal) {
+                                            HStack(spacing: 10) {
+                                                Button("起草回复") { edit = reply.text; editRevision = reply.revision }
+                                                    .buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
+                                                if reply.status == .available, let words = selectedAnswer {
+                                                    Button("用这轮助手答复起草") { edit = words; editRevision = reply.revision }
+                                                        .buttonStyle(PhoneActionStyle(.quiet)).disabled(blocked)
+                                                }
+                                                Spacer(minLength: 0)
+                                            }
+                                            VStack(alignment: .leading, spacing: 8) {
+                                                Button("起草回复") { edit = reply.text; editRevision = reply.revision }
+                                                    .buttonStyle(PhoneActionStyle(.secondary)).disabled(blocked)
+                                                if reply.status == .available, let words = selectedAnswer {
+                                                    Button("用这轮助手答复起草") { edit = words; editRevision = reply.revision }
+                                                        .buttonStyle(PhoneActionStyle(.quiet)).disabled(blocked)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -358,6 +432,7 @@ struct SourceReplySheet: View {
         .onChange(of: model.generation) { _, _ in edit = nil; reply = nil; dismiss() }
         .onChange(of: visible) { _, allowed in if !allowed { edit = nil; reply = nil; dismiss() } }
         .onDisappear { presented = false; edit = nil; reply = nil }
+        .interactiveDismissDisabled(edit != nil || working)
         .presentationDetents([.large])
     }
 

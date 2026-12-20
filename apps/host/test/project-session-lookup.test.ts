@@ -3,17 +3,24 @@ import { join } from 'node:path'
 import { mkdir, readFile } from 'node:fs/promises'
 import { expect, test, vi } from 'vitest'
 import {
+  CODE_SESSION_INSPECT_TOOL_NAME,
   GENERAL_AGENT_ID,
   PROJECT_SESSIONS_TOOL_NAME,
+  type AgentRoomDetail,
   type CustomAgent,
   type CustomAgentList,
   type TaskDetail,
   type TaskSummary,
 } from '@latch-code/protocol'
-import type { ModelProvider } from '@latch-code/sdk'
+import type { ModelProvider, PluginAgentBridge } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, seedLegacyAgents, USED_GENERAL } from '@latch-code/testkit'
 import { HarnessHub } from '../src/hub.ts'
-import { parseProjectSessionLookup, selectProjectForSessionLookup, summarizeProjectSessions } from '../src/project-session-lookup.ts'
+import {
+  formatCodeSessionInspection,
+  parseProjectSessionLookup,
+  selectProjectForSessionLookup,
+  summarizeProjectSessions,
+} from '../src/project-session-lookup.ts'
 import { startTestHost } from './helpers/host.ts'
 
 const project = { id: 'latch', name: 'Latch' }
@@ -401,6 +408,264 @@ test.each(['custom', 'general'] as const)('an ACP gateway lease can read a proje
     expect(done.messages.findLast(row => row.role === 'user')?.origin).toBe('project-session-lookup')
     expect(done.messages.findLast(row => row.role === 'assistant')?.text).toContain('"view":"running"')
     expect(done.messages.findLast(row => row.role === 'assistant')?.text).toContain('"totalMatched":0')
+  } finally {
+    await host.close()
+  }
+})
+
+test('formatCodeSessionInspection clamps external channels to summary-only without leaking paths or turns', () => {
+  const sampleTask = task('code_inspect_1', {
+    title: '重构登录状态',
+    status: 'running',
+    worktree: { branch: 'feat/auth-refresh' },
+    pendingQuestions: 1,
+  })
+  const full = formatCodeSessionInspection({
+    task: sampleTask,
+    project,
+    part: 'recent_turns',
+    messages: [
+      { id: 'm1', role: 'user', text: '把 token 刷新逻辑抽出来', createdAt: updatedAt },
+      { id: 'm2', role: 'assistant', text: '已完成 AuthRefresh 抽离并补了单测。', createdAt: updatedAt },
+    ],
+    files: [{ path: 'src/auth.ts', add: 42, del: 10 }],
+    externalOnly: false,
+  })
+  expect(full.branch).toBe('feat/auth-refresh')
+  expect(full.changes?.paths).toEqual(['src/auth.ts'])
+  expect(full.turns).toHaveLength(2)
+  expect(full.externalClamped).toBeUndefined()
+
+  const external = formatCodeSessionInspection({
+    task: sampleTask,
+    project,
+    part: 'recent_turns',
+    messages: [
+      { id: 'm1', role: 'user', text: '把 token 刷新逻辑抽出来', createdAt: updatedAt },
+      { id: 'm2', role: 'assistant', text: '已完成 AuthRefresh 抽离并补了单测。', createdAt: updatedAt },
+    ],
+    files: [{ path: 'src/auth.ts', add: 42, del: 10 }],
+    externalOnly: true,
+  })
+  expect(external.externalClamped).toBe(true)
+  expect(external.part).toBe('summary')
+  expect(external.turns).toBeUndefined()
+  expect(external.changes).toEqual({ files: 1, add: 42, del: 10, paths: [] })
+  expect(external.summary).toContain('AuthRefresh')
+})
+
+test('Personal Agent direct chat, Agent Chat Room, and opt-in external channel can inspect Code sessions under strict scope gates', async () => {
+  let bridge: PluginAgentBridge | undefined
+  let codeSessionId = ''
+  const seenToolNames: Record<string, string[]> = {}
+  const provider: ModelProvider = {
+    id: 'code-bridge-fixture',
+    name: 'Code Bridge Fixture',
+    model: 'local',
+    async *stream(input) {
+      const prompt = input.messages.findLast(m => m.role === 'user')?.content ?? ''
+      const names = (input.tools ?? []).map(t => t.name)
+      const toolResults = input.messages.filter(m => m.role === 'tool')
+      if (prompt.trim() === '创建代码样本') {
+        yield { type: 'text', text: '已重构会话缓存模块，等待验收。' }
+        yield { type: 'finish', reason: 'stop' }
+        return
+      }
+      if (toolResults.length === 0) {
+        if (prompt.includes('直聊检查')) {
+          seenToolNames.direct = names
+          yield {
+            type: 'tool-call',
+            call: {
+              id: 'call_direct_inspect',
+              name: CODE_SESSION_INSPECT_TOOL_NAME,
+              arguments: { sessionId: codeSessionId, part: 'recent_turns' },
+            },
+          }
+          yield { type: 'finish', reason: 'tool-calls' }
+          return
+        }
+        if (prompt.includes('房间检查')) {
+          seenToolNames.room = names
+          yield {
+            type: 'tool-call',
+            call: {
+              id: 'call_room_inspect',
+              name: CODE_SESSION_INSPECT_TOOL_NAME,
+              arguments: { sessionId: codeSessionId, part: 'summary' },
+            },
+          }
+          yield { type: 'finish', reason: 'tool-calls' }
+          return
+        }
+        if (prompt.includes('外部默认拒绝')) {
+          seenToolNames.externalDenied = names
+          yield { type: 'text', text: '无权限读取' }
+          yield { type: 'finish', reason: 'stop' }
+          return
+        }
+        if (prompt.includes('外部开启查询')) {
+          seenToolNames.externalAllowed = names
+          yield {
+            type: 'tool-call',
+            call: {
+              id: 'call_ext_inspect',
+              name: CODE_SESSION_INSPECT_TOOL_NAME,
+              arguments: { sessionId: codeSessionId, part: 'recent_turns' },
+            },
+          }
+          yield { type: 'finish', reason: 'tool-calls' }
+          return
+        }
+      }
+      const lastResult = toolResults.at(-1)?.content ?? ''
+      yield { type: 'text', text: `结果：${lastResult}` }
+      yield { type: 'finish', reason: 'stop' }
+    },
+  }
+  const host = await startTestHost({
+    providerId: provider.id,
+    plugins: [
+      {
+        id: 'lark-bridge-fixture',
+        name: '飞书测试',
+        version: '1',
+        description: '',
+        activate(context) {
+          context.registerProvider(provider)
+          bridge = context.agents
+        },
+      },
+    ],
+  })
+  try {
+    const desktop = await host.enroll({ listener: 'unix', dataScope: 'all' })
+    const waitIdle = async (sessionId: string) => {
+      let detail!: TaskDetail
+      await expect
+        .poll(
+          async () => {
+            detail = await desktop.json<TaskDetail>(`tasks/${sessionId}`)
+            return detail.summary.status
+          },
+          { timeout: 10_000 },
+        )
+        .toBe('idle')
+      return detail
+    }
+
+    // 1. Create an eligible Code session in the default workspace.
+    const createdCode = await desktop.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        prompt: '创建代码样本',
+        harnessId: 'standard',
+        mode: 'agent',
+        model: { providerId: provider.id, model: provider.model },
+      },
+    })
+    codeSessionId = createdCode.sessionId
+    await waitIdle(codeSessionId)
+
+    // 2. Create a Personal Agent (external project read OFF by default).
+    const agent = await desktop.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '进展官',
+        harnessId: 'standard',
+        mode: 'agent',
+        model: { providerId: provider.id, model: provider.model },
+        skills: [],
+      },
+    })
+
+    // 3. Direct chat can call inspect_code_session(recent_turns) and see full turns.
+    const directStart = await desktop.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        customAgentId: agent.id,
+        prompt: '直聊检查',
+      },
+    })
+    const directDone = await waitIdle(directStart.sessionId)
+    expect(seenToolNames.direct).toContain(PROJECT_SESSIONS_TOOL_NAME)
+    expect(seenToolNames.direct).toContain(CODE_SESSION_INSPECT_TOOL_NAME)
+    const directReply = directDone.messages.findLast(m => m.role === 'assistant')?.text ?? ''
+    expect(directReply).toContain('重构会话缓存模块')
+    expect(directReply).toContain('"part":"recent_turns"')
+
+    // 4. Agent Chat Room member can ALSO call inspect_code_session on local Code sessions!
+    const roomCreated = await desktop.json<{ room: AgentRoomDetail }>('agent-rooms', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        title: '代码进展室',
+        memberIds: [agent.id],
+      },
+    })
+    const roomId = roomCreated.room.room.id
+    await desktop.json(`agent-rooms/${roomId}/messages`, {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        text: '@进展官 房间检查',
+        sessionRefs: [codeSessionId],
+      },
+    })
+    let roomDetail!: AgentRoomDetail
+    await expect
+      .poll(
+        async () => {
+          roomDetail = await desktop.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+          const reply = roomDetail.messages.find(m => m.author.kind === 'agent' && m.status === 'completed')
+          return reply?.text ?? ''
+        },
+        { timeout: 10_000 },
+      )
+      .toContain('重构会话缓存模块')
+    expect(seenToolNames.room).toContain(PROJECT_SESSIONS_TOOL_NAME)
+    expect(seenToolNames.room).toContain(CODE_SESSION_INSPECT_TOOL_NAME)
+
+    // 5. External trigger is DENIED project-session tools by default (canReadProjectSessionsExternally off).
+    const extDenied = await bridge!.trigger({
+      requestId: randomUUID(),
+      threadKey: 'lark-denied',
+      agentId: agent.id,
+      title: '飞书默认拒绝',
+      prompt: '外部默认拒绝',
+    })
+    await waitIdle(extDenied.sessionId)
+    expect(seenToolNames.externalDenied).not.toContain(PROJECT_SESSIONS_TOOL_NAME)
+    expect(seenToolNames.externalDenied).not.toContain(CODE_SESSION_INSPECT_TOOL_NAME)
+
+    // 6. Once owner explicitly turns on canReadProjectSessionsExternally, external trigger gets safe clamped summary-only inspection!
+    const patched = await desktop.json<CustomAgent>(`custom-agents/${agent.id}`, {
+      method: 'PATCH',
+      body: {
+        requestId: randomUUID(),
+        baseRevision: agent.revision,
+        canReadProjectSessionsExternally: true,
+      },
+    })
+    expect(patched.canReadProjectSessionsExternally).toBe(true)
+    const extAllowed = await bridge!.trigger({
+      requestId: randomUUID(),
+      threadKey: 'lark-allowed',
+      agentId: agent.id,
+      title: '飞书开启查询',
+      prompt: '外部开启查询',
+    })
+    const extDone = await waitIdle(extAllowed.sessionId)
+    expect(seenToolNames.externalAllowed).toContain(PROJECT_SESSIONS_TOOL_NAME)
+    expect(seenToolNames.externalAllowed).toContain(CODE_SESSION_INSPECT_TOOL_NAME)
+    const extReply = extDone.messages.findLast(m => m.role === 'assistant')?.text ?? ''
+    expect(extReply).toContain('"externalClamped":true')
+    expect(extReply).toContain('"part":"summary"')
+    expect(extReply).not.toContain('"turns":')
+    expect(extReply).toContain('重构会话缓存模块')
   } finally {
     await host.close()
   }

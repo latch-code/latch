@@ -44,12 +44,16 @@ struct UsageSheet: View {
                             Text("额度").tag(UsageTab.quota)
                             Text("用量").tag(UsageTab.usage)
                         }
-                        .pickerStyle(.segmented).padding(.bottom, 16)
+                        .pickerStyle(.segmented).padding(.bottom, 14)
                     }
-                    if tab == .quota || !model.usageOffered { QuotaTab() } else { SpendTab(reload: reload) }
+                    if tab == .quota || !model.usageOffered {
+                        QuotaTab()
+                    } else {
+                        SpendTab(reload: reload)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 32)
+                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 32)
             }
             .refreshable {
                 if tab == .quota || !model.usageOffered { await model.refreshQuota() }
@@ -70,112 +74,413 @@ struct UsageSheet: View {
 
 // MARK: 额度
 
+private func quotaTone(_ state: PhoneQuotaState?) -> Color {
+    switch state {
+    case .limited: PhoneTheme.red
+    case .near: PhoneTheme.amberIcon
+    default: PhoneTheme.ink2
+    }
+}
+
+private func quotaTextTone(_ state: PhoneQuotaState?) -> Color {
+    switch state {
+    case .limited: PhoneTheme.red
+    case .near: PhoneTheme.amber
+    default: PhoneTheme.ink
+    }
+}
+
+private func quotaFillGradient(_ state: PhoneQuotaState?) -> LinearGradient {
+    let end = quotaTone(state)
+    let start: Color = switch state {
+    case .limited: PhoneTheme.red.opacity(0.8)
+    case .near: PhoneTheme.amberIcon.opacity(0.8)
+    default: PhoneTheme.ink2.opacity(0.72)
+    }
+    return LinearGradient(colors: [start, end], startPoint: .leading, endPoint: .trailing)
+}
+
+private enum QuotaDeckRow: Identifiable {
+    case full(PhoneQuotaBlock)
+    case pair(PhoneQuotaBlock, PhoneQuotaBlock)
+
+    var id: String {
+        switch self {
+        case let .full(block): block.id
+        case let .pair(left, right): "\(left.id)+\(right.id)"
+        }
+    }
+}
+
+private func isBalanceOnlyBlock(_ block: PhoneQuotaBlock) -> Bool {
+    block.windows.isEmpty && !block.accountLimited && block.balance != nil && block.note == nil && !block.retryable
+}
+
+private func isPairableStatusBlock(_ block: PhoneQuotaBlock) -> Bool {
+    block.windows.isEmpty && !block.accountLimited && !block.retryable && block.balance == nil
+}
+
+private func groupDeckRows(_ blocks: [PhoneQuotaBlock]) -> [QuotaDeckRow] {
+    var rows: [QuotaDeckRow] = []
+    var index = 0
+    while index < blocks.count {
+        let current = blocks[index]
+        if isPairableStatusBlock(current), index + 1 < blocks.count, isPairableStatusBlock(blocks[index + 1]) {
+            rows.append(.pair(current, blocks[index + 1]))
+            index += 2
+        } else {
+            rows.append(.full(current))
+            index += 1
+        }
+    }
+    return rows
+}
+
 private struct QuotaTab: View {
     @EnvironmentObject private var model: PhoneModel
+
     var body: some View {
         // A window past its reset goes within the minute, without asking the Host.
         TimelineView(.periodic(from: .now, by: 60)) { _ in
             let page = PhoneUsage.quotaPage(model.snapshot["catalog"], now: model.hostNow())
-            VStack(alignment: .leading, spacing: 0) {
+            let dockedBalances = page.blocks.filter(isBalanceOnlyBlock)
+            let showBalanceDock = !dockedBalances.isEmpty && dockedBalances.count < page.blocks.count
+            let mainBlocks = showBalanceDock ? page.blocks.filter { !isBalanceOnlyBlock($0) } : page.blocks
+            let rows = groupDeckRows(mainBlocks)
+            VStack(alignment: .leading, spacing: 10) {
                 if model.snapshot == .null && !model.offline {
                     PhoneStateView.loading("正在读取额度", fill: false)
                 } else if page.blocks.isEmpty && page.silent.isEmpty {
-                    Text("没有用自己登录的 Harness").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).padding(.vertical, 12)
+                    Text("没有用自己登录的 Harness").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).padding(.vertical, 12).padding(.horizontal, 4)
                 }
-                ForEach(Array(page.blocks.enumerated()), id: \.element.id) { index, block in
-                    if index > 0 { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
-                    QuotaBlockView(block: block)
+                if showBalanceDock {
+                    ForEach(dockedBalances) { block in
+                        QuotaBalanceRow(block: block)
+                    }
+                }
+                ForEach(rows) { row in
+                    switch row {
+                    case let .full(block):
+                        QuotaCard(block: block, compact: false)
+                    case let .pair(left, right):
+                        HStack(alignment: .top, spacing: 10) {
+                            QuotaCard(block: left, compact: true)
+                            QuotaCard(block: right, compact: true)
+                        }
+                    }
                 }
                 if !page.silent.isEmpty {
-                    if !page.blocks.isEmpty { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("不报告额度").foregroundStyle(PhoneTheme.muted)
-                        Text(page.silent.joined(separator: "、")).foregroundStyle(PhoneTheme.ink2)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("不报告额度").foregroundStyle(PhoneTheme.ink2)
+                        Text(page.silent.joined(separator: "、")).foregroundStyle(PhoneTheme.muted)
                     }
-                    .font(PhoneTheme.caption).padding(.vertical, 16)
+                    .font(PhoneTheme.caption)
+                    .padding(.top, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .top) { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
                 }
             }
         }
     }
 }
 
-private struct QuotaBlockView: View {
-    @EnvironmentObject private var model: PhoneModel
+/** Slim single-line grouped row for prepaid balance-only Harnesses (e.g. DeepSeek), avoiding empty cards. */
+private struct QuotaBalanceRow: View {
     let block: PhoneQuotaBlock
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                EngineTile(mark: block.mark, size: 20)
-                Text(block.name).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink).lineLimit(1).layoutPriority(1)
+        HStack(spacing: 8) {
+            EngineTile(mark: block.mark, size: 16)
+            Text(block.name)
+                .font(PhoneTheme.row)
+                .foregroundStyle(PhoneTheme.ink)
+                .lineLimit(1)
+            if block.reading { ProgressView().controlSize(.mini).accessibilityLabel("正在读取额度") }
+            Spacer(minLength: 8)
+            if let balance = block.balance {
+                Text(balance)
+                    .scaledFont(13.5, weight: .semibold, relativeTo: .subheadline)
+                    .foregroundStyle(PhoneTheme.ink)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 11)
+        .background(scheme == .dark ? PhoneTheme.raised : PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(PhoneTheme.line, lineWidth: 0.5))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/** Pure 5pt matte precision linear bar with an optional subtle 80% hairline cutout, or a calm translucent status rail. */
+private struct MinimalQuotaBar: View {
+    let percent: Int?
+    let state: PhoneQuotaState
+    var showThreshold: Bool = true
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let surface = scheme == .dark ? PhoneTheme.raised : PhoneTheme.sunken
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                if let percent {
+                    Capsule().fill(PhoneTheme.line)
+                    if percent > 0 {
+                        Capsule()
+                            .fill(quotaFillGradient(state))
+                            .frame(width: max(4, proxy.size.width * CGFloat(min(100, percent)) / 100))
+                    }
+                    if showThreshold {
+                        Rectangle()
+                            .fill(surface.opacity(0.75))
+                            .frame(width: 1)
+                            .offset(x: proxy.size.width * 0.8)
+                    }
+                } else {
+                    let accent = quotaTone(state)
+                    let isAlert = state == .limited || state == .near
+                    Capsule()
+                        .fill(isAlert ? accent.opacity(0.22) : PhoneTheme.line)
+                        .overlay(Capsule().stroke(isAlert ? accent.opacity(0.32) : Color.clear, lineWidth: 0.5))
+                }
+            }
+        }
+        .frame(height: 5)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct QuotaCard: View {
+    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.colorScheme) private var scheme
+    let block: PhoneQuotaBlock
+    let compact: Bool
+
+    private var inlineGroups: Bool {
+        let groups = block.windows.compactMap(\.group)
+        guard !groups.isEmpty, block.windows.count <= 3 else { return false }
+        return Set(groups).count == block.windows.count
+    }
+
+    private var windowSections: [(group: String?, windows: [PhoneQuotaWindow])] {
+        if inlineGroups || block.windows.allSatisfy({ $0.group == nil }) {
+            return [(nil, block.windows)]
+        }
+        var result: [(group: String?, windows: [PhoneQuotaWindow])] = []
+        for window in block.windows {
+            if let last = result.last, last.group == window.group {
+                result[result.count - 1].windows.append(window)
+            } else {
+                result.append((window.group, [window]))
+            }
+        }
+        return result
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                EngineTile(mark: block.mark, size: 16)
+                Text(block.name)
+                    .font(PhoneTheme.row)
+                    .foregroundStyle(PhoneTheme.ink)
+                    .lineLimit(1)
+                    .layoutPriority(1)
                 if block.reading { ProgressView().controlSize(.mini).accessibilityLabel("正在读取额度") }
-                Spacer(minLength: 8)
-                if !block.facts.isEmpty {
-                    Text(block.facts.joined(separator: " · ")).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-                        .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 6)
+                if !compact, !block.facts.isEmpty {
+                    Text(block.facts.joined(separator: " · "))
+                        .font(PhoneTheme.caption)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
             }
             if block.accountLimited {
                 Text("额度已用尽").font(PhoneTheme.caption.weight(.medium)).foregroundStyle(PhoneTheme.red)
             }
-            ForEach(Array(block.windows.enumerated()), id: \.element.id) { index, window in
-                if let group = window.group, group != (index > 0 ? block.windows[index - 1].group : nil) {
-                    Text(group).font(PhoneTheme.caption.weight(.medium)).foregroundStyle(PhoneTheme.muted).padding(.top, index > 0 ? 4 : 0)
+            if !block.windows.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(windowSections.enumerated()), id: \.offset) { sectionIndex, section in
+                        if sectionIndex > 0 {
+                            Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                        }
+                        VStack(alignment: .leading, spacing: 7) {
+                            if let group = section.group {
+                                Text(group)
+                                    .scaledFont(11, weight: .medium, relativeTo: .caption)
+                                    .foregroundStyle(PhoneTheme.faint)
+                            }
+                            QuotaWindowGrid(windows: section.windows, inlineGroup: inlineGroups)
+                        }
+                    }
                 }
-                QuotaWindowRow(window: window)
+                let paces = block.windows.compactMap(\.pace)
+                if !paces.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(paces, id: \.self) { pace in
+                            Text(pace).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
+                        }
+                    }
+                }
             }
-            if let balance = block.balance { Text(balance).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).monospacedDigit() }
+            if let balance = block.balance {
+                Text(balance)
+                    .scaledFont(15, weight: .semibold, relativeTo: .headline)
+                    .foregroundStyle(PhoneTheme.ink)
+                    .monospacedDigit()
+            }
             if let note = block.note {
                 HStack(spacing: 6) {
-                    Text(note).foregroundStyle(PhoneTheme.muted)
+                    Text(note).foregroundStyle(PhoneTheme.muted).lineLimit(2)
                     if block.retryable, model.canRun, model.hasContentWindow {
                         Button("重试") { Task { await model.refreshQuota(retry: true) } }.buttonStyle(PhoneActionStyle(.quiet))
                     }
                 }
                 .font(PhoneTheme.caption)
             }
-            if let observed = block.observed { Text(observed).scaledFont(12, relativeTo: .caption).foregroundStyle(PhoneTheme.faint) }
+            if let observed = block.observed {
+                Text(observed)
+                    .scaledFont(11, relativeTo: .caption)
+                    .foregroundStyle(PhoneTheme.faint)
+            }
         }
-        .padding(.vertical, 16)
+        .padding(compact ? 12 : 14)
+        .frame(maxWidth: .infinity, maxHeight: compact ? .infinity : nil, alignment: .topLeading)
+        .background(scheme == .dark ? PhoneTheme.raised : PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(PhoneTheme.line, lineWidth: 0.5))
         .accessibilityElement(children: .contain)
     }
 }
 
-private struct QuotaWindowRow: View {
-    let window: PhoneQuotaWindow
-    private var tone: Color { window.state == .limited ? PhoneTheme.red : window.state == .near ? PhoneTheme.amber : PhoneTheme.ink2 }
+/** Arranges 1 window full-width, 2 windows side-by-side, and 3+ windows in clean pairs with any trailing window full-width. */
+private struct QuotaWindowGrid: View {
+    let windows: [PhoneQuotaWindow]
+    let inlineGroup: Bool
+
     var body: some View {
-        if let percent = window.percent {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(window.name).foregroundStyle(PhoneTheme.ink)
-                    Spacer()
-                    Text(window.used).foregroundStyle(window.state == .ok ? PhoneTheme.ink2 : tone).monospacedDigit()
-                }
-                .scaledFont(14, relativeTo: .subheadline)
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(PhoneTheme.line)
-                        Capsule().fill(window.state == .ok ? PhoneTheme.ink2 : tone)
-                            .frame(width: percent == 0 ? 0 : max(6, proxy.size.width * CGFloat(percent) / 100))
+        if windows.count == 1, let only = windows.first {
+            WideLimitRow(window: only, inlineGroup: inlineGroup)
+        } else {
+            let pairCount = windows.count / 2
+            let hasTrailing = windows.count % 2 == 1
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(0..<pairCount, id: \.self) { pairIndex in
+                    if pairIndex > 0 {
+                        Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                    }
+                    HStack(alignment: .top, spacing: 14) {
+                        CompactLimitColumn(window: windows[pairIndex * 2], inlineGroup: inlineGroup)
+                        CompactLimitColumn(window: windows[pairIndex * 2 + 1], inlineGroup: inlineGroup)
                     }
                 }
-                .frame(height: 6)
-                .accessibilityHidden(true)
-                if let reset = window.reset { Text(reset).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
-                if let pace = window.pace { Text(pace).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber) }
+                if hasTrailing, let trailing = windows.last {
+                    Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                    WideLimitRow(window: trailing, inlineGroup: inlineGroup)
+                }
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(window.name)
-            .accessibilityValue([window.used, window.reset, window.pace].compactMap { $0 }.joined(separator: "，"))
-        } else {
-            HStack {
-                Text(window.name).foregroundStyle(PhoneTheme.ink)
-                Spacer()
-                Text([window.status, window.reset].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(window.state == .ok ? PhoneTheme.muted : tone)
-            }
-            .scaledFont(14, relativeTo: .subheadline)
-            .accessibilityElement(children: .combine)
         }
+    }
+}
+
+private struct WideLimitRow: View {
+    let window: PhoneQuotaWindow
+    let inlineGroup: Bool
+
+    private var title: String {
+        if inlineGroup, let group = window.group { return group.replacingOccurrences(of: " 模型", with: "") }
+        return window.name
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(title)
+                    .scaledFont(13, weight: .medium, relativeTo: .subheadline)
+                    .foregroundStyle(PhoneTheme.ink)
+                    .lineLimit(1)
+                if let reset = window.reset {
+                    Text(reset)
+                        .scaledFont(11.5, relativeTo: .caption)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 6)
+                if let percent = window.percent {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text("已用")
+                            .scaledFont(10.5, relativeTo: .caption2)
+                            .foregroundStyle(PhoneTheme.faint)
+                        Text("\(percent)%")
+                            .scaledFont(14.5, weight: .semibold, relativeTo: .subheadline)
+                            .monospacedDigit()
+                            .foregroundStyle(quotaTextTone(window.state))
+                    }
+                    .lineLimit(1)
+                } else if let status = window.status {
+                    Text(status)
+                        .scaledFont(13.5, weight: .semibold, relativeTo: .subheadline)
+                        .foregroundStyle(quotaTextTone(window.state))
+                        .lineLimit(1)
+                }
+            }
+            MinimalQuotaBar(percent: window.percent, state: window.state)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(window.group.map { "\($0)，\(window.name)" } ?? window.name)
+        .accessibilityValue([window.used, window.reset, window.pace].compactMap { $0 }.joined(separator: "，"))
+    }
+}
+
+private struct CompactLimitColumn: View {
+    let window: PhoneQuotaWindow
+    let inlineGroup: Bool
+
+    private var title: String {
+        if inlineGroup, let group = window.group { return group.replacingOccurrences(of: " 模型", with: "") }
+        return window.name
+    }
+    private var resetLabel: String? { window.shortReset.map { $0 + "后重置" } ?? window.reset }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(title)
+                    .scaledFont(12.5, weight: .medium, relativeTo: .footnote)
+                    .foregroundStyle(PhoneTheme.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 4)
+                if let percent = window.percent {
+                    Text("\(percent)%")
+                        .scaledFont(14, weight: .semibold, relativeTo: .subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(quotaTextTone(window.state))
+                        .lineLimit(1)
+                } else if let status = window.status {
+                    Text(status)
+                        .scaledFont(13, weight: .semibold, relativeTo: .footnote)
+                        .foregroundStyle(quotaTextTone(window.state))
+                        .lineLimit(1)
+                }
+            }
+            MinimalQuotaBar(percent: window.percent, state: window.state)
+            if let reset = resetLabel {
+                Text(reset)
+                    .scaledFont(10.5, relativeTo: .caption2)
+                    .foregroundStyle(PhoneTheme.faint)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(window.group.map { "\($0)，\(window.name)" } ?? window.name)
+        .accessibilityValue([window.used, window.reset, window.pace].compactMap { $0 }.joined(separator: "，"))
     }
 }
 

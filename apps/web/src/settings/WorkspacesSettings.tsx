@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
-import { FolderPlus } from 'lucide-react'
+import { FolderPlus, GitBranch } from 'lucide-react'
 import { escapeSecurityText, type AppSnapshot, type WorkspaceInfo } from '@latch-code/protocol'
-import type { DeviceAccess } from '../core/permissions.ts'
+import { isHeadlessHost, type DeviceAccess } from '../core/permissions.ts'
 import { api, errorMessage, MessageError } from '../core/api.ts'
 import { computerName, describeFailure, SETUP_COPY } from '../core/securityCopy.ts'
-import { currentShell, revealLabel, shellFolders, type FolderResult, type ShellFolders } from '../core/shell.ts'
+import { currentShell, revealLabel, shellFolders, shellRemoteControl, type FolderResult, type ShellFolders } from '../core/shell.ts'
 import { DELETION_COPY } from '../deletionCopy.ts'
 import { basename } from '../format.ts'
 import { ProjectIcon, projectFolders } from '../projects.tsx'
 import { CodeRootNotice } from '../components/CodeRootNotice.tsx'
 import { ConfirmDialog } from '../components/overlays.tsx'
+import { RemoteFolderDialog } from '../components/RemoteFolderDialog.tsx'
 import {
   Button,
   InlineNotice,
@@ -44,6 +45,7 @@ const COPY = defineCopy(
     notAdded: '没有添加项目：这次操作没有完成，请重试。',
     choosing: '选择中…',
     addProject: '添加项目',
+    cloneRepo: '克隆仓库',
     dropFolders: '只能拖入文件夹',
     dropToAdd: '松开以用这些文件夹添加项目',
     noProjects: '还没有项目',
@@ -75,6 +77,7 @@ const COPY = defineCopy(
     notAdded: 'Project not added: the action didn’t finish. Try again.',
     choosing: 'Choosing…',
     addProject: 'Add project',
+    cloneRepo: 'Clone repo',
     dropFolders: 'Only folders can be dropped',
     dropToAdd: 'Drop to add these folders as projects',
     noProjects: 'No projects yet',
@@ -94,7 +97,8 @@ const COPY = defineCopy(
 )
 
 /** On another device: where projects are added, by the computer's name. */
-const lockedCaption = (hostName?: string) => COPY.locked(SETUP_COPY.addProjectElsewhere(computerName(hostName)))
+const lockedCaption = (hostName?: string, headless = false) =>
+  COPY.locked(headless ? SETUP_COPY.addProjectHeadless(computerName(hostName)) : SETUP_COPY.addProjectElsewhere(computerName(hostName)))
 
 /**
  * A project as one row: its glyph, its name, how many folders and where the first one is, and a ⋯ menu. A project the
@@ -263,9 +267,12 @@ export function WorkspacesSettings({
 }) {
   const owner = access.admin
   const folders = owner ? shellFolders() : null
+  const remoteControl = !owner ? shellRemoteControl() : null
+  const headless = isHeadlessHost(snapshot)
   // Another computer's page in the desktop app has no folder panel to restart into: it says where to add, as a browser does.
   const desktop = currentShell() !== null && currentShell()?.remote !== true
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[] | null>(snapshot.catalog?.workspaces ?? null)
+  const [remoteDialog, setRemoteDialog] = useState<{ tab: 'browse' | 'clone'; project?: WorkspaceInfo } | null>(null)
   const [error, setError] = useState('')
   const [removing, setRemoving] = useState<WorkspaceInfo | null>(null)
   const [renaming, setRenaming] = useState<WorkspaceInfo | null>(null)
@@ -275,13 +282,18 @@ export function WorkspacesSettings({
   const [drag, setDrag] = useState<'none' | 'over' | 'files'>('none')
   const depth = useRef(0)
   const load = useCallback(async () => {
+    if (!owner) {
+      setWorkspaces(snapshot.catalog?.workspaces ?? [])
+      setError('')
+      return
+    }
     try {
       setWorkspaces((await api<{ workspaces: WorkspaceInfo[] }>('workspaces')).workspaces)
       setError('')
     } catch (cause) {
       setError(errorMessage(cause))
     }
-  }, [])
+  }, [owner, snapshot.catalog?.workspaces])
   useEffect(() => {
     void load()
   }, [load])
@@ -353,12 +365,21 @@ export function WorkspacesSettings({
   const defaultId = snapshot.catalog?.defaults.workspaceId
   const start = workspaces?.find(workspace => workspace.id === 'default')
   const projects = workspaces?.filter(workspace => workspace.id !== 'default') ?? []
-  const caption = folders ? undefined : desktop && owner ? COPY.restart : lockedCaption(snapshot.hostName)
+  const caption = folders || remoteControl ? undefined : desktop && owner ? COPY.restart : lockedCaption(snapshot.hostName, headless)
   const addAction = folders ? (
     <span className="workspaces-actions">
       {cloning.button}
       <Button variant="outline" icon={FolderPlus} loading={picking} onClick={() => void pick()}>
         {picking ? COPY.choosing : COPY.addProject}
+      </Button>
+    </span>
+  ) : remoteControl ? (
+    <span className="workspaces-actions">
+      <Button variant="ghost" icon={GitBranch} onClick={() => setRemoteDialog({ tab: 'clone' })}>
+        {COPY.cloneRepo}
+      </Button>
+      <Button variant="outline" icon={FolderPlus} onClick={() => setRemoteDialog({ tab: 'browse' })}>
+        {COPY.addProject}
       </Button>
     </span>
   ) : undefined
@@ -403,19 +424,25 @@ export function WorkspacesSettings({
               {workspace => (
                 <ProjectRow
                   workspace={workspace}
-                  owner={owner}
+                  owner={owner || remoteControl !== null}
                   isDefault={workspace.id === defaultId}
                   folders={folders}
                   onRemove={setRemoving}
                   {...(owner ? { onRename: setRenaming } : {})}
-                  {...(multi ? { onEdit: () => setEditing(workspace.id) } : {})}
+                  {...(multi && owner ? { onEdit: () => setEditing(workspace.id) } : {})}
                   {...(multi && folders
                     ? {
                         onAddFolder: () => {
                           void folders.pick(workspace.id).then(settle)
                         },
                       }
-                    : {})}
+                    : remoteControl
+                      ? {
+                          onAddFolder: () => {
+                            setRemoteDialog({ tab: 'browse', project: workspace })
+                          },
+                        }
+                      : {})}
                 />
               )}
             </FoldRows>
@@ -456,6 +483,12 @@ export function WorkspacesSettings({
             setRemoving(null)
           }}
           onConfirm={async () => {
+            if (remoteControl && !owner) {
+              const res = await remoteControl.removeProject(removing.id)
+              if (!res.ok) throw new MessageError(res.message)
+              onChanged()
+              return
+            }
             try {
               await api(`workspaces/${encodeURIComponent(removing.id)}`, { method: 'DELETE' })
             } catch (cause) {
@@ -463,6 +496,20 @@ export function WorkspacesSettings({
             }
             onChanged()
             await load()
+          }}
+        />
+      )}
+      {remoteDialog && remoteControl && (
+        <RemoteFolderDialog
+          remote={remoteControl}
+          computerName={computerName(snapshot.hostName)}
+          initialTab={remoteDialog.tab}
+          {...(remoteDialog.project
+            ? { projectId: remoteDialog.project.id, projectName: remoteDialog.project.name || basename(remoteDialog.project.path) }
+            : {})}
+          onClose={() => setRemoteDialog(null)}
+          onAdded={() => {
+            onChanged()
           }}
         />
       )}

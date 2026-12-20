@@ -5,6 +5,9 @@ import { isDeepFrozen, taskTextExceeds } from './task-content.ts'
 
 type Event = ChangeEvent | TaskStateEvent
 const MAX_EVENT_BYTES = 1_048_000
+// NativeBodyState has eight ledger positions, including the final `resumed` cursor.
+const BODY_REPLAY_FRAMES = 7
+const BODY_REPLAY_BYTES = 262_144
 
 /**
  * What JSON.parse(JSON.stringify(value)) gives, as data no one else holds: deep-frozen members are kept by identity, since
@@ -46,16 +49,19 @@ export class NativeReplay {
    */
   publish(event: Event, keep = true, json: (event: Event) => string = value => JSON.stringify(value)): Event {
     if (event.type === 'task-state' && !keep) return event
-    let payload = event.type === 'task-state' && taskTextExceeds(event.detail, MAX_EVENT_BYTES) ? undefined : json(event)
+    const needsWindow = event.type === 'task-state' && (taskTextExceeds(event.detail, MAX_EVENT_BYTES) || !nativeJsonFits(event))
+    let payload = needsWindow ? undefined : json(event)
+    let bytes = payload === undefined ? 0 : Buffer.byteLength(payload)
     // A state the phone's decoder cannot hold is read again as a shaped detail instead.
     let value: Event | undefined
-    if (payload === undefined || Buffer.byteLength(payload) > MAX_EVENT_BYTES || (event.type === 'task-state' && !nativeJsonFits(event))) {
+    if (payload === undefined || bytes > MAX_EVENT_BYTES) {
       value = { type: 'refresh', instanceId: event.instanceId, revision: event.revision }
       payload = JSON.stringify(value)
+      bytes = Buffer.byteLength(payload)
     }
     // Keep an immutable copy, so a driver cannot mutate retained history after the size check.
     value ??= event.type === 'task-state' ? (retainedCopy(event) as Event) : (JSON.parse(payload) as Event)
-    this.append(value, payload)
+    this.append(value, payload, bytes)
     if (event.type === 'task-state' && value.type === 'refresh') this.bodyRefreshes.set(value, event.sessionId)
     return value
   }
@@ -66,10 +72,12 @@ export class NativeReplay {
     this.bodyRefreshes.set(value, sessionId)
     return value
   }
-  private append(value: Event, payload: string): void {
+  private append(value: Event, payload: string, payloadBytes = Buffer.byteLength(payload)): void {
     const sequence = this.log.currentSequence() + 1,
-      frame = `id: ${this.epoch}:${sequence}\nevent: ${value.type}\ndata: ${payload}\n\n`,
-      bytes = Buffer.byteLength(frame)
+      prefix = `id: ${this.epoch}:${sequence}\nevent: ${value.type}\ndata: `,
+      frame = `${prefix}${payload}\n\n`,
+      // Measuring the assembled frame would scan and flatten the full payload again.
+      bytes = Buffer.byteLength(prefix) + payloadBytes + 2
     const entry = this.log.append({ event: value, frame, bytes })
     this.entries.set(value, { sequence: entry.sequence, frame, bytes })
   }
@@ -92,6 +100,44 @@ export class NativeReplay {
   }
   bodyRefreshSession(event: Event): string | undefined {
     return this.bodyRefreshes.get(event)
+  }
+  /**
+   * Called after the session and visibility filters. Keep the canonical events so the original cursor and
+   * per-device projection survive. A body refresh, a global refresh and a list hint have distinct obligations.
+   */
+  compact(visible: readonly Event[], sessionId: string | undefined): Event[] | undefined {
+    let latest: TaskStateEvent | undefined
+    let bytes = 0
+    for (const event of visible) {
+      if (event.type !== 'task-state') continue
+      latest = event
+      bytes += this.frameBytes(event) ?? 0
+    }
+    const latestOnly = bytes > BODY_REPLAY_BYTES
+    let events = this.mergeNotices(visible, latestOnly ? latest : undefined)
+    if (sessionId === undefined || events.length <= BODY_REPLAY_FRAMES) return events
+    // Removing intermediate full states can join adjacent invalidations. Never discard an intervening
+    // refresh to make room: a checkpoint is cheaper than overflowing and replaying the same burst again.
+    if (latest && !latestOnly) events = this.mergeNotices(events, latest)
+    return events.length <= BODY_REPLAY_FRAMES ? events : undefined
+  }
+  private mergeNotices(visible: readonly Event[], latest?: TaskStateEvent): Event[] {
+    const events: Event[] = []
+    for (const event of visible) {
+      if (latest && event.type === 'task-state' && event !== latest) continue
+      const previous = events.at(-1)
+      if (
+        previous
+        && previous.type !== 'task-state'
+        && event.type !== 'task-state'
+        && this.bodyRefreshSession(previous) === this.bodyRefreshSession(event)
+        && (event.type === 'refresh'
+          || (previous.type === 'tasks-invalidated' && (previous.sessionId !== undefined || event.sessionId === undefined)))
+      )
+        events[events.length - 1] = event
+      else events.push(event)
+    }
+    return events
   }
   resume(epoch: string, after: number, sessionId: string | undefined): { kind: 'events'; events: Event[] } | { kind: 'checkpoint' } {
     const result = this.log.resume(epoch, after, () => ({

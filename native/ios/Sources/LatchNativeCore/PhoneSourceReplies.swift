@@ -49,9 +49,12 @@ public struct PhoneSourceReply: Identifiable, Equatable, Sendable {
             self.statusText = status == .sent && value["automatic"].bool ? "已直接回复" : status.words
         }
     }
-    public struct Conversation: Identifiable, Sendable {
+    public struct Conversation: Identifiable, Equatable, Sendable {
         public let id: String
         public let owner: String
+        public let ownerName: String
+        public let ownerAvatar: PhoneAgentAvatar
+        public let kindWords: String?
         public let title: String
         public let preview: String
         public let status: Status
@@ -65,16 +68,37 @@ public struct PhoneSourceReply: Identifiable, Equatable, Sendable {
         let arrivals = snapshot["pluginTopics"].array.reduce(into: [String: Date]()) { arrivals, row in
             if let id = row["sessionId"].string, let date = PhoneTime.parse(row["receivedAt"]) { arrivals[id] = date }
         }
+        var agentsById: [String: (name: String, avatar: PhoneAgentAvatar)] = [:]
+        for agent in snapshot["customAgents"].array {
+            if let id = agent["id"].string {
+                agentsById[id] = (agent["name"].string ?? "Agent", PhoneAgentAvatar.parse(agent["avatar"]))
+            }
+        }
+        let general = snapshot["generalAgent"]
+        if general != .null {
+            agentsById[PhoneAgents.generalId] = (general["name"].string ?? "通用", PhoneAgentAvatar.parse(general["avatar"]))
+        }
         var conversations: [Conversation] = []
         for row in response["conversations"].array {
             guard let id = row["sessionId"].string, let task = tasks[id], let received = arrivals[id],
                   let owner = PhoneAgentChat.owner(task), let preview = row["preview"].string,
                   let rawStatus = row["status"].string, let status = Status(rawValue: rawStatus) else { continue }
             let kind = row["kind"].string, sender = row["sender"].string
+            let kindWords = kind == "private" ? "飞书私聊" : kind == "group" ? "飞书群" : nil
             let title = row["title"].string ?? (kind == "private" ? sender : nil) ?? task["title"].string ?? "飞书对话"
             let author = row["outgoing"].bool ? "回复" : (kind == "group" ? sender : nil)
-            conversations.append(Conversation(id: id, owner: owner, title: title, preview: author.map { $0 + " · " + preview } ?? preview,
-                                              status: status, received: received))
+            let agentInfo = agentsById[owner] ?? ("Agent", .unknown)
+            conversations.append(Conversation(
+                id: id,
+                owner: owner,
+                ownerName: agentInfo.name,
+                ownerAvatar: agentInfo.avatar,
+                kindWords: kindWords,
+                title: title,
+                preview: author.map { $0 + " · " + preview } ?? preview,
+                status: status,
+                received: received
+            ))
         }
         return conversations.sorted { $0.received == $1.received ? $0.id < $1.id : $0.received > $1.received }
     }

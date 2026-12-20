@@ -19,7 +19,7 @@ export interface EdgeResponse {
   readonly status: number
   text(): Promise<string>
 }
-/** The server half of a WebSocketPair, used with accept() (never the hibernation API). */
+/** The server half of a WebSocketPair, accepted through the Durable Object WebSocket Hibernation API. */
 export interface EdgeWebSocket {
   /**
    * Since workerd v1.20261117.1; a probe on the platform read a number. Used only to close a socket earlier, never to
@@ -28,23 +28,28 @@ export interface EdgeWebSocket {
   readonly bufferedAmount?: number
   binaryType: 'arraybuffer' | 'blob'
   accept(): void
-  send(data: ArrayBuffer | Uint8Array): void
+  send(data: ArrayBuffer | Uint8Array | string): void
   close(code?: number, reason?: string): void
+  serializeAttachment?(value: unknown): void
+  deserializeAttachment?(): unknown
   addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void
   addEventListener(type: 'close' | 'error', listener: () => void): void
 }
-/** SQLite-backed Durable Object storage: `sql.exec` is synchronous (unverified on the platform for this adapter). */
+/** SQLite-backed Durable Object storage: `sql.exec` is synchronous. */
 export interface EdgeSql {
   exec(query: string, ...bindings: Array<string | number>): { toArray(): Array<Record<string, unknown>> }
 }
 export interface EdgeStorage {
   readonly sql: EdgeSql
-  /** Unverified on the platform for this adapter: one pending alarm per object, `alarm()` called at or after it. */
   setAlarm(scheduledTime: number): Promise<void>
+  deleteAlarm?(): Promise<void>
 }
 export interface EdgeState {
   readonly storage: EdgeStorage
   blockConcurrencyWhile<T>(callback: () => Promise<T>): Promise<T>
+  acceptWebSocket?(ws: EdgeWebSocket, tags?: string[]): void
+  getWebSockets?(tag?: string): EdgeWebSocket[]
+  setWebSocketAutoResponse?(pair: unknown): void
 }
 export interface EdgeObjectStub {
   fetch(url: string, init: { method: string; headers: Record<string, string> }): Promise<EdgeResponse>
@@ -79,8 +84,15 @@ export interface EdgePlatform extends EdgeTimers {
   respond(status: number, body?: string, headers?: Record<string, string>): EdgeResponse
   /** `new WebSocketPair()`: [client, server]. */
   pair(): [unknown, EdgeWebSocket]
-  /** `new Response(null, { status: 101, webSocket: client, headers: { 'Sec-WebSocket-Protocol': protocol } })`. */
-  upgrade(client: unknown, protocol: string): EdgeResponse
+  /** `new Response(null, { status: 101, webSocket: client, headers: { 'Sec-WebSocket-Protocol': protocol, ...extraHeaders } })`. */
+  upgrade(client: unknown, protocol: string, extraHeaders?: Record<string, string>): EdgeResponse
+  /** `new WebSocketRequestResponsePair(request, response)` for zero-wakeup edge keepalive auto-response. */
+  autoResponsePair?(request: string, response: string): unknown
+  /** Outbound fetch for the optional stateless APNs push bridge (`POST /v1/push`). */
+  fetch?(
+    url: string,
+    init: { method: string; headers?: Record<string, string>; body?: string | Uint8Array },
+  ): Promise<{ status: number; text(): Promise<string> }>
 }
 
 /** Worker variables (wrangler.jsonc `vars`) and secrets. Every value arrives as a string. */
@@ -113,4 +125,14 @@ export interface EdgeEnv {
    * registration token and without this, the node refuses to serve: open registration is never a default.
    */
   OPEN_REGISTRATION?: string
+  /**
+   * Optional stateless APNs push bridge (`POST /v1/push`). Enabled only when APNs credentials and an auth token
+   * (`PUSH_TOKEN`, or `REGISTRATION_TOKEN` on personal relays) are configured. Never wakes Durable Objects.
+   */
+  PUSH_TOKEN?: string
+  APNS_KEY_PEM?: string
+  APNS_KEY_ID?: string
+  APNS_TEAM_ID?: string
+  APNS_TOPIC?: string
+  APNS_ENVIRONMENT?: string
 }

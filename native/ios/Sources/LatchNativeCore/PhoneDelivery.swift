@@ -41,6 +41,17 @@ public struct NativeHostRefusal: Error, Equatable, Sendable {
         guard status >= 500 else { return false }
         return parse(status: status, body: body) == nil
     }
+
+    /** Only replace a generic fallback, never the access, session or delivery state the caller must act on. */
+    public func explainsQueueFailure(_ failure: NativeFailure) -> Bool {
+        guard failure == .unsupported || failure == .busy else { return false }
+        switch code {
+        case "queue-full", "queue-capacity", "queue-paused", "queue-context-changed", "queue-settled", "queue-not-found",
+             "queue-item-invalid", "queue-writers-unknown", "queue-attachments-unsupported", "steer-failed", "steer-unavailable",
+             "command-queued": return !message.isEmpty
+        default: return false
+        }
+    }
 }
 
 public enum PhoneDeliveryGroup: String, Sendable, CaseIterable {

@@ -70,6 +70,7 @@ import { nativeComparisonCode } from '../src/auth.ts'
 import { loadOrCreateHostIdentity } from '../src/identity.ts'
 import { base32 } from '../src/crypto.ts'
 import { shapeContent, textShape } from '../src/files/edit.ts'
+import { NativeReplay } from '../src/native-replay.ts'
 
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 /** A data directory an earlier version left with a 通用 in it, which the Host keeps as an Agent: there is no built-in one. */
@@ -81,8 +82,8 @@ const nativeSeen = vi.hoisted(() => [] as Array<{ deviceId: string; method: stri
 const nativeDetailChecks = vi.hoisted(() => [] as Array<{ path: string; hadIfNoneMatch: boolean; status: number }>)
 /** `METHOD path` of requests the native listener answers 503 once without passing on: a write the Host never saw. */
 const nativeDrop = vi.hoisted(() => new Set<string>())
-/** `METHOD path` of requests the native listener holds once for the given milliseconds before passing on. */
-const nativeDelays = vi.hoisted(() => new Map<string, number>())
+/** Hold a request once, either for a duration or until a preceding operation has actually finished. */
+const nativeDelays = vi.hoisted(() => new Map<string, number | (() => Promise<void>)>())
 const nativeReadFaults = vi.hoisted(() => new Map<string, Array<{ status: number; code: string }>>())
 const nativeEventFaults = vi.hoisted(() => [] as Array<'end' | 'server' | 'transport' | 'metadata' | 'invalid'>)
 const nativeMalformedSuccess = vi.hoisted(() => new Set<string>())
@@ -371,7 +372,8 @@ vi.mock('../src/native.ts', async importOriginal => {
           const delay = nativeDelays.get(key)
           if (delay !== undefined) {
             nativeDelays.delete(key)
-            await new Promise(resolve => setTimeout(resolve, delay))
+            if (typeof delay === 'number') await new Promise(resolve => setTimeout(resolve, delay))
+            else await delay()
           }
           return options.handler(req, res, opening)
         },
@@ -495,7 +497,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       ],
       widget: [
         ['codex', 'Codex'],
-        [expect.stringMatching(/^widget-[a-f0-9]{32}$/u), expect.stringMatching(/^Codex · [A-F0-9]{4}$/u)],
+        ['codex-2', 'Codex · 工作'],
       ],
     })
   })
@@ -954,6 +956,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     const latest = [false, false]
     const follow = [false, true]
     expect(await invoke({ operation: 'phoneProjection', transcriptFrames })).toEqual({
+      fill: [300, 620, 1100],
       positions: [
         latest,
         latest,
@@ -2255,11 +2258,10 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(shaped.maxBufferedBytes).toBeLessThanOrEqual(65_536)
     const early = shaped.cells.filter(([at]) => at < PADDING.bulkDelayMs),
       late = shaped.cells.filter(([at]) => at >= PADDING.bulkDelayMs)
-    // Clocked first, never a burst: one cell per slot, small ones on the active 40 ms grid; large mode, from the 5 s boundary
-    // 1.5 s in, keeps the 250 ms grid until 3.5 s, so the outer cover drains it.
-    expect(early.every(([at, size]) => (at + 3500) % (size === PADDING.large ? 250 : PADDING.activeMs) === 0)).toBe(true)
-    expect(early.filter(([at]) => at < 1500).every(([, size]) => size === PADDING.small)).toBe(true)
-    expect(early.filter(([at]) => at >= 1500).every(([, size]) => size === PADDING.large)).toBe(true)
+    // Clocked first, never a burst: one small cell per slot of the active 40 ms grid. No large mode before 3.5 s, whatever
+    // is queued at the mode boundaries inside it, so the outer cover drains every cell.
+    expect(early.every(([at, size]) => size === PADDING.small && (at + 3500) % PADDING.activeMs === 0)).toBe(true)
+    expect(early.length).toBeGreaterThan(PADDING.bulkDelayMs / PADDING.activeMs - 2)
     expect(new Set(early.map(([at]) => at)).size).toBe(early.length)
     // Then the queue goes as fast as the token bucket allows: its 4 MiB burst at once, whole large cells only.
     expect(late[0]![0]).toBe(PADDING.bulkDelayMs)
@@ -2276,7 +2278,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
   })
   it('keeps a control connection on its active beat inside the outer cover, with the framer stalled, and its queue bound', async () => {
     type Pacing = { overflowAtMs: number | null; maxBufferedBytes: number; cells: Array<[number, number, number]> }
-    // A queue that never drains (the worst case) and a 5 s boundary 1.5 s in: large mode begins inside the cover.
+    // A queue that never drains (the worst case), with mode boundaries 0.5, 1.5 and 2.5 s in: none starts large mode inside
+    // the cover, so even a framer stalled for 0.8 s leaves the outer queue room.
     for (const stalls of [
       [],
       [[400, 560]],
@@ -2284,6 +2287,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         [1500, 1580],
         [2000, 2080],
       ],
+      [[480, 1280]],
     ]) {
       const shaped = (await invoke({
         operation: 'paddingPacer',
@@ -2297,12 +2301,13 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       expect(shaped.maxBufferedBytes).toBeLessThanOrEqual(65_536)
       const covered = shaped.cells.filter(([at]) => at < 3500),
         after = shaped.cells.filter(([at]) => at >= 3500)
-      expect(covered.filter(([, size]) => size === PADDING.large).every(([at]) => (at + 3500) % 250 === 0)).toBe(true)
+      expect(covered.every(([at, size]) => size === PADDING.small && (at + 3500) % PADDING.activeMs === 0)).toBe(true)
       // Past 3.5 s large cells take the 40 ms grid: about 400 KiB/s, one per slot.
       expect(after.every(([at, size]) => size === PADDING.large && (at + 3500) % PADDING.activeMs === 0)).toBe(true)
       expect(after.length).toBeGreaterThan(2500 / PADDING.activeMs - 2)
     }
-    // A full 64 KiB queue, as the Host's windows let NIO write it, drains on the active grid without a burst.
+    // A full 64 KiB queue, as the Host's windows let NIO write it, drains on the active grid without a burst: the mode
+    // boundaries it crosses are inside the connection's first 3.5 s.
     const queue = (await invoke({ operation: 'paddingBeat', openedMs: 100_000, durationMs: 4000, writes: [[100_010, 65_536]] })) as {
       cells: Array<[number, number]>
       maxQueued: number
@@ -2359,7 +2364,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     // Then idle again.
     expect(cells.filter(([at]) => at > 102_560).every(([at]) => at % PADDING.idleMs === 0)).toBe(true)
     expect(cells.every(([, size]) => size === PADDING.small)).toBe(true)
-    // A protect hold keeps the 40 ms grid with small cells for 15 s; large mode waits for a 5 s boundary outside it.
+    // A protect hold keeps the 40 ms grid with small cells for 15 s; large mode waits for a mode boundary outside it.
     const held: Script = {
       openedMs: 200_000,
       durationMs: 22_000,
@@ -2380,6 +2385,56 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(large).toHaveLength(10)
     expect(large.every(([at, size]) => at % PADDING.activeMs === 0 && size === PADDING.large)).toBe(true)
     expect(heldCells.filter(([at]) => at < 220_000).some(([, size]) => size === PADDING.large)).toBe(false)
+    // Whatever a large period carried, the beat is the same: the 40 ms grid ends 2 s after large mode, not 2 s after the
+    // queue emptied inside it, so its end does not tell how much was sent.
+    const carried = (bytes: number): Script => ({ openedMs: 300_000, durationMs: 9000, writes: [[304_990, bytes]] })
+    const short = await swift(carried(20 * 1024))
+    expect(short).toEqual(host(carried(20 * 1024)))
+    expect(await swift(carried(60 * 1024))).toEqual(short)
+    const largeAt = short.filter(([, size]) => size === PADDING.large).map(([at]) => at)
+    expect(largeAt).toEqual(Array.from({ length: PADDING.modeMs / PADDING.activeMs }, (_, index) => 305_000 + index * PADDING.activeMs))
+    const tail = short.filter(([at]) => at >= 306_000 && at < 308_000)
+    expect(tail).toHaveLength(2000 / PADDING.activeMs)
+    expect(tail.every(([at, size]) => at % PADDING.activeMs === 0 && size === PADDING.small)).toBe(true)
+    expect(short.filter(([at]) => at >= 308_000).every(([at]) => at % PADDING.idleMs === 0)).toBe(true)
+  })
+  it('matches shared padding-adaptive-v1 vectors identically between Swift NativePaddingPacer and TypeScript PaddingClock', async () => {
+    const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/padding-adaptive-v1.json'), 'utf8')) as {
+      cases: Array<{
+        name: string
+        mode: 'adaptive' | 'strict'
+        openedMs: number
+        durationMs: number
+        writes: Array<[number, number]>
+        protects: number[]
+        standbyAt: number | null
+      }>
+    }
+    const swiftOut = (await invoke({ operation: 'paddingAdaptive', cases: vectors.cases })) as {
+      outcomes: Array<{ name: string; cells: Array<[number, number]> }>
+    }
+    expect(swiftOut.outcomes).toHaveLength(vectors.cases.length)
+    for (const [index, item] of vectors.cases.entries()) {
+      const clock = new PaddingClock('host', item.openedMs, item.mode)
+      const tsCells: Array<[number, number]> = []
+      let queued = 0
+      let wake = (Math.floor(item.openedMs / PADDING.idleMs) + 1) * PADDING.idleMs
+      const rearm = (now: number) => (wake = Math.min(wake, (Math.floor(now / PADDING.activeMs) + 1) * PADDING.activeMs))
+      for (let now = item.openedMs; now < item.openedMs + item.durationMs; now++) {
+        if (item.standbyAt !== null && now === item.standbyAt) clock.setStandby(true)
+        for (const [at, bytes] of item.writes) if (at === now) ((queued += bytes), rearm(now))
+        for (const at of item.protects) if (at === now) (clock.protect(now), rearm(now))
+        if (now < wake) continue
+        const next = clock.next(now, queued)
+        if (next.size) {
+          queued -= Math.min(queued, next.size - 3)
+          tsCells.push([now, next.size])
+        }
+        wake = now + next.wait
+      }
+      expect(swiftOut.outcomes[index]?.name).toBe(item.name)
+      expect(swiftOut.outcomes[index]?.cells).toEqual(tsCells)
+    }
   })
   it('keeps the explicit v3 relay profile and outer-padding HMAC bound to the shared wire vector', async () => {
     const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/link-v1.json'), 'utf8')) as {
@@ -2944,6 +2999,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           res.end(JSON.stringify(revocation ? { revocation: null } : { error: 'temporary-unavailable' }))
         },
       })
+      const published = vi.spyOn(NativeReplay.prototype, 'publish')
+      const renameDevice = 'PATCH /link/api/devices/current'
       try {
         const response = await (await host.enroll({ listener: 'unix' })).request('native/pairings', { method: 'POST', body: {} })
         const { invitation } = (await response.json()) as { invitation: { payload: string } }
@@ -2956,6 +3013,23 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         expect(await invoke({ ...input, operation: 'nativeProbe' })).toEqual({ status: 401 })
         await writeFile(join(host.workspaceRoot, 'notes.txt'), 'Swift file fixture')
         const requestId = randomUUID()
+        // With the phone offline the Host can defer the session's publication for 500 ms. The fixture needs a
+        // strictly newer list revision and must not consume or acknowledge the body to establish that order.
+        nativeDelays.set(renameDevice, async () => {
+          await vi.waitFor(
+            () => {
+              expect(
+                published.mock.results.some(
+                  result =>
+                    result.type === 'return'
+                    && result.value.type === 'task-state'
+                    && result.value.detail.summary.title === 'Replayed fixture',
+                ),
+              ).toBe(true)
+            },
+            { timeout: 5_000 },
+          )
+        })
         expect(await invoke({ ...input, faultPort: faulty.port, payload: invitation.payload, requestId, operation: 'nativePair' })).toEqual(
           {
             paired: true,
@@ -2990,6 +3064,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         const detail = await owner.json<{ messages: Array<{ requestId?: string; text: string }> }>(`tasks/${snapshot.tasks[0]!.id}`)
         expect(detail.messages.find(message => message.requestId === requestId)?.text).toBe('Swift native fixture `notes.txt`')
       } finally {
+        published.mockRestore()
+        nativeDelays.delete(renameDevice)
         candidates.mockRestore()
         offset = 0
         await faulty.close()
@@ -3211,6 +3287,23 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     await expect(invoke({ operation: 'events', oversizedLine: true })).rejects.toThrow('rejected')
     for (const invalid of [Buffer.from([100, 97, 116, 97, 58, 0xff, 10, 10]), Buffer.from('event: unsafe.event\n\n')])
       await expect(invoke({ operation: 'events', chunks: [invalid.toString('hex')] })).rejects.toThrow('rejected')
+  })
+  it('keeps a fragmented replay line through buffer compaction and bounds comment-only control bursts', async () => {
+    const first = 'a'.repeat(65_536)
+    const next = '手机🙂'.repeat(20_000)
+    const tail = Buffer.from(next)
+    const chunks = [Buffer.from(`event: task-state\ndata: ${first}\n\nid: fixture:7\nevent: task-messages\ndata: `)]
+    for (let i = 0; i < tail.length; i += 127) chunks.push(tail.subarray(i, i + 127))
+    chunks.push(Buffer.from('\r'), Buffer.from('\n\r\nid: fixture:9\n: resumed\n\n'))
+    expect(await invoke({ operation: 'events', chunks: chunks.map(chunk => chunk.toString('hex')) })).toEqual({
+      events: [
+        { type: 'task-state', data: first },
+        { type: 'task-messages', data: next, cursor: 'fixture:7' },
+        { type: 'resumed', data: '', cursor: 'fixture:9' },
+      ],
+    })
+    const burst = Buffer.from('id: fixture:9\n: heartbeat\n\n'.repeat(1025))
+    await expect(invoke({ operation: 'events', chunks: [burst.toString('hex')] })).rejects.toThrow('rejected')
   })
   it('binds native source replies to the private topic, frozen revision and exact decision request', async () => {
     const owner = 'agt_11111111-1111-4111-8111-111111111111'
@@ -3691,6 +3784,361 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       { id: 'other', tasks: ['chat-pin'] },
     ])
   })
+  it('supports collapsing the 置顶 shelf per computer, keeps waiting/running open, and computes collapsed status summaries', async () => {
+    const disclosure = await invoke({
+      operation: 'phoneProjection',
+      tasks: [],
+      workspaces: [],
+      query: '',
+      shelfDisclosure: [
+        { shelf: 'pinned', computer: 'mac-a' },
+        { shelf: 'pinned', computer: 'mac-a', toggle: true },
+        { shelf: 'pinned', computer: 'mac-a', filtering: true },
+        { shelf: 'pinned', computer: 'mac-b' },
+        { shelf: 'pinned', computer: 'mac-b', setCollapsed: true },
+        { shelf: 'pinned', computer: 'mac-a', setCollapsed: false },
+        { shelf: 'pinned', computer: 'mac-b' },
+      ],
+    })
+    expect((disclosure as { collapsed: boolean[] }).collapsed).toEqual([false, true, false, false, true, false, true])
+
+    const row = (id: string, facts = {}) => ({ id, title: id, updatedAt: '2026-11-01T10:00:00Z', ...facts })
+    const summaryResult = await invoke({
+      operation: 'phoneProjection',
+      shelfIds: ['waiting', 'pinned', 'running', 'project:latch', 'other', 'archived'],
+      foldSummaryCases: [
+        {
+          tasks: [
+            row('a', { status: 'idle', board: { group: 'done' } }),
+            row('b', { status: 'running', board: { group: 'running' } }),
+            row('c', { status: 'idle', runOutcome: 'failed', board: { group: 'attention', reason: 'failed' } }),
+            row('d', { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } }),
+          ],
+          unread: ['a'],
+        },
+        {
+          tasks: [
+            row('a', { status: 'idle', runOutcome: 'failed', board: { group: 'attention', reason: 'failed' } }),
+            row('b', { status: 'running', board: { group: 'running' } }),
+          ],
+        },
+        {
+          tasks: [row('a', { status: 'running', board: { group: 'running' } })],
+        },
+        {
+          tasks: [row('a', { status: 'idle', board: { group: 'done' } })],
+          unread: ['a'],
+        },
+        {
+          tasks: [row('a', { status: 'waiting-approval', board: { group: 'attention', reason: 'approval' } })],
+          frozen: true,
+        },
+      ],
+    })
+    expect(summaryResult).toEqual({
+      collapsible: [false, true, false, true, true, false],
+      summaries: [
+        { mark: 'waiting', words: '1 个等你处理 · 1 个失败 · 1 个运行中 · 1 个有新内容' },
+        { mark: 'failed', words: '1 个失败 · 1 个运行中' },
+        { mark: 'running', words: '1 个运行中' },
+        { mark: 'unread', words: '1 个有新内容' },
+        null,
+      ],
+    })
+  })
+  it('folds turn produced outputs by scoped identity, separates gitIgnored artifacts, and suppresses redundant changed-files card', async () => {
+    const result = await invoke({
+      operation: 'phoneProjection',
+      turnFilesCases: [
+        {
+          detail: {
+            summary: { cwd: '/work' },
+            messages: [
+              { id: 'u1', role: 'user', text: '截图并改样式' },
+              {
+                id: 't1',
+                role: 'tool',
+                state: 'completed',
+                tool: { kind: 'edit', diffs: [{ path: '/work/src/app.ts', oldText: 'a\n', newText: 'a\nb\n' }] },
+              },
+              {
+                id: 'a1',
+                role: 'assistant',
+                text: '已完成。',
+                outputsTruncated: true,
+                outputs: [
+                  { root: 'default', path: 'test-results/shot-1.png', change: 'created', kind: 'image', size: 42000, gitIgnored: true },
+                  { root: 'default', path: 'test-results/shot-1.png', change: 'created', kind: 'image', size: 48000, gitIgnored: true },
+                  { root: 'default', path: 'docs/report.pdf', change: 'created', kind: 'pdf', size: 1572864 },
+                  { root: 'default', path: 'src/helper.ts', change: 'created', kind: 'code' },
+                  { root: 'default', path: 'old.png', change: 'modified', kind: 'image' },
+                  { root: 'default', path: 'fresh.wav', change: 'modified', fresh: true, kind: 'audio', size: 800 },
+                ],
+              },
+              { id: 'u2', role: 'user', text: '再导出一张图' },
+              {
+                id: 'a2',
+                role: 'assistant',
+                text: '导出了。',
+                outputs: [
+                  { root: 'default', path: 'exports/slide.pptx', change: 'created', kind: 'pptx', size: 2048 },
+                  { root: 'other', path: 'exports/slide.pptx', change: 'created', kind: 'pptx', size: 4096 },
+                ],
+              },
+            ],
+          },
+          sizes: [0, 512, 1024, 1025, 1_572_864, 2_147_483_648],
+        },
+      ],
+    })
+    const entry = (result as { results: Array<Record<string, unknown>> }).results[0]!
+    expect(entry.sizes).toEqual(['0 B', '512 B', '1 KB', '2 KB', '1.5 MB', '2.0 GB'])
+    expect(entry.sessionFiles).toEqual([
+      'exports/slide.pptx',
+      'exports/slide.pptx',
+      'src/app.ts',
+      'docs/report.pdf',
+      'src/helper.ts',
+      'old.png',
+      'fresh.wav',
+      'test-results/shot-1.png',
+    ])
+    const turns = entry.turns as Array<Record<string, unknown>>
+    // Turn 1: gitIgnored shot-1.png is excluded from summary (改动了) and included in produced (生成了), deduplicated to latest size.
+    expect(turns[0]).toMatchObject({
+      onlyProduced: false,
+      partial: true,
+      ignoredCount: 1,
+      isEmpty: false,
+    })
+    expect((turns[0]!.summary as Array<{ path: string }>).map(f => f.path)).toEqual([
+      'src/app.ts',
+      'docs/report.pdf',
+      'src/helper.ts',
+      'old.png',
+      'fresh.wav',
+    ])
+    expect(turns[0]!.produced).toMatchObject([
+      { path: 'test-results/shot-1.png', fileName: 'shot-1.png', folderPath: 'test-results', kind: 'image', size: 48000, gitIgnored: true },
+      { path: 'docs/report.pdf', fileName: 'report.pdf', folderPath: 'docs', kind: 'pdf', size: 1572864, gitIgnored: false },
+      { path: 'fresh.wav', fileName: 'fresh.wav', folderPath: '', kind: 'audio', size: 800, gitIgnored: false },
+    ])
+    // Turn 2: only produced files across two distinct roots -> onlyProduced suppresses redundant ChangedFilesCard.
+    expect(turns[1]).toMatchObject({
+      onlyProduced: true,
+      partial: false,
+      ignoredCount: 0,
+      isEmpty: false,
+    })
+    const turn2Ids = (turns[1]!.produced as Array<{ id: string }>).map(f => f.id)
+    expect(turn2Ids).toHaveLength(2)
+    expect(new Set(turn2Ids).size).toBe(2)
+  })
+  it('anchors running rows by runStartedAt, keeps saved project order while browsing, and ignores volatile running heartbeats in InboxRow equality', async () => {
+    const workspaces = [
+      { id: 'default', name: '默认' },
+      { id: 'proj-alpha', name: 'Alpha' },
+      { id: 'proj-beta', name: 'Beta' },
+    ]
+    const baseTasks = [
+      {
+        id: 'run-older',
+        title: 'Older run',
+        status: 'running',
+        pinned: true,
+        workspaceId: 'proj-beta',
+        updatedAt: '2026-11-01T10:01:00Z',
+        live: { runStartedAt: '2026-11-01T10:00:00Z', activity: 'model', lastEventAt: '2026-11-01T10:01:00Z' },
+        board: { group: 'running' },
+      },
+      {
+        id: 'run-newer',
+        title: 'Newer run',
+        status: 'running',
+        pinned: true,
+        workspaceId: 'proj-alpha',
+        updatedAt: '2026-11-01T10:05:00Z',
+        live: { runStartedAt: '2026-11-01T10:05:00Z', activity: 'model', lastEventAt: '2026-11-01T10:05:00Z' },
+        board: { group: 'running' },
+      },
+      {
+        id: 'run-tie-b',
+        title: 'Tie B',
+        status: 'running',
+        workspaceId: 'proj-alpha',
+        updatedAt: '2026-11-01T10:03:00Z',
+        live: { runStartedAt: '2026-11-01T10:03:00Z', activity: 'tool' },
+        board: { group: 'running' },
+      },
+      {
+        id: 'run-tie-a',
+        title: 'Tie A',
+        status: 'running',
+        workspaceId: 'proj-beta',
+        updatedAt: '2026-11-01T10:04:00Z',
+        live: { runStartedAt: '2026-11-01T10:03:00Z', activity: 'tool' },
+        board: { group: 'running' },
+      },
+      {
+        id: 'run-legacy',
+        title: 'Legacy running',
+        status: 'running',
+        workspaceId: 'proj-alpha',
+        updatedAt: '2026-11-01T10:02:00Z',
+        board: { group: 'running' },
+      },
+      {
+        id: 'wait-1',
+        title: 'Wait 1',
+        status: 'waiting-approval',
+        workspaceId: 'proj-alpha',
+        updatedAt: '2026-11-01T10:00:30Z',
+        board: { group: 'attention', reason: 'approval' },
+      },
+      {
+        id: 'wait-2',
+        title: 'Wait 2',
+        status: 'waiting-approval',
+        workspaceId: 'proj-beta',
+        updatedAt: '2026-11-01T10:06:00Z',
+        board: { group: 'attention', reason: 'approval' },
+      },
+      {
+        id: 'idle-alpha',
+        title: 'Idle alpha',
+        status: 'idle',
+        workspaceId: 'proj-alpha',
+        updatedAt: '2026-11-01T09:00:00Z',
+        board: { group: 'done' },
+      },
+      {
+        id: 'idle-beta',
+        title: 'Idle beta',
+        status: 'idle',
+        workspaceId: 'proj-beta',
+        updatedAt: '2026-11-01T10:09:00Z',
+        board: { group: 'done' },
+      },
+    ]
+    const afterHeartbeat = baseTasks.map(task => {
+      if (task.id === 'run-older') {
+        return {
+          ...task,
+          updatedAt: '2026-11-01T10:15:00Z',
+          live: { ...task.live, activity: 'tool', lastEventAt: '2026-11-01T10:15:00Z', lastOutputAt: '2026-11-01T10:15:00Z' },
+        }
+      }
+      if (task.id === 'run-tie-b') return { ...task, updatedAt: '2026-11-01T10:16:00Z' }
+      if (task.id === 'wait-1') return { ...task, updatedAt: '2026-11-01T10:17:00Z' }
+      return task
+    })
+    const afterSettle = afterHeartbeat.map(task =>
+      task.id === 'run-older'
+        ? {
+            id: task.id,
+            title: task.title,
+            status: 'idle',
+            pinned: true,
+            workspaceId: task.workspaceId,
+            updatedAt: '2026-11-01T10:15:00Z',
+            board: { group: 'done' },
+          }
+        : task,
+    )
+    const runningBase = {
+      id: 'r1',
+      title: 'Work',
+      status: 'running',
+      pinned: false,
+      updatedAt: '2026-11-01T10:01:00Z',
+      live: {
+        runStartedAt: '2026-11-01T10:00:00Z',
+        activity: 'model',
+        lastEventAt: '2026-11-01T10:01:00Z',
+        lastOutputAt: '2026-11-01T10:01:00Z',
+      },
+    }
+    const result = (await invoke({
+      operation: 'phoneProjection',
+      stableOrderCases: [
+        { workspaces, tasks: baseTasks },
+        { workspaces, tasks: afterHeartbeat },
+        { workspaces, tasks: afterSettle },
+        { workspaces, tasks: baseTasks, query: 'idle' },
+      ],
+      sameRowPairs: [
+        // Volatile timestamps on a normal running row do not affect rendered output.
+        {
+          left: runningBase,
+          right: {
+            ...runningBase,
+            updatedAt: '2026-11-01T10:01:30Z',
+            live: { ...runningBase.live, lastEventAt: '2026-11-01T10:01:30Z', lastOutputAt: '2026-11-01T10:01:30Z' },
+          },
+        },
+        // Activity change updates the second line.
+        { left: runningBase, right: { ...runningBase, live: { ...runningBase.live, activity: 'tool' } } },
+        // Silence flag changes status from running to silent.
+        { left: runningBase, right: { ...runningBase, live: { ...runningBase.live, silent: true } } },
+        // Silent rows compute elapsed silence from lastEventAt.
+        {
+          left: { ...runningBase, live: { ...runningBase.live, silent: true } },
+          right: { ...runningBase, live: { ...runningBase.live, silent: true, lastEventAt: '2026-11-01T10:05:00Z' } },
+        },
+        // Unrecognized request state compares unrecognized.at against lastEventAt.
+        {
+          left: { ...runningBase, live: { ...runningBase.live, unrecognized: { at: '2026-11-01T10:01:00Z' } } },
+          right: {
+            ...runningBase,
+            live: { ...runningBase.live, unrecognized: { at: '2026-11-01T10:01:00Z' }, lastEventAt: '2026-11-01T10:02:00Z' },
+          },
+        },
+        // Title, pinned, and runStartedAt changes must redraw.
+        { left: runningBase, right: { ...runningBase, title: 'Renamed' } },
+        { left: runningBase, right: { ...runningBase, pinned: true } },
+        { left: runningBase, right: { ...runningBase, live: { ...runningBase.live, runStartedAt: '2026-11-01T10:00:30Z' } } },
+        // Settled and waiting-approval rows remain sensitive to updatedAt.
+        {
+          left: { id: 'i1', title: 'Done', status: 'idle', updatedAt: '2026-11-01T10:00:00Z' },
+          right: { id: 'i1', title: 'Done', status: 'idle', updatedAt: '2026-11-01T10:01:00Z' },
+        },
+        {
+          left: { id: 'w1', title: 'Wait', status: 'waiting-approval', updatedAt: '2026-11-01T10:00:00Z' },
+          right: { id: 'w1', title: 'Wait', status: 'waiting-approval', updatedAt: '2026-11-01T10:01:00Z' },
+        },
+      ],
+    })) as { shelves: Array<Array<{ id: string; ids: string[] }>>; sameRow: boolean[] }
+
+    expect(result.shelves[0]).toEqual([
+      { id: 'waiting', ids: ['wait-2', 'wait-1'] },
+      { id: 'pinned', ids: ['run-newer', 'run-older'] },
+      { id: 'running', ids: ['run-newer', 'run-tie-a', 'run-tie-b', 'run-legacy', 'run-older'] },
+      { id: 'project:proj-alpha', ids: ['idle-alpha'] },
+      { id: 'project:proj-beta', ids: ['idle-beta'] },
+    ])
+    // Heartbeats and newer updatedAt on run-older / run-tie-b leave pinned, running and project order intact; waiting still sorts by updatedAt.
+    expect(result.shelves[1]).toEqual([
+      { id: 'waiting', ids: ['wait-1', 'wait-2'] },
+      { id: 'pinned', ids: ['run-newer', 'run-older'] },
+      { id: 'running', ids: ['run-newer', 'run-tie-a', 'run-tie-b', 'run-legacy', 'run-older'] },
+      { id: 'project:proj-alpha', ids: ['idle-alpha'] },
+      { id: 'project:proj-beta', ids: ['idle-beta'] },
+    ])
+    // Once settled, run-older sorts by updatedAt again in pinned and proj-beta, while proj-alpha stays ahead of proj-beta by saved workspace order.
+    expect(result.shelves[2]).toEqual([
+      { id: 'waiting', ids: ['wait-1', 'wait-2'] },
+      { id: 'pinned', ids: ['run-older', 'run-newer'] },
+      { id: 'running', ids: ['run-newer', 'run-tie-a', 'run-tie-b', 'run-legacy'] },
+      { id: 'project:proj-alpha', ids: ['idle-alpha'] },
+      { id: 'project:proj-beta', ids: ['run-older', 'idle-beta'] },
+    ])
+    // Searching orders matching projects by recency.
+    expect(result.shelves[3]).toEqual([
+      { id: 'project:proj-beta', ids: ['idle-beta'] },
+      { id: 'project:proj-alpha', ids: ['idle-alpha'] },
+    ])
+    expect(result.sameRow).toEqual([true, false, false, false, false, false, false, false, false, false])
+  })
   it('uses Host attention for the native Code shelf and dot, with live waits as the fallback for old summaries', async () => {
     const row = (id: string, minute: number, facts = {}) => ({
       id,
@@ -3882,13 +4330,51 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       ],
     })
   })
+  it('leaves progress with the visible tool or reply while retaining distinct phone run notices', async () => {
+    const command = 'xcodebuild -project native/ios/Latch.xcodeproj -scheme LatchScreens build'
+    const user = { id: 'u', role: 'user', text: '构建' }
+    const tool = { id: 't', role: 'tool', state: 'running', tool: { kind: 'execute', input: JSON.stringify({ command }) } }
+    const waiting = {
+      summary: { status: 'running', live: { activity: 'model' } },
+      messages: [user],
+      runStartedAt: '2026-11-01T10:28:00Z',
+      runWaitMs: 60_000,
+    }
+    const executing = {
+      summary: { status: 'running', live: { activity: 'command', commandName: command } },
+      messages: [user, tool, { id: 'r', role: 'tool', state: 'completed', toolName: 'read' }],
+      runStartedAt: '2026-11-01T10:00:00Z',
+    }
+    const subagents = { status: 'running', live: { activity: 'model', awaitingSubagents: 2 } }
+    expect(
+      await invoke({
+        operation: 'phoneProjection',
+        hostNow: '2026-11-01T10:30:00Z',
+        runStatusCases: [
+          { detail: waiting },
+          { detail: executing },
+          { detail: { ...waiting, liveText: '开始回答', liveMessageId: 'reply' } },
+          { detail: { ...executing, summary: subagents } },
+          { detail: executing, stopping: true },
+        ],
+      }),
+    ).toEqual({
+      answers: [
+        { text: '思考中', helper: '在想', tone: 'plain', topic: '运行中', clock: '1:00' },
+        { text: '', helper: '', tone: 'quiet', topic: '运行中' },
+        { text: '', helper: '', tone: 'quiet', topic: '运行中' },
+        { text: '等待 2 个子 Agent 返回结果…', helper: '等待 2 个子 Agent 返回结果…', tone: 'plain', topic: '运行中', clock: '30:00' },
+        { text: '正在停止…', helper: '在停下', tone: 'plain', topic: '运行中' },
+      ],
+    })
+  })
   it('lets quiet phone runs keep going without a decision, including on an older Host', async () => {
     const now = '2026-11-01T10:30:00Z'
     const lastEventAt = '2026-11-01T10:27:00Z'
     const live = { activity: 'model', lastEventAt, silent: true }
     const running = { status: 'running', live }
     const modelText = '等模型回应 · 3 分钟没有新内容'
-    const commandText = '检查构建 · 3 分钟没有输出'
+    const commandText = '3 分钟没有新输出'
     const oldHostText = '3 分钟没有新输出'
     const unsupported = 'Codex 发来不支持的请求'
     expect(
@@ -4283,7 +4769,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       '7': '模型 small → other',
     })
     expect(result.cleared).toEqual([[], ['下一条消息开始新的上下文', '上下文已经清空，Codex 看不到之前的消息，记录仍留在这里。']])
-    expect(result.status).toEqual({ text: '命令运行中 · pnpm test', clock: '1:00', tone: 'plain' })
+    expect(result.status).toEqual({ text: '', clock: '', tone: 'quiet' })
     // The mode under Codex's own name for it; Latch's tier still decides that the row is amber.
     expect(result.subtitle).toEqual(['Codex', 'Yolo', 'main', '62%'])
     expect(result.neverAsks).toBe(true)
@@ -4904,6 +5390,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         resetRejectsOldWriter: true,
         onlyPermittedCodeEditsOffline: true,
         archiveBoundToAccess: true,
+        uploadKeepsNextDraft: true,
+        unsentUploadSurvivesLock: true,
       },
       presentation: {
         boundedRelayRetry: true,
@@ -4960,7 +5448,17 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         rememberedInstalledDirectOnly: true,
         emptyBrowseLeavesNoMemory: true,
         relayStartsAtOnce: true,
-        relayCooldown: { ordinaryDialSkipsCooling: true, readyRelayPreferred: true, onlyRelayRetried: true, directStillCools: true },
+        fallbacks: { failedDirect: true, failedRelays: true, lateDirect: true, cancelled: true, unusedStayedIdle: true },
+        watcherBackup: true,
+        relayCooldown: {
+          ordinaryDialSkipsCooling: true,
+          readyRelayPreferred: true,
+          onlyRelayRetried: true,
+          directStillCools: true,
+          recoveredRelayReady: true,
+          directOnly: true,
+          lateOnly: true,
+        },
         upgrade: {
           relayOnlyRefused: true,
           installedDirect: true,
@@ -4983,6 +5481,9 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         expect.arrayContaining(['foreground', 'candidates', 'connect:direct', 'qualify:direct', 'install:direct']),
       )
       expect(result.phases).not.toContain('install:relay')
+      const output = join(root, 'test-results/native-reconnect')
+      await mkdir(output, { recursive: true })
+      await writeFile(join(output, 'loopback.json'), JSON.stringify({ timings: result.timings, fallbacks: result.fallbacks }, null, 2))
       const seen = (method: string, path: string) => nativeSeen.filter(entry => entry.method === method && entry.path === path).length
       // The unknown write went out once; neither the upgrade nor the recheck sent it again.
       expect(seen('PATCH', '/link/api/devices/current')).toBe(1)
@@ -5185,6 +5686,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         expect(result.failure).toBe('')
         expect(result.delta).toBeGreaterThan(1000)
         expect(result.finalBytes).toBe(28890)
+        expect(result.ordered).toBe(true)
       } finally {
         await host.close()
       }
@@ -5543,12 +6045,53 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       next: [0, grown.messageWindow!.start],
       moved: [0, moved.messageWindow!.start],
       rewound: [],
+      replaced: [],
       whole: [],
       contiguous: true,
       turns: 350,
+      matches: true,
+      reused: ranges.length - 1,
       more: -1,
     })
   }, 60_000)
+
+  it('merges a split lead across earlier pages without rebuilding settled replies or duplicating live text', async () => {
+    const session = 'ses_split',
+      instance = 'host-instance'
+    const messages = [
+      { role: 'user' },
+      { role: 'assistant', model: 'small', thinking: 'low' },
+      { role: 'user' },
+      { role: 'assistant', model: 'small', thinking: 'high' },
+      { role: 'tool' },
+      { role: 'user', steered: true },
+      { role: 'assistant', model: 'large' },
+      { role: 'user' },
+      { role: 'assistant', model: 'large', thinking: 'high' },
+      { role: 'user' },
+    ].map((message, index) => ({ ...message, id: `m${index}`, text: String(index) }))
+    const page = (start: number, before: number) => ({
+      value: {
+        bodyFormat: 'messages-v1',
+        sessionId: session,
+        sync: { instanceId: instance },
+        messages: messages.slice(start, before),
+        messageWindow: { start, total: messages.length },
+        following: `m${before}`,
+      },
+    })
+    const tail = {
+      summary: { id: session },
+      messages: messages.slice(5),
+      messageWindow: { start: 5, total: messages.length },
+      liveMessageId: 'live',
+      liveText: 'working',
+    }
+    const ranges = [page(3, 5), page(2, 3), page(0, 2)]
+    const replaced = { ...tail, messages: [{ ...messages[5], id: 'changed' }, ...messages.slice(6)] }
+    const result = await invoke({ operation: 'phoneProjection', earlierScript: { session, instance, tail, ranges, next: tail, replaced } })
+    expect(result).toMatchObject({ matches: true, reused: 3, turns: 4, contiguous: true, more: -1, next: [0, 5], replaced: [] })
+  })
 
   it('publishes native body offers synchronously before committing progress and withdraws old selections and leases', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
@@ -5639,6 +6182,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         streamWinsSameRevision: true,
         cursor: 3,
         cachedText: actions[2]!.expect.detail.liveText,
+        prefetchKeptStream: true,
+        reopenedText: actions[2]!.expect.detail.liveText,
       })
       expect(script.opened).toEqual([{ delta: 'delta-v1', resume: false }])
       await expect.poll(() => script.closed).toBe(1)
@@ -5711,6 +6256,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         await writeFile(join(output, `${mode}.json`), JSON.stringify(result, null, 2))
         if (mode === 'ledger-state') {
           expect(result).toEqual({
+            refreshHeld: true,
+            refreshCaughtUp: true,
             tailSurvivesOldWrite: true,
             tailCursorKept: true,
             nilKeepsLastCursor: true,
@@ -5725,6 +6272,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           return
         }
         expect(result.storageTimedOut).toBe(false)
+        if (mode === 'vault-covered') expect(result.switchedDuringSave).toBe(true)
         expect(result.repaired).toBe(false)
         expect(result.receiptRefused).toBe(false)
         expect(result.cursor).toBe(9)
@@ -5740,6 +6288,13 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
   it.each([
     'metadata',
     'metadata-retry',
+    'mixed-notices',
+    'late-notices',
+    'cached-reader',
+    'other-notices',
+    'display-burst',
+    'replay-interrupted',
+    'replay-repair',
     'detail-retry',
     'overflow',
     'repair',
@@ -5793,7 +6348,17 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
                 : ['opening', 'scope', 'scope-no-view', 'reconnect'].includes(mode)
                   ? [full(1)]
                   : [full(1), bad]
-        const fallback = mode === 'repair' ? [full(10, false), bad] : [full(10, false)]
+        const unrelated = { ...refresh, type: 'tasks-invalidated', sessionId: 'another-session' }
+        const backlog =
+          mode === 'mixed-notices' || mode === 'late-notices'
+            ? [refresh, unrelated]
+            : mode === 'other-notices'
+              ? [unrelated, unrelated]
+              : mode === 'display-burst'
+                ? Array.from({ length: 32 }, (_, index) => full(index + 1))
+                : first
+        const fallback =
+          mode === 'repair' ? [full(10, false), bad] : mode === 'replay-repair' ? [{ ...refresh, resumeRequired: true }] : [full(10, false)]
         const wire = (frames: Array<Record<string, unknown>>, offset = 0) =>
           frames.map(
             (frame, index) =>
@@ -5801,13 +6366,24 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           )
         const script = {
           details: [{ ...base.detail, liveText: 'Old HTTP body', sync: { instanceId, revision: actual.sync.revision } }],
-          streams: [wire(first), wire(fallback, 20)],
+          streams:
+            mode === 'cached-reader'
+              ? [wire([{ ...full(1), revision: snapshot.revision }]), wire([refresh], 1), wire([refresh], 2)]
+              : [wire(backlog), wire(fallback, 20)],
+          ...(mode === 'display-burst' ? { frameInterval: 0 } : {}),
+          ...(mode.endsWith('-notices') ? { snapshotFailures: 0 } : {}),
           opened: [] as Array<{ delta: string | string[] | undefined; resume: boolean }>,
           closed: 0,
           ...(['metadata', 'overflow'].includes(mode) ? { snapshotDelay: 250 } : {}),
           ...(mode === 'metadata' ? { completingList: {} } : {}),
         }
         if (mode === 'opening') Object.assign(script, { delays: [300, 0] })
+        if (mode === 'replay-interrupted') {
+          // The screen accepted frame two, but that stream closed before its receipt reached the workspace.
+          // A reconnect replays the last state as the new stream's first full frame.
+          script.details = [{ ...base.detail, liveText: 'Parallel HTTP body', sync: { instanceId, revision: revision + 2 } }]
+          script.streams = [wire([full(1), full(2)]), wire([{ ...full(1), revision: revision + 2 }], 1)]
+        }
         if (mode === 'metadata-retry') Object.assign(script, { snapshotFailures: 1 })
         if (mode === 'detail-retry')
           Object.assign(script, {
@@ -5841,7 +6417,37 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
         })
         if (mode === 'overflow') expect(result).toMatchObject({ cause: 'ledger', pending: 8, covered: 0 })
         if (mode === 'repair') expect(result).toMatchObject({ cause: 'projection', pending: 1, covered: 0 })
-        if (mode === 'metadata' || mode === 'metadata-retry' || mode === 'detail-retry') {
+        if (mode === 'cached-reader') {
+          expect(result).toEqual({ cached: true, confirmed: true })
+          expect(script.opened).toEqual([
+            { delta: 'delta-v1', resume: false },
+            { delta: 'delta-v1', resume: true },
+            { delta: 'delta-v1', resume: false },
+          ])
+        } else if (mode.endsWith('-notices')) {
+          const mixed = mode !== 'other-notices'
+          expect(result).toEqual({ body: mixed, skipped: true, cursor: mixed ? 2 : 0 })
+          expect(nativeBodyScripts.get(sessionId)?.snapshotReads).toBe(1)
+          const deviceId = nativeBodyScripts.get(sessionId)?.deviceId
+          expect(
+            nativeSeen.filter(item => item.deviceId === deviceId && item.method === 'GET' && item.path === `/link/api/tasks/${sessionId}`),
+          ).toHaveLength(mixed ? 1 : 0)
+        } else if (mode === 'display-burst') {
+          expect(result).toEqual({ publications: 8, cursor: 32 })
+          expect(script.opened).toEqual([{ delta: 'delta-v1', resume: false }])
+        } else if (mode === 'replay-interrupted') {
+          expect(result).toEqual({ before: 1, staleRefused: true, after: 2, duplicateAssignments: 0 })
+          expect(script.opened).toEqual([
+            { delta: 'delta-v1', resume: false },
+            { delta: 'delta-v1', resume: true },
+          ])
+        } else if (mode === 'replay-repair') {
+          expect(result).toEqual({ before: 1, after: 21 })
+          expect(script.opened).toEqual([
+            { delta: 'delta-v1', resume: false },
+            { delta: undefined, resume: false },
+          ])
+        } else if (mode === 'metadata' || mode === 'metadata-retry' || mode === 'detail-retry') {
           expect(result).toMatchObject({ cursorHeld: true, metadataOnly: true, text: '中🙂文', cursor: 3 })
           expect(result.metadataMs).toBeGreaterThanOrEqual(240)
           if (mode === 'metadata') expect(result.lateNoticeKeptSession).toBe(true)
@@ -5876,6 +6482,7 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
           expect(result).toEqual({
             scope: 'work',
             oldOfferWithdrawn: true,
+            oldCacheWithdrawn: true,
             oldReadingRejected: true,
             newPublicReadingAllowed: true,
             scopeReason: true,
@@ -5915,15 +6522,15 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
             { delta: undefined, resume: false },
           ])
         }
-        await expect
-          .poll(() => script.closed)
-          .toBe(
-            mode === 'reconnect'
-              ? 0
-              : ['metadata', 'metadata-retry', 'detail-retry', 'scope', 'scope-no-view', 'host-state'].includes(mode)
-                ? 1
-                : 2,
-          )
+        const streams =
+          mode === 'reconnect'
+            ? 0
+            : mode === 'cached-reader'
+              ? 3
+              : ['opening', 'overflow', 'repair', 'replay-interrupted', 'replay-repair'].includes(mode)
+                ? 2
+                : 1
+        await expect.poll(() => script.closed).toBe(streams)
         if (mode === 'opening') expect(nativeBodyScripts.get(sessionId)?.closedBeforeData).toEqual([true, false])
         const output = join(root, 'test-results/native-body-publication')
         await mkdir(output, { recursive: true })
@@ -6690,6 +7297,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(result.notAccepted).toEqual([...NOT_ACCEPTED_5XX].sort())
     // agent-start-failed, agent-refused and a handshake timeout accepted nothing; other 5xx and 408 are unknown; 4xx is definite.
     expect(result.unknown).toEqual([false, false, false, true, true, true, false, true])
+    // Plain-text queue/steer refusals carry the Host's explanation, without overriding authority or unknown delivery.
+    expect(result.queueRefusals).toEqual([true, true, true, false, false, false, false, false])
     expect(result.refusal).toBe('Flaky Agent 启动失败：进程退出（退出码 1）')
     expect(result.bare).toEqual([true, true])
   })
@@ -6840,6 +7449,7 @@ S4 -->|是\n继续| End["保留\\n"]`
   })
   it('parses a streaming reply’s tail after its last closed block to the same blocks as the whole reply', async () => {
     const cases = [
+      '前文\n\n![截图](assets/view.png)\n\n> ![示例](img.png)\n\n末段 `image.png`',
       '# 标题\n\n第一段，**粗体** 与 `code`。\n\n## 二级\n\n- 一\n- 二\n  - 嵌套\n\n1. 第一\n2. 第二\n\n3. 松散的第三\n\n后文。',
       '前文\n\n```swift\nlet a = 1\n\nlet b = 2\n```\n\n中间\n\n~~~\n未关的波浪线\n\n还在代码里',
       '> 引用开头\n>\n> ```\n> 引用里的代码\n>\n> ```\n\n> 第二段引用\n懒续行\n\n正文',
@@ -7109,6 +7719,105 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(matches).toEqual(Array(9).fill(true))
     expect(rebuilt).toEqual([true, false, false, true, true, true, false, false, false])
   })
+  it('counts new transcript entries once across paging, streamed prefixes, finalization and a moving tail', async () => {
+    const user = { id: 'u', role: 'user', text: 'question' }
+    const reply = { id: 'a', role: 'assistant', text: 'answer' }
+    const window = { summary: { id: 's' }, messageWindow: { start: 58, total: 59 }, messages: [user] }
+    const live = { ...window, liveMessageId: 'a', liveText: 'an' }
+    const committed = { ...live, messageWindow: { start: 58, total: 60 }, messages: [user, reply] }
+    const { counts } = await invoke({
+      operation: 'phoneTranscriptTurns',
+      details: [
+        window,
+        { detail: window, earlier: [{ ...reply, id: 'previous' }] },
+        live,
+        { delta: 'ans' },
+        committed,
+        { ...committed, liveText: '' },
+        { ...window, messageWindow: { start: 60, total: 61 }, messages: [{ ...user, id: 'next' }] },
+        null,
+      ],
+    })
+    expect(counts).toEqual([59, 59, 60, 60, 60, 60, 61, 0])
+  })
+  it('incrementally updates tail tool and turn mutations while preserving earlier turn buffers and model switches', async () => {
+    const user = (id: string, text: string, extra: Record<string, unknown> = {}) => ({ id, role: 'user', text, ...extra })
+    const reply = (id: string, text: string, extra: Record<string, unknown> = {}) => ({ id, role: 'assistant', text, ...extra })
+    const tool = (id: string, state: string, output: string) => ({
+      id,
+      role: 'tool',
+      text: '',
+      toolName: 'shell',
+      state,
+      tool: { kind: 'execute', command: 'pnpm test', output },
+    })
+    const earlier = [user('u0', '最早的问题'), reply('a0', '最早的回答', { model: 'm1' })]
+    const base = [user('u1', '第一轮'), reply('a1', '第一轮回答', { model: 'm1' }), user('u2', '第二轮')]
+    const { matches, rebuilt, keptFirst } = await invoke({
+      operation: 'phoneTranscriptTurns',
+      details: [
+        { earlier, detail: { summary: { id: 's' }, messages: [...base, tool('t1', 'running', '')] } },
+        { detail: { summary: { id: 's' }, messages: [...base, tool('t1', 'completed', 'ok')] } },
+        {
+          detail: {
+            summary: { id: 's' },
+            messages: [
+              ...base,
+              tool('t1', 'completed', 'ok'),
+              user('u2s', '补充要求', { steered: true }),
+              reply('a2', '已按补充处理', { model: 'm2' }),
+            ],
+          },
+        },
+        {
+          detail: {
+            summary: { id: 's' },
+            messages: [
+              ...base,
+              tool('t1', 'completed', 'ok'),
+              user('u2s', '补充要求', { steered: true }),
+              reply('a2', '已按补充处理', { model: 'm2' }),
+              user('u3', '第三轮'),
+              tool('t2', 'running', ''),
+            ],
+          },
+        },
+        {
+          detail: {
+            summary: { id: 's' },
+            messages: [
+              user('u1', '第一轮（修正）'),
+              reply('a1', '第一轮回答', { model: 'm1' }),
+              user('u2', '第二轮'),
+              reply('a2', '完成', { model: 'm3' }),
+            ],
+          },
+        },
+      ],
+    })
+    expect(matches).toEqual([true, true, true, true, true])
+    expect(rebuilt).toEqual([true, true, true, true, true])
+    expect(keptFirst).toEqual([false, true, true, true, true])
+  })
+  it('reconciles model changes across the earlier page boundary when replay rewrites the tail', async () => {
+    const user = (id: string) => ({ id, role: 'user', text: id })
+    const reply = (id: string, model: string, thinking?: string) => ({ id, role: 'assistant', text: id, model, thinking })
+    const earlier = [user('u1'), reply('a1', 'm1', 'low'), user('unanswered'), user('u2')]
+    const changed = reply('a2', 'm1', 'high')
+    const { matches, keptFirst } = await invoke({
+      operation: 'phoneTranscriptTurns',
+      details: [
+        { earlier, detail: { messages: [reply('a2', 'm2')] } },
+        { messages: [changed] },
+        { messages: [changed, user('u3'), reply('a3', 'm2')] },
+        { messages: [changed, user('u4'), reply('a4', 'm1', 'high')] },
+        { messages: [changed, user('u4'), reply('a4', 'm1', 'low')] },
+        { messages: [] },
+      ],
+    })
+    expect(matches).toEqual(Array(6).fill(true))
+    expect(keptFirst).toEqual([false, true, true, true, true, true])
+  })
   it('joins consecutive finished steps into one counted row by the web’s rule, and cuts an opened run after 8 steps', async () => {
     // The same cases as the web's 'runs of work' tests (apps/web/test/conversation.test.ts).
     const tool = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -7162,6 +7871,14 @@ S4 -->|是\n继续| End["保留\\n"]`
     const steps = [...['r1', 'r2', 'r3', 'r4', 'r5'].map(read), ...many('c', 6), search('s1'), search('s2'), list('l1')]
     const result = await invoke({
       operation: 'phoneWorkRuns',
+      visibility: [
+        [],
+        [{ role: 'assistant', text: '' }],
+        [thought('t1')],
+        [run('c1')],
+        [{ id: 'image', role: 'assistant', text: '', attachments: [{ id: 'png' }] }],
+        [run('c1'), { id: 'q', role: 'tool', toolName: 'ask_user' }, { id: 'a', role: 'assistant', reasoning: '思考', text: '答复' }],
+      ],
       cases: cases.map(([replies, live]) => ({ replies, live: live === true })),
       words: [steps, [read('r1'), read('r2'), read('r3')], [unasked('u1'), unasked('u2'), approved('o1')]],
       glyphs: [
@@ -7250,6 +7967,14 @@ S4 -->|是\n继续| End["保留\\n"]`
         },
       ],
     })
+    expect(result.visibility).toEqual([
+      { waiting: true, folded: [] },
+      { waiting: true, folded: [] },
+      { waiting: false, folded: [] },
+      { waiting: false, folded: [] },
+      { waiting: false, folded: ['prose:image'] },
+      { waiting: false, folded: ['note:q', 'prose:a'] },
+    ])
     expect(result.cases).toEqual([
       [['run[c1,r1,c2]']],
       [['run[c1,~t1,c2,c3]']],
@@ -8350,6 +9075,18 @@ S4 -->|是\n继续| End["保留\\n"]`
       ['grok', null, false, true],
     ])
     expect(brief(pastBoundary).map(item => item[2])).toEqual([true, true, false])
+    // Consolidated freshness header picks the first stale Harness; urgent order ranks account-limited, limited, then near.
+    expect(result.staleCaptions).toEqual(['更新于 2 小时前', '更新于 2 小时前', '更新于 2 小时前'])
+    expect(result.urgentOrders).toEqual([
+      ['antigravity', 'grok', 'codex'],
+      ['antigravity', 'codex', 'grok'],
+      ['antigravity', 'codex', 'grok'],
+    ])
+    expect(result.briefResets).toEqual([
+      ['1天', '3天', '即将'],
+      ['23时', '3天'],
+      ['23时', '3天'],
+    ])
     // Every five minutes for three hours, and when words change kind: after a reset, a minute before one, and on going stale.
     const dates = result.dates as string[]
     expect(dates).toEqual(dates.toSorted())
@@ -8358,6 +9095,62 @@ S4 -->|是\n继续| End["保留\\n"]`
     for (const moment of [phone(300), phone(31), phone(12 * 60 + 1), phone(-10 + 901), phone(2 * 3600 - 59), phone(2 * 3600 + 1)])
       expect(dates).toContain(moment)
     expect(dates).toHaveLength(37 + 5)
+
+    // Secondary accounts keep their sanitized custom display names (stripping control/bidi characters) and still honor
+    // legacy hashed widget selections while excluding plan, masked email and balance.
+    const legacyChosen = `widget-${createHash('sha256').update('codex-work').digest('hex').slice(0, 32)}`
+    const custom = await invoke({
+      operation: 'phoneQuotaWidget',
+      hostNow: host(0),
+      hostOffset: offset,
+      chosen: legacyChosen,
+      catalog: {
+        harnesses: [
+          own('codex', 'Codex', {
+            state: 'ok',
+            observedAt: host(-60),
+            windows: [{ kind: 'weekly', usedPercent: 10, resetsAt: host(86400) }],
+          }),
+          {
+            id: 'codex-work',
+            presetId: 'codex',
+            account: true,
+            status: 'ready',
+            capabilities: { display: { label: ' Codex · \u202E工作\n号 ' }, models: { owner: 'harness', quota: true } },
+            quota: {
+              plan: 'prolite',
+              account: 'w•••@corp.example',
+              balanceCents: 9900,
+              state: 'near',
+              observedAt: host(-60),
+              windows: [{ kind: 'weekly', usedPercent: 88, resetsAt: host(86400) }],
+            },
+          },
+        ],
+      },
+      at: [phone(0)],
+    })
+    const customText = custom.text as string
+    expect(JSON.parse(customText)).toEqual({
+      version: 1,
+      harnesses: [
+        {
+          id: 'codex',
+          capabilities: { display: { label: 'Codex', mark: 'codex' } },
+          quota: { state: 'ok', observedAt: phone(-60), windows: [{ kind: 'weekly', usedPercent: 10, resetsAt: phone(86400) }] },
+        },
+        {
+          id: 'codex-work',
+          capabilities: { display: { label: 'Codex · 工作号', mark: 'codex' } },
+          quota: { state: 'near', observedAt: phone(-60), windows: [{ kind: 'weekly', usedPercent: 88, resetsAt: phone(86400) }] },
+        },
+      ],
+    })
+    for (const secret of ['prolite', 'w•••', 'corp.example', '9900']) expect(customText.includes(secret)).toBe(false)
+    expect((custom.moments as Array<Array<{ id: string; name: string }>>)[0]!.map(item => [item.id, item.name])).toEqual([
+      ['codex-work', 'Codex · 工作号'],
+      ['codex', 'Codex'],
+    ])
   })
   it('derives the composer’s attachment decisions: reasons, limits, refusal classes, the tray and metadata-free images', async () => {
     const result = await invoke({ operation: 'phoneAttachments' })
@@ -8551,9 +9344,17 @@ S4 -->|是\n继续| End["保留\\n"]`
       removedUpload: true,
       staged: ['等待上传的附件已占用 512 MB，请先发送或移除一些附件。', 'ok'],
     })
-    // A GIF is listed but not previewed: Quick Look stays with text and PNG/JPEG; a PDF is listed by its type and name;
-    // a malformed reference is left out.
-    expect(result.chips).toEqual(['shot.png|true|200 KB|true|image', 'anim.gif|true|1 KB|true|image', 'spec.pdf|false|2 MB|true|pdf'])
+    // Large path-delivered images require dimensions from the Host. A malformed reference is left out.
+    // Files sent by a computer remain visible even above the phone's upload limit, without a preview or thumbnail fetch.
+    expect(result.chips).toEqual([
+      'wide.png|true|12 MB|true|image',
+      'unverified.png|false|12 MB|false|image',
+      'shot.png|true|200 KB|true|image',
+      'anim.gif|true|1 KB|true|image',
+      'spec.pdf|false|2 MB|true|pdf',
+      'clip\\u{202E}.MOV|false|3.0 GB|false|video',
+      'huge.png|false|50 MB|false|image',
+    ])
     expect(result.image).toEqual({
       sourceMetadata: ['gps', 'make', 'comment'],
       metadata: [],
@@ -8649,80 +9450,87 @@ S4 -->|是\n继续| End["保留\\n"]`
       await host.close()
     }
   }, 90_000)
-  it('queues only a screenshot from the Swift phone and delivers the original image once after switching sessions', async () => {
-    const seen: Array<{ text: string; images: Buffer[] }> = []
-    let marker: string
-    const model = { providerId: 'screen-fixture', model: 'vision' }
-    const host = await startTestHost({
-      native: { host: '127.0.0.1', port: 0 },
-      demo: false,
-      plugins: [
-        {
-          id: 'screen-fixture',
-          name: 'Screenshot fixture',
-          description: '',
-          version: '1.0.0',
-          activate(context) {
-            context.registerProvider({
-              id: model.providerId,
-              name: 'Screenshot fixture',
-              model: model.model,
-              modelCapabilities: { vision: { vision: true } },
-              async *stream({ messages, signal }) {
-                const message = messages.findLast(item => item.role === 'user')!
-                seen.push({
-                  text: message.content,
-                  images: (message.attachments ?? []).flatMap(item => (item.type === 'image' ? [Buffer.from(item.data, 'base64')] : [])),
-                })
-                if (message.content === 'hold this turn')
-                  await vi.waitFor(() => expect(signal.aborted || existsSync(marker)).toBe(true), { timeout: 20_000 })
-                yield { type: 'text', text: 'Done.' }
-                yield { type: 'finish', reason: 'stop' }
-              },
-            })
+  it.each([false, true])(
+    'queues only a screenshot and automatically delivers it once (renew verification window %s)',
+    async renewWindow => {
+      const seen: Array<{ text: string; images: Buffer[] }> = []
+      let marker: string
+      const model = { providerId: 'screen-fixture', model: 'vision' }
+      const host = await startTestHost({
+        native: { host: '127.0.0.1', port: 0 },
+        demo: false,
+        plugins: [
+          {
+            id: 'screen-fixture',
+            name: 'Screenshot fixture',
+            description: '',
+            version: '1.0.0',
+            activate(context) {
+              context.registerProvider({
+                id: model.providerId,
+                name: 'Screenshot fixture',
+                model: model.model,
+                modelCapabilities: { vision: { vision: true } },
+                async *stream({ messages, signal }) {
+                  const message = messages.findLast(item => item.role === 'user')!
+                  seen.push({
+                    text: message.content,
+                    images: (message.attachments ?? []).flatMap(item => (item.type === 'image' ? [Buffer.from(item.data, 'base64')] : [])),
+                  })
+                  if (message.content === 'hold this turn')
+                    await vi.waitFor(() => expect(signal.aborted || existsSync(marker)).toBe(true), { timeout: 20_000 })
+                  yield { type: 'text', text: 'Done.' }
+                  yield { type: 'finish', reason: 'stop' }
+                },
+              })
+            },
           },
-        },
-      ],
-    })
-    try {
-      marker = join(host.root, 'phone-returned')
-      const start = (prompt: string) => host.host.bridge.createTask({ requestId: randomUUID(), prompt, mode: 'chat', model })
-      const other = await start('other session')
-      await vi.waitFor(async () => expect((await host.host.bridge.detail(other.sessionId)).summary.status).toBe('idle'))
-      const target = await start('hold this turn')
-      const owner = await host.enroll({ listener: 'unix' })
-      const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
-      const result = await invoke(
-        {
-          operation: 'nativeWorkspace',
-          payload: invitation.payload,
-          port: host.host.nativePort,
-          queuedScreenshot: target.sessionId,
-          otherSession: other.sessionId,
-          returnedMarker: marker,
-        },
-        25_000,
-      )
-      expect(typeof result.original).toBe('string')
-      const original = Buffer.from(result.original as string, 'base64')
-      expect(original.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
-      expect(seen).toEqual([
-        { text: 'other session', images: [] },
-        { text: 'hold this turn', images: [] },
-        { text: '', images: [original] },
-      ])
-      for (const [id, count] of [
-        [target.sessionId, 1],
-        [other.sessionId, 0],
-      ] as const) {
-        const detail = await owner.json<TaskDetail>(`tasks/${id}`)
-        expect(detail.queue ?? []).toEqual([])
-        expect(detail.messages.flatMap(message => message.attachments ?? []).map(ref => ref.id)).toEqual(count ? [result.id] : [])
+        ],
+      })
+      try {
+        marker = join(host.root, 'phone-returned')
+        const start = (prompt: string) => host.host.bridge.createTask({ requestId: randomUUID(), prompt, mode: 'chat', model })
+        const other = await start('other session')
+        await vi.waitFor(async () => expect((await host.host.bridge.detail(other.sessionId)).summary.status).toBe('idle'))
+        const target = await start('hold this turn')
+        const owner = await host.enroll({ listener: 'unix' })
+        const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+        const result = await invoke(
+          {
+            operation: 'nativeWorkspace',
+            payload: invitation.payload,
+            port: host.host.nativePort,
+            queuedScreenshot: target.sessionId,
+            renewWindow,
+            otherSession: other.sessionId,
+            returnedMarker: marker,
+          },
+          25_000,
+        )
+        expect(typeof result.original).toBe('string')
+        const original = Buffer.from(result.original as string, 'base64')
+        expect(original.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
+        expect(seen).toEqual([
+          { text: 'other session', images: [] },
+          { text: 'hold this turn', images: [] },
+          { text: '', images: [original] },
+        ])
+        for (const [id, count] of [
+          [target.sessionId, 1],
+          [other.sessionId, 0],
+        ] as const) {
+          const detail = await owner.json<TaskDetail>(`tasks/${id}`)
+          expect(detail.queue ?? []).toEqual([])
+          const prompts = detail.messages.filter(message => message.role === 'user').map(message => message.text)
+          expect(prompts).toEqual(count ? ['hold this turn', ''] : ['other session'])
+          expect(detail.messages.flatMap(message => message.attachments ?? []).map(ref => ref.id)).toEqual(count ? [result.id] : [])
+        }
+      } finally {
+        await host.close()
       }
-    } finally {
-      await host.close()
-    }
-  }, 30_000)
+    },
+    30_000,
+  )
   it('runs the App’s stop and search flows: a refused stop clears, and no earlier query’s hits show under a new one', async () => {
     const result = await invoke({ operation: 'phoneFlows' })
     // Refused: cleared. Answered: kept until the Host settles it. Pressed again meanwhile: not sent. Another connection: untouched.
@@ -8898,8 +9706,21 @@ S4 -->|是\n继续| End["保留\\n"]`
 
   it('derives the session actions the phone offers and the writes it sends for them', async () => {
     const at = (minute: number) => `2026-11-01T10:${String(minute).padStart(2, '0')}:00.000Z`
+    const delegations = {
+      messages: [
+        { role: 'user', id: 'first' },
+        { id: 'old', subagent: { status: 'cancelled' } },
+        { role: 'user', id: 'next' },
+        { id: 'active', subagent: { status: 'running' } },
+        { role: 'user', id: 'more', steered: true },
+        { id: 'approval', subagent: { status: 'running' } },
+        { id: 'future', subagent: { status: 'unrecognized' } },
+      ],
+      approvals: [{ subagentId: 'approval' }],
+    }
     const result = await invoke({
       operation: 'phoneActions',
+      delegations: [true, false].map(connected => ({ ...delegations, connected })),
       subagents: [
         {
           message: { id: 's1', role: 'tool', subagent: { title: 'Test runner', status: 'running', stoppable: true, steps: [{ id: 'x' }] } },
@@ -9331,6 +10152,10 @@ S4 -->|是\n继续| End["保留\\n"]`
         },
       ],
     })
+    expect(result.delegations).toEqual([
+      [['1 运行中', '1 等你处理', '1 状态未知'], ['1 已停止']],
+      [['3 状态未知'], ['1 已停止']],
+    ])
     expect(result.subagents).toEqual([
       { id: 's1', title: 'Test runner', status: '运行中', canStop: true, stopping: false, waiting: false, steps: 1 },
       { id: 's2', title: 'Test runner', status: '正在停止…', canStop: false, stopping: true, waiting: false, steps: 0 },
@@ -11184,6 +12009,108 @@ S4 -->|是\n继续| End["保留\\n"]`
     })
   })
 
+  it('reviews mixed dispatches on iOS without dropping ordered profiles, implicit dependents or explicit recipients', async () => {
+    const roles = [{ id: 'lead', name: '负责人', profile: { harnessId: 'standard', permission: 'ask' } }]
+    const tasks = ['api', 'web', 'ios', 'tests'].map((id, index) => ({
+      id,
+      project: 'checkout',
+      goal: id,
+      roles,
+      worktree: true,
+      worktreeSupported: true,
+      returnScope: 'summary',
+      after: index === 1 ? ['api'] : index === 3 ? ['web'] : [],
+    }))
+    const consultations = [
+      { id: 'arch', agentId: 'general', name: '架构', question: '检查重试', mode: 'text-only' },
+      { id: 'qa', agentId: 'agt_22222222-2222-4222-8222-222222222222', name: '质量', question: '检查覆盖率', mode: 'own-permissions' },
+    ]
+    const catalog = { harnesses: [{ id: 'standard', models: [{ id: 'fast' }], permissions: [{ id: 'ask' }, { id: 'rule' }] }] }
+    const dispatchReview = { tasks, consultations, catalog, allowAdditions: true }
+    const review = (commands: string[], overrides = {}) =>
+      invoke({ operation: 'phoneAgents', dispatchReview: { ...dispatchReview, ...overrides }, commands })
+    const ordered = tasks.map(({ id, worktree, returnScope }) => ({
+      id,
+      worktree,
+      returnScope,
+      roles: [{ id: 'lead', profile: roles[0]!.profile }],
+    }))
+    const answers = [{ questionId: 'dispatch', optionIds: ['confirm'] }]
+    expect(await review(['add', 'api', 'tests', 'qa'])).toEqual({
+      count: 2,
+      sessions: 1,
+      canAdd: true,
+      answer: { answers, dispatch: { tasks: ordered, consulted: ['arch'], excluded: ['api', 'web', 'tests', 'qa'] } },
+    })
+    expect(await review(['arch', 'qa', 'add'])).toEqual({
+      count: 4,
+      sessions: 4,
+      canAdd: true,
+      answer: { answers, dispatch: { tasks: ordered, consulted: [], excluded: ['arch', 'qa'], allowAdditions: true } },
+    })
+    expect(await review(['none'])).toEqual({ count: 0, sessions: 0, canAdd: false, answer: {} })
+    expect(await review(['add', 'folder'])).toMatchObject({ canAdd: false })
+    expect(await review(['add', 'model', 'rule'])).toEqual({
+      count: 6,
+      sessions: 4,
+      canAdd: false,
+      answer: {
+        answers,
+        dispatch: {
+          tasks: [
+            { ...ordered[0], roles: [{ id: 'lead', profile: { harnessId: 'standard', modelId: 'fast', permission: 'rule' } }] },
+            ...ordered.slice(1),
+          ],
+          consulted: ['arch', 'qa'],
+        },
+      },
+    })
+    expect(await review([], { tasks: [] })).toEqual({
+      count: 2,
+      sessions: 0,
+      canAdd: false,
+      answer: { answers, dispatch: { tasks: [], consulted: ['arch', 'qa'] } },
+    })
+    const chain = Array.from({ length: 1_000 }, (_, i) => ({ ...tasks[0], id: String(i), after: i ? [String(i - 1)] : [] }))
+    expect(await review(['0', '999'], { tasks: chain, consultations: undefined })).toEqual({
+      count: 0,
+      sessions: 0,
+      canAdd: false,
+      answer: {},
+    })
+    expect(await review([], { tasks: [{ ...tasks[0], after: ['api'] }] })).toEqual({ invalid: true })
+    expect(await review([], { consultations: [consultations[0], consultations[0]] })).toEqual({ invalid: true })
+  })
+
+  it('ties iOS batch controls to the Host owner and revision, leaving delivered consultations alone on stop', async () => {
+    const agentBatch = {
+      id: '11111111-1111-4111-8111-111111111111',
+      sourceAgentId: 'general',
+      sourceSessionId: 'owner',
+      sourceMessageId: 'm1',
+      revision: 7,
+      paused: false,
+      stopping: false,
+      allowAdditions: true,
+      items: [
+        { id: 'api', kind: 'code', name: 'API', goal: '重试', status: 'queued' },
+        { id: 'qa', kind: 'consult', name: '质量', goal: '覆盖率', status: 'waiting-approval' },
+      ],
+    }
+    const batch = (overrides = {}) => invoke({ operation: 'phoneAgents', owner: 'general', agentBatch: { ...agentBatch, ...overrides } })
+    expect(await batch()).toEqual({ completed: 0, active: true, approvals: 1, controls: ['pause', 'stop', 'revoke'] })
+    expect(await batch({ paused: true })).toMatchObject({ controls: ['resume', 'stop', 'revoke'] })
+    expect(await batch({ items: [agentBatch.items[1]], allowAdditions: false })).toMatchObject({ controls: [] })
+    expect(await batch({ items: [{ ...agentBatch.items[0], status: 'blocked' }], allowAdditions: false })).toEqual({
+      completed: 1,
+      active: false,
+      approvals: 0,
+      controls: [],
+    })
+    expect(await batch({ sourceAgentId: 'another' })).toEqual({ invalid: true })
+    expect(await batch({ id: '../unknown' })).toEqual({ invalid: true })
+  })
+
   it('derives the tabs, 我的 Agent and 应用 the phone shows, and the memory writes it sends', async () => {
     const at = (minute: number) => `2026-11-01T10:${String(minute).padStart(2, '0')}:00.000Z`
     const review = `agt_${'1'.repeat(8)}-1111-4111-8111-${'1'.repeat(12)}`
@@ -11666,7 +12593,7 @@ S4 -->|是\n继续| End["保留\\n"]`
     // 放弃这次提交 settles a message its session already lists by requestId as delivered; nothing else counts.
     expect(result.delivered).toEqual([true, false, false, false, false])
     // A queue item with the same text is only named (it may be another device's); returned text never replaces what was typed.
-    expect(result.queued).toEqual(['waiting', 'parked', '', '', ''])
+    expect(result.queued).toEqual(['waiting', 'parked', '', '', '', ''])
     expect(result.joined).toEqual(['回来的', '新写的\n\n回来的'])
   })
   it('keeps a page on its own owner, gives a held topic back once, retries a start only where it can open, and drops stale or closed proposal reads', async () => {
@@ -12547,6 +13474,100 @@ S4 -->|是\n继续| End["保留\\n"]`
         { path: `/link/api/tasks/${sessionId}`, hadIfNoneMatch: true, status: 304 },
         { path: `/link/api/tasks/${sessionId}`, hadIfNoneMatch: true, status: 304 },
       ])
+    } finally {
+      await host.close()
+    }
+  }, 45_000)
+
+  it('verifies iOS RFC3339 parser, vault index preservation, O(1) turn versions, long-message chunking, subagent metadata and queue runId', async () => {
+    expect(await invoke({ operation: 'phoneOptimizations' })).toEqual({
+      rfcParity: true,
+      rfcRejectsInvalid: true,
+      indexedAfterFirst: true,
+      indexedAfterSecond: true,
+      indexedAfterOverwrite: true,
+      vaultReadBackOk: true,
+      invalidatedByExternal: true,
+      settledSameVersion: true,
+      liveBumpedVersion: true,
+      settledPreservedOnTailCommit: true,
+      adHocTurnEqualityOk: true,
+      chunksBounded: true,
+      chunksLossless: true,
+      blankLinesPreserved: true,
+      singleLineLossless: true,
+      previewShortNil: true,
+      previewLongValid: true,
+      previewLabelVisible: true,
+      visibleOk: true,
+      dedupTitle: true,
+      subMetaOk: true,
+      activeRunIdOk: true,
+      previewFailureOk: true,
+      reconnectNoticeTimingOk: true,
+      bannerStateOk: true,
+      actionKindOk: true,
+      connectionModeOk: true,
+      badgeAndNotificationsOk: true,
+      agentsDashboardOk: true,
+      appsDashboardOk: true,
+      agentRoomsOk: true,
+      homeSurfaceOk: true,
+      agentOverhaulOk: true,
+    })
+  })
+
+  it('renews its reading window in place near the end, pre-hydrates cached snapshots, and still reads after the original deadline', async () => {
+    let offset = 0
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, now: () => Date.now() + offset })
+    try {
+      const desktop = await host.enroll({ listener: 'unix' })
+      const { invitation } = await desktop.json<{ invitation: { payload: string } }>('native/pairings', {
+        method: 'POST',
+        body: {},
+      })
+      const marker = (name: string) => join(host.root, `swift-renewal-${name}`)
+      const driveClock = async () => {
+        await vi.waitFor(() => expect(existsSync(marker('opened'))).toBe(true), { timeout: 10_000 })
+        // Four minutes of the window are left: inside the Host's five-minute renewal lead.
+        offset = 6 * 60_000
+        await writeFile(marker('near-end'), 'ok')
+        await vi.waitFor(() => expect(existsSync(marker('renewed'))).toBe(true), { timeout: 10_000 })
+        // One minute past the deadline the window was opened with.
+        offset = 11 * 60_000
+        await writeFile(marker('past-original'), 'ok')
+      }
+
+      const [result] = await Promise.all([
+        invoke({
+          operation: 'nativeRenewal',
+          payload: invitation.payload,
+          port: host.host.nativePort,
+          openedMarker: marker('opened'),
+          nearEndMarker: marker('near-end'),
+          renewedMarker: marker('renewed'),
+          pastOriginalMarker: marker('past-original'),
+        }),
+        driveClock(),
+      ])
+
+      expect(result).toMatchObject({
+        prehydratedOk: true,
+        earlyReturnedEarly: true,
+        signedForEarlyAttempt: 0,
+        refusedWithoutSigning: true,
+        signedForRenewal: 1,
+        silentSignsForRenewal: 1,
+        leaseUpdatedInPlace: true,
+        bodyAfterOriginal: true,
+        recheckedAfterOriginal: true,
+        recheckKeptRenewedDeadline: true,
+      })
+      const opened = Number(result.openedExpiresAtMs)
+      const renewed = Number(result.renewedExpiresAtMs)
+      expect(renewed - opened).toBeGreaterThanOrEqual(6 * 60_000 - 5000)
+      expect(renewed - opened).toBeLessThanOrEqual(6 * 60_000 + 15_000)
+      expect(host.host.security.devices.get(String(result.deviceId))).toMatchObject({ status: 'active' })
     } finally {
       await host.close()
     }

@@ -82,6 +82,11 @@ export interface Handoff {
    * and the Agent gets it in the chat that dispatched it. A person may still return it first.
    */
   autoReturn?: true
+  /**
+   * An Agent's dispatch that started under its saved dispatch level, with no review card shown first. Only for a reader
+   * of the source session.
+   */
+  unasked?: true
   locale: HandoffLocale
   status: HandoffStatus
   /** One of the two sessions was deleted: only IDs and state are kept. */
@@ -165,8 +170,12 @@ export interface HandoffSummary {
   targetSessionId?: string
   status: HandoffStatus
   returnScope: HandoffReturnScope
+  /** The visible source's Agent dispatched this session, even when no result was requested. */
+  readonly agentDispatched?: true
   /** As `Handoff.autoReturn`: nobody needs to return this one by hand. */
   autoReturn?: true
+  /** As `Handoff.unasked`: the visible source's Agent started it without a review card. */
+  unasked?: true
   /** Present only when the reader may see the target session and the dispatching Agent drafted a delivery for it. */
   hasDeliveryDraft?: true
   /** For a Code session an Agent dispatched, once its result is back: whether the Agent has it yet. */

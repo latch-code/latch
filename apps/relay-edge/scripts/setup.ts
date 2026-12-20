@@ -89,6 +89,7 @@ try {
     },
   )
   if (values.check) {
+    process.stdout.write('运行验收检查（约需 1 分钟）…\n')
     // The acceptance entry as its own process, with this one's hardening flags: nothing is added to a Mac before it passes.
     const code = await new Promise<number>(done => {
       const child = spawn(

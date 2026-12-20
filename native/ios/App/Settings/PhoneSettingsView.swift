@@ -2,9 +2,10 @@ import DeviceCheck
 import LatchNativeCore
 import SwiftUI
 import UIKit
+import UserNotifications
 
 struct PhoneSettingsView: View {
-    private enum Destination: Hashable { case harnessAccounts }
+    private enum Destination: Hashable { case harnessAccounts, hostDetail(String) }
     @EnvironmentObject private var model: PhoneModel
     let addComputer: () -> Void
     @State private var path: [Destination] = []
@@ -19,6 +20,8 @@ struct PhoneSettingsView: View {
     @AppStorage(PhoneFollowUpDefault.key) private var followUpDefault = PhoneFollowUpDefault.steer
     @State private var changingNotices = false
     @State private var noticesRefused = false
+    @State private var sendingTestPush = false
+    @State private var testPushFeedback: (ok: Bool, message: String)?
     @State private var usage: UsageTab?
     var body: some View {
         NavigationStack(path: $path) {
@@ -57,6 +60,21 @@ struct PhoneSettingsView: View {
                     DictationLanguagePicker()
                 }
                 Section {
+                    Picker("中继连接省电", selection: Binding(
+                        get: { model.paddingMode },
+                        set: { model.setPaddingMode($0) }
+                    )) {
+                        Text("智能低功耗（推荐）").tag(NativePaddingMode.adaptive)
+                        Text("恒定流量掩护").tag(NativePaddingMode.strict)
+                    }
+                } header: { Text("连接与省电") } footer: {
+                    if model.paddingMode == .adaptive {
+                        Text("对话、审批与停止操作仍保持全速掩护；静置后自动降低心跳频率，切入后台立即静默待机，显著节省电量与中继流量。")
+                    } else {
+                        Text("始终保持每 250 毫秒恒定流量掩护，提供最高流量分析防护，但会增加电量与中继流量消耗。")
+                    }
+                }
+                Section {
                     Toggle("查看会话前用 Face ID", isOn: Binding(get: { faceID }, set: { next in
                         changingFaceID = true
                         Task { _ = await PhoneFaceID.change(to: next); changingFaceID = false }
@@ -78,6 +96,31 @@ struct PhoneSettingsView: View {
                     let hostKnown = model.snapshot["host"] != .null
                     let pushOn = pushOffer.on(routed: pushRouted, hostKnown: hostKnown)
                     let staleRoute = pushOffer.keepsStaleRegistration(routed: pushRouted, hostKnown: hostKnown)
+                    if push.authorizationStatus == .denied {
+                        HStack(spacing: 10) {
+                            Image(systemName: "bell.slash.fill")
+                                .foregroundStyle(PhoneTheme.amberIcon)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("系统通知权限已关闭")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(PhoneTheme.ink)
+                                Text("开启后才能收到主屏幕角标与锁屏提醒。")
+                                    .font(.caption)
+                                    .foregroundStyle(PhoneTheme.muted)
+                            }
+                            Spacer(minLength: 4)
+                            Button("去开启") {
+                                if let url = URL(string: UIApplication.openSettingsURLString) {
+                                    UIApplication.shared.open(url)
+                                }
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(PhoneTheme.accent)
+                            .buttonStyle(.borderless)
+                        }
+                        .padding(.vertical, 2)
+                    }
                     Toggle("这台电脑的锁屏提醒", isOn: Binding(get: { pushOn }, set: { next in
                         Task { await push.toggle(next, model: model) }
                     })).disabled(push.changing || !model.connected || !pushOffered && !pushOn)
@@ -91,11 +134,11 @@ struct PhoneSettingsView: View {
                     }
                     if pushOn {
                         if pushRouted {
-                            Toggle("会话完成时锁屏提醒", isOn: Binding(get: { push.completions }, set: { next in
+                            Toggle("会话完成时提醒", isOn: Binding(get: { push.completions }, set: { next in
                                 push.setCompletions(next)
                                 Task { await push.sync(model) }
                             })).tint(PhoneTheme.accent).disabled(push.changing || !model.connected)
-                            Toggle("会话异常或失败时锁屏提醒", isOn: Binding(get: { push.failures }, set: { next in
+                            Toggle("会话异常或失败时提醒", isOn: Binding(get: { push.failures }, set: { next in
                                 push.setFailures(next)
                                 Task { await push.sync(model) }
                             })).tint(PhoneTheme.accent).disabled(push.changing || !model.connected)
@@ -103,24 +146,63 @@ struct PhoneSettingsView: View {
                         if push.route(model.selectedHost) != nil && !push.confirmed(model.selectedHost) {
                             Button("等待电脑确认 · 重试登记") { Task { await push.toggle(true, model: model) } }
                         }
+                        if pushRouted && model.connected {
+                            Button {
+                                sendingTestPush = true
+                                testPushFeedback = nil
+                                Task {
+                                    let result = await push.sendTestPush(model)
+                                    sendingTestPush = false
+                                    testPushFeedback = result
+                                }
+                            } label: {
+                                HStack {
+                                    Text(sendingTestPush ? "正在发送测试通知…" : "发送测试通知")
+                                    Spacer()
+                                    if sendingTestPush { ProgressView().controlSize(.small) }
+                                }
+                            }
+                            .disabled(sendingTestPush || push.changing)
+                            if let feedback = testPushFeedback {
+                                Text(feedback.message)
+                                    .font(PhoneTheme.caption)
+                                    .foregroundStyle(feedback.ok ? PhoneTheme.muted : PhoneTheme.amberIcon)
+                            }
+                        }
+                    }
+                    Picker("图标角标", selection: Binding(
+                        get: { push.badgeMode },
+                        set: { next in
+                            push.setBadgeMode(next)
+                            Task { await push.sync(model) }
+                        }
+                    )) {
+                        ForEach(PhoneBadgeMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
                     }
                     Toggle("前台会话提醒", isOn: $questionReminders).tint(PhoneTheme.accent)
                     Toggle("其他电脑等你处理时通知", isOn: Binding(get: { notifyOthers }, set: { next in
                         changingNotices = true; noticesRefused = false
                         Task {
                             let granted = await PhoneComputerNotices.change(to: next)
+                            push.refreshAuthorizationStatus()
                             notifyOthers = PhoneComputerNotices.isOn; noticesRefused = next && !granted; changingNotices = false
                         }
                     })).tint(PhoneTheme.accent).disabled(changingNotices)
                 } header: { Text("通知") } footer: {
                     VStack(alignment: .leading, spacing: 6) {
                         if noticesRefused { Text("系统设置里没有允许 Latch 发通知。") }
-                        else { Text("使用 Latch 时以顶部横幅提醒其他会话的审批、提问、完成或异常。支持实时活动的设备也会在灵动岛显示状态。") }
+                        else {
+                            Text(push.badgeMode.explanation)
+                            Text("使用 Latch 时以顶部横幅提醒其他会话的审批、提问、完成或异常，上滑可收起。支持实时活动的设备也会在灵动岛显示状态与耗时。")
+                        }
                         if model.snapshot["host"]["native"]["attentionPreview"].bool {
                             Text("展开灵动岛可以看到工作会话名称和待审批操作。私有会话只显示通用提醒。")
                         }
                     }
                 }
+                .onAppear { push.refreshAuthorizationStatus() }
                 Section("关于") {
                     LabeledContent("版本", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
                     Button {
@@ -151,8 +233,15 @@ struct PhoneSettingsView: View {
                 }
             }
             .navigationTitle("设置")
-            .navigationDestination(for: Destination.self) { _ in
-                PhoneHarnessAccounts()
+            .navigationDestination(for: Destination.self) { target in
+                switch target {
+                case .harnessAccounts:
+                    PhoneHarnessAccounts()
+                case let .hostDetail(id):
+                    if let host = model.hosts.first(where: { $0.id == id }) ?? model.selectedHost {
+                        PhoneHostDetail(host: host)
+                    }
+                }
             }
         }
         .sheet(item: $usage) { tab in UsageSheet(tab: tab).environmentObject(model) }
@@ -160,6 +249,9 @@ struct PhoneSettingsView: View {
         .task(id: model.staged) {
             if model.staged, let tab = ScreensStage.usageTab { usage = tab }
             if model.staged, ScreensStage.scene == "harness-accounts" { path = [.harnessAccounts] }
+            if model.staged, ScreensStage.scene == "host-connection-options", let id = model.selectedHost?.id {
+                path = [.hostDetail(id)]
+            }
         }
         #endif
     }
@@ -240,10 +332,6 @@ private struct HarnessAccountRow: View {
             if isDefault && !showsDefaultName {
                 Text("默认").font(.caption).foregroundStyle(.secondary)
             }
-            if harness["account"].bool {
-                Spacer()
-                Text("小组件 " + PhoneQuotaWidget.anonymousId(harness.id).suffix(4).uppercased()).font(.caption).foregroundStyle(.secondary)
-            }
         }
         .accessibilityElement(children: .combine)
     }
@@ -254,52 +342,174 @@ private struct PhoneHostDetail: View {
         case disconnect, forget
         var action: String { self == .disconnect ? "解除配对" : "移除" }
     }
+    private enum PathSwitch { case relay, direct }
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
     let host: RegisteredHost
     @State private var removal: Removal?
     @State private var working = false
+    @State private var switching: PathSwitch?
     @State private var failed: Removal?
     @State private var directFailed = false
+    @State private var relayFailed = false
     /** How the live connection reaches this computer, read again with each new connection. */
     @State private var pathKind: NativePathCandidate.Kind?
     private var row: PhoneComputerRow? { model.computerRows.first { $0.id == host.id } }
+    private var currentHost: RegisteredHost { row?.host ?? host }
     private var name: String { row?.name ?? host.name }
-    private var connectedHere: Bool { model.selectedHost?.id == host.id && model.connected }
-    private var connectingHere: Bool { model.selectedHost?.id == host.id && !model.connected && !model.offline }
+    private var connectedHere: Bool { model.selectedHost?.id == host.id && model.connected && !model.restoringTransport }
+    private var connectingHere: Bool { model.selectedHost?.id == host.id && ((!model.connected && !model.offline) || model.restoringTransport) }
+    private var effectivePathKind: NativePathCandidate.Kind? {
+        guard model.selectedHost?.id == host.id else { return nil }
+        return model.activePathKind ?? pathKind
+    }
+    private var relayCount: Int { model.configuredRelayCount(for: currentHost) }
+    private var hasRelay: Bool { relayCount > 0 }
+    private var hasLAN: Bool { model.hasConfiguredLAN(for: currentHost) }
+    private var connectionMode: NativeConnectionMode { model.connectionMode(for: host.id).effective(hasRelay: hasRelay) }
+
     var body: some View {
         Form {
             Section {
                 LabeledContent("名称", value: name)
-                LabeledContent("状态", value: PhoneComputers.stateWords(row?.state, lastSeen: row?.lastSeen))
-                if connectedHere, let pathKind { LabeledContent("连接方式", value: pathKind == .direct ? "局域网直连" : "经中继") }
+                LabeledContent("状态", value: model.selectedHost?.id == host.id && model.restoringTransport
+                    ? "正在重连…"
+                    : PhoneComputers.stateWords(row?.state, lastSeen: row?.lastSeen))
+                if connectedHere, let kind = effectivePathKind {
+                    LabeledContent("当前路径", value: kind == .direct ? "局域网直连" : "经中继")
+                }
+                if relayCount > 0 {
+                    LabeledContent("可用中继", value: "\(relayCount) 个节点")
+                }
+            }
+            Section {
+                if hasRelay {
+                    Picker("连接偏好", selection: Binding(
+                        get: { connectionMode },
+                        set: { model.setConnectionMode($0, for: currentHost) }
+                    )) {
+                        ForEach(NativeConnectionMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .disabled(working || switching != nil)
+                } else {
+                    LabeledContent("连接偏好", value: "仅局域网直连")
+                }
+            } header: {
+                Text("连接方式")
+            } footer: {
+                Text(hasRelay ? connectionMode.explanation : "这台电脑未配置中继，仅支持在同一局域网内直连。")
             }
             if !connectedHere && !connectingHere {
                 Section {
-                    Button(row?.state == .online ? "连接\(name)" : "重新连接") {
+                    Button(row?.state == .online ? "连接\(name)" : "智能重连") {
+                        directFailed = false; relayFailed = false
                         Task { await model.retryComputer(host.id) }
-                    }.disabled(working || model.busy || row == nil)
-                    if !NativeDirectEndpoint.signed(row?.host.device.currentAddressBook()).isEmpty {
-                        Button("用\(name)的局域网地址重连") {
+                    }.disabled(working || switching != nil || model.busy || row == nil)
+                    if hasRelay {
+                        Button {
                             guard let row else { return }
-                            working = true; directFailed = false
+                            switching = .relay; relayFailed = false; directFailed = false
+                            Task {
+                                relayFailed = !(await model.reconnectViaRelay(row.host))
+                                switching = nil
+                            }
+                        } label: {
+                            HStack {
+                                Text("经中继重连")
+                                if switching == .relay { Spacer(); ProgressView().controlSize(.small) }
+                            }
+                        }.disabled(working || switching != nil || row == nil)
+                    }
+                    if hasLAN {
+                        Button {
+                            guard let row else { return }
+                            switching = .direct; directFailed = false; relayFailed = false
                             Task {
                                 directFailed = !(await model.reconnectUsingBook(row.host))
-                                working = false
+                                switching = nil
                             }
-                        }.disabled(working)
+                        } label: {
+                            HStack {
+                                Text("用\(name)的局域网地址重连")
+                                if switching == .direct { Spacer(); ProgressView().controlSize(.small) }
+                            }
+                        }.disabled(working || switching != nil || row == nil)
                     }
                 } footer: {
-                    Text(directFailed ? "没有连上\(name)。请确认局域网允许设备互访，或重新扫码。" : "如果\(name)的地址已变，可以重新扫它显示的二维码。")
+                    if relayFailed {
+                        Text("经中继暂时无法连上\(name)。请检查网络，或确认电脑端 Latch 正在运行。")
+                    } else if directFailed {
+                        Text("局域网地址没有连上\(name)。请确认在同一局域网且允许设备互访，或改用中继重连。")
+                    } else {
+                        Text("如果\(name)的地址已变，可以重新扫它显示的二维码。")
+                    }
+                }
+            } else if connectedHere && ((effectivePathKind == .direct && hasRelay) || (effectivePathKind == .relay && hasLAN && connectionMode != .relayOnly)) {
+                Section {
+                    if effectivePathKind == .direct && hasRelay {
+                        Button {
+                            switching = .relay; relayFailed = false; directFailed = false
+                            Task {
+                                relayFailed = !(await model.reconnectViaRelay(currentHost))
+                                switching = nil
+                            }
+                        } label: {
+                            HStack {
+                                Text("改用中继连接")
+                                if switching == .relay { Spacer(); ProgressView().controlSize(.small) }
+                            }
+                        }.disabled(working || switching != nil || model.busy)
+                    }
+                    if effectivePathKind == .relay && hasLAN && connectionMode != .relayOnly {
+                        Button {
+                            switching = .direct; directFailed = false; relayFailed = false
+                            Task {
+                                directFailed = !(await model.reconnectUsingBook(currentHost))
+                                switching = nil
+                            }
+                        } label: {
+                            HStack {
+                                Text("改用局域网直连")
+                                if switching == .direct { Spacer(); ProgressView().controlSize(.small) }
+                            }
+                        }.disabled(working || switching != nil || model.busy)
+                    }
+                } footer: {
+                    if relayFailed {
+                        Text("中继暂时不可用，已保持当前局域网连接。")
+                    } else if directFailed {
+                        Text("局域网地址暂不可达，已保持当前中继连接。")
+                    } else {
+                        Text("切换连接路径时保留当前会话与草稿，不会中断正在运行的任务。")
+                    }
+                }
+            } else if connectingHere && hasRelay {
+                Section {
+                    Button {
+                        switching = .relay; relayFailed = false
+                        Task {
+                            relayFailed = !(await model.reconnectViaRelay(currentHost))
+                            switching = nil
+                        }
+                    } label: {
+                        HStack {
+                            Text("改用中继立即重连")
+                            if switching == .relay { Spacer(); ProgressView().controlSize(.small) }
+                        }
+                    }.disabled(working || switching != nil)
+                } footer: {
+                    if relayFailed { Text("中继暂未连上，正在继续尝试重连。") }
                 }
             }
             if !connectingHere {
                 Section {
                     if connectedHere {
-                        Button("解除配对", role: .destructive) { removal = .disconnect }.disabled(working)
+                        Button("解除配对", role: .destructive) { removal = .disconnect }.disabled(working || switching != nil)
                     } else {
                         Button("从这台设备移除", role: .destructive) { removal = .forget }
-                            .disabled(working || model.busy || row == nil)
+                            .disabled(working || switching != nil || model.busy || row == nil)
                     }
                 } footer: {
                     if failed == .disconnect { Text("没有解除配对。连上\(name)后再试一次。") }

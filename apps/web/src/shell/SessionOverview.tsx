@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from 'react'
-import { readsProjectFiles, type TaskSummary } from '@latch-code/protocol'
+import { currentTurnPlan, readsProjectFiles, type TaskSummary } from '@latch-code/protocol'
 import { useWholeHistory } from '../core/sessionHistory.ts'
 import { Button, Icon, BranchGlyph, PullRequestGlyph, LockGlyph, WarningGlyph, Tooltip, type IconComponent } from '@latch-code/ui'
 import { overviewAgents } from './overviewAgents.ts'
@@ -187,6 +187,7 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
     && shell.access.scopes.has('view')
     && readsProjectFiles(shell.snapshot.device.dataScope)
   const activeRun = connected && (summary.status === 'running' || summary.status === 'waiting-approval')
+  const overviewPlan = useMemo(() => (detail ? currentTurnPlan(detail.messages, detail.plan) : undefined), [detail])
   return (
     <div className="session-overview">
       <OverviewAgentSection team rows={roster.members} {...agentSection} />
@@ -212,7 +213,7 @@ export function SessionOverview({ shell, summary }: { shell: ShellState; summary
           showConversation()
         }}
       />
-      {detail?.plan && detail.plan.length > 0 && <OverviewPlanSection plan={detail.plan} active={activeRun} />}
+      {overviewPlan && <OverviewPlanSection plan={overviewPlan} active={activeRun} />}
       <OverviewChangesSection
         summary={summary}
         detail={detail}

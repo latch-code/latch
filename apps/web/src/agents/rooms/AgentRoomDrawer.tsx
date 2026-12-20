@@ -1,0 +1,537 @@
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { ExternalLink, FileDiff, GitBranch, Hash, Terminal } from 'lucide-react'
+import type { AgentRoomDetail, ChangedFile, ChangeList, FileChangeDetail, TaskDetail } from '@latch-code/protocol'
+import {
+  Button,
+  ChevronDownGlyph,
+  ChevronRightGlyph,
+  CloseGlyph,
+  Icon,
+  IconButton,
+  InlineNotice,
+  SegmentedControl,
+  SendGlyph,
+  Skeleton,
+} from '@latch-code/ui'
+import { api, errorMessage } from '../../core/api.ts'
+import { hostNow } from '../../core/hostClock.ts'
+import { VisibleText } from '../../components/VisibleText.tsx'
+import { workStatus } from '../../sessions.ts'
+import type { ShellState } from '../../shell/useShellLayout.tsx'
+import { AgentAvatar } from '../AgentAvatar.tsx'
+import { findAgent } from '../model.ts'
+import { RoomPersonText } from './RoomMessageText.tsx'
+import { localAgentsOf, ROOM_COPY, roomHarnessLabel, steerAgentRoomSession } from './roomsModel.ts'
+
+/** Extracts the latest triggering speaker and message from a full or incremental Host room turn prompt. */
+function parseRoomPromptTrigger(rawText: string): { speaker: string; body: string } | undefined {
+  if (!rawText.startsWith('你正在协作房间') && !rawText.startsWith('房间「')) return undefined
+  const fenceStart = rawText.indexOf('```text')
+  const fenceEnd = fenceStart >= 0 ? rawText.indexOf('```', fenceStart + 7) : -1
+  const slice = fenceStart >= 0 && fenceEnd > fenceStart ? rawText.slice(fenceStart + 7, fenceEnd) : rawText
+  const entries = slice
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => /^\[[^\]]+\]\s+/u.test(line))
+  const nonSystem = entries.filter(line => !line.startsWith('[系统]'))
+  const picked = (nonSystem.length ? nonSystem : entries).at(-1)
+  if (!picked) return { speaker: '', body: '本轮对话上下文' }
+  const match = /^\[([^\]]+)\]\s*(.*)$/u.exec(picked)
+  return match ? { speaker: match[1]!, body: match[2]! } : { speaker: '', body: picked }
+}
+
+/** Inline workspace diff viewer for a room member's backing session or a referenced Code session. */
+function RoomChangesTab({
+  sessionId,
+  syncStamp,
+  connected,
+  emptyText,
+}: {
+  sessionId: string
+  syncStamp: string
+  connected: boolean
+  emptyText?: string
+}) {
+  const [list, setList] = useState<ChangeList | undefined>(undefined)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [openFileKey, setOpenFileKey] = useState<string | null>(null)
+  const [fileDetails, setFileDetails] = useState<Record<string, FileChangeDetail>>({})
+  const [loadingFileKey, setLoadingFileKey] = useState<string | null>(null)
+
+  useEffect(() => {
+    setList(undefined)
+    setError('')
+    setOpenFileKey(null)
+    setFileDetails({})
+    setLoadingFileKey(null)
+  }, [sessionId])
+
+  useEffect(() => {
+    if (!connected) return
+    let cancelled = false
+    setLoading(true)
+    const base = `tasks/${encodeURIComponent(sessionId)}/changes`
+    void api<ChangeList>(`${base}?scope=uncommitted`)
+      .then(async res => {
+        if (!res.files.length && res.notGit?.length) {
+          return api<ChangeList>(`${base}?scope=session`).catch(() => res)
+        }
+        return res
+      })
+      .then(res => {
+        if (cancelled) return
+        setList(res)
+        setError('')
+        setLoading(false)
+      })
+      .catch(cause => {
+        if (cancelled) return
+        setError(errorMessage(cause))
+        setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId, syncStamp, connected])
+
+  const toggleFile = (file: ChangedFile) => {
+    const key = `${file.root}:${file.path}`
+    if (openFileKey === key) {
+      setOpenFileKey(null)
+      return
+    }
+    setOpenFileKey(key)
+    if (fileDetails[key] || !list) return
+    setLoadingFileKey(key)
+    const params = new URLSearchParams({ scope: list.scope, root: file.root, path: file.path, context: '3' })
+    void api<FileChangeDetail>(`tasks/${encodeURIComponent(sessionId)}/changes/file?${params.toString()}`)
+      .then(detail => {
+        setFileDetails(prev => ({ ...prev, [key]: detail }))
+      })
+      .catch(() => {})
+      .finally(() => {
+        setLoadingFileKey(curr => (curr === key ? null : curr))
+      })
+  }
+
+  if (loading && !list) {
+    return (
+      <div className="agent-room-side-skeleton">
+        <Skeleton width="80%" height={16} />
+        <Skeleton width="60%" height={16} />
+      </div>
+    )
+  }
+  if (error) {
+    return (
+      <div className="agent-room-side-pad">
+        <InlineNotice tone="error">{error}</InlineNotice>
+      </div>
+    )
+  }
+  if (!list || list.files.length === 0) {
+    return <p className="agent-room-drawer-empty">{emptyText ?? ROOM_COPY.noChanges}</p>
+  }
+
+  return (
+    <div className="agent-room-changes-wrap">
+      <div className="agent-room-changes-summary">
+        <Icon icon={FileDiff} size={14} />
+        <span>{ROOM_COPY.changesSummary(list.totals.files)}</span>
+        <span className="agent-room-diff-stat-add">+{list.totals.add}</span>
+        <span className="agent-room-diff-stat-del">-{list.totals.del}</span>
+      </div>
+
+      <ul className="agent-room-changes-list">
+        {list.files.map(file => {
+          const key = `${file.root}:${file.path}`
+          const expanded = openFileKey === key
+          const detail = fileDetails[key]
+          return (
+            <li key={key} className="agent-room-change-item">
+              <button type="button" className="agent-room-change-row" aria-expanded={expanded} onClick={() => toggleFile(file)}>
+                <Icon icon={expanded ? ChevronDownGlyph : ChevronRightGlyph} size={12} />
+                <span className="agent-room-change-status" data-status={file.status}>
+                  {file.status}
+                </span>
+                <span className="agent-room-change-path" title={file.path}>
+                  <VisibleText text={file.path} />
+                </span>
+                {file.add !== undefined && file.add > 0 && <span className="agent-room-diff-stat-add">+{file.add}</span>}
+                {file.del !== undefined && file.del > 0 && <span className="agent-room-diff-stat-del">-{file.del}</span>}
+              </button>
+
+              {expanded && (
+                <div className="agent-room-diff-box">
+                  {loadingFileKey === key && !detail ? (
+                    <Skeleton width="70%" height={14} />
+                  ) : detail?.hunks?.length ? (
+                    detail.hunks.slice(0, 6).map((hunk, hIdx) => (
+                      <div key={hIdx} className="agent-room-diff-hunk">
+                        {hunk.lines.slice(0, 80).map((line, lIdx) => (
+                          <div key={lIdx} className="agent-room-diff-line" data-kind={line.kind}>
+                            <span className="agent-room-diff-sign">{line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '}</span>
+                            <code className="agent-room-diff-code">{line.text}</code>
+                          </div>
+                        ))}
+                      </div>
+                    ))
+                  ) : (
+                    <p className="agent-room-diff-empty">（二进制、受限或无文本差异）</p>
+                  )}
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
+/**
+ * Quiet contextual activity timeline & diff drawer for a single room member's backing session.
+ * Stays hidden by default and loads session detail / diffs strictly on demand when opened.
+ */
+export function AgentRoomDrawer({
+  shell,
+  detail,
+  selectedSessionId,
+  initialTab,
+  onSelectSession,
+  onClose,
+}: {
+  shell: ShellState
+  detail: AgentRoomDetail
+  selectedSessionId: string | undefined
+  initialTab?: 'structured' | 'changes' | 'logs'
+  onSelectSession: (sessionId: string) => void
+  onClose: () => void
+}) {
+  const { snapshot, catalog } = shell
+  const room = detail.room
+  const [viewMode, setViewMode] = useState<'structured' | 'changes' | 'logs'>(initialTab ?? 'structured')
+
+  useEffect(() => {
+    if (initialTab) setViewMode(initialTab)
+  }, [initialTab, selectedSessionId])
+  const [sideDetail, setSideDetail] = useState<TaskDetail | undefined>(undefined)
+  const [loadingSide, setLoadingSide] = useState(false)
+  const [sideError, setSideError] = useState('')
+  const [steerText, setSteerText] = useState('')
+  const [steering, setSteering] = useState(false)
+
+  const allLocalAgents = useMemo(() => localAgentsOf(snapshot), [snapshot])
+
+  const boundSessions = useMemo(() => {
+    const liveTaskIds = new Set(snapshot.tasks.map(t => t.id))
+    const out: Array<{ sessionId: string; agentId: string; agentName: string; harnessLabel: string }> = []
+    const seen = new Set<string>()
+    for (const member of detail.members) {
+      if (!member.sessionId || seen.has(member.sessionId)) continue
+      seen.add(member.sessionId)
+      const info = findAgent(snapshot, member.agentId)
+      out.push({
+        sessionId: member.sessionId,
+        agentId: member.agentId,
+        agentName: info?.name ?? 'Agent',
+        harnessLabel: roomHarnessLabel(catalog, member.harnessOverride ?? info?.harnessId ?? 'standard'),
+      })
+    }
+    for (let i = detail.messages.length - 1; i >= 0; i -= 1) {
+      const m = detail.messages[i]!
+      if (!m.sideSessionId || seen.has(m.sideSessionId) || !liveTaskIds.has(m.sideSessionId)) continue
+      seen.add(m.sideSessionId)
+      const agentId = m.author.kind === 'agent' ? m.author.agentId : ''
+      const agentName = (m.author.kind === 'agent' ? m.author.agentName : undefined) ?? findAgent(snapshot, agentId)?.name ?? 'Agent'
+      const hId = m.author.kind === 'agent' ? m.author.harnessId : 'standard'
+      out.push({
+        sessionId: m.sideSessionId,
+        agentId,
+        agentName,
+        harnessLabel: roomHarnessLabel(catalog, hId),
+      })
+    }
+    return out
+  }, [detail.members, detail.messages, snapshot, catalog])
+
+  const matchedBound = selectedSessionId ? boundSessions.find(s => s.sessionId === selectedSessionId) : undefined
+  const externalCodeTask = useMemo(
+    () => (!matchedBound && selectedSessionId ? snapshot.tasks.find(t => t.id === selectedSessionId) : undefined),
+    [matchedBound, selectedSessionId, snapshot.tasks],
+  )
+  const isCodeSession = Boolean(externalCodeTask)
+  const activeEntry = isCodeSession ? undefined : (matchedBound ?? boundSessions[0])
+  const activeSid = isCodeSession ? externalCodeTask!.id : activeEntry?.sessionId
+  const activeAgent = activeEntry ? findAgent(snapshot, activeEntry.agentId) : undefined
+  const activeHue = activeAgent?.avatar.hue ?? 'neutral'
+  const activeTask = useMemo(
+    () => (isCodeSession ? externalCodeTask : activeSid ? snapshot.tasks.find(t => t.id === activeSid) : undefined),
+    [isCodeSession, externalCodeTask, snapshot.tasks, activeSid],
+  )
+  const activeProjectName = useMemo(
+    () => (activeTask?.workspaceId ? catalog?.workspaces.find(w => w.id === activeTask.workspaceId)?.name : undefined),
+    [activeTask?.workspaceId, catalog?.workspaces],
+  )
+  const activeBranch = activeTask?.worktree?.branch ?? activeTask?.branch
+  const statusInfo = activeTask ? workStatus(activeTask, { connected: true, now: hostNow() }) : undefined
+  const hasWorkspace = isCodeSession
+    ? Boolean(activeTask?.workspaceId || activeTask?.cwd)
+    : Boolean(room.workspaceId || (activeTask?.workspaceId && activeTask.workspaceId !== 'default'))
+  const syncStamp = activeTask ? `${activeTask.id}:${activeTask.updatedAt}:${activeTask.status}` : (activeSid ?? '')
+
+  useEffect(() => {
+    if (!hasWorkspace && viewMode === 'changes') setViewMode('structured')
+  }, [hasWorkspace, viewMode])
+
+  useEffect(() => {
+    if (!activeSid || shell.connection !== 'connected' || viewMode === 'changes') return
+    let cancelled = false
+    setLoadingSide(prev => (sideDetail?.summary.id === activeSid ? prev : true))
+    void api<TaskDetail>(`tasks/${encodeURIComponent(activeSid)}`)
+      .then(data => {
+        if (cancelled) return
+        setSideDetail(data)
+        setSideError('')
+        setLoadingSide(false)
+      })
+      .catch(cause => {
+        if (cancelled) return
+        setSideError(errorMessage(cause))
+        setLoadingSide(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeSid, syncStamp, shell.connection, viewMode])
+
+  const submitSteer = async (event: FormEvent) => {
+    event.preventDefault()
+    const clean = steerText.trim()
+    if (!clean || !activeSid || steering) return
+    setSteering(true)
+    try {
+      await steerAgentRoomSession(room.id, activeSid, clean)
+      setSteerText('')
+      shell.setToast({ text: ROOM_COPY.steerSent, tone: 'ok' })
+      void shell.refresh()
+    } catch (cause) {
+      shell.setToast({ text: errorMessage(cause), tone: 'error' })
+    } finally {
+      setSteering(false)
+    }
+  }
+
+  const canWrite = shell.access.scopes.has('run') && shell.connection === 'connected'
+  const modeOptions = hasWorkspace
+    ? [
+        { value: 'structured' as const, label: ROOM_COPY.viewStructured },
+        { value: 'changes' as const, label: ROOM_COPY.viewChanges },
+        { value: 'logs' as const, label: ROOM_COPY.viewLogs },
+      ]
+    : [
+        { value: 'structured' as const, label: ROOM_COPY.viewStructured },
+        { value: 'logs' as const, label: ROOM_COPY.viewLogs },
+      ]
+
+  const drawerTitle = isCodeSession
+    ? activeTask?.title || activeTask?.id || ROOM_COPY.codeSessionBadge
+    : activeEntry
+      ? activeEntry.agentName
+      : ROOM_COPY.viewProcess
+  const drawerSub = isCodeSession
+    ? [statusInfo?.words, activeProjectName, activeTask ? roomHarnessLabel(catalog, activeTask.harnessId) : undefined]
+        .filter(Boolean)
+        .join(' · ')
+    : activeEntry
+      ? `${statusInfo ? `${statusInfo.words} · ` : ''}${activeEntry.harnessLabel}`
+      : ''
+
+  return (
+    <aside
+      className="agent-room-drawer"
+      data-hue={activeHue}
+      aria-label={isCodeSession ? drawerTitle : activeEntry ? ROOM_COPY.processTitle(activeEntry.agentName) : ROOM_COPY.viewProcess}>
+      <header className="agent-room-drawer-head">
+        <div className="agent-room-drawer-title">
+          {isCodeSession ? (
+            <span className="agent-room-drawer-code-icon" aria-hidden="true">
+              <Icon icon={Hash} size={14} />
+            </span>
+          ) : (
+            activeEntry && <AgentAvatar avatar={activeAgent?.avatar ?? 'unknown'} size={22} />
+          )}
+          <div className="agent-room-drawer-heading">
+            <strong>
+              <VisibleText text={drawerTitle} />
+            </strong>
+            {drawerSub && <span className="agent-room-drawer-sub">{drawerSub}</span>}
+          </div>
+        </div>
+        <div className="agent-room-drawer-head-actions">
+          <SegmentedControl label="视图模式" size="xs" value={viewMode} options={modeOptions} onValueChange={setViewMode} />
+          <IconButton size="xs" icon={CloseGlyph} label={ROOM_COPY.closePanel} onClick={onClose} />
+        </div>
+      </header>
+
+      <div className="agent-room-drawer-body">
+        {!activeSid ? (
+          <p className="agent-room-drawer-empty">{ROOM_COPY.noProcess}</p>
+        ) : (
+          <div className="agent-room-side-pane">
+            {((!isCodeSession && boundSessions.length > 1) || activeTask) && (
+              <div className="agent-room-side-bar">
+                <div className="agent-room-side-picker">
+                  {!isCodeSession
+                    && boundSessions.length > 1
+                    && boundSessions.map(item => {
+                      const agentInfo = findAgent(snapshot, item.agentId)
+                      return (
+                        <button
+                          key={item.sessionId}
+                          type="button"
+                          className="agent-room-side-chip"
+                          data-hue={agentInfo?.avatar.hue ?? 'neutral'}
+                          aria-pressed={item.sessionId === activeSid}
+                          onClick={() => onSelectSession(item.sessionId)}>
+                          <AgentAvatar avatar={agentInfo?.avatar ?? 'unknown'} size={16} bare />
+                          <VisibleText text={item.agentName} />
+                        </button>
+                      )
+                    })}
+                  {activeBranch && (
+                    <span className="agent-room-branch-tag">
+                      <Icon icon={GitBranch} size={12} />
+                      {activeBranch}
+                    </span>
+                  )}
+                </div>
+                {activeTask && (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    icon={ExternalLink}
+                    className="agent-room-side-open"
+                    onClick={() => shell.choose(activeTask.id)}>
+                    {ROOM_COPY.openFullSession}
+                  </Button>
+                )}
+              </div>
+            )}
+
+            {viewMode === 'changes' && activeSid ? (
+              <RoomChangesTab
+                sessionId={activeSid}
+                syncStamp={syncStamp}
+                connected={shell.connection === 'connected'}
+                emptyText={isCodeSession ? ROOM_COPY.noCodeChanges : ROOM_COPY.noChanges}
+              />
+            ) : (
+              <>
+                {sideError && (
+                  <div className="agent-room-side-pad">
+                    <InlineNotice tone="error">{sideError}</InlineNotice>
+                  </div>
+                )}
+                {loadingSide && !sideDetail ? (
+                  <div className="agent-room-side-skeleton">
+                    <Skeleton width="85%" height={16} />
+                    <Skeleton width="65%" height={16} />
+                  </div>
+                ) : viewMode === 'structured' ? (
+                  <ol className="agent-room-side-timeline">
+                    {(sideDetail?.messages ?? []).slice(-24).map(msg => {
+                      const toolLabel = msg.toolName ?? msg.tool?.kind ?? 'Tool'
+                      const rawText = msg.text || msg.tool?.output || msg.tool?.input || '…'
+                      const trigger = msg.role === 'user' ? parseRoomPromptTrigger(rawText) : undefined
+                      const bodyText = (trigger ? trigger.body : rawText).slice(0, 480)
+                      const kind =
+                        msg.role === 'tool'
+                          ? 'tool'
+                          : msg.role === 'assistant'
+                            ? 'assistant'
+                            : trigger
+                              ? 'trigger'
+                              : msg.role === 'user'
+                                ? 'steer'
+                                : 'system'
+                      const label =
+                        kind === 'tool'
+                          ? toolLabel
+                          : kind === 'assistant'
+                            ? (activeEntry?.agentName ?? '回应')
+                            : kind === 'trigger'
+                              ? trigger?.speaker
+                                ? ROOM_COPY.fromSpeaker(trigger.speaker)
+                                : '收到消息'
+                              : kind === 'steer'
+                                ? ROOM_COPY.yourNote
+                                : '系统'
+                      return (
+                        <li key={msg.id} className="agent-room-side-step" data-kind={kind}>
+                          <span className="agent-room-side-rail" aria-hidden="true">
+                            <span className="agent-room-side-node">{kind === 'tool' ? <Icon icon={Terminal} size={12} /> : null}</span>
+                          </span>
+                          <div className="agent-room-side-step-body">
+                            <span className="agent-room-side-step-label">{label}</span>
+                            {kind === 'tool' ? (
+                              <pre className="agent-room-side-tool-box">
+                                <VisibleText text={bodyText} />
+                              </pre>
+                            ) : (
+                              <div className="agent-room-side-step-text">
+                                <RoomPersonText text={bodyText} agents={allLocalAgents} />
+                              </div>
+                            )}
+                          </div>
+                        </li>
+                      )
+                    })}
+                  </ol>
+                ) : (
+                  <div className="agent-room-side-stream" data-mode="logs">
+                    {(sideDetail?.messages ?? []).slice(-24).map(msg => {
+                      const toolLabel = msg.toolName ?? msg.tool?.kind ?? 'Tool'
+                      const rawText = msg.text || msg.tool?.output || msg.tool?.input || '…'
+                      return (
+                        <div key={msg.id} className="agent-room-side-log-row" data-role={msg.role}>
+                          <code className="agent-room-side-log-line">
+                            [{msg.role}
+                            {msg.role === 'tool' ? `:${toolLabel}` : ''}] {rawText.replace(/\s+/gu, ' ').slice(0, 220)}
+                          </code>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+
+            {!isCodeSession && canWrite && activeSid && activeEntry && (
+              <form className="agent-room-steer-bar" onSubmit={e => void submitSteer(e)}>
+                <input
+                  type="text"
+                  className="ui-input agent-room-steer-input"
+                  placeholder={ROOM_COPY.steerPlaceholder(activeEntry.agentName)}
+                  value={steerText}
+                  disabled={steering}
+                  onChange={e => setSteerText(e.target.value)}
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="primary"
+                  icon={SendGlyph}
+                  disabled={!steerText.trim() || steering}
+                  loading={steering}>
+                  {ROOM_COPY.steerSend}
+                </Button>
+              </form>
+            )}
+          </div>
+        )}
+      </div>
+    </aside>
+  )
+}

@@ -129,7 +129,7 @@ async function fixture() {
     },
     sessionRoots: async id => (id === 'session' ? [{ id: 'primary', path: workspace }] : undefined),
     sessionDetail: async () => detail,
-    referencePaths: (id, roots) => store.references(id, detail, roots, home),
+    referencePaths: (id, roots, requested) => store.references(id, detail, roots, home, requested),
     recheck: caller => {
       if (!caller.device) throw new AppError(403, 'device-revoked', '已撤销')
     },
@@ -225,6 +225,32 @@ describe('files a conversation names outside its folders', () => {
     expect(found).toContain(outsideKey('/var/d.png'))
     expect(found).toContain('primary\nin.md')
     expect([...found].some(key => key.includes('c.txt'))).toBe(false)
+  })
+
+  it('checks a newly linked screenshot against the reply even when tool output filled the outside index', async () => {
+    const f = await fixture()
+    const path = join(f.elsewhere, 'first-desktop-light.png')
+    const sibling = join(f.elsewhere, 'first-desktop-dark.png')
+    await writeFile(path, png(1440, 960))
+    await writeFile(sibling, png(1440, 960))
+    const output = Array.from({ length: 2000 }, (_, n) => `/tmp/output-${n}.png`).join('\n')
+    f.detail.messages.push({ id: 'output', role: 'tool', text: '', tool: { output } })
+    await f.resolve('desktop', [path])
+    f.detail.messages.push({
+      id: 'table',
+      role: 'assistant',
+      text: `| 桌面端 | 手机端 |\n| --- | --- |\n| [查看浅色截图](${path}) | 暂无 |`,
+    })
+    for (const device of ['desktop', 'work']) {
+      const [answer, other] = await f.resolve(device, [path, sibling])
+      expect(answer).toMatchObject({ status: 'ok', file: { kind: 'image', folder: f.elsewhere, actions: { preview: true } } })
+      expect(['outside', 'not-referenced']).toContain(other!.status)
+      const url = `files/${answer!.file!.handle}`
+      expect((await f.request(device, url)).status).toBe(200)
+      expect((await f.request(device, url + '/meta')).status).toBe(200)
+    }
+    f.detail.messages.pop()
+    expect((await f.resolve('work', [path]))[0]!.status).toBe('not-referenced')
   })
 
   it('previews and serves a named picture in an agent CLI folder, with its handle, ETag and ranges', async () => {
@@ -397,6 +423,18 @@ describe('the record of named outside paths', () => {
     cursor: 0,
   })
 
+  it('keeps only local Markdown destinations, without brackets or titles', () => {
+    const text = [
+      '[浅色](</tmp/a (1).png> "查看截图")',
+      '[深色](/tmp/b.png "查看截图")',
+      '[笔记](<~/my notes.md>)',
+      '[远程](<//example.org/remote.png>)',
+      '[上级](<../escape.png>)',
+    ].join('\n')
+    const found = sessionReferences(session(text), [{ id: 'primary', path: '/work' }], '/home/me')
+    expect(found).toEqual(new Set([outsideKey('/tmp/a (1).png'), outsideKey('/tmp/b.png'), outsideKey('/home/me/my notes.md')]))
+  })
+
   it('bounds outside paths apart, so a flood of them never crowds out a folder file; URLs are not paths', () => {
     const flood = Array.from({ length: 2500 }, (_, index) => `/var/log/x${index}.txt`).join('\n')
     const found = sessionReferences(
@@ -409,11 +447,11 @@ describe('the record of named outside paths', () => {
     expect(found).not.toContain(outsideKey('/cdn.test/a.png'))
   })
 
-  it('reads old messages once more when a record was written before outside paths were kept', async () => {
+  it('rescans links marked as read by the previous Markdown scanner', async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-outside-store-')))
     cleanup.push(() => rm(root, { recursive: true, force: true }))
     const roots = [{ id: 'primary', path: join(root, 'work') }]
-    const detail = session('[图](/tmp/old/picture.png)')
+    const detail = session('[图](</tmp/old/picture.png>)')
     const store = await FileReferenceStore.open(root)
     expect(await store.references('s', detail, roots, root)).toContain(outsideKey('/tmp/old/picture.png'))
     // The record as an older Host left it: the message marked read in full under the old hash, no outside key.
@@ -422,10 +460,9 @@ describe('the record of named outside paths', () => {
     const [name] = await readdir(dir)
     const record = JSON.parse(await readFile(join(dir, name!), 'utf8')) as { references: string[]; seen: Array<{ hash: string }> }
     record.references = []
-    // The hash an older Host gave this message (before the scan version), with its offset at the end.
     const { createHash } = await import('node:crypto')
     record.seen[0]!.hash = createHash('sha256')
-      .update(JSON.stringify([detail.messages[0]!.text, undefined, undefined, undefined, undefined]))
+      .update(JSON.stringify(['outside-1', detail.messages[0]!.text, undefined, undefined, undefined, undefined]))
       .digest('hex')
     await writeFile(join(dir, name!), JSON.stringify(record))
     const reopened = await FileReferenceStore.open(root)

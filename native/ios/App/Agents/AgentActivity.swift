@@ -491,7 +491,11 @@ struct LibrarySection: View {
                 let item = try await model.preview(reference: reference, root: root, session: session)
                 guard !Task.isCancelled, self.request == request, model.contentGeneration == generation, item.lease.valid else { PreviewFiles.discard(item); return }
                 self.item = item
-            } catch { if !Task.isCancelled, self.request == request, model.contentGeneration == generation { model.previewFailed(error) } }
+            } catch {
+                if !Task.isCancelled, self.request == request, model.contentGeneration == generation {
+                    model.previewFailed(error, retry: { [weak self] in self?.open(model, reference: reference, root: root, session: session) })
+                }
+            }
         }
     }
     func cancel(_ model: PhoneModel) {

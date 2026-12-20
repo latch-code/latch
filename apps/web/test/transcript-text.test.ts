@@ -3,7 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { AnsiText, CommandHeading, compactCommandHeading, ShellLine } from '../src/conversation/CommandText.tsx'
-import { VisibleText } from '../src/components/VisibleText.tsx'
+import { VisiblePath, VisibleText } from '../src/components/VisibleText.tsx'
 import { hasAnsi, parseAnsi, stripAnsi } from '../src/conversation/ansi.ts'
 import { shellTokens } from '../src/conversation/shellTokens.ts'
 import { commandFolder, redirectedOutput } from '../src/conversation/commandView.ts'
@@ -141,6 +141,15 @@ describe('terminal colours in output', () => {
     // Without hidden characters the parts are coloured.
     expect(renderToStaticMarkup(createElement(ShellLine, { command: 'git status' }))).toContain('<span class="sh-command">git</span>')
     expect(renderToStaticMarkup(createElement(AnsiText, { text: `${ESC}[31mx${ESC}[0m` }))).toContain('class="ansi-red"')
+  })
+
+  it('adds break opportunities after path separators while preserving hidden-character markers', () => {
+    expect(renderToStaticMarkup(createElement(VisiblePath, { path: 'native/android/.gradle/9.1.0/checksums.lock' }))).toBe(
+      'native/<wbr/>android/<wbr/>.gradle/<wbr/>9.1.0/<wbr/>checksums.lock',
+    )
+    expect(renderToStaticMarkup(createElement(VisiblePath, { path: 'a/b\u202Ec.lock' }))).toBe(
+      `a/<wbr/>${renderToStaticMarkup(createElement(VisibleText, { text: 'b\u202Ec.lock' }))}`,
+    )
   })
 
   it('shows what a carriage return overwrote last, as a terminal does', () => {

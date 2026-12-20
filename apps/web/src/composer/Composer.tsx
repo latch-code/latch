@@ -2,8 +2,9 @@ import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { MENTION_COPY, type AgentMentions } from '../agents/AgentMentions.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { useDelayedFlag } from '../hooks/useSteady.ts'
 import { defineCopy, plural } from '../core/i18n.ts'
-import { useFileMentions, type FileMentionChoice, type MentionMembers } from '../hooks/useFileMentions.tsx'
+import { useFileMentions, type ConversationMentions, type FileMentionChoice, type MentionMembers } from '../hooks/useFileMentions.tsx'
 import type { AttachmentDraftController } from '../hooks/useAttachments.ts'
 import type { MenuSection } from '../components/overlays.tsx'
 import { AttachmentButton, AttachmentDrafts, pasteAttachments, dropAttachments } from './AttachmentDrafts.tsx'
@@ -249,6 +250,10 @@ export function Composer({
   attachments,
   attachmentMenu,
   fileMentions,
+  conversationMentions,
+  referenceWait,
+  referenceNotice,
+  openReference,
   agentMentions,
   sideQuestionMentions,
   sideQuestionEditor,
@@ -270,6 +275,10 @@ export function Composer({
   sideQuestionMentions?: MentionMembers | undefined
   sideQuestionEditor?: ReactNode
   fileMentions?: FileMentionChoice
+  conversationMentions?: ConversationMentions | undefined
+  referenceWait?: string | undefined
+  referenceNotice?: ReactNode
+  openReference?: ((token: string) => void) | undefined
   /**
    * The open session leads a team: its members after `@`, their chips drawn as marks, and, while the draft names any,
    * what sending does instead (a round to them, never this session): whether it can go, and why not.
@@ -450,6 +459,7 @@ export function Composer({
       ?? (sideQuestionMentions && members
         ? { ...members.mention, items: [...sideQuestionMentions.items, ...members.mention.items] }
         : (sideQuestionMentions ?? members?.mention)),
+    conversationMentions,
   )
   const peerHeld = peers?.attempt?.state === 'unknown' || peers?.attempt?.state === 'sending'
   const peerBlock = !addressed
@@ -457,7 +467,7 @@ export function Composer({
     : !recipient
       ? MENTION_COPY.unavailable
       : (recipient.disabled
-        ?? (attachments?.items.length || fileMentions?.refs.length
+        ?? (attachments?.items.length || fileMentions?.refs.length || draft.includes('[conversation-ref:')
           ? MENTION_COPY.textOnly
           : !draft.trim()
             ? MENTION_COPY.write
@@ -477,6 +487,7 @@ export function Composer({
   }
 
   const roundSending = members?.sending === true
+  const showSendSpinner = useDelayedFlag(sending || roundSending, outgoingInTranscript ? 450 : 180)
   const locked = sending || roundSending || peerHeld || pending !== null || attachments?.preparing === true
   // One unconfirmed write per device: nothing else is sent meanwhile, but only the input that holds its text is held.
   const textLocked =
@@ -531,7 +542,8 @@ export function Composer({
   const localAction = typedAction && actions?.find(action => action.name === typedAction.name)
   const actionBlock = typedAction ? (localAction?.unavailable ?? (!localAction?.run ? COPY.actionUnavailable : undefined)) : undefined
   const sendable =
-    !locked
+    !referenceWait
+    && !locked
     && !dictation.wait
     && !lengthError
     && !mentions.pickingPerson
@@ -545,7 +557,8 @@ export function Composer({
           : round
             ? canSend && round.ready
             : canSend && !empty && (!run || queueDraft))
-  const chooseDelivery = queueDraft && queueable && steerable && !!onQueue
+  const dualDelivery = queueable && steerable && !!onQueue
+  const chooseDelivery = queueDraft && dualDelivery
   const defaultQueue = !steerable || (chooseDelivery && followUpDefault === 'queue')
   useShortcutBindings()
   const desktop = clientKind() === 'desktop'
@@ -801,13 +814,16 @@ export function Composer({
     if (event.key !== 'Enter' || event.altKey || event.shiftKey || (event.metaKey && event.ctrlKey)) return
     const explicit = event.metaKey || event.ctrlKey
     const primaryUsesMod = coarse || sendKey !== 'enter'
-    if (chooseDelivery || answer ? explicit !== primaryUsesMod : !explicit && primaryUsesMod) return
+    // A reserved alternate delivery key must never answer a question. Normal answers have no delivery menu.
+    const alternateReserved = dualDelivery && (queueDraft || answer !== undefined)
+    if (alternateReserved ? explicit !== primaryUsesMod : !explicit && primaryUsesMod) return
     event.preventDefault()
     if (sendable && !event.repeat) submit()
   }
   const shortcut = primarySendKeys(sendKey, coarse)
   const sendTip =
     dictation.wait
+    ?? referenceWait
     ?? actionBlock
     ?? lengthError
     ?? (mentions.pickingPerson ? COPY.choosePeer : undefined)
@@ -845,6 +861,7 @@ export function Composer({
   const editor = (
     <PromptEditor
       inputRef={textareaRef}
+      openReference={openReference}
       value={shownDraft}
       onChange={(value, caret) => {
         setCompletion({ draft: value, at: caret })
@@ -962,8 +979,8 @@ export function Composer({
             onClick={event => {
               if (!sendable) event.preventDefault()
             }}>
-            <Swap value={sending || roundSending ? 'sending' : 'idle'}>
-              {sending || roundSending ? (
+            <Swap value={showSendSpinner ? 'sending' : 'idle'}>
+              {showSendSpinner ? (
                 <Spinner size={14} />
               ) : (
                 <SendGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
@@ -1022,8 +1039,9 @@ export function Composer({
       {actionBlock && <InlineNotice>{actionBlock}</InlineNotice>}
       {lengthError && <InlineNotice>{lengthError}</InlineNotice>}
       {queueTray}
+      {referenceNotice}
       {!locked && readOnly === undefined && mentions.menu}
-      {attachments && !sendingFromInput && (
+      {attachments && !sendingFromInput && !sideQuestionEditor && (
         <AttachmentDrafts
           controller={attachments}
           locked={locked}
@@ -1035,6 +1053,17 @@ export function Composer({
               if (textareaRef.current === input && !input.disabled) input.focus({ preventScroll: true })
             })
             return true
+          }}
+          onAppendNotes={notesText => {
+            const input = textareaRef.current
+            if (!input || input.disabled) return
+            const current = input.value
+            const separator = current.length > 0 && !current.endsWith('\n') ? '\n' : ''
+            const next = `${current}${separator}${notesText}`
+            input.edit(next, { start: next.length, end: next.length })
+            requestAnimationFrame(() => {
+              if (textareaRef.current === input && !input.disabled) input.focus({ preventScroll: true })
+            })
           }}
         />
       )}

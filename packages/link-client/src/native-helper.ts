@@ -51,6 +51,7 @@ export async function acceptNativeTls(
     authorities: string[]
     peerSpki: string
     protocol?: 'h2' | 'latch-pad/1'
+    handshakeTimeoutMs?: number
   },
 ): Promise<NativeTlsConnection> {
   try {
@@ -60,6 +61,11 @@ export async function acceptNativeTls(
     throw new Error('Native TLS component unavailable')
   }
   if (raw.destroyed) throw new Error('Native TLS connection cancelled')
+  const handshakeTimeoutMs = input.handshakeTimeoutMs ?? 3000
+  if (!Number.isInteger(handshakeTimeoutMs) || handshakeTimeoutMs < 1000 || handshakeTimeoutMs > 10_000) {
+    raw.destroy()
+    throw new Error('Native TLS configuration limit')
+  }
   const payload = Buffer.from(
     JSON.stringify({
       certificate: input.certificate,
@@ -68,6 +74,7 @@ export async function acceptNativeTls(
       authorities: input.authorities,
       peerSpki: input.peerSpki,
       protocol: input.protocol ?? 'h2',
+      ...(input.handshakeTimeoutMs !== undefined ? { handshakeTimeoutMs } : {}),
     }),
   )
   if (payload.length > 16384) {
@@ -140,7 +147,7 @@ export async function acceptNativeTls(
       const timer = setTimeout(() => {
         close()
         reject(new Error('Native TLS handshake timed out'))
-      }, 3500)
+      }, handshakeTimeoutMs + 500)
       timer.unref()
       void closed.then(() => {
         clearTimeout(timer)

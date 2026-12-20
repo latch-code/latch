@@ -1,5 +1,5 @@
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test'
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -317,12 +317,21 @@ describe('a Host older than the page', () => {
     if (!entry) throw new Error('The built page has no module entry')
     const oldAssets = join(ui, 'assets', 'previous')
     await cp(join(builtUi, 'assets'), oldAssets, { recursive: true })
-    const oldEntry = join(oldAssets, entry)
-    const code = await readFile(oldEntry, 'utf8')
-    expect(code).toContain(currentBuild)
-    await writeFile(oldEntry, code.replaceAll(currentBuild, previousBuild).replaceAll('"assets/', '"assets/previous/'))
-    // Browsers negotiate a precompressed copy first. This fixture changed the old entry's bytes after the build.
-    await Promise.all(['.br', '.gz'].map(suffix => rm(oldEntry + suffix, { force: true })))
+    let sawBuild = false
+    for (const file of await readdir(oldAssets)) {
+      if (!file.endsWith('.js')) continue
+      const target = join(oldAssets, file)
+      const code = await readFile(target, 'utf8')
+      const hasBuild = code.includes(currentBuild)
+      const isEntry = file === entry
+      if (!hasBuild && !isEntry) continue
+      if (hasBuild) sawBuild = true
+      const next = hasBuild ? code.replaceAll(currentBuild, previousBuild) : code
+      await writeFile(target, isEntry ? next.replaceAll('"assets/', '"assets/previous/') : next)
+      // Browsers negotiate a precompressed copy first. This fixture changed the old chunk's bytes after the build.
+      await Promise.all(['.br', '.gz'].map(suffix => rm(target + suffix, { force: true })))
+    }
+    expect(sawBuild).toBe(true)
     await writeFile(htmlPath, html.replaceAll('/link/assets/', '/link/assets/previous/'))
 
     const viewport = { width: 1440, height: 900 }

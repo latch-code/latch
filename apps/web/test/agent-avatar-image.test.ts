@@ -3,11 +3,10 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentAvatar as Avatar } from '@latch-code/protocol'
+import { fallbackMatrixIcon, type AgentAvatar as Avatar } from '@latch-code/protocol'
 import { AgentAvatar } from '../src/agents/AgentAvatar.tsx'
 import { AVATAR_FILE_BYTES, AVATAR_PROBLEM_WORDS, centreSquare, preparePicture, sniffPicture } from '../src/agents/avatarImage.ts'
 import { hostProblem, PictureRow, type PictureUpload } from '../src/agents/AvatarPicture.tsx'
-import { BRACKET_PATHS } from '../src/agents/avatarFace.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -145,9 +144,9 @@ describe('an Agent with a picture', () => {
   }
   const pictures = () => [...host!.querySelectorAll('image')].map(element => element.getAttribute('href'))
 
-  it('is its face until this page has read the picture, and whenever it cannot: never a broken image, never a data URL', () => {
+  it('is its dot-matrix icon until this page has read the picture, and whenever it cannot: never a broken image, never a data URL', () => {
     const html = renderToStaticMarkup(createElement(AgentAvatar, { avatar: pictured, size: 40 }))
-    for (const d of BRACKET_PATHS.curly) expect(html).toContain(`d="${d}"`)
+    expect(html).toContain(`data-matrix="${fallbackMatrixIcon(pictured)}"`)
     expect(html).toContain('data-hue="plum"')
     expect(html).not.toContain('<image')
     expect(html).not.toContain('data:')

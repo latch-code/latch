@@ -1,6 +1,8 @@
 import {
   emptyHistoryFacts,
   type AppSnapshot,
+  type CustomAgent,
+  type CustomAgentSummary,
   type Message,
   type TaskDetail,
   type TaskHistoryPage,
@@ -533,6 +535,37 @@ export function mergeTaskSnapshot(snapshot: AppSnapshot, detail: TaskDetail | nu
       ...snapshot.approvals.filter(approval => approval.sessionId !== id),
       ...detail.approvals,
     ]),
+  }
+}
+
+/**
+ * Folds a Host-confirmed created or imported Agent into the current snapshot until a newer `/snapshot` listing arrives,
+ * so opening the new Agent right after HTTP 201 never flashes 「找不到这个 Agent」.
+ */
+export function mergeCustomAgentSnapshot(snapshot: AppSnapshot, agent: CustomAgent): AppSnapshot {
+  if (snapshot.customAgents === undefined) return snapshot
+  const existing = snapshot.customAgents.some(item => item.id === agent.id)
+  const needsChat = snapshot.catalog?.features?.singleAgentChat === true && snapshot.agentChats?.[agent.id] === undefined
+  if (existing && !needsChat) return snapshot
+  let customAgents = snapshot.customAgents
+  if (!existing) {
+    const { instructions: _i, skills, ownSkills, tools: _t, createdAt: _c, updatedAt: _u, ...rest } = agent
+    const harness = snapshot.catalog?.harnesses.find(item => item.id === agent.harnessId)
+    const available = !agent.workComputer && (harness ? harness.status === 'ready' && harness.agentContext !== undefined : true)
+    const summary: CustomAgentSummary = {
+      ...rest,
+      skillCount: skills.length + (ownSkills?.length ?? 0),
+      memoryCount: 0,
+      sessionCount: 0,
+      available,
+      canAutomate: available && agent.harnessId === 'standard',
+    }
+    customAgents = [...snapshot.customAgents, summary]
+  }
+  return {
+    ...snapshot,
+    customAgents,
+    ...(needsChat ? { agentChats: { ...(snapshot.agentChats ?? {}), [agent.id]: { state: 'empty' as const } } } : {}),
   }
 }
 

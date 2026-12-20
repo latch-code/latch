@@ -201,7 +201,7 @@ public enum PhoneHandoffs {
     public static func targets(_ tasks: [NativeJSON], source: NativeJSON) -> [NativeJSON] {
         func isPrivate(_ task: NativeJSON) -> Bool { task["agent"] != .null || task["agentPrivate"].bool }
         let privateSource = isPrivate(source)
-        return tasks.filter { $0["id"] != source["id"] && !$0["archived"].bool && $0["personal"] == .null && (!privateSource || isPrivate($0)) }
+        return tasks.filter { $0["id"] != source["id"] && !$0["archived"].bool && !PhoneSpaces.isHiddenAuxiliary($0) && $0["personal"] == .null && (!privateSource || isPrivate($0)) }
             .sorted { ($0["updatedAt"].string ?? "") > ($1["updatedAt"].string ?? "") }
     }
     /** Why the form cannot go as it is; nil when it can. */

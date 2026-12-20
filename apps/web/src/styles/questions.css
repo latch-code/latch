@@ -311,6 +311,173 @@
   gap: var(--sp-8);
 }
 
+/* The same choices fit a conversation, a workbench card and the Agent's settings pane. */
+.dispatch-profile-fields {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.dispatch-profile-fields select.ui-input {
+  text-overflow: ellipsis;
+}
+.agent-select-wrap {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+.agent-select-wrap > select.ui-input {
+  appearance: none;
+  padding-inline-end: var(--sp-28);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.agent-select-wrap > select.ui-input:disabled {
+  cursor: default;
+}
+.agent-select-chevron {
+  position: absolute;
+  inset-inline-end: var(--sp-10);
+  top: 50%;
+  translate: 0 -50%;
+  color: var(--muted);
+  pointer-events: none;
+}
+@container (min-width: 500.01px) {
+  .dispatch-profile-fields[data-no-effort] > .ui-field:nth-child(2) {
+    grid-column: span 2;
+  }
+}
+@container (max-width: 500px) {
+  .dispatch-profile-fields > .ui-field {
+    grid-column: span 2;
+  }
+  .dispatch-profile-fields[data-no-effort] > .ui-field {
+    grid-column: 1 / -1;
+    grid-template-columns: 6em minmax(0, 1fr);
+    align-items: center;
+  }
+}
+@container (max-width: 244px) {
+  .dispatch-profile-fields > .ui-field {
+    grid-column: 1 / -1;
+  }
+  .dispatch-profile-fields[data-no-effort] > .ui-field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Long team assignments scroll independently. The decision stays outside the scrolling area. */
+.dispatch-review,
+.dispatch-task,
+.dispatch-consultation,
+.dispatch-role,
+.dispatch-task-intro {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-10);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dispatch-review {
+  max-height: min(44dvh, 460px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-4);
+  margin: calc(-1 * var(--sp-4));
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui-para);
+}
+.dispatch-consultation,
+.dispatch-task-intro {
+  gap: var(--sp-4);
+  white-space: pre-wrap;
+}
+.dispatch-options,
+.dispatch-page {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-4) var(--sp-8);
+}
+.dispatch-options > .dispatch-task-target {
+  flex: 1 1 8em;
+}
+.dispatch-options .ui-button {
+  margin-inline-start: auto;
+}
+.dispatch-section {
+  font-weight: 500;
+}
+.dispatch-review .ui-check-text {
+  min-width: 0;
+}
+.dispatch-prompt {
+  display: block;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui-para);
+}
+.dispatch-task-intro:has(.ui-check) + .dispatch-options {
+  padding-inline-start: var(--sp-24);
+}
+.dispatch-task-target,
+.dispatch-role-name {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.dispatch-role-name,
+.dispatch-flags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6) var(--sp-12);
+}
+.dispatch-permission-warning {
+  color: var(--amber);
+}
+.dispatch-role-name strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+.dispatch-consultation + .dispatch-consultation,
+.dispatch-role + .dispatch-role,
+.dispatch-task + .dispatch-task {
+  border-top: 1px solid var(--line);
+  padding-top: var(--sp-10);
+}
+.dispatch-additions {
+  margin-top: var(--sp-4);
+  padding: var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+}
+.dispatch-additions .ui-check {
+  align-items: flex-start;
+}
+.dispatch-role textarea.ui-input {
+  min-height: 0;
+}
+.question-card:has(.dispatch-review) .question-actions {
+  flex-wrap: wrap;
+}
+.question-card:has(.dispatch-review) .question-actions .ui-button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .dispatch-review .ui-button,
+  .dispatch-review .ui-check,
+  .question-card:has(.dispatch-review) .question-actions .ui-button {
+    min-height: 44px;
+    align-items: center;
+  }
+}
+
 /* Answered questions in the transcript: a quiet disclosure on the work rail's text axis. */
 .question-result {
   color: var(--ink-2);

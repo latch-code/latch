@@ -1,8 +1,27 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentProps,
+  type ReactNode,
+} from 'react'
+import { createPortal } from 'react-dom'
+import { Toast } from '@latch-code/ui'
 import { FileOpenContext } from '../preview/fileContext.ts'
+import { drawableMedia, mediaTypeOf } from '../preview/fileImages.ts'
+import { isImageLoaded, peekFileMediaThumb, resolveFileMediaCached } from '../preview/mediaCache.ts'
 import { resolvedFolder } from '../preview/treeFiles.ts'
 import { api } from '../core/api.ts'
-import type { FileMention, Message } from '@latch-code/protocol'
+import type { FileKind, FileMention, Message } from '@latch-code/protocol'
+import { FILE_COPY } from '../core/securityCopy.ts'
+import { referenceName } from '../fileReference.ts'
+import { MediaPreview } from './MediaPreview.tsx'
 import { shellFiles, type FileKnownResult } from '../core/shell.ts'
 import { argumentView } from '../format.ts'
 import { toolKind } from '../icons.tsx'
@@ -219,6 +238,98 @@ const subscribeKnownFilesAuthority = (listener: () => void) => {
 }
 const getKnownFilesEpoch = () => knownFilesEpoch
 
+type PreviewFile = { path: string; root?: string | undefined; kind?: FileKind }
+type PreviewAction = (button: HTMLButtonElement, file: PreviewFile, openInFiles: () => void) => void
+export const FileMediaContext = createContext<PreviewAction>((_button, _file, openInFiles) => openInFiles())
+
+/** One pending press and viewer per transcript or generated-files panel, regardless of the length of the file list. */
+export function useFileMediaPreview(sessionId: string | undefined) {
+  const authorityEpoch = useSyncExternalStore(subscribeKnownFilesAuthority, getKnownFilesEpoch, getKnownFilesEpoch)
+  const pending = useRef<AbortController | undefined>(undefined)
+  const [waiting, setWaiting] = useState(false)
+  const [shown, setShown] = useState<{
+    sessionId: string
+    authorityEpoch: number
+    key: string
+    props: ComponentProps<typeof MediaPreview>
+  }>()
+  const close = useCallback(() => {
+    pending.current?.abort()
+    setWaiting(false)
+    setShown(undefined)
+  }, [])
+  useLayoutEffect(() => {
+    return close
+  }, [sessionId, authorityEpoch, close])
+
+  const preview = useCallback<PreviewAction>(
+    (button, file, openInFiles) => {
+      close()
+      const { path, root, kind } = file
+      if (!sessionId || (kind !== 'image' && kind !== 'video' && kind !== 'audio' && !mediaTypeOf(referenceName(path)))) {
+        openInFiles()
+        return
+      }
+      const controller = new AbortController()
+      pending.current = controller
+      const { signal } = controller
+      const focus = document.activeElement
+      const timer = setTimeout(() => setWaiting(true), 300)
+      const stopWaiting = () => {
+        clearTimeout(timer)
+        document.removeEventListener('pointerdown', close, true)
+        document.removeEventListener('keydown', close, true)
+      }
+      document.addEventListener('pointerdown', close, true)
+      document.addEventListener('keydown', close, true)
+      signal.addEventListener('abort', stopWaiting, { once: true })
+      const resolve = async () => {
+        const media = await resolveFileMediaCached(sessionId, path, root, signal).catch(() => undefined)
+        if (signal.aborted || authorityEpoch !== getKnownFilesEpoch()) return
+        stopWaiting()
+        setWaiting(false)
+        if (!button.isConnected || document.activeElement !== focus) return
+        if (!media || !drawableMedia(media, location.href)) return openInFiles()
+        const thumb = media.kind === 'image' ? peekFileMediaThumb(sessionId, path, root) : undefined
+        const source = button.closest('.message-media')?.querySelector<HTMLMediaElement>('video, audio')
+        // The handle can change while the same inline player is still playing.
+        source?.pause()
+        setShown({
+          sessionId,
+          authorityEpoch,
+          key: `${root ?? ''}\n${path}`,
+          props: {
+            media,
+            name: media.name ?? referenceName(path),
+            openInFiles,
+            onClose: close,
+            ...(source && source.currentSrc && new URL(source.currentSrc).search === new URL(media.url, location.href).search
+              ? { source }
+              : {}),
+            ...(thumb?.url === media.url && thumb.thumbUrl && isImageLoaded(thumb.thumbUrl) ? { previewUrl: thumb.thumbUrl } : {}),
+            refresh: signal => resolveFileMediaCached(sessionId, path, root, signal, { force: true }),
+          },
+        })
+      }
+      void resolve()
+    },
+    [sessionId, authorityEpoch, close],
+  )
+
+  const viewer =
+    shown && shown.sessionId === sessionId && shown.authorityEpoch === authorityEpoch ? (
+      <MediaPreview key={shown.key} {...shown.props} />
+    ) : waiting ? (
+      createPortal(
+        <Toast placement="bottom" duration={null}>
+          {FILE_COPY.checking}
+        </Toast>,
+        document.body,
+      )
+    ) : null
+  return { preview, viewer, authorityEpoch }
+}
+
 export function forgetKnownFiles(sessionId: string): void {
   for (const [key, entry] of [...knownFilesCache]) {
     if (entry.sessionId !== sessionId) continue
@@ -260,7 +371,7 @@ export function FileReferences({ sessionId, active, children }: { sessionId: str
   const preview = useContext(FileOpenContext)
   const known = preview ? apiKnown : shellFiles()?.known
   const mode: 'api' | 'shell' = preview ? 'api' : 'shell'
-  const authorityEpoch = useSyncExternalStore(subscribeKnownFilesAuthority, getKnownFilesEpoch, getKnownFilesEpoch)
+  const { preview: previewMedia, viewer, authorityEpoch } = useFileMediaPreview(preview ? sessionId : undefined)
   const acquired = useMemo(() => {
     void authorityEpoch
     return typeof known === 'function' ? acquireKnownFiles(sessionId, known, mode) : null
@@ -277,7 +388,12 @@ export function FileReferences({ sessionId, active, children }: { sessionId: str
     if (wasActive.current && !active) store?.recheck(!!preview)
     wasActive.current = active
   }, [active, store, preview])
-  return <KnownFilesContext.Provider value={store}>{children}</KnownFilesContext.Provider>
+  return (
+    <KnownFilesContext.Provider value={store}>
+      <FileMediaContext.Provider value={previewMedia}>{children}</FileMediaContext.Provider>
+      {viewer}
+    </KnownFilesContext.Provider>
+  )
 }
 
 /**

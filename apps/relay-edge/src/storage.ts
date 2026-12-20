@@ -1,4 +1,5 @@
 import { hex } from '@latch-code/link-wire'
+import type { RelayStateStore } from '@latch-code/relay-core'
 import type { EdgeSql } from './platform.ts'
 
 /** DENY tags per route and pass day, in the object's SQLite storage; the relay core bounds their number. */
@@ -29,5 +30,43 @@ export class EdgeDenials {
   /** Passes end 15 minutes into the next day; a denial is useless after that. */
   sweep(today: number): void {
     this.sql.exec('DELETE FROM deny WHERE day < ?', today - 1)
+  }
+}
+
+/**
+ * Durable replay nonces and daily pass holders stored in Durable Object SQLite so WebSocket hibernation preserves
+ * anti-replay and per-route daily holder caps across object sleep/wake cycles.
+ */
+export class EdgeStateStore implements RelayStateStore {
+  private readonly sql: EdgeSql
+  constructor(sql: EdgeSql) {
+    this.sql = sql
+    sql.exec('CREATE TABLE IF NOT EXISTS replay (nonce TEXT NOT NULL PRIMARY KEY, expires INTEGER NOT NULL)')
+    sql.exec('CREATE INDEX IF NOT EXISTS replay_expires ON replay (expires)')
+    sql.exec('CREATE TABLE IF NOT EXISTS holders (holder_key TEXT NOT NULL PRIMARY KEY, day INTEGER NOT NULL, route_day TEXT NOT NULL)')
+    sql.exec('CREATE INDEX IF NOT EXISTS holders_route_day ON holders (route_day)')
+  }
+  hasReplay(nonce: string, now: number): boolean {
+    return this.sql.exec('SELECT 1 FROM replay WHERE nonce = ? AND expires >= ? LIMIT 1', nonce, now).toArray().length > 0
+  }
+  addReplay(nonce: string, expires: number): void {
+    this.sql.exec('INSERT OR REPLACE INTO replay (nonce, expires) VALUES (?, ?)', nonce, expires)
+  }
+  hasHolder(holderKey: string): boolean {
+    return this.sql.exec('SELECT 1 FROM holders WHERE holder_key = ? LIMIT 1', holderKey).toArray().length > 0
+  }
+  addHolder(holderKey: string, day: number, routeDay: string): void {
+    this.sql.exec('INSERT OR IGNORE INTO holders (holder_key, day, route_day) VALUES (?, ?, ?)', holderKey, day, routeDay)
+  }
+  countRouteHolders(routeDay: string): number {
+    return Number(this.sql.exec('SELECT COUNT(*) AS count FROM holders WHERE route_day = ?', routeDay).toArray()[0]?.count ?? 0)
+  }
+  nextExpiry(_now: number): number | null {
+    const value = this.sql.exec('SELECT MIN(expires) AS next FROM replay').toArray()[0]?.next
+    return typeof value === 'number' && Number.isFinite(value) ? value : null
+  }
+  sweep(now: number, today: number): void {
+    this.sql.exec('DELETE FROM replay WHERE expires < ?', now)
+    this.sql.exec('DELETE FROM holders WHERE day < ?', today - 1)
   }
 }

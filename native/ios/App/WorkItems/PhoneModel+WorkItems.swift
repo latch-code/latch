@@ -602,21 +602,29 @@ extension PhoneModel {
     /** Session-card metadata writes (priority, tags, note, attend) directly from the Kanban board. */
     @discardableResult func setSessionBoardPriority(_ task: NativeJSON, _ priority: PhoneWorkPriority) async -> Bool {
         guard let id = task["id"].string else { return false }
-        return await sessionAction(setsValue: true) { try PhoneSessionWrite.priority(id, priority) }
+        return await sessionAction(id: id, kind: .updateMetadata) { try PhoneSessionWrite.priority(id, priority) }
     }
 
     @discardableResult func setSessionBoardTags(_ task: NativeJSON, _ tags: [String]?) async -> Bool {
         guard let id = task["id"].string else { return false }
-        return await sessionAction(setsValue: true) { try PhoneSessionWrite.tags(id, tags) }
+        return await sessionAction(id: id, kind: .updateMetadata) { try PhoneSessionWrite.tags(id, tags) }
     }
 
     @discardableResult func setSessionBoardNote(_ task: NativeJSON, _ note: String?) async -> Bool {
         guard let id = task["id"].string else { return false }
-        return await sessionAction(setsValue: true) { try PhoneSessionWrite.note(id, note) }
+        return await sessionAction(id: id, kind: .updateMetadata) { try PhoneSessionWrite.note(id, note) }
     }
 
     func attendSessionChecked(_ card: PhoneBoardSessionCard) async {
-        guard canRun, connected, let workspace, let settle = card.settle else { return }
+        guard let settle = card.settle else { return }
+        guard transportReady else {
+            notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
+                action: "标记已核对", restoring: restoringTransport, offline: offline, computer: currentComputerName
+            ))
+            feel(.error)
+            return
+        }
+        guard canRun, let workspace else { return }
         let host = generation
         do {
             try await ensureVerified()

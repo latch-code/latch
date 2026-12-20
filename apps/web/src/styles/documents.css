@@ -978,17 +978,23 @@
   -webkit-user-select: none;
   user-select: none;
 }
+:is(.picture-viewer-image, .picture-viewer-preview)[data-entering] {
+  animation: ui-sheet-in var(--m-sheet) var(--e-sheet);
+}
 .picture-viewer-preview {
-  position: absolute;
-  inset: 0;
+  display: block;
+  flex: none;
   margin: auto;
   max-width: 100%;
   max-height: 100%;
   border-radius: var(--r-12);
+  box-shadow: var(--sh-dialog);
   pointer-events: none;
 }
 .picture-viewer-image[data-pending-preview] {
+  position: absolute;
   opacity: 0;
+  pointer-events: none;
 }
 .picture-viewer-stage[data-zoom='fit'] .picture-viewer-image {
   cursor: zoom-in;
@@ -1012,7 +1018,6 @@
   box-shadow: var(--sh-dialog);
   -webkit-user-drag: none;
   -webkit-touch-callout: none;
-  animation: ui-sheet-in var(--m-sheet) var(--e-sheet);
 }
 .picture-viewer-stage:not([data-zoom='actual']) .picture-viewer-image:not([style]) {
   max-width: 100%;
@@ -1076,7 +1081,8 @@
   .picture-viewer-actions {
     right: max(var(--sp-12), env(safe-area-inset-right));
   }
-  .picture-viewer-image {
+  .picture-viewer-image,
+  .picture-viewer-preview {
     border-radius: 0;
   }
 }
@@ -1554,4 +1560,47 @@
 }
 .file-editor[data-phone] .file-editor-choices > .ui-button {
   flex: 1;
+}
+
+.inline-player {
+  position: relative;
+  background: transparent;
+  width: min(100%, 640px);
+}
+.inline-player > .inline-media {
+  margin: 0;
+}
+.inline-player[data-kind='audio'] {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  width: min(100%, 464px);
+}
+.inline-player > .inline-media-audio {
+  min-width: 0;
+  flex: 1;
+}
+.inline-player[data-kind='video'] > .inline-player-expand {
+  position: absolute;
+  top: var(--sp-8);
+  right: var(--sp-8);
+  border-radius: var(--r-full);
+  background: var(--tip-bg);
+  color: var(--tip-ink);
+}
+@media (hover: hover) {
+  .inline-player[data-kind='video']:not(:hover, :focus-within) > .inline-player-expand {
+    opacity: 0;
+  }
+}
+.media-preview-error {
+  margin: auto;
+  padding: var(--sp-12) var(--sp-16);
+  border-radius: var(--r-12);
+  background: var(--tip-bg);
+  color: var(--tip-ink);
+  text-align: center;
+}
+.picture-viewer-image[hidden] {
+  display: none;
 }

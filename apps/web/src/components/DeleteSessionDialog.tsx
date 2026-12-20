@@ -8,7 +8,7 @@ import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { DELETION_COPY, originalDeletion, sessionDeletionMessage } from '../deletionCopy.ts'
 import { formatSize } from '../format.ts'
 import { SHELL_COPY } from '../shell/copy.ts'
-import { VisibleText } from './VisibleText.tsx'
+import { VisiblePath } from './VisibleText.tsx'
 
 const COPY = defineCopy(
   {
@@ -122,7 +122,7 @@ function TemporaryOutputPaths({
           <li key={`${file.root}\n${file.path}`}>
             <span className="outputs-confirm-more">{file.root} / </span>
             <span>
-              <VisibleText text={file.path} />
+              <VisiblePath path={file.path} />
             </span>
           </li>
         ))}

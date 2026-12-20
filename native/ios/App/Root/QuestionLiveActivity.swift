@@ -12,6 +12,7 @@ import SwiftUI
     private var cachedSealedTitle: (plain: String, sealed: String)?
     /** Last running sessions seen on this computer so we can show a 45s terminal summary when a run finishes or fails. */
     private var lastRunningDetails: [PhoneRunningSession] = []
+    private var lastRunningComputer: String?
 
     func reconcile(
         _ attention: PhoneQuestionAttention?,
@@ -19,7 +20,8 @@ import SwiftUI
         detailPlan: PhonePlanProgress?,
         enabled: Bool,
         allowUpdate: Bool,
-        allowEnd: Bool
+        allowEnd: Bool,
+        onSettled: ((String, String) -> Void)? = nil
     ) {
         let permitted = enabled && ActivityAuthorizationInfo().areActivitiesEnabled
         if !enabled {
@@ -40,19 +42,24 @@ import SwiftUI
         }()
         if let attention, !attention.runningDetails.isEmpty {
             lastRunningDetails = attention.runningDetails
+            lastRunningComputer = attention.computer
         }
         guard let attention, let phase else {
             guard allowEnd || !permitted else { return }
             let terminal = permitted && !hasRemotePushActivity && !activities.isEmpty
                 ? PhoneQuestionAttention.terminalOutcome(for: lastRunningDetails, in: snapshot)
                 : nil
+            let settledComputer = lastRunningComputer
             lastRunningDetails = []
+            lastRunningComputer = nil
             requestedKey = nil
             if let terminal, let primary = activities.first {
                 for extra in activities.dropFirst() { end(extra) }
+                if let settledComputer { onSettled?(settledComputer, terminal.session) }
                 var finalState = LatchQuestionAttributes.ContentState(companionPhase: terminal.kind.rawValue)
                 finalState.runningAgent = terminal.presetAgent
                 finalState.terminalReason = terminal.reason
+                finalState.terminalDurationSeconds = terminal.durationSeconds
                 if !terminal.isPrivate, let title = terminal.publicTitle {
                     finalState.companionSession = sealedTitle(for: title)
                 }
@@ -223,7 +230,8 @@ struct QuestionLiveActivityObserver: ViewModifier {
             detailPlan: singleRunningPlan,
             enabled: enabled,
             allowUpdate: allowUpdate ?? (phase == .active),
-            allowEnd: allowEnd ?? (phase == .active)
+            allowEnd: allowEnd ?? (phase == .active),
+            onSettled: { computer, session in model.noteSettledSession(computer: computer, session: session) }
         )
     }
 }

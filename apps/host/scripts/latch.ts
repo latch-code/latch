@@ -1,7 +1,7 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { constants, realpathSync } from 'node:fs'
-import { lstat, open, readFile, realpath, unlink, type FileHandle } from 'node:fs/promises'
+import { constants, existsSync, realpathSync } from 'node:fs'
+import { lstat, mkdir, open, readFile, realpath, unlink, type FileHandle } from 'node:fs/promises'
 import { connect } from 'node:net'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -18,6 +18,12 @@ import {
   type Device,
   type DeviceScope,
   type InvitationView,
+  type RemoteBrowseResult,
+  type RemoteHarnessEntry,
+  type RemoteHostStartOutcome,
+  type RemoteProviderSummary,
+  type RemoteRestartOutcome,
+  type WorkspaceInfo,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { canonicalJson, sha256Hex, redactSecrets } from '@latch-code/core/node-kit'
@@ -138,6 +144,10 @@ const BROWSER_SCOPES: readonly DeviceScope[] = ['view', 'run', 'approve:standard
 const COMMANDS = `  version                                  查看 Latch 版本
   status [--json]                          查看本机 Host 状态
   stop [--force]                           停止已核对身份的 Host；忙时需要 --force
+  host start [--daemon] [--json]           后台启动本机 Host 并等待就绪
+  host restart [--force] [--json]          平滑重启运行中的 Host；有活跃会话时需要 --force
+  fs browse [--path <目录>] [--show-hidden] [--json]
+                                           列出本机目录（Host 运行中）
   device list [--json]                     列出已连接的设备（Host 运行中）
   device revoke <设备 ID>                   撤销设备（Host 运行中）
   device invite [--loopback] [--ssh [--public-key <SPKI>]] [--scopes view,run,...] [--code-file <路径>]
@@ -148,17 +158,25 @@ const COMMANDS = `  version                                  查看 Latch 版本
   confirm [--wait] [--deny]                在交互终端核对并批准或拒绝当前等待的本机确认（Linux Host 运行中）
   device enroll --offline [--code-file <路径>]
                                            生成桌面端用的一次性离线连接码（Host 已停止）
+  harness list [--recheck] [--json]        列出官方预设与已保存的 Harness 状态（Host 运行中）
+  harness enable <预设 ID> [--json]         启用 PATH 上已安装的官方预设 Harness（Host 运行中）
+  harness disable <Harness ID> [--json]    停用已保存的 Harness（Host 运行中）
+  provider list [--json]                   列出模型服务摘要，不含密钥（Host 运行中）
+  provider add --stdin-json [--json]       从标准输入读取配置并添加模型服务（Host 运行中）
   provider set-key <服务 ID> [--expect-url <服务地址>]
-                                           从标准输入读取并保存模型服务密钥；地址未确认时先列出它，一并确认（Host 已停止）
+                                           从标准输入读取并保存模型服务密钥（Host 运行中或已停止）
+  provider remove <服务 ID> [--json]        移除模型服务（Host 运行中）
   provider confirm <服务 ID> [--expect-url <服务地址>]
                                            列出并确认模型服务的地址，本机或局域网地址同时允许 Host 访问（Host 已停止）。
                                            在终端上输入 y 确认；非交互环境用 --expect-url 写出要确认的地址
-  project list [--json]                    列出项目与其中的文件夹（Host 已停止）
-  project add <路径…> [--name <名称>] [--yes]
-                                           用这些文件夹新建项目，第一个是主文件夹（Host 已停止）
-  project add-folder <项目 ID> <路径…> [--yes]
-                                           把文件夹加入项目（Host 已停止）
-  project remove <项目 ID> [--yes]          移除项目，文件夹中的文件不删除（Host 已停止）
+  project list [--json]                    列出项目与其中的文件夹（Host 运行中或已停止）
+  project add <路径…> [--name <名称>] [--yes] [--json]
+                                           用这些文件夹新建项目，第一个是主文件夹（Host 运行中或已停止）
+  project add-folder <项目 ID> <路径…> [--yes] [--json]
+                                           把文件夹加入项目（Host 运行中或已停止）
+  project clone [--url <地址> --parent <目录> | --stdin-json] [--json]
+                                           克隆仓库并登记为项目（Host 运行中）
+  project remove <项目 ID> [--yes] [--json] 移除项目，文件夹中的文件不删除（Host 运行中或已停止）
   project remove-folder <项目 ID> <文件夹 ID> [--yes]
                                            从项目中移除一个文件夹（Host 已停止）
   项目命令沿用上次 Host 的默认文件夹；首次启动前需加 --workspace <默认文件夹>。
@@ -187,6 +205,10 @@ function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, s
     '--expect-url',
     '--out',
     '--file',
+    '--path',
+    '--limit',
+    '--url',
+    '--parent',
     '--expect-key',
     '--region',
     '--location',
@@ -802,7 +824,19 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       const needsRestart = Boolean(info && PACKAGED && !(await hostMatchesInstalledBuild(info)))
       out(
         flags.has('--json')
-          ? JSON.stringify({ status, dataDir, ...(info ? { version: info.version, pid: info.pid, needsRestart } : {}) })
+          ? JSON.stringify({
+              status,
+              dataDir,
+              ...(info
+                ? {
+                    version: info.version,
+                    pid: info.pid,
+                    needsRestart,
+                    ...(info.runtime ? { runtime: info.runtime } : {}),
+                    ...(info.terminals !== undefined ? { terminals: info.terminals } : {}),
+                  }
+                : {}),
+            })
           : status === 'running'
             ? `Host 正在运行${needsRestart ? '；请重启 Latch 以使用新版本' : ''}（${dataDir}）。`
             : status === 'unverified'
@@ -810,6 +844,174 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
               : `没有正在运行的 Host（${dataDir}）。`,
       )
       return status === 'unverified' ? 1 : 0
+    }
+
+    if (key === 'host start') {
+      const existing = await compatibleHost(dataDir)
+      if (existing) {
+        const result: RemoteHostStartOutcome = { status: 'already-running', pid: existing.info.pid }
+        out(flags.has('--json') ? JSON.stringify(result) : `Host 已在运行（PID ${existing.info.pid}）。`)
+        return 0
+      }
+      const workspaceFlag = flags.get('--workspace')
+      const started = await startHostDaemon({
+        dataDir,
+        ...(typeof workspaceFlag === 'string' ? { workspace: resolve(io.cwd, workspaceFlag) } : {}),
+        env: io.env,
+        cwd: io.cwd,
+      })
+      const result: RemoteHostStartOutcome = { status: 'started', pid: started.info.pid }
+      out(flags.has('--json') ? JSON.stringify(result) : `Host 已在后台启动（PID ${started.info.pid}）。`)
+      return 0
+    }
+
+    if (key === 'host restart') {
+      const force = flags.has('--force')
+      const existing = await compatibleHost(dataDir)
+      if (existing) {
+        const running = existing.info.activity?.running ?? existing.info.activeSessions
+        const waiting = existing.info.activity?.waiting ?? 0
+        const terminals = existing.info.terminals ?? 0
+        if (running + waiting + terminals > 0 && !force) {
+          const busy: RemoteRestartOutcome = {
+            status: 'busy',
+            running,
+            waiting,
+            terminals,
+            message: `当前有 ${running + waiting} 个活跃或待审批会话${terminals > 0 ? `、${terminals} 个活动终端` : ''}，未重启 Host。`,
+          }
+          if (flags.has('--json')) {
+            out(JSON.stringify(busy))
+            return 0
+          }
+          io.stderr.write(`${busy.message}\n`)
+          return 1
+        }
+        const stopCode = await runStop(['--data-dir', dataDir, '--reason', 'restart', ...(force ? ['--force'] : [])], {
+          cwd: io.cwd,
+          env: io.env,
+          program,
+          out: () => {},
+          error: text => io.stderr.write(`${text}\n`),
+        })
+        if (stopCode !== 0) {
+          const failed: RemoteRestartOutcome = { status: 'failed', code: 'stop-failed', message: '没能停止当前运行中的 Host' }
+          if (flags.has('--json')) out(JSON.stringify(failed))
+          return 1
+        }
+      }
+      const workspaceFlag = flags.get('--workspace')
+      const restarted = await startHostDaemon({
+        dataDir,
+        ...(typeof workspaceFlag === 'string' ? { workspace: resolve(io.cwd, workspaceFlag) } : {}),
+        env: io.env,
+        cwd: io.cwd,
+      })
+      const result: RemoteRestartOutcome = { status: 'restarted', pid: restarted.info.pid }
+      out(flags.has('--json') ? JSON.stringify(result) : `Host 已重启（PID ${restarted.info.pid}）。`)
+      return 0
+    }
+
+    if (key === 'fs browse') {
+      const { state } = await runningHost(dataDir)
+      let body: Record<string, unknown>
+      if (flags.has('--stdin-json')) {
+        body = await readStdinJsonObject(io)
+      } else {
+        const pathFlag = flags.get('--path')
+        const limitFlag = flags.get('--limit')
+        const limit = typeof limitFlag === 'string' ? Number(limitFlag) : undefined
+        if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 1000)) {
+          throw new CliError('--limit 必须为 1–1000 的整数')
+        }
+        body = {
+          ...(typeof pathFlag === 'string' ? { path: pathFlag } : {}),
+          ...(flags.has('--show-hidden') ? { showHidden: true } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        }
+      }
+      const result = (await api(state, 'POST', 'cli/fs/browse', body)) as RemoteBrowseResult
+      if (flags.has('--json') || flags.has('--stdin-json')) {
+        out(JSON.stringify(result))
+        return 0
+      }
+      out(result.path)
+      for (const entry of result.entries) {
+        out(`  ${entry.name}/${entry.isGitRepo ? ' [git]' : ''}${entry.projectId ? ` (${entry.projectId})` : ''}`)
+      }
+      return 0
+    }
+
+    if (key === 'harness list') {
+      const { state } = await runningHost(dataDir)
+      const query = flags.has('--recheck') ? '?recheck=1' : ''
+      const { harnesses } = (await api(state, 'GET', `cli/harnesses${query}`)) as { harnesses: RemoteHarnessEntry[] }
+      if (flags.has('--json')) {
+        out(JSON.stringify(harnesses))
+        return 0
+      }
+      out(table([['ID', '名称', '状态', '路径'], ...harnesses.map(item => [item.id, item.name, item.status, item.path ?? '—'])]))
+      return 0
+    }
+
+    if (key === 'harness enable') {
+      const { state } = await runningHost(dataDir)
+      const body = flags.has('--stdin-json') ? await readStdinJsonObject(io) : { presetId: rest[0] }
+      if (typeof body.presetId !== 'string' || !body.presetId) throw new CliError('请提供官方预设 Harness ID')
+      const result = (await api(state, 'POST', 'cli/harnesses/enable', { presetId: body.presetId })) as { harness: RemoteHarnessEntry }
+      out(
+        flags.has('--json') || flags.has('--stdin-json')
+          ? JSON.stringify(result)
+          : `已启用 Harness「${result.harness.name}」（${result.harness.id}）。`,
+      )
+      return 0
+    }
+
+    if (key === 'harness disable') {
+      const { state } = await runningHost(dataDir)
+      const id = flags.has('--stdin-json') ? String((await readStdinJsonObject(io)).id ?? '') : rest[0]
+      if (!id) throw new CliError('请提供 Harness ID')
+      const result = await api(state, 'POST', `cli/harnesses/${encodeURIComponent(id)}/disable`, {})
+      out(flags.has('--json') || flags.has('--stdin-json') ? JSON.stringify(result) : `已停用 Harness ${id}。`)
+      return 0
+    }
+
+    if (key === 'provider list') {
+      const { state } = await runningHost(dataDir)
+      const { providers } = (await api(state, 'GET', 'cli/providers')) as { providers: RemoteProviderSummary[] }
+      if (flags.has('--json')) {
+        out(JSON.stringify(providers))
+        return 0
+      }
+      if (providers.length === 0) {
+        out('还没有模型服务。')
+        return 0
+      }
+      out(
+        table([
+          ['ID', '名称', '协议', '地址', '密钥'],
+          ...providers.map(item => [item.id, item.name, item.kind, item.baseURL, item.hasKey ? '已配置' : '未配置']),
+        ]),
+      )
+      return 0
+    }
+
+    if (key === 'provider add') {
+      const { state } = await runningHost(dataDir)
+      if (!flags.has('--stdin-json')) throw new CliError('provider add 必须通过 --stdin-json 从标准输入提供配置，避免密钥进入命令行参数')
+      const body = await readStdinJsonObject(io)
+      const result = (await api(state, 'POST', 'cli/providers', body)) as { provider: RemoteProviderSummary }
+      out(JSON.stringify(result))
+      return 0
+    }
+
+    if (key === 'provider remove') {
+      const { state } = await runningHost(dataDir)
+      const id = flags.has('--stdin-json') ? String((await readStdinJsonObject(io)).id ?? '') : rest[0]
+      if (!id) throw new CliError('请提供模型服务 ID')
+      const result = await api(state, 'DELETE', `cli/providers/${encodeURIComponent(id)}`)
+      out(flags.has('--json') || flags.has('--stdin-json') ? JSON.stringify(result) : `已移除模型服务 ${id}。`)
+      return 0
     }
 
     if (key === 'device list') {
@@ -931,6 +1133,36 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       return 0
     }
     if (key === 'provider set-key') {
+      const liveHost = await compatibleHost(dataDir)
+      if (liveHost) {
+        let providerId = rest[0]
+        let payload: { apiKey: string; confirmOrigin?: boolean; expectedOrigin?: string }
+        if (flags.has('--stdin-json')) {
+          const input = await readStdinJsonObject(io)
+          providerId = providerId ?? (typeof input.id === 'string' ? input.id : undefined)
+          if (typeof input.apiKey !== 'string' || !input.apiKey) throw new CliError('没有读取到密钥')
+          payload = {
+            apiKey: input.apiKey,
+            ...(input.confirmOrigin === true ? { confirmOrigin: true } : {}),
+            ...(typeof input.expectedOrigin === 'string' ? { expectedOrigin: input.expectedOrigin } : {}),
+          }
+        } else {
+          if (!providerId) throw new CliError('请提供模型服务 ID')
+          const rawKey = (await io.readSecret(`${providerId} 的 API Key：`)).replace(/\r?\n$/u, '')
+          if (!rawKey) throw new CliError('没有读取到密钥')
+          const expectUrl = flags.get('--expect-url')
+          payload = {
+            apiKey: rawKey,
+            ...(typeof expectUrl === 'string' ? { confirmOrigin: true, expectedOrigin: originOf(expectUrl) } : {}),
+          }
+        }
+        if (!providerId) throw new CliError('请提供模型服务 ID')
+        const result = (await api(liveHost.state, 'POST', `cli/providers/${encodeURIComponent(providerId)}/key`, payload)) as {
+          provider: RemoteProviderSummary
+        }
+        out(flags.has('--json') || flags.has('--stdin-json') ? JSON.stringify(result) : `已为 ${result.provider.id} 保存密钥。`)
+        return 0
+      }
       const providerId = rest[0]
       if (!providerId) throw new CliError('请提供模型服务 ID')
       // Held across the prompt too, so no Host can start and load providers.json while the key is being typed.
@@ -1043,6 +1275,27 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       return 0
     }
     if (key === 'project list') {
+      const host = await compatibleHost(dataDir)
+      if (host) {
+        const { workspaces } = (await api(host.state, 'GET', 'cli/projects')) as { workspaces: WorkspaceInfo[] }
+        const saved = workspaces.filter(item => item.id !== 'default')
+        if (flags.has('--json')) out(JSON.stringify(saved, null, 2))
+        else if (saved.length === 0) out(`还没有项目。用 ${program} project add <路径…> 新建。`)
+        else
+          out(
+            table([
+              ['ID', '名称', '文件夹'],
+              ...saved.flatMap(record =>
+                (record.folders ?? [{ id: 'primary', path: record.path }]).map((folder, index) => [
+                  index === 0 ? record.id : '',
+                  index === 0 ? record.name : '',
+                  `${folder.path}${index === 0 ? '（主文件夹）' : ''}`,
+                ]),
+              ),
+            ]),
+          )
+        return 0
+      }
       const lock = await lockStopped(dataDir, PROJECT_RUNNING)
       try {
         const { workspaces } = (await HostConfig.open(dataDir)).settings()
@@ -1065,6 +1318,50 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
         await lock.release()
       }
       return 0
+    }
+    if (key === 'project clone') {
+      const { state } = await runningHost(dataDir)
+      let url: string | undefined
+      let parent: string | undefined
+      if (flags.has('--stdin-json')) {
+        const body = await readStdinJsonObject(io)
+        url = typeof body.url === 'string' ? body.url : undefined
+        parent = typeof body.parent === 'string' ? body.parent : undefined
+      } else {
+        const urlFlag = flags.get('--url')
+        const parentFlag = flags.get('--parent')
+        url = typeof urlFlag === 'string' ? urlFlag : rest[0]
+        parent = typeof parentFlag === 'string' ? parentFlag : rest[1]
+      }
+      if (!url || !parent) throw new CliError('请提供仓库地址与目标父目录')
+      const started = (await api(state, 'POST', 'cli/projects/clone', { url, parent })) as {
+        clone: { id: string; status: string; workspaceId?: string; error?: string; name?: string }
+      }
+      let current = started.clone
+      const deadline = Date.now() + 120_000
+      while (
+        current
+        && current.status !== 'done'
+        && current.status !== 'failed'
+        && current.status !== 'cancelled'
+        && Date.now() < deadline
+      ) {
+        await new Promise(done => setTimeout(done, 250))
+        const polled = (await api(state, 'GET', `cli/projects/clone/${current.id}`)) as {
+          clone?: { id: string; status: string; workspaceId?: string; error?: string; name?: string }
+        }
+        if (!polled.clone) break
+        current = polled.clone
+      }
+      if (flags.has('--json') || flags.has('--stdin-json')) {
+        out(JSON.stringify({ clone: current }))
+        return current.status === 'done' ? 0 : 1
+      }
+      if (current.status === 'done') {
+        out(`已克隆并添加项目「${current.name ?? current.workspaceId ?? ''}」。`)
+        return 0
+      }
+      throw new CliError(current.error || '克隆仓库未完成')
     }
     if (key === 'project add' || key === 'project add-folder')
       return (await addProjectFolders(key === 'project add-folder', rest, flags, dataDir, io, out)) ? 0 : 1
@@ -1377,17 +1674,53 @@ async function addProjectFolders(
   io: CliIO,
   out: (text: string) => void,
 ): Promise<boolean> {
-  const projectId = adding ? rest[0] : undefined
-  const inputs = adding ? rest.slice(1) : rest
+  const fromStdin = flags.has('--stdin-json')
+  let projectId: string | undefined
+  let inputs: string[]
+  let name: string | undefined
+  if (fromStdin) {
+    const body = await readStdinJsonObject(io)
+    projectId = adding ? (typeof body.projectId === 'string' ? body.projectId : rest[0]) : undefined
+    inputs = Array.isArray(body.paths) ? body.paths.filter((item): item is string => typeof item === 'string') : []
+    name = typeof body.name === 'string' ? body.name.trim() : undefined
+  } else {
+    projectId = adding ? rest[0] : undefined
+    inputs = adding ? rest.slice(1) : rest
+    const nameFlag = flags.get('--name')
+    if (adding && nameFlag !== undefined) throw new CliError('add-folder 不接受 --name；重命名请在设置中进行')
+    name = typeof nameFlag === 'string' ? nameFlag.trim() : undefined
+  }
   if (adding && !projectId) throw new CliError('请提供项目 ID')
   if (projectId === 'default') throw new CliError('默认文件夹只能包含一个文件夹。要组合多个文件夹，请新建项目。')
   if (inputs.length === 0) throw new CliError('请提供至少一个文件夹路径')
   if (inputs.length > PROJECT_FOLDER_LIMIT) throw new CliError(`一次最多添加 ${PROJECT_FOLDER_LIMIT} 个文件夹`)
-  const nameFlag = flags.get('--name')
-  if (adding && nameFlag !== undefined) throw new CliError('add-folder 不接受 --name；重命名请在设置中进行')
-  const name = typeof nameFlag === 'string' ? nameFlag.trim() : undefined
   if (name !== undefined && (name.length === 0 || name.length > 80 || !isPrintableText(name)))
     throw new CliError('名称需为 1–80 个字，且不能包含不可显示的字符')
+
+  const live = await compatibleHost(dataDir)
+  if (live) {
+    const ask = !fromStdin && io.stdout.isTTY ? io.confirm : undefined
+    if (!fromStdin && !ask && !flags.has('--yes')) throw new CliError('添加文件夹需要确认：在终端中运行，或加上 --yes')
+    const resolvedPaths = inputs.map(item => resolve(io.cwd, item))
+    if (!fromStdin && !flags.has('--yes') && !(await ask!(`确认添加 ${resolvedPaths.join('、')}？[y/N] `))) {
+      out('已取消，没有改动。')
+      return false
+    }
+    const endpoint = adding ? `cli/projects/${encodeURIComponent(projectId!)}/folders` : 'cli/projects'
+    const payload = adding ? { paths: resolvedPaths } : { paths: resolvedPaths, ...(name !== undefined ? { name } : {}) }
+    const result = (await api(live.state, 'POST', endpoint, payload)) as {
+      workspace: WorkspaceInfo
+      refused: Array<{ path: string; code: string; message: string }>
+    }
+    if (flags.has('--json') || fromStdin) {
+      out(JSON.stringify(result))
+      return true
+    }
+    for (const refusal of result.refused) io.stderr.write(`没有加入 ${refusal.path}：${refusal.message}\n`)
+    out(adding ? `已把文件夹加入「${result.workspace.name}」。` : `已新建项目「${result.workspace.name}」（${result.workspace.id}）。`)
+    return true
+  }
+
   const ask = io.stdout.isTTY ? io.confirm : undefined
   if (!ask && !flags.has('--yes')) throw new CliError('添加文件夹需要确认：在终端中运行，或加上 --yes')
 
@@ -1530,10 +1863,35 @@ async function removeProjectFolder(
   io: CliIO,
   out: (text: string) => void,
 ): Promise<boolean> {
-  const [projectId, folderId] = rest
+  const fromStdin = flags.has('--stdin-json')
+  let projectId: string | undefined
+  let folderId: string | undefined
+  if (fromStdin) {
+    const body = await readStdinJsonObject(io)
+    projectId = typeof body.projectId === 'string' ? body.projectId : rest[0]
+    folderId = typeof body.folderId === 'string' ? body.folderId : rest[1]
+  } else {
+    ;[projectId, folderId] = rest
+  }
   if (!projectId) throw new CliError('请提供项目 ID')
   if (folder && !folderId) throw new CliError(`请提供文件夹 ID（${io.program ?? CLI_PROGRAM} project list --json 中的 folders[].id）`)
   if (projectId === 'default') throw new CliError('默认文件夹由 Host 的启动参数决定，不能移除')
+
+  if (!folder) {
+    const live = await compatibleHost(dataDir)
+    if (live) {
+      const ask = !fromStdin && io.stdout.isTTY ? io.confirm : undefined
+      if (!fromStdin && !ask && !flags.has('--yes')) throw new CliError('移除需要确认：在终端中运行，或加上 --yes')
+      if (!fromStdin && !flags.has('--yes') && !(await ask!(`确认移除项目 ${projectId}？[y/N] `))) {
+        out('已取消，没有改动。')
+        return false
+      }
+      const result = await api(live.state, 'DELETE', `cli/projects/${encodeURIComponent(projectId)}`)
+      out(flags.has('--json') || fromStdin ? JSON.stringify(result) : '已移除项目。')
+      return true
+    }
+  }
+
   const ask = io.stdout.isTTY ? io.confirm : undefined
   if (!ask && !flags.has('--yes')) throw new CliError('移除需要确认：在终端中运行，或加上 --yes')
   const lock = await lockStopped(dataDir, PROJECT_REMOVE_RUNNING)
@@ -1615,6 +1973,69 @@ async function removeProjectFolder(
   } finally {
     await lock.release()
   }
+}
+
+/** Reads a single UTF-8 JSON object from piped stdin (bounded to 128 KiB). */
+async function readStdinJsonObject(io: CliIO): Promise<Record<string, unknown>> {
+  const raw = (await io.readSecret('')).trim()
+  if (!raw) return {}
+  if (Buffer.byteLength(raw, 'utf8') > 128 * 1024) throw new CliError('标准输入内容过长')
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new CliError('标准输入不是有效的 JSON')
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new CliError('标准输入必须为 JSON 对象')
+  }
+  return parsed as Record<string, unknown>
+}
+
+/**
+ * Spawns the Latch Host in the background with `--disable-sigusr1` first and waits until `host.json` + `host.sock`
+ * answer `host-info`. Reuses the previously recorded workspace directory when none is passed explicitly.
+ */
+async function startHostDaemon(options: {
+  dataDir: string
+  workspace?: string
+  env: NodeJS.ProcessEnv
+  cwd: string
+}): Promise<{ state: HostState; info: HostInfo }> {
+  const codeRoot = latchCodeRoot()
+  const distEntry = join(codeRoot, 'dist/start.js')
+  const scriptEntry = join(codeRoot, 'apps/host/scripts/start.ts')
+  const entry = existsSync(distEntry) ? distEntry : existsSync(scriptEntry) ? scriptEntry : undefined
+  if (!entry) throw new CliError('找不到 Latch Host 启动入口文件')
+
+  const recorded = await readProjectContext(options.dataDir)
+  const args = ['--disable-sigusr1', entry, '--data-dir', options.dataDir]
+  const workspace = options.workspace ?? recorded?.workspaceRoot
+  if (workspace) args.push('--workspace', workspace)
+  if (process.platform === 'linux') args.push('--headless')
+
+  await mkdir(options.dataDir, { recursive: true, mode: 0o700 })
+  const logHandle = await open(join(options.dataDir, 'host.log'), constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND, 0o600)
+  try {
+    const child = spawn(process.execPath, args, {
+      cwd: options.cwd,
+      env: options.env,
+      detached: true,
+      stdio: ['ignore', logHandle.fd, logHandle.fd],
+    })
+    child.unref()
+  } finally {
+    await logHandle.close()
+  }
+
+  const deadline = Date.now() + 15_000
+  while (Date.now() < deadline) {
+    const state = await readHostState(options.dataDir)
+    const info = state && (await verifyHostState(state))
+    if (state && info) return { state, info }
+    await new Promise(done => setTimeout(done, 150))
+  }
+  throw new CliError('Latch Host 未在 15 秒内启动就绪，请检查 host.log')
 }
 
 /** One line from a terminal without echo, or all of piped stdin. */

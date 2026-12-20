@@ -32,7 +32,7 @@ import {
   type CodexModels,
 } from '../codex-models.ts'
 import { clip, TOOL_TEXT_LIMIT, truncateUnits } from '../mapping.ts'
-import { GENERATED_IMAGES_PER_TURN, generatedImage, generatedImageNote, savedImagePath } from './codex-images.ts'
+import { generatedImage, generatedImageNote, savedImagePath } from './codex-images.ts'
 import { codexHooks, hooksReport, type CodexHooks } from './codex-hooks.ts'
 import { CODEX_GATEWAY_PROVIDER, CODEX_MODES, type CodexMode } from '../profiles/codex.ts'
 import { codexGatewayEnvironment } from '../profiles/codex-environment.ts'
@@ -103,6 +103,10 @@ const RESERVED = new Set([
 export const CODEX_MODE_ID = 'mode'
 const MAX_MODEL_PAGES = 5
 const MAX_THREADS = 50
+/** Only the parentage reads in flight compete with the active session's requests. */
+const CHILD_READ_CONCURRENCY = 8
+/** Progress buffered before the thread proves its parent. Terminal reports get separate room. */
+const UNVERIFIED_PROGRESS = 12
 export const COMPACT = { name: 'compact', description: '把之前的对话总结成摘要，腾出上下文' }
 /** Items that are what a model call wrote, rather than a tool it called. */
 const TEXT_ITEMS = new Set(['agentMessage', 'reasoning', 'userMessage', 'contextCompaction'])
@@ -500,14 +504,13 @@ interface Turn {
   threads: Set<string>
   /** The parent's final event, held until owned member turns and their commands have settled. */
   rootResult?: { status: unknown; error: unknown }
-  checkingMembers?: number
+  checkingMembers: number
   delegated?: true
   endingCommands?: true
   memberStops?: Map<string, string>
   /** Those member turns said interrupted. Their public state waits for commands to end. */
   memberInterruptions?: Map<string, string>
-  /** Pictures of Codex's image tool passed on in this turn, and those still being read through `fs/readFile`. */
-  images?: number
+  /** Pictures still being read through `fs/readFile`. */
   imageReads?: number
   /** Codex marked the thread `systemError` in this turn. */
   systemErrorSeen?: true
@@ -621,8 +624,10 @@ export class CodexWire implements AgentWire {
   private teamEnabled?: boolean
   private teamResumed = false
   private teamTurnGeneration = 0
-  private readonly teamItems: Array<{ turnId: string; item: CodexTeamItem }> = []
+  private readonly teamItems = new Map<string, { turnId: string; item: CodexTeamItem }>()
   private readonly checkingChildren = new Map<string, Promise<boolean>>()
+  private readonly waitingChildren = new Set<() => void>()
+  private childReads = 0
   private readonly childEvents = new Map<string, ChildEvent[]>()
   private cwd = ''
   private folders: string[] = []
@@ -1180,21 +1185,42 @@ export class CodexWire implements AgentWire {
   private codexChild(id: string): Promise<boolean> {
     const team = this.team
     if (!team || id.length > 512 || this.stopping) return Promise.resolve(false)
-    if (team.owns(id)) return Promise.resolve(true)
     const current = this.checkingChildren.get(id)
     if (current) return current
-    if (this.checkingChildren.size >= 8) return Promise.resolve(false)
-    const check = this.send('thread/read', { threadId: id, includeTurns: false }, 2000)
-      .then(raw => {
-        const parsed = codexTeamThread.safeParse(isRecord(raw) ? raw.thread : undefined)
-        return parsed.success && parsed.data.id === id && this.team === team && !this.stopping && team.acceptThread(parsed.data)
-      })
-      .catch(() => false)
-      .finally(() => {
-        this.checkingChildren.delete(id)
-      })
+    if (team.owns(id)) return Promise.resolve(true)
+    const check = this.checkChild(team, this.turn, id).finally(() => {
+      this.checkingChildren.delete(id)
+    })
     this.checkingChildren.set(id, check)
     return check
+  }
+
+  private async checkChild(team: CodexTeam, turn: Turn | undefined, id: string): Promise<boolean> {
+    // One slot per distinct thread. A queued read gets its own timeout only once sent.
+    if (this.childReads < CHILD_READ_CONCURRENCY) this.childReads++
+    else await new Promise<void>(resolve => this.waitingChildren.add(resolve))
+    try {
+      if (this.team !== team || this.turn !== turn || this.stopping) return false
+      if (team.owns(id)) return true
+      const raw = await this.send('thread/read', { threadId: id, includeTurns: false }, 2000)
+      const parsed = codexTeamThread.safeParse(isRecord(raw) ? raw.thread : undefined)
+      return (
+        parsed.success
+        && parsed.data.id === id
+        && this.team === team
+        && this.turn === turn
+        && !this.stopping
+        && team.acceptThread(parsed.data)
+      )
+    } catch {
+      return false
+    } finally {
+      const next = this.waitingChildren.values().next().value
+      if (next) {
+        this.waitingChildren.delete(next)
+        next()
+      } else this.childReads--
+    }
   }
 
   private observeTeamItem(params: Record<string, unknown>): void {
@@ -1203,13 +1229,17 @@ export class CodexWire implements AgentWire {
     const item = codexTeamItem.safeParse(params.item)
     if (!item.success) return
     if (turn.id === params.turnId) this.applyTeamItem(this.team, params.turnId, item.data)
-    else if (!turn.id && this.teamItems.length < 32) this.teamItems.push({ turnId: params.turnId, item: item.data })
+    else if (!turn.id && params.turnId !== this.previousNativeTurnId && this.team.spawnTargets(item.data).length) {
+      const key = JSON.stringify([params.turnId, item.data.id])
+      if (!this.teamItems.has(key)) this.teamItems.set(key, { turnId: params.turnId, item: item.data })
+    }
   }
 
   private flushTeamItems(turnId: string): void {
     const team = this.team
     if (!team) return
-    for (const { turnId: observed, item } of this.teamItems.splice(0)) if (observed === turnId) this.applyTeamItem(team, turnId, item)
+    for (const { turnId: observed, item } of this.teamItems.values()) if (observed === turnId) this.applyTeamItem(team, turnId, item)
+    this.teamItems.clear()
   }
 
   private applyTeamItem(team: CodexTeam, turnId: string, item: CodexTeamItem): void {
@@ -1224,15 +1254,19 @@ export class CodexWire implements AgentWire {
       return
     }
     const generation = this.teamTurnGeneration
-    turn.checkingMembers = (turn.checkingMembers ?? 0) + 1
+    turn.checkingMembers++
     void Promise.all(missing.map(id => this.codexChild(id))).then(() => {
       if (this.team !== team || this.teamTurnGeneration !== generation || this.turn !== turn || this.stopping) return
       team.observeItem(team.rootId, turnId, item)
       if (team.hasActiveMember()) turn.delegated = true
-      turn.checkingMembers = (turn.checkingMembers ?? 1) - 1
-      if (turn.cancelled) this.interrupt(turn)
-      else this.finishWhenSettled(turn)
+      this.memberChecked(turn)
     })
+  }
+
+  private memberChecked(turn: Turn): void {
+    turn.checkingMembers--
+    if (turn.cancelled) this.interrupt(turn)
+    else this.finishWhenSettled(turn)
   }
 
   /** Only the official directory supplies skill paths. Invalidation clears them before any asynchronous re-read. */
@@ -1830,12 +1864,13 @@ export class CodexWire implements AgentWire {
         reject,
         messageId: context?.messageId,
         cancelled: false,
+        checkingMembers: 0,
         commands: new Set(),
         threads: new Set(),
         ...(compact ? { compact: true } : {}),
       }
     })
-    this.teamItems.length = 0
+    this.teamItems.clear()
     this.teamTurnGeneration++
     this.turn = turn
     done.catch(() => {})
@@ -1964,9 +1999,10 @@ export class CodexWire implements AgentWire {
     const root = turn.rootResult
     // A picture still being read is shown in this turn, not dropped after it.
     if (this.turn !== turn || !root || turn.checkingMembers || turn.imageReads) return
-    const active = this.team?.activeMembers() ?? []
-    if (active.length) turn.delegated = true
-    if (active.some(({ threadId, turnId }) => turn.memberInterruptions?.get(threadId) !== turnId)) return
+    for (const { threadId, turnId } of this.team?.activeMembers() ?? []) {
+      turn.delegated = true
+      if (turn.memberInterruptions?.get(threadId) !== turnId) return
+    }
     const stopping = turn.cancelled || root.status === 'interrupted'
     if (turn.commands.size && (stopping || turn.delegated)) {
       if (stopping && !turn.endingCommands) {
@@ -1992,7 +2028,7 @@ export class CodexWire implements AgentWire {
       for (const [child, childTurnId] of turn.memberInterruptions) this.team?.finish(child, childTurnId, 'interrupted')
     if (turn.id !== undefined) this.previousNativeTurnId = turn.id
     this.turn = undefined
-    this.teamItems.length = 0
+    this.teamItems.clear()
     this.streamed.clear()
     this.progressItems.clear()
     this.summaryPart.clear()
@@ -2381,8 +2417,6 @@ export class CodexWire implements AgentWire {
     // A thread read back (`replay`) has no turn: its pictures were shown when it ran, or never.
     const turn = this.turn
     if (!turn) return settled('completed')
-    if ((turn.images ?? 0) >= GENERATED_IMAGES_PER_TURN) return settled('completed', generatedImageNote('count'))
-    turn.images = (turn.images ?? 0) + 1
     const pass = (base64: string) => {
       const image = generatedImage(base64)
       if ('refused' in image) return settled('completed', generatedImageNote(image.refused))
@@ -2580,6 +2614,71 @@ export class CodexWire implements AgentWire {
     }
   }
 
+  /** A queued notification is replayed only on the same turn and after Codex proves the thread belongs here. */
+  private deferChildEvent(team: CodexTeam, source: string, method: string, params: Record<string, unknown>): void {
+    const queued = this.childEvents.get(source)
+    if (method === 'item/commandExecution/outputDelta') {
+      if (typeof params.delta !== 'string' || typeof params.itemId !== 'string') return
+      // A burst of output cannot evict the command or turn's completion from the bounded event queue.
+      const command = queued?.findLast(
+        ({ params: event }) =>
+          event.turnId === params.turnId
+          && isRecord(event.item)
+          && event.item.type === 'commandExecution'
+          && event.item.id === params.itemId,
+      )
+      // Past the limit the kept text is its redacted head, which more output no longer changes.
+      if (command?.method === 'item/started' && !(command.output && command.output.length > TOOL_TEXT_LIMIT))
+        command.output = bufferCommandOutput((command.output ?? '') + params.delta).text
+      return
+    }
+    if (method !== 'item/started' && method !== 'item/completed' && method !== 'turn/started' && method !== 'turn/completed') return
+    if (!queued) {
+      if (source.length > 512) return
+      const events: ChildEvent[] = [{ method, params }]
+      this.childEvents.set(source, events)
+      const turn = this.turn
+      // The parent's completion can arrive before thread/read. Keep this turn until its queued events have replayed.
+      if (turn) turn.checkingMembers++
+      void this.codexChild(source).then(accepted => {
+        this.childEvents.delete(source)
+        if (this.team !== team || this.turn !== turn || this.stopping) return
+        if (accepted || team.owns(source)) {
+          for (const event of events) {
+            try {
+              this.onNotification(event.method, event.params)
+              if (event.output && isRecord(event.params.item))
+                this.commandOutput({ itemId: event.params.item.id, turnId: event.params.turnId, delta: event.output }, source)
+            } catch {
+              this.process.noise++
+            }
+          }
+        }
+        if (turn) this.memberChecked(turn)
+      })
+      return
+    }
+    if (queued.length >= UNVERIFIED_PROGRESS) {
+      // Keep the latest lifecycle and result, and settle every command whose start was kept.
+      const item = isRecord(params.item) ? params.item : undefined
+      if (method === 'turn/started' || method === 'turn/completed') {
+        const prior = queued.findLastIndex(event => event.method === method)
+        if (prior !== -1) queued.splice(prior, 1)
+      } else if (method === 'item/completed' && item?.type === 'agentMessage' && item.phase !== 'commentary') {
+        const prior = queued.findLastIndex(
+          event => event.method === method && isRecord(event.params.item) && event.params.item.type === 'agentMessage',
+        )
+        if (prior !== -1) queued.splice(prior, 1)
+      } else if (method === 'item/completed' && item?.type === 'commandExecution') {
+        const command = queued.findLast(
+          ({ params: event }) => event.turnId === params.turnId && isRecord(event.item) && event.item.id === item.id,
+        )
+        if (command?.method !== 'item/started') return
+      } else return
+    }
+    queued.push({ method, params })
+  }
+
   private onNotification(method: string, params: Record<string, unknown>): void {
     // Once Latch is ending the process by force, a command it reports ended may be one the kill ended: its result stays
     // unknown, as for every call the forced end leaves.
@@ -2595,39 +2694,8 @@ export class CodexWire implements AgentWire {
     }
     if (method === 'item/completed') this.observeTeamItem(params)
     const source = typeof params.threadId === 'string' ? params.threadId : undefined
-    if (source && source !== this.threadId && this.team && !this.team.owns(source)) {
-      const queued = this.childEvents.get(source)
-      if (method === 'item/commandExecution/outputDelta') {
-        if (typeof params.delta !== 'string' || typeof params.itemId !== 'string') return
-        // A burst of output cannot evict the command or turn's completion from the bounded event queue.
-        const command = queued?.findLast(
-          ({ params: event }) =>
-            event.turnId === params.turnId
-            && isRecord(event.item)
-            && event.item.type === 'commandExecution'
-            && event.item.id === params.itemId,
-        )
-        // Past the limit the kept text is its redacted head, which more output no longer changes.
-        if (command?.method === 'item/started' && !(command.output && command.output.length > TOOL_TEXT_LIMIT))
-          command.output = bufferCommandOutput((command.output ?? '') + params.delta).text
-        return
-      }
-      if (method !== 'item/started' && method !== 'item/completed' && method !== 'turn/started' && method !== 'turn/completed') return
-      if (queued) {
-        if (queued.length < 12) queued.push({ method, params })
-      } else if (this.childEvents.size < 8) {
-        const events: ChildEvent[] = [{ method, params }]
-        this.childEvents.set(source, events)
-        void this.codexChild(source).then(accepted => {
-          this.childEvents.delete(source)
-          if (!accepted || this.stopping) return
-          for (const event of events) {
-            this.onNotification(event.method, event.params)
-            if (event.output && isRecord(event.params.item))
-              this.commandOutput({ itemId: event.params.item.id, turnId: event.params.turnId, delta: event.output }, source)
-          }
-        })
-      }
+    if (source && source !== this.threadId && this.team && (!this.team.owns(source) || this.childEvents.has(source))) {
+      this.deferChildEvent(this.team, source, method, params)
       return
     }
     const mcp = this.trackMcp(method, params)
@@ -2705,7 +2773,10 @@ export class CodexWire implements AgentWire {
           && (turn.id === undefined || turn.id === done.id)
           && (typeof done.id !== 'string' || done.id !== this.previousNativeTurnId)
         ) {
-          if (typeof done.id === 'string') turn.id ??= done.id
+          if (typeof done.id === 'string' && !turn.id) {
+            turn.id = done.id
+            this.flushTeamItems(turn.id)
+          }
           this.settle(done.status, done.error)
         }
         return
@@ -2746,7 +2817,7 @@ export class CodexWire implements AgentWire {
         const plan = Array.isArray(params.plan) ? params.plan.filter(isRecord) : []
         this.update({
           sessionUpdate: 'plan',
-          entries: plan.slice(0, 64).map(step => ({
+          entries: plan.map(step => ({
             content: clip(typeof step.step === 'string' ? step.step : '', 1000),
             status: PLAN_STATUS[typeof step.status === 'string' ? step.status : ''] ?? 'pending',
             priority: 'medium',
@@ -2939,7 +3010,10 @@ export class CodexWire implements AgentWire {
     const thread = typeof params.threadId === 'string' ? params.threadId : undefined
     const child = thread !== undefined && thread !== this.threadId ? thread : undefined
     const permission = method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval'
-    if (child && (!(await this.codexChild(child)) || this.turn !== active || !this.team?.acceptsTurn(child, params.turnId))) {
+    if (
+      child
+      && (!(await this.codexChild(child)) || this.turn !== active || active?.cancelled || !this.team?.acceptsTurn(child, params.turnId))
+    ) {
       if (permission) return { decision: 'cancel' }
       throw new RpcError(RPC.invalidParams, 'Codex 请求没有可确认的会话来源。')
     }
@@ -2987,7 +3061,10 @@ export class CodexWire implements AgentWire {
     const meta = isRecord(params._meta) ? params._meta : {}
     const thread = typeof params.threadId === 'string' ? params.threadId : undefined
     const child = thread !== undefined && thread !== this.threadId ? thread : undefined
-    if (child && (!(await this.codexChild(child)) || this.turn !== active || !this.team?.acceptsTurn(child, params.turnId)))
+    if (
+      child
+      && (!(await this.codexChild(child)) || this.turn !== active || active?.cancelled || !this.team?.acceptsTurn(child, params.turnId))
+    )
       return { action: 'cancel' }
     // App-server 0.167 omits the native call ID here. Reuse only one complete, unclaimed in-flight match;
     // neither server/tool alone nor the end of a model turn proves which parallel call the person answered.

@@ -6,7 +6,7 @@ const risk = z.enum(['R0', 'R1', 'R2'])
 const attachmentEvent = z.strictObject({
   attachmentId,
   contentHash: hex64,
-  bytes: count,
+  bytes: z.number().int().nonnegative(),
   type: z.enum(['image', 'text', 'file']),
 })
 
@@ -14,6 +14,16 @@ const attachmentEvent = z.strictObject({
 export const SESSION_ACTIONS = {
   'agent.chat.history-searched': z.strictObject({ sessionId: opaqueId }),
   'agent.chat.project-sessions-read': z.strictObject({ sessionId: opaqueId, projectId: opaqueId.optional() }),
+  'agent.chat.code-session-inspected': z.strictObject({
+    sessionId: opaqueId,
+    targetSessionId: opaqueId,
+    part: z.enum(['summary', 'changes', 'recent_turns']),
+  }),
+  'task.conversation-reference.prepared': z.strictObject({
+    source: opaqueId,
+    history: z.literal('all-settled').optional(),
+    includeToolOutputs: z.literal(true).optional(),
+  }),
   'task.conversation-reference.created': z.strictObject({
     source: opaqueId,
     target: opaqueId,
@@ -33,6 +43,8 @@ export const SESSION_ACTIONS = {
     decisions: count,
     returnScope: z.enum(['none', 'summary', 'summary-and-evidence']),
     promptHash: hex64,
+    /** An Agent's dispatch that started under its saved level, with no review card. */
+    unasked: z.literal(true).optional(),
   }),
   /** By a person, or (`by: 'host'`) by the Host when the target of an Agent's `start_code_session` settled. */
   'handoff.returned': z.strictObject({
@@ -42,7 +54,7 @@ export const SESSION_ACTIONS = {
     evidence: count,
     summaryHash: hex64,
     by: z.literal('host').optional(),
-    outcome: z.enum(['completed', 'failed', 'cancelled', 'interrupted']).optional(),
+    outcome: z.enum(['completed', 'failed', 'cancelled', 'interrupted', 'unknown']).optional(),
   }),
   /**
    * A returned result handed to the Agent that dispatched it, before it is sent: as a turn of its own nobody pressed
@@ -208,7 +220,7 @@ export const SESSION_ACTIONS = {
   'attachment.add': attachmentEvent,
   'attachment.view': attachmentEvent,
   /** A device let go of its own uploads reserved for submissions it gave up; only those no saved message needs. */
-  'attachment.released': z.strictObject({ requestId: opaqueId, count, bytes: count }),
+  'attachment.released': z.strictObject({ requestId: opaqueId, count, bytes: z.number().int().nonnegative() }),
   'approval.decided': z.strictObject({
     approvalId: opaqueId,
     sessionId: opaqueId,
@@ -322,5 +334,29 @@ export const SESSION_ACTIONS = {
     kind: z.enum(['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'other']),
     outcome: z.enum(['approved', 'denied', 'timed-out', 'aborted', 'unknown', 'ran-unasked', 'referred']),
     source: z.enum(['agent-report', 'no-ask-seen', 'latch-model', 'mode']),
+  }),
+  /** Cross-agent session review started, applied back to the source session, or stopped. */
+  'session.review.started': z.strictObject({
+    reviewId: prefixed('rev'),
+    sourceSessionId: opaqueId,
+    scope: z.enum(['session', 'turn']),
+    reviewerKind: z.enum(['harness', 'agent']),
+    harnessId: opaqueId,
+    customAgentId: opaqueId.optional(),
+    sameHarness: z.boolean(),
+    hasFocus: z.boolean(),
+    promptHash: hex64,
+  }),
+  'session.review.applied': z.strictObject({
+    reviewId: prefixed('rev'),
+    sourceSessionId: opaqueId,
+    findings: count,
+    skipped: count,
+    queued: z.boolean(),
+    promptHash: hex64,
+  }),
+  'session.review.stopped': z.strictObject({
+    reviewId: prefixed('rev'),
+    sourceSessionId: opaqueId,
   }),
 } as const

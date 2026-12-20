@@ -1,3 +1,4 @@
+import { ReferenceDrag } from '../conversation/referenceDrag.ts'
 import { sessionsAwaitingReturn } from '../handoffs/model.ts'
 import { isPersonalChat } from '../agents/chat.ts'
 import {
@@ -8,17 +9,17 @@ import {
   type FoldSummary,
   type ProjectNavigationActions,
 } from './ProjectNavigation.tsx'
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Coffee, FolderGit2, ListFilter } from 'lucide-react'
 import { escapeSecurityText, type AppSnapshot, type HarnessInfo, type TaskSummary } from '@latch-code/protocol'
 import { HARNESS_MARKS, harnessArt, presetOf } from '../brands.ts'
 import { harnessName, runningHarness } from '../composerChoice.ts'
-import { defineCopy, useLocale } from '../core/i18n.ts'
+import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
 import { hostView } from '../core/permissions.ts'
 import { computerName } from '../core/securityCopy.ts'
-import { setPreference, usePreferences, type SessionLayout, type SessionSort } from '../preferences.ts'
-import { otherComputerLists, otherWaiting, useComputers, type OtherWaiting } from '../core/computers.ts'
-import { OtherComputersSessions, OtherComputersWaiting } from './Computers.tsx'
+import { setPreference, setRemoteProjectOrder, usePreferences, type SessionLayout, type SessionSort } from '../preferences.ts'
+import { orderComputerLists, otherComputerLists, otherWaiting, useComputers, type OtherWaiting } from '../core/computers.ts'
+import { LocalComputerBar, OtherComputersSessions, OtherComputersWaiting } from './Computers.tsx'
 import { middleEllipsis, relativeTime } from '../format.ts'
 import { useListMotion, usePresence } from '../hooks/useListMotion.ts'
 import { projectName } from '../projects.tsx'
@@ -27,6 +28,7 @@ import {
   groupSessions,
   inSpace,
   projectOf,
+  orderProjectShelves,
   shelvesKey,
   rowGateway,
   rowModel,
@@ -45,7 +47,7 @@ import {
   type Space,
 } from '../sessions.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
-import type { ComputersView } from '../core/shell.ts'
+import { shellComputers, type ComputersView } from '../core/shell.ts'
 import { MarkTile } from './BrandTile.tsx'
 import { TeamFold, useFoldedShelves } from './TeamFold.tsx'
 import { Menu, rowOf, type MenuSection } from './overlays.tsx'
@@ -68,17 +70,31 @@ import {
   useScrollHover,
 } from '@latch-code/ui'
 import { originTitle } from '../plugin-pages/model.ts'
-import { connectionTrouble, NavFoot, NavTop, NewSessionRow, type SpacesProps } from '../shell/SpaceNav.tsx'
+import { connectionTrouble, NavFoot, NavTop, NewSessionRow, type SidebarLinks, type SpacesProps } from '../shell/SpaceNav.tsx'
 import { SESSION_LIST_COPY as COPY } from './sessionList.copy.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
+import { useProjectReorder, type ProjectReorder } from './useProjectReorder.ts'
 
 export const connectionLabels = defineCopy<Record<ConnectionStatus, string>>(
   { connected: '已连接', connecting: '同步中', reconnecting: '重新连接中', offline: '离线' },
   { connected: 'Connected', connecting: 'Syncing', reconnecting: 'Reconnecting', offline: 'Offline' },
 )
 
-/** What the glyph beside the computer's name says while the desktop app keeps this Mac awake. */
-const SIDEBAR_COPY = defineCopy({ keepingAwake: '保持唤醒中' }, { keepingAwake: 'Keeping awake' })
+/** Copy specific to the sidebar shell chrome (awake indicator & multi-computer device header). */
+const SIDEBAR_COPY = defineCopy(
+  {
+    keepingAwake: '保持唤醒中',
+    computers: '电脑',
+    onlineCount: (count: number) => `${formatNumber(count)} 台在线`,
+    addComputer: '添加电脑',
+  },
+  {
+    keepingAwake: 'Keeping awake',
+    computers: 'Computers',
+    onlineCount: (count: number) => `${formatNumber(count)} online`,
+    addComputer: 'Add computer',
+  },
+)
 
 /** The connection is named only when it is not healthy. */
 export const connectionProblem = (connection: ConnectionStatus) => connection === 'reconnecting' || connection === 'offline'
@@ -230,6 +246,7 @@ const SessionItem = memo(function SessionItem({
   clearing?: boolean | undefined
 }) {
   useLocale()
+  const referenceDrag = useContext(ReferenceDrag)
   const [editing, setEditing] = useState(false)
   // The title just saved, shown until the Host answers; then the Host's title stands, whatever it says.
   const [saving, setSaving] = useState<string | null>(null)
@@ -347,6 +364,9 @@ const SessionItem = memo(function SessionItem({
               ref={main}
               type="button"
               className="session-item-main"
+              draggable={!!referenceDrag && (!selected || referenceDrag.draft) && !leaving}
+              onDragStart={event => referenceDrag?.start(event, task)}
+              onDragEnd={referenceDrag?.end}
               data-task-id={leaving ? undefined : task.id}
               aria-current={selected ? 'page' : undefined}
               onClick={() => {
@@ -489,24 +509,33 @@ const SessionGroupView = memo(function SessionGroupView({
   onNewIn,
   onNewWithoutProject,
   onEditProject,
+  reorder,
   menu,
   onPin,
   onArchive,
   onRename,
   clearing,
   others = [],
+  onOpenRemoteSession,
+  onSwitchComputer,
+  hideHead = false,
   limited = false,
   whole = false,
   onMore,
 }: ProjectNavigationActions & {
   /** 等你处理 only: what waits on other computers, after this computer's own rows. */
   others?: readonly OtherWaiting[]
+  onOpenRemoteSession?: ((hostId: string, taskId: string, separateWindow?: boolean) => void) | undefined
+  onSwitchComputer?: ((hostId: string) => void) | undefined
+  /** Omit the shelf header when the parent Level-1 device container already names this computer. */
+  hideHead?: boolean | undefined
   /** The shelf lists its first sessions (`cutShelf`) and offers 展开显示 for the rest. */
   limited?: boolean
   /** The person opened the shelf up: every session shows, and 收起 cuts it again. */
   whole?: boolean
   onMore?: (() => void) | undefined
   group: SessionGroup
+  reorder?: ProjectReorder
   snapshot: AppSnapshot
   awaiting: ReadonlySet<string>
   /** The filter the list shows; rows leave at once when it changes. */
@@ -644,38 +673,45 @@ const SessionGroupView = memo(function SessionGroupView({
     )
   }
   return (
-    <section className="session-group" aria-label={group.label} data-shelf={group.id} data-flip-id={`group:${group.id}`} data-flip-scope="">
-      {group.project ? (
-        <ProjectGroupHeading
-          project={group.project}
-          folded={folded}
-          onFold={onFold}
-          count={count}
-          hidden={hidden}
-          onNew={workspaceId && onNewIn ? () => onNewIn(workspaceId) : undefined}
-          onEditProject={onEditProject}
-        />
-      ) : (
-        <ShelfHead
-          lead={
-            group.id === 'here' ? (
-              <LaptopGlyph className="other-computer-glyph" size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-            ) : undefined
-          }
-          label={group.label}
-          folded={folded}
-          onFold={onFold}
-          count={(waiting && count > 0) || folded ? count : undefined}
-          hidden={hidden}
-          name={group.label}
-          actions={
-            group.id === 'other' && onNewWithoutProject ? (
-              <IconButton size="xs" label={COPY.newShort} tooltip={COPY.newShort} icon={PlusGlyph} onClick={onNewWithoutProject} />
-            ) : undefined
-          }
-        />
-      )}
-      <Collapse open={!folded}>
+    <section
+      className={hideHead ? 'session-group session-group-flat' : 'session-group'}
+      aria-label={group.label}
+      data-shelf={group.id}
+      data-flip-id={`group:${group.id}`}
+      data-flip-scope="">
+      {!hideHead
+        && (group.project ? (
+          <ProjectGroupHeading
+            project={group.project}
+            reorder={reorder}
+            folded={folded}
+            onFold={onFold}
+            count={count}
+            hidden={hidden}
+            onNew={workspaceId && onNewIn ? () => onNewIn(workspaceId) : undefined}
+            onEditProject={onEditProject}
+          />
+        ) : (
+          <ShelfHead
+            lead={
+              group.id === 'here' ? (
+                <LaptopGlyph className="other-computer-glyph" size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
+              ) : undefined
+            }
+            label={group.label}
+            folded={folded}
+            onFold={onFold}
+            count={(waiting && count > 0) || folded ? count : undefined}
+            hidden={hidden}
+            name={group.label}
+            actions={
+              group.id === 'other' && onNewWithoutProject ? (
+                <IconButton size="xs" label={COPY.newShort} tooltip={COPY.newShort} icon={PlusGlyph} onClick={onNewWithoutProject} />
+              ) : undefined
+            }
+          />
+        ))}
+      <Collapse open={hideHead || !folded}>
         <ul>{rows.map(row)}</ul>
         {more && (
           <>
@@ -690,7 +726,9 @@ const SessionGroupView = memo(function SessionGroupView({
             </Tooltip>
           </>
         )}
-        {waiting && <OtherComputersWaiting others={others} now={now} />}
+        {waiting && (
+          <OtherComputersWaiting others={others} now={now} onOpenSession={onOpenRemoteSession} onSwitchComputer={onSwitchComputer} />
+        )}
       </Collapse>
     </section>
   )
@@ -737,27 +775,37 @@ export function Sidebar({
   computerChip,
   spaces,
   agents,
-  overview,
-  onSchedules,
-  onMarketplace,
-  marketplaceActive,
+  links,
   quota,
   update,
   computerAtFoot = false,
   projectTree = false,
+  projectOrder,
+  onReorderProjects,
+  computersView,
+  activeHostId,
+  activeRemoteSession,
+  onSwitchComputer,
+  onOpenRemoteSession,
+  onStartOnComputer,
+  onManageComputers,
 }: ProjectNavigationActions & {
   /** The computer popover in the sidebar's head (`NavTop`'s `computer`). */
   computerChip?: ((computers: ComputersView | undefined) => ReactNode) | undefined
+  computersView?: ComputersView | undefined
+  activeHostId?: string | undefined
+  activeRemoteSession?: { hostId: string; taskId: string } | null | undefined
+  onSwitchComputer?: ((hostId: string) => void) | undefined
+  onOpenRemoteSession?: ((hostId: string, taskId: string, separateWindow?: boolean) => void) | undefined
+  onStartOnComputer?: ((hostId: string) => void) | undefined
+  onManageComputers?: (() => void) | undefined
   /** 应用 at the foot, where plugin pages are applied. */
   apps?: { current: boolean; onOpen: () => void } | undefined
   /** The two places, where the Host has 我的 Agent; without it there is only Code and no switch. */
   spaces?: SpacesProps | undefined
   /** 我的 Agent's primary (委托…) and list, drawn in its place. */
   agents?: { primary: import('react').ReactNode; list: import('react').ReactNode } | undefined
-  overview?: { active: boolean; open: () => void }
-  onSchedules?: () => void
-  onMarketplace?: (() => void) | undefined
-  marketplaceActive?: boolean | undefined
+  links?: SidebarLinks
   /** 额度与用量 in the foot's row, where this window shows it there. */
   quota?: import('react').ReactNode
   /** 检查更新 at the right end of the foot's row. */
@@ -765,6 +813,8 @@ export function Sidebar({
   /** The status bar names the computer, so the head does not. */
   computerAtFoot?: boolean
   projectTree?: boolean
+  projectOrder?: readonly string[]
+  onReorderProjects?: (ids: string[]) => void
   snapshot: AppSnapshot
   archiveBatch?: import('react').ReactNode
   /** The line that offers to take back an archive, while it can. */
@@ -802,6 +852,13 @@ export function Sidebar({
   hostProblem: { text: string } | null
 }) {
   const inAgents = spaces?.space === 'agents' && agents !== undefined
+  // Latch each space's list mounted after its first visit so Code ⇄ 我的 Agent swaps in <2ms and preserves scrollTop.
+  const [seenAgents, setSeenAgents] = useState(inAgents)
+  const [seenCode, setSeenCode] = useState(!inAgents)
+  useEffect(() => {
+    if (inAgents) setSeenAgents(true)
+    else setSeenCode(true)
+  }, [inAgents])
   const awake = keepAwake !== undefined && keepAwake !== '' && connection === 'connected'
   return (
     <div className="sidebar-body" data-space={spaces?.space ?? 'code'}>
@@ -813,43 +870,55 @@ export function Sidebar({
         drawer={drawer}
         onClose={onClose}
         computer={computerChip}
-        overview={overview}
-        onSchedules={onSchedules}
-        onMarketplace={onMarketplace}
-        marketplaceActive={marketplaceActive}
+        links={links}
         computerAtFoot={computerAtFoot}
       />
-      {inAgents ? (
-        agents.list
-      ) : (
-        <>
-          {archiveBatch}
-          <CodeList
-            projectTree={projectTree}
-            snapshot={snapshot}
-            selectedId={selectedId}
-            isUnread={isUnread}
-            cancelling={cancelling}
-            filter={filter}
-            onFilter={onFilter}
-            onSelect={onSelect}
-            onNewIn={onNewIn}
-            onNewWithoutProject={onNewWithoutProject}
-            onEditProject={onEditProject}
-            onCreateProject={onCreateProject}
-            onBrowseProjects={onBrowseProjects}
-            connection={connection}
-            sessionMenu={sessionMenu}
-            onPinSession={onPinSession}
-            onArchiveSession={onArchiveSession}
-            onRenameSession={onRenameSession}
-            clearing={clearing}
-            now={now}
-            space={spaces ? 'code' : undefined}
-          />
-          {archiveUndo}
-        </>
+      {agents && (
+        <div className="sidebar-space-pane" hidden={!inAgents} aria-hidden={!inAgents || undefined}>
+          {(inAgents || seenAgents) && agents.list}
+        </div>
       )}
+      <div className="sidebar-space-pane" hidden={inAgents} aria-hidden={inAgents || undefined}>
+        {(!inAgents || seenCode) && (
+          <>
+            {archiveBatch}
+            <CodeList
+              projectTree={projectTree}
+              projectOrder={projectOrder}
+              onReorderProjects={onReorderProjects}
+              snapshot={snapshot}
+              selectedId={selectedId}
+              isUnread={isUnread}
+              cancelling={cancelling}
+              filter={filter}
+              onFilter={onFilter}
+              onSelect={onSelect}
+              onNew={onNew}
+              onNewIn={onNewIn}
+              onNewWithoutProject={onNewWithoutProject}
+              onEditProject={onEditProject}
+              onCreateProject={onCreateProject}
+              onBrowseProjects={onBrowseProjects}
+              connection={connection}
+              sessionMenu={sessionMenu}
+              onPinSession={onPinSession}
+              onArchiveSession={onArchiveSession}
+              onRenameSession={onRenameSession}
+              clearing={clearing}
+              now={now}
+              space={spaces ? 'code' : undefined}
+              computersView={computersView}
+              activeHostId={activeHostId}
+              activeRemoteSession={activeRemoteSession}
+              onSwitchComputer={onSwitchComputer}
+              onOpenRemoteSession={onOpenRemoteSession}
+              onStartOnComputer={onStartOnComputer}
+              onManageComputers={onManageComputers}
+            />
+            {archiveUndo}
+          </>
+        )}
+      </div>
       <NavFoot
         apps={apps}
         quota={quota}
@@ -886,19 +955,27 @@ const reachable = (element: Element) =>
 const reachableRows = (list: Element): HTMLElement[] =>
   [...list.querySelectorAll<HTMLElement>('.session-item-main[data-task-id]')].filter(reachable)
 
-/** What the arrow keys move between: each shelf's name, the rows a person can reach and 展开显示, in screen order. */
-const STOP = 'button.shelf-toggle, button.session-item-main, button.session-more'
+/** What the arrow keys move between: device headers, project/shelf toggles, session rows and 展开显示, in screen order. */
+const STOP = 'button.device-fold, button.device-select, button.shelf-toggle, button.session-item-main, button.session-more'
 const VERTICAL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'Home', 'End'])
 export const listStops = (list: Element): HTMLElement[] => [...list.querySelectorAll<HTMLElement>(STOP)].filter(reachable)
 
-/** The name of the shelf a row sits in. */
-const shelfOf = (row: Element): HTMLElement | null =>
-  row.closest('.session-group')?.querySelector<HTMLElement>(':scope > .shelf-head button.shelf-toggle') ?? null
+/** The nearest collapsible parent (Level-2 project/shelf or Level-1 device) a control sits inside. */
+const shelfOf = (row: Element): HTMLElement | null => {
+  const remoteProject = row
+    .closest('.other-computer-project')
+    ?.querySelector<HTMLElement>(':scope > .other-project-head button.shelf-toggle')
+  if (remoteProject && remoteProject !== row) return remoteProject
+  const localShelf = row.closest('.session-group')?.querySelector<HTMLElement>(':scope > .shelf-head button.shelf-toggle')
+  if (localShelf && localShelf !== row) return localShelf
+  const device = row.closest('.device-section')?.querySelector<HTMLElement>(':scope > .device-head button.device-fold')
+  return device && device !== row ? device : null
+}
 
 /**
- * What an arrow key does from a shelf's name or a row: ↑/↓ step through what can be reached (a folded shelf's name stays
- * one stop, its rows do not), Home/End go to the ends, → opens a folded shelf and steps into an open one, ← shuts an open
- * shelf and goes from a row up to its shelf's name. Null where the key has nothing to do there (Enter stays the button's).
+ * What an arrow key does in the 3-level tree (Device → Project → Session): ↑/↓ step through reachable stops, Home/End
+ * go to the ends, → opens a folded node or steps into an open one, ← shuts an open node or climbs up to its parent
+ * project or device. Null where the key has nothing to do there (Enter stays the button's).
  */
 export function arrowMove(
   from: HTMLElement,
@@ -910,8 +987,8 @@ export function arrowMove(
   const at = stops.indexOf(from)
   if (at < 0) return null
   const focus = (to: HTMLElement | undefined) => (to && to !== from ? { kind: 'focus' as const, to } : null)
-  const shelf = from.matches('.shelf-toggle')
-  const open = shelf && from.getAttribute('aria-expanded') === 'true'
+  const collapsible = from.matches('.shelf-toggle, .device-fold')
+  const open = collapsible && from.getAttribute('aria-expanded') === 'true'
   switch (key) {
     case 'ArrowDown':
       return focus(stops[at + 1])
@@ -922,14 +999,19 @@ export function arrowMove(
     case 'End':
       return focus(stops.at(-1))
     case 'ArrowRight': {
-      if (!shelf) return null
+      if (!collapsible) return null
       if (!open) return { kind: 'fold', toggle: from }
       const next = stops[at + 1]
-      return next && next.matches('.session-item-main') && shelfOf(next) === from ? focus(next) : null
+      if (!next) return null
+      if (from.matches('.device-fold')) {
+        const section = from.closest('.device-section')
+        return section && section.contains(next) ? focus(next) : null
+      }
+      return next.matches('.session-item-main') && shelfOf(next) === from ? focus(next) : null
     }
     case 'ArrowLeft':
       if (open) return { kind: 'fold', toggle: from }
-      return shelf ? null : focus(shelfOf(from) ?? undefined)
+      return focus(shelfOf(from) ?? undefined)
     default:
       return null
   }
@@ -973,8 +1055,8 @@ const revealBox = (element: HTMLElement) => {
   return { top, bottom, inset: Number.parseFloat(getComputedStyle(element).scrollMarginTop) || 0 }
 }
 
-/** What changes a shelf's height as it folds: its body, and the sessions past its cut. */
-const SHELF_BODY = ':is(.session-group > .ui-collapse, .session-rest)'
+/** What changes a shelf's or device's height as it folds: its body, and the sessions past its cut. */
+const SHELF_BODY = ':is(.session-group > .ui-collapse, .device-section > .ui-collapse, .other-project-collapse, .session-rest)'
 const shelfLayoutMoving = (list: HTMLElement) =>
   list.querySelector(`${SHELF_BODY}:is([data-state='closing'], [data-state='open']:not([data-settled]))`) !== null
 
@@ -1034,6 +1116,7 @@ const CodeList = memo(function CodeList({
   filter,
   onFilter,
   onSelect,
+  onNew,
   onNewIn,
   onNewWithoutProject,
   onEditProject,
@@ -1048,6 +1131,15 @@ const CodeList = memo(function CodeList({
   now,
   space,
   projectTree,
+  projectOrder,
+  onReorderProjects,
+  computersView,
+  activeHostId,
+  activeRemoteSession,
+  onSwitchComputer,
+  onOpenRemoteSession,
+  onStartOnComputer,
+  onManageComputers,
 }: ProjectNavigationActions & {
   /** Adds a project: the + at the right of 「项目」, where this device can. */
   onBrowseProjects?: () => void
@@ -1059,6 +1151,7 @@ const CodeList = memo(function CodeList({
   filter: SessionFilter
   onFilter: (filter: SessionFilter) => void
   onSelect: (id: string) => void
+  onNew: () => void
   onNewIn?: ((workspaceId: string) => void) | undefined
   onNewWithoutProject?: (() => void) | undefined
   connection: ConnectionStatus
@@ -1070,18 +1163,41 @@ const CodeList = memo(function CodeList({
   now: number
   space: Space | undefined
   projectTree: boolean
+  projectOrder: readonly string[] | undefined
+  onReorderProjects: ((ids: string[]) => void) | undefined
+  computersView?: ComputersView | undefined
+  activeHostId?: string | undefined
+  activeRemoteSession?: { hostId: string; taskId: string } | null | undefined
+  onSwitchComputer?: ((hostId: string) => void) | undefined
+  onOpenRemoteSession?: ((hostId: string, taskId: string, separateWindow?: boolean) => void) | undefined
+  onStartOnComputer?: ((hostId: string) => void) | undefined
+  onManageComputers?: (() => void) | undefined
 }) {
   const list = useRef<HTMLElement>(null)
   const listPaddingTop = useRef<number | null>(null)
   useScrollHover(list)
   // The session last opened from this list: the list is already where that row is.
   const picked = useRef<string | null>(null)
+  const pickedRemote = useRef<string | null>(null)
   const pick = useCallback(
     (id: string) => {
       picked.current = id
       onSelect(id)
     },
     [onSelect],
+  )
+  const pickRemote = useCallback(
+    (hostId: string, taskId: string, separateWindow?: boolean) => {
+      if (!separateWindow) pickedRemote.current = `${hostId}:${taskId}`
+      if (onOpenRemoteSession) {
+        onOpenRemoteSession(hostId, taskId, separateWindow)
+        return
+      }
+      const api = shellComputers()
+      if (!api) return
+      void (separateWindow || !api.switchTo ? api.open(hostId, taskId) : api.switchTo(hostId, taskId))
+    },
+    [onOpenRemoteSession],
   )
   // A session opened from elsewhere (the palette, a key, a notification) scrolls its row into view, unless it is
   // already in view or its shelf is folded.
@@ -1103,6 +1219,29 @@ const CodeList = memo(function CodeList({
       cancelAnimationFrame(frame)
     }
   }, [selectedId])
+  useEffect(() => {
+    const key = activeRemoteSession ? `${activeRemoteSession.hostId}:${activeRemoteSession.taskId}` : null
+    const from = pickedRemote.current
+    pickedRemote.current = null
+    const element = list.current
+    if (!activeRemoteSession || key === from || !element) return undefined
+    const frame = requestAnimationFrame(() => {
+      const view = element.getBoundingClientRect()
+      if (view.height === 0) return
+      const rows = [
+        ...element.querySelectorAll<HTMLElement>(
+          `[data-other-computer="${CSS.escape(activeRemoteSession.hostId)}"] .session-item-main[data-other-task="${CSS.escape(activeRemoteSession.taskId)}"]`,
+        ),
+      ]
+        .filter(reachable)
+        .map(revealBox)
+      const top = revealScroll(view, rows, element.scrollTop)
+      if (top !== null) element.scrollTo({ top, behavior: motionAllowed() ? 'smooth' : 'auto' })
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+    }
+  }, [activeRemoteSession])
   const [folded, toggleShelf] = useFoldedShelves(shelvesKey(snapshot.device.id))
   const preferences = usePreferences()
   // Only the wide window's project tree is arranged and cut; the keys step through the same rows (`listedSessions`).
@@ -1117,19 +1256,38 @@ const CodeList = memo(function CodeList({
   const frozen = useLastConfirmed(connection, snapshot)
   const locale = useLocale()
   const archived = filter === 'archived'
+  const byProject = projectTree && !archived && layout === 'project'
   const own = useMemo(() => inSpace(snapshot.tasks, space), [snapshot.tasks, space])
   const visible = useMemo(() => filterSessions(snapshot.tasks, filter, '', space), [snapshot.tasks, filter, space])
   const awaiting = useMemo(() => sessionsAwaitingReturn(snapshot), [snapshot.handoffs, snapshot.tasks])
   const projectSections = snapshot.catalog?.projectFolders !== undefined && !archived
-  const computers = useComputers()
+  const fallbackComputers = useComputers()
+  const computers = computersView ?? fallbackComputers
+  const localHostId = hostView(snapshot)?.hostId
+  const resolvedActiveHostId = activeHostId ?? computers?.activeHostId ?? localHostId
   // Only this Mac's page holds what waits on other computers (main gives it to no other page).
-  const others = archived ? [] : otherWaiting(computers, hostView(snapshot)?.hostId)
-  // The unified list's other computers (O2): only this Mac's page holds their sessions, in the Code space.
-  const elsewhere =
-    archived || space === 'agents'
-      ? []
-      : otherComputerLists(computers, hostView(snapshot)?.hostId).filter(list => list.count > 0 || !list.live)
-  const grouped = useMemo(
+  const others = useMemo(() => (archived ? [] : otherWaiting(computers, localHostId)), [archived, computers, localHostId])
+  // The unified list's other computers (O2): memoized + locally ordered so local streaming never re-renders remote trees.
+  const elsewhere = useMemo(() => {
+    if (archived || space === 'agents') return []
+    const base = otherComputerLists(computers, localHostId)
+    return orderComputerLists(base, preferences.computerOrder, preferences.remoteProjectOrder)
+  }, [archived, space, computers, localHostId, preferences.computerOrder, preferences.remoteProjectOrder])
+  const handleSelectLocal = useCallback(() => {
+    if (!localHostId) return
+    if (onSwitchComputer) onSwitchComputer(localHostId)
+    else void shellComputers()?.switchTo?.(localHostId)
+  }, [localHostId, onSwitchComputer])
+  const handleFoldLocal = useCallback(() => {
+    toggleShelf('device:local')
+  }, [toggleShelf])
+  const handleReorderComputers = useCallback((ids: string[]) => {
+    setPreference('computerOrder', ids)
+  }, [])
+  const handleReorderRemoteProjects = useCallback((hostId: string, ids: string[]) => {
+    setRemoteProjectOrder(hostId, ids)
+  }, [])
+  const shelves = useMemo(
     () =>
       groupSessions(visible, snapshot.catalog?.workspaces, {
         includeEmpty: projectSections,
@@ -1154,20 +1312,70 @@ const CodeList = memo(function CodeList({
       snapshot.hostName,
     ],
   )
+  const grouped = useMemo(
+    () => (byProject ? orderProjectShelves(shelves, snapshot.catalog?.workspaces, projectOrder ?? []) : shelves),
+    [byProject, shelves, snapshot.catalog?.workspaces, projectOrder],
+  )
   const groups: SessionGroup[] =
     others.length > 0 && grouped[0]?.id !== 'waiting' ? [{ id: 'waiting', label: COPY.waiting, tasks: [] }, ...grouped] : grouped
+  const projectIds = useMemo(
+    () => (byProject ? grouped.flatMap(group => (group.project ? [group.project.id] : [])) : []),
+    [byProject, grouped],
+  )
+  const reorder = useProjectReorder(projectIds, onReorderProjects)
   const archivedCount = useMemo(() => own.filter(task => task.archived).length, [own])
   const context = filter
+  const multiDevice = !archived && elsewhere.length > 0 && Boolean(localHostId)
+  const localDeviceKey = 'device:local'
+  const localFolded = folded.has(localDeviceKey)
+  const localActivity = useMemo(
+    () =>
+      multiDevice
+        ? foldSummary(
+            visible.map(task =>
+              rowStatus(task, {
+                unread: task.id !== selectedId && isUnread(task),
+                stopping: cancelling.has(task.id),
+                frozen: frozen !== null,
+              }),
+            ),
+          )
+        : undefined,
+    [multiDevice, visible, selectedId, isUnread, cancelling, frozen],
+  )
+  const onlineCount = (connection === 'connected' ? 1 : 0) + elsewhere.filter(item => item.live).length
   const signature =
     groups.map(group => `${group.id}:${folded.has(group.id) ? '' : group.tasks.map(task => task.id).join(',')}`).join('|')
+    + (multiDevice ? `|local:${localFolded ? '' : visible.length}` : '')
     + others
       .map(other => `|${other.computer.hostId}:${other.live ? other.items.map(item => item.taskId).join(',') : other.items.length}`)
       .join('')
-    + elsewhere.map(other => `|${other.hostId}:${folded.has(`computer:${other.hostId}`) ? '' : other.count}`).join('')
+    + elsewhere
+      .map(
+        other =>
+          `|${other.hostId}:${
+            folded.has(`computer:${other.hostId}`)
+              ? ''
+              : other.projects
+                  .map(
+                    project =>
+                      `${project.id ?? 'none'}:${
+                        folded.has(`computer:${other.hostId}:project:${project.id ?? 'none'}`)
+                          ? ''
+                          : `${project.sessions.length}:${folded.has(`more:computer:${other.hostId}:project:${project.id ?? 'none'}`) ? '1' : '0'}`
+                      }`,
+                  )
+                  .join(',')
+          }`,
+      )
+      .join('')
   // Collapse already moves the shelves in layout. Refresh the list's positions once the height transition ends.
   const remeasure = useListMotion(list, context, signature, shelfLayoutMoving)
   // 「项目」 heads the projects (and 无项目), after 等你处理 and 置顶; its + adds one.
   const headAt = groups.findIndex(group => group.id !== 'waiting' && group.id !== 'pinned')
+  const waitingGroup = multiDevice ? groups.find(group => group.id === 'waiting') : undefined
+  const localGroups = multiDevice ? groups.filter(group => group.id !== 'waiting') : groups
+  const localHeadAt = localGroups.findIndex(group => group.id !== 'pinned')
   const projectsHead = !archived && (
     <div className="sidebar-group-label">
       {onBrowseProjects ? (
@@ -1198,12 +1406,69 @@ const CodeList = memo(function CodeList({
       </span>
     </div>
   )
+  const localProjectsSubhead = multiDevice && layout === 'project' && (onBrowseProjects || onCreateProject) && (
+    <div className="device-subhead">
+      {onBrowseProjects ? (
+        <button
+          type="button"
+          className="project-browser-link"
+          aria-label={COPY.browseProjects}
+          title={COPY.browseProjects}
+          onClick={onBrowseProjects}>
+          {COPY.projects} <ChevronRightGlyph size={12} aria-hidden="true" />
+        </button>
+      ) : (
+        <span>{COPY.projects}</span>
+      )}
+      {onCreateProject && (
+        <IconButton size="xs" label={COPY.addProject} tooltip={COPY.addProject} icon={PlusGlyph} onClick={onCreateProject} />
+      )}
+    </div>
+  )
+  const renderGroup = (group: SessionGroup) => (
+    <SessionGroupView
+      group={group}
+      reorder={reorder}
+      snapshot={snapshot}
+      awaiting={awaiting}
+      context={context}
+      settled={remeasure}
+      selectedId={selectedId}
+      isUnread={isUnread}
+      cancelling={cancelling}
+      frozen={frozen}
+      folded={folded.has(group.id)}
+      onFold={() => {
+        toggleShelf(group.id)
+      }}
+      foldedSet={folded}
+      onFoldMembers={foldTeamMembers}
+      limited={projectTree && !archived && cutsShelf(group.id)}
+      whole={folded.has(shelfMoreKey(group.id))}
+      onMore={() => {
+        toggleShelf(shelfMoreKey(group.id))
+      }}
+      now={now}
+      onSelect={pick}
+      onNewIn={onNewIn}
+      onNewWithoutProject={onNewWithoutProject}
+      menu={sessionMenu}
+      onPin={onPinSession}
+      onArchive={onArchiveSession}
+      onRename={onRenameSession}
+      clearing={clearing}
+      hideHead={multiDevice && group.id === 'here'}
+      {...(group.id === 'waiting' ? { others, onOpenRemoteSession, onSwitchComputer } : {})}
+      onEditProject={onEditProject}
+    />
+  )
   return (
     <nav
       ref={list}
       className="session-list"
       aria-label={COPY.navigation}
       data-session-filter={filter}
+      data-multi-computer={multiDevice ? '' : undefined}
       onKeyDown={event => {
         if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         if (event.nativeEvent.isComposing || !(event.target instanceof HTMLElement)) return
@@ -1246,52 +1511,96 @@ const CodeList = memo(function CodeList({
           <span className="archived-count">{archivedCount}</span>
         </button>
       )}
-      {headAt < 0 && projectsHead}
-      {groups.length === 0 ? (
-        <div className="list-empty">
-          <p>{own.length === 0 ? COPY.savedHere : archived ? COPY.noArchived : COPY.noSessions}</p>
-        </div>
+      {multiDevice && localHostId ? (
+        <>
+          {waitingGroup && renderGroup(waitingGroup)}
+          <div className="sidebar-devices-head">
+            <span className="sidebar-devices-title">
+              <span>{SIDEBAR_COPY.computers}</span>
+              <span className="sidebar-devices-online">{SIDEBAR_COPY.onlineCount(onlineCount)}</span>
+            </span>
+            <span className="sidebar-group-actions">
+              {projectTree && (
+                <Menu
+                  label={COPY.organize}
+                  placement="bottom-end"
+                  sections={() => organizeSections(layout, sort)}
+                  frosted
+                  trigger={props => <IconButton {...props} size="xs" label={COPY.organize} tooltip={COPY.organize} icon={ListFilter} />}
+                />
+              )}
+              {onManageComputers && (
+                <IconButton
+                  size="xs"
+                  label={SIDEBAR_COPY.addComputer}
+                  tooltip={SIDEBAR_COPY.addComputer}
+                  icon={PlusGlyph}
+                  onClick={onManageComputers}
+                />
+              )}
+            </span>
+          </div>
+          <LocalComputerBar
+            name={computerName(snapshot.hostName)}
+            connection={connection}
+            active={resolvedActiveHostId === localHostId}
+            folded={localFolded}
+            onFold={handleFoldLocal}
+            count={visible.length}
+            activity={localActivity}
+            onSelect={handleSelectLocal}
+            onNew={onNew}
+            onCreateProject={onCreateProject}
+            onBrowseProjects={onBrowseProjects}
+            onManageComputers={onManageComputers}>
+            {localHeadAt < 0 && localProjectsSubhead}
+            {localGroups.length === 0 ? (
+              <div className="device-empty">
+                <p>{own.length === 0 ? COPY.savedHere : COPY.noSessions}</p>
+              </div>
+            ) : (
+              localGroups.map((group, index) => (
+                <Fragment key={group.id}>
+                  {index === localHeadAt && localProjectsSubhead}
+                  {renderGroup(group)}
+                </Fragment>
+              ))
+            )}
+          </LocalComputerBar>
+          <OtherComputersSessions
+            lists={elsewhere}
+            now={now}
+            folded={folded}
+            onFold={toggleShelf}
+            layout={layout}
+            limited={projectTree && !archived}
+            activeHostId={resolvedActiveHostId}
+            activeRemoteSession={activeRemoteSession}
+            onSwitchComputer={onSwitchComputer}
+            onOpenSession={pickRemote}
+            onStartOnComputer={onStartOnComputer}
+            onManageComputers={onManageComputers}
+            onReorderComputers={projectTree && !archived ? handleReorderComputers : undefined}
+            onReorderRemoteProjects={projectTree && !archived && layout === 'project' ? handleReorderRemoteProjects : undefined}
+          />
+        </>
       ) : (
-        groups.map((group, index) => (
-          <Fragment key={group.id}>
-            {index === headAt && projectsHead}
-            <SessionGroupView
-              group={group}
-              snapshot={snapshot}
-              awaiting={awaiting}
-              context={context}
-              settled={remeasure}
-              selectedId={selectedId}
-              isUnread={isUnread}
-              cancelling={cancelling}
-              frozen={frozen}
-              folded={folded.has(group.id)}
-              onFold={() => {
-                toggleShelf(group.id)
-              }}
-              foldedSet={folded}
-              onFoldMembers={foldTeamMembers}
-              limited={projectTree && !archived && cutsShelf(group.id)}
-              whole={folded.has(shelfMoreKey(group.id))}
-              onMore={() => {
-                toggleShelf(shelfMoreKey(group.id))
-              }}
-              now={now}
-              onSelect={pick}
-              onNewIn={onNewIn}
-              onNewWithoutProject={onNewWithoutProject}
-              menu={sessionMenu}
-              onPin={onPinSession}
-              onArchive={onArchiveSession}
-              onRename={onRenameSession}
-              clearing={clearing}
-              {...(group.id === 'waiting' ? { others } : {})}
-              onEditProject={onEditProject}
-            />
-          </Fragment>
-        ))
+        <>
+          {headAt < 0 && projectsHead}
+          {groups.length === 0 ? (
+            <div className="list-empty">
+              <p>{own.length === 0 ? COPY.savedHere : archived ? COPY.noArchived : COPY.noSessions}</p>
+            </div>
+          ) : (
+            groups.map((group, index) => (
+              <Fragment key={group.id}>
+                {index === headAt && projectsHead}
+                {renderGroup(group)}
+              </Fragment>
+            ))
+          )}
+        </>
       )}
-      <OtherComputersSessions lists={elsewhere} now={now} folded={folded} onFold={toggleShelf} />
       {archivedCount > 0 && !archived && (
         <button
           type="button"

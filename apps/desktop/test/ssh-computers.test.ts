@@ -742,9 +742,19 @@ describe('fetching an invitation over ssh', () => {
 
   it('manages a private local Unix-socket SSH tunnel without opening a TCP port, coalescing connects and cleaning up on close', async () => {
     const args = ssh.tunnelArguments('ubuntu@10.0.0.12:2222', '/tmp/latch-ssh-demo/t.sock', 4317)
+    expect(args).toContain('ClearAllForwardings=no')
+    expect(args).not.toContain('ClearAllForwardings=yes')
     expect(args).toContain('StreamLocalBindMask=0177')
     expect(args).toContain('ExitOnForwardFailure=yes')
     expect(args.slice(-6)).toEqual(['-p', '2222', '-L', '/tmp/latch-ssh-demo/t.sock:127.0.0.1:4317', '--', 'ubuntu@10.0.0.12'])
+    // Verify with real OpenSSH (`ssh -G`) that the command-line `-L` forwarding is preserved instead of cleared.
+    const resolved = await new Promise<string>((done, fail) =>
+      execFile('/usr/bin/ssh', ['-G', '-F', '/dev/null', '-o', 'CanonicalizeHostname=no', ...args], (error, stdout) =>
+        error ? fail(error) : done(stdout),
+      ),
+    )
+    expect(resolved).toMatch(/^clearallforwardings no$/mu)
+    expect(resolved).toMatch(/^localforward \/tmp\/latch-ssh-demo\/t\.sock \[?127\.0\.0\.1\]?:4317$/mu)
 
     // A fake `ssh` implemented in Node that binds the Unix domain socket requested by `-L <sock>:127.0.0.1:<port>`.
     const root = await directory()

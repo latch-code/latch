@@ -31,7 +31,7 @@ import {
   type AcpAgentOptions,
   type AgentRecord,
 } from '../src/index.ts'
-import { CodexTeam, type CodexMemberUpdate } from '../src/wires/codex-team.ts'
+import { CodexTeam, codexTeamItem, type CodexMemberUpdate } from '../src/wires/codex-team.ts'
 import { CodexWire, codexMcpServer, codexVersion, setCodexStopLimits, webSearchView } from '../src/wires/codex.ts'
 import { codexOptions, gatewayEffortOption } from '../src/codex-models.ts'
 import { configFromOptions } from '../src/mapping.ts'
@@ -1996,6 +1996,130 @@ describe('Codex over its app-server', () => {
     expect(updates.every(item => item.update.parentTurnId === undefined)).toBe(true)
     expect(updates[0]?.update).toMatchObject({ title: 'Reader', state: { state: 'running' } })
     expect(updates.at(-1)?.update).toMatchObject({ result: 'reviewed', state: { state: 'idle' } })
+  })
+
+  it('follows large native teams across many turns without reopening a past turn', () => {
+    const updates: CodexMemberUpdate[] = []
+    const team = new CodexTeam('lead', (_id, update) => updates.push(update))
+    const ids = Array.from({ length: 260 }, (_, index) => `child-${index}`)
+    for (const id of ids) expect(team.acceptThread({ id, parentThreadId: 'lead' })).toBe(true)
+    const member = ids.at(-1)!
+    const item = codexTeamItem.parse({
+      type: 'collabAgentToolCall',
+      id: 'spawn',
+      tool: 'spawnAgent',
+      status: 'completed',
+      senderThreadId: 'lead',
+      receiverThreadIds: [...ids, member, 'missing'],
+      agentsStates: { missing: { status: 'notFound' } },
+    })
+    team.observeItem('lead', 'root-turn', item)
+    expect(updates).toHaveLength(ids.length)
+    for (let index = 0; index < 70; index++) {
+      team.start(member, `turn-${index}`)
+      team.finish(member, `turn-${index}`, 'completed')
+    }
+    team.start(member, 'current')
+    team.start(member, 'turn-0')
+    team.finish(member, 'turn-0', 'completed')
+    expect([...team.activeMembers()]).toEqual([{ threadId: member, turnId: 'current' }])
+    expect(team.acceptsTurn(member, 'turn-0')).toBe(false)
+    team.finish(member, 'current', 'completed')
+    expect(team.hasActiveMember()).toBe(false)
+  })
+
+  it('queues native child checks, preserving early delegations, approvals and completion during a burst', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-codex-member-checks-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const asks: unknown[] = []
+    const updates: Array<{ sessionId?: string; team?: { parentTurnId?: string; result?: string } }> = []
+    const wire = CodexWire.spawn(
+      {
+        command: process.execPath,
+        args: [FAKE_CODEX_APP_SERVER],
+        cwd: root,
+        env: { PATH: process.env.PATH },
+        maxLineBytes: 1 << 20,
+        redact: text => text,
+      },
+      {
+        request: async (_method, params) => {
+          asks.push(params)
+          return { outcome: { outcome: 'selected', optionId: 'decline' } }
+        },
+        notification: (_method, params) => {
+          const { update } = params as { update?: (typeof updates)[number] }
+          if (update?.team) updates.push(update)
+        },
+        exit: () => {},
+      },
+    )
+    cleanups.push(() => void wire.stop('kill', 100))
+    await wire.request('initialize', {}, 5_000)
+    const { sessionId } = (await wire.request('session/new', { cwd: root, mcpServers: [] }, 5_000)) as { sessionId: string }
+    const native = wire as unknown as {
+      onNotification(method: string, params: Record<string, unknown>): void
+      onRequest(method: string, params: Record<string, unknown>, id: number): Promise<unknown>
+      send(method: string, params: { threadId: string }): Promise<unknown>
+    }
+    let started = false
+    let release!: () => void
+    const gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const reads: string[] = []
+    const send = native.send.bind(native)
+    vi.spyOn(native, 'send').mockImplementation(async (method, params) => {
+      if (method === 'turn/start') {
+        started = true
+        await gate
+        return { turn: { id: 'lead-turn' } }
+      }
+      if (method !== 'thread/read') return send(method, params)
+      reads.push(params.threadId)
+      await gate
+      return { thread: { id: params.threadId, parentThreadId: params.threadId === 'foreign' ? 'another-root' : sessionId } }
+    })
+    const prompt = wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'delegate' }] })
+    await vi.waitFor(() => expect(started).toBe(true))
+    const ids = Array.from({ length: 36 }, (_, index) => `member-${index}`)
+    for (const id of ids) {
+      native.onNotification('item/completed', {
+        threadId: sessionId,
+        turnId: 'lead-turn',
+        item: { id, type: 'subAgentActivity', kind: 'started', agentThreadId: id, agentPath: id },
+      })
+    }
+    for (const threadId of ids) {
+      native.onNotification('turn/started', { threadId, turn: { id: 'work' } })
+      if (threadId === ids.at(-1)) continue
+      if (threadId === ids.at(-2)) {
+        for (let index = 0; index < 20; index++)
+          native.onNotification('item/completed', {
+            threadId,
+            turnId: 'work',
+            item: { type: 'agentMessage', id: `message-${index}`, text: `part ${index}` },
+          })
+      }
+      native.onNotification('turn/completed', { threadId, turn: { id: 'work', status: 'completed' } })
+    }
+    const ask = (threadId: string, id: number) =>
+      native.onRequest('item/fileChange/requestApproval', { threadId, turnId: 'work', itemId: 'edit' }, id)
+    const accepted = ask(ids.at(-1)!, 1)
+    const foreign = ask('foreign', 2)
+    native.onNotification('turn/completed', { threadId: sessionId, turn: { id: 'lead-turn', status: 'completed' } })
+    expect(reads).toHaveLength(8)
+    release()
+    expect(await accepted).toEqual({ decision: 'decline' })
+    expect(await foreign).toEqual({ decision: 'cancel' })
+    expect(asks).toHaveLength(1)
+    expect(reads.toSorted()).toEqual([...ids, 'foreign'].toSorted())
+    expect(wire.hasActiveCodexMember(ids.at(-1))).toBe(true)
+    expect(wire.hasActiveCodexMember(ids.at(-2))).toBe(false)
+    expect(updates.some(row => row.sessionId === ids.at(-2) && row.team?.result === 'part 19')).toBe(true)
+    native.onNotification('turn/completed', { threadId: ids.at(-1), turn: { id: 'work', status: 'completed' } })
+    await expect(prompt).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(new Set(updates.filter(row => row.team?.parentTurnId === 'lead-turn').map(row => row.sessionId))).toEqual(new Set(ids))
   })
 
   it('places a native member’s text-only delegate and its final report under the actual parent', async () => {

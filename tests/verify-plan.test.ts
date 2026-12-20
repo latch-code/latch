@@ -201,6 +201,11 @@ describe('verification plan', () => {
     expect(encoding.some(command => command.startsWith('pnpm build:presence'))).toBe(false)
     expect(commands(['native/macos/LatchPresence.swift']).some(command => command.startsWith('pnpm build:presence'))).toBe(true)
     expect(commands(['apps/host/test/native-swift.test.ts'])).toContain('pnpm test --project @latch-code/host-swift')
+    expect(commands(['apps/host/test/native-android.test.ts'])).toContain('pnpm test --project @latch-code/host-android')
+    const androidNative = commands(['native/android/core/src/main/kotlin/codes/latch/core/Wire.kt'])
+    expect(androidNative).toContain('pnpm test --project @latch-code/host-android')
+    expect(androidNative).toContain(`${E2E_RUN} e2e/android-app.e2e.ts`)
+    expect(androidNative.some(command => command.startsWith('pnpm build:presence'))).toBe(false)
     expect(commands(['mystery/file.txt']).some(command => command.includes('apps/host/test/crypto.test.ts'))).toBe(false)
   })
 

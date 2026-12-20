@@ -2,16 +2,19 @@ import { appendCodeQuestion } from '../core/draftHandoff.ts'
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 
 import { promptInputOf } from '../composer/PromptEditor.tsx'
+import { SendingMessage } from '../components/SendingMessage.tsx'
+import type { SendingMessage as SendingView } from '../core/sendingMessage.ts'
 import { Button, EmptyState, IconButton, ChevronLeftGlyph } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { hostNow } from '../core/hostClock.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentWorkDestination } from './AgentWorkComputer.tsx'
-import { AgentMentionHistory } from './AgentMentions.tsx'
+import { AgentMentionHistory, EarlierMentions } from './AgentMentions.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { personalChat } from './chat.ts'
 import { helperAbilities } from './helpers.ts'
-import { fillDraft, openingActions, type OpeningAction } from './opening.ts'
+import { fillDraft, firstSteps, openingActions, reachRows, type FirstStep, type OpeningAction } from './opening.ts'
+import { OpeningReach, OpeningSteps } from './OpeningFirstDay.tsx'
 import { ProfileSlot } from './AgentProfile.tsx'
 import { takeDelegateFocus } from './delegateFocus.ts'
 import { NewTopic } from './NewTopic.tsx'
@@ -20,6 +23,7 @@ import { LockedAgents } from './parts.tsx'
 import { ProjectQuestion } from './ProjectWork.tsx'
 import { projectQueryAvailable, recentProjectQuestion } from './projectWork.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
+import { templateForDuty } from './templates.ts'
 import { TopicFrame } from './TopicFrame.tsx'
 import { ResultStack } from './TopicResults.tsx'
 import { useWaitingResults } from './useAgentData.ts'
@@ -62,6 +66,7 @@ export function agentOpening(shell: Pick<ShellState, 'snapshot' | 'catalog'>, ow
   const harness = agentHarnesses(catalog ?? undefined).find(item => item.id === (agent?.harnessId ?? 'standard'))
   const schedules = snapshot.automations?.filter(item => item.customAgentId === owner) ?? []
   const project = agent?.defaultProjectId ? catalog?.workspaces.find(item => item.id === agent.defaultProjectId)?.name : undefined
+  const template = templateForDuty(agent?.description)
   return openingActions({
     description: agent?.description,
     abilities: harness ? helperAbilities(catalog ?? undefined, harness) : [],
@@ -73,12 +78,17 @@ export function agentOpening(shell: Pick<ShellState, 'snapshot' | 'catalog'>, ow
     canDispatchCode: Boolean(agent?.canDispatchCode),
     canUseGitHub: Boolean(agent?.canUseGitHub),
     canSearchWeb: Boolean(agent?.canSearchWeb),
+    firstStep: template && { label: template.firstStepLabel, text: template.firstStepPrompt },
   })
 }
 
+/** The Agents whose 上手 list was put away. Kept for this page load only: no preference is saved per Agent. */
+const stepsHidden = new Set<string>()
+
 /**
  * The Agent speaks first: its face, turned to the person, and three things to ask that it can really do here (its name
- * and line are in the header above). Fixed, no model call; a click fills the input and sends nothing.
+ * and line are in the header above). Fixed, no model call; a click fills the input and sends nothing. Under them, for
+ * this first day only: where its news will land, and the few steps that get it going.
  */
 function Opening({
   shell,
@@ -86,18 +96,39 @@ function Opening({
   name,
   disabled,
   onFill,
+  onWrite,
 }: {
   shell: ShellState
   owner: string
   name: string
   disabled: boolean
   onFill: (text: string) => void
+  onWrite: () => void
 }) {
-  const agent = findAgent(shell.snapshot, owner)
+  const { snapshot, catalog } = shell
+  const agent = findAgent(snapshot, owner)
   const actions = agentOpening(shell, owner)
+  const [hidden, setHidden] = useState(() => stepsHidden.has(owner))
+  const canRun = shell.access.scopes.has('run')
+  const canAutomate = catalog?.features?.automations === true && agent?.canAutomate === true
+  const reach = reachRows({ canAutomate, canDispatchCode: Boolean(agent?.canDispatchCode) })
+  const steps = hidden
+    ? []
+    : firstSteps({
+        canConnect: shell.canBrowseMarketplace || shell.access.admin,
+        canSchedule: canAutomate && canRun,
+        scheduled: snapshot.automations?.some(item => item.customAgentId === owner) === true,
+      })
+  const step = (id: FirstStep['id']) => {
+    if (id === 'connect') {
+      if (shell.canBrowseMarketplace) shell.openMarketplace()
+      else shell.openSettings('plugins')
+    } else if (id === 'schedule') shell.openProfile(owner, 'schedules')
+    else onWrite()
+  }
   const presetActions =
-    agent?.canDispatchCode && shell.snapshot.teamPresets?.length
-      ? shell.snapshot.teamPresets.slice(0, 2).map(preset => ({
+    agent?.canDispatchCode && snapshot.teamPresets?.length
+      ? snapshot.teamPresets.slice(0, 2).map(preset => ({
           id: `preset:${preset.id}`,
           label: COPY.usePreset(preset.name),
           text: COPY.usePresetDraft(preset.name),
@@ -105,10 +136,11 @@ function Opening({
       : []
   const caps = [
     ...(agent?.canDispatchCode ? [COPY.capCode] : []),
+    ...(agent?.canConsultAgents ? [AGENT_SPACE_COPY.consult] : []),
     ...(agent?.canUseGitHub ? [COPY.capGitHub] : []),
     ...(agent?.canSearchWeb ? [COPY.capWeb] : []),
   ]
-  const canConfigure = Boolean(agent && !agent.workComputer && shell.access.scopes.has('run') && !disabled)
+  const canConfigure = Boolean(agent && !agent.workComputer && canRun && !disabled)
   return (
     <section className="agent-opening" aria-label={COPY.opening(name)}>
       {/* The header right above says who it is and what it is for; here it only turns to the person. */}
@@ -141,6 +173,18 @@ function Opening({
           </Button>
         ))}
       </div>
+      <OpeningReach rows={reach} folded={shell.phone} />
+      {steps.length > 0 && (
+        <OpeningSteps
+          steps={steps}
+          disabled={disabled}
+          onStep={step}
+          onHide={() => {
+            stepsHidden.add(owner)
+            setHidden(true)
+          }}
+        />
+      )}
     </section>
   )
 }
@@ -177,23 +221,35 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
   }, [shell.firstChatDrafts, shell.access.scopes, owner, draft, locked])
   const [, setDraft] = draftState
   const chat = personalChat(snapshot, owner)
-  const pendingHere = shell.delegation.pendingFor(owner) !== null
+  const pendingSubmission = shell.delegation.pendingFor(owner)
+  const outgoingSubmission = shell.delegation.outgoingFor(owner)
+  const pendingHere = pendingSubmission !== null
   const sendingHere = shell.delegation.sendingFor(owner)
+  const sendingView: SendingView | null = outgoingSubmission
+    ? { sessionId: null, submission: outgoingSubmission.submission, state: 'sending', startedAt: outgoingSubmission.startedAt }
+    : pendingSubmission
+      ? { sessionId: null, submission: pendingSubmission, state: 'unknown', startedAt: 0 }
+      : null
   // Only while nothing has been said: a first message on its way, or another device's chat, has no opening.
   const mentions = shell.agentMentions.source === owner ? shell.agentMentions : undefined
-  const hasMentions = !!(mentions?.rows.length || mentions?.readError)
-  const opening = !hasMentions && !locked && !missing && !confirming && !agent?.workComputer && chat?.state === 'empty' && !pendingHere
+  const hasMentions = !!(mentions?.rows.length || mentions?.readError || mentions?.before)
+  const opening =
+    !hasMentions && !locked && !missing && !confirming && !agent?.workComputer && chat?.state === 'empty' && !pendingHere && !sendingHere
+  /** Puts the caret at the end of the input, once what was just filled in is drawn. */
+  const write = useCallback(() => {
+    requestAnimationFrame(() => {
+      const input = promptInputOf(document.querySelector('.agent-chat-composer .composer-input'))
+      if (!input) return
+      input.focus({ preventScroll: true })
+      input.setSelectionRange(input.value.length, input.value.length)
+    })
+  }, [])
   const fill = useCallback(
     (text: string, fromCode?: boolean) => {
       setDraft(previous => (fromCode ? appendCodeQuestion(previous, text) : fillDraft(previous, text)))
-      requestAnimationFrame(() => {
-        const input = promptInputOf(document.querySelector('.agent-chat-composer .composer-input'))
-        if (!input) return
-        input.focus({ preventScroll: true })
-        input.setSelectionRange(input.value.length, input.value.length)
-      })
+      write()
     },
-    [setDraft],
+    [setDraft, write],
   )
   const seed = shell.agentDraftSeed?.owner === owner ? shell.agentDraftSeed : undefined
   useEffect(() => {
@@ -209,11 +265,30 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
           {phone && <IconButton size="lg" className="topbar-back" label={AGENT_SPACE_COPY.back} icon={ChevronLeftGlyph} onClick={onBack} />}
           {frame}
         </header>
-        {(locked || missing || confirming || waiting.length > 0 || opening || hasMentions) && (
+        {(locked || missing || confirming || waiting.length > 0 || opening || hasMentions || sendingView !== null) && (
           <div className="agent-chat-body">
+            {mentions && <EarlierMentions mentions={mentions} />}
             {mentions && <AgentMentionHistory mentions={mentions} snapshot={snapshot} open={shell.openMentionTarget} />}
             {opening && (
-              <Opening shell={shell} owner={owner} name={name} disabled={!shell.access.scopes.has('run') || sendingHere} onFill={fill} />
+              <Opening
+                key={owner}
+                shell={shell}
+                owner={owner}
+                name={name}
+                disabled={!shell.access.scopes.has('run') || sendingHere}
+                onFill={fill}
+                onWrite={write}
+              />
+            )}
+            {!locked && !missing && !confirming && sendingView && (
+              <div className="agent-chat-sending">
+                <SendingMessage
+                  key={sendingView.submission.requestId}
+                  view={sendingView}
+                  showUnknown={false}
+                  speaker={agent ? { name: agent.name, avatar: agent.avatar ?? 'unknown' } : undefined}
+                />
+              </div>
             )}
             {locked ? (
               <LockedAgents />
@@ -249,6 +324,7 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
                 offline={offline}
                 unreachable={unreachable}
                 draftState={draftState}
+                pendingInTranscript={sendingView !== null}
               />
             )}
           </div>

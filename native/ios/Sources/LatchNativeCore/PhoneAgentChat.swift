@@ -25,8 +25,9 @@ public enum PhoneAgentChat {
             ?? PhoneModelChoice(providerId: provider, providerName: provider, model: model)
     }
 
-    /** The Agent a session belongs to in 我的 Agent: one of yours, a kept 通用 for a conversation with it, or none. */
+    /** The Agent a session belongs to in 我的 Agent: one of yours, a kept 通用 for a conversation with it, or none. Hidden auxiliary sessions (`roomOf`, `reviewOf`) never belong to an Agent's 1:1 chat roster. */
     public static func owner(_ task: NativeJSON) -> String? {
+        if task["roomOf"] != .null || task["reviewOf"] != .null { return nil }
         if let id = task["agent"]["customAgentId"].string { return id }
         return task["generalChat"].bool ? PhoneAgents.generalId : nil
     }
@@ -62,6 +63,20 @@ public enum PhoneAgentChat {
         else if let count = agent["skillCount"].integer { skills = "\(count) 个技能" }
         else { skills = "全部已启用的技能" }
         return skills + " · " + PhoneAgents.toolWords(agent["tools"])
+    }
+    /** True when `target` still needs `openSession` to fetch fresh content and bind its live body SSE stream. */
+    public static func needsSessionOpen(
+        target: String,
+        sessionId: String?,
+        openingSessionId: String?,
+        detailSessionId: String?,
+        detailCached: Bool,
+        hasLiveBodyStream: Bool
+    ) -> Bool {
+        if openingSessionId == target { return false }
+        if sessionId != target { return true }
+        if detailCached || detailSessionId != target { return true }
+        return !hasLiveBodyStream
     }
 }
 

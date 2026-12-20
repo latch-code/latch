@@ -77,6 +77,8 @@ it('saves a Markdown procedure for one Agent without putting its contents in the
     expect(JSON.stringify(snapshot)).not.toContain(body)
 
     await page.setViewportSize({ width: 1440, height: 900 })
+    const fromChat = skills.getByRole('button', { name: '从聊天选取', exact: true })
+    await fromChat.click()
     const picker = skills.getByRole('combobox', { name: '从当前聊天选答复' })
     await picker.selectOption(original.id)
     const editing = skills.locator('details[open]')
@@ -85,9 +87,11 @@ it('saves a Markdown procedure for one Agent without putting its contents in the
     expect((await detail(agent.id)).agent.ownSkills).toHaveLength(1)
 
     await owner.json(`devices/${device.id}`, { method: 'PATCH', body: { scopes: ['view'] } })
+    await expect.poll(() => fromChat.count()).toBe(0)
     await expect.poll(() => picker.count()).toBe(0)
     await expect.poll(() => editing.count()).toBe(0)
     await owner.confirmedJson(`devices/${device.id}`, { method: 'PATCH', body: { scopes: device.scopes } })
+    await fromChat.click()
     await picker.selectOption(original.id)
     await editing.getByLabel('技能名称').fill('周会整理')
     await editing.getByLabel('适用时机').fill('整理周会纪要时')

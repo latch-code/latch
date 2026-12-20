@@ -89,11 +89,16 @@ export type SessionFilter = 'all' | 'archived'
  */
 export type Space = 'code' | 'agents'
 
-export const spaceOf = (task: Pick<TaskSummary, 'agent' | 'generalChat'>): Space => (task.agent || task.generalChat ? 'agents' : 'code')
+export const spaceOf = (task: Pick<TaskSummary, 'agent' | 'generalChat' | 'roomOf'>): Space =>
+  task.agent || task.generalChat || task.roomOf ? 'agents' : 'code'
 
-/** The sessions of one place; every session when no place is given. */
-export function inSpace<T extends Pick<TaskSummary, 'agent' | 'generalChat'>>(tasks: readonly T[], space: Space | undefined): T[] {
-  return space === undefined ? [...tasks] : tasks.filter(task => spaceOf(task) === space)
+/** The sessions of one place; every session when no place is given. Ephemeral review and chat-room backing sessions stay out of the sidebar. */
+export function inSpace<T extends Pick<TaskSummary, 'agent' | 'generalChat' | 'reviewOf' | 'roomOf'>>(
+  tasks: readonly T[],
+  space: Space | undefined,
+): T[] {
+  const visible = tasks.filter(task => task.reviewOf === undefined && task.roomOf === undefined)
+  return space === undefined ? visible : visible.filter(task => spaceOf(task) === space)
 }
 
 /**
@@ -144,12 +149,30 @@ export function boardCounts(
  * always has a row to point at. The desktop app's Dock badge counts only live waits (`attentionOf`).
  */
 export function waitingCount(snapshot: Pick<AppSnapshot, 'tasks' | 'approvals'>, space?: Space): number {
+  const reviewIds = new Set(snapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id))
+  const roomIds = new Set(snapshot.tasks.filter(task => task.roomOf !== undefined).map(task => task.id))
   const stopping = new Set(snapshot.tasks.filter(task => liveNow(task)?.activity === 'cancelling').map(task => task.id))
-  const placed = new Map(snapshot.tasks.map(task => [task.id, spaceOf(task)]))
-  // A place counts only what its own lists can show: an approval of a session no list holds counts in the total alone.
-  const here = (id: string) => space === undefined || placed.get(id) === space
+  const placed = new Map(snapshot.tasks.filter(task => !reviewIds.has(task.id)).map(task => [task.id, spaceOf(task)]))
+  // A place counts only what its own lists can show: room backing sessions belong to Agents and never count under Code.
+  const here = (id: string) => !reviewIds.has(id) && (space === undefined || placed.get(id) === space)
   const asking = snapshot.approvals.map(approval => approval.sessionId).filter(id => !stopping.has(id) && here(id))
-  return new Set([...asking, ...snapshot.tasks.filter(task => inAttention(task) && here(task.id)).map(task => task.id)]).size
+  // For room backing sessions, only genuine live blocking waits (approval / question) count; failed/settled room states live in the room inbox.
+  // For archived, team-member, or legacy read-only sessions, only live waits count so settled/folded failures never leave ghost counts.
+  const waitingTasks = snapshot.tasks
+    .filter(task => {
+      if (!here(task.id)) return false
+      if (roomIds.has(task.id)) {
+        const wait = waitKindOf(task)
+        return wait === 'approval' || wait === 'question'
+      }
+      if (!inAttention(task)) return false
+      if (task.archived || task.teamOf !== undefined || task.personal !== undefined) {
+        return waitsOnYou(task)
+      }
+      return true
+    })
+    .map(task => task.id)
+  return new Set([...asking, ...waitingTasks]).size
 }
 
 export function rowStatus(task: TaskSummary, { unread = false, stopping = false, frozen = false } = {}): RowStatus {
@@ -342,6 +365,7 @@ export function filterSessions(
   const needle = query.trim().toLocaleLowerCase()
   const left = movedFrom(tasks)
   return tasks.filter(task => {
+    if (task.reviewOf || task.roomOf) return false
     if (left.has(task.id)) return false
     if (filter === 'archived' ? !task.archived : task.archived) return false
     if (space !== undefined && spaceOf(task) !== space) return false
@@ -476,13 +500,13 @@ export function recentProjectSessions(
 }
 
 /**
- * 等你处理 while the Host puts something there (`board`), 置顶 above the projects when `pinnedShelf` is asked for, saved projects by their
- * latest session, then conversations outside a project. Pinned sessions also remain at the head of their own project shelf. Only
+ * 等你处理 while the Host puts something there (`board`), 置顶 above the projects when `pinnedShelf` is asked for, saved projects,
+ * then conversations outside a project. Pinned sessions also remain at the head of their own project shelf. Only
  * `waitingFrom` moves a session to 等你处理: a search or the archive keeps it in place.
  *
  * `layout` puts everything outside 等你处理 on one shelf instead: this computer's (`computer`, named by `computer`) or the
  * one list (`merged`). The pinned sessions head that shelf, so 置顶 is not drawn beside it. `sort` orders every shelf but
- * 等你处理, and with it the projects (by their first session in that order).
+ * 等你处理. Projects follow their first session until the sidebar applies its own order.
  */
 export function groupSessions(
   tasks: TaskSummary[],
@@ -567,6 +591,29 @@ export function groupSessions(
   return shelves.map(arranged)
 }
 
+/** Order only the project shelves. Moving a shelf never re-sorts its rows or changes how overlapping folders match. */
+export function orderProjectShelves(
+  groups: SessionGroup[],
+  workspaces: readonly WorkspaceInfo[] | undefined,
+  order: readonly string[],
+): SessionGroup[] {
+  if (!workspaces) return groups
+  const projects = new Map<string, SessionGroup>()
+  for (const group of groups) if (group.project) projects.set(group.project.id, group)
+  if (projects.size < 2) return groups
+  const sorted: SessionGroup[] = []
+  const take = (id: string) => {
+    const group = projects.get(id)
+    if (!group) return
+    sorted.push(group)
+    projects.delete(id)
+  }
+  for (const id of order) take(id)
+  for (const project of workspaces) take(project.id)
+  let next = 0
+  return groups.map(group => (group.project ? sorted[next++] : group))
+}
+
 /** How many sessions a shelf lists before 展开显示. */
 export const SHELF_LIMIT = 5
 
@@ -625,6 +672,7 @@ export function listedSessions(
     space,
     expanded = false,
     projectTree = false,
+    projectOrder,
     teams,
     layout,
     sort,
@@ -639,6 +687,7 @@ export function listedSessions(
     /** 我的 Agent: 最近委托 shows every delegation (全部). */
     expanded?: boolean
     projectTree?: boolean
+    projectOrder?: readonly string[] | undefined
     /** The sidebar's arrangement and order (`projectTree` only). */
     layout?: SessionLayout | undefined
     sort?: SessionSort | undefined
@@ -648,12 +697,15 @@ export function listedSessions(
 ): TaskSummary[] {
   if (space === 'agents') return delegationRows(tasks, { filter, expanded }).rows
   const browsing = filter !== 'archived' && !search
-  const rows = groupSessions(filterSessions(tasks, filter, search, space, workspaces), workspaces, {
+  const groups = groupSessions(filterSessions(tasks, filter, search, space, workspaces), workspaces, {
     ...(browsing && !projectTree ? { waitingFrom: inSpace(tasks, space) } : {}),
     ...(browsing && projectTree ? { pinnedShelf: true } : {}),
     ...(projectTree ? { layout, sort } : {}),
     teams,
   })
+  const shelves =
+    browsing && projectTree && (!layout || layout === 'project') ? orderProjectShelves(groups, workspaces, projectOrder ?? []) : groups
+  const rows = shelves
     .filter(group => !folded.has(group.id))
     .flatMap(group => {
       const shown = foldMembers(group.tasks, group.members, folded).tasks
@@ -715,15 +767,20 @@ export function steppedSession(ordered: readonly TaskSummary[], selectedId: stri
 }
 
 export const shelvesKey = (deviceId: string) => `latch.shelves.${location.origin}.${deviceId}`
+export const projectOrderKey = (deviceId: string) => `latch.projectOrder.${location.origin}.${deviceId}`
+
+export function readShelfIds(key: string): string[] {
+  try {
+    const value: unknown = JSON.parse(storageGet(key) ?? '[]')
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []
+  } catch {
+    return []
+  }
+}
 
 /** The shelves this device has folded. */
 export function readFolded(key: string): ReadonlySet<string> {
-  try {
-    const value: unknown = JSON.parse(storageGet(key) ?? '[]')
-    return new Set(Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [])
-  } catch {
-    return new Set()
-  }
+  return new Set(readShelfIds(key))
 }
 
 export function writeFolded(key: string, folded: ReadonlySet<string>): void {

@@ -235,6 +235,12 @@
   display: flex;
   min-width: 0;
 }
+/* Inside a notice, a tooltip hint is the notice's own sentence: no 28px row box pushing it below the notice glyph. */
+.ui-notice-text > .ui-hint[data-tip] {
+  min-height: 0;
+  color: inherit;
+  line-height: inherit;
+}
 .ui-hint[data-tip] > .ui-hint-label[tabindex] {
   border-radius: var(--r-4);
   cursor: default;

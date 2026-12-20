@@ -205,7 +205,8 @@ import LatchNativeCore
         let lease = try await workspace.verify()
         if let target = input["queuedScreenshot"] as? String, let other = input["otherSession"] as? String,
            let marker = input["returnedMarker"] as? String {
-            return try await queuedScreenshotFixture(workspace, target: target, other: other, marker: URL(fileURLWithPath: marker))
+            return try await queuedScreenshotFixture(workspace, target: target, other: other, marker: URL(fileURLWithPath: marker),
+                renew: input["renewWindow"] as? Bool == true ? lease : nil)
         }
         if let id = input["workSettlementItem"] as? String, let markers = input["workSettlementMarkers"] as? String {
             return try await settledWorkWindowFixture(workspace, vault: vault, lease: lease, item: id, markers: URL(fileURLWithPath: markers))
@@ -293,7 +294,19 @@ import LatchNativeCore
             return try await bodyLedgerFixture(workspace, lease: lease, id: id)
         }
         if input["bodyScript"] as? String == "shadow", let id = input["sessionId"] as? String {
-            return try await bodyShadowFixture(workspace, vault: vault, id: id)
+            var result = try await bodyShadowFixture(workspace, vault: vault, id: id)
+            // Reopen with the same computer and a newly verified lease. The old workspace closed without endBody.
+            let recovered = try EncryptedVault(directory: directory, key: vaultKey, binding: invitation.hostId)
+            let next = try NativeWorkspace(device: device, keys: keys, vault: recovered)
+            _ = try await next.install {
+                try await NativeHTTPConnection.open(host: "127.0.0.1", port: port, rootSpki: device.rootSpki,
+                    knockKey: device.knockKey, identity: keys.identity())
+            }
+            _ = try await next.verify()
+            _ = try await next.snapshot()
+            result["reopenedText"] = try await next.cachedDetail(id)?["liveText"].string ?? ""
+            await next.closeOpening()
+            return result
         }
         if input["bodyScript"] as? String == "opening", let id = input["sessionId"] as? String {
             return try await bodyOpeningFixture(workspace, id: id)

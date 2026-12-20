@@ -1,5 +1,5 @@
 import { Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { TranscriptHydrationContext, type TranscriptHydration } from './transcriptHydration.ts'
+import { DEFER_WORK_STEPS, messageContainsId, TranscriptHydrationContext, type TranscriptHydration } from './transcriptHydration.ts'
 import { WINDOW_FROM_TURNS, turnHeights, turnIndexOf } from './transcriptWindow.ts'
 import { TurnSlotContext, useTranscriptWindow } from '../hooks/useTranscriptWindow.ts'
 import { Eraser, RotateCcw } from 'lucide-react'
@@ -25,6 +25,7 @@ import {
   appendLiveReasoning,
   capRows,
   deliveryWords,
+  gatheredWork,
   planStepActivity,
   reasoningSections,
   isBlocked,
@@ -85,7 +86,7 @@ import {
   type Speaker,
 } from './MessageRow.tsx'
 import { MESSAGE_COPY } from './messageRow.copy.ts'
-import { ToolCard } from './ToolCard.tsx'
+import { ScreenshotGroup, ToolCard } from './ToolCard.tsx'
 import { GeneratedImage } from './GeneratedImage.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
 import { SubagentApprovals, SubagentGroup, SubagentInspect, SubagentRow, SubagentStop } from './SubagentRow.tsx'
@@ -180,20 +181,9 @@ function QuestionRow({ message, context }: { message: Message; context: RowConte
   return <ToolRow message={message} context={context} />
 }
 
-/**
- * Large closed process disclosures defer mounting their inner rows until opened, searched (`FindBar`), or targeted by
- * `reveal`, eliminating hundreds of hidden DOM nodes and tool-card parses on heavy multi-step turns while keeping small
- * disclosures mounted for instant find and context-panel inspection.
- */
-const DEFER_WORK_STEPS = 24
 const DEFER_REST_STEPS = 16
 
 type Disclosure = 'unopened' | 'open' | 'closed'
-
-function messageContainsId(message: Pick<Message, 'id' | 'subagent'>, id: string): boolean {
-  if (message.id === id) return true
-  return message.subagent?.steps.some(step => messageContainsId(step, id)) === true
-}
 
 function containsStep(rows: readonly WorkStep[], id: string | undefined): boolean {
   return id !== undefined && rows.some(item => messageContainsId(item.message, id))
@@ -368,19 +358,6 @@ const StepsRow = memo(function StepsRow({ items, context, view, onDisclosure, cl
   )
 }, sameStepsProps)
 
-/** Work items in order, with subagents a turn started one after another gathered into one block. */
-function gathered(items: WorkItem[]): Array<WorkItem | { kind: 'team'; messages: Message[] }> {
-  const rows: Array<WorkItem | { kind: 'team'; messages: Message[] }> = []
-  for (const item of items) {
-    const last = rows.at(-1)
-    if (item.kind !== 'tool' || !item.message.subagent) rows.push(item)
-    else if (last?.kind === 'team') last.messages.push(item.message)
-    else rows.push({ kind: 'team', messages: [item.message] })
-  }
-  // One alone is a row like any other: a block of one says nothing more than its row.
-  return rows.map(row => (row.kind === 'team' && row.messages.length === 1 ? { kind: 'tool' as const, message: row.messages[0]! } : row))
-}
-
 function WorkRow({
   item,
   context,
@@ -496,9 +473,11 @@ const WorkBlockView = memo(function WorkBlockView({ block, context, clock, clock
         onBlur={event => {
           if (!event.currentTarget.contains(event.relatedTarget)) setFocusedId(undefined)
         }}>
-        {gathered(block.items).map(item => {
+        {gatheredWork(block.items, context.approvals).map(item => {
           if (item.kind === 'team')
             return <SubagentGroup key={`team:${item.messages[0]!.id}`} messages={item.messages} frozen={context.frozen} />
+          if (item.kind === 'screenshots')
+            return <ScreenshotGroup key={`screenshots:${item.messages[0]!.id}`} messages={item.messages} frozen={context.frozen} />
           if (item.kind === 'steps') {
             const view = sections.views.get(sectionHead(item))!
             const ownsClock = item.items[0] === clockStep
@@ -659,7 +638,7 @@ function sameTurnProps(a: TurnViewProps, b: TurnViewProps): boolean {
 
 const NONE: readonly never[] = []
 
-/** Only body-frame fields and committed messages (already tracked by `projection`) are omitted; new fields stay in the key. */
+/** Only body-frame fields, committed messages (already tracked by `projection`), and tail-only `plan` are omitted; new fields stay in the key. */
 function historyDetail(detail: TaskDetail): Record<string, unknown> {
   const {
     liveText: _text,
@@ -668,6 +647,7 @@ function historyDetail(detail: TaskDetail): Record<string, unknown> {
     sync: _sync,
     lastOutputAt: _output,
     messages: _messages,
+    plan: _plan,
     ...rest
   } = detail
   const { updatedAt: _updated, live, ...summary } = detail.summary
@@ -1503,7 +1483,10 @@ export const Transcript = memo(function Transcript({
     ...(frozenAt !== undefined ? { frozenAt } : {}),
     ...(onReveal ? { onView: revealSource } : {}),
   }
-  const hasTurnPlan = useMemo(() => projection.turns.some(item => (item.user?.turn?.plan?.length ?? 0) > 0), [projection.turns])
+  const fallbackSessionPlan = useMemo(
+    () => (detail.plan?.length && !projection.turns.some(item => (item.user?.turn?.plan?.length ?? 0) > 0) ? detail.plan : undefined),
+    [detail.plan, projection.turns],
+  )
   const confirmed = useMemo(
     () => (props.refreshingHistory ? new Set(detail.messages.map(message => message.id)) : null),
     [props.refreshingHistory, detail.messages],
@@ -1551,11 +1534,7 @@ export const Transcript = memo(function Transcript({
     const hasChangeRecord = changes?.enabled === true && record !== undefined
     const teamReturn = turn.user && !speaker ? returnOf(turn.user, teams) : false
     const insert = inserts?.get(turn.key)
-    const turnPlan = turn.user?.turn?.plan?.length
-      ? turn.user.turn.plan
-      : latest && !hasTurnPlan && detail.plan?.length
-        ? detail.plan
-        : undefined
+    const turnPlan = turn.user?.turn?.plan?.length ? turn.user.turn.plan : latest ? fallbackSessionPlan : undefined
     const row = (
       <TurnView
         key={turn.key}

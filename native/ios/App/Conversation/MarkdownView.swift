@@ -38,7 +38,8 @@ struct MarkdownView: View {
         // The previous streamed prefix can stay on screen; an edited path with different UTF-8 bytes cannot.
         let cached = cacheParsedText ? MarkdownCache.lookup(text, streaming: streaming) : nil
         let result = cached ?? parsed.flatMap { prior in
-            (streaming ? text.utf8.starts(with: prior.text.utf8) : text.utf8.elementsEqual(prior.text.utf8)) ? prior : nil
+            let canGrow = streaming || (paced && prior.streamed)
+            return (canGrow ? text.utf8.starts(with: prior.text.utf8) : text.utf8.elementsEqual(prior.text.utf8)) ? prior : nil
         } ?? (cacheParsedText && !streaming ? MarkdownCache.streamed(text) : nil)
         #if LATCH_SCREENS
         let _ = result == nil ? RenderProbe.note(streaming ? "plain.live" : "plain.settled") : ()
@@ -46,14 +47,20 @@ struct MarkdownView: View {
         content(result)
             // Keyed on streaming too: a long reply that ends without new words is stored once it has settled.
             .task(id: MarkdownCache.Key(text: text as NSString, streaming: streaming)) {
-                guard cached == nil else { return }
+                guard !Task.isCancelled else { return }
+                if var cached {
+                    // An inline tail can be followed by a longer final answer that needs a background parse.
+                    // Keep only this reply's own prefix until the full parse arrives.
+                    if paced && streaming { cached.streamed = true; parsed = cached }
+                    else if parsed?.streamed == true { parsed = nil }
+                    return
+                }
                 // A parse made while streaming reused earlier blocks: the settled cache holds only full parses.
                 if !streaming, let parsed, !parsed.streamed, parsed.text.utf8.elementsEqual(text.utf8) {
                     if cacheParsedText { MarkdownCache.store(parsed) }
                     return
                 }
                 // Incremental tail parsing runs off the main thread in <1 ms; superseded tasks cancel automatically via `.task(id:)`.
-                guard !Task.isCancelled else { return }
                 let next = streaming && cacheParsedText ? await MarkdownCache.parseStreaming(text) : await MarkdownCache.parse(text, storeResult: cacheParsedText)
                 guard !Task.isCancelled else { return }
                 parsed = next
@@ -132,6 +139,7 @@ private struct RevealedMarkdown: View {
         #if LATCH_SCREENS
         let _ = pacing ? RenderProbe.spent("reveal", since: probeStart) : ()
         let _ = clock.check(layout)
+        let _ = StreamBench.observeLayout(clock, text: text, blocks: blocks, streaming: streaming)
         // The screens build checks each frame against grouping the whole cut parse again.
         let _ = pacing && clock.started && pieces != MarkdownPiece.group(PhoneRichReveal.prefix(blocks, units: clock.shown))
             ? RenderProbe.note("reveal.mismatch") : ()
@@ -243,9 +251,8 @@ private struct RevealedMarkdown: View {
 }
 
 /**
- * One piece. While a reply streams it is drawn again only when what it shows changes, so the earlier pieces keep their
- * text views instead of being styled and measured each tick; its actions are the reply's own for the whole stream. Settled
- * text is always drawn again: a preview's actions capture the file they belong to, which the piece's words do not show.
+ * A scoped reply can retain unchanged earlier pieces when the tail settles. File previews have no such scope:
+ * their actions capture the file they belong to, which the piece's words do not show.
  */
 private struct MarkdownPieceView: View, Equatable {
     let piece: MarkdownPiece
@@ -260,7 +267,8 @@ private struct MarkdownPieceView: View, Equatable {
     let equatableScope: String?
     let follow: (PhoneRichText.LinkTarget) -> Void
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        let reusable = (a.streaming && b.streaming) || (a.equatableScope != nil && a.equatableScope == b.equatableScope && a.streaming == b.streaming)
+        let samePresentation = a.streaming == b.streaming || (!a.last && !b.last)
+        let reusable = (a.streaming && b.streaming) || (a.equatableScope != nil && a.equatableScope == b.equatableScope && samePresentation)
         return reusable && a.piece == b.piece && a.last == b.last && a.size == b.size && a.style == b.style
             && a.ink.isEqual(b.ink) && a.inert == b.inert
     }
@@ -326,7 +334,15 @@ private struct MarkdownPieceView: View, Equatable {
     private static let cache: NSCache<NSString, Entry> = {
         let cache = NSCache<NSString, Entry>(); cache.countLimit = 192; cache.totalCostLimit = 8_000_000; return cache
     }()
-    static func clear() { cache.removeAllObjects(); streams.removeAll() }
+    /** The reply and file discovery can need the same parse on the same frame. Only share pending work. */
+    private static var parsing: [NSString: Task<[PhoneRichBlock]?, Never>] = [:]
+    private static var window = UUID()
+    static func clear() {
+        window = UUID()
+        parsing.removeAll()
+        cache.removeAllObjects()
+        streams.removeAll()
+    }
     static func cached(_ text: String) -> Parse? {
         cache.object(forKey: text as NSString).map { Parse(text: text, blocks: $0.blocks) }
     }
@@ -335,8 +351,9 @@ private struct MarkdownPieceView: View, Equatable {
     /** `settled`: a streamed parse's leading blocks that lie before its cut (`PhoneRichStream.settled`). */
     struct Parse { let text: String; let blocks: [PhoneRichBlock]?; var streamed = false; var settled = 0 }
     struct Key: Equatable { let text: NSString; let streaming: Bool }
-    /** Text this short is parsed where it is drawn; longer text only by `parse`, off the main thread. */
+    /** Settled text up to 12 KB is parsed inline on Frame 0; streaming tails past 3 KB parse off MainActor to keep 120 Hz scrolling fluid. */
     private static let inline = 12_000
+    private static let streamingInline = 3_000
     /** A parse to draw now: cached, or made here for short text or a streamed tail; nil sends a long one to `parse`. */
     static func lookup(_ text: String, streaming: Bool = false) -> Parse? {
         let key = text as NSString
@@ -347,7 +364,7 @@ private struct MarkdownPieceView: View, Equatable {
                 return Parse(text: same.text, blocks: same.blocks, streamed: true, settled: same.settled)
             }
             let prior = prior(of: text)
-            guard bytes - (prior?.cut ?? 0) <= inline else { return nil }
+            guard bytes - (prior?.cut ?? 0) <= streamingInline else { return nil }
             #if LATCH_SCREENS
             let begin = DispatchTime.now().uptimeNanoseconds
             #endif
@@ -376,13 +393,28 @@ private struct MarkdownPieceView: View, Equatable {
         cache.setObject(Entry(parse.blocks), forKey: key, cost: key.length)
     }
     static func parse(_ text: String, storeResult: Bool = true) async -> Parse {
-        let blocks = await Task.detached(priority: .userInitiated) { PhoneRichText.blocks(text) }.value
-        let parse = Parse(text: text, blocks: blocks)
-        if storeResult { store(parse) }
+        let current = window
+        let key = text as NSString
+        if storeResult {
+            if let hit = cached(text) { return hit }
+            if let task = parsing[key] { return Parse(text: text, blocks: await task.value) }
+        }
+        #if LATCH_SCREENS
+        StreamBench.startedParse(text)
+        #endif
+        let task = Task.detached(priority: .userInitiated) { PhoneRichText.blocks(text) }
+        let shared = storeResult && parsing.count < 8
+        if shared { parsing[key] = task }
+        let parse = Parse(text: text, blocks: await task.value)
+        if current == window {
+            if shared { parsing[key] = nil }
+            if storeResult && !Task.isCancelled { store(parse) }
+        }
         return parse
     }
     /** A streamed prefix too long to parse here: its tail after the last settled block, off the main thread. */
     static func parseStreaming(_ text: String) async -> Parse {
+        let current = window
         let prior = prior(of: text)
         #if LATCH_SCREENS
         let begin = DispatchTime.now().uptimeNanoseconds
@@ -391,7 +423,7 @@ private struct MarkdownPieceView: View, Equatable {
         #if LATCH_SCREENS
         RenderProbe.parsed(bytes: text.utf8.count - (prior?.cut ?? 0), nanoseconds: DispatchTime.now().uptimeNanoseconds - begin)
         #endif
-        remember(next)
+        if current == window && !Task.isCancelled { remember(next) }
         return Parse(text: text, blocks: next.blocks, streamed: true, settled: next.settled)
     }
     /** The parse this text grew from: the whole of its text is the start of this one. */
@@ -402,7 +434,7 @@ private struct MarkdownPieceView: View, Equatable {
         // The prefix this one grew from is spent.
         streams.removeAll { $0.text.utf8.count <= stream.text.utf8.count && stream.text.utf8.starts(with: $0.text.utf8) }
         streams.insert(stream, at: 0)
-        if streams.count > 4 { streams.removeLast(streams.count - 4) }
+        if streams.count > 8 { streams.removeLast(streams.count - 8) }
     }
 }
 
@@ -699,20 +731,26 @@ enum MarkdownStyle {
         }
         let result = NSMutableAttributedString()
         var links: [PhoneRichText.LinkTarget] = []
+        let bodyFont = UIFont.systemFont(ofSize: size)
+        let h1Font = UIFont.systemFont(ofSize: size + 4, weight: .semibold)
+        let h2Font = UIFont.systemFont(ofSize: size + 2, weight: .semibold)
+        let h3Font = UIFont.systemFont(ofSize: size, weight: .semibold)
+        let headingInk = UIColor(PhoneTheme.ink)
+        let step = indent(size)
         for (index, line) in lines.enumerated() {
             if index > 0 { result.append(NSAttributedString(string: "\n")) }
             let next = index + 1 < lines.count ? lines[index + 1] : nil
             let font: UIFont
             switch line.kind {
-            case let .heading(level): font = .systemFont(ofSize: level == 1 ? size + 4 : level == 2 ? size + 2 : size, weight: .semibold)
-            default: font = .systemFont(ofSize: size)
+            case let .heading(level): font = level == 1 ? h1Font : level == 2 ? h2Font : h3Font
+            default: font = bodyFont
             }
             let style = NSMutableParagraphStyle()
             style.lineHeightMultiple = 1.18
             let inList = line.depth > 0, nextInList = (next?.depth ?? 0) > 0
             style.paragraphSpacing = next == nil ? 0 : { if case .heading = next?.kind { return 18 } else { return inList && nextInList ? 5 : 11 } }()
             if case .heading = line.kind { style.paragraphSpacing = next == nil ? 0 : 8 }
-            let step = indent(size), body = CGFloat(line.depth) * step
+            let body = CGFloat(line.depth) * step
             style.headIndent = body; style.firstLineHeadIndent = body
             let piece = NSMutableAttributedString()
             if case let .item(marker) = line.kind {
@@ -721,7 +759,7 @@ enum MarkdownStyle {
                 piece.append(markerText(marker, depth: line.depth, font: font))
                 piece.append(NSAttributedString(string: "\t", attributes: [.font: font]))
             }
-            let color: UIColor = if case .heading = line.kind { UIColor(PhoneTheme.ink) } else { ink }
+            let color: UIColor = if case .heading = line.kind { headingInk } else { ink }
             let (words, found) = inline(line.content, font: font, color: color, linkBase: links.count, style: linksStyle)
             links += found
             piece.append(words)
@@ -846,6 +884,10 @@ enum MarkdownStyle {
     private static let longIdentifier = try! NSRegularExpression(pattern: #"\S{20,}"#)
     /** TextKit otherwise sends an entire identifier to the next line and can strand just its leading pad. */
     private static func appendCode(_ words: String, attributes: [NSAttributedString.Key: Any], to result: NSMutableAttributedString) {
+        guard words.utf16.count >= 20 else {
+            result.append(NSAttributedString(string: words, attributes: attributes))
+            return
+        }
         var cursor = words.startIndex
         for match in longIdentifier.matches(in: words, range: NSRange(words.startIndex..., in: words)) {
             guard let range = Range(match.range, in: words) else { continue }
@@ -975,6 +1017,7 @@ struct MarkdownCode: View {
     @State private var copied = false
     @Environment(\.sizeCategory) private var sizeCategory
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
     private static let fold = 18
     var body: some View {
         let lines = code.isEmpty ? 0 : Self.lineCount(code)
@@ -985,7 +1028,10 @@ struct MarkdownCode: View {
             return code
         }()
         let visible = PhoneConversation.visible(shown)
-        let hidden = (shown.utf8.count == code.utf8.count ? visible : PhoneConversation.visible(code)) != (shown.utf8.count == code.utf8.count ? shown : code)
+        // `PhoneConversation.visible` returns clean strings untouched in O(1) and expands any hidden scalar to `\u{...}` (strictly more UTF-8 bytes).
+        let hidden = shown.utf8.count == code.utf8.count
+            ? (visible.utf8.count != shown.utf8.count)
+            : (visible.utf8.count != shown.utf8.count || PhoneConversation.visible(code).utf8.count != code.utf8.count)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(label).font(.system(.caption, design: .monospaced)).foregroundStyle(PhoneTheme.muted).lineLimit(1)
@@ -998,7 +1044,7 @@ struct MarkdownCode: View {
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.footnote).foregroundStyle(copied ? PhoneTheme.accent : PhoneTheme.muted)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(code.isEmpty).accessibilityLabel(copied ? "已复制" : "复制代码")
+                }.buttonStyle(PhonePressStyle()).disabled(code.isEmpty).accessibilityLabel(copied ? "已复制" : "复制代码")
                     .sensoryFeedback(.success, trigger: copied) { _, now in now }
             }.padding(.leading, 12).padding(.trailing, 2).frame(minHeight: 44)
             ScrollView(.horizontal, showsIndicators: false) {
@@ -1012,12 +1058,15 @@ struct MarkdownCode: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .overlay(alignment: .top) { Rectangle().fill(PhoneTheme.line).frame(height: 1) }
             } else if long {
-                Button { withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() } } label: {
+                Button {
+                    scrollStabilizer?.noteDisclosure(expanding: !expanded)
+                    withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() }
+                } label: {
                     HStack(spacing: 6) {
                         Text(expanded ? "收起代码" : "展开全部 \(lines) 行")
                         Image(systemName: expanded ? "chevron.up" : "chevron.down").scaledFont(10, weight: .semibold, relativeTo: .caption)
                     }.font(.subheadline).foregroundStyle(PhoneTheme.ink2).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).overlay(alignment: .top) { Rectangle().fill(PhoneTheme.line).frame(height: 1) }
+                }.buttonStyle(PhonePressStyle()).overlay(alignment: .top) { Rectangle().fill(PhoneTheme.line).frame(height: 1) }
                     .accessibilityValue(expanded ? "已展开" : "已收起")
             }
         }

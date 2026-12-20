@@ -89,8 +89,8 @@ struct PhoneTeamOrder {
     }
 }
 
-/** Presentation state stays in this window. Searching reveals matches without changing the reader's chosen folds. */
-public struct PhoneShelfDisclosure {
+/** Presentation state stays in this window (fixed shelf preferences such as `pinned` can also be hydrated per computer). Searching reveals matches without changing the reader's chosen folds. */
+public struct PhoneShelfDisclosure: Equatable, Sendable {
     private var collapsed: [String: Set<String>] = [:]
     public init() {}
 
@@ -98,14 +98,33 @@ public struct PhoneShelfDisclosure {
         !filtering && collapsed[computer]?.contains(shelf) == true
     }
 
-    public mutating func toggle(_ shelf: String, computer: String) {
-        if !collapsed[computer, default: []].insert(shelf).inserted { collapsed[computer]?.remove(shelf) }
+    public mutating func setCollapsed(_ shelf: String, computer: String, collapsed isCollapsed: Bool) {
+        if isCollapsed {
+            collapsed[computer, default: []].insert(shelf)
+        } else {
+            collapsed[computer]?.remove(shelf)
+        }
+    }
+
+    @discardableResult
+    public mutating func toggle(_ shelf: String, computer: String) -> Bool {
+        if collapsed[computer, default: []].insert(shelf).inserted {
+            return true
+        }
+        collapsed[computer]?.remove(shelf)
+        return false
     }
 }
 
+/** Condensed status badge for a collapsed shelf: waiting/unknown > failed > running > unread, mirroring the web's `foldSummary`. */
+public struct PhoneFoldSummary: Equatable, Sendable {
+    public enum Mark: Equatable, Sendable { case waiting, failed, running, unread }
+    public let mark: Mark
+    public let words: String
+}
+
 public enum PhoneTime {
-    // A list draws many of these on every update, and building a formatter costs far more than using one. Foundation documents
-    // this class as safe to share, and nothing changes its options after this.
+    // Fallback formatters for formatting and exotic RFC 3339 variants; the hot parse path is lock-free pure Swift.
     private nonisolated(unsafe) static let fractional = formatter([.withInternetDateTime, .withFractionalSeconds])
     private nonisolated(unsafe) static let whole = formatter([.withInternetDateTime])
     private static func formatter(_ options: ISO8601DateFormatter.Options) -> ISO8601DateFormatter {
@@ -113,13 +132,105 @@ public enum PhoneTime {
         value.formatOptions = options
         return value
     }
+    private static let gregorian: Calendar = {
+        var value = Calendar(identifier: .gregorian)
+        value.timeZone = .autoupdatingCurrent
+        return value
+    }()
+    private enum FastParseResult { case date(Date), invalid, fallback }
+    /** Lock-free pure-Swift RFC 3339 parser (`YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`), rejecting invalid calendar dates without Foundation locks. */
+    private static func fastParseRFC3339(_ text: String) -> FastParseResult {
+        let bytes = Array(text.utf8)
+        let n = bytes.count
+        guard n >= 20 else { return .fallback }
+        func digit(_ i: Int) -> Int? {
+            let b = bytes[i]
+            return (b >= 48 && b <= 57) ? Int(b - 48) : nil
+        }
+        func two(_ i: Int) -> Int? {
+            guard let a = digit(i), let b = digit(i + 1) else { return nil }
+            return a * 10 + b
+        }
+        func four(_ i: Int) -> Int? {
+            guard let a = two(i), let b = two(i + 2) else { return nil }
+            return a * 100 + b
+        }
+        guard bytes[4] == 45, bytes[7] == 45, (bytes[10] == 84 || bytes[10] == 116 || bytes[10] == 32),
+              bytes[13] == 58, bytes[16] == 58,
+              let year = four(0), let month = two(5), let day = two(8),
+              let hour = two(11), let minute = two(14), let second = two(17) else {
+            return .fallback
+        }
+        if second == 60 { return .fallback }
+        guard (1...12).contains(month), (0...23).contains(hour), (0...59).contains(minute), (0...59).contains(second) else {
+            return .invalid
+        }
+        let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+        let maxDay: Int
+        switch month {
+        case 2: maxDay = leap ? 29 : 28
+        case 4, 6, 9, 11: maxDay = 30
+        default: maxDay = 31
+        }
+        guard (1...maxDay).contains(day) else { return .invalid }
+        var cursor = 19
+        var frac = 0.0
+        if cursor < n && bytes[cursor] == 46 {
+            cursor += 1
+            let start = cursor
+            var scale = 0.1
+            while cursor < n, let d = digit(cursor) {
+                if cursor - start < 9 {
+                    frac += Double(d) * scale
+                    scale *= 0.1
+                }
+                cursor += 1
+            }
+            guard cursor > start else { return .invalid }
+        }
+        guard cursor < n else { return .invalid }
+        let tzOffsetSeconds: Int
+        let tz = bytes[cursor]
+        if (tz == 90 || tz == 122) && cursor + 1 == n {
+            tzOffsetSeconds = 0
+        } else if tz == 43 || tz == 45 {
+            let sign = tz == 43 ? 1 : -1
+            let remaining = n - cursor
+            if remaining == 6 && bytes[cursor + 3] == 58,
+               let tzH = two(cursor + 1), let tzM = two(cursor + 4),
+               (0...23).contains(tzH), (0...59).contains(tzM) {
+                tzOffsetSeconds = sign * (tzH * 3600 + tzM * 60)
+            } else if remaining == 5,
+                      let tzH = two(cursor + 1), let tzM = two(cursor + 3),
+                      (0...23).contains(tzH), (0...59).contains(tzM) {
+                tzOffsetSeconds = sign * (tzH * 3600 + tzM * 60)
+            } else {
+                return .invalid
+            }
+        } else {
+            return .invalid
+        }
+        // Civil date to Unix days (Howard Hinnant's proleptic Gregorian algorithm).
+        let y = year - (month <= 2 ? 1 : 0)
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        let days = Int64(era * 146097 + doe - 719468)
+        let wholeSeconds = days * 86_400 + Int64(hour * 3600 + minute * 60 + second - tzOffsetSeconds)
+        return .date(Date(timeIntervalSince1970: Double(wholeSeconds) + frac))
+    }
     public static func parse(_ value: NativeJSON) -> Date? {
-        guard let text = value.string else { return nil }
-        return fractional.date(from: text) ?? whole.date(from: text)
+        guard let text = value.string, !text.isEmpty else { return nil }
+        switch fastParseRFC3339(text) {
+        case let .date(date): return date
+        case .invalid: return nil
+        case .fallback: return fractional.date(from: text) ?? whole.date(from: text)
+        }
     }
     /** The protocol's form, to the millisecond, as `parse` reads it back. */
     public static func format(_ date: Date) -> String { fractional.string(from: date) }
-    private static func calendar() -> Calendar { var value = Calendar(identifier: .gregorian); value.timeZone = .current; return value }
+    private static func calendar() -> Calendar { gregorian }
     private static func days(from then: Date, to now: Date) -> Int {
         let calendar = calendar()
         return calendar.dateComponents([.day], from: calendar.startOfDay(for: then), to: calendar.startOfDay(for: now)).day ?? 0
@@ -177,6 +288,11 @@ public enum PhoneSessions {
         snapshot["device"]["status"].string == "active" && snapshot["device"]["scopes"].array.contains(.string("view"))
             && snapshot["tasks"].array.contains { $0["id"].string?.utf8.elementsEqual(sessionId.utf8) == true }
     }
+    /** Authoritative topic summary for conversation headers: prefers revision-checked `currentSummary` over stale `detail["summary"]`. */
+    public static func resolvedTopicSummary(currentSummary: NativeJSON, detailSummary: NativeJSON, hasContent: Bool) -> NativeJSON {
+        if currentSummary != .null { return currentSummary }
+        return hasContent ? detailSummary : .null
+    }
     /** Current conversation facts share the Host's global revision, not the driver's message cursor. */
     public static func currentSummary(snapshot: NativeJSON, detail: NativeJSON, sessionId: String?, cached: Bool) -> NativeJSON {
         guard let sessionId else { return .null }
@@ -222,7 +338,11 @@ public enum PhoneSessions {
     }
     /** A question leaves the status at running, so only its count says that the session waits. A stop already asked for answers all of these. */
     public static func waitsOnYou(_ task: NativeJSON, listedApproval: Bool = false) -> Bool {
-        legacyWaitReason(task, listedApproval: listedApproval) != nil
+        waitKind(task, listedApproval: listedApproval) != nil
+    }
+    /** Live blocking wait reason (`approval`, `question`, or `unrecognized`), matching Web's `waitKindOf`. */
+    public static func waitKind(_ task: NativeJSON, listedApproval: Bool = false) -> String? {
+        legacyWaitReason(task, listedApproval: listedApproval)
     }
     private static func legacyWaitReason(_ task: NativeJSON, listedApproval: Bool = false) -> String? {
         let status = task["status"].string
@@ -451,19 +571,114 @@ public enum PhoneSessions {
             return cwd == root || cwd.hasPrefix(root + "/")
         }.max { (trim($0["path"].string ?? "").count) < (trim($1["path"].string ?? "").count) }
     }
+    /** Shelves whose header can fold away: 置顶, every saved project and 对话; 等你处理 and 运行中 stay visible. */
+    public static func isCollapsibleShelf(_ id: String) -> Bool {
+        id == "pinned" || id.hasPrefix("project:") || id == "other"
+    }
+    /** Highest-priority status indicator and VoiceOver summary for rows hidden inside a collapsed shelf. */
+    public static func foldSummary(
+        tasks: [NativeJSON],
+        frozen: Bool = false,
+        listedApprovals: Set<String> = [],
+        unread: (NativeJSON) -> Bool = { _ in false }
+    ) -> PhoneFoldSummary? {
+        var waiting = 0, failed = 0, running = 0, unreadCount = 0
+        for task in tasks {
+            let id = task["id"].string ?? ""
+            let status = rowStatus(task, frozen: frozen, listedApproval: listedApprovals.contains(id))
+            guard let rowMark = mark(status, unread: unread(task), unknownChecked: unknownResultsChecked(task)) else { continue }
+            switch rowMark {
+            case .waiting, .unknown: waiting += 1
+            case .failed: failed += 1
+            case .running, .silent: running += 1
+            case .unread: unreadCount += 1
+            }
+        }
+        let dominant: PhoneFoldSummary.Mark? =
+            waiting > 0 ? .waiting :
+            failed > 0 ? .failed :
+            running > 0 ? .running :
+            unreadCount > 0 ? .unread : nil
+        guard let dominant else { return nil }
+        var parts: [String] = []
+        if waiting > 0 { parts.append("\(waiting) 个等你处理") }
+        if failed > 0 { parts.append("\(failed) 个失败") }
+        if running > 0 { parts.append("\(running) 个运行中") }
+        if unreadCount > 0 { parts.append("\(unreadCount) 个有新内容") }
+        return PhoneFoldSummary(mark: dominant, words: parts.joined(separator: " · "))
+    }
     /**
-     * 等你处理 while something waits, 置顶 (as the web: every pinned session, newest first), 运行中, then saved projects by their
-     * latest session, then conversations outside a project. A pinned session also stays at the head of its own shelf.
-     * Archived sessions stay out; a search keeps every row in its own place.
+     * True when two task summaries render identically in an Inbox row. For actively running rows (neither silent nor
+     * holding an unrecognized request), volatile heartbeat timestamps (`updatedAt`, `live.lastEventAt`, `live.lastOutputAt`)
+     * do not change any displayed text or timer, so SwiftUI can skip rebuilding the row and its `TimelineView` clock.
+     */
+    public static func sameVisibleRow(_ left: NativeJSON, _ right: NativeJSON) -> Bool {
+        if left == right { return true }
+        guard case let .object(a) = left, case let .object(b) = right,
+              a["status"]?.string == "running", b["status"]?.string == "running" else { return false }
+        for (key, lhs) in a where key != "updatedAt" && key != "live" {
+            if b[key] != lhs { return false }
+        }
+        for key in b.keys where key != "updatedAt" && key != "live" && a[key] == nil { return false }
+        let laValue = a["live"] ?? .null, lbValue = b["live"] ?? .null
+        if laValue == lbValue { return true }
+        guard case let .object(la) = laValue, case let .object(lb) = lbValue else { return false }
+        let needsLastEventAt = la["silent"] == .bool(true) || lb["silent"] == .bool(true)
+            || (la["unrecognized"] != nil && la["unrecognized"] != .null)
+            || (lb["unrecognized"] != nil && lb["unrecognized"] != .null)
+        for (key, lhs) in la where key != "lastOutputAt" && (needsLastEventAt || key != "lastEventAt") {
+            if lb[key] != lhs { return false }
+        }
+        for key in lb.keys where key != "lastOutputAt" && (needsLastEventAt || key != "lastEventAt") && la[key] == nil {
+            return false
+        }
+        return true
+    }
+    /**
+     * Anchors a live run by `live.runStartedAt` (mirroring the web's `bySidebarRecency`) so background tool calls,
+     * streaming deltas and heartbeat `updatedAt` updates never shuffle running rows. Falls back to `updatedAt` when
+     * settled or when no valid `runStartedAt` is present.
+     */
+    private static func stableSortKey(_ task: NativeJSON) -> (at: Date, hasRunStart: Bool, id: String) {
+        let id = task["id"].string ?? ""
+        if let started = PhoneTime.parse(live(task)["runStartedAt"]) {
+            return (started, true, id)
+        }
+        return (PhoneTime.parse(task["updatedAt"]) ?? .distantPast, false, id)
+    }
+    private static func isOrderedBefore(_ lhs: (at: Date, hasRunStart: Bool, id: String), _ rhs: (at: Date, hasRunStart: Bool, id: String)) -> Bool {
+        if lhs.at != rhs.at { return lhs.at > rhs.at }
+        if lhs.hasRunStart != rhs.hasRunStart { return lhs.hasRunStart }
+        // Only live runs need an ID tie-breaker because the Host list can reorder them on updatedAt within the same millisecond.
+        return lhs.hasRunStart ? lhs.id < rhs.id : false
+    }
+    /**
+     * 等你处理 while something waits (ordered by `updatedAt`), 置顶 (every pinned session, anchored by `runStartedAt` while
+     * running), 运行中 (anchored by `runStartedAt` so live activity never reorders rows), then saved projects in the Host's
+     * saved workspace order while browsing (recency when searching), then conversations outside a project. A pinned session
+     * also stays at the head of its own shelf. Archived sessions stay out; a search keeps every row in its own place.
      */
     public static func shelves(tasks: [NativeJSON], workspaces: [NativeJSON], teams: [NativeJSON]? = [], query: String = "",
                                approvals: Set<String> = []) -> [PhoneShelf] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let listed = tasks.filter { !$0["archived"].bool }
-            .map { (task: $0, at: PhoneTime.parse($0["updatedAt"]) ?? .distantPast) }.sorted { $0.at > $1.at }.map(\.task)
-        let waiting = needle.isEmpty ? listed.filter { inAttention($0, listedApproval: approvals.contains($0["id"].string ?? "")) } : []
+        let active = tasks.filter { !$0["archived"].bool && !PhoneSpaces.isHiddenAuxiliary($0) }
+        let listed: [NativeJSON] = active
+            .map { (task: $0, key: stableSortKey($0)) }
+            .sorted { isOrderedBefore($0.key, $1.key) }
+            .map(\.task)
+        let waiting: [NativeJSON]
+        if needle.isEmpty {
+            let candidates: [(task: NativeJSON, at: Date, id: String)] = active.compactMap { task in
+                let id = task["id"].string ?? ""
+                guard inAttention(task, listedApproval: approvals.contains(id)) else { return nil }
+                return (task, PhoneTime.parse(task["updatedAt"]) ?? .distantPast, id)
+            }
+            waiting = candidates.sorted { $0.at > $1.at }.map(\.task)
+        } else {
+            waiting = []
+        }
         let waitingIds = Set(waiting.compactMap { $0["id"].string })
-        // What is at work comes next, across projects, as the leading agent apps put it: the newest run first.
+        // What is at work comes next, across projects, anchored by each run's start time so live updates never shuffle rows.
         let working = needle.isEmpty ? listed.filter { task in
             guard !waitingIds.contains(task["id"].string ?? "") else { return false }
             if let group = task["board"]["group"].string { return group == "running" }
@@ -471,14 +686,29 @@ public enum PhoneSessions {
         } : []
         let pinned = needle.isEmpty ? listed.filter { $0["pinned"].bool } : []
         let shelved = waitingIds.union(working.compactMap { $0["id"].string })
-        var order: [String] = [], grouped: [String: [NativeJSON]] = [:], labels: [String: String] = [:], other: [NativeJSON] = []
+        var recencyOrder: [String] = [], grouped: [String: [NativeJSON]] = [:], labels: [String: String] = [:], other: [NativeJSON] = []
         for task in listed where !shelved.contains(task["id"].string ?? "") {
             let project = project(of: task, workspaces: workspaces)
             let label = project?["name"].string ?? project?["id"].string ?? "对话"
             if !needle.isEmpty, !(task["title"].string ?? "").lowercased().contains(needle), !label.lowercased().contains(needle) { continue }
             guard let id = project?["id"].string else { other.append(task); continue }
-            if grouped[id] == nil { order.append(id); labels[id] = label }
+            if grouped[id] == nil { recencyOrder.append(id); labels[id] = label }
             grouped[id, default: []].append(task)
+        }
+        let order: [String]
+        if needle.isEmpty {
+            var seenProjects = Set<String>()
+            var stableOrder: [String] = []
+            for ws in workspaces {
+                guard let id = ws["id"].string, id != "default", grouped[id] != nil, seenProjects.insert(id).inserted else { continue }
+                stableOrder.append(id)
+            }
+            for id in recencyOrder where seenProjects.insert(id).inserted {
+                stableOrder.append(id)
+            }
+            order = stableOrder
+        } else {
+            order = recencyOrder
         }
         func pinnedFirst(_ tasks: [NativeJSON]) -> [NativeJSON] { tasks.filter { $0["pinned"].bool } + tasks.filter { !$0["pinned"].bool } }
         let memberOrder = teams.map(PhoneTeamOrder.init)

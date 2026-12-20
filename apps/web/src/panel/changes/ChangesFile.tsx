@@ -39,6 +39,15 @@ import {
   type LineSelection,
 } from './notes.ts'
 import { NoteCard, NoteEditor, type NoteWriting } from './ReviewNotes.tsx'
+import {
+  carriedImages,
+  heldImageDigests,
+  rasterComparisonSides,
+  safeSvgComparisonSide,
+  SvgReviewToggle,
+  VisualImageDiff,
+  type SvgReviewTab,
+} from './VisualDiff.tsx'
 import { rowOf } from '../../components/overlays.tsx'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
 
@@ -137,7 +146,8 @@ export interface FileRowProps {
   /** 文件历史: the commits that changed this file. */
   onHistory?: () => void
   notes?: FileNotes
-  read: (file: Pick<ChangedFile, 'root' | 'path'>, signal: AbortSignal) => Promise<FileChangeDetail>
+  /** `heldImages`: digests of image sides the row already shows, which the Host then answers without their bytes. */
+  read: (file: Pick<ChangedFile, 'root' | 'path'>, signal: AbortSignal, heldImages?: readonly string[]) => Promise<FileChangeDetail>
   /** The phone's rows: the name over its folder, with the note. */
   twoLines: boolean
 }
@@ -273,12 +283,27 @@ export function FileBody({
   const [answer, setAnswer] = useState<{ detail: FileChangeDetail; revision: number; attempt: number; read: FileRowProps['read'] }>()
   const [error, setError] = useState<string>()
   const [attempt, setAttempt] = useState(0)
+  // The image sides on screen, for the next read of the same file to leave their bytes out.
+  const shownImages = useRef<{ file: string; read: FileRowProps['read']; images: FileChangeDetail['images'] }>(undefined)
   useEffect(() => {
     const controller = new AbortController()
     setError(undefined)
-    read(file, controller.signal).then(
-      detail => {
-        if (!controller.signal.aborted) setAnswer({ detail, revision, attempt, read })
+    const id = `${file.root}\n${file.path}`
+    const held = shownImages.current?.file === id && shownImages.current.read === read ? shownImages.current.images : undefined
+    read(file, controller.signal, heldImageDigests(held)).then(
+      answered => {
+        if (controller.signal.aborted) return
+        const images = carriedImages(answered.images, held)
+        // A side the Host left out that is no longer held here: read once more, asking for everything.
+        if (images === 'missing') {
+          shownImages.current = undefined
+          setAttempt(value => value + 1)
+          return
+        }
+        const { images: _sent, ...rest } = answered
+        const detail: FileChangeDetail = images === answered.images ? answered : { ...rest, ...(images ? { images } : {}) }
+        shownImages.current = { file: id, read, images: detail.images }
+        setAnswer({ detail, revision, attempt, read })
       },
       (cause: unknown) => {
         if (!controller.signal.aborted) setError(errorMessage(cause))
@@ -314,11 +339,20 @@ export function FileBody({
         {notes?.notes.map(note => (
           <NoteCard key={note.id} note={note} quote {...(notes.writing ? { writing: notes.writing } : {})} />
         ))}
-        <p className="changes-body-note">{whyEmpty(detail.file)}</p>
+        {detail.images ? <RasterDiff images={detail.images} /> : <p className="changes-body-note">{whyEmpty(detail.file)}</p>}
       </>
     )
   return <FileReview file={file} detail={detail} fresh={fresh} layout={layout} notes={notes} onStale={onStale} />
 }
+
+/** The comparison of an image file. Its megabyte data URLs are built once per pair of sides, not on every render. */
+function RasterDiff({ images }: { images: NonNullable<FileChangeDetail['images']> }) {
+  const sides = useMemo(() => rasterComparisonSides(images), [images])
+  return <VisualImageDiff {...sides} />
+}
+
+/** The tab an SVG file's review last showed on this page. */
+let lastSvgTab: SvgReviewTab = 'code'
 
 const HOVERLESS_NOW = () => typeof matchMedia === 'function' && matchMedia('(hover: none)').matches
 
@@ -362,6 +396,19 @@ function FileReview({
     onStale(placed.stale.length)
   }, [placed.stale.length, onStale])
   const sides = useMemo(() => ({ old: textLines(oldText), new: textLines(newText) }), [oldText, newText])
+  const isSvg = /\.svg$/iu.test(file.path)
+  const svgSides = useMemo(() => {
+    if (!isSvg) return undefined
+    const before = file.status === 'A' ? undefined : safeSvgComparisonSide(oldText)
+    const after = file.status === 'D' ? undefined : safeSvgComparisonSide(newText)
+    return before || after ? { before, after } : undefined
+  }, [isSvg, file.status, oldText, newText])
+  // The code comes first: its lines are what a review reads and notes. A person who chose the drawing keeps getting it.
+  const [svgTab, showSvgTab] = useState<SvgReviewTab>(() => (kept.length > 0 ? 'code' : lastSvgTab))
+  const setSvgTab = (next: SvgReviewTab) => {
+    lastSvgTab = next
+    showSvgTab(next)
+  }
   const diff: DiffViewFile = {
     path: file.path,
     newText,
@@ -387,117 +434,132 @@ function FileReview({
       {placed.stale.map(note => (
         <NoteCard key={note.id} note={note} stale {...(writing ? { writing } : {})} />
       ))}
-      <DiffLines
-        diff={diff}
-        view={view}
-        layout={layout}
-        sourceRef={source}
-        sourceLine={ranges.size ? line => ranges.get(line) : undefined}
-        lineMark={line => (inSelection(selection, line) ? 'selected' : noted(placed, kept, line) ? 'noted' : undefined)}
-        {...(anchor && writing
-          ? {
-              gutter: (line: DiffLine) => {
-                const side = sideOf(line),
-                  number = numberOn(line, side)
-                return number === undefined ? null : (
-                  <IconButton
-                    size="xs"
-                    icon={PlusGlyph}
-                    label={side === 'old' ? COPY.beforeLine(number) : COPY.line(number)}
-                    className="changes-comment-add"
-                    pressed={inSelection(selection, line)}
-                    onClick={press(line)}
-                    onKeyDown={step}
-                  />
-                )
-              },
-            }
-          : {})}
-        annotation={line => {
-          const under = notesUnder(placed, line)
-          const editing = !pick && anchor && writing && selection && numberOn(line, selection.side) === selection.end
-          if (!under.length && !editing) return undefined
-          return (
-            <>
-              {under.map(note => {
-                const at = placed.located.get(note.id)
-                return <NoteCard key={note.id} note={note} {...(at ? { at } : {})} {...(writing ? { writing } : {})} />
-              })}
-              {editing && (
-                <NoteEditor
-                  key={`${selection.side}:${selection.start}`}
-                  label={noteLinesLabel(selection)}
-                  submitLabel={COPY.queue}
-                  busy={writing.busy}
-                  onCancel={() => {
-                    setSelection(undefined)
-                  }}
-                  onStep={by => {
-                    setSelection(stepSelection(selection, by, sides[selection.side].length))
-                  }}
-                  onSubmit={async text => {
-                    const done = await writing.actions.create({
-                      root: file.root,
-                      path: file.path,
-                      range: { start: selection.start, end: selection.end },
-                      side: selection.side,
-                      scope: anchor.scope,
-                      ...(anchor.turnId ? { turnId: anchor.turnId } : {}),
-                      lines: snippetOf(sides[selection.side], selection),
-                      text,
-                    })
-                    if (done) setSelection(undefined)
-                    return done
-                  }}
-                />
-              )}
-            </>
-          )
-        }}
-      />
-      {fresh && detail.revision && (
-        <CodeSideAsk
-          source={source}
-          anchor={range => {
-            if (!source.current || !detail.revision) return undefined
-            const selected = selectedDiffRows(source.current, range)
-            const first = selected[0]?.dataset.codeSideLine
-            if (!first) return undefined
-            const [hunk, start] = first.split(':').map(Number)
-            if (hunk === undefined || start === undefined) return undefined
-            const body = detail.hunks?.[hunk]?.lines
-            if (!body || !selected.every((row, offset) => row.dataset.codeSideLine === `${hunk}:${start + offset}`)) return undefined
-            const quote = diffRangeExcerpt(
-              body.map(line => line.text),
-              start,
-              selected,
-              range,
-            )
-            return (
-              quote && {
-                kind: 'diff',
-                scope: detail.scope,
-                ...(detail.turnId ? { turnId: detail.turnId } : {}),
-                root: file.root,
-                path: file.path,
-                revision: detail.revision,
-                hunk,
-                ...quote,
-              }
-            )
-          }}
+      {svgSides && svgTab === 'visual' ? (
+        <VisualImageDiff
+          before={svgSides.before}
+          after={svgSides.after}
+          extraControls={<SvgReviewToggle value="visual" onChange={setSvgTab} />}
         />
+      ) : (
+        <>
+          {svgSides && (
+            <div className="visual-diff-bar">
+              <SvgReviewToggle value="code" onChange={setSvgTab} />
+            </div>
+          )}
+          <DiffLines
+            diff={diff}
+            view={view}
+            layout={layout}
+            sourceRef={source}
+            sourceLine={ranges.size ? line => ranges.get(line) : undefined}
+            lineMark={line => (inSelection(selection, line) ? 'selected' : noted(placed, kept, line) ? 'noted' : undefined)}
+            {...(anchor && writing
+              ? {
+                  gutter: (line: DiffLine) => {
+                    const side = sideOf(line),
+                      number = numberOn(line, side)
+                    return number === undefined ? null : (
+                      <IconButton
+                        size="xs"
+                        icon={PlusGlyph}
+                        label={side === 'old' ? COPY.beforeLine(number) : COPY.line(number)}
+                        className="changes-comment-add"
+                        pressed={inSelection(selection, line)}
+                        onClick={press(line)}
+                        onKeyDown={step}
+                      />
+                    )
+                  },
+                }
+              : {})}
+            annotation={line => {
+              const under = notesUnder(placed, line)
+              const editing = !pick && anchor && writing && selection && numberOn(line, selection.side) === selection.end
+              if (!under.length && !editing) return undefined
+              return (
+                <>
+                  {under.map(note => {
+                    const at = placed.located.get(note.id)
+                    return <NoteCard key={note.id} note={note} {...(at ? { at } : {})} {...(writing ? { writing } : {})} />
+                  })}
+                  {editing && (
+                    <NoteEditor
+                      key={`${selection.side}:${selection.start}`}
+                      label={noteLinesLabel(selection)}
+                      submitLabel={COPY.queue}
+                      busy={writing.busy}
+                      onCancel={() => {
+                        setSelection(undefined)
+                      }}
+                      onStep={by => {
+                        setSelection(stepSelection(selection, by, sides[selection.side].length))
+                      }}
+                      onSubmit={async text => {
+                        const done = await writing.actions.create({
+                          root: file.root,
+                          path: file.path,
+                          range: { start: selection.start, end: selection.end },
+                          side: selection.side,
+                          scope: anchor.scope,
+                          ...(anchor.turnId ? { turnId: anchor.turnId } : {}),
+                          lines: snippetOf(sides[selection.side], selection),
+                          text,
+                        })
+                        if (done) setSelection(undefined)
+                        return done
+                      }}
+                    />
+                  )}
+                </>
+              )
+            }}
+          />
+          {fresh && detail.revision && (
+            <CodeSideAsk
+              source={source}
+              anchor={range => {
+                if (!source.current || !detail.revision) return undefined
+                const selected = selectedDiffRows(source.current, range)
+                const first = selected[0]?.dataset.codeSideLine
+                if (!first) return undefined
+                const [hunk, start] = first.split(':').map(Number)
+                if (hunk === undefined || start === undefined) return undefined
+                const body = detail.hunks?.[hunk]?.lines
+                if (!body || !selected.every((row, offset) => row.dataset.codeSideLine === `${hunk}:${start + offset}`)) return undefined
+                const quote = diffRangeExcerpt(
+                  body.map(line => line.text),
+                  start,
+                  selected,
+                  range,
+                )
+                return (
+                  quote && {
+                    kind: 'diff',
+                    scope: detail.scope,
+                    ...(detail.turnId ? { turnId: detail.turnId } : {}),
+                    root: file.root,
+                    path: file.path,
+                    revision: detail.revision,
+                    hunk,
+                    ...quote,
+                  }
+                )
+              }}
+            />
+          )}
+          <CodeSideAnswers
+            match={origin =>
+              origin.kind === 'diff'
+              && origin.scope === detail.scope
+              && origin.turnId === detail.turnId
+              && origin.root === file.root
+              && origin.path === file.path
+            }
+            sourceChanged={origin => origin.kind === 'diff' && origin.revision !== detail.revision}
+          />
+        </>
       )}
-      <CodeSideAnswers
-        match={origin =>
-          origin.kind === 'diff'
-          && origin.scope === detail.scope
-          && origin.turnId === detail.turnId
-          && origin.root === file.root
-          && origin.path === file.path
-        }
-        sourceChanged={origin => origin.kind === 'diff' && origin.revision !== detail.revision}
-      />
     </>
   )
 }

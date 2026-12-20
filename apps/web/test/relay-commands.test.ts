@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import { relayOrigin, relayServerGuide, relaySetupCommands } from '../src/settings/relayCommands.ts'
 
 it('builds one Workers command from the name and location, and none from a name a path could not hold', () => {
+  expect(relaySetupCommands('edge').login).toEqual(['wrangler login'])
   expect(relaySetupCommands('edge', { latch: 'pnpm latch', name: 'home' }).deploy).toEqual([
     'pnpm latch relay setup cloudflare --name home',
   ])

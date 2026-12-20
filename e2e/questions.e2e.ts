@@ -66,10 +66,25 @@ test('keeps text written before a question arrived as the next message, until �
     await page.locator(`[data-task-id="${sessionId}"]`).click()
     const input = page.getByRole('textbox', { name: '继续对话', exact: true })
     await input.fill('顺便看看手机端')
+    await owner.json(`tasks/${sessionId}/prompt`, {
+      method: 'POST',
+      body: { prompt: '下一步', queue: true, requestId: randomUUID() },
+    })
+    const tray = page.getByRole('region', { name: '排队发送', exact: true })
+    await tray.getByRole('button', { name: '展开排队消息', exact: true, expanded: false }).click()
+    await tray.getByRole('button', { name: '编辑', exact: true }).click()
+    const edit = page.getByRole('textbox', { name: '排队消息', exact: true })
+    await edit.fill('尚未保存的后续步骤')
     release()
     const card = page.getByRole('region', { name: 'Harness 提问', exact: true })
     await card.waitFor()
     await page.locator('.question-card:not([data-arming])').waitFor()
+    expect(await promptValue(edit)).toBe('尚未保存的后续步骤')
+    expect(await card.getByRole('button', { name: '其他…', exact: true }).isDisabled()).toBe(true)
+    await edit.press('Escape')
+    await tray.getByRole('button', { name: '移除', exact: true }).click()
+    await tray.waitFor({ state: 'hidden' })
+    expect(await promptValue(input)).toBe('顺便看看手机端')
     let answersWhileCovered = 0
     const observeAnswer = (request: import('@playwright/test').Request) => {
       if (request.method() === 'POST' && request.url().includes('/questions/')) answersWhileCovered++

@@ -25,7 +25,17 @@ struct SlashReadKey: Equatable {
 
 /** Ephemeral editor state. Private templates never leave the current App/window and are not a draft history. */
 @MainActor final class SlashComposerState: ObservableObject {
-    @Published var selection = NSRange(location: 0, length: 0)
+    private var currentSelection = NSRange(location: 0, length: 0)
+    /** Plain-prose caret moves do not affect any slash or `@` menu; skip `objectWillChange` until a trigger character exists. */
+    private var observesSelection = true
+    var selection: NSRange {
+        get { currentSelection }
+        set {
+            guard currentSelection != newValue else { return }
+            if observesSelection { objectWillChange.send() }
+            currentSelection = newValue
+        }
+    }
     @Published var composing = false
     @Published var selectionRequest: EditorSelectionRequest?
     @Published private(set) var templates: [NativeJSON] = []
@@ -37,12 +47,17 @@ struct SlashReadKey: Equatable {
     @Published private var dismissed: String?
     private var read = UUID()
 
+    private static func hasTrigger(_ text: String) -> Bool {
+        text.utf8.contains(0x2F) || text.utf8.contains(0x40) || text.contains("／")
+    }
     private func word(_ text: String) -> String {
         let value = text as NSString
         return value.substring(to: min(value.length, max(0, selection.location)))
     }
     func menu(_ text: String, commands: [NativeJSON]?, context: PhoneSlashContext, focused: Bool) -> PhoneSlashMenu? {
-        guard focused, !composing, selection.length == 0, dismissed != word(text) else { return nil }
+        let trigger = Self.hasTrigger(text)
+        observesSelection = trigger
+        guard trigger, focused, !composing, selection.length == 0, dismissed != word(text) else { return nil }
         return PhoneSlash.menu(text, caret: selection.location, commands: commands, templates: templates, context: context)
     }
     func active(_ menu: PhoneSlashMenu, text: String) -> Int? {
@@ -55,15 +70,18 @@ struct SlashReadKey: Equatable {
     }
     func dismiss(_ text: String) { dismissed = word(text) }
     func changed(_ text: String) {
-        if dismissed != word(text) { dismissed = nil }
-        if chosenWord != word(text) { chosen = nil }
+        observesSelection = Self.hasTrigger(text)
+        if dismissed != nil, dismissed != word(text) { dismissed = nil }
+        if chosen != nil, chosenWord != word(text) { chosen = nil }
     }
     func clear() {
         read = UUID(); templates = []; loading = false; failure = nil
-        chosen = nil; dismissed = nil; selectionRequest = nil
+        observesSelection = true; currentSelection = NSRange(location: 0, length: 0)
+        chosen = nil; chosenWord = ""; dismissed = nil; selectionRequest = nil
     }
     func insertSlash(_ text: Binding<String>, enabled: Bool) {
         guard enabled, !composing, let edit = PhoneSlash.openSuggestions(text.wrappedValue, selection: selection) else { return }
+        observesSelection = true
         text.wrappedValue = edit.text; selection = NSRange(location: edit.selectionStart, length: 0)
         selectionRequest = EditorSelectionRequest(text: edit.text, range: selection)
         chosen = nil; dismissed = nil

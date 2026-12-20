@@ -4,8 +4,17 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { testHarness } from '@latch-code/testkit'
-import { ownChoice, type HarnessInfo, type HostCatalog, type Message, type TaskDetail, type TaskSummary } from '@latch-code/protocol'
-import { moveTargets, runningHarness, sessionAccounts } from '../src/composerChoice.ts'
+import {
+  LADDER_MODE,
+  ownChoice,
+  type HarnessInfo,
+  type HostCatalog,
+  type Message,
+  type TaskDetail,
+  type TaskSummary,
+} from '@latch-code/protocol'
+import { moveTargets, runningHarness, sessionAccounts, sharedStoreAccounts } from '../src/composerChoice.ts'
+import { withAgentDefaultChoice, type AgentDraft } from '../src/agents/model.ts'
 import { sessionAccountBoard, type Board } from '../src/composer/ModelPanel.tsx'
 import { configBody, ConfigRequests } from '../src/core/configRequest.ts'
 import { ownTextStart, resendText } from '../src/conversation.ts'
@@ -319,5 +328,41 @@ describe('带文字记录重新开始 on a turn whose native session was refused
       ['reseed'],
     )
     expect(done).not.toContain('带文字记录重新开始')
+  })
+})
+
+describe('shared-session-store account switching for personal Agent settings', () => {
+  it('lists only ready saved accounts sharing the Agent’s sessionStore, and allows moving off a disabled account', () => {
+    expect(sharedStoreAccounts(catalog, owner).map(item => item.id)).toEqual(['codex', 'codex-b'])
+    expect(sharedStoreAccounts(catalog, shared).map(item => item.id)).toEqual(['codex', 'codex-b'])
+    // Separate-store account has no peer sharing its store.
+    expect(sharedStoreAccounts(catalog, separate)).toEqual([])
+    // An unavailable current account still offers its ready shared-store peer so the Agent can be moved onto it.
+    const disabledWork: HarnessInfo = { ...shared, status: 'unavailable' }
+    const rescuing: HostCatalog = { ...catalog, harnesses: [owner, disabledWork, separate, claude] }
+    expect(sharedStoreAccounts(rescuing, disabledWork).map(item => item.id)).toEqual(['codex-b', 'codex'])
+    // Unsaved offers are excluded.
+    const offeredOwner: HarnessInfo = { ...owner, offer: { presetId: 'codex' } }
+    expect(sharedStoreAccounts({ ...catalog, harnesses: [offeredOwner, shared, separate] }, shared)).toEqual([])
+  })
+
+  it('updates harnessId, drops a stale service pick, and preserves permission defaults when switching accounts', () => {
+    const baseDraft: AgentDraft = {
+      name: '专业 Reviewer',
+      description: '代码审阅',
+      instructions: '只报真实问题',
+      harnessId: 'codex',
+      mode: 'agent',
+      model: { providerId: 'svc', model: 'svc-model' },
+      engineOptions: { [LADDER_MODE]: 'full-access', model: 'gpt-5.5' },
+      skills: [],
+    }
+    const next = withAgentDefaultChoice(catalog, baseDraft, {
+      harnessId: 'codex-b',
+      config: { model: 'gpt-5.5-mini' },
+    })
+    expect(next.harnessId).toBe('codex-b')
+    expect(next.model).toBeUndefined()
+    expect(next.engineOptions).toEqual({ model: 'gpt-5.5-mini', [LADDER_MODE]: 'full-access' })
   })
 })

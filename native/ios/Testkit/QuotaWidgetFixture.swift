@@ -16,9 +16,13 @@ func phoneQuotaWidgetFixture(_ input: Data) throws -> [String: Any] {
     let window = { (value: PhoneQuotaWindow) -> [String: Any] in
         ["name": value.name, "state": state(value.state), "used": value.used, "reset": value.reset ?? NSNull(), "pace": value.pace ?? NSNull()]
     }
+    var staleCaptions: [Any] = [], urgentOrders: [[String]] = [], briefResets: [[String]] = []
     let moments: [Any] = vectors["at"].array.map { moment in
         guard let now = PhoneTime.parse(moment) else { return NSNull() }
         let harnesses = PhoneQuotaWidget.ordered(PhoneQuotaWidget.harnesses(read, now: now, timeZone: zone), chosen: vectors["chosen"].string)
+        staleCaptions.append(PhoneQuotaWidget.staleCaption(harnesses) ?? NSNull())
+        urgentOrders.append(PhoneQuotaWidget.urgentOrder(harnesses).map(\.id))
+        briefResets.append(harnesses.compactMap { $0.leading?.briefReset })
         return harnesses.map { harness -> [String: Any] in
             ["id": harness.id, "name": harness.name, "mark": harness.mark ?? NSNull(), "state": state(harness.state),
              "account": harness.accountLimited, "stale": harness.stale, "observed": harness.observed ?? NSNull(),
@@ -31,6 +35,9 @@ func phoneQuotaWidgetFixture(_ input: Data) throws -> [String: Any] {
         "unchanged": PhoneQuotaWidget.shelf(vectors["catalog"], now: hostNow) == shelf,
         "rejected": [Data("{}".utf8), Data(#"{"version":2,"harnesses":[]}"#.utf8), Data(repeating: 32, count: 40_000)].map { PhoneQuotaWidget.decode($0) == nil },
         "moments": moments,
+        "staleCaptions": staleCaptions,
+        "urgentOrders": urgentOrders,
+        "briefResets": briefResets,
         "dates": PhoneQuotaWidget.refreshDates(read, now: deviceNow).map(PhoneTime.format),
     ]
 }

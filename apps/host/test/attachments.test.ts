@@ -166,6 +166,36 @@ describe('private attachment store', () => {
     await bound
     await expect(stat(draft)).rejects.toMatchObject({ code: 'ENOENT' })
   })
+  it('stops a cold range check when the caller leaves and shares one successful check across concurrent readers', async () => {
+    const path = await directory()
+    const store = await AttachmentStore.open(path)
+    const ref = await store.add(binary(Buffer.alloc(3 * 1024 * 1024), 'clip.mov'))
+    const draft = join(path, 'attachments', '_drafts', ref.id)
+    const controller = new AbortController()
+    const reads: Array<() => number> = []
+    vi.mocked(open).mockImplementation(async (...args) => {
+      const file = await actual.open(...args)
+      if (args[0] === draft) {
+        const read = file.read.bind(file)
+        const spy = vi.spyOn(file, 'read')
+        reads.push(() => spy.mock.calls.length)
+        if (reads.length === 1) {
+          spy.mockImplementationOnce(async (...params) => {
+            controller.abort()
+            return read(...params)
+          })
+        }
+      }
+      return file
+    })
+    await expect(store.reader(ref, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(reads[0]!()).toBe(1)
+    const readers = await Promise.all([store.reader(ref), store.reader(ref), store.reader(ref)])
+    await Promise.all(readers.map(reader => reader.close()))
+    expect(reads.slice(1).reduce((sum, count) => sum + count(), 0)).toBe(3)
+    await store.remove(ref.id, 'device-a')
+    await expect(stat(draft)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
   it('reads ranges and copies a sent file without holding it whole, and refuses one that changed', async () => {
     const path = await directory(),
       store = await AttachmentStore.open(path)
@@ -389,6 +419,13 @@ describe('private attachment store', () => {
     expect(await store.add(binary(Buffer.from('ab\0cd'), 'b.txt'))).toMatchObject({ kind: 'file', mime: 'application/octet-stream' })
     const ref = await store.add(input('plain text', { name: 'pretend.png' }))
     expect(ref.mime).toBe('text/plain')
+  })
+  it('checks text even when a credential spans two reads', async () => {
+    const store = await AttachmentStore.open(await directory())
+    const split = ' '.repeat(1024 * 1024 - 5) + 'sk-' + 'x'.repeat(20)
+    await expect(store.add(input(split))).rejects.toMatchObject({ code: 'attachment-secret' })
+    const ref = await store.add(input(' '.repeat(1024 * 1024 - 1) + '文件'))
+    expect(ref.kind).toBe('text')
   })
   it('rejects changed bytes, too many attachments, oversized uploads and interrupted or revoked streams without leaving temporary data', async () => {
     const path = await directory(),

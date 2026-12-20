@@ -3,7 +3,7 @@ import { mkdir, open, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { createHash, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { isAttachmentRef, type AttachmentRef, type AttachmentUploadView } from '@latch-code/protocol'
+import { ATTACHMENT_LARGE_PART_BYTES, isAttachmentRef, type AttachmentRef, type AttachmentUploadView } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { writeFileAtomic } from '@latch-code/core/node-kit'
 import { modelEffort } from './config.ts'
@@ -16,7 +16,7 @@ export const ATTACHMENT_UPLOAD_TTL = 60 * 60_000
 /**
  * Unfinished uploads a device may hold: a whole message's attachments (8), so a person can stage one even with a lost
  * upload left over. The Host holds at most 64. Their declared bytes are held from the start against the same quota as
- * drafts (512 MiB per device, 2 GiB for the Host), so parts on disk stay within it.
+ * drafts. Large files reserve space against free disk instead.
  */
 export const ATTACHMENT_UPLOADS_PER_DEVICE = 8
 const ATTACHMENT_UPLOADS_PER_HOST = 64
@@ -27,7 +27,7 @@ const ATTACHMENT_UPLOADS_PER_HOST = 64
 export const ATTACHMENT_RECORDS_PER_DEVICE = 32
 const ATTACHMENT_RECORDS_PER_HOST = 256
 /**
- * Parts being received at once, each buffered up to 1 MiB until it is written: as many as the single-body route lets
+ * Parts being received at once, each buffered up to 1 MiB (8 MiB on desktop) until written: as many as the single-body route lets
  * stream, or four on a phone's bulk upload connection, which its 4 MiB connection window bounds the same way.
  */
 export const ATTACHMENT_PARTS_PER_DEVICE = 2
@@ -49,38 +49,53 @@ const attachmentSelection = z.strictObject({
 export const attachmentContext = z.strictObject({ selection: attachmentSelection, sessionId: z.string().min(1).max(256).optional() })
 export type AttachmentContext = z.infer<typeof attachmentContext>
 
-const uploadSchema = z.strictObject({
-  version: z.literal(1),
-  id: z.string().regex(ID),
-  owner: z.string().min(1).max(256),
-  requestId: z.string().uuid(),
-  name: z.string().min(1).max(200),
-  kind: z.enum(['image', 'text', 'file']),
-  size: z.number().int().positive().max(ATTACHMENT_FILE_LIMIT),
-  sha256,
-  remote: z.boolean(),
-  context: attachmentContext,
-  createdAt: z.number().finite(),
-  touchedAt: z.number().finite(),
-  /** The received-part bitmap: the SHA-256 of each part by its index, null where that part has not arrived. */
-  parts: z.array(sha256.nullable()).max(Math.ceil(ATTACHMENT_FILE_LIMIT / ATTACHMENT_PART_BYTES)),
-  done: z.custom<AttachmentRef>(isAttachmentRef).optional(),
-  /** A refusal of its content, given again to every replay of the completion. */
-  failed: z
-    .strictObject({ status: z.number().int().min(400).max(499), code: z.string().min(1).max(64), message: z.string().max(400) })
-    .optional(),
-})
+const uploadSchema = z
+  .strictObject({
+    version: z.literal(1),
+    id: z.string().regex(ID),
+    owner: z.string().min(1).max(256),
+    requestId: z.string().uuid(),
+    name: z.string().min(1).max(200),
+    kind: z.enum(['image', 'text', 'file']),
+    size: z.number().int().positive(),
+    /** With a cursor this is the SHA-256 of the ordered binary part digests. */
+    sha256,
+    cursor: z.strictObject({ next: z.number().int().nonnegative(), last: sha256.optional() }).optional(),
+    remote: z.boolean(),
+    context: attachmentContext,
+    createdAt: z.number().finite(),
+    touchedAt: z.number().finite(),
+    /** The received-part bitmap: the SHA-256 of each part by its index, null where that part has not arrived. */
+    parts: z.array(sha256.nullable()).max(Math.ceil(ATTACHMENT_FILE_LIMIT / ATTACHMENT_PART_BYTES)),
+    done: z.custom<AttachmentRef>(isAttachmentRef).optional(),
+    /** A refusal of its content, given again to every replay of the completion. */
+    failed: z
+      .strictObject({ status: z.number().int().min(400).max(499), code: z.string().min(1).max(64), message: z.string().max(400) })
+      .optional(),
+  })
+  .refine(upload =>
+    upload.cursor
+      ? upload.kind === 'file'
+        && upload.size > ATTACHMENT_FILE_LIMIT
+        && !upload.parts.length
+        && upload.cursor.next <= Math.ceil(upload.size / ATTACHMENT_LARGE_PART_BYTES)
+        && Boolean(upload.cursor.next) === Boolean(upload.cursor.last)
+      : upload.size <= ATTACHMENT_FILE_LIMIT,
+  )
 type Upload = z.infer<typeof uploadSchema>
 
-const partCount = (size: number) => Math.ceil(size / ATTACHMENT_PART_BYTES)
+const partBytes = (upload: Upload) => (upload.cursor ? ATTACHMENT_LARGE_PART_BYTES : ATTACHMENT_PART_BYTES)
+const partCount = (upload: Upload) => Math.ceil(upload.size / partBytes(upload))
 /** The first part not yet received; the part count when all are in. */
 const firstMissing = (upload: Upload) => {
+  if (upload.cursor) return upload.cursor.next
   const index = upload.parts.indexOf(null)
   return index >= 0 ? index : upload.parts.length
 }
-const receivedParts = (upload: Upload) => upload.parts.reduce((sum, hash) => sum + (hash ? 1 : 0), 0)
+const receivedParts = (upload: Upload) => upload.cursor?.next ?? upload.parts.reduce((sum, hash) => sum + (hash ? 1 : 0), 0)
 /** Where the bytes the record vouches for end: past the last received part. */
 const recordedEnd = (upload: Upload) => {
+  if (upload.cursor) return Math.min(upload.size, upload.cursor.next * ATTACHMENT_LARGE_PART_BYTES)
   const last = upload.parts.findLastIndex(hash => hash !== null)
   return last < 0 ? 0 : Math.min((last + 1) * ATTACHMENT_PART_BYTES, upload.size)
 }
@@ -102,11 +117,12 @@ const FINAL = new Set([
 ])
 
 /**
- * Resumable uploads of one attachment in parts of at most 1 MiB, kept under `<dataDir>/attachments/_uploads/<id>/` as
+ * Resumable uploads kept under `<dataDir>/attachments/_uploads/<id>/` as
  * `meta.json` (strict) and `data`, both private to the Host. A part may arrive out of order within `ATTACHMENT_PART_WINDOW`
  * of the first missing one and is written at its offset; the record keeps which parts arrived. A part already received
  * is answered again when its bytes are the same. Completion runs the store's content checks on the assembled file and
- * makes a normal draft. Everything is per device: another device's upload is not found.
+ * makes a normal draft. Desktop large files advance one part at a time: the cursor and last digest keep the record
+ * and each reply constant-size even for many thousands of parts. Another device's upload is not found.
  */
 export class AttachmentUploads {
   private uploads = new Map<string, Upload>()
@@ -162,7 +178,7 @@ export class AttachmentUploads {
       }
       uploads.remember(upload)
       if (isOpen(upload)) {
-        store.hold(upload.owner, upload.size, true)
+        store.hold(upload.owner, upload.size, true, recordedEnd(upload))
         uploads.holding.set(upload.id, upload.owner)
       }
     }
@@ -185,7 +201,7 @@ export class AttachmentUploads {
   private release(upload: Upload): void {
     if (this.holding.get(upload.id) !== upload.owner) return
     this.holding.delete(upload.id)
-    this.store.unhold(upload.owner, upload.size)
+    this.store.unhold(upload.owner, upload.size, recordedEnd(upload))
   }
   /** Finished and refused records past the caps go, oldest first. */
   private async trim(owner?: string): Promise<void> {
@@ -207,16 +223,16 @@ export class AttachmentUploads {
     return next
   }
   private view(upload: Upload): AttachmentUploadView {
-    const parts = partCount(upload.size)
+    const parts = partCount(upload)
     return {
       id: upload.id,
       requestId: upload.requestId,
       size: upload.size,
-      partBytes: ATTACHMENT_PART_BYTES,
+      partBytes: partBytes(upload),
       parts,
       received: receivedParts(upload),
       next: firstMissing(upload) < parts ? firstMissing(upload) : null,
-      bitmap: Array.from({ length: parts }, (_, index) => (upload.parts[index] ? '1' : '0')).join(''),
+      bitmap: upload.cursor ? '' : Array.from({ length: parts }, (_, index) => (upload.parts[index] ? '1' : '0')).join(''),
       expiresAt: upload.touchedAt + ATTACHMENT_UPLOAD_TTL,
       ...(upload.done ? { attachment: structuredClone(upload.done) } : {}),
     }
@@ -265,10 +281,11 @@ export class AttachmentUploads {
     kind: 'image' | 'text' | 'file'
     size: number
     sha256: string
+    ordered?: true
     remote: boolean
     context: AttachmentContext
   }): Promise<{ upload: AttachmentUploadView } | { attachment: AttachmentRef }> {
-    const name = this.store.checkInput(input)
+    const name = this.store.checkInput(input, input.ordered)
     if (input.kind === 'image' && input.size > ATTACHMENT_IMAGE_LIMIT)
       throw new AppError(415, 'attachment-image-unsupported', '图片仅支持 PNG、JPEG、GIF、WebP，每张最多 5 MB。')
     await this.prune()
@@ -292,6 +309,9 @@ export class AttachmentUploads {
         || unfinished.filter(owner => owner === input.owner).length >= ATTACHMENT_UPLOADS_PER_DEVICE
       )
         throw new AppError(429, 'attachment-quota', '未完成的上传过多，请等待或取消一些上传后重试。')
+      // Expired drafts still consume disk and slots until the store prunes them, including on an upload-only device.
+      await this.store.pruneExpiredDrafts()
+      if (input.ordered) await this.store.checkDisk(input.size)
       this.store.hold(input.owner, input.size)
       const at = this.now(),
         upload: Upload = {
@@ -303,6 +323,7 @@ export class AttachmentUploads {
           kind: input.kind,
           size: input.size,
           sha256: input.sha256,
+          ...(input.ordered ? { cursor: { next: 0 } } : {}),
           remote: input.remote,
           context: input.context,
           createdAt: at,
@@ -348,16 +369,17 @@ export class AttachmentUploads {
   }): Promise<AttachmentUploadView> {
     const upload = this.find(input.owner, input.id)
     if (upload.failed) this.refuse(upload)
-    const parts = partCount(upload.size)
+    const parts = partCount(upload),
+      bytes = partBytes(upload)
     if (!Number.isSafeInteger(input.index) || input.index < 0 || input.index >= parts)
       throw new AppError(400, 'attachment-invalid', '分段序号无效。')
     const order = (current: Upload) => {
       const next = firstMissing(current)
-      if (input.index >= next + ATTACHMENT_PART_WINDOW)
+      if (current.cursor ? input.index > next || input.index < next - 1 : input.index >= next + ATTACHMENT_PART_WINDOW)
         throw new AppError(409, 'upload-part-order', `请先上传第 ${next + 1} 段。`, { next })
     }
     order(upload)
-    const expected = input.index < parts - 1 ? ATTACHMENT_PART_BYTES : upload.size - ATTACHMENT_PART_BYTES * (parts - 1)
+    const expected = Math.min(bytes, upload.size - input.index * bytes)
     if (input.declared !== undefined && input.declared > expected)
       throw new AppError(413, 'attachment-too-large', '分段超过这一段应有的大小。')
     const own = this.receiving.get(input.owner) ?? 0
@@ -374,42 +396,49 @@ export class AttachmentUploads {
         this.find(input.owner, input.id)
         await input.recheck()
       }
-      const chunks: Buffer[] = []
+      const body = Buffer.alloc(expected)
       let size = 0
       await check()
       for await (const chunk of input.stream) {
         await check()
         size += chunk.byteLength
         if (size > expected) throw new AppError(413, 'attachment-too-large', '分段超过这一段应有的大小。')
-        chunks.push(Buffer.from(chunk))
+        body.set(chunk, size - chunk.byteLength)
         input.progress?.(chunk.byteLength)
         await check()
       }
       if (size !== expected) throw new AppError(400, 'attachment-incomplete', '这一段没有传完，请重试。')
-      const body = Buffer.concat(chunks)
       const hash = createHash('sha256').update(body).digest('hex')
       return await this.serial(input.id, async () => {
         const current = this.find(input.owner, input.id)
         if (current.failed) this.refuse(current)
-        const known = current.parts[input.index]
+        order(current)
+        const known = current.cursor && input.index === current.cursor.next - 1 ? current.cursor.last : current.parts[input.index]
         if (known) {
           if (known !== hash)
             throw new AppError(409, 'upload-part-conflict', '这一段与已经收到的内容不同。', { next: this.view(current).next })
           return this.view(current)
         }
-        order(current)
+        if (current.cursor) await this.store.checkDisk(expected, true)
         await input.recheck()
         const file = await open(join(this.folder(current.id), 'data'), constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0))
         try {
-          await file.write(body, 0, body.length, input.index * ATTACHMENT_PART_BYTES)
+          for (let offset = 0; offset < body.length;) {
+            offset += (await file.write(body, offset, body.length - offset, input.index * bytes + offset)).bytesWritten
+          }
           await file.sync()
         } finally {
           await file.close()
         }
-        const received = Array.from({ length: Math.max(current.parts.length, input.index + 1) }, (_, at) => current.parts[at] ?? null)
-        received[input.index] = hash
-        const next = { ...current, parts: received, touchedAt: this.now() }
+        await input.recheck()
+        const next = { ...current, touchedAt: this.now() }
+        if (current.cursor) next.cursor = { next: input.index + 1, last: hash }
+        else {
+          next.parts = Array.from({ length: Math.max(current.parts.length, input.index + 1) }, (_, at) => current.parts[at] ?? null)
+          next.parts[input.index] = hash
+        }
         await this.save(next)
+        if (current.cursor) this.store.wroteLargePart(body.length)
         return this.view(next)
       })
     } finally {
@@ -439,7 +468,7 @@ export class AttachmentUploads {
       // Kept before its record said so (a restart in between): the same request already made it.
       const made = this.store.made(upload.owner, upload.requestId)
       if (made && made.inputHash === attachmentInputHash(upload.name, upload.size, upload.sha256)) return this.finish(upload, made.ref)
-      const parts = partCount(upload.size),
+      const parts = partCount(upload),
         received = receivedParts(upload)
       if (received < parts)
         throw new AppError(400, 'attachment-incomplete', `还有 ${parts - received} 段没有上传。`, { next: firstMissing(upload) })
@@ -493,12 +522,19 @@ export class AttachmentUploads {
     await this.trim(upload.owner)
     return structuredClone(ref)
   }
-  /** Stops and forgets the upload; parts on the Host go. A finished upload's attachment stays (`DELETE /attachments/:id`). */
+  /** Native clients delete finished drafts separately. A desktop removal can race the final response. */
   async abort(owner: string, id: string): Promise<void> {
     if (!ID.test(id)) return
     await this.serial(id, async () => {
       const upload = this.uploads.get(id)
-      if (upload && upload.owner === owner) await this.drop(upload)
+      if (!upload || upload.owner !== owner) return
+      if (upload.cursor) {
+        const made = this.store.made(owner, upload.requestId)
+        // Never discard an attachment claimed by a submission, even if the submission is no longer in flight.
+        if (made?.inputHash === attachmentInputHash(upload.name, upload.size, upload.sha256))
+          await this.store.remove(made.ref.id, owner, () => true)
+      }
+      await this.drop(upload)
     })
   }
 }

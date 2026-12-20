@@ -240,6 +240,11 @@
 .palette-row-trail {
   color: var(--muted);
 }
+/* A row with both: the time takes the free space before it, and its key sits right after it at the row's end. */
+.palette-row-trail + .palette-row-keys {
+  margin-inline-start: 0;
+  padding-inline-start: var(--sp-8);
+}
 /* A session's state, as on its sidebar row: the mark on the Harness icon's corner, the words or the time at the end. */
 .palette-row .session-row-glyph {
   position: relative;

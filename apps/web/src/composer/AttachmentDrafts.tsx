@@ -1,5 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent } from 'react'
-import type { AttachmentRef, FileMetadata } from '@latch-code/protocol'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type RefObject,
+} from 'react'
+import { ATTACHMENT_FILE_BYTES, type AttachmentRef, type FileMetadata } from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
@@ -17,11 +30,15 @@ import {
   PlusGlyph,
   CloseGlyph,
 } from '@latch-code/ui'
+import { PenLine } from 'lucide-react'
+import { ImagePinAnnotateModal } from './ImagePinAnnotate.tsx'
 import { deliveryHint, draftSize, type AttachmentDraftController, type DraftAttachment } from '../hooks/useAttachments.ts'
 import { AttachmentTile, draftDocumentKind, extOf, isMarkdownFile, tileType } from '../components/AttachmentTile.tsx'
 import { FileSession } from '../components/FileChip.tsx'
+import { MediaPreview } from '../components/MediaPreview.tsx'
 import { MessageAttachment } from '../components/MessageAttachments.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { formatSize } from '../format.ts'
 import { PictureGroup, usePictureViewer } from '../components/PictureViewer.tsx'
 import { Menu, type MenuSection } from '../components/overlays.tsx'
 import type { DocumentPreview as DocumentPreviewBody } from '../preview/DocumentPreview.tsx'
@@ -57,6 +74,9 @@ const COPY = defineCopy(
     review: '确认内容…',
     retry: '重试上传',
     remove: (name: string) => `移除附件 ${name}`,
+    annotate: (name: string) => `标注图片 ${name}`,
+    annotateShort: '标注',
+    dismissError: '关闭附件提示',
     attachments: '消息附件',
     possibleSecret: '这个附件可能包含密钥',
     confirmDetail: '确认后，附件内容会随消息发送给当前模型服务或 Harness。请先检查内容。',
@@ -89,6 +109,9 @@ const COPY = defineCopy(
     review: 'Review content…',
     retry: 'Retry upload',
     remove: (name: string) => `Remove attachment ${name}`,
+    annotate: (name: string) => `Annotate image ${name}`,
+    annotateShort: 'Annotate',
+    dismissError: 'Dismiss attachment notice',
     attachments: 'Message attachments',
     possibleSecret: 'This attachment may contain secrets',
     confirmDetail:
@@ -135,6 +158,11 @@ export function canPreviewDraft(input: {
   status: DraftAttachment['status']
 }): boolean {
   if (input.status !== 'ready' && input.status !== 'confirm') return false
+  // Local media plays only on demand. Text uses the bounded slice in DraftPreview.
+  if (input.size > ATTACHMENT_FILE_BYTES) {
+    if (input.kind === 'text' && input.pastedText === undefined) return true
+    return input.status === 'ready' && input.kind === 'file' && /^(?:audio|video)\//u.test(input.mime ?? '')
+  }
   if (input.pastedText !== undefined) return true
   const type = tileType(input)
   if (['image', 'video', 'audio', 'text', 'code'].includes(type)) return true
@@ -158,11 +186,17 @@ export function pasteAttachments(event: ClipboardEvent, controller: AttachmentDr
     controller.add([new File([text], 'pasted-text.txt', { type: 'text/plain' })], text)
   }
 }
-export function dropAttachments(event: DragEvent, controller: AttachmentDraftController) {
+export interface AttachmentReceiver {
+  controller: AttachmentDraftController
+  queued: boolean
+}
+export const AttachmentDropTarget = createContext<RefObject<AttachmentReceiver | null> | undefined>(undefined)
+
+export function dropAttachments(event: DragEvent, controller: AttachmentDraftController | undefined) {
   if (![...event.dataTransfer.types].includes('Files')) return
   event.preventDefault()
   event.stopPropagation()
-  controller.setDragging(false)
+  if (!controller?.canAdd) return
   if ([...event.dataTransfer.items].some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
     controller.setError(COPY.folderSettings)
     return
@@ -259,18 +293,20 @@ function DraftPreview({
   locked: boolean
 }) {
   const mime = item.ref?.mime || item.file.type
-  const type = tileType({ name: item.file.name, mime, ...(item.ref ? { kind: item.ref.kind } : {}) })
+  const type =
+    item.ref?.kind === 'text' && item.ref.size > ATTACHMENT_FILE_BYTES
+      ? 'text'
+      : tileType({ name: item.file.name, mime, ...(item.ref ? { kind: item.ref.kind } : {}) })
   const media = type === 'video' || type === 'audio'
   const pasted = item.pastedText !== undefined
   // A file flagged for secrets stays plain text and never enters a sandboxed frame or worker.
   const sensitive = item.status === 'confirm' || item.secretAcknowledged === true
   const docKind =
-    !pasted && !media && !sensitive && item.status === 'ready'
+    !pasted && !media && !sensitive && item.status === 'ready' && item.file.size <= ATTACHMENT_FILE_BYTES
       ? draftDocumentKind({ name: item.file.name, mime, size: item.file.size })
       : undefined
   const markdown = !pasted && !media && !docKind && isMarkdownFile({ name: item.file.name, mime })
 
-  const [url, setUrl] = useState('')
   const [text, setText] = useState<string | undefined>(item.pastedText)
   const [readFailed, setReadFailed] = useState(false)
   const [sourceMode, setSourceMode] = useState(false)
@@ -280,16 +316,6 @@ function DraftPreview({
   useEffect(() => {
     setSourceMode(false)
   }, [item.key])
-
-  useEffect(() => {
-    if (!media) {
-      setUrl('')
-      return
-    }
-    const value = URL.createObjectURL(item.file)
-    setUrl(value)
-    return () => URL.revokeObjectURL(value)
-  }, [item.file, media])
 
   useEffect(() => {
     if (item.pastedText !== undefined) {
@@ -366,6 +392,11 @@ function DraftPreview({
   const sourceToggle =
     viewer.source ?? (markdown && !sensitive ? { showing: sourceMode, onToggle: () => setSourceMode(value => !value) } : null)
 
+  if (media) {
+    const url = acquireDraftFilePreview(item.file)
+    return url ? <MediaPreview media={{ kind: type, url }} name={label} onClose={onClose} /> : null
+  }
+
   return (
     <Modal label={label} variant="dialog" onClose={onClose} className="picture-viewer attachment-preview">
       <div
@@ -374,90 +405,69 @@ function DraftPreview({
         onKeyDown={event => {
           if (event.key === 'Escape') event.stopPropagation()
         }}>
-        {media ? (
+        <div
+          className="picture-viewer-stage attachment-preview-stage"
+          data-sheet=""
+          onPointerDown={onStagePointerDown}
+          onClick={onStageClick}>
           <div
-            className="picture-viewer-stage attachment-preview-stage"
-            data-media={type}
-            tabIndex={-1}
-            data-autofocus=""
-            onPointerDown={onStagePointerDown}
-            onClick={onStageClick}>
-            {url && type === 'video' ? (
-              <video className="attachment-preview-video-player" src={url} controls playsInline autoPlay />
-            ) : url ? (
-              <audio className="attachment-preview-audio-player" src={url} controls autoPlay />
-            ) : null}
-          </div>
-        ) : (
-          <div
-            className="picture-viewer-stage attachment-preview-stage"
-            data-sheet=""
-            onPointerDown={onStagePointerDown}
-            onClick={onStageClick}>
-            <div
-              className="attachment-preview-sheet"
-              data-document={docFile ? '' : undefined}
-              data-pasted={pasted ? '' : undefined}
-              {...(pasted ? {} : { tabIndex: -1, 'data-autofocus': '' })}>
-              {pasted ? (
-                <>
-                  <div className="attachment-preview-body">
-                    <TextAreaField
-                      label={COPY.pastedText}
-                      value={text ?? ''}
-                      maxLength={PREVIEW_TEXT_BYTES}
-                      onChange={event => setText(event.target.value)}
-                    />
-                  </div>
-                  <footer className="ui-modal-footer attachment-preview-footer">
-                    <Button disabled={locked} onClick={() => onRestore(text ?? '')}>
-                      {COPY.restoreText}
-                    </Button>
-                    <Button disabled={locked} variant="primary" onClick={() => onReplace(text ?? '')}>
-                      {COPY.save}
-                    </Button>
-                  </footer>
-                </>
-              ) : docFile ? (
-                <ViewerActionsProvider value={viewer.value}>
-                  <DocumentPreview
-                    file={docFile}
-                    versionKey={item.key}
-                    read={readLocal}
-                    renderFrame={input => <FileSandbox {...input} />}
-                  />
-                </ViewerActionsProvider>
-              ) : (
+            className="attachment-preview-sheet"
+            data-document={docFile ? '' : undefined}
+            data-pasted={pasted ? '' : undefined}
+            {...(pasted ? {} : { tabIndex: -1, 'data-autofocus': '' })}>
+            {pasted ? (
+              <>
                 <div className="attachment-preview-body">
-                  {truncated && (
-                    <p className="attachment-preview-note" role="status">
-                      {COPY.truncatedText}
-                    </p>
-                  )}
-                  {readFailed ? (
-                    <InlineNotice tone="error">{COPY.readFailed}</InlineNotice>
-                  ) : text === undefined ? (
-                    <Loading label={COPY.reading} />
-                  ) : markdown && !sensitive && !sourceMode ? (
-                    <div className="attachment-preview-markdown">
-                      <FileSession.Provider value={undefined}>
-                        <FileOpenContext.Provider value={undefined}>
-                          <MarkdownPreview text={text} path={item.file.name} renderFrame={input => <FileSandbox {...input} />} />
-                        </FileOpenContext.Provider>
-                      </FileSession.Provider>
-                    </div>
-                  ) : (
-                    <pre className="attachment-preview-code">
-                      <code>
-                        <HighlightedCode code={text} language={languageForPath(item.file.name)} enabled={!sensitive} />
-                      </code>
-                    </pre>
-                  )}
+                  <TextAreaField
+                    label={COPY.pastedText}
+                    value={text ?? ''}
+                    maxLength={PREVIEW_TEXT_BYTES}
+                    onChange={event => setText(event.target.value)}
+                  />
                 </div>
-              )}
-            </div>
+                <footer className="ui-modal-footer attachment-preview-footer">
+                  <Button disabled={locked} onClick={() => onRestore(text ?? '')}>
+                    {COPY.restoreText}
+                  </Button>
+                  <Button disabled={locked} variant="primary" onClick={() => onReplace(text ?? '')}>
+                    {COPY.save}
+                  </Button>
+                </footer>
+              </>
+            ) : docFile ? (
+              <ViewerActionsProvider value={viewer.value}>
+                <DocumentPreview file={docFile} versionKey={item.key} read={readLocal} renderFrame={input => <FileSandbox {...input} />} />
+              </ViewerActionsProvider>
+            ) : (
+              <div className="attachment-preview-body">
+                {truncated && (
+                  <p className="attachment-preview-note" role="status">
+                    {COPY.truncatedText}
+                  </p>
+                )}
+                {readFailed ? (
+                  <InlineNotice tone="error">{COPY.readFailed}</InlineNotice>
+                ) : text === undefined ? (
+                  <Loading label={COPY.reading} />
+                ) : markdown && !sensitive && !sourceMode ? (
+                  <div className="attachment-preview-markdown">
+                    <FileSession.Provider value={undefined}>
+                      <FileOpenContext.Provider value={undefined}>
+                        <MarkdownPreview text={text} path={item.file.name} renderFrame={input => <FileSandbox {...input} />} />
+                      </FileOpenContext.Provider>
+                    </FileSession.Provider>
+                  </div>
+                ) : (
+                  <pre className="attachment-preview-code">
+                    <code>
+                      <HighlightedCode code={text} language={languageForPath(item.file.name)} enabled={!sensitive} />
+                    </code>
+                  </pre>
+                )}
+              </div>
+            )}
           </div>
-        )}
+        </div>
         <div className="picture-viewer-actions">
           {sourceToggle && (
             <IconButton label={COPY.source} icon={CodeGlyph} size="md" pressed={sourceToggle.showing} onClick={sourceToggle.onToggle} />
@@ -503,27 +513,33 @@ function DraftAttachmentCard({
   locked,
   onPreview,
   onConfirm,
+  onAnnotate,
 }: {
   item: DraftAttachment
   controller: AttachmentDraftController
   locked: boolean
   onPreview(): void
   onConfirm(): void
+  onAnnotate?(): void
 }) {
   const name = item.pastedText === undefined ? item.file.name : COPY.pastedCount(item.pastedText.length)
   const mime = item.ref?.mime || item.file.type
-  const type = tileType({ name: item.file.name, mime, ...(item.ref ? { kind: item.ref.kind } : {}) })
+  const bytes = draftSize(item)
+  const large = bytes > ATTACHMENT_FILE_BYTES
+  const type = tileType({ name: item.file.name, mime, size: bytes, ...(item.ref ? { kind: item.ref.kind } : {}) })
   const drawn = type === 'image' || type === 'video' || type === 'audio'
   const previewUrl = drawn && item.file.size > 0 ? acquireDraftFilePreview(item.file) : undefined
   const failed = item.status === 'failed' || item.status === 'refused'
-  const opens = canPreviewDraft({
-    name: item.file.name,
-    mime,
-    ...(item.ref ? { kind: item.ref.kind } : {}),
-    size: draftSize(item),
-    ...(item.pastedText === undefined ? {} : { pastedText: item.pastedText }),
-    status: item.status,
-  })
+  const opens =
+    (!large || (!item.source && (!item.secretAcknowledged || item.ref?.kind === 'text')))
+    && canPreviewDraft({
+      name: item.file.name,
+      mime,
+      ...(item.ref ? { kind: item.ref.kind } : {}),
+      size: bytes,
+      ...(item.pastedText === undefined ? {} : { pastedText: item.pastedText }),
+      status: item.status,
+    })
   // A picture is looked at large the same way as one in a message (its own file, so nothing to download); the rest open
   // on the same dimmed stage in the composer's own preview.
   const face = useRef<HTMLButtonElement>(null)
@@ -532,7 +548,7 @@ function DraftAttachmentCard({
       ? { url: previewUrl, name: item.file.name, download: false, element: () => face.current }
       : undefined,
   )
-  const size = uploadBytes(draftSize(item))
+  const size = large ? formatSize(bytes) : uploadBytes(bytes)
   const hint = deliveryHint(item.ref, controller.caps)
   const title = [
     name,
@@ -548,7 +564,9 @@ function DraftAttachmentCard({
           ? COPY.shrinking
           : item.source
             ? COPY.retrieving
-            : `${uploadBytes(item.file.size * item.progress)} / ${uploadBytes(item.file.size)}`}
+            : large
+              ? `${Math.floor(item.progress * 100)}% · ${size}`
+              : `${uploadBytes(item.file.size * item.progress)} / ${uploadBytes(item.file.size)}`}
       </span>
     ) : failed ? (
       <span className="attachment-state" role="status">
@@ -572,6 +590,7 @@ function DraftAttachmentCard({
         ref={face}
         name={name}
         type={type}
+        caption={large ? size : undefined}
         {...(previewUrl ? { src: previewUrl } : {})}
         {...(item.status === 'uploading' ? (item.shrink || item.source ? { busy: true } : { progress: item.progress }) : {})}
         failed={failed}
@@ -579,7 +598,28 @@ function DraftAttachmentCard({
         label={name}
         disabled={locked}
         {...(opens ? { onOpen: type === 'image' && previewUrl ? picture.open : onPreview } : {})}
-        corner={<RemoveAttachment name={item.file.name} locked={locked} onRemove={() => controller.remove(item.key)} />}
+        corner={
+          <>
+            <RemoveAttachment name={item.file.name} locked={locked} onRemove={() => controller.remove(item.key)} />
+            {type === 'image'
+              && item.status === 'ready'
+              && !item.secretAcknowledged
+              && previewUrl
+              && item.file.size > 0
+              && /^(?:image\/(?:png|jpe?g|webp))$/iu.test(mime || '')
+              && onAnnotate && (
+                <button
+                  type="button"
+                  className="attachment-annotate"
+                  aria-label={COPY.annotate(item.file.name)}
+                  title={COPY.annotateShort}
+                  disabled={locked}
+                  onClick={onAnnotate}>
+                  <Icon icon={PenLine} size={12} />
+                </button>
+              )}
+          </>
+        }
       />
       {state}
       {picture.viewer}
@@ -601,29 +641,35 @@ export function AttachmentDrafts({
   controller,
   locked,
   onRestore,
+  onAppendNotes,
   queued,
 }: {
   controller: AttachmentDraftController
   locked: boolean
   onRestore(text: string): boolean
+  onAppendNotes?(notesText: string): void
   queued?: { sessionId: string; refs: AttachmentRef[]; remove(id: string): void }
 }) {
   const [preview, setPreview] = useState<string>(),
-    [confirm, setConfirm] = useState<string>()
+    [confirm, setConfirm] = useState<string>(),
+    [annotating, setAnnotating] = useState<string>()
   const item = controller.items.find(item => item.key === preview)
+  const annotatingItem = controller.items.find(entry => entry.key === annotating)
+  const annotatingUrl = annotatingItem && annotatingItem.file.size > 0 ? acquireDraftFilePreview(annotatingItem.file) : undefined
+  // Register the tray actually mounted in this column, including during a queue edit.
+  const target = useContext(AttachmentDropTarget)
+  useImperativeHandle(locked || !controller.canAdd ? undefined : target, () => ({ controller, queued: !!queued }), [controller, queued])
   return (
     <>
-      {controller.error && <InlineNotice tone="error">{controller.error}</InlineNotice>}
+      {controller.error && (
+        <InlineNotice tone="error" onClose={controller.dismissError} closeLabel={COPY.dismissError}>
+          {controller.error}
+        </InlineNotice>
+      )}
       {controller.note && !controller.error && (
         <InlineNotice>
-          {/* The notice draws its own glyph: the Hint adds only its label and ⓘ. */}
-          {controller.noteDetail ? (
-            <Hint lead={<></>} label={controller.note}>
-              {controller.noteDetail}
-            </Hint>
-          ) : (
-            controller.note
-          )}
+          {/* The notice draws its own glyph: the Hint adds only its label and tooltip. */}
+          {controller.noteDetail ? <Hint label={controller.note}>{controller.noteDetail}</Hint> : controller.note}
         </InlineNotice>
       )}
       {controller.heldBack && <InlineNotice tone="warn">{controller.heldBack}</InlineNotice>}
@@ -633,6 +679,7 @@ export function AttachmentDrafts({
             {queued?.refs.map(ref => (
               <MessageAttachment
                 key={ref.id}
+                queued
                 attachment={ref}
                 sessionId={queued.sessionId}
                 corner={<RemoveAttachment name={ref.name} locked={locked} onRemove={() => queued.remove(ref.id)} />}
@@ -646,6 +693,7 @@ export function AttachmentDrafts({
                 locked={locked}
                 onPreview={() => setPreview(item.key)}
                 onConfirm={() => setConfirm(item.key)}
+                onAnnotate={() => setAnnotating(item.key)}
               />
             ))}
           </PictureGroup>
@@ -655,7 +703,7 @@ export function AttachmentDrafts({
         <DraftPreview
           key={item.key}
           item={item}
-          locked={locked}
+          locked={locked || !controller.canAdd}
           onClose={() => setPreview(undefined)}
           onReplace={text => {
             controller.remove(item.key)
@@ -666,6 +714,24 @@ export function AttachmentDrafts({
             if (!onRestore(text)) return
             controller.remove(item.key)
             setPreview(undefined)
+          }}
+        />
+      )}
+      {annotatingItem && annotatingUrl && (
+        <ImagePinAnnotateModal
+          key={annotatingItem.key}
+          file={annotatingItem.file}
+          previewUrl={annotatingUrl}
+          onClose={() => setAnnotating(undefined)}
+          onApply={(annotatedFile, notesText) => {
+            // The annotated copy takes the picture's place in the row. Refused, the original and the dialog both stay.
+            if (!controller.replace(annotatingItem.key, annotatedFile)) return false
+            setAnnotating(undefined)
+            if (notesText) {
+              if (onAppendNotes) onAppendNotes(notesText)
+              else onRestore(notesText)
+            }
+            return true
           }}
         />
       )}

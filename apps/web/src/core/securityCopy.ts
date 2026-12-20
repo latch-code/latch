@@ -157,6 +157,10 @@ export const SETUP_COPY = defineCopy(
     addProviderElsewhere: (computer = computerName()) => `在 ${computer} 的 设置 › 模型服务 里添加`,
     keyElsewhere: (computer = computerName()) => `密钥在 ${computer} 的 设置 › 模型服务 里填写`,
     addProjectElsewhere: (computer = computerName()) => `在 ${computer} 上的 Latch 里添加项目`,
+    addProjectHeadless: (computer = computerName()) => `在 ${computer} 上运行 ${LATCH_COMMAND} project add <路径>`,
+    modelNeedsHeadless: (computer = computerName()) =>
+      `在 ${computer} 上安装外部 Harness（如 claude / codex）后运行 ${LATCH_COMMAND} harness list，或运行 ${LATCH_COMMAND} provider add`,
+    harnessNeedsHeadless: (computer = computerName()) => `在 ${computer} 上运行 ${LATCH_COMMAND} harness list 查看或启用`,
     confirmAddressElsewhere: (computer = computerName()) => `先在 ${computer} 的 设置 › 模型服务 里确认这个地址`,
     /** The add-Harness panel: that Latch does not isolate it stays in sight, what it can reach one press away. */
     agentFullAccess: { label: 'Latch 不隔离它', detail: '它可以读写这台 Mac 上的文件并运行命令。' } satisfies Brief,
@@ -176,6 +180,10 @@ export const SETUP_COPY = defineCopy(
     addProviderElsewhere: (computer = computerName()) => `Add it in Settings › Model services on ${computer}`,
     keyElsewhere: (computer = computerName()) => `Keys are entered in Settings › Model services on ${computer}`,
     addProjectElsewhere: (computer = computerName()) => `Add projects in Latch on ${computer}`,
+    addProjectHeadless: (computer = computerName()) => `Run ${LATCH_COMMAND} project add <path> on ${computer}`,
+    modelNeedsHeadless: (computer = computerName()) =>
+      `Install a Harness CLI on ${computer} and run ${LATCH_COMMAND} harness list, or run ${LATCH_COMMAND} provider add`,
+    harnessNeedsHeadless: (computer = computerName()) => `Run ${LATCH_COMMAND} harness list on ${computer} to view or enable`,
     confirmAddressElsewhere: (computer = computerName()) => `Confirm this address in Settings › Model services on ${computer} first`,
     agentFullAccess: { label: 'Latch does not isolate it', detail: 'It can read and write files on this Mac and run commands.' },
     externalNote: { label: 'External Harness', detail: 'The Harness controls what it runs and can access. Latch does not isolate it.' },
@@ -1768,6 +1776,7 @@ const FIXED = defineCopy<Record<string, string>>(
     'policy-changed': '设置刚被修改过，这次更改没有应用。请查看最新的设置后重试。',
     'presence-unavailable': '这台 Mac 暂时不能确认',
     'origin-unconfirmed': '这个模型服务的地址还没有确认，Latch 不会向它发送请求。请在 Mac 上的 Latch 里确认：设置 › 模型服务。',
+    'origin-confirmation-required': '这个自定义模型服务地址尚未确认，请核对地址后重试。',
     'provider-target-required': '请更新并重新打开 Latch 后再修改模型服务的地址、协议或密钥。',
     'provider-target-changed': '模型服务的地址或协议已更改。请核对当前设置后重试。',
     'confirmation-not-found': '找不到该确认',
@@ -1797,6 +1806,11 @@ const FIXED = defineCopy<Record<string, string>>(
     'retry-expired': '已超过七天的重试期限，请到工作电脑核对这条发言。',
     'no-receipt': '工作电脑上还没有可以查看的回合。',
     'agent-mention-reference': '这条消息含有会话引用，请移除引用后再发送文字。',
+    'conversation-reference-unavailable': '这条引用不可用，请重新选择可读取的会话。',
+    'reference-bound': '引用已绑定到新会话，请在该会话的“已授权引用”中撤销。',
+    'reference-revoked': '这条引用已撤销，请重新选择会话。',
+    'reference-limit': '引用数量已达上限，请在“已授权引用”中撤销不再使用的引用。',
+    'reference-empty': '来源会话还没有可引用的消息。',
     'post-invalid': '请检查发言长度，并移除隐藏控制字符后重试。',
     'thread-full': '这条待办的发言已达上限。',
     'source-changed': '待办或工作电脑绑定已改变，请刷新待办。',
@@ -1841,6 +1855,7 @@ const FIXED = defineCopy<Record<string, string>>(
     'presence-unavailable': 'This Mac cannot confirm right now',
     'origin-unconfirmed':
       'This model service’s address is not confirmed yet, so Latch will not send it requests. Confirm it in Latch on the Mac: Settings › Model services.',
+    'origin-confirmation-required': 'This custom model service address is not confirmed yet. Check the address and try again.',
     'provider-target-required': 'Update and reopen Latch before changing the model service address, protocol or key.',
     'provider-target-changed': 'The model service address or protocol changed. Check the current settings and try again.',
     'confirmation-not-found': 'Confirmation not found',
@@ -1871,6 +1886,11 @@ const FIXED = defineCopy<Record<string, string>>(
     'retry-expired': 'The seven-day retry window has passed. Check the original post on the work computer.',
     'no-receipt': 'The work computer has no turn to show for this post yet.',
     'agent-mention-reference': 'Remove the session reference before sending this message as text.',
+    'conversation-reference-unavailable': 'This reference is unavailable. Select a conversation you can read.',
+    'reference-bound': 'This reference is already bound to a new session. Revoke it in that session under Authorized references.',
+    'reference-revoked': 'This reference has been revoked. Select the conversation again.',
+    'reference-limit': 'Reference limit reached. Revoke unused references under Authorized references.',
+    'reference-empty': 'This conversation has no messages to reference yet.',
     'post-invalid': 'Check the length of the post and remove any hidden control characters before retrying.',
     'thread-full': 'This work item has reached its post limit.',
     'source-changed': 'The work item or its work computer binding has changed. Refresh the work item.',
@@ -2272,6 +2292,7 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'note-secret': '备注像含有密钥，没有保存。',
     'post-secret': '发言像含有密钥，没有发出。',
     'proposal-secret': '内容像密钥，没有提出。',
+    'room-secret-refused': '内容或引用的路径可能含有密钥或凭据，没有保存或发送。请移除后再试。',
     'side-question-secret': '问题或选中的来源可能含有凭据，尚未发送。请移除凭据，或重新选择不含凭据的内容。',
     'code-context-secret': '问题或引用可能包含凭据，尚未发送。请移除后重试。',
     'tag-secret': '标签像密钥，没有保存。',
@@ -2283,10 +2304,12 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'budget-exceeded': '本月预算已用完。',
     'harness-busy': 'Harness 正忙，请稍后再试。',
     'task-running': '请等这一轮结束。',
-    'queue-full': '排队已满。请删除不需要的旧会话后再试。',
+    'queue-full': '消息未能排队。可以等本轮结束后直接发送。',
+    'queue-capacity': '这台电脑的待发队列已满。请等待消息发出，或移除不需要的排队消息。',
     'queue-order': '请核对最新的队列顺序后重试。',
     'queue-content-changed': '这条排队消息已更改，请重新打开并核对文字和附件。',
     'queue-steer-unavailable': '这条消息现在无法追加到本轮，请查看队列。',
+    'steer-failed': '本轮没有接受这条消息。请查看排队内容，避免重复发送。',
     'steer-unknown': '追加结果未确认，请核对会话记录。',
     'port-in-use': '端口已被占用，Latch 没有启动。',
     // A session's folder, and an Agent's work folder (its home), which the Host sets up itself.
@@ -2372,6 +2395,8 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'note-secret': 'The note looks like it contains a key, so it was not saved.',
     'post-secret': 'The post looks like it contains a key, so it was not sent.',
     'proposal-secret': 'It looks like a key, so it was not proposed.',
+    'room-secret-refused':
+      'The text or referenced path may contain a key or credential, so it was not saved or sent. Remove it and try again.',
     'code-context-secret': 'The question or reference may contain credentials, so it was not sent. Remove them and try again.',
     'side-question-secret':
       'The question or selected source may contain credentials. Nothing was sent. Remove the credentials or choose a source without them.',
@@ -2383,10 +2408,12 @@ const HOST_REFUSALS: Readonly<Record<string, string>> = defineCopy<Record<string
     'budget-exceeded': 'This month’s budget is used up.',
     'harness-busy': 'The Harness is busy. Try again shortly.',
     'task-running': 'Wait for this turn to end.',
-    'queue-full': 'The queue is full. Delete old sessions you no longer need, then try again.',
+    'queue-full': 'The message could not be queued. You can send it directly when this turn ends.',
+    'queue-capacity': 'The message queue on this computer is full. Wait for queued messages to send or remove ones you no longer need.',
     'queue-order': 'Check the current queue order, then try again.',
     'queue-content-changed': 'This queued message has changed. Reopen it to review its text and attachments.',
     'queue-steer-unavailable': 'This message cannot be added to the current turn. Check the queue.',
+    'steer-failed': 'This turn did not accept the message. Check the queue before sending it again.',
     'steer-unknown': 'Delivery to the current turn is unconfirmed. Check the conversation.',
     'port-in-use': 'The port is in use, so Latch did not start.',
     'workspace-changed': 'This session’s folder is no longer in the project or cannot be found, so it cannot continue.',
@@ -2439,6 +2466,7 @@ const FAILURE_COPY = defineCopy(
   {
     codexSessionInUse: '消息未发送。这条 Codex 会话已被占用。请先在其他应用或终端中关闭它，再重试。',
     attachmentClaimed: '附件已保留给另一条提交。请重试原提交，或移除附件后重新添加。',
+    attachmentDiskFull: '电脑磁盘空间不足，请腾出空间后重新上传附件。',
     attachmentSecret: '附件可能包含密钥。请检查内容，并明确确认后再添加。',
     fileReferenceRefused: '引用文件已不存在、不在当前会话文件夹内，或可能包含密钥。请重新选择。',
     attachmentPublishUnknown: '会话已开始，附件记录尚未确认。请重试同一次提交。',
@@ -2470,6 +2498,7 @@ const FAILURE_COPY = defineCopy(
   {
     codexSessionInUse: 'Message not sent. This Codex conversation is open in another app or terminal. Close it there and try again.',
     attachmentClaimed: 'The attachment is held for another submission. Retry that submission, or remove the attachment and add it again.',
+    attachmentDiskFull: 'Free some disk space on the computer running Latch and try again.',
     attachmentSecret: 'The attachment may contain keys. Check its content and confirm explicitly before adding it.',
     fileReferenceRefused: 'The referenced file no longer exists, is outside this session’s folders, or may contain keys. Choose it again.',
     attachmentPublishUnknown: 'The session started, but the attachment record is not confirmed yet. Retry the same submission.',
@@ -2543,6 +2572,7 @@ export function isCatalogCode(code: string): boolean {
     || code === 'egress-denied'
     || code === 'rate-limited'
     || code === 'attachment-claimed'
+    || code === 'attachment-disk-full'
     || code === 'attachment-secret'
     || code === 'file-reference-refused'
     || code === 'attachment-publish-unknown'
@@ -2583,6 +2613,8 @@ export function describeFailure(status: number, code: string, words: FailureWord
   switch (code) {
     case 'attachment-claimed':
       return FAILURE_COPY.attachmentClaimed
+    case 'attachment-disk-full':
+      return FAILURE_COPY.attachmentDiskFull
     case 'attachment-secret':
       return FAILURE_COPY.attachmentSecret
     case 'file-reference-refused':
@@ -2691,7 +2723,10 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
       detail:
         '经 ssh 运行的 shell 在 PATH 上找不到 latch。在那台电脑的 Latch 里链接命令行，并让非交互 shell 也能找到它（如写进 ~/.zshenv）。',
     },
-    'ssh-host-unavailable': { label: 'Latch 没有运行', detail: '那台电脑上的 Latch 没有运行。先在那台电脑上打开 Latch。' },
+    'ssh-host-unavailable': {
+      label: 'Latch 没有运行',
+      detail: '那台电脑上的 Latch 没有运行。可以点「启动远端 Latch」直接启动，或在那边运行 latch host start。',
+    },
     'ssh-no-https': {
       label: '没有 HTTPS 地址',
       detail: '那台电脑的 Latch 还没有配置 HTTPS 入口，其他电脑连不进去。先在那台电脑上配置 HTTPS。',
@@ -2797,7 +2832,10 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
       detail:
         'The shell ssh runs on that computer can’t find latch on its PATH. Link the command line in its Latch, and make sure a non-interactive shell finds it too (for example in ~/.zshenv).',
     },
-    'ssh-host-unavailable': { label: 'Latch isn’t running', detail: 'Latch isn’t running on that computer. Open Latch there first.' },
+    'ssh-host-unavailable': {
+      label: 'Latch isn’t running',
+      detail: 'Latch isn’t running on that computer. Select Start remote Latch, or run latch host start there.',
+    },
     'ssh-no-https': {
       label: 'No HTTPS address',
       detail: 'Latch on that computer has no HTTPS entry yet, so other computers can’t connect. Set up HTTPS there first.',

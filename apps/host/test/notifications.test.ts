@@ -549,4 +549,223 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     ).toBe(true)
     expect(hub.viewFor({ dataScope: 'all' }).items.map(i => `${i.kind}:${i.sessionId}`)).toEqual(['failed:chat-1'])
   })
+
+  it('attaches sanitized one-line reply excerpts once on settlement and strips them from windowless and attention-only views', () => {
+    const hub = new HostNotificationHub(() => false)
+    const running = makeTask({ id: 'sess-ex', status: 'running', runId: 'run-ex' })
+    hub.reconcile(makeInput({ tasks: [running] }))
+    expect(hub.pendingExcerptSessions([running])).toEqual([])
+
+    const settled: TaskSummary = {
+      ...running,
+      status: 'idle',
+      runOutcome: 'completed',
+      updatedAt: '2026-12-01T12:05:00.000Z',
+    }
+    expect(hub.pendingExcerptSessions([settled])).toEqual(['sess-ex'])
+    const secret = ['sk', 'proj', 'a1B2'.repeat(8)].join('-')
+    const rawReply = `## Done\n\nUpdated [TurnCards.tsx](file:///tmp/TurnCards.tsx) with key ${secret}\n\`\`\`ts\nconst x = 1\n\`\`\``
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [settled],
+          replyExcerpts: new Map([['sess-ex', rawReply]]),
+        }),
+      ),
+    ).toBe(true)
+    // Subsequent reconciles never re-request the excerpt for an already-settled run.
+    expect(hub.pendingExcerptSessions([settled])).toEqual([])
+
+    const full = hub.viewFor({ dataScope: 'all' })
+    expect(full.items[0]?.excerpt).toContain('Updated TurnCards.tsx')
+    expect(full.items[0]?.excerpt).not.toContain(secret)
+    expect(full.items[0]?.excerpt).not.toContain('const x = 1')
+
+    expect(hub.viewFor({ dataScope: 'all', nativeWithoutWindow: true }).items[0]?.excerpt).toBeUndefined()
+    expect(hub.viewFor({ dataScope: 'all', attentionOnly: true }).items[0]?.excerpt).toBeUndefined()
+  })
+
+  it('asks for no excerpt while a queued prompt holds the ready notification back', () => {
+    const hub = new HostNotificationHub(() => false)
+    const running = makeTask({ id: 'sess-queue', status: 'running', runId: 'run-1' })
+    hub.reconcile(makeInput({ tasks: [running] }))
+    const settled: TaskSummary = { ...running, status: 'idle', runOutcome: 'completed', updatedAt: '2026-12-01T12:05:00.000Z' }
+    const queued = (id: string) => id === 'sess-queue'
+    // The turn between two queued prompts never notifies, so its reply is not read for it.
+    expect(hub.pendingExcerptSessions([settled])).toEqual(['sess-queue'])
+    expect(hub.pendingExcerptSessions([settled], queued)).toEqual([])
+    expect(hub.reconcile(makeInput({ tasks: [settled], hasQueuedNext: queued }))).toBe(false)
+    expect(hub.viewFor({ dataScope: 'all' }).items).toEqual([])
+  })
+
+  it('prevents false completions on adopted/unstarted sessions, idle updatedAt touches, open team leads, and already-inactive ready feed items', () => {
+    const hub = new HostNotificationHub(() => false)
+    const chat = makeTask({
+      id: 'chat-touch',
+      title: 'Chat without runId',
+      status: 'idle',
+      runId: undefined,
+      runOutcome: 'completed',
+      updatedAt: '2026-12-01T12:00:00.000Z',
+    })
+    const lead = makeTask({ id: 'lead-open', title: 'Team lead', status: 'running', runId: 'lead-r1' })
+    hub.reconcile(makeInput({ tasks: [chat, lead] }))
+
+    // 1. Fast chat-mode run without runId settles once via noteRunStarted, then subsequent idle updatedAt touches emit nothing.
+    hub.noteRunStarted('chat-touch')
+    const chatDone1: TaskSummary = { ...chat, updatedAt: '2026-12-01T12:00:05.000Z' }
+    expect(hub.reconcile(makeInput({ tasks: [chatDone1, lead] }))).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).items.filter(i => i.sessionId === 'chat-touch')).toHaveLength(1)
+
+    // Metadata/rename/stray touch changes updatedAt while chat-touch stays idle -> must NOT emit a second completed notification!
+    const chatTouched: TaskSummary = { ...chatDone1, title: 'Renamed chat', updatedAt: '2026-12-01T12:00:15.000Z' }
+    expect(hub.pendingExcerptSessions([chatTouched])).toEqual([])
+    expect(hub.reconcile(makeInput({ tasks: [chatTouched, lead] }))).toBe(false)
+    expect(hub.viewFor({ dataScope: 'all' }).items.filter(i => i.sessionId === 'chat-touch')).toHaveLength(1)
+
+    // 2. Adopted external CLI session and unstarted seeded session appearing after seed emit zero completions.
+    const adopted = makeTask({
+      id: 'adopted-agy',
+      title: 'External Antigravity run',
+      status: 'idle',
+      runId: undefined,
+      runOutcome: undefined,
+      createdAt: '2026-12-01T12:01:00.000Z',
+      updatedAt: '2026-12-01T12:01:00.000Z',
+      imported: { from: 'antigravity', mode: 'native' },
+    })
+    const seededIdle = makeTask({
+      id: 'seeded-wait',
+      title: 'Waiting lead draft',
+      status: 'idle',
+      runId: undefined,
+      runOutcome: undefined,
+      createdAt: '2026-12-01T12:01:00.000Z',
+      updatedAt: '2026-12-01T12:01:00.000Z',
+    })
+    expect(hub.pendingExcerptSessions([adopted, seededIdle])).toEqual([])
+    expect(hub.reconcile(makeInput({ tasks: [chatTouched, lead, adopted, seededIdle] }))).toBe(false)
+    expect(hub.viewFor({ dataScope: 'all' }).items.some(i => i.sessionId === 'adopted-agy' || i.sessionId === 'seeded-wait')).toBe(false)
+
+    // 3. Lead session finishes its dispatch turn while its team is still `running` / `returning` -> no premature completion!
+    const runningTeam: TeamSummary = {
+      id: 'tem_open',
+      leadSessionId: 'lead-open',
+      state: 'running',
+      members: [{ itemId: 'w_1', sessionId: 'm-1', title: 'Worker', name: 'Worker', harnessId: 'standard', state: 'running' }],
+      createdAt: '2026-12-01T12:00:00.000Z',
+      updatedAt: '2026-12-01T12:01:00.000Z',
+    }
+    const leadIdle: TaskSummary = { ...lead, status: 'idle', runOutcome: 'completed', updatedAt: '2026-12-01T12:01:10.000Z' }
+    expect(hub.pendingExcerptSessions([leadIdle], () => false, [runningTeam])).toEqual([])
+    expect(hub.reconcile(makeInput({ tasks: [chatTouched, leadIdle], teams: [runningTeam] }))).toBe(false)
+    expect(hub.viewFor({ dataScope: 'all' }).items.some(i => i.sessionId === 'lead-open')).toBe(false)
+
+    // If the team ends as `kept` (not stopped), `team-ready` emits and stays active on subsequent reconciles while lead stays idle.
+    const keptTeam: TeamSummary = { ...runningTeam, state: 'kept', kept: 'lead-gone', updatedAt: '2026-12-01T12:02:00.000Z' }
+    expect(hub.reconcile(makeInput({ tasks: [chatTouched, leadIdle], teams: [keptTeam] }))).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toContain('rdy:team:tem_open:1')
+    expect(hub.reconcile(makeInput({ tasks: [chatTouched, leadIdle], teams: [keptTeam] }))).toBe(false)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toContain('rdy:team:tem_open:1')
+
+    // 4. If chat-touch starts running again before a client observes its earlier `completed` event, `advanceNotificationFeed` emits no stale ready popup.
+    const stepBase = { watermark: 0 }
+    expect(
+      hub.reconcile(makeInput({ tasks: [{ ...chatTouched, status: 'running', runId: 'chat-r2' }, leadIdle], teams: [keptTeam] })),
+    ).toBe(true)
+    const afterResume = advanceNotificationFeed(stepBase.watermark, hub.viewFor({ dataScope: 'all' }))
+    expect(afterResume.fresh.some(i => i.sessionId === 'chat-touch')).toBe(false)
+  })
+
+  it('clears abnormal-interrupt notices via isAttendedOpened, drops settled team-member/personal failures, and retracts muted Agent notices', () => {
+    const hub = new HostNotificationHub(() => false)
+    const agentId = 'agt_00000000-0000-4000-8000-000000000009'
+    const interrupted = makeTask({
+      id: 'sess-int',
+      title: 'Interruptible run',
+      status: 'running',
+      runId: 'run-i1',
+      agent: { customAgentId: agentId },
+    })
+    const teamWorker = makeTask({
+      id: 'sess-worker',
+      title: 'Team worker',
+      status: 'running',
+      runId: 'run-w1',
+      teamOf: { teamId: 'tem_1', leadSessionId: 'lead-1' },
+    })
+    const legacyPersonal = makeTask({
+      id: 'sess-legacy',
+      title: 'Old assistant',
+      status: 'running',
+      runId: 'run-p1',
+      personal: { assistantId: 'old-a' },
+    })
+    const activeAgents: Array<Pick<CustomAgentSummary, 'id' | 'notifications'>> = [
+      { id: agentId, notifications: { completed: true, failed: true, waiting: true } },
+    ]
+    hub.reconcile(makeInput({ tasks: [interrupted, teamWorker, legacyPersonal], customAgents: activeAgents }))
+
+    const settledInt: TaskSummary = {
+      ...interrupted,
+      status: 'interrupted',
+      runOutcome: 'interrupted',
+      runEnd: { reason: 'process-exited', at: '2026-12-01T12:01:00.000Z' },
+    }
+    const settledWorker: TaskSummary = {
+      ...teamWorker,
+      status: 'failed',
+      runOutcome: 'failed',
+      board: { group: 'attention', reason: 'failed', settle: 'run-w1' },
+    }
+    const settledLegacy: TaskSummary = {
+      ...legacyPersonal,
+      status: 'failed',
+      runOutcome: 'failed',
+      board: { group: 'attention', reason: 'failed', settle: 'run-p1' },
+    }
+    // Team worker and legacy personal settled failures do not emit notifications; abnormal interruption does.
+    expect(hub.pendingExcerptSessions([settledInt, settledWorker, settledLegacy])).toEqual(['sess-int'])
+    expect(hub.reconcile(makeInput({ tasks: [settledInt, settledWorker, settledLegacy], customAgents: activeAgents }))).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toEqual(['err:sess-int:run-i1'])
+
+    // Attending the abnormal interruption clears its active notice immediately across devices.
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [settledInt, settledWorker, settledLegacy],
+          customAgents: activeAgents,
+          isAttendedOpened: (id, settle) => id === 'sess-int' && settle === 'run-i1',
+        }),
+      ),
+    ).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toEqual([])
+
+    // Muting an Agent's failure notifications retracts any already-active failure notice from that Agent.
+    const failedRun = makeTask({
+      id: 'sess-mute',
+      title: 'Muted agent run',
+      status: 'running',
+      runId: 'run-m1',
+      agent: { customAgentId: agentId },
+    })
+    hub.reconcile(makeInput({ tasks: [failedRun], customAgents: activeAgents }))
+    const failedSettled: TaskSummary = {
+      ...failedRun,
+      status: 'failed',
+      runOutcome: 'failed',
+      board: { group: 'attention', reason: 'failed', settle: 'run-m1' },
+    }
+    expect(hub.reconcile(makeInput({ tasks: [failedSettled], customAgents: activeAgents }))).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).toContain('err:sess-mute:run-m1')
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [failedSettled],
+          customAgents: [{ id: agentId, notifications: { completed: true, failed: false, waiting: true } }],
+        }),
+      ),
+    ).toBe(true)
+    expect(hub.viewFor({ dataScope: 'all' }).activeIds).not.toContain('err:sess-mute:run-m1')
+  })
 })

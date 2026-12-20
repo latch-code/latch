@@ -304,11 +304,23 @@ describe('agent checklist inline card and turn lifecycle', () => {
       return current.summary.status === 'idle' && current.messages.filter(item => item.role === 'user').length === 2
     }, 'second turn settled')
 
+    // Host clears top-level detail.plan for Turn 2 while retaining Turn 1's turn.plan.
+    const afterSecond = await detail(sessionId)
+    expect(afterSecond.plan).toBeUndefined()
+    expect(afterSecond.messages.filter(item => item.role === 'user')[0]?.turn?.plan).toHaveLength(5)
+    expect(afterSecond.messages.filter(item => item.role === 'user')[1]?.turn?.plan).toBeUndefined()
+
+    // Live transition before reload: Turn 1 keeps its already-open checklist without jumping, and Turn 2 has no ghost checklist.
+    await page.locator('.turn').nth(1).getByText('无需额外计划，端口配置保持默认即可。').waitFor()
+    expect(await page.locator('.plan-card').count()).toBe(1)
+    expect(await page.locator('.turn').nth(1).locator('.plan-card').count()).toBe(0)
+    expect(await page.locator('.turn').nth(0).locator('.plan-card-head').getAttribute('aria-expanded')).toBe('true')
+
     await page.reload()
     await connected(page)
     await page.locator('.turn').nth(1).getByText('无需额外计划，端口配置保持默认即可。').waitFor()
 
-    // Only Turn 1 has a plan card (folded by default now that Turn 2 is latest); Turn 2 has no ghost checklist.
+    // After reload: only Turn 1 has a plan card (folded by default now that Turn 2 is latest); Turn 2 has no ghost checklist.
     expect(await page.locator('.plan-card').count()).toBe(1)
     expect(await page.locator('.turn').nth(1).locator('.plan-card').count()).toBe(0)
     const historicalHead = page.locator('.turn').nth(0).locator('.plan-card-head')

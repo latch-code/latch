@@ -237,7 +237,7 @@ public enum PhoneAgentWrites {
         }
     }
     /** Refusals that mean another change won: shown as 已在别处修改 / 已在别处处理, never as an error. */
-    public static let changedCodes: Set<String> = ["agent-changed", "agent-memory-deleted", "automation-changed", "agent-proposal-decided"]
+    public static let changedCodes: Set<String> = ["agent-changed", "agent-memory-deleted", "automation-changed", "agent-proposal-decided", "agent-batch-changed"]
     /**
      * Whether a refusal of a retry answers it. A replayed receipt does; so does `agent-proposal-decided` for a proposal's
      * 保存, 不要 or a schedule saved from it: the proposal is decided whatever became of the first attempt, and the Host's
@@ -277,6 +277,7 @@ public enum PhoneAgentWrites {
     /** What 核对并放下 says once the write is dropped, from what the Host now lists. */
     public static func checkWords(_ write: NativePendingWrite, proposals: [PhoneProposal]?) -> String {
         if PhoneHelperCreate.isCreation(write) { return "已在这台设备放下这次创建；电脑上已经创建的 Agent 会保留。" }
+        if PhoneAgentBatch.owner(of: write) != nil { return "已放下这次重试，分工以电脑记录为准。" }
         if decisionOwner(write) != nil, let proposals {
             let id = write.path.split(separator: "/").dropLast().last.map(String.init)
             guard let proposal = proposals.first(where: { $0.id == id }) else { return "这条提议已不在了" }

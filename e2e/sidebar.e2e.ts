@@ -1,15 +1,26 @@
 import { chromium, type Browser, type BrowserContext, type Page, type Request } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { resolve } from 'node:path'
+import { mkdir } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { AppSnapshot, TaskDetail } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
+import type { TestDevice } from '@latch-code/testkit'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { backToPhoneSessions, showShelvesWhole, tooltipText } from './helpers/layout.ts'
 
 const OUT = 'test-results/sidebar'
+
+async function addProject(host: TestHost, owner: TestDevice, name: string) {
+  const path = join(host.root, name)
+  await mkdir(path)
+  const response = await owner.addFolders({ name, paths: [path] })
+  expect(response.status).toBe(201)
+  const { workspace }: { workspace: { id: string } } = await response.json()
+  return workspace.id
+}
 
 /**
  * The sidebar from 1024px: dragging its edge, double-click reset, the keyboard steps and snapping shut (sliding, not
@@ -226,6 +237,112 @@ describe('resizable sidebar', () => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await handle().dblclick()
     await expect.poll(sidebarWidth).toBe(264)
+  })
+
+  it('keeps projects in place as sessions arrive and remembers a drag for both the list and Alt+1', async () => {
+    const host = await startTestHost()
+    const view = await browser.newPage({
+      viewport: { width: 1440, height: 900 },
+      locale: 'zh-CN',
+      colorScheme: 'dark',
+      reducedMotion: 'reduce',
+    })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      const site = await addProject(host, owner, '网站')
+      const docs = await addProject(host, owner, '文档')
+      await enrollBrowser(view, host, { name: '项目排序', scopes: ['admin'] })
+      const list = view.locator('nav.session-list')
+      const order = () => list.locator('.project-group-heading .shelf-label').allTextContents()
+      const start = async (workspaceId: string, prompt: string) => {
+        const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+          method: 'POST',
+          body: { workspaceId, prompt, mode: 'agent', requestId: randomUUID() },
+        })
+        const row = list.locator(`[data-shelf="project:${workspaceId}"] [data-task-id="${sessionId}"]`)
+        await row.waitFor()
+        return row
+      }
+      await expect.poll(order).toEqual(['网站', '文档'])
+      const docsRow = await start(docs, '检查目录')
+      expect(await order()).toEqual(['网站', '文档'])
+
+      const source = list.getByRole('button', { name: '文档', exact: true })
+      const target = list.getByRole('button', { name: '网站', exact: true })
+      const dragAbove = async () => {
+        await source.hover()
+        const box = (await target.boundingBox())!
+        await view.mouse.down()
+        await view.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 })
+      }
+      await dragAbove()
+      await view.keyboard.press('Escape')
+      await view.mouse.up()
+      expect(await order()).toEqual(['网站', '文档'])
+      expect(await source.getAttribute('aria-expanded')).toBe('true')
+
+      await dragAbove()
+      await list.screenshot({ path: `${OUT}/project-drag.png` })
+      await view.mouse.up()
+      await expect.poll(order).toEqual(['文档', '网站'])
+      expect(await source.getAttribute('aria-expanded')).toBe('true')
+      const siteRow = await start(site, '检查首页')
+      expect(await order()).toEqual(['文档', '网站'])
+      await view.reload()
+      await connected(view)
+      await expect.poll(order).toEqual(['文档', '网站'])
+      await siteRow.click()
+      await view.keyboard.press('Alt+1')
+      await expect.poll(() => docsRow.getAttribute('aria-current')).toBe('page')
+      await source.click()
+      await expect.poll(() => source.getAttribute('aria-expanded')).toBe('false')
+      await source.press('Alt+ArrowDown')
+      await expect.poll(order).toEqual(['网站', '文档'])
+      expect(await source.evaluate(button => document.activeElement === button)).toBe(true)
+      expect(await source.getAttribute('aria-expanded')).toBe('false')
+    } finally {
+      await view.close()
+      await host.close()
+    }
+  })
+
+  it('scrolls a long tablet list from the project name and drags from the icon through the last project', async () => {
+    const host = await startTestHost()
+    const view = await browser.newPage({ viewport: { width: 768, height: 740 }, locale: 'zh-CN', hasTouch: true, reducedMotion: 'reduce' })
+    try {
+      const owner = await host.enroll({ listener: 'unix' })
+      for (let i = 1; i <= 20; i++) await addProject(host, owner, `项目 ${i}`)
+      await host.host.bridge.createTask({ prompt: '无项目会话', mode: 'chat', requestId: randomUUID() })
+      await enrollBrowser(view, host, { name: '触屏排序', scopes: ['admin'] })
+      await view.locator('[aria-controls="session-navigation"]').filter({ visible: true }).first().click()
+      const list = view.locator('.sidebar.is-open nav.session-list')
+      const labels = list.locator('.project-group-heading .shelf-label')
+      await expect.poll(() => labels.count()).toBe(20)
+      const touch = await view.context().newCDPSession(view)
+      const slide = async (selector: string, endY: number) => {
+        const box = (await list.locator(selector).first().boundingBox())!
+        const x = box.x + box.width / 2
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: box.y + box.height / 2 }] })
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: endY }] })
+      }
+      const release = () => touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      const box = (await list.boundingBox())!
+      await slide('.project-grip', box.y + box.height - 4)
+      await list.locator('[data-project-drop="after"]').filter({ hasText: '项目 20' }).waitFor({ timeout: 5000 })
+      expect(await labels.first().textContent()).toBe('项目 1')
+      await list.screenshot({ path: `${OUT}/project-drag-tablet.png` })
+      await release()
+      await expect.poll(() => labels.last().textContent()).toBe('项目 1')
+      const before = await list.evaluate(element => element.scrollTop)
+      expect(before).toBeGreaterThan(0)
+      await slide('.project-group-heading .shelf-label:text-is("项目 15")', box.y + box.height / 2)
+      await release()
+      await expect.poll(() => list.evaluate(element => element.scrollTop)).toBeLessThan(before)
+      expect(await labels.last().textContent()).toBe('项目 1')
+    } finally {
+      await view.close()
+      await host.close()
+    }
   })
 
   it('opens the first pinned session with Alt+1 after resizing from a filtered phone list', async () => {

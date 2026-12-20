@@ -16,12 +16,14 @@ import {
 import {
   addLedgerIds,
   buildNotificationCenter,
+  isActionRequiredEntry,
   notificationLedgerKey,
   readNotificationLedger,
   writeNotificationLedger,
   type NotificationCenterEntry,
   type NotificationLedgerState,
 } from '../core/notificationCenter.ts'
+import { attend, openedSettle, problemOpenedSettle } from '../core/attend.ts'
 import { snapshotAuthority, type useHarness } from '../core/useHarness.ts'
 import { forgetSessionMedia } from '../preview/mediaCache.ts'
 import { forgetTurnChanges } from '../conversation/useTurnChanges.ts'
@@ -123,6 +125,7 @@ import { currentShell, shellFolders } from '../core/shell.ts'
 import { useEarlierDraft } from '../composer/useEarlierDraft.ts'
 import { useRejectionNote } from '../composer/useRejectionNote.ts'
 import { useDraftSelect } from '../hooks/draftStore.ts'
+import { firstMessageReferences } from '../conversation/conversationDraft.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { useRunStart } from '../hooks/useRunStart.ts'
 import { useSubmission, type StartDisplay } from '../hooks/useSubmission.ts'
@@ -146,6 +149,7 @@ const COPY = defineCopy(
     creatorPending: '请先回到输入框，处理结果待确认的消息。',
     creatorFork: '请先发送或退出当前的分叉草稿。',
     creatorFiles: '请先发送新会话草稿，或移除其中的附件和文件引用。',
+    referenceMode: '请先发送新会话草稿，或移除其中的会话引用。',
     released: '已在 设置 › 设备 里释放，请移除后重新添加',
     attachmentsAfterTurn: '请在本轮结束后发送这些附件。',
     fileRefsAfterTurn: '请在本轮结束后发送项目文件引用。',
@@ -182,6 +186,7 @@ const COPY = defineCopy(
     pending: '等待确认上一条提交…',
     noInput: '这个会话不再接收输入',
     answer: '输入你自己的回答',
+    dispatchHint: '请在上方卡片确认或取消派发',
     steerOrQueue: '补充或排队一条消息',
     writeNow: '可以先写，本轮结束后发送…',
     messageTopic: (name: string) => `给${name}发消息…`,
@@ -195,6 +200,7 @@ const COPY = defineCopy(
     creatorPending: 'Return to the composer to resolve the pending message.',
     creatorFork: 'Send or exit the current fork draft first.',
     creatorFiles: 'Send your new chat draft or remove its attachments and file references first.',
+    referenceMode: 'Send the new draft or remove its conversation references first.',
     attachmentsAfterTurn: 'Send these attachments after the turn ends.',
     fileRefsAfterTurn: 'Send project file references after the turn ends.',
     delivered: 'Delivered',
@@ -230,6 +236,7 @@ const COPY = defineCopy(
     pending: 'Waiting for the previous submission…',
     noInput: 'This session no longer accepts input',
     answer: 'Type your own answer',
+    dispatchHint: 'Confirm or cancel dispatch on the card above',
     steerOrQueue: 'Add or queue a message',
     writeNow: 'Draft now and send when this turn ends…',
     messageTopic: (name: string) => `Message ${name}…`,
@@ -247,6 +254,12 @@ function useReadMarkers(
 ) {
   const seenKey = `latch.seen.${location.origin}.${deviceId}`
   const [seen, setSeen] = useState<SeenState>(() => readSeen(seenKey) ?? emptySeen())
+  const loadedKey = useRef(seenKey)
+  useEffect(() => {
+    if (loadedKey.current === seenKey) return
+    loadedKey.current = seenKey
+    setSeen(readSeen(seenKey) ?? emptySeen())
+  }, [seenKey])
   const id = selected?.id
   const updatedAt = selected?.updatedAt
   useEffect(() => {
@@ -574,6 +587,7 @@ export function useSessionController({
     if (sent.pluginCreation) return
     if (sent.sessionId === undefined) {
       clearAttachmentTray('new')
+      sessionDrafts.current.newConversationRefs.clear()
       setNewMentions([])
       return
     }
@@ -854,6 +868,7 @@ export function useSessionController({
     return newMentions.some(ref => hasFileMention(newDraftText, ref))
   })
   const creatorInputsHeld = !creator && (newAttachments.items.length > 0 || newMentionsHeld)
+  const referenceModeBlock = inputKey === NEW_SESSION_DRAFT && draftRefersToConversation ? COPY.referenceMode : undefined
   const creatorBlockedReason =
     homeSending || homePreparing
       ? COPY.creatorSending
@@ -863,9 +878,28 @@ export function useSessionController({
           ? COPY.creatorFork
           : creatorInputsHeld
             ? COPY.creatorFiles
-            : undefined
+            : referenceModeBlock
   const creatorBlocked = !creatorAvailable || !draftHarness?.modes.includes('agent') || draftHarness.pluginCreation !== true
   const [teamMode, setTeamMode] = useState(false)
+  const draftReferenceHarness =
+    inputTarget === 'new'
+    && !creator
+    && !teamMode
+    && !submission.fork
+    && access.scopes.has('view')
+    && access.scopes.has('run')
+    && choice.mode === 'agent'
+    && draftHarness?.canReferenceConversation
+      ? draftHarness.id
+      : undefined
+  const selectedReferences = sessionDrafts.current.newConversationRefs
+  const draftReferenceTarget = useMemo(
+    () =>
+      draftReferenceHarness
+        ? { id: null, workspaceId: choice.workspaceId, harnessId: draftReferenceHarness, selected: selectedReferences }
+        : undefined,
+    [draftReferenceHarness, choice.workspaceId, selectedReferences],
+  )
   const chooseCreator = (next: boolean, seed?: string): boolean => {
     if (homeSending || homePreparing || homePending || (next && (!creatorAvailable || creatorBlockedReason))) return false
     const draft = draftStore.get()
@@ -883,7 +917,7 @@ export function useSessionController({
     return true
   }
   const chooseTeamMode = (next: boolean): boolean => {
-    if (homeSending || homePreparing || homePending) return false
+    if (homeSending || homePreparing || homePending || (next && referenceModeBlock)) return false
     if (next && creator) setCreator(false)
     setTeamMode(next)
     return true
@@ -937,6 +971,21 @@ export function useSessionController({
     // so its chip, back. Only those still in the text count (`mentionChoice.refs`).
     submission.setDraft(text)
   }
+  const receiveStartDraft = useStableCallback((incoming: string) => {
+    if (!incoming.trim()) return
+    const targetKey = newDraftKey
+    const secret = targetKey === PLUGIN_CREATION_DRAFT
+    if (draftSessionId.current === targetKey && inputKey === targetKey) {
+      const existing = draftStore.get()
+      const merged = existing.trim() && existing.trim() !== incoming.trim() ? `${existing.trimEnd()}\n${incoming}` : incoming
+      sessionDrafts.current.save(targetKey, merged, secret)
+      setSubmissionDraft(merged)
+      return
+    }
+    const existing = sessionDrafts.current.peek(targetKey, privateVisible)
+    const merged = existing.trim() && existing.trim() !== incoming.trim() ? `${existing.trimEnd()}\n${incoming}` : incoming
+    sessionDrafts.current.save(targetKey, merged, secret)
+  })
   const mentionHarness = inputId === null ? findHarness(catalog, choice.harnessId) : harnessInfo
   const mentionable =
     !creating
@@ -985,6 +1034,12 @@ export function useSessionController({
       submission.setError(COPY.creatorUnavailable, sendTarget)
       return
     }
+    const references =
+      sendInputId === null && !sendCreating ? firstMessageReferences(sendDraftText, draftReferenceTarget?.selected) : undefined
+    if (references?.blocked) {
+      submission.setError(references.blocked, sendTarget)
+      return
+    }
     if (sendInputId !== null && sendActive && ((!attachmentFollowUp && sendAttachmentDraft.items.length > 0) || heldFileRefs)) {
       submission.setError(heldFileRefs ? COPY.fileRefsAfterTurn : COPY.attachmentsAfterTurn, sendTarget)
       return
@@ -1025,6 +1080,7 @@ export function useSessionController({
     await submission.submit(undefined, undefined, followUp, ids, sendRefs, sendCreating, undefined, {
       selectedId: sendInputId,
       prompt: sendDraftText,
+      ...(references?.conversationRefIds ? { conversationRefIds: references.conversationRefIds } : {}),
     })
   }
   const sendSplitDraft = async (
@@ -1188,7 +1244,7 @@ export function useSessionController({
       const dropped = submission.abandon(targetPending)
       if (!dropped) return
       const attached = (targetPending.attachmentIds?.length ?? 0) > 0
-      if (fromInput(targetPending) && (attached || targetPending.fileRefs?.length)) {
+      if (fromInput(targetPending) && (attached || targetPending.fileRefs?.length || targetPending.conversationRefIds?.length)) {
         // They were reserved for the request just given up; the Host refuses them for a new one (`attachment-claimed`).
         clearSubmissionInputs(targetPending)
       }
@@ -1234,7 +1290,7 @@ export function useSessionController({
     if (!toast) return
     const timer = setTimeout(() => {
       setToast(null)
-    }, 3500)
+    }, 1800)
     return () => {
       clearTimeout(timer)
     }
@@ -1289,13 +1345,32 @@ export function useSessionController({
           notifications: snapshot.notifications,
           catalog: snapshot.catalog,
           customAgents: snapshot.customAgents,
+          ...(snapshot.automations ? { automations: snapshot.automations } : {}),
+          ...(snapshot.teams ? { teams: snapshot.teams } : {}),
+          ...(snapshot.agentRooms ? { agentRooms: snapshot.agentRooms } : {}),
         },
         { ledger: notificationLedger, isSessionUnread: unread },
       ),
-    [snapshot.tasks, snapshot.approvals, snapshot.notifications, snapshot.catalog, snapshot.customAgents, notificationLedger, unread],
+    [
+      snapshot.tasks,
+      snapshot.approvals,
+      snapshot.notifications,
+      snapshot.catalog,
+      snapshot.customAgents,
+      snapshot.automations,
+      snapshot.teams,
+      snapshot.agentRooms,
+      notificationLedger,
+      unread,
+    ],
   )
   const hasUnreadReady = useMemo(
-    () => notificationCenter.readyUnreadCount > 0 || snapshot.tasks.some(task => !task.archived && task.status === 'idle' && unread(task)),
+    () =>
+      notificationCenter.readyUnreadCount > 0
+      || snapshot.tasks.some(
+        task =>
+          !task.archived && !task.reviewOf && !task.roomOf && !task.teamOf && !task.personal && task.status === 'idle' && unread(task),
+      ),
     [notificationCenter.readyUnreadCount, snapshot.tasks, unread],
   )
   const title = windowTitle(
@@ -1448,63 +1523,168 @@ export function useSessionController({
   const { reveal, jumpToLatest } = reading
   /** The session that waits longest: its oldest request, or a run still waiting for another kind of input. */
   const openApprovals = () => {
-    const oldest = [...snapshot.approvals].sort((a, b) => a.requestedAt.localeCompare(b.requestedAt))[0]
+    const reviewIds = new Set(snapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id))
+    const oldest = snapshot.approvals
+      .filter(approval => !reviewIds.has(approval.sessionId))
+      .toSorted((a, b) => a.requestedAt.localeCompare(b.requestedAt))[0]
     if (oldest) {
       choose(oldest.sessionId)
       reading.show(oldest.sessionId, toolRowId(oldest))
       return
     }
     const awaiting = snapshot.tasks
-      .filter(waitsOnYou)
+      .filter(task => !task.reviewOf && waitsOnYou(task))
       .toSorted((a, b) => (a.live?.lastEventAt ?? '').localeCompare(b.live?.lastEventAt ?? ''))[0]
     // Else the newest session the Host keeps in 等你处理: a failure not yet opened, results not yet checked.
-    const settled = snapshot.tasks.filter(inAttention).toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+    const settled = snapshot.tasks
+      .filter(task => !task.archived && !task.reviewOf && !task.roomOf && !task.teamOf && !task.personal && inAttention(task))
+      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
     const next = awaiting ?? settled
     if (next) choose(next.id)
   }
 
   const visibleSessionId = inFront ? selectedId : null
-  // Auto-mark ready/problem notifications read when the user actively views that session in front.
+  const attendedProblemSent = useRef(new Set<string>())
+  const canAttendOpened = harness.connection === 'connected' && (access.legacy || access.scopes.has('view'))
+  /**
+   * Syncs `POST /tasks/:id/attend { opened: true }` to the Host when acknowledging or clearing failed/abnormally-interrupted
+   * notifications, so Dock, Tray, Window Title and other devices clear in lockstep with the Notification Center.
+   * Never marks `unknown-outcome` checked (that requires explicit user confirmation with `run` scope and audit).
+   */
+  const attendProblemTasks = useStableCallback((tasksToAttend: readonly TaskSummary[], shouldRefresh: boolean) => {
+    if (!canAttendOpened || !tasksToAttend.length) return
+    const requests: Promise<boolean>[] = []
+    for (const task of tasksToAttend) {
+      const settle = problemOpenedSettle(task)
+      if (!settle) continue
+      const key = `${task.id}\n${settle}`
+      if (attendedProblemSent.current.has(key)) continue
+      attendedProblemSent.current.add(key)
+      requests.push(
+        attend(task.id, { settle, opened: true })
+          .then(() => true)
+          .catch((cause: unknown) => {
+            if (!(cause instanceof ApiError && cause.code === 'attend-stale')) attendedProblemSent.current.delete(key)
+            return false
+          }),
+      )
+    }
+    if (!requests.length || !shouldRefresh) return
+    void Promise.all(requests).then(results => {
+      if (results.some(Boolean)) void refresh()
+    })
+  })
+  // Heal any previously-dismissed or locally-read failed session whose Host board/notification state is still open,
+  // so upgrading clients immediately drop stale Dock/Tray/Title counts without requiring the user to hunt down the session.
+  useEffect(() => {
+    if (!canAttendOpened) return
+    const clearedIds = new Set([...notificationLedger.readIds, ...notificationLedger.dismissedIds])
+    if (!clearedIds.size) return
+    const activeFeed = snapshot.notifications ? new Set(snapshot.notifications.activeIds) : undefined
+    const stale: TaskSummary[] = []
+    for (const task of snapshot.tasks) {
+      if (task.archived || task.reviewOf || task.roomOf || task.teamOf || task.personal) continue
+      const failedSettle = openedSettle(task)
+      if (failedSettle && clearedIds.has(`err:${task.id}:${failedSettle}`)) {
+        stale.push(task)
+        continue
+      }
+      const interruptSettle = problemOpenedSettle(task)
+      if (interruptSettle && activeFeed?.has(`err:${task.id}:${interruptSettle}`) && clearedIds.has(`err:${task.id}:${interruptSettle}`)) {
+        stale.push(task)
+      }
+    }
+    if (stale.length) attendProblemTasks(stale, false)
+  }, [canAttendOpened, snapshot.tasks, snapshot.notifications, notificationLedger, attendProblemTasks])
+  // Auto-mark ready/failed notifications read when the user actively views that session in front (never action-required items).
   useEffect(() => {
     if (!visibleSessionId || !pageVisible) return
-    const toRead = notificationCenter.entries
-      .filter(entry => entry.sessionId === visibleSessionId && entry.unread && entry.category !== 'decision')
-      .map(entry => entry.eventId)
-    if (!toRead.length) return
+    const matched = notificationCenter.entries.filter(
+      entry => entry.sessionId === visibleSessionId && entry.unread && !isActionRequiredEntry(entry),
+    )
+    if (!matched.length) return
+    const toRead = matched.map(entry => entry.eventId)
     updateNotificationLedger(previous => {
       const nextRead = addLedgerIds(previous.readIds, toRead)
       return nextRead.length === previous.readIds.length ? previous : { ...previous, readIds: nextRead }
     })
-  }, [visibleSessionId, pageVisible, notificationCenter.entries, updateNotificationLedger])
+    if (matched.some(entry => entry.kind === 'failed')) {
+      const task = snapshot.tasks.find(item => item.id === visibleSessionId)
+      if (task) attendProblemTasks([task], false)
+    }
+  }, [visibleSessionId, pageVisible, notificationCenter.entries, snapshot.tasks, updateNotificationLedger, attendProblemTasks])
+  const syncAcknowledgedEntry = useStableCallback((entry: NotificationCenterEntry | undefined) => {
+    if (!entry?.sessionId) return
+    const task = snapshot.tasks.find(item => item.id === entry.sessionId)
+    if (!task) return
+    if (entry.kind === 'failed') attendProblemTasks([task], true)
+    else if (entry.category === 'ready' && task.status === 'idle') {
+      setSeen(previous => markSeen(previous, task.id, task.updatedAt))
+    }
+  })
   const markNotificationRead = useStableCallback((eventId: string) => {
+    const entry = notificationCenter.entries.find(item => item.eventId === eventId)
+    if (entry && isActionRequiredEntry(entry)) return
     updateNotificationLedger(previous => {
       const nextRead = addLedgerIds(previous.readIds, [eventId])
       return nextRead.length === previous.readIds.length ? previous : { ...previous, readIds: nextRead }
     })
+    syncAcknowledgedEntry(entry)
   })
   const dismissNotification = useStableCallback((eventId: string) => {
+    const entry = notificationCenter.entries.find(item => item.eventId === eventId)
+    if (entry && isActionRequiredEntry(entry)) return
     updateNotificationLedger(previous => ({
       readIds: addLedgerIds(previous.readIds, [eventId]),
       dismissedIds: addLedgerIds(previous.dismissedIds, [eventId]),
     }))
+    syncAcknowledgedEntry(entry)
   })
   const markAllNotificationsRead = useStableCallback(() => {
-    const ids = notificationCenter.entries.filter(entry => entry.category !== 'decision').map(entry => entry.eventId)
+    const clearable = notificationCenter.entries.filter(entry => !isActionRequiredEntry(entry))
+    const ids = clearable.map(entry => entry.eventId)
     if (ids.length) {
       updateNotificationLedger(previous => ({
         ...previous,
         readIds: addLedgerIds(previous.readIds, ids),
       }))
     }
+    const failedIds = new Set(clearable.filter(entry => entry.kind === 'failed' && entry.sessionId).map(entry => entry.sessionId!))
+    const failedTasks = snapshot.tasks.filter(
+      task =>
+        !task.archived
+        && !task.reviewOf
+        && !task.roomOf
+        && !task.teamOf
+        && !task.personal
+        && (failedIds.has(task.id) || (task.board?.group === 'attention' && task.board.reason === 'failed')),
+    )
+    if (failedTasks.length) attendProblemTasks(failedTasks, true)
     setSeen(previous => {
       let next = previous
       for (const task of snapshot.tasks) {
-        if (!task.archived && task.status === 'idle' && isUnread(task, next)) {
+        if (
+          !task.archived
+          && !task.reviewOf
+          && !task.roomOf
+          && !task.teamOf
+          && !task.personal
+          && task.status === 'idle'
+          && isUnread(task, next)
+        ) {
           next = markSeen(next, task.id, task.updatedAt)
         }
       }
       return next
     })
+  })
+  const clearReadNotifications = useStableCallback(() => {
+    const ids = notificationCenter.entries.filter(entry => !isActionRequiredEntry(entry) && !entry.unread).map(entry => entry.eventId)
+    if (!ids.length) return
+    updateNotificationLedger(previous => ({
+      readIds: addLedgerIds(previous.readIds, ids),
+      dismissedIds: addLedgerIds(previous.dismissedIds, ids),
+    }))
   })
   const previousApprovals = useRef(new Set(snapshot.approvals.map(item => item.id)))
   const feedWatermark = useRef<number | undefined>(snapshot.notifications?.sequence)
@@ -1517,6 +1697,14 @@ export function useSessionController({
   const dismissApprovalToast = useStableCallback((eventId?: string) => {
     setAttentionQueue(previous => (eventId ? previous.filter(item => item.eventId !== eventId) : previous.slice(1)))
   })
+  const reviewSessionIds = useMemo(
+    () => new Set(snapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id)),
+    [snapshot.tasks],
+  )
+  const roomSessionIds = useMemo(
+    () => new Set(snapshot.tasks.filter(task => task.roomOf !== undefined).map(task => task.id)),
+    [snapshot.tasks],
+  )
   useEffect(() => {
     const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
     if (snapshot.notifications) {
@@ -1524,13 +1712,24 @@ export function useSessionController({
       feedWatermark.current = step.watermark
       previousApprovals.current = new Set(snapshot.approvals.map(item => item.id))
       if (!isVisible) return
-      const candidates = step.fresh.filter(item => item.sessionId && item.sessionId !== visibleSessionId)
+      const liveIds = new Set(snapshot.tasks.filter(task => isActive(task.status)).map(task => task.id))
+      const openLeadIds = new Set(
+        (snapshot.teams ?? []).filter(team => team.state === 'running' || team.state === 'returning').map(team => team.leadSessionId),
+      )
+      const candidates = step.fresh.filter(item => {
+        if (!item.sessionId || item.sessionId === visibleSessionId || reviewSessionIds.has(item.sessionId)) return false
+        if (roomSessionIds.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) return false
+        if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
+        return true
+      })
       if (candidates.length > 0) {
         setAttentionQueue(previous => mergeAttentionQueue(previous, candidates, visibleSessionId))
       }
       return
     }
-    const other = snapshot.approvals.find(item => !previousApprovals.current.has(item.id) && item.sessionId !== visibleSessionId)
+    const other = snapshot.approvals.find(
+      item => !previousApprovals.current.has(item.id) && item.sessionId !== visibleSessionId && !reviewSessionIds.has(item.sessionId),
+    )
     previousApprovals.current = new Set(snapshot.approvals.map(item => item.id))
     if (other && isVisible) {
       const task = snapshot.tasks.find(item => item.id === other.sessionId)
@@ -1547,25 +1746,37 @@ export function useSessionController({
         return [fallbackToast, ...filtered].slice(0, MAX_ATTENTION_QUEUE)
       })
     }
-  }, [snapshot.notifications, snapshot.approvals, snapshot.tasks, visibleSessionId])
+  }, [snapshot.notifications, snapshot.approvals, snapshot.tasks, snapshot.teams, visibleSessionId, reviewSessionIds, roomSessionIds])
   // Opened by any way, or decided anywhere: retract resolved/opened items from the floating queue immediately.
   const activeFeedIds = useMemo(
     () => (snapshot.notifications ? new Set(snapshot.notifications.activeIds) : undefined),
     [snapshot.notifications],
   )
   useEffect(() => {
+    const liveIds = new Set(snapshot.tasks.filter(task => isActive(task.status)).map(task => task.id))
+    const openLeadIds = new Set(
+      (snapshot.teams ?? []).filter(team => team.state === 'running' || team.state === 'returning').map(team => team.leadSessionId),
+    )
     setAttentionQueue(previous => {
       if (!previous.length) return previous
       const next = previous.filter(item => {
-        if (item.sessionId === visibleSessionId) return false
-        if (!snapshot.tasks.some(task => task.id === item.sessionId)) return false
+        if (item.sessionId === visibleSessionId || reviewSessionIds.has(item.sessionId)) return false
+        if (roomSessionIds.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) return false
+        if (!snapshot.tasks.some(task => task.id === item.sessionId && !task.archived && !task.reviewOf)) return false
         if (item.approvalId !== undefined && !snapshot.approvals.some(approval => approval.id === item.approvalId)) return false
-        if (activeFeedIds !== undefined && isStatefulNotificationKind(item.kind) && !activeFeedIds.has(item.eventId)) return false
+        if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
+        if (
+          activeFeedIds !== undefined
+          && (isStatefulNotificationKind(item.kind) || /^(?:rdy|prf|rwd):/u.test(item.eventId))
+          && !activeFeedIds.has(item.eventId)
+        ) {
+          return false
+        }
         return true
       })
       return next.length === previous.length ? previous : next
     })
-  }, [visibleSessionId, snapshot.tasks, snapshot.approvals, activeFeedIds])
+  }, [visibleSessionId, snapshot.tasks, snapshot.teams, snapshot.approvals, activeFeedIds, reviewSessionIds, roomSessionIds])
   const approvalCursor = useRef<string | null>(null)
   const [approvalFocus, setApprovalFocus] = useState<string | null>(null)
   const [approvalTarget, setApprovalTarget] = useState<{ sessionId: string; approvalId: string }>()
@@ -1581,7 +1792,9 @@ export function useSessionController({
     })
   })
   const nextApproval = useStableCallback(() => {
-    const ordered = snapshot.approvals.toSorted((a, b) => a.requestedAt.localeCompare(b.requestedAt))
+    const ordered = snapshot.approvals
+      .filter(item => !reviewSessionIds.has(item.sessionId))
+      .toSorted((a, b) => a.requestedAt.localeCompare(b.requestedAt))
     if (!ordered.length) return
     const currentIndex = ordered.findIndex(item => item.id === approvalCursor.current)
     const target = ordered[(currentIndex + 1) % ordered.length]!
@@ -2424,7 +2637,9 @@ export function useSessionController({
       : gate.kind === 'stopped'
         ? COPY.noInput
         : askedQuestion && gate.kind === 'open'
-          ? COPY.answer
+          ? askedQuestion.dispatch
+            ? COPY.dispatchHint
+            : COPY.answer
           : selectedId === null
             ? startWords
             : active
@@ -2480,6 +2695,8 @@ export function useSessionController({
     creatorAvailable,
     creatorBlocked,
     creatorBlockedReason,
+    referenceModeBlock,
+    draftReferenceTarget,
     chooseCreator,
     teamMode,
     chooseTeamMode,
@@ -2615,6 +2832,7 @@ export function useSessionController({
     quoteSnapshots,
     mentionScope,
     setSubmissionDraft,
+    receiveStartDraft,
     mentionChoice,
     sendDraft,
     preparingSend,
@@ -2654,6 +2872,7 @@ export function useSessionController({
     markNotificationRead,
     dismissNotification,
     markAllNotificationsRead,
+    clearReadNotifications,
     openNotification,
     approvalCursor,
     approvalFocus,

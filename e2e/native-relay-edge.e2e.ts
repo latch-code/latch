@@ -471,10 +471,13 @@ it.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platform !== 
       expect(await relayInfo.json()).toMatchObject({ sourceCheckout: true, edgeRelayAvailable: true })
       await sheet.getByRole('button', { name: 'Cloudflare Workers', exact: true }).click()
       await sheet.getByText('wrangler login', { exact: true }).waitFor()
+      expect(await sheet.getByText(/4\.164\.0|4\.175\.0|临时使用/u).count()).toBe(0)
       await sheet.getByLabel('名称', { exact: true }).fill('relay-test')
       await sheet.getByRole('button', { name: '位置：自动', exact: true }).click()
       await page.getByRole('menuitemradio', { name: '亚太东北', exact: true }).click()
       await sheet.getByText('pnpm latch relay setup cloudflare --name relay-test --location apac-ne', { exact: true }).waitFor()
+      await sheet.getByRole('button', { name: '登录 Cloudflare', exact: true }).waitFor()
+      await sheet.getByRole('button', { name: '开始部署并验收', exact: true }).waitFor()
       await sheet.getByRole('button', { name: '选择文件', exact: true }).waitFor()
       await sheet.getByRole('button', { name: '返回', exact: true }).click()
 

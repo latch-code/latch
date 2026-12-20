@@ -101,4 +101,70 @@ describe('macOS menu bar tray controller', () => {
     expect(summary.runningCount).toBe(9)
     expect(summary.problemCount).toBe(1)
   })
+
+  it('aligns with Dock by ignoring muted/personal/remote problems and pruning offline remotes on syncOnlineRemotes', () => {
+    const setTitle = vi.fn()
+    const setToolTip = vi.fn()
+    const setContextMenu = vi.fn()
+    const tray = createTrayController({
+      createTray: () => ({ setTitle, setToolTip, setContextMenu, destroy: vi.fn() }),
+      buildMenu: (template: Array<Record<string, unknown>>) => ({ template }),
+      onOpenSession: vi.fn(),
+      onOpenRemote: vi.fn(),
+      onShowWindow: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onTestNotification: vi.fn(),
+    })
+    tray.start()
+
+    // Local muted Agent failure and legacy personal failure produce 0 urgent tray count.
+    tray.observe(
+      { key: 'local' },
+      {
+        tasks: [
+          {
+            id: 't-muted',
+            title: 'Muted fail',
+            status: 'failed',
+            agent: { customAgentId: 'agt_1' },
+            board: { group: 'attention', reason: 'failed', settle: 'r1' },
+          },
+          {
+            id: 't-legacy',
+            title: 'Legacy fail',
+            status: 'failed',
+            personal: { assistantId: 'old' },
+            board: { group: 'attention', reason: 'failed', settle: 'r2' },
+          },
+        ],
+        approvals: [],
+        customAgents: [{ id: 'agt_1', notifications: { completed: true, failed: false, waiting: true } }],
+      },
+    )
+    expect(setTitle).toHaveBeenLastCalledWith('')
+
+    // Remote computer counts live waits (not remote settled failures) and clears immediately when offline.
+    tray.observe(
+      { key: 'h-mac2', hostId: 'mac2', name: 'Office Mac' },
+      {
+        tasks: [
+          { id: 'r-wait', title: 'Remote approval', status: 'waiting-approval', updatedAt: '2026-12-18T12:00:00.000Z' },
+          {
+            id: 'r-fail',
+            title: 'Remote fail',
+            status: 'failed',
+            board: { group: 'attention', reason: 'failed', settle: 'rf1' },
+            updatedAt: '2026-12-18T12:01:00.000Z',
+          },
+        ],
+        approvals: [{ id: 'ap-r', sessionId: 'r-wait' }],
+      },
+    )
+    expect(setTitle).toHaveBeenLastCalledWith('1')
+
+    tray.syncOnlineRemotes(new Set())
+    expect(setTitle).toHaveBeenLastCalledWith('')
+    expect(setToolTip).toHaveBeenLastCalledWith('Latch · 全部空闲')
+    tray.close()
+  })
 })

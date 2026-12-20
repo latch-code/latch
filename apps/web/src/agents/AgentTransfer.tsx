@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from 'react'
 
 import {
   AGENT_FILE_BYTES,
+  fallbackMatrixIcon,
   type AgentExportPreview,
   type AgentImportPreview,
   type AgentImportResult,
@@ -195,30 +196,33 @@ export function AgentExport({
   const open = state.phase === 'shown' || state.phase === 'working'
   return (
     <section className="agent-form-section agent-export" aria-label={COPY.export}>
-      <header>
-        <Hint label={COPY.export}>{COPY.exportDetail}</Hint>
-        {!open && (
-          <Button
-            icon={DownloadGlyph}
-            loading={state.phase === 'reading'}
-            disabled={offline || state.phase === 'reading'}
-            title={offline ? (unreachable ?? CONNECTION_COPY.offline) : undefined}
-            onClick={() => void look()}>
-            {COPY.export}
-          </Button>
+      <div className="agent-export-card">
+        <header className="agent-export-head">
+          <Hint label={COPY.export}>{COPY.exportDetail}</Hint>
+          {!open && (
+            <Button
+              size="sm"
+              icon={DownloadGlyph}
+              loading={state.phase === 'reading'}
+              disabled={offline || state.phase === 'reading'}
+              title={offline ? (unreachable ?? CONNECTION_COPY.offline) : undefined}
+              onClick={() => void look()}>
+              {COPY.export}
+            </Button>
+          )}
+        </header>
+        {open && (
+          <ExportPreview
+            preview={state.preview}
+            working={state.phase === 'working'}
+            offline={offline}
+            onDownload={() => void download(state.preview)}
+            onCancel={() => {
+              setState({ phase: 'idle' })
+            }}
+          />
         )}
-      </header>
-      {open && (
-        <ExportPreview
-          preview={state.preview}
-          working={state.phase === 'working'}
-          offline={offline}
-          onDownload={() => void download(state.preview)}
-          onCancel={() => {
-            setState({ phase: 'idle' })
-          }}
-        />
-      )}
+      </div>
       {state.phase === 'done' && (
         <StatusWord tone="done" role="status">
           {COPY.exported}
@@ -391,7 +395,17 @@ export function ImportPreview({
     <div className="agent-page agent-import" aria-busy={saving || undefined}>
       <h1 className="settings-title">{COPY.importTitle}</h1>
       <div className="agent-import-head">
-        <AgentAvatar avatar={{ kind: 'face', ...agent.avatar }} size={40} />
+        <AgentAvatar
+          avatar={{
+            kind: 'matrix',
+            bracket: agent.avatar.bracket,
+            eyes: agent.avatar.eyes,
+            hue: agent.avatar.hue,
+            icon: agent.avatar.icon ?? fallbackMatrixIcon(agent.avatar),
+            tone: agent.avatar.tone ?? 'spark',
+          }}
+          size={40}
+        />
         <div className="agent-import-name">
           <strong>
             <VisibleText text={agent.name} />

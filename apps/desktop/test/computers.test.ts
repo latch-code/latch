@@ -36,6 +36,7 @@ type Init = {
   body?: Buffer
   bodyStream?: ReadableStream<Uint8Array>
   bodyLimit?: number
+  signal?: AbortSignal
   timeoutMs?: number
 }
 type Send = ((origin: string, init: Init) => Promise<Exchange>) & { close?: () => void }
@@ -45,7 +46,7 @@ interface SshTunnel {
 }
 interface RemoteProxy {
   acceptCertificate(options?: { compared?: boolean }): Promise<{ ok: boolean; reason?: string; certificate?: string }>
-  handle(request: Request): Promise<Response>
+  handle(request: Request, signal?: AbortSignal): Promise<Response>
   previewFrame(request: Request): Promise<Response>
   probe(): Promise<{ state: string; name?: string; version?: string }>
   renew(): Promise<boolean>
@@ -603,6 +604,68 @@ describe('another computer’s Host over HTTPS', () => {
     const probed = await proxyB.probe()
     expect(probed.state).toBe('online')
     expect(probed.name).toBeTruthy()
+  })
+
+  it('streams parts to the selected computer and lets the page bound attachment verification', async () => {
+    const { request } = recorder()
+    const added = await addComputer(b, request)
+    const sent: Init[] = []
+    const proxy = remote.createRemoteProxy({
+      hostId: b.host.hostId,
+      origin: added.origin,
+      store: added.store,
+      request: (origin, init) => {
+        if (!init.path.startsWith('/link/api/attachments/')) return request(origin, init)
+        sent.push(init)
+        const response = Object.assign(Readable.from([Buffer.from('{}')]), {
+          statusCode: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+        return Promise.resolve({ request: { destroy() {} }, response })
+      },
+    })
+    cleanups.push(async () => proxy.close())
+    const root = `latch://h-${b.host.hostId}/link/api/attachments`
+    const id = '0123456789abcdefghij_-'
+    const part = new Request(`${root}/uploads/${id}/parts/7`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: new Uint8Array(1024 * 1024 + 1),
+    })
+    const controller = new AbortController()
+    expect(await (await proxy.handle(part, controller.signal)).json()).toEqual({})
+    const upload = sent[0]!
+    expect(upload.method).toBe('PUT')
+    expect(upload.bodyStream).toBe(part.body)
+    expect(upload.body).toBeUndefined()
+    expect(upload.bodyLimit).toBe(8 * 1024 * 1024)
+    expect(upload.timeoutMs).toBe(60_000)
+    controller.abort()
+    expect(upload.signal?.aborted).toBe(true)
+    for (const path of ['uploads', `uploads/${id}/complete`, `${id}/reuse`]) {
+      const post = new Request(`${root}/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+      expect(await (await proxy.handle(post)).json()).toEqual({})
+      const forwarded = sent.at(-1)!
+      expect(forwarded.body?.toString()).toBe('{}')
+      expect(forwarded.bodyStream).toBeUndefined()
+      expect(forwarded.signal).toBe(post.signal)
+      expect(forwarded.timeoutMs).toBe(path === 'uploads' ? 30_000 : undefined)
+    }
+    for (const [method, path, timeout] of [
+      ['GET', `${id}/content`, undefined],
+      ['HEAD', `${id}/content`, undefined],
+      ['GET', `${id}/content?variant=thumb&max=360`, 30_000],
+      ['GET', `${id}x/content`, 30_000],
+      ['POST', `${id}/content`, 30_000],
+    ] as const) {
+      const read = new Request(`${root}/${path}`, { method })
+      const response = await proxy.handle(read)
+      expect(response.status).toBe(200)
+      await response.arrayBuffer()
+      const forwarded = sent.at(-1)!
+      expect(forwarded.signal).toBe(read.signal)
+      expect(forwarded.timeoutMs, `${method} ${path}`).toBe(timeout)
+    }
   })
 
   it('sends no credential to a different Host at the address and calls it wrong-host', async () => {
@@ -2063,10 +2126,17 @@ describe('the computers preload', () => {
     remote?: true
     about?: { setAppearance(value: unknown): void }
     computers: {
-      list(): Promise<{ computers: Array<Record<string, unknown>> } | undefined>
+      list(): Promise<{ computers: Array<Record<string, unknown>>; activeHostId?: string } | undefined>
+      subscribe(callback: (view: { computers: Array<Record<string, unknown>>; activeHostId?: string }) => void): () => void
       open(hostId: string, taskId?: string): Promise<unknown>
-      switchTo(hostId: string): Promise<unknown>
+      switchTo(hostId: string, taskId?: string): Promise<unknown>
       switchesInMainWindow?: true
+      embeddedStage?: true
+      reportStageReady?(): void
+      getStageMode?(): Promise<unknown>
+      subscribeStageMode?(callback: (mode: string) => void): () => void
+      setStageInsets?(insets: unknown): void
+      setStageOccluded?(occluded: unknown): void
       isWorkspaceActive(): Promise<boolean | undefined>
       subscribeWorkspaceActive(callback: (active: boolean) => void): () => void
       subscribeSession?(callback: (id: string) => void): () => void
@@ -2113,6 +2183,79 @@ describe('the computers preload', () => {
       expect(await shell.computers.switchTo(HOST_A)).toEqual({ ok: true })
       expect(invoke).toHaveBeenCalledExactlyOnceWith('latch:computers:switch', HOST_A)
     }
+    local.invoke.mockClear()
+    await local.shell.computers.switchTo(HOST_B, 'session-1')
+    expect(local.invoke).toHaveBeenLastCalledWith('latch:computers:switch', HOST_B, 'session-1')
+    await local.shell.computers.switchTo(HOST_B, '../bad')
+    expect(local.invoke).toHaveBeenLastCalledWith('latch:computers:switch', HOST_B)
+    remoteView.invoke.mockClear()
+    await remoteView.shell.computers.switchTo(HOST_A, 'session-1')
+    expect(remoteView.invoke).toHaveBeenLastCalledWith('latch:computers:switch', HOST_A)
+  })
+
+  it('exposes activeHostId and stage bounds only on this Mac, and embedded stage controls only on embedded remote views', async () => {
+    const local = await load('latch://app/link/')
+    const embeddedRemote = await load(`latch://h-${HOST_B}/link/`, true, ['--latch-embedded-stage'])
+    const separateRemote = await load(`latch://h-${HOST_B}/link/`, true, ['--latch-switch-in-main-window'])
+
+    const payload = {
+      computers: [
+        { hostId: HOST_A, name: 'studio', local: true, state: 'online' },
+        { hostId: HOST_B, name: 'build-mini', local: false, state: 'online' },
+      ],
+      activeHostId: HOST_B,
+    }
+    local.invoke.mockResolvedValueOnce(payload)
+    expect((await local.shell.computers.list())?.activeHostId).toBe(HOST_B)
+    local.invoke.mockResolvedValueOnce({ ...payload, activeHostId: 'not-a-host-id' })
+    expect((await local.shell.computers.list())?.activeHostId).toBeUndefined()
+
+    embeddedRemote.invoke.mockResolvedValueOnce(payload)
+    expect((await embeddedRemote.shell.computers.list())?.activeHostId).toBeUndefined()
+    separateRemote.invoke.mockResolvedValueOnce(payload)
+    expect((await separateRemote.shell.computers.list())?.activeHostId).toBeUndefined()
+
+    expect(local.shell.computers.embeddedStage).toBeUndefined()
+    expect(local.shell.computers.reportStageReady).toBeUndefined()
+    expect(local.shell.computers.getStageMode).toBeUndefined()
+    expect(local.shell.computers.subscribeStageMode).toBeUndefined()
+    expect(typeof local.shell.computers.setStageInsets).toBe('function')
+    expect(typeof local.shell.computers.setStageOccluded).toBe('function')
+
+    local.shell.computers.setStageInsets!({ left: -1, top: 0, right: 0, bottom: 0 })
+    local.shell.computers.setStageInsets!({ left: Number.NaN, top: 0, right: 0, bottom: 0 })
+    local.shell.computers.setStageOccluded!('yes')
+    expect(local.send).not.toHaveBeenCalled()
+    local.shell.computers.setStageInsets!({ left: 260, top: 0, right: 0, bottom: 26 })
+    local.shell.computers.setStageInsets!(null)
+    local.shell.computers.setStageOccluded!(true)
+    expect(local.send.mock.calls).toEqual([
+      ['latch:computers:stage-insets', { left: 260, top: 0, right: 0, bottom: 26 }],
+      ['latch:computers:stage-insets', null],
+      ['latch:computers:stage-occluded', true],
+    ])
+
+    expect(separateRemote.shell.computers.embeddedStage).toBeUndefined()
+    expect(separateRemote.shell.computers.reportStageReady).toBeUndefined()
+    expect(separateRemote.shell.computers.setStageInsets).toBeUndefined()
+    expect(separateRemote.shell.computers.setStageOccluded).toBeUndefined()
+
+    expect(embeddedRemote.shell.computers.embeddedStage).toBe(true)
+    expect(embeddedRemote.shell.computers.setStageInsets).toBeUndefined()
+    expect(embeddedRemote.shell.computers.setStageOccluded).toBeUndefined()
+    embeddedRemote.shell.computers.reportStageReady!()
+    expect(embeddedRemote.send).toHaveBeenCalledExactlyOnceWith('latch:computers:stage-ready')
+    embeddedRemote.invoke.mockResolvedValueOnce('embedded')
+    expect(await embeddedRemote.shell.computers.getStageMode!()).toBe('embedded')
+    embeddedRemote.invoke.mockResolvedValueOnce('invalid-mode')
+    expect(await embeddedRemote.shell.computers.getStageMode!()).toBeUndefined()
+    const modes = vi.fn()
+    const unsub = embeddedRemote.shell.computers.subscribeStageMode!(modes)
+    embeddedRemote.listeners.get('latch:computers:stage-mode')!({}, 'invalid')
+    embeddedRemote.listeners.get('latch:computers:stage-mode')!({}, 'embedded')
+    embeddedRemote.listeners.get('latch:computers:stage-mode')!({}, 'full')
+    expect(modes.mock.calls).toEqual([['embedded'], ['full']])
+    unsub()
   })
 
   it('only reports whether the requesting workbench page is selected', async () => {
@@ -2217,23 +2360,32 @@ describe('the computers preload', () => {
     expect((await remote.shell.computers.list())!.computers.every(computer => computer.sessions === undefined)).toBe(true)
   })
 
-  it('starts a new session on a computer from any window, and holds a start asked before the page listens', async () => {
+  it('starts a new session on a computer from any window, carries optional plain-text drafts, and holds a start asked before the page listens', async () => {
     const { shell, invoke, listeners } = await load(`latch://h-${HOST_B}/link/`)
     const computers = shell.computers as Shell['computers'] & {
-      start(hostId: string): Promise<unknown>
-      subscribeStart(callback: () => void): () => void
+      start(hostId: string, draftText?: string): Promise<unknown>
+      subscribeStart(callback: (agentId?: string, draftText?: string) => void): () => void
     }
     await computers.start(HOST_A)
+    expect(invoke).toHaveBeenLastCalledWith('latch:computers:start', HOST_A)
+    await computers.start(HOST_A, '带走的纯文字草稿')
+    expect(invoke).toHaveBeenLastCalledWith('latch:computers:start', HOST_A, '带走的纯文字草稿')
+    invoke.mockClear()
+    await computers.start(HOST_A, '   ')
     expect(invoke).toHaveBeenLastCalledWith('latch:computers:start', HOST_A)
     invoke.mockClear()
     await computers.start('not a host')
     expect(invoke).not.toHaveBeenCalled()
-    listeners.get('latch:computers:start-here')!({}, undefined)
+    await computers.start(HOST_A, { bad: true } as unknown as string)
+    expect(invoke).not.toHaveBeenCalled()
+    listeners.get('latch:computers:start-here')!({}, undefined, '早期到达的草稿')
     const started = vi.fn()
     const stop = computers.subscribeStart(started)
     expect(started).toHaveBeenCalledTimes(1)
+    expect(started).toHaveBeenLastCalledWith(undefined, '早期到达的草稿')
     listeners.get('latch:computers:start-here')!({}, undefined)
     expect(started).toHaveBeenCalledTimes(2)
+    expect(started).toHaveBeenLastCalledWith()
     stop()
     expect(listeners.has('latch:computers:start-here')).toBe(false)
   })

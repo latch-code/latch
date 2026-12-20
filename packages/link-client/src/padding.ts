@@ -1,5 +1,5 @@
 import { Duplex } from 'node:stream'
-import { PADDING, PaddingClock, PaddingDecoder, encodePaddingCell } from '@latch-code/link-wire'
+import { PADDING, PaddingClock, PaddingDecoder, encodePaddingCell, type PaddingMode } from '@latch-code/link-wire'
 
 /**
  * A shallow application transport. TLS, raw sockets and all timers share this connection's lifetime. Its clock starts
@@ -25,9 +25,10 @@ export class PaddedStream extends Duplex {
   constructor(
     private readonly transport: Duplex,
     private readonly role: 'host' | 'client',
+    options?: { mode?: PaddingMode },
   ) {
     super({ readableHighWaterMark: PADDING.queue, writableHighWaterMark: PADDING.queue / 2, allowHalfOpen: false })
-    this.clock = new PaddingClock(role, performance.now())
+    this.clock = new PaddingClock(role, performance.now(), options?.mode ?? 'adaptive')
     transport.on('data', (chunk: Buffer) => {
       try {
         // A TLS/pipe read may contain multiple cells; decoding never assumes record boundaries.
@@ -42,6 +43,22 @@ export class PaddedStream extends Duplex {
     transport.once('end', () => this.destroy())
     transport.once('close', () => this.destroy())
     this.schedule()
+  }
+  mode(): PaddingMode {
+    return this.clock.currentMode()
+  }
+  setMode(mode: PaddingMode): void {
+    if (this.clock.currentMode() === mode) return
+    this.clock.setMode(mode)
+    if (mode === 'strict') this.wake()
+  }
+  standby(): boolean {
+    return this.clock.isStandby()
+  }
+  setStandby(standby: boolean): void {
+    if (this.clock.isStandby() === standby) return
+    this.clock.setStandby(standby)
+    if (!standby) this.wake()
   }
   protect(): void {
     this.clock.protect(performance.now())

@@ -1,0 +1,1220 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AGENT_ROOM_LIMITS,
+  BUILTIN_MODES,
+  BUILTIN_MODE_TIERS,
+  LADDER_MODE,
+  modeScopes,
+  type AgentRoomActiveSpeaker,
+  type AgentRoomControl,
+  type AgentRoomCreate,
+  type AgentRoomDetail,
+  type AgentRoomFileRef,
+  type AgentRoomHandoff,
+  type AgentRoomMember,
+  type AgentRoomMessage,
+  type AgentRoomPatch,
+  type AgentRoomPost,
+  type AgentRoomRemoteDispatchRef,
+  type AgentRoomRemoteStatus,
+  type AgentRoomSteer,
+  type AgentRoomSummary,
+  type AppSnapshot,
+  type ComputerSummary,
+  type CustomAgentSummary,
+  type DeviceScope,
+  type HarnessInfo,
+  type ModelRef,
+  type TaskSummary,
+} from '@latch-code/protocol'
+import { findHarness } from '../../composerChoice.ts'
+import { ApiError, api, errorMessage, newRequestId } from '../../core/api.ts'
+import { defineCopy } from '../../core/i18n.ts'
+import type { ShellComputers } from '../../core/shell.ts'
+import { useStableCallback } from '../../hooks/useStableCallback.ts'
+import { listedAgents } from '../model.ts'
+
+export const ROOM_COPY = defineCopy(
+  {
+    rooms: '聊天室',
+    newRoom: '新建聊天室',
+    newRoomTitle: '新建聊天室',
+    inbox: '等你处理',
+    roomName: '名称（选填）',
+    roomNamePlaceholder: '留空则按成员自动命名',
+    project: '关联项目',
+    noProject: '不关联项目',
+    worktree: '每位成员使用独立 Git 工作树',
+    worktreeHint: '互不干扰地改代码，提交与合并仍由你确认。',
+    members: '成员',
+    membersHint: '选择要加入的 Agent（支持这台电脑与已配对的 SSH / 工作电脑）；聊起来后也可随时 @其他 Agent 拉进房间。',
+    relayLimit: '连续自动回应上限',
+    relayTurns: (n: number) => `${n} 轮`,
+    create: '开始聊天',
+    creating: '正在创建…',
+    cancel: '取消',
+    deleteRoom: '删除聊天室',
+    deleteRoomTitle: (title: string) => `删除「${title}」？`,
+    deleteRoomMessage: '聊天记录与房间内的临时执行会话会一并清理。',
+    renameRoom: '重命名',
+    roomTitleField: '聊天室名称',
+    clickToRename: '点击重命名',
+    roomActions: (title: string) => `${title} 的操作`,
+    moreRoomActions: (title: string) => `更多操作：${title}`,
+    memberCount: (n: number) => `${n} 位成员`,
+    memberSummary: (names: readonly string[], total: number) =>
+      total === 0
+        ? '还没有成员'
+        : names.length === 0
+          ? `${total} 位成员`
+          : total <= 3
+            ? names.join('、')
+            : `${names.slice(0, 2).join('、')} 等 ${total} 位成员`,
+    moreActions: '聊天室设置',
+    pause: '暂停自动回应',
+    resume: '恢复自动回应',
+    pausedTag: '已暂停自动回应',
+    stop: '停止',
+    stopAll: '停止全部',
+    continueLimit: '继续对话',
+    limitBannerTitle: (limit: number) => `Agent 已连续回应 ${limit} 轮`,
+    limitBannerBody: '已暂停自动回应以防空转。你可以直接发消息，或点右侧继续。',
+    viewProcess: '查看过程',
+    stepsCount: (n: number) => `已执行 ${n} 步`,
+    switchHarness: '换 Harness',
+    switchPermission: '权限',
+    permissionUpdated: '已调整成员权限',
+    openSession: '打开会话',
+    openFullSession: '完整会话',
+    handoffTitle: (name: string) => `为 ${name} 更换 Harness`,
+    handoffNote: '保留当前聊天上下文，下一轮用新的 Harness 继续。',
+    addMember: '管理成员',
+    inRoom: '已在房内',
+    autoInviteTag: '提及后加入',
+    composerPlaceholder: '发消息，@ 提及成员，# 引用代码会话…',
+    composerTo: (name: string) => `发消息给 ${name}，@ 提及成员或 # 引用代码会话…`,
+    composerInterrupt: '发消息即可插话，@ 成员或 # 引用代码会话…',
+    send: '发送',
+    interruptSend: '插话',
+    speaking: (name: string) => `${name} 正在回应…`,
+    speakingMany: (count: number) => `${count} 位成员正在回应…`,
+    sendingHint: '正在发送…',
+    processTitle: (name: string) => `${name} · 执行过程`,
+    closePanel: '关闭',
+    viewStructured: '步骤',
+    viewChanges: '改动',
+    viewLogs: '日志',
+    noChanges: '该成员暂未修改项目文件。',
+    changesSummary: (files: number) => `${files} 个文件变动`,
+    steerPlaceholder: (name: string) => `只对 ${name} 补充一句…`,
+    steerSend: '补充',
+    steerSent: '已发给当前成员继续执行',
+    fromSpeaker: (speaker: string) => `收到 · ${speaker}`,
+    yourNote: '你的补充',
+    noProcess: '成员开始执行后，这里会显示它的操作记录。',
+    inboxApproval: (count: number) => `${count} 项待审批`,
+    inboxQuestion: (count: number) => `${count} 个待回答`,
+    inboxLimit: '连续回应已暂停',
+    inboxFailed: '回应失败',
+    projectSwitched: '已更新关联项目',
+    handoffDone: '已更换 Harness',
+    roomDeleted: '已删除聊天室',
+    loadFailed: '读取聊天室失败',
+    retry: '重试',
+    replyAction: '引用',
+    replyingTo: (name: string) => `引用 ${name}`,
+    loadOlder: '加载更早消息',
+    loadingOlder: '正在加载…',
+    membersGroup: '成员',
+    filesGroup: '项目文件',
+    emptyPrompt: '直接发消息开始聊，或点击成员名字 @ 它先出手；同时 @ 多人可并行协作。',
+    mentionPick: '提及成员、文件或会话',
+    currentEngine: '当前',
+    thisComputer: '这台电脑',
+    remoteComputer: '工作电脑',
+    remoteOffline: '工作电脑离线',
+    remoteUnpaired: '未配对的工作电脑',
+    remotePrepared: '待发送',
+    remoteUnknown: '未确认送达',
+    remoteRunning: '执行中',
+    remoteWaitingApproval: '等你审批',
+    remoteCompleted: '已完成',
+    remoteFailed: '执行失败',
+    remoteUndelivered: '没有送达',
+    remoteCancelled: '已取消',
+    remoteInterrupted: '执行中断',
+    remoteDesktopOnly: '请在桌面端发送或查看工作电脑的进度',
+    remoteSendNow: '发送到工作电脑',
+    remoteRefresh: '刷新状态',
+    remoteOpenResult: (name: string) => `在 ${name} 上查看结果`,
+    remoteOpenApproval: (name: string) => `在 ${name} 上审批`,
+    remoteOpenTurn: (name: string) => `在 ${name} 上查看`,
+    openRemoteComputer: '打开工作电脑',
+    dispatchTitle: (count: number) => `并行协作 · ${count} 项任务`,
+    dispatchMultiHost: (hosts: number) => `跨 ${hosts} 台电脑`,
+    dispatchRunningSummary: (running: number, done: number) => `${running} 进行中 · ${done} 已完成`,
+    dispatchApprovalSummary: (count: number) => `${count} 项等你审批`,
+    dispatchDoneSummary: '全部完成',
+    dispatchSynthesize: '汇总交接',
+    dispatchSynthesizeDraft: (names: string) => `请基于上方 ${names} 的并行结果汇总结论、冲突点与下一步行动。`,
+    deliveryChanges: (files: number) => `修改了 ${files} 个文件`,
+    viewDiff: '查看改动',
+    copy: '复制',
+    showAll: '显示全部',
+    showLess: '收起',
+    sessionPick: '引用代码会话 (#)',
+    sessionsGroup: '代码会话',
+    sessionStatusWaiting: '等你处理',
+    sessionStatusRunning: '运行中',
+    sessionStatusFailed: '失败',
+    sessionStatusIdle: '空闲',
+    codeSessionBadge: '代码会话',
+    noCodeChanges: '该代码会话暂未修改项目文件。',
+    noMatchingSessions: (query: string) => `没有匹配「${query}」的代码会话`,
+    noAvailableSessions: '暂无可引用的代码会话',
+  },
+  {
+    rooms: 'Chat rooms',
+    newRoom: 'New chat room',
+    newRoomTitle: 'New chat room',
+    inbox: 'Needs you',
+    roomName: 'Name (optional)',
+    roomNamePlaceholder: 'Defaults to member names',
+    project: 'Project',
+    noProject: 'No project',
+    worktree: 'Separate Git worktree per member',
+    worktreeHint: 'Edits stay isolated; commits and merges remain yours.',
+    members: 'Members',
+    membersHint: 'Pick Agents to join (local or paired SSH / work computers). You can @mention any other Agent later to bring them in.',
+    relayLimit: 'Auto-reply turn cap',
+    relayTurns: (n: number) => `${n} turns`,
+    create: 'Start chatting',
+    creating: 'Creating…',
+    cancel: 'Cancel',
+    deleteRoom: 'Delete chat room',
+    deleteRoomTitle: (title: string) => `Delete “${title}”?`,
+    deleteRoomMessage: 'The room messages and its backing sessions will be removed.',
+    renameRoom: 'Rename',
+    roomTitleField: 'Chat room name',
+    clickToRename: 'Click to rename',
+    roomActions: (title: string) => `Actions for ${title}`,
+    moreRoomActions: (title: string) => `More actions for ${title}`,
+    memberCount: (n: number) => `${n} members`,
+    memberSummary: (names: readonly string[], total: number) =>
+      total === 0
+        ? 'No members yet'
+        : names.length === 0
+          ? `${total} members`
+          : total <= 3
+            ? names.join(', ')
+            : `${names.slice(0, 2).join(', ')} +${total - 2}`,
+    moreActions: 'Room settings',
+    pause: 'Pause auto-replies',
+    resume: 'Resume auto-replies',
+    pausedTag: 'Auto-replies paused',
+    stop: 'Stop',
+    stopAll: 'Stop all',
+    continueLimit: 'Continue',
+    limitBannerTitle: (limit: number) => `Agents replied ${limit} turns in a row`,
+    limitBannerBody: 'Paused to prevent loops. Send a message or continue from here.',
+    viewProcess: 'Details',
+    stepsCount: (n: number) => `${n} steps`,
+    switchHarness: 'Switch Harness',
+    switchPermission: 'Permissions',
+    permissionUpdated: 'Member permissions updated',
+    openSession: 'Open session',
+    openFullSession: 'Full session',
+    handoffTitle: (name: string) => `Switch Harness for ${name}`,
+    handoffNote: 'Keeps room context and continues with the new Harness.',
+    addMember: 'Members',
+    inRoom: 'In room',
+    autoInviteTag: 'Joins on @',
+    composerPlaceholder: 'Message room, @ to mention, # to link a Code session…',
+    composerTo: (name: string) => `Message ${name}, @ to mention or # to link a session…`,
+    composerInterrupt: 'Message to chime in, @ mention or # link a session…',
+    send: 'Send',
+    interruptSend: 'Chime in',
+    speaking: (name: string) => `${name} is responding…`,
+    speakingMany: (count: number) => `${count} agents responding…`,
+    sendingHint: 'Sending…',
+    processTitle: (name: string) => `${name} · Activity`,
+    closePanel: 'Close',
+    viewStructured: 'Steps',
+    viewChanges: 'Changes',
+    viewLogs: 'Logs',
+    noChanges: 'No project file changes from this member yet.',
+    changesSummary: (files: number) => `${files} changed file${files > 1 ? 's' : ''}`,
+    steerPlaceholder: (name: string) => `Add a private note for ${name}…`,
+    steerSend: 'Send',
+    steerSent: 'Note sent directly to member',
+    fromSpeaker: (speaker: string) => `From ${speaker}`,
+    yourNote: 'Your note',
+    noProcess: 'Member activity appears here once they start working.',
+    inboxApproval: (count: number) => `${count} approval${count > 1 ? 's' : ''} waiting`,
+    inboxQuestion: (count: number) => `${count} question${count > 1 ? 's' : ''} waiting`,
+    inboxLimit: 'Auto-replies paused',
+    inboxFailed: 'Turn failed',
+    projectSwitched: 'Project updated',
+    handoffDone: 'Harness switched',
+    roomDeleted: 'Chat room deleted',
+    loadFailed: 'Could not load chat room',
+    retry: 'Retry',
+    replyAction: 'Reply',
+    replyingTo: (name: string) => `Replying to ${name}`,
+    loadOlder: 'Load earlier messages',
+    loadingOlder: 'Loading…',
+    membersGroup: 'Members',
+    filesGroup: 'Project files',
+    emptyPrompt: 'Send a message to get started, or tap a member below. Mention multiple members to run them in parallel.',
+    mentionPick: 'Mention member, file, or session',
+    currentEngine: 'Current',
+    thisComputer: 'This computer',
+    remoteComputer: 'Work computer',
+    remoteOffline: 'Work computer offline',
+    remoteUnpaired: 'Unpaired work computer',
+    remotePrepared: 'Ready to send',
+    remoteUnknown: 'Delivery unconfirmed',
+    remoteRunning: 'Running',
+    remoteWaitingApproval: 'Waiting for approval',
+    remoteCompleted: 'Completed',
+    remoteFailed: 'Failed',
+    remoteUndelivered: 'Not delivered',
+    remoteCancelled: 'Cancelled',
+    remoteInterrupted: 'Interrupted',
+    remoteDesktopOnly: 'Send or inspect work computer runs from the desktop app',
+    remoteSendNow: 'Send to work computer',
+    remoteRefresh: 'Refresh',
+    remoteOpenResult: (name: string) => `View on ${name}`,
+    remoteOpenApproval: (name: string) => `Approve on ${name}`,
+    remoteOpenTurn: (name: string) => `Open on ${name}`,
+    openRemoteComputer: 'Open work computer',
+    dispatchTitle: (count: number) => `Parallel run · ${count} tasks`,
+    dispatchMultiHost: (hosts: number) => `Across ${hosts} computers`,
+    dispatchRunningSummary: (running: number, done: number) => `${running} running · ${done} done`,
+    dispatchApprovalSummary: (count: number) => `${count} awaiting approval`,
+    dispatchDoneSummary: 'All completed',
+    dispatchSynthesize: 'Synthesize',
+    dispatchSynthesizeDraft: (names: string) => `Synthesize the parallel results from ${names} above into conclusions and next steps.`,
+    deliveryChanges: (files: number) => `Changed ${files} file${files > 1 ? 's' : ''}`,
+    viewDiff: 'View diff',
+    copy: 'Copy',
+    showAll: 'Show all',
+    showLess: 'Show less',
+    sessionPick: 'Link Code session (#)',
+    sessionsGroup: 'Code sessions',
+    sessionStatusWaiting: 'Needs you',
+    sessionStatusRunning: 'Running',
+    sessionStatusFailed: 'Failed',
+    sessionStatusIdle: 'Idle',
+    codeSessionBadge: 'Code session',
+    noCodeChanges: 'No project file changes in this Code session yet.',
+    noMatchingSessions: (query: string) => `No Code sessions match "${query}"`,
+    noAvailableSessions: 'No Code sessions available to link',
+  },
+)
+
+export const RELAY_LIMIT_STEPS = [2, 4, 6, 8, 12] as const
+
+export interface RoomInboxItem {
+  roomId: string
+  roomTitle: string
+  kind: 'approval' | 'question' | 'limit' | 'failed'
+  label: string
+  count: number
+  sessionId?: string
+  updatedAt: string
+}
+
+const INBOX_PRIORITY: Record<RoomInboxItem['kind'], number> = {
+  approval: 0,
+  question: 1,
+  limit: 2,
+  failed: 3,
+}
+
+/** Returns all active speakers in a room (supports parallel multi-agent execution and legacy single `activeSpeaker`). */
+export function activeSpeakersOf(room: Pick<AgentRoomSummary, 'activeSpeaker' | 'activeSpeakers'> | undefined): AgentRoomActiveSpeaker[] {
+  if (!room) return []
+  if (room.activeSpeakers?.length) return room.activeSpeakers
+  return room.activeSpeaker ? [room.activeSpeaker] : []
+}
+
+/** Mirrors Host's sticky default responder: continues with the most recent Agent who spoke in the room. */
+export function defaultRoomResponder(
+  detail: Pick<AgentRoomDetail, 'members' | 'messages'> | undefined,
+  agents: readonly CustomAgentSummary[],
+): CustomAgentSummary | undefined {
+  if (!detail?.members.length) return undefined
+  const memberSet = new Set(detail.members.map(m => m.agentId))
+  for (let i = detail.messages.length - 1; i >= 0; i -= 1) {
+    const author = detail.messages[i]!.author
+    if (author.kind === 'agent' && memberSet.has(author.agentId)) {
+      const hit = agents.find(a => a.id === author.agentId)
+      if (hit) return hit
+    }
+  }
+  return agents.find(a => a.id === detail.members[0]!.agentId)
+}
+
+/** Unified "Needs You" inbox across all non-archived rooms, ordered by urgency then recency. */
+export function roomInboxItems(snapshot: Pick<AppSnapshot, 'agentRooms'>): RoomInboxItem[] {
+  const rooms = snapshot.agentRooms ?? []
+  const items: RoomInboxItem[] = []
+  for (const room of rooms) {
+    if (room.archived) continue
+    if (room.attention) {
+      const { kind, count, sessionId } = room.attention
+      const label =
+        kind === 'approval'
+          ? ROOM_COPY.inboxApproval(count)
+          : kind === 'question'
+            ? ROOM_COPY.inboxQuestion(count)
+            : kind === 'limit'
+              ? ROOM_COPY.inboxLimit
+              : ROOM_COPY.inboxFailed
+      items.push({
+        roomId: room.id,
+        roomTitle: room.title,
+        kind,
+        label,
+        count,
+        ...(sessionId ? { sessionId } : {}),
+        updatedAt: room.updatedAt,
+      })
+    } else if (room.pausedReason === 'relay-limit') {
+      items.push({
+        roomId: room.id,
+        roomTitle: room.title,
+        kind: 'limit',
+        label: ROOM_COPY.inboxLimit,
+        count: 1,
+        updatedAt: room.updatedAt,
+      })
+    }
+  }
+  return items.sort((a, b) => INBOX_PRIORITY[a.kind] - INBOX_PRIORITY[b.kind] || b.updatedAt.localeCompare(a.updatedAt))
+}
+
+export interface MentionTrigger {
+  kind: 'agent' | 'session'
+  query: string
+  start: number
+  end: number
+}
+
+/** Detects an active `@query`, `@#query`, or `#query` token immediately before the caret. */
+export function detectMentionTrigger(text: string, caret: number): MentionTrigger | null {
+  const before = text.slice(0, caret)
+  const at = before.lastIndexOf('@')
+  const hash = before.lastIndexOf('#')
+  // Bare `#query` wins when `#` appears after the last `@` (and is not `@#query` itself).
+  if (hash >= 0 && (at < 0 || hash > at + 1)) {
+    const prev = hash > 0 ? before[hash - 1]! : ''
+    if (!prev || /[\s(（[【{]/u.test(prev)) {
+      const slice = before.slice(hash + 1)
+      if (!/[\s\n]/u.test(slice)) {
+        return { kind: 'session', query: slice, start: hash, end: caret }
+      }
+    }
+  }
+  if (at < 0) return null
+  if (at > 0 && /[A-Za-z0-9_.-]/u.test(before[at - 1]!)) return null
+  const slice = before.slice(at + 1)
+  if (/[\s\n]/u.test(slice)) return null
+  if (slice.startsWith('#')) {
+    return { kind: 'session', query: slice.slice(1), start: at, end: caret }
+  }
+  return { kind: 'agent', query: slice, start: at, end: caret }
+}
+
+/** Replaces the active trigger span with the selected token surrounded by clean whitespace for chip recognition. */
+export function insertMentionToken(text: string, start: number, end: number, token: string): { text: string; caret: number } {
+  const needsLead = start > 0 && !/\s/u.test(text[start - 1]!)
+  const insertion = `${needsLead ? ' ' : ''}${token} `
+  const next = `${text.slice(0, start)}${insertion}${text.slice(end)}`
+  return { text: next, caret: start + insertion.length }
+}
+
+export type RoomTextSegment =
+  | { kind: 'text'; text: string }
+  | { kind: 'agent'; agent: CustomAgentSummary; raw: string }
+  | { kind: 'user'; label: string; raw: string }
+  | { kind: 'session'; label: string; raw: string; sessionId?: string }
+  | { kind: 'file'; ref: AgentRoomFileRef; name: string; raw: string }
+
+/**
+ * Splits plain message text into text spans and recognized `@Agent`, `@#session`, `[code-session:<id>]`,
+ * and `@root:path` file highlight tokens.
+ * Longest Agent names match first; email-like tokens (`a@b`) and ASCII prefix collisions (`@cod` vs `@codex`) are skipped.
+ */
+export function splitRoomMentions(
+  text: string,
+  agents: readonly CustomAgentSummary[],
+  fileRefs: readonly AgentRoomFileRef[] = [],
+  sessionLabels?: ReadonlyMap<string, string>,
+): RoomTextSegment[] {
+  if (!text.includes('@') && !text.includes('[code-session:')) return [{ kind: 'text', text }]
+  const sorted = agents
+    .filter(a => !a.workComputer && a.name.trim().length > 0)
+    .toSorted((a, b) => b.name.length - a.name.length || a.id.localeCompare(b.id))
+  const fileMarkers = fileRefs
+    .map(ref => ({ ref, marker: `@${ref.root}:${ref.path}`, name: ref.path.slice(ref.path.lastIndexOf('/') + 1) || ref.path }))
+    .toSorted((a, b) => b.marker.length - a.marker.length)
+  const lower = text.toLowerCase()
+  const out: RoomTextSegment[] = []
+  let plainStart = 0
+
+  const flushPlain = (until: number) => {
+    if (until > plainStart) out.push({ kind: 'text', text: text.slice(plainStart, until) })
+  }
+
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '[' && text.startsWith('[code-session:', i)) {
+      const m = /^\[code-session:([A-Za-z0-9_-]{8,128})\]/u.exec(text.slice(i))
+      if (m) {
+        const id = m[1]!
+        const resolved = sessionLabels?.get(id)
+        if (resolved) {
+          flushPlain(i)
+          out.push({ kind: 'session', label: resolved, raw: m[0], sessionId: id })
+          plainStart = i + m[0].length
+          i = plainStart - 1
+          continue
+        }
+      }
+    }
+    if (text[i] !== '@') continue
+    if (i > 0 && /[A-Za-z0-9._+-]/u.test(text[i - 1]!)) continue
+
+    // `@root:path` file mention token
+    let matchedFile: (typeof fileMarkers)[number] | undefined
+    for (const item of fileMarkers) {
+      if (text.startsWith(item.marker, i)) {
+        const after = text[i + item.marker.length]
+        if (!after || /\s/u.test(after)) {
+          matchedFile = item
+          break
+        }
+      }
+    }
+    if (matchedFile) {
+      const end = i + matchedFile.marker.length
+      flushPlain(i)
+      out.push({ kind: 'file', ref: matchedFile.ref, name: matchedFile.name, raw: matchedFile.marker })
+      plainStart = end
+      i = end - 1
+      continue
+    }
+
+    // `@#session` reference token
+    if (text[i + 1] === '#') {
+      let j = i + 2
+      while (j < text.length && !/[\s,，。！？!?；;]/u.test(text[j]!)) j += 1
+      if (j > i + 2) {
+        flushPlain(i)
+        const raw = text.slice(i, j)
+        const token = text.slice(i + 2, j)
+        const resolved = sessionLabels?.get(token)
+        out.push({ kind: 'session', label: resolved ?? token, raw, ...(resolved ? { sessionId: token } : {}) })
+        plainStart = j
+        i = j - 1
+        continue
+      }
+    }
+
+    // `@AgentName` match (longest first)
+    let matched: CustomAgentSummary | undefined
+    for (const agent of sorted) {
+      const nameLower = agent.name.toLowerCase()
+      if (!lower.startsWith(nameLower, i + 1)) continue
+      const after = text[i + 1 + agent.name.length]
+      if (after && /[A-Za-z0-9_-]/u.test(agent.name[agent.name.length - 1]!) && /[A-Za-z0-9_-]/u.test(after)) {
+        continue
+      }
+      matched = agent
+      break
+    }
+    if (matched) {
+      const end = i + 1 + matched.name.length
+      flushPlain(i)
+      out.push({ kind: 'agent', agent: matched, raw: text.slice(i, end) })
+      plainStart = end
+      i = end - 1
+      continue
+    }
+
+    // `@用户` / `@User` highlight token representing the human user in room collaboration
+    if (text.startsWith('用户', i + 1)) {
+      const end = i + 3
+      flushPlain(i)
+      out.push({ kind: 'user', label: '用户', raw: text.slice(i, end) })
+      plainStart = end
+      i = end - 1
+      continue
+    }
+    if (lower.startsWith('user', i + 1)) {
+      const end = i + 5
+      const after = text[end]
+      const continuesWord =
+        after !== undefined && (/[A-Za-z0-9_-]/u.test(after) || (after === '.' && /[A-Za-z0-9]/u.test(text[end + 1] ?? '')))
+      if (!continuesWord) {
+        flushPlain(i)
+        out.push({ kind: 'user', label: text.slice(i + 1, end), raw: text.slice(i, end) })
+        plainStart = end
+        i = end - 1
+      }
+    }
+  }
+
+  flushPlain(text.length)
+  return out.length ? out : [{ kind: 'text', text }]
+}
+
+function sameRoomMessage(existing: AgentRoomMessage, updated: AgentRoomMessage): boolean {
+  return (
+    existing.id === updated.id
+    && existing.text === updated.text
+    && existing.status === updated.status
+    && existing.liveActivity === updated.liveActivity
+    && existing.toolCount === updated.toolCount
+    && existing.error === updated.error
+    && existing.durationMs === updated.durationMs
+    && existing.remote?.revision === updated.remote?.revision
+    && existing.remote?.status === updated.remote?.status
+    && existing.remote?.sessionId === updated.remote?.sessionId
+    && existing.remote?.messageId === updated.remote?.messageId
+    && existing.delivery?.files === updated.delivery?.files
+    && existing.delivery?.add === updated.delivery?.add
+    && existing.delivery?.del === updated.delivery?.del
+    && existing.delivery?.branch === updated.delivery?.branch
+  )
+}
+
+/** Stable React key across optimistic `pending_<requestId>` and Host-confirmed person messages so the bubble never remounts. */
+export function roomMessageKey(message: Pick<AgentRoomMessage, 'id' | 'requestId' | 'author'>): string {
+  return message.author.kind === 'person' && message.requestId ? `req:${message.requestId}` : message.id
+}
+
+/** Appends an optimistic person message only while no confirmed message with the same `requestId` exists (zero duplicate frame). */
+export function mergeOptimisticRoomMessages(
+  messages: readonly AgentRoomMessage[],
+  optimisticMsg: AgentRoomMessage | null,
+): readonly AgentRoomMessage[] {
+  if (!optimisticMsg) return messages
+  if (optimisticMsg.requestId && messages.some(m => m.requestId === optimisticMsg.requestId)) {
+    return messages
+  }
+  return [...messages, optimisticMsg]
+}
+
+/**
+ * Merges either an incremental `?after=<id>` delta OR a full room detail response (e.g. from `POST /messages`)
+ * into the existing detail, preserving object identity for untouched earlier messages so `React.memo` skips re-renders.
+ */
+export function mergeRoomDelta(previous: AgentRoomDetail | undefined, incoming: AgentRoomDetail): AgentRoomDetail {
+  if (!previous || previous.room.id !== incoming.room.id) {
+    return incoming
+  }
+  if (!incoming.delta) {
+    const prevById = new Map(previous.messages.map(m => [m.id, m]))
+    let reusedAll = previous.messages.length === incoming.messages.length
+    const messages = incoming.messages.map((updated, index) => {
+      const existing = prevById.get(updated.id)
+      if (existing && sameRoomMessage(existing, updated)) {
+        if (previous.messages[index] !== existing) reusedAll = false
+        return existing
+      }
+      reusedAll = false
+      return updated
+    })
+    return {
+      ...incoming,
+      messages: reusedAll ? previous.messages : messages,
+    }
+  }
+  if (!incoming.messages.length) {
+    return { ...previous, room: incoming.room, members: incoming.members }
+  }
+  const byId = new Map(incoming.messages.map(m => [m.id, m]))
+  const merged: AgentRoomMessage[] = previous.messages.map(existing => {
+    const updated = byId.get(existing.id)
+    if (!updated) return existing
+    byId.delete(existing.id)
+    return sameRoomMessage(existing, updated) ? existing : updated
+  })
+  for (const extra of byId.values()) merged.push(extra)
+  return {
+    ...previous,
+    room: incoming.room,
+    members: incoming.members,
+    messages: merged,
+  }
+}
+
+export interface MentionAgentCandidate {
+  agent: CustomAgentSummary
+  inRoom: boolean
+}
+
+export function filterMentionAgents(
+  query: string,
+  agents: readonly CustomAgentSummary[],
+  memberIds: ReadonlySet<string>,
+): MentionAgentCandidate[] {
+  const needle = query.trim().toLowerCase()
+  return agents
+    .filter(a => !needle || a.name.toLowerCase().includes(needle) || a.description.toLowerCase().includes(needle))
+    .map(agent => ({ agent, inRoom: memberIds.has(agent.id) }))
+    .sort(
+      (a, b) =>
+        Number(b.inRoom) - Number(a.inRoom)
+        || Number(Boolean(a.agent.workComputer)) - Number(Boolean(b.agent.workComputer))
+        || a.agent.name.localeCompare(b.agent.name),
+    )
+    .slice(0, 8)
+}
+
+function sessionMentionPriority(task: TaskSummary, preferWorkspaceId?: string): number {
+  const sameProject = preferWorkspaceId && task.workspaceId === preferWorkspaceId ? 0 : 1
+  if (task.status === 'waiting-approval' || (task.pendingQuestions ?? 0) > 0) return sameProject * 10 + 0
+  if (task.status === 'running') return sameProject * 10 + 1
+  if (task.status === 'failed') return sameProject * 10 + 2
+  return sameProject * 10 + 3
+}
+
+export function filterMentionSessions(query: string, tasks: readonly TaskSummary[], preferWorkspaceId?: string): TaskSummary[] {
+  const needle = query.trim().toLowerCase()
+  return tasks
+    .filter(
+      t =>
+        !t.archived
+        && !t.reviewOf
+        && !t.roomOf
+        && !t.personal
+        && !t.agent
+        && !t.agentPrivate
+        && !t.generalChat
+        && !t.automationId
+        && !t.pluginCreation,
+    )
+    .filter(
+      t =>
+        !needle
+        || (t.title ?? '').toLowerCase().includes(needle)
+        || (t.worktree?.branch ?? t.branch ?? '').toLowerCase().includes(needle)
+        || t.id.toLowerCase().includes(needle),
+    )
+    .sort(
+      (a, b) =>
+        sessionMentionPriority(a, preferWorkspaceId) - sessionMentionPriority(b, preferWorkspaceId)
+        || b.updatedAt.localeCompare(a.updatedAt),
+    )
+    .slice(0, 10)
+}
+
+/** Ephemeral in-memory handoff when a user brings a Code session into an Agent Chat Room from its header menu. */
+const pendingRoomSessionRefs = new Map<string, { id: string; title: string }>()
+const pendingRoomRefListeners = new Map<string, Set<() => void>>()
+
+export function queueRoomSessionRef(roomId: string, session: { id: string; title: string }): void {
+  pendingRoomSessionRefs.set(roomId, session)
+  const listeners = pendingRoomRefListeners.get(roomId)
+  if (listeners) {
+    for (const notify of listeners) notify()
+  }
+}
+
+export function takeRoomSessionRef(roomId: string): { id: string; title: string } | undefined {
+  const item = pendingRoomSessionRefs.get(roomId)
+  if (item) pendingRoomSessionRefs.delete(roomId)
+  return item
+}
+
+export function subscribeRoomSessionRef(roomId: string, onNotify: () => void): () => void {
+  let set = pendingRoomRefListeners.get(roomId)
+  if (!set) {
+    set = new Set()
+    pendingRoomRefListeners.set(roomId, set)
+  }
+  set.add(onNotify)
+  return () => {
+    set?.delete(onNotify)
+    if (set?.size === 0) pendingRoomRefListeners.delete(roomId)
+  }
+}
+
+/** Extracts explicit Code session IDs referenced inside a message (e.g. `@#<id>` or `[code-session:<id>]`) that exist in `taskById`. */
+export function extractReferencedSessionIds(
+  text: string,
+  taskById: ReadonlyMap<string, TaskSummary>,
+  explicit?: readonly string[],
+): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const push = (id: string) => {
+    if (seen.has(id) || !taskById.has(id)) return
+    seen.add(id)
+    out.push(id)
+  }
+  if (explicit) {
+    for (const id of explicit) push(id)
+  }
+  for (const match of text.matchAll(/(?:@#\[?code-session:|\[code-session:|@#)([A-Za-z0-9_-]{8,128})\]?/gu)) {
+    const id = match[1]
+    if (id) push(id)
+  }
+  return out
+}
+
+export interface RoomPermissionOption {
+  value: string
+  label: string
+  description?: string
+  allowed: boolean
+}
+
+const BUILTIN_MODE_LABELS: Record<(typeof BUILTIN_MODES)[number], string> = {
+  plan: '只读规划',
+  ask: '先问你',
+  rule: '按规则放行',
+  model: '由模型判断',
+  never: '不再询问',
+}
+
+/** Lists selectable permission modes for a room member's Harness, gated by the calling device's scopes. */
+export function roomMemberPermissionOptions(harness: HarnessInfo | undefined, scopes: ReadonlySet<DeviceScope>): RoomPermissionOption[] {
+  if (!harness) return []
+  if (harness.capabilities.models.owner === 'latch') {
+    return BUILTIN_MODES.map(mode => ({
+      value: mode,
+      label: BUILTIN_MODE_LABELS[mode],
+      description: BUILTIN_MODE_TIERS[mode].line,
+      allowed: modeScopes(mode).every(scope => scopes.has(scope)),
+    }))
+  }
+  const ladder = harness.permission?.modes ?? Object.keys(harness.permission?.modeTiers ?? {})
+  if (!ladder.length) return []
+  return ladder.map(value => {
+    const info = harness.permission?.modeTiers?.[value]
+    const tier = info?.tier ?? 'never'
+    return {
+      value,
+      label: info?.name ?? value,
+      ...(info?.line ? { description: info.line } : {}),
+      allowed: modeScopes(tier).every(scope => scopes.has(scope)),
+    }
+  })
+}
+
+/** Resolves a room member's active permission mode value & display label (room override > Agent default > Harness default). */
+export function activeRoomMemberMode(
+  member: Pick<AgentRoomMember, 'harnessOverride' | 'modeOverride'> | undefined,
+  agent: Pick<CustomAgentSummary, 'harnessId' | 'engineOptions'> | undefined,
+  harness: HarnessInfo | undefined,
+): { value: string; label: string } | undefined {
+  if (!harness) return undefined
+  const sameHarness = !member?.harnessOverride || member.harnessOverride === agent?.harnessId
+  const options = harness.catalogue?.options
+  const modeOptId = options?.find(opt => opt.category === 'mode')?.id
+  const fromAgent = sameHarness
+    ? (agent?.engineOptions?.[LADDER_MODE] ?? (modeOptId ? agent?.engineOptions?.[modeOptId] : undefined) ?? agent?.engineOptions?.mode)
+    : undefined
+  const value =
+    member?.modeOverride
+    ?? fromAgent
+    ?? (harness.capabilities.models.owner === 'latch' ? 'ask' : (harness.permission?.startMode ?? harness.permission?.modes?.[0]))
+  if (!value) return undefined
+  if (harness.capabilities.models.owner === 'latch') {
+    const label = (BUILTIN_MODE_LABELS as Record<string, string>)[value] ?? value
+    return { value, label }
+  }
+  const label = harness.permission?.modeTiers?.[value]?.name ?? value
+  return { value, label }
+}
+
+export function localAgentsOf(snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>): CustomAgentSummary[] {
+  return (listedAgents(snapshot) ?? []).filter(agent => !agent.workComputer)
+}
+
+/** All Agents eligible to participate in a chat room (local first, then paired work-computer / SSH Agents). */
+export function roomAgentsOf(snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>): CustomAgentSummary[] {
+  return (listedAgents(snapshot) ?? []).toSorted(
+    (a, b) => Number(Boolean(a.workComputer)) - Number(Boolean(b.workComputer)) || a.name.localeCompare(b.name),
+  )
+}
+
+export interface RoomComputerBadge {
+  hostId: string
+  label: string
+  ssh: boolean
+  online: boolean
+  paired: boolean
+  state?: ComputerSummary['state']
+}
+
+/** Resolves a safe display badge for a remote/SSH computer bound to an Agent or remote room turn. */
+export function computerBadgeOf(
+  hostId: string | undefined,
+  computers: readonly ComputerSummary[] | undefined,
+): RoomComputerBadge | undefined {
+  if (!hostId) return undefined
+  const found = computers?.find(c => !c.local && c.hostId === hostId)
+  if (!found) {
+    return {
+      hostId,
+      label: `${ROOM_COPY.remoteComputer} · ${hostId.slice(0, 6)}`,
+      ssh: false,
+      online: false,
+      paired: false,
+    }
+  }
+  const ssh = Boolean(found.sshTarget)
+  return {
+    hostId,
+    label: ssh ? `SSH · ${found.name}` : found.name,
+    ssh,
+    online: found.state === 'online',
+    paired: true,
+    state: found.state,
+  }
+}
+
+export type RoomTimelineBlock =
+  | { kind: 'message'; message: AgentRoomMessage; index: number }
+  | { kind: 'dispatch'; groupId: string; messages: Array<{ message: AgentRoomMessage; index: number }> }
+
+/**
+ * Groups parallel multi-Agent or cross-computer turns sharing `dispatchGroupId` into a single orchestration matrix
+ * card at the start of the batch while still emitting completed local text replies cleanly beneath it.
+ */
+export function groupRoomTimeline(messages: readonly AgentRoomMessage[]): RoomTimelineBlock[] {
+  const byGroup = new Map<string, Array<{ message: AgentRoomMessage; index: number }>>()
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i]!
+    if (m.dispatchGroupId && m.author.kind === 'agent') {
+      const list = byGroup.get(m.dispatchGroupId) ?? []
+      list.push({ message: m, index: i })
+      byGroup.set(m.dispatchGroupId, list)
+    }
+  }
+  const emittedGroups = new Set<string>()
+  const blocks: RoomTimelineBlock[] = []
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i]!
+    const groupId = m.dispatchGroupId && m.author.kind === 'agent' ? m.dispatchGroupId : undefined
+    const group = groupId ? byGroup.get(groupId) : undefined
+    const showMatrix = Boolean(group && (group.length >= 2 || group.some(item => Boolean(item.message.remote))))
+    if (showMatrix && groupId && group) {
+      if (!emittedGroups.has(groupId)) {
+        emittedGroups.add(groupId)
+        blocks.push({ kind: 'dispatch', groupId, messages: group })
+      }
+      // Emit local Agent replies once they have actual text (suppress empty running placeholders & remote-only receipts already shown in the card).
+      if (!m.remote && m.text.trim().length > 0) {
+        blocks.push({ kind: 'message', message: m, index: i })
+      }
+      continue
+    }
+    blocks.push({ kind: 'message', message: m, index: i })
+  }
+  return blocks
+}
+
+export function formatDurationCompact(ms: number | undefined): string | undefined {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 1_000) return undefined
+  const seconds = Math.round(ms / 1_000)
+  if (seconds < 60) return `${seconds}s`
+  const mins = Math.floor(seconds / 60)
+  const rem = seconds % 60
+  return rem > 0 ? `${mins}m${rem}s` : `${mins}m`
+}
+
+export function remoteStatusLabel(status: AgentRoomRemoteStatus, hasSession: boolean): string {
+  switch (status) {
+    case 'prepared':
+      return ROOM_COPY.remotePrepared
+    case 'offline':
+      return ROOM_COPY.remoteOffline
+    case 'unknown':
+      return ROOM_COPY.remoteUnknown
+    case 'running':
+      return ROOM_COPY.remoteRunning
+    case 'waiting-approval':
+      return ROOM_COPY.remoteWaitingApproval
+    case 'completed':
+      return ROOM_COPY.remoteCompleted
+    case 'failed':
+      return hasSession ? ROOM_COPY.remoteFailed : ROOM_COPY.remoteUndelivered
+    case 'cancelled':
+      return ROOM_COPY.remoteCancelled
+    case 'interrupted':
+      return ROOM_COPY.remoteInterrupted
+  }
+}
+
+const REMOTE_POLL_STATES = new Set<AgentRoomRemoteStatus>(['unknown', 'running', 'waiting-approval'])
+
+/** Reads one active/unconfirmed remote room turn at a time while the room is open and visible. Never sends or retries. */
+export function useRemoteRoomRefresh(
+  detail: AgentRoomDetail | undefined,
+  computers: readonly ComputerSummary[] | undefined,
+  bridge: ShellComputers | null,
+  onRefresh: () => void,
+): void {
+  const candidates = (detail?.messages ?? []).filter(
+    msg =>
+      msg.remote
+      && msg.remote.deviceId
+      && REMOTE_POLL_STATES.has(msg.remote.status)
+      && computers?.some(c => !c.local && c.hostId === msg.remote?.hostId && c.state === 'online'),
+  )
+  const roomId = detail?.room.id
+  const tickOne = useStableCallback(async (index: number) => {
+    const target = candidates[index % candidates.length]
+    if (!roomId || !target || !bridge?.refreshRoomTurn || document.visibilityState !== 'visible') return false
+    try {
+      if (bridge.isWorkspaceActive && !(await bridge.isWorkspaceActive())) return false
+      await bridge.refreshRoomTurn(roomId, target.id)
+    } catch {
+      // Latest receipt may already have settled.
+    }
+    onRefresh()
+    return true
+  })
+  const enabled = Boolean(roomId && bridge?.refreshRoomTurn && candidates.length > 0)
+  useEffect(() => {
+    if (!enabled) return
+    let stopped = false
+    let index = 0
+    const tick = async () => {
+      if (await tickOne(index)) index += 1
+      if (!stopped) timer = window.setTimeout(() => void tick(), 3_500)
+    }
+    let timer = window.setTimeout(() => void tick(), 3_500)
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+    }
+  }, [enabled, tickOne])
+}
+
+export function roomHarnessLabel(catalog: AppSnapshot['catalog'], harnessId: string): string {
+  return findHarness(catalog, harnessId)?.capabilities.display.label ?? harnessId
+}
+
+export function roomsEnabled(snapshot: Pick<AppSnapshot, 'catalog'>): boolean {
+  return snapshot.catalog?.features?.agentRooms === true
+}
+
+// ---- API helpers ----
+
+export function createAgentRoom(input: Omit<AgentRoomCreate, 'requestId'>): Promise<{ room: AgentRoomDetail }> {
+  return api<{ room: AgentRoomDetail }>('agent-rooms', {
+    method: 'POST',
+    body: { ...input, requestId: newRequestId() },
+  })
+}
+
+export function fetchAgentRoom(roomId: string, options?: { limit?: number; before?: string; after?: string }): Promise<AgentRoomDetail> {
+  const params = new URLSearchParams()
+  if (options?.limit) params.set('limit', String(options.limit))
+  if (options?.before) params.set('before', options.before)
+  if (options?.after) params.set('after', options.after)
+  const qs = params.toString()
+  return api<AgentRoomDetail>(`agent-rooms/${encodeURIComponent(roomId)}${qs ? `?${qs}` : ''}`)
+}
+
+export function patchAgentRoom(roomId: string, input: Omit<AgentRoomPatch, 'requestId'>): Promise<AgentRoomDetail> {
+  return api<AgentRoomDetail>(`agent-rooms/${encodeURIComponent(roomId)}`, {
+    method: 'PATCH',
+    body: { ...input, requestId: newRequestId() },
+  })
+}
+
+/** Renames a room, retrying once with the latest revision if a member message bumped revision mid-edit. */
+export async function renameAgentRoom(roomId: string, baseRevision: number, title: string): Promise<AgentRoomDetail> {
+  try {
+    return await patchAgentRoom(roomId, { baseRevision, title })
+  } catch (cause) {
+    if (!(cause instanceof ApiError) || cause.status !== 409 || cause.code !== 'room-conflict') throw cause
+    const latest = await fetchAgentRoom(roomId, { limit: 1 })
+    return patchAgentRoom(roomId, { baseRevision: latest.room.revision, title })
+  }
+}
+
+export function deleteAgentRoom(roomId: string): Promise<{ deleted: true }> {
+  return api<{ deleted: true }>(`agent-rooms/${encodeURIComponent(roomId)}`, { method: 'DELETE' })
+}
+
+export function postAgentRoomMessage(
+  roomId: string,
+  input: Omit<AgentRoomPost, 'requestId'> & { requestId?: string },
+): Promise<{ room: AgentRoomDetail; message: AgentRoomMessage; remoteDispatches?: AgentRoomRemoteDispatchRef[] }> {
+  return api<{ room: AgentRoomDetail; message: AgentRoomMessage; remoteDispatches?: AgentRoomRemoteDispatchRef[] }>(
+    `agent-rooms/${encodeURIComponent(roomId)}/messages`,
+    {
+      method: 'POST',
+      body: { ...input, requestId: input.requestId ?? newRequestId() },
+    },
+  )
+}
+
+export function handoffAgentRoomMember(
+  roomId: string,
+  agentId: string,
+  input: { harnessId: string; model?: ModelRef; mode?: string },
+): Promise<AgentRoomDetail> {
+  const payload: AgentRoomHandoff = {
+    requestId: newRequestId(),
+    harnessId: input.harnessId,
+    ...(input.model ? { model: input.model } : {}),
+    ...(input.mode ? { mode: input.mode } : {}),
+  }
+  return api<AgentRoomDetail>(`agent-rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(agentId)}/handoff`, {
+    method: 'POST',
+    body: payload,
+  })
+}
+
+export function steerAgentRoomSession(roomId: string, sessionId: string, text: string): Promise<{ ok: true; sessionId: string }> {
+  const payload: AgentRoomSteer = { requestId: newRequestId(), sessionId, text }
+  return api<{ ok: true; sessionId: string }>(`agent-rooms/${encodeURIComponent(roomId)}/steer`, {
+    method: 'POST',
+    body: payload,
+  })
+}
+
+export function controlAgentRoom(
+  roomId: string,
+  action: AgentRoomControl['action'],
+  options?: { agentId?: string; messageId?: string },
+): Promise<AgentRoomDetail> {
+  return api<AgentRoomDetail>(`agent-rooms/${encodeURIComponent(roomId)}/control`, {
+    method: 'POST',
+    body: {
+      requestId: newRequestId(),
+      action,
+      ...(options?.agentId ? { agentId: options.agentId } : {}),
+      ...(options?.messageId ? { messageId: options.messageId } : {}),
+    },
+  })
+}
+
+const UNSETTLED_REMOTE_STATES = new Set<AgentRoomRemoteStatus>(['prepared', 'offline', 'unknown', 'running', 'waiting-approval'])
+
+function isMessageSettled(m: AgentRoomMessage): boolean {
+  if (m.status === 'running' || m.status === 'sending' || m.status === 'waiting-approval' || m.status === 'unknown') return false
+  if (m.remote && UNSETTLED_REMOTE_STATES.has(m.remote.status)) return false
+  return true
+}
+
+/**
+ * Anchors `?after=` strictly BEFORE the earliest unsettled message so parallel completions out of order
+ * (e.g. a faster sibling settling after an older running/remote turn) are NEVER missed by incremental sync.
+ */
+export function lastSettledMessageId(messages: readonly AgentRoomMessage[]): string | undefined {
+  for (let i = 0; i < messages.length; i += 1) {
+    if (!isMessageSettled(messages[i]!)) {
+      return i > 0 ? messages[i - 1]!.id : undefined
+    }
+  }
+  return messages.at(-1)?.id
+}
+
+/**
+ * Fetches full room detail once on open, then switches to incremental `?after=<lastSettledId>` delta updates
+ * driven strictly by SSE snapshot `revision` / `liveRevision` changes — zero background polling.
+ */
+export function useAgentRoomDetail(
+  snapshot: Pick<AppSnapshot, 'agentRooms'>,
+  roomId: string | undefined,
+  online: boolean,
+): {
+  summary: AgentRoomSummary | undefined
+  detail: AgentRoomDetail | undefined
+  loading: boolean
+  loadingOlder: boolean
+  error: string | undefined
+  setDetail: (next: AgentRoomDetail) => void
+  reload: () => void
+  loadOlder: () => Promise<void>
+} {
+  const summary = useMemo(() => (roomId ? snapshot.agentRooms?.find(room => room.id === roomId) : undefined), [snapshot.agentRooms, roomId])
+  const speakersStamp = activeSpeakersOf(summary)
+    .map(s => `${s.sessionId}:${s.activity ?? ''}:${s.toolCount ?? 0}`)
+    .join(',')
+  const syncKey = summary
+    ? `${summary.id}:${summary.revision}:${summary.liveRevision ?? 0}:${speakersStamp}:${summary.attention?.kind ?? ''}:${summary.attention?.count ?? 0}`
+    : (roomId ?? '')
+  const [detail, setDetailState] = useState<AgentRoomDetail | undefined>(undefined)
+  const [loading, setLoading] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined)
+  const [nonce, setNonce] = useState(0)
+  const seqRef = useRef(0)
+  const detailRef = useRef<AgentRoomDetail | undefined>(undefined)
+  detailRef.current = detail
+
+  const setDetail = useCallback((next: AgentRoomDetail) => {
+    setDetailState(prev => mergeRoomDelta(prev, next))
+    setError(undefined)
+  }, [])
+
+  const reload = useCallback(() => {
+    detailRef.current = undefined
+    setNonce(n => n + 1)
+  }, [])
+
+  const loadOlder = useCallback(async () => {
+    const current = detailRef.current
+    if (!roomId || !current || current.room.id !== roomId || !current.hasOlder || loadingOlder) return
+    const firstId = current.messages[0]?.id
+    if (!firstId) return
+    setLoadingOlder(true)
+    try {
+      const older = await fetchAgentRoom(roomId, { before: firstId, limit: 60 })
+      setDetailState(prev => {
+        if (!prev || prev.room.id !== roomId) return prev
+        const existingIds = new Set(prev.messages.map(m => m.id))
+        const prepended = older.messages.filter(m => !existingIds.has(m.id))
+        return {
+          ...prev,
+          room: older.room,
+          members: older.members,
+          messages: [...prepended, ...prev.messages],
+          ...(older.hasOlder ? { hasOlder: true as const } : { hasOlder: undefined }),
+        }
+      })
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setLoadingOlder(false)
+    }
+  }, [roomId, loadingOlder])
+
+  useEffect(() => {
+    if (!roomId || !online) return
+    const seq = ++seqRef.current
+    const current = detailRef.current
+    const sameRoom = current?.room.id === roomId
+    const after = sameRoom ? lastSettledMessageId(current.messages) : undefined
+    setLoading(prev => (sameRoom ? prev : true))
+    void fetchAgentRoom(roomId, after ? { after } : undefined)
+      .then(data => {
+        if (seq !== seqRef.current) return
+        setDetailState(prev => mergeRoomDelta(prev, data))
+        setError(undefined)
+        setLoading(false)
+      })
+      .catch(cause => {
+        if (seq !== seqRef.current) return
+        setError(errorMessage(cause))
+        setLoading(false)
+      })
+  }, [roomId, syncKey, online, nonce])
+
+  const matched = detail?.room.id === roomId ? detail : undefined
+  return { summary, detail: matched, loading: loading && !matched, loadingOlder, error, setDetail, reload, loadOlder }
+}
+
+export { AGENT_ROOM_LIMITS }

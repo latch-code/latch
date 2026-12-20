@@ -1,12 +1,24 @@
 import { existsSync } from 'node:fs'
+import { rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { Device, HostFeatures, NativePairingStatus } from '@latch-code/protocol'
+import {
+  RELAY_LOCATIONS,
+  RELAY_SETUP_SESSION,
+  type Device,
+  type HostFeatures,
+  type NativePaddingMode,
+  type NativePairingStatus,
+  type RelayLocation,
+  type RelaySetupTerminalResponse,
+} from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { sha256Hex } from '@latch-code/core/node-kit'
 import {
+  EDGE_RELAY_AVAILABLE,
   nativeRecoverySecret,
   nativeRevocationInput,
   nativeVerificationText,
@@ -14,8 +26,10 @@ import {
   type NativeLanAddress,
 } from '@latch-code/link-wire'
 import { nodeCrypto } from '@latch-code/link-client'
+import { RELAY_NAME } from '@latch-code/link-client/relay-files'
 import { authFailure } from '../access.ts'
 import { parseP256Spki, randomNonce, verifyP256 } from '../crypto.ts'
+import type { NativeCloseLog } from '../diagnostics.ts'
 import { createRelayEgress, type LookupFunction } from '../egress.ts'
 import { json, jsonBody, KIB, optionalJsonBody, safeDecode } from '../http-util.ts'
 import type { HostIdentity } from '../identity.ts'
@@ -32,8 +46,65 @@ import type { HostRelayDirectory } from '../relay/directory.ts'
 import { OFFICIAL_RELAYS, type OfficialRelay } from '../relay/official.ts'
 import { relayKeyHash, relayNodeFields, relayProfileInput, relayUsable, type RelayProfiles } from '../relay/profiles.ts'
 import { listRelayFiles, relayFileByName, relayFileIdentity } from '../relay/relay-files.ts'
+import type { TerminalService } from '../terminal/service.ts'
 import { signatureSchema } from './devices.ts'
 import { type Caller, type CallerRequest, type RouteContext, type RouteModule, type RouteRequest } from './registry.ts'
+
+/** A path every shell reads as one word, unquoted. */
+const PLAIN_PATH = /^\/[\w./-]+$/u
+const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
+
+const relaySetupTerminalBody = z
+  .strictObject({
+    provider: z.literal('cloudflare'),
+    action: z.enum(['login', 'deploy']),
+    name: z.string().regex(RELAY_NAME).max(40).optional(),
+    location: z.enum(RELAY_LOCATIONS).optional(),
+    cols: z.number().int().min(1).max(1000),
+    rows: z.number().int().min(1).max(1000),
+  })
+  .refine(value => (value.action === 'login' ? value.name === undefined && value.location === undefined : value.name !== undefined))
+
+/**
+ * Self-deleting `/bin/sh` script for a Host-managed Cloudflare Workers setup step: reattaches `/dev/tty` after quiet
+ * login-shell startup and execs either `wrangler login` or the checkout's `setup.ts --check` entry with `--disable-sigusr1`.
+ */
+export function relaySetupTerminalScript(
+  input: { action: 'login' } | { action: 'deploy'; node: string; setupEntry: string; name: string; location?: RelayLocation },
+): string {
+  const lines = ['#!/bin/sh', 'rm -f -- "$0"', 'if ( : </dev/tty >/dev/tty ) 2>/dev/null; then', '  exec </dev/tty >/dev/tty 2>&1', 'fi']
+  if (input.action === 'login') {
+    lines.push(
+      `printf '%s\\n' ${quote('$ wrangler login')}`,
+      'if ! command -v wrangler >/dev/null 2>&1; then',
+      `  printf '%s\\n' ${quote('没有找到 wrangler。请先安装（例如 npm install -g wrangler），再重试。')} >&2`,
+      '  exit 127',
+      'fi',
+      'exec wrangler login',
+    )
+    return `${lines.join('\n')}\n`
+  }
+  const display = `pnpm latch relay setup cloudflare --name ${input.name}${input.location ? ` --location ${input.location}` : ''}`
+  const argv = [
+    input.node,
+    '--disable-sigusr1',
+    '--import',
+    'tsx',
+    input.setupEntry,
+    '--name',
+    input.name,
+    ...(input.location ? ['--location', input.location] : []),
+    '--check',
+  ]
+  lines.push(`printf '%s\\n' ${quote(`$ ${display}`)}`, `exec ${argv.map(quote).join(' ')}`)
+  return `${lines.join('\n')}\n`
+}
+
+async function writeRelaySetupScript(script: string, directory = tmpdir()): Promise<string> {
+  const file = join(directory, `latch-relay-setup-${randomBytes(8).toString('hex')}.command`)
+  await writeFile(file, script, { mode: 0o700, flag: 'wx' })
+  return file
+}
 
 /** What the native routes need from the Host beyond the route context. */
 export interface NativeRouteDeps {
@@ -60,6 +131,10 @@ export interface NativeRouteDeps {
   authorizeBulk: (caller: Caller, handle: string, etag: string) => Promise<{ size: number }>
   /** This device's own unfinished chunked upload under that request, before a relay connection is narrowed to it. */
   authorizeBulkUpload: (caller: Caller, uploadId: string, requestId: string) => void
+  /** Where each phone connection's ending is noted for 诊断导出. */
+  nativeCloses: NativeCloseLog
+  /** Latch's own terminals, where guided Cloudflare Workers login and deployment run on this Mac. */
+  terminals?: TerminalService
 }
 
 /** What server.ts hands the native entry once its listeners are up. */
@@ -93,11 +168,16 @@ export interface NativeRoutes extends RouteModule {
   wake(): void
   /** The region of the nearest connected official node, for the address book's hint. */
   nearestRelayRegion(): string | undefined
+  /** Current relay traffic-shaping mode (`adaptive` low-power default or `strict` constant cover). */
+  paddingMode(): NativePaddingMode
   /** Starts the native entry, plugin transports, relay controller, network watcher and settings. */
   start(host: NativeStart): Promise<void>
   /** Stops them, closing the relay directory between the plugin transports and the relay controller. */
   close(): Promise<void>
 }
+
+/** A window is renewed only near its end, so one device signs and one audit entry is written at most once per this span. */
+const NATIVE_RENEWAL_LEAD_MS = 5 * 60_000
 
 /**
  * The phone connection: native openings and their verification windows, revocation notices, bulk transfers, address
@@ -126,7 +206,16 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
   let relayController: HostRelayController | undefined
   let nativeSettings: NativeSettings | undefined
   const nativeRequests = new WeakMap<IncomingMessage, NativeOpening>()
+  /** The window deadline each connection's write guard last saw, to tell an expired window from a replaced one. */
+  const nativeWindowEnds = new WeakMap<NativeOpening, number>()
   const nativeChallenges = new WeakMap<NativeOpening, { nonce: string; appOpenId: string; expiresAt: number; generation: number }>()
+  /** Renewal challenges never supersede: each is bound to the window and deadline its opening held when issued. */
+  const nativeRenewals = new WeakMap<
+    NativeOpening,
+    { nonce: string; appOpenId: string; expiresAt: number; windowHash: string; windowExpiresAt: number }
+  >()
+  /** Serializes renewal settlement per window so concurrent challenges on sibling sockets write at most one audit entry. */
+  const nativeRenewalLocks = new Map<string, Promise<void>>()
   const nativeGenerations = new Map<string, number>()
   const nativeWindows = new Map<
     string,
@@ -189,6 +278,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
                 && Number(range[2]) - Number(range[1]) < 1_048_576))
           )
         ) {
+          nativeOpening.closing?.('bulk-failed')
           await nativeOpening.close?.()
           return true
         }
@@ -196,6 +286,13 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
           !revocation
           && (bulk.windowHash !== nativeOpening.windowHash || bulk.expiresAt <= now() || nativeVerifiedUntil(nativeOpening) <= now())
         ) {
+          nativeOpening.closing?.(
+            bulk.expiresAt <= now()
+              ? 'bulk-expired'
+              : now() < (nativeWindowEnds.get(nativeOpening) ?? 0)
+                ? 'window-replaced'
+                : 'window-expired',
+          )
           await nativeOpening.close?.()
           return true
         }
@@ -203,11 +300,22 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
         const upload = nativeOpening.bulkUpload,
           base = `/link/api/attachments/uploads/${upload.uploadId}`
         const allowed = (/^\/parts\/\d{1,3}$/u.test(path.slice(base.length)) && method === 'PUT') || (path === base && method === 'GET')
+        if (!revocation && !resume && !(path.startsWith(base) && allowed)) {
+          nativeOpening.closing?.('bulk-failed')
+          await nativeOpening.close?.()
+          return true
+        }
         if (
-          (!revocation && !resume && !(path.startsWith(base) && allowed))
-          || (!revocation
-            && (upload.windowHash !== nativeOpening.windowHash || upload.expiresAt <= now() || nativeVerifiedUntil(nativeOpening) <= now()))
+          !revocation
+          && (upload.windowHash !== nativeOpening.windowHash || upload.expiresAt <= now() || nativeVerifiedUntil(nativeOpening) <= now())
         ) {
+          nativeOpening.closing?.(
+            upload.expiresAt <= now()
+              ? 'bulk-expired'
+              : now() < (nativeWindowEnds.get(nativeOpening) ?? 0)
+                ? 'window-replaced'
+                : 'window-expired',
+          )
           await nativeOpening.close?.()
           return true
         }
@@ -306,6 +414,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
         json(res, { size, expiresAt: new Date(expiresAt).toISOString() })
         return true
       } catch {
+        nativeOpening.closing?.('bulk-failed')
         await nativeOpening.close?.()
         return true
       }
@@ -335,6 +444,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
         json(res, { expiresAt: new Date(expiresAt).toISOString() })
         return true
       } catch {
+        nativeOpening.closing?.('bulk-failed')
         await nativeOpening.close?.()
         return true
       }
@@ -467,13 +577,90 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
         json(res, { verifiedUntil: new Date(window.expiresAt).toISOString() })
         return true
       }
+      // Renewal keeps the window, its token and its generation, so the connection and the streams that carry it stay up.
+      // It is a fresh device signature over a fresh Host nonce, the same proof a new verification gives.
+      if (path === '/link/api/native/verification/renew/challenge' && method === 'POST') {
+        const input = z.strictObject({ appOpenId: z.string().regex(/^[A-Za-z0-9_-]{16,80}$/u) }).parse(await jsonBody(req))
+        const hash = nativeOpening.windowHash,
+          window = hash ? nativeWindows.get(hash) : undefined
+        if (!hash || !window || window.appOpenId !== input.appOpenId || nativeVerifiedUntil(nativeOpening) <= now())
+          throw new AppError(403, 'native-verification-invalid', '验证窗口已失效，请重新验证')
+        if (window.expiresAt - now() > NATIVE_RENEWAL_LEAD_MS) throw new AppError(409, 'native-renewal-early', '验证窗口尚未临近到期')
+        const challenge = { nonce: randomNonce(), appOpenId: input.appOpenId, expiresAt: now() + 60_000 }
+        nativeRenewals.set(nativeOpening, { ...challenge, windowHash: hash, windowExpiresAt: window.expiresAt })
+        json(res, challenge)
+        return true
+      }
+      if (path === '/link/api/native/verification/renew' && method === 'POST') {
+        const input = signatureSchema.parse(await jsonBody(req)),
+          challenge = nativeRenewals.get(nativeOpening)
+        nativeRenewals.delete(nativeOpening)
+        const hash = nativeOpening.windowHash,
+          window = hash ? nativeWindows.get(hash) : undefined,
+          key = devices.nativeVerificationKey(nativeOpening.deviceId)
+        if (
+          !challenge
+          || challenge.expiresAt < now()
+          || !hash
+          || !window
+          || challenge.windowHash !== hash
+          || window.appOpenId !== challenge.appOpenId
+          || nativeVerifiedUntil(nativeOpening) <= now()
+          || !key
+          || !verifyP256(
+            parseP256Spki(key).key,
+            nativeVerificationText(hostId, nativeOpening.deviceId, challenge.nonce, challenge.expiresAt, challenge.appOpenId),
+            input.signature,
+          )
+        )
+          throw new AppError(403, 'native-verification-invalid', '手机身份验证已过期或签名无效')
+        // Serialize per window so concurrent challenges on sibling sockets cannot both write audit entries or bypass the lead.
+        const previous = nativeRenewalLocks.get(hash) ?? Promise.resolve()
+        let release!: () => void
+        const current = new Promise<void>(resolve => {
+          release = resolve
+        })
+        const tail = previous.then(() => current)
+        nativeRenewalLocks.set(hash, tail)
+        try {
+          await previous
+          if (!devices.authenticateNative(nativeOpening.deviceId).ok) throw authFailure('device-revoked')
+          if (
+            nativeOpening.windowHash !== hash
+            || nativeWindows.get(hash) !== window
+            || window.generation !== nativeGenerations.get(window.deviceId)
+          )
+            throw new AppError(403, 'native-verification-invalid', '验证窗口已失效，请重新验证')
+          if (window.expiresAt <= now()) throw new AppError(403, 'native-verification-invalid', '验证窗口已失效，请重新验证')
+          if (window.expiresAt !== challenge.windowExpiresAt || window.expiresAt - now() > NATIVE_RENEWAL_LEAD_MS)
+            throw new AppError(409, 'native-renewal-early', '验证窗口尚未临近到期')
+          const verifiedUntil = await devices.markNativeVerified(nativeOpening.deviceId, listener.listener)
+          // The audit write yields; never extend a window that expired, was superseded, revoked or left this opening meanwhile.
+          if (!devices.authenticateNative(nativeOpening.deviceId).ok) throw authFailure('device-revoked')
+          if (
+            nativeOpening.windowHash !== hash
+            || nativeWindows.get(hash) !== window
+            || window.generation !== nativeGenerations.get(window.deviceId)
+          )
+            throw new AppError(409, 'native-verification-superseded', '此验证已被更新的 App 打开代次替换')
+          if (window.expiresAt <= now()) throw new AppError(403, 'native-verification-invalid', '验证窗口已失效，请重新验证')
+          window.expiresAt = Math.max(window.expiresAt, verifiedUntil)
+          json(res, { verifiedUntil: new Date(window.expiresAt).toISOString() })
+          return true
+        } finally {
+          release()
+          if (nativeRenewalLocks.get(hash) === tail) nativeRenewalLocks.delete(hash)
+        }
+      }
       const cancel = method === 'POST' && /^\/link\/api\/tasks\/[^/]+\/cancel$/u.test(path)
       const reject = method === 'POST' && /^\/link\/api\/approvals\/[^/]+$/u.test(path)
       const activityToken = method === 'POST' && path === '/link/api/native/attention-activity'
+      const refreshToken = method === 'POST' && path === '/link/api/native/attention-token'
       caller.nativeWindowExempt =
         (path === '/link/api/snapshot' && method === 'GET')
         || cancel
         || activityToken
+        || refreshToken
         || (path === '/link/api/devices/current' && method === 'DELETE')
       if (nativeVerifiedUntil(nativeOpening) <= now() && !caller.nativeWindowExempt && !reject)
         throw new AppError(403, 'native-verification-required', '请先在手机上完成身份验证')
@@ -518,6 +705,75 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       nativeNetwork?.reconcile()
       refresh()
       json(res, { removed: true })
+      return true
+    }
+    if (path === '/link/api/native/relay-setup-terminal' && method === 'POST') {
+      requireLocal(caller)
+      requireScope(caller, 'admin')
+      requireScope(caller, 'run')
+      const mayUseTerminal = () => {
+        recheck(caller, 'admin')
+        recheck(caller, 'run')
+        if (devices.get(caller.device.id)?.dataScope !== 'all') throw new AppError(403, 'terminal-scope', '这台设备的数据范围不包括终端')
+      }
+      mayUseTerminal()
+      const input = relaySetupTerminalBody.parse(await jsonBody(req, 4 * KIB))
+      mayUseTerminal()
+      if (!EDGE_RELAY_AVAILABLE) throw new AppError(501, 'relay-edge-unavailable', '这个版本关闭了 Cloudflare Workers 中继。')
+      const terminals = deps.terminals
+      if (!terminals?.available) throw new AppError(503, 'terminal-unavailable', '这台电脑当前不能使用内置终端')
+      const setupEntry = join(codeRoot, 'apps/relay-edge/scripts/setup.ts')
+      if (input.action === 'deploy' && !existsSync(setupEntry))
+        throw new AppError(
+          501,
+          'relay-setup-unavailable',
+          '尚未实现：安装版不带 Workers 部署包。请在 Latch 源码目录运行 pnpm latch relay setup cloudflare。',
+        )
+      const script =
+        input.action === 'login'
+          ? relaySetupTerminalScript({ action: 'login' })
+          : relaySetupTerminalScript({
+              action: 'deploy',
+              node: process.execPath,
+              setupEntry,
+              name: input.name!,
+              ...(input.location ? { location: input.location } : {}),
+            })
+      await audit.append({
+        action: 'native.relay.setup.opened',
+        actor: actorOf(caller),
+        stepup: 'none',
+        detail: {
+          provider: input.provider,
+          action: input.action,
+          ...(input.name ? { nameHash: sha256Hex(input.name) } : {}),
+          ...(input.location ? { location: input.location } : {}),
+        },
+      })
+      mayUseTerminal()
+      const file = await writeRelaySetupScript(script, PLAIN_PATH.test(tmpdir()) ? tmpdir() : '/tmp')
+      const discard = () => {
+        void rm(file, { force: true })
+      }
+      const requester = { listener: caller.connection.listener, deviceId: caller.device.id }
+      const opened = await terminals
+        .create(RELAY_SETUP_SESSION, requester, { cols: input.cols, rows: input.rows }, mayUseTerminal, {
+          command: `exec /bin/sh ${file}`,
+          quietStartup: true,
+          relaySetup: { cwd: input.action === 'login' ? homedir() : codeRoot },
+          onEnd: discard,
+        })
+        .catch((error: unknown) => {
+          discard()
+          throw error
+        })
+      try {
+        mayUseTerminal()
+      } catch (error) {
+        await terminals.close({ sessionId: RELAY_SETUP_SESSION, terminalId: opened.id }, requester, { force: true }).catch(() => undefined)
+        throw error
+      }
+      json(res, { terminal: opened } satisfies RelaySetupTerminalResponse, 201)
       return true
     }
     if (path === '/link/api/native/relay-files' && method === 'GET') {
@@ -664,6 +920,20 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       json(res, nativeSettings.info(caller.device.id))
       return true
     }
+    if (path === '/link/api/native/padding-mode' && method === 'PUT') {
+      requireLocal(caller)
+      requireScope(caller, 'admin')
+      if (!nativeSettings) throw new AppError(503, 'native-not-ready', '手机连接服务正在准备')
+      const { mode } = z.strictObject({ mode: z.enum(['adaptive', 'strict']) }).parse(await jsonBody(req, KIB))
+      const authorize = () => recheck(caller, 'admin')
+      await nativeSettings.settleRelayWrite()
+      const result = await nativeSettings.setPaddingMode(mode, actorOf(caller), authorize, auditFailed)
+      if (!result.audited) res.setHeader('x-latch-audit', 'failed')
+      refresh()
+      authorize()
+      json(res, nativeSettings.info(caller.device.id))
+      return true
+    }
     if (path === '/link/api/native/relays/order' && method === 'PUT') {
       requireLocal(caller)
       requireScope(caller, 'admin')
@@ -752,6 +1022,8 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       devices,
       enrollments,
       ...(options.native ? { bind: options.native } : {}),
+      paddingMode: () => relayProfiles.snapshot().paddingMode ?? 'adaptive',
+      closed: close => deps.nativeCloses.note(close),
       relayAvailable: () => {
         const state = relayProfiles.snapshot()
         return state.profiles.some(
@@ -759,17 +1031,32 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
         )
       },
       handler(req, res, opening) {
-        const permitted = () =>
-          (!opening.windowHash || nativeVerifiedUntil(opening) > now())
-          && (!opening.bulk || opening.bulk.expiresAt > now())
-          && (!opening.bulkUpload || opening.bulkUpload.expiresAt > now())
+        // The transport ends a connection whose guard says no, so the guard names why before it answers.
+        const permitted = () => {
+          if (opening.windowHash) {
+            const until = nativeVerifiedUntil(opening)
+            if (until <= now()) {
+              // Refused before the deadline this connection last saw: a newer App open of the device replaced its window.
+              opening.closing?.(now() < (nativeWindowEnds.get(opening) ?? 0) ? 'window-replaced' : 'window-expired')
+              return false
+            }
+            nativeWindowEnds.set(opening, until)
+          }
+          if ((opening.bulk && opening.bulk.expiresAt <= now()) || (opening.bulkUpload && opening.bulkUpload.expiresAt <= now())) {
+            opening.closing?.('bulk-expired')
+            return false
+          }
+          return true
+        }
         opening.padding?.guard(permitted)
         opening.guardTransportWrites?.(permitted)
         nativeRequests.set(req, opening)
         return handle(req, res, opening.listener).catch(async error => {
           // A bulk upload's parts are answered (order, conflict, quota, expiry), so the phone knows what to send.
-          if (opening.bulk || (opening.bulkAttempted && !opening.bulkUpload)) await opening.close?.()
-          else fail(res, error, opening.listener)
+          if (opening.bulk || (opening.bulkAttempted && !opening.bulkUpload)) {
+            opening.closing?.('bulk-failed')
+            await opening.close?.()
+          } else fail(res, error, opening.listener)
         })
       },
     })
@@ -788,6 +1075,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       profiles: relayProfiles,
       devices,
       audit,
+      dataDir,
       resolve: createRelayEgress({
         allow: () => [...policy.get().hostEgressAllow, ...egressExtra],
         ...(options.egressLookup ? { lookup: options.egressLookup } : {}),
@@ -874,6 +1162,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       relayController?.wake()
     },
     nearestRelayRegion: () => relayController?.nearestRegion(),
+    paddingMode: () => relayProfiles.snapshot().paddingMode ?? 'adaptive',
     start,
     async close() {
       await nativeNetwork?.close()

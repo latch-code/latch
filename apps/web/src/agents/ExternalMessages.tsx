@@ -6,7 +6,8 @@ import { defineCopy } from '../core/i18n.ts'
 import { relativeTime } from '../format.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { ownerName, topicOwner } from './chat.ts'
-import { listedAgents } from './model.ts'
+import { AgentAvatar } from './AgentAvatar.tsx'
+import { findAgent, listedAgents } from './model.ts'
 import { OVERVIEW_ROWS } from './roster.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 import { useLarkConversations } from './useAgentData.ts'
@@ -75,20 +76,21 @@ export function ExternalMessages(props: Props) {
 
 function ConversationList({ shell, topics, showOwner = false }: Props) {
   const [expanded, setExpanded] = useState(false)
-  const previews = useLarkConversations(shell.snapshot, shell.connection === 'connected')
+  const { conversations: previews, loading } = useLarkConversations(shell.snapshot, shell.connection === 'connected')
   const byId = new Map(previews.map(item => [item.sessionId, item]))
-  const heading = topics.every(({ task }) => byId.has(task.id)) ? COPY.lark : COPY.heading
+  const heading = !loading && topics.every(({ task }) => byId.has(task.id)) ? COPY.lark : COPY.heading
   const agents = listedAgents(shell.snapshot)
   return (
-    <section aria-label={heading}>
+    <section className="agents-external-section" aria-label={heading}>
       <header className="work-overview-group-heading">
         <Icon icon={MessageGlyph} size={16} />
         <h3>{heading}</h3>
         <Count value={topics.length} />
       </header>
-      <ul className="work-overview-list">
+      <ul className="work-overview-list agent-inbox-list" data-loading={loading ? '' : undefined}>
         {(expanded ? topics : topics.slice(0, OVERVIEW_ROWS)).map(({ task, receivedAt, agentId }) => {
           const row = byId.get(task.id)
+          const owner = showOwner ? findAgent(shell.snapshot, agentId) : undefined
           const kind = row?.kind === 'private' ? COPY.privateChat : row?.kind === 'group' ? COPY.group : undefined
           const title = row?.title ?? (row?.kind === 'private' ? row.sender : undefined) ?? task.title ?? kind
           const by = row?.outgoing ? COPY.reply : row?.kind === 'group' ? row.sender : undefined
@@ -96,23 +98,26 @@ function ConversationList({ shell, topics, showOwner = false }: Props) {
             <li key={task.id}>
               <button
                 type="button"
-                className="agent-wb-row agent-wb-row-main"
+                className="agent-wb-row agent-wb-row-main agent-inbox-row"
                 data-workbench-topic={task.id}
                 onClick={() => shell.choose(task.id)}>
+                {showOwner && <AgentAvatar avatar={owner?.avatar ?? 'unknown'} size={24} />}
                 <span className="agent-wb-row-text">
-                  <span className="agent-wb-row-title">
-                    <VisibleText text={title || AGENT_SPACE_COPY.untitled} />
+                  <span className="agent-inbox-row-head">
+                    <span className="agent-wb-row-title">
+                      <VisibleText text={title || AGENT_SPACE_COPY.untitled} />
+                    </span>
+                    <span className="agent-wb-row-meta agent-inbox-row-meta">
+                      {kind && kind !== title && <span>{kind}</span>}
+                      {showOwner && <span>{ownerName(agents, agentId)}</span>}
+                      <time dateTime={receivedAt}>{relativeTime(receivedAt, new Date(shell.now))}</time>
+                    </span>
                   </span>
-                  {row && (
-                    <span className="agent-inbox-preview">
-                      <VisibleText text={by ? `${by} · ${row.preview}` : row.preview} />
+                  {(row || loading || previews.length > 0) && (
+                    <span className="agent-inbox-preview" data-empty={!row ? '' : undefined}>
+                      {row ? <VisibleText text={by ? `${by} · ${row.preview}` : row.preview} /> : '\u00A0'}
                     </span>
                   )}
-                  <span className="agent-wb-row-meta">
-                    {kind && kind !== title && <span>{kind}</span>}
-                    {showOwner && <VisibleText text={ownerName(agents, agentId)} />}
-                    <time dateTime={receivedAt}>{relativeTime(receivedAt, new Date(shell.now))}</time>
-                  </span>
                 </span>
                 {row && <InboxStatus status={row.status} />}
                 <Icon icon={ChevronRightGlyph} size={14} />

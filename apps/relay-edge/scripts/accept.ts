@@ -89,6 +89,8 @@ const LABEL: Record<string, string> = {
   'line-rate': '按线速传输',
   'slow-reader': '不读的手机在新预算下被关闭',
 }
+const formatItem = (item: AcceptanceItem) =>
+  `${item.result === 'pass' ? '✓' : item.result === 'fail' ? '✗' : '·'} ${LABEL[item.name] ?? item.name}：${item.detail}\n`
 const items: AcceptanceItem[] = await runAcceptance(
   {
     url: url!,
@@ -104,13 +106,15 @@ const items: AcceptanceItem[] = await runAcceptance(
     lineBytes: 32 * 1024 * 1024,
     lineRate: 8 * 1024 * 1024,
   },
-  { progress: name => process.stderr.write(`… ${LABEL[name] ?? name}\n`) },
+  values.json
+    ? { progress: name => process.stderr.write(`… ${LABEL[name] ?? name}\n`) }
+    : {
+        start: name => process.stderr.write(`… 正在检查：${LABEL[name] ?? name}\n`),
+        progress: (_name, item) => {
+          if (item) process.stdout.write(formatItem(item))
+        },
+      },
 )
 token?.fill(0)
 if (values.json) process.stdout.write(`${JSON.stringify(items, null, 2)}\n`)
-else
-  for (const item of items)
-    process.stdout.write(
-      `${item.result === 'pass' ? '✓' : item.result === 'fail' ? '✗' : '·'} ${LABEL[item.name] ?? item.name}：${item.detail}\n`,
-    )
 process.exit(items.some(item => item.result === 'fail') ? 1 : 0)

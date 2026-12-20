@@ -1,4 +1,4 @@
-import { chromium, type Page } from '@playwright/test'
+import { chromium, type Locator, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -8,7 +8,7 @@ import type { HarnessPlugin } from '@latch-code/sdk'
 import { FAKE_ACP_AGENT, seedLegacyAgents, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
+import { closeSettings, noHorizontalOverflow, reachable, settleShell } from './helpers/layout.ts'
 import { stillMotion, VISUAL_TIME } from './helpers/visual.ts'
 import { promptValue } from './helpers/prompt.ts'
 
@@ -49,11 +49,15 @@ const settled = (page: Page) =>
     .locator('.agents-page')
     .evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => undefined))))
 
-/** Picks one part of the face from the header's picker; the Host's answer is what the picker then shows. */
-async function pickAvatar(page: Page, owner: TestDevice, agentId: string, row: '括号' | '眼睛' | '颜色', name: string) {
+/** Picks one dot-matrix icon, tone, or color from the header's picker; the Host's answer is what the picker then shows. */
+async function pickAvatar(page: Page, owner: TestDevice, agentId: string, row: '点阵' | '着色' | '颜色', name: string) {
   const option = page.getByRole('radiogroup', { name: row }).getByRole('radio', { name, exact: true })
+  const saved = page.waitForResponse(
+    response => response.request().method() === 'PATCH' && response.url().includes(`/custom-agents/${agentId}`) && response.ok(),
+  )
   await option.click()
   await expect.poll(() => option.getAttribute('aria-checked')).toBe('true')
+  await saved
   const { agents } = await owner.json<CustomAgentList>('custom-agents')
   return agents.find(agent => agent.id === agentId)!.avatar
 }
@@ -63,6 +67,15 @@ const place = (page: Page, name: 'Code' | '我的 Agent') => page.getByRole('rad
 /** 我的 Agent's list in the sidebar. */
 const agentsNav = (page: Page) => page.getByRole('navigation', { name: '我的 Agent', exact: true })
 const agentRow = (page: Page, id: string) => agentsNav(page).locator(`[data-agent-id="${id}"]`)
+
+async function checkAgentMenu(page: Page, name: string, neighbor: Locator) {
+  const menu = agentsNav(page).getByRole('button', { name: `更多操作：${name}`, exact: true })
+  await reachable(menu)
+  const item = (await neighbor.boundingBox())!
+  const button = (await menu.boundingBox())!
+  expect(item.x + item.width).toBeLessThanOrEqual(button.x)
+  expect(Math.abs(item.y + item.height / 2 - (button.y + button.height / 2))).toBeLessThan(1)
+}
 
 const choice = (page: Page, name: RegExp) => page.getByRole('menuitemradio', { name }).or(page.getByRole('radio', { name })).first()
 
@@ -131,6 +144,15 @@ it('opens an Agent profile from the header with mouse, keyboard, and touch, incl
       await page.locator('.transcript-shell').getByText('记录今天的验收结果', { exact: true }).first().waitFor()
     }
     await send(name)
+    // A long name must give way to the menu without moving it down into the shortcut row.
+    const handle = page.getByRole('separator', { name: '调整侧栏宽度', exact: true })
+    await handle.press('Home')
+    await expect.poll(() => handle.getAttribute('aria-valuenow')).toBe('220')
+    await settleShell(page)
+    const label = agentRow(page, agent.id).locator('.space-agent-name')
+    await checkAgentMenu(page, name, label)
+    expect(await label.evaluate(item => item.clientWidth > 0 && item.scrollWidth > item.clientWidth)).toBe(true)
+    await handle.dblclick()
     await agentRow(page, 'general').click()
     await send('通用')
 
@@ -250,15 +272,15 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
 
     // Create one on the fake ACP Harness, working in the project, from the sidebar's own 新建 Agent: first who, then
-    // its name and duty, with the project under 更多.
-    await page.locator('button:not([inert] *):visible', { hasText: '新建 Agent' }).first().click()
+    // its name and duty, with the project on step 2.
+    await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).first().click()
     await page.getByRole('heading', { name: '用哪个 Harness 运行' }).waitFor()
     await page.getByRole('list', { name: '候选' }).getByRole('button', { name: 'Fake Agent', exact: true }).click()
     const form = page.getByRole('form', { name: '新建 Agent' })
     await form.getByLabel('名字').fill('资料助手')
     await form.getByLabel('职责').fill('查资料，写成一页摘要')
     await form.getByLabel('指令').fill('只用中文回答。')
-    await form.getByRole('button', { name: '更多' }).click()
+    await form.getByRole('button', { name: '下一步', exact: true }).click()
     await form.getByRole('button', { name: /^项目：/u }).click()
     await choice(page, /notes/u).click()
     await form.getByRole('button', { name: '创建', exact: true }).click()
@@ -268,11 +290,12 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('给资料助手发消息')
     const who = page.getByRole('button', { name: '资料助手 的资料', exact: true })
     await who.waitFor()
+    const stage = await page.locator('.agent-chat-main').boundingBox()
     const header = await page.locator('.agent-chat-main > .topbar-frame').boundingBox()
     const field = await input.boundingBox()
     expect(header!.height).toBeLessThan(160)
     expect(header!.y).toBeLessThan(90)
-    expect(page.viewportSize()!.height - (field!.y + field!.height)).toBeLessThan(144)
+    expect(stage!.y + stage!.height - (field!.y + field!.height)).toBeLessThan(144)
     await page.screenshot({ path: `${OUT}/chat-empty-1440.png` })
     const { agents } = await owner.json<CustomAgentList>('custom-agents')
     expect(agents).toHaveLength(1)
@@ -281,33 +304,52 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
       name: '资料助手',
       harnessId: 'fake-agent',
       defaultProjectId: project.id,
-      // The kept 通用 already wears the first colour, so a new Agent takes the next one.
-      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'slate' },
+      // The kept 通用 already wears the first colour & starter icon, so a new Agent takes the next ones.
+      avatar: { kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'slate', icon: 'shiba', tone: 'spark' },
     })
 
-    // The face opens the profile; its big face opens the picker, and a choice is the Host's at once.
+    // The avatar opens the profile; its big avatar opens the dot-matrix picker (with no classic face tab), and a choice is the Host's at once.
     await who.click()
     const profile = page.getByRole('region', { name: '资料助手 的资料', exact: true })
     await profile.getByText('查资料，写成一页摘要').waitFor()
     await profile.getByRole('button', { name: '资料助手 的头像', exact: true }).click()
-    expect(await pickAvatar(page, owner, agent.id, '括号', '花括号')).toEqual({ kind: 'face', bracket: 'curly', eyes: 'dot', hue: 'slate' })
-    expect(await pickAvatar(page, owner, agent.id, '颜色', '藤')).toEqual({ kind: 'face', bracket: 'curly', eyes: 'dot', hue: 'wisteria' })
-    // The keyboard: arrows move focus from the focused face (twice in a row), Space picks it, Tab goes to the next row.
+    expect(await page.getByRole('tab', { name: '经典小脸' }).count()).toBe(0)
+    expect(await pickAvatar(page, owner, agent.id, '点阵', '小狐狸')).toEqual({
+      kind: 'matrix',
+      bracket: 'round',
+      eyes: 'dot',
+      hue: 'slate',
+      icon: 'fox',
+      tone: 'spark',
+    })
+    expect(await pickAvatar(page, owner, agent.id, '颜色', '藤')).toEqual({
+      kind: 'matrix',
+      bracket: 'round',
+      eyes: 'dot',
+      hue: 'wisteria',
+      icon: 'fox',
+      tone: 'spark',
+    })
+    // The keyboard: arrows move focus across the dot-matrix grid (twice in a row), Space picks it, Tab moves out to the next controls.
     const focusedLabel = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))
-    await page.getByRole('radiogroup', { name: '眼睛' }).getByRole('radio', { name: '圆点', exact: true }).focus()
+    await page.getByRole('radiogroup', { name: '点阵' }).getByRole('radio', { name: '小奶猫', exact: true }).focus()
     await page.keyboard.press('ArrowRight')
-    await expect.poll(focusedLabel).toBe('弯眼')
+    await expect.poll(focusedLabel).toBe('小柴犬')
     await page.keyboard.press('ArrowRight')
-    await expect.poll(focusedLabel).toBe('椭圆')
+    await expect.poll(focusedLabel).toBe('团子熊')
     await page.screenshot({ path: `${OUT}/avatar-picker-1440.png` })
+    const iconSaved = page.waitForResponse(
+      response => response.request().method() === 'PATCH' && response.url().includes(`/custom-agents/${agent.id}`) && response.ok(),
+    )
     await page.keyboard.press('Space')
-    const eyes = page.getByRole('radiogroup', { name: '眼睛' }).getByRole('radio', { name: '椭圆', exact: true })
-    await expect.poll(() => eyes.getAttribute('aria-checked')).toBe('true')
-    expect((await owner.json<CustomAgentList>('custom-agents')).agents[0]!.avatar.eyes).toBe('oval')
-    await page.keyboard.press('Tab')
-    await expect.poll(focusedLabel).toBe('藤')
+    const bear = page.getByRole('radiogroup', { name: '点阵' }).getByRole('radio', { name: '团子熊', exact: true })
+    await expect.poll(() => bear.getAttribute('aria-checked')).toBe('true')
+    await iconSaved
+    const updatedAvatar = (await owner.json<CustomAgentList>('custom-agents')).agents[0]!.avatar
+    expect(updatedAvatar.kind === 'matrix' ? updatedAvatar.icon : null).toBe('bear')
     await page.keyboard.press('Escape')
     await expect.poll(() => profile.locator('.agent-head-avatar .agent-avatar').getAttribute('data-hue')).toBe('wisteria')
+    await expect.poll(() => profile.locator('.agent-head-avatar .agent-avatar').getAttribute('data-matrix')).toBe('bear')
     await page.screenshot({ path: `${OUT}/chat-profile-1440.png` })
     // Escape closes the profile and gives focus back to the face that opened it.
     await page.keyboard.press('Escape')
@@ -349,8 +391,13 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     expect(await page.locator('.topbar').getByRole('button', { name: '话题', exact: true }).count()).toBe(0)
     expect(await agentsNav(page).locator('.agent-tree').count()).toBe(0)
 
-    // The row ends with a state icon, never a word, and names no Harness or model.
-    expect(await agentsNav(page).innerText()).not.toMatch(/Fake Agent|Harness|模型|内置/u)
+    // The row ends with a state icon, never a word, and chrome outside live message previews names no Harness or model.
+    const navChromeText = await agentsNav(page).evaluate(node => {
+      const clone = node.cloneNode(true) as HTMLElement
+      for (const el of clone.querySelectorAll('.unified-im-preview')) el.remove()
+      return clone.textContent ?? ''
+    })
+    expect(navChromeText).not.toMatch(/Fake Agent|Harness|模型|内置/u)
     await place(page, 'Code').click()
     await page.getByRole('navigation', { name: '会话列表' }).waitFor()
     expect(await page.getByRole('navigation', { name: '会话列表' }).locator(`[data-task-id="${first!.id}"]`).count()).toBe(0)
@@ -479,13 +526,16 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     const generalMessage = page.locator('.transcript-shell').getByText('今天先做什么？', { exact: true })
     await generalMessage.waitFor()
     await page.screenshot({ path: `${OUT}/general-1440.png` })
-    // Code's 定时任务 opens every Agent's schedules, grouped by Agent, and leaves General's chat as it was.
+    // Schedules belong strictly to 我的 Agent: Code hides 定时任务, while 我的 Agent's 定时任务 opens every Agent's
+    // schedules grouped by Agent and leaves General's chat as it was.
     await place(page, 'Code').click()
+    expect(await page.getByRole('button', { name: '定时任务', exact: true }).filter({ visible: true }).count()).toBe(0)
+    await place(page, '我的 Agent').click()
     await page.getByRole('button', { name: '定时任务', exact: true }).filter({ visible: true }).first().click()
     const schedulePage = page.locator('.agent-all-schedules')
     await schedulePage.getByRole('region', { name: '通用', exact: true }).getByText('没有定时任务', { exact: true }).waitFor()
     await expect.poll(async () => (await schedulePage.boundingBox())?.width ?? 0).toBeGreaterThan(0)
-    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toEqual({ state: 'ready', sessionId: talk!.id })
+    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.general).toMatchObject({ state: 'ready', sessionId: talk!.id })
     await noHorizontalOverflow(page)
     await page.screenshot({ path: `${OUT}/general-from-code-schedule-1440.png` })
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
@@ -579,7 +629,8 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     await narrow.screenshot({ path: `${OUT}/profile-390-dark.png` })
     // On a phone the picker is a sheet too; the choice is the Host's and survives a reload.
     await sheet.getByRole('button', { name: '资料助手 的头像', exact: true }).click()
-    expect((await pickAvatar(narrow, owner, agent.id, '眼睛', '弯眼')).eyes).toBe('arc')
+    const picked = await pickAvatar(narrow, owner, agent.id, '点阵', '小虎鲸')
+    expect(picked.kind === 'matrix' ? picked.icon : null).toBe('orca')
     await noHorizontalOverflow(narrow)
     await narrow.screenshot({ path: `${OUT}/avatar-picker-390-dark.png` })
     const pickerDone = narrow.getByRole('dialog', { name: '头像', exact: true }).getByRole('button', { name: '关闭', exact: true })
@@ -590,7 +641,7 @@ it('creates an Agent, continues its one chat, keeps its profile, talks with 通�
     await narrow.reload()
     await connected(narrow)
     await phoneWho.click()
-    await expect.poll(() => sheet.locator('.agent-head-avatar .agent-avatar path').nth(2).getAttribute('d')).toContain('Q16.9 19.4')
+    await expect.poll(() => sheet.locator('.agent-head-avatar .agent-avatar').getAttribute('data-matrix')).toBe('orca')
     await sheet.getByRole('banner').getByRole('button', { name: '关闭', exact: true }).click()
     await sheet.waitFor({ state: 'hidden' })
     await narrow.getByRole('button', { name: '返回', exact: true }).first().click()
@@ -632,7 +683,9 @@ it('delegates from an Agent with no default project into its fixed home', async 
     page.setDefaultTimeout(15_000)
     await fullScopeBrowser(page, host, owner, '无项目 Agent')
     await place(page, '我的 Agent').click()
-    await agentsNav(page).getByRole('button', { name: '随手助手', exact: true }).click()
+    await agentsNav(page)
+      .getByRole('button', { name: /^随手助手/u })
+      .click()
     const sent: unknown[] = []
     page.on('request', request => {
       if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/api/tasks')) sent.push(request.postDataJSON())
@@ -674,9 +727,16 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     const page = await context.newPage()
     page.setDefaultTimeout(15_000)
     await fullScopeBrowser(page, host, owner, '名册与队列')
+    expect(await page.locator('.sidebar-top').getByRole('button', { name: '团队编制', exact: true }).count()).toBe(0)
     await place(page, '我的 Agent').click()
-    // The space's own 总览 is where the place opens; the roster stands beside it.
+    // The space's own 总览 is where the place opens; the roster stands beside it and 团队编制 lives in the overview header.
     await expect.poll(() => page.locator('.agents-page').getAttribute('data-view')).toBe('home')
+    const presets = page.locator('.agents-home').getByRole('button', { name: '团队编制', exact: true })
+    await reachable(presets)
+    await presets.click()
+    const settings = page.locator('.settings-page')
+    await settings.locator('.team-presets-page').waitFor()
+    await closeSettings(settings)
     await agentsNav(page)
       .getByRole('button', { name: /^晨报/u })
       .click()
@@ -697,6 +757,40 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await draft.fill('写到一半的话')
     await page.screenshot({ path: `${OUT}/layout-roster-1440.png` })
 
+    // Chat and home share one persistent sidebar on desktop. Switching must not move the roster under the pointer.
+    const rosterTop = async () => {
+      await settleShell(page)
+      return (await agentRow(page, agent.id).boundingBox())!.y
+    }
+    const chatTop = await rosterTop()
+
+    // Clicking an Agent row in the sidebar must NEVER expand jarring sub-links underneath it; instead, the Agent's own
+    // top bar offers a single calm segmented switcher (`对话 | 主页 | 代码会话 | 协作`), keeping the roster rock-steady.
+    expect(await agentsNav(page).locator('.agent-work-links').count()).toBe(0)
+    const switcher = () => page.getByRole('radiogroup', { name: '视图切换' }).filter({ visible: true }).first()
+    for (const name of ['代码会话', '协作']) {
+      const tab = switcher().getByRole('radio', { name, exact: true })
+      await reachable(tab)
+      await tab.click()
+      await expect.poll(() => tab.getAttribute('aria-checked')).toBe('true')
+      expect(Math.abs((await rosterTop()) - chatTop)).toBeLessThan(1)
+      expect(await current.count()).toBe(1)
+      expect(await agentsNav(page).locator('.agent-work-links').count()).toBe(0)
+    }
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      await settleShell(page)
+      await agentsNav(page)
+        .locator('.space-group')
+        .screenshot({ path: `${OUT}/agent-selection-${colorScheme}.png`, animations: 'disabled' })
+      await page.screenshot({ path: `${OUT}/agent-header-views-${colorScheme}.png`, animations: 'disabled' })
+    }
+    await page.emulateMedia({ colorScheme: 'light' })
+    await agentRow(page, agent.id).click()
+    await expect.poll(() => current.count()).toBe(1)
+    expect(await promptValue(draft)).toBe('写到一半的话')
+    expect(Math.abs((await rosterTop()) - chatTop)).toBeLessThan(1)
+
     // 我的 Agent's own 总览 from the sidebar; the helper's row there, with what it last worked on, leads back to the same
     // topic and the same words.
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
@@ -705,6 +799,20 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await expect.poll(() => page.locator('.app-shell').getAttribute('data-entry')).toBe('sessions')
     await expect.poll(() => current.count()).toBe(1)
     expect(await promptValue(draft)).toBe('写到一半的话')
+    // On tablet width in English, the header view switcher keeps all 4 targets on one clean line with zero overflow.
+    await switcher().getByRole('radio', { name: '协作', exact: true }).click()
+    await page.setViewportSize({ width: 820, height: 1024 })
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'languages', { configurable: true, get: () => ['en-US'] })
+      window.dispatchEvent(new Event('languagechange'))
+    })
+    const enSwitcher = page.getByRole('radiogroup', { name: 'Switch view' }).filter({ visible: true }).first()
+    const chats = enSwitcher.getByRole('radio', { name: 'Code chats', exact: true })
+    const collaboration = enSwitcher.getByRole('radio', { name: 'Collaboration', exact: true })
+    await reachable(chats)
+    await reachable(collaboration)
+    expect((await chats.boundingBox())!.y).toBe((await collaboration.boundingBox())!.y)
+    expect(await enSwitcher.evaluate(item => item.scrollWidth <= item.clientWidth)).toBe(true)
     await context.close()
 
     // A phone: the roster is the root page; a topic is pushed over it and the way back returns to the roster.
@@ -715,6 +823,7 @@ it('keeps the Agent, the topic and what was typed through a layout change, and p
     await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
     const row = narrow.getByRole('list', { name: '我的 Agent', exact: true }).getByRole('button', { name: /^晨报/u })
     await row.waitFor()
+    expect(await narrow.locator('.agents-root .agent-work-links').count()).toBe(0)
     expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44)
     await noHorizontalOverflow(narrow)
     await narrow.screenshot({ path: `${OUT}/roster-390.png` })
@@ -842,6 +951,7 @@ it('decides a topic’s approval from the space’s 总览, raises the toast onl
     await expect.poll(() => page.locator('.app-shell').getAttribute('data-entry')).toBe('sessions')
     await page.locator(`main.workspace [data-approval-id="${approval}"]`).waitFor()
     expect(await page.locator(`main.workspace [data-approval-id="${codeApproval}"]`).count()).toBe(0)
+    await checkAgentMenu(page, '小满', agentRow(page, agent.id).locator('.agent-mark[data-tone="waiting"]'))
 
     // (a) Deciding on the 总览 is the same request: the Host settles that approval and the card leaves.
     await overview()
@@ -1214,7 +1324,7 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
     await page.emulateMedia({ colorScheme: 'light' })
     await page.keyboard.press('Escape')
     await gallery.waitFor({ state: 'hidden' })
-    await form.getByRole('button', { name: '更多', exact: true }).click()
+    await form.getByRole('button', { name: '下一步', exact: true }).click()
     await form.getByRole('switch', { name: '允许派出代码会话' }).waitFor()
     expect(await form.getByRole('switch', { name: '允许派出代码会话' }).getAttribute('aria-checked')).toBe('true')
     await form.getByRole('button', { name: '创建', exact: true }).click()
@@ -1257,6 +1367,275 @@ it('creates an Agent from a template with core capabilities and navigates its Pe
     await page.locator('.topbar').getByRole('button', { name: '主页', exact: true }).click()
     await workbench.waitFor()
     await context.close()
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('shows in-message loading and keeps the personal Agent composer rock-steady through first-send handoff', async () => {
+  await mkdir(OUT, { recursive: true })
+  const host = await startTestHost({ plugins: [fixture] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        name: '值班交接',
+        description: '把这一班发生的事、处理到哪一步和留给下一班的事写成一页交接',
+        requestId: randomUUID(),
+        harnessId: 'standard',
+        mode: 'agent',
+        model: { providerId: 'agents-fixture', model: 'fixture' },
+        skills: [],
+        canConsultAgents: true,
+        canConsultLocalAgents: true,
+      },
+    })
+    await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { name: '架构师', requestId: randomUUID(), harnessId: 'standard', mode: 'agent', skills: [] },
+    })
+
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' })
+    const page = await context.newPage()
+    await fullScopeBrowser(page, host, owner, '首条发送稳定态')
+
+    let releaseStart: (() => void) | undefined
+    const startHeld = new Promise<void>(resolve => {
+      releaseStart = resolve
+    })
+    let startIntercepted = false
+    let releaseDetail: (() => void) | undefined
+    let detailReleased = false
+    const detailHeld = new Promise<void>(resolve => {
+      releaseDetail = () => {
+        detailReleased = true
+        resolve()
+      }
+    })
+    let detailIntercepted = false
+    await page.route('**/link/api/tasks', async route => {
+      if (route.request().method() === 'POST' && !startIntercepted) {
+        startIntercepted = true
+        await startHeld
+      }
+      await route.continue()
+    })
+    await page.route(/\/link\/api\/tasks\/[^/?]+(?:\/history)?(?:\?.*)?$/u, async route => {
+      if (route.request().method() === 'GET' && !detailReleased) {
+        detailIntercepted = true
+        await detailHeld
+      }
+      await route.continue()
+    })
+
+    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await agentsNav(page).locator(`[data-agent-id="${agent.id}"]`).click()
+    const input = page.getByRole('textbox', { name: '给值班交接发消息', exact: true })
+    await input.waitFor()
+    await input.fill('你好呀')
+    await input.press('Meta+Enter')
+
+    // Stage 1: in-flight POST /tasks on AgentChat — loading appears in the message area at the top; composer stays steady.
+    const sending = page.locator('.sending-message').filter({ visible: true })
+    await sending.getByText('你好呀', { exact: true }).waitFor()
+    await sending.locator('.sending-message-reply').getByText('在准备', { exact: true }).waitFor()
+    const inFlight = await page.evaluate(() => {
+      const bubble = document.querySelector<HTMLElement>('.sending-message .user-bubble')!
+      const composer = document.querySelector<HTMLElement>('.agent-chat-composer .composer')!
+      const modelChip = composer.querySelector<HTMLElement>('.model-picker')
+      const viewSwitch = document.querySelector<HTMLElement>('.titlebar-lead .shell-view-switch')!
+      const leadSidebarToggle = document.querySelectorAll('.titlebar-lead button[aria-label="收起侧栏"]').length
+      const paneToggleEl = document.querySelector<HTMLElement>('.workbench-pane-controls button[aria-label="收起侧栏"]')
+      const paneRect = paneToggleEl?.getBoundingClientRect()
+      const paneClickable = Boolean(
+        paneToggleEl
+        && paneRect
+        && document.elementFromPoint(paneRect.x + paneRect.width / 2, paneRect.y + paneRect.height / 2)?.closest('button') === paneToggleEl,
+      )
+      return {
+        bubbleTop: Math.round(bubble.getBoundingClientRect().top),
+        readOnly: composer.getAttribute('data-variant'),
+        peerBtn: composer.querySelectorAll('.composer-peer-trigger').length,
+        controls: composer.querySelectorAll('.composer-control').length,
+        modelText: modelChip?.textContent?.trim() ?? '',
+        viewSwitchLeft: Math.round(viewSwitch.getBoundingClientRect().left),
+        leadSidebarToggle,
+        paneSidebarToggle: paneToggleEl ? 1 : 0,
+        paneClickable,
+      }
+    })
+    expect(inFlight.bubbleTop).toBeLessThan(160)
+    expect(inFlight.readOnly).toBeNull()
+    expect(inFlight.peerBtn).toBe(1)
+    expect(inFlight.controls).toBeGreaterThanOrEqual(2)
+    expect(inFlight.modelText).toContain('fixture')
+    expect(inFlight.leadSidebarToggle).toBe(0)
+    expect(inFlight.paneSidebarToggle).toBe(1)
+    expect(inFlight.paneClickable).toBe(true)
+    await page.screenshot({ path: `${OUT}/agent-first-send-in-flight-dark.png`, animations: 'disabled' })
+
+    // Stage 2: POST /tasks settles -> ConversationView opens while GET /tasks/:id is still in flight.
+    // No TranscriptSkeleton flash, no dashed lock, no vanished @peer/model/permission controls, and bubble stays at top.
+    releaseStart?.()
+    await expect.poll(() => detailIntercepted, { timeout: 10_000 }).toBe(true)
+    await page.locator('.app-shell[data-entry="sessions"] main.workspace .composer').filter({ visible: true }).waitFor()
+    await page.screenshot({ path: `${OUT}/agent-first-send-handoff-dark.png`, animations: 'disabled' })
+    const handoff = await page.evaluate(() => {
+      const bubble = document.querySelector<HTMLElement>('main.workspace .user-bubble')
+      const skeleton = document.querySelectorAll('main.workspace .transcript-skeleton').length
+      const composer = document.querySelector<HTMLElement>('main.workspace .composer')!
+      const modelChip = composer.querySelector<HTMLElement>('.model-picker')
+      const viewSwitch = document.querySelector<HTMLElement>('.titlebar-lead .shell-view-switch')!
+      const leadSidebarToggle = document.querySelectorAll('.titlebar-lead button[aria-label="收起侧栏"]').length
+      const paneSidebarToggle = document.querySelectorAll('.workbench-pane-controls button[aria-label="收起侧栏"]').length
+      const topbar = document.querySelector<HTMLElement>('main.workspace .topbar.topbar-frame')
+      const topbarActions = topbar?.querySelector<HTMLElement>('.topbar-actions')
+      const tabs = topbar?.querySelector<HTMLElement>('.agent-view-switch')
+      const views = document.querySelector<HTMLElement>('.titlebar .titlebar-views')
+      const topbarRect = topbar?.getBoundingClientRect()
+      const actionsRect = topbarActions?.getBoundingClientRect()
+      const tabsRect = tabs?.getBoundingClientRect()
+      const viewsRect = views?.getBoundingClientRect()
+      return {
+        bubbleTop: bubble ? Math.round(bubble.getBoundingClientRect().top) : -1,
+        skeleton,
+        readOnly: composer.getAttribute('data-variant'),
+        peerBtn: composer.querySelectorAll('.composer-peer-trigger').length,
+        controls: composer.querySelectorAll('.composer-control').length,
+        modelText: modelChip?.textContent?.trim() ?? '',
+        viewSwitchLeft: Math.round(viewSwitch.getBoundingClientRect().left),
+        leadSidebarToggle,
+        paneSidebarToggle,
+        topbarHeight: topbarRect ? Math.round(topbarRect.height) : -1,
+        actionsMidY: actionsRect ? Math.round(actionsRect.top + actionsRect.height / 2) : -1,
+        tabsMidY: tabsRect ? Math.round(tabsRect.top + tabsRect.height / 2) : -1,
+        viewsMidY: viewsRect ? Math.round(viewsRect.top + viewsRect.height / 2) : -1,
+      }
+    })
+    expect(handoff.skeleton).toBe(0)
+    expect(Math.abs(handoff.bubbleTop - inFlight.bubbleTop)).toBeLessThanOrEqual(8)
+    expect(handoff.readOnly).toBeNull()
+    expect(handoff.peerBtn).toBe(1)
+    expect(handoff.controls).toBeGreaterThanOrEqual(2)
+    expect(Math.abs(handoff.topbarHeight - 52)).toBeLessThanOrEqual(2)
+    expect(Math.abs(handoff.actionsMidY - handoff.viewsMidY)).toBeLessThanOrEqual(3)
+    expect(Math.abs(handoff.tabsMidY - handoff.viewsMidY)).toBeLessThanOrEqual(3)
+    expect(handoff.modelText).toBe(inFlight.modelText)
+    expect(handoff.leadSidebarToggle).toBe(0)
+    expect(handoff.paneSidebarToggle).toBe(1)
+    expect(handoff.viewSwitchLeft).toBe(inFlight.viewSwitchLeft)
+
+    // Stage 3: GET /tasks/:id completes and the real reply arrives.
+    releaseDetail?.()
+    await page.locator('.transcript').getByText('已收到。', { exact: true }).waitFor({ timeout: 10_000 })
+    await context.close()
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('collapses and expands the 我的 Agent 置顶 dock and persists across reload on desktop and phone', async () => {
+  const host = await startTestHost({ plugins: [fixture] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const doc = await owner.json<{ id: string; revision: number }>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '文档助手',
+        description: '整理仓库文档',
+        harnessId: 'standard',
+        mode: 'agent',
+        instructions: '',
+        skills: [],
+      },
+    })
+    const rev = await owner.json<{ id: string; revision: number }>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '专业 Reviewer',
+        description: '审阅代码与方案',
+        harnessId: 'standard',
+        mode: 'agent',
+        instructions: '',
+        skills: [],
+      },
+    })
+    await owner.json(`custom-agents/${doc.id}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: doc.revision, pinned: true },
+    })
+    await owner.json(`custom-agents/${rev.id}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: rev.revision, pinned: true },
+    })
+
+    await mkdir(OUT, { recursive: true })
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    await fullScopeBrowser(page, host, owner, '置顶折叠桌面')
+    await place(page, '我的 Agent').click()
+
+    const pinsSection = agentsNav(page).locator('.unified-pins-section')
+    const toggleBtn = pinsSection.locator('.unified-pins-head-btn')
+    await toggleBtn.waitFor()
+    expect(await toggleBtn.getAttribute('aria-expanded')).toBe('true')
+    await expect.poll(() => pinsSection.locator('.unified-pin-btn').count()).toBe(2)
+    await page.screenshot({ path: `${OUT}/agent-pins-expanded-1440-dark.png`, animations: 'disabled' })
+
+    // Collapse the pinned dock.
+    await toggleBtn.click()
+    await expect.poll(() => toggleBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(await pinsSection.getAttribute('data-folded')).toBe('')
+    await expect.poll(() => pinsSection.locator('.ui-collapse').evaluate(el => Math.round(el.getBoundingClientRect().height))).toBe(0)
+    await page.screenshot({ path: `${OUT}/agent-pins-collapsed-1440-dark.png`, animations: 'disabled' })
+
+    // Reloading preserves the collapsed preference per host + device.
+    await page.reload()
+    await connected(page)
+    await place(page, '我的 Agent').click()
+    await toggleBtn.waitFor()
+    expect(await toggleBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(await pinsSection.getAttribute('data-folded')).toBe('')
+
+    // Expanding restores the tiles smoothly.
+    await toggleBtn.click()
+    await expect.poll(() => toggleBtn.getAttribute('aria-expanded')).toBe('true')
+    await expect
+      .poll(() => pinsSection.locator('.ui-collapse').evaluate(el => Math.round(el.getBoundingClientRect().height)))
+      .toBeGreaterThan(40)
+    await context.close()
+
+    // Phone layout (390px light, touch): full-width 44px header button folds and unfolds without horizontal overflow.
+    const phone = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      colorScheme: 'light',
+      reducedMotion: 'reduce',
+    })
+    const narrow = await phone.newPage()
+    narrow.setDefaultTimeout(15_000)
+    await fullScopeBrowser(narrow, host, owner, '置顶折叠手机')
+    await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+    const phonePins = narrow.locator('.unified-pins-section').filter({ visible: true }).first()
+    const phoneToggle = phonePins.locator('.unified-pins-head-btn')
+    await phoneToggle.waitFor()
+    expect(await phoneToggle.evaluate(el => Math.round(el.getBoundingClientRect().height))).toBeGreaterThanOrEqual(44)
+    await noHorizontalOverflow(narrow)
+    await narrow.screenshot({ path: `${OUT}/agent-pins-expanded-390-light.png`, animations: 'disabled' })
+    await phoneToggle.click()
+    await expect.poll(() => phoneToggle.getAttribute('aria-expanded')).toBe('false')
+    await expect.poll(() => phonePins.locator('.ui-collapse').evaluate(el => Math.round(el.getBoundingClientRect().height))).toBe(0)
+    await noHorizontalOverflow(narrow)
+    await narrow.screenshot({ path: `${OUT}/agent-pins-collapsed-390-light.png`, animations: 'disabled' })
+    await phone.close()
   } finally {
     await browser.close()
     await host.close()

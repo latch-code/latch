@@ -428,6 +428,12 @@ describe('listeners and request context', () => {
       protocol: 1,
       // The preview tabs of the desktop app may not reach it (apps/desktop/src/browser.cjs).
       modelGatewayPort: expect.any(Number),
+      runtime: {
+        platform: expect.stringMatching(/^(darwin|linux|other)$/u),
+        headless: false,
+        presenceBackend: expect.stringMatching(/^(macos-helper|cli|none)$/u),
+      },
+      terminals: 0,
     })
     for (const path of ['api/login', 'api/pair']) {
       const removed = await t.raw('loopback-tcp', path, { method: 'POST', body: { token: 'x' } })
@@ -574,6 +580,11 @@ describe('enrollment and credentials', () => {
       renewAfter: expect.any(String),
     })
     expect(snapshot.host).toEqual({
+      runtime: {
+        platform: expect.stringMatching(/^(darwin|linux|other)$/u),
+        headless: false,
+        presenceBackend: expect.stringMatching(/^(macos-helper|cli|none)$/u),
+      },
       native: {
         enabled: false,
         discoveryEpoch: expect.stringMatching(/^[a-f0-9]{64}$/u),

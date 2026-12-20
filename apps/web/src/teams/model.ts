@@ -35,10 +35,20 @@ export const teamsOf = (teams: readonly TeamSummary[] | undefined, sessionId: st
  * team still open. The Host checks again (`team-lead`, `team-open`).
  */
 export function canStartTeam(
-  summary: Pick<TaskSummary, 'id' | 'agent' | 'generalChat' | 'personal' | 'archived' | 'teamOf' | 'origin'>,
+  summary: Pick<TaskSummary, 'id' | 'agent' | 'generalChat' | 'personal' | 'archived' | 'teamOf' | 'reviewOf' | 'roomOf' | 'origin'>,
   teams: readonly TeamSummary[] | undefined,
 ): boolean {
-  if (summary.agent || summary.generalChat || summary.personal || summary.archived || summary.teamOf || summary.origin) return false
+  if (
+    summary.agent
+    || summary.generalChat
+    || summary.personal
+    || summary.archived
+    || summary.teamOf
+    || summary.reviewOf
+    || summary.roomOf
+    || summary.origin
+  )
+    return false
   return !(teams ?? []).some(team => team.leadSessionId === summary.id && teamOpen(team))
 }
 

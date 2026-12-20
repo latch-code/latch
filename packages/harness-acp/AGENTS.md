@@ -10,20 +10,21 @@ Node，依赖 `@latch-code/{protocol,sdk,core}`（core 限 `./node-kit`、`./fil
 - 账号目录供启动、登录、探测、模型、额度与历史共用，计入指纹。缺失或链接改向即拒，不回退。会话进程、存储、推送与系统消息署名随执行账号。Qwen ≥0.27.4 用作 HOME。
 - 登录 shell 只读点名变量。`loginPrograms` 启用登录与版本命令，状态输出留在 `read`。
 - 启动须匹配会话的 `launchHash`，覆盖命令、参数、环境定义、预设、profile 版本及项目配置、`inheritEnv` 名称和 `programEnv` 路径。
-- 只有 profile 声明 `folders` 的预设收到其他文件夹（Codex 经 ACP `additionalDirectories`，须 Agent 声明；Qwen Code 经 `--include-directories`），计入 `launchHash`，没有时指纹不变（`test/acp.test.ts`）。
+- 仅 profile 声明 `folders` 才传其他文件夹（Codex 经 ACP `additionalDirectories`，须 Agent 声明；Qwen Code 经 `--include-directories`），计入 `launchHash`，没有时指纹不变（`test/acp.test.ts`）。
 - 权限行为只写在 `src/profiles/`，改行为须提高 `launchHash` 中的 `version`。Agent 自行放宽权限即停该轮。
-- 取消等执行结算，`runId` 只取消本轮，恢复时显示本轮 ID。Codex 中断后仍核对命令。强停只清理父进程仍在时查明的后代，归属或结算不明即结果未知。子 Agent 请求不宽于会话模式，一轮后仍给人答，只单独停止宣告 `cancel` 的。MCP 审批只关联同轮唯一调用。
-- 探测只做 initialize（`loginStatus`、`programVersion` 另跑，`loginRequest` 不开会话），同一命令、环境与指纹，20 秒内结束并等进程停止；不发提示词，authMethods 不算未登录证据（`test/probe.test.ts`）。
+- 按 `runId` 取消并等结算，恢复显示本轮 ID。Codex 中断后仍核对命令。强停只清理父进程仍在时查明的后代，归属或结算不明即结果未知。子 Agent 不宽于会话模式，轮后仍给人答，只单独停止宣告 `cancel` 的。MCP 审批只关联同轮唯一调用。
+- 探测同命令、环境和指纹，仅 initialize，20 秒内结束并等停，不发提示词。authMethods 不判未登录。`loginStatus`、`programVersion` 另跑，`loginRequest` 不开会话。
 - 终端登录只跑会话的程序；登录推送只读 `kind`、`label`（`test/auth.test.ts`）。
-- 新持久字段可选并入 `src/store.ts`。技能和扩展路径不存不发。Team 核父轮、父关系。
+- 新字段可选并入 `src/store.ts`。技能与扩展路径不存不发。Team 核父轮与父关系。
 - 绑定只认本请求本会话最新有效命令报告，空表撤旧命令。
 - Codex 历史按时间归并去重后限量，逐条重放输入。
 - 上下文仅存白名单计数。
 - DSH 文字委托独占一轮进程，投递前核对模式、guard 版本与本次执行，先审计再投递。
-- 首轮材料、MCP 与查项目算外部来源。
+- 首轮材料、MCP 与查项目算外部来源。首条引用先绑授权，发前核工具租约。
 - 审批 `since` 沿用 RunClock 等待起点（`test/acp.test.ts`）。
 - 不支持的请求共用事件时间，不早于已知输出（HARNESSES）。
-- 测试只用假 Agent、回放与假 SDK，不提示真实 Agent。
+- 只测假 Agent、回放与假 SDK。清单防回滚。
+- 活跃轮与子 Agent 等待不限时。默认进程池只管预热和空闲回收。
 - Cursor SDK 只用运行器环境的密钥登录（`test/cursor-sdk.test.ts`）。
 - 追加撤回未确认不重发。按输出顺序判断追加未读。附件按协商发内容或路径；追加附件须有 `_meta.steering.attachments` 或 `promptSteer`。Agent 图片存 Host 私有目录，只传引用，字节不进消息、快照或 stderr。
 - 文件产物只是运行期间的观察（[文档](../../docs/ARCHITECTURE.md#改动与文件编辑)）。

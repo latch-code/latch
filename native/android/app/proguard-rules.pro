@@ -1,0 +1,2 @@
+-keep class codes.latch.** { *; }
+-dontwarn org.bouncycastle.**

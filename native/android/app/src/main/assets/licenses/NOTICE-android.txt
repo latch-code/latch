@@ -1,0 +1,12 @@
+Android Open-Source Libraries (Latch Android)
+
+Latch Android is written in Kotlin with Jetpack Compose and bundles the following open-source libraries:
+
+- Kotlin Standard Library, kotlinx.coroutines, kotlinx.serialization (JetBrains s.r.o.) — Apache License 2.0
+- AndroidX Core, Activity, Lifecycle, Window, Biometric, CameraX, and Jetpack Compose Material 3 (The Android Open Source Project) — Apache License 2.0
+- OkHttp 4.12.0 (Square, Inc.) — Apache License 2.0
+- Brotli Java Decoder org.brotli:dec 0.1.2 (Google LLC) — MIT License
+- ZXing Core 3.5.3 (ZXing Authors) — Apache License 2.0
+- Bouncy Castle Provider bcprov-jdk18on 1.80 (Legion of the Bouncy Castle Inc.) — MIT License
+
+The full Apache License 2.0 text is bundled in LICENSE-Apache-2.0.txt alongside this file.

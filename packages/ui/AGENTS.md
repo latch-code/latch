@@ -13,7 +13,7 @@
 - `src/plugins.ts` 定义 `PluginPanelProps`，共享 React 与控件；`StatusPill` 是插件 API，不改名。
 - 原语类名以 `ui-` 开头，变体和尺寸用 `data-*`，状态用 ARIA。禁用用 `aria-disabled`，可聚焦、拦点击。单选组只留一个 Tab 停靠点。弹层置顶，对话框管理并归还焦点，跨断点保留正文与底栏。
 - 浮层只用本包，定位经 `pinLayer`，宽收 `LayerSize`（DESIGN「浮层」）。`Modal` 自身关闭不回调，浏览器关闭回调一次，内层不传外层；卸载用静态副本退场，安全界面与含密码框、iframe 的不留副本；`secure` 的 `Drawer` 不播动效。
-- 原语只呈现真实能力；短模型目录可收紧，单一档位随模型显示。
+- 原语只呈现真实能力。短模型目录可收紧，单档随模型显示。Suggest 分类在列表外。
 - 图标：常用的在 `src/glyphs/`，线宽 `ICON_STROKE`，选中项 `solid`（`test/icon.test.tsx`）。
 - 状态（`src/status.tsx`）：状态是状态词加至多一个 12px 图形，只有运行中的转圈会动；变化只为 `LiveChanges` 纪元不变时看见的变化交叉淡化；循环在视野外暂停，减少动效时停在静帧（`test/status.test.tsx`）。
 - 动效（`src/motion.tsx`）：时长 `--m-*` 与曲线 `--e-*`，离开用 70%，`MOTION`、`EASING` 与令牌一致；高度只经网格行展开，其余只动不透明度与位移；收起用 `hidden="until-found"`；减少动效仅淡入淡出，最多 120ms（`test/motion.test.tsx`）。
@@ -22,6 +22,6 @@
 - 圆角只取台阶或种类圆角（`--*-radius`），不用 `corner-shape`（`apps/web/test/styles.test.ts`）。
 - 键位（`Kbd`、按钮的 `keys`）是一段淡色字「⌘N」，不画框。
 
-`test/` 在真实浏览器中跑（见 [docs/TESTING.md](../../docs/TESTING.md)「组件测试」）；`test/gallery/` 是只供测试的原语总览页。新增或改动原语时在 gallery 补上每种状态，并补聚焦的浏览器用例。
+`test/` 在真实浏览器中跑（见 [docs/TESTING.md](../../docs/TESTING.md)「组件测试」）；`test/gallery/` 仅供测试。新增或改动原语时在 gallery 补上每种状态，并补聚焦的浏览器用例。
 
 改动后按 `pnpm check -- --plan` 跑（本包单测为 `pnpm test --project '@latch-code/ui*'`），看 `e2e/visual.e2e.ts` 截图（含 `ui-gallery`）。

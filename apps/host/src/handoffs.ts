@@ -31,9 +31,9 @@ import { ProtectedPaths, realRoots, resolveRecorded, type FileRoot } from './fil
 import { isInsidePath } from './paths.ts'
 import { MESSAGE_LIMIT } from './git-delivery.ts'
 import { BODY_LIMIT, validTitle } from './git-pr.ts'
+import { RUN_ID } from './session-meta.ts'
 import type { DeviceCaller } from './routes/registry.ts'
 
-export const MAX_HANDOFFS = 256
 /** A new target's title, cut from the requirements or the first material: at most this many code points. */
 export const HANDOFF_TITLE_CHARS = 60
 /** Settled handoffs are pruned, oldest first, once the file passes this; the journal itself stops at 32 MB. */
@@ -181,6 +181,16 @@ const returnSchema = z.strictObject({
 })
 const withdrawSchema = z.strictObject({ requestId: rid })
 
+// Resolved only by the Host. Public handoff requests cannot supply arbitrary Harness options.
+const executionSchema = z.strictObject({
+  config: z
+    .array(z.strictObject({ configId: z.string().min(1).max(128), value: z.string().max(1024) }))
+    .max(16)
+    .optional(),
+  ownModel: z.literal(true).optional(),
+  edits: z.literal(true).optional(),
+})
+type DispatchExecution = z.infer<typeof executionSchema>
 const record = z.strictObject({
   id: handoffId,
   requestId: rid,
@@ -225,6 +235,8 @@ const record = z.strictObject({
       deviceId: z.string().min(1).max(256),
       /** Built and returned by the Host when the target settled, not by a person. */
       byHost: z.literal(true).optional(),
+      runId: z.string().regex(RUN_ID).optional(),
+      outcome: z.enum(['completed', 'failed', 'cancelled', 'interrupted', 'unknown']).optional(),
     })
     .optional(),
   /**
@@ -232,6 +244,9 @@ const record = z.strictObject({
    * returns the result itself when the target settles, and hands it to this Agent's chat (`sourceSessionId`).
    */
   agentId: z.string().min(1).max(128).optional(),
+  batchId: z.string().uuid().optional(),
+  /** With `agentId` only: the dispatch started under the Agent's saved level, with no review card. */
+  unasked: z.literal(true).optional(),
   /** `turn`: the request ID of the person's turn that claimed it while `carry` (`CarryStep`). */
   delivery: z.strictObject({ state: deliveryState, at, reason: deliveryReason.optional(), turn: rid.optional() }).optional(),
   /**
@@ -259,6 +274,7 @@ const record = z.strictObject({
        * carries no simulator-input grant.
        */
       withoutDeviceGrant: z.literal(true).optional(),
+      execution: executionSchema.optional(),
     })
     .optional(),
   createdAt: at,
@@ -267,7 +283,7 @@ const record = z.strictObject({
 const stateSchema = z
   .strictObject({
     version: z.literal(1),
-    handoffs: z.array(record).max(MAX_HANDOFFS),
+    handoffs: z.array(record),
     /** By the hash of device and request ID: the hash of what was asked, and the handoff it made or changed. */
     receipts: z.record(hash, z.strictObject({ hash, id: handoffId })),
     /** Hashes of start request IDs given up on: a session carrying one is never bound to anything. */
@@ -295,9 +311,10 @@ function agentDeliveryOf(delivery: { state: HandoffDeliveryState; at: string; re
   }
 }
 /** How the target's run ended, as the Host's return records it. */
-export type HostReturnOutcome = 'completed' | 'failed' | 'cancelled' | 'interrupted'
+export type HostReturnOutcome = 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'unknown'
 /** One returned result on its way to the Agent that dispatched it. */
 export interface HandoffDelivery {
+  batchId?: string
   id: string
   agentId: string
   /** The device whose turn dispatched it: the one an unattended turn runs as, as a schedule runs as its owner. */
@@ -328,6 +345,13 @@ function mergedNews(older: PrNews, newer: PrNews): PrNews {
     checks: [...new Set([...older.checks, ...newer.checks])].slice(0, 15),
     bodies: [...older.bodies, ...newer.bodies].slice(-8),
   }
+}
+function isAgentDispatch(item: HandoffRecord): boolean {
+  return item.agentId !== undefined && !item.contentRemoved && (item.status === 'started' || item.status === 'returned')
+}
+/** How it started says something of the source's Agent, so only a reader of the source is told. */
+function startedUnasked(item: Pick<HandoffRecord, 'agentId' | 'unasked' | 'contentRemoved'>): boolean {
+  return item.unasked === true && item.agentId !== undefined && !item.contentRemoved
 }
 /** An Agent handoff that expects a result: the Host returns it itself. */
 function returnsItself(item: Pick<HandoffRecord, 'agentId' | 'returnScope'>): boolean {
@@ -532,6 +556,7 @@ export interface HandoffOptions {
       privateFrom?: string
       title?: string
       withoutDeviceGrant?: true
+      execution?: DispatchExecution
     },
     res: ServerResponse | undefined,
   ): Promise<{ sessionId: string }>
@@ -606,7 +631,9 @@ export class Handoffs {
         ...(item.targetSessionId ? { targetSessionId: item.targetSessionId } : {}),
         status: item.status,
         returnScope: item.returnScope,
+        ...(isAgentDispatch(item) && visible.has(item.sourceSessionId) ? { agentDispatched: true as const } : {}),
         ...(returnsItself(item) ? { autoReturn: true as const } : {}),
+        ...(startedUnasked(item) && visible.has(item.sourceSessionId) ? { unasked: true as const } : {}),
         ...(item.deliveryDraft
         && !item.contentRemoved
         && (item.status === 'started' || item.status === 'returned')
@@ -620,12 +647,18 @@ export class Handoffs {
   }
 
   /** Handoffs with this session as source or target, as this caller may read them. */
-  async list(caller: DeviceCaller, session: string): Promise<Handoff[]> {
+  async list(caller: DeviceCaller, session: string, requests?: ReadonlySet<string>): Promise<Handoff[]> {
     sessionId.parse(session)
     await this.options.readSession(caller, session)
     await this.journal.recover()
     await this.sweepDeletions()
-    const matching = () => this.journal.read().handoffs.filter(item => item.sourceSessionId === session || item.targetSessionId === session)
+    const matching = () =>
+      this.journal.read(state =>
+        state.handoffs.filter(
+          item => (item.sourceSessionId === session || item.targetSessionId === session) && (!requests || requests.has(item.requestId)),
+        ),
+      )
+    if (requests && !matching().length) return []
     for (const item of matching()) if (this.unresolved(item)) await this.lookup(item.id)
     const live = await this.live()
     this.options.recheck(caller, 'view')
@@ -656,13 +689,26 @@ export class Handoffs {
     caller: DeviceCaller,
     body: unknown,
     res?: ServerResponse,
-    options?: { withoutDeviceGrant?: boolean; agentId?: string },
+    options?: {
+      withoutDeviceGrant?: boolean
+      agentId?: string
+      batchId?: string
+      /** The Agent's dispatch started with no review card. Kept only with `agentId`. */
+      unasked?: boolean
+      execution?: DispatchExecution
+      authorize?: () => void
+    },
   ): Promise<{ value: Handoff; created: boolean }> {
     const input = createSchema.parse(body)
-    const authorize = () => this.options.recheck(caller, 'run')
+    const execution = options?.execution && executionSchema.parse(options.execution)
+    const unasked = options?.unasked === true && !!options.agentId
+    const authorize = () => {
+      this.options.recheck(caller, 'run')
+      options?.authorize?.()
+    }
     const deviceId = caller.device.id,
       receiptKey = digest(['handoff', deviceId, input.requestId]),
-      payload = digest(['create', input])
+      payload = digest(execution ? ['create', input, execution] : ['create', input])
     await this.journal.recover()
     await this.sweepDeletions()
     const prior = this.journal.read().receipts[receiptKey]
@@ -714,9 +760,7 @@ export class Handoffs {
           if (again.hash !== payload) throw conflict()
           return { value: again.id, changed: false }
         }
-        this.prune(draft, true)
-        if (draft.handoffs.length >= MAX_HANDOFFS)
-          throw new AppError(409, 'handoff-limit', `最多保留 ${MAX_HANDOFFS} 条交接，请先关闭进行中的交接。`)
+        this.prune(draft)
         await this.options.audit.append({
           action: 'handoff.created',
           actor: this.options.actor(caller),
@@ -731,6 +775,7 @@ export class Handoffs {
             decisions: input.decisions.length,
             returnScope: input.returnScope,
             promptHash: sha256Hex(prompt),
+            ...(unasked ? { unasked: true as const } : {}),
           },
         })
         draft.handoffs.push({
@@ -755,9 +800,12 @@ export class Handoffs {
           decisions: input.decisions,
           returnScope: input.returnScope,
           ...(options?.agentId ? { agentId: options.agentId } : {}),
+          ...(options?.batchId && options.agentId ? { batchId: options.batchId } : {}),
+          ...(unasked ? { unasked: true as const } : {}),
           locale: language,
           status: 'starting',
           pending: {
+            ...(execution ? { execution } : {}),
             prompt,
             fileRefs,
             ...(options?.withoutDeviceGrant || composed.some(item => item.kind === 'message' && item.role === 'user')
@@ -829,7 +877,7 @@ export class Handoffs {
         }
         const item = this.find(draft, id)
         if (item.status !== 'started' || item.contentRemoved) throw stateError(item)
-        this.prune(draft, false, id)
+        this.prune(draft, id)
         await this.options.audit.append({
           action: 'handoff.returned',
           actor: this.options.actor(caller),
@@ -897,7 +945,7 @@ export class Handoffs {
         if (item.status === 'withdrawn' || item.status === 'closed') return { value: true, changed: false }
         // Inside the write, so a retry whose start began after any earlier look cannot slip past it.
         if (this.starting.has(id)) throw stateError({ status: 'starting' })
-        this.prune(draft, false, id)
+        this.prune(draft, id)
         const from = item.status
         if (from !== 'start-failed' && from !== 'start-unknown' && from !== 'starting' && from !== 'started') throw stateError(item)
         try {
@@ -935,18 +983,13 @@ export class Handoffs {
     if (this.journal.hasPending()) return false
     return this.journal
       .read()
-      .handoffs.some(
-        item =>
-          item.agentId === agentId
-          && item.targetSessionId === targetSessionId
-          && !item.contentRemoved
-          && (item.status === 'started' || item.status === 'returned'),
-      )
+      .handoffs.some(item => item.agentId === agentId && item.targetSessionId === targetSessionId && isAgentDispatch(item))
   }
 
   /** Agent handoffs whose target started and has no result yet: the Host returns each once its target settles. */
   awaitingReturn(): Array<{
     id: string
+    batchId?: string
     requestId: string
     startRequestId: string
     targetSessionId: string
@@ -964,6 +1007,7 @@ export class Handoffs {
                 id: item.id,
                 requestId: item.requestId,
                 startRequestId: item.startRequestId,
+                ...(item.batchId ? { batchId: item.batchId } : {}),
                 targetSessionId: item.targetSessionId,
                 returnScope: item.returnScope,
                 locale: item.locale,
@@ -980,7 +1024,7 @@ export class Handoffs {
    */
   async returnByHost(
     id: string,
-    input: { summary: string; evidence: Array<z.infer<typeof evidenceItem>>; outcome: HostReturnOutcome },
+    input: { summary: string; evidence: Array<z.infer<typeof evidenceItem>>; outcome: HostReturnOutcome; runId?: string },
   ): Promise<boolean> {
     handoffId.parse(id)
     const summaryText = summary.parse(input.summary)
@@ -994,7 +1038,7 @@ export class Handoffs {
       if (!returnsItself(item) || item.status !== 'started' || item.result || item.contentRemoved || !item.targetSessionId)
         return { value: false, changed: false }
       const evidence = item.returnScope === 'summary' ? [] : input.evidence.slice(0, HANDOFF_LIMITS.evidence)
-      this.prune(draft, false, id)
+      this.prune(draft, id)
       await this.options.audit.append({
         action: 'handoff.returned',
         actor: { listener: 'host' },
@@ -1010,7 +1054,16 @@ export class Handoffs {
         },
       })
       const stamp = this.stamp()
-      item.result = { summary: summaryText, evidence, at: stamp, requestId: hostRequestId(id), deviceId: 'host', byHost: true }
+      item.result = {
+        summary: summaryText,
+        evidence,
+        at: stamp,
+        requestId: hostRequestId(id),
+        deviceId: 'host',
+        byHost: true,
+        outcome: input.outcome,
+        ...(input.runId && item.batchId && RUN_ID.test(input.runId) ? { runId: input.runId } : {}),
+      }
       item.status = 'returned'
       item.delivery = { state: 'pending', at: stamp }
       item.targetPrivate ||= targetPrivate
@@ -1023,6 +1076,39 @@ export class Handoffs {
   }
 
   /** Returned results on their way to the Agent that dispatched them, oldest first. */
+  batchWaiting(batchId: string): boolean {
+    return this.journal.read(state =>
+      state.handoffs.some(
+        item =>
+          item.batchId === batchId
+          && !item.contentRemoved
+          && returnsItself(item)
+          && (item.status === 'starting' || item.status === 'started' || item.status === 'start-unknown'),
+      ),
+    )
+  }
+
+  batchInfo(owner: string, session: string, requests: ReadonlySet<string>) {
+    return this.journal.read(state =>
+      state.handoffs
+        .filter(
+          item =>
+            item.agentId === owner
+            && item.sourceSessionId === session
+            && item.target.kind === 'new-session'
+            && !item.contentRemoved
+            && requests.has(item.requestId),
+        )
+        .map(item => ({
+          id: item.id,
+          startRequestId: item.startRequestId,
+          outcome: item.result?.outcome,
+          runId: item.result?.runId,
+          delivery: item.delivery?.state,
+        })),
+    )
+  }
+
   deliveries(): HandoffDelivery[] {
     if (this.journal.hasPending()) return []
     return this.journal
@@ -1032,6 +1118,7 @@ export class Handoffs {
       .map(item => ({
         id: item.id,
         agentId: item.agentId!,
+        ...(item.batchId ? { batchId: item.batchId } : {}),
         deviceId: item.deviceId,
         sourceSessionId: item.sourceSessionId,
         ...(item.targetSessionId ? { targetSessionId: item.targetSessionId } : {}),
@@ -1053,17 +1140,36 @@ export class Handoffs {
     from: readonly HandoffDeliveryState[],
     to: HandoffDeliveryState,
     reason?: HandoffDeliveryReason,
+    groupIds: readonly string[] = [id],
   ): Promise<boolean> {
     handoffId.parse(id)
     await this.journal.recover()
     let source: string | undefined
-    const moved = await this.journal.change(`delivery:${id}`, digest(['delivery', id, from, to, reason ?? null]), draft => {
+    const moved = await this.journal.change(`delivery:${id}`, digest(['delivery', id, from, to, reason ?? null, groupIds]), draft => {
       const item = draft.handoffs.find(entry => entry.id === id)
-      if (!item?.delivery || !from.includes(item.delivery.state) || item.contentRemoved) return { value: false, changed: false }
+      const ids = new Set(groupIds)
+      const members = draft.handoffs.filter(entry => ids.has(entry.id))
+      if (
+        !item?.delivery
+        || !ids.has(id)
+        || members.length !== ids.size
+        || members.some(
+          entry =>
+            !entry.delivery
+            || !from.includes(entry.delivery.state)
+            || entry.contentRemoved
+            || entry.sourceSessionId !== item.sourceSessionId
+            || entry.deviceId !== item.deviceId
+            || entry.agentId !== item.agentId
+            || (entry !== item && (!item.batchId || entry.batchId !== item.batchId)),
+        )
+      )
+        return { value: false, changed: false }
       const stamp = this.stamp()
       // Only what the snapshot shows tells clients to read again: `pending` and `sending` both read as waiting.
       if (agentDeliveryOf(item.delivery).state !== agentDeliveryOf({ state: to, at: stamp }).state) source = item.sourceSessionId
-      item.delivery = { state: to, at: stamp, ...(reason && (to === 'carry' || to === 'dropped') ? { reason } : {}) }
+      for (const member of members)
+        member.delivery = { state: to, at: stamp, ...(reason && (to === 'carry' || to === 'dropped') ? { reason } : {}) }
       if (to === 'sent') {
         const since = Date.parse(stamp) - SENT_WINDOW_MS
         draft.sent = [...draft.sent.filter(entry => Date.parse(entry.at) > since), { sessionId: item.sourceSessionId, at: stamp }].slice(
@@ -1105,15 +1211,7 @@ export class Handoffs {
    */
   agentTarget(session: string): { id: string; agentId: string } | undefined {
     if (this.journal.hasPending()) return undefined
-    const item = this.journal
-      .read()
-      .handoffs.findLast(
-        entry =>
-          entry.targetSessionId === session
-          && entry.agentId !== undefined
-          && !entry.contentRemoved
-          && (entry.status === 'started' || entry.status === 'returned'),
-      )
+    const item = this.journal.read().handoffs.findLast(entry => entry.targetSessionId === session && isAgentDispatch(entry))
     return item && { id: item.id, agentId: item.agentId! }
   }
 
@@ -1146,13 +1244,7 @@ export class Handoffs {
       `delivery-draft:${input.session}:${draft.hash}`,
       digest(['delivery-draft', input.session, input.agentId, draft.hash, at]),
       async state => {
-        const item = state.handoffs.findLast(
-          entry =>
-            entry.targetSessionId === input.session
-            && entry.agentId !== undefined
-            && !entry.contentRemoved
-            && (entry.status === 'started' || entry.status === 'returned'),
-        )
+        const item = state.handoffs.findLast(entry => entry.targetSessionId === input.session && isAgentDispatch(entry))
         if (!item || item.agentId !== input.agentId || !item.targetSessionId) throw input.refused()
         await input.audit({ id: item.id, sourceSessionId: item.sourceSessionId, targetSessionId: item.targetSessionId })
         item.deliveryDraft = draft
@@ -1312,7 +1404,7 @@ export class Handoffs {
           item.updatedAt = this.stamp()
           changed = true
         }
-        if (changed) this.prune(draft, false)
+        if (changed) this.prune(draft)
         return { value: changed, changed }
       })
       .then(changed => {
@@ -1450,6 +1542,7 @@ export class Handoffs {
             prompt,
             fileRefs,
             target: item.target,
+            ...(item.pending.execution ? { execution: item.pending.execution } : {}),
             ...(privateFrom ? { privateFrom } : {}),
             ...(title ? { title } : {}),
             ...(withoutDeviceGrant ? { withoutDeviceGrant } : {}),
@@ -1524,7 +1617,7 @@ export class Handoffs {
         if (item.status !== 'starting' && item.status !== 'start-unknown') return { value: undefined, changed: false }
         if (outcome.targetSessionId && draft.voidStarts.includes(sha256Hex(item.startRequestId)))
           return { value: undefined, changed: false }
-        this.prune(draft, false, id)
+        this.prune(draft, id)
         item.status = outcome.status
         if (outcome.targetSessionId) item.targetSessionId = outcome.targetSessionId
         item.targetPrivate ||= targetPrivate
@@ -1584,6 +1677,7 @@ export class Handoffs {
         : {}),
       returnScope: item.returnScope,
       ...(returnsItself(item) ? { autoReturn: true as const } : {}),
+      ...(source && startedUnasked(item) ? { unasked: true as const } : {}),
       locale: item.locale,
       status: item.status,
       ...(item.contentRemoved ? { contentRemoved: true as const } : {}),
@@ -1615,20 +1709,18 @@ export class Handoffs {
   }
 
   /**
-   * Room by count and by size, at every write that settles a handoff as well as at a new one: the oldest settled
+   * Room by size, at every write that settles a handoff as well as at a new one: the oldest settled
    * handoffs go first, with their receipts. `keep`: the handoff this write is about, which stays whatever it becomes.
    */
-  private prune(draft: State, room: boolean, keep?: string): void {
-    // A new handoff needs room for itself; a settling write only keeps the size budget and the count within the limit.
-    const limit = room ? MAX_HANDOFFS : MAX_HANDOFFS + 1
+  private prune(draft: State, keep?: string): void {
     // Measured once; each record removed takes about its own size with it.
     let size = Buffer.byteLength(JSON.stringify(draft))
-    while (draft.handoffs.length >= limit || size > PRUNE_BYTES) {
+    while (size > PRUNE_BYTES) {
       const oldest = draft.handoffs.findIndex(item => item.id !== keep && finished(item))
       if (oldest < 0) return
       const [gone] = draft.handoffs.splice(oldest, 1)
       size -= Buffer.byteLength(JSON.stringify(gone))
-      for (const [key, receipt] of Object.entries(draft.receipts)) if (receipt.id === gone!.id) delete draft.receipts[key]
+      // Keep the request receipt until its own retirement, so a retry cannot start the work again.
     }
   }
 

@@ -1,4 +1,8 @@
 import { createContext, Fragment, useContext, type ReactNode } from 'react'
+import { Text } from '@codemirror/state'
+import { DispatchDraftCard } from '../composer/DispatchDraftCard.tsx'
+import { mayHaveDispatch, type DispatchBlock } from '../composer/dispatchDraft.ts'
+import { readReferenceExcerpts } from '../composer/referenceExcerpts.ts'
 import { isFileMention, type FileMention } from '@latch-code/protocol'
 import { Icon, TerminalGlyph } from '@latch-code/ui'
 import { terminalExcerpts, type TerminalExcerpt } from '../composer/terminalExcerpt.ts'
@@ -49,11 +53,14 @@ function TerminalExcerptView({ excerpt }: { excerpt: TerminalExcerpt }) {
 
 /** Terminal output is literal, even when the shell prints something that looks like an actionable reference. */
 export function UserText({ text, refs }: { text: string; refs?: readonly FileMention[] }) {
-  const excerpts = terminalExcerpts(text)
+  const dispatches = mayHaveDispatch(text) ? readReferenceExcerpts(Text.of(text.split('\n'))).dispatches : []
+  const terminal = terminalExcerpts(text)
+  const excerpts = dispatches.length ? [...terminal, ...dispatches].sort((a, b) => a.from - b.from) : terminal
   if (!excerpts.length) return <TextWithQuotes text={text} refs={refs} />
-  const parts: Array<string | TerminalExcerpt> = []
+  const parts: Array<string | TerminalExcerpt | DispatchBlock> = []
   let cursor = 0
   for (const excerpt of excerpts) {
+    if (excerpt.from < cursor) continue
     if (cursor < excerpt.from) parts.push(text.slice(cursor, excerpt.from))
     parts.push(excerpt)
     cursor = excerpt.to
@@ -64,7 +71,8 @@ export function UserText({ text, refs }: { text: string; refs?: readonly FileMen
   return (
     <>
       {parts.map((part, index) => {
-        if (typeof part !== 'string') return <TerminalExcerptView key={index} excerpt={part} />
+        if (typeof part !== 'string')
+          return 'draft' in part ? <DispatchDraftCard key={index} draft={part.draft} /> : <TerminalExcerptView key={index} excerpt={part} />
         // The block already provides the line break at each of its edges.
         const before = index > 0 ? part.replace(/^\n/u, '') : part
         const words = index < parts.length - 1 ? before.replace(/\n$/u, '') : before

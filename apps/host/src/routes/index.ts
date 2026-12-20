@@ -1,4 +1,5 @@
 import { createAgentLoginRoutes, type AgentLoginDeps, type AgentLoginRoutes } from './agent-login.ts'
+import { createAgentRoomRoutes, type AgentRoomRouteDeps, type AgentRoomRoutes } from './agent-rooms.ts'
 import { createAgentUpdateRoutes, type AgentUpdateDeps } from './agent-update.ts'
 import { createAgentRoutes, type AgentRouteDeps } from './agents.ts'
 import { createAppRoutes, type AppPluginDeps, type AppRouteDeps, type AppRoutes } from './apps.ts'
@@ -6,6 +7,7 @@ import { createAutomationRoutes, type AutomationRouteDeps } from './automations.
 import { createBranchRoutes, type BranchRouteDeps } from './branches.ts'
 import { createBrowserRoutes, type BrowserRouteDeps } from './browser.ts'
 import { createChangeRoutes, type ChangeRoutes } from './changes.ts'
+import { createCliAdminRoutes, type CliAdminRouteDeps } from './cli-admin.ts'
 import { createCustomizationRoutes, type CustomizationRouteDeps, type CustomizationRoutes } from './customization.ts'
 import { createDataRoutes, type DataRouteDeps } from './data.ts'
 import { createDeviceRoutes, type DeviceRouteDeps } from './devices.ts'
@@ -18,6 +20,7 @@ import { createPluginServiceRoutes, type PluginServiceRouteDeps } from './plugin
 import { createPluginSettingsRoutes, type PluginSettingsRouteDeps } from './plugin-settings.ts'
 import { RouteRegistry, type RouteContext, type SerialDomain } from './registry.ts'
 import { createReviewNoteRoutes, type ReviewNoteRouteDeps } from './review-notes.ts'
+import { createSessionReviewRoutes, type SessionReviewRouteDeps } from './session-reviews.ts'
 import { createShortcutRoutes, type ShortcutRouteDeps } from './shortcuts.ts'
 import { createSimulatorRoutes } from './simulators.ts'
 import type { Simulators } from '../simulators.ts'
@@ -28,7 +31,7 @@ import { createWorkThreadRoutes, type WorkThreadRouteDeps, type WorkThreadRoutes
 import { createWorkProposalRoutes, type WorkProposalRouteDeps, type WorkProposalRoutes } from './work-proposals.ts'
 import { createTeamPresetRoutes, type TeamPresetRouteDeps } from './team-presets.ts'
 import { createTeamRoutes, type TeamRouteDeps, type TeamRoutes } from './teams.ts'
-import { createTerminalRoutes, type TerminalRoutes, type TerminalWorkspaceOperation } from './terminal.ts'
+import { createTerminalRoutes, type TerminalRoutes, type TerminalSessionResume, type TerminalWorkspaceOperation } from './terminal.ts'
 import type { TerminalService } from '../terminal/service.ts'
 
 export interface RouteDeps {
@@ -36,7 +39,9 @@ export interface RouteDeps {
   devices: Omit<DeviceRouteDeps, 'deviceView'>
   terminals: TerminalService
   terminalWorkspaceOperation: TerminalWorkspaceOperation
+  terminalResume?: TerminalSessionResume
   agents: AgentRouteDeps
+  agentRooms: AgentRoomRouteDeps
   agentLogin: AgentLoginDeps
   agentUpdate: Pick<AgentUpdateDeps, 'updateCommand'>
   automations: AutomationRouteDeps
@@ -48,6 +53,7 @@ export interface RouteDeps {
   teamPresets: TeamPresetRouteDeps
   history: HistoryRouteDeps
   reviewNotes: ReviewNoteRouteDeps
+  sessionReviews: SessionReviewRouteDeps
   git?: GitRouteOptions
   branches: BranchRouteDeps
   apps: AppRouteDeps
@@ -64,6 +70,7 @@ export interface RouteDeps {
   data: DataRouteDeps
   pluginSettings: PluginSettingsRouteDeps
   pluginServices: PluginServiceRouteDeps
+  cliAdmin: CliAdminRouteDeps
   /** What a page reads of its own plugin besides its options and services: status, the Harness from its offer, a login. */
   pluginPages: Pick<AppPluginDeps, 'status' | 'offerAgent' | 'serviceLogin'>
 }
@@ -79,6 +86,7 @@ export function createRoutes(
   native: NativeRoutes
   terminal: TerminalRoutes
   agentLogin: AgentLoginRoutes
+  agentRooms: AgentRoomRoutes
   apps: AppRoutes
   changes: ChangeRoutes
   customization: CustomizationRoutes
@@ -91,9 +99,10 @@ export function createRoutes(
     ...context,
     serial: (caller, scope, operation) => context.serialIn(domain, caller, scope, operation),
   })
-  const native = createNativeRoutes(context, deps.native)
-  const terminal = createTerminalRoutes(context, deps.terminals, deps.terminalWorkspaceOperation)
+  const native = createNativeRoutes(context, { ...deps.native, terminals: deps.terminals })
+  const terminal = createTerminalRoutes(context, deps.terminals, deps.terminalWorkspaceOperation, deps.terminalResume)
   const agentLogin = createAgentLoginRoutes(context, { ...deps.agentLogin, terminals: deps.terminals })
+  const agentRooms = createAgentRoomRoutes(context, deps.agentRooms)
   const agentUpdate = createAgentUpdateRoutes(context, {
     updateCommand: deps.agentUpdate.updateCommand,
     terminals: deps.terminals,
@@ -128,6 +137,7 @@ export function createRoutes(
     native,
     terminal,
     agentLogin,
+    agentRooms,
     apps,
     changes,
     customization,
@@ -152,6 +162,7 @@ export function createRoutes(
       }),
       changes,
       createReviewNoteRoutes(context, deps.reviewNotes),
+      createSessionReviewRoutes(context, deps.sessionReviews, changes),
       createGitRoutes(context, deps.git),
       createBranchRoutes(context, deps.branches),
       terminal,
@@ -159,6 +170,7 @@ export function createRoutes(
       simulators,
       createMcpRoutes(scoped('mcp'), deps.mcp),
       createAgentRoutes(context, deps.agents),
+      agentRooms,
       agentLogin,
       agentUpdate,
       createAutomationRoutes(context, deps.automations),
@@ -177,6 +189,7 @@ export function createRoutes(
       pluginSettings,
       pluginServices,
       apps,
+      createCliAdminRoutes(context, deps.cliAdmin),
     ]),
   }
 }

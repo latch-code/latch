@@ -3,6 +3,7 @@ import { parsePluginReplyFence, type AppSnapshot, type Message, type PluginReply
 import { Button, ChevronRightGlyph, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { decidedLine } from './conversationSource.ts'
 import { useTranscriptSourceReply } from './useAgentData.ts'
 
 const COPY = defineCopy(
@@ -209,6 +210,12 @@ export function FeishuConversationTurn({
   const deliveryState = <StatusWord tone={tone}>{COPY.status[status]}</StatusWord>
   const delivery = (
     <div className="source-chat-delivery" data-source-reply={row.id}>
+      {/* A question of this turn that was answered in the conversation itself: who chose, where and what. */}
+      {reply?.decided?.map(item => (
+        <span key={item.at} className="source-chat-decided">
+          <VisibleText text={decidedLine('lark', item)} />
+        </span>
+      ))}
       {!action ? (
         <Button size="xs" variant="ghost" title={COPY.details} aria-label={`${COPY.status[status]} · ${COPY.details}`} onClick={open}>
           {deliveryState}

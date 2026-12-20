@@ -6,6 +6,7 @@ import {
   buildNotificationCenter,
   emptyNotificationLedger,
   filterNotificationEntries,
+  isActionRequiredEntry,
   notificationDescription,
   remoteWorkItemOf,
 } from '../src/core/notificationCenter.ts'
@@ -587,5 +588,254 @@ describe('notification center model', () => {
     expect(afterRead.badgeCount).toBe(1)
     expect(afterRead.entries.map(e => e.eventId)).toEqual(['apr:ap-1', 'err:t-fail:r-fail'])
     expect(afterRead.entries[1]?.unread).toBe(false)
+  })
+
+  it('hides prior completions when a session resumes running, collapses multi-turn completions to one row, ignores unstarted adopted sessions, and retracts browser completion banners', async () => {
+    const summary = buildNotificationCenter(
+      {
+        tasks: [
+          makeTask({ id: 't-running', title: 'Latch Cross-Agent Review', status: 'running', updatedAt: '2026-12-01T12:10:00.000Z' }),
+          makeTask({
+            id: 't-multi',
+            title: 'Clicking Causes Page Jump',
+            status: 'idle',
+            runId: 'r3',
+            runOutcome: 'completed',
+            updatedAt: '2026-12-01T12:09:00.000Z',
+          }),
+          makeTask({
+            id: 't-lead',
+            title: 'Team Lead',
+            status: 'idle',
+            runId: 'r-lead-1',
+            runOutcome: 'completed',
+            updatedAt: '2026-12-01T12:08:00.000Z',
+          }),
+          makeTask({
+            id: 't-adopted',
+            title: 'Adopted external session',
+            status: 'idle',
+            runId: undefined,
+            runOutcome: undefined,
+            imported: { from: 'antigravity', mode: 'native' },
+            updatedAt: '2026-12-01T12:07:00.000Z',
+          }),
+        ],
+        approvals: [],
+        teams: [
+          {
+            id: 'tem_1',
+            leadSessionId: 't-lead',
+            state: 'running',
+            members: [],
+            createdAt: '2026-12-01T12:00:00.000Z',
+            updatedAt: '2026-12-01T12:08:00.000Z',
+          },
+        ],
+        notifications: {
+          sequence: 5,
+          activeIds: ['rdy:t-multi:r3'],
+          items: [
+            {
+              seq: 1,
+              eventId: 'rdy:t-running:r1',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-01T12:00:00.000Z',
+              active: false,
+              sessionId: 't-running',
+              sessionTitle: 'Latch Cross-Agent Review',
+            },
+            {
+              seq: 2,
+              eventId: 'err:t-multi:r1',
+              category: 'problem',
+              kind: 'failed',
+              at: '2026-12-01T12:01:00.000Z',
+              active: false,
+              sessionId: 't-multi',
+              sessionTitle: 'Clicking Causes Page Jump',
+            },
+            {
+              seq: 3,
+              eventId: 'rdy:t-multi:r2',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-01T12:05:00.000Z',
+              active: false,
+              sessionId: 't-multi',
+              sessionTitle: 'Clicking Causes Page Jump',
+            },
+            {
+              seq: 4,
+              eventId: 'rdy:t-multi:r3',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-01T12:09:00.000Z',
+              active: true,
+              sessionId: 't-multi',
+              sessionTitle: 'Clicking Causes Page Jump',
+            },
+            {
+              seq: 5,
+              eventId: 'rdy:t-lead:r-lead-1',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-01T12:08:00.000Z',
+              active: false,
+              sessionId: 't-lead',
+              sessionTitle: 'Team Lead',
+            },
+          ],
+        },
+      },
+      {
+        ledger: emptyNotificationLedger(),
+        isSessionUnread: () => true,
+      },
+    )
+
+    // Only t-multi's latest active settlement (`rdy:t-multi:r3`) appears!
+    expect(summary.entries.map(entry => entry.eventId)).toEqual(['rdy:t-multi:r3'])
+    expect(summary.readyUnreadCount).toBe(1)
+    expect(summary.problemCount).toBe(0)
+    expect(summary.badgeCount).toBe(1)
+
+    // Browser OS notifications retract open completion banners when the session starts running again.
+    const harness = createHarness('granted')
+    const controller = createBrowserNotifications('notif-gov-key', harness.env)
+    await controller.set({ completion: true, failure: true, approval: true, title: true, sound: true })
+    controller.observe(
+      {
+        tasks: [{ id: 't-multi', status: 'running' }],
+        notifications: { sequence: 3, activeIds: [], items: [] },
+      },
+      { appFocused: false, visibleSessionId: null },
+    )
+    controller.observe(
+      {
+        tasks: [{ id: 't-multi', status: 'idle' }],
+        notifications: {
+          sequence: 4,
+          activeIds: ['rdy:t-multi:r3'],
+          items: [
+            {
+              seq: 4,
+              eventId: 'rdy:t-multi:r3',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-01T12:09:00.000Z',
+              active: true,
+              sessionId: 't-multi',
+              sessionTitle: 'Clicking Causes Page Jump',
+            },
+          ],
+        },
+      },
+      { appFocused: false, visibleSessionId: null },
+    )
+    expect(harness.shown).toHaveLength(1)
+    expect(harness.shown[0]?.closed).toBe(false)
+
+    // Next turn begins -> browser completion notification closes immediately.
+    controller.observe(
+      {
+        tasks: [{ id: 't-multi', status: 'running' }],
+        notifications: {
+          sequence: 4,
+          activeIds: [],
+          items: [
+            {
+              seq: 4,
+              eventId: 'rdy:t-multi:r3',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-01T12:09:00.000Z',
+              active: false,
+              sessionId: 't-multi',
+              sessionTitle: 'Clicking Causes Page Jump',
+            },
+          ],
+        },
+      },
+      { appFocused: false, visibleSessionId: null },
+    )
+    expect(harness.shown[0]?.closed).toBe(true)
+  })
+
+  it('keeps active unknown-outcome action-required, honors Agent/schedule notification mutes during hydration, and skips personal/teamOf settled items', () => {
+    const agentMuted = 'agt_00000000-0000-4000-8000-000000000011'
+    const tasks: TaskSummary[] = [
+      makeTask({
+        id: 't-unk',
+        title: 'Unverified run',
+        status: 'interrupted',
+        runOutcome: 'interrupted',
+        runEnd: { reason: 'forced-stop', at: '2026-12-01T12:02:00.000Z', unknownResultCount: 2 },
+        board: { group: 'attention', reason: 'unknown', settle: 'r-unk' },
+        updatedAt: '2026-12-01T12:02:00.000Z',
+      }),
+      makeTask({
+        id: 't-muted-fail',
+        title: 'Muted failure',
+        status: 'failed',
+        runOutcome: 'failed',
+        agent: { customAgentId: agentMuted },
+        board: { group: 'attention', reason: 'failed', settle: 'r-mf' },
+        updatedAt: '2026-12-01T12:03:00.000Z',
+      }),
+      makeTask({
+        id: 't-quiet-cron',
+        title: 'Quiet schedule',
+        status: 'idle',
+        runId: 'r-cron',
+        runOutcome: 'completed',
+        automationId: 'auto-quiet',
+        updatedAt: '2026-12-01T12:04:00.000Z',
+      }),
+      makeTask({
+        id: 't-legacy',
+        title: 'Legacy personal',
+        status: 'failed',
+        runOutcome: 'failed',
+        personal: { assistantId: 'old' },
+        board: { group: 'attention', reason: 'failed', settle: 'r-leg' },
+        updatedAt: '2026-12-01T12:05:00.000Z',
+      }),
+      makeTask({
+        id: 't-team-q',
+        title: 'Team member question',
+        status: 'running',
+        pendingQuestions: 1,
+        teamOf: { teamId: 'tem_1', leadSessionId: 'lead-1' },
+        updatedAt: '2026-12-01T12:06:00.000Z',
+      }),
+    ]
+    const summary = buildNotificationCenter(
+      {
+        tasks,
+        approvals: [],
+        catalog: { workspaces: [], harnesses: [] } as never,
+        customAgents: [{ id: agentMuted, name: 'Quiet Agent', notifications: { completed: false, failed: false, waiting: true } }] as never,
+        automations: [{ id: 'auto-quiet', name: 'Silent Cron', notify: false }] as never,
+        notifications: { sequence: 0, activeIds: [], items: [] },
+      },
+      {
+        ledger: {
+          readIds: ['unk:t-unk:r-unk'],
+          dismissedIds: ['unk:t-unk:r-unk'],
+        },
+        isSessionUnread: () => true,
+      },
+    )
+    // Active unknown-outcome cannot be hidden or cleared by read/dismiss; muted fail, silent cron, and legacy personal stay out;
+    // live team-member questions still surface.
+    expect(summary.entries.map(e => e.eventId)).toEqual(['qst:live:t-team-q', 'unk:t-unk:r-unk'])
+    expect(summary.entries.every(e => isActionRequiredEntry(e))).toBe(true)
+    expect(summary.decisionCount).toBe(1)
+    expect(summary.problemCount).toBe(1)
+    expect(summary.readyUnreadCount).toBe(0)
+    expect(summary.badgeCount).toBe(2)
+    expect(summary.unreadCount).toBe(0)
   })
 })

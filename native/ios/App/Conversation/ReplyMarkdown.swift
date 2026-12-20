@@ -3,15 +3,27 @@ import SwiftUI
 
 /** Session/window-scoped memo of resolved code-path links so repeated replies never re-POST identical paths. */
 @MainActor enum ReplyFileCache {
-    private static var scopeKey: String?
-    private static var results: [Data: Bool] = [:]
+    private static let maxScopes = 8
+    private static var entries: [String: [Data: Bool]] = [:]
+    private static var order: [String] = []
 
-    static func clear() { scopeKey = nil; results.removeAll() }
+    static func clear() {
+        entries.removeAll()
+        order.removeAll()
+    }
 
-    private static func ensureScope(_ key: String) {
-        if scopeKey != key {
-            scopeKey = key
-            results.removeAll()
+    private static func touch(_ key: String) {
+        if let idx = order.firstIndex(of: key) {
+            if idx != order.count - 1 {
+                order.remove(at: idx)
+                order.append(key)
+            }
+        } else {
+            order.append(key)
+            while order.count > maxScopes {
+                let evicted = order.removeFirst()
+                entries.removeValue(forKey: evicted)
+            }
         }
     }
 
@@ -21,7 +33,7 @@ import SwiftUI
 
     /** Returns resolved known files synchronously when every candidate is already memoized for this scope. */
     static func knownIfComplete(candidates: [String], scope: String) -> Set<Data>? {
-        guard scopeKey == scope else { return nil }
+        guard let results = entries[scope] else { return nil }
         var known = Set<Data>()
         for path in candidates {
             let bytes = Data(path.utf8)
@@ -32,7 +44,8 @@ import SwiftUI
     }
 
     static func split(candidates: [String], scope: String) -> (known: Set<Data>, missing: [String]) {
-        ensureScope(scope)
+        touch(scope)
+        let results = entries[scope] ?? [:]
         var known = Set<Data>()
         var missing: [String] = []
         for path in candidates {
@@ -47,12 +60,14 @@ import SwiftUI
     }
 
     static func record(batch: [String], confirmed: Set<Data>, scope: String) {
-        ensureScope(scope)
+        touch(scope)
+        var results = entries[scope] ?? [:]
         if results.count > 2048 { results.removeAll() }
         for path in batch {
             let bytes = Data(path.utf8)
             results[bytes] = confirmed.contains(bytes)
         }
+        entries[scope] = results
     }
 }
 
@@ -64,10 +79,18 @@ struct ReplyMarkdown: View {
     @Environment(\.replyFileScope) private var scope
     @Environment(\.phoneModel) private var phone
     let session: String
-    let text: String
+    let initialText: String
     let streaming: Bool
+    let liveMessageId: String?
     let open: (String, String?) -> Void
     @State private var resolved: (lookup: Lookup, names: Set<Data>)?
+
+    /** Only the active reply observes body-only deltas. Historical rows read their own committed text. */
+    private var displayedText: String {
+        guard let liveMessageId, let stream = phone.model?.liveStream,
+              stream.sessionId == session, stream.messageId == liveMessageId, !stream.text.isEmpty else { return initialText }
+        return stream.text
+    }
 
     private struct Lookup: Equatable {
         let context: SessionFilesContext
@@ -93,8 +116,10 @@ struct ReplyMarkdown: View {
     }
 
     var body: some View {
+        let text = displayedText
         #if LATCH_SCREENS
         let _ = RenderProbe.note(streaming ? "reply.live" : "reply.settled")
+        let _ = StreamBench.observeReply(session: session, message: liveMessageId, bytes: text.utf8.count)
         #endif
         let key = Self.lookup(scope, session: session, text: text, streaming: streaming)
         let known = resolved?.lookup == key ? resolved?.names ?? [] : (Self.syncKnown(for: key, session: session) ?? [])
@@ -134,11 +159,13 @@ struct ReplyMarkdown: View {
                     }
                     try Task.checkCancellation()
                     // The window as it is now, read from the model: this view may not have redrawn since.
-                    guard Self.lookup(ReplyFileScope.current(model), session: session, text: text, streaming: streaming) == key,
+                    let activeScope = model.sessionId == session ? ReplyFileScope.current(model) : ReplyFileScope.forSession(model, session: session)
+                    guard Self.lookup(activeScope, session: session, text: text, streaming: streaming) == key,
                           model.currentFileAccess?.lease.sameWindow(as: access.lease) == true else { return }
                     resolved = (key, names)
                 } catch {
-                    if !Task.isCancelled, Self.lookup(ReplyFileScope.current(model), session: session, text: text, streaming: streaming) == key { resolved = nil }
+                    let activeScope = model.sessionId == session ? ReplyFileScope.current(model) : ReplyFileScope.forSession(model, session: session)
+                    if !Task.isCancelled, Self.lookup(activeScope, session: session, text: text, streaming: streaming) == key { resolved = nil }
                 }
             }
     }

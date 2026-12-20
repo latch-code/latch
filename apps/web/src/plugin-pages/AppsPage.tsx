@@ -50,7 +50,7 @@ import { api, inlineError, isUncertain, newRequestId, type ApiOptions } from '..
 import { withConfirmation } from '../core/confirmations.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
-import { NavTop, NewSessionRow, ShellNewAgent, ShellNavFoot, shellSpaces } from '../shell/SpaceNav.tsx'
+import { NavTop, NewSessionRow, ShellNewAgent, ShellNavFoot, shellSidebarLinks, shellSpaces } from '../shell/SpaceNav.tsx'
 import { SidebarComputer } from '../shell/WorkbenchNav.tsx'
 import { settingsSections } from '../settings/SettingsPage.tsx'
 import {
@@ -200,9 +200,10 @@ function AppsNav({ shell, current }: { shell: ShellState; current: AppTarget | u
         className="apps-nav-top"
         snapshot={shell.snapshot}
         spaces={spaces && { ...spaces, onSpace: shell.goSpace }}
+        links={shellSidebarLinks(shell)}
         primary={
           shell.space === 'agents' && spaces ? (
-            <ShellNewAgent shell={shell} />
+            <ShellNewAgent shell={shell} compact size="sm" className="sidebar-compact-action is-primary" />
           ) : (
             <NewSessionRow onNew={shell.startNew} active={false} drawer={false} />
           )
@@ -244,14 +245,20 @@ export function AppsPage({ shell }: { shell: ShellState }) {
   const back = () => {
     shell.openApp()
   }
-  useBackLayer(pushed, back)
+  useBackLayer(pushed && !shell.board, back)
   const escape = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Escape' || !pushed || event.defaultPrevented) return
     if (event.target instanceof Element && event.target.closest('dialog, [popover]')) return
     back()
   }
   return (
-    <section aria-label={COPY.apps} className="settings-page apps-page" data-entry="apps" onKeyDown={escape}>
+    <section
+      aria-label={COPY.apps}
+      className="settings-page apps-page"
+      data-entry="apps"
+      aria-hidden={shell.board || undefined}
+      inert={shell.board || undefined}
+      onKeyDown={escape}>
       {!phone && titleSlot && createPortal(<span className="titlebar-page-title">{COPY.apps}</span>, titleSlot)}
       <div className="settings-layout" data-level={phone ? (pushed ? 'section' : 'root') : undefined}>
         <div className="settings-nav-pane" inert={pushed || undefined}>

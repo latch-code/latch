@@ -56,6 +56,62 @@ export interface Device {
   }
 }
 
+export type NativePaddingMode = 'adaptive' | 'strict'
+
+export type PushChannelKind = 'bark' | 'ntfy' | 'webhook'
+
+export interface PushChannelEvents {
+  approval: boolean
+  question: boolean
+  completed: boolean
+  failed: boolean
+}
+
+/** Redacted summary of a configured low-power push channel (secrets never leave the Host). */
+export interface PushChannelView {
+  id: string
+  kind: PushChannelKind
+  name: string
+  endpointSummary: string
+  enabled: boolean
+  events: PushChannelEvents
+  includeTitle: boolean
+  allowPrivate: boolean
+  hasSecret: boolean
+  sound?: string
+  group?: string
+  serverUrl?: string
+  topic?: string
+  lastSentAt?: string
+  lastStatus?: 'ok' | 'error'
+  lastError?: string
+}
+
+export interface PushHealthSummary {
+  apns: {
+    state: 'ready' | 'not-configured' | 'unusable'
+    mode?: 'direct' | 'relay-bridge'
+    subscribedDevices: number
+    deviceSubscribed?: boolean
+    lastSentAt?: string
+    lastStatus?: 'ok' | 'error'
+    lastError?: string
+  }
+  channels: {
+    total: number
+    enabled: number
+    lastSentAt?: string
+    lastStatus?: 'ok' | 'error'
+    lastError?: string
+  }
+}
+
+export interface PushStatusResponse {
+  paddingMode: NativePaddingMode
+  health: PushHealthSummary
+  channels?: PushChannelView[]
+}
+
 export interface NativeLinkInfo {
   version: 1
   /** Phones can reach this Mac: its LAN listener is open, or a relay is configured. */
@@ -65,6 +121,8 @@ export interface NativeLinkInfo {
   listening: { host: string; port: number } | null
   /** A saved address directory is in use. */
   directory: boolean
+  /** Absent means `adaptive` (low-power step-down); `strict` keeps constant 250 ms cover pacing. */
+  paddingMode?: NativePaddingMode
   /**
    * The Host runs from a source checkout, where the guided self-hosted relay commands exist.
    * An installed app offers 已有中继文件.

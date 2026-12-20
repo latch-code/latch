@@ -194,25 +194,30 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
     if case let .array(cases) = value["runStatusCases"], let now = PhoneTime.parse(value["hostNow"]) {
         return ["answers": cases.map { item -> [String: Any] in
             let detail = item["detail"], stopping = item["stopping"].bool
-            let status = PhoneConversation.runStatus(detail, stopping: stopping, engine: "Codex", hostNow: now)
-            let helper = PhoneHelperSpeech.status(detail, stopping: stopping, engine: "Codex", hostNow: now)
-            return ["text": status.text, "helper": helper.text, "tone": "\(status.tone)",
-                    "topic": PhoneAgentChat.topicWords(detail["summary"], frozen: false) ?? ""]
+            let waiting = PhoneConversation.turns(PhoneConversation.rendered(detail)).last.map(PhoneConversation.waitingForReply) ?? true
+            let status = PhoneConversation.runStatus(detail, stopping: stopping, engine: "Codex", hostNow: now, waitingForReply: waiting)
+            let helper = PhoneHelperSpeech.status(detail, stopping: stopping, engine: "Codex", hostNow: now, waitingForReply: waiting)
+            var row = ["text": status.text, "helper": helper.text, "tone": "\(status.tone)",
+                       "topic": PhoneAgentChat.topicWords(detail["summary"], frozen: false) ?? ""]
+            row["clock"] = status.clock
+            return row
         }]
     }
     if let readings = input["transcriptFrames"] as? [[String: Int]] {
         var prior: PhoneTranscriptFrame?, away = false
+        var fill = [Int]()
         let positions = try readings.map { reading -> [Bool] in
             guard let height = reading["height"], let viewport = reading["viewport"], let offset = reading["offset"] else {
                 throw NativeFailure.invalidRecord
             }
             let frame = PhoneTranscriptFrame(contentHeight: CGFloat(height), viewportHeight: CGFloat(viewport), offset: CGFloat(offset))
+            if frame.needsHistory { fill.append(height) }
             let phase = reading["drag"].map { $0 == 1 }
             let position = frame.position(after: prior, away: away, scrolling: phase)
             prior = frame; away = position.away
             return [position.away, position.followEnd]
         }
-        return ["positions": positions]
+        return ["positions": positions, "fill": fill]
     }
     if case let .string(text) = value["pageText"], let length = value["pageLength"].integer, length > 0 && length <= 16_000 {
         let limit = Int(length)
@@ -306,10 +311,67 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
         var disclosure = PhoneShelfDisclosure()
         let collapsed = steps.map { step in
             let shelf = step["shelf"].string ?? "", computer = step["computer"].string ?? ""
-            if step["toggle"].bool { disclosure.toggle(shelf, computer: computer) }
+            if case let .bool(forced) = step["setCollapsed"] {
+                disclosure.setCollapsed(shelf, computer: computer, collapsed: forced)
+            } else if step["toggle"].bool {
+                disclosure.toggle(shelf, computer: computer)
+            }
             return disclosure.isCollapsed(shelf, computer: computer, filtering: step["filtering"].bool)
         }
         return ["collapsed": collapsed, "shelves": shelves.map { ["id": $0.id, "tasks": $0.tasks.compactMap { $0["id"].string }] }]
+    }
+    if case let .array(cases) = value["turnFilesCases"] {
+        return ["results": cases.map { item -> [String: Any] in
+            let detail = item["detail"]
+            let scope = PhoneFileScope(detail["summary"])
+            let turns = PhoneConversation.turns(PhoneConversation.rendered(detail))
+            let perTurn = turns.map { turn -> [String: Any] in
+                let files = PhoneConversation.turnFiles(turn, scope: scope)
+                return [
+                    "summary": files.summary.files.map { ["id": $0.id, "path": $0.path, "deleted": $0.deleted, "add": $0.add ?? -1, "del": $0.del ?? -1] as [String: Any] },
+                    "produced": files.produced.map { ["id": $0.id, "path": $0.path, "fileName": $0.fileName, "folderPath": $0.folderPath ?? "", "kind": $0.kind ?? "", "size": $0.size.map { Int($0) } ?? -1, "gitIgnored": $0.gitIgnored] as [String: Any] },
+                    "onlyProduced": files.onlyProduced,
+                    "partial": files.partial,
+                    "ignoredCount": files.ignoredProducedCount,
+                    "isEmpty": files.isEmpty,
+                ]
+            }
+            let sessionFiles = PhoneConversation.sessionFiles(turns: turns, scope: scope).map(\.path)
+            let formattedSizes = item["sizes"].array.compactMap { $0.integer }.map(PhoneConversation.formatByteSize)
+            return ["turns": perTurn, "sessionFiles": sessionFiles, "sizes": formattedSizes]
+        }]
+    }
+    if case let .array(cases) = value["foldSummaryCases"] {
+        return [
+            "collapsible": value["shelfIds"].array.compactMap { $0.string }.map(PhoneSessions.isCollapsibleShelf),
+            "summaries": cases.map { item -> Any in
+                let approvals = Set(item["approvals"].array.compactMap { $0.string })
+                let unreadIds = Set(item["unread"].array.compactMap { $0.string })
+                guard let summary = PhoneSessions.foldSummary(
+                    tasks: item["tasks"].array,
+                    frozen: item["frozen"].bool,
+                    listedApprovals: approvals,
+                    unread: { unreadIds.contains($0["id"].string ?? "") }
+                ) else { return NSNull() }
+                return ["mark": "\(summary.mark)", "words": summary.words]
+            },
+        ]
+    }
+    if case let .array(cases) = value["stableOrderCases"] {
+        return [
+            "shelves": cases.map { item -> [[String: Any]] in
+                let shelves = PhoneSessions.shelves(
+                    tasks: item["tasks"].array,
+                    workspaces: item["workspaces"].array,
+                    query: item["query"].string ?? "",
+                    approvals: Set(item["approvals"].array.compactMap { $0.string })
+                )
+                return shelves.map { ["id": $0.id, "ids": $0.tasks.compactMap { $0["id"].string }] }
+            },
+            "sameRow": value["sameRowPairs"].array.map { pair -> Bool in
+                PhoneSessions.sameVisibleRow(pair["left"], pair["right"])
+            },
+        ]
     }
     let hostNow = PhoneTime.parse(value["hostNow"]) ?? Date()
     func words(_ status: PhoneRowStatus) -> String {
@@ -336,7 +398,8 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
     }
     let choice = PhoneStart.defaults(catalog)
     func fieldValue(_ json: NativeJSON) throws -> Any { try JSONSerialization.jsonObject(with: json.encoded(), options: .fragmentsAllowed) }
-    let status = PhoneConversation.runStatus(detail, stopping: value["stopping"].bool, engine: "Codex", hostNow: hostNow)
+    let status = PhoneConversation.runStatus(detail, stopping: value["stopping"].bool, engine: "Codex", hostNow: hostNow,
+        waitingForReply: turns.last.map(PhoneConversation.waitingForReply) ?? true)
     let subtitle = PhoneConversation.subtitle(detail, engine: "Codex")
     let delivered = PhoneConversation.turns(value["delivered"]["messages"].array)
     func hours(_ count: Double) -> Date { hostNow.addingTimeInterval(count * -3600) }
@@ -417,23 +480,34 @@ private func earlierMessagesFixture(_ script: [String: Any]) throws -> [String: 
     let session = script["session"] as? String ?? "", instance = script["instance"] as? String ?? ""
     let tail = try json("tail")
     var held: PhoneEarlierMessages?, refused: [String] = []
+    var turns = PhoneTranscriptTurns()
+    turns.update(tail)
+    var matches = true, reused = 0
     for item in script["ranges"] as? [[String: Any]] ?? [] {
         guard let next = PhoneEarlierMessages.next(detail: tail, held: held), let body = item["value"] else { break }
         do {
             let value = try NativeJSON.decode(JSONSerialization.data(withJSONObject: body))
             let range = try NativeMessageRange(value, session: session, instance: instance, before: next.before,
                 following: item["following"] as? String ?? next.following)
-            held = PhoneEarlierMessages.adding(range, to: held, detail: tail)
+            let prior = turns.turns.dropLast().last
+            guard let joined = turns.prepend(range, to: held, detail: tail) else { throw NativeFailure.invalidRecord }
+            held = joined
+            let expected = PhoneConversation.turns(joined.messages + PhoneConversation.rendered(tail))
+            matches = matches && turns.turns == expected && turns.switches == PhoneConversation.switches(expected)
+            // A settled prompt-led turn just before the streaming tail should survive every prepend.
+            if let prior, prior.user != nil, !prior.replies.isEmpty,
+               let current = turns.turns.dropLast().last, current.id == prior.id,
+               prior.replies.withUnsafeBufferPointer({ old in current.replies.withUnsafeBufferPointer { old.baseAddress == $0.baseAddress } }) {
+                reused += 1
+            }
         } catch { refused.append((error as? NativeFailure)?.rawValue ?? "other") }
     }
     func carried(_ key: String) throws -> [Int] {
         try held?.carried(from: tail, into: json(key)).map { [$0.start, $0.messages.count] } ?? []
     }
-    var turns = PhoneTranscriptTurns()
-    turns.update(tail, earlier: held?.messages ?? [])
     let ids = (held?.messages ?? []).compactMap { $0["id"].string } + tail["messages"].array.compactMap { $0["id"].string }
     return ["held": held.map { [$0.start, $0.messages.count] } ?? [], "refused": refused, "next": try carried("next"),
-        "moved": try carried("moved"), "rewound": try carried("rewound"), "whole": try carried("whole"),
+        "moved": try carried("moved"), "rewound": try carried("rewound"), "whole": try carried("whole"), "replaced": try carried("replaced"),
         "contiguous": ids == (0..<ids.count).map { "m\($0)" }, "turns": turns.turns.count,
-        "more": PhoneEarlierMessages.next(detail: tail, held: held)?.before ?? -1]
+        "matches": matches, "reused": reused, "more": PhoneEarlierMessages.next(detail: tail, held: held)?.before ?? -1]
 }

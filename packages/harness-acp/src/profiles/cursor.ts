@@ -14,7 +14,7 @@ const todo = z.object({
   title: text.optional(),
   status: z.string().max(32).optional(),
 })
-const todos = z.array(todo).max(200)
+const todos = z.array(todo)
 const plan = z.object({
   toolCallId: z.string().min(1).max(256),
   name: text.optional(),
@@ -27,32 +27,27 @@ const todoUpdate = z.object({ todos, merge: z.boolean().optional() })
 const STATUS = new Set(['pending', 'in_progress', 'completed'])
 
 type Todo = z.infer<typeof todo>
-/** Each session's last full list, so a merge keeps the items it does not name. Bounded: one entry per process key. */
-const lists = new Map<string, Todo[]>()
+// Keep insertion order when updating by ID. An anonymous entry is never the target of a merge.
+const lists = new Map<string, Map<string | symbol, Todo>>()
 
-function planUpdate(items: Todo[]): SessionUpdate {
-  return {
-    sessionUpdate: 'plan',
-    // ACP has no cancelled step, and one is no longer part of the plan.
-    entries: items
-      .filter(item => item.status !== 'cancelled')
-      .map(item => ({ content: item.content ?? item.title ?? '', status: STATUS.has(item.status ?? '') ? item.status : 'pending' }))
-      .filter(item => item.content),
-  }
-}
-
-function merged(sessionKey: string, items: Todo[], merge: boolean): Todo[] {
-  const before = merge ? (lists.get(sessionKey) ?? []) : []
-  const next = [...before]
+function planUpdate(sessionKey: string, items: Todo[], merge: boolean): SessionUpdate {
+  const next = (merge ? lists.get(sessionKey) : undefined) ?? new Map<string | symbol, Todo>()
   for (const item of items) {
-    const at = item.id === undefined ? -1 : next.findIndex(entry => entry.id === item.id)
-    if (at >= 0) next[at] = { ...next[at], ...item }
-    else next.push(item)
+    const key = item.id ?? Symbol('anonymous')
+    const before = next.get(key)
+    next.set(key, before ? { ...before, ...item } : item)
   }
   lists.delete(sessionKey)
   if (lists.size >= 256) lists.delete(lists.keys().next().value!)
-  lists.set(sessionKey, next.slice(-200))
-  return next
+  lists.set(sessionKey, next)
+  const entries = []
+  for (const item of next.values()) {
+    // ACP has no cancelled step, and one is no longer part of the plan.
+    const content = item.content ?? item.title
+    if (!content || item.status === 'cancelled') continue
+    entries.push({ content, status: STATUS.has(item.status ?? '') ? item.status : 'pending' })
+  }
+  return { sessionUpdate: 'plan', entries }
 }
 
 /**
@@ -192,7 +187,7 @@ export const cursorProfile: HarnessProfile = {
       'cursor/update_todos'(params, sessionKey) {
         const parsed = todoUpdate.safeParse(params)
         if (!parsed.success) return undefined
-        return planUpdate(merged(sessionKey, parsed.data.todos, parsed.data.merge === true))
+        return planUpdate(sessionKey, parsed.data.todos, parsed.data.merge === true)
       },
     },
   },

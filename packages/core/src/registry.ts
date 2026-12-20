@@ -12,6 +12,9 @@ import {
   AppError,
   type PluginAgentBridge,
   type PluginAgentTriggerInput,
+  type PluginDecisionHandler,
+  type PluginDecisionInput,
+  type PluginDecisionSettledHandler,
   type PluginReplyHandler,
   type PluginMethodContext,
   type PluginMethodDefinition,
@@ -144,6 +147,7 @@ interface Entry {
   modelServices: Array<Readonly<ModelServiceOffer>>
   harnessOffers: Array<Readonly<HarnessOffer>>
   reply?: { handler: PluginReplyHandler; outboundTools: ReadonlySet<string> }
+  decisions?: { handler: PluginDecisionHandler; settled?: PluginDecisionSettledHandler }
   methods: RegisteredMethod[]
   disposers: Array<() => void | Promise<void>>
   cleanupFailures: unknown[]
@@ -524,6 +528,33 @@ export class PluginRegistry implements RuntimeRegistry {
                       .parse(options.outboundTools)
                     entry.reply = { handler, outboundTools: new Set(names) }
                   },
+                  ...(rawAgents.conversationDecisions && rawAgents.decide
+                    ? {
+                        conversationDecisions: true as const,
+                        registerDecisionHandler: (handler: PluginDecisionHandler, options?: { settled?: PluginDecisionSettledHandler }) => {
+                          assertLive()
+                          const settled = options?.settled
+                          // A decision is shown where its reply would go: no reply handler, no decisions.
+                          if (
+                            entry.enabled
+                            || entry.decisions
+                            || !entry.reply
+                            || typeof handler !== 'function'
+                            || (settled !== undefined && typeof settled !== 'function')
+                          )
+                            throw new AppError(
+                              409,
+                              'plugin-decision-registration',
+                              '此插件只能在启用时、登记回复处理器之后登记一次决定处理器。',
+                            )
+                          entry.decisions = { handler, ...(settled ? { settled } : {}) }
+                        },
+                        decide: async (input: PluginDecisionInput) => {
+                          assertPublished()
+                          return rawAgents.decide!(input)
+                        },
+                      }
+                    : {}),
                   list: async () => {
                     assertLive()
                     return rawAgents.list()
@@ -639,6 +670,7 @@ export class PluginRegistry implements RuntimeRegistry {
     entry.modelServices = []
     entry.harnessOffers = []
     delete entry.reply
+    delete entry.decisions
     entry.methods = []
     const disposers = entry.disposers.splice(0).reverse()
     for (const dispose of disposers) {
@@ -818,6 +850,27 @@ export class PluginRegistry implements RuntimeRegistry {
       throw new AppError(409, 'plugin-reply-unavailable', '来源插件已变更或不再支持回复。')
     return {
       handler: entry.reply.handler,
+      isCurrent: () => this.entries.get(id) === entry && entry.enabled && !this.mutating.has(id),
+      release: this.lease([entry], false),
+    }
+  }
+
+  /** Whether this generation of a plugin can show a decision in its conversation. Takes no lease. */
+  offersDecisions(id: string, revision: string): boolean {
+    const entry = this.entries.get(id)
+    return this.revisionSnapshot([id]).revisions[id] === revision && entry?.decisions !== undefined && entry.enabled
+  }
+
+  /** Pins the plugin generation that received the event until one decision was shown, or its settlement was told. */
+  acquireDecisionHandler(
+    id: string,
+    revision: string,
+  ): { handler: PluginDecisionHandler; settled?: PluginDecisionSettledHandler; isCurrent(): boolean; release(): void } {
+    const entry = this.entries.get(id)
+    if (this.revisionSnapshot([id]).revisions[id] !== revision || !entry?.decisions || !entry.enabled)
+      throw new AppError(409, 'plugin-decision-unavailable', '来源插件已变更或不支持在对话里作决定。')
+    return {
+      ...entry.decisions,
       isCurrent: () => this.entries.get(id) === entry && entry.enabled && !this.mutating.has(id),
       release: this.lease([entry], false),
     }

@@ -46,7 +46,7 @@ import { currentShell, revealLabel, shellFiles, type FileActionResult, type File
 import { absoluteReference, referenceName, splitPath } from '../fileReference.ts'
 import { editorLabel, openInEditor, useEditors } from './OpenInEditor.tsx'
 import { ReplyFileIcon } from './ReplyFileIcon.tsx'
-import { KnownFilesContext, ReplySettled, useKnownFolder } from './FileReferences.tsx'
+import { FileMediaContext, KnownFilesContext, ReplySettled, useKnownFolder } from './FileReferences.tsx'
 import { FileTypeIcon } from './FileTypeIcon.tsx'
 
 /** The session whose replies are shown and its folder: the desktop app asks about a file of that session. */
@@ -83,7 +83,7 @@ interface ChipProps {
 }
 
 /**
- * A file a reply refers to. It never navigates the page; a click opens a small menu named after the file. In the
+ * A file a reply refers to. A click previews it where available; a context gesture opens the file menu. In the
  * desktop app the menu lists what the Host allows for that file (快速查看, 用默认应用打开, 在访达中显示) and 复制路径;
  * elsewhere it offers 复制路径 and says where the file can be opened.
  */
@@ -91,6 +91,7 @@ export function FileChip(props: ChipProps) {
   const session = useContext(FileSession)
   const files = shellFiles()
   const open = useContext(FileOpenContext)
+  const previewFile = useContext(FileMediaContext)
   const openFolder = useContext(FolderOpenContext)
   const inheritedRoot = useContext(FileRootContext)
   const rootId = props.rootId ?? inheritedRoot
@@ -105,8 +106,10 @@ export function FileChip(props: ChipProps) {
   const nativePath = folder ? absoluteReference(props.path, folder) : props.path
   let preview: ChipProps['onPreview']
   if (open && session) {
-    const openReference = () =>
-      open({ sessionId: session.id, reference: props.path, ...(line ? { line } : {}), ...(rootId ? { rootId } : {}) })
+    const openReference = (button: HTMLButtonElement) =>
+      previewFile(button, { path: props.path, root: rootId }, () =>
+        open({ sessionId: session.id, reference: props.path, ...(line ? { line } : {}), ...(rootId ? { rootId } : {}) }),
+      )
     if (!answer) preview = openReference
     else if (answer.directory && openFolder && known) {
       preview = async button => {
@@ -114,7 +117,7 @@ export function FileChip(props: ChipProps) {
         const fresh = await known.refreshFolder(props.path, rootId)
         if (!fresh || !button.isConnected || document.activeElement !== focus) return
         if (typeof fresh === 'object' && fresh.directory) openFolder(session.id, fresh.directory.root, fresh.directory.path)
-        else openReference()
+        else openReference(button)
       }
     }
   }

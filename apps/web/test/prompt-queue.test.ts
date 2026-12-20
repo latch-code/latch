@@ -44,23 +44,125 @@ const item: PromptQueueItem = {
   queuedAt: '2026-10-25T06:00:00.000Z',
   state: 'waiting',
 }
-const tray = (items: PromptQueueItem[], canSend: boolean, options: Partial<ComponentProps<typeof QueueDrawer>> = {}) =>
-  renderToStaticMarkup(
-    createElement(QueueDrawer, {
-      sessionId: 'task',
-      items,
-      canSend,
-      canRemove: true,
-      running: false,
-      queueControl: true,
-      onRemovedUnknown: noop,
-      editing: false,
-      onEdit: noop,
-      onChanged: async () => {},
-      ...options,
-    }),
-  )
+const drawer = (items: PromptQueueItem[], canSend: boolean, options: Partial<ComponentProps<typeof QueueDrawer>> = {}) =>
+  createElement(QueueDrawer, {
+    sessionId: 'task',
+    items,
+    canSend,
+    canRemove: true,
+    running: false,
+    queueControl: true,
+    onRemovedUnknown: noop,
+    onEdit: noop,
+    onChanged: async () => {},
+    ...options,
+  })
+function tray(...args: Parameters<typeof drawer>): string {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    act(() => root.render(drawer(...args)))
+    act(() => host.querySelector<HTMLButtonElement>('.prompt-queue-toggle')!.click())
+    return host.innerHTML
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+}
 describe('queued follow-up presentation', () => {
+  it('starts compact, keeps the chosen view across updates and resets when the queue empties or changes sessions', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const render = (items: PromptQueueItem[], sessionId = 'a') => act(() => root.render(drawer(items, true, { sessionId })))
+    const toggle = () => host.querySelector<HTMLButtonElement>('.prompt-queue-toggle')!
+    const expanded = () => toggle().getAttribute('aria-expanded')
+    const other = { ...item, id: 'other', text: 'Do not reveal' }
+    try {
+      render([item])
+      expect(expanded()).toBe('false')
+      expect(host.textContent).not.toContain(item.text)
+      expect(host.querySelector('.prompt-queue-list')).toBeNull()
+      expect(document.getElementById(toggle().getAttribute('aria-controls')!)).not.toBeNull()
+      render([item, { ...other, state: 'parked' }])
+      expect(expanded()).toBe('false')
+      expect(toggle().textContent).toContain('接下来 · 2')
+      expect(toggle().textContent).toContain('已暂停')
+      expect(toggle().textContent).not.toContain(other.text)
+      act(() => toggle().click())
+      expect(expanded()).toBe('true')
+      expect(host.querySelectorAll('.prompt-queue-row')).toHaveLength(2)
+      render([other])
+      expect(expanded()).toBe('true')
+      act(() => toggle().click())
+      render([{ ...other, state: 'parked', delivery: 'uncertain' }])
+      expect(expanded()).toBe('false')
+      expect(toggle().textContent).toContain('发送结果未确认')
+      act(() => toggle().click())
+      render([other], 'b')
+      expect(expanded()).toBe('false')
+      act(() => toggle().click())
+      render([], 'b')
+      expect(host.textContent).toBe('')
+      render([item], 'b')
+      expect(expanded()).toBe('false')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+  it('mounts long queues in batches and follows the Host order across removals and moves', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const queue = Array.from({ length: 61 }, (_, i) => ({ ...item, id: 'item-' + i, text: 'Message ' + i }))
+    const render = (items: PromptQueueItem[]) =>
+      act(() =>
+        root.render(
+          createElement(QueueDrawer, {
+            sessionId: 'task',
+            items,
+            canSend: false,
+            canRemove: false,
+            running: true,
+            queueControl: true,
+            onEdit: undefined,
+            onRemovedUnknown: noop,
+            onChanged: async () => {},
+          }),
+        ),
+      )
+    const visible = () => [...host.querySelectorAll('li:not([aria-hidden]) .prompt-queue-text')].map(node => node.textContent)
+    try {
+      render(queue)
+      expect(host.querySelector('.prompt-queue-title')?.textContent).toBe('接下来 · 61')
+      expect(visible()).toEqual([])
+      act(() => host.querySelector<HTMLButtonElement>('.prompt-queue-toggle')!.click())
+      expect(visible()).toEqual(queue.slice(0, 24).map(entry => entry.text))
+      const list = host.querySelector<HTMLElement>('.prompt-queue-list')!
+      Object.defineProperties(list, { scrollHeight: { value: 800 }, clientHeight: { value: 200 }, scrollTop: { value: 550 } })
+      act(() => {
+        list.dispatchEvent(new Event('scroll'))
+      })
+      expect(visible()).toHaveLength(48)
+      act(() => list.querySelector('button')!.click())
+      expect(visible()).toEqual(queue.map(entry => entry.text))
+      const next = [queue.at(-1)!, ...queue.slice(1, -1)]
+      render(next)
+      expect(visible()).toEqual(next.map(entry => entry.text))
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('gives each row one menu with its order, 编辑 and 移除, and none when the row allows nothing', () => {
     const two = [item, { ...item, id: 'other', text: 'Second' }]
     const html = tray(two, true)
@@ -69,6 +171,16 @@ describe('queued follow-up presentation', () => {
     expect(html).not.toContain(' title=')
     const bare = tray([item], false, { canRemove: false, onEdit: undefined })
     expect(bare).not.toContain('排队消息操作')
+  })
+  it('marks the item being edited by ID and gives attachment-only messages their own primary line', () => {
+    const photo = { ...item, id: 'photo', text: '', attachmentCount: 2 }
+    const html = tray([item, photo], true, { editingId: photo.id })
+    const dom = new DOMParser().parseFromString(html, 'text/html')
+    const current = dom.querySelector('.prompt-queue-row[aria-current="true"]')!
+    expect(current.querySelector('.prompt-queue-text')?.textContent).toBe('2 个附件')
+    expect(current.querySelector('.prompt-queue-editing')?.textContent).toBe('编辑中')
+    expect(dom.querySelector('[draggable="true"]')).toBeNull()
+    expect(dom.querySelectorAll('.prompt-queue-grip')).toHaveLength(2)
   })
   it('puts a queued draft in the stop slot on desktop and touch', () => {
     const capable = renderComposer(true)
@@ -184,6 +296,9 @@ describe('queued follow-up presentation', () => {
       render({ answer: { kind: 'question', onSubmit: answer } })
       key('Enter', 'Enter', alternate)
       expect(answer).not.toHaveBeenCalled()
+      render({ queueable: false, steerable: false, answer: { kind: 'question', onSubmit: answer } })
+      key('Enter', 'Enter', alternate)
+      expect(answer).toHaveBeenCalledTimes(1)
       render({ draft: '/x', commands: [{ name: 'xyz', description: 'Example' }] })
       expect(host.querySelector('.cm-content')?.getAttribute('aria-autocomplete')).toBe('list')
       key('I', 'KeyI', modShift)

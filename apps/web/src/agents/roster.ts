@@ -1,6 +1,7 @@
 import type { AgentAvatar, AppSnapshot, TaskSummary } from '@latch-code/protocol'
 import { rowStatus, spaceOf, waitsOnYou } from '../sessions.ts'
 import { topicOwner } from './chat.ts'
+import { agentIndex, newestFirst } from './agentIndex.ts'
 import { dutyLine, listedAgents } from './model.ts'
 import { personActivity, WAITS_ON_YOU, type PersonWord } from './personWords.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -39,16 +40,12 @@ export interface RosterRow {
   topics: TaskSummary[]
 }
 
-const newestFirst = (a: TaskSummary, b: TaskSummary) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id)
-
 /** A topic's state from its own summary; an approval listed for it counts as waiting, as on the Agent's face. */
 export function topicState(task: TaskSummary, asking: ReadonlySet<string> = new Set()): RosterState {
   if (waitsOnYou(task) || (asking.has(task.id) && task.status === 'running')) return 'waiting'
   if (task.status === 'running' || task.status === 'waiting-approval') return 'running'
   return rowStatus(task).kind === 'failed' ? 'failed' : 'idle'
 }
-
-const askingOf = (snapshot: Pick<AppSnapshot, 'approvals'>) => new Set(snapshot.approvals.map(approval => approval.sessionId))
 
 function rowOf(
   who: Pick<RosterRow, 'id' | 'name' | 'avatar' | 'duty' | 'gone'> & { unavailable?: string | undefined; workComputer?: true },
@@ -82,16 +79,7 @@ function rowOf(
  * Agent that still has a topic running or waiting for you. A Host with no Agents has no rows.
  */
 export function rosterRows(snapshot: Pick<AppSnapshot, 'tasks' | 'approvals' | 'customAgents' | 'generalAgent'>): RosterRow[] {
-  const asking = askingOf(snapshot)
-  const byOwner = new Map<string, TaskSummary[]>()
-  for (const task of snapshot.tasks) {
-    const owner = topicOwner(task)
-    if (!owner || task.archived) continue
-    const list = byOwner.get(owner)
-    if (list) list.push(task)
-    else byOwner.set(owner, [task])
-  }
-  const topicsOf = (id: string) => (byOwner.get(id) ?? []).toSorted(newestFirst)
+  const { asking, topics: byOwner } = agentIndex(snapshot)
   const agents = listedAgents(snapshot) ?? []
   const known = new Set<string>(agents.map(agent => agent.id))
   const rows = agents.map(agent =>
@@ -105,7 +93,7 @@ export function rosterRows(snapshot: Pick<AppSnapshot, 'tasks' | 'approvals' | '
         unavailable: agent.available || agent.workComputer ? undefined : (agent.unavailableReason ?? AGENT_SPACE_COPY.cannotStart),
         ...(agent.workComputer ? { workComputer: true } : {}),
       },
-      topicsOf(agent.id),
+      byOwner.get(agent.id) ?? [],
       asking,
     ),
   )
@@ -116,7 +104,7 @@ export function rosterRows(snapshot: Pick<AppSnapshot, 'tasks' | 'approvals' | '
     if (known.has(owner)) continue
     const row = rowOf(
       { id: owner, name: listed ? AGENT_SPACE_COPY.deletedAgent : 'Agent', avatar: 'unknown', duty: '', gone: listed },
-      topics.toSorted(newestFirst),
+      topics,
       asking,
     )
     // A deleted Agent leaves the roster. It is listed only while a topic of it still runs or waits for you, so that
@@ -148,7 +136,7 @@ export function agentsOverview(
   const running: TaskSummary[] = []
   const live = (task: TaskSummary) => task.status === 'running' || task.status === 'waiting-approval'
   for (const task of tasks
-    .filter(task => !task.archived && (spaceOf(task) === 'agents' || delegated?.has(task.id)))
+    .filter(task => !task.archived && !task.roomOf && (spaceOf(task) === 'agents' || delegated?.has(task.id)))
     .toSorted(newestFirst)) {
     if (cancelling.has(task.id) && live(task)) running.push(task)
     else if (task.board?.group === 'attention') attention.push(task)
@@ -190,7 +178,10 @@ export function waitingTopic(row: Pick<RosterRow, 'topics'>, cancelling: Readonl
 }
 
 /** The Agent a topic's row is signed with: its roster row, found by the topic's owner. */
-export function rowFor(rows: readonly RosterRow[], task: Pick<TaskSummary, 'agent' | 'generalChat'>): RosterRow | undefined {
+export function rowFor(
+  rows: readonly RosterRow[],
+  task: Pick<TaskSummary, 'agent' | 'generalChat' | 'roomOf' | 'reviewOf'>,
+): RosterRow | undefined {
   const owner = topicOwner(task)
   return rows.find(row => row.id === owner)
 }

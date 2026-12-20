@@ -44,6 +44,7 @@ const { generateDeviceKey, openCredentialStore, secureStorageProblem } = require
 const remotes = require('./remote-proxy.cjs')
 // Through the module object, so the multi-computer end-to-end test's bootstrap can give it a fake ssh and home.
 const sshComputers = require('./ssh-computers.cjs')
+const sshControlMod = require('./ssh-control.cjs')
 const {
   createComputers,
   createSenderOf,
@@ -54,6 +55,7 @@ const {
   whenLoaded,
 } = require('./computers.cjs')
 const { createWorkDelegationHandler, followDelegations } = require('./work-delegations.cjs')
+const { createRoomDelegationHandler, followRoomDelegations } = require('./room-delegations.cjs')
 const {
   canManageHarnessAccounts,
   createFolderActions,
@@ -148,6 +150,7 @@ const log = text => console.error(`[Latch] ${text}`)
 /** Whether the asking page's window is in full screen: nothing goes in, a boolean comes out, for any window's top page. */
 const FULL_SCREEN_CHANNEL = 'latch:window:full-screen'
 const WORKSPACE_ACTIVE_CHANNEL = 'latch:computers:workspace-active'
+const STAGE_MODE_CHANNEL = 'latch:computers:stage-mode'
 
 /** The line the page's top row stands on, in px from the window's top (--lights-line in the page's styles). */
 const LIGHTS_LINE = 27
@@ -248,13 +251,19 @@ let ready = false
 // Below the page's phone breakpoint it drops the title row, and with it what moves the window.
 const DESKTOP_MIN_WIDTH = 768
 
-/** @param {{ preload?: boolean, partition?: string, separateWindow?: boolean }} [options] @returns {Electron.WebPreferences} */
-function appWebPreferences({ preload = true, partition = undefined, separateWindow = false } = {}) {
-  const additionalArguments = separateWindow
-    ? ['--latch-switch-in-main-window']
-    : preload && !partition && app.isPackaged
-      ? [`--latch-cli-executable=${PACKAGED_CLI}`]
-      : []
+/** @param {{ preload?: boolean, partition?: string, separateWindow?: boolean, embeddedStage?: boolean, sshManaged?: boolean }} [options] @returns {Electron.WebPreferences} */
+function appWebPreferences({
+  preload = true,
+  partition = undefined,
+  separateWindow = false,
+  embeddedStage = false,
+  sshManaged = false,
+} = {}) {
+  const additionalArguments = []
+  if (separateWindow) additionalArguments.push('--latch-switch-in-main-window')
+  else if (embeddedStage) additionalArguments.push('--latch-embedded-stage')
+  else if (preload && !partition && app.isPackaged) additionalArguments.push(`--latch-cli-executable=${PACKAGED_CLI}`)
+  if (sshManaged && partition) additionalArguments.push('--latch-ssh-managed')
   return {
     ...(preload ? { preload: join(__dirname, 'preload.cjs') } : {}),
     additionalArguments,
@@ -278,8 +287,8 @@ function appWebPreferences({ preload = true, partition = undefined, separateWind
 
 const workbenchBackground = () => (nativeTheme.shouldUseDarkColors ? '#09090b' : '#ebebef')
 
-/** @param {{ width?: number, height?: number, preload?: boolean, partition?: string, show?: boolean }} [options] */
-function createWindow({ width = 1250, height = 850, preload = true, partition, show = true } = {}) {
+/** @param {{ width?: number, height?: number, preload?: boolean, partition?: string, show?: boolean, sshManaged?: boolean }} [options] */
+function createWindow({ width = 1250, height = 850, preload = true, partition, show = true, sshManaged = false } = {}) {
   const window = new BrowserWindow({
     width,
     height,
@@ -296,11 +305,14 @@ function createWindow({ width = 1250, height = 850, preload = true, partition, s
     // before the shell the enrollment, connection and crash screens draw a strip of the same height. The local error
     // page, which has neither, keeps the standard bar.
     ...(preload && process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: trafficLights() } : {}),
-    webPreferences: appWebPreferences({ preload, partition, separateWindow: Boolean(partition) }),
+    webPreferences: appWebPreferences({ preload, partition, separateWindow: Boolean(partition), sshManaged }),
   })
   // Full screen hides the traffic lights: the page's top row is told, so it starts where it does without them.
   const tellFullScreen = () => {
-    contentsOf(window)?.send(FULL_SCREEN_CHANNEL, window.isFullScreen())
+    const full = window.isFullScreen()
+    if (!window.webContents.isDestroyed()) window.webContents.send(FULL_SCREEN_CHANNEL, full)
+    if (window === mainWindow && workbenchView && !workbenchView.contents.isDestroyed())
+      workbenchView.contents.send(FULL_SCREEN_CHANNEL, full)
   }
   window.on('enter-full-screen', tellFullScreen)
   window.on('leave-full-screen', tellFullScreen)
@@ -314,9 +326,13 @@ function createWindow({ width = 1250, height = 850, preload = true, partition, s
 
 /** The window that shows the page; folder and file actions answer only its own top-level page. */
 let mainWindow
-/** @typedef {{ window: Electron.BrowserWindow, view: Electron.WebContentsView, contents: Electron.WebContents, loaded: Promise<boolean> }} WorkbenchRemoteView */
-/** The remote view attached above the main window's local page. @type {WorkbenchRemoteView | undefined} */
+/** @typedef {{ hostId: string, window: Electron.BrowserWindow, view: Electron.WebContentsView, contents: Electron.WebContents, loaded: Promise<boolean>, embeddedReady: boolean, attached: boolean, stageMode?: 'embedded' | 'full' }} WorkbenchRemoteView */
+/** The remote view attached to the main window (right stage when embedded, or full window). @type {WorkbenchRemoteView | undefined} */
 let workbenchView
+/** Right-stage insets in CSS pixels reported by this Mac's page, or null for full window. @type {{ left: number, top: number, right: number, bottom: number } | null} */
+let workbenchStageInsets = null
+/** True while a local popover or dialog overlaps the right stage, temporarily detaching the remote view. */
+let workbenchStageOccluded = false
 let workbenchRevision = 0
 let workbenchChanged = () => {}
 const workbenchOwners = new WeakMap()
@@ -329,6 +345,33 @@ function contentsOf(window) {
   if (!window || window.isDestroyed()) return undefined
   const contents = window === mainWindow && workbenchView ? workbenchView.contents : window.webContents
   return contents.isDestroyed() ? undefined : contents
+}
+/** @param {{ left: number, top: number, right: number, bottom: number } | null} insets */
+function clampStageInsets(insets) {
+  if (!insets || !mainWindow || mainWindow.isDestroyed()) return null
+  const { width, height } = mainWindow.getContentBounds()
+  const left = Math.max(0, Math.min(Math.round(insets.left), width))
+  const top = Math.max(0, Math.min(Math.round(insets.top), height))
+  const right = Math.max(0, Math.min(Math.round(insets.right), width - left))
+  const bottom = Math.max(0, Math.min(Math.round(insets.bottom), height - top))
+  const stageWidth = width - left - right
+  const stageHeight = height - top - bottom
+  // Keep a usable stage; narrow windows or collapsed sidebars fall back cleanly to full-window.
+  return left > 0 && stageWidth >= 320 && stageHeight >= 240 ? { x: left, y: top, width: stageWidth, height: stageHeight } : null
+}
+function isStageEmbedded() {
+  return Boolean(workbenchView && workbenchView.embeddedReady && clampStageInsets(workbenchStageInsets) !== null)
+}
+function isLocalShellVisible() {
+  return !workbenchView || isStageEmbedded()
+}
+function focusedContentsOf(window) {
+  if (!window || window.isDestroyed()) return undefined
+  if (window === mainWindow && workbenchView) {
+    if (workbenchView.attached && !workbenchView.contents.isDestroyed() && workbenchView.contents.isFocused()) return workbenchView.contents
+    if (isLocalShellVisible() && !window.webContents.isDestroyed() && window.webContents.isFocused()) return window.webContents
+  }
+  return contentsOf(window)
 }
 
 /** @param {Electron.BrowserWindow} window @param {Electron.WebContents} contents @param {string} url
@@ -358,7 +401,7 @@ function trackWorkbench(window, contents, url, discardUnselected) {
 
 const refusedFolders = { status: 'failed', code: 'shell-refused' }
 const localPage = event => isTrustedSender(event, mainWindow?.webContents)
-const trusted = event => !workbenchView && localPage(event)
+const trusted = event => isLocalShellVisible() && localPage(event)
 /** @type {ReturnType<typeof dictationRequests.handleDictationRequests> | undefined} */
 let dictation
 /**
@@ -377,7 +420,26 @@ const partitionOf = hostId => `persist:latch-host-${hostId}`
 function sizeWorkbenchView() {
   if (!workbenchView || !mainWindow || mainWindow.isDestroyed()) return
   const { width, height } = mainWindow.getContentBounds()
-  workbenchView.view.setBounds({ x: 0, y: 0, width, height })
+  const embedded = workbenchView.embeddedReady ? clampStageInsets(workbenchStageInsets) : null
+  const occluded = workbenchStageOccluded && embedded !== null
+  if (occluded) {
+    if (workbenchView.attached) {
+      mainWindow.contentView.removeChildView(workbenchView.view)
+      workbenchView.attached = false
+    }
+    return
+  }
+  const targetBounds = embedded ?? { x: 0, y: 0, width, height }
+  const nextMode = embedded ? 'embedded' : 'full'
+  workbenchView.view.setBounds(targetBounds)
+  if (!workbenchView.attached) {
+    mainWindow.contentView.addChildView(workbenchView.view)
+    workbenchView.attached = true
+  }
+  if (workbenchView.stageMode !== nextMode) {
+    workbenchView.stageMode = nextMode
+    if (!workbenchView.contents.isDestroyed()) workbenchView.contents.send(STAGE_MODE_CHANNEL, nextMode)
+  }
 }
 
 /** @param {WorkbenchRemoteView} [next] */
@@ -390,19 +452,20 @@ function showWorkbenchView(next) {
     dictation?.cancelFor(previous)
     dictationGestures.get(previous)?.clear()
   }
-  if (workbenchView) window.contentView.removeChildView(workbenchView.view)
+  if (workbenchView?.attached) {
+    window.contentView.removeChildView(workbenchView.view)
+    workbenchView.attached = false
+  }
   workbenchView = next
+  if (!next) workbenchStageOccluded = false
   recoveryOf(previous)?.update()
   syncPreviewVisibility()
-  if (next) {
-    sizeWorkbenchView()
-    window.contentView.addChildView(next.view)
-  }
+  if (next) sizeWorkbenchView()
   const contents = contentsOf(window)
-  previous?.send(WORKSPACE_ACTIVE_CHANNEL, false)
-  if (contents) {
+  if (previous && !previous.isDestroyed()) previous.send(WORKSPACE_ACTIVE_CHANNEL, false)
+  if (contents && !contents.isDestroyed()) {
     gestures.get(contents)?.clear()
-    if (window.isFocused()) contents.focus()
+    if (window.isFocused() && (!next || next.attached)) contents.focus()
     contents.send(FULL_SCREEN_CHANNEL, window.isFullScreen())
     contents.send(WORKSPACE_ACTIVE_CHANNEL, true)
     workbenchRecoveries.get(contents)?.update()
@@ -414,6 +477,7 @@ function focusWindow(window) {
   if (window.isMinimized()) window.restore()
   window.show()
   window.focus()
+  if (window === mainWindow && workbenchView && !workbenchView.attached) return
   contentsOf(window)?.focus()
 }
 
@@ -456,7 +520,7 @@ function syncReturnToMac() {
 async function pastePlainText() {
   const window = BrowserWindow.getFocusedWindow()
   if (!window || window === aboutWindow) return
-  const contents = contentsOf(window)
+  const contents = focusedContentsOf(window)
   if (!contents) return
   const frame = contents.focusedFrame
   if (!contents.isFocused() || !frame || frame !== contents.mainFrame || !isAppUrl(frame.url, homeOf(contents))) return
@@ -467,7 +531,7 @@ async function pastePlainText() {
     marked === true
     && !window.isDestroyed()
     && window.isFocused()
-    && contentsOf(window) === contents
+    && focusedContentsOf(window) === contents
     && contents.isFocused()
     && contents.focusedFrame === frame
     && !frame.isDestroyed()
@@ -596,8 +660,9 @@ function openWindow({ show = true } = {}) {
   window.webContents.on('leave-html-full-screen', () => setHtmlFullScreen(false))
   window.webContents.on('render-process-gone', () => setHtmlFullScreen(false))
   window.on('focus', () => {
-    if (workbenchView) contentsOf(window)?.focus()
-    else localNetworkGuide?.mainFocused()
+    if (workbenchView) {
+      if (workbenchView.attached && !isStageEmbedded()) workbenchView.contents.focus()
+    } else localNetworkGuide?.mainFocused()
   })
   window.on('resize', sizeWorkbenchView)
   window.on('enter-html-full-screen', sizeWorkbenchView)
@@ -608,6 +673,8 @@ function openWindow({ show = true } = {}) {
   window.once('closed', () => {
     if (mainWindow === window) mainPageHtmlFullScreen = false
     workbenchView = undefined
+    workbenchStageInsets = null
+    workbenchStageOccluded = false
     workbenchRevision++
     browserProvider?.stop()
     workbenchChanged()
@@ -778,9 +845,29 @@ app.on('web-contents-created', (_event, contents) => {
   gestures.set(contents, gesture)
   const dictationGesture = dictationRequests.createDictationGesture()
   dictationGestures.set(contents, dictationGesture)
-  const covered = () => Boolean(workbenchView && contents === mainWindow?.webContents)
+  const stageRect = () => {
+    if (!workbenchView || !workbenchView.attached || !mainWindow || mainWindow.isDestroyed()) return null
+    const embedded = workbenchView.embeddedReady ? clampStageInsets(workbenchStageInsets) : null
+    if (embedded) return embedded
+    const { width, height } = mainWindow.getContentBounds()
+    return { x: 0, y: 0, width, height }
+  }
+  const coveredAt = input => {
+    if (contents !== mainWindow?.webContents) return false
+    const rect = stageRect()
+    if (!rect) return false
+    if (!input || typeof input.x !== 'number' || typeof input.y !== 'number') return rect.x === 0 && rect.y === 0
+    return input.x >= rect.x && input.y >= rect.y && input.x < rect.x + rect.width && input.y < rect.y + rect.height
+  }
+  const fullyCovered = () => {
+    if (contents !== mainWindow?.webContents) return false
+    const rect = stageRect()
+    if (!rect) return false
+    const { width, height } = mainWindow.getContentBounds()
+    return rect.x === 0 && rect.y === 0 && rect.width >= width && rect.height >= height
+  }
   contents.on('before-mouse-event', (event, input) => {
-    if (covered()) {
+    if (coveredAt(input)) {
       event.preventDefault()
       return
     }
@@ -789,7 +876,7 @@ app.on('web-contents-created', (_event, contents) => {
     dictationGesture.mouse(input)
   })
   contents.on('before-input-event', (event, input) => {
-    if (covered()) event.preventDefault()
+    if (fullyCovered()) event.preventDefault()
     else {
       gesture.key(input)
       dictationGesture.key(input)
@@ -1233,7 +1320,8 @@ function startUpdates({ proxy, supervisor, preferences }) {
     const workbench = contentsOf(focusedAppWindow())
     if (recoveryOf(workbench)?.reloadFailed()) return
     if (workbenchView && BrowserWindow.getFocusedWindow() === mainWindow) {
-      workbenchView.contents.reload()
+      const target = focusedContentsOf(mainWindow) ?? workbenchView.contents
+      target.reload()
       return
     }
     const focused = webContents.getFocusedWebContents()
@@ -1432,16 +1520,25 @@ const COMPUTER_CHANNELS = Object.freeze({
   open: 'latch:computers:open',
   switchTo: 'latch:computers:switch',
   session: 'latch:computers:session',
-  /** Page → main: start a new session on that computer (its own window, on its start screen). */
+  /** Page → main: start a new session on that computer (in the main window's stage, on its start screen). */
   start: 'latch:computers:start',
   /** Main → a window: show your start screen. */
   startHere: 'latch:computers:start-here',
+  /** Local page → main: right-stage insets inside the main window, or null for full window. */
+  stageInsets: 'latch:computers:stage-insets',
+  /** Local page → main: true while a local popover/dialog overlaps the right stage. */
+  stageOccluded: 'latch:computers:stage-occluded',
+  /** Embedded remote view → main: this page supports embedded right-stage layout. */
+  stageReady: 'latch:computers:stage-ready',
+  /** Main ↔ embedded remote view: whether the view sits in the embedded right stage or full window. */
+  stageMode: STAGE_MODE_CHANNEL,
   add: 'latch:computers:add',
   cancelAdd: 'latch:computers:cancel-add',
   /** This Mac's page: the SSH aliases of ~/.ssh/config, and adding one's computer over SSH. */
   sshHosts: 'latch:computers:ssh-hosts',
   addSsh: 'latch:computers:add-ssh',
   sshPrompt: 'latch:computers:ssh-prompt',
+  startSshHost: 'latch:computers:start-ssh-host',
   trustCertificate: 'latch:computers:trust-certificate',
   remove: 'latch:computers:remove',
   changed: 'latch:computers:changed',
@@ -1457,6 +1554,7 @@ const CODE_FILE_LIMIT = 4096
 function startComputers({ localHostId, localState, localSnapshot, localRequest, onSnapshot, onChange, onForget }) {
   const userData = app.getPath('userData')
   const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }
+  const sshControl = sshControlMod.createSshControl({ managedSsh })
   /** Each partition is hardened and given its handlers once, however many opens race for it. */
   const prepared = new Map()
   /** @type {Map<string, WorkbenchRemoteView>} */
@@ -1509,7 +1607,10 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       })
     }
     const view = new WebContentsView({
-      webPreferences: { ...appWebPreferences({ partition: partitionOf(hostId) }), disableDialogs: true },
+      webPreferences: {
+        ...appWebPreferences({ partition: partitionOf(hostId), embeddedStage: true, sshManaged: Boolean(computers.sshBinding(hostId)) }),
+        disableDialogs: true,
+      },
     })
     view.setBackgroundColor(workbenchBackground())
     const contents = view.webContents
@@ -1527,7 +1628,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       .finally(() => {
         if (!contents.isDestroyed()) contents.removeListener('did-navigate', navigated)
       })
-    const entry = { window, view, contents, loaded }
+    const entry = { hostId, window, view, contents, loaded, embeddedReady: false, attached: false, stageMode: undefined }
     const recovery = trackWorkbench(window, contents, `latch://h-${hostId}/link/`, () => {
       if (workbenchView === entry) return false
       dropView(hostId, entry)
@@ -1541,11 +1642,33 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   const notFound = { ok: false, error: 'computer-not-found', message: '找不到这台电脑。' }
   const switchFailed = { ok: false, error: 'computer-switch-failed', message: '无法切换到这台电脑，请稍后再试。' }
 
-  async function switchComputer(hostId, stillActive) {
+  /**
+   * Switches the active computer inside the main window (in the right stage when embedded, or full window),
+   * optionally opening a specific session or showing the start screen with a plain-text draft.
+   * @param {string} hostId
+   * @param {() => boolean} stillActive
+   * @param {{ taskId?: string, messageId?: string, start?: boolean, agentId?: string, draftText?: string }} [target]
+   */
+  async function switchComputer(hostId, stillActive, { taskId, messageId, start, agentId, draftText } = {}) {
+    const session = typeof taskId === 'string' && SESSION_ID.test(taskId) ? taskId : undefined
     if (hostId === localHostId) {
       revealLocalWorkbench()
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (session) openLocalSession(session)
+        else if (start) {
+          const contents = mainWindow.webContents
+          whenLoaded(contents, () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              if (agentId === undefined && typeof draftText === 'string' && draftText.length > 0)
+                contents.send(COMPUTER_CHANNELS.startHere, undefined, draftText)
+              else contents.send(COMPUTER_CHANNELS.startHere, agentId)
+            }
+          })
+        }
+      }
       return { ok: true }
     }
+    if (!computers.isListed()) await computers.whenListed()
     const proxy = computers.proxyFor(hostId)
     if (!proxy) return notFound
     if (computers.stateOf(hostId) === 'revoked') return switchFailed
@@ -1565,6 +1688,20 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       if (!valid() || window.isDestroyed() || remoteViews.get(hostId) !== entry) return switchFailed
       showWorkbenchView(entry)
       focusWindow(window)
+      if (session && !entry.contents.isDestroyed()) {
+        whenLoaded(entry.contents, () => {
+          if (!entry.contents.isDestroyed() && computers.proxyFor(hostId) === proxy)
+            entry.contents.send(COMPUTER_CHANNELS.session, session, messageId)
+        })
+      } else if (start && !entry.contents.isDestroyed()) {
+        whenLoaded(entry.contents, () => {
+          if (!entry.contents.isDestroyed() && computers.proxyFor(hostId) === proxy) {
+            if (agentId === undefined && typeof draftText === 'string' && draftText.length > 0)
+              entry.contents.send(COMPUTER_CHANNELS.startHere, undefined, draftText)
+            else entry.contents.send(COMPUTER_CHANNELS.startHere, agentId)
+          }
+        })
+      }
       return { ok: true }
     } catch {
       return switchFailed
@@ -1576,10 +1713,12 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     }
   }
 
+  /** Local page view includes which computer is currently active in the main window's stage. */
+  const fullView = () => ({ ...computers.view({ full: true }), activeHostId: workbenchView ? workbenchView.hostId : localHostId })
   /** Each other computer's window hears of a change only when its own view changed (never what waits elsewhere). */
   const sendRemote = createViewSender((contents, view) => contents.send(COMPUTER_CHANNELS.changed, view))
   function broadcast(kind) {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(COMPUTER_CHANNELS.changed, computers.view({ full: true }))
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(COMPUTER_CHANNELS.changed, fullView())
     // What waits on a computer is this Mac's page's alone: other computers' windows hear nothing of it.
     if (kind === 'attention') return
     const view = computers.view()
@@ -1591,8 +1730,21 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   }
 
   /**
-   * Opens (or brings forward) a computer's window and, with `taskId`, that session in it. The session ID goes only to
-   * that computer's own page, which opens it as its notification click would.
+   * Brings forward an existing separate window for `hostId` if one is already open, otherwise switches inside the main
+   * window without spawning a new window.
+   */
+  async function showComputer(hostId, taskId, messageId = undefined) {
+    const session = typeof taskId === 'string' && SESSION_ID.test(taskId) ? taskId : undefined
+    if (hostId !== localHostId) {
+      const existing = remoteWindows.get(hostId)
+      if (existing && !existing.isDestroyed()) return openComputer(hostId, session, messageId)
+    }
+    return switchComputer(hostId, () => true, { taskId: session, messageId })
+  }
+
+  /**
+   * Opens (or brings forward) a computer's separate window and, with `taskId`, that session in it. The session ID goes
+   * only to that computer's own page, which opens it as its notification click would.
    */
   async function openComputer(hostId, taskId, messageId = undefined) {
     const session = typeof taskId === 'string' && SESSION_ID.test(taskId) ? taskId : undefined
@@ -1623,20 +1775,15 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   }
 
   /**
-   * 新会话 on a computer: brings its own window forward and has it show its start screen. Nothing typed goes along: each
-   * window keeps its own draft, and only that window's page reads its Host's projects, Harnesses and models.
+   * 新会话 on a computer: switches to it inside the main window on its start screen, optionally carrying plain-text
+   * `draftText` (never attachments or Host state); only that computer's own page reads its Host's projects, Harnesses
+   * and models.
+   * @param {string} hostId
+   * @param {string | undefined} [agentId]
+   * @param {string | undefined} [draftText]
    */
-  async function startOn(hostId, agentId = undefined) {
-    const opened = await openComputer(hostId, undefined)
-    if (!opened.ok) return opened
-    const window = hostId === localHostId ? mainWindow : remoteWindows.get(hostId)
-    if (window && !window.isDestroyed()) {
-      const send = () => {
-        if (!window.isDestroyed()) window.webContents.send(COMPUTER_CHANNELS.startHere, agentId)
-      }
-      whenLoaded(window.webContents, send)
-    }
-    return { ok: true }
+  async function startOn(hostId, agentId, draftText) {
+    return switchComputer(hostId, () => true, { start: true, agentId, draftText })
   }
 
   // One window per computer: opens that race share one attempt, and an open window is brought forward.
@@ -1651,7 +1798,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       if (!proxy) throw new Error('这台电脑已移除')
       await prepareSession(hostId)
       if (computers.proxyFor(hostId) !== proxy) throw new Error('这台电脑已移除')
-      const window = createWindow({ partition: partitionOf(hostId) })
+      const window = createWindow({ partition: partitionOf(hostId), sshManaged: Boolean(computers.sshBinding(hostId)) })
       homes.set(window.webContents, `h-${hostId}`)
       remoteWindows.set(hostId, window)
       window.on('closed', () => {
@@ -1685,6 +1832,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     enroll: (link, hooks) => remotes.enrollRemote({ link, name: deviceNameHere(), ...hooks }),
     parseLink: text => remotes.parseComputerLink(text),
     async forgetPartition(hostId) {
+      void sshControl.close(hostId)
       const target = session.fromPartition(partitionOf(hostId))
       const preparing = prepared.get(hostId)
       prepared.delete(hostId)
@@ -1731,7 +1879,17 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   const senderOf = event => senderCheck(event)?.kind
   const refused = { ok: false, error: 'forbidden', message: '只接受 Latch 页面的请求。' }
   const noGesture = { ok: false, error: 'gesture-required', message: '请在 Latch 页面上点按后再试。' }
-  const isDisplayedPage = contents => contentsOf(ownerOf(contents)) === contents
+  const isDisplayedPage = contents => {
+    const owner = ownerOf(contents)
+    if (!owner || owner.isDestroyed()) return false
+    if (owner === mainWindow) {
+      if (!workbenchView) return contents === mainWindow.webContents
+      if (contents === workbenchView.contents) return workbenchView.attached
+      if (contents === mainWindow.webContents) return isStageEmbedded()
+      return false
+    }
+    return owner.webContents === contents
+  }
   /** Calls whose gesture was taken before the saved list was read (listedFor), as if it were taken now. */
   const takenEarly = new WeakSet()
   const gestureOf = event => takenEarly.delete(event) || (isDisplayedPage(event.sender) && gestures.get(event.sender)?.take() === true)
@@ -1755,11 +1913,53 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     // Checked again: the page may have gone while the list was read.
     const sender = senderOf(event)
     if (!sender) return refused
-    return sender === 'full' ? computers.view({ full: true }) : sendRemote.seen(event.sender, computers.view())
+    return sender === 'full' ? fullView() : sendRemote.seen(event.sender, computers.view())
   })
   ipcMain.handle(WORKSPACE_ACTIVE_CHANNEL, event =>
-    senderCheck(event) && event.senderFrame === event.sender.mainFrame ? isDisplayedPage(event.sender) : undefined,
+    senderCheck(event) && event.senderFrame === event.sender.mainFrame ? contentsOf(ownerOf(event.sender)) === event.sender : undefined,
   )
+  ipcMain.on(COMPUTER_CHANNELS.stageInsets, (event, value) => {
+    if (senderOf(event) !== 'full' || event.senderFrame !== event.sender.mainFrame) return
+    if (value === null) {
+      workbenchStageInsets = null
+      sizeWorkbenchView()
+      return
+    }
+    if (
+      !value
+      || typeof value !== 'object'
+      || Array.isArray(value)
+      || !['left', 'top', 'right', 'bottom'].every(
+        key => typeof value[key] === 'number' && Number.isFinite(value[key]) && value[key] >= 0 && value[key] <= 10_000,
+      )
+    )
+      return
+    workbenchStageInsets = { left: value.left, top: value.top, right: value.right, bottom: value.bottom }
+    sizeWorkbenchView()
+  })
+  ipcMain.on(COMPUTER_CHANNELS.stageOccluded, (event, value) => {
+    if (senderOf(event) !== 'full' || event.senderFrame !== event.sender.mainFrame || typeof value !== 'boolean') return
+    if (workbenchStageOccluded === value) return
+    workbenchStageOccluded = value
+    sizeWorkbenchView()
+  })
+  ipcMain.on(COMPUTER_CHANNELS.stageReady, event => {
+    const sender = senderCheck(event)
+    if (sender?.kind !== 'remote' || !sender.hostId || event.senderFrame !== event.sender.mainFrame) return
+    const entry = remoteViews.get(sender.hostId)
+    if (!entry || entry.contents !== event.sender) return
+    if (!entry.embeddedReady) {
+      entry.embeddedReady = true
+      if (workbenchView === entry) sizeWorkbenchView()
+    }
+  })
+  ipcMain.handle(COMPUTER_CHANNELS.stageMode, event => {
+    const sender = senderCheck(event)
+    if (sender?.kind !== 'remote' || !sender.hostId || event.senderFrame !== event.sender.mainFrame) return undefined
+    const entry = remoteViews.get(sender.hostId)
+    if (!entry || entry.contents !== event.sender) return undefined
+    return entry.stageMode ?? (entry.embeddedReady && clampStageInsets(workbenchStageInsets) ? 'embedded' : 'full')
+  })
   ipcMain.handle(COMPUTER_CHANNELS.open, async (event, hostId, taskId) => {
     if (!senderOf(event)) return refused
     if (!(await listedFor(event, hostId))) return noGesture
@@ -1772,7 +1972,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     const session = sender === 'full' && typeof taskId === 'string' && computers.waits(hostId, taskId) ? taskId : undefined
     return openComputer(hostId, session)
   })
-  ipcMain.handle(COMPUTER_CHANNELS.switchTo, async (event, hostId) => {
+  ipcMain.handle(COMPUTER_CHANNELS.switchTo, async (event, hostId, taskId) => {
     const contents = event.sender
     const frame = event.senderFrame
     if (!senderCheck(event) || !frame || frame !== contents.mainFrame) return refused
@@ -1781,16 +1981,20 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     if (!sender || event.senderFrame !== frame) return refused
     if (typeof hostId !== 'string' || !computers.has(hostId)) return notFound
     if (!gestureOf(event)) return noGesture
-    if (sender.hostId === hostId || (sender.kind === 'full' && hostId === localHostId)) return { ok: true }
+    const session = sender.kind === 'full' && typeof taskId === 'string' && computers.waits(hostId, taskId) ? taskId : undefined
+    const activeHost = workbenchView ? workbenchView.hostId : localHostId
+    // An embedded view or local sidebar asking for the computer already active in the main window is a no-op unless opening a session.
+    if (!session && hostId === activeHost && (sender.kind === 'full' || workbenchOwners.has(contents))) return { ok: true }
     return switchComputer(
       hostId,
       () => !contents.isDestroyed() && event.senderFrame === frame && Boolean(senderCheck(event)) && isDisplayedPage(contents),
+      { taskId: session },
     )
   })
   const startHandler = createStartHandler({ senderOf: senderCheck, gestureOf, has: hostId => computers.has(hostId), localHostId, startOn })
-  ipcMain.handle(COMPUTER_CHANNELS.start, async (event, hostId) => {
+  ipcMain.handle(COMPUTER_CHANNELS.start, async (event, hostId, draftText) => {
     if (!senderCheck(event)) return refused
-    return (await listedFor(event, hostId)) ? startHandler(event, hostId) : noGesture
+    return (await listedFor(event, hostId)) ? startHandler(event, hostId, draftText) : noGesture
   })
   const workComputer = createWorkComputerHandler({
     senderOf: event => (isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
@@ -1830,7 +2034,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     gestureOf,
     localRequest,
     proxyFor: hostId => computers.proxyFor(hostId),
-    openSession: openComputer,
+    openSession: showComputer,
     async confirm({ hostId, agentId, agentName, text }) {
       const parent = mainWindow
       if (!parent || parent.isDestroyed() || !parent.isFocused() || !dialogGate.enter()) return false
@@ -1870,6 +2074,56 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   // Delegations to a work computer go on while no 待办 page is open: main reads their receipts in the background.
   const delegations = followDelegations(workPosts, { localRequest })
   app.on('will-quit', () => delegations.stop())
+  const roomTurns = createRoomDelegationHandler({
+    senderOf: event => (!event.sender.isDestroyed() && isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
+    gestureOf,
+    localRequest,
+    proxyFor: hostId => computers.proxyFor(hostId),
+    openSession: showComputer,
+    async confirm({ targets, text }) {
+      const parent = mainWindow
+      if (!parent || parent.isDestroyed() || !parent.isFocused() || !dialogGate.enter()) return false
+      try {
+        const english = currentLocale() === 'en'
+        const visible = value =>
+          value.replace(/[\p{Cf}\p{Cc}]/gu, c => (['\n', '\t'].includes(c) ? c : '⟨U+' + c.codePointAt(0).toString(16).toUpperCase() + '⟩'))
+        const targetLines = targets.map(target => {
+          const name = computers.nameOf(target.hostId) ?? ''
+          return `${visible(name)} · ${target.hostId}\n${visible(target.agentName ?? 'Agent')} · ${target.agentId}`
+        })
+        const plural = targets.length > 1
+        const choice = await dialog.showMessageBox(parent, {
+          type: 'question',
+          buttons: english ? ['Cancel', 'Send'] : ['取消', '发送'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+          message: english
+            ? plural
+              ? `Send this room message to ${targets.length} work computers? Each target Agent will use its own permissions.`
+              : 'Send this room message to the work computer? The target Agent will use its own permissions to handle it.'
+            : plural
+              ? `将这条聊天室消息发给 ${targets.length} 台工作电脑？目标 Agent 会各自按自己的权限处理。`
+              : '将这条聊天室消息发给工作电脑？目标 Agent 会按自己的权限处理。',
+          detail: [
+            english
+              ? 'If a work computer is offline or times out, the message stays in this room so you can refresh or retry.'
+              : '如果工作电脑离线或发送超时，记录会保留在当前聊天室，可随时刷新状态或点击「重试」。',
+            '',
+            ...targetLines,
+            '',
+            visible(text),
+          ].join('\n'),
+        })
+        return choice.response === 1
+      } finally {
+        dialogGate.leave()
+      }
+    },
+  })
+  ipcMain.handle('latch:computers:room-turn', roomTurns)
+  const roomDelegations = followRoomDelegations(roomTurns, { localRequest })
+  app.on('will-quit', () => roomDelegations.stop())
   ipcMain.handle(COMPUTER_CHANNELS.add, async (event, source) => {
     if (senderOf(event) !== 'full') return refused
     if (!gestureOf(event)) return noGesture
@@ -1947,6 +2201,36 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     if (!gestureOf(event)) return noGesture
     return computers.answerSshPrompt(promptId, input)
   })
+  ipcMain.handle(COMPUTER_CHANNELS.startSshHost, async (event, targetOrHostId) => {
+    if (senderOf(event) !== 'full') return refused
+    if (typeof targetOrHostId !== 'string' || !targetOrHostId.trim()) {
+      return { ok: false, error: 'ssh-target-invalid', message: '请输入有效的 SSH 主机别名或 user@host[:端口]。' }
+    }
+    const raw = targetOrHostId.trim()
+    const listedBinding = /^[a-z2-7]{52}$/u.test(raw) ? computers.sshBinding(raw) : undefined
+    const parsed = listedBinding ? undefined : sshComputers.parseSshTarget(raw)
+    if (!listedBinding && !parsed) {
+      return { ok: false, error: 'ssh-target-invalid', message: '请输入有效的 SSH 主机别名或 user@host[:端口]。' }
+    }
+    if (!gestureOf(event)) return noGesture
+    const result = await sshControl.startHost(
+      listedBinding
+        ? { hostId: raw, sshTarget: listedBinding.sshTarget, managedKey: listedBinding.managedKey }
+        : { hostId: undefined, sshTarget: /** @type {{ display: string }} */ (parsed).display, managedKey: true },
+    )
+    if (result.ok && listedBinding) void computers.probe(raw)
+    return result
+  })
+  const sshControlHandlers = sshControlMod.createSshControlHandlers({
+    senderOf: event => (!event.sender.isDestroyed() && isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
+    gestureOf,
+    sshBinding: hostId => computers.sshBinding(hostId),
+    control: sshControl,
+    onMutated: hostId => void computers.probe(hostId),
+  })
+  for (const [channel, handler] of Object.entries(sshControlHandlers)) {
+    ipcMain.handle(channel, handler)
+  }
   ipcMain.handle(COMPUTER_CHANNELS.trustCertificate, (event, hostId) => {
     if (senderOf(event) !== 'full') return refused
     if (!gestureOf(event)) return noGesture
@@ -1969,7 +2253,10 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     spaceMenu.sync(rebuildLabels)
     syncReturnToMac()
   }
-  workbenchChanged = syncSpaceMenu
+  workbenchChanged = () => {
+    syncSpaceMenu()
+    broadcast('attention')
+  }
   ipcMain.on('latch:locale', (event, preference, language) => {
     if (!trusted(event)) return
     if (desktopLocale.set(preference, language)) syncSpaceMenu(true)
@@ -2001,10 +2288,14 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   app.on('browser-window-blur', (_event, window) => {
     const contents = contentsOf(window)
     if (contents) gestures.get(contents)?.clear()
+    if (window === mainWindow && !window.isDestroyed()) gestures.get(window.webContents)?.clear()
     workbenchRevision++
     syncSpaceMenu()
   })
-  app.on('will-quit', () => computers.stop())
+  app.on('will-quit', () => {
+    computers.stop()
+    void sshControl.closeAll()
+  })
   app.on('browser-window-focus', () => {
     computers.refocus()
     syncSpaceMenu()
@@ -2019,7 +2310,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
         await rm(join(userData, 'Partitions', name), { recursive: true, force: true }).catch(() => {})
     }
   }
-  return { computers, openComputer, load }
+  return { computers, openComputer, showComputer, load }
 }
 
 async function start() {
@@ -2239,7 +2530,7 @@ async function start() {
     },
     onOpenRemote: (hostId, sessionId) => {
       notifications.retractSession(`h-${hostId}`, sessionId)
-      void reach?.openComputer(hostId, sessionId)
+      void reach?.showComputer(hostId, sessionId)
     },
     onShowWindow: () => revealLocalWorkbench(),
     onOpenSettings: () => {
@@ -2260,6 +2551,7 @@ async function start() {
       return response.status === 200 ? response.json : undefined
     },
     onSnapshot: (source, snapshot) => tray.observe(source, snapshot),
+    onLocalOffline: () => tray.forget('local'),
     focused: sourceKey => {
       if (!sourceKey) return BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && window.isFocused())
       if (sourceKey === 'local') {
@@ -2313,7 +2605,7 @@ async function start() {
     openItem: (itemId, eventId) => openLocalWorkItem(itemId, eventId),
     openRemote: (hostId, sessionId) => {
       notifications.retractSession(`h-${hostId}`, sessionId)
-      void reach?.openComputer(hostId, sessionId)
+      void reach?.showComputer(hostId, sessionId)
     },
   })
   reach = startComputers({
@@ -2322,7 +2614,18 @@ async function start() {
     localSnapshot: async () => (await hostRequest(proxy, 'GET', ATTENTION_SNAPSHOT)).json,
     localState: () => (['running', 'unresponsive'].includes(supervisor.view().status) ? 'online' : 'offline'),
     onSnapshot: (hostId, name, snapshot) => void notifications.observeRemote(hostId, name, snapshot),
-    onChange: updateBadge,
+    onChange: () => {
+      updateBadge()
+      if (reach) {
+        const online = new Set(
+          reach.computers
+            .view()
+            .computers.filter(item => !item.local && item.state === 'online')
+            .map(item => item.hostId),
+        )
+        tray.syncOnlineRemotes(online)
+      }
+    },
     onForget: hostId => {
       tray.forget(`h-${hostId}`)
       notifications.forgetRemote(hostId)
@@ -2381,9 +2684,20 @@ async function start() {
     notificationEvents.close()
     clearInterval(notificationTimer)
     tray.close()
+    if (app.dock) app.dock.setBadge('')
     void notifications.close()
   })
   const lifecycle = startLifecycle({ supervisor, hooks, preferences: lifecyclePreferences })
+  const lifecycleOnChange = hooks.onChange
+  let lastHostStatus = supervisor.view().status
+  hooks.onChange = hostView => {
+    lifecycleOnChange(hostView)
+    const status = hostView?.status
+    if (status === lastHostStatus) return
+    lastHostStatus = status
+    if (status === 'running') pollNotifications()
+    else if (status && status !== 'unresponsive') notifications.clearLocal()
+  }
   startUpdates({ proxy, supervisor, preferences: updatePreferences })
   ready = true
   // Opened at login, Latch keeps running in the background; the Dock icon opens the window.
@@ -2394,6 +2708,7 @@ async function start() {
   try {
     showDockIcon()
     tray.start()
+    pollNotifications()
     await Promise.all([
       (store.current() ? proxy.renew() : Promise.resolve(false)).then(() => proxy.startRenewalTimer()),
       lifecycle.watch().then(() => reach?.load()),

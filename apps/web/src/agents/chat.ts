@@ -12,10 +12,12 @@ const COPY = defineCopy(
 
 /**
  * The Agent a session belongs to in 我的 Agent: one of yours, or none (Code). A kept 通用's chat carries no `agent`, only
- * its own mark (`generalChat`), so it is named by that Agent's ID here.
+ * its own mark (`generalChat`), so it is named by that Agent's ID here. Host-managed auxiliary sessions (`roomOf` chat-room
+ * backing sessions and `reviewOf` cross-agent review children) never belong to an Agent's 1:1 chat roster.
  */
-export function topicOwner(task: Pick<TaskSummary, 'agent' | 'generalChat'> | undefined): string | undefined {
-  return task?.agent?.customAgentId ?? (task?.generalChat ? GENERAL_AGENT_ID : undefined)
+export function topicOwner(task: Pick<TaskSummary, 'agent' | 'generalChat' | 'roomOf' | 'reviewOf'> | undefined): string | undefined {
+  if (!task || task.roomOf || task.reviewOf) return undefined
+  return task.agent?.customAgentId ?? (task.generalChat ? GENERAL_AGENT_ID : undefined)
 }
 
 const newestFirst = (a: TaskSummary, b: TaskSummary) => b.updatedAt.localeCompare(a.updatedAt)
@@ -44,7 +46,7 @@ export function personalChatModel(snapshot: AppSnapshot, task: TaskSummary | und
 }
 
 /** Where the profile panel opens: its top, 记忆, 即将进行, or the settings form. */
-export type ProfileSection = 'memory' | 'schedules' | 'settings'
+export type ProfileSection = 'memory' | 'schedules' | 'settings' | 'dispatch' | 'consult'
 
 /** The old tabs of an Agent's page, as the profile's sections; 委托 is the conversation itself. */
 export function profileSection(tab: MyAgentTab | undefined): ProfileSection | undefined {
@@ -62,7 +64,7 @@ export type AgentOpening =
  */
 export function openAgent(target: MyAgentTarget | undefined, snapshot: Pick<AppSnapshot, 'agentChats' | 'catalog'>): AgentOpening {
   if (!target || target.id === 'new') return target ? { kind: 'page', target } : { kind: 'page' }
-  if (target.tab === 'home') return { kind: 'page', target: { id: target.id, tab: 'home' } }
+  if (target.tab === 'home') return { kind: 'page', target: { id: target.id, tab: 'home', ...(target.work ? { work: target.work } : {}) } }
   const section = profileSection(target.tab)
   const chat = personalChat(snapshot, target.id)
   if (chat?.state === 'ready') return { kind: 'topic', sessionId: chat.sessionId, owner: target.id, ...(section ? { section } : {}) }

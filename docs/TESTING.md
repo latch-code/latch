@@ -103,6 +103,7 @@ exit "$check_rc"
 | `latch` | `tests/` | `@latch-code/core`、`@latch-code/sdk`、根包的再导出与仓库脚本 |
 | `@latch-code/host` | `apps/host/test/` | Host、内置插件与 Host 脚本 |
 | `@latch-code/host-swift` | `apps/host/test/native-swift.test.ts` | Swift 原生核心与 Host 的互操作；全局 setup 先编译 Swift 夹具，其他 Host 运行不触发 |
+| `@latch-code/host-android` | `apps/host/test/native-android.test.ts` | Kotlin 原生核心与 Host 的互操作。将 `JAVA_HOME` 指向 JDK 21。全局 setup 用 `:testkit:installDist` 编译夹具，其他 Host 测试不触发编译 |
 | `@latch-code/web` | `apps/web/test/` | 组件渲染为字符串，不启动浏览器；要 DOM 的（输入框编辑器）在文件头写 `// @vitest-environment happy-dom` |
 | `@latch-code/desktop` | `apps/desktop/test/` | CommonJS 模块经 `createRequire` 加载，不启动 Electron |
 | `@latch-code/harness-acp` | `packages/harness-acp/test/` | ACP Driver |
@@ -112,7 +113,7 @@ exit "$check_rc"
 | `@latch-code/site` | `apps/site/test/` | 官网：真实 Astro 构建到临时目录，检查 SEO 与链接；`apps/site/` 的改动只运行它 |
 | `@latch-code/link-wire`、`@latch-code/link-client`、`@latch-code/relay` | `packages/link-wire/test/`、`packages/link-client/test/`、`apps/relay/test/` | 原生连接；共用 `packages/testkit/vectors/link-v1.json`，只连本地端口 0 |
 
-`@latch-code/host`、`@latch-code/host-swift`、`@latch-code/link-client` 与 `@latch-code/relay` 的全局 setup 从本地源码构建原生 TLS 组件。
+`@latch-code/host`、`@latch-code/host-swift`、`@latch-code/host-android`、`@latch-code/link-client` 与 `@latch-code/relay` 的全局 setup 从本地源码构建原生 TLS 组件。
 
 全部 e2e 在 `e2e/`（`@latch-code/e2e`），由 `e2e/vitest.config.ts` 运行，同样以仓库根为工作目录。
 
@@ -155,6 +156,8 @@ exit "$check_rc"
 
 ## 按改动选择回归
 
+附件上传与交付用 `apps/host/test/attachment-uploads.test.ts` 检查分片、重启续传、磁盘余量和校验，用 `e2e/attachments.e2e.ts` 检查大录屏丢回执后只补传缺片、原样交付动图和消息不预取，用 `e2e/desktop-attachments.e2e.ts` 比对原件、Agent 副本与下载文件的摘要。手机端在 `native-swift.test.ts`、`native-android.test.ts` 核对大附件占位。
+
 验证分两档，规则都在 `scripts/verify-plan.ts`：
 
 - **每项改动**：`pnpm check -- --plan` 只列受影响的部分：`check:quick`、运行这段代码的项目单测（包的改动加上依赖它的项目）、界面与错误文案的扫描、覆盖它的 e2e 文件，以及共享编码、确认组件、Electron 与布局的定向检查。覆盖的 e2e 是改动的用例、与改动文件或其目录同名的用例（`settings/` → `settings*.e2e.ts`，单复数都算），以及连接、登记、审批、取消、流式与中继文件所属流程的用例（`FLOW_E2E`）。设计系统、页面外壳与全局样式加上 `design.e2e.ts`、`visual.e2e.ts`。新功能不跑全量单测与 e2e。
@@ -183,13 +186,13 @@ exit "$check_rc"
 | 日志脱敏与秘密形状 | `tests/redact.test.ts`；新增秘密格式时补用例 |
 | Host 进程、数据目录锁、`pnpm latch`、`--disable-sigusr1` | `security.test.ts`、`cli.test.ts` |
 | 路径、项目目录与会话文件夹 | `paths.test.ts`、`projects.test.ts`、`session-folders.test.ts` |
-| 排队编辑、顺序与本轮追加 | `prompt-queues.test.ts`、`prompt-queue-api.test.ts` 检查并发、重启与未知结果。`e2e/prompt-queue.e2e.ts` 和原生的 `native-swift.test.ts` 核对消息顺序。Web 用例还检查编辑附件、恢复草稿、假 Agent 收到的图片，以及点「引导」后内置模型在同一轮收到的实际输入。内置循环的审批、步数上限和重启回执见 `tests/runtime.test.ts` |
+| 排队编辑、顺序与本轮追加 | `prompt-queues.test.ts`、`prompt-queue-api.test.ts` 检查长队列、并发、重启、慢附件跨轮、原手机窗口过期后跨端编辑与派发、实际操作者验证过期时拒绝、派发成功后读不到新轮次、追加回退与未知结果。`transcript-window.test.ts` 验长队列预览和计划共存。`ios-screens.e2e.ts` 的 `prompt-queue` 与 `checklist-long` 检查八条待发消息、长命令只显示一次和长清单，并覆盖提交中与结果未知的切换、展开时本轮结束或内容被其他设备修改。`e2e/prompt-queue.e2e.ts` 检查三宽浅深色收放、切换、编辑与草稿、收起后执行和暂停，并与原生的 `native-swift.test.ts` 核对消息顺序。`prompt-queue-api.test.ts` 另验跨设备预览的授权和撤回、消息已发布但图片仍在绑定的窗口。`desktop-attachments.e2e.ts` 在隔离 Electron 验证其他设备排队图片的缩略图、大图和派发后显示。Web 用例还检查双设备图片预览失败后的恢复、拖放插入位置、跨设备编辑冲突、图片拖入与草稿恢复、假 Agent 收到的图片，以及点「引导」后内置模型在同一轮收到的实际输入。`questions.e2e.ts` 检查提问到来时保留排队编辑。内置循环的长轮次、显式步数限制、批量审批和重启回执见 `tests/runtime.test.ts` |
 | 风险分级与审批 | `risk.test.ts`、`tests/runtime.test.ts`、`hub.test.ts`；Latch 内置的权限档位是 `tests/permission-modes.test.ts`、`builtin-modes.test.ts`、`apps/web/test/builtin-permission.test.ts` 与 `e2e/builtin-modes.e2e.ts` |
 | 审批与取消的回执 | `server.test.ts` 的 `receipts and cancels`、`session-meta.test.ts` |
-| Agent 引用会话 | `conversation-references.test.ts` 检查旧授权、早中晚证据、长消息续页、变更和撤权，`e2e/conversation-references.e2e.ts` 覆盖搜索、选中、取消、授权范围、确认与发送；iOS 的 `conversation-reference` 场景显示同一选择器。 |
+| Agent 引用会话 | `conversation-references.test.ts` 检查首轮读取、跨设备拒绝、并发重放、旧授权、索引同步失败重试、分批检索、变更和撤权。`browser-mcp.test.ts` 用假 ACP 验证首条读取及受限租约。`e2e/conversation-references.e2e.ts` 覆盖新建与已有会话的 @ 选取、拖入、输入中授权、刷新、去重、重试、撤销和发送。iOS 的 `conversation-reference` 场景显示同一选择器。 |
 | 事件流与阅读位置 | `streaming.test.ts`、`apps/web/test/reading-position.test.ts`、`e2e/streaming-ui.e2e.ts`、`e2e/takeover.e2e.ts`、`e2e/open-history.e2e.ts`（逐帧检查首次打开、回访后旧消息被改写、短页补齐和读取失败时的正文位置）、`e2e/streaming-render.e2e.ts`（长历史定位，切回第一帧仍在原段落）。连接中断与恢复另跑 `apps/web/test/session-connection-read.test.ts`、`e2e/host-state.e2e.ts`，分别覆盖事件流中断和快照读取失败。 |
 | 助手身份、工作电脑与原回执 | `agent-routes.test.ts` 检查绑定、拒绝来源、发送前改绑、重启后重试；`automations.test.ts` 检查定时授权；`e2e/multi-host-list.e2e.ts` 用两台临时 Host 验证目标运行与失效路径；`e2e/helper-chat.e2e.ts` 核对身份草稿和技能、工具选择。原生对应 `native-swift.test.ts` 与 `e2e/ios-screens.e2e.ts`。 |
-| ACP 进程：环境白名单、启动指纹、权限模式、子 Agent | `packages/harness-acp/test/` 的 `acp.test.ts`、`subagents.test.ts`、`replay.test.ts`；Cursor 的 SDK 路线是 `cursor-sdk.test.ts`（假 SDK 模块 `fixtures/fake-cursor-sdk.mjs`，从不连 Cursor） |
+| ACP 进程：环境白名单、启动指纹、权限模式、子 Agent | `packages/harness-acp/test/` 的 `acp.test.ts`、`subagents.test.ts`、`replay.test.ts`。长等待与同步唤醒见 `antigravity.test.ts`，成员并发核验见 `codex.test.ts`。Cursor 的 SDK 路线是 `cursor-sdk.test.ts`（假 SDK 模块 `fixtures/fake-cursor-sdk.mjs`，从不连 Cursor） |
 | ACP 记录的缓存与写入时机 | `packages/harness-acp/test/batching.test.ts` |
 | Antigravity 工具免询问 | `acp.test.ts` 在同一会话切回默认档，检查测试工具只在批准后写入文件。`e2e/harness-launch-options.e2e.ts` 在三种宽度选择档位，核对启动参数和界面标注 |
 | 模型服务、密钥与网关 | `providers.test.ts`、`config.test.ts`、`model-gateway.test.ts`、`gateway-tool-search.test.ts`（客户端工具搜索）；定义变量里的密钥是 `agent-env-secrets.test.ts` |
@@ -201,7 +204,7 @@ exit "$check_rc"
 | 删除会话时清理临时产物 | `changes-routes.test.ts` 核对大批量清单、Git 忽略状态、哈希和删除范围。`apps/web/test/delete-session-dialog.test.ts` 核对重试与部分完成。`e2e/generated-outputs.e2e.ts` 从确认框分别走保留、清理和清单过期的流程，核对磁盘结果。 |
 | 输入框 `@` 文件搜索 | `apps/host/test/file-search-index.test.ts` 检查冷启动首批读取的目录数和续页复核，`apps/web/test/mention-file-search.test.ts` 检查旧请求、续页重试和游标失效，`e2e/attachments.e2e.ts` 检查滚动、键盘和触屏选取，并核对后缀图标从候选、草稿到发送后的显示 |
 | 输入框（块、原子删除、撤销、输入法、粘贴与拖入） | `apps/web/test/prompt-editor.test.ts`、`prompt-tokens.test.ts`、`e2e/prompt-marks.e2e.ts`（Chromium 与 WebKit）；`e2e/teams.e2e.ts` 核对同排块的上下边缘、Harness 图标中心和块内外数字基线，以及已选成员和文件在块尾输入、整删重选时的候选和网络请求 |
-| 子 Agent 对话与返回 | `apps/web/test/subagent-flow.test.ts`、`e2e/transcript-rows.e2e.ts`（三种宽度、深浅色与阅读位置）、`e2e/codex-team.e2e.ts`（结论、审批与草稿）、`e2e/teams.e2e.ts`（嵌套成员）、`e2e/ios-screens.e2e.ts`（原生页面） |
+| 子 Agent 对话与返回 | `apps/web/test/subagent-flow.test.ts`、`e2e/transcript-rows.e2e.ts`（长成员与工具列表分批挂载、三种宽度、深浅色与阅读位置）、`e2e/codex-team.e2e.ts`（结论、审批与草稿）、`e2e/teams.e2e.ts`（嵌套成员）、`e2e/ios-screens.e2e.ts`（原生页面） |
 | 团队（开始、停止、交回与页面） | `apps/host/test/teams.test.ts`、`apps/host/test/team-queue.test.ts`（先后、排队与唤醒）、`apps/host/test/team-notes.test.ts`（成员说明与互通）、`apps/host/test/team-merge.test.ts`（交回前的合并检查与「可能卡住」；试合并本身在 `worktrees.test.ts`）、`apps/web/test/teams.test.ts`、`e2e/teams.e2e.ts`；概要的独立团队与嵌套子 Agent 由同一用例检查。Codex 委派入口、显式与自主派出的同名成员、重载后结果和审批定位另跑 `e2e/codex-team.e2e.ts` |
 | 插件页面框 | `app-frame.test.ts`、`app-pages.test.ts`（Host 与 `apps/web/test/` 各一份）、`apps/desktop/test/desktop-frames.test.ts`、`e2e/app-pages.e2e.ts` |
 | 页面调用自己插件的方法、选项、服务与登录 | `app-plugin-calls.test.ts`（核对顺序、限额、审计先行、租约、结果与失败、确认单）、`tests/registry.test.ts`、`apps/web/test/app-plugin-bridge.test.ts`（壳层与预览桥）、`e2e/app-pages.e2e.ts` 的设置页用例 |
@@ -287,13 +290,33 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 ### 原生中继吞吐
 
-`e2e/native-swift-throughput.e2e.ts` 在 Swift 夹具与本地自建中继之间放一个注入 RTT 与带宽的 TCP 代理（只整形手机一腿，中继不设配额），测显式下载（经大块连接的连续 1 MiB 读取）与控制连接读取的吞吐、单元数与哑单元比例，经中继的附件分段上传的吞吐，以及控制连接上小请求的往返时间（连接静默后与连续发），结果写入 `test-results/native-throughput/rows.json`。默认一组短用例；`LATCH_TRANSFER_MATRIX=1` 跑 RTT 50/150/300 ms × 20/50/100 Mbit/s 的 8 MiB 矩阵，`LATCH_TRANSFER_CASE=<rtt>,<mbps>,<bytes>` 只跑一组，`LATCH_TRANSFER_DIRECTION=download|upload|control` 只跑一类，`LATCH_TRANSFER_LEGACY=1` 去掉 `nativeBulkUpload`，按没有大块上传连接时测上传。代理的延迟不经过端点的 TCP 拥塞控制，测的是窗口、填充节奏与请求往返决定的上限。
+`e2e/native-swift-throughput.e2e.ts` 与 `e2e/native-android-throughput.e2e.ts` 分别在 Swift 夹具、Kotlin `:testkit` 夹具与本地自建中继之间放一个注入 RTT 与带宽的 TCP 代理（只整形手机一腿，中继不设配额），测显式下载（经大块连接的连续 1 MiB 读取）与控制连接读取的吞吐、单元数与哑单元比例，经中继的附件分段上传的吞吐，以及控制连接上小请求的往返时间（连接静默后与连续发），结果写入 `test-results/native-throughput/rows.json`（Android 写入 `android-rows.json`）。默认一组短用例；`LATCH_TRANSFER_MATRIX=1` 跑 RTT 50/150/300 ms × 20/50/100 Mbit/s 的 8 MiB 矩阵，`LATCH_TRANSFER_CASE=<rtt>,<mbps>,<bytes>` 只跑一组，`LATCH_TRANSFER_DIRECTION=download|upload|control` 只跑一类，`LATCH_TRANSFER_LEGACY=1` 去掉 `nativeBulkUpload`，按没有大块上传连接时测上传。代理的延迟不经过端点的 TCP 拥塞控制，测的是窗口、填充节奏与请求往返决定的上限。
 
 ### 跨子网配对的真机验收
 
 用独立数据目录和临时工作区启动 Host。在能互访的两个私网子网上分别连接 Mac 与 iPhone。USB 线可用于安装 App，验收办公 Wi‑Fi 时关闭个人热点。两端先看见六位数字，取消一次并确认 Mac 未增加设备。用新二维码重试，逐位核对后在 Mac 系统窗口批准，再确认手机能打开该测试 Host。登记后重新打开 App，用「用 Mac 的局域网地址重连」或扫新的二维码，检查仍是原来的一条设备记录。若首次只出现设备名，验收覆盖的是同网快捷配对。只记录流程结果，配对二维码不截图。
 
+### 原生重放与恢复
+
+`native-replay.test.ts` 与 `native.test.ts` 验大段中文及表情文本的完整编码次数、原生结构限额、可见事件合并、7 条业务事件加续接标记的边界和超限时的 checkpoint。`native-swift.test.ts` 用本地 HTTP/2 连接检查长行分片、连发 32 帧、列表和正文交错、迟到的列表快照不能代替正文、仅有预览的阅读从 checkpoint 开始、坏帧修复不再带旧游标、缓存降权与暂停写入时切会话。`replay-interrupted` 在界面应用正文后切断旧流，核对迟到回执被拒、新流接续游标且不重绘同一版本。排队互操作分别在原窗和换窗后检查纯截图自动派发、原始字节及原请求重试不重复交付。`native.test.ts` 连排三条，分别验证超时、重新验证后断开仍按序执行，以及撤销、降权和主动停止仍拦截。手动引导的同轮重试只交付一次。选路用例验证冷却恢复、仅剩直连和迟到的直连，并暂停错峰计时器，确认明确失败时仍可立即尝试备用路径，撤销后停止拨号。`e2e/native-swift-relay.e2e.ts` 验本地中继和换路后的恢复。
+
 ### iOS 模拟器用例
+
+用 `LATCH_IOS_SCENES=review-large` 从列表进入 222 个文件的「本轮」，切到 662 个文件的「这个会话」，前进到连续新增 1,200 行的文件再返回。检查首次绑定正文窗口、同一文件的请求次数、长差异首屏挂载行数和连翻后迟到的响应。iPad 还要在文件栏和标题中同时看到当前文件名，顶部标签栏保持隐藏。截图旁的 JSON 记录从触发操作到对应代码视图完成排版并与窗口相交的毫秒数。夹具的普通文件响应等待 60 毫秒，不含真实 Host 计算、设备验证和网络耗时。
+
+`conversation-fill` 先显示短缓存，复核后补入一页仍然折叠的命令，等截图读到加载提示再放行下一页。用例核对短页和提示靠上排列，等待时回复位置稳定，补满后原提问出现且最新回复在下半屏。`conversation-fill-retry` 在同一次打开中核对等待转为失败后原文保持原位，重试入口紧邻失败提示。
+
+`conversation-reopen` 和 `conversation-reopen-history` 用多页历史的真实会话视图，分别检查旧位置超出折叠后的正文时最新回复可见、仍有效的历史问题恢复在屏幕上部。两种情况均不注入滚动手势。`conversation-reopen-updates` 从最新轮定位到历史提问，再提交已有回复并新增一问一答，检查提问仍在上方且按钮显示「2 条新内容」。另用 `scroll-bench` 模拟目标轮挂载前连续触发八次布局提交，检查只请求一次，挂载后仍相对导航栏下缘恢复阅读位置。
+
+`stream-bench-long` 让定稿带上最后一段，检查格式和新段落、同一行未重新挂载、没有回退到纯文本或旧前缀，并测量并发请求同文时实际解析的次数。在 512 个会话中连续读取末项 100 次，检查仅解析一次，同修订更新、切换和清空后读取新结果。
+
+用 `LATCH_IOS_SCENES=scroll-bench` 在流式长对话中检测上翻、补页和回到最新，记录各阶段帧耗时和阅读位置偏移，检查跳转后恢复跟随。再让暂停队列占用实际高度，模拟布局恢复到超出底部的旧偏移。断言进入时已有可见正文，流式阅读和两种补页保持位置。另模拟补页增加 600 点高度、原行延迟挂载时又上翻 16 点，检查下一次滚动前后的位置与原行重新挂载后的实测偏差。核对队列弹出后仍跟随末尾、偏移已纠正、视口内确有正文。记录最后一轮实际下缘与滚动高度，截图时保留暂停的队列。上翻后收起队列，检查阅读位置保持不变。复现三次定位请求耗尽后尾轮才挂载、只露出底部留白时的恢复，并检查不会干扰主动上翻。
+
+`attach-keyboard-dismiss` 在队列暂停、草稿含附件时实际输入，核对收起按钮的命中区域、编辑控件识别和再次编辑，收起两次后文字与附件仍在。`prompt-queue` 和 `prompt-queue-paused` 验证默认收起时只有一行、整行可点、实际收放、更新保留状态、清空复位，并核对展开后的正文、暂停提示、直接引导和回复框位置。`prompt-queue-failed` 和 `prompt-queue-unknown` 验证折叠时保留异常提示。`prompt-queue-updated` 检查桌面编辑后同一行自动更新文字、附件数和引导按钮。`prompt-queue-finished` 检查本轮结束后，已暂停的队首可以直接发送。两个场景均检查无核对页。
+
+`steer` 在实际输入栏中依次选择引导、排队和引导，记录麦克风和主按钮的屏幕位置及主按钮宽度，并核对两种操作的文字。`attachments-tray` 检查准备阶段不会锁住托盘或提交部分内容，先选的图片处理得更慢时仍按选择顺序入列。用本地图片提供器验证粘贴后立即发送会等待原图，超量粘贴不会抢先提交。
+
+`attach-upload-` 通过会话、新会话和 Agent 首聊的真实输入控件发送，包含运行中只排队一张图的情况，暂停模拟上传，核对屏幕上原文、附件进度与下一条草稿的位置。模拟中断后检查同一附件可重试、两段文字都保留、没有提前写入待确认请求。`attach-upload-prepare` 在文件准备时发送，检查其中一份读取失败会阻止整条提交。
 
 会话列表和输入栏的截图可用 `LATCH_IOS_SCENES=workspace,work-list,conversation-reading` 筛选。`workspace-offline` 与 `work-list-offline` 展示同一台电脑断线后的两个列表。`notice-failure`、`notice-undo`、`conversation-offline`、`state-error` 与 `state-empty` 展示失败与「撤销」提示条、断线时的标题栏「重试」和共用的失败与空状态。`conversation-reading` 提供超过一屏的回复，供滚动和软键盘验收。`project-files` 场景可从会话进入项目文件夹，也可在消息输入框键入 `@`，按文件名筛选并点选引用。设置 `LATCH_IOS_LIVE_WORK=1` 会在 Live 夹具的临时 Host 建立一个项目、一条待办和一个关联会话。模拟器配对后可验证创建、发言、状态变更和文件预览。
 
@@ -303,7 +326,7 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 `agents-loading` 可与 `agents`、`agents-locked` 对照检查首次读取、已有目录和权限不足。`question-reminder` 在 App 内建立基线后产生一个模拟提问。可分别点横幅与灵动岛回到会话，提交回答后检查两处提醒撤下。需在支持灵动岛的 iPhone 模拟器上验收系统展示。
 
-`agent-consultation` 可从来源回执点进原回复并用系统返回回到来源。`agent-consultation-approval` 可允许或拒绝原审批。夹具随即切到下一轮审批，原回执打开的页面应收起审批控件。
+`agent-consultation` 可从来源回执点进原回复并用系统返回回到来源；`agent-consultation-long` 提供超过折叠阈值的长协作回复，用于核对展开/收起按钮与「查看原对话」往返过渡。`agent-consultation-approval` 可允许或拒绝原审批。夹具随即切到下一轮审批，原回执打开的页面应收起审批控件。
 
 `review-conversation`、`agent-review-conversation` 与 `work-review-conversation` 用于在 Code、我的 Agent 和待办关联会话里分别输入 `/changes`，打开差异后返回同一会话。此时切到 Code，应看不到从我的 Agent 或待办留下的审阅页面。
 
@@ -360,11 +383,15 @@ pnpm exec vitest run --config e2e/vitest.config.ts e2e/harness-acceptance.e2e.ts
 
 Agent 自行组队用 `e2e/team-auto.e2e.ts` 在临时 Host、本地模型与假 ACP 进程上运行，覆盖 Code、个人固定聊天、外部 ACP 引擎入口与常规编辑勾选项边界、借用助手指令、重复使用同一聊天以及人工审核名单；ACP 带队自行组队与首轮自动核验、个人 Agent 按团队编制派队及已派出代码会话续发闭环由 `apps/host/test/agent-dispatch-loop.test.ts` 覆盖。权限收窄、团队停止与结果回传由 `apps/host/test/teams.test.ts` 覆盖。
 
+派发确认用 `apps/host/test/agent-dispatch-loop.test.ts` 核对确认前未启动、只改一名成员的 Harness 和团队交回。`agent-dispatch-review.test.ts` 检查批量选择、跨设备竞争、幂等重试、宽松权限下的追问，以及没先问就开始的派发在交接、快照和审计里带 `unasked` 而确认过的不带；`handoffs.test.ts` 检查该标记只随 Agent 派发保存、只发给看得到来源的设备。`simulator-live.test.ts` 用假模拟器检查即时与排队成员均不继承设备输入授权。`dispatch-profiles.test.ts` 检查配置解析和权限边界，`custom-agents.test.ts` 与 `agent-routes.test.ts` 检查偏好持久化、设备权限及保留的通用 Agent。网页的 `agent-dispatch-preferences.test.ts`、`my-agents.test.ts` 与 `components-composer.test.ts` 覆盖设置失效、并发编辑和确认卡，`dispatch-levels.test.ts` 逐档核对放手程度的表格、页头标记和「没先问你」的状态。
+
+`e2e/personal-agent-upgrade.e2e.ts` 用临时 Host 和本地假模型，在分别登记的浏览器中打开同一张派发卡。发送前还会验证草稿卡的修改、取消、删除与撤销、前后文和跨页面恢复。首聊核对 Host 收到的完整原文和已发送的卡片。桌面、平板、手机宽度均检查深浅色和误触防护。手机宽度另模拟配置过期与提交结果未知，核对取消、原请求重试和记住配置。这些是浏览器用例，未覆盖真机、原生 iOS 应用或真实模型表现。
+
 `e2e/background-activity.e2e.ts` 打开一个会话，让同一临时 Host 上的另外三个会话各切换两次模型和工具。浏览器侧核对每次状态变化、侧栏顺序与选中项，并计数六次切换期间的快照 GET：普通列表提示为六次，启用阶段更新为零次。会话结算并改名后，页面应重读快照显示新标题。
 
 原生会话首屏用 `ios-screens` 的 `inbox-first-rows` 场景验收。夹具先提供会话摘要，测试从模拟器截图中确认项目行已经出现，再放行团队关系，核对同一成员只出现一次并缩进到带队会话下。`inbox-pinned` 核对「置顶」在「等你处理」之后、置顶会话在项目里再出现一次（SE 这类矮屏上第二次落在标签栏下，用默认设备跑）。共用状态的场景登记在 `STATE_WORDS`，检查符号、标题和唯一的操作居中、各出现一次。长会话的尾窗由 `task-content.test.ts`（Host 按序列化后的字节切窗）、`transcript-window.test.ts`（结构超限与过大的消息成为替身、审批与提问原样、`before` 范围读取）与 `native-swift.test.ts`（Host 的结构检查与 Swift 解码一致、整形后的会话都按对话打开、更早的消息接得上）核对；`conversation-window-earlier` 与 `conversation-clipped` 场景截「更早的消息」与「显示全文」。
 
-`conversation-sending` 场景停在发送回执到达前。截图检查新消息、发送进度与输入栏从上到下的顺序，同时核对这段时间没有出现重试按钮。
+`prompt-inflight` 延迟排队回执，发送后立即输入相同文字并给新草稿选发送方式。检查第一条的暂存、输入焦点、防重与回执后的新草稿。`conversation-sending` 场景停在发送回执到达前。截图检查新消息、发送进度与输入栏从上到下的顺序，同时核对这段时间没有出现重试按钮。
 
 `native-push.test.ts` 用本地 HTTP/2 假 Apple 服务和临时密钥检查签名、投递、失效令牌回退及待办撤回。`ios-screens` 的 `push-approval` 场景检查原生待审批界面。要验收手机锁屏时的真实投递和灵动岛入口，需要匹配签名的 iPhone、Apple 推送凭据和发出审批的测试 Host，见[手机通知说明](IOS-NOTIFICATIONS.md)。
 
@@ -372,9 +399,25 @@ Agent 自行组队用 `e2e/team-auto.e2e.ts` 在临时 Host、本地模型与假
 
 Live 模式只在 `LatchScreens`（仅模拟器）中编译，用进程内存里的软件密钥代替 Secure Enclave；TLS、敲门 HMAC、根证明、正文窗口与 requestId 与产品相同。`pnpm check:boundaries` 核对这些代码不进 `Latch` 目标。
 
+### Android 构建与模拟器用例
+
+Android 工程（`native/android/`）共享同一套协议向量、Host 互操作与变体隔离检查：
+
+| 命令 / 用例 | 作用 |
+| --- | --- |
+| `./gradlew :core:test` | JUnit 4 共享向量（`security-v1`、`link-v1`、`task-delta-v1`、`slash-match-v1`、`shell-unwrap-v1`、`board-v1`）、`EncryptedVault`、`PacedTextReveal` 与 Markdown 解析 |
+| `pnpm test --project @latch-code/host-android` | `apps/host/test/native-android.test.ts`：直连 TLS 1.3 mTLS、跨子网六位核对码、`outer-pad-v2` 中继、304 ETag、`delta-v2` SSE、文件与看板、个人 Agent、10 分钟窗口续期与设备撤销墓碑 |
+| `e2e/android-app.e2e.ts` | 构建 `assembleProductDebug`，核对 APK 内置开源与品牌许可声明，并扫描全部 `classes*.dex` 确认不含 `ScreensStage`、`LiveSoftwareKeys`、`RenderProbe` 或软件密钥符号 |
+
+队列场景使用 `--es latch_scene prompt-queue` 或 `--es latch_scene prompt-queue-paused`。核对默认只显示「接下来」、数量和必要的暂停提示，点按后按顺序列出正文和附件数，再次点按后隐藏明细。用 `--es latch_theme light` 或 `--es latch_theme dark` 选择外观。
+
+模拟器验收只使用 `screens` 变体（`codes.latch.android.screens`）和本次新建、结束后删除的 AVD，配合 `startTestHost`（临时目录与端口 0）实走会话、看板、审批、提问、个人 Agent、浅深色与手机/平板双栏布局；配对凭据不进命令行、日志或截图。
+
 ### 性能测量
 
 默认跳过。读数只用于同一台机器、安静窗口里的前后对比，不作跨机器阈值；没有开启断言的基线通过不代表预算达标。
+
+测原生会话滚动时，在本次新建的模拟器中用 `-LatchScene scroll-bench -LatchScrollBench <UUID>` 启动 `LatchScreens`，从该 App 的数据容器读取 `tmp/scroll-bench-<UUID>.json`。比较前插耗时和位置偏移前，先确认 `prependsDelta` 大于零、`anchorTracked` 为真。模拟器帧间隔不能推算真机帧率。
 
 | 开关 | 用例 | 选项 |
 | --- | --- | --- |
@@ -386,8 +429,9 @@ Live 模式只在 `LatchScreens`（仅模拟器）中编译，用进程内存里
 | `LATCH_SPACE_BENCH=1` | `e2e/space-performance.e2e.ts` | 在 60 行 Code 侧栏旁输入，并在两个已打开的聊天间切换。记录点击到选中和正文出现的帧、快照和详情请求数、关闭状态的菜单项数，以及按键到下一帧的耗时。`LATCH_E2E_UI_DIR` 指定构建，`LATCH_SPACE_LABEL` 区分 `test-results/space-performance/` 下的读数。`LATCH_SPACE_SOAK=1` 连续切换 112 次，每隔 32 次在同一空间强制 GC，记录 JS 堆、节点和监听器数。另一例在 25 个真实会话间交替直接点开与悬停 400ms 后点开从未打开过的会话，比较点击到正文出现（`<结果名>-open.json`）；`LATCH_SPACE_THROTTLE=4` 降低 CPU。 |
 | `LATCH_STREAM_BENCH=1` | `e2e/stream-performance.e2e.ts` | `LATCH_STREAM_LABEL`（结果名）、`LATCH_STREAM_TRANSPORT=full`（去掉增量协商作对照）、`LATCH_STREAM_PROFILE=1`、`LATCH_STREAM_QUIET=1`、`LATCH_STREAM_MOTION=1`、`LATCH_STREAM_ENFORCE_BUDGET=1`（每帧脚本不超过 8ms 且没有 50ms 长任务）、`LATCH_STREAM_VIEWPORT=desktop`（1440×900，侧栏、标题行与面板一起画；默认手机宽度）、`LATCH_STREAM_DRAWING=svg|xml|mermaid`（每节加一个图围栏；`xml` 内容同 `svg` 但不绘制，只比切分）、`LATCH_STREAM_TYPING=1`（流到 2000 字后在输入框打 40 个键，记按键到下一帧的耗时）、`LATCH_STREAM_RENDERS=1`（经 React DevTools 钩子记每秒提交数、每次提交渲染的组件数，以及按组件首个元素的首个类名记它每秒参与的提交；遍历提交树有开销，这一轮的脚本耗时不与其他轮比较）；`LATCH_E2E_UI_DIR` 可对照旧构建 |
 | `LATCH_BACKDROP_BENCH=1` | `e2e/backdrop-performance.e2e.ts` | 起始页背景在 1440×900 与 2560×1440（2 倍像素）下的帧间隔、绘制节拍、每帧脚本、长任务、渲染与 GPU 主线程每秒耗时、每帧画布调用，以及打字时按键到下一帧；`LATCH_BACKDROP_LABEL`、`LATCH_BACKDROP_SECONDS`、`LATCH_BACKDROP_THROTTLE=4`（CPU 降速）、`LATCH_BACKDROP_ONLY`；`LATCH_E2E_UI_DIR` 可对照旧构建。`LATCH_BACKDROP_SHOTS=<仓库外目录>` 改为截两种样式在三宽、深浅下的起始页，桌面另截会话与外观设置 |
-| `LATCH_NATIVE_CADENCE=1` | `apps/host/test/native-swift.test.ts -t "large-history publication cadence"` | 不含 SwiftUI 渲染 |
+| `LATCH_NATIVE_CADENCE=1` | `apps/host/test/native-{swift,android}.test.ts -t "large-history publication cadence"` | 不含 UI 渲染，测长历史流式发布的节流比例与延迟 |
 | `LATCH_IOS_SCREENS=1 LATCH_IOS_SCENES=stream-bench` | `e2e/ios-screens.e2e.ts` | SwiftUI 渲染：48 轮已结束的对话下，最后一轮以每秒 10 次增量流式回复（`native/ios/Screens/StreamBench.swift`），8 秒内逐视图计数 `body` 求值、记录 Markdown 解析的字节与耗时，再计数回复结束时的重绘；`-side` 开旁问，`-long` 从 1.5 KB 长回复开始。`reveal` 记录文字露出的均匀程度（每秒更新次数、每次字数的均值、标准差与最大值、更新间隔），`LATCH_IOS_REVEAL_OFF=1` 用同一构建关掉匀速露出作对照。读数写在截图旁的 `*-renders.json`。这些场景只在 `LATCH_IOS_SCENES` 点名时运行 |
+| Android `--es latch_bench stream-bench` | `codes.latch.android.screens`（`ScreensEdition.kt`） | Jetpack Compose 渲染探针：48 轮已结算历史下流式追加第 49 轮（`-long` 从 1.5 KB 起），计数流式期间已结算轮次的重组次数（目标为 0）、Markdown 解析 p50/p95 耗时与 `PacedTextReveal` 帧间隔，结果写入应用缓存 `cache/render-<nonce>.json`，配合 `dumpsys gfxinfo` 与 `meminfo` 采样 |
 
 流式性能报告在浏览器自然 GC 下采样堆内存。判断泄漏还需核对对象保留路径。
 
@@ -499,7 +543,7 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 | `fake-codex-app-server.mjs`（`FAKE_CODEX_APP_SERVER`） | Codex 的 app-server |
 | `fake-pi-agent.mjs`（`FAKE_PI_AGENT`） | pi 的 RPC |
 | `fake-mcp-stdio.mjs`（`FAKE_MCP_STDIO`） | stdio 的 MCP 服务器，见 [MCP.md](MCP.md#测试替身) |
-| `fake-gh.mjs`（`installFakeGh`） | `gh` |
+| `fake-gh.mjs`（`installFakeGh`） | `gh`，含事件叫醒读的三个只读列表（`reviewRequested`、带标签的 `issues`、`headChecks`；`apiFails` 让它们失败）。它不运行 jq，直接给出 Host 的 `--jq` 模板应得的结构 |
 
 `fake-acp-agent.mjs` 的规则：
 
@@ -548,6 +592,18 @@ testkit 另导出：`FAKE_ACP_AGENT`、`FAKE_CODEX_APP_SERVER`、`FAKE_PI_AGENT`
 - 平台相关：`--code-file` 的 ACL 用例只在 macOS 运行，目录属主用例以 root 运行时跳过。
 
 ## 浏览器 e2e
+
+`sidebar.e2e.ts` 检查新会话不移动项目、拖动和取消、刷新后的项目顺序、键盘导航与平板触摸滚动。
+
+`conversation-mentions.test.ts` 与 `slash-commands.test.ts` 验证候选分类、稳定选择与键盘处理。浏览器用例 `slash.e2e.ts`、`slash-skills.e2e.ts`、`attachments.e2e.ts` 和 `teams.e2e.ts` 核对分类、命令执行、文件翻页与成员选择。
+
+`screenshot-group.e2e.ts` 用临时桌面提供方依次交回九张截图，检查首屏按需加载、原地翻图、关闭后焦点和阅读位置、折叠与单步记录。`attachment-tiles.e2e.ts`、`reply-media.e2e.ts`、`file-preview.e2e.ts`、`file-outputs.e2e.ts` 与 `generated-outputs.e2e.ts` 覆盖附件、回复及产物的原地预览、播放进度和文件窗格入口。
+
+`desktop-attachments.e2e.ts` 在隔离的 Electron 窗口中分别播放本地草稿与已发送的音频，检查放大图片和主动打开文件。
+
+`harness-quota.e2e.ts` 用假 Codex 检查额度倒计时与重置卡到期时间分开显示、只读权限、确认与取消焦点，以及重置后用量同为零但重置时间不同的窗口。
+
+`my-agents.e2e.ts` 检查窄侧栏长名、状态与菜单对齐，切换聊天、代码会话和协作时「团队编制」可达、名单位置稳定、草稿保留，以及平板的英文入口。另分别检查鼠标选中和键盘聚焦的快捷入口。个人主页的「代码会话」用 `personal-agent-upgrade.e2e.ts` 覆盖工作树目标、派发草稿、交回证据、跨设备追问、原地审批与撤权。该用例也用多轮派发检查侧栏前几项、折叠、待处理提醒、搜索和回跳；`agent-session-list.test.ts` 覆盖分批渲染和会话再次被使用的情形，`agent-workbench.test.ts` 验证多位 Agent 复用快照索引、追问后归属与批量审批范围。`personal-agent-upgrade.e2e.ts` 用临时 Git 和假模型验证三种宽度的混合分工、勾选依赖、追加授权与结果定位。iOS 的 `agent-batch-review`、`agent-batch-active`、`agent-batch-result` 分别展示审阅、执行和交回。\n\n「协作」用 `helper-chat.e2e.ts` 核对人工与主动联系、保留草稿、原回复定位和返回焦点，用 `team-auto.e2e.ts` 核对成员等待前置任务、从原对话和总览进入审批、交回和焦点恢复。`batch-approval.test.ts` 检查审阅时新到、变更及提交中撤权的请求。派发归属与追问去重见 `handoffs.test.ts` 和 `agent-workbench.test.ts`，缓存 MCP 清单后的直接输入、排队及 Code 引用见 `agent-consultations.test.ts`。
 
 - **先构建。** e2e 在同一个 Vitest 进程内用 `startTestHost` 启动 Host，页面来自 `dist/web`（或 `LATCH_E2E_UI_DIR`）；改客户端后先 `pnpm build`，否则测的是旧页面。
 - `e2e/host-state.e2e.ts` 在临时目录替换两版页面，检查旧窗口的设置模块返回 404 后可手动载入新版，并恢复普通文字草稿。`e2e/settings-loading.e2e.ts` 验证同版网络恢复及组件渲染出错后的就地重试。
@@ -720,6 +776,7 @@ GitHub Actions 的工作流在 `.github/workflows/`：
 - `e2e-desktop` 的 `paths` 是桌面端壳、桌面启动脚本、Host 发现与凭据、页面 CSP、依赖版本、该用例与它的辅助；`scripts/verify-plan.ts` 按同一组路径列出 Electron 用例，改一处时同步另一处。
 - 每个作业先经 `.github/actions/setup/` 安装 `.node-version` 的 Node.js 与 `.go-version` 的 Go；Corepack 安装 `packageManager` 指定的 pnpm，sha512 不符时拒绝；`pnpm install --frozen-lockfile` 对锁文件中的每个版本重新执行隔离期与信任检查。
 - e2e 失败时上传 `test-results/`（保留 7 天）。
+- Android 代码审阅期间，`unit` 暂时排除 `@latch-code/host-android` 及其 Gradle 构建，`e2e-web` 暂时排除 `android-app.e2e.ts` 和 `native-android-throughput.e2e.ts`。本地测试命令不变。
 - `unit` 在 Linux 上运行，macOS 专用的用例在那里跳过，由本机的 `pnpm test`（pre-push 钩子）覆盖。
 
 工作流的规则，`pnpm check:workflows` 检查其中大部分：

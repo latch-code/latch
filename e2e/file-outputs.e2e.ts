@@ -153,6 +153,10 @@ describe('files observed during real Harness runs', () => {
         await page.screenshot({ path: `test-results/file-outputs/${width}-${theme}-list.png`, animations: 'disabled' })
         if (width === 1440) {
           await outputs.getByRole('button', { name: '预览产物图片：pixel.png', exact: true }).click()
+          const large = page.getByRole('dialog', { name: 'pixel.png', exact: true })
+          await large.locator('img.picture-viewer-image').waitFor()
+          expect(await page.getByRole('region', { name: '文件预览', exact: true }).count()).toBe(0)
+          await large.getByRole('button', { name: '在文件中打开', exact: true }).click()
           await page.getByRole('region', { name: '文件预览', exact: true }).getByRole('img', { name: 'pixel.png', exact: true }).waitFor()
         }
         await showOutputs.press('Enter')

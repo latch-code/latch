@@ -198,6 +198,7 @@ async function setup(
   attachmentOptions: Pick<
     HarnessHostOptions,
     | 'readAttachment'
+    | 'attachmentPath'
     | 'saveAttachment'
     | 'trackFiles'
     | 'clock'
@@ -354,6 +355,64 @@ const childStepId = async (fixture: { dataDir: string }, sessionId: string, call
 }
 
 describe('real ACP attachment exchange', () => {
+  it('limits only pending image bytes, releasing them after both successful and failed writes in the same turn', async () => {
+    let writes = 0
+    let writing = 0
+    let peak = 0
+    const fixture = await setup(
+      { FAKE_ACP_CAPS: 'images,resume' },
+      {},
+      {},
+      {
+        saveAttachment: async ({ data }) => {
+          const n = ++writes
+          peak = Math.max(peak, ++writing)
+          await Promise.resolve()
+          writing--
+          if (n === 11) throw new Error('private storage failure')
+          return {
+            id: String(n).padStart(22, 'a'),
+            name: 'image.png',
+            kind: 'image',
+            mime: 'image/png',
+            size: Buffer.byteLength(data, 'base64'),
+            sha256: 'a'.repeat(64),
+          }
+        },
+      },
+    )
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'permission', requestId: rid() })
+    await until(bridge, sessionId, detail => detail.approvals.length === 1)
+    const runtime = bridge as unknown as {
+      lives: Map<string, unknown>
+      runs: Map<string, { acpSessionId: string; imageChain?: Promise<void> }>
+      onUpdate(live: unknown, params: unknown): void
+    }
+    const run = runtime.runs.get(sessionId)!
+    const send = (data: string) =>
+      runtime.onUpdate(runtime.lives.get(sessionId), {
+        sessionId: run.acpSessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'image', mimeType: 'image/png', data } },
+      })
+    for (let n = 0; n < 10; n++) send('iVBORw0KGgo=')
+    await run.imageChain
+    expect(writes).toBe(10)
+    const full = Buffer.alloc(5 * 1024 * 1024).toString('base64')
+    for (let n = 0; n < 9; n++) send(full)
+    await run.imageChain
+    expect(writes).toBe(18)
+    for (let n = 0; n < 8; n++) send(full)
+    await bridge.decide(bridge.approvals()[0].id, 'reject')
+    const detail = await settled(bridge, sessionId)
+    expect(writes).toBe(26)
+    expect(peak).toBe(1)
+    expect(assistants(detail).flatMap(message => message.attachments ?? [])).toHaveLength(25)
+    expect(systemText(detail).match(/等待写入的图片过多/gu)).toHaveLength(1)
+    expect(systemText(detail)).not.toContain('private storage failure')
+    expect(await storedText(fixture.dataDir)).not.toContain('iVBORw0KGgo=')
+  })
+
   it('passes image and embedded text blocks after negotiation and persists Agent image refs across restart', async () => {
     const inputRef = {
       id: 'abcdefghijklmnopqrstuv',
@@ -1003,7 +1062,31 @@ describe('ACP agent environment', () => {
     expect(received(await fixture.log(), 'session/new')[0].params?.cwd).toBe(other)
   })
 
-  it('limits processes per definition, stopping the least recently used idle resumable one', async () => {
+  it('lets active turns exceed the warm pool and reclaims the first restorable process to go idle', async () => {
+    const fixture = await setup({ FAKE_ACP_CAPS: 'resume' }, { idleMs: 60_000 })
+    const bridge = await fixture.open()
+    const ids: string[] = []
+    for (let i = 0; i < 9; i++) {
+      const { sessionId } = await bridge.createTask({ prompt: 'delegate ask', requestId: rid() })
+      const detail = await until(bridge, sessionId, item => item.summary.status !== 'running')
+      expect(detail.summary.status).toBe('waiting-approval')
+      ids.push(sessionId)
+    }
+    expect((await fixture.log()).some(entry => entry.event === 'stdin-end')).toBe(false)
+    // A parent can return before its child asks for permission. Even over target the process must survive.
+    const late = await bridge.createTask({ prompt: 'delegate late', requestId: rid() })
+    const waiting = await until(bridge, late.sessionId, item => item.approvals.length === 1)
+    await bridge.decide(waiting.approvals[0]!.id, 'allow')
+    const first = ids.shift()!
+    await bridge.decide((await bridge.detail(first)).approvals[0]!.id, 'allow')
+    expect((await settled(bridge, first)).summary.status).toBe('idle')
+    await vi.waitFor(async () => expect((await fixture.log()).filter(entry => entry.event === 'stdin-end')).toHaveLength(1))
+    const log = await fixture.log()
+    expect(log.find(entry => entry.event === 'stdin-end')?.pid).toBe(promptPid(log, 'delegate ask'))
+    for (const id of ids) expect((await bridge.detail(id)).approvals).toHaveLength(1)
+  })
+
+  it('honors an explicit process limit, stopping the least recently used idle resumable one', async () => {
     const resumable = await setup({ FAKE_ACP_CAPS: 'resume' }, { maxProcesses: 1 })
     const bridge = await resumable.open()
     const first = await bridge.createTask({ prompt: 'echo one', requestId: rid() })
@@ -1035,6 +1118,31 @@ describe('ACP agent environment', () => {
     expect(assistants(await settled(kept, b.sessionId)).at(-1)?.text).toBe('echo: echo b again')
   })
 
+  it('defers idle reclamation while the wire still reports background execution', async () => {
+    const fixture = await setup({ FAKE_ACP_CAPS: 'resume' }, { idleMs: 2_000 })
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'echo active', requestId: rid() })
+    await settled(bridge, sessionId)
+    const runtime = bridge as unknown as {
+      lives: Map<string, { wire: AcpWire & { hasRunningExecution?: boolean } }>
+      scheduleIdle(key: string): void
+    }
+    const wire = runtime.lives.get(sessionId)!.wire
+    wire.hasRunningExecution = true
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      runtime.scheduleIdle(sessionId)
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(wire.stopping).toBe(false)
+      wire.hasRunningExecution = false
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(wire.stopping).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect((await wire.exited).reason).toBe('stop')
+  })
+
   it("warms a reclaimed session's process without a turn and leaves an already warm process alone", async () => {
     const fixture = await setup({ FAKE_ACP_CAPS: 'resume' }, { maxProcesses: 1, idleMs: 80 })
     const bridge = await fixture.open()
@@ -1058,10 +1166,12 @@ describe('ACP agent environment', () => {
       // exit handler to release the slot, after the real idle timer has reclaimed the process.
       expect((await wires[0]!.exited).reason).toBe('stop')
       const prompts = received(await fixture.log(), 'session/prompt').length
+      const updatedAtBeforeWarm = (await bridge.detail(first.sessionId)).summary.updatedAt
       // Keep the newly warmed process in its idle window while checking it, regardless of test-runner load.
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       expect(await bridge.warm!(first.sessionId)).toBe(true)
       expect(await bridge.warm!(first.sessionId)).toBe(false)
+      expect((await bridge.detail(first.sessionId)).summary.updatedAt).toBe(updatedAtBeforeWarm)
       const log = await fixture.log()
       expect(log.filter(entry => entry.event === 'start')).toHaveLength(2)
       expect(received(log, 'session/resume')).toHaveLength(1)
@@ -3683,6 +3793,55 @@ describe('ACP cancellation', () => {
 })
 
 describe('ACP cancellation before the prompt is sent', () => {
+  it.each(['prompt', 'steer'])('cancels the file copy for a %s without sending the attachment', async mode => {
+    const movie = {
+      id: 'm'.repeat(22),
+      name: 'screen.mov',
+      kind: 'file',
+      mime: 'video/quicktime',
+      size: 3 * 1024 ** 3,
+      sha256: 'a'.repeat(64),
+    } as const
+    const cleanup = deferred()
+    let copying: AbortSignal | undefined
+    const fixture = await setup(
+      { FAKE_ACP_CAPS: 'steer,steerAttachments' },
+      {},
+      {},
+      {
+        attachmentPath: async (ref, _sessionId, signal) => {
+          copying = signal
+          await cleanup.promise
+          signal?.throwIfAborted()
+          return ref.name
+        },
+      },
+    )
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({
+      prompt: 'steerable',
+      requestId: rid(),
+      ...(mode === 'prompt' ? { attachments: [movie] } : {}),
+    })
+    try {
+      if (mode === 'steer') await until(bridge, sessionId, state => state.steerAttachments === true)
+      const steer = mode === 'steer' ? bridge.steerWithAttachments!(sessionId, '', rid(), [movie]) : undefined
+      await vi.waitFor(() => expect(copying?.aborted).toBe(false), { timeout: 5_000, interval: 10 })
+      expect(await bridge.cancel(sessionId, { runId: 'another-run' })).toBe(false)
+      expect(copying?.aborted).toBe(false)
+      const stopping = bridge.cancel(sessionId)
+      await vi.waitFor(() => expect(copying?.aborted).toBe(true))
+      if (!steer) expect((await bridge.detail(sessionId)).activity?.phase).toBe('cancelling')
+      cleanup.resolve()
+      if (steer) expect(await steer).toBe('prompt-required')
+      expect(await stopping).toBe(true)
+      expect((await bridge.detail(sessionId)).summary.status).toBe('cancelled')
+      expect(received(await fixture.log(), steer ? '_session/steering' : 'session/prompt')).toHaveLength(0)
+    } finally {
+      cleanup.resolve()
+    }
+  })
+
   it('withdraws a slow session/new without killing its process or touching other sessions', async () => {
     const fixture = await setup({ FAKE_ACP_SLOW_SETUP: '1000' })
     const bridge = await fixture.open()
@@ -4891,6 +5050,52 @@ describe('ACP session configuration', () => {
 })
 
 describe('ACP request identity and removal', () => {
+  it('waits for first-turn grants before publishing and deduplicates by the grant hash', async () => {
+    const gateway = await recordingToolGateway()
+    const fixture = await setup({}, {}, {}, { toolGateway: gateway.toolGateway })
+    const bridge = await fixture.open()
+    const release = deferred()
+    const prepare = vi.fn(async (id: string) => {
+      expect(await bridge.taskSummary!(id)).toBeUndefined()
+      await release.promise
+    })
+    const input = { prompt: 'echo reference', requestId: rid(), firstStartGuard: { hash: 'grant', prepare } }
+    prepare.mockRejectedValueOnce(new Error('grant revoked'))
+    await expect(bridge.createTask(input)).rejects.toThrow('grant revoked')
+    expect(await bridge.listTasks()).toEqual([])
+    expect(received(await fixture.log(), 'session/prompt')).toEqual([])
+
+    prepare.mockClear()
+    const creating = bridge.createTask(input)
+    const changed = { ...input, firstStartGuard: { hash: 'another', prepare } }
+    try {
+      await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce())
+      expect(await bridge.listTasks()).toEqual([])
+      await expect(bridge.createTask(changed)).rejects.toMatchObject({ code: 'request-conflict' })
+    } finally {
+      release.resolve()
+    }
+    const first = await creating
+    expect((await settled(bridge, first.sessionId)).summary.status).toBe('idle')
+    expect(await bridge.createTask(input)).toEqual(first)
+    await expect(bridge.createTask(changed)).rejects.toMatchObject({ code: 'request-conflict' })
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(first.sessionId)
+    expect(received(await fixture.log(), 'session/prompt')).toHaveLength(1)
+  })
+
+  it('sends no guarded first prompt when the gateway declines its tool lease', async () => {
+    const fixture = await setup({}, {}, {}, { toolGateway: { open: () => undefined } })
+    const bridge = await fixture.open()
+    const input = { prompt: 'echo reference', requestId: rid(), firstStartGuard: { hash: 'grant', prepare: vi.fn(async () => {}) } }
+    const first = await bridge.createTask(input)
+    const detail = await settled(bridge, first.sessionId)
+    expect(detail.summary.status).toBe('failed')
+    expect(systemText(detail)).toContain('会话引用工具不可用')
+    expect(await bridge.createTask(input)).toEqual(first)
+    expect(input.firstStartGuard.prepare).toHaveBeenCalledExactlyOnceWith(first.sessionId)
+    expect(received(await fixture.log(), 'session/prompt')).toEqual([])
+  })
+
   it('deduplicates create and prompt retries by requestId', async () => {
     const fixture = await setup()
     const bridge = await fixture.open()
@@ -7336,6 +7541,35 @@ describe('ACP subagents', () => {
     expect(subagents(await (await fixture.open()).detail(sessionId))[0]!.subagent!.steps).toHaveLength(4)
   })
 
+  it('keeps deep delegations addressable without building unbounded transcript trees', async () => {
+    const fixture = await setup()
+    const bridge = await fixture.open()
+    const { sessionId } = await bridge.createTask({ prompt: 'delegate hang', requestId: rid() })
+    await until(bridge, sessionId, item => subagents(item).length === 1)
+    const runtime = bridge as unknown as {
+      lives: Map<string, unknown>
+      runs: Map<string, { acpSessionId: string }>
+      onUpdate(live: unknown, params: unknown): void
+    }
+    const update = (id: string, report: Record<string, unknown>) =>
+      runtime.onUpdate(runtime.lives.get(sessionId), { sessionId: id, update: report })
+    let parent = runtime.runs.get(sessionId)!.acpSessionId + ':child'
+    for (let depth = 2; depth <= 6; depth++) {
+      const child = 'depth-' + depth
+      update(parent, { sessionUpdate: 'subagent_update', sessionId: child, title: child, state: { state: 'running' } })
+      update(child, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'from ' + child } })
+      update(parent, { sessionUpdate: 'subagent_update', sessionId: child, state: { state: 'idle', stopReason: 'end_turn' } })
+      parent = child
+    }
+    const rows = subagents(await bridge.detail(sessionId))
+    expect(rows.map(row => row.subagent?.title)).toEqual(['Test runner', 'depth-5', 'depth-6'])
+    expect(rows.at(-1)?.subagent).toMatchObject({ status: 'done', steps: [{ text: 'from depth-6' }] })
+    await bridge.cancel(sessionId)
+    await bridge.close()
+    const reopened = await fixture.open()
+    expect(subagents(await reopened.detail(sessionId)).at(-1)).toEqual(rows.at(-1))
+  })
+
   it("masks a Latch MCP server's secret in what a subagent says and prints", async () => {
     const secret = 'subagent-known-secret-0123456789'
     setKnownSecrets('acp-subagent-test', [secret])
@@ -7457,13 +7691,13 @@ describe('ACP subagents', () => {
     })
   })
 
-  it('still asks for a subagent past the limits on rows and steps, and says what it did not show', async () => {
+  it('keeps every subagent and step, including approvals beyond the old cutoffs, across restart', async () => {
     const fixture = await setup()
     const bridge = await fixture.open()
     const allowed = async (sessionId: string) => {
       const waiting = await until(bridge, sessionId, detail => detail.approvals.length === 1)
       const [approval] = waiting.approvals
-      expect(approval).toMatchObject({ subagent: 'Test runner', reason: 'Edit a.txt' })
+      expect(approval).toMatchObject({ subagent: 'Test runner', reason: 'Edit a.txt', subagentId: subagents(waiting).at(-1)?.id })
       expect(await bridge.decide(approval!.id, 'allow')).toBe(true)
       const detail = await settled(bridge, sessionId)
       expect(detail.summary.runOutcome).toBe('completed')
@@ -7472,24 +7706,29 @@ describe('ACP subagents', () => {
       })
       return detail
     }
-    // A 65th subagent in one turn has no row, but its request is still the person's to answer.
     const { sessionId } = await bridge.createTask({ prompt: 'delegate crowd', requestId: rid() })
     let detail = await allowed(sessionId)
-    expect(subagents(detail)).toHaveLength(64)
-    expect(subagents(detail).some(row => row.subagent!.title === 'Test runner')).toBe(false)
-    expect(systemText(detail)).toContain('没有单独显示')
-    // Subagents that ended in an earlier turn of the same process no longer count toward the limit.
+    expect(subagents(detail)).toHaveLength(65)
+    const last = subagents(detail).at(-1)!
+    expect(last.subagent?.title).toBe('Test runner')
+    // Resuming the same member keeps its original row.
     await bridge.prompt(sessionId, 'delegate ask', rid())
     detail = await allowed(sessionId)
     expect(subagents(detail)).toHaveLength(65)
     expect(subagents(detail).at(-1)!.subagent).toMatchObject({ title: 'Test runner', status: 'done' })
 
-    // A call past a subagent's 200 steps is asked about too, though its step is not kept.
+    expect(subagents(detail).at(-1)?.id).toBe(last.id)
     const long = await bridge.createTask({ prompt: 'delegate long', requestId: rid() })
     detail = await allowed(long.sessionId)
     const row = subagents(detail)[0]!.subagent!
-    expect(row.steps).toHaveLength(200)
-    expect(row.truncated).toBe(true)
+    expect(row.steps).toHaveLength(204)
+    expect(row.steps.at(-2)).toMatchObject({ state: 'completed', tool: { decision: { outcome: 'allowed' } } })
+    expect(row.steps.at(-1)?.text).toBe('tests pass')
+    expect(row.truncated).toBeUndefined()
+    await bridge.close()
+    const reopened = await fixture.open()
+    expect(subagents(await reopened.detail(sessionId))).toHaveLength(65)
+    expect(subagents(await reopened.detail(long.sessionId))[0]!.subagent!.steps).toEqual(row.steps)
   })
 
   it("marks and records the calls of a subagent that the Harness's model decided, as it does the session's own", async () => {
@@ -7553,7 +7792,7 @@ describe('ACP subagents', () => {
       expect.objectContaining({ callHash: sha256Hex(steps[0]!.id), kind: 'execute', outcome: 'ran-unasked', source: 'no-ask-seen' }),
     ])
 
-    // Past a subagent's 200 steps its calls have no step, and are recorded all the same.
+    // Long transcripts and large teams still audit the same decisions.
     ;({ sessionId, detail } = await inAuto('delegate long'))
     expect(toolSteps(detail)[0]!.id).toBe(await childStepId(qwen, sessionId, 'call_1'))
     const hashes = judgedEvents(qwen, sessionId).map(event => (event as { callHash: string }).callHash)
@@ -7561,7 +7800,6 @@ describe('ACP subagents', () => {
     expect(hashes).toContain(sha256Hex(await childStepId(qwen, sessionId, 'read_199')))
     expect(hashes).not.toContain(sha256Hex(await childStepId(qwen, sessionId, 'call_2')))
 
-    // So are those of a subagent with no row.
     ;({ sessionId } = await inAuto('delegate crowd'))
     expect(judgedEvents(qwen, sessionId)).toEqual([expect.objectContaining({ kind: 'execute', outcome: 'ran-unasked' })])
   })

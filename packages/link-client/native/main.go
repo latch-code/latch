@@ -20,12 +20,13 @@ import (
 )
 
 type configuration struct {
-	Certificate string   `json:"certificate"`
-	Key         string   `json:"key"`
-	Authorities []string `json:"authorities"`
-	PeerSPKI    string   `json:"peerSpki"`
-	Pairing     bool     `json:"pairing"`
-	Protocol    string   `json:"protocol"`
+	Certificate        string   `json:"certificate"`
+	Key                string   `json:"key"`
+	Authorities        []string `json:"authorities"`
+	PeerSPKI           string   `json:"peerSpki"`
+	Pairing            bool     `json:"pairing"`
+	Protocol           string   `json:"protocol"`
+	HandshakeTimeoutMs int      `json:"handshakeTimeoutMs,omitempty"`
 }
 
 func descriptor(number uintptr) (net.Conn, error) {
@@ -34,7 +35,16 @@ func descriptor(number uintptr) (net.Conn, error) {
 		return nil, errors.New("descriptor")
 	}
 	defer file.Close()
-	return net.FileConn(file)
+	conn, err := net.FileConn(file)
+	if err != nil {
+		return nil, err
+	}
+	// macOS defaults Unix socketpair buffers to 8 KiB, which throttles bulk relays between Node and Go.
+	if uc, ok := conn.(*net.UnixConn); ok {
+		_ = uc.SetReadBuffer(131072)
+		_ = uc.SetWriteBuffer(131072)
+	}
+	return conn, nil
 }
 
 func serve() error {
@@ -42,6 +52,12 @@ func serve() error {
 	decoder.DisallowUnknownFields()
 	var input configuration
 	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || len(input.Certificate) > 8192 || len(input.Key) > 4096 || len(input.Authorities) > 2 || (input.Protocol != "h2" && input.Protocol != "latch-pad/1") {
+		return errors.New("configuration")
+	}
+	handshakeMs := input.HandshakeTimeoutMs
+	if handshakeMs == 0 {
+		handshakeMs = 3000
+	} else if handshakeMs < 1000 || handshakeMs > 10000 {
 		return errors.New("configuration")
 	}
 	certificate, err := tls.X509KeyPair([]byte(input.Certificate), []byte(input.Key))
@@ -106,9 +122,10 @@ func serve() error {
 	}
 	defer application.Close()
 	secure := tls.Server(ciphertext, options)
-	deadline, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	timeout := time.Duration(handshakeMs) * time.Millisecond
+	deadline, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	_ = ciphertext.SetDeadline(time.Now().Add(3 * time.Second))
+	_ = ciphertext.SetDeadline(time.Now().Add(timeout))
 	if secure.HandshakeContext(deadline) != nil {
 		return errors.New("handshake")
 	}

@@ -151,6 +151,16 @@ export function currentDesktopComputer(view: ComputersView | undefined, location
 }
 
 /**
+ * The computer currently shown in the main window's stage: on this Mac's page this follows `view.activeHostId` while an
+ * embedded remote computer occupies the right stage, otherwise the page's own computer.
+ */
+export function activeDesktopComputer(view: ComputersView | undefined, location: Pick<Location, 'protocol' | 'hostname'>) {
+  const own = currentDesktopComputer(view, location)
+  if (!own?.local || !view?.activeHostId) return own
+  return view.computers.find(computer => computer.hostId === view.activeHostId) ?? own
+}
+
+/**
  * The computers other than this page's own Host, in the list's order. A computer counts what waits there only while it
  * answers; one that went away says how much waited before it went. Versions compare against this Mac's Host, which only
  * this Mac's page knows (`reference`).
@@ -277,8 +287,16 @@ export interface OtherComputerList {
   state: ComputerSummary['state']
   /** 在线, or how it stands when it does not answer (离线 · 上次在线 10:42). */
   stateText: string
+  /** Semantic tone of the computer's connection state. */
+  stateTone: Tone
+  /** Hover detail: address · version · last seen (when available on this Mac's page). */
+  detail: string
   /** What it lists answers now; otherwise these are the rows main read before it went. */
   live: boolean
+  /** Live counts across sessions / attention items on this computer. */
+  waitingCount: number
+  runningCount: number
+  failedCount: number
   projects: OtherProject[]
   count: number
   /** Main keeps only the newest sessions of a computer; the rest are on that computer. */
@@ -287,6 +305,57 @@ export interface OtherComputerList {
 
 /** How many sessions of one computer main keeps for the list (`SESSION_LIMIT` in apps/desktop/src/notifications.cjs). */
 export const COMPUTER_SESSION_LIMIT = 60
+
+/** How many sessions a remote project shows before 展开显示, matching local `SHELF_LIMIT`. */
+export const REMOTE_SHELF_LIMIT = 5
+
+/**
+ * Splits a remote project's sessions at `limit`, keeping `keepTaskId` (the active remote session) visible in `head`
+ * even if it ranks past the cut. Matches local `cutShelf`.
+ */
+export function cutRemoteSessions(
+  sessions: readonly ComputerSession[],
+  keepTaskId?: string | null,
+  limit = REMOTE_SHELF_LIMIT,
+): { head: readonly ComputerSession[]; rest: readonly ComputerSession[] } {
+  if (sessions.length <= limit) return { head: sessions, rest: [] }
+  const head = sessions.slice(0, limit)
+  const rest = sessions.slice(limit)
+  const kept = keepTaskId ? rest.findIndex(session => session.taskId === keepTaskId) : -1
+  if (kept < 0) return { head, rest }
+  return { head: [...head, rest[kept]!], rest: rest.filter((_, index) => index !== kept) }
+}
+
+/**
+ * Applies device-local drag order to paired remote computers and their named projects. Unknown/new computers or
+ * projects keep their relative order at the end, and 无项目 (`id === null`) always stays last.
+ */
+export function orderComputerLists(
+  lists: readonly OtherComputerList[],
+  computerOrder: readonly string[],
+  remoteProjectOrder: Readonly<Record<string, readonly string[]>>,
+): OtherComputerList[] {
+  const rank = (order: readonly string[] | undefined) => {
+    const map = new Map<string, number>()
+    if (!order) return map
+    for (const [index, id] of order.entries()) if (!map.has(id)) map.set(id, index)
+    return map
+  }
+  const hostRank = rank(computerOrder)
+  const orderedLists =
+    hostRank.size > 0
+      ? lists.toSorted((a, b) => (hostRank.get(a.hostId) ?? Number.MAX_SAFE_INTEGER) - (hostRank.get(b.hostId) ?? Number.MAX_SAFE_INTEGER))
+      : [...lists]
+  return orderedLists.map(list => {
+    const projectRank = rank(remoteProjectOrder[list.hostId])
+    if (projectRank.size === 0 || list.projects.length <= 1) return list
+    const projects = list.projects.toSorted((a, b) => {
+      if (a.id === null || b.id === null) return Number(a.id === null) - Number(b.id === null)
+      return (projectRank.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (projectRank.get(b.id) ?? Number.MAX_SAFE_INTEGER)
+    })
+    return { ...list, projects }
+  })
+}
 
 /**
  * The unified list's other computers, in the list's order: each one's own sessions, composed here from what main read
@@ -299,7 +368,13 @@ export function otherComputerLists(view: ComputersView | undefined, hostId: stri
     if (computer.local || computer.hostId === hostId) return []
     const sessions = computer.sessions ?? []
     const byProject = new Map<string, OtherProject>()
+    let sessionWaiting = 0
+    let sessionRunning = 0
+    let failedCount = 0
     for (const session of sessions) {
+      if (session.status === 'waiting') sessionWaiting++
+      else if (session.status === 'running') sessionRunning++
+      else if (session.status === 'failed') failedCount++
       const key = session.project ? `p:${session.project.id}` : 'none'
       let project = byProject.get(key)
       if (!project) {
@@ -314,13 +389,22 @@ export function otherComputerLists(view: ComputersView | undefined, hostId: stri
       (a, b) =>
         Number(a.id === null) - Number(b.id === null) || Date.parse(b.sessions[0]!.updatedAt) - Date.parse(a.sessions[0]!.updatedAt),
     )
+    const state = computerState(computer)
+    const live = computer.state === 'online'
+    const waitingCount = live ? Math.max(computer.waiting?.length ?? 0, sessionWaiting) : 0
+    const runningCount = live ? Math.max(computer.running ?? 0, sessionRunning) : 0
     return [
       {
         hostId: computer.hostId,
         name: computer.name,
         state: computer.state,
-        stateText: computerState(computer).text,
-        live: computer.state === 'online',
+        stateText: state.text,
+        stateTone: state.tone,
+        detail: computerDetail(computer),
+        live,
+        waitingCount,
+        runningCount,
+        failedCount: live ? failedCount : 0,
         projects,
         count: sessions.length,
         capped: sessions.length >= COMPUTER_SESSION_LIMIT,
@@ -329,7 +413,14 @@ export function otherComputerLists(view: ComputersView | undefined, hostId: stri
   })
 }
 
-/** The computer choice on the start screen: shown only while more than one computer answers. */
-export function startComputers(view: ComputersView | undefined): ComputerSummary[] {
-  return view && view.computers.filter(computer => computer.local || computer.state === 'online').length > 1 ? view.computers : []
+/**
+ * The computer choice on the start screen: always shown on this Mac's admin desktop page (`canAdd`, where its menu
+ * also leads to 添加电脑…), and on other windows whenever more than one computer answers. A remote page can start only
+ * on itself or this Mac (main refuses remote-to-remote starts), so other remote computers are omitted there.
+ */
+export function startComputers(view: ComputersView | undefined, canAdd = false, remoteHostId?: string): ComputerSummary[] {
+  if (!view || view.computers.length === 0) return []
+  if (canAdd) return view.computers
+  const eligible = remoteHostId ? view.computers.filter(computer => computer.local || computer.hostId === remoteHostId) : view.computers
+  return eligible.filter(computer => computer.local || computer.state === 'online').length > 1 ? eligible : []
 }

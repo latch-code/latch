@@ -78,7 +78,7 @@ function scenario(deliver?: AppleSend, persist: () => Promise<void> = async () =
   instances.push(push)
   const token = randomBytes(32).toString('hex'),
     start = randomBytes(32).toString('hex')
-  const register = (previewKey?: string, completions?: boolean, failures?: boolean) =>
+  const register = (previewKey?: string, completions?: boolean, failures?: boolean, badgeMode?: 'all' | 'urgent' | 'off') =>
     push.change(
       'phone',
       {
@@ -88,6 +88,7 @@ function scenario(deliver?: AppleSend, persist: () => Promise<void> = async () =
         ...(previewKey ? { previewKey } : {}),
         ...(completions !== undefined ? { completions } : {}),
         ...(failures !== undefined ? { failures } : {}),
+        ...(badgeMode !== undefined ? { badgeMode } : {}),
       },
       () => {},
     )
@@ -518,6 +519,7 @@ it('signs a real HTTP/2 request for the fixed Apple sandbox topic, and processes
       ),
     }
     expect(await send!(message, new AbortController().signal)).toBe('accepted')
+    send?.close?.()
     expect(headers['apns-topic']).toBe('codes.latch.ios.push-type.liveactivity')
     expect(headers['apns-push-type']).toBe('liveactivity')
     expect(headers[':path'] === '/3/device/' + token).toBe(true)
@@ -715,10 +717,12 @@ it('delivers privacy-preserving Session Ready and failure alerts when completion
   expect(s.messages[1]).toMatchObject({ kind: 'alert', token: s.token, attention: 'failed' })
   expect(applePayload(s.messages[0]!, 100)).toEqual({
     aps: {
-      alert: { title: 'Latch', body: '一个会话已完成，点按查看结果。' },
+      alert: { title: 'Latch', subtitle: '会话已完成', body: '一个会话已完成，点按查看结果。' },
       sound: 'default',
       'thread-id': `latch.${s.route}.ready`,
       'interruption-level': 'active',
+      'relevance-score': 0.65,
+      category: 'latch.session.ready',
       badge: 1,
     },
     route: s.route,
@@ -726,10 +730,12 @@ it('delivers privacy-preserving Session Ready and failure alerts when completion
   })
   expect(applePayload(s.messages[1]!, 100)).toEqual({
     aps: {
-      alert: { title: 'Latch', body: '一个会话需要你查看。' },
+      alert: { title: 'Latch', subtitle: '执行异常', body: '一个会话需要你查看。' },
       sound: 'default',
       'thread-id': `latch.${s.route}.problem`,
       'interruption-level': 'time-sensitive',
+      'relevance-score': 0.85,
+      category: 'latch.session.problem',
       badge: 1,
     },
     route: s.route,
@@ -785,15 +791,69 @@ it('supports independent completion vs failure switches, closed-vocabulary detai
 
   expect(s.messages).toHaveLength(2)
   expect(applePayload(s.messages[0]!, 100).aps).toMatchObject({
-    alert: { title: 'Latch', body: '一个会话需要重新登录才能继续。' },
+    alert: { title: 'Latch', subtitle: '需要重新登录', body: '一个会话需要重新登录才能继续。' },
     'interruption-level': 'time-sensitive',
+    'relevance-score': 0.85,
+    category: 'latch.session.problem',
     badge: 2,
   })
   expect(applePayload(s.messages[1]!, 100).aps).toMatchObject({
-    alert: { title: 'Latch', body: '一个会话需要你查看。' },
+    alert: { title: 'Latch', subtitle: '执行异常', body: '一个会话需要你查看。' },
     'interruption-level': 'time-sensitive',
+    'relevance-score': 0.85,
+    category: 'latch.session.problem',
     badge: 2,
   })
+})
+
+it('respects badgeMode (all / urgent / off) and includes verified preset agent names only for non-private settlements', async () => {
+  const s = scenario()
+  s.access.get('phone')!.private = true
+  await s.register(undefined, true, true, 'all')
+  s.pending.length = 0
+
+  s.addSettlement({
+    eventId: 'cmp:codex:r1',
+    sessionId: 'codex-session',
+    kind: 'completed',
+    private: false,
+    scope: 'view',
+    agent: 'codex',
+  })
+  s.addSettlement({
+    eventId: 'cmp:priv:r1',
+    sessionId: 'priv-codex',
+    kind: 'completed',
+    private: true,
+    scope: 'view',
+    agent: 'codex',
+  })
+  await s.push.flush()
+  await s.push.flush()
+
+  expect(s.messages).toHaveLength(2)
+  expect(applePayload(s.messages[0]!, 100).aps).toMatchObject({
+    alert: { title: 'Latch', subtitle: 'Codex · 已完成', body: '一个会话已完成，点按查看结果。' },
+    category: 'latch.session.ready',
+    'relevance-score': 0.65,
+    badge: 1,
+  })
+  expect(applePayload(s.messages[1]!, 100).aps).toMatchObject({
+    alert: { title: 'Latch', subtitle: '会话已完成', body: '一个会话已完成，点按查看结果。' },
+    badge: 2,
+  })
+
+  // Switching badgeMode to `off` sends badge: 0 even with completed & failed alerts.
+  await s.register(undefined, true, true, 'off')
+  s.addSettlement({
+    eventId: 'cmp:quiet:r2',
+    sessionId: 'quiet-session',
+    kind: 'completed',
+    private: false,
+    scope: 'view',
+  })
+  await s.push.flush()
+  expect(applePayload(s.messages[2]!, 100).aps).toMatchObject({ badge: 0 })
 })
 
 it('keeps pushing the decisions a partial list has, and ends only what that list speaks for', async () => {
@@ -826,4 +886,266 @@ it('keeps pushing the decisions a partial list has, and ends only what that list
   delete s.listing.partial
   await s.push.flush()
   expect(s.messages[3]).toMatchObject({ kind: 'end', token: updateB, ticket: second!.ticket })
+})
+
+it('skips pushing settlements whose session already resumed running and deduplicates APNs badge counts across multi-turn sessions', async () => {
+  const s = scenario()
+  await s.register(undefined, true, true, 'all')
+  s.pending.length = 0
+
+  // Session A settled turn 1, then immediately resumed running (`active: false`) before flush -> must NOT push a stale completion alert!
+  s.addSettlement({
+    eventId: 'rdy:sess-a:r1',
+    sessionId: 'sess-a',
+    kind: 'completed',
+    active: false,
+    private: false,
+    scope: 'view',
+  })
+  await s.push.flush()
+  expect(s.messages).toHaveLength(0)
+
+  // Session B completes turn 1 (`active: true`) -> pushed with badge 1.
+  s.addSettlement({
+    eventId: 'rdy:sess-b:r1',
+    sessionId: 'sess-b',
+    kind: 'completed',
+    active: true,
+    private: false,
+    scope: 'view',
+  })
+  await s.push.flush()
+  expect(s.messages).toHaveLength(1)
+  expect(applePayload(s.messages[0]!, 100).aps).toMatchObject({ badge: 1 })
+
+  // Session B runs turn 2 (`rdy:sess-b:r1` becomes `active: false`) and settles turn 2 (`rdy:sess-b:r2`, `active: true`).
+  // Badge stays 1 (one unread finished session, never 2 for two turns of the same session!).
+  s.settlements[1]!.active = false
+  s.addSettlement({
+    eventId: 'rdy:sess-b:r2',
+    sessionId: 'sess-b',
+    kind: 'completed',
+    active: true,
+    private: false,
+    scope: 'view',
+  })
+  await s.push.flush()
+  expect(s.messages).toHaveLength(2)
+  expect(applePayload(s.messages[1]!, 100).aps).toMatchObject({ badge: 1 })
+})
+
+it('does not swallow completions after Host restart resets notification sequence to 1 and deduplicates already delivered events', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'latch-test-push-restart-'))
+  try {
+    const keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    const identity = join(dir, 'identity')
+    await mkdir(identity, { mode: 0o700 })
+    await writeFile(
+      join(identity, 'apns.json'),
+      JSON.stringify({
+        environment: 'sandbox',
+        teamId: 'ABCDEFGHIJ',
+        keyId: '1234567890',
+        privateKey: keys.privateKey.export({ format: 'pem', type: 'pkcs8' }),
+      }),
+      { mode: 0o600 },
+    )
+    const delivered: AppleMessage[] = []
+    let seq = 14
+    let items: SettlementPush[] = []
+    const openPush = async () => {
+      const instance = new NativePush(
+        {
+          pending: async () => [],
+          active: () => ({ private: true, scopes: ['view', 'run'] }),
+          settledApproval: () => false,
+          settlements: () => ({ sequence: seq, items }),
+        },
+        async message => {
+          delivered.push(message)
+          return 'accepted'
+        },
+        randomBytes(32),
+        {},
+        async () => {},
+      )
+      instances.push(instance)
+      return instance
+    }
+    const push = await openPush()
+    const route = randomUUID()
+    const token = randomBytes(32).toString('hex')
+    await push.change('phone', { route, token, completions: true, failures: true }, () => {})
+    // Deliver seq 15 before simulated Host restart.
+    seq = 15
+    items = [{ seq: 15, eventId: 'cmp:before:r1', sessionId: 's1', kind: 'completed', private: false, scope: 'view' }]
+    await push.flush()
+    expect(delivered).toHaveLength(1)
+
+    // Simulate Host restart: HostNotificationHub sequence resets to 1 (less than saved watermark 15)!
+    seq = 2
+    items = [
+      // Duplicate eventId from before restart must be skipped.
+      { seq: 1, eventId: 'cmp:before:r1', sessionId: 's1', kind: 'completed', private: false, scope: 'view' },
+      // Brand new completion after restart MUST be delivered instead of swallowed!
+      { seq: 2, eventId: 'cmp:after:r1', sessionId: 's2', kind: 'completed', private: false, scope: 'view' },
+    ]
+    await push.flush()
+    expect(delivered).toHaveLength(2)
+    expect(delivered[1]).toMatchObject({ kind: 'alert', attention: 'completed' })
+
+    // Window-exempt token rotation updates token only when route matches and preserves subscription preferences.
+    const nextToken = randomBytes(32).toString('hex')
+    await expect(push.refreshToken('phone', { route: randomUUID(), token: nextToken }, () => {})).rejects.toThrow()
+    await push.refreshToken('phone', { route, token: nextToken }, () => {})
+    seq = 3
+    items.push({ seq: 3, eventId: 'cmp:rotated:r1', sessionId: 's3', kind: 'completed', private: false, scope: 'view' })
+    await push.flush()
+    expect(delivered).toHaveLength(3)
+    expect(delivered[2]!.token).toBe(nextToken)
+
+    // Test push updates health summary.
+    const testResult = await push.sendTest('phone')
+    expect(testResult).toEqual({ ok: true, delivery: 'accepted' })
+    expect(push.health('phone')).toMatchObject({
+      mode: 'direct',
+      subscribedDevices: 1,
+      deviceSubscribed: true,
+      lastStatus: 'ok',
+    })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('reuses one persistent HTTP/2 session across multiple pushes, uses tiered 24h TTL for completions, and supports relay-bridge mode', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'latch-test-apple-pool-'))
+  const server = createServer()
+  try {
+    const keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    const identity = join(dir, 'identity')
+    await mkdir(identity, { mode: 0o700 })
+    await writeFile(
+      join(identity, 'apns.json'),
+      JSON.stringify({
+        environment: 'sandbox',
+        teamId: 'ABCDEFGHIJ',
+        keyId: '1234567890',
+        privateKey: keys.privateKey.export({ format: 'pem', type: 'pkcs8' }),
+      }),
+      { mode: 0o600 },
+    )
+    const receivedHeaders: IncomingHttpHeaders[] = []
+    server.on('stream', (stream, headers) => {
+      receivedHeaders.push(headers)
+      stream.resume()
+      stream.on('end', () => {
+        stream.respond({ ':status': 200 })
+        stream.end()
+      })
+    })
+    await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('test listener unavailable')
+    let dials = 0
+    const local: typeof connect = () => {
+      dials++
+      return connect('http://127.0.0.1:' + address.port)
+    }
+    const send = await appleSender(dir, local)
+    expect(send?.mode).toBe('direct')
+    const token = randomBytes(32).toString('hex')
+    const before = Math.floor(Date.now() / 1000)
+    expect(
+      await send!(
+        { kind: 'alert', attention: 'completed', token, route: randomUUID(), ticket: randomBytes(16).toString('hex') },
+        new AbortController().signal,
+      ),
+    ).toBe('accepted')
+    expect(
+      await send!(
+        { kind: 'alert', attention: 'approval', token, route: randomUUID(), ticket: randomBytes(16).toString('hex') },
+        new AbortController().signal,
+      ),
+    ).toBe('accepted')
+    send?.close?.()
+    // Two pushes must share ONE single persistent HTTP/2 session!
+    expect(dials).toBe(1)
+    const expCompleted = Number(receivedHeaders[0]!['apns-expiration'])
+    const expApproval = Number(receivedHeaders[1]!['apns-expiration'])
+    expect(expCompleted - before).toBeGreaterThanOrEqual(86_390)
+    expect(expApproval - before).toBeGreaterThanOrEqual(3_590)
+    expect(expApproval - before).toBeLessThan(86_000)
+
+    // Relay Push Bridge mode forwards closed-vocabulary payload to POST /v1/push with Bearer auth.
+    const bridgeDir = await mkdtemp(join(tmpdir(), 'latch-test-bridge-push-'))
+    try {
+      await mkdir(join(bridgeDir, 'identity'), { mode: 0o700 })
+      const bridgeToken = 'b'.repeat(40)
+      await writeFile(
+        join(bridgeDir, 'identity', 'apns.json'),
+        JSON.stringify({ mode: 'relay-bridge', url: 'https://relay.example/', token: bridgeToken }),
+        { mode: 0o600 },
+      )
+      const calls: Array<{ url: string; redirect?: RequestRedirect; auth: string | null; body: Record<string, unknown> }> = []
+      const fakeFetch = vi.fn(async (input: string, init?: RequestInit) => {
+        const headers = new Headers(init?.headers)
+        calls.push({ url: input, redirect: init?.redirect, auth: headers.get('authorization'), body: JSON.parse(String(init?.body)) })
+        return new Response(JSON.stringify({ delivery: calls.length === 2 ? 'invalid-token' : 'accepted' }), { status: 200 })
+      })
+      const bridgeSend = await appleSender(bridgeDir, connect, fakeFetch)
+      expect(bridgeSend?.mode).toBe('relay-bridge')
+      expect(
+        await bridgeSend!(
+          { kind: 'alert', attention: 'completed', token, route: randomUUID(), ticket: randomBytes(16).toString('hex'), badge: 1 },
+          new AbortController().signal,
+        ),
+      ).toBe('accepted')
+      expect(
+        await bridgeSend!(
+          { kind: 'alert', attention: 'failed', token, route: randomUUID(), ticket: randomBytes(16).toString('hex') },
+          new AbortController().signal,
+        ),
+      ).toBe('invalid')
+      expect(
+        await bridgeSend!(
+          {
+            kind: 'start',
+            attention: 'approval',
+            token,
+            route: randomUUID(),
+            ticket: randomBytes(16).toString('hex'),
+            approvalPreview: { approvalOperation: 'runCommand', approvalCommand: 'pnpm test' },
+            approvalSession: 'C'.repeat(64),
+          },
+          new AbortController().signal,
+        ),
+      ).toBe('accepted')
+      expect(
+        await bridgeSend!(
+          { kind: 'end', attention: 'approval', token, route: randomUUID(), ticket: randomBytes(16).toString('hex') },
+          new AbortController().signal,
+        ),
+      ).toBe('accepted')
+      expect(calls[0]!.url).toBe('https://relay.example/v1/push')
+      expect(calls[0]!.redirect).toBe('error')
+      expect(calls[0]!.auth).toBe(`Bearer ${bridgeToken}`)
+      expect(calls[0]!.body).toMatchObject({ kind: 'alert', attention: 'completed', deviceToken: token, ttlSeconds: 86_400, badge: 1 })
+      expect(calls[2]!.body).toMatchObject({
+        kind: 'live-activity-start',
+        attention: 'approval',
+        deviceToken: token,
+        ttlSeconds: 3_600,
+        approvalPreview: { approvalOperation: 'runCommand', approvalCommand: 'pnpm test' },
+        approvalSession: 'C'.repeat(64),
+      })
+      expect(calls[3]!.body).toMatchObject({ kind: 'live-activity-end', deviceToken: token, ttlSeconds: 300 })
+      expect(calls[3]!.body.attention).toBeUndefined()
+    } finally {
+      await rm(bridgeDir, { recursive: true, force: true })
+    }
+  } finally {
+    await new Promise<void>(done => server.close(() => done()))
+    await rm(dir, { recursive: true, force: true })
+  }
 })

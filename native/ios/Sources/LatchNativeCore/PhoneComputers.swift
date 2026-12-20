@@ -36,10 +36,10 @@ public enum PhoneComputers {
     static func listable(_ id: String?) -> Bool { id.map { LinkBytes.matches($0, "[A-Za-z0-9_-]{1,160}") } ?? false }
     /** Why a session waits, or nil when it does not; a stop already asked for answers all of these. */
     public static func kind(_ task: NativeJSON) -> PhoneAttentionKind? {
-        guard !task["archived"].bool, PhoneSessions.waitsOnYou(task) else { return nil }
+        guard !task["archived"].bool, task["reviewOf"] == .null, PhoneSessions.waitsOnYou(task) else { return nil }
         if task["status"].string == "waiting-approval" { return .approval }
         if (task["pendingQuestions"].integer ?? 0) > 0 { return .question }
-        return .stuck
+        return task["roomOf"] == .null ? .stuck : nil
     }
     /** The newest 50 waiting sessions of one computer's list, titles cleaned and cut to 80 characters. */
     public static func attention(_ snapshot: NativeJSON) -> [PhoneComputerItem] {

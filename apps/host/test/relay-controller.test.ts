@@ -1,4 +1,7 @@
 import { randomBytes } from 'node:crypto'
+import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, expect, it, vi } from 'vitest'
 import { CLOSE, hex, routeId, routeKey, UTC_DAY } from '@latch-code/link-wire'
@@ -305,4 +308,67 @@ it('keeps CONTROL alive when a single DATA accept fails and sends depart(1) on c
   await controller.close()
   controller = undefined
   expect(order.slice(0, 2)).toEqual(['depart:1', 'close'])
+})
+
+it('persists relay resume tokens (0600) across Host restarts so routes reclaim immediately without 21s blackout', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'latch-test-relay-resume-'))
+  try {
+    await mkdir(join(dir, 'native'), { mode: 0o700 })
+    const profile = relayProfile()
+    const issued = new Map<number, Uint8Array>()
+    const seenPrevious: Array<{ day: number; previous?: Uint8Array }> = []
+    const makeControl = () => {
+      let closed = false
+      let stop!: (error: Error) => void
+      const ended = new Promise<Error>(resolve => {
+        stop = resolve
+      })
+      return {
+        close: () => {
+          closed = true
+          stop(new RelayClosed(1000))
+        },
+        closed: ended,
+        isClosed: () => closed,
+        permitted: () => true,
+        accept: () => ended.then(error => Promise.reject(error)),
+        register: async (input: { day: number; previous?: Uint8Array }) => {
+          seenPrevious.push({ day: input.day, ...(input.previous ? { previous: input.previous } : {}) })
+          const token = randomBytes(32)
+          issued.set(input.day, token)
+          return { token }
+        },
+      } as unknown as RelayControl
+    }
+    vi.spyOn(RelayControl, 'connect').mockImplementation(async () => makeControl())
+    const opts = {
+      dataDir: dir,
+      profiles: { snapshot: () => ({ profiles: [profile] }) },
+      devices: { nativeReachable: () => true, nativeRevocations: () => [] },
+      audit: { append: async () => {} },
+    } as unknown as RelayControllerOptions
+
+    controller = new HostRelayController(opts)
+    await vi.waitFor(() => expect(controller!.status()[0]?.status).toBe('connected'))
+    const firstIssued = new Map(issued)
+    await controller.close()
+    controller = undefined
+
+    const resumePath = join(dir, 'native', 'relay-resume.json')
+    expect((await stat(resumePath)).mode & 0o077).toBe(0)
+
+    // Second controller simulates a Host restart reading persisted tokens from disk.
+    seenPrevious.length = 0
+    controller = new HostRelayController(opts)
+    await vi.waitFor(() => expect(controller!.status()[0]?.status).toBe('connected'))
+    expect(seenPrevious.length).toBeGreaterThanOrEqual(3)
+    for (const entry of seenPrevious) {
+      expect(entry.previous).toBeDefined()
+      expect(Buffer.from(entry.previous!).equals(Buffer.from(firstIssued.get(entry.day)!))).toBe(true)
+    }
+  } finally {
+    await controller?.close()
+    controller = undefined
+    await rm(dir, { recursive: true, force: true })
+  }
 })

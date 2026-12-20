@@ -1,7 +1,68 @@
-import type { AppSnapshot, AutomationSummary, HandoffSummary, TaskSummary } from '@latch-code/protocol'
+import type { AppSnapshot, AutomationSummary, HandoffSummary, TaskSummary, TeamSummary } from '@latch-code/protocol'
 import { waitsOnYou } from '../sessions.ts'
-import { isPersonalChat, topicOwner } from './chat.ts'
-import { agentDelegatedHandoffs } from './model.ts'
+import { composerGate } from '../core/permissions.ts'
+import type { ShellState } from '../shell/useShellLayout.tsx'
+import { teamOpen } from '../teams/model.ts'
+import { agentIndex, isLive, newestCodeFirst, type AgentCodeSession, type TeamDecision } from './agentIndex.ts'
+import { isPersonalChat, personalChat, topicOwner } from './chat.ts'
+import { agentDelegatedHandoffs, findAgent } from './model.ts'
+import { reachState } from './reach.ts'
+
+/** Opening a draft must not redirect a message to a selected peer or overwrite a pending answer. */
+export function workbenchDraftState(shell: ShellState, owner: string) {
+  const { snapshot, agentMentions } = shell
+  const chat = personalChat(snapshot, owner)
+  const current = chat?.state === 'ready' ? agentIndex(snapshot).tasks.get(chat.sessionId) : undefined
+  const held = !!(
+    agentMentions.attempt
+    || agentMentions.targetId
+    || current?.pendingQuestions
+    || shell.delegation.isBusy(owner)
+    || (current && shell.submission.isTargetBusy(`session:${current.id}`))
+  )
+  const writable =
+    chat?.state === 'empty'
+      ? findAgent(snapshot, owner)?.available
+      : current
+        && topicOwner(current) === owner
+        && !current.archived
+        && composerGate({ summary: current, access: shell.access }).kind === 'open'
+  return { held, available: !held && !!writable, busy: current?.status === 'running' || current?.status === 'waiting-approval' }
+}
+
+export type { AgentCodeSession, TeamDecision } from './agentIndex.ts'
+
+type WorkSnapshot = Pick<AppSnapshot, 'device' | 'tasks' | 'handoffs' | 'teams'> & Partial<Pick<AppSnapshot, 'approvals'>>
+type TeamSnapshot = Omit<WorkSnapshot, 'device'> & Partial<Pick<AppSnapshot, 'device'>>
+type WorkbenchSnapshot = TeamSnapshot
+  & Pick<AppSnapshot, 'automations' | 'agentChats' | 'agentProposals' | 'agentReach' | 'sourceReplyAttention' | 'catalog'>
+
+const NO_ACTIVE_CODE: readonly AgentCodeSession[] = []
+
+/** Sidebar rows are already ordered. Listing an Agent does not sort its completed work. */
+export function agentActiveCode(snapshot: WorkSnapshot, owner: string): readonly AgentCodeSession[] {
+  return agentIndex(snapshot).work.get(owner)?.active ?? NO_ACTIVE_CODE
+}
+
+/** Keep every receipt on the overview, but only one row per dispatched Code session. */
+export function agentWork(snapshot: WorkSnapshot, owner: string) {
+  const work = agentIndex(snapshot).work.get(owner)
+  if (!work) return { code: [] as AgentCodeSession[], teams: [] as TeamSummary[], leads: new Map<string, TaskSummary>() }
+  const settled = [...work.code.values()].filter(row => row.group === 'settled')
+  settled.sort((a, b) => Number(!!a.task.archived) - Number(!!b.task.archived) || newestCodeFirst(a, b))
+  return {
+    code: [...work.active, ...settled],
+    teams: work.teams.toSorted((a, b) => Number(teamOpen(b)) - Number(teamOpen(a)) || b.updatedAt.localeCompare(a.updatedAt)),
+    leads: work.leads,
+  }
+}
+
+/** A local stop can change independently of the Host snapshot. */
+export function teamDecisions(snapshot: TeamSnapshot, stopping: ReadonlySet<string>, sourceId?: string): TeamDecision[] {
+  const index = agentIndex(snapshot)
+  const waiting = sourceId ? (index.bySource.get(sourceId) ?? []) : index.decisions
+  return waiting.filter(item => !stopping.has(item.target.id))
+}
 
 export interface DelegatedWorkItem {
   handoff: HandoffSummary
@@ -12,6 +73,7 @@ export interface DelegatedWorkItem {
 export interface AgentWorkbenchData {
   /** Direct topics of this Agent (personal chat, scheduled runs, plugin threads) waiting on the user. */
   attentionSessions: TaskSummary[]
+  attentionMembers: TeamDecision[]
   /**
    * Delegated Code handoffs that need user intervention (approval, question, failure, start failure/unknown, or a result
    * held for the person's next message).
@@ -22,6 +84,8 @@ export interface AgentWorkbenchData {
   /** Pending memory and schedule proposals reported by the Host snapshot. */
   pendingProposals: number
   replyDrafts: NonNullable<AppSnapshot['sourceReplyAttention']>
+  /** Outside requests held for the owner because their sender is not on this Agent's list (「谁能找它」): a count only. */
+  heldRequests: number
   /** Total items currently needing user attention for this Agent. */
   needsYouCount: number
   /** Running topics of this Agent. */
@@ -30,7 +94,7 @@ export interface AgentWorkbenchData {
   runningDelegated: DelegatedWorkItem[]
   /** Started Code handoffs whose target session is idle/open and not yet returned, or returned and on its way to the Agent. */
   waitingReturn: DelegatedWorkItem[]
-  /** Returned Code handoffs without an active delivery draft (already returned history). */
+  /** Settled history, including idle handoffs with no return requested. */
   returnedDelegated: DelegatedWorkItem[]
   /** Non-personal open topics of this Agent (plugin-triggered threads, scheduled sessions, retired chats). */
   otherTopics: TaskSummary[]
@@ -40,9 +104,13 @@ export interface AgentWorkbenchData {
   recentRuns: Array<{ automation: AutomationSummary; run: NonNullable<AutomationSummary['lastRun']> }>
 }
 
-const newestFirst = (a: TaskSummary, b: TaskSummary) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id)
-
-const isLive = (task: TaskSummary) => task.status === 'running' || task.status === 'waiting-approval'
+/** A held result needs a message, never approval of a later turn in the same Code session. */
+export function workbenchApprovalTasks(data: AgentWorkbenchData): TaskSummary[] {
+  return [
+    ...data.attentionSessions,
+    ...data.attentionDelegated.flatMap(({ handoff, target }) => (handoff.status === 'started' && target ? [target] : [])),
+  ]
+}
 
 function classifyHandoff(
   handoff: HandoffSummary,
@@ -62,7 +130,7 @@ function classifyHandoff(
     if (target.board?.group === 'attention' || waitsOnYou(target)) return 'attention'
     if (target.board?.group === 'running' || isLive(target)) return 'running'
   }
-  return 'waiting-return'
+  return handoff.returnScope === 'none' ? 'returned' : 'waiting-return'
 }
 
 /**
@@ -70,11 +138,12 @@ function classifyHandoff(
  * Every active topic and delegated handoff of `owner` is partitioned cleanly with zero duplication.
  */
 export function agentWorkbenchData(
-  snapshot: Pick<AppSnapshot, 'tasks' | 'handoffs' | 'automations' | 'agentChats' | 'agentProposals' | 'sourceReplyAttention' | 'catalog'>,
+  snapshot: WorkbenchSnapshot,
   owner: string,
   stopping: ReadonlySet<string> = new Set(),
 ): AgentWorkbenchData {
-  const ownOpen = snapshot.tasks.filter(task => !task.archived && topicOwner(task) === owner).toSorted(newestFirst)
+  const index = agentIndex(snapshot)
+  const ownOpen = index.topics.get(owner) ?? []
   const attentionSessions: TaskSummary[] = []
   const runningSessions: TaskSummary[] = []
   for (const task of ownOpen) {
@@ -88,8 +157,9 @@ export function agentWorkbenchData(
   const delegated = agentDelegatedHandoffs(snapshot, owner).map(({ handoff, target }) => ({
     handoff,
     target,
-    bucket: classifyHandoff(handoff, target, stopping),
+    bucket: index.superseded.has(handoff) ? ('returned' as const) : classifyHandoff(handoff, target, stopping),
   }))
+  const attentionMembers = (index.byOwner.get(owner) ?? []).filter(item => !stopping.has(item.target.id))
   const attentionDelegated = delegated.filter(item => item.bucket === 'attention')
   const readyDeliveries = delegated.filter(item => item.bucket === 'delivery')
   const runningDelegated = delegated.filter(item => item.bucket === 'running')
@@ -97,7 +167,7 @@ export function agentWorkbenchData(
   const returnedDelegated = delegated.filter(item => item.bucket === 'returned')
 
   const otherTopics = ownOpen.filter(task => !isPersonalChat(snapshot, task))
-  const schedules = (snapshot.automations ?? []).filter(item => item.customAgentId === owner)
+  const schedules = index.schedules.get(owner) ?? []
   const attentionIds = new Set(attentionSessions.map(task => task.id))
   const recentRuns = schedules
     .filter((automation): automation is AutomationSummary & { lastRun: NonNullable<AutomationSummary['lastRun']> } => {
@@ -109,18 +179,25 @@ export function agentWorkbenchData(
     .toSorted((a, b) => b.run.at.localeCompare(a.run.at))
 
   const pendingProposals = snapshot.agentProposals?.[owner]?.pending ?? 0
-  const replyDrafts = (snapshot.sourceReplyAttention ?? []).filter(
-    item => item.agentId === owner && ownOpen.some(task => task.id === item.sessionId),
-  )
+  const replyDrafts = index.replies.get(owner) ?? []
+  const heldRequests = reachState(snapshot, owner)?.held ?? 0
   const needsYouCount =
-    replyDrafts.length + attentionSessions.length + attentionDelegated.length + readyDeliveries.length + pendingProposals
+    replyDrafts.length
+    + attentionSessions.length
+    + attentionMembers.length
+    + attentionDelegated.length
+    + readyDeliveries.length
+    + pendingProposals
+    + heldRequests
 
   return {
     attentionSessions,
+    attentionMembers,
     attentionDelegated,
     readyDeliveries,
     pendingProposals,
     replyDrafts,
+    heldRequests,
     needsYouCount,
     runningSessions,
     runningDelegated,
@@ -133,10 +210,6 @@ export function agentWorkbenchData(
 }
 
 /** Number of waiting items across an Agent's chat, topics, delegated Code handoffs, delivery drafts, and proposals. */
-export function agentNeedsYouCount(
-  snapshot: Pick<AppSnapshot, 'tasks' | 'handoffs' | 'automations' | 'agentChats' | 'agentProposals' | 'sourceReplyAttention' | 'catalog'>,
-  owner: string,
-  stopping: ReadonlySet<string> = new Set(),
-): number {
+export function agentNeedsYouCount(snapshot: WorkbenchSnapshot, owner: string, stopping: ReadonlySet<string> = new Set()): number {
   return agentWorkbenchData(snapshot, owner, stopping).needsYouCount
 }

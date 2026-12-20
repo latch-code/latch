@@ -9,6 +9,13 @@ export const FOLDER_REFERENCE_LIMIT = 10_000
 export const OUTSIDE_REFERENCE_LIMIT = 2_000
 export const isOutsideKey = (key: string) => key.startsWith('@\n')
 
+/** Markdown may enclose a destination in angle brackets and append a quoted title. Neither is part of the file name. */
+function linkDestination(raw: string): string {
+  const text = raw.trim()
+  const match = /^(?:<([^<>]+)>|(\S+))(?:[ \t]+(?:"[^"]*"|'[^']*'))?$/u.exec(text)
+  return match?.[1] ?? match?.[2] ?? text
+}
+
 /** Keeps path and folder fields when a long message is scanned in pieces. */
 export function referenceInput(input: string | undefined): string | undefined {
   if (!input) return undefined
@@ -31,13 +38,20 @@ export function referenceInput(input: string | undefined): string | undefined {
  * as absolute (or `~/`, `file:`) outside every folder is kept as an outside key (`outsideKey`); a relative one that
  * climbs out of its folder is not.
  */
-export function sessionReferences(detail: TaskDetail, roots: readonly FileRoot[], home: string, budget = 4 * 1024 * 1024): Set<string> {
+export function sessionReferences(
+  detail: TaskDetail,
+  roots: readonly FileRoot[],
+  home: string,
+  budget = 4 * 1024 * 1024,
+  wantedOutside?: ReadonlySet<string>,
+): Set<string> {
   const found = new Set<string>()
   let folders = 0,
     outsides = 0
-  const full = () => folders >= FOLDER_REFERENCE_LIMIT && outsides >= OUTSIDE_REFERENCE_LIMIT
+  const full = () =>
+    wantedOutside ? found.size === wantedOutside.size : folders >= FOLDER_REFERENCE_LIMIT && outsides >= OUTSIDE_REFERENCE_LIMIT
   const keep = (key: string) => {
-    if (found.has(key)) return
+    if (found.has(key) || (wantedOutside && !wantedOutside.has(key))) return
     if (isOutsideKey(key) ? outsides >= OUTSIDE_REFERENCE_LIMIT : folders >= FOLDER_REFERENCE_LIMIT) return
     found.add(key)
     if (isOutsideKey(key)) outsides++
@@ -47,9 +61,12 @@ export function sessionReferences(detail: TaskDetail, roots: readonly FileRoot[]
     if (full()) return
     const value = parseReference(text, home)
     if (!value) return
+    const absolute = isAbsolute(value.path)
+    if (wantedOutside && !absolute) return
     const primary = rootId === undefined ? roots[0] : roots.find(root => root.id === rootId)
-    if (!isAbsolute(value.path) && !primary) return
-    const path = isAbsolute(value.path) ? normalize(value.path) : resolve(primary!.path, value.path)
+    if (!absolute && !primary) return
+    const path = absolute ? normalize(value.path) : resolve(primary!.path, value.path)
+    if (wantedOutside && !wantedOutside.has(outsideKey(path))) return
     let inside = false
     for (const root of roots) {
       const rel = relative(root.path, path)
@@ -58,8 +75,7 @@ export function sessionReferences(detail: TaskDetail, roots: readonly FileRoot[]
       keep(`${root.id}\n${rel.split(sep).join('/')}`)
     }
     // `//host/…` is the tail of a URL the scan split at its colon, not a file.
-    if (!inside && isAbsolute(value.path) && !text.trimStart().startsWith('//') && !roots.some(root => root.path === path))
-      keep(outsideKey(path))
+    if (!inside && absolute && !text.trimStart().startsWith('//') && !roots.some(root => root.path === path)) keep(outsideKey(path))
   }
   const scan = (text: string | undefined, rootId?: string) => {
     if (!text || budget <= 0 || full()) return
@@ -67,9 +83,11 @@ export function sessionReferences(detail: TaskDetail, roots: readonly FileRoot[]
     budget -= window.length
     // Quoted references preserve spaces. Bare references require a slash or an extension.
     for (const match of window.matchAll(
-      /`([^`\n]{1,4096})`|\]\(([^\n)]{1,4096})\)|(?:^|[\s"'=:(])((?:file:\/\/|\.{0,2}\/|~\/)[^\s"'<>`{}\[\]]+|[^\s"'<>`{}\[\]():=,;]+\.[a-zA-Z][\w-]*(?::\d+(?::\d+)?)?)/gu,
-    ))
-      add(match[1] ?? match[2] ?? match[3] ?? '', rootId)
+      /`([^`\n]{1,4096})`|\]\((<[^<>\n]{1,4096}>[^\n)]{0,4096}|[^\n)]{1,4096})\)|(?:^|[\s"'=:(])((?:file:\/\/|\.{0,2}\/|~\/)[^\s"'<>`{}\[\]]+|[^\s"'<>`{}\[\]():=,;]+\.[a-zA-Z][\w-]*(?::\d+(?::\d+)?)?)/gu,
+    )) {
+      add(match[2] === undefined ? (match[1] ?? match[3] ?? '') : linkDestination(match[2]), rootId)
+      if (full()) break
+    }
   }
   const outputRefs = (files: TaskDetail['messages'][number]['outputs']) => {
     for (const ref of (files ?? []).slice(0, 1000)) {
@@ -81,6 +99,7 @@ export function sessionReferences(detail: TaskDetail, roots: readonly FileRoot[]
   if (detail.fileChanges?.runId === detail.summary.runId) outputRefs(detail.fileChanges?.files)
   // Newest messages take precedence when a very long history reaches the bounded scan budget.
   for (const message of detail.messages.toReversed()) {
+    if (full() || (wantedOutside && budget <= 0)) break
     outputRefs(message.outputs)
     for (const ref of (message.fileRefs ?? []).slice(0, 32)) {
       if (!isFileMention(ref) || budget < ref.path.length || folders >= FOLDER_REFERENCE_LIMIT) continue

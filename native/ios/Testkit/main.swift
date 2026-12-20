@@ -10,6 +10,7 @@ final class FixtureKeys: NativeIdentityProvider, @unchecked Sendable {
     let connection: SecKey, verification: SecKey
     let connectionSpki: Data, verificationSpki: Data
     let verificationCalls = FixtureCounter()
+    let silentVerificationCalls = FixtureCounter()
     init() throws {
         func memoryKey() throws -> SecKey {
             guard let value = SecKeyCreateRandomKey([kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits: 256,
@@ -29,6 +30,10 @@ final class FixtureKeys: NativeIdentityProvider, @unchecked Sendable {
     func signVerification(_ statement: Data) async throws -> Data {
         await verificationCalls.increment()
         return try P256.Signing.ECDSASignature(derRepresentation: SecureDeviceKeys.signDER(verification, statement)).rawRepresentation
+    }
+    func signVerificationSilent(_ statement: Data) async throws -> Data {
+        await silentVerificationCalls.increment()
+        return try await signVerification(statement)
     }
 }
 actor FixtureCounter { var value = 0; func increment() { value += 1 } }
@@ -85,6 +90,9 @@ do {
     case "nativeReconnect":
         stage = "reconnect"
         result = try await runNativeReconnect(input)
+    case "nativeRenewal":
+        stage = "renewal"
+        result = try await runNativeRenewal(input)
     case "http2StreamOpening": result = try http2StreamOpeningFixture()
     case "linkMatches": result = try linkMatchesFixture(data)
     case "listStorage": result = try await listStorageFixture()
@@ -119,6 +127,7 @@ do {
     case "phoneFailures": result = try phoneFailuresFixture(data)
     case "phoneListUndo": result = try phoneListUndoFixture(data)
     case "phoneTranscriptTurns": result = try phoneTranscriptTurnsFixture(data)
+    case "phoneOptimizations": result = try await phoneOptimizationsFixture()
     case "phoneWorkRuns": result = try phoneWorkRunsFixture(data)
     case "phonePatchText": result = try phonePatchTextFixture(data)
     case "phoneDictationDraft": result = try phoneDictationDraftFixture(input)
@@ -257,6 +266,33 @@ do {
             wake = now + next.waitMs
         }
         result = ["cells": cells, "maxQueued": maxQueued]
+    case "paddingAdaptive":
+        guard let cases = input["cases"] as? [[String: Any]] else { throw NativeFailure.invalidRecord }
+        var outcomes: [[String: Any]] = []
+        for item in cases {
+            guard let name = item["name"] as? String,
+                  let modeName = item["mode"] as? String,
+                  let mode = NativePaddingMode(rawValue: modeName),
+                  let opened = (item["openedMs"] as? NSNumber)?.uint64Value,
+                  let duration = (item["durationMs"] as? NSNumber)?.uint64Value, duration <= 60_000 else { throw NativeFailure.invalidRecord }
+            let writes = (item["writes"] as? [[NSNumber]] ?? []).map { ($0[0].uint64Value, $0[1].intValue) }
+            let protects = (item["protects"] as? [NSNumber] ?? []).map(\.uint64Value)
+            let standbyAt = (item["standbyAt"] as? NSNumber)?.uint64Value
+            var pacer = NativePaddingPacer(openedMs: opened, mode: mode), queued = 0, cells: [[Int]] = []
+            var wake = (opened / NativePaddingPacer.gridMs + 1) * NativePaddingPacer.gridMs
+            func rearm(_ now: UInt64) { wake = min(wake, (now / NativePaddingPacer.activeGridMs + 1) * NativePaddingPacer.activeGridMs) }
+            for now in opened..<(opened + duration) {
+                if let standbyAt, now == standbyAt { pacer.setStandby(true) }
+                for (at, bytes) in writes where at == now { queued += bytes; rearm(now) }
+                for at in protects where at == now { pacer.protect(nowMs: now); rearm(now) }
+                guard now >= wake else { continue }
+                let next = pacer.clocked(nowMs: now, queued: queued)
+                if next.size > 0 { queued -= min(queued, next.size - 3); cells.append([Int(now), next.size]) }
+                wake = now + next.waitMs
+            }
+            outcomes.append(["name": name, "cells": cells])
+        }
+        result = ["outcomes": outcomes]
     case "padding":
         guard let vector = input["padding"] as? [String: String], let payload = vector["payload"], let encoded = vector["small"] else { throw NativeFailure.invalidRecord }
         let bytes = try LinkBytes.unhex(encoded, maximum: 16_384)

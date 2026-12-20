@@ -34,7 +34,7 @@ export interface AcpAgentOptions {
   maxLineBytes?: number
   /** First restart delay after a crash; it doubles for each further recent crash. Default 250 ms. */
   restartDelayMs?: number
-  /** Agent processes of one definition at a time; each session has its own. Default 8. */
+  /** Optional hard limit per definition. By default only idle retention and speculative warm-up are bounded. */
   maxProcesses?: number
   /** Owner-only diagnostics such as an agent's redacted stderr, kept out of task messages. Default: the Host log. */
   log?: (text: string) => void
@@ -68,10 +68,8 @@ export interface AcpAgentOptions {
   turnUsageReadMs?: number
   /** Polling interval while reading active background subagent transcripts (`cliStore`). Default 400 ms. */
   subagentPollMs?: number
-  /** Quiet window after a reactive background-subagent wakeup stream before settling the continuation. Default 800 ms. */
+  /** Quiet window after a reactive background-subagent wakeup stream before settling the continuation. Default 12 s. */
   subagentWakeupIdleMs?: number
-  /** Safety ceiling while waiting for background subagent wakeup after `end_turn`. Default 15 min. */
-  subagentWaitTimeoutMs?: number
   /**
    * Claude's direct wire may read Claude Code's own store (`claude-store.ts`): its settings, its sessions to list and
    * replay, forks of Latch's sessions and the deletion of their transcripts. The Host sets it from `cliStore`, which only
@@ -142,7 +140,7 @@ export interface ResolvedOptions {
   stopGraceMs: number
   maxLineBytes: number
   restartDelayMs: number
-  maxProcesses: number
+  maxProcesses?: number
   log(text: string): void
   requireConfirmedCommand: boolean
   readQuota?: AcpAgentOptions['readQuota']
@@ -150,7 +148,6 @@ export interface ResolvedOptions {
   turnUsageReadMs: number
   subagentPollMs: number
   subagentWakeupIdleMs: number
-  subagentWaitTimeoutMs: number
   claudeStore: boolean
   cliStore?: AcpAgentOptions['cliStore']
   storeAccess?: CliStoreAccess
@@ -177,12 +174,12 @@ export function resolveOptions(options: AcpAgentOptions = {}): ResolvedOptions {
     stopGraceMs: pick(options.stopGraceMs, 5_000),
     turnUsageReadMs: pick(options.turnUsageReadMs, 10_000),
     subagentPollMs: Math.max(20, pick(options.subagentPollMs, 400)),
-    subagentWakeupIdleMs: Math.max(40, pick(options.subagentWakeupIdleMs, 800)),
-    subagentWaitTimeoutMs: Math.max(200, pick(options.subagentWaitTimeoutMs, 15 * 60_000)),
+    subagentWakeupIdleMs: Math.max(40, pick(options.subagentWakeupIdleMs, 12_000)),
     maxLineBytes: pick(options.maxLineBytes, 64 * 1024 * 1024),
     restartDelayMs: pick(options.restartDelayMs, 250),
     maxProcesses: (() => {
-      const value = pick(options.maxProcesses, 8)
+      const value = options.maxProcesses
+      if (value === undefined) return undefined
       if (!Number.isInteger(value) || value < 1) throw new Error('ACP maxProcesses must be a positive integer')
       return value
     })(),

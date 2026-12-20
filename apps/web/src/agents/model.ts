@@ -1,12 +1,15 @@
 import {
   GENERAL_AGENT_ID,
+  LADDER_MODE,
   consultationScope,
   type AgentAvatar,
+  type AgentWakeOn,
   type AutomationSummary,
   type AppSnapshot,
   type CustomAgentDetail,
   type CustomAgentPatch,
   type CustomAgentSummary,
+  type DispatchPreferences,
   type HandoffSummary,
   type HarnessInfo,
   type HostCatalog,
@@ -22,8 +25,10 @@ import { projectName } from '../projects.tsx'
 import { rowStatus, waitsOnYou } from '../sessions.ts'
 import type { AvatarState } from './avatarFace.ts'
 import { agentTopics, topicOwner } from './chat.ts'
+import { agentIndex } from './agentIndex.ts'
 import { personActivity, WAITS_ON_YOU } from './personWords.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
+import { orderedWake, wakeSetting } from './wakes.ts'
 
 const COPY = defineCopy(
   {
@@ -109,7 +114,7 @@ export function agentSessions(tasks: readonly TaskSummary[], id: string): TaskSu
 /** The Agent a session belongs to in 我的 Agent, by its summary: one of yours, a kept 通用 included. */
 export function sessionAgent(
   snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>,
-  task: Pick<TaskSummary, 'agent' | 'generalChat'> | undefined,
+  task: Pick<TaskSummary, 'agent' | 'generalChat' | 'roomOf' | 'reviewOf'> | undefined,
 ): { id: string; name: string; avatar?: AgentAvatar } | undefined {
   const id = topicOwner(task)
   if (!id) return undefined
@@ -127,7 +132,7 @@ export function sessionAgent(
  */
 export function speakerOf(
   snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>,
-  task: Pick<TaskSummary, 'agent' | 'generalChat'> | undefined,
+  task: Pick<TaskSummary, 'agent' | 'generalChat' | 'roomOf' | 'reviewOf'> | undefined,
 ): { name: string; avatar: AgentAvatar | 'unknown' } | undefined {
   const named = sessionAgent(snapshot, task)
   return named ? { name: named.name, avatar: named.avatar ?? 'unknown' } : undefined
@@ -217,15 +222,22 @@ export interface AgentDraft {
   consultation?: ConsultationScope
   useOwnPermissionsForConsultations?: boolean
   canDispatchCode?: boolean
+  dispatchPreferences?: DispatchPreferences | undefined
   canSearchWeb?: boolean
   canUseGitHub?: boolean
+  canReadProjectSessionsExternally?: boolean
   /** As stored: `owner/name`, or `host/owner/name` off github.com. */
   githubRepos?: string[]
+  /** 「什么时候叫醒它」 as edited: kept while GitHub is off in the form, sent only while it can apply (`wakeSetting`). */
+  wakeOn?: AgentWakeOn
   /** Absent: every enabled plugin (no extra limit). */
   tools?: string[]
+  /** 「谁能找它」: the IDs kept on the list. Absent: everyone a plugin lets through. The form only takes people off. */
+  reach?: string[]
 }
 
 export function draftOf(agent: CustomAgentDetail['agent']): AgentDraft {
+  const wakeOn = orderedWake(agent.wakeOn)
   return {
     name: agent.name,
     description: agent.description,
@@ -240,10 +252,14 @@ export function draftOf(agent: CustomAgentDetail['agent']): AgentDraft {
     consultation: consultationScope(agent),
     useOwnPermissionsForConsultations: !!agent.useOwnPermissionsForConsultations,
     canDispatchCode: !!agent.canDispatchCode,
+    ...(agent.dispatchPreferences ? { dispatchPreferences: agent.dispatchPreferences } : {}),
     canSearchWeb: !!agent.canSearchWeb,
     canUseGitHub: !!agent.canUseGitHub,
+    canReadProjectSessionsExternally: !!agent.canReadProjectSessionsExternally,
     githubRepos: agent.githubRepos ?? [],
+    ...(wakeOn ? { wakeOn } : {}),
     ...(agent.tools ? { tools: agent.tools } : {}),
+    ...(agent.reach ? { reach: agent.reach.people.map(person => person.id) } : {}),
   }
 }
 
@@ -284,23 +300,61 @@ export function agentDefaultChoice(catalog: HostCatalog, draft: AgentDraft): Com
 }
 
 export function withAgentDefaultChoice(catalog: HostCatalog, draft: AgentDraft, patch: Partial<ComposerChoice>): AgentDraft {
-  const harness = catalog.harnesses.find(item => item.id === draft.harnessId)
+  const prevHarness = catalog.harnesses.find(item => item.id === draft.harnessId)
+  const nextHarnessId = patch.harnessId ?? draft.harnessId
+  const harness = catalog.harnesses.find(item => item.id === nextHarnessId)
   const choice = { ...agentDefaultChoice(catalog, draft), ...patch }
   if (usesHostModels(harness)) {
     const engineOptions = choice.config && Object.keys(choice.config).length ? { ...choice.config } : undefined
     const { engineOptions: _prev, ...rest } = draft
-    return { ...rest, model: 'model' in patch ? patch.model : draft.model, ...(engineOptions ? { engineOptions } : {}) }
+    return {
+      ...rest,
+      harnessId: nextHarnessId,
+      model: 'model' in patch ? patch.model : draft.model,
+      ...(engineOptions ? { engineOptions } : {}),
+    }
   }
-  const prior = draft.model && withServicePick(undefined, draft.model)
+  const switched = nextHarnessId !== draft.harnessId
+  let engineOptions = withServicePick(choice.config, undefined)
+  if (switched && draft.engineOptions) {
+    // Switching to another shared-store account replaces model/thinking picks but keeps the Agent's permission default.
+    const prevModeId = prevHarness?.catalogue?.options.find(option => option.category === 'mode')?.id
+    const nextModeId = harness?.catalogue?.options.find(option => option.category === 'mode')?.id
+    const keptMode = (prevModeId ? draft.engineOptions[prevModeId] : undefined) ?? draft.engineOptions[LADDER_MODE]
+    if (keptMode !== undefined) {
+      const targetKey = nextModeId ?? prevModeId ?? LADDER_MODE
+      if (engineOptions?.[targetKey] === undefined) engineOptions = { ...engineOptions, [targetKey]: keptMode }
+    }
+  }
+  const prior = !switched && draft.model && withServicePick(undefined, draft.model)
   const retained = prior && Object.entries(prior).every(([key, value]) => choice.config?.[key] === value)
   return {
     ...draft,
+    harnessId: nextHarnessId,
     model: servicePick(catalog, harness, choice.config) ?? (retained ? draft.model : undefined),
-    engineOptions: withServicePick(choice.config, undefined),
+    engineOptions,
   }
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+
+// A person can edit the fields in any order. The Host returns them in schema order after saving.
+function dispatchValues({ dispatchPreferences: prefs }: AgentDraft) {
+  const profile = prefs?.profile
+  return [
+    prefs?.mode ?? 'smart',
+    prefs?.worktree,
+    prefs?.returnScope ?? 'summary-and-evidence',
+    profile?.harnessId,
+    profile?.modelId,
+    profile?.effort,
+    profile?.permission,
+  ]
+}
+
+function sameField(field: keyof AgentDraft, a: AgentDraft, b: AgentDraft) {
+  return field === 'dispatchPreferences' ? same(dispatchValues(a), dispatchValues(b)) : same(a[field], b[field])
+}
 
 /** Only what changed, with `null` for what was cleared, against the revision the form was opened on. */
 export function patchOf(base: AgentDraft, next: AgentDraft): Omit<CustomAgentPatch, 'requestId' | 'baseRevision'> {
@@ -313,9 +367,15 @@ export function patchOf(base: AgentDraft, next: AgentDraft): Omit<CustomAgentPat
   if (!!base.useOwnPermissionsForConsultations !== !!next.useOwnPermissionsForConsultations)
     patch.useOwnPermissionsForConsultations = !!next.useOwnPermissionsForConsultations
   if (!!base.canDispatchCode !== !!next.canDispatchCode) patch.canDispatchCode = !!next.canDispatchCode
+  if (!sameField('dispatchPreferences', base, next)) patch.dispatchPreferences = next.dispatchPreferences ?? null
   if (!!base.canSearchWeb !== !!next.canSearchWeb) patch.canSearchWeb = !!next.canSearchWeb
   if (!!base.canUseGitHub !== !!next.canUseGitHub) patch.canUseGitHub = !!next.canUseGitHub
+  if (!!base.canReadProjectSessionsExternally !== !!next.canReadProjectSessionsExternally)
+    patch.canReadProjectSessionsExternally = !!next.canReadProjectSessionsExternally
   if (!same(base.githubRepos ?? [], next.githubRepos ?? [])) patch.githubRepos = next.githubRepos ?? []
+  // The events go with GitHub and its last repository, so what is sent is what can apply after this save.
+  const wakeOn = wakeSetting(next)
+  if (!same(wakeSetting(base), wakeOn)) patch.wakeOn = wakeOn ?? null
   if (base.mode !== next.mode) patch.mode = next.mode
   if (!same(base.model, next.model)) patch.model = next.model ?? null
   if (!same(base.engineOptions, next.engineOptions)) patch.engineOptions = next.engineOptions ?? null
@@ -323,6 +383,7 @@ export function patchOf(base: AgentDraft, next: AgentDraft): Omit<CustomAgentPat
   if (!same(base.skills, next.skills)) patch.skills = next.skills
   if (!same(base.ownSkills ?? [], next.ownSkills ?? [])) patch.ownSkills = next.ownSkills ?? []
   if (!same(base.tools, next.tools)) patch.tools = next.tools ?? null
+  if (!same(base.reach, next.reach)) patch.reach = next.reach ? { mode: 'listed', people: next.reach } : null
   return patch
 }
 
@@ -338,11 +399,15 @@ const DRAFT_FIELDS = [
   'consultation',
   'useOwnPermissionsForConsultations',
   'canDispatchCode',
+  'dispatchPreferences',
   'canSearchWeb',
   'canUseGitHub',
+  'canReadProjectSessionsExternally',
   'githubRepos',
+  'wakeOn',
   'skills',
   'tools',
+  'reach',
 ] as const
 
 /**
@@ -358,8 +423,8 @@ export function rebaseDraft(
   const result: Record<string, unknown> = { ...next }
   const conflicts: Array<keyof AgentDraft> = []
   for (const field of DRAFT_FIELDS) {
-    if (same(draft[field], previous[field])) continue
-    if (!same(previous[field], next[field]) && !same(draft[field], next[field])) conflicts.push(field)
+    if (sameField(field, draft, previous)) continue
+    if (!sameField(field, previous, next) && !sameField(field, draft, next)) conflicts.push(field)
     result[field] = draft[field]
   }
   for (const field of DRAFT_FIELDS) if (result[field] === undefined) delete result[field]
@@ -453,15 +518,11 @@ export function agentDelegatedHandoffs(
   snapshot: Pick<AppSnapshot, 'tasks' | 'handoffs'>,
   owner: string,
 ): Array<{ handoff: HandoffSummary; target: TaskSummary | undefined }> {
-  const handoffs = snapshot.handoffs
-  if (!handoffs?.length) return []
-  const ownIds = new Set(snapshot.tasks.filter(task => topicOwner(task) === owner).map(task => task.id))
-  if (!ownIds.size) return []
-  const byId = new Map(snapshot.tasks.map(task => [task.id, task]))
-  return handoffs
-    .filter(item => ownIds.has(item.sourceSessionId) && item.status !== 'withdrawn' && item.status !== 'closed')
-    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id))
-    .map(handoff => ({ handoff, target: handoff.targetSessionId ? byId.get(handoff.targetSessionId) : undefined }))
+  return (
+    agentIndex(snapshot)
+      .receipts.get(owner)
+      ?.toSorted((a, b) => b.handoff.updatedAt.localeCompare(a.handoff.updatedAt) || b.handoff.id.localeCompare(a.handoff.id)) ?? []
+  )
 }
 
 const DELIVERY_COPY = defineCopy(

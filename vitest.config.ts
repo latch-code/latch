@@ -3,6 +3,10 @@ import { playwright } from '@vitest/browser-playwright'
 import { defineConfig } from 'vitest/config'
 
 const browserPath = latchEnv(process.env, 'BROWSER_PATH')
+// Manual *.live.test.ts suites (require real external CLIs/models) and the opt-in v9 perf harness always skip in CI;
+// excluding them at project level prevents Vitest from transforming and spawning workers for 38 all-skipped files.
+const ciLiveExclude = process.env.CI ? ['**/*.live.test.ts'] : []
+const ciUiExclude = process.env.CI ? ['packages/ui/test/v9-performance.test.tsx'] : []
 
 // The UI files that emulate a touch screen. Turning touch emulation off gives a page back the machine's own pointer, and
 // a headless Chrome on a machine without one (Linux CI) then never matches `(hover: hover)` again; so these files get a
@@ -35,7 +39,7 @@ export default defineConfig({
         test: {
           name: '@latch-code/host',
           include: ['apps/host/test/**/*.test.ts'],
-          exclude: ['apps/host/test/native-swift.test.ts'],
+          exclude: ['apps/host/test/native-swift.test.ts', 'apps/host/test/native-android.test.ts', ...ciLiveExclude],
           globalSetup: ['scripts/native-test-setup.ts'],
         },
       },
@@ -49,12 +53,27 @@ export default defineConfig({
           globalSetup: ['scripts/native-test-setup.ts', 'apps/host/test/helpers/swift-fixture-setup.ts'],
         },
       },
+      {
+        extends: true,
+        test: {
+          name: '@latch-code/host-android',
+          include: ['apps/host/test/native-android.test.ts'],
+          globalSetup: ['scripts/native-test-setup.ts', 'apps/host/test/helpers/android-fixture-setup.ts'],
+        },
+      },
       { extends: true, test: { name: '@latch-code/web', include: ['apps/web/test/**/*.test.ts'] } },
       // Builds the website once into a temporary directory and checks the output.
       { extends: true, test: { name: '@latch-code/site', include: ['apps/site/test/**/*.test.ts'] } },
       { extends: true, test: { name: '@latch-code/app-sdk', include: ['packages/app-sdk/test/**/*.test.ts'] } },
       { extends: true, test: { name: '@latch-code/desktop', include: ['apps/desktop/test/**/*.test.ts'] } },
-      { extends: true, test: { name: '@latch-code/harness-acp', include: ['packages/harness-acp/test/**/*.test.ts'] } },
+      {
+        extends: true,
+        test: {
+          name: '@latch-code/harness-acp',
+          include: ['packages/harness-acp/test/**/*.test.ts'],
+          exclude: ciLiveExclude,
+        },
+      },
       // The design system's tests run in a real browser (Vitest browser mode, Playwright only as the driver): Chrome at
       // LATCH_BROWSER_PATH when it is set, as in the e2e tests, otherwise Playwright's own Chromium.
       {
@@ -76,7 +95,7 @@ export default defineConfig({
               launchOptions: browserPath ? { executablePath: browserPath } : {},
             }),
             instances: [
-              { browser: 'chromium', name: '@latch-code/ui', exclude: TOUCH_FILES },
+              { browser: 'chromium', name: '@latch-code/ui', exclude: [...TOUCH_FILES, ...ciUiExclude] },
               { browser: 'chromium', name: '@latch-code/ui-touch', include: TOUCH_FILES },
             ],
             viewport: { width: 1280, height: 800 },

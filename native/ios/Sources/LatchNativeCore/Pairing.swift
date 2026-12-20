@@ -180,6 +180,12 @@ public protocol NativeIdentityProvider: Sendable {
     func identity() throws -> PlatformIdentity
     func signEnrollment(_ statement: Data) throws -> Data
     func signVerification(_ statement: Data) async throws -> Data
+    func signVerificationSilent(_ statement: Data) async throws -> Data
+}
+public extension NativeIdentityProvider {
+    func signVerificationSilent(_ statement: Data) async throws -> Data {
+        try await signVerification(statement)
+    }
 }
 public struct SecureIdentityProvider: NativeIdentityProvider {
     public let reference: DeviceKeyReference
@@ -191,6 +197,10 @@ public struct SecureIdentityProvider: NativeIdentityProvider {
     public func identity() throws -> PlatformIdentity { try SecureDeviceKeys.connectionIdentity(reference) }
     public func signEnrollment(_ statement: Data) throws -> Data { try SecureDeviceKeys.signEnrollment(reference, statement: statement) }
     public func signVerification(_ statement: Data) async throws -> Data { try await SecureDeviceKeys.signVerification(reference, statement: statement, askOwner: askOwner()) }
+    public func signVerificationSilent(_ statement: Data) async throws -> Data {
+        guard !askOwner() else { throw NativeFailure.declined }
+        return try await SecureDeviceKeys.signVerificationSilent(reference, statement: statement)
+    }
 }
 
 public struct NativeEnrollment: Sendable {

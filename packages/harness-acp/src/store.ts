@@ -37,7 +37,6 @@ import { AppError } from '@latch-code/sdk'
 import { SessionFilesError, sessionFiles, type AtomicWriteFs } from '@latch-code/core/node-kit'
 import { ERROR_CODE, runEndSchema } from '@latch-code/core/run-end'
 import type { ConfigSource } from './mapping.ts'
-import { MAX_STEPS } from './subagents.ts'
 import { harnessQuota } from './quota.ts'
 import { contextBreakdown, contextCompaction, contextEpoch, contextSource } from './context-telemetry.ts'
 
@@ -407,7 +406,7 @@ const subagent: z.ZodType = z.lazy(() =>
       })
       .optional(),
     status: z.enum(['running', 'waiting', 'done', 'failed', 'cancelled', 'unknown']).optional(),
-    steps: z.array(message).max(MAX_STEPS),
+    steps: z.array(message),
     truncated: z.literal(true).optional(),
   }),
 )
@@ -465,7 +464,7 @@ const message = z.object({
       routed: routedTurn.optional(),
       usage: usage.optional(),
       stream: z.object({ outputTokens: z.number().positive(), ms: z.number().positive() }).optional(),
-      plan: z.array(planEntry).max(200).optional(),
+      plan: z.array(planEntry).optional(),
     })
     .optional(),
   turnId: z.string().max(128).optional(),
@@ -593,7 +592,7 @@ const taskSchema = z.object({
       .optional(),
   }),
   messages: z.array(message),
-  plan: z.array(planEntry).max(200).optional(),
+  plan: z.array(planEntry).optional(),
   config: z.array(configOption).optional(),
   skills: z.custom<SessionSkill[]>(value => readSessionSkills(value) !== undefined).optional(),
   skillsTruncated: z.literal(true).optional(),

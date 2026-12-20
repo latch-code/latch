@@ -41,12 +41,15 @@ const holdEarlyRemoteSession = (_event, sessionId, messageId) => {
 }
 // 新会话 on this computer, asked from another window before this page subscribed: waits for the first subscriber.
 // true is the session start screen; an ID or "new" opens the Agent page on this computer.
+const START_DRAFT_LIMIT = 64_000
 let earlyStart
 const validWorkAgent = value => typeof value === 'string' && value !== 'general' && AGENT_ID.test(value)
 const startTarget = value => (value === undefined ? true : value === 'new' || validWorkAgent(value) ? value : undefined)
-const holdEarlyStart = (_event, value) => {
+const validStartDraft = value =>
+  typeof value === 'string' && value.trim().length > 0 && value.length <= START_DRAFT_LIMIT ? value : undefined
+const holdEarlyStart = (_event, value, draftValue) => {
   const target = startTarget(value)
-  if (target !== undefined) earlyStart = target
+  if (target !== undefined) earlyStart = { target, draft: target === true ? validStartDraft(draftValue) : undefined }
 }
 ipcRenderer.on('latch:computers:start-here', holdEarlyStart)
 const INVALID = Object.freeze({ status: 'failed', code: 'invalid' })
@@ -554,6 +557,10 @@ function computersView(value, full) {
       delete item.sessions
     }
   const view = { computers }
+  if (full && value.activeHostId !== undefined) {
+    if (typeof value.activeHostId !== 'string' || !HOST_ID.test(value.activeHostId)) return undefined
+    view.activeHostId = value.activeHostId
+  }
   if (value.problem !== undefined) {
     if (value.problem !== 'credentials') return undefined
     view.problem = 'credentials'
@@ -645,9 +652,11 @@ function computersApi(full) {
             .invoke('latch:computers:open', hostId, ...(full && typeof taskId === 'string' && SESSION_ID.test(taskId) ? [taskId] : []))
             .then(computerResult)
         : Promise.resolve(computerResult(undefined)),
-    switchTo: hostId =>
+    switchTo: (hostId, taskId) =>
       typeof hostId === 'string' && HOST_ID.test(hostId)
-        ? ipcRenderer.invoke('latch:computers:switch', hostId).then(computerResult)
+        ? ipcRenderer
+            .invoke('latch:computers:switch', hostId, ...(full && typeof taskId === 'string' && SESSION_ID.test(taskId) ? [taskId] : []))
+            .then(computerResult)
         : Promise.resolve(computerResult(undefined)),
     isWorkspaceActive: () =>
       ipcRenderer.invoke('latch:computers:workspace-active').then(value => (typeof value === 'boolean' ? value : undefined)),
@@ -661,25 +670,48 @@ function computersApi(full) {
     },
   }
   if (!full && process.argv.includes('--latch-switch-in-main-window')) api.switchesInMainWindow = true
-  /** 新会话 on that computer: its own window comes forward on its start screen; nothing typed goes along. */
-  api.start = hostId =>
-    typeof hostId === 'string' && HOST_ID.test(hostId)
-      ? ipcRenderer.invoke('latch:computers:start', hostId).then(computerResult)
-      : Promise.resolve(computerResult(undefined))
+  if (!full && process.argv.includes('--latch-embedded-stage')) {
+    api.embeddedStage = true
+    api.reportStageReady = () => ipcRenderer.send('latch:computers:stage-ready')
+    api.getStageMode = () =>
+      ipcRenderer.invoke('latch:computers:stage-mode').then(value => (value === 'embedded' || value === 'full' ? value : undefined))
+    api.subscribeStageMode = callback => {
+      if (typeof callback !== 'function') return () => {}
+      const listener = (_event, value) => {
+        if (value === 'embedded' || value === 'full') callback(value)
+      }
+      ipcRenderer.on('latch:computers:stage-mode', listener)
+      return () => ipcRenderer.removeListener('latch:computers:stage-mode', listener)
+    }
+  }
+  /** 新会话 on that computer: its own window comes forward on its start screen, carrying optional plain-text draft. */
+  api.start = (hostId, draftText) => {
+    if (typeof hostId !== 'string' || !HOST_ID.test(hostId) || (draftText !== undefined && typeof draftText !== 'string'))
+      return Promise.resolve(computerResult(undefined))
+    const draft = typeof draftText === 'string' && draftText.trim().length > 0 ? draftText.slice(0, START_DRAFT_LIMIT) : undefined
+    return (
+      draft !== undefined ? ipcRenderer.invoke('latch:computers:start', hostId, draft) : ipcRenderer.invoke('latch:computers:start', hostId)
+    ).then(computerResult)
+  }
   /** Another window asked this one to show its start screen. */
   api.subscribeStart = callback => {
     if (typeof callback !== 'function') return () => {}
-    const deliver = target => (target === true ? callback() : callback(target))
-    const listener = (_event, value) => {
+    const deliver = (target, draft) => {
+      if (target === true) {
+        if (draft !== undefined) callback(undefined, draft)
+        else callback()
+      } else callback(target)
+    }
+    const listener = (_event, value, draftValue) => {
       const target = startTarget(value)
-      if (target !== undefined) deliver(target)
+      if (target !== undefined) deliver(target, target === true ? validStartDraft(draftValue) : undefined)
     }
     ipcRenderer.removeListener('latch:computers:start-here', holdEarlyStart)
     ipcRenderer.on('latch:computers:start-here', listener)
     if (earlyStart !== undefined) {
-      const target = earlyStart
+      const held = earlyStart
       earlyStart = undefined
-      deliver(target)
+      deliver(held.target, held.draft)
     }
     return () => ipcRenderer.removeListener('latch:computers:start-here', listener)
   }
@@ -705,6 +737,32 @@ function computersApi(full) {
       return () => ipcRenderer.removeListener('latch:computers:session', listener)
     }
   if (full) {
+    /** Reports the main window's right-stage insets (or null for full window) for an embedded remote computer view. */
+    api.setStageInsets = insets => {
+      if (insets === null) {
+        ipcRenderer.send('latch:computers:stage-insets', null)
+        return
+      }
+      if (
+        insets
+        && typeof insets === 'object'
+        && !Array.isArray(insets)
+        && ['left', 'top', 'right', 'bottom'].every(
+          key => typeof insets[key] === 'number' && Number.isFinite(insets[key]) && insets[key] >= 0 && insets[key] <= 10_000,
+        )
+      ) {
+        ipcRenderer.send('latch:computers:stage-insets', {
+          left: Math.round(insets.left),
+          top: Math.round(insets.top),
+          right: Math.round(insets.right),
+          bottom: Math.round(insets.bottom),
+        })
+      }
+    }
+    /** Temporarily hides the embedded right-stage remote view while a local popover or dialog overlaps it. */
+    api.setStageOccluded = occluded => {
+      if (typeof occluded === 'boolean') ipcRenderer.send('latch:computers:stage-occluded', occluded)
+    }
     /** Choosing returns only the one assistant picked in the native menu. Opening never takes a free-form route. */
     api.pickWorkAgent = hostId =>
       typeof hostId === 'string' && HOST_ID.test(hostId)
@@ -731,6 +789,18 @@ function computersApi(full) {
     api.retryWorkPost = (itemId, postId) => workPost('retry', itemId, postId)
     api.refreshWorkPost = (itemId, postId) => workPost('refresh', itemId, postId)
     api.openWorkPost = (itemId, postId) => workPost('open', itemId, postId)
+    const roomTurn = (action, roomId, value) =>
+      typeof roomId === 'string' && /^rm_[A-Za-z0-9_-]{22}$/u.test(roomId)
+        ? ipcRenderer.invoke('latch:computers:room-turn', action, roomId, value).then(computerResult)
+        : Promise.resolve(computerResult(undefined))
+    api.dispatchRoomTurns = (roomId, messageIds) => {
+      if (!Array.isArray(messageIds) || messageIds.length === 0 || messageIds.length > 8) return Promise.resolve(computerResult(undefined))
+      const valid = messageIds.every(id => typeof id === 'string' && /^rmsg_[A-Za-z0-9_-]{16,32}$/u.test(id))
+      return valid ? roomTurn('dispatch', roomId, messageIds) : Promise.resolve(computerResult(undefined))
+    }
+    api.retryRoomTurn = (roomId, messageId) => roomTurn('retry', roomId, messageId)
+    api.refreshRoomTurn = (roomId, messageId) => roomTurn('refresh', roomId, messageId)
+    api.openRoomTurn = (roomId, messageId) => roomTurn('open', roomId, messageId)
     /** `clipboard`: the link another computer's 复制链接 put there; `file`: a code file chosen in the system's panel. */
     api.add = source => ipcRenderer.invoke('latch:computers:add', source === 'file' ? 'file' : 'clipboard').then(computerResult)
     api.cancelAdd = () => ipcRenderer.invoke('latch:computers:cancel-add').then(computerResult)
@@ -762,6 +832,20 @@ function computersApi(full) {
       }
       return ipcRenderer.invoke('latch:computers:ssh-prompt', promptId, payload).then(computerResult)
     }
+    /** Starts a stopped remote Latch Host over SSH (by listed SSH hostId or raw SSH target). */
+    api.startSshHost = targetOrHostId => {
+      const trimmed = typeof targetOrHostId === 'string' ? targetOrHostId.trim() : ''
+      if (!HOST_ID.test(trimmed) && !sshTargetText(trimmed)) {
+        return Promise.resolve({ ok: false, error: 'ssh-target-invalid', message: '' })
+      }
+      return ipcRenderer.invoke('latch:computers:start-ssh-host', trimmed).then(value => {
+        if (!value || typeof value !== 'object' || typeof value.ok !== 'boolean') {
+          return { ok: false, error: 'failed', message: '' }
+        }
+        if (value.ok) return { ok: true, ...(value.data && typeof value.data === 'object' ? { data: value.data } : {}) }
+        return computerResult(value)
+      })
+    }
     /** 信任新证书 of a computer whose certificate changed: main pins it only when that Host proves it serves it. */
     api.trustCertificate = hostId =>
       typeof hostId === 'string' && HOST_ID.test(hostId)
@@ -786,6 +870,92 @@ const APP_PAGE_URL = (() => {
 /** Which computer this page belongs to: `app` (this Mac), `h-<hostId>` (another computer's Host) or neither. */
 const HOME = APP_PAGE_URL?.hostname ?? ''
 const REMOTE = /^h-[a-z2-7]{52}$/.test(HOME)
+const SSH_MANAGED = REMOTE && process.isMainFrame && process.argv.includes('--latch-ssh-managed')
+const REMOTE_CONTROL_INVALID = Object.freeze({ ok: false, error: 'invalid-input', message: '请求参数无效。' })
+const remoteControlResult = value => {
+  if (!value || typeof value !== 'object' || typeof value.ok !== 'boolean') {
+    return { ok: false, error: 'failed', message: '远端操作未能完成。' }
+  }
+  if (value.ok) return { ok: true, data: value.data }
+  return {
+    ok: false,
+    error: typeof value.error === 'string' && /^[a-z0-9-]{1,40}$/.test(value.error) ? value.error : 'failed',
+    message: shortText(value.message, 240) ? value.message : '远端操作未能完成。',
+  }
+}
+const remoteControlApi = SSH_MANAGED
+  ? Object.freeze({
+      browse: input => {
+        if (input !== undefined && (!input || typeof input !== 'object' || Array.isArray(input))) {
+          return Promise.resolve(REMOTE_CONTROL_INVALID)
+        }
+        return ipcRenderer.invoke('latch:ssh-control:browse', input ?? {}).then(remoteControlResult)
+      },
+      addProject: input => {
+        if (!input || typeof input !== 'object' || Array.isArray(input) || !Array.isArray(input.paths)) {
+          return Promise.resolve(REMOTE_CONTROL_INVALID)
+        }
+        return ipcRenderer.invoke('latch:ssh-control:project-add', input).then(remoteControlResult)
+      },
+      addProjectFolders: input => {
+        if (
+          !input
+          || typeof input !== 'object'
+          || Array.isArray(input)
+          || typeof input.projectId !== 'string'
+          || !Array.isArray(input.paths)
+        ) {
+          return Promise.resolve(REMOTE_CONTROL_INVALID)
+        }
+        return ipcRenderer.invoke('latch:ssh-control:project-add-folders', input).then(remoteControlResult)
+      },
+      removeProject: projectId => {
+        if (typeof projectId !== 'string' || !PROJECT_ID.test(projectId)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:project-remove', projectId).then(remoteControlResult)
+      },
+      cloneProject: input => {
+        if (
+          !input
+          || typeof input !== 'object'
+          || Array.isArray(input)
+          || typeof input.url !== 'string'
+          || typeof input.parent !== 'string'
+        ) {
+          return Promise.resolve(REMOTE_CONTROL_INVALID)
+        }
+        return ipcRenderer.invoke('latch:ssh-control:project-clone', input).then(remoteControlResult)
+      },
+      listHarnesses: recheck => {
+        if (recheck !== undefined && typeof recheck !== 'boolean') return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:harnesses-list', recheck === true).then(remoteControlResult)
+      },
+      enableHarness: presetId => {
+        if (typeof presetId !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(presetId)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:harnesses-enable', presetId).then(remoteControlResult)
+      },
+      disableHarness: id => {
+        if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}$/.test(id)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:harnesses-disable', id).then(remoteControlResult)
+      },
+      listProviders: () => ipcRenderer.invoke('latch:ssh-control:providers-list').then(remoteControlResult),
+      addProvider: input => {
+        if (!input || typeof input !== 'object' || Array.isArray(input)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:providers-add', input).then(remoteControlResult)
+      },
+      setProviderKey: input => {
+        if (!input || typeof input !== 'object' || Array.isArray(input)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:providers-set-key', input).then(remoteControlResult)
+      },
+      removeProvider: id => {
+        if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:providers-remove', id).then(remoteControlResult)
+      },
+      restartHost: force => {
+        if (force !== undefined && typeof force !== 'boolean') return Promise.resolve(REMOTE_CONTROL_INVALID)
+        return ipcRenderer.invoke('latch:ssh-control:host-restart', force === true).then(remoteControlResult)
+      },
+    })
+  : undefined
 const DICTATION_ID = /^[A-Za-z0-9_-]{1,80}$/u
 const DICTATION_LANG = /^[A-Za-z0-9-]{1,80}$/u
 const DICTATION_EVENTS = 'latch:dictation:event'
@@ -860,6 +1030,7 @@ if (REMOTE)
       devMode: true,
       platform: process.platform,
       computers: computersApi(false),
+      ...(remoteControlApi ? { remoteControl: remoteControlApi } : {}),
       spaces: spacesApi,
       settings: settingsApi,
       ...(ABOUT ? { about: ABOUT } : {}),

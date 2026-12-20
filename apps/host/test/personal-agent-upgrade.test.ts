@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { expect, test } from 'vitest'
 import type {
+  AgentBatch,
   AppSnapshot,
   Automation,
   AutomationDetail,
@@ -18,6 +19,7 @@ import type {
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import type { ModelProvider, PluginAgentBridge } from '@latch-code/sdk'
 import { LIST_CODE_PROJECTS, START_CODE_SESSION } from '../src/agent-consultations.ts'
+import { initialSelection } from '../src/agent-dispatch.ts'
 import { startTestHost } from './helpers/host.ts'
 
 const exec = promisify(execFile)
@@ -135,7 +137,12 @@ test('personal Agents on both Standard and ACP Harnesses discover projects and s
     // Enable canDispatchCode on the Personal Agent.
     await user.json<CustomAgent>(`custom-agents/${agent.id}`, {
       method: 'PATCH',
-      body: { requestId: randomUUID(), baseRevision: agent.revision, canDispatchCode: true } satisfies CustomAgentPatch,
+      body: {
+        requestId: randomUUID(),
+        baseRevision: agent.revision,
+        canDispatchCode: true,
+        dispatchPreferences: { mode: 'defaults' as const },
+      } satisfies CustomAgentPatch,
     })
 
     await user.json(`tasks/${started.sessionId}/prompt`, {
@@ -175,7 +182,7 @@ test('personal Agents on both Standard and ACP Harnesses discover projects and s
       )
       .toBe(true)
 
-    // Enforces MAX_CODE_DISPATCHES_PER_TURN = 3.
+    // Each authorized call has its own receipt, including the fourth call in one turn.
     toolOutputs.length = 0
     await user.json(`tasks/${started.sessionId}/prompt`, {
       method: 'POST',
@@ -184,7 +191,11 @@ test('personal Agents on both Standard and ACP Harnesses discover projects and s
     await expect
       .poll(async () => (await user.json<TaskDetail>(`tasks/${started.sessionId}`)).summary.status, { timeout: 15_000 })
       .toBe('idle')
-    expect(toolOutputs.some(text => text.includes('最多派出 3 个代码会话'))).toBe(true)
+    const four = (await user.json<HandoffList>(`handoffs?sessionId=` + encodeURIComponent(started.sessionId))).handoffs.filter(row =>
+      row.requirements?.startsWith('Subtask '),
+    )
+    expect(four).toHaveLength(4)
+    expect(new Set(four.map(row => row.targetSessionId).filter(Boolean)).size).toBe(4)
 
     // External ACP Personal Agent also spawns an isolated worktree Code session over toolGateway.
     await user.confirmedJson('agents', {
@@ -196,7 +207,12 @@ test('personal Agents on both Standard and ACP Harnesses discover projects and s
     })
     acpAgent = await user.json<CustomAgent>(`custom-agents/${acpAgent.id}`, {
       method: 'PATCH',
-      body: { requestId: randomUUID(), baseRevision: acpAgent.revision, canDispatchCode: true } satisfies CustomAgentPatch,
+      body: {
+        requestId: randomUUID(),
+        baseRevision: acpAgent.revision,
+        canDispatchCode: true,
+        dispatchPreferences: { mode: 'defaults' as const },
+      } satisfies CustomAgentPatch,
     })
     const steps = [
       { tool: LIST_CODE_PROJECTS, args: {} },
@@ -383,7 +399,7 @@ test('context.agents triggers dedicated unattended topic sessions with idempoten
     expect(first.created).toBe(true)
     expect(first.replayed).toBe(false)
     expect(first.sessionId).not.toBe(uniqueChat.sessionId)
-    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toEqual({
+    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toMatchObject({
       state: 'ready',
       sessionId: uniqueChat.sessionId,
     })
@@ -473,3 +489,128 @@ test('context.agents triggers dedicated unattended topic sessions with idempoten
     await host.close()
   }
 }, 25_000)
+
+test('a reviewed plan pauses dependents, resumes once, and appends only inside the agreed worktree scope', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-dispatch-flow-')))
+  let resume!: () => void
+  const hold = new Promise<void>(resolve => {
+    resume = resolve
+  })
+  const received: string[] = []
+  let projectId = ''
+  let batchId = ''
+  const provider: ModelProvider = {
+    id: 'plan-provider',
+    name: 'Plan',
+    model: 'plan',
+    async *stream({ messages, signal }) {
+      const last = messages.at(-1)!
+      if (last.content === 'Prepare plan') {
+        yield {
+          type: 'tool-call',
+          call: {
+            id: 'first-plan',
+            name: START_CODE_SESSION,
+            arguments: {
+              projectId,
+              requirements: 'First stage',
+              additionalTasks: [
+                { projectId, requirements: 'Second stage', after: [1] },
+                { projectId, requirements: 'Omitted stage' },
+              ],
+            },
+          },
+        }
+        yield { type: 'finish', reason: 'tool-calls' }
+        return
+      }
+      if (last.role === 'tool' && last.toolCallId === 'first-plan') {
+        batchId = (JSON.parse(last.content) as { batchId: string }).batchId
+        yield {
+          type: 'tool-call',
+          call: {
+            id: 'addition',
+            name: START_CODE_SESSION,
+            arguments: { projectId, requirements: 'Extra stage', returnScope: 'summary', appendTo: batchId },
+          },
+        }
+        yield { type: 'finish', reason: 'tool-calls' }
+        return
+      }
+      if (last.role === 'user' && last.content.includes('First stage')) {
+        await Promise.race([hold, new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))])
+      }
+      if (last.role === 'user' && last.content.includes('Latch 汇总了同一次分工')) received.push(last.content)
+      yield { type: 'text', text: 'Work completed' }
+      yield { type: 'finish', reason: 'stop' }
+    },
+  }
+  const host = await startTestHost({
+    providerId: provider.id,
+    plugins: [{ id: 'plan-fixture', name: 'Plan', version: '1', description: '', activate: ctx => ctx.registerProvider(provider) }],
+  })
+  try {
+    const user = await host.enroll({ listener: 'unix' })
+    const viewer = await host.enroll({ listener: 'unix', scopes: ['view'], dataScope: 'all' })
+    const limited = await host.enroll({ listener: 'unix', scopes: ['view', 'run'], dataScope: 'work' })
+    const repoPath = await createGitRepo(root, 'stages')
+    expect((await user.addFolders({ paths: [repoPath], name: 'stages' })).status).toBeLessThan(300)
+    projectId = (await user.json<{ workspaces: WorkspaceInfo[] }>('workspaces')).workspaces.find(item => item.name === 'stages')!.id
+    const agent = await user.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { requestId: randomUUID(), name: 'Planner', harnessId: 'standard', mode: 'agent', skills: [], canDispatchCode: true },
+    })
+    const { sessionId } = await user.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: agent.id, prompt: 'Prepare plan' },
+    })
+    const detail = () => user.json<TaskDetail>('tasks/' + sessionId)
+    const path = 'custom-agents/' + agent.id + '/batches'
+    const latest = async () => (await user.json<{ batches: AgentBatch[] }>(path)).batches[0]
+    const handoffs = async () => (await user.json<HandoffList>('handoffs?sessionId=' + encodeURIComponent(sessionId))).handoffs
+    await expect.poll(async () => (await detail()).questions?.length, { timeout: 15000 }).toBe(1)
+    const question = (await detail()).questions![0]!
+    expect(question.dispatch?.allowAdditions).toBe(true)
+    const choice = initialSelection(question.dispatch!.tasks)
+    const answer = (excluded: string[]) =>
+      user.request('tasks/' + sessionId + '/questions/' + question.id + '/answer', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          answers: [{ questionId: 'dispatch', optionIds: ['confirm'] }],
+          dispatch: { ...choice, excluded, allowAdditions: true },
+        },
+      })
+    expect((await answer(['code-0'])).status).toBe(400)
+    expect(await handoffs()).toHaveLength(0)
+    expect((await answer(['code-2'])).status).toBe(200)
+    await expect.poll(async () => (await latest())?.items.map(item => item.status), { timeout: 15000 }).toEqual(['running', 'waiting'])
+    const batch = (await latest())!
+    expect(batch.sourceMessageId).toBe((await detail()).messages.find(m => m.role === 'user')?.id)
+    expect((await limited.request(path)).status).toBe(403)
+    const control = path + '/' + batch.id
+    const pause = { requestId: randomUUID(), action: 'pause', revision: batch.revision }
+    expect((await viewer.request(control, { method: 'POST', body: pause })).status).toBe(403)
+    for (let i = 0; i < 2; i++) expect(await user.json(control, { method: 'POST', body: pause })).toEqual({ accepted: true })
+    expect((await user.request(control, { method: 'POST', body: { ...pause, action: 'stop' } })).status).toBe(409)
+    resume()
+    await expect.poll(async () => (await latest())?.items[0]?.status, { timeout: 15000 }).toBe('returned')
+    expect(await latest()).toMatchObject({ paused: true, allowAdditions: true, revision: batch.revision + 1 })
+    expect(await handoffs()).toHaveLength(1)
+    await user.json(control, { method: 'POST', body: { requestId: randomUUID(), action: 'resume', revision: batch.revision + 1 } })
+    await expect
+      .poll(async () => (await latest())?.items.map(item => item.status), { timeout: 20000 })
+      .toEqual(['returned', 'returned', 'returned'])
+    expect(batchId).toBe(batch.id)
+    expect((await handoffs()).find(row => row.requirements === 'Extra stage')?.returnScope).toBe('summary')
+    expect((await handoffs()).map(row => row.requirements).toSorted()).toEqual(['Extra stage', 'First stage', 'Second stage'])
+    await expect.poll(async () => (await latest())?.items.map(item => item.delivery), { timeout: 15000 }).toEqual(['sent', 'sent', 'sent'])
+    await expect.poll(() => received).toHaveLength(1)
+    for (const item of await handoffs()) expect(received[0]).toContain(item.targetSessionId)
+    expect((await latest())?.allowAdditions).toBe(false)
+  } finally {
+    resume()
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 65000)

@@ -2,6 +2,7 @@ import { EDGE_RELAY, isRelayLocation } from '@latch-code/link-wire'
 import { EDGE_PROTOCOL, hexBytes, pathOf } from './node.ts'
 import type { EdgeEnv, EdgePlatform, EdgeRequest, EdgeResponse } from './platform.ts'
 import { edgeAddressPrefix } from './prefix.ts'
+import { handleEdgePush, pushBridgeAuthToken, pushBridgeConfigured } from './push.ts'
 
 function empty(platform: EdgePlatform, status: number): EdgeResponse {
   return platform.respond(status, undefined, { 'Cache-Control': 'no-store' })
@@ -75,6 +76,20 @@ export function createEdgeWorker(platform: EdgePlatform): { fetch(request: EdgeR
         )
       // Answered here, never by a node object: probing health costs no object request and wakes no object.
       if (path === '/healthz' && request.method === 'GET') return platform.respond(200, 'ok\n', { 'Cache-Control': 'no-store' })
+      // Stateless Zero-Knowledge APNs Push Bridge: never wakes a Durable Object.
+      if (path === '/v1/push') {
+        const expected = pushBridgeAuthToken(env)
+        const bearer = /^Bearer ([\x21-\x7e]{32,256})$/u.exec(request.headers.get('authorization') ?? '')?.[1]
+        if (
+          request.method !== 'POST'
+          || !pushBridgeConfigured(env)
+          || !expected
+          || !bearer
+          || !(await tokenMatches(platform, bearer, expected))
+        )
+          return empty(platform, 404)
+        return handleEdgePush(platform, request, env)
+      }
       if (path === '/admin/status' || path === '/admin/drain') {
         const bearer = /^Bearer ([\x21-\x7e]{32,256})$/u.exec(request.headers.get('authorization') ?? '')?.[1]
         if (!env.ADMIN_TOKEN || env.ADMIN_TOKEN.length < 32 || !bearer || !(await tokenMatches(platform, bearer, env.ADMIN_TOKEN)))

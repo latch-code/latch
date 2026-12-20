@@ -4,15 +4,19 @@ import {
   parseRelayFile,
   RELAY_FILE_BYTES,
   RELAY_LOCATIONS,
+  RELAY_SETUP_SESSION,
   type NativeLinkInfo,
   type NativeRelayFile,
   type NativeRelayProfile,
   type NativeRelayTest,
   type RelayLocation,
+  type RelaySetupTerminalResponse,
+  type TerminalSummary,
 } from '@latch-code/protocol'
 import {
   ActionMenu,
   Button,
+  ConfirmDialog,
   CopyButton,
   Dialog,
   Icon,
@@ -20,6 +24,7 @@ import {
   MoreGlyph,
   IconButton,
   SegmentedControl,
+  Spinner,
   StatusWord,
   Switch,
   TextField,
@@ -29,11 +34,13 @@ import {
   type MenuTriggerProps,
   type StatusTone,
 } from '@latch-code/ui'
-import { api, ApiError, inlineError, isUncertain } from '../core/api.ts'
+import { api, ApiError, errorMessage, inlineError, isUncertain, MessageError } from '../core/api.ts'
 import { useInlineConfirmation, withConfirmation } from '../core/confirmations.ts'
 import { ConfirmationContent } from '../components/InlineConfirm.tsx'
 import { TerminalFillButton } from '../components/TerminalFillButton.tsx'
 import type { DeviceAccess } from '../core/permissions.ts'
+import { endedText } from '../panel/terminal/model.ts'
+import { terminalAccountNote, TerminalScreen } from '../panel/terminal/TerminalPanel.tsx'
 import { IconTile, SettingsGroup, SettingsRow } from './common.tsx'
 import { canOpenSystemSettings, LocalNetworkNote, LocalNetworkOpen } from './LocalNetworkHint.tsx'
 import { RELAYS_DIR, relayServerGuide, relaySetupCommands, serverRelayStem, validRelayName, type ServerTlsMode } from './relayCommands.ts'
@@ -79,6 +86,11 @@ const COPY = defineCopy(
     preferred: '优先使用',
     officialKind: '官方',
     ownKind: '自己的',
+    paddingMode: '连接省电模式',
+    paddingAdaptive: '智能低功耗',
+    paddingStrict: '恒定掩护',
+    paddingAdaptiveHint: '对话与敏感操作保持全速掩护；静置后自动降低心跳频率，手机离屏自动静默待机。',
+    paddingStrictHint: '始终保持 250ms 恒定流量掩护，防护最高但会增加电量与中继流量消耗。',
     more: '更多',
     test: '测试',
     enable: '启用',
@@ -112,7 +124,7 @@ const COPY = defineCopy(
     fileGuideManual: '还没有配置文件？请先在服务器上导出 .json 连接配置，再拖入或选择文件。',
     review: '核对并连接',
     name: '名称',
-    nameRule: '小写字母、数字与连字符',
+    nameRule: '用 1 至 40 个小写字母、数字或连字符，首尾不能是连字符。',
     location: '位置',
     automatic: '自动',
     locations: {
@@ -140,7 +152,34 @@ const COPY = defineCopy(
     chooseFile: '选择文件',
     relaysFolderDetail:
       '这个文件夹里的配置会列在这里。选择文件时按 ⌘⇧G 可输入路径。共用 Workers 转发服务时，运营者私下分发 .json 配置，自己保管 .admin-header 管理文件。',
+    sourceFolder: '请在这台 Mac 的 Latch 源码根目录运行以下命令。',
     logIn: '登录',
+    logInAction: '登录 Cloudflare',
+    openingTerminal: '正在打开…',
+    skipLogin: '已登录可跳过',
+    loginDoneBadge: '已完成',
+    deployWorkers: '部署并验收',
+    startDeploy: '开始部署并验收',
+    startingDeploy: '正在启动…',
+    deployingAction: '正在部署与验收…',
+    redeployAction: '重新部署并验收',
+    existingRelay: '已找到同名配置。如需部署新的转发服务，请换个名称。',
+    checkWorkers: '等终端显示「验收通过」，再核对密钥并连接。',
+    deployInProgressHint: '部署与验收进行中，完成后再核对密钥并连接。',
+    deployVerifiedHint: '请核对密钥并连接。',
+    deployPassedBadge: '验收已通过',
+    deployFailedHint: '本次部署或验收未通过，请不要添加这个配置；查看上方终端输出排查后删除再重试。',
+    setupTerminalLabel: 'Cloudflare Workers 设置终端',
+    reconnecting: '正在重新连接…',
+    loggingInStatus: '正在登录 Cloudflare…',
+    deployingStatus: '正在部署并验收…',
+    loginCompleted: '登录命令已完成',
+    setupFailed: '未完成',
+    stop: '停止',
+    hideTerminal: '收起',
+    stopSetupTitle: (login: boolean) => (login ? '停止登录 Cloudflare？' : '停止部署并验收？'),
+    stopSetupMessage: '终端里的命令还在运行，离开会结束它。',
+    stopAndLeave: '停止并离开',
     deploy: '部署',
     connect: '连接',
     server: '服务器',
@@ -207,6 +246,13 @@ const COPY = defineCopy(
     preferred: 'Preferred',
     officialKind: 'Official',
     ownKind: 'Self-hosted',
+    paddingMode: 'Power & traffic cover',
+    paddingAdaptive: 'Smart low-power',
+    paddingStrict: 'Strict constant',
+    paddingAdaptiveHint:
+      'Full-speed cover during chat and sensitive controls; steps down automatically when idle and sleeps in background.',
+    paddingStrictHint:
+      'Constant 250 ms cover traffic at all times for maximum traffic-analysis resistance at higher battery and relay cost.',
     more: 'More',
     test: 'Test',
     enable: 'Turn on',
@@ -241,7 +287,7 @@ const COPY = defineCopy(
     fileGuideManual: 'No relay file yet? Export a .json relay file from your server first, then drop or choose it here.',
     review: 'Review and connect',
     name: 'Name',
-    nameRule: 'Lowercase letters, digits and hyphens',
+    nameRule: 'Use 1 to 40 lowercase letters, digits or hyphens. Don’t start or end with a hyphen.',
     location: 'Location',
     automatic: 'Automatic',
     locations: {
@@ -269,7 +315,35 @@ const COPY = defineCopy(
     chooseFile: 'Choose file',
     relaysFolderDetail:
       'Files in this folder appear here. Press ⌘⇧G in the file picker to enter a path. To share a Workers relay, the operator privately distributes the .json profile and keeps the .admin-header management file.',
+    sourceFolder: 'Run these commands from the root of the Latch source folder on this Mac.',
     logIn: 'Log in',
+    logInAction: 'Log in to Cloudflare',
+    openingTerminal: 'Opening…',
+    skipLogin: 'Skip if already logged in',
+    loginDoneBadge: 'Done',
+    deployWorkers: 'Deploy and verify',
+    startDeploy: 'Deploy and verify',
+    startingDeploy: 'Starting…',
+    deployingAction: 'Deploying and verifying…',
+    redeployAction: 'Retry deploy and verify',
+    existingRelay: 'A relay file with this name already exists. Choose a different name to deploy a new relay.',
+    checkWorkers: 'Wait for “验收通过” in the terminal, then compare the short key hash before connecting.',
+    deployInProgressHint: 'Deployment and verification are running. Wait until they pass before connecting.',
+    deployVerifiedHint: 'Compare the short key hash before connecting.',
+    deployPassedBadge: 'Verification passed',
+    deployFailedHint:
+      'Deployment or verification failed. Don’t add this file—check the terminal output above, delete the file if created, and try again.',
+    setupTerminalLabel: 'Cloudflare Workers setup terminal',
+    reconnecting: 'Reconnecting…',
+    loggingInStatus: 'Logging in to Cloudflare…',
+    deployingStatus: 'Deploying and verifying…',
+    loginCompleted: 'Login finished',
+    setupFailed: 'Failed',
+    stop: 'Stop',
+    hideTerminal: 'Hide',
+    stopSetupTitle: (login: boolean) => (login ? 'Stop Cloudflare login?' : 'Stop deployment?'),
+    stopSetupMessage: 'The command is still running in the terminal. Leaving ends it.',
+    stopAndLeave: 'Stop and leave',
     deploy: 'Deploy',
     connect: 'Connect',
     server: 'Server',
@@ -450,7 +524,17 @@ const FAILURE: Partial<Record<string, NativeRelayTest['failure']>> = {
  * compiled list has nodes) with its state and a ⋯ menu, and 添加转发服务. Only this Mac's local administrator changes anything;
  * other admin devices read the list.
  */
-export function RelaySettings({ access, hostId, active: showing }: { access: DeviceAccess; hostId: string; active: boolean }) {
+export function RelaySettings({
+  access,
+  hostId,
+  active: showing,
+  terminal = false,
+}: {
+  access: DeviceAccess
+  hostId: string
+  active: boolean
+  terminal?: boolean
+}) {
   useLocale()
   const manage = access.admin && access.local
   const [info, setInfo] = useState<NativeLinkInfo | null>(null)
@@ -1006,6 +1090,22 @@ export function RelaySettings({ access, hostId, active: showing }: { access: Dev
             }
           />
         )}
+        <SettingsRow
+          title={COPY.paddingMode}
+          description={(info.paddingMode ?? 'adaptive') === 'strict' ? COPY.paddingStrictHint : COPY.paddingAdaptiveHint}
+          trailing={
+            <SegmentedControl
+              label={COPY.paddingMode}
+              value={info.paddingMode ?? 'adaptive'}
+              disabled={!manage || configuring}
+              options={[
+                { value: 'adaptive', label: COPY.paddingAdaptive, ...(manage ? {} : { title: COPY.onlyOnMac }) },
+                { value: 'strict', label: COPY.paddingStrict, ...(manage ? {} : { title: COPY.onlyOnMac }) },
+              ]}
+              onValueChange={mode => void run(() => api('native/padding-mode', { method: 'PUT', body: { mode } }))}
+            />
+          }
+        />
       </SettingsGroup>
       {manage && (
         <div className="relay-add">
@@ -1032,6 +1132,7 @@ export function RelaySettings({ access, hostId, active: showing }: { access: Dev
           open={adding}
           sourceCheckout={info.sourceCheckout === true}
           edgeAvailable={info.edgeRelayAvailable === true}
+          terminal={terminal}
           pendingRelay={info.pendingRelay}
           actionsRef={addActions}
           files={availableFiles}
@@ -1041,6 +1142,7 @@ export function RelaySettings({ access, hostId, active: showing }: { access: Dev
           progress={progress}
           onProgress={setProgress}
           onCompleted={(relayId, configured) => hideRelay(relayId, !configured)}
+          onRefreshFiles={() => refresh.current?.files()}
           configuredRelay={id => info.relays.find(relay => relay.relayId === id)}
           onClose={() => {
             setAdding(false)
@@ -1076,17 +1178,33 @@ function CommandPreview({ command }: { command: string }) {
   )
 }
 
-function Step({ index, title, children }: { index: number; title: string; children: ReactNode }) {
+function Step({ index, title, hint, children }: { index: number; title: string; hint?: ReactNode; children: ReactNode }) {
   return (
     <li className="relay-step">
       <span className="relay-step-index">{index}</span>
       <span className="relay-step-body">
-        <b>{title}</b>
+        <span className="relay-step-heading">
+          <b>{title}</b>
+          {hint && <span className="relay-step-hint">{hint}</span>}
+        </span>
         {children}
       </span>
     </li>
   )
 }
+
+type SetupRun = {
+  action: 'login' | 'deploy'
+  name?: string
+  location?: RelayLocation
+  terminal: TerminalSummary
+  connection: 'live' | 'reconnecting'
+  inputFailure?: string
+}
+
+const SETUP_TERMINAL_SIZE = { cols: 80, rows: 16 }
+const relaySetupTerminalPath = (terminalId: string) =>
+  `tasks/${encodeURIComponent(RELAY_SETUP_SESSION)}/terminals/${encodeURIComponent(terminalId)}`
 
 /**
  * 添加转发服务: choose how the relay runs, follow its three steps (log in, deploy, connect), or bring a relay file; then the
@@ -1096,6 +1214,7 @@ function AddRelay({
   open,
   sourceCheckout,
   edgeAvailable,
+  terminal,
   pendingRelay,
   actionsRef,
   files,
@@ -1105,6 +1224,7 @@ function AddRelay({
   progress,
   onProgress: setProgress,
   onCompleted,
+  onRefreshFiles,
   configuredRelay,
   onClose,
   onInfo,
@@ -1113,6 +1233,8 @@ function AddRelay({
   /** The Host runs from a source checkout, where the guided commands exist. */
   sourceCheckout: boolean
   edgeAvailable: boolean
+  /** This Mac's desktop can run Host-managed Latch terminals inline. */
+  terminal: boolean
   /** A request whose result is unknown: 重试 continues it with the same request ID and no file; 放弃 cancels it. */
   pendingRelay: NativeLinkInfo['pendingRelay']
   actionsRef: { current: { retry: (requestId: string) => void } | null }
@@ -1123,15 +1245,23 @@ function AddRelay({
   progress: RelayProgress | null
   onProgress: (progress: RelayProgress | null) => void
   onCompleted: (relayId: string, configured: boolean) => void
+  onRefreshFiles: () => void
   configuredRelay: (relayId: string) => Relay | undefined
   onClose: () => void
   onInfo: (info: NativeLinkInfo) => void
 }) {
   const pending = pendingRelay?.canRetry ? pendingRelay.requestId : undefined
   const fileInput = useRef<HTMLInputElement>(null)
+  const setupTerminalBox = useRef<HTMLLIElement>(null)
   const [way, setWay] = useState<Way | null>(null)
   const [name, setName] = useState('relay')
   const [location, setLocation] = useState<RelayLocation | 'auto'>('auto')
+  const [setupRun, setSetupRun] = useState<SetupRun | null>(null)
+  const [startingSetup, setStartingSetup] = useState<'login' | 'deploy' | null>(null)
+  const [setupError, setSetupError] = useState('')
+  const [loginDone, setLoginDone] = useState(false)
+  const [deployOutcome, setDeployOutcome] = useState<{ name: string; ok: boolean } | null>(null)
+  const [confirmLeave, setConfirmLeave] = useState<'back' | 'close' | null>(null)
   const [tlsMode, setTlsMode] = useState<ServerTlsMode>('acme')
   const [server, setServer] = useState('')
   const [domain, setDomain] = useState('')
@@ -1142,20 +1272,129 @@ function AddRelay({
   const [abandoning, setAbandoning] = useState(false)
   const reading = useRef(0)
   const connecting = useRef(false)
+  const handledFinished = useRef<string | null>(null)
+  const refreshFilesRef = useRef(onRefreshFiles)
+  refreshFilesRef.current = onRefreshFiles
   const lastPendingUrl = useRef<string | undefined>(undefined)
   if (pendingRelay?.url) lastPendingUrl.current = pendingRelay.url
   // The dialog replaces its children at the phone breakpoint, but the confirmation must stay with the request.
   const confirmationId = useId()
   const confirmation = useInlineConfirmation(confirmationId, open && progress?.busy === true, 2)
   const awaitingConfirmation = confirmation?.view.phase === 'waiting'
+  const setupRunning = setupRun?.terminal.status === 'running'
+  const setupBusy = startingSetup !== null || setupRunning
+  const setupEnded = setupRun ? endedText(setupRun.terminal) : undefined
+  const setupSucceeded = setupRun !== null && setupRun.terminal.status === 'exited' && setupRun.terminal.exitCode === 0
+  const setupFailed = setupRun !== null && !setupRunning && !setupSucceeded
+  const canRunInline = terminal && sourceCheckout && edgeAvailable
+  const deployingCurrent = setupRun?.action === 'deploy' && setupRunning && setupRun.name === name
+  const verifiedCurrent = deployOutcome?.ok === true && deployOutcome.name === name
+  const failedCurrent = deployOutcome?.ok === false && deployOutcome.name === name
+
+  const closeSetupTerminal = async (terminalId: string, force: boolean) => {
+    try {
+      await api(`${relaySetupTerminalPath(terminalId)}/close`, { method: 'POST', body: force ? { force: true } : {} })
+    } catch (cause) {
+      if (!(cause instanceof ApiError && cause.status === 404)) throw cause
+    }
+  }
+  const dismissSetup = async () => {
+    const current = setupRun
+    if (!current || current.terminal.status === 'running') return
+    setSetupRun(null)
+    await closeSetupTerminal(current.terminal.id, false).catch(() => undefined)
+  }
+  const stopSetup = async () => {
+    const current = setupRun
+    if (!current) return
+    try {
+      await closeSetupTerminal(current.terminal.id, true)
+      setSetupRun(previous => (previous?.terminal.id === current.terminal.id ? null : previous))
+    } catch (cause) {
+      setSetupError(errorMessage(cause))
+    }
+  }
+  const startSetup = async (action: 'login' | 'deploy') => {
+    if (setupBusy) return
+    if (action === 'deploy' && !validRelayName(name)) return
+    setSetupError('')
+    setStartingSetup(action)
+    if (action === 'deploy') setDeployOutcome(null)
+    const previous = setupRun
+    try {
+      if (previous && previous.terminal.status !== 'running') {
+        await closeSetupTerminal(previous.terminal.id, false).catch(() => undefined)
+        setSetupRun(null)
+      }
+      const selectedLocation = action === 'deploy' && location !== 'auto' ? location : undefined
+      const { terminal: opened } = await api<RelaySetupTerminalResponse>('native/relay-setup-terminal', {
+        method: 'POST',
+        body: {
+          provider: 'cloudflare',
+          action,
+          ...(action === 'deploy' ? { name, ...(selectedLocation ? { location: selectedLocation } : {}) } : {}),
+          ...SETUP_TERMINAL_SIZE,
+        },
+        timeoutMs: 20_000,
+      })
+      setSetupRun({
+        action,
+        ...(action === 'deploy' ? { name, ...(selectedLocation ? { location: selectedLocation } : {}) } : {}),
+        terminal: opened,
+        connection: 'live',
+      })
+      requestAnimationFrame(() => setupTerminalBox.current?.scrollIntoView({ block: 'nearest' }))
+    } catch (cause) {
+      setSetupError(errorMessage(cause))
+    } finally {
+      setStartingSetup(null)
+    }
+  }
+  const handleSetupSummary = (next: TerminalSummary) => {
+    setSetupRun(current => (current?.terminal.id === next.id ? { ...current, terminal: next } : current))
+  }
+  useEffect(() => {
+    if (!setupRun || setupRun.terminal.status === 'running') return
+    if (handledFinished.current === setupRun.terminal.id) return
+    handledFinished.current = setupRun.terminal.id
+    const ok = setupRun.terminal.status === 'exited' && setupRun.terminal.exitCode === 0
+    if (setupRun.action === 'login' && ok) setLoginDone(true)
+    if (setupRun.action === 'deploy' && setupRun.name) {
+      setDeployOutcome({ name: setupRun.name, ok })
+      refreshFilesRef.current()
+    }
+  }, [setupRun])
   const reset = () => {
+    if (setupRun && !setupRunning) void closeSetupTerminal(setupRun.terminal.id, false).catch(() => undefined)
+    handledFinished.current = null
     reading.current++
     lastPendingUrl.current = undefined
     confirmation?.actions.dismiss()
     setWay(null)
+    setSetupRun(null)
+    setSetupError('')
+    setLoginDone(false)
+    setDeployOutcome(null)
+    setConfirmLeave(null)
     setCandidate(null)
     setRejected(null)
     setProgress(null)
+  }
+  const requestBack = () => {
+    if (setupRunning) {
+      setConfirmLeave('back')
+      return
+    }
+    reset()
+  }
+  const requestClose = () => {
+    if (setupRunning) {
+      setConfirmLeave('close')
+      return
+    }
+    if (awaitingConfirmation) confirmation.actions.cancel()
+    if (!progress?.busy && !progress?.uncertain) reset()
+    onClose()
   }
   const abandon = async (requestId: string) => {
     if (connecting.current || abandoning) return
@@ -1323,8 +1562,9 @@ function AddRelay({
           <Button
             size="sm"
             variant="primary"
-            disabled={filesError || Boolean(pendingRelay)}
+            disabled={filesError || Boolean(pendingRelay) || (way === 'edge' && (deployingCurrent || failedCurrent))}
             onClick={() => {
+              if (setupRun && !setupRunning) void dismissSetup()
               reading.current++
               setRejected(null)
               setCandidate(fileCandidate(found))
@@ -1369,7 +1609,11 @@ function AddRelay({
     way === 'self' && sourceCheckout
       ? relaySetupCommands('self', { latch: localLatchCommand(), tlsMode, server, domain, port, cert, key })
       : way === 'edge' && edgeAvailable
-        ? relaySetupCommands('edge', { latch: localLatchCommand(), name, location: location === 'auto' ? undefined : location })
+        ? relaySetupCommands('edge', {
+            latch: localLatchCommand(),
+            name,
+            location: location === 'auto' ? undefined : location,
+          })
         : undefined
   const serverGuide =
     way === 'self' && sourceCheckout && commands && commands.deploy.length === 0
@@ -1377,46 +1621,173 @@ function AddRelay({
       : undefined
   const steps =
     way === 'edge' && commands ? (
-      <ol className="relay-steps-list">
-        <Step index={1} title={COPY.logIn}>
-          {commands.login.map(command => (
-            <Command key={command} command={command} />
-          ))}
-        </Step>
-        <Step index={2} title={COPY.deploy}>
-          <span className="relay-fields">
-            <TextField
-              label={COPY.name}
-              value={name}
-              error={validRelayName(name) ? undefined : COPY.nameRule}
-              onChange={event => setName(event.currentTarget.value.trim().toLowerCase())}
-            />
-            <span className="relay-field">
-              <span className="relay-field-label">{COPY.location}</span>
-              <ValuePicker
-                label={COPY.location}
-                value={location}
-                options={[
-                  { value: 'auto' as const, label: COPY.automatic },
-                  ...RELAY_LOCATIONS.map(value => ({ value, label: COPY.locations[value] })),
-                ]}
-                onValueChange={setLocation}
-              />
-            </span>
-          </span>
-          {commands.deploy.length > 0 && (
-            <>
-              {commands.deploy.map(command => (
-                <Command key={command} command={command} />
+      <div className="relay-workers">
+        {!canRunInline && <span className="relay-step-hint">{COPY.sourceFolder}</span>}
+        <ol className="relay-steps-list">
+          <Step index={1} title={COPY.logIn} hint={loginDone ? <StatusWord tone="done">{COPY.loginDoneBadge}</StatusWord> : COPY.skipLogin}>
+            <div className="relay-step-actions">
+              {canRunInline && (
+                <Button size="sm" disabled={setupBusy} onClick={() => void startSetup('login')}>
+                  {startingSetup === 'login' ? COPY.openingTerminal : COPY.logInAction}
+                </Button>
+              )}
+              {commands.login.map(command => (
+                <Command key={command} command={command} copyOnly />
               ))}
-              <span className="relay-step-hint">{COPY.serverGuideReady}</span>
-            </>
+            </div>
+          </Step>
+          <Step index={2} title={COPY.deployWorkers}>
+            <span className="relay-fields">
+              <TextField
+                label={COPY.name}
+                value={name}
+                disabled={setupBusy}
+                error={validRelayName(name) ? undefined : COPY.nameRule}
+                onChange={event => setName(event.currentTarget.value.trim().toLowerCase())}
+              />
+              <span className="relay-field">
+                <span className="relay-field-label">{COPY.location}</span>
+                <ValuePicker
+                  label={COPY.location}
+                  value={location}
+                  disabled={setupBusy}
+                  options={[
+                    { value: 'auto' as const, label: COPY.automatic },
+                    ...RELAY_LOCATIONS.map(value => ({ value, label: COPY.locations[value] })),
+                  ]}
+                  onValueChange={setLocation}
+                />
+              </span>
+            </span>
+            {!deployingCurrent && !verifiedCurrent && !failedCurrent && listedFiles.length > 0 ? (
+              <span className="relay-step-hint" role="status">
+                {COPY.existingRelay}
+              </span>
+            ) : (
+              commands.deploy.length > 0 && (
+                <div className="relay-step-actions">
+                  {canRunInline && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={setupBusy || !validRelayName(name)}
+                      onClick={() => void startSetup('deploy')}>
+                      {startingSetup === 'deploy'
+                        ? COPY.startingDeploy
+                        : deployingCurrent
+                          ? COPY.deployingAction
+                          : failedCurrent
+                            ? COPY.redeployAction
+                            : COPY.startDeploy}
+                    </Button>
+                  )}
+                  {commands.deploy.map(command => (
+                    <Command key={command} command={command} copyOnly />
+                  ))}
+                </div>
+              )
+            )}
+          </Step>
+          {(setupRun || setupError) && (
+            <li className="relay-setup-slot" ref={setupTerminalBox}>
+              {setupError && (
+                <InlineNotice tone="error" secure onClose={() => setSetupError('')}>
+                  {setupError}
+                </InlineNotice>
+              )}
+              {setupRun && (
+                <div className="relay-setup-terminal" data-testid="relay-setup-terminal">
+                  <div className="relay-setup-terminal-head">
+                    <Tooltip content={terminalAccountNote()}>
+                      <span className="relay-setup-terminal-title" tabIndex={0}>
+                        {setupRun.action === 'login' ? COPY.logIn : `${COPY.deployWorkers} · ${setupRun.name}`}
+                      </span>
+                    </Tooltip>
+                    <span className="relay-setup-terminal-status" role="status">
+                      {setupRunning ? (
+                        <span className="terminal-running">
+                          <Spinner size={12} />
+                          {setupRun.connection === 'reconnecting'
+                            ? COPY.reconnecting
+                            : setupRun.action === 'login'
+                              ? COPY.loggingInStatus
+                              : COPY.deployingStatus}
+                        </span>
+                      ) : setupSucceeded ? (
+                        <StatusWord tone="done">{setupRun.action === 'login' ? COPY.loginCompleted : COPY.deployPassedBadge}</StatusWord>
+                      ) : (
+                        <StatusWord tone="failed">{setupEnded ?? COPY.setupFailed}</StatusWord>
+                      )}
+                    </span>
+                    <span className="relay-setup-terminal-actions">
+                      {setupRunning ? (
+                        <Button size="xs" onClick={() => void stopSetup()}>
+                          {COPY.stop}
+                        </Button>
+                      ) : (
+                        <>
+                          {setupFailed && (
+                            <Button
+                              size="xs"
+                              disabled={setupBusy || (setupRun.action === 'deploy' && !validRelayName(name))}
+                              onClick={() => void startSetup(setupRun.action)}>
+                              {COPY.retry}
+                            </Button>
+                          )}
+                          <Button size="xs" onClick={() => void dismissSetup()}>
+                            {COPY.hideTerminal}
+                          </Button>
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  {setupRun.inputFailure && (
+                    <InlineNotice
+                      tone="error"
+                      className="relay-setup-terminal-notice"
+                      onClose={() => setSetupRun(current => (current ? { ...current, inputFailure: undefined } : current))}>
+                      {setupRun.inputFailure}
+                    </InlineNotice>
+                  )}
+                  <div className="relay-setup-terminal-screen terminal-screens" role="group" aria-label={COPY.setupTerminalLabel}>
+                    <TerminalScreen
+                      key={setupRun.terminal.id}
+                      target={{ sessionId: RELAY_SETUP_SESSION }}
+                      tab={{ id: setupRun.terminal.id, number: 1, summary: setupRun.terminal }}
+                      visible
+                      focusOnShow={setupRun.action === 'login'}
+                      onSummary={handleSetupSummary}
+                      onClosed={() => setSetupRun(current => (current?.terminal.id === setupRun.terminal.id ? null : current))}
+                      onSelection={() => undefined}
+                      onConnection={connection =>
+                        setSetupRun(current => (current?.terminal.id === setupRun.terminal.id ? { ...current, connection } : current))
+                      }
+                      onInputFailed={inputFailure =>
+                        setSetupRun(current => (current?.terminal.id === setupRun.terminal.id ? { ...current, inputFailure } : current))
+                      }
+                    />
+                  </div>
+                </div>
+              )}
+            </li>
           )}
-        </Step>
-        <Step index={3} title={COPY.connect}>
-          {fileStep}
-        </Step>
-      </ol>
+          <Step
+            index={3}
+            title={COPY.connect}
+            hint={verifiedCurrent ? <StatusWord tone="done">{COPY.deployPassedBadge}</StatusWord> : undefined}>
+            {failedCurrent ? (
+              <InlineNotice tone="warn" secure>
+                {COPY.deployFailedHint}
+              </InlineNotice>
+            ) : (
+              <span className="relay-step-hint">
+                {deployingCurrent ? COPY.deployInProgressHint : verifiedCurrent ? COPY.deployVerifiedHint : COPY.checkWorkers}
+              </span>
+            )}
+            {fileStep}
+          </Step>
+        </ol>
+      </div>
     ) : way === 'self' && commands ? (
       <ol className="relay-steps-list">
         <Step index={1} title={COPY.deploy}>
@@ -1503,160 +1874,183 @@ function AddRelay({
       fileStep
     ) : null
   return (
-    <Dialog
-      open={open}
-      size="lg"
-      secure
-      className="relay-add-dialog"
-      title={way === null ? COPY.addRelay : way === 'file' ? COPY.existingFile : KIND[way].label}
-      onClose={() => {
-        if (awaitingConfirmation) confirmation.actions.cancel()
-        if (!progress?.busy && !progress?.uncertain) reset()
-        onClose()
-      }}
-      footer={
-        (way !== null || candidate || progress) && !progress?.completed ? (
-          <Button onClick={reset} disabled={progress?.busy || progress?.uncertain || abandoning}>
-            {COPY.back}
-          </Button>
-        ) : progress?.completed ? (
-          <Button
-            variant="primary"
-            onClick={() => {
-              reset()
-              onClose()
-            }}>
-            {COPY.done}
-          </Button>
-        ) : undefined
-      }>
-      {pendingRelay && way === null && !candidate && !progress && (
-        <div className="relay-pending-card" data-testid="relay-pending-card">
-          <SettingsRow
-            leading={<IconTile icon={KIND[visualKind('edge', pendingRelay.url)].icon} />}
-            title={COPY.previousUnknown}
-            description={hostOf(pendingRelay.url)}
-            record
-          />
-          <div className="relay-check-actions">
-            {pendingRelay.canRetry && (
-              <Button variant="primary" disabled={abandoning} onClick={() => void connect({ requestId: pendingRelay.requestId })}>
-                {COPY.retry}
-              </Button>
-            )}
-            <Button disabled={abandoning} onClick={() => void abandon(pendingRelay.requestId)}>
-              {COPY.giveUp}
+    <>
+      <Dialog
+        open={open}
+        size={way === 'edge' && setupRun !== null ? 'xl' : 'lg'}
+        secure
+        className="relay-add-dialog"
+        title={way === null ? COPY.addRelay : way === 'file' ? COPY.existingFile : KIND[way].label}
+        onClose={requestClose}
+        footer={
+          (way !== null || candidate || progress) && !progress?.completed ? (
+            <Button onClick={requestBack} disabled={progress?.busy || progress?.uncertain || abandoning}>
+              {COPY.back}
             </Button>
-          </div>
-        </div>
-      )}
-      {way === null && !candidate && !progress && (
-        <div className="relay-ways" data-testid="relay-ways">
-          {(['edge', 'self', 'file'] as const).map(option => {
-            const platformUnavailable = option === 'edge' && !edgeAvailable
-            const missing = platformUnavailable || (option !== 'file' && !sourceCheckout)
-            const row = (
-              <button
-                key={option}
-                type="button"
-                className="relay-way"
-                aria-disabled={missing || undefined}
-                onClick={() => {
-                  if (!missing) setWay(option)
-                }}>
-                <IconTile icon={option === 'file' ? FileUp : KIND[option].icon} />
-                <span>{option === 'file' ? COPY.existingFile : KIND[option].label}</span>
-                {missing && <StatusWord>{COPY.unimplemented}</StatusWord>}
-              </button>
-            )
-            return missing ? (
-              <Tooltip key={option} content={platformUnavailable ? COPY.edgeUnavailable : COPY.serverBuildFile}>
-                {row}
-              </Tooltip>
-            ) : (
-              row
-            )
-          })}
-        </div>
-      )}
-      {!candidate && steps}
-      {rejected && (
-        <InlineNotice tone="error" secure>
-          {rejected === 'edge' ? `${COPY.edgeRelayUnavailable}${COPY.edgeUnavailable}` : COPY.invalidFile}
-        </InlineNotice>
-      )}
-      {candidate && (
-        <div className="relay-check" data-testid="relay-candidate">
-          <SettingsRow
-            leading={<IconTile icon={KIND[visualKind(candidate.kind, candidate.urls[0])].icon} />}
-            title={candidate.file?.name ?? KIND[visualKind(candidate.kind, candidate.urls[0])].label}
-            record
-          />
-          <dl className="relay-facts">
-            <dt>{COPY.address}</dt>
-            <dd>
-              {candidate.urls.map(url => (
-                <span key={url}>{hostOf(url)}</span>
-              ))}
-            </dd>
-            <dt>{COPY.key}</dt>
-            <dd>
-              <Tooltip content={candidate.fullKey}>
-                <span>{candidate.hash}</span>
-              </Tooltip>
-            </dd>
-            <dt>{COPY.registrationToken}</dt>
-            <dd>{candidate.token ? COPY.included : COPY.none}</dd>
-          </dl>
-          {progress ? (
-            <>
-              {progressDetails}
-              {!progress.busy && !progress.completed && (
-                <div className="relay-check-actions">
-                  <Button variant="primary" disabled={abandoning} onClick={() => void connect(candidate)}>
-                    {COPY.retry}
-                  </Button>
-                  <Button disabled={abandoning} onClick={() => void abandon(candidate.requestId)}>
-                    {COPY.giveUp}
-                  </Button>
-                </div>
-              )}
-            </>
-          ) : (
-            <Button variant="primary" onClick={() => void connect(candidate)}>
-              {COPY.confirmConnect}
+          ) : progress?.completed ? (
+            <Button
+              variant="primary"
+              onClick={() => {
+                reset()
+                onClose()
+              }}>
+              {COPY.done}
             </Button>
-          )}
-        </div>
-      )}
-      {!candidate && progress && (
-        <div className="relay-check" data-testid="relay-pending-progress">
-          {(pendingRelay?.url ?? lastPendingUrl.current) && (
+          ) : undefined
+        }>
+        {pendingRelay && way === null && !candidate && !progress && (
+          <div className="relay-pending-card" data-testid="relay-pending-card">
             <SettingsRow
-              leading={<IconTile icon={KIND[visualKind('edge', pendingRelay?.url ?? lastPendingUrl.current)].icon} />}
-              title={KIND[visualKind('edge', pendingRelay?.url ?? lastPendingUrl.current)].label}
-              description={hostOf((pendingRelay?.url ?? lastPendingUrl.current)!)}
+              leading={<IconTile icon={KIND[visualKind('edge', pendingRelay.url)].icon} />}
+              title={COPY.previousUnknown}
+              description={hostOf(pendingRelay.url)}
               record
             />
-          )}
-          {progressDetails}
-          {!progress.busy && !progress.completed && (
             <div className="relay-check-actions">
-              <Button variant="primary" disabled={abandoning} onClick={() => void connect({ requestId: progress.requestId })}>
-                {COPY.retry}
-              </Button>
-              <Button disabled={abandoning} onClick={() => void abandon(progress.requestId)}>
+              {pendingRelay.canRetry && (
+                <Button variant="primary" disabled={abandoning} onClick={() => void connect({ requestId: pendingRelay.requestId })}>
+                  {COPY.retry}
+                </Button>
+              )}
+              <Button disabled={abandoning} onClick={() => void abandon(pendingRelay.requestId)}>
                 {COPY.giveUp}
               </Button>
             </div>
-          )}
-        </div>
+          </div>
+        )}
+        {way === null && !candidate && !progress && (
+          <div className="relay-ways" data-testid="relay-ways">
+            {(['edge', 'self', 'file'] as const).map(option => {
+              const platformUnavailable = option === 'edge' && !edgeAvailable
+              const missing = platformUnavailable || (option !== 'file' && !sourceCheckout)
+              const row = (
+                <button
+                  key={option}
+                  type="button"
+                  className="relay-way"
+                  aria-disabled={missing || undefined}
+                  onClick={() => {
+                    if (!missing) setWay(option)
+                  }}>
+                  <IconTile icon={option === 'file' ? FileUp : KIND[option].icon} />
+                  <span>{option === 'file' ? COPY.existingFile : KIND[option].label}</span>
+                  {missing && <StatusWord>{COPY.unimplemented}</StatusWord>}
+                </button>
+              )
+              return missing ? (
+                <Tooltip key={option} content={platformUnavailable ? COPY.edgeUnavailable : COPY.serverBuildFile}>
+                  {row}
+                </Tooltip>
+              ) : (
+                row
+              )
+            })}
+          </div>
+        )}
+        {!candidate && steps}
+        {rejected && (
+          <InlineNotice tone="error" secure>
+            {rejected === 'edge' ? `${COPY.edgeRelayUnavailable}${COPY.edgeUnavailable}` : COPY.invalidFile}
+          </InlineNotice>
+        )}
+        {candidate && (
+          <div className="relay-check" data-testid="relay-candidate">
+            <SettingsRow
+              leading={<IconTile icon={KIND[visualKind(candidate.kind, candidate.urls[0])].icon} />}
+              title={candidate.file?.name ?? KIND[visualKind(candidate.kind, candidate.urls[0])].label}
+              record
+            />
+            <dl className="relay-facts">
+              <dt>{COPY.address}</dt>
+              <dd>
+                {candidate.urls.map(url => (
+                  <span key={url}>{hostOf(url)}</span>
+                ))}
+              </dd>
+              <dt>{COPY.key}</dt>
+              <dd>
+                <Tooltip content={candidate.fullKey}>
+                  <span>{candidate.hash}</span>
+                </Tooltip>
+              </dd>
+              <dt>{COPY.registrationToken}</dt>
+              <dd>{candidate.token ? COPY.included : COPY.none}</dd>
+            </dl>
+            {progress ? (
+              <>
+                {progressDetails}
+                {!progress.busy && !progress.completed && (
+                  <div className="relay-check-actions">
+                    <Button variant="primary" disabled={abandoning} onClick={() => void connect(candidate)}>
+                      {COPY.retry}
+                    </Button>
+                    <Button disabled={abandoning} onClick={() => void abandon(candidate.requestId)}>
+                      {COPY.giveUp}
+                    </Button>
+                  </div>
+                )}
+              </>
+            ) : (
+              <Button variant="primary" onClick={() => void connect(candidate)}>
+                {COPY.confirmConnect}
+              </Button>
+            )}
+          </div>
+        )}
+        {!candidate && progress && (
+          <div className="relay-check" data-testid="relay-pending-progress">
+            {(pendingRelay?.url ?? lastPendingUrl.current) && (
+              <SettingsRow
+                leading={<IconTile icon={KIND[visualKind('edge', pendingRelay?.url ?? lastPendingUrl.current)].icon} />}
+                title={KIND[visualKind('edge', pendingRelay?.url ?? lastPendingUrl.current)].label}
+                description={hostOf((pendingRelay?.url ?? lastPendingUrl.current)!)}
+                record
+              />
+            )}
+            {progressDetails}
+            {!progress.busy && !progress.completed && (
+              <div className="relay-check-actions">
+                <Button variant="primary" disabled={abandoning} onClick={() => void connect({ requestId: progress.requestId })}>
+                  {COPY.retry}
+                </Button>
+                <Button disabled={abandoning} onClick={() => void abandon(progress.requestId)}>
+                  {COPY.giveUp}
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+        {confirmation && (
+          <div className="inline-confirm" data-secure="">
+            <ConfirmationContent view={confirmation.view} actions={confirmation.actions} />
+          </div>
+        )}
+      </Dialog>
+      {confirmLeave && setupRun && (
+        <ConfirmDialog
+          title={COPY.stopSetupTitle(setupRun.action === 'login')}
+          message={COPY.stopSetupMessage}
+          confirmLabel={COPY.stopAndLeave}
+          danger
+          onConfirm={async () => {
+            try {
+              await closeSetupTerminal(setupRun.terminal.id, true)
+            } catch (cause) {
+              throw new MessageError(errorMessage(cause))
+            }
+            const action = confirmLeave
+            setConfirmLeave(null)
+            setSetupRun(null)
+            if (action === 'back') reset()
+            else {
+              if (awaitingConfirmation) confirmation.actions.cancel()
+              if (!progress?.busy && !progress?.uncertain) reset()
+              onClose()
+            }
+          }}
+          onClose={() => setConfirmLeave(null)}
+        />
       )}
-      {confirmation && (
-        <div className="inline-confirm" data-secure="">
-          <ConfirmationContent view={confirmation.view} actions={confirmation.actions} />
-        </div>
-      )}
-    </Dialog>
+    </>
   )
 }

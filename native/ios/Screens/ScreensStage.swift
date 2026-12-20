@@ -18,6 +18,282 @@ import UIKit
     /** The list's search field, for the 内容中包含 scene. */
     static var query = ""
     static var scene: String { UserDefaults.standard.string(forKey: "LatchScene") ?? "code" }
+    private static let pausedQueue: NativeJSON = .array([.object([
+        "id": .string("queue_paused"), "state": .string("parked"), "canSteer": .bool(true),
+        "text": .string("这个入口还需要保留吗？"), "attachmentCount": .number(1), "reason": .string("上轮已停止"),
+    ])])
+    static var queueSize = CGSize.zero
+    static var queueHeaderSize = CGSize.zero
+    static var toggleQueue: (() -> Void)?
+    /** Exercise the installed SwiftUI button, including its real action and disclosure state. */
+    struct QueueButtonProbe: PrimitiveButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            Button(configuration)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { ScreensStage.queueHeaderSize = $0 }
+                .onAppear { ScreensStage.toggleQueue = configuration.trigger }
+                .onDisappear { ScreensStage.toggleQueue = nil }
+        }
+    }
+    private static func measureQueue(_ model: PhoneModel, proof: URL) async {
+        var checks = [String: Bool]()
+        defer { try? JSONEncoder().encode(checks).write(to: proof, options: .atomic) }
+        for _ in 0..<100 {
+            if toggleQueue != nil, queueSize.height > 0, queueHeaderSize.height > 0 { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        try? await Task.sleep(for: .milliseconds(650))
+        guard let session = model.sessionId, toggleQueue != nil else { return }
+        let original = model.detail
+        if let request = try? PhoneQueueControl.steer(session: session, item: "first", run: "run_fixture", contentRevision: 0) {
+            model.beginSubmission(request, promptSession: nil, control: PhoneQueueControl(request), retry: false)
+            checks["submitting"] = model.pending.count == 1 && model.writesAwaitingConfirmation.isEmpty
+            model.submittingRequestId = nil
+            checks["unconfirmed"] = model.writesAwaitingConfirmation.map(\.requestId) == [request.requestId]
+            model.pending = []
+        }
+        func update(_ status: Int, _ code: String) -> String? {
+            PhoneModel.queueUpdate(NativeHostRefusal(status: status, code: code, message: "冲突", details: .null))
+        }
+        checks["conflict"] = update(409, "queue-paused") != nil && update(409, "queue-order") != nil
+            && update(409, "queue-content-changed") != nil && update(403, "scope-required") == nil
+            && update(409, "steer-unknown") == nil && update(503, "queue-send-unknown") == nil
+        let folded = queueSize
+        checks["compact"] = folded.height >= 44 && folded.height <= 48
+        checks["wholeRow"] = abs(folded.width - queueHeaderSize.width) < 1 && abs(folded.height - queueHeaderSize.height) < 1
+        try? Data().write(to: proof.appendingPathExtension("collapsed"))
+        for _ in 0..<300 {
+            if FileManager.default.fileExists(atPath: proof.appendingPathExtension("continue").path) { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        toggleQueue?()
+        try? await Task.sleep(for: .milliseconds(450))
+        let rows = queueSize.height - folded.height
+        checks["expanded"] = rows >= 44 && rows <= 185
+        let updated = patched(original) { detail in
+            detail["queue"] = .array(original["queue"].array + [.object([
+                "id": .string("queue_more"), "state": .string("waiting"), "text": .string("下一条"),
+            ])])
+        }
+        model.stagePublishedDetail(updated, session: session)
+        try? await Task.sleep(for: .milliseconds(450))
+        checks["keptExpanded"] = queueSize.height > folded.height + 40
+        toggleQueue?()
+        try? await Task.sleep(for: .milliseconds(450))
+        checks["collapsed"] = queueSize == folded
+        model.stagePublishedDetail(original, session: session)
+        try? await Task.sleep(for: .milliseconds(450))
+        checks["keptCollapsed"] = queueSize == folded
+        toggleQueue?()
+        try? await Task.sleep(for: .milliseconds(450))
+        model.stagePublishedDetail(patched(original) { $0["queue"] = .array([]) }, session: session)
+        try? await Task.sleep(for: .milliseconds(550))
+        checks["empty"] = toggleQueue == nil
+        model.stagePublishedDetail(original, session: session)
+        try? await Task.sleep(for: .milliseconds(550))
+        checks["reset"] = toggleQueue != nil && queueSize == folded
+        toggleQueue?()
+        guard scene == "prompt-queue-updated" || scene == "prompt-queue-finished" else { return }
+        // Capture the real expanded row before publishing a desktop edit or the end of the current run.
+        try? await Task.sleep(for: .milliseconds(450))
+        try? Data().write(to: proof.appendingPathExtension("before"))
+        for _ in 0..<300 {
+            if FileManager.default.fileExists(atPath: proof.appendingPathExtension("publish").path) { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let revised = patched(original) { detail in
+            detail["sync"] = patched(original["sync"]) { $0["revision"] = .number(43) }
+            if scene == "prompt-queue-updated" {
+                detail["queue"] = .array([patched(original["queue"].array[0]) { item in
+                    item["contentRevision"] = .number(1)
+                    item["text"] = .string("检查新版布局")
+                    item["attachmentCount"] = .number(2)
+                }])
+            } else {
+                @MainActor func finished(_ summary: NativeJSON) -> NativeJSON {
+                    patched(summary) { fields in
+                        fields["status"] = .string("completed")
+                        fields["live"] = nil
+                    }
+                }
+                model.snapshot = patched(model.snapshot) { root in
+                    root["tasks"] = .array(model.snapshot["tasks"].array.map { $0["id"].string == session ? finished($0) : $0 })
+                }
+                detail["summary"] = finished(original["summary"])
+                detail["steer"] = .bool(false)
+            }
+        }
+        model.stagePublishedDetail(revised, session: session)
+    }
+    static var microphoneFrame = CGRect.zero
+    static var actionFrame = CGRect.zero
+    static var composerProbe: URL? {
+        guard let id = UserDefaults.standard.string(forKey: "LatchComposerProbe"), UUID(uuidString: id) != nil else { return nil }
+        return FileManager.default.temporaryDirectory.appendingPathComponent("composer-\(id).json")
+    }
+    private static var promptMode: Binding<PhoneFollowUpDefault?>?
+    static func measureFollowUp(_ preference: Binding<PhoneFollowUpDefault?>) async {
+        if scene == "prompt-inflight" { promptMode = preference; return }
+        guard scene == "steer", let composerProbe else { return }
+        var positions = [[CGFloat]]()
+        for mode in [PhoneFollowUpDefault.steer, .queue, .steer] {
+            preference.wrappedValue = mode
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            positions.append([microphoneFrame.midX, microphoneFrame.midY, actionFrame.midX, actionFrame.midY, actionFrame.width])
+        }
+        try? JSONEncoder().encode(positions).write(to: composerProbe, options: .atomic)
+    }
+
+    private static func find(in view: UIView, matching: (UIView) -> Bool) -> UIView? {
+        if matching(view) { return view }
+        for child in view.subviews {
+            if let found = find(in: child, matching: matching) { return found }
+        }
+        return nil
+    }
+    private static func focusComposer() async -> LocalPromptView? {
+        for _ in 0..<100 {
+            if let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first(where: \.isKeyWindow),
+               let editor = find(in: window, matching: { $0 is LocalPromptView }) as? LocalPromptView, editor.becomeFirstResponder() {
+                return editor
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return nil
+    }
+    /** Delay the staged answer until the next draft and its delivery choice are on screen. */
+    static func acceptPrompt(_ model: PhoneModel, session: String, owner: UUID, text: String, proof: URL) async -> Bool {
+        for _ in 0..<600 {
+            if FileManager.default.fileExists(atPath: proof.appendingPathExtension("continue").path) {
+                return model.heldDrafts.claim(for: session, owner: owner) == text
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return false
+    }
+    private static func measurePlainPrompt(_ model: PhoneModel, key: String, proof: URL) async {
+        var checks = [String: Bool]()
+        defer {
+            promptMode = nil
+            try? JSONEncoder().encode(checks).write(to: proof, options: .atomic)
+        }
+        guard let input = await focusComposer() else { return }
+        let text = "下一条草稿"
+        input.insertText(text)
+        for _ in 0..<100 {
+            if promptMode != nil, input.completionKeys.contains("submit") { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard let mode = promptMode else { return }
+        mode.wrappedValue = .queue
+        try? await Task.sleep(for: .milliseconds(250))
+        input.completionCommand?("submit")
+        try? await Task.sleep(for: .milliseconds(450))
+        let held = model.heldDrafts.preparingPrompt(for: key, requestId: model.submittingRequestId)
+        checks["reserved"] = held?.text == text && held?.status == "正在排队…"
+        checks["cleared"] = input.text.isEmpty && input.isFirstResponder
+        checks["resetMode"] = mode.wrappedValue == nil
+        input.insertText(text)
+        try? await Task.sleep(for: .milliseconds(450))
+        mode.wrappedValue = .queue
+        try? await Task.sleep(for: .milliseconds(250))
+        checks["editable"] = input.text == text && model.heldDrafts.text(for: key, visible: true) == text
+        checks["blockedDuplicate"] = !input.completionKeys.contains("submit") && model.pending.isEmpty
+        try? Data().write(to: proof.appendingPathExtension("focused"))
+        for _ in 0..<600 {
+            if model.submittingRequestId == nil, input.completionKeys.contains("submit") { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        checks["settled"] = model.submittingRequestId == nil && model.pending.isEmpty && input.completionKeys.contains("submit")
+        checks["keptNext"] = input.text == text && model.heldDrafts.text(for: key, visible: true) == text && input.isFirstResponder
+        checks["retainedMode"] = mode.wrappedValue == .queue
+    }
+    private static func measureAttachmentMessage(_ model: PhoneModel, key: String, proof: URL) async {
+        var checks = [String: Bool]()
+        defer { try? JSONEncoder().encode(checks).write(to: proof, options: .atomic) }
+        guard let input = await focusComposer() else { return }
+        let original = scene == "attach-upload-queue" ? "" : "请对照设计稿检查", next = "下一条草稿"
+        let release = proof.appendingPathExtension("continue")
+        let gate = Task {
+            for _ in 0..<600 {
+                if FileManager.default.fileExists(atPath: release.path) { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        let file = model.tray(key).items.last
+        if let file {
+            model.uploadJobs[file.id] = Task { @MainActor in
+                await gate.value
+                model.attachTrays[key]?.set(file.id, .failed("上传中断，请重试。"))
+                model.uploadJobs[file.id] = nil
+            }
+        } else {
+            model.beginAttachmentPrep(key: key, selection: model.attachSelection(key), harness: .null, host: model.generation,
+                                      reading: model.contentGeneration, window: model.privateSnapshot.epoch, count: 2) { emit in
+                await gate.value
+                let staged = try? PhoneAttachStage.write(Data("example".utf8))
+                await emit(PhonePicked(name: "notes.txt", kind: .text, file: staged, size: 7))
+                await emit(PhonePicked(name: "layout.pdf", kind: .file, file: nil, size: 1, failure: "文件无法读取，请重新选择。"))
+            }
+        }
+        if !original.isEmpty { input.insertText(original) }
+        try? await Task.sleep(for: .milliseconds(500))
+        checks["enabled"] = input.completionKeys.contains("submit")
+        input.completionCommand?("submit")
+        try? await Task.sleep(for: .milliseconds(450))
+        checks["reserved"] = model.uploadingPrompt(for: key)?.text == original
+        checks["cleared"] = input.text.isEmpty && input.isFirstResponder
+        checks["blockedDuplicate"] = !input.completionKeys.contains("submit") && model.pending.isEmpty
+        input.insertText(next)
+        try? await Task.sleep(for: .milliseconds(600))
+        checks["editable"] = input.text == next && model.heldDrafts.text(for: key, visible: true) == next
+        try? Data().write(to: proof.appendingPathExtension("focused"))
+        await gate.value
+        try? await Task.sleep(for: .milliseconds(550))
+        checks["recovered"] = input.text == (original.isEmpty ? next : original + "\n\n" + next) && model.attachSending[key] == nil
+        let kept = file.map { model.tray(key).items.last?.id == $0.id } ?? (model.tray(key).items.map(\.name) == ["notes.txt"])
+        checks["retryable"] = kept && model.pending.isEmpty && model.canSubmitAttachments(key)
+    }
+    private static func measureKeyboardDismiss(_ model: PhoneModel, session: String, proof: URL) async {
+        var checks = [String: Bool]()
+        defer { try? JSONEncoder().encode(checks).write(to: proof, options: .atomic) }
+        guard let input = await focusComposer(), let window = input.window else { return }
+        let attachment = model.tray(session).items.first?.id
+        input.insertText("保留草稿")
+        try? await Task.sleep(for: .milliseconds(650))
+        let folded = queueSize
+        toggleQueue?()
+        try? await Task.sleep(for: .milliseconds(450))
+        checks["expandedWithKeyboard"] = queueSize.height > folded.height + 40 && input.isFirstResponder && input.text == "保留草稿"
+        toggleQueue?()
+        try? await Task.sleep(for: .milliseconds(450))
+        checks["collapsedWithKeyboard"] = queueSize == folded && input.isFirstResponder && input.text == "保留草稿"
+        checks["transcriptRecognizesInput"] = PhoneKeyboard.activeInput(in: window) === input
+        guard let button = find(in: window, matching: { $0.accessibilityIdentifier == "composer.dismiss-keyboard" }) as? UIButton else { return }
+        let buttonFrame = button.convert(button.bounds, to: window)
+        if let microphone = find(in: window, matching: { $0.accessibilityIdentifier == "dictation.microphone" }) {
+            checks["separateControls"] = input.convert(input.bounds, to: window).maxX <= buttonFrame.minX + 0.5
+                && buttonFrame.maxX <= microphone.convert(microphone.bounds, to: window).minX + 0.5
+        }
+        let center = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: window)
+        checks["hittable"] = button.bounds.width >= 44 && button.bounds.height >= 44 && window.hitTest(center, with: nil)?.isDescendant(of: button) == true
+        try? Data().write(to: proof.appendingPathExtension("focused"))
+        for _ in 0..<100 {
+            if FileManager.default.fileExists(atPath: proof.appendingPathExtension("continue").path) { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        button.sendActions(for: .primaryActionTriggered)
+        try? await Task.sleep(for: .milliseconds(500))
+        checks["dismissed"] = !input.isFirstResponder
+        checks["refocused"] = input.becomeFirstResponder()
+        input.selectedRange = NSRange(location: input.textStorage.length, length: 0)
+        input.insertText("，继续写")
+        try? await Task.sleep(for: .milliseconds(500))
+        _ = PhoneKeyboard.activeInput(in: window)?.resignFirstResponder()
+        try? await Task.sleep(for: .milliseconds(500))
+        checks["dismissedAgain"] = !input.isFirstResponder
+        checks["keptDraft"] = model.heldDrafts.text(for: session, visible: true) == "保留草稿，继续写"
+        checks["keptAttachment"] = attachment != nil && model.tray(session).items.first?.id == attachment
+    }
     /** Work rows a scene shows opened: counted runs by their key, or single steps. */
     static func opensWork(_ item: PhoneWorkItem) -> Bool {
         var run = false
@@ -36,6 +312,8 @@ import UIKit
         default: nil
         }
     }
+    static var producedFilesDefaultOpen: Bool { scene == "conversation-outputs-open" }
+    static var pinnedShelfCollapsed: Bool { scene == "inbox-pinned-collapsed" }
     /** The 额度与用量 scenes: the sheet opened from 设置 on this tab. */
     static var usageTab: UsageTab?
     private static var locked = false
@@ -176,6 +454,62 @@ import UIKit
 
     private static let windowStart = 150, windowTotal = 160
 
+    /** The first page extends a folded command group without changing its height. Only the second reaches the prompt. */
+    private static func stageConversationFill(_ model: PhoneModel, failing: Bool) {
+        let session = "ses_review"
+        let history = (0..<16).map(numbered) + [json(#"{"id":"prompt","role":"user","text":"再检查一次缓存读取"}"#)]
+        let commands = (0..<12).map { index in
+            json(#"{"id":"call-\#(index)","role":"tool","text":"","toolName":"shell","state":"completed","tool":{"kind":"execute","command":"pnpm test"}}"#)
+        }
+        let messages = history + commands + [json(#"{"id":"reply","role":"assistant","text":"最新结果已确认。"}"#)]
+        let tail = messages.count - 2
+        func window(_ start: Int) -> NativeJSON {
+            .object(["start": .number(Double(start)), "total": .number(Double(messages.count))])
+        }
+        let detail = patched(conversation()) {
+            $0["messages"] = .array(Array(messages[tail...]))
+            $0["messageWindow"] = window(tail)
+        }
+        let gate = UserDefaults.standard.string(forKey: "LatchFillProbe").flatMap(UUID.init(uuidString:)).map {
+            FileManager.default.temporaryDirectory.appendingPathComponent("fill-" + $0.uuidString.lowercased())
+        }
+        func waitForFrame(_ phase: String) async throws {
+            guard let gate else { return }
+            let path = gate.appendingPathExtension(phase).path
+            for _ in 0..<300 {
+                if FileManager.default.fileExists(atPath: path) { return }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            throw NativeFailure.unavailable
+        }
+        model.tab = .code; model.sessionId = session
+        var failOnce = failing
+        model.stagedEarlierRead = { before, following in
+            guard before == tail || before == history.count else { throw NativeFailure.invalidRecord }
+            let start = before == tail ? history.count : 0
+            if start == 0 {
+                try await waitForFrame("loading")
+                if failOnce { failOnce = false; throw NativeFailure.unavailable }
+            }
+            let value: NativeJSON = .object([
+                "bodyFormat": .string("messages-v1"), "sessionId": .string(session),
+                "messages": .array(Array(messages[start..<before])), "messageWindow": window(start),
+                "following": messages[before]["id"], "sync": detail["sync"],
+            ])
+            let range = try NativeMessageRange(value, session: session, instance: "screens", before: before, following: following)
+            return { publish in publish(range) }
+        }
+        if failing { model.detail = detail; return }
+        model.openingSessionId = session
+        model.applyCachedDetail(detail)
+        Task {
+            do { try await waitForFrame("cached") } catch { return }
+            guard model.sessionId == session else { return }
+            model.detailCached = false
+            model.openingSessionId = nil
+        }
+    }
+
     /** Message `index` of the long session, numbered so a jump in the list shows: prose, steps or a long code block. */
     private static func numbered(_ index: Int) -> NativeJSON {
         let label = "消息 \(index + 1)"
@@ -225,8 +559,12 @@ import UIKit
             stageFirstRows(model, base: value)
         case "inbox-attention", "inbox-attention-large", "inbox-attention-dot":
             stageInboxAttention(model, base: value)
+        case "inbox-notifications", "inbox-notifications-urgent", "notification-center":
+            stageInboxNotifications(model, base: value, urgent: name != "inbox-notifications", openSheet: name == "notification-center")
         case "question-reminder":
             stageQuestionReminder(model)
+        case "completion-reminder":
+            stageCompletionReminder(model, base: value)
         case "session-team":
             model.snapshot = sessionTeamSnapshot(value)
         case "team-results":
@@ -325,6 +663,8 @@ import UIKit
                     }
                 }
             } else if name == "recovering-chat" {
+                model.selectedHost = host("studiohostaaaa", "aaaaaaaaaaaaaaaaaaaaaa", "Mac Studio")
+                model.hosts = [model.selectedHost].compactMap { $0 }
                 model.draftInserts["ses_review"] = "请再看一下相关测试。"
                 model.stageReconnect()
             }
@@ -344,7 +684,7 @@ import UIKit
             model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
             if let write = try? NativePendingWrite(method: .post, path: "/link/api/tasks/ses_review/prompt", fields: ["prompt": .string("再看一下发送回执")]) {
                 model.pending = [write]
-                model.submittingPromptId = write.requestId
+                model.submittingRequestId = write.requestId
                 model.busy = true
             }
         case "code-side-question", "code-side-question-log", "code-side-question-mention", "code-side-question-handoff", "code-side-question-handoff-empty":
@@ -398,6 +738,8 @@ import UIKit
                 }
             }
             StreamBench.stage(model, long: name == "stream-bench-long")
+        case "conversation-reopen", "conversation-reopen-history", "conversation-reopen-updates":
+            ScrollBench.reopen(model, history: name != "conversation-reopen", updates: name == "conversation-reopen-updates")
         case "scroll-bench":
             ScrollBench.stage(model)
         case "markdown", "markdown-code", "markdown-prose", "markdown-dense", "markdown-diagram", "markdown-diagram-unsupported":
@@ -432,12 +774,38 @@ import UIKit
             model.detail = patched(json(actionsText)) { detail in
                 detail["messages"] = json(#"""
                 [{"id":"m1","role":"user","text":"检查列表读取。"},{"id":"m2","role":"tool","state":"completed","subagent":{
-                  "title":"Leibniz","role":"审阅","status":"done","prompt":"检查会话切换时列表的读取顺序。","result":"旧请求返回时已经切换会话。",
+                  "title":"Leibniz","role":"审阅","model":"gpt-5.4","workspaceMode":"branch","status":"done","stats":{"toolCount":3,"startedAt":"2026-12-15T10:00:00Z","completedAt":"2026-12-15T10:00:42Z","usage":{"inputTokens":11200,"outputTokens":3000}},
+                  "prompt":"检查会话切换时列表的读取顺序。","result":"旧请求返回时已经切换会话。",
                   "steps":[{"id":"read","role":"tool","state":"completed","tool":{"kind":"read","title":"file-hidden.swift"}},
                   {"id":"extra","role":"user","text":"再检查取消时序。"},
                   {"id":"failure","role":"tool","state":"failed","tool":{"kind":"execute","title":"run-check","output":"timeout"}},
-                  {"id":"final","role":"assistant","text":"旧请求返回时已经切换会话。"}]}}]
+                  {"id":"final","role":"assistant","text":"旧请求返回时已经切换会话。"}]}},
+                 {"id":"m3","role":"tool","state":"completed","subagent":{
+                  "title":"Gauss","role":"测试","status":"done","stats":{"toolCount":2,"startedAt":"2026-12-15T10:00:00Z","completedAt":"2026-12-15T10:00:18Z"},"result":"回归通过。","steps":[]}}]
                 """#)
+            }
+        case "subagent-running":
+            model.tab = .code; model.sessionId = "ses_actions"
+            model.detail = patched(json(actionsText)) { detail in
+                detail["messages"] = json(#"""
+                [{"id":"m1","role":"user","text":"检查并发与工作树状态。"},{"id":"m2","role":"tool","state":"running","subagent":{
+                  "title":"Popper","role":"排查","model":"gpt-5.4","status":"running","stats":{"toolCount":1,"startedAt":"{{-42}}"},
+                  "steps":[{"id":"cmd1","role":"tool","state":"running","tool":{"kind":"execute","title":"cd /Users/bytedance/personal/latch-worktrees/agent-limits && git status --short --branch; cat apps/host/AGENTS.md && rg -n '派[发出]|主动联系' docs/"}}]}}]
+                """#)
+            }
+        case "subagent-missing":
+            model.tab = .code; model.sessionId = "ses_actions"
+            model.detail = patched(json(actionsText)) { detail in
+                detail["messages"] = json(#"[{"id":"m1","role":"user","text":"检查子 Agent 记录。"}]"#)
+            }
+        case "long-user-message":
+            model.tab = .code; model.sessionId = "ses_review"
+            let longPrompt = "以下是会话记录：\n<会话记录>\n" + String(repeating: "工具 · 检查会话与滚动稳定性并验证超长消息不会黑屏。\n", count: 180) + "</会话记录>"
+            model.detail = patched(conversation()) { detail in
+                detail["messages"] = .array([
+                    .object(["id": .string("u_long"), "role": .string("user"), "text": .string(longPrompt), "createdAt": .string("2026-12-15T10:00:00Z")]),
+                    .object(["id": .string("a_long"), "role": .string("assistant"), "text": .string("已收到完整记录，长消息已默认收起并按块渲染，展开后也可流畅滚动。"), "createdAt": .string("2026-12-15T10:00:08Z")]),
+                ])
             }
         case "subagents":
             model.tab = .code; model.sessionId = "ses_actions"; _ = model.subagentStops.begin("m3")
@@ -448,11 +816,77 @@ import UIKit
                 .replacingOccurrences(of: "\"clearContext\":true", with: "\"runStartedAt\":\"{{-80}}\""))
         case "conversation-steps", "conversation-steps-open":
             model.tab = .code; model.sessionId = "ses_run"; model.detail = json(stepsText)
+        case "conversation-outputs", "conversation-outputs-open":
+            model.tab = .code; model.sessionId = "ses_review"
+            model.detail = patched(findConversation()) { detail in
+                let names = [
+                    "attach-keyboard-dismiss--dark--iphone-focused.png",
+                    "attach-keyboard-dismiss--dark--iphone.png",
+                    "attach-keyboard-dismiss--light--iphone-focused.png",
+                    "attach-keyboard-dismiss--light--iphone.png",
+                    "attach-upload-message--dark--iphone-focused.png",
+                    "attach-upload-message--dark--iphone.png",
+                    "attach-upload-message--light--iphone-focused.png",
+                    "attach-upload-message--light--iphone.png",
+                    "attach-upload-queue--dark--iphone-focused.png",
+                    "attach-upload-queue--dark--iphone.png",
+                    "attach-upload-queue--light--iphone-focused.png",
+                    "attach-upload-queue--light--iphone.png",
+                    "inbox-pinned--dark--iphone.png",
+                    "inbox-pinned--light--iphone.png",
+                    "inbox-pinned-collapsed--dark--iphone.png",
+                    "inbox-pinned-collapsed--light--iphone.png",
+                    "conversation-outputs--dark--iphone.png",
+                    "conversation-outputs--light--iphone.png",
+                ]
+                let outputs: [NativeJSON] = names.enumerated().map { index, name in
+                    .object([
+                        "root": .string("default"),
+                        "path": .string("test-results/ios-screens/" + name),
+                        "change": .string("created"),
+                        "kind": .string("image"),
+                        "size": .number(Double(36_000 + index * 2_400)),
+                        "gitIgnored": .bool(true),
+                    ])
+                }
+                detail["summary"] = patched(detail["summary"]!) {
+                    $0["title"] = .string("ADE UI 和 能力调研")
+                    $0["cwd"] = .string("/work/latch")
+                }
+                detail["messages"] = .array([
+                    .object(["id": .string("outputs-user"), "role": .string("user"), "text": .string("生成这一轮验收截图。")]),
+                    .object(["id": .string("outputs-tool"), "role": .string("tool"), "state": .string("completed"),
+                             "tool": .object(["kind": .string("edit"), "title": .string("编辑 TurnView.swift"),
+                                              "diffs": .array([.object(["path": .string("/work/latch/native/ios/App/Conversation/TurnView.swift"),
+                                                                        "oldText": .string("FileCard(file: file, open: open)\n"),
+                                                                        "newText": .string("ProducedFilesCard(files: files, open: open)\n")])])])]),
+                    .object(["id": .string("outputs-reply"), "role": .string("assistant"),
+                             "text": .string("已输出 18 张验收截图。"),
+                             "outputs": .array(outputs),
+                             "outputsTruncated": .bool(true)]),
+                ])
+                detail["messageWindow"] = .object(["start": .number(0), "total": .number(3)])
+            }
         case "conversation-patch":
             model.tab = .code; model.sessionId = "ses_run"; model.detail = json(patchText)
+        case "prompt-inflight":
+            model.tab = .code; model.sessionId = "ses_run"; model.detail = json(steerText)
+            if let composerProbe { Task { await measurePlainPrompt(model, key: "ses_run", proof: composerProbe) } }
         case "steer":
             model.tab = .code; model.sessionId = "ses_run"; model.detail = json(steerText); model.draftInserts["ses_run"] = "顺便看一下测试有没有覆盖粘贴"
-        case "prompt-queue":
+        case "checklist-long":
+            model.tab = .code; model.sessionId = "ses_run"
+            model.detail = patched(json(steerText)) { detail in
+                let titles = ["检查排队回执", "核对消息顺序", "复测断线恢复", "检查截图附件", "处理修改冲突", "验证引导", "核对原始内容", "检查输入框焦点", "比较排队前后的滚动位置"]
+                let plan = NativeJSON.array((0..<256).map { index in
+                    .object(["content": .string(index < titles.count ? titles[index] : "验证第 \(index + 1) 项"),
+                             "status": .string(index < 8 ? "completed" : index == 8 ? "in_progress" : "pending")])
+                })
+                detail["messages"] = .array([.object(["id": .string("plan-user"), "role": .string("user"), "text": .string("检查待发队列和计划列表的显示。"),
+                                                     "turn": .object(["plan": plan])])])
+                detail["plan"] = plan
+            }
+        case "prompt-queue", "prompt-queue-paused", "prompt-queue-updated", "prompt-queue-finished", "prompt-queue-failed", "prompt-queue-unknown":
             model.tab = .code; model.sessionId = "ses_run"
             model.snapshot = patched(value) { root in
                 root["catalog"] = patched(value["catalog"]) { catalog in
@@ -462,12 +896,49 @@ import UIKit
             model.detail = patched(json(steerText)) { detail in
                 detail["summary"] = patched(detail["summary"]!) { $0["runId"] = .string("run_fixture") }
                 detail["steerAttachments"] = .bool(true)
-                detail["queue"] = .array(["检查粘贴后的焦点", "再看一下无障碍标签", "补上回归测试"].enumerated().map { index, text in
+                if name == "prompt-queue-failed" || name == "prompt-queue-unknown" {
+                    var item = pausedQueue.array[0].object
+                    item["canSteer"] = .bool(false)
+                    if name == "prompt-queue-failed" {
+                        item["state"] = .string("dropped")
+                        item["reason"] = .string("设备已无权发送")
+                    } else {
+                        item["delivery"] = .string("uncertain")
+                        item["reason"] = .string("发送结果未确认，请重试这一项")
+                    }
+                    detail["queue"] = .array([.object(item)])
+                    return
+                }
+                if name == "prompt-queue-updated" {
+                    detail["queue"] = .array([patched(pausedQueue.array[0]) { fields in
+                        fields["state"] = .string("waiting")
+                        fields["reason"] = nil
+                    }])
+                    return
+                }
+                if name != "prompt-queue" {
+                    detail["queue"] = pausedQueue
+                    return
+                }
+                let command = "xcodebuild -project native/ios/Latch.xcodeproj -scheme LatchScreens -destination 'generic/platform=iOS Simulator' build"
+                detail["summary"] = patched(detail["summary"]!) { summary in
+                    summary["live"] = patched(summary["live"]!) { live in
+                        live["activity"] = .string("command")
+                        live["commandName"] = .string(command)
+                    }
+                }
+                let build = NativeJSON.object([
+                    "id": .string("build"), "role": .string("tool"), "toolName": .string("shell"), "state": .string("running"),
+                    "tool": .object(["kind": .string("execute"), "input": .string(#"{"command":"\#(command)"}"#)]),
+                ])
+                detail["messages"] = .array(detail["messages"]!.array + [build])
+                detail["queue"] = .array(["检查粘贴后的焦点", "再看一下无障碍标签", "补上回归测试", "核对原始回执", "检查重连", "复查排序", "验证编辑", "总结结果"].enumerated().map { index, text in
                     var row: [String: NativeJSON] = ["id": .string("queue_\(index)"), "text": .string(text), "state": .string("waiting"), "canSteer": .bool(true)]
                     if index < 2 { row["attachmentCount"] = .number(Double(2 - index)) }
                     return .object(row)
                 })
             }
+            if let composerProbe { Task { await measureQueue(model, proof: composerProbe) } }
         case "clearing":
             model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation(); model.clearing = ["ses_review"]
         case "push-approval":
@@ -530,6 +1001,40 @@ import UIKit
         case "delete":
             model.tab = .code; model.deleting = value["tasks"].array.first { $0["id"].string == "ses_site" }
         case "archived": model.tab = .code; model.showArchived = true
+        case "inbox-reconnecting":
+            // Relay interrupted while a row action is in flight: calm amber banner + per-row progress indicator.
+            model.tab = .code
+            model.selectedHost = host("studiohostaaaa", "aaaaaaaaaaaaaaaaaaaaaa", "Mac Studio")
+            model.hosts = [model.selectedHost].compactMap { $0 }
+            model.stagedHostWays = (lan: true, relayCount: 2)
+            model.stageReconnect()
+            model.stageSessionActionInFlight("ses_site", kind: .delete)
+        case "inbox-offline-paths":
+            // Offline inbox card showing clear smart Retry, Relay reconnect, and LAN reconnect choices.
+            model.tab = .code
+            stageDisconnected(model)
+            model.stagedHostWays = (lan: true, relayCount: 2)
+        case "host-connection-options":
+            // Settings -> Computer detail showing live path, relay node count, connection mode picker, and path switch.
+            model.tab = .settings
+            model.selectedHost = host("studiohostaaaa", "aaaaaaaaaaaaaaaaaaaaaa", "Mac Studio")
+            model.hosts = [model.selectedHost].compactMap { $0 }
+            model.stagedHostWays = (lan: true, relayCount: 2)
+            model.stageActivePathKind(.direct)
+        case "notice-warning":
+            // Uncertain outcome after a Relay interruption mid-delete: amber warning toast with safe reconciliation.
+            model.tab = .code
+            model.selectedHost = host("studiohostaaaa", "aaaaaaaaaaaaaaaaaaaaaa", "Mac Studio")
+            model.hosts = [model.selectedHost].compactMap { $0 }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                model.notifyWarning(PhoneSessionActionKind.delete.unknownResultWords(computer: model.currentComputerName), actionTitle: "立即核对") {}
+            }
+        case "conversation-pending-write":
+            model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
+            if let write = try? NativePendingWrite(method: .post, path: "/link/api/tasks/ses_review/prompt", fields: ["prompt": .string("请再核对一下边界条件")]) {
+                model.pending = [write]
+            }
         case "notice-failure":
             // An ordinary failure passes at the top with 重试, over the conversation it happened in.
             model.tab = .code; model.sessionId = "ses_review"; model.detail = conversation()
@@ -572,6 +1077,44 @@ import UIKit
             model.tab = .code; query = "relay"
             model.contentSearch = PhoneContentSearch(query: "relay", hits: PhoneSearch.results(json(hitsText)).hits, truncated: false)
         case "agents", "agents-locked", "agent-create": model.tab = .agents
+        case "agents-lark-inbox", "agent-home":
+            model.tab = .agents
+            let docAgent = #"{"id":"\#(docs)","name":"文档助手","harnessId":"standard","mode":"agent","available":true,"canAutomate":true,"canSearchWeb":true,"skillCount":1,"memoryCount":2,"sessionCount":1,"revision":1,"avatar":{"kind":"face","bracket":"curly","eyes":"dot","hue":"pine"}}"#
+            let recAgent = #"{"id":"\#(daily)","name":"Latch 推荐官","description":"负责整体梳理总结 Latch 的更新和发布","harnessId":"standard","mode":"agent","available":true,"canAutomate":true,"canDispatchCode":true,"canUseGitHub":true,"skillCount":2,"memoryCount":3,"sessionCount":1,"revision":1,"avatar":{"kind":"face","bracket":"round","eyes":"dot","hue":"slate"}}"#
+            let larkTask = json(#"{"id":"ses_lark_1","title":"飞书 / Lark (latch-demo-bot· 私聊) · 你好呀","harnessId":"standard","mode":"agent","status":"idle","updatedAt":"{{-180}}","agent":{"customAgentId":"\#(docs)"}}"#)
+            let recTask = json(#"{"id":"ses_rec_1","title":"梳理本周版本发布亮点","harnessId":"standard","mode":"agent","status":"idle","updatedAt":"{{-2400}}","agent":{"customAgentId":"\#(daily)"}}"#)
+            model.snapshot = patched(model.snapshot) { root in
+                var catalog = root["catalog"]!.object, features = catalog["features"]!.object
+                features["larkConversations"] = .bool(true)
+                features["sourceReplies"] = .bool(true)
+                catalog["features"] = .object(features)
+                root["catalog"] = .object(catalog)
+                root["customAgents"] = .array([json(docAgent), json(recAgent)])
+                root["tasks"] = .array([larkTask, recTask])
+                root["agentChats"] = .object([
+                    docs: .object(["state": .string("empty")]),
+                    daily: .object(["state": .string("ready"), "sessionId": .string("ses_rec_1")])
+                ])
+                root["pluginTopics"] = .array([
+                    .object(["sessionId": .string("ses_lark_1"), "receivedAt": .string(stamp.string(from: Date().addingTimeInterval(-180)))])
+                ])
+                root["agentProposals"] = .object([
+                    daily: .object(["pending": .number(2), "at": .string(stamp.string(from: Date().addingTimeInterval(-300)))])
+                ])
+                root["automations"] = .array([])
+                root["handoffs"] = .array([])
+                root["approvals"] = .array([])
+            }
+            if name == "agent-home" {
+                let extraTopic = json(#"{"id":"ses_rec_old","title":"0.4 版本发布亮点复盘","harnessId":"standard","mode":"agent","status":"idle","updatedAt":"{{-86400}}","agent":{"customAgentId":"\#(daily)"}}"#)
+                let schedule = json(#"{"id":"\#(checks)","name":"每周发布周报","customAgentId":"\#(daily)","enabled":true,"state":"idle","nextRunAt":"{{7200}}","schedule":{"kind":"weekly","day":5,"hour":18,"minute":0}}"#)
+                model.snapshot = patched(model.snapshot) { root in
+                    root["tasks"] = .array((root["tasks"]?.array ?? []) + [extraTopic])
+                    root["automations"] = .array([schedule])
+                }
+                var store = PhoneProposalStore(); let token = store.begin(daily); store.finish(daily, token: token, list: json(scheduleProposals), windowOpen: true); model.proposals = store
+                model.selectAgent(daily, mode: .home)
+            }
         case let name where name.hasPrefix("agent-project"):
             stageProjectActivity(model, name: name)
         case "agent-source-reply", "agent-lark-markdown":
@@ -608,6 +1151,36 @@ import UIKit
             model.snapshot = patched(model.snapshot) { object in
                 object["customAgents"] = .array(object["customAgents"]!.array + [json(releaseAgent)])
                 object["tasks"] = .array(object["tasks"]!.array + [json(waitingTask), json(failedTask)])
+            }
+        case "agent-batch-review", "agent-batch-active", "agent-batch-result":
+            model.tab = .agents; model.agentPath = [review]; model.sessionId = "ses_review"
+            chat(model, owner: review, session: "ses_review")
+            let title = NativeJSON.string("支付重试与重复扣款")
+            model.snapshot = patched(model.snapshot) { object in
+                object["tasks"] = .array(object["tasks"]!.array.map { task in
+                    if task.id == "ses_review" { return patched(task) { $0["title"] = title } }
+                    if task.id == "ses_actions" { return patched(task) { $0["title"] = .string("Web 防止重复点击") } }
+                    return task
+                })
+                object["catalog"] = patched(object["catalog"] ?? .null) { catalog in
+                    catalog["features"] = patched(catalog["features"] ?? .null) { $0["agentBatches"] = .bool(true) }
+                }
+            }
+            model.detail = patched(conversation()) { detail in
+                detail["summary"] = patched(detail["summary"]!) { $0["title"] = title }
+                detail["messages"] = json(#"""
+                [
+                  {"id":"batch-source","role":"user","text":"修复支付重试时的重复扣款，和架构、质量负责人一起确认。"},
+                  {"id":"batch-plan","role":"assistant","text":"我会分别核对服务端和两端的重试逻辑，再做集成回归。"}
+                ]
+                """#)
+                if name == "agent-batch-review" {
+                    let question = json(#"""
+                    {"id":"question-batch","state":"pending","toolCallId":"dispatch-batch","prompt":"确认分工",
+                     "questions":[{"id":"dispatch","label":"确认分工","options":[{"id":"confirm","label":"确认"},{"id":"cancel","label":"取消"}]}]}
+                    """#)
+                    detail["questions"] = .array([patched(question) { $0["dispatch"] = batchPlan }])
+                }
             }
         case "agent-chat", "agent-profile", "agent-memory":
             // 代码审阅's current topic, with a 「记住…」 proposal after its turn and one from outside content.
@@ -652,7 +1225,7 @@ import UIKit
                 }
                 detail["messages"] = .array(Array(conversation.prefix(2)) + intervening + Array(conversation.dropFirst(2)))
             }
-        case "agent-new", "agent-mentions", "agent-consultation", "agent-consultation-person", "agent-consultation-approval", "agent-consultation-failed":
+        case "agent-new", "agent-mentions", "agent-consultation", "agent-consultation-long", "agent-consultation-person", "agent-consultation-approval", "agent-consultation-failed":
             if name == "agent-mentions" {
                 model.snapshot = patched(model.snapshot) { root in
                     root["catalog"] = patched(root["catalog"]!) { catalog in
@@ -662,7 +1235,14 @@ import UIKit
                     }
                 }
             }
-            model.tab = .agents; model.agentPath = [review]; chat(model, owner: review, session: nil)
+            model.tab = .agents; model.agentPath = [review]
+            if name == "agent-consultation-long" {
+                chat(model, owner: review, session: "ses_review")
+                model.sessionId = "ses_review"
+                model.detail = conversation()
+            } else {
+                chat(model, owner: review, session: nil)
+            }
             if name.hasPrefix("agent-consultation") {
                 chat(model, owner: daily, session: "ses_daily_talk")
                 model.snapshot = patched(model.snapshot) {
@@ -724,13 +1304,41 @@ import UIKit
             // A 通用 this Host kept; none is built in.
             model.tab = .agents; model.agentPath = [PhoneAgents.generalId]
             model.snapshot = patched(model.snapshot) { $0["generalAgent"] = json(#"{"id":"general","name":"通用","harnessId":"standard","available":true}"#) }
-        case "apps": model.tab = .apps
-        case "app-page": model.tab = .apps; model.appPath = ["release-check/main"]
+        case "apps", "apps-single", "app-page":
+            model.tab = .apps
+            let rev1 = String(repeating: "a", count: 64)
+            let rev2 = String(repeating: "b", count: 64)
+            let hash1 = String(repeating: "c", count: 64)
+            let hash2 = String(repeating: "d", count: 64)
+            let releaseApp = json("""
+                {"pluginId":"release-check","appId":"main","title":"发布检查","icon":"list-checks","pluginName":"发布检查记录","version":"1.0.1","revision":"\(rev1)","bundleHash":"\(hash1)","status":"ready","dataVersion":1,
+                 "capabilities":{"tasks.read":true,"tasks.start":{"projects":"any"},"tasks.readOwn":true,"storage":["plugin","project"]}}
+                """)
+            let standupApp = json("""
+                {"pluginId":"standup","appId":"board","title":"站会看板","icon":"calendar","pluginName":"站会同步","version":"0.3.2","revision":"\(rev2)","bundleHash":"\(hash2)","status":"ready","dataVersion":1,
+                 "capabilities":{"tasks.read":true,"storage":["plugin"]}}
+                """)
+            let appSession = json(#"""
+                {"id":"ses_app_release","title":"0.5.0 发版前清单核对","status":"idle","updatedAt":"{{-240}}","harnessId":"codex","workspaceId":"latch","mode":"agent","branch":"release/0.5.0","origin":{"app":"release-check/main","requestId":"11111111-1111-4111-8111-111111111111"}}
+                """#)
+            model.snapshot = patched(model.snapshot) { root in
+                if name == "apps-single" {
+                    root["apps"] = .array([releaseApp])
+                } else {
+                    root["apps"] = .array([releaseApp, standupApp])
+                    root["tasks"] = .array((root["tasks"]?.array ?? []) + [appSession])
+                }
+            }
+            if name == "app-page" {
+                model.appPath = ["release-check/main"]
+            }
         case "conversation-locked", "conversation-locked-offline":
             // Content closed with the session open: the dock stays at the bottom while the quota line says Codex is out.
             model.tab = .code; model.sessionId = "ses_review"; model.detail = .null; model.verifiedUntil = nil
             model.snapshot = limitedCodex(value, weekly: true)
             if name == "conversation-locked-offline" { stageDisconnected(model) }
+        case "conversation-fill", "conversation-fill-retry":
+            stageConversationFill(model, failing: name == "conversation-fill-retry")
         case "conversation-window", "conversation-window-earlier", "conversation-window-retry":
             // A long session: its newest messages as the conversation; scrolling up loads the ones before, 30 at a time.
             model.tab = .code; model.sessionId = "ses_review"
@@ -764,6 +1372,7 @@ import UIKit
             }
         case "conversation-loading":
             model.tab = .code; model.sessionId = "ses_review"; model.detail = .null
+            model.openingSessionId = model.sessionId
         case "agents-closed":
             model.tab = .agents; model.verifiedUntil = nil
         case "agents-empty":
@@ -771,7 +1380,7 @@ import UIKit
             model.snapshot = patched(value) { $0["customAgents"] = .array([]); $0["agentChats"] = .array([]) }
         case "conversation-find-start", "conversation-find-none":
             model.tab = .code; model.sessionId = "ses_review"; model.detail = findConversation()
-        case "inbox-pinned":
+        case "inbox-pinned", "inbox-pinned-collapsed":
             model.tab = .code
             model.snapshot = patched(value) { root in
                 root["tasks"] = .array(value["tasks"].array.map { task in
@@ -820,6 +1429,71 @@ import UIKit
             return tray
         }
         switch name {
+        case "attach-upload-message", "attach-upload-new", "attach-upload-topic", "attach-upload-prepare", "attach-upload-queue":
+            let key: String
+            if name == "attach-upload-new" {
+                creating = true
+                key = PhoneModel.newSessionTray
+            } else if name == "attach-upload-topic" {
+                model.tab = .agents; model.agentPath = [review]; chat(model, owner: review, session: nil)
+                key = PhoneModel.topicTray(review)
+            } else if name == "attach-upload-queue" {
+                key = "ses_run"
+                model.sessionId = key; model.detail = json(steerText)
+                let catalog = model.snapshot["catalog"]
+                model.snapshot = patched(model.snapshot) { root in
+                    root["catalog"] = patched(catalog) { $0["features"] = patched(catalog["features"]) { $0["queueAttachments"] = .bool(true) } }
+                }
+            } else {
+                key = "ses_review"
+                model.sessionId = key; model.detail = conversation()
+            }
+            model.attachStates[key] = PhoneAttachState(revision: "staged", caps: both)
+            if name == "attach-upload-queue" {
+                model.attachTrays[key] = tray([("IMG_0421.jpg", .image, .uploading(0.45))])
+            } else if name != "attach-upload-prepare" {
+                model.attachTrays[key] = tray([("IMG_0421.jpg", .image, .ready), ("layout.pdf", .file, .uploading(0.45))])
+            }
+            if let composerProbe { Task { await measureAttachmentMessage(model, key: key, proof: composerProbe) } }
+        case "attachments-tray":
+            model.sessionId = "ses_review"; model.detail = conversation()
+            model.attachStates["ses_review"] = PhoneAttachState(revision: "staged", caps: both)
+            model.attachTrays["ses_review"] = tray([("IMG_0412.jpg", .image, .ready), ("IMG_0413.jpg", .image, .uploading(0.62)), ("spec.pdf", .file, .ready)])
+            model.attachPreparing["ses_review"] = 1
+            if let composerProbe {
+                Task { @MainActor in
+                    let result = await model.attachmentsToSend("ses_review", target: "ses_review", owner: UUID())
+                    let blocked = result == .failure(.waiting) && model.attachSending["ses_review"] == nil
+                    var names: [String] = []
+                    await streamPickerItems(count: 4, prepare: { index in
+                        if index == 0 { try? await Task.sleep(for: .milliseconds(50)) }
+                        return PhonePicked(name: String(index), kind: .image, file: nil, size: 1)
+                    }, emit: { names.append($0.name) })
+                    // Use a provider directly so the simulator's pasteboard stays untouched.
+                    let key = PhoneModel.newSessionTray, owner = UUID()
+                    let provider = NSItemProvider(item: photo(0.4) as NSData, typeIdentifier: "public.jpeg")
+                    model.attachStates[key] = PhoneAttachState(revision: "staged", caps: both)
+                    model.pasteAttachments(Array(repeating: provider, count: PhoneAttachments.perMessage + 1),
+                                           key: key, selection: .object([:]), harness: .null)
+                    let overflowBlocked = !model.canBeginAttachmentSend(key)
+                    model.dropAttachments(key)
+                    model.pasteAttachments([provider], key: key, selection: .object([:]), harness: .null)
+                    let reserved = model.beginAttachmentSend(key, owner: owner, prompt: "")
+                    if let jobs = model.attachPrepJobs[key] {
+                        for job in jobs.values { await job.value }
+                    }
+                    let id = "att0000000000000000001"
+                    if let image = model.tray(key).items.first {
+                        _ = model.attachTrays[key]?.ready(image.id, ref: ref(id, image.name, image: true, size: image.size))
+                    }
+                    let ids = await model.attachmentsToSend(key, target: nil, owner: owner, expected: 1)
+                    model.endAttachmentSend(key, owner: owner)
+                    model.dropAttachments(key)
+                    let proof = ["blockedWhilePreparing": blocked, "ordered": names == ["0", "1", "2", "3"],
+                                 "overflowBlocked": overflowBlocked, "pastePrepared": reserved && ids == .success([id])]
+                    try? JSONEncoder().encode(proof).write(to: composerProbe, options: .atomic)
+                }
+            }
         case "attach":
             model.sessionId = "ses_review"; model.detail = conversation()
             model.attachStates["ses_review"] = PhoneAttachState(revision: "staged", caps: both)
@@ -831,6 +1505,12 @@ import UIKit
             model.attachStates["ses_review"] = PhoneAttachState(revision: "staged",
                 caps: PhoneAttachCaps(images: false, text: false, textBytes: 0, reason: "这个 Harness 不接收图片和文件。"))
             var held = PhoneAttachTray(); held.note = "这个 Harness 不接收图片和文件。"; model.attachTrays["ses_review"] = held
+        case "attach-keyboard-dismiss":
+            model.sessionId = "ses_review"
+            model.detail = patched(conversation()) { $0["queue"] = pausedQueue }
+            model.attachStates["ses_review"] = PhoneAttachState(revision: "staged", caps: both)
+            model.attachTrays["ses_review"] = tray([("IMG_0412.jpg", .image, .ready)])
+            if let composerProbe { Task { await measureKeyboardDismiss(model, session: "ses_review", proof: composerProbe) } }
         case "attach-held":
             model.sessionId = "ses_run"; model.detail = json(steerText)
             model.attachStates["ses_run"] = PhoneAttachState(revision: "staged", caps: both)
@@ -857,8 +1537,63 @@ import UIKit
     private static var sourceReply: NativeJSON {
         json(#"{"id":"33330000-1111-4555-8555-333300000000","sessionId":"reply-topic","turnRequestId":"12340000-1111-4555-8555-123400000000","account":"文档助手（工作账号）","destination":"林舟 · 原私聊","message":"这次发布说明整理好了吗？","text":"发布说明已整理。请发来需要补充的项目，我再更新一下。","revision":2,"status":"draft","policy":{"mode":"review","revision":0,"audience":"private"}}"#)
     }
+    private static var batchPlan: NativeJSON {
+        let tasks = ["核对支付服务的幂等键", "Web 防止重复点击", "iOS 复用原请求编号", "完成集成回归"].enumerated().map { index, goal in
+            patched(json(#"""
+                {"project":"Checkout","worktree":true,"worktreeSupported":true,"returnScope":"summary-and-evidence",
+                 "roles":[{"id":"lead","name":"负责人","profile":{"harnessId":"codex","permission":"ask"}}]}
+                """#)) { task in
+                    task["id"] = .string("code-\(index)"); task["goal"] = .string(goal)
+                    if index == 3 { task["after"] = .array([.string("code-0")]) }
+                }
+        }
+        return patched(json("""
+            {"consultations":[
+              {"id":"ask-1","agentId":"general","name":"架构师","mode":"text-only","question":"支付重试如何保证同一订单只扣一次？"},
+              {"id":"ask-2","agentId":"\(daily)","name":"质量负责人","mode":"own-permissions","question":"检查回归用例对断网重试和双击的覆盖。"}],
+             "catalog":{"harnesses":[{"id":"codex","label":"Codex","permissions":[{"id":"ask","label":"按需询问"}]}]},
+             "allowAdditions":true,"canRemember":false}
+            """)) { $0["tasks"] = .array(tasks) }
+    }
+    private static var batchProgress: NativeJSON {
+        let done = scene == "agent-batch-result"
+        let labels = ["架构师", "质量负责人", "支付服务", "Web", "iOS", "集成回归"]
+        let summaries = ["同一订单的重试应复用幂等键。", "已补双击、断网和超时重试用例。", "重复请求只返回首次支付结果。", "已拦截重复点击。", "超时重试复用原请求编号。", "覆盖三种重试场景，均只扣款一次。"]
+        let plan = batchPlan
+        let rows = (plan["consultations"].array + plan["tasks"].array).enumerated().map { index, row -> NativeJSON in
+            let status = done ? "returned" : ["returned", "completed", "running", "waiting-approval", "running", "waiting"][index]
+            var item: [String: NativeJSON] = ["id": row["id"], "kind": .string(index < 2 ? "consult" : "code"),
+                "goal": index < 2 ? row["question"] : row["goal"], "name": .string(labels[index]), "status": .string(status)]
+            if index < 2 { item["mode"] = row["mode"] } else { item["worktree"] = .bool(true) }
+            if index == 3 { item["targetSessionId"] = .string("ses_actions") }
+            if index == 5 { item["after"] = row["after"] }
+            if done || index < 2 { item["summary"] = .string(summaries[index]) }
+            if done && index == 5 { item["delivery"] = .string("carry") }
+            return .object(item)
+        }
+        let batch = json("""
+            {"id":"30000000-1111-4111-8111-111111111111","sourceAgentId":"\(review)","sourceSessionId":"ses_review","sourceMessageId":"batch-source",
+             "revision":7,"paused":false,"stopping":false,"allowAdditions":\(!done),"createdAt":"{{-300}}"}
+            """)
+        return .object(["batches": .array([patched(batch) { $0["items"] = .array(rows) }])])
+    }
     static func read(_ path: String) -> PhoneAgentRead {
         if locked { return .locked }
+        if path.hasPrefix("/link/api/apps/release-check/data/status") {
+            return .ready(json(#"{"generation":2,"dataVersion":1,"codeVersion":1,"status":"ready","documents":6,"bytes":14592}"#))
+        }
+        if path.hasPrefix("/link/api/apps/") && path.contains("/diagnostics") {
+            return .ready(json(#"{"diagnostics":[]}"#))
+        }
+        if path == "/link/api/lark-conversations", (scene == "agents-lark-inbox" || scene == "agent-home") {
+            return .ready(json(#"""
+            {"conversations":[{"sessionId":"ses_lark_1","kind":"private","title":"飞书 / Lark (latch-demo-bot· 私聊) · 你好呀","sender":"张三","preview":"目前在飞书这边还是没法直接查看 Latch 项目的代码、会话与本地工作树，可回到工作台继续处理。","outgoing":true,"status":"sent"}]}
+            """#))
+        }
+        if path.hasSuffix("/batches") {
+            if scene == "agent-batch-active" || scene == "agent-batch-result" { return .ready(batchProgress) }
+            return .ready(.object(["batches": .array([])]))
+        }
         if scene == "agent-source-reply" || scene == "agent-lark-markdown" {
             let row = scene == "agent-source-reply" ? sourceReply : patched(sourceReply) {
                 $0["pluginId"] = .string("lark"); $0["status"] = .string("sent")
@@ -895,17 +1630,29 @@ import UIKit
                       "initiator":"person","text":"把这次审阅的待办整理成三条。","status":"failed","failure":"模型服务暂时不可用。"}]}
                     """))
             }
-            if ["agent-consultation", "agent-consultation-person"].contains(scene), path == PhoneAgentMentions.path(review) {
+            if ["agent-consultation", "agent-consultation-long", "agent-consultation-person"].contains(scene), path == PhoneAgentMentions.path(review) {
                 let initiator = scene == "agent-consultation-person" ? "person" : "agent"
-                return .ready(json("""
-                    {"mentions":[{"id":"example","requestId":"example-0000000001","sourceAgentId":"\(review)","targetAgentId":"\(daily)",
-                      "initiator":"\(initiator)","consultationMode":"text-only","targetSessionId":"ses_daily_talk","targetMessageId":"request-1","text":"把这次审阅的待办整理成三条。","status":"completed",
-                      "reply":{"messageId":"reply-1","text":"**先补齐空列表测试。**\\n\\n1. 核对重复提交。\\n2. 在手机上确认回复的显示。"}}]}
-                    """))
+                let replyText = scene == "agent-consultation-long" ? Self.longConsultationReply : "**先补齐空列表测试。**\n\n1. 核对重复提交。\n2. 在手机上确认回复的显示。"
+                return .ready(.object([
+                    "mentions": .array([.object([
+                        "id": .string("example"),
+                        "requestId": .string("example-0000000001"),
+                        "sourceAgentId": .string(review),
+                        "targetAgentId": .string(daily),
+                        "initiator": .string(initiator),
+                        "consultationMode": .string("text-only"),
+                        "targetSessionId": .string("ses_daily_talk"),
+                        "targetMessageId": .string("request-1"),
+                        "text": .string("把这次审阅的待办整理成三条。"),
+                        "status": .string("completed"),
+                        "reply": .object(["messageId": .string("reply-1"), "text": .string(replyText)]),
+                    ])]),
+                ]))
             }
             return .ready(json(#"{"mentions":[]}"#))
         }
         if path.hasSuffix("/proposals") {
+            if scene.hasPrefix("agent-batch-") { return .ready(.object(["proposals": .array([])])) }
             return .ready(path.contains(review) ? json(proposalsText) : path.contains(daily) ? json(scheduleProposals) : json(#"{"proposals":[]}"#))
         }
         let id = String(path.split(separator: "/").last ?? "")
@@ -923,6 +1670,37 @@ import UIKit
         return .missing
     }
 
+    private static let longConsultationReply = """
+    如果你是在问我能做什么，我目前可以帮你处理这些事：
+
+    1. 代码、文档与本机任务
+    - 研发与调试：读写和修改代码、运行本机终端命令、排查 Bug、做 Code Review、写技术方案或调研资料。
+    - 扩展技能：支持文档、表格、多维表格、日历、任务、会议与联网搜索等常见工作流。
+
+    2. 已挂载的 4 个专属技能
+    - 外部协作：处理外部消息、查看上下文并安全起草回复。
+    - 接入本机模型服务：帮你把本机 OpenAI / Anthropic 兼容网关接入 Latch，并标明需要你手动操作的步骤。
+    - 发布检查：基于证据核对发布准备项，区分已验证和未验证内容。
+    - 交接清单：为下一位接手人整理已有证据、未完成事项与下一步。
+
+    3. GitHub（只读 + 交付起草）
+    - 可经本机 gh 只读查看单个 Issue 或 PR（标题、状态、作者、标签、正文、近期评论、以及 PR 的评审和检查结果）。
+    - 不会直接评论、改标签、提交、推送、开 PR 或合并；如果后续开启了代码任务派发，可以在任务交回后起草 Commit 信息和 PR 标题/正文。
+
+    4. 提案与交互能力
+    - 安全提案（你确认后才生效）：帮你提议长期记忆（偏好/规则）、看板待办、定时任务，以及会话卡片的标题/标签/备注。
+    - 页面与设备协作：配合浏览器查看和操作网页，查看控制台报错，以及配合本机模拟器做界面验证。
+
+    5. 会话与历史整理
+    - 汇总多轮修改结论并按文件归类，方便审阅与回溯。
+    - 保持草稿与上下文边界清晰，不擅自执行未授权写操作。
+
+    当前受限于设置的两项：
+    - 本会话当前未开启「主动协作（联系其他个人 Agent）」和「派出代码会话 / 团队编制」，暂时无法直接去问其他 Latch 个人 Agent 或拉起独立代码会话。
+
+    另外确认一下：你说的「他」是指我本人，还是想让我去问另一位同事 / 另一个 Agent？如果是后者，告诉我具体是谁就行。
+    """
+
     private static var consultationDetail: NativeJSON {
         patched(json(dailyConversation)) { detail in
             let message = json(#"{"id":"request-1","role":"user","text":"把这次审阅的待办整理成三条。"}"#)
@@ -933,8 +1711,9 @@ import UIKit
                 }
                 detail["approvals"] = json(#"[{"id":"consultation-approval","sessionId":"ses_daily_talk","risk":"R1","toolName":"write_file","tool":{"title":"写入「原审批.txt」"}}]"#)
             } else {
+                let replyText = scene == "agent-consultation-long" ? Self.longConsultationReply : "**先补齐空列表测试。**\n\n1. 核对重复提交。\n2. 在手机上确认回复的显示。"
                 detail["messages"] = .array([message,
-                    json(#"{"id":"reply-1","role":"assistant","text":"**先补齐空列表测试。**\n\n1. 核对重复提交。\n2. 在手机上确认回复的显示。"}"#),
+                    .object(["id": .string("reply-1"), "role": .string("assistant"), "text": .string(replyText)]),
                     json(#"{"id":"request-2","role":"user","text":"继续下一个任务。"}"#)
                 ])
             }
@@ -1715,6 +2494,74 @@ extension ScreensStage {
         if scene == "inbox-attention-dot" { model.tab = .settings }
     }
 
+    private static func stageInboxNotifications(_ model: PhoneModel, base: NativeJSON, urgent: Bool, openSheet: Bool = false) {
+        let hosts = [
+            host("studiohostaaaa", "aaaaaaaaaaaaaaaaaaaaaa", "Studio-MacBook-Pro"),
+            host("buildminibbbb", "bbbbbbbbbbbbbbbbbbbbbb", "build-mini"),
+        ].compactMap { $0 }
+        model.hosts = hosts
+        model.selectedHost = hosts.first
+        if let hostId = hosts.first?.id {
+            UserDefaults.standard.removeObject(forKey: "LatchNotifRead.\(hostId)")
+            UserDefaults.standard.removeObject(forKey: "LatchNotifDismiss.\(hostId)")
+        }
+        model.tab = .code
+        let items: NativeJSON = urgent
+            ? json("""
+            [
+              {"eventId":"evt_dec_1","category":"decision","kind":"approval","risk":"elevated","sessionId":"ses_wait","sessionTitle":"升级 swift-nio 到 2.104","projectName":"latch","agentName":"Codex","at":"{{-120}}","active":true},
+              {"eventId":"evt_err_1","category":"problem","kind":"failed","endReason":"process-exited","sessionId":"ses_old","sessionTitle":"检查 relay 的超时","projectName":"latch","agentName":"Claude Agent","at":"{{-240}}","active":true},
+              {"eventId":"evt_ok_1","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","agentName":"Codex","at":"{{-300}}","active":true}
+            ]
+            """)
+            : json("""
+            [
+              {"eventId":"evt_ok_1","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","agentName":"Codex","at":"{{-120}}","active":true},
+              {"eventId":"evt_ok_2","category":"ready","kind":"completed","sessionId":"ses_site","sessionTitle":"官网首页换新截图","projectName":"官网","agentName":"Latch","at":"{{-240}}","active":true},
+              {"eventId":"evt_ok_3","category":"ready","kind":"completed","sessionId":"ses_actions","sessionTitle":"让 relay 的超时可配置","projectName":"latch","agentName":"Codex","at":"{{-360}}","active":true}
+            ]
+            """)
+        let activeIds: NativeJSON = urgent
+            ? .array([.string("evt_dec_1"), .string("evt_err_1"), .string("evt_ok_1")])
+            : .array([.string("evt_ok_1"), .string("evt_ok_2"), .string("evt_ok_3")])
+        model.snapshot = patched(base) { fields in
+            fields["notifications"] = .object(["sequence": .number(urgent ? 2 : 1), "activeIds": activeIds, "items": items])
+        }
+        if openSheet {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(350))
+                PhoneNotificationLedger.shared.sheetPresented = true
+            }
+        }
+    }
+
+    private static func stageCompletionReminder(_ model: PhoneModel, base: NativeJSON) {
+        guard let computer = host("studiohostaaaa", "aaaaaaaaaaaaaaaaaaaaaa", "Mac Studio") else { return }
+        model.hosts = [computer]; model.selectedHost = computer
+        model.tab = .code
+        model.snapshot = patched(base) { fields in
+            fields["tasksComplete"] = .bool(true)
+            fields["notifications"] = .object(["sequence": .number(1), "activeIds": .array([]), "items": .array([])])
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(700))
+            let items: NativeJSON = json("""
+            [
+              {"seq":2,"eventId":"cmp:ses_review:r2","category":"ready","kind":"completed","sessionId":"ses_review","sessionTitle":"复核 PhoneAgents 的改动","projectName":"latch","agentName":"Codex","at":"{{-10}}","active":true},
+              {"seq":3,"eventId":"cmp:ses_site:r3","category":"ready","kind":"completed","sessionId":"ses_site","sessionTitle":"官网首页换新截图","projectName":"官网","agentName":"Latch","at":"{{-5}}","active":true}
+            ]
+            """)
+            model.snapshot = patched(model.snapshot) { fields in
+                fields["notifications"] = .object([
+                    "sequence": .number(3),
+                    "activeIds": .array([.string("cmp:ses_review:r2"), .string("cmp:ses_site:r3")]),
+                    "items": items,
+                ])
+            }
+            model.lastConfirmed = Date()
+        }
+    }
+
     static func openInboxAttention(_ id: String, model: PhoneModel) {
         guard var summary = model.snapshot["tasks"].array.first(where: { $0["id"].string == id }),
               let title = summary["title"].string else { return }
@@ -1904,6 +2751,97 @@ extension ScreensStage {
 
 /** Review, 提交, handoffs and the Host's notices. */
 extension ScreensStage {
+    private static var reviewStart = 0.0
+    private static var firstReads = 0
+    private static var fileReads = 0
+    private static var lateReads = 0
+    private static func reviewFile(_ index: Int) -> String { String(format: "apps/host/src/actions/item%04d.ts", index) }
+
+    /** Reuse the opening path and the real picker and pager state. Stop the clock only once TextKit laid out the new file. */
+    static func measureReview(scope: Binding<PhoneReviewScope>, step: (Int) -> Void) async {
+        guard scene == "review-large", let id = UserDefaults.standard.string(forKey: "LatchReviewProbe"), UUID(uuidString: id) != nil else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("review-\(id).json")
+        func mounted(_ view: UIView) -> [DiffLinesView] {
+            if let diff = view as? DiffLinesView { return [diff] }
+            return view.subviews.flatMap { mounted($0) }
+        }
+        func visible(_ tag: String) -> Bool {
+            for window in UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }) {
+                if mounted(window).contains(where: { diff in
+                    diff.key?.lines.first?.text.hasPrefix(tag) == true && diff.bounds.height > 0
+                        && diff.convert(diff.bounds, to: window).intersects(window.bounds)
+                }) { return true }
+            }
+            return false
+        }
+        func wait(_ tag: String, since start: Double) async throws -> Int {
+            while true {
+                try await Task.sleep(for: .milliseconds(16))
+                if visible(tag) { return Int((CACurrentMediaTime() - start) * 1000) }
+            }
+        }
+        do {
+            var stats: [String: Int] = [:]
+            stats["turnMs"] = try await wait("turn", since: reviewStart)
+            stats["turnReads"] = firstReads
+            let change = CACurrentMediaTime()
+            scope.wrappedValue = .session
+            stats["sessionMs"] = try await wait("session", since: change)
+            stats["sessionReads"] = fileReads
+            let next = CACurrentMediaTime()
+            step(1)
+            stats["nextMs"] = try await wait("added", since: next)
+            try await Task.sleep(for: .milliseconds(150))
+            let windows = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }
+            stats["mountedLines"] = windows.flatMap { mounted($0) }.reduce(0) { $0 + ($1.key?.lines.count ?? 0) }
+            let previous = CACurrentMediaTime()
+            step(-1)
+            stats["previousMs"] = try await wait("session", since: previous)
+            step(1); step(1)
+            while lateReads == 0 { try await Task.sleep(for: .milliseconds(16)) }
+            step(-1); step(-1)
+            try await Task.sleep(for: .milliseconds(300))
+            stats["keptSelection"] = visible("session") && !visible("late") ? 1 : 0
+            stats["readsAfterReturn"] = fileReads
+            try JSONEncoder().encode(stats).write(to: url, options: .atomic)
+        } catch {}
+    }
+
+    private static func largeReview(_ path: String) async throws -> NativeJSON {
+        if path.contains("/review-notes") { return .object(["notes": .array([])]) }
+        let session = path.contains("scope=session")
+        if path.contains("/changes/file") {
+            let added = path.contains("item0075.ts"), late = path.contains("item0076.ts")
+            if path.contains("item0074.ts") {
+                if session { fileReads += 1 } else { firstReads += 1 }
+            }
+            // Leave the request suspended through the first render of the file list.
+            if late {
+                lateReads += 1
+                try? await Task.sleep(for: .milliseconds(200))
+            } else { try await Task.sleep(for: .milliseconds(60)) }
+            let tag = late ? "late" : added ? "added" : session ? "session" : "turn"
+            let lines: [NativeJSON] = (1...(added ? 1200 : 156)).map { number in
+                let change = added || (57...61).contains(number)
+                var line: [String: NativeJSON] = [
+                    "kind": .string(change ? "add" : "context"), "newLine": .number(Double(number)),
+                    "text": .string("\(tag)\(number): value => value.trim(),")
+                ]
+                if !change { line["oldLine"] = .number(Double(number > 61 ? number - 5 : number)) }
+                return .object(line)
+            }
+            return .object(["hunks": .array([.object(["lines": .array(lines)])])])
+        }
+        let count = session ? 662 : 222
+        let files: [NativeJSON] = (0..<count).map { i in
+            let index = (i * 53) % count + (session ? 1 : 74)
+            return .object(["root": .string("latch"), "path": .string(reviewFile(index)), "status": .string("M"),
+                            "add": .number(index == 75 ? 1200 : 5), "byCommand": .bool(true)])
+        }
+        return .object(["scope": .string(session ? "session" : "turn"), "files": .array(files),
+                        "totals": .object(["add": .number(session ? 52646 : 15269), "del": .number(session ? 7000 : 2707)])])
+    }
+
     static var reviewSelection: PhoneLineSelection?
     static var delivering = false
     static var deliveryRefusal: (kind: String, value: NativeHostRefusal)?
@@ -1925,6 +2863,14 @@ extension ScreensStage {
             }
             reviewSelection = PhoneLineSelection(side: .new, start: 13, end: 14, anchor: 13)
             model.reviewTarget = PhoneReviewTarget(sessionId: "ses_actions", file: "native/ios/Sources/LatchNativeCore/PhoneAgents.swift")
+        case "review-large":
+            model.tab = .code; model.snapshot = withNotes
+            model.reviewShortcuts = ["ses_review": "复核 222 处改动"]
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                reviewStart = CACurrentMediaTime()
+                model.openReview("ses_review")
+            }
         case "review-list", "review-conversation":
             model.tab = .code; model.snapshot = withNotes; model.reviewShortcuts = ["ses_review": "复核 3 处改动", "ses_actions": "复核改动"]
             if name == "review-conversation" {
@@ -1972,7 +2918,15 @@ extension ScreensStage {
         return true
     }
     /** The review's canned Host answers, by route. */
-    static func review(_ path: String) throws -> NativeJSON {
+    static func review(_ path: String, model: PhoneModel) async throws -> NativeJSON {
+        if scene == "review-large" {
+            if path.contains("/changes?scope=turn") {
+                // First verification binds the window while the list request is suspended.
+                model.privateSnapshot.clear()
+                try await Task.sleep(for: .milliseconds(16))
+            }
+            return try await largeReview(path)
+        }
         let fileName = scene == "work-review" ? workLongFile : "native/ios/Sources/LatchNativeCore/PhoneAgents.swift"
         if path.contains("/changes/file") {
             var lines: [String] = []

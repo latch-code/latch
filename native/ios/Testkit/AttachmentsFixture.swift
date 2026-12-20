@@ -339,11 +339,15 @@ func phoneAttachmentsFixture(_ input: [String: Any]) async throws -> [String: An
                    PhoneAttachments.admitStaged(staged: 0, adding: 50 * 1_048_576) ?? "ok"],
     ]
     result["chips"] = PhoneAttachments.chips(.object(["attachments": .array([
+        .object(["id": .string("img000000000000000000x"), "name": .string("wide.png"), "mime": .string("image/png"), "kind": .string("file"), "size": .number(12_582_912), "width": .number(2400), "height": .number(1800), "sha256": .string(String(repeating: "a", count: 64))]),
+        .object(["id": .string("img000000000000000000y"), "name": .string("unverified.png"), "mime": .string("image/png"), "kind": .string("file"), "size": .number(12_582_912), "sha256": .string(String(repeating: "a", count: 64))]),
         .object(["id": .string("img000000000000000000a"), "name": .string("shot.png"), "mime": .string("image/png"), "kind": .string("image"), "size": .number(204_800), "sha256": .string(String(repeating: "b", count: 64))]),
         .object(["id": .string("img000000000000000000b"), "name": .string("anim.gif"), "mime": .string("image/gif"), "kind": .string("image"), "size": .number(100), "sha256": .string(String(repeating: "c", count: 64))]),
         .object(["id": .string("pdf000000000000000000c"), "name": .string("spec.pdf"), "mime": .string("application/pdf"), "kind": .string("file"), "size": .number(2_097_152), "sha256": .string(String(repeating: "d", count: 64))]),
+        .object(["id": .string("mov000000000000000000d"), "name": .string("clip\u{202E}.MOV"), "mime": .string("video/quicktime"), "kind": .string("file"), "size": .number(3_221_225_473), "sha256": .string(String(repeating: "e", count: 64))]),
+        .object(["id": .string("img000000000000000000e"), "name": .string("huge.png"), "mime": .string("image/png"), "kind": .string("image"), "size": .number(52_428_801), "sha256": .string(String(repeating: "f", count: 64))]),
         .object(["id": .string("bad"), "name": .string("x"), "kind": .string("text"), "size": .number(1), "sha256": .string("short")]),
-    ])])).map { "\($0.name)|\($0.image)|\($0.size)|\($0.opens)|\($0.icon.rawValue)" }
+    ])])).map { "\($0.name)|\($0.drawn)|\($0.size)|\($0.opens)|\($0.icon.rawValue)" }
 
     // The file and camera paths: pixels only for pictures, any other file moved into the stage and read once by its
     // content; the picker's copy is gone either way, and a file past the limit is never read.
@@ -869,7 +873,7 @@ func phoneAttachmentsFixture(_ input: [String: Any]) async throws -> [String: An
 }
 
 /** Only a picture, queued during a turn and still attached to that session after reading another. */
-@MainActor func queuedScreenshotFixture(_ workspace: NativeWorkspace, target: String, other: String, marker: URL) async throws -> [String: Any] {
+@MainActor func queuedScreenshotFixture(_ workspace: NativeWorkspace, target: String, other: String, marker: URL, renew: BodyLease?) async throws -> [String: Any] {
     defer { try? FileManager.default.removeItem(at: fixtureTemporary) }
     func open(_ id: String) async throws -> NativeJSON {
         let reading = try await workspace.beginBody(id)
@@ -899,24 +903,39 @@ func phoneAttachmentsFixture(_ input: [String: Any]) async throws -> [String: An
           ids.count == 1, ref["id"].string == ids.first else { throw FixtureStage(name: "screenshot upload") }
     let request = try NativePendingWrite(method: .post, path: "/link/api/tasks/" + target + "/prompt",
         fields: ["prompt": .string(""), "queue": .bool(true), "attachmentIds": .array(ids.map { .string($0) })])
-    _ = try await workspace.submit(request, explain: true)
+    guard let queueId = try await workspace.submit(request, explain: true)["queued"]["id"].string else {
+        throw FixtureStage(name: "screenshot queue receipt")
+    }
     tray.clear()
     let original = try await workspace.detail(target)
-    guard original["queue"].array.count == 1, let item = original["queue"].array.first, item["state"].string == "waiting",
+    guard original["queue"].array.count == 1, let item = original["queue"].array.first, item["id"].string == queueId, item["state"].string == "waiting",
           item["text"].string == "", item["attachmentCount"].integer == 1 else { throw FixtureStage(name: "screenshot waiting") }
     let elsewhere = try await open(other)
     guard elsewhere["queue"].array.isEmpty, elsewhere["messages"].array.allSatisfy({ $0["attachments"].array.isEmpty }),
           try await open(target)["queue"].array.first == item else { throw FixtureStage(name: "screenshot after switching") }
-    // The local test model may finish its first turn only after the phone saw the same waiting item on return.
+    if let renew {
+        await workspace.invalidateContentWindow(renew)
+        let renewed = try await workspace.verify()
+        guard !renew.valid, renewed.valid, !renewed.sameWindow(as: renew), try await workspace.detail(target)["queue"].array == [item] else {
+            throw FixtureStage(name: "screenshot after window renewal")
+        }
+    }
+    // No further write until the Host drains the queue on its own.
     try Data().write(to: marker, options: .atomic)
     for _ in 0..<200 {
         let detail = try await workspace.detail(target)
+        if detail["queue"].array.contains(where: { $0["state"].string == "parked" }) {
+            throw FixtureStage(name: "screenshot unexpectedly parked")
+        }
         let photos = detail["messages"].array.filter { $0["role"].string == "user" && !$0["attachments"].array.isEmpty }
         if detail["summary"]["status"].string == "idle", detail["queue"].array.isEmpty, let photo = photos.first {
-            guard photos.count == 1, photo["text"].string == "", photo["attachments"].array.map({ $0["id"] }) == [ref["id"]] else {
+            guard photos.count == 1, photo["requestId"].string == request.requestId, photo["text"].string == "",
+                  photo["attachments"].array.map({ $0["id"] }) == [ref["id"]] else {
                 throw FixtureStage(name: "screenshot transcript")
             }
-            _ = try await workspace.submit(request, explain: true)
+            guard try await workspace.submit(request, explain: true)["accepted"].bool else {
+                throw FixtureStage(name: "screenshot replay receipt")
+            }
             await workspace.closeOpening()
             return ["original": originalImage.base64EncodedString(), "id": ids[0]]
         }
@@ -1021,12 +1040,18 @@ private func compactReferenceEdits(conversation: String) -> [String: Any] {
 /** Which answers to a write leave its result unknown, and which are the Host's definite refusal with its own words. */
 func phoneRefusalsFixture() -> [String: Any] {
     func body(_ code: String, _ message: String) -> Data { Data(#"{"error":"\#(code)","message":"\#(message)"}"#.utf8) }
+    func shown(_ code: String, _ failure: NativeFailure) -> Bool {
+        NativeHostRefusal.parse(status: 409, body: body(code, "没有发送"))?.explainsQueueFailure(failure) == true
+    }
     let cases: [(Int, String)] = [
         (503, "agent-start-failed"), (502, "agent-refused"), (504, "agent-handshake-timeout"), (503, "storage-unavailable"),
         (502, "harness-timeout"), (408, "timeout"), (409, "harness-version-unsupported"), (500, "internal-error"),
     ]
     return [
         "notAccepted": NativeHostRefusal.notAccepted5xx.sorted(),
+        "queueRefusals": [shown("queue-full", .unsupported), shown("queue-capacity", .busy), shown("steer-failed", .unsupported),
+            shown("steer-unknown", .resultUnknown), shown("queue-full", .forbidden), shown("queue-full", .expired),
+            shown("queue-full", .contextChanged), shown("harness-version-unsupported", .unsupported)],
         "unknown": cases.map { NativeHostRefusal.leavesUnknown(status: $0.0, body: body($0.1, "x")) },
         "refusal": NativeHostRefusal.parse(status: 503, body: body("agent-start-failed", "Flaky Agent 启动失败：进程退出（退出码 1）"))?.message ?? "",
         // A 5xx with no code, or not JSON at all, stays unknown.

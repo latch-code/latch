@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react'
-import type { ComputerSummary } from '@latch-code/protocol'
+import type {
+  ComputerSummary,
+  ProviderKind,
+  RemoteBrowseResult,
+  RemoteHarnessEntry,
+  RemoteHostStartOutcome,
+  RemoteProviderSummary,
+  RemoteRestartOutcome,
+} from '@latch-code/protocol'
 import { defineCopy } from './i18n.ts'
 
 const COPY = defineCopy(
@@ -258,8 +266,13 @@ export type SshPromptView =
   | { id: string; kind: 'host-key'; keyFingerprint: string }
   | { id: string; kind: 'password' | 'passphrase' | 'otp'; retry?: boolean; canBootstrapKey?: boolean }
 
+export type StageInsets = { left: number; top: number; right: number; bottom: number }
+export type StageMode = 'embedded' | 'full'
+
 export interface ComputersView {
   computers: ComputerView[]
+  /** Only on this Mac's own page: which computer is currently displayed in the main window's stage. */
+  activeHostId?: string
   /**
    * Only on this Mac's own page: an addition in progress, and the code to compare once it waits on the other computer.
    * Over SSH (`alias` or `sshTarget`) it first fetches that computer's link (`ssh`, no address yet).
@@ -289,6 +302,59 @@ export interface SshHostView {
 
 export type ComputerResult = { ok: true; hostId?: string; revokedThere?: boolean } | { ok: false; error: string; message: string }
 
+/** Envelope returned by Electron main-process SSH control-plane operations. */
+export type RemoteControlResult<T> = { ok: true; data: T } | { ok: false; error: string; message: string }
+
+export interface RemoteProjectMutationResult {
+  workspace: { id: string; name: string; path: string }
+  added: Array<{ workspaceId: string; path: string }>
+  refused: Array<{ path: string; status: number; code: string; message?: string }>
+}
+
+export interface RemoteCloneResult {
+  workspace?: { id: string; name: string; path: string }
+  id?: string
+  name?: string
+  status?: string
+}
+
+/**
+ * Main-process-only SSH control plane exposed exclusively to `kind === 'ssh'` remote computer views.
+ * Every call maps to a fixed remote `latch` command over an isolated ControlMaster with validated JSON stdin;
+ * never raw shell execution, and API keys are write-only.
+ */
+export interface ShellRemoteControl {
+  browse(input?: { path?: string; showHidden?: boolean; limit?: number }): Promise<RemoteControlResult<RemoteBrowseResult>>
+  addProject(input: { paths: string[]; name?: string }): Promise<RemoteControlResult<RemoteProjectMutationResult>>
+  addProjectFolders(input: { projectId: string; paths: string[] }): Promise<RemoteControlResult<RemoteProjectMutationResult>>
+  removeProject(projectId: string): Promise<RemoteControlResult<{ id: string }>>
+  cloneProject(input: { url: string; parent: string }): Promise<RemoteControlResult<RemoteCloneResult>>
+  listHarnesses(recheck?: boolean): Promise<RemoteControlResult<{ harnesses: RemoteHarnessEntry[] }>>
+  enableHarness(presetId: string): Promise<RemoteControlResult<{ agent: { id: string; name: string } }>>
+  disableHarness(id: string): Promise<RemoteControlResult<{ id: string }>>
+  listProviders(): Promise<RemoteControlResult<{ providers: RemoteProviderSummary[] }>>
+  addProvider(input: {
+    id?: string
+    presetId?: string
+    name: string
+    kind: ProviderKind
+    baseURL: string
+    apiKey?: string
+    models?: string[]
+    defaultModel?: string
+    confirmOrigin?: boolean
+    expectedOrigin?: string
+  }): Promise<RemoteControlResult<{ provider: RemoteProviderSummary }>>
+  setProviderKey(input: {
+    id: string
+    apiKey: string
+    confirmOrigin?: boolean
+    expectedOrigin?: string
+  }): Promise<RemoteControlResult<{ provider: RemoteProviderSummary }>>
+  removeProvider(id: string): Promise<RemoteControlResult<{ id: string }>>
+  restartHost(force?: boolean): Promise<RemoteControlResult<RemoteRestartOutcome>>
+}
+
 /**
  * The computers this desktop app reaches (apps/desktop/src/computers.cjs). Every page may list and open them; only this
  * Mac's own page adds (main reads the link from the clipboard or a code file, never the page) and removes.
@@ -296,10 +362,19 @@ export type ComputerResult = { ok: true; hostId?: string; revokedThere?: boolean
 export interface ShellComputers {
   list(): Promise<ComputersView | undefined>
   subscribe(callback: (view: ComputersView) => void): () => void
-  /** Select a computer in the primary workbench without opening a separate window. */
-  switchTo?(hostId: string): Promise<ComputerResult>
+  /** Select a computer in the primary workbench without opening a separate window; on this Mac's page `taskId` opens a listed session. */
+  switchTo?(hostId: string, taskId?: string): Promise<ComputerResult>
   /** A separate computer window switches in the primary workbench. */
   switchesInMainWindow?: true
+  /** This Mac's page: sets right-stage insets inside the main window (or null for full window). */
+  setStageInsets?(insets: StageInsets | null): void
+  /** This Mac's page: temporarily hides an embedded right-stage view while a local overlay overlaps it. */
+  setStageOccluded?(occluded: boolean): void
+  /** An embedded remote computer view inside the main window's right stage. */
+  embeddedStage?: true
+  reportStageReady?(): void
+  getStageMode?(): Promise<StageMode | undefined>
+  subscribeStageMode?(callback: (mode: StageMode) => void): () => void
   /** Whether this page is selected in its window. A covered workspace can still be visible to Chromium. */
   isWorkspaceActive?(): Promise<boolean | undefined>
   subscribeWorkspaceActive?(callback: (active: boolean) => void): () => void
@@ -307,10 +382,10 @@ export interface ShellComputers {
   open(hostId: string, taskId?: string): Promise<ComputerResult>
   /** Another computer's page: a session of its own Host that main was asked to open. */
   subscribeSession?(callback: (sessionId: string, messageId?: string) => void): () => void
-  /** 新会话 on that computer: its own window comes forward on its start screen; nothing typed goes along. */
-  start?(hostId: string): Promise<ComputerResult>
-  /** Another window asked this page to show its start screen. */
-  subscribeStart?(callback: (agentId?: string) => void): () => void
+  /** 新会话 on that computer: its own window comes forward on its start screen, carrying an optional plain-text draft. */
+  start?(hostId: string, draftText?: string): Promise<ComputerResult>
+  /** Another window asked this page to show its start screen (with optional carried plain-text `draftText`) or an Agent page. */
+  subscribeStart?(callback: (agentId?: string, draftText?: string) => void): () => void
   /** Native picker on this Mac. The rest of the target's roster never enters this page. */
   pickWorkAgent?(hostId: string): Promise<ComputerResult & { agentId?: string }>
   openWorkAgent?(hostId: string, agentId: string, owner: string): Promise<ComputerResult>
@@ -321,6 +396,11 @@ export interface ShellComputers {
   retryWorkPost?(itemId: string, postId: string): Promise<ComputerResult>
   refreshWorkPost?(itemId: string, postId: string): Promise<ComputerResult>
   openWorkPost?(itemId: string, postId: string): Promise<ComputerResult>
+  /** Dispatches one or more prepared remote/SSH turns in a chat room with a single multi-computer confirmation. */
+  dispatchRoomTurns?(roomId: string, messageIds: string[]): Promise<ComputerResult>
+  retryRoomTurn?(roomId: string, messageId: string): Promise<ComputerResult>
+  refreshRoomTurn?(roomId: string, messageId: string): Promise<ComputerResult>
+  openRoomTurn?(roomId: string, messageId: string): Promise<ComputerResult>
   add?(source: 'clipboard' | 'file'): Promise<ComputerResult>
   cancelAdd?(): Promise<ComputerResult>
   /** This Mac's page: the SSH aliases main read from ~/.ssh/config (never a key path or another setting). */
@@ -329,6 +409,8 @@ export interface ShellComputers {
   addOverSsh?(target: string): Promise<ComputerResult>
   /** This Mac's page: answers an interactive SSH prompt (unknown host key, password, passphrase or 2FA OTP) during `addOverSsh`. */
   answerSshPrompt?(promptId: string, input: { accept?: boolean; secret?: string; installKey?: boolean }): Promise<ComputerResult>
+  /** This Mac's page: starts a stopped Latch Host on an SSH target or listed SSH computer over SSH. */
+  startSshHost?(targetOrHostId: string): Promise<RemoteControlResult<RemoteHostStartOutcome>>
   trustCertificate?(hostId: string): Promise<ComputerResult>
   remove?(hostId: string): Promise<ComputerResult>
 }
@@ -526,6 +608,8 @@ export interface LatchShell {
   remote?: true
   /** Shells from before several computers do not have it. */
   computers?: ShellComputers
+  /** Present only on remote views backed by an SSH-managed computer. */
+  remoteControl?: ShellRemoteControl
   /** Opaque HTML frames with main-process network and WebRTC restrictions. */
   previews?: { protocolVersion: 1; htmlScripts: true }
   notifications?: {
@@ -671,6 +755,15 @@ export function shellComputers(): ShellComputers | null {
   return computers && typeof computers.list === 'function' && typeof computers.subscribe === 'function' ? computers : null
 }
 
+/** Main-process SSH control plane for an SSH-managed remote computer view; null everywhere else. */
+export function shellRemoteControl(): ShellRemoteControl | null {
+  const shell = currentShell()
+  const control = shell?.remoteControl
+  return shell?.remote === true && control && typeof control.browse === 'function' && typeof control.restartHost === 'function'
+    ? control
+    : null
+}
+
 /**
  * Where the desktop app serves this page's fixed frames: `latch-frame://preview/` and `latch-frame://app/` for this
  * Mac's page, `latch-frame://h-<hostId>/preview/` and `…/app/` for another computer's (each reaches only its own Host).
@@ -698,15 +791,43 @@ export function shellBrowser(): ShellBrowser | null {
 }
 
 /**
- * Whether the window's traffic lights float over the top row: the desktop app on a Mac, out of full screen. The row
- * keeps their place free while they do, and starts at the window's edge while they are hidden.
+ * Whether this page is currently rendered inside the main window's embedded right stage (beside this Mac's persistent
+ * sidebar), rather than owning a full window of its own.
+ */
+export function useEmbeddedStage(): boolean {
+  const computers = shellComputers()
+  const capable = computers?.embeddedStage === true
+  const [mode, setMode] = useState<StageMode>(capable ? 'embedded' : 'full')
+  useEffect(() => {
+    if (!capable || !computers) return undefined
+    let live = true
+    computers.reportStageReady?.()
+    void computers
+      .getStageMode?.()
+      .then(next => {
+        if (live && next) setMode(next)
+      })
+      .catch(() => {})
+    const stop = computers.subscribeStageMode?.(next => setMode(next))
+    return () => {
+      live = false
+      stop?.()
+    }
+  }, [capable, computers])
+  return capable && mode === 'embedded'
+}
+
+/**
+ * Whether the window's traffic lights float over the top row: the desktop app on a Mac, out of full screen, and not
+ * embedded in the main window's right stage (where this Mac's own left sidebar holds the traffic lights).
  */
 export function useTrafficLights(): boolean {
   const shell = currentShell()
+  const embedded = useEmbeddedStage()
   const mac = shell?.platform === 'darwin'
   const [fullScreen, setFullScreen] = useState(false)
   useEffect(() => {
-    const lights = mac ? shell?.lights : undefined
+    const lights = mac && !embedded ? shell?.lights : undefined
     if (!lights?.onFullScreen) return
     let live = true
     const read = () => {
@@ -726,8 +847,8 @@ export function useTrafficLights(): boolean {
       stop()
       removeEventListener('resize', read)
     }
-  }, [mac, shell])
-  return mac && !fullScreen
+  }, [mac, embedded, shell])
+  return mac && !embedded && !fullScreen
 }
 
 /** The traffic lights' end as a style for the top row, or nothing where the window has none (or an older shell). */

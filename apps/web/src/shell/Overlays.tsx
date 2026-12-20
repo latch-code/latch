@@ -7,8 +7,8 @@ import { readsProjectFiles } from '@latch-code/protocol'
 import { api, errorMessage, MessageError } from '../core/api.ts'
 import { notificationActionLabel, notificationDescription } from '../core/notificationCenter.ts'
 import { ShellPalette } from '../palette/ShellPalette.tsx'
-import { PromptDialog } from '../components/overlays.tsx'
-import { toolRowId } from '../conversation.ts'
+import { ConfirmDialog, PromptDialog } from '../components/overlays.tsx'
+import { RemoteFolderDialog } from '../components/RemoteFolderDialog.tsx'
 import { DeleteSessionDialog } from '../components/DeleteSessionDialog.tsx'
 import { ProjectWork } from '../agents/ProjectWork.tsx'
 import { PROJECT_WORK_COPY } from '../agents/projectWork.ts'
@@ -34,10 +34,30 @@ const TOAST_COPY = defineCopy(
   {
     dismiss: '关闭提醒',
     more: (count: number) => `+${count} 条`,
+    busyRestartTitle: (computer: string) => `${computer} 上还有未结束的工作`,
+    busyRestartConfirm: '强制重启远端 Latch',
+    busyRestartMessage: (running: number, waiting: number, terminals: number) => {
+      const parts = [
+        running > 0 ? `${running} 个运行中的会话` : '',
+        waiting > 0 ? `${waiting} 个等待处理的审批` : '',
+        terminals > 0 ? `${terminals} 个运行中的终端` : '',
+      ].filter(Boolean)
+      return `当前还有 ${parts.join('、')}。强制重启会中断这些任务，确认继续吗？`
+    },
   },
   {
     dismiss: 'Dismiss notification',
     more: (count: number) => `+${count} more`,
+    busyRestartTitle: (computer: string) => `${computer} still has active work`,
+    busyRestartConfirm: 'Force restart remote Latch',
+    busyRestartMessage: (running: number, waiting: number, terminals: number) => {
+      const parts = [
+        running > 0 ? `${running} running sessions` : '',
+        waiting > 0 ? `${waiting} pending approvals` : '',
+        terminals > 0 ? `${terminals} active terminals` : '',
+      ].filter(Boolean)
+      return `There are ${parts.join(', ')} still active. Force restarting will interrupt them. Continue?`
+    },
   },
 )
 
@@ -49,7 +69,7 @@ export function changesClearance(records: Iterable<Pick<MutationRecord, 'target'
   for (const { target } of records) {
     // The document itself has no `closest`.
     const element = target as Partial<Pick<Element, 'closest'>>
-    if (!element.closest?.('.transcript')) return true
+    if (!element.closest?.('.transcript') && !element.closest?.('.agent-room-timeline')) return true
   }
   return false
 }
@@ -78,7 +98,8 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
     })
     let watched: readonly HTMLElement[] = []
     const measure = () => {
-      const composers = [...document.querySelectorAll<HTMLElement>('.composer-stack')]
+      // A decision above the composer must also remain clickable when a different session raises a toast.
+      const composers = [...document.querySelectorAll<HTMLElement>('.handoff-delegated, .composer-stack, .agent-room-composer')]
       if (composers.length !== watched.length || composers.some((element, index) => element !== watched[index])) {
         resized.disconnect()
         for (const element of composers) resized.observe(element)
@@ -132,6 +153,28 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
   return null
 }
 
+// Keep the reminder for work below the fold. Suppress it only while the same request is on screen.
+function useVisibleDecision(id: string | undefined) {
+  const [row, setRow] = useState<Element | null>(null)
+  const [visible, setVisible] = useState<Element | null>(null)
+  useLayoutEffect(() => {
+    const session = id && CSS.escape(id)
+    const next = session
+      ? document.querySelector(
+          `.handoff-delegated [data-delegated-session="${session}"], .handoff-delegated [data-delegated-tasks~="${session}"], .agent-wb-sessions [data-work-session="${session}"]`,
+        )
+      : null
+    if (next !== row) setRow(next)
+  })
+  useLayoutEffect(() => {
+    if (!row) return
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry?.isIntersecting ? row : null))
+    observer.observe(row)
+    return () => observer.disconnect()
+  }, [row])
+  return row !== null && row === visible
+}
+
 /** What opens over the shell: the palette, the shortcuts, dialogs and toasts. */
 /**
  * The window's toast as it is on screen: taken when the controller raises it and kept until its own time has run, so a
@@ -139,12 +182,14 @@ function ToastClearance({ route }: { route: ShellState['route'] }) {
  */
 function useShownToast<T extends object>(toast: T | null): [{ message: T; key: number } | null, () => void] {
   const [seen, setSeen] = useState(toast)
-  const [shown, setShown] = useState<{ message: T; key: number } | null>(toast ? { message: toast, key: 0 } : null)
+  const [state, setState] = useState<{ shown: { message: T; key: number } | null; nextKey: number }>(() =>
+    toast ? { shown: { message: toast, key: 0 }, nextKey: 1 } : { shown: null, nextKey: 0 },
+  )
   if (toast !== seen) {
     setSeen(toast)
-    if (toast) setShown(previous => ({ message: toast, key: (previous?.key ?? 0) + 1 }))
+    if (toast) setState(previous => ({ shown: { message: toast, key: previous.nextKey }, nextKey: previous.nextKey + 1 }))
   }
-  return [shown, () => setShown(null)]
+  return [state.shown, () => setState(previous => (previous.shown === null ? previous : { ...previous, shown: null }))]
 }
 
 /**
@@ -173,7 +218,6 @@ export function Overlays({ shell }: { shell: ShellState }) {
     setToast,
     toast: raisedToast,
     setStopped,
-    reading,
     choose,
     approvalToast,
     attentionQueueCount,
@@ -201,6 +245,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
     && route.myAgent === undefined
     && !route.topics
     && !route.schedules
+    && !route.roomId
     && snapshot.customAgents !== undefined
     && approvalToast !== null
     && (!shell.phone || homeDelegated?.has(approvalToast.sessionId))
@@ -208,11 +253,25 @@ export function Overlays({ shell }: { shell: ShellState }) {
       || agentsOverview(snapshot.tasks, shell.stopping, homeDelegated)
         .attention.slice(0, OVERVIEW_ROWS)
         .some(task => task.id === approvalToast.sessionId))
+  // While watching an Agent chat room, member backing sessions settle right into the live timeline and approvals render inline.
+  const onAgentsRoomReady =
+    route.entry === 'agents'
+    && route.roomId !== undefined
+    && (approvalToast?.category === 'ready' || toastTask?.roomOf?.roomId === route.roomId)
+  const inlineDecision = useVisibleDecision(approvalToast?.category === 'decision' ? approvalToast.sessionId : undefined)
   // Plugin frames turn inert whenever `.ui-toast` shows; only interrupt a plugin frame for a decision waiting on the person.
   const onAppsNonDecision = route.entry === 'apps' && approvalToast?.category !== 'decision'
   const maskedByActionToast = toast !== null && approvalToast?.category !== 'decision'
   const shownApprovalToast =
-    approvalToast && !notificationsOpen && !onAgentsHome && !onAppsNonDecision && !maskedByActionToast ? approvalToast : null
+    approvalToast
+    && !notificationsOpen
+    && !onAgentsHome
+    && !onAgentsRoomReady
+    && !inlineDecision
+    && !onAppsNonDecision
+    && !maskedByActionToast
+      ? approvalToast
+      : null
   // Each keeps its words while it fades out, an ordinary one also while a decision takes its place.
   const approval = useLeavingToast(shownApprovalToast)
   const ordinary = useLeavingToast(!shownApprovalToast && toast ? toast : null)
@@ -295,6 +354,32 @@ export function Overlays({ shell }: { shell: ShellState }) {
             void refresh()
           }}
           onClose={shell.closeProjectEditor}
+        />
+      )}
+      {shell.remoteFolderDialog && shell.remoteControl && (
+        <RemoteFolderDialog
+          remote={shell.remoteControl}
+          computerName={shell.computer}
+          onClose={shell.closeRemoteFolderDialog}
+          onAdded={shell.onRemoteFolderAdded}
+        />
+      )}
+      {shell.remoteRestartBusy && shell.remoteControl && (
+        <ConfirmDialog
+          title={TOAST_COPY.busyRestartTitle(shell.computer)}
+          message={TOAST_COPY.busyRestartMessage(
+            shell.remoteRestartBusy.running,
+            shell.remoteRestartBusy.waiting,
+            shell.remoteRestartBusy.terminals,
+          )}
+          confirmLabel={TOAST_COPY.busyRestartConfirm}
+          danger
+          onClose={() => {
+            shell.setRemoteRestartBusy(null)
+          }}
+          onConfirm={async () => {
+            await shell.restartRemoteHost(true)
+          }}
         />
       )}
       {renaming && (
@@ -390,7 +475,6 @@ export function Overlays({ shell }: { shell: ShellState }) {
           key={ordinary.toast.key}
           className="toast"
           tone={ordinary.toast.message.tone === 'error' ? 'error' : 'neutral'}
-          {...(ordinary.toast.message.tone === 'error' ? {} : { duration: 3500 })}
           leaving={ordinary.leaving}
           onDismiss={dropToast}>
           {ordinary.toast.message.text}
@@ -433,11 +517,11 @@ export function Overlays({ shell }: { shell: ShellState }) {
                 onClick={() => {
                   if (!approval.toast) return
                   markNotificationRead(approval.toast.eventId)
-                  choose(approval.toast.sessionId)
-                  const target = approval.toast.approvalId
-                    ? snapshot.approvals.find(item => item.id === approval.toast?.approvalId)
-                    : undefined
-                  if (target) reading.show(target.sessionId, toolRowId(target))
+                  const { sessionId, approvalId } = approval.toast
+                  const roomId = approvalTask?.roomOf?.roomId
+                  if (roomId && shell.entries.includes('agents')) shell.openAgentRoom(roomId)
+                  else if (approvalId) shell.openApproval(sessionId, approvalId)
+                  else choose(sessionId)
                   dismissApprovalToast(approval.toast.eventId)
                 }}>
                 {notificationActionLabel(approval.toast.category)}

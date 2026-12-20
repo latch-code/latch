@@ -442,6 +442,14 @@ export interface HostInfo {
   modelGatewayPort?: number
   /** The build it started from (ui-build.ts `readCodeBuild`); absent from older Hosts and Hosts not started from a build. */
   build?: string
+  /** Runtime environment metadata; absent from older Hosts. */
+  runtime?: {
+    platform: 'darwin' | 'linux' | 'other'
+    headless: boolean
+    presenceBackend: 'macos-helper' | 'cli' | 'none'
+  }
+  /** Active built-in terminal count; absent from older Hosts. */
+  terminals?: number
 }
 
 const hostInfoSchema = z.object({
@@ -464,6 +472,14 @@ const hostInfoSchema = z.object({
     .string()
     .regex(/^[0-9a-f]{64}$/u)
     .optional(),
+  runtime: z
+    .object({
+      platform: z.enum(['darwin', 'linux', 'other']),
+      headless: z.boolean(),
+      presenceBackend: z.enum(['macos-helper', 'cli', 'none']),
+    })
+    .optional(),
+  terminals: z.number().int().nonnegative().optional(),
 })
 
 const MAX_INFO_BYTES = 64 * 1024

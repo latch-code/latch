@@ -268,6 +268,12 @@ export interface CreateTaskInput {
    */
   beforeSeededStart?: (sessionId: string) => Promise<void>
   /**
+   * Host only, for a first prompt with conversation references. Include the grant hash in request identity. After
+   * validation, await prepare with the new session ID before committing the session or starting its turn. Rejection
+   * prevents creation. Never persist the callback or run it when replaying a receipt.
+   */
+  firstStartGuard?: { hash: string; prepare: (sessionId: string) => Promise<void> }
+  /**
    * Set by the Host only: the session's agent may propose for the board (`HarnessHostOptions.proposeWork`). The driver keeps
    * it for the session's life and offers only those tools for it; it gives no other permission.
    */
@@ -752,4 +758,10 @@ export interface Bridge {
   historyStore?(): string
   /** The harness sessions this driver's own sessions use or used, adopted ones aside: never offered for import. */
   agentSessionIds?(): string[]
+  /**
+   * Optional, with `HarnessDriver.terminalResume`. Stops any warm idle process holding the session and returns the
+   * one-line CLI resume command for the person to run in the session's built-in terminal. The driver starts no process
+   * for the session again, `warm` included, until a turn is sent to it.
+   */
+  prepareTerminalResume?(sessionId: string): Promise<{ command: string }>
 }

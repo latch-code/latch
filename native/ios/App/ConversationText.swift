@@ -57,6 +57,7 @@ extension EnvironmentValues {
     static func clear() {
         cache.removeAllObjects()
         plainCache.removeAllObjects()
+        MarkdownTextViewPool.clear()
     }
 
     private static func key(rich: NSAttributedString, width: CGFloat, wraps: Bool) -> NSString {
@@ -118,6 +119,53 @@ extension EnvironmentValues {
     }
 }
 
+/**
+ * Bounded pool of pre-configured TextKit 2 `MarkdownTextView` instances so `LazyVStack` scroll materialization
+ * reuses existing `UITextView` + `NSTextLayoutManager` + `UITextInteraction` objects instead of allocating 6–10 new
+ * text views per turn on the main thread. Text is wiped immediately on dismantle and purged on window close or memory pressure.
+ */
+@MainActor enum MarkdownTextViewPool {
+    private static let limit = 28
+    private static var views: [MarkdownTextView] = []
+    private static var observerInstalled = false
+
+    private static func installObserverIfNeeded() {
+        guard !observerInstalled else { return }
+        observerInstalled = true
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { views.removeAll() }
+        }
+    }
+
+    static func clear() {
+        views.removeAll()
+    }
+
+    static func acquire() -> MarkdownTextView {
+        installObserverIfNeeded()
+        if let reused = views.popLast() {
+            return reused
+        }
+        let view = MarkdownTextView(usingTextLayoutManager: true)
+        view.isEditable = false; view.isSelectable = true; view.isScrollEnabled = false
+        view.textDragInteraction?.isEnabled = false
+        view.backgroundColor = .clear; view.textColor = .label
+        view.textContainerInset = .zero; view.textContainer.lineFragmentPadding = 0
+        view.dataDetectorTypes = []; view.autocorrectionType = .no; view.spellCheckingType = .no
+        view.smartDashesType = .no; view.smartQuotesType = .no
+        view.adjustsFontForContentSizeCategory = true
+        view.linkTextAttributes = [:]
+        if #available(iOS 18, *) { view.writingToolsBehavior = .none }
+        return view
+    }
+
+    static func recycle(_ view: MarkdownTextView) {
+        view.prepareForPoolReuse()
+        guard views.count < limit else { return }
+        views.append(view)
+    }
+}
+
 struct ConversationText: UIViewRepresentable {
     @Environment(\.replyCitation) private var replyCitation
     @Environment(\.codeSideTextSelection) private var sideSelection
@@ -141,23 +189,31 @@ struct ConversationText: UIViewRepresentable {
     var cachesSize = true
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> MarkdownTextView {
-        let view = MarkdownTextView(usingTextLayoutManager: true)
-        view.isEditable = false; view.isSelectable = true; view.isScrollEnabled = false
-        view.textDragInteraction?.isEnabled = false
-        view.backgroundColor = .clear; view.textColor = .label
-        view.textContainerInset = .zero; view.textContainer.lineFragmentPadding = 0
-        view.dataDetectorTypes = []; view.autocorrectionType = .no; view.spellCheckingType = .no
-        view.smartDashesType = .no; view.smartQuotesType = .no
-        view.adjustsFontForContentSizeCategory = true
-        view.linkTextAttributes = [:]
+        let view = MarkdownTextViewPool.acquire()
         view.delegate = context.coordinator
-        if #available(iOS 18, *) { view.writingToolsBehavior = .none }
         return view
     }
-    func updateUIView(_ view: MarkdownTextView, context: Context) {
-        let coordinator = context.coordinator, trait = context.environment.sizeCategory
-        coordinator.links = links; coordinator.onLink = onLink; coordinator.citation = replyCitation; coordinator.sideSelection = sideSelection
-        if !wraps { view.textContainer.lineBreakMode = .byClipping; view.textContainer.widthTracksTextView = false; view.textContainer.size.width = .greatestFiniteMagnitude }
+    static func dismantleUIView(_ uiView: MarkdownTextView, coordinator: Coordinator) {
+        coordinator.measured = nil
+        coordinator.shown = nil
+        coordinator.shownRich = nil
+        coordinator.links = []
+        coordinator.onLink = nil
+        coordinator.citation = nil
+        coordinator.sideSelection = nil
+        MarkdownTextViewPool.recycle(uiView)
+    }
+    private func applyContent(to view: MarkdownTextView, coordinator: Coordinator, trait: ContentSizeCategory) {
+        if !wraps {
+            if view.textContainer.widthTracksTextView || view.textContainer.lineBreakMode != .byClipping {
+                view.textContainer.lineBreakMode = .byClipping
+                view.textContainer.widthTracksTextView = false
+                view.textContainer.size.width = .greatestFiniteMagnitude
+            }
+        } else if !view.textContainer.widthTracksTextView || view.textContainer.lineBreakMode != .byWordWrapping {
+            view.textContainer.lineBreakMode = .byWordWrapping
+            view.textContainer.widthTracksTextView = true
+        }
         if let rich {
             let sameRich = coordinator.shownRich.map { $0 === rich || $0.isEqual(to: rich) } ?? false
             guard !sameRich || coordinator.category != trait else { return }
@@ -171,12 +227,18 @@ struct ConversationText: UIViewRepresentable {
         let font = monospaced ? UIFont.monospacedSystemFont(ofSize: scaled - 2, weight: .regular) : UIFont.systemFont(ofSize: scaled)
         view.display(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: ink]))
     }
+    func updateUIView(_ view: MarkdownTextView, context: Context) {
+        let coordinator = context.coordinator, trait = context.environment.sizeCategory
+        coordinator.links = links; coordinator.onLink = onLink; coordinator.citation = replyCitation; coordinator.sideSelection = sideSelection
+        applyContent(to: view, coordinator: coordinator, trait: trait)
+    }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: MarkdownTextView, context: Context) -> CGSize? {
         let width: CGFloat
         if wraps {
             guard let proposed = proposal.width, proposed > 0, proposed.isFinite else { return nil }
             width = proposed
         } else { width = 0 }
+        let hasBody = (rich?.length ?? 0) > 0 || !text.isEmpty
         if let rich {
             if cachesSize, let hit = ConversationTextSizeCache.lookup(rich: rich, width: width, wraps: wraps) { return hit }
             // Text still arriving keeps only its own last measure, outside the shared cache.
@@ -184,19 +246,30 @@ struct ConversationText: UIViewRepresentable {
         } else if cachesSize, let hit = ConversationTextSizeCache.lookupPlain(text: text, fontSize: size, monospaced: monospaced, width: width, wraps: wraps) {
             return hit
         }
-        let result: CGSize
+        // SwiftUI can measure a newly dequeued pooled UITextView before updateUIView installs its attributedText.
+        if hasBody && uiView.attributedText.length == 0 {
+            applyContent(to: uiView, coordinator: context.coordinator, trait: context.environment.sizeCategory)
+        }
+        var result: CGSize
         if !wraps {
-            let size = uiView.attributedText.boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+            let measured = uiView.attributedText.boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).size
-            result = CGSize(width: ceil(size.width) + 2, height: ceil(size.height))
+            result = CGSize(width: ceil(measured.width) + 2, height: ceil(measured.height))
         } else {
             result = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+            if hasBody && (!result.height.isFinite || result.height < 4) {
+                let fallback = uiView.attributedText.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).size
+                result = CGSize(width: width, height: max(ceil(fallback.height), 16))
+            }
         }
-        if let rich {
-            if cachesSize { ConversationTextSizeCache.store(result, rich: rich, width: width, wraps: wraps) }
-            else { context.coordinator.measured = (rich, width, result) }
-        } else if cachesSize {
-            ConversationTextSizeCache.storePlain(result, text: text, fontSize: size, monospaced: monospaced, width: width, wraps: wraps)
+        if result.height.isFinite && result.height > 0 {
+            if let rich {
+                if cachesSize { ConversationTextSizeCache.store(result, rich: rich, width: width, wraps: wraps) }
+                else { context.coordinator.measured = (rich, width, result) }
+            } else if cachesSize {
+                ConversationTextSizeCache.storePlain(result, text: text, fontSize: size, monospaced: monospaced, width: width, wraps: wraps)
+            }
         }
         return result
     }
@@ -330,14 +403,7 @@ struct LocalTextEditor: UIViewRepresentable {
         if view.font != font { view.font = font }
         // A capped draft keeps its caret's scroll position across unrelated session updates.
         if maximumLines == nil { view.isScrollEnabled = true }
-        if let focused, focused.wrappedValue != view.isFirstResponder, view.window != nil {
-            // Changing the responder during a layout pass is refused, so it waits for the next turn.
-            let wanted = focused.wrappedValue
-            DispatchQueue.main.async { [weak view, weak coordinator = context.coordinator] in
-                guard let view, view.window != nil, coordinator?.parent.focused?.wrappedValue == wanted else { return }
-                if wanted { view.becomeFirstResponder() } else { view.resignFirstResponder() }
-            }
-        }
+        coordinator.syncFocus(view)
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: LocalPromptView, context: Context) -> CGSize? {
         guard let maximumLines, let width = proposal.width, width > 0, width.isFinite else { return nil }
@@ -527,8 +593,29 @@ struct LocalTextEditor: UIViewRepresentable {
             let marked = textView.markedTextRange != nil
             if let composing = parent.composing, composing.wrappedValue != marked { composing.wrappedValue = marked }
         }
-        func textViewDidBeginEditing(_ textView: UITextView) { readSelection(textView); if parent.focused?.wrappedValue == false { parent.focused?.wrappedValue = true } }
-        func textViewDidEndEditing(_ textView: UITextView) { readSelection(textView); if parent.focused?.wrappedValue == true { parent.focused?.wrappedValue = false } }
+        private var focusRevision = 0
+        func syncFocus(_ view: LocalPromptView) {
+            guard let wanted = parent.focused?.wrappedValue, wanted != view.isFirstResponder, view.window != nil else { return }
+            // UIKit defers focus changes during layout. A later tap or dismissal always wins.
+            let revision = focusRevision
+            DispatchQueue.main.async { [weak view, weak self] in
+                guard let self, revision == focusRevision, let view, view.window != nil, view.delegate === self,
+                      parent.focused?.wrappedValue == wanted, view.isFirstResponder != wanted else { return }
+                if wanted { view.becomeFirstResponder() } else { view.resignFirstResponder() }
+            }
+        }
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            PhoneKeyboard.editing(textView, active: true)
+            focusRevision &+= 1
+            readSelection(textView)
+            if parent.focused?.wrappedValue == false { parent.focused?.wrappedValue = true }
+        }
+        func textViewDidEndEditing(_ textView: UITextView) {
+            PhoneKeyboard.editing(textView, active: false)
+            focusRevision &+= 1
+            readSelection(textView)
+            if parent.focused?.wrappedValue == true { parent.focused?.wrappedValue = false }
+        }
     }
 }
 
@@ -965,7 +1052,8 @@ struct LocalSearchInput: UIViewRepresentable {
             guard !value.utf8.elementsEqual(committed.utf8) else { return }
             committed = value; query.wrappedValue = value
         }
-        func textFieldDidEndEditing(_ field: UITextField) { changed(field) }
+        func textFieldDidBeginEditing(_ field: UITextField) { PhoneKeyboard.editing(field, active: true) }
+        func textFieldDidEndEditing(_ field: UITextField) { PhoneKeyboard.editing(field, active: false); changed(field) }
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
             guard field.markedTextRange == nil else { return true }
             changed(field); field.resignFirstResponder(); return false

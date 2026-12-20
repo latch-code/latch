@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
-import { ArrowUp, Circle, CircleDot, Fingerprint, Flag, Plug, RotateCcw } from 'lucide-react'
+import { ArrowUp, Circle, CircleDot, Fingerprint, Flag, GitFork, Plug, RotateCcw } from 'lucide-react'
 import {
   Badge,
   Button,
@@ -1708,6 +1708,15 @@ function Notices() {
       </InlineNotice>
       <InlineNotice title="此 Host 仍是旧版本">重启 Host 后启用设备确认。</InlineNotice>
       <InlineNotice
+        icon={GitFork}
+        action={
+          <Button size="xs" variant="ghost">
+            取消分叉
+          </Button>
+        }>
+        <Hint label="从「讨论另一个方案」分叉">文件不会复制或回滚；同一项目中的会话共用项目文件夹。</Hint>
+      </InlineNotice>
+      <InlineNotice
         tone="error"
         title="模型服务出错"
         action={
@@ -2294,6 +2303,18 @@ export function Gallery() {
           <TopSuggestions />
           <SuggestPanel
             id="gallery-suggest"
+            header={
+              <FilterPills
+                label="建议分类"
+                value="all"
+                options={[
+                  { value: 'all', label: '全部' },
+                  { value: 'commands', label: '命令' },
+                  { value: 'actions', label: '操作' },
+                ]}
+                onValueChange={() => {}}
+              />
+            }
             label="命令建议"
             activeId="gallery-compact"
             onActiveChange={() => {}}

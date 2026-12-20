@@ -27,31 +27,71 @@ it('absorbs upstream ACKs in a 250ms grid and downstream active bytes in a 40ms 
   expect(down.next(1000, 400).size).toBe(1024)
   expect(down.next(1000, 400).size).toBe(0)
 })
-it('keeps both approval outcomes on small cells for 15 seconds and switches large sizes only on five-second boundaries', () => {
+it('keeps both approval outcomes on small cells for 15 seconds and switches large sizes only on one-second boundaries', () => {
   for (const bytes of [0, 60000]) {
     const clock = new PaddingClock('host', 0)
     clock.protect(0)
     for (let time = 40; time < 15000; time += 40) expect(clock.next(time, bytes, true).size).toBe(1024)
   }
   const clock = new PaddingClock('host', 0)
-  expect(clock.next(4960, 50000).size).toBe(1024)
-  expect(clock.next(5000, 50000).size).toBe(16384)
-  expect(clock.next(5040, 0).size).toBe(16384)
-  expect(clock.next(9960, 0, true).size).toBe(16384)
-  expect(clock.next(10000, 0, true).size).toBe(1024)
+  expect(clock.next(960, 50000).size).toBe(1024)
+  expect(clock.next(1000, 50000).size).toBe(16384)
+  expect(clock.next(1040, 0).size).toBe(16384)
+  expect(clock.next(1960, 0, true).size).toBe(16384)
+  expect(clock.next(2000, 0, true).size).toBe(1024)
+  // A backlog that appears between boundaries waits for the next one, whenever in the period it arrived.
+  for (let time = 2040; time < 3000; time += 40) expect(clock.next(time, 50000).size).toBe(1024)
+  expect(clock.next(3000, 50000).size).toBe(16384)
+  // 4 KiB or less at the boundary stays small.
+  expect(clock.next(4000, 4096).size).toBe(1024)
 })
-it.each([9999, 10001])('keeps an existing large shape through its boundary after control at %i and merges cooldowns', controlAt => {
+it.each([1999, 2001])('keeps an existing large shape through its boundary after control at %i and merges cooldowns', controlAt => {
   const clock = new PaddingClock('host', 0)
-  expect(clock.next(5000, 50000).size).toBe(16384)
-  if (controlAt > 10000) expect(clock.next(10000, 50000).size).toBe(16384)
-  else expect(clock.next(9960, 0).size).toBe(16384)
+  expect(clock.next(1000, 50000).size).toBe(16384)
+  if (controlAt > 2000) expect(clock.next(2000, 50000).size).toBe(16384)
+  else expect(clock.next(1960, 0).size).toBe(16384)
   clock.protect(controlAt)
-  const end = controlAt < 10000 ? 10000 : 15000
-  if (controlAt > 10000) expect(clock.next(10040, 0).size).toBe(16384)
+  const end = controlAt < 2000 ? 2000 : 3000
+  if (controlAt > 2000) expect(clock.next(2040, 0).size).toBe(16384)
   expect(clock.next(end, 50000).size).toBe(1024)
-  clock.protect(20000)
-  expect(clock.next(30000, 50000).size).toBe(1024)
-  expect(clock.next(35000, 50000).size).toBe(16384)
+  // A second control extends the hold past the first one's end.
+  clock.protect(4000)
+  expect(clock.next(18000, 50000).size).toBe(1024)
+  expect(clock.next(19000, 50000).size).toBe(16384)
+})
+it('ends the active beat 2 seconds after large mode, whatever a large period carried', () => {
+  // What an observer sees: when each cell goes and its size. One write, just before the boundary at 5 s.
+  const beat = (bytes: number) => {
+    const clock = new PaddingClock('host', 0),
+      cells: Array<[number, number]> = []
+    let queued = 0,
+      wake: number = PADDING.idleMs
+    for (let now = 0; now < 12000; now++) {
+      if (now === 4990) {
+        queued = bytes
+        wake = Math.min(wake, (Math.floor(now / PADDING.activeMs) + 1) * PADDING.activeMs)
+      }
+      if (now < wake) continue
+      const next = clock.next(now, queued)
+      if (next.size) {
+        queued -= Math.min(queued, next.size - 3)
+        cells.push([now, next.size])
+      }
+      wake = now + next.wait
+    }
+    return cells
+  }
+  const short = beat(20 * 1024)
+  // 20 KiB leaves in two large cells and 60 KiB in four: the cells after them must not differ.
+  expect(beat(60 * 1024)).toEqual(short)
+  const largeAt = short.filter(([, size]) => size === 16384).map(([at]) => at)
+  expect(largeAt).toEqual(Array.from({ length: 25 }, (_, index) => 5000 + index * 40))
+  const tail = short.filter(([at]) => at >= 6000 && at < 8000)
+  expect(tail).toHaveLength(50)
+  expect(tail.every(([at, size]) => at % 40 === 0 && size === 1024)).toBe(true)
+  expect(short.filter(([at]) => at >= 8000).every(([at, size]) => at % 250 === 0 && size === 1024)).toBe(true)
+  // The same holds across two large periods: both loads end inside the second one.
+  expect(beat(700 * 1024)).toEqual(beat(600 * 1024))
 })
 it('uses a fixed explicit bulk downlink independent of control cooldown, with no client-side bulk mode', () => {
   const clock = new PaddingClock('host', 0)
@@ -127,4 +167,58 @@ it('pads the bulk total to its size bucket once quiet, and never pads a control 
   control.record(16384, 100)
   expect(control.bulkTotal()).toBe(0)
   expect(control.unclocked(10_000)).toBe(false)
+})
+
+it('steps idle pacing down exponentially in adaptive mode, wakes instantly on traffic/protect, and emits zero idle dummies in standby', () => {
+  const simulate = (options: {
+    mode: 'adaptive' | 'strict'
+    durationMs: number
+    writes?: Array<[number, number]>
+    protects?: number[]
+    standbyAt?: number
+  }) => {
+    const clock = new PaddingClock('host', 0, options.mode),
+      cells: Array<[number, number]> = []
+    let queued = 0,
+      wake: number = PADDING.idleMs
+    const rearm = (now: number) => {
+      wake = Math.min(wake, (Math.floor(now / PADDING.activeMs) + 1) * PADDING.activeMs)
+    }
+    for (let now = 0; now < options.durationMs; now++) {
+      if (options.standbyAt === now) clock.setStandby(true)
+      for (const [at, bytes] of options.writes ?? []) if (at === now) ((queued += bytes), rearm(now))
+      for (const at of options.protects ?? []) if (at === now) (clock.protect(now), rearm(now))
+      if (now < wake) continue
+      const next = clock.next(now, queued)
+      if (next.size) {
+        queued -= Math.min(queued, next.size - 3)
+        cells.push([now, next.size])
+      }
+      wake = now + next.wait
+    }
+    return cells
+  }
+
+  // Adaptive step-down: 250ms warm idle -> 2s after 10s -> 10s after 30s.
+  const adaptive = simulate({ mode: 'adaptive', durationMs: 45_000, writes: [[500, 200]] })
+  const tier2 = adaptive.filter(([at]) => at >= 14_000 && at <= 32_000)
+  expect(tier2.map(([at]) => at)).toEqual([14000, 16000, 18000, 20000, 22000, 24000, 26000, 28000, 30000, 32000])
+  expect(adaptive.filter(([at]) => at > 32_000).map(([at]) => at)).toEqual([40000])
+
+  // Instant wake from deep 10s idle on protect(): full 15s 40ms small-cell hold preserved.
+  const woken = simulate({ mode: 'adaptive', durationMs: 55_000, protects: [35_100] })
+  expect(woken.find(([at]) => at >= 35_100)).toEqual([35_120, PADDING.small])
+  const holdCells = woken.filter(([at]) => at >= 35_120 && at < 50_100)
+  expect(holdCells.every(([at, size]) => at % 40 === 0 && size === PADDING.small)).toBe(true)
+  expect(holdCells.length).toBeGreaterThanOrEqual(370)
+
+  // Standby emits zero dummy cells while quiet, yet transmits immediately when real traffic arrives.
+  const standby = simulate({ mode: 'adaptive', durationMs: 35_000, standbyAt: 2_000, writes: [[20_100, 100]] })
+  expect(standby.filter(([at]) => at >= 2_000 && at < 20_100)).toEqual([])
+  expect(standby.find(([at]) => at >= 20_100)).toEqual([20_120, PADDING.small])
+  expect(standby.filter(([at]) => at >= 22_200)).toEqual([])
+
+  // Strict mode ignores standby and step-down, preserving constant 250ms cover.
+  const strict = simulate({ mode: 'strict', durationMs: 45_000, standbyAt: 2_000 })
+  expect(strict.filter(([at]) => at >= 10_000).length).toBe(140)
 })

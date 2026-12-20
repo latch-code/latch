@@ -23,6 +23,7 @@ import { nodeCrypto } from '@latch-code/link-client/crypto'
 import { RelayCore, type RelayCoreOptions } from './core.ts'
 import { isAcmeBootstrapCertificate, startAcmeLoop, type AcmeConfig, type AcmeDeps } from './acme.ts'
 import { startSelfSignedRenewalLoop } from './self-tls.ts'
+import { RelayPushBridge, type RelayPushBridgeConfig } from './push-bridge.ts'
 
 const PING_MIN_MS = 15_000
 const PROXY_HEADERS = new Set(['x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'x-real-ip', 'forwarded'])
@@ -85,11 +86,13 @@ export interface StartRelayOptions extends Omit<RelayCoreOptions, 'crypto' | 'no
   port: number
   adminSocket?: string
   adminPort?: number
+  pushBridge?: RelayPushBridgeConfig
 }
 
 type RelayStatus = ReturnType<RelayCore['status']> & {
   ready: boolean
   runtime: { node: string; protocol: 2 }
+  pushBridge?: boolean
   certificate?: { daysRemaining: number; renewalWarning: boolean }
   denials: ReturnType<DenialStore['status']>
   memory: ReturnType<MemoryGuard['status']>
@@ -236,6 +239,7 @@ export async function startRelay(
     now: Date.now,
   })
   const raw = new Set<import('node:stream').Duplex>()
+  const pushBridge = options.pushBridge ? new RelayPushBridge(options.pushBridge) : undefined
   let gateway: Awaited<ReturnType<typeof startGateway>> | undefined
   let backend: Awaited<ReturnType<typeof listenPrivateBackend>> | undefined
   let backendDirectory: string | undefined
@@ -249,6 +253,8 @@ export async function startRelay(
         core.status().draining || !ready() || (quota && !quota.snapshot().admission) || (gateway && !gateway.healthy()) ? 503 : 200,
       )
       res.end('ok\n')
+    } else if (pushBridge && req.url === '/v1/push') {
+      void pushBridge.handle(req, res)
     } else {
       res.writeHead(404)
       res.end()
@@ -326,6 +332,7 @@ export async function startRelay(
       socket.destroy()
       return
     }
+    socket.setNoDelay(true)
     const roleChar = urlPath.slice(4, 5)
     const id = ++sequence,
       role = roleChar === 'h' ? 'host' : roleChar === 'd' ? 'data' : 'client',
@@ -368,8 +375,8 @@ export async function startRelay(
       sendHighWaterMark: () => memory.highWaterMark(),
       receiveHighWaterMark: () => memory.highWaterMark(),
       sendTimeoutMs: 60_000,
-      pingIntervalMs: isEdgePath ? EDGE_RELAY.pingIntervalMs : 25_000,
-      deadAfterMs: isEdgePath ? EDGE_RELAY.nodeDeadAfterMs : 75_000,
+      pingIntervalMs: isEdgePath ? EDGE_RELAY.pingIntervalMs : 30_000,
+      deadAfterMs: isEdgePath ? EDGE_RELAY.nodeDeadAfterMs : 90_000,
       applicationPing: isEdgePath,
       version,
       outerPadding: version === 2 && role !== 'host',
@@ -431,6 +438,7 @@ export async function startRelay(
   const status = (): RelayStatus => ({
     ...core.status(),
     runtime: { node: process.versions.node, protocol: 2 as const },
+    ...(pushBridge ? { pushBridge: true } : {}),
     ...(activeLeaf
       ? {
           certificate: {
@@ -619,6 +627,7 @@ export async function startRelay(
     clearInterval(timer)
     await acmeLoop?.stop()
     await selfSignedLoop?.stop()
+    pushBridge?.close()
     admin.close()
     server.close()
     await gateway?.close()
@@ -643,6 +652,7 @@ export async function startRelay(
       clearInterval(timer)
       await acmeLoop?.stop()
       await selfSignedLoop?.stop()
+      pushBridge?.close()
       core.drain()
       for (const peer of peers) peer.close(4300)
       for (const socket of raw) socket.destroy()

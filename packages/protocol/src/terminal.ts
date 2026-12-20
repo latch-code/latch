@@ -1,3 +1,5 @@
+import type { RelayLocation } from './relay-endpoint.ts'
+
 /** The most terminals one session or workspace keeps open. */
 export const TERMINALS_PER_SESSION = 8
 
@@ -6,6 +8,12 @@ export const TERMINALS_PER_SESSION = 8
  * terminals, but no session has this ID and nothing opens under it except a login command.
  */
 export const HARNESS_LOGIN_SESSION = 'harness-login'
+
+/**
+ * Where Host-managed relay setup runs (Cloudflare Workers login and deployment): addressed like a session's terminals,
+ * but no session has this ID and nothing opens under it except `POST /link/api/native/relay-setup-terminal`.
+ */
+export const RELAY_SETUP_SESSION = 'relay-setup'
 
 export interface LocalService {
   /** `http://localhost:5173`: scheme, host and port only, so a token in the path or query never travels with it. */
@@ -82,6 +90,25 @@ export interface HarnessUpdateTerminalResponse {
   terminal: TerminalSummary & { workspaceId: string }
   /** Requested Harness IDs whose update command is running in `terminal`. */
   keys: string[]
+}
+
+/**
+ * `POST /link/api/native/relay-setup-terminal`: runs Cloudflare Workers login (`wrangler login`) or deployment and
+ * acceptance (`apps/relay-edge/scripts/setup.ts --check`) in a Host-managed Latch terminal under `RELAY_SETUP_SESSION`,
+ * in the right directory (`$HOME` for login, the Latch source root for deployment). The client never passes a command
+ * or path.
+ */
+export interface RelaySetupTerminalRequest {
+  provider: 'cloudflare'
+  action: 'login' | 'deploy'
+  name?: string
+  location?: RelayLocation
+  cols: number
+  rows: number
+}
+
+export interface RelaySetupTerminalResponse {
+  terminal: TerminalSummary & { sessionId: string }
 }
 
 /** `GET /link/api/tasks/:id/terminals` */

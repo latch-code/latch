@@ -4,9 +4,11 @@ import Foundation
 public struct NativeWatchTarget: Sendable {
     public let id: String
     public let device: PreparedNativeDevice
+    public let mode: NativeConnectionMode
     public let candidates: @Sendable () async throws -> [NativePathCandidate]
-    public init(id: String, device: PreparedNativeDevice, candidates: @escaping @Sendable () async throws -> [NativePathCandidate]) {
-        self.id = id; self.device = device; self.candidates = candidates
+    public init(id: String, device: PreparedNativeDevice, mode: NativeConnectionMode = .auto,
+                candidates: @escaping @Sendable () async throws -> [NativePathCandidate]) {
+        self.id = id; self.device = device; self.mode = mode; self.candidates = candidates
     }
 }
 
@@ -81,6 +83,11 @@ public actor NativeListWatcher {
     public func watch(_ next: [NativeWatchTarget], token value: UUID) {
         token = value
         let keep = Set(next.map(\.id))
+        for target in next where targets.contains(where: { $0.id == target.id && $0.mode != target.mode }) {
+            if let connection = connections.removeValue(forKey: target.id) { Task { await connection.close() } }
+            known[target.id]?.failures = 0
+            known[target.id]?.due = .now
+        }
         for (id, connection) in connections where !keep.contains(id) { connections[id] = nil; Task { await connection.close() } }
         known = known.filter { keep.contains($0.key) }
         targets = Array(next.prefix(16)); start = 0
@@ -108,8 +115,10 @@ public actor NativeListWatcher {
         func select(_ value: NativeJSON, _ keys: [String]) -> NativeJSON {
             .object(Dictionary(uniqueKeysWithValues: keys.compactMap { value[$0] == .null ? nil : ($0, value[$0]) }))
         }
-        let tasks = value["tasks"].array.prefix(2_000).map { task -> NativeJSON in
+        let tasks = value["tasks"].array.prefix(2_000).compactMap { task -> NativeJSON? in
+            if task["reviewOf"] != .null { return nil }
             var row = select(task, ["id", "title", "status", "updatedAt", "archived", "pendingQuestions"]).object
+            if task["roomOf"] != .null { row["roomOf"] = .bool(true) }
             let live = task["live"]
             if live != .null {
                 var kept = select(live, ["activity", "silent", "lastEventAt"]).object
@@ -121,16 +130,32 @@ public actor NativeListWatcher {
         return .object(["instanceId": value["instanceId"], "revision": value["revision"], "hostTime": value["hostTime"],
             "device": select(value["device"], ["id", "status"]), "tasks": .array(Array(tasks))])
     }
-    /** One relay way in from this computer's own signed address book and admission pass, for a list read; no directory lookup. */
+    /** Primary and backup from this computer's own signed book. No directory lookup or parallel dialing. */
     public static func relayCandidates(device: PreparedNativeDevice, keys: any NativeIdentityProvider) -> [NativePathCandidate] {
         let now = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
         guard let book = try? AddressBookCodec.verify(device.signedAddressBook, rootSpki: device.rootSpki, deviceId: device.deviceId,
             nowMs: now, priorGeneration: device.bookGeneration, priorHash: device.bookHash) else { return [] }
-        return NativeRelayOrder.available(book).prefix(1).compactMap { endpoint in
-            guard let pass = try? NativeRelayAdmission.current(endpoint: endpoint, bookExpiresAt: book.expiresAt, nowMs: now) else { return nil }
-            return try? NativePathCandidate(id: "relay-" + LinkBytes.hex(endpoint.relayId), kind: .relay) {
-                try await NativeHTTPConnection.relay(endpoint: endpoint, admission: pass, rootSpki: device.rootSpki, knockKey: device.knockKey, identity: keys.identity())
+        var relays: [NativePathCandidate] = []
+        for endpoint in NativeRelayOrder.available(book) {
+            guard (try? NativeRelayAdmission.current(endpoint: endpoint, bookExpiresAt: book.expiresAt, nowMs: now)) != nil else { continue }
+            let candidate = try? NativePathCandidate(id: "relay-" + LinkBytes.hex(endpoint.relayId), kind: .relay) {
+                let pass = try NativeRelayAdmission.current(endpoint: endpoint, bookExpiresAt: book.expiresAt,
+                    nowMs: UInt64(max(0, Date().timeIntervalSince1970 * 1000)))
+                return try await NativeHTTPConnection.relay(endpoint: endpoint, admission: pass, rootSpki: device.rootSpki, knockKey: device.knockKey, identity: keys.identity())
             }
+            if let candidate { relays.append(candidate) }
+            if relays.count == 2 { break }
+        }
+        return relays
+    }
+    /** Watchers try one route at a time, with the same preference as the selected computer. */
+    public static func orderedCandidates(_ candidates: [NativePathCandidate], mode: NativeConnectionMode) -> [NativePathCandidate] {
+        let relays = candidates.filter { $0.kind == .relay }.prefix(2)
+        let directs = candidates.filter { $0.kind == .direct }.prefix(2)
+        switch mode {
+        case .auto: return Array(directs + relays)
+        case .relayPreferred: return Array(relays + directs)
+        case .relayOnly: return Array(relays)
         }
     }
     private func restart() {
@@ -229,11 +254,10 @@ public actor NativeListWatcher {
             }
         } else if ![401, 403, 404].contains(notice.status) { throw NativeFailure.unavailable }
     }
-    private func dial(_ candidate: NativePathCandidate) async throws -> NativeHTTPConnection {
-        let limit = dialTimeout
+    private func dial(_ candidate: NativePathCandidate, until deadline: ContinuousClock.Instant) async throws -> NativeHTTPConnection {
         let opened = await withTaskGroup(of: NativeHTTPConnection?.self) { group -> NativeHTTPConnection? in
             group.addTask { try? await candidate.connect() }
-            group.addTask { try? await Task.sleep(for: limit); return nil }
+            group.addTask { try? await Task.sleep(until: deadline, clock: .continuous); return nil }
             let first = await group.next() ?? nil
             group.cancelAll()
             // A connection that finished after the time ran out is closed, never kept.
@@ -252,12 +276,17 @@ public actor NativeListWatcher {
             guard current(target.id, value) else { throw CancellationError() }
             candidates = try await target.candidates()
         }
-        let ordered = Array((candidates.filter { $0.kind == .direct }.prefix(2) + candidates.filter { $0.kind == .relay }.prefix(1)))
-        for candidate in ordered {
+        let ordered = Self.orderedCandidates(candidates, mode: target.mode)
+        // Preserve the old three-attempt budget (18 s by default). Reserve time for the last route, even after stalls.
+        let deadline = ContinuousClock.now.advanced(by: dialTimeout * 3)
+        for (index, candidate) in ordered.enumerated() {
             guard current(target.id, value) else { throw CancellationError() }
+            let now = ContinuousClock.now
+            guard now < deadline else { break }
+            let limit = min(dialTimeout, now.duration(to: deadline) / (ordered.count - index))
             dials[target.id, default: 0] += 1
             // Like the workspace's own dial: a way in that fails (the transport reports every failure alike) is only unavailable.
-            guard let opened = try? await dial(candidate) else { continue }
+            guard let opened = try? await dial(candidate, until: now.advanced(by: limit)) else { continue }
             guard current(target.id, value), connections[target.id] == nil else { await opened.close(); throw CancellationError() }
             do { try await readRevocation(opened, target, value) } catch { await opened.close(); throw error }
             connections[target.id] = opened

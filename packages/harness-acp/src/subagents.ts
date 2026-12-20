@@ -2,19 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { sha256Hex } from '@latch-code/core/node-kit'
 import { z } from 'zod'
 import type { Message, Subagent } from '@latch-code/protocol'
-import { append, clip, mergeTool, settleToolMessage, TOOL_TEXT_LIMIT, toolMessage, type ToolState } from './mapping.ts'
+import { append, clip, mergeTool, settleToolMessage, TOOL_TEXT_LIMIT, type ToolState } from './mapping.ts'
 import type { ToolFields } from './protocol.ts'
 
-/** Steps a subagent row keeps; what comes after is counted as `truncated`. */
-export const MAX_STEPS = 200
-/** Subagent rows one agent process shows at a time; ones that said they stopped in an earlier turn no longer count. */
-export const MAX_CHILDREN = 64
-/** How deep a subagent's own subagents are shown. */
+/** How deeply to nest rows in the transcript. */
 export const MAX_DEPTH = 4
-/** Subagents one process follows, shown or not; past this the oldest that stopped is forgotten, else a new one is ignored. */
-export const MAX_TRACKED = 1024
 /** Calls with no step one subagent keeps; past this the oldest that settled is forgotten, else the oldest not asked about. */
-const MAX_LOOSE = MAX_STEPS
+const MAX_LOOSE = 200
 
 /**
  * `subagent_update` on the session that owns the child (ACP subagents RFD). Each field is a patch: absent leaves it,
@@ -80,8 +74,10 @@ export interface Child {
   taskId: string
   /** The child that started this one; absent when the session's own agent did. */
   parent?: Child
-  /** Its row; absent past the limits on rows and depth, where only its requests reach the person. */
+  /** Its row in the transcript, once placed. */
   messageId?: string
+  /** Cached position among siblings, checked against messageId before use. */
+  rowIndex?: number
   /** Parent `toolCallId` when a delegation tool on the parent session created or matched this child. */
   parentCallId?: string
   /** Suffix expected on the child's session ID (`${acpSessionId}${expectedChildSuffix}`), e.g. `/subagent/${toolCallId}`. */
@@ -96,11 +92,11 @@ export interface Child {
   title: string
   /** What it last reported when it has no row; a row keeps its own. */
   status?: Subagent['status']
-  /** It said it stopped by the end of a turn, and has reported nothing since: it no longer counts toward the rows. */
+  /** It said it stopped by the end of a turn, and has reported nothing since. */
   ended?: boolean
   depth: number
   tools: Map<string, ToolState>
-  /** Its calls with no step, past its step limit or when it has no row: kept for their requests and what was decided. */
+  /** Its calls with no row, kept for their requests and what was decided. */
   loose: Map<string, ToolState>
   /** The step its text is being appended to, until a tool call comes between. */
   textStep?: string
@@ -300,21 +296,16 @@ export function childText(child: Child, row: Message, piece: string, at: string)
     last.text = append(last.text, piece, TOOL_TEXT_LIMIT)
     return
   }
-  if (!room(row)) return
   const id = randomUUID()
-  steps.push({ id, role: 'assistant', text: append('', piece, TOOL_TEXT_LIMIT), state: 'completed', createdAt: at })
+  upsertStep(row, { id, role: 'assistant', text: append('', piece, TOOL_TEXT_LIMIT), state: 'completed', createdAt: at })
   child.textStep = id
 }
 
-/** A call of the subagent: merged into its step, or past the limits kept with none. */
+/** The caller writes the step once, after applying the verdict or approval. */
 export function childCall(child: Child, row: Message | undefined, fields: ToolFields, at: string): ToolState {
   child.textStep = undefined
-  return (!child.loose.has(fields.toolCallId) && row && childTool(child, row, fields, at)) || looseTool(child, fields, at)
-}
-
-/** A call with no step: past the subagent's step limit, or of a subagent with no row. */
-function looseTool(child: Child, fields: ToolFields, at: string): ToolState {
-  let state = child.loose.get(fields.toolCallId)
+  const calls = row && !child.loose.has(fields.toolCallId) ? child.tools : child.loose
+  let state = calls.get(fields.toolCallId)
   if (!state) {
     state = {
       id: `tool:${sha256Hex(JSON.stringify([child.taskId, child.acpSessionId, fields.toolCallId]))}`,
@@ -322,53 +313,51 @@ function looseTool(child: Child, fields: ToolFields, at: string): ToolState {
       locations: [],
       awaiting: 0,
     }
-    if (child.loose.size >= MAX_LOOSE) {
+    if (calls === child.loose && child.loose.size >= MAX_LOOSE) {
       const kept = [...child.loose]
       const settled = kept.find(([, item]) => !item.awaiting && (item.status === 'completed' || item.status === 'failed'))
       child.loose.delete((settled ?? kept.find(([, item]) => !item.awaiting) ?? kept[0]!)[0])
     }
-    child.loose.set(fields.toolCallId, state)
+    calls.set(fields.toolCallId, state)
   }
   mergeTool(state, fields, at)
-  return state
-}
-
-/** A tool call of the subagent, merged into its step. */
-function childTool(child: Child, row: Message, fields: ToolFields, at: string): ToolState | undefined {
-  let state = child.tools.get(fields.toolCallId)
-  if (!state) {
-    if (!room(row)) return undefined
-    state = {
-      id: `tool:${sha256Hex(JSON.stringify([child.taskId, child.acpSessionId, fields.toolCallId]))}`,
-      content: [],
-      locations: [],
-      awaiting: 0,
-    }
-    child.tools.set(fields.toolCallId, state)
-  }
-  mergeTool(state, fields, at)
-  if (row.subagent) {
+  if (row?.subagent && calls === child.tools) {
     row.subagent.observability = 'streamed'
     syncSubagentStats(row.subagent, at, child.tools.size)
   }
-  upsertStep(row, toolMessage(state))
   return state
 }
 
-/** False when the step is not kept: there was none and there is no room for it. Steps are appended: found from the end. */
-export function upsertStep(row: Message, step: Message): boolean {
-  const steps = row.subagent!.steps
-  const index = steps.findLastIndex(item => item.id === step.id)
-  if (index >= 0) steps[index] = step
-  else if (room(row)) steps.push(step)
-  else return false
-  return true
+// Steps are appended or replaced in place by ID. Replaying a transcript replaces the array, and with it the index.
+const stepIndexes = new WeakMap<Message[], Map<string, number>>()
+
+function stepIndex(steps: Message[]): Map<string, number> {
+  let index = stepIndexes.get(steps)
+  if (!index) {
+    index = new Map()
+    for (const [position, step] of steps.entries()) index.set(step.id, position)
+    stepIndexes.set(steps, index)
+  }
+  return index
 }
 
-function room(row: Message): boolean {
-  if (row.subagent!.steps.length < MAX_STEPS) return true
-  row.subagent!.truncated = true
-  return false
+export function findStep(row: Message, id: string): Message | undefined {
+  const steps = row.subagent!.steps
+  const position = stepIndex(steps).get(id)
+  return position === undefined ? undefined : steps[position]
+}
+
+export function upsertSubagentStep(steps: Message[], step: Message): void {
+  const index = stepIndex(steps)
+  const position = index.get(step.id)
+  if (position === undefined) {
+    index.set(step.id, steps.length)
+    steps.push(step)
+  } else steps[position] = step
+}
+
+export function upsertStep(row: Message, step: Message): void {
+  upsertSubagentStep(row.subagent!.steps, step)
 }
 
 function label(value: string | null | undefined, redact: (text: string) => string, limit = 120): string | undefined {

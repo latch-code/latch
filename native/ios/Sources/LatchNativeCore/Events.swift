@@ -40,6 +40,8 @@ public struct NativeEventStream: Sendable {
 public struct NativeEventParser: Sendable {
     private var pending = Data()
     private var offset = 0
+    /** Bytes already checked for LF in the unfinished line, relative to its start even after compaction. */
+    private var scanned = 0
     private var data = Data()
     private var type = "message"
     private var bytes = 0
@@ -89,7 +91,11 @@ public struct NativeEventParser: Sendable {
         pending.append(chunk)
         var events: [NativeEvent] = []
         while offset < pending.count {
-            guard let end = pending[offset...].firstIndex(of: 10) else { break }
+            guard let end = pending[(offset + scanned)...].firstIndex(of: 10) else {
+                scanned = pending.count - offset
+                break
+            }
+            scanned = 0
             let lineStart = offset
             let lineEnd = end > lineStart && pending[end - 1] == 13 ? end - 1 : end
             let lineCount = lineEnd - lineStart
@@ -104,9 +110,8 @@ public struct NativeEventParser: Sendable {
                 if !data.isEmpty {
                     data.removeLast()
                     events.append(NativeEvent(type: type, data: data, cursor: cursor))
-                    guard events.count <= 1024 else { throw NativeFailure.invalidRecord }
-                }
-                else if let control, cursor != nil { events.append(NativeEvent(type: control, data: Data(), cursor: cursor)) }
+                } else if let control, cursor != nil { events.append(NativeEvent(type: control, data: Data(), cursor: cursor)) }
+                guard events.count <= 1024 else { throw NativeFailure.invalidRecord }
                 type = "message"; data = Data(); bytes = 0; lines = 0; cursor = nil; control = nil
                 continue
             }

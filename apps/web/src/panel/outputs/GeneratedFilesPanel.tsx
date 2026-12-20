@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { FileAudio, FileImage, FileVideo, LayoutGrid, List, Presentation, RotateCw, Sheet, Trash2 } from 'lucide-react'
 import type {
   FileMention,
@@ -27,10 +27,12 @@ import {
   Tooltip,
   type IconComponent,
 } from '@latch-code/ui'
-import { VisibleText } from '../../components/VisibleText.tsx'
+import { VisiblePath, VisibleText } from '../../components/VisibleText.tsx'
+import { useFileMediaPreview } from '../../components/FileReferences.tsx'
 import { api, errorMessage, newRequestId } from '../../core/api.ts'
 import { outputsListCache } from '../../core/sessionCache.ts'
 import { defineCopy, formatNumber, plural } from '../../core/i18n.ts'
+import { FileOpenContext } from '../../preview/fileContext.ts'
 import {
   invalidateFileMedia,
   isImageLoaded,
@@ -342,6 +344,10 @@ export function GeneratedFilesPanel({
     requestId: string
   } | null>(null)
   const [previewBusy, setPreviewBusy] = useState(false)
+  const fileOpen = useContext(FileOpenContext)
+  const { preview, viewer } = useFileMediaPreview(shown && fileOpen ? sessionId : undefined)
+  const openOutput = (file: SessionOutputFile) => (event: MouseEvent<HTMLButtonElement>) =>
+    preview(event.currentTarget, file, () => onOpenFile({ root: file.root, path: file.path }))
 
   const outputStamp = useMemo(() => messages.map(message => `${message.id}:${message.outputs?.length ?? 0}`).join(','), [messages])
   const fetchKey = `${sessionId}|${revision}|${outputStamp}|${reloadNonce}`
@@ -471,7 +477,7 @@ export function GeneratedFilesPanel({
             const key = fileKey(file)
             const name = file.path.slice(file.path.lastIndexOf('/') + 1)
             const checked = activeSelected.has(key)
-            const openTarget = () => onOpenFile({ root: file.root, path: file.path })
+            const openTarget = openOutput(file)
             return (
               <li key={key} className="outputs-card" data-checked={checked ? '' : undefined}>
                 <div className="outputs-card-stage">
@@ -528,7 +534,7 @@ export function GeneratedFilesPanel({
           const key = fileKey(file)
           const name = file.path.slice(file.path.lastIndexOf('/') + 1)
           const checked = activeSelected.has(key)
-          const openTarget = () => onOpenFile({ root: file.root, path: file.path })
+          const openTarget = openOutput(file)
           const metaParts = [file.size !== undefined ? formatBytes(file.size) : '', COPY.turnBadge(file.turnIndex)].filter(Boolean)
           return (
             <li key={key} className="outputs-row" data-checked={checked ? '' : undefined}>
@@ -761,6 +767,7 @@ export function GeneratedFilesPanel({
         )}
       </div>
 
+      {viewer}
       {dialog && (
         <ConfirmDialog
           title={COPY.confirmTitle(dialog.preview.remove)}
@@ -779,7 +786,7 @@ export function GeneratedFilesPanel({
                 <ul className="outputs-confirm-paths">
                   {dialog.preview.removes.slice(0, 12).map(item => (
                     <li key={fileKey(item)}>
-                      <VisibleText text={item.path} />
+                      <VisiblePath path={item.path} />
                     </li>
                   ))}
                   {dialog.preview.remove > 12 && <li className="outputs-confirm-more">{COPY.confirmMore(dialog.preview.remove - 12)}</li>}

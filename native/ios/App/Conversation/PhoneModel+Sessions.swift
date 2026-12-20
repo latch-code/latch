@@ -10,7 +10,6 @@ struct PhoneDecisionContext {
 extension PhoneModel {
     var canQueueAttachments: Bool { canQueueCurrent && snapshot["catalog"]["features"]["queueAttachments"].bool }
     var canQueueCurrent: Bool { snapshot["catalog"]["features"]["queue"].bool }
-    var currentSummary: NativeJSON { PhoneSessions.currentSummary(snapshot: snapshot, detail: detail, sessionId: sessionId, cached: detailCached) }
     /** Whether the open session is stopping: this phone asked and has no answer yet, or the Host says so, whoever asked. */
     var stoppingCurrent: Bool {
         guard let sessionId else { return false }
@@ -80,24 +79,46 @@ extension PhoneModel {
             }
         }
         detailFailed = nil; contentGeneration = reading; openingSessionId = id; PreviewFiles.clear()
-        defer { if openingSessionId == id && contentGeneration == reading { openingSessionId = nil } }
+        defer {
+            if openingSessionId == id && contentGeneration == reading {
+                openingSessionId = nil
+                flushPostOpenBackgroundWork()
+            }
+        }
         func stillReading() -> Bool {
-            current == generation && sessionId == id && contentGeneration == reading
+            !Task.isCancelled && current == generation && sessionId == id && contentGeneration == reading
                 && ((!fromInbox && retained == nil) || (selectedTab == tab && selectedPath == agentPath))
                 && retained?.valid != false && (!fromInbox || (!workItemsShown && PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: id)))
         }
+        var checkedCache: BodyLease?
+        func showCachedBodyIfNeeded() async {
+            guard detail == .null, stillReading(), transportReady, projectListConfirmed,
+                  let transport = installedTransport, let lease = bodyLease, lease.valid,
+                  checkedCache?.sameWindow(as: lease) != true else { return }
+            let cached = try? await workspace.cachedDetail(id)
+            // A concurrent live read may have already won while the vault was opening.
+            guard detail == .null, stillReading(), installedTransport === transport, transport.valid,
+                  bodyLease?.sameWindow(as: lease) == true, lease.valid else { return }
+            checkedCache = lease
+            guard let cached, PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: id) else { return }
+            cacheSessionBody(cached, for: id)
+            applyCachedDetail(cached)
+        }
+        if hasContentWindow { await showCachedBodyIfNeeded() }
+        guard stillReading() else { return }
         do {
-            // If a valid lease is already open, hydrate vault cache immediately BEFORE awaiting ensureVerified so switching
-            // sessions renders in 0 ms with zero locked/loading flash.
-            if detail == .null, let existingLease = bodyLease, existingLease.valid,
-               let cached = try? await workspace.cachedDetail(id), stillReading(), existingLease.valid {
-                cacheSessionBody(cached, for: id)
-                applyCachedDetail(cached)
+            do {
+                // A transient failure of the shelf's shared verification has the same retry budget as our own.
+                if let opening = teamListOpening, opening.transport === installedTransport { try await opening.task.value }
+                try await ensureVerified(resuming: retained, whileCurrent: stillReading)
+            } catch {
+                // If an upgrade or concurrent binding swapped the transport mid-verify while we are already connected, retry once cleanly.
+                let transient = error is CancellationError || wentAway(error)
+                guard transient, retained == nil, stillReading(), connected, transportReady, !restoringTransport else { throw error }
+                try await Task.sleep(for: .milliseconds(150))
+                guard stillReading() else { return }
+                try await ensureVerified(resuming: nil, whileCurrent: stillReading)
             }
-            // If the shelf is already opening this window, wait for its binding before capturing the content epoch.
-            if let opening = teamListOpening, opening.transport === installedTransport { try await opening.task.value }
-            guard stillReading(), !Task.isCancelled else { return }
-            try await ensureVerified(resuming: retained, whileCurrent: stillReading)
         }
         catch {
             guard stillReading() else { return }
@@ -114,39 +135,55 @@ extension PhoneModel {
             if (error as? NativeFailure) != .declined { report(error, retry: { @MainActor [weak self] in await self?.openSession(id) }) }
             return
         }
-        let transport = installedTransport
-        guard let lease = await workspace.lease(), stillReading(), retained?.sameWindow(as: lease) != false else { return }
-        // Show the vault's cached copy right away so reopening a session has zero loading flash while fresh state loads.
-        if detail == .null, let cached = try? await workspace.cachedDetail(id), stillReading(), lease.valid,
-           installedTransport === transport, transport?.valid == true {
-            cacheSessionBody(cached, for: id)
-            applyCachedDetail(cached)
-        }
+        guard var lease = await workspace.lease(), stillReading(), retained?.sameWindow(as: lease) != false else { return }
+        await showCachedBodyIfNeeded()
         do {
-            // Start the multiplexed HTTP/2 SSE stream in parallel with the initial body HTTP read so both finish in 1 RTT.
-            startEvents()
-            let applied = try await readSelectedBody(id, workspace: workspace)
+            // Complete the initial body read BEFORE starting the SSE stream so Relay doesn't contend with parallel
+            // duplicate reads or overflow the 8-slot pre-body event queue.
+            for attempt in 0..<2 {
+                guard stillReading() else { return }
+                do {
+                    _ = try await readSelectedBody(id, workspace: workspace)
+                    guard stillReading() else { return }
+                    guard !detailCached, detail["summary"]["id"].string == id else { throw NativeReadFailure.failed }
+                    break
+                } catch {
+                    guard attempt == 0, stillReading(), connected, !restoringTransport else { throw error }
+                    let retryable = wentAway(error)
+                        || (error as? NativeReadFailure) == .failed
+                        || (error as? NativeFailure) == .eventOverflow
+                        || (error is CancellationError && transportReady)
+                    let staleLease = (error as? NativeFailure) == .expired && retained == nil && !PhoneFaceID.isOn && transportReady
+                    guard retryable || staleLease else { throw error }
+                    try? await Task.sleep(for: .milliseconds(220))
+                    guard stillReading(), connected, !restoringTransport else { throw error }
+                    if staleLease {
+                        try await ensureVerified(resuming: nil, whileCurrent: stillReading)
+                        if let freshLease = await workspace.lease() { lease = freshLease }
+                    }
+                }
+            }
             guard stillReading() else { return }
             try lease.requireValid()
-            if applied || (!detailCached && detail["summary"]["id"].string == id) {
-                if eventTask == nil { startEvents() }
-                let summary = detail["summary"]
-                let status = summary["status"].string
-                let failed = status == "failed" || (status == "idle" && summary["runOutcome"].string == "failed")
-                if failed, summary["board"]["group"].string == "attention", let settle = summary["board"]["settle"].string, !settle.isEmpty {
-                    Task { await workspace.attendOpened(sessionId: id, settle: settle) }
-                }
+            startEvents()
+            let summary = detail["summary"]
+            let status = summary["status"].string
+            let failed = status == "failed" || (status == "idle" && summary["runOutcome"].string == "failed")
+            if failed, summary["board"]["group"].string == "attention", let settle = summary["board"]["settle"].string, !settle.isEmpty {
+                Task { await workspace.attendOpened(sessionId: id, settle: settle) }
             }
         } catch {
             guard stillReading() else { return }
-            if wentAway(error) {
-                // Keep any cached copy already on screen; if none exists, offer retry instead of spinning forever.
-                if detail == .null, let cached = try? await workspace.cachedDetail(id), stillReading(), lease.valid,
-                   installedTransport === transport, transport?.valid == true {
-                    cacheSessionBody(cached, for: id)
-                    applyCachedDetail(cached)
+            if error is CancellationError || wentAway(error) || (error as? NativeReadFailure) == .failed {
+                if restoringTransport || !connected {
+                    resumeAfterListing = visibleSessionIntent(requiresRetainedLease: false)
+                    return
                 }
+                // Keep any cached copy already on screen; if none exists, offer retry instead of spinning forever.
+                await showCachedBodyIfNeeded()
+                guard stillReading() else { return }
                 if detail == .null { detailFailed = id }
+                else { startEvents() }
             } else if [NativeFailure.expired, .forbidden, .contextChanged].contains(error as? NativeFailure) { report(error) }
             else { detailFailed = id }
         }
@@ -165,7 +202,15 @@ extension PhoneModel {
         _ = heldDrafts.take(for: id)
     }
     /** Back to the list; the window stays open for the next conversation. */
-    func closeSession() { sessionId = nil; detail = .null; startingSessionPreview = nil; contentGeneration = UUID(); PreviewFiles.clear(); startEvents() }
+    func closeSession() {
+        flushDeferredSummaryProjectionIfNeeded()
+        if sessionId != nil { sessionId = nil }
+        if detail != .null { detail = .null }
+        if startingSessionPreview != nil { startingSessionPreview = nil }
+        contentGeneration = UUID()
+        PreviewFiles.clear()
+        startEvents()
+    }
     func findMentionFiles(_ query: String, in scope: PhoneMentionScope) async throws -> PhoneFileMatches {
         let host = generation, selection = contentGeneration, window = privateSnapshot.epoch
         func current() -> Bool {
@@ -194,7 +239,13 @@ extension PhoneModel {
         try PhoneMentionScope.project(workspace: project, harness: harness).attach(files, to: &fields, snapshot: snapshot)
     }
     func start(_ choice: PhoneStartChoice, prompt: String, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], autoTeam: Bool = false, autoTeamEdits: Bool = false) async -> Bool {
-        guard transportReady else { return false }
+        guard transportReady else {
+            notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
+                action: "新建会话", restoring: restoringTransport, offline: offline, computer: currentComputerName
+            ))
+            feel(.error)
+            return false
+        }
         let current = generation
         do {
             guard canRun, PhoneConversation.promptLengthIssue(prompt) == nil, attachments.count <= PhoneAttachments.perMessage else { throw NativeFailure.forbidden }
@@ -213,23 +264,55 @@ extension PhoneModel {
             try attachStartFiles(fileRefs, to: &fields)
             if !attachments.isEmpty { fields["attachmentIds"] = .array(attachments.map { .string($0) }) }
             let done = await submit(try NativePendingWrite(method: .post, path: "/link/api/tasks", fields: fields))
-            if done, sessionId != nil { startEvents() }
+            if done, let active = sessionId, !hasLiveBodyStream(for: active) { startEvents() }
             return done
         } catch { report(error); return false }
     }
-    /** `steer`: into the running turn, where the Harness takes that now. A message after 清空上下文 starts a new context; it is never queued or steered. */
-    /** `target`: with attachments, the session the send began in; the message goes nowhere else. */
-    @discardableResult func send(text: String, queue: Bool = false, steer: Bool = false, nextModel: PhoneModelChoice? = nil, attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], target: String?? = nil, takingDraft: Bool = false, autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false) async -> Bool {
-        guard transportReady else { return false }
+    /** Attachments keep the session and, for an immediate steer, the turn selected before the upload. */
+    @discardableResult func send(text: String, followUp: PhoneFollowUp = .send, steerRun: String? = nil, nextModel: PhoneModelChoice? = nil,
+        attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], target: String?? = nil, draftOwner: UUID? = nil,
+        autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false) async -> Bool {
+        let queue = followUp == .queue, steer = followUp == .steer
+        guard transportReady else {
+            notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
+                action: steer ? "引导本轮" : queue ? "加入队列" : "发送消息",
+                restoring: restoringTransport, offline: offline, computer: currentComputerName
+            ))
+            feel(.error)
+            return false
+        }
         if let target, target != sessionId { if let key = target { attachTrays[key, default: PhoneAttachTray()].note = PhoneAttachSend.movedWords }; return false }
-        guard !phonePromptTrim(text).isEmpty || !attachments.isEmpty, PhoneConversation.promptLengthIssue(text) == nil,
-              attachments.count <= PhoneAttachments.perMessage,
-              attachments.isEmpty || ((!steer || detail["steerAttachments"].bool) && (!queue || canQueueAttachments)) else { return false }
+        guard followUp != .none, !phonePromptTrim(text).isEmpty || !attachments.isEmpty, PhoneConversation.promptLengthIssue(text) == nil,
+              attachments.count <= PhoneAttachments.perMessage else { return false }
         let current = generation, selected = sessionId, reading = contentGeneration
+        // Recheck after verification, before submit claims the reservation.
+        func draftCurrent() -> Bool {
+            guard generation == current, sessionId == selected, contentGeneration == reading else { return false }
+            if let draftOwner {
+                guard let selected, heldDrafts.reserved(for: selected, owner: draftOwner) != nil,
+                      attachments.isEmpty || attachSending[selected] == draftOwner else { return false }
+            }
+            guard !attachments.isEmpty, let selected else { return true }
+            if busy || !pending.isEmpty {
+                attachTrays[selected]?.note = "草稿已保留，请等上一项操作完成后再发送。"
+                return false
+            }
+            if let issue = followUp.attachmentIssue(steerRun: detailCached ? nil : steerRun, summary: currentSummary,
+                detail: detail, stopping: stoppingCurrent, queueAttachments: canQueueAttachments) {
+                attachTrays[selected]?.note = issue
+                return false
+            }
+            return true
+        }
         do {
             guard canRun else { throw NativeFailure.forbidden }
+            #if LATCH_SCREENS
+            if staged, ScreensStage.scene == "prompt-inflight", let selected, let draftOwner, let proof = ScreensStage.composerProbe {
+                return await ScreensStage.acceptPrompt(self, session: selected, owner: draftOwner, text: text, proof: proof)
+            }
+            #endif
             try await ensureVerified()
-            guard current == generation, selected == sessionId, reading == contentGeneration else { return false }
+            guard draftCurrent() else { return false }
             guard pending.isEmpty else { throw NativeFailure.resultUnknown }
             let path = selected.map { "/link/api/tasks/" + $0 + "/prompt" } ?? "/link/api/tasks"
             var fields: [String: NativeJSON] = ["prompt": .string(text)]
@@ -254,7 +337,8 @@ extension PhoneModel {
                 try PhoneMentionScope.session(selected).attach(fileRefs, to: &fields, snapshot: snapshot)
             }
             if !attachments.isEmpty { fields["attachmentIds"] = .array(attachments.map { .string($0) }) }
-            let sent = await submit(try NativePendingWrite(method: .post, path: path, fields: fields), takingDraft: takingDraft)
+            let request = try NativePendingWrite(method: .post, path: path, fields: fields, requestId: (draftOwner ?? UUID()).uuidString)
+            let sent = await submit(request, draftOwner: draftOwner, whileCurrent: draftCurrent)
             if sent, fresh, pending.isEmpty, let selected { clearing.remove(selected) }
             return sent
         } catch { noteWriteFailure(error); report(error); return false }
@@ -298,7 +382,14 @@ extension PhoneModel {
             return false
         } catch { report(error); return false }
     }
-    @discardableResult func submit(_ request: NativePendingWrite, takingDraft: Bool = false, whileCurrent: () -> Bool = { true }) async -> Bool {
+    /** A queue action still on the wire has no retry or abandon action until its outcome is known. */
+    func beginSubmission(_ request: NativePendingWrite, promptSession: String?, control: PhoneQueueControl?, retry: Bool) {
+        if (promptSession != nil || control != nil) && submittingRequestId != request.requestId { submittingRequestId = request.requestId }
+        if !retry { pending.append(request) }
+    }
+
+    @discardableResult func submit(_ request: NativePendingWrite, draftOwner: UUID? = nil,
+        whileCurrent: () -> Bool = { true }, queueIssue: ((_ message: String, _ code: String) -> Void)? = nil) async -> Bool {
         if request.teamRound != nil { return false }
         guard let workspace, transportReady, !busy else { return false }
         let current = generation, initialReading = contentGeneration
@@ -314,35 +405,46 @@ extension PhoneModel {
         // A message with attachments hears the Host's own refusal: `attachment-released` proves it was not delivered, even on a retry.
         let attached = PhoneAttachments.count(request) > 0, retried = pending.contains { $0.requestId == request.requestId }
         let promptSession = PhoneHistory.promptSession(request.path)
-        let opening = heldDrafts.opening, window = privateSnapshot.epoch
-        var taken: String?
-        if let id = promptSession {
-            submittingPromptId = request.requestId
-            if takingDraft, !retried, let text = PhonePending.prompt(request) {
-                taken = heldDrafts.take(for: id, matching: text)
-            }
+        let control = PhoneQueueControl(request)
+        // Only a visible queue control initiates a new change. A late retry cannot recreate a settled write.
+        if control != nil {
+            guard canRun, retried ? pending.count == 1 : (queueIssue != nil && pending.isEmpty) else { return false }
         }
-        defer { if generation == current, submittingPromptId == request.requestId { submittingPromptId = nil } }
+        let opening = heldDrafts.opening, window = privateSnapshot.epoch
+        let attachmentKey = attached ? Self.trayKey(request) : nil
+        var taken: String?
+        if let draftOwner {
+            guard !retried, let promptSession, draftOwner.uuidString == request.requestId,
+                  let held = heldDrafts.claim(for: promptSession, owner: draftOwner) else { return false }
+            taken = held
+        } else if !retried, let key = attachmentKey, let owner = attachSending[key] {
+            taken = heldDrafts.claim(for: key, owner: owner)
+        }
+        defer { if generation == current, submittingRequestId == request.requestId { submittingRequestId = nil } }
         var mayReturnPrompt: Bool {
             guard let promptSession, hasContentWindow, privateSnapshot.accepts(window), canRun else { return false }
             return PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: promptSession)
         }
         func discardRefusedWrite(confirmedRetry: Bool = false, mayRestore: Bool = true) {
             pending.removeAll { $0.requestId == request.requestId }
+            if promptSession == nil, let key = attachmentKey, let taken, !taken.isEmpty, mayRestore,
+               hasContentWindow, privateSnapshot.accepts(window), canRun {
+                heldDrafts.restore(taken, for: key, opening: opening)
+            }
             heldDrafts.restoreRefusedPrompt(request, taken: taken, confirmedRetry: confirmedRetry, opening: opening, permitted: mayRestore && mayReturnPrompt)
         }
         do {
-            if !retried { pending.append(request) }
-            let value = try await workspace.submit(request, explain: attached || PhoneQueueControl(request) != nil,
-                retryAnswered: { attached && $0.code == "attachment-released" })
+            beginSubmission(request, promptSession: promptSession, control: control, retry: retried)
+            let value = try await workspace.submit(request, explain: attached || control != nil || PhoneDispatchReview.isAnswer(request),
+                retryAnswered: { attached && $0.code == "attachment-released" }, mustBePending: retried && control != nil)
             guard generation == current else { return false }
             // Keep the submitting row until the refreshed transcript can take its place.
             if promptSession == nil { pending.removeAll { $0.requestId == request.requestId } }
             defer { if promptSession != nil, generation == current { pending.removeAll { $0.requestId == request.requestId } } }
-            if attached, let key = Self.trayKey(request) { attachmentsSent(key) }
+            if let key = attachmentKey { attachmentsSent(key) }
             guard contentGeneration == reading else { return false }
             if request.method == "POST", let target = selected, sessionId == target, hasContentWindow, canRun,
-               privateSnapshot.accepts(window), whileCurrent(), request.path == "/link/api/tasks/\(target)/conversation-references",
+               privateSnapshot.accepts(window), request.path == "/link/api/tasks/\(target)/conversation-references", whileCurrent(),
                let id = value["reference"].string.flatMap(UUID.init(uuidString:)) {
                 let fields = try? JSONDecoder().decode(NativeJSON.self, from: request.body)
                 let name = fields?["source"].string.flatMap { summary(of: $0)["title"].string } ?? "会话"
@@ -350,10 +452,17 @@ extension PhoneModel {
                 heldDrafts.set(PhoneInputReferences.insertingGrant(id, title: name, in: currentDraft),
                     for: target, opening: opening, permitted: true)
             }
+            func moveNextDraft() {
+                guard let key = attachmentKey, let id = value["sessionId"].string,
+                      generation == current, hasContentWindow, privateSnapshot.accepts(window), heldDrafts.opening == opening,
+                      let next = heldDrafts.take(for: key) else { return }
+                heldDrafts.restore(next, for: id, opening: opening)
+            }
             if request.method == "POST", request.path == "/link/api/tasks", PhonePending.topicOwner(request) == nil {
                 // Clear any held new-session draft and mentions as soon as the Host accepts the start,
                 // before `sessionId` unmounts the new-session view or after a retry from the list bar.
-                clearHeldDraft(for: Self.newSessionTray)
+                if attached { moveNextDraft() }
+                else { clearHeldDraft(for: Self.newSessionTray) }
                 clearHeldMentions(for: Self.newSessionTray)
                 returnedText[Self.newSessionTray] = nil
             }
@@ -366,6 +475,11 @@ extension PhoneModel {
             }
             noteWriteReceipt()
             await refresh()
+            if let active = sessionId, connected, hasContentWindow, !hasLiveBodyStream(for: active) {
+                startEvents()
+            }
+            // A new topic keeps its original editor mounted until finishTopic returns.
+            if attached, PhonePending.topicOwner(request) != nil { moveNextDraft() }
             return true
         } catch let unsettled as NativeUnsettledRefusal {
             // Still unknown: the pending row stays, with the Host's words.
@@ -374,11 +488,18 @@ extension PhoneModel {
             return false
         } catch let refusal as NativeHostRefusal {
             guard generation == current else { return false }
-            noteWriteFailure()
+            let update = control.flatMap { _ in Self.queueUpdate(refusal) }
+            if update == nil { noteWriteFailure() }
             discardRefusedWrite(confirmedRetry: retried)
             // A released attachment still belongs to the original session's tray after navigating away.
             guard hasContentWindow, privateSnapshot.accepts(window),
                   contentGeneration == reading || (refusal.code == "attachment-released" && mayReturnPrompt) else { return false }
+            if let update, let queueIssue {
+                guard selected == sessionId, contentGeneration == reading else { return false }
+                queueIssue(update, refusal.code)
+                await refresh()
+                return false
+            }
             attachmentRefused(request, refusal: refusal, retried: retried)
             return false
         } catch {
@@ -386,7 +507,7 @@ extension PhoneModel {
             noteWriteFailure(error)
             let failure = error as? NativeFailure
             // A local retry failure says nothing about delivery of the first request.
-            if failure != .resultUnknown && !(retried && promptSession != nil) {
+            if failure != .resultUnknown && !(retried && (promptSession != nil || control != nil)) {
                 discardRefusedWrite(mayRestore: failure != .expired && failure != .revoked && failure != .forbidden && failure != .contextChanged)
             }
             guard contentGeneration == reading else { return false }
@@ -396,6 +517,20 @@ extension PhoneModel {
                PhoneHistory.stopsAsLost(detail["summary"]["id"].string == id ? detail["summary"] : summary(of: id)) { lostSessions.insert(id); return false }
             report(error)
             return (error as? NativeFailure) == .resultUnknown
+        }
+    }
+    /** Ordinary concurrency conflicts belong beside the queue. Access denials and unknown writes keep their own paths. */
+    static func queueUpdate(_ refusal: NativeHostRefusal) -> String? {
+        guard refusal.status == 409 || (refusal.status == 404 && refusal.code == "queue-not-found") else { return nil }
+        switch refusal.code {
+        case "queue-order": return "队列顺序已变化，请按最新顺序操作。"
+        case "queue-content-changed": return "消息刚刚更新，请重试。"
+        case "queue-settled", "queue-not-found": return "这条消息已处理，请查看最新队列。"
+        case "queue-steer-unavailable", "steer-unavailable": return "未能引导本轮，请查看这条消息的排队状态。"
+        case "task-running": return "本轮还在进行，结束后可从队首发送。"
+        case "queue-paused", "queue-context-changed":
+            return refusal.message.isEmpty ? "队列已暂停，消息仍保留。" : PhoneConversation.visible(refusal.message)
+        default: return nil
         }
     }
     /** The composer a message's attachments came from. */
@@ -470,6 +605,14 @@ extension PhoneModel {
         }
         #endif
         let current = generation, reading = contentGeneration
+        guard transportReady else {
+            notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
+                action: path.hasPrefix("/link/api/approvals/") ? "提交审批" : "提交操作",
+                restoring: restoringTransport, offline: offline, computer: currentComputerName
+            ))
+            feel(.error)
+            return false
+        }
         do {
             // Turning a request down reduces what runs, so the Host asks only that the device can see it.
             let declining = fields["decision"] == .string("reject") && connected && snapshot["device"]["status"].string == "active"
@@ -500,6 +643,13 @@ extension PhoneModel {
     }
     func stop(context: PhoneDecisionContext) async {
         guard context.isCurrent() else { return }
+        guard transportReady else {
+            notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
+                action: "停止运行", restoring: restoringTransport, offline: offline, computer: currentComputerName
+            ))
+            feel(.error)
+            return
+        }
         let id = context.sessionId
         var fields: [String: NativeJSON] = ["requestId": .string(UUID().uuidString)]
         let summary = id == sessionId ? currentSummary : (snapshot["tasks"].array.first { $0["id"].string == id } ?? .null)
@@ -507,6 +657,13 @@ extension PhoneModel {
         if await performControl(path: Self.cancelPath(id), fields: fields, context: context) == false { feel(.error) }
     }
     func reject(_ id: String, context: PhoneDecisionContext? = nil) async {
+        guard transportReady else {
+            notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
+                action: "拒绝请求", restoring: restoringTransport, offline: offline, computer: currentComputerName
+            ))
+            feel(.error)
+            return
+        }
         switch await performControl(path: Self.approvalPath(id), fields: ["decision": .string("reject"), "requestId": .string(UUID().uuidString)], context: context) {
         case true?: feel(.warning)
         case false?: feel(.error)
@@ -529,6 +686,39 @@ extension PhoneModel {
     func decide(_ id: String, option: String, allows: Bool, context: PhoneDecisionContext? = nil) async {
         await decision(allows: allows, path: Self.approvalPath(id), fields: ["decision": .string(allows ? "allow" : "reject"), "optionId": .string(option)], context: context)
     }
+    /**
+     * Syncs `POST /tasks/:id/attend { opened: true }` to the Host when acknowledging or dismissing failed/abnormally-interrupted
+     * notifications in the iOS Notification Center so badges clear consistently across iPhone, Mac Dock and Tray.
+     */
+    func attendFailedNotifications(sessionIds: [String]) {
+        guard connected, hasContentWindow, let workspace, !sessionIds.isEmpty else { return }
+        let wanted = Set(sessionIds)
+        let abnormalReasons: Set<String> = ["process-exited", "login-required", "turn-ended"]
+        var targets: [(String, String)] = []
+        for task in snapshot["tasks"].array {
+            guard let id = task["id"].string, wanted.contains(id) else { continue }
+            guard !task["archived"].bool, task["reviewOf"] == .null, task["roomOf"] == .null,
+                  task["teamOf"] == .null, task["personal"] == .null else { continue }
+            let status = task["status"].string ?? ""
+            guard status != "running" && status != "waiting-approval" else { continue }
+            guard let settle = task["board"]["settle"].string, !settle.isEmpty else { continue }
+            let runOutcome = task["runOutcome"].string
+            let isFailed = (status == "failed" || (status == "idle" && runOutcome == "failed"))
+                && task["board"]["group"].string == "attention"
+            let isAbnormalInterrupted = (status == "interrupted" || (status == "idle" && runOutcome == "interrupted"))
+                && task["runEnd"]["reason"].string.map { abnormalReasons.contains($0) } == true
+            if isFailed || isAbnormalInterrupted {
+                targets.append((id, settle))
+            }
+        }
+        guard !targets.isEmpty else { return }
+        Task {
+            for (id, settle) in targets {
+                await workspace.attendOpened(sessionId: id, settle: settle)
+            }
+        }
+    }
+
     /** Felt only once the Host has the decision: success for allowing, warning for turning down, error when it failed. */
     private func decision(allows: Bool, path: String, fields: [String: NativeJSON], context: PhoneDecisionContext?) async {
         let failures = writeFailures, receipts = writeReceipts

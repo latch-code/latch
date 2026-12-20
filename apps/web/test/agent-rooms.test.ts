@@ -1,0 +1,698 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import type {
+  AgentRoomDetail,
+  AgentRoomMessage,
+  AgentRoomSummary,
+  Approval,
+  CustomAgentSummary,
+  HarnessInfo,
+  TaskSummary,
+} from '@latch-code/protocol'
+import {
+  activeRoomMemberMode,
+  computerBadgeOf,
+  defaultRoomResponder,
+  detectMentionTrigger,
+  extractReferencedSessionIds,
+  filterMentionAgents,
+  filterMentionSessions,
+  groupRoomTimeline,
+  insertMentionToken,
+  lastSettledMessageId,
+  mergeOptimisticRoomMessages,
+  mergeRoomDelta,
+  queueRoomSessionRef,
+  roomAgentsOf,
+  roomInboxItems,
+  roomMemberPermissionOptions,
+  roomMessageKey,
+  splitRoomMentions,
+  subscribeRoomSessionRef,
+  takeRoomSessionRef,
+} from '../src/agents/rooms/roomsModel.ts'
+import { RoomAgentText, RoomPersonText } from '../src/agents/rooms/RoomMessageText.tsx'
+import { buildNotificationCenter } from '../src/core/notificationCenter.ts'
+import { filterSessions, inSpace, spaceOf, waitingCount } from '../src/sessions.ts'
+
+const makeRoom = (overrides: Partial<AgentRoomSummary>): AgentRoomSummary => ({
+  id: 'rm_AAAAAAAAAAAAAAAAAAAAAA',
+  title: '默认房间',
+  memberIds: ['general'],
+  autoRelay: true,
+  relayLimit: 6,
+  consecutiveBotTurns: 0,
+  messageCount: 1,
+  revision: 1,
+  createdAt: '2026-12-18T00:00:00.000Z',
+  updatedAt: '2026-12-18T00:00:00.000Z',
+  ...overrides,
+})
+
+describe('agent rooms web model', () => {
+  it('orders unified room inbox by urgency (approval > question > limit > failed) and skips archived rooms', () => {
+    const items = roomInboxItems({
+      agentRooms: [
+        makeRoom({
+          id: 'rm_1111111111111111111111',
+          title: '失败房',
+          attention: { kind: 'failed', count: 1, sessionId: 's1' },
+          updatedAt: '2026-12-18T10:05:00.000Z',
+        }),
+        makeRoom({
+          id: 'rm_2222222222222222222222',
+          title: '上限暂停房',
+          autoRelay: false,
+          pausedReason: 'relay-limit',
+          updatedAt: '2026-12-18T10:04:00.000Z',
+        }),
+        makeRoom({
+          id: 'rm_3333333333333333333333',
+          title: '审批房',
+          attention: { kind: 'approval', count: 2, sessionId: 's3' },
+          updatedAt: '2026-12-18T10:01:00.000Z',
+        }),
+        makeRoom({
+          id: 'rm_4444444444444444444444',
+          title: '问题房',
+          attention: { kind: 'question', count: 1, sessionId: 's4' },
+          updatedAt: '2026-12-18T10:02:00.000Z',
+        }),
+        makeRoom({
+          id: 'rm_5555555555555555555555',
+          title: '已归档审批房',
+          archived: true,
+          attention: { kind: 'approval', count: 1, sessionId: 's5' },
+        }),
+      ],
+    })
+    expect(items.map(i => [i.roomTitle, i.kind])).toEqual([
+      ['审批房', 'approval'],
+      ['问题房', 'question'],
+      ['上限暂停房', 'limit'],
+      ['失败房', 'failed'],
+    ])
+  })
+
+  it('detects @ and @# mention triggers at the caret while ignoring emails and completed words', () => {
+    expect(detectMentionTrigger('请 @小满', 5)).toEqual({ kind: 'agent', query: '小满', start: 2, end: 5 })
+    expect(detectMentionTrigger('参考 @#重构', 7)).toEqual({ kind: 'session', query: '重构', start: 3, end: 7 })
+    expect(detectMentionTrigger('发到 user@example.com', 19)).toBeNull()
+    expect(detectMentionTrigger('@小满 已经空格结束', 10)).toBeNull()
+  })
+
+  it('replaces trigger spans cleanly with trailing space and pads leading space after non-whitespace', () => {
+    expect(insertMentionToken('请 @小 继续', 2, 4, '@小满')).toEqual({ text: '请 @小满  继续', caret: 6 })
+    expect(insertMentionToken('请@小', 1, 3, '@小满')).toEqual({ text: '请 @小满 ', caret: 6 })
+  })
+
+  it('splits message text into inline @Agent and @#session highlight segments while skipping emails', () => {
+    const makeAgent = (id: string, name: string): CustomAgentSummary => ({
+      id,
+      name,
+      description: name,
+      avatar: { kind: 'face', bracket: 'square', eyes: 'dot', hue: 'ink' },
+      harnessId: 'standard',
+      mode: 'agent',
+      revision: 1,
+      skillCount: 0,
+      memoryCount: 0,
+      sessionCount: 0,
+      available: true,
+      canAutomate: false,
+    })
+    const agents = [makeAgent('agt_1', '小满'), makeAgent('agt_2', '小满Pro'), makeAgent('agt_3', '老周')]
+    const segs = splitRoomMentions('已审查，@小满Pro 看下 @#登录重构 顺便抄送 dev@小满.com，最后交给 @老周。', agents)
+    expect(
+      segs.map(s =>
+        s.kind === 'text'
+          ? ['text', s.text]
+          : s.kind === 'agent'
+            ? ['agent', s.agent.name]
+            : s.kind === 'file'
+              ? ['file', s.name]
+              : ['session', s.label],
+      ),
+    ).toEqual([
+      ['text', '已审查，'],
+      ['agent', '小满Pro'],
+      ['text', ' 看下 '],
+      ['session', '登录重构'],
+      ['text', ' 顺便抄送 dev@小满.com，最后交给 '],
+      ['agent', '老周'],
+      ['text', '。'],
+    ])
+  })
+
+  it('highlights @用户 and @User as user chips while respecting agent names and word/email boundaries', () => {
+    const makeAgent = (id: string, name: string): CustomAgentSummary => ({
+      id,
+      name,
+      description: '',
+      harnessId: 'standard',
+      mode: 'agent',
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'pine' },
+      revision: 1,
+      skillCount: 0,
+      memoryCount: 0,
+      sessionCount: 0,
+      available: true,
+      canAutomate: false,
+    })
+    const agents = [makeAgent('agt_u', '用户助手')]
+    const segs = splitRoomMentions(
+      '@用户 你好呀！抄送 @用户助手，英文 @User. 跳过 @username @user_1 @user-api @user.name 和 a@用户.com',
+      agents,
+    )
+    expect(
+      segs.map(s =>
+        s.kind === 'text'
+          ? ['text', s.text]
+          : s.kind === 'agent'
+            ? ['agent', s.agent.name]
+            : s.kind === 'user'
+              ? ['user', s.label, s.raw]
+              : [s.kind, s.raw],
+      ),
+    ).toEqual([
+      ['user', '用户', '@用户'],
+      ['text', ' 你好呀！抄送 '],
+      ['agent', '用户助手'],
+      ['text', '，英文 '],
+      ['user', 'User', '@User'],
+      ['text', '. 跳过 @username @user_1 @user-api @user.name 和 a@用户.com'],
+    ])
+  })
+
+  it('filters local agents with in-room members prioritized and remote work computers excluded', () => {
+    const makeAgent = (
+      overrides: Partial<CustomAgentSummary> & Pick<CustomAgentSummary, 'id' | 'name' | 'description'>,
+    ): CustomAgentSummary => ({
+      avatar: { kind: 'face', bracket: 'square', eyes: 'dot', hue: 'ink' },
+      harnessId: 'standard',
+      mode: 'agent',
+      revision: 1,
+      skillCount: 0,
+      memoryCount: 0,
+      sessionCount: 0,
+      available: true,
+      canAutomate: false,
+      ...overrides,
+    })
+    const agents: CustomAgentSummary[] = [
+      makeAgent({
+        id: 'agt_remote',
+        name: '远端助手',
+        description: '远程电脑',
+        workComputer: { hostId: 'h1', agentId: 'x' },
+      }),
+      makeAgent({
+        id: 'agt_outside',
+        name: '前端专家',
+        description: 'React 样式',
+      }),
+      makeAgent({
+        id: 'agt_member',
+        name: '后端架构',
+        description: 'React 后端联调',
+      }),
+    ]
+    const out = filterMentionAgents('react', agents, new Set(['agt_member']))
+    expect(out.map(item => [item.agent.id, item.inRoom])).toEqual([
+      ['agt_member', true],
+      ['agt_outside', false],
+    ])
+  })
+
+  it('filters active non-archived sessions by title or worktree branch', () => {
+    const tasks: TaskSummary[] = [
+      {
+        id: 'task_1',
+        title: '登录页重构',
+        status: 'idle',
+        harnessId: 'standard',
+        updatedAt: '2026-12-18T09:00:00.000Z',
+        worktree: { branch: 'feat/login-ui' },
+      } as TaskSummary,
+      {
+        id: 'task_2',
+        title: '已归档登录',
+        status: 'idle',
+        archived: true,
+        harnessId: 'standard',
+        updatedAt: '2026-12-18T10:00:00.000Z',
+      } as TaskSummary,
+    ]
+    expect(filterMentionSessions('login', tasks).map(t => t.id)).toEqual(['task_1'])
+  })
+
+  it('merges incremental delta updates while preserving identity of untouched messages', () => {
+    const msg1 = {
+      id: 'rmsg_1111111111111111',
+      at: '2026-12-18T10:00:00.000Z',
+      author: { kind: 'person' as const, deviceId: 'dev_1' },
+      text: '第一条',
+    }
+    const msg2Running = {
+      id: 'rmsg_2222222222222222',
+      at: '2026-12-18T10:00:01.000Z',
+      author: { kind: 'agent' as const, agentId: 'agt_1', harnessId: 'standard', sessionId: 's1' },
+      text: '部分内容',
+      status: 'running' as const,
+      liveActivity: '正在执行 read_file',
+    }
+    const prev: AgentRoomDetail = {
+      room: makeRoom({ revision: 2 }),
+      members: [{ agentId: 'agt_1', addedAt: '2026-12-18T00:00:00.000Z', sessionId: 's1' }],
+      messages: [msg1, msg2Running],
+    }
+    const delta: AgentRoomDetail = {
+      room: makeRoom({ revision: 3 }),
+      members: prev.members,
+      delta: true,
+      messages: [
+        { ...msg2Running, text: '完整回复内容', status: 'completed', toolCount: 2, liveActivity: undefined },
+        {
+          id: 'rmsg_3333333333333333',
+          at: '2026-12-18T10:00:02.000Z',
+          author: { kind: 'agent', agentId: 'agt_2', harnessId: 'standard', sessionId: 's2' },
+          text: '',
+          status: 'running',
+        },
+      ],
+    }
+    const merged = mergeRoomDelta(prev, delta)
+    expect(merged.messages).toHaveLength(3)
+    expect(merged.messages[0]).toBe(msg1)
+    expect(merged.messages[1]?.text).toBe('完整回复内容')
+    expect(merged.messages[1]?.toolCount).toBe(2)
+    expect(merged.messages[2]?.id).toBe('rmsg_3333333333333333')
+  })
+
+  it('resolves sticky default responder and splits inline @root:path file tokens', () => {
+    const makeAgent = (id: string, name: string): CustomAgentSummary => ({
+      id,
+      name,
+      description: name,
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'pine' },
+      harnessId: 'standard',
+      mode: 'agent',
+      revision: 1,
+      skillCount: 0,
+      memoryCount: 0,
+      sessionCount: 0,
+      available: true,
+      canAutomate: false,
+    })
+    const agents = [makeAgent('agt_1', '小满'), makeAgent('agt_2', '老周')]
+    const detail: Pick<AgentRoomDetail, 'members' | 'messages'> = {
+      members: [
+        { agentId: 'agt_1', addedAt: '2026-12-18T00:00:00.000Z' },
+        { agentId: 'agt_2', addedAt: '2026-12-18T00:00:00.000Z' },
+      ],
+      messages: [
+        {
+          id: 'rmsg_aaaaaaaaaaaaaaaa',
+          at: '2026-12-18T00:01:00.000Z',
+          author: { kind: 'agent', agentId: 'agt_2', harnessId: 'standard', sessionId: 's2' },
+          text: '已审完',
+        },
+      ],
+    }
+    expect(defaultRoomResponder(detail, agents)?.id).toBe('agt_2')
+
+    const segs = splitRoomMentions('@小满 请看 @w1:src/auth.ts 文件', agents, [{ root: 'w1', path: 'src/auth.ts' }])
+    expect(segs.map(s => s.kind)).toEqual(['agent', 'text', 'file', 'text'])
+    expect(segs[2]?.kind === 'file' ? segs[2].name : '').toBe('auth.ts')
+  })
+
+  it('isolates roomOf backing sessions from sidebars, filters, mention search, and completion notifications while routing live approvals to the room', () => {
+    const roomId = 'rm_AAAAAAAAAAAAAAAAAAAAAA'
+    const codeTask = {
+      id: 'code_1',
+      title: 'Tailscale 调研',
+      status: 'idle',
+      runOutcome: 'completed',
+      harnessId: 'standard',
+      updatedAt: '2026-12-18T10:00:00.000Z',
+    } as TaskSummary
+    const roomCompleted = {
+      id: 'room_s1',
+      title: '专业 Reviewer · 文档助手',
+      status: 'idle',
+      runOutcome: 'completed',
+      harnessId: 'standard',
+      roomOf: { roomId, agentId: 'agt_doc' },
+      updatedAt: '2026-12-18T10:01:00.000Z',
+    } as TaskSummary
+    const roomFailed = {
+      id: 'room_s2',
+      title: '专业 Reviewer · 专业 Reviewer',
+      status: 'failed',
+      runOutcome: 'failed',
+      harnessId: 'codex',
+      roomOf: { roomId, agentId: 'agt_rev' },
+      board: { group: 'attention', reason: 'failed' },
+      updatedAt: '2026-12-18T10:02:00.000Z',
+    } as TaskSummary
+    const roomApproval = {
+      id: 'room_s3',
+      title: '专业 Reviewer · 专业 Reviewer',
+      status: 'waiting-approval',
+      harnessId: 'codex',
+      roomOf: { roomId, agentId: 'agt_rev' },
+      board: { group: 'attention', reason: 'approval' },
+      updatedAt: '2026-12-18T10:03:00.000Z',
+    } as TaskSummary
+    const approval: Approval = {
+      id: 'apr_1',
+      sessionId: 'room_s3',
+      toolName: 'exec',
+      risk: 'R2',
+      advisory: true,
+      requestedAt: '2026-12-18T10:03:00.000Z',
+    } as Approval
+
+    const tasks = [codeTask, roomCompleted, roomFailed, roomApproval]
+    expect(spaceOf(roomCompleted)).toBe('agents')
+    expect(inSpace(tasks, 'code').map(t => t.id)).toEqual(['code_1'])
+    expect(inSpace(tasks, 'agents')).toEqual([])
+    expect(filterSessions(tasks, 'all', '', 'code').map(t => t.id)).toEqual(['code_1'])
+    expect(filterMentionSessions('', tasks).map(t => t.id)).toEqual(['code_1'])
+
+    // Code waiting count is strictly 0 even when a room session fails or waits on approval.
+    expect(waitingCount({ tasks, approvals: [approval] }, 'code')).toBe(0)
+    // Only the live approval (not roomFailed) counts in total / agents waiting count.
+    expect(waitingCount({ tasks, approvals: [approval] }, 'agents')).toBe(1)
+
+    // Notification Center ignores room completions & failures and routes live approvals directly to the room title/roomId!
+    const center = buildNotificationCenter(
+      {
+        tasks,
+        approvals: [approval],
+        notifications: {
+          sequence: 2,
+          activeIds: ['rdy:room_s1:1', 'err:room_s2:1'],
+          items: [
+            {
+              seq: 1,
+              eventId: 'rdy:room_s1:1',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-18T10:01:00.000Z',
+              active: true,
+              sessionId: 'room_s1',
+              sessionTitle: '专业 Reviewer · 文档助手',
+            },
+            {
+              seq: 2,
+              eventId: 'err:room_s2:1',
+              category: 'problem',
+              kind: 'failed',
+              at: '2026-12-18T10:02:00.000Z',
+              active: true,
+              sessionId: 'room_s2',
+              sessionTitle: '专业 Reviewer · 专业 Reviewer',
+            },
+          ],
+        },
+        customAgents: [{ id: 'agt_rev', name: '专业 Reviewer' } as CustomAgentSummary],
+        agentRooms: [makeRoom({ id: roomId, title: '专业 Reviewer' })],
+      },
+      { ledger: { readIds: [], dismissedIds: [] }, isSessionUnread: task => task.id !== 'code_1' },
+    )
+    expect(center.readyUnreadCount).toBe(0)
+    expect(center.problemCount).toBe(0)
+    expect(center.decisionCount).toBe(1)
+    expect(center.entries).toHaveLength(1)
+    expect(center.entries[0]?.roomId).toBe(roomId)
+    expect(center.entries[0]?.sessionTitle).toBe('专业 Reviewer')
+    expect(center.entries[0]?.agentName).toBe('专业 Reviewer')
+  })
+
+  it('resolves member permission options gated by device scopes and active mode precedence', () => {
+    const codexHarness = {
+      id: 'codex',
+      capabilities: { models: { owner: 'harness' }, display: { label: 'Codex' } },
+      permission: {
+        startMode: 'read-only',
+        modes: ['read-only', 'workspace-write', 'agent', 'agent-full-access'],
+        modeTiers: {
+          'read-only': { tier: 'ask', name: 'Read Only', line: '先问你' },
+          'workspace-write': { tier: 'rule', name: 'Workspace Write', line: '工作区内直接做' },
+          agent: { tier: 'model', name: 'Auto Review', line: '模型判断' },
+          'agent-full-access': { tier: 'never', name: 'Full Access', line: '不再询问' },
+        },
+      },
+    } as unknown as HarnessInfo
+
+    const narrow = roomMemberPermissionOptions(codexHarness, new Set(['view', 'run']))
+    expect(narrow.map(o => [o.value, o.allowed])).toEqual([
+      ['read-only', true],
+      ['workspace-write', false],
+      ['agent', false],
+      ['agent-full-access', false],
+    ])
+    const full = roomMemberPermissionOptions(codexHarness, new Set(['view', 'run', 'approve:standard', 'approve:elevated']))
+    expect(full.every(o => o.allowed)).toBe(true)
+
+    const agent = { harnessId: 'codex', engineOptions: { '~mode': 'agent' } }
+    expect(activeRoomMemberMode({}, agent, codexHarness)).toEqual({ value: 'agent', label: 'Auto Review' })
+    expect(activeRoomMemberMode({ modeOverride: 'agent-full-access' }, agent, codexHarness)).toEqual({
+      value: 'agent-full-access',
+      label: 'Full Access',
+    })
+  })
+
+  it('supports SSH/remote agents in room listings, badges, parallel timeline grouping, and out-of-order delta cursors', () => {
+    const hostSsh = 's'.repeat(52)
+    const hostHttps = 'h'.repeat(52)
+    const localA = { id: 'agt_local', name: '本地前端', description: 'Web UI', harnessId: 'standard' } as CustomAgentSummary
+    const sshB = {
+      id: 'agt_ssh',
+      name: 'SSH后端',
+      description: 'Linux SSH',
+      harnessId: 'standard',
+      workComputer: { hostId: hostSsh, agentId: 'agt_remote_1' },
+    } as CustomAgentSummary
+
+    const listed = roomAgentsOf({ customAgents: [sshB, localA] })
+    expect(listed.map(a => a.id)).toEqual(['agt_local', 'agt_ssh'])
+    expect(filterMentionAgents('ssh', listed, new Set()).map(c => c.agent.id)).toEqual(['agt_ssh'])
+
+    const computers = [
+      { hostId: hostSsh, local: false, name: 'gpu-dev-01', sshTarget: 'dev@gpu-dev-01', state: 'online' as const },
+      { hostId: hostHttps, local: false, name: 'mac-studio', state: 'offline' as const },
+    ]
+    expect(computerBadgeOf(hostSsh, computers)).toMatchObject({ label: 'SSH · gpu-dev-01', ssh: true, online: true, paired: true })
+    expect(computerBadgeOf(hostHttps, computers)).toMatchObject({ label: 'mac-studio', ssh: false, online: false, paired: true })
+    expect(computerBadgeOf('u'.repeat(52), computers)).toMatchObject({ paired: false, online: false })
+
+    const mPerson: AgentRoomMessage = {
+      id: 'rmsg_0000000000000001',
+      at: '2026-12-18T10:00:00.000Z',
+      author: { kind: 'person', deviceId: 'd1' },
+      text: '@本地前端 @SSH后端 联调',
+    }
+    const mRemoteRunning: AgentRoomMessage = {
+      id: 'rmsg_0000000000000002',
+      at: '2026-12-18T10:00:01.000Z',
+      author: { kind: 'agent', agentId: 'agt_ssh', agentName: 'SSH后端', harnessId: 'remote', sessionId: '' },
+      text: '',
+      status: 'running',
+      dispatchGroupId: 'rdg_group_123456',
+      remote: { customAgentId: 'agt_ssh', hostId: hostSsh, agentId: 'agt_remote_1', status: 'running', revision: 2 },
+    }
+    const mLocalDone: AgentRoomMessage = {
+      id: 'rmsg_0000000000000003',
+      at: '2026-12-18T10:00:02.000Z',
+      author: { kind: 'agent', agentId: 'agt_local', agentName: '本地前端', harnessId: 'standard', sessionId: 's1' },
+      text: '已完成前端适配',
+      status: 'completed',
+      dispatchGroupId: 'rdg_group_123456',
+      delivery: { branch: 'feat/sync', files: 2, add: 30, del: 4, paths: ['src/a.ts', 'src/b.ts'] },
+    }
+    expect(lastSettledMessageId([mPerson, mRemoteRunning, mLocalDone])).toBe('rmsg_0000000000000001')
+
+    const blocks = groupRoomTimeline([mPerson, mRemoteRunning, mLocalDone])
+    expect(blocks.map(b => b.kind)).toEqual(['message', 'dispatch', 'message'])
+    expect(blocks[1]?.kind === 'dispatch' ? blocks[1].messages.map(x => x.message.id) : []).toEqual([
+      'rmsg_0000000000000002',
+      'rmsg_0000000000000003',
+    ])
+
+    const room = makeRoom({ id: 'rm_1' })
+    const prev = { room, members: [], messages: [mPerson, mRemoteRunning, mLocalDone] }
+    const updatedRemote: AgentRoomMessage = {
+      ...mRemoteRunning,
+      status: 'completed',
+      remote: { ...mRemoteRunning.remote!, status: 'completed', revision: 3, sessionId: 'rs_1', messageId: 'rm_rep_1' },
+    }
+    const merged = mergeRoomDelta(prev, { room, members: [], messages: [updatedRemote], delta: true })
+    expect(merged.messages[0]).toBe(mPerson)
+    expect(merged.messages[2]).toBe(mLocalDone)
+    expect(merged.messages[1]?.remote?.status).toBe('completed')
+  })
+
+  it('renders room person links, fenced code, inline span mention chips, and message-content markdown aligned with Code sessions', () => {
+    const reviewer: CustomAgentSummary = {
+      id: 'agt_rev',
+      name: '专业 Reviewer',
+      description: 'Review',
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'pine' },
+      harnessId: 'standard',
+      mode: 'agent',
+      revision: 1,
+      skillCount: 0,
+      memoryCount: 0,
+      sessionCount: 0,
+      available: true,
+      canAutomate: false,
+    }
+    const personHtml = renderToStaticMarkup(
+      createElement(RoomPersonText, {
+        text: '@专业 Reviewer 看下 https://example.com/change/4784666 和 @w1:src/app.ts\n```ts\nconst ok = true\n```',
+        agents: [reviewer],
+        fileRefs: [{ root: 'w1', path: 'src/app.ts' }],
+        onMentionClick: () => {},
+      }),
+    )
+    expect(personHtml).toContain('<a href="https://example.com/change/4784666" target="_blank" rel="noopener noreferrer">')
+    expect(personHtml).toContain('<pre class="user-code"><code>const ok = true</code></pre>')
+    // Interactive mention chips stay inline <span> elements so browser drag-copy never inserts \n\n breaks.
+    expect(personHtml).toContain('<span role="button" tabindex="0" class="agent-room-mention-chip" data-interactive=""')
+    expect(personHtml).not.toContain('<button')
+    expect(personHtml).toContain('<span class="prompt-chip-token" aria-hidden="true">@专业 Reviewer</span>')
+    expect(personHtml).toContain('<span class="prompt-chip-token">@w1:src/app.ts</span>')
+
+    const agentHtml = renderToStaticMarkup(
+      createElement(RoomAgentText, {
+        text: '请 @专业 Reviewer 查看 [文档](https://example.com/doc) 与 [忽略](javascript:alert(1))',
+        agents: [reviewer],
+        onMentionClick: () => {},
+      }),
+    )
+    expect(agentHtml).toContain('<div class="message-content">')
+    expect(agentHtml).not.toContain('class="md"')
+    expect(agentHtml).toContain('<a href="https://example.com/doc" target="_blank" rel="noopener noreferrer">文档</a>')
+    expect(agentHtml).not.toContain('javascript:')
+    expect(agentHtml).toContain('<span class="prompt-chip-token" aria-hidden="true">@专业 Reviewer</span>')
+  })
+
+  it('supports bare # and @# Code session triggers, prioritized ranking, session ref extraction, and 1-shot room handoff', () => {
+    expect(detectMentionTrigger('帮我看下 #auth', '帮我看下 #auth'.length)).toEqual({
+      kind: 'session',
+      query: 'auth',
+      start: 5,
+      end: 10,
+    })
+    expect(detectMentionTrigger('@#fix', 5)).toEqual({ kind: 'session', query: 'fix', start: 0, end: 5 })
+    expect(detectMentionTrigger('color#fff', 9)).toBeNull()
+    expect(detectMentionTrigger('https://example.com#top', 23)).toBeNull()
+
+    const makeTask = (id: string, overrides: Partial<TaskSummary>): TaskSummary =>
+      ({
+        id,
+        title: id,
+        status: 'idle',
+        harnessId: 'standard',
+        updatedAt: '2026-12-18T10:00:00.000Z',
+        ...overrides,
+      }) as TaskSummary
+    const tasks = [
+      makeTask('other_idle', { workspaceId: 'ws_other', updatedAt: '2026-12-18T12:00:00.000Z' }),
+      makeTask('same_running', { workspaceId: 'ws_latch', status: 'running', updatedAt: '2026-12-18T11:00:00.000Z' }),
+      makeTask('same_waiting', { workspaceId: 'ws_latch', status: 'waiting-approval', updatedAt: '2026-12-18T09:00:00.000Z' }),
+      makeTask('personal_hidden', { workspaceId: 'ws_latch', personal: { assistantId: 'a1' }, updatedAt: '2026-12-18T13:00:00.000Z' }),
+      makeTask('room_hidden', { workspaceId: 'ws_latch', roomOf: { roomId: 'rm_1', agentId: 'a1' } }),
+    ]
+    const ranked = filterMentionSessions('', tasks, 'ws_latch')
+    expect(ranked.map(t => t.id)).toEqual(['same_waiting', 'same_running', 'other_idle'])
+    const byBranch = filterMentionSessions(
+      'feat/cache',
+      [...tasks, makeTask('direct_branch', { branch: 'feat/cache-layer', workspaceId: 'ws_latch' })],
+      'ws_latch',
+    )
+    expect(byBranch.map(t => t.id)).toEqual(['direct_branch'])
+
+    const map = new Map(tasks.map(t => [t.id, t]))
+    expect(extractReferencedSessionIds('参考 [code-session:same_running] 与 @#missing_id', map, ['same_waiting'])).toEqual([
+      'same_waiting',
+      'same_running',
+    ])
+
+    const labels = new Map([['same_running', 'Auth Fix']])
+    const resolvedSegs = splitRoomMentions('已核查 [code-session:same_running] 的改动', [], [], labels)
+    expect(resolvedSegs).toEqual([
+      { kind: 'text', text: '已核查 ' },
+      { kind: 'session', label: 'Auth Fix', raw: '[code-session:same_running]', sessionId: 'same_running' },
+      { kind: 'text', text: ' 的改动' },
+    ])
+
+    let notified = 0
+    const unsub = subscribeRoomSessionRef('rm_test', () => {
+      notified += 1
+    })
+    queueRoomSessionRef('rm_test', { id: 'same_running', title: 'Auth Fix' })
+    expect(notified).toBe(1)
+    expect(takeRoomSessionRef('rm_test')).toEqual({ id: 'same_running', title: 'Auth Fix' })
+    expect(takeRoomSessionRef('rm_test')).toBeUndefined()
+    unsub()
+  })
+
+  it('deduplicates optimistic person messages inline, keeps stable React keys across confirmation, and reuses untouched rows on full POST replies', () => {
+    const reqId = 'req_send_smooth_1'
+    const optimistic: AgentRoomMessage = {
+      id: `pending_${reqId}`,
+      at: '2026-12-19T04:30:00.000Z',
+      author: { kind: 'person', deviceId: 'dev_1' },
+      letter: 'chat',
+      text: '@文档助手 你好呀',
+      status: 'sending',
+      requestId: reqId,
+    }
+    const confirmed: AgentRoomMessage = {
+      id: 'rmsg_confirmed_1',
+      at: '2026-12-19T04:30:00.050Z',
+      author: { kind: 'person', deviceId: 'dev_1' },
+      letter: 'chat',
+      text: '@文档助手 你好呀',
+      requestId: reqId,
+    }
+    const earlier: AgentRoomMessage = {
+      id: 'rmsg_old_1',
+      at: '2026-12-19T04:00:00.000Z',
+      author: { kind: 'person', deviceId: 'dev_1' },
+      letter: 'chat',
+      text: '更早的一条消息',
+    }
+
+    // Same React key before and after Host confirmation so the DOM bubble never unmounts/remounts.
+    expect(roomMessageKey(optimistic)).toBe(`req:${reqId}`)
+    expect(roomMessageKey(confirmed)).toBe(`req:${reqId}`)
+
+    // Before server message arrives -> optimistic bubble appends cleanly.
+    expect(mergeOptimisticRoomMessages([earlier], optimistic)).toEqual([earlier, optimistic])
+    // The instant SSE delivers the confirmed message -> optimistic duplicate is suppressed in the exact same render.
+    const deduped = mergeOptimisticRoomMessages([earlier, confirmed], optimistic)
+    expect(deduped).toHaveLength(2)
+    expect(deduped[1]).toBe(confirmed)
+
+    // Full (non-delta) room payload returned by POST /messages preserves object identity for untouched earlier messages.
+    const prevDetail: AgentRoomDetail = {
+      room: makeRoom({ revision: 1 }),
+      members: [],
+      messages: [earlier],
+    }
+    const fullReply: AgentRoomDetail = {
+      room: makeRoom({ revision: 2 }),
+      members: [],
+      messages: [{ ...earlier }, confirmed],
+    }
+    const merged = mergeRoomDelta(prevDetail, fullReply)
+    expect(merged.messages).toHaveLength(2)
+    expect(merged.messages[0]).toBe(earlier)
+    expect(merged.messages[1]).toBe(confirmed)
+  })
+})

@@ -390,11 +390,11 @@ it.each([false, true])('saves native defaults and retains the same home; permiss
     await page.reload()
     await connected(page)
     await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).click()
-    await page.locator('button:not([inert] *):visible', { hasText: '新建 Agent' }).first().click()
+    await page.getByRole('button', { name: '新建 Agent', exact: true }).filter({ visible: true }).first().click()
     await page.getByRole('list', { name: '候选' }).getByRole('button', { name: '配置夹具', exact: true }).click()
     const form = page.getByRole('form', { name: '新建 Agent' })
     await form.getByLabel('名字', { exact: true }).fill('守家')
-    await form.getByRole('button', { name: '创建', exact: true }).click()
+    await form.getByRole('button', { name: '直接创建', exact: true }).click()
     await page.getByRole('textbox', { name: '给守家发消息', exact: true }).waitFor()
     const agent = (await owner.json<CustomAgentList>('custom-agents')).agents.find(item => item.name === '守家')!
     const topics = async () => (await owner.json<AppSnapshot>('snapshot')).tasks.filter(task => task.agent?.customAgentId === agent.id)

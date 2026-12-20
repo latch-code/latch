@@ -20,6 +20,10 @@ export const PLUGIN_MARKETPLACE_PAGE = {
 export interface HostFeatures {
   larkConversations?: true
   sourceReplies?: true
+  /** A verified sender of one conversation may be allowed to answer an Agent's questions there (`…/source-replies/:id/decider`). */
+  pluginDecisions?: true
+  /** 「谁能找它」: an Agent may take outside events only from listed senders and hold the rest (`…/custom-agents/:id/reach`). */
+  agentReach?: true
   /** 设置 › MCP: Latch's own MCP servers (`/mcp/servers`). */
   mcp?: true
   /** 设置 › 扩展: `GET /extensions`, each Harness's reported commands and skills (docs/HARNESSES.md#扩展). */
@@ -76,6 +80,8 @@ export interface HostFeatures {
   changes?: true
   /** `/tasks/:id/review-notes`: line feedback kept on the Host. */
   reviewNotes?: true
+  /** `/tasks/:id/reviews`: cross-agent one-click session reviews and `AppSnapshot.sessionReviews`. */
+  sessionReviews?: true
   gitWrites?: true
   /** `/tasks/:id/git` and its stage, unstage, commit and push routes. */
   gitDelivery?: true
@@ -98,6 +104,8 @@ export interface HostFeatures {
   /** `/simulators`: this Mac's iOS simulators in the 设备 panel; only on host.sock, for `run` with all data. */
   simulators?: true
   customAgents?: true
+  /** `wakeOn` on an Agent, `TaskSummary.wake`, `GET /github/wakes`: GitHub events start a turn (docs/ARCHITECTURE.md#事件叫醒). */
+  agentWakes?: true
   /** The Host stores and enforces each assistant’s explicitly selected work computer. */
   agentWorkComputer?: true
   /** The Host owns the stable interactive conversation for each Personal Agent. */
@@ -111,8 +119,13 @@ export interface HostFeatures {
   agentMentions?: true
   /** A device can read its own manual mention by request ID without resending it. */
   agentMentionLookup?: true
+  agentBatches?: true
   /** `/agent-deliveries`: a person's message to one Agent from a device, sent from no Agent's chat, read back by request ID. */
   agentDelivery?: true
+  /** `/agent-rooms`: multi-Agent collaborative chat rooms with detached member sessions, live steering, and bounded `@` relay. */
+  agentRooms?: true
+  /** `/agent-rooms/.../remote`: cross-computer (HTTPS & SSH) member receipts and multi-host dispatch orchestration. */
+  agentRoomsRemote?: true
   /** `/tasks/:id/side-questions`: private text-only questions anchored to a Code session. */
   sideQuestions?: true
   /** `/work/items`: 待办 with 0–16 sessions, started through the same path as `POST /tasks` (docs/ARCHITECTURE.md#待办). */
@@ -203,6 +216,8 @@ export interface QueuedPromptContent {
 
 /** Visible queue state; authority and deduplication receipts remain private to the Host. */
 export interface PromptQueueItem {
+  /** A native reader requested a preview. Load the current content and revision before editing. */
+  textClipped?: true
   attachmentCount?: number
   id: string
   text: string

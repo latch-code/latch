@@ -328,4 +328,31 @@ describe('grants on arrival in the server’s call shape', () => {
     expect(Math.abs(a - b)).toBeLessThan(120)
     f.scheduler.close()
   })
+
+  it('keeps 40 ms and 250 ms padded routes warm for zero-delay grants while evicting idle routes after 500 ms', async () => {
+    const f = shaped()
+    for (let i = 0; i < 700; i++) f.step(100)
+    // Seed the route on its first frame.
+    const first = f.scheduler.wait(2, ['192.0.2.0/24'], 'padded', 4096, true)
+    f.step(1)
+    expect(await first).toBe(true)
+    // Advance 40 ms (two 20 ms ticks with no traffic): next frame must still grant synchronously on arrival.
+    f.step(20)
+    f.step(20)
+    let granted40 = false
+    void f.scheduler.wait(2, ['192.0.2.0/24'], 'padded', 4096, true).then(value => (granted40 = value))
+    await Promise.resolve()
+    expect(granted40).toBe(true)
+    // Advance 250 ms across 20 ms ticks: idle-grid padded frame must also grant synchronously on arrival.
+    for (let i = 0; i < 12; i++) f.step(20)
+    f.step(10)
+    let granted250 = false
+    void f.scheduler.wait(2, ['192.0.2.0/24'], 'padded', 4096, true).then(value => (granted250 = value))
+    await Promise.resolve()
+    expect(granted250).toBe(true)
+    // Past the 500 ms retention window, the idle group is evicted cleanly.
+    for (let i = 0; i < 30; i++) f.step(20)
+    expect(f.scheduler.status().activeGroups).toBe(0)
+    f.scheduler.close()
+  })
 })

@@ -9,6 +9,7 @@ import { constants, homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import {
   HARNESS_LOGIN_SESSION,
+  RELAY_SETUP_SESSION,
   TERMINALS_PER_SESSION,
   isLocalListener,
   type ListenerClass,
@@ -32,7 +33,7 @@ import {
   type TerminalProcess,
   type TerminalSignal,
 } from './helper.ts'
-import { LocalServiceDetector } from './localhost.ts'
+import { LocalServiceDetector, probeLoopbackService } from './localhost.ts'
 import { PasteMode } from './paste-mode.ts'
 import { Scrollback } from './scrollback.ts'
 import { ATTACH_LINE_LIMIT, attachmentText, fromFirstWholeLine } from './text.ts'
@@ -60,6 +61,8 @@ const STREAM_CHUNK_BYTES = 64 * 1024
 const OUTPUT_WINDOW_MS = 250
 const OUTPUT_WINDOW_BYTES = 2 * 1024 * 1024
 const START_DEADLINE_MS = 10_000
+const SERVICE_CHECK_MS = 3_000
+const SERVICE_INITIAL_CHECK_MS = 250
 const SIGNALS: ReadonlySet<TerminalSignal> = new Set(['SIGHUP', 'SIGINT', 'SIGTERM', 'SIGKILL'])
 
 /** Who asks. The service applies the input rule itself rather than trusting each route to. */
@@ -80,8 +83,10 @@ export type TerminalRef = TerminalTarget & { terminalId: string }
 export interface TerminalRun {
   /** One command line of plain words for the person's shell (`shellRunning`); the terminal ends when it does. */
   command: string
-  /** Which Harness's login this is, and the name its tab carries. Absent for non-login Host runs (updates). */
+  /** Which Harness's login this is, and the name its tab carries. Absent for non-login Host runs (updates, relay setup). */
   login?: { harnessId: string; name: string }
+  /** A Host-managed relay setup run (`RELAY_SETUP_SESSION`), with the Host-chosen working directory. */
+  relaySetup?: { cwd: string }
   /**
    * Detaches stdio from the PTY while the shell reads its profile and rc files so interactive startup prompts cannot
    * block a command that runs out of view; the script itself reattaches `/dev/tty`.
@@ -130,6 +135,9 @@ export interface TerminalServiceOptions {
   /** Test seams; the Host never sets them. */
   launch?: LaunchTerminal
   shell?: ShellCommand
+  /** True is listening, false refused, undefined could not tell. */
+  probeService?: (service: LocalService) => Promise<boolean | undefined>
+  serviceCheckMs?: number
 }
 
 interface StreamState {
@@ -169,6 +177,9 @@ interface Terminal {
   window: { start: number; bytes: number }
   outputPaused: boolean
   resumeTimer?: NodeJS.Timeout
+  serviceTimer?: NodeJS.Timeout
+  serviceChecking?: boolean
+  serviceCheckAgain?: boolean
   run?: TerminalRun
 }
 
@@ -229,6 +240,8 @@ export class TerminalService {
   /** The Host is about to stop for an update (its install window is committed): nothing new reaches a shell. */
   private held = false
   private readonly now: () => number
+  private readonly probeService: ((service: LocalService) => Promise<boolean | undefined>) | undefined
+  private readonly serviceCheckMs: number
 
   private constructor(
     /** Why there is no terminal here: not macOS, or the helper is missing. */
@@ -237,6 +250,8 @@ export class TerminalService {
     private readonly options: TerminalServiceOptions,
   ) {
     this.now = options.now ?? Date.now
+    this.probeService = options.probeService ?? (options.launch ? undefined : probeLoopbackService)
+    this.serviceCheckMs = options.serviceCheckMs ?? SERVICE_CHECK_MS
   }
 
   static async open(options: TerminalServiceOptions, binary = join(latchCodeRoot(), 'dist/native/latch-pty')): Promise<TerminalService> {
@@ -389,7 +404,11 @@ export class TerminalService {
             ? run?.login
               ? { path: homedir() }
               : undefined
-            : await this.options.sessionFolder(owner.sessionId)
+            : owner.sessionId === RELAY_SETUP_SESSION
+              ? run?.relaySetup
+                ? { path: run.relaySetup.cwd }
+                : undefined
+              : await this.options.sessionFolder(owner.sessionId)
       if (resolved === undefined) {
         if (owner.workspaceId !== undefined) throw new AppError(404, 'workspace-not-found', '找不到该项目')
         throw new AppError(404, 'task-not-found', '找不到该会话')
@@ -578,8 +597,9 @@ export class TerminalService {
   ): TerminalText {
     this.admit(requester)
     const terminal = this.find(ref)
-    // A login prints device codes and links that carry them, which the best-effort redaction would not know.
+    // A login or relay setup prints OAuth links and deployment output that should never be attached to a conversation.
     if (terminal.run?.login) throw new AppError(409, 'terminal-login-output', '登录的输出不加入对话')
+    if (terminal.run?.relaySetup) throw new AppError(409, 'terminal-login-output', '中继设置的输出不加入对话')
     const lines = options.lines ?? ATTACH_LINE_LIMIT
     if (!Number.isInteger(lines) || lines < 1 || lines > ATTACH_LINE_LIMIT)
       throw new AppError(400, 'terminal-lines-invalid', `一次最多加入 ${ATTACH_LINE_LIMIT} 行`)
@@ -659,10 +679,12 @@ export class TerminalService {
         return
       case 'foreground': {
         const foreground = event.busy ? programName(event.name) : undefined
+        const wasBusy = terminal.busy
         if (terminal.busy === event.busy && terminal.foreground === foreground) return
         terminal.busy = event.busy
         terminal.foreground = foreground
         this.changed(terminal)
+        if (wasBusy && !event.busy && terminal.services.length > 0) void this.verifyServices(terminal)
         return
       }
       case 'exit':
@@ -701,6 +723,7 @@ export class TerminalService {
 
   private ended(terminal: Terminal): void {
     this.runEnded(terminal)
+    this.stopServiceChecks(terminal)
     terminal.busy = false
     terminal.foreground = undefined
     terminal.detector.clear()
@@ -713,10 +736,74 @@ export class TerminalService {
     terminal.scrollback.append(data)
     const pasteChanged = terminal.paste.push(data)
     const servicesChanged = terminal.detector.push(data)
-    if (servicesChanged) terminal.services = terminal.detector.services()
+    if (servicesChanged) {
+      terminal.services = terminal.detector.services()
+      this.scheduleServiceCheck(terminal, Math.min(SERVICE_INITIAL_CHECK_MS, this.serviceCheckMs))
+    }
     if (pasteChanged || servicesChanged) this.changed(terminal)
     this.meter(terminal, data.length)
     for (const state of terminal.streams) this.pump(terminal, state)
+  }
+
+  private stopServiceChecks(terminal: Terminal): void {
+    if (terminal.serviceTimer) {
+      clearTimeout(terminal.serviceTimer)
+      terminal.serviceTimer = undefined
+    }
+    terminal.serviceCheckAgain = false
+  }
+
+  private scheduleServiceCheck(terminal: Terminal, delayMs = this.serviceCheckMs): void {
+    if (!this.probeService || terminal.status !== 'running' || terminal.ending || terminal.services.length === 0) {
+      this.stopServiceChecks(terminal)
+      return
+    }
+    if (terminal.serviceTimer) clearTimeout(terminal.serviceTimer)
+    terminal.serviceTimer = setTimeout(
+      () => {
+        terminal.serviceTimer = undefined
+        void this.verifyServices(terminal)
+      },
+      Math.max(1, delayMs),
+    )
+    terminal.serviceTimer.unref?.()
+  }
+
+  private async verifyServices(terminal: Terminal): Promise<void> {
+    const probe = this.probeService
+    if (!probe || terminal.status !== 'running' || terminal.ending || terminal.services.length === 0) {
+      this.stopServiceChecks(terminal)
+      return
+    }
+    if (terminal.serviceChecking) {
+      terminal.serviceCheckAgain = true
+      return
+    }
+    terminal.serviceChecking = true
+    let doubtful = false
+    try {
+      const checked = terminal.detector.services()
+      // A probe that throws says nothing about the service, so it is kept.
+      const entries = await Promise.all(
+        checked.map(async service => [service.origin, await probe(service).catch(() => undefined)] as const),
+      )
+      if (terminal.status !== 'running' || terminal.ending) return
+      const verdict = terminal.detector.check(new Map(entries))
+      doubtful = verdict.doubtful
+      if (verdict.dropped) {
+        terminal.services = terminal.detector.services()
+        this.changed(terminal)
+      }
+    } finally {
+      terminal.serviceChecking = false
+      if (terminal.status === 'running' && !terminal.ending && terminal.services.length > 0) {
+        const soon = terminal.serviceCheckAgain || doubtful
+        terminal.serviceCheckAgain = false
+        this.scheduleServiceCheck(terminal, soon ? Math.min(SERVICE_INITIAL_CHECK_MS, this.serviceCheckMs) : this.serviceCheckMs)
+      } else {
+        this.stopServiceChecks(terminal)
+      }
+    }
   }
 
   private meter(terminal: Terminal, bytes: number): void {
@@ -767,6 +854,7 @@ export class TerminalService {
       this.terminals.delete(terminal.id)
       this.ending.add(terminal)
       clearTimeout(terminal.resumeTimer)
+      this.stopServiceChecks(terminal)
       terminal.starting?.reject(new AppError(409, 'terminal-closed', '终端已关闭'))
       terminal.starting = undefined
       const streams = [...terminal.streams]

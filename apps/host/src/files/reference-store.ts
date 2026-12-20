@@ -5,14 +5,14 @@ import type { TaskDetail } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import { FOLDER_REFERENCE_LIMIT, OUTSIDE_REFERENCE_LIMIT, isOutsideKey, referenceInput, sessionReferences } from './references.ts'
-import type { FileRoot } from './resolve.ts'
+import { parseReference, type FileRoot } from './resolve.ts'
+import { namedOutsidePath, outsideKey } from './outside.ts'
 
 const LIMIT = FOLDER_REFERENCE_LIMIT + OUTSIDE_REFERENCE_LIMIT
 /**
- * Part of each message's scan hash: a new scan rule (outside paths, 2026-11) makes every message read once more, so a
- * record written by an older Host learns what its rules skipped.
+ * Bump when the scan rules change so a record written by an older Host learns what its rules skipped.
  */
-const SCAN = 'outside-1'
+const SCAN = 'outside-2'
 const WINDOW = 4 * 1024 * 1024
 const seenSchema = z.strictObject({
   id: z.string().min(1).max(256),
@@ -37,12 +37,18 @@ export class FileReferenceStore {
     return new FileReferenceStore(directory)
   }
 
-  references(sessionId: string, detail: TaskDetail, roots: readonly FileRoot[], home: string): Promise<Set<string>> {
+  references(
+    sessionId: string,
+    detail: TaskDetail,
+    roots: readonly FileRoot[],
+    home: string,
+    requested: readonly string[] = [],
+  ): Promise<Set<string>> {
     if (!this.pending.has(sessionId) && this.pending.size >= 512)
       return Promise.reject(new AppError(429, 'rate-limited', '文件引用检查繁忙，请稍后再试'))
     const operation = (this.pending.get(sessionId) ?? Promise.resolve())
       .catch(() => {})
-      .then(() => this.update(sessionId, detail, roots, home))
+      .then(() => this.update(sessionId, detail, roots, home, requested))
     this.pending.set(sessionId, operation)
     void operation
       .finally(() => {
@@ -57,7 +63,13 @@ export class FileReferenceStore {
     await rm(join(this.directory, `${sha256Hex(sessionId)}.json`), { force: true })
   }
 
-  private async update(sessionId: string, detail: TaskDetail, roots: readonly FileRoot[], home: string): Promise<Set<string>> {
+  private async update(
+    sessionId: string,
+    detail: TaskDetail,
+    roots: readonly FileRoot[],
+    home: string,
+    requested: readonly string[],
+  ): Promise<Set<string>> {
     const path = join(this.directory, `${sha256Hex(sessionId)}.json`)
     const rootsHash = sha256Hex(JSON.stringify(roots))
     let state: z.infer<typeof schema> = { version: 1, roots: rootsHash, references: [], seen: [] }
@@ -139,6 +151,19 @@ export class FileReferenceStore {
     state.references = [...references]
     state.seen = [...seen.values()].slice(-20_000)
     if (JSON.stringify(state) !== before) await writeFileAtomic(path, `${JSON.stringify(state)}\n`, { prefix: 'file-references.' })
+    // Tool output can fill the durable index before a reply arrives. Check only missing targets against the
+    // current history for this request, without evicting previous mentions or recording a caller-supplied path.
+    if (outsides >= OUTSIDE_REFERENCE_LIMIT && requested.length) {
+      const missing = new Set<string>()
+      for (const input of requested) {
+        const parsed = parseReference(input, home)
+        const absolute = parsed && namedOutsidePath(parsed.path)
+        if (absolute && !references.has(outsideKey(absolute))) missing.add(outsideKey(absolute))
+      }
+      if (missing.size) {
+        for (const key of sessionReferences(detail, roots, home, WINDOW, missing)) references.add(key)
+      }
+    }
     return references
   }
 }

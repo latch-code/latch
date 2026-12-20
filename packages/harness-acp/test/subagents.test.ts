@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import type { Message } from '@latch-code/protocol'
 import { opencodeProfile } from '../src/profiles/opencode.ts'
-import { childCall, reportedStatus, type Child } from '../src/subagents.ts'
+import { childCall, childText, findStep, reportedStatus, upsertStep, type Child } from '../src/subagents.ts'
 
 describe('a subagent reporting how it is doing', () => {
   it('reads each reported state, and an unknown one as saying nothing', () => {
@@ -18,6 +19,24 @@ describe('a subagent reporting how it is doing', () => {
     )
     expect(reportedStatus({ state: '_vendor_paused' })).toBeUndefined()
   })
+})
+
+it('keeps late updates in place across long subagent transcripts and a replacement from the CLI', () => {
+  const child: Child = { acpSessionId: 'child', taskId: 'task', title: 'Helper', depth: 1, tools: new Map(), loose: new Map() }
+  const row: Message = { id: 'child', role: 'tool', text: '', subagent: { title: child.title, steps: [] } }
+  for (let i = 0; i < 1000; i++) upsertStep(row, { id: String(i), role: 'tool', text: 'working' })
+  const at = '2026-01-01T00:00:00.000Z'
+  childText(child, row, 'All ', at)
+  childText(child, row, 'done', at)
+  upsertStep(row, { id: '0', role: 'tool', text: 'first result' })
+  expect(row.subagent!.steps).toHaveLength(1001)
+  expect(row.subagent!.steps[0]?.text).toBe('first result')
+  expect(findStep(row, child.textStep!)?.text).toBe('All done')
+
+  row.subagent!.steps = [{ id: '999', role: 'tool', text: 'replayed' }]
+  expect(findStep(row, '0')).toBeUndefined()
+  upsertStep(row, { id: '999', role: 'tool', text: 'updated' })
+  expect(row.subagent!.steps.map(step => step.text)).toEqual(['updated'])
 })
 
 describe('the calls of a subagent with no step', () => {

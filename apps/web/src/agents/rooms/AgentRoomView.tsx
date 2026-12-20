@@ -1,0 +1,1605 @@
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { ArrowRightLeft, CornerUpLeft, GitBranch, Pause, Play, RotateCcw, Square } from 'lucide-react'
+import {
+  AGENT_ROOM_LIMITS,
+  type AgentRoomDetail,
+  type AgentRoomMessage,
+  type ComputerSummary,
+  type ContextFileOpenTarget,
+  type CustomAgentSummary,
+  type DeviceScope,
+  type FileOpenTarget,
+  type HarnessInfo,
+  type TaskSummary,
+} from '@latch-code/protocol'
+import {
+  Backdrop,
+  Button,
+  ChevronLeftGlyph,
+  ChevronRightGlyph,
+  CloseGlyph,
+  ConfirmDialog,
+  CopyButton,
+  EditGlyph,
+  FolderGlyph,
+  Icon,
+  IconButton,
+  InlineNotice,
+  Modal,
+  MoreGlyph,
+  Popover,
+  Skeleton,
+  TrashGlyph,
+  useLayerClose,
+} from '@latch-code/ui'
+import { errorMessage } from '../../core/api.ts'
+import { useRoomOpenedMark } from '../../core/attend.ts'
+import { useComputers } from '../../core/computers.ts'
+import { shellComputers } from '../../core/shell.ts'
+import { FileSession, type FileSessionInfo } from '../../components/FileChip.tsx'
+import { FileReferences } from '../../components/FileReferences.tsx'
+import { MessageAttachments } from '../../components/MessageAttachments.tsx'
+import { VisibleText } from '../../components/VisibleText.tsx'
+import { FileOpenContext } from '../../preview/fileContext.ts'
+import { FilePreview } from '../../preview/FilePreview.tsx'
+import { useHeightTransition } from '../../hooks/useHeightTransition.ts'
+import { discardAttachmentTray } from '../../hooks/useAttachments.ts'
+import { observeSize } from '../../hooks/sharedResize.ts'
+import { useDelayedFlag, useSteady } from '../../hooks/useSteady.ts'
+import { ReplyViewport } from '../../MessageContent.tsx'
+import { backdropLevel } from '../../preferences.ts'
+import { WorkbenchDecision } from '../../shell/WorkbenchDecision.tsx'
+import type { ShellState } from '../../shell/useShellLayout.tsx'
+import { AgentAvatar } from '../AgentAvatar.tsx'
+import { RoomAvatarCollage } from '../RoomAvatarCollage.tsx'
+import { findAgent } from '../model.ts'
+import { AgentRoomComposer, type AgentRoomComposerHandle } from './AgentRoomComposer.tsx'
+import { AgentRoomDrawer } from './AgentRoomDrawer.tsx'
+import { RoomAgentText, RoomPersonText, RoomSystemText } from './RoomMessageText.tsx'
+import { RoomDeliveryCard, RoomDispatchCard, RoomRemoteBadge } from './RoomRichCards.tsx'
+import {
+  activeRoomMemberMode,
+  activeSpeakersOf,
+  computerBadgeOf,
+  controlAgentRoom,
+  defaultRoomResponder,
+  deleteAgentRoom,
+  extractReferencedSessionIds,
+  groupRoomTimeline,
+  handoffAgentRoomMember,
+  mergeOptimisticRoomMessages,
+  patchAgentRoom,
+  RELAY_LIMIT_STEPS,
+  renameAgentRoom,
+  ROOM_COPY,
+  roomAgentsOf,
+  roomHarnessLabel,
+  roomMemberPermissionOptions,
+  roomMessageKey,
+  useAgentRoomDetail,
+  useRemoteRoomRefresh,
+  type RoomComputerBadge,
+} from './roomsModel.ts'
+
+function shortClock(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
+/** Popover content for managing members, per-member engine overrides, and permission tiers from the compact avatar stack. */
+function MembersPopoverBody({
+  detail,
+  agents,
+  memberIds,
+  readyHarnesses,
+  catalog,
+  computers,
+  scopes,
+  canWrite,
+  onToggle,
+  onHandoff,
+  onSetMode,
+  onInspectSide,
+  onOpenRemote,
+}: {
+  detail: AgentRoomDetail
+  agents: readonly CustomAgentSummary[]
+  memberIds: ReadonlySet<string>
+  readyHarnesses: readonly HarnessInfo[]
+  catalog: ShellState['catalog']
+  computers: readonly ComputerSummary[] | undefined
+  scopes: ReadonlySet<DeviceScope>
+  canWrite: boolean
+  onToggle: (agentId: string, inRoom: boolean) => void
+  onHandoff: (agentId: string, harnessId: string) => void
+  onSetMode: (agentId: string, harnessId: string, mode: string) => void
+  onInspectSide: (sessionId: string) => void
+  onOpenRemote?: (hostId: string, remoteAgentId: string, ownerId: string) => void
+}) {
+  const close = useLayerClose()
+  const [expanded, setExpanded] = useState<{ agentId: string; tab: 'engine' | 'mode' } | null>(null)
+  const memberById = useMemo(() => new Map(detail.members.map(m => [m.agentId, m])), [detail.members])
+  const harnessById = useMemo(() => new Map((catalog?.harnesses ?? []).map(h => [h.id, h])), [catalog?.harnesses])
+
+  return (
+    <div className="agent-room-pop-list">
+      {agents.map(agent => {
+        const member = memberById.get(agent.id)
+        const inRoom = Boolean(member)
+        const onlyMember = inRoom && memberIds.size <= 1
+        const remote = agent.workComputer
+        const remoteBadge = remote ? computerBadgeOf(remote.hostId, computers) : undefined
+        const currentHarness = member?.harnessOverride ?? agent.harnessId
+        const harnessInfo = !remote ? harnessById.get(currentHarness) : undefined
+        const activeMode = inRoom && !remote ? activeRoomMemberMode(member, agent, harnessInfo) : undefined
+        const modeOptions = inRoom && canWrite && !remote ? roomMemberPermissionOptions(harnessInfo, scopes) : []
+        const isSwitchingEngine = expanded?.agentId === agent.id && expanded.tab === 'engine'
+        const isSwitchingMode = expanded?.agentId === agent.id && expanded.tab === 'mode'
+        const subLabel = remote
+          ? (remoteBadge?.label ?? ROOM_COPY.remoteComputer)
+          : [roomHarnessLabel(catalog, currentHarness), activeMode?.label].filter(Boolean).join(' · ')
+        return (
+          <div key={agent.id} className="agent-room-member-pop-row">
+            <button
+              type="button"
+              className="agent-room-pop-item"
+              disabled={!canWrite || onlyMember}
+              aria-pressed={inRoom}
+              onClick={() => {
+                onToggle(agent.id, inRoom)
+                if (!inRoom) close()
+              }}>
+              <AgentAvatar avatar={agent.avatar} size={22} />
+              <span className="agent-room-pop-item-main">
+                <VisibleText text={agent.name} />
+                {remoteBadge ? <RoomRemoteBadge badge={remoteBadge} /> : <span className="agent-room-pop-item-sub">{subLabel}</span>}
+              </span>
+              {inRoom && <span className="agent-room-pop-tag">{ROOM_COPY.inRoom}</span>}
+            </button>
+
+            {inRoom && remote && onOpenRemote && remoteBadge?.paired && (
+              <div className="agent-room-member-pop-tools">
+                <button
+                  type="button"
+                  className="agent-room-subtle-link"
+                  onClick={() => {
+                    close()
+                    onOpenRemote(remote.hostId, remote.agentId, agent.id)
+                  }}>
+                  {ROOM_COPY.openRemoteComputer}
+                </button>
+              </div>
+            )}
+
+            {inRoom && !remote && (member?.sessionId || (canWrite && (readyHarnesses.length > 1 || modeOptions.length > 1))) && (
+              <div className="agent-room-member-pop-tools">
+                {member?.sessionId && (
+                  <button
+                    type="button"
+                    className="agent-room-subtle-link"
+                    onClick={() => {
+                      close()
+                      onInspectSide(member.sessionId!)
+                    }}>
+                    {ROOM_COPY.viewProcess}
+                  </button>
+                )}
+                {canWrite && modeOptions.length > 1 && (
+                  <button
+                    type="button"
+                    className="agent-room-subtle-link"
+                    onClick={() => setExpanded(isSwitchingMode ? null : { agentId: agent.id, tab: 'mode' })}>
+                    {ROOM_COPY.switchPermission}
+                  </button>
+                )}
+                {canWrite && readyHarnesses.length > 1 && (
+                  <button
+                    type="button"
+                    className="agent-room-subtle-link"
+                    onClick={() => setExpanded(isSwitchingEngine ? null : { agentId: agent.id, tab: 'engine' })}>
+                    {ROOM_COPY.switchHarness}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {inRoom && isSwitchingMode && (
+              <div className="agent-room-engine-choices">
+                {modeOptions.map(opt => {
+                  const isCurrent = activeMode?.value === opt.value
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className="agent-room-engine-choice"
+                      title={opt.description}
+                      disabled={isCurrent || !opt.allowed}
+                      onClick={() => {
+                        close()
+                        onSetMode(agent.id, currentHarness, opt.value)
+                      }}>
+                      <VisibleText text={opt.label} />
+                      {isCurrent && <span>{ROOM_COPY.currentEngine}</span>}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
+            {inRoom && isSwitchingEngine && (
+              <div className="agent-room-engine-choices">
+                {readyHarnesses.map(h => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    className="agent-room-engine-choice"
+                    disabled={h.id === currentHarness}
+                    onClick={() => {
+                      close()
+                      onHandoff(agent.id, h.id)
+                    }}>
+                    <VisibleText text={h.capabilities.display.label} />
+                    {h.id === currentHarness && <span>{ROOM_COPY.currentEngine}</span>}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+/** Popover content for quiet room settings (`···`): project, auto-reply limit, pause/resume, delete. */
+function RoomSettingsPopoverBody({
+  detail,
+  workspaces,
+  canWrite,
+  onStartRename,
+  onSwitchProject,
+  onChangeLimit,
+  onTogglePause,
+  onRequestDelete,
+}: {
+  detail: AgentRoomDetail
+  workspaces: ReadonlyArray<{ id: string; name: string }>
+  canWrite: boolean
+  onStartRename: () => void
+  onSwitchProject: (workspaceId: string | null) => void
+  onChangeLimit: (limit: number) => void
+  onTogglePause: () => void
+  onRequestDelete: () => void
+}) {
+  const close = useLayerClose()
+  const room = detail.room
+  return (
+    <div className="agent-room-settings-pop">
+      <div className="agent-room-settings-section">
+        <span className="agent-room-settings-label">{ROOM_COPY.project}</span>
+        <div className="agent-room-pop-list">
+          <button
+            type="button"
+            className="agent-room-pop-item"
+            disabled={!canWrite}
+            aria-current={!room.workspaceId ? 'true' : undefined}
+            onClick={() => {
+              close()
+              onSwitchProject(null)
+            }}>
+            <span>{ROOM_COPY.noProject}</span>
+          </button>
+          {workspaces.map(ws => (
+            <button
+              key={ws.id}
+              type="button"
+              className="agent-room-pop-item"
+              disabled={!canWrite}
+              aria-current={room.workspaceId === ws.id ? 'true' : undefined}
+              onClick={() => {
+                close()
+                onSwitchProject(ws.id)
+              }}>
+              <Icon icon={FolderGlyph} size={14} />
+              <VisibleText text={ws.name} />
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="agent-room-settings-section">
+        <span className="agent-room-settings-label">{ROOM_COPY.relayLimit}</span>
+        <div className="agent-room-limit-pills" role="radiogroup" aria-label={ROOM_COPY.relayLimit}>
+          {RELAY_LIMIT_STEPS.map(step => (
+            <button
+              key={step}
+              type="button"
+              role="radio"
+              aria-checked={room.relayLimit === step}
+              disabled={!canWrite}
+              className="agent-room-limit-pill"
+              onClick={() => onChangeLimit(step)}>
+              {ROOM_COPY.relayTurns(step)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="agent-room-settings-actions">
+        <button
+          type="button"
+          className="agent-room-pop-item"
+          disabled={!canWrite}
+          onClick={() => {
+            close()
+            onStartRename()
+          }}>
+          <Icon icon={EditGlyph} size={14} />
+          <span>{ROOM_COPY.renameRoom}</span>
+        </button>
+        <button
+          type="button"
+          className="agent-room-pop-item"
+          disabled={!canWrite}
+          onClick={() => {
+            close()
+            onTogglePause()
+          }}>
+          <Icon icon={room.autoRelay ? Pause : Play} size={14} />
+          <span>{room.autoRelay ? ROOM_COPY.pause : ROOM_COPY.resume}</span>
+        </button>
+        <button
+          type="button"
+          className="agent-room-pop-item agent-room-pop-danger"
+          disabled={!canWrite}
+          onClick={() => {
+            close()
+            onRequestDelete()
+          }}>
+          <Icon icon={TrashGlyph} size={14} />
+          <span>{ROOM_COPY.deleteRoom}</span>
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** Popover content for switching a member's engine directly from one of their messages. */
+function HandoffPickerBody({
+  agentName,
+  currentHarnessId,
+  harnesses,
+  onPick,
+}: {
+  agentName: string
+  currentHarnessId: string
+  harnesses: readonly HarnessInfo[]
+  onPick: (harnessId: string) => void
+}) {
+  const close = useLayerClose()
+  return (
+    <div className="agent-room-pop-list">
+      <div className="agent-room-pop-head">
+        <strong>{ROOM_COPY.handoffTitle(agentName)}</strong>
+        <p>{ROOM_COPY.handoffNote}</p>
+      </div>
+      {harnesses.map(h => (
+        <button
+          key={h.id}
+          type="button"
+          className="agent-room-pop-item"
+          aria-current={h.id === currentHarnessId ? 'true' : undefined}
+          disabled={h.id === currentHarnessId}
+          onClick={() => {
+            close()
+            onPick(h.id)
+          }}>
+          <span className="agent-room-pop-item-main">
+            <VisibleText text={h.capabilities.display.label} />
+          </span>
+          {h.id === currentHarnessId && <span className="agent-room-pop-tag">{ROOM_COPY.currentEngine}</span>}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+interface QuotedPreview {
+  speaker: string
+  text: string
+  hue?: string
+}
+
+interface MessageRowProps {
+  roomId: string
+  message: AgentRoomMessage
+  avatar: CustomAgentSummary['avatar'] | 'unknown'
+  agents: readonly CustomAgentSummary[]
+  replyPreview: QuotedPreview | undefined
+  engineOverriddenLabel: string | undefined
+  remoteBadge: RoomComputerBadge | undefined
+  sideTask: TaskSummary | undefined
+  referencedSessions: readonly { task: TaskSummary; projectName?: string }[] | undefined
+  isLatestAgent: boolean
+  coarse: boolean
+  readyHarnesses: readonly HarnessInfo[]
+  canWrite: boolean
+  onInspectSide: (sessionId: string) => void
+  onOpenDiff: (sessionId: string) => void
+  onOpenSession: (sessionId: string) => void
+  onOpenAttachment: (target: ContextFileOpenTarget) => void
+  onHandoff: (agentId: string, harnessId: string) => void
+  onMentionClick: (agentName: string) => void
+  onReply: (message: AgentRoomMessage) => void
+  onRetry: (message: AgentRoomMessage) => void
+  onStopMember: (agentId: string) => void
+}
+
+function sessionToneOf(task: TaskSummary): { tone: 'waiting' | 'running' | 'failed' | 'idle'; label: string } {
+  if (task.status === 'waiting-approval' || (task.pendingQuestions ?? 0) > 0) {
+    return { tone: 'waiting', label: ROOM_COPY.sessionStatusWaiting }
+  }
+  if (task.status === 'running') return { tone: 'running', label: ROOM_COPY.sessionStatusRunning }
+  if (task.status === 'failed') return { tone: 'failed', label: ROOM_COPY.sessionStatusFailed }
+  return { tone: 'idle', label: ROOM_COPY.sessionStatusIdle }
+}
+
+/** Live interactive Code Session reference cards attached under room messages for 1-click Diff inspection or session jump. */
+const RoomSessionRefCards = memo(function RoomSessionRefCards({
+  sessions,
+  align = 'start',
+  onOpenDiff,
+  onOpenSession,
+}: {
+  sessions: readonly { task: TaskSummary; projectName?: string }[]
+  align?: 'start' | 'end'
+  onOpenDiff: (sessionId: string) => void
+  onOpenSession: (sessionId: string) => void
+}) {
+  if (!sessions.length) return null
+  return (
+    <div className="agent-room-session-cards" data-align={align}>
+      {sessions.map(({ task, projectName }) => {
+        const status = sessionToneOf(task)
+        const branch = task.worktree?.branch ?? task.branch
+        return (
+          <div key={task.id} className="agent-room-session-card" data-tone={status.tone}>
+            <div className="agent-room-session-card-main">
+              <span className="agent-room-session-dot" data-tone={status.tone} aria-hidden="true" />
+              <button type="button" className="agent-room-session-title-btn" onClick={() => onOpenSession(task.id)}>
+                <VisibleText text={task.title || task.id} />
+              </button>
+              <span className="agent-room-session-state" data-tone={status.tone}>
+                {status.label}
+              </span>
+            </div>
+            <div className="agent-room-session-card-foot">
+              <span className="agent-room-session-meta">
+                {projectName && (
+                  <span>
+                    <VisibleText text={projectName} />
+                  </span>
+                )}
+                {branch && <span className="agent-room-session-branch">{branch}</span>}
+              </span>
+              <span className="agent-room-session-actions">
+                <button type="button" className="agent-room-delivery-btn" onClick={() => onOpenDiff(task.id)}>
+                  {ROOM_COPY.viewDiff}
+                </button>
+                <button type="button" className="agent-room-delivery-btn" data-primary="true" onClick={() => onOpenSession(task.id)}>
+                  <span>{ROOM_COPY.openSession}</span>
+                  <Icon icon={ChevronRightGlyph} size={12} />
+                </button>
+              </span>
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+})
+
+/** Same height threshold as Code session's UserMessage: taller bubbles clamp behind a fade with 「显示全部」. */
+const BUBBLE_CLAMP = 176
+
+const RoomPersonMessage = memo(function RoomPersonMessage({
+  roomId,
+  message,
+  agents,
+  replyPreview,
+  referencedSessions,
+  canWrite,
+  coarse,
+  onMentionClick,
+  onReply,
+  onOpenDiff,
+  onOpenSession,
+  onOpenAttachment,
+}: {
+  roomId: string
+  message: AgentRoomMessage
+  agents: readonly CustomAgentSummary[]
+  replyPreview: QuotedPreview | undefined
+  referencedSessions: readonly { task: TaskSummary; projectName?: string }[] | undefined
+  canWrite: boolean
+  coarse: boolean
+  onMentionClick: (agentName: string) => void
+  onReply: (message: AgentRoomMessage) => void
+  onOpenDiff: (sessionId: string) => void
+  onOpenSession: (sessionId: string) => void
+  onOpenAttachment: (target: ContextFileOpenTarget) => void
+}) {
+  const bubbleRef = useRef<HTMLDivElement>(null)
+  const prepareBubble = useHeightTransition(bubbleRef)
+  const [shown, setShown] = useState(false)
+  const [tall, setTall] = useState(false)
+  const [whole, setWhole] = useState(false)
+  const slowSending = useDelayedFlag(message.status === 'sending', 500)
+  const sessionLabels = useMemo(
+    () => (referencedSessions?.length ? new Map(referencedSessions.map(s => [s.task.id, s.task.title ?? s.task.id])) : undefined),
+    [referencedSessions],
+  )
+  const roomFileSession = useMemo<FileSessionInfo>(() => ({ id: roomId }), [roomId])
+  const hasBubbleBody = Boolean(message.text || replyPreview)
+  const alwaysFits = message.text.length <= 24 && !message.text.includes('\n') && !replyPreview
+  useLayoutEffect(() => {
+    const element = bubbleRef.current
+    if (!element || alwaysFits) return
+    setTall(element.scrollHeight > BUBBLE_CLAMP + 1)
+    return observeSize(element, entry => {
+      if (entry.contentRect.height > 0) setTall(entry.contentRect.height >= BUBBLE_CLAMP && element.scrollHeight > BUBBLE_CLAMP + 1)
+    })
+  }, [alwaysFits, message.text, replyPreview])
+  return (
+    <article
+      className="message message-user agent-room-msg agent-room-msg-person"
+      data-status={message.status}
+      data-shown={shown ? '' : undefined}
+      onClick={
+        coarse
+          ? event => {
+              if (!(event.target instanceof Element && event.target.closest('button, a, time, [role="button"]'))) setShown(!shown)
+            }
+          : undefined
+      }>
+      {message.attachments && message.attachments.length > 0 && (
+        <FileSession.Provider value={roomFileSession}>
+          <FileOpenContext.Provider value={onOpenAttachment}>
+            <MessageAttachments attachments={message.attachments} />
+          </FileOpenContext.Provider>
+        </FileSession.Provider>
+      )}
+      {hasBubbleBody && (
+        <div className="user-bubble agent-room-person-bubble" data-clamped={!alwaysFits && tall && !whole ? '' : undefined}>
+          <div className="user-bubble-text" ref={bubbleRef}>
+            {replyPreview && (
+              <div className="agent-room-quote-inline" data-hue={replyPreview.hue}>
+                <span className="agent-room-quote-speaker">
+                  <VisibleText text={replyPreview.speaker} />
+                </span>
+                <span className="agent-room-quote-excerpt">
+                  <VisibleText text={replyPreview.text} />
+                </span>
+              </div>
+            )}
+            {message.text && (
+              <RoomPersonText
+                text={message.text}
+                agents={agents}
+                fileRefs={message.fileRefs}
+                sessionLabels={sessionLabels}
+                onMentionClick={canWrite ? onMentionClick : undefined}
+                onSessionClick={onOpenSession}
+              />
+            )}
+          </div>
+          {!alwaysFits && tall && (
+            <button
+              type="button"
+              className="user-bubble-more"
+              aria-expanded={whole}
+              onClick={() => {
+                prepareBubble(!whole)
+                setWhole(!whole)
+              }}>
+              {whole ? ROOM_COPY.showLess : ROOM_COPY.showAll}
+            </button>
+          )}
+        </div>
+      )}
+      {referencedSessions && referencedSessions.length > 0 && (
+        <RoomSessionRefCards sessions={referencedSessions} align="end" onOpenDiff={onOpenDiff} onOpenSession={onOpenSession} />
+      )}
+      {slowSending && (
+        <div className="agent-room-sending-note" role="status">
+          {ROOM_COPY.sendingHint}
+        </div>
+      )}
+      <div className="message-meta agent-room-person-meta">
+        <time dateTime={message.at}>{shortClock(message.at)}</time>
+        {message.text && <CopyButton text={message.text} label={ROOM_COPY.copy} size="xs" />}
+        {canWrite && message.status !== 'sending' && (
+          <IconButton
+            icon={CornerUpLeft}
+            size="xs"
+            label={ROOM_COPY.replyAction}
+            tooltip={ROOM_COPY.replyAction}
+            onClick={() => onReply(message)}
+          />
+        )}
+      </div>
+    </article>
+  )
+})
+
+const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
+  roomId,
+  message,
+  avatar,
+  agents,
+  replyPreview,
+  engineOverriddenLabel,
+  remoteBadge,
+  sideTask,
+  referencedSessions,
+  isLatestAgent,
+  coarse,
+  readyHarnesses,
+  canWrite,
+  onInspectSide,
+  onOpenDiff,
+  onOpenSession,
+  onOpenAttachment,
+  onHandoff,
+  onMentionClick,
+  onReply,
+  onRetry,
+  onStopMember,
+}: MessageRowProps) {
+  const sessionLabels = useMemo(
+    () => (referencedSessions?.length ? new Map(referencedSessions.map(s => [s.task.id, s.task.title ?? s.task.id])) : undefined),
+    [referencedSessions],
+  )
+  const fileSession = useMemo<FileSessionInfo | undefined>(
+    () =>
+      sideTask
+        ? {
+            id: sideTask.id,
+            ...(sideTask.cwd ? { folder: sideTask.cwd } : {}),
+            ...(sideTask.folders ? { folders: sideTask.folders } : {}),
+          }
+        : undefined,
+    [sideTask?.id, sideTask?.cwd, sideTask?.folders],
+  )
+  if (message.author.kind === 'system') {
+    return (
+      <div className="agent-room-sys">
+        <span className="agent-room-sys-rule" aria-hidden="true" />
+        <RoomSystemText text={message.text} agents={agents} onMentionClick={canWrite ? onMentionClick : undefined} />
+        <span className="agent-room-sys-rule" aria-hidden="true" />
+      </div>
+    )
+  }
+
+  if (message.author.kind === 'person') {
+    return (
+      <RoomPersonMessage
+        roomId={roomId}
+        message={message}
+        agents={agents}
+        replyPreview={replyPreview}
+        referencedSessions={referencedSessions}
+        canWrite={canWrite}
+        coarse={coarse}
+        onMentionClick={onMentionClick}
+        onReply={onReply}
+        onOpenDiff={onOpenDiff}
+        onOpenSession={onOpenSession}
+        onOpenAttachment={onOpenAttachment}
+      />
+    )
+  }
+
+  const author = message.author
+  const authorName = author.agentName ?? 'Agent'
+  const running = message.status === 'running'
+  const failed = message.status === 'failed'
+  const retryable = failed || message.status === 'cancelled' || message.status === 'unknown'
+  const hue = avatar === 'unknown' ? 'neutral' : avatar.hue
+  const hasSteps = (message.toolCount ?? 0) > 0
+  const hasSideSession = Boolean(message.sideSessionId && sideTask)
+  const quietTrace = !running && !retryable && !hasSteps && !isLatestAgent && !sideTask?.worktree?.branch
+  const rawLiveStatus = running ? (message.liveActivity ?? ROOM_COPY.speaking(authorName)) : ''
+  const steadyLiveStatus = useSteady(rawLiveStatus, rawLiveStatus, 650)
+
+  const liveStatusNode = running ? (
+    <div className="agent-room-live-status" role="status">
+      <span className="agent-room-pulse-dot" aria-hidden="true" />
+      <span className="ui-shimmer">{steadyLiveStatus || ROOM_COPY.speaking(authorName)}</span>
+    </div>
+  ) : null
+
+  const renderedReply = (
+    <RoomAgentText
+      text={message.text}
+      agents={agents}
+      streaming={running}
+      liveStatus={liveStatusNode}
+      sessionLabels={sessionLabels}
+      onMentionClick={canWrite ? onMentionClick : undefined}
+      onSessionClick={onOpenSession}
+    />
+  )
+
+  return (
+    <article
+      className={`message message-assistant agent-room-msg agent-room-msg-agent${running ? ' is-live' : ''}`}
+      data-status={message.status}
+      data-hue={hue}>
+      <header className="agent-room-agent-head">
+        <AgentAvatar avatar={avatar} size={20} state={running ? 'running' : failed ? 'failed' : 'idle'} />
+        <strong className="agent-room-agent-name">
+          <VisibleText text={authorName} />
+        </strong>
+        {remoteBadge && <RoomRemoteBadge badge={remoteBadge} />}
+        {engineOverriddenLabel && <span className="agent-room-engine-subtle">{engineOverriddenLabel}</span>}
+        <time className="agent-room-time" dateTime={message.at}>
+          {shortClock(message.at)}
+        </time>
+      </header>
+
+      <div className="agent-room-agent-body">
+        <div className="message-text agent-room-agent-content">
+          {fileSession ? (
+            <FileSession.Provider value={fileSession}>
+              <FileReferences sessionId={fileSession.id} active={running}>
+                {renderedReply}
+              </FileReferences>
+            </FileSession.Provider>
+          ) : (
+            renderedReply
+          )}
+        </div>
+
+        {message.delivery && message.delivery.files > 0 && (
+          <RoomDeliveryCard
+            delivery={message.delivery}
+            sessionId={hasSideSession ? message.sideSessionId : undefined}
+            durationMs={message.durationMs}
+            onOpenDiff={onOpenDiff}
+            onOpenSession={onOpenSession}
+          />
+        )}
+
+        {referencedSessions && referencedSessions.length > 0 && (
+          <RoomSessionRefCards sessions={referencedSessions} align="start" onOpenDiff={onOpenDiff} onOpenSession={onOpenSession} />
+        )}
+
+        {(hasSideSession || retryable || running || Boolean(message.text)) && (
+          <footer className="agent-room-trace-row" data-quiet={quietTrace ? 'true' : undefined}>
+            {hasSideSession && (
+              <button type="button" className="agent-room-trace-btn" onClick={() => onInspectSide(message.sideSessionId!)}>
+                {sideTask?.worktree?.branch && (
+                  <span className="agent-room-branch-tag">
+                    <Icon icon={GitBranch} size={12} />
+                    {sideTask.worktree.branch}
+                  </span>
+                )}
+                <span>{hasSteps ? ROOM_COPY.stepsCount(message.toolCount!) : ROOM_COPY.viewProcess}</span>
+                <Icon icon={ChevronRightGlyph} size={12} />
+              </button>
+            )}
+
+            {running && canWrite && (
+              <button type="button" className="agent-room-subtle-link" onClick={() => onStopMember(author.agentId)}>
+                <Icon icon={Square} size={12} />
+                <span>{ROOM_COPY.stop}</span>
+              </button>
+            )}
+
+            {retryable && canWrite && (
+              <button type="button" className="agent-room-retry-link" onClick={() => onRetry(message)}>
+                <Icon icon={RotateCcw} size={12} />
+                <span>{ROOM_COPY.retry}</span>
+              </button>
+            )}
+
+            <span className="agent-room-trace-extras">
+              {message.text && !running && <CopyButton text={message.text} label={ROOM_COPY.copy} size="xs" />}
+              {canWrite && !running && (
+                <button type="button" className="agent-room-subtle-link" onClick={() => onReply(message)}>
+                  <Icon icon={CornerUpLeft} size={12} />
+                  <span>{ROOM_COPY.replyAction}</span>
+                </button>
+              )}
+              {canWrite && readyHarnesses.length > 1 && (
+                <Popover
+                  label={ROOM_COPY.switchHarness}
+                  size="sm"
+                  side="top"
+                  align="start"
+                  trigger={props => (
+                    <button {...props} type="button" className="agent-room-subtle-link">
+                      <Icon icon={ArrowRightLeft} size={12} />
+                      <span>{ROOM_COPY.switchHarness}</span>
+                    </button>
+                  )}>
+                  <HandoffPickerBody
+                    agentName={authorName}
+                    currentHarnessId={author.harnessId}
+                    harnesses={readyHarnesses}
+                    onPick={harnessId => onHandoff(author.agentId, harnessId)}
+                  />
+                </Popover>
+              )}
+              {hasSideSession && (
+                <button type="button" className="agent-room-subtle-link" onClick={() => onOpenSession(message.sideSessionId!)}>
+                  {ROOM_COPY.openSession}
+                </button>
+              )}
+            </span>
+          </footer>
+        )}
+      </div>
+    </article>
+  )
+})
+
+export function AgentRoomView({
+  shell,
+  roomId,
+  active = true,
+  onBack,
+}: {
+  shell: ShellState
+  roomId: string
+  active?: boolean
+  onBack: () => void
+}) {
+  const { snapshot, catalog, phone, connection } = shell
+  const connected = connection === 'connected'
+  const canWrite = shell.access.scopes.has('run') && connected
+  const { detail, loading, loadingOlder, error, setDetail, reload, loadOlder } = useAgentRoomDetail(snapshot, roomId, connected)
+  const snapshotRoom = useMemo(() => snapshot.agentRooms?.find(r => r.id === roomId), [snapshot.agentRooms, roomId])
+  useRoomOpenedMark(
+    snapshotRoom ?? detail?.room,
+    !loading && !error && detail?.room.id === roomId && !shell.settings && (shell.access.legacy || shell.access.scopes.has('view')),
+    connected,
+  )
+
+  const [drawerSessionId, setDrawerSessionId] = useState<string | undefined>(undefined)
+  const [drawerTab, setDrawerTab] = useState<'structured' | 'changes' | 'logs'>('structured')
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const computersView = useComputers()
+  const computersBridge = shellComputers()
+
+  const [editingTitle, setEditingTitle] = useState(false)
+  const [titleDraft, setTitleDraft] = useState('')
+  const [replyTarget, setReplyTarget] = useState<AgentRoomMessage | null>(null)
+  const [optimisticMsg, setOptimisticMsg] = useState<AgentRoomMessage | null>(null)
+
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<AgentRoomComposerHandle>(null)
+
+  const allRoomAgents = useMemo(() => roomAgentsOf(snapshot), [snapshot])
+  const agentById = useMemo(() => new Map(allRoomAgents.map(a => [a.id, a])), [allRoomAgents])
+  const workspaces = useMemo(() => (catalog?.workspaces ?? []).filter(w => w.id !== 'default'), [catalog?.workspaces])
+  const workspaceNameById = useMemo(() => new Map((catalog?.workspaces ?? []).map(w => [w.id, w.name])), [catalog?.workspaces])
+  const readyHarnesses = useMemo(() => (catalog?.harnesses ?? []).filter(h => h.status === 'ready'), [catalog?.harnesses])
+  const taskById = useMemo(() => new Map(snapshot.tasks.map(t => [t.id, t])), [snapshot.tasks])
+
+  useRemoteRoomRefresh(detail, computersView?.computers, computersBridge, () => {
+    void shell.refresh()
+  })
+
+  const room = detail?.room
+  const memberIds = useMemo(() => new Set((detail?.members ?? []).map(m => m.agentId)), [detail?.members])
+  const projectName = useMemo(
+    () => (room?.workspaceId ? workspaces.find(w => w.id === room.workspaceId)?.name : undefined),
+    [room?.workspaceId, workspaces],
+  )
+
+  const defaultResponder = useMemo(() => defaultRoomResponder(detail, allRoomAgents), [detail, allRoomAgents])
+  const fileSearchHarnessId = useMemo(
+    () =>
+      (defaultResponder && !defaultResponder.workComputer ? defaultResponder.harnessId : undefined) ?? readyHarnesses[0]?.id ?? 'standard',
+    [defaultResponder, readyHarnesses],
+  )
+
+  useEffect(() => {
+    if (!optimisticMsg || !detail) return
+    if (detail.messages.some(m => m.requestId === optimisticMsg.requestId)) {
+      setOptimisticMsg(null)
+    }
+  }, [detail, optimisticMsg])
+
+  const lastMessage = detail?.messages.at(-1)
+  const scrollStamp = `${roomId}:${detail?.messages.length ?? 0}:${optimisticMsg?.id ?? ''}:${lastMessage?.text.length ?? 0}:${lastMessage?.attachments?.length ?? 0}`
+  const prevRoomRef = useRef(roomId)
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const switchedRoom = prevRoomRef.current !== roomId
+    prevRoomRef.current = roomId
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140
+    if (switchedRoom || nearBottom || optimisticMsg) {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [scrollStamp, roomId, optimisticMsg])
+
+  const attentionTasks = useMemo(() => {
+    if (!detail) return []
+    const sessionIds = new Set<string>()
+    for (const m of detail.members) if (m.sessionId) sessionIds.add(m.sessionId)
+    for (const s of activeSpeakersOf(detail.room)) sessionIds.add(s.sessionId)
+    const approvalSessions = new Set(snapshot.approvals.map(a => a.sessionId))
+    const out: TaskSummary[] = []
+    for (const sid of sessionIds) {
+      const task = taskById.get(sid)
+      if (!task) continue
+      if (approvalSessions.has(sid) || task.status === 'waiting-approval' || (task.pendingQuestions ?? 0) > 0) {
+        out.push(task)
+      }
+    }
+    return out
+  }, [detail, snapshot.approvals, taskById])
+
+  /** Memoized per-message timeline derivation so React.memo(AgentRoomMessageRow) keeps stable object references across UI updates. */
+  const timelineDerived = useMemo(() => {
+    const messages = detail ? mergeOptimisticRoomMessages(detail.messages, optimisticMsg) : []
+    const timelineBlocks = groupRoomTimeline(messages)
+    const messageById = new Map(messages.map(m => [m.id, m]))
+    let latestAgentIdx = -1
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]!.author.kind === 'agent') {
+        latestAgentIdx = i
+        break
+      }
+    }
+    const replyTextOf = (msg: AgentRoomMessage): string => {
+      if (msg.text.trim()) return msg.text.slice(0, 120)
+      if (msg.attachments?.length) {
+        return msg.attachments.length === 1 ? `[附件] ${msg.attachments[0]!.name}` : `[${msg.attachments.length} 个附件]`
+      }
+      return ''
+    }
+    const previewOf = (msg: AgentRoomMessage | undefined): QuotedPreview | undefined => {
+      if (!msg) return undefined
+      if (msg.author.kind === 'person') return { speaker: '你', text: replyTextOf(msg) }
+      if (msg.author.kind === 'agent') {
+        const info = agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId)
+        return { speaker: info?.name ?? msg.author.agentName ?? 'Agent', text: replyTextOf(msg), hue: info?.avatar.hue }
+      }
+      return undefined
+    }
+    const replyPreviewByMsgId = new Map<string, QuotedPreview>()
+    const remoteBadgeByMsgId = new Map<string, RoomComputerBadge>()
+    const referencedSessionsByMsgId = new Map<string, Array<{ task: TaskSummary; projectName?: string }>>()
+    for (const msg of messages) {
+      if (msg.replyToId) {
+        const q = previewOf(messageById.get(msg.replyToId))
+        if (q) replyPreviewByMsgId.set(msg.id, q)
+      }
+      if (msg.author.kind === 'agent') {
+        const info = agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId)
+        const hostId = msg.remote?.hostId ?? info?.workComputer?.hostId
+        if (hostId) {
+          const badge = computerBadgeOf(hostId, computersView?.computers)
+          if (badge) remoteBadgeByMsgId.set(msg.id, badge)
+        }
+      }
+      const refIds = extractReferencedSessionIds(msg.text, taskById, msg.sessionRefs)
+      if (refIds.length) {
+        const items: Array<{ task: TaskSummary; projectName?: string }> = []
+        for (const sid of refIds) {
+          const refTask = taskById.get(sid)
+          if (!refTask) continue
+          const proj = refTask.workspaceId ? workspaceNameById.get(refTask.workspaceId) : undefined
+          items.push({ task: refTask, ...(proj ? { projectName: proj } : {}) })
+        }
+        if (items.length) referencedSessionsByMsgId.set(msg.id, items)
+      }
+    }
+    return { messages, timelineBlocks, latestAgentIdx, replyPreviewByMsgId, remoteBadgeByMsgId, referencedSessionsByMsgId }
+  }, [detail, optimisticMsg, agentById, snapshot, computersView?.computers, taskById, workspaceNameById])
+
+  const replyBanner = useMemo<QuotedPreview | undefined>(() => {
+    if (!replyTarget) return undefined
+    const excerpt = replyTarget.text.trim()
+      ? replyTarget.text.slice(0, 120)
+      : replyTarget.attachments?.length
+        ? replyTarget.attachments.length === 1
+          ? `[附件] ${replyTarget.attachments[0]!.name}`
+          : `[${replyTarget.attachments.length} 个附件]`
+        : ''
+    if (replyTarget.author.kind === 'person') return { speaker: '你', text: excerpt }
+    if (replyTarget.author.kind === 'agent') {
+      const info = agentById.get(replyTarget.author.agentId) ?? findAgent(snapshot, replyTarget.author.agentId)
+      return { speaker: info?.name ?? replyTarget.author.agentName ?? 'Agent', text: excerpt, hue: info?.avatar.hue }
+    }
+    return undefined
+  }, [replyTarget, agentById, snapshot])
+
+  const [previewAttachment, setPreviewAttachment] = useState<FileOpenTarget | null>(null)
+  const handleOpenAttachment = useCallback((target: ContextFileOpenTarget) => {
+    if ('sessionId' in target && target.attachmentId) {
+      setPreviewAttachment(target)
+    }
+  }, [])
+
+  const insertStarterMention = useCallback((agentName: string) => {
+    composerRef.current?.insertStarterMention(agentName)
+  }, [])
+
+  const handleClearReply = useCallback(() => {
+    setReplyTarget(null)
+  }, [])
+
+  const saveTitle = async () => {
+    setEditingTitle(false)
+    if (!detail || !canWrite) return
+    const next = titleDraft.trim()
+    if (!next || next === detail.room.title) return
+    try {
+      const updated = await renameAgentRoom(detail.room.id, detail.room.revision, next)
+      setDetail(updated)
+      void shell.refresh()
+    } catch (cause) {
+      shell.setToast({ text: errorMessage(cause), tone: 'error' })
+    }
+  }
+
+  const switchProject = async (workspaceId: string | null) => {
+    if (!detail || !canWrite) return
+    try {
+      const updated = await patchAgentRoom(detail.room.id, { baseRevision: detail.room.revision, workspaceId })
+      setDetail(updated)
+      shell.setToast({ text: ROOM_COPY.projectSwitched, tone: 'ok' })
+      void shell.refresh()
+    } catch (cause) {
+      shell.setToast({ text: errorMessage(cause), tone: 'error' })
+    }
+  }
+
+  const updateRelayLimit = async (limit: number) => {
+    if (!detail || !canWrite || limit === detail.room.relayLimit) return
+    try {
+      const updated = await patchAgentRoom(detail.room.id, { baseRevision: detail.room.revision, relayLimit: limit })
+      setDetail(updated)
+      void shell.refresh()
+    } catch (cause) {
+      shell.setToast({ text: errorMessage(cause), tone: 'error' })
+    }
+  }
+
+  const toggleMember = async (agentId: string, inRoom: boolean) => {
+    if (!detail || !canWrite) return
+    try {
+      const updated = await patchAgentRoom(detail.room.id, {
+        baseRevision: detail.room.revision,
+        ...(inRoom ? { removeMemberId: agentId } : { addMemberId: agentId }),
+      })
+      setDetail(updated)
+      void shell.refresh()
+    } catch (cause) {
+      shell.setToast({ text: errorMessage(cause), tone: 'error' })
+    }
+  }
+
+  const runControl = useCallback(
+    async (action: 'pause' | 'resume' | 'stop' | 'continue-limit' | 'retry', options?: { agentId?: string; messageId?: string }) => {
+      if (!detail || !canWrite) return
+      try {
+        const updated = await controlAgentRoom(detail.room.id, action, options)
+        setDetail(updated)
+        void shell.refresh()
+      } catch (cause) {
+        shell.setToast({ text: errorMessage(cause), tone: 'error' })
+      }
+    },
+    [detail, canWrite, setDetail, shell],
+  )
+
+  const handleHandoff = useCallback(
+    async (agentId: string, harnessId: string) => {
+      if (!detail || !canWrite) return
+      try {
+        const updated = await handoffAgentRoomMember(detail.room.id, agentId, { harnessId })
+        setDetail(updated)
+        shell.setToast({ text: ROOM_COPY.handoffDone, tone: 'ok' })
+        void shell.refresh()
+      } catch (cause) {
+        shell.setToast({ text: errorMessage(cause), tone: 'error' })
+      }
+    },
+    [detail, canWrite, setDetail, shell],
+  )
+
+  const handleSetMode = useCallback(
+    async (agentId: string, harnessId: string, mode: string) => {
+      if (!detail || !canWrite) return
+      try {
+        const updated = await handoffAgentRoomMember(detail.room.id, agentId, { harnessId, mode })
+        setDetail(updated)
+        shell.setToast({ text: ROOM_COPY.permissionUpdated, tone: 'ok' })
+        void shell.refresh()
+      } catch (cause) {
+        shell.setToast({ text: errorMessage(cause), tone: 'error' })
+      }
+    },
+    [detail, canWrite, setDetail, shell],
+  )
+
+  const handleInspectSide = useCallback((sessionId: string) => {
+    setDrawerTab('structured')
+    setDrawerSessionId(sessionId)
+  }, [])
+
+  const handleOpenDiff = useCallback((sessionId: string) => {
+    setDrawerTab('changes')
+    setDrawerSessionId(sessionId)
+  }, [])
+
+  const handleSynthesize = useCallback((names: string[]) => {
+    composerRef.current?.setDraftText(ROOM_COPY.dispatchSynthesizeDraft(names.join('、')))
+  }, [])
+
+  const handleOpenRemoteAgent = useCallback(
+    (hostId: string, remoteAgentId: string, ownerId: string) => {
+      void computersBridge?.openWorkAgent?.(hostId, remoteAgentId, ownerId).then(res => {
+        if (res && !res.ok && res.message) shell.setToast({ text: res.message, tone: 'error' })
+      })
+    },
+    [computersBridge, shell],
+  )
+
+  const handleOpenSession = useCallback(
+    (sessionId: string) => {
+      shell.choose(sessionId)
+    },
+    [shell],
+  )
+
+  const handleReply = useCallback((message: AgentRoomMessage) => {
+    setReplyTarget(message)
+    composerRef.current?.focus()
+  }, [])
+
+  const handleStopAll = useCallback(() => {
+    void runControl('stop')
+  }, [runControl])
+
+  const handleRetry = useCallback(
+    (message: AgentRoomMessage) => {
+      if (message.author.kind !== 'agent') return
+      void runControl('retry', { agentId: message.author.agentId, messageId: message.id })
+    },
+    [runControl],
+  )
+
+  const handleStopMember = useCallback(
+    (agentId: string) => {
+      void runControl('stop', { agentId })
+    },
+    [runControl],
+  )
+
+  if (loading) {
+    return (
+      <div className="agent-room-shell agent-room-loading">
+        <Skeleton width="36%" height={20} />
+        <Skeleton width="68%" height={48} />
+        <Skeleton width="54%" height={48} />
+      </div>
+    )
+  }
+
+  if (error || !detail) {
+    return (
+      <div className="agent-room-shell agent-room-loading">
+        <InlineNotice
+          tone="error"
+          action={
+            <Button size="xs" variant="outline" onClick={reload}>
+              {ROOM_COPY.retry}
+            </Button>
+          }>
+          {error ?? ROOM_COPY.loadFailed}
+        </InlineNotice>
+      </div>
+    )
+  }
+
+  const currentRoom = detail.room
+  const { messages, timelineBlocks, latestAgentIdx, replyPreviewByMsgId, remoteBadgeByMsgId, referencedSessionsByMsgId } = timelineDerived
+  const activeSpeakers = activeSpeakersOf(currentRoom)
+  const speakingIds = new Set(activeSpeakers.map(s => s.agentId))
+  const drawerOpen = drawerSessionId !== undefined
+  const backdrop = backdropLevel(shell.preferences, phone)
+  const showBackdrop = backdrop !== 'off'
+  const inTitlebar = Boolean(active && !phone && !shell.drawerMode && !shell.sidebarCollapsed && shell.titleSlot)
+
+  const headerAvatars = detail.members.slice(0, 4).map(member => findAgent(snapshot, member.agentId)?.avatar ?? 'unknown')
+  const headerAvatarSig = headerAvatars
+    .map(avatar => {
+      if (avatar === 'unknown') return 'u'
+      if (avatar.kind === 'matrix') return `m:${avatar.icon}:${avatar.tone ?? 'spark'}:${avatar.hue}`
+      if (avatar.kind === 'image') return `i:${avatar.image.slice(0, 8)}:${avatar.hue}`
+      return `f:${avatar.bracket}:${avatar.eyes}:${avatar.hue}`
+    })
+    .join('|')
+  const nameOf = (agentId: string) => findAgent(snapshot, agentId)?.name ?? allRoomAgents.find(a => a.id === agentId)?.name
+  const memberNames = detail.members.map(member => nameOf(member.agentId)).filter((name): name is string => Boolean(name))
+  const speakerSubtitle =
+    activeSpeakers.length === 1
+      ? ROOM_COPY.speaking(nameOf(activeSpeakers[0]!.agentId) ?? activeSpeakers[0]!.agentId)
+      : activeSpeakers.length > 1
+        ? ROOM_COPY.speakingMany(activeSpeakers.length)
+        : null
+  const roomSubtitleText = speakerSubtitle ?? ROOM_COPY.memberSummary(memberNames, detail.members.length)
+
+  const headerContent = (
+    <>
+      <div className="agent-room-header-left">
+        {phone && <IconButton label="返回" icon={ChevronLeftGlyph} onClick={onBack} />}
+        <RoomAvatarCollage
+          avatars={headerAvatars}
+          signature={headerAvatarSig}
+          size={phone ? 28 : 32}
+          className="agent-room-header-avatar"
+        />
+        <div className="agent-room-identity-text">
+          {editingTitle ? (
+            <input
+              type="text"
+              className="ui-input agent-room-title-input"
+              aria-label={ROOM_COPY.roomTitleField}
+              maxLength={AGENT_ROOM_LIMITS.titleChars}
+              value={titleDraft}
+              autoFocus
+              onFocus={e => e.currentTarget.select()}
+              onChange={e => setTitleDraft(e.target.value)}
+              onBlur={() => void saveTitle()}
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'Enter') void saveTitle()
+                if (e.key === 'Escape') setEditingTitle(false)
+              }}
+            />
+          ) : (
+            <h1 className="agent-room-title">
+              <button
+                type="button"
+                className="agent-room-title-btn"
+                disabled={!canWrite}
+                title={canWrite ? ROOM_COPY.clickToRename : undefined}
+                onClick={() => {
+                  if (!canWrite) return
+                  setTitleDraft(currentRoom.title)
+                  setEditingTitle(true)
+                }}>
+                <VisibleText text={currentRoom.title} />
+              </button>
+            </h1>
+          )}
+          <div className="agent-room-subtitle" data-tone={speakerSubtitle ? 'running' : undefined}>
+            {projectName && (
+              <span className="agent-room-project-crumb">
+                <Icon icon={FolderGlyph} size={12} />
+                <VisibleText text={projectName} />
+              </span>
+            )}
+            {projectName && roomSubtitleText && (
+              <span className="agent-room-subtitle-sep" aria-hidden="true">
+                ·
+              </span>
+            )}
+            {roomSubtitleText && (
+              <span className="agent-room-subtitle-text">
+                <VisibleText text={roomSubtitleText} />
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="agent-room-header-right">
+        {!currentRoom.autoRelay && currentRoom.pausedReason !== 'relay-limit' && (
+          <button type="button" className="agent-room-paused-pill" disabled={!canWrite} onClick={() => void runControl('resume')}>
+            <Icon icon={Play} size={12} />
+            <span>{ROOM_COPY.pausedTag}</span>
+          </button>
+        )}
+
+        <Popover
+          label={ROOM_COPY.addMember}
+          size="sm"
+          side="bottom"
+          align="end"
+          trigger={props => (
+            <button {...props} type="button" className="agent-room-avatar-stack" aria-label={ROOM_COPY.memberCount(detail.members.length)}>
+              <span className="agent-room-avatar-overlap">
+                {detail.members.slice(0, 4).map(member => {
+                  const info = findAgent(snapshot, member.agentId)
+                  return (
+                    <AgentAvatar
+                      key={member.agentId}
+                      avatar={info?.avatar ?? 'unknown'}
+                      size={20}
+                      state={speakingIds.has(member.agentId) ? 'running' : 'idle'}
+                    />
+                  )
+                })}
+              </span>
+              <span className="agent-room-avatar-count">{detail.members.length}</span>
+            </button>
+          )}>
+          <MembersPopoverBody
+            detail={detail}
+            agents={allRoomAgents}
+            memberIds={memberIds}
+            readyHarnesses={readyHarnesses}
+            catalog={catalog}
+            computers={computersView?.computers}
+            scopes={shell.access.scopes}
+            canWrite={canWrite}
+            onToggle={(id, inRoom) => void toggleMember(id, inRoom)}
+            onHandoff={(agentId, harnessId) => void handleHandoff(agentId, harnessId)}
+            onSetMode={(agentId, harnessId, mode) => void handleSetMode(agentId, harnessId, mode)}
+            onInspectSide={handleInspectSide}
+            onOpenRemote={computersBridge?.openWorkAgent ? handleOpenRemoteAgent : undefined}
+          />
+        </Popover>
+
+        <Popover
+          label={ROOM_COPY.moreActions}
+          size="sm"
+          side="bottom"
+          align="end"
+          trigger={props => <IconButton {...props} size="sm" icon={MoreGlyph} label={ROOM_COPY.moreActions} />}>
+          <RoomSettingsPopoverBody
+            detail={detail}
+            workspaces={workspaces}
+            canWrite={canWrite}
+            onStartRename={() => {
+              if (!canWrite) return
+              setTitleDraft(currentRoom.title)
+              setEditingTitle(true)
+            }}
+            onSwitchProject={id => void switchProject(id)}
+            onChangeLimit={limit => void updateRelayLimit(limit)}
+            onTogglePause={() => void runControl(currentRoom.autoRelay ? 'pause' : 'resume')}
+            onRequestDelete={() => setConfirmDelete(true)}
+          />
+        </Popover>
+      </div>
+    </>
+  )
+
+  return (
+    <div className="agent-room-shell" data-drawer={drawerOpen ? 'open' : 'closed'} data-in-titlebar={inTitlebar ? '' : undefined}>
+      {inTitlebar && shell.titleSlot && createPortal(<div className="agent-room-titlebar-inner">{headerContent}</div>, shell.titleSlot)}
+      <div className="agent-room-main">
+        {!inTitlebar && <header className="agent-room-header">{headerContent}</header>}
+
+        <div className={showBackdrop ? 'agent-room-body ui-backdrop-host' : 'agent-room-body'}>
+          {showBackdrop && (
+            <Backdrop
+              className="workbench-backdrop"
+              kind={shell.preferences.backdropStyle}
+              level={backdrop}
+              running={activeSpeakers.length > 0 ? 1 : 0}
+            />
+          )}
+          <div className="agent-room-timeline-shell">
+            {showBackdrop && <span className="transcript-backdrop-clear" data-backdrop-clear="" aria-hidden="true" />}
+            <ReplyViewport.Provider value={scrollRef}>
+              <div
+                ref={scrollRef}
+                className="agent-room-timeline"
+                role="log"
+                aria-live="polite"
+                data-backdrop-scroll={showBackdrop ? '' : undefined}>
+                <div className="agent-room-stream" data-empty={messages.length === 0 ? 'true' : undefined}>
+                  {detail.hasOlder && (
+                    <div className="agent-room-older-wrap">
+                      <Button size="xs" variant="ghost" disabled={loadingOlder} onClick={() => void loadOlder()}>
+                        {loadingOlder ? ROOM_COPY.loadingOlder : ROOM_COPY.loadOlder}
+                      </Button>
+                    </div>
+                  )}
+
+                  {messages.length === 0 ? (
+                    <div className="agent-room-empty">
+                      <div className="agent-room-empty-faces">
+                        {detail.members.map(member => {
+                          const info = findAgent(snapshot, member.agentId)
+                          return <AgentAvatar key={member.agentId} avatar={info?.avatar ?? 'unknown'} size={36} />
+                        })}
+                      </div>
+                      <p>{ROOM_COPY.emptyPrompt}</p>
+                      <div className="agent-room-empty-chips">
+                        {detail.members.map(member => {
+                          const info = findAgent(snapshot, member.agentId)
+                          if (!info) return null
+                          return (
+                            <button
+                              key={member.agentId}
+                              type="button"
+                              className="agent-room-starter-chip"
+                              data-hue={info.avatar.hue}
+                              disabled={!canWrite}
+                              onClick={() => insertStarterMention(info.name)}>
+                              <AgentAvatar avatar={info.avatar} size={18} bare />
+                              <span className="agent-room-starter-name">{info.name}</span>
+                              {info.description && <span className="agent-room-starter-desc">{info.description}</span>}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    timelineBlocks.map(block => {
+                      if (block.kind === 'dispatch') {
+                        return (
+                          <RoomDispatchCard
+                            key={`dispatch:${block.groupId}`}
+                            roomId={currentRoom.id}
+                            messages={block.messages}
+                            agents={allRoomAgents}
+                            computers={computersView?.computers}
+                            taskById={taskById}
+                            bridge={computersBridge}
+                            canWrite={canWrite}
+                            onInspectSide={handleInspectSide}
+                            onOpenDiff={handleOpenDiff}
+                            onStopAll={() => void runControl('stop')}
+                            onStopMember={handleStopMember}
+                            onSynthesize={handleSynthesize}
+                            onRefreshRoom={() => void shell.refresh()}
+                          />
+                        )
+                      }
+                      const { message: msg, index: idx } = block
+                      const agentInfo =
+                        msg.author.kind === 'agent'
+                          ? (agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId))
+                          : undefined
+                      const overridden =
+                        msg.author.kind === 'agent' && agentInfo && !agentInfo.workComputer && msg.author.harnessId !== agentInfo.harnessId
+                          ? roomHarnessLabel(catalog, msg.author.harnessId)
+                          : undefined
+                      const remoteBadge = remoteBadgeByMsgId.get(msg.id)
+                      const sideTask = msg.sideSessionId ? taskById.get(msg.sideSessionId) : undefined
+                      const quoted = replyPreviewByMsgId.get(msg.id)
+                      const referencedSessions = referencedSessionsByMsgId.get(msg.id)
+                      return (
+                        <AgentRoomMessageRow
+                          key={roomMessageKey(msg)}
+                          roomId={currentRoom.id}
+                          message={msg}
+                          avatar={agentInfo?.avatar ?? 'unknown'}
+                          agents={allRoomAgents}
+                          replyPreview={quoted}
+                          engineOverriddenLabel={overridden}
+                          remoteBadge={remoteBadge}
+                          sideTask={sideTask}
+                          referencedSessions={referencedSessions}
+                          isLatestAgent={idx === latestAgentIdx}
+                          coarse={shell.coarse}
+                          readyHarnesses={readyHarnesses}
+                          canWrite={canWrite}
+                          onInspectSide={handleInspectSide}
+                          onOpenDiff={handleOpenDiff}
+                          onOpenSession={handleOpenSession}
+                          onOpenAttachment={handleOpenAttachment}
+                          onHandoff={handleHandoff}
+                          onMentionClick={insertStarterMention}
+                          onReply={handleReply}
+                          onRetry={handleRetry}
+                          onStopMember={handleStopMember}
+                        />
+                      )
+                    })
+                  )}
+
+                  {currentRoom.pausedReason === 'relay-limit' && (
+                    <InlineNotice
+                      tone="warn"
+                      title={ROOM_COPY.limitBannerTitle(currentRoom.relayLimit)}
+                      action={
+                        <Button size="sm" variant="primary" disabled={!canWrite} onClick={() => void runControl('continue-limit')}>
+                          {ROOM_COPY.continueLimit}
+                        </Button>
+                      }>
+                      {ROOM_COPY.limitBannerBody}
+                    </InlineNotice>
+                  )}
+
+                  {attentionTasks.map(task => (
+                    <WorkbenchDecision key={task.id} task={task} shell={shell} />
+                  ))}
+                </div>
+              </div>
+            </ReplyViewport.Provider>
+          </div>
+
+          <AgentRoomComposer
+            composerRef={composerRef}
+            shell={shell}
+            roomId={roomId}
+            detail={detail}
+            allRoomAgents={allRoomAgents}
+            memberIds={memberIds}
+            workspaceNameById={workspaceNameById}
+            computers={computersView?.computers}
+            fileSearchHarnessId={fileSearchHarnessId}
+            defaultResponder={defaultResponder}
+            defaultResponderName={defaultResponder?.name}
+            canWrite={canWrite}
+            backdropClear={showBackdrop}
+            replyTarget={replyTarget}
+            replyBanner={replyBanner}
+            onClearReply={handleClearReply}
+            onOptimisticMessage={setOptimisticMsg}
+            onDetailUpdated={setDetail}
+            onStopAll={handleStopAll}
+          />
+        </div>
+      </div>
+
+      {drawerOpen && (
+        <AgentRoomDrawer
+          shell={shell}
+          detail={detail}
+          selectedSessionId={drawerSessionId}
+          initialTab={drawerTab}
+          onSelectSession={setDrawerSessionId}
+          onClose={() => setDrawerSessionId(undefined)}
+        />
+      )}
+
+      {previewAttachment && (
+        <Modal
+          label={previewAttachment.reference}
+          variant="page"
+          className="agent-room-attachment-modal"
+          onClose={() => setPreviewAttachment(null)}>
+          <div className="agent-room-attachment-modal-head">
+            <strong className="agent-room-attachment-modal-title">
+              <VisibleText text={previewAttachment.reference} />
+            </strong>
+            <IconButton icon={CloseGlyph} label={ROOM_COPY.closePanel} onClick={() => setPreviewAttachment(null)} />
+          </div>
+          <div className="agent-room-attachment-modal-body">
+            <FilePreview
+              tab={{ id: `room-att:${previewAttachment.attachmentId ?? previewAttachment.reference}`, target: previewAttachment }}
+              local={shell.access.local}
+              deviceId={snapshot.device.id}
+              onResolved={() => {}}
+            />
+          </div>
+        </Modal>
+      )}
+
+      {confirmDelete && (
+        <ConfirmDialog
+          title={ROOM_COPY.deleteRoomTitle(currentRoom.title)}
+          message={ROOM_COPY.deleteRoomMessage}
+          confirmLabel={ROOM_COPY.deleteRoom}
+          danger
+          onConfirm={async () => {
+            discardAttachmentTray(`room:${currentRoom.id}`)
+            await deleteAgentRoom(currentRoom.id)
+            await shell.refresh()
+            shell.setToast({ text: ROOM_COPY.roomDeleted, tone: 'ok' })
+            onBack()
+          }}
+          onClose={() => setConfirmDelete(false)}
+        />
+      )}
+    </div>
+  )
+}

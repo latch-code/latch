@@ -3,7 +3,14 @@ import { chromium, type Browser, type Page } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { Device, NativeLinkInfo, NativeRelayFile, NativeRelayTest } from '@latch-code/protocol'
+import {
+  RELAY_SETUP_SESSION,
+  type Device,
+  type NativeLinkInfo,
+  type NativeRelayFile,
+  type NativeRelayTest,
+  type TerminalSummary,
+} from '@latch-code/protocol'
 import { latchEnv } from '@latch-code/host/env'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -85,7 +92,12 @@ async function scripted(page: Page, local: boolean, relays: Relay[], listening =
     reordered: [] as string[][],
     deleted: [] as string[],
     abandoned: [] as string[],
+    setupStarts: [] as Array<{ provider: string; action: string; name?: string; location?: string; cols: number; rows: number }>,
+    setupClosed: [] as Array<{ id: string; force?: boolean }>,
+    setupResult: { exitCode: 0, output: '构建 Worker\r\n部署校验 Worker\r\n验收通过。\r\n' },
   }
+  let setupTermCount = 0
+  const setupTerminals = new Map<string, TerminalSummary>()
   const receipts = new Map<string, string>()
   // This Mac's desktop app: the page is local only inside the shell, on host.sock.
   if (local)
@@ -106,13 +118,73 @@ async function scripted(page: Page, local: boolean, relays: Relay[], listening =
   })
   await page.route('**/link/api/snapshot', async route => {
     const response = await route.fetch()
-    const snapshot = (await response.json()) as { device: Device }
+    const snapshot = (await response.json()) as { device: Device; catalog?: { features?: Record<string, unknown> } }
     snapshot.device = {
       ...snapshot.device,
       listener: local ? 'unix' : 'loopback-tcp',
       scopes: ['view', 'run', 'approve:standard', 'admin'],
     }
+    if (local && snapshot.catalog) snapshot.catalog.features = { ...snapshot.catalog.features, terminal: true }
     await route.fulfill({ response, json: snapshot })
+  })
+  await page.route('**/link/api/native/relay-setup-terminal', route => {
+    const body = route.request().postDataJSON() as (typeof state.setupStarts)[number]
+    state.setupStarts.push(body)
+    const id = `term_setup_${++setupTermCount}`
+    const terminal: TerminalSummary & { sessionId: string } = {
+      id,
+      sessionId: RELAY_SETUP_SESSION,
+      shell: 'zsh',
+      folder: body.action === 'login' ? 'home' : 'latch',
+      cols: body.cols,
+      rows: body.rows,
+      status: 'running',
+      busy: true,
+      services: [],
+      sizeOwner: true,
+      createdAt: new Date(Date.UTC(2026, 11, 17, 14, 0, setupTermCount)).toISOString(),
+    }
+    setupTerminals.set(id, terminal)
+    return route.fulfill({ status: 201, json: { terminal } })
+  })
+  await page.route(`**/link/api/tasks/${RELAY_SETUP_SESSION}/terminals/*/stream*`, route => {
+    const url = new URL(route.request().url())
+    const id = url.pathname.split('/').at(-2)!
+    const current = setupTerminals.get(id)
+    if (!current) return route.fulfill({ status: 404, json: { error: 'terminal-not-found', message: '找不到这个终端' } })
+    const exited: TerminalSummary = {
+      ...current,
+      status: 'exited',
+      busy: false,
+      exitCode: state.setupResult.exitCode,
+    }
+    setupTerminals.set(id, exited)
+    const resumed = url.searchParams.has('from')
+    const output = Buffer.from(state.setupResult.output, 'utf8').toString('base64')
+    const body = resumed
+      ? `event: terminal\ndata: ${JSON.stringify(exited)}\n\n`
+      : [
+          `event: terminal\ndata: ${JSON.stringify(current)}\n\n`,
+          `event: output\ndata: ${JSON.stringify({ offset: 0, data: output })}\n\n`,
+          `event: terminal\ndata: ${JSON.stringify(exited)}\n\n`,
+        ].join('')
+    return route.fulfill({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store' },
+      body,
+    })
+  })
+  await page.route(`**/link/api/tasks/${RELAY_SETUP_SESSION}/terminals/*/resize`, route => {
+    const id = route.request().url().split('/').at(-2)!
+    const current = setupTerminals.get(id)
+    return route.fulfill({ json: { terminal: current } })
+  })
+  await page.route(`**/link/api/tasks/${RELAY_SETUP_SESSION}/terminals/*/close`, route => {
+    const id = route.request().url().split('/').at(-2)!
+    const body = (route.request().postDataJSON() ?? {}) as { force?: boolean }
+    state.setupClosed.push({ id, ...(body.force !== undefined ? { force: body.force } : {}) })
+    setupTerminals.delete(id)
+    return route.fulfill({ json: { closed: true } })
   })
   await page.route('**/link/api/native/info', route => {
     state.infoReads++
@@ -297,11 +369,36 @@ describe('设置 › 连接转发', () => {
         await sheet.getByTestId('relay-ways').waitFor()
         await capture('relays-add-ways')
         expect(await sheet.getByRole('button', { name: /Cloudflare Workers/u }).getAttribute('aria-disabled')).toBeNull()
-        // Cloudflare Workers: a name and a location of the person's own, one latch command, then the file the Host found.
+        // Cloudflare Workers: no pinned Wrangler version; login and deploy run inline in a Host-managed terminal right in the dialog.
         await sheet.getByRole('button', { name: /Cloudflare Workers/u }).click()
+        await sheet.getByText('已登录可跳过').waitFor()
+        expect(await sheet.getByText(/4\.164\.0|4\.175\.0|临时使用/u).count()).toBe(0)
+        await sheet.getByText('wrangler login', { exact: true }).waitFor()
         await sheet.getByText('pnpm latch relay setup cloudflare --name relay', { exact: true }).waitFor()
+        await sheet.getByRole('button', { name: '登录 Cloudflare', exact: true }).waitFor()
+        await sheet.getByRole('button', { name: '开始部署并验收', exact: true }).waitFor()
+        await capture('relays-cloudflare-ready')
+        await sheet.getByLabel('名称').fill('new-relay')
+        await sheet.getByText('pnpm latch relay setup cloudflare --name new-relay', { exact: true }).waitFor()
+        // Run deploy inline: Host spawns setup.ts in Latch code root, streams live output, and marks verification passed on exit 0.
+        await sheet.getByRole('button', { name: '开始部署并验收', exact: true }).click()
+        const inlineTerminal = sheet.getByTestId('relay-setup-terminal')
+        await inlineTerminal.waitFor()
+        await inlineTerminal.getByText('验收已通过', { exact: true }).waitFor()
+        expect(state.setupStarts.at(-1)).toMatchObject({ provider: 'cloudflare', action: 'deploy', name: 'new-relay' })
+        await capture('relays-cloudflare-inline-terminal')
+        await inlineTerminal.getByRole('button', { name: '收起', exact: true }).click()
+        await inlineTerminal.waitFor({ state: 'detached' })
+        await sheet.getByLabel('名称').fill('a'.repeat(40))
+        expect(
+          await sheet.locator('.relay-command code').evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth)),
+        ).toBe(true)
+        await sheet.getByLabel('名称').fill('bad-')
+        await sheet.getByText(/首尾不能是连字符/u).waitFor()
+        expect(await sheet.getByText(/relay setup cloudflare/u).count()).toBe(0)
         await sheet.getByLabel('名称').fill('home')
-        await sheet.getByText('pnpm latch relay setup cloudflare --name home', { exact: true }).waitFor()
+        await sheet.getByText(/已找到同名配置/u).waitFor()
+        expect(await sheet.getByText(/relay setup cloudflare/u).count()).toBe(0)
         expect(await sheet.getByText(/东京|新加坡|relay-edge/u).count()).toBe(0)
         const found = sheet.getByTestId('relay-found')
         await found.getByText(edgeHash, { exact: true }).waitFor()
@@ -690,12 +787,13 @@ describe('设置 › 连接转发', () => {
       await page.reload()
       await connected(page)
       await openEntry(page, '连接转发')
-      await page.getByText('已连接 · 38 ms', { exact: true }).waitFor()
-      await page.getByTestId('relay-direct').getByText('未开启').waitFor()
-      expect(await page.getByRole('button', { name: '添加转发服务' }).count()).toBe(0)
-      expect(await page.getByRole('button', { name: '更多' }).count()).toBe(0)
+      const settings = page.locator('.settings-page')
+      await settings.getByText('已连接 · 38 ms', { exact: true }).waitFor()
+      await settings.getByTestId('relay-direct').getByText('未开启').waitFor()
+      expect(await settings.getByRole('button', { name: '添加转发服务' }).count()).toBe(0)
+      expect(await settings.getByRole('button', { name: '更多' }).count()).toBe(0)
       expect(state.fileReads).toBe(0)
-      expect(await page.getByTestId('relay-local-file').count()).toBe(0)
+      expect(await settings.getByTestId('relay-local-file').count()).toBe(0)
       for (const colorScheme of ['light', 'dark'] as const) {
         await page.emulateMedia({ colorScheme })
         await page.screenshot({ path: `${OUTPUT}/relays-read-only-1100-${colorScheme}.png`, animations: 'disabled' })

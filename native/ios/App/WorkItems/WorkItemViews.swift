@@ -993,6 +993,16 @@ struct WorkConnectionLine: View {
                     WorkLoading(label: "正在连接 \(model.currentComputerName)…")
                 }
             }
+        } else if model.showsReconnectingBanner {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small).tint(PhoneTheme.amber).accessibilityHidden(true)
+                Text("连接中断，正在重连 \(model.currentComputerName)…")
+                    .font(.subheadline).foregroundStyle(PhoneTheme.amber)
+                Spacer(minLength: 4)
+                Button("立即重试") { model.retryConnection() }
+                    .buttonStyle(PhoneActionStyle(.quiet))
+                    .disabled(model.busy)
+            }
         }
     }
 }

@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Approval, CurrentDevice, TaskSummary } from '@latch-code/protocol'
 import { approvalActions } from '../src/core/permissions.ts'
 import { collectBatchApprovals } from '../src/agents/batchApproval.ts'
+import { BatchApprovalAction } from '../src/agents/BatchApprovalAction.tsx'
+import type { ShellState } from '../src/shell/useShellLayout.tsx'
 
 const device = (scopes: CurrentDevice['scopes']): CurrentDevice => ({
   id: 'dev_test',
@@ -92,4 +97,102 @@ describe('collectBatchApprovals', () => {
     })
     expect(list.map(item => item.approval.id)).toEqual(['ok'])
   })
+})
+
+describe('batch approval review', () => {
+  const viewer = device(['view', 'run', 'approve:standard', 'approve:elevated'])
+  const tasks = [task('first'), task('second'), task('third')]
+  const one = approval('a1', 'first')
+  const two = approval('a2', 'second')
+  const three = approval('a3', 'third')
+  function pendingDecision() {
+    let resolve!: (result: boolean) => void
+    const promise = new Promise<boolean>(done => {
+      resolve = done
+    })
+    return { promise, resolve }
+  }
+  const decide = vi.fn<ShellState['decideApproval']>()
+  let host: HTMLDivElement
+  let root: ReturnType<typeof createRoot>
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    decide.mockReset().mockResolvedValue(true)
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+  })
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  })
+
+  function render(approvals: Approval[], current = viewer, sessions = tasks) {
+    const shell = {
+      connection: 'connected',
+      snapshot: { device: current, instanceId: 'host-instance', approvals },
+      gateFor: (item: Approval) => approvalActions(item, current),
+      approvalBusy: new Map(),
+      statuses: new Map(),
+      decideApproval: decide,
+      setToast: vi.fn(),
+    } as unknown as ShellState
+    act(() => root.render(createElement(BatchApprovalAction, { shell, tasks: sessions })))
+  }
+  const open = () => act(() => host.querySelector<HTMLButtonElement>('.agents-batch-approve')!.click())
+  const confirm = () => host.querySelector<HTMLButtonElement>('dialog[open] button[data-variant="primary"]')!
+  const rows = () => [...host.querySelectorAll('.batch-approval-item .ui-check-description')].map(node => node.textContent)
+
+  it('keeps the opening order and unchecked choices when a new request arrives before confirmation', async () => {
+    render([one, two])
+    open()
+    act(() => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
+    render([three, { ...two }, { ...one }])
+    expect(rows()).toEqual(['Session first', 'Session second'])
+    expect(host.querySelector('dialog[open]')?.textContent).toContain('新增或变动的请求不在本次确认范围内')
+    await act(async () => confirm().click())
+    expect(decide.mock.calls).toEqual([[two, 'allow', 'allow_once']])
+  })
+
+  it('drops changed previews and turns even if a later snapshot restores the original values', async () => {
+    render([one, two, three])
+    open()
+    render([{ ...one, arguments: 'different destination' }, two, three], viewer, [
+      task('first'),
+      task('second', { runId: 'next' }),
+      task('third'),
+    ])
+    render([one, two, three])
+    expect(rows()).toEqual(['Session third'])
+    await act(async () => confirm().click())
+    expect(decide.mock.calls).toEqual([[three, 'allow', 'allow_once']])
+  })
+
+  it('rechecks unsubmitted requests between decisions and skips changed and removed items', async () => {
+    const first = pendingDecision()
+    decide.mockReturnValueOnce(first.promise)
+    render([one, two, three])
+    open()
+    act(() => confirm().click())
+    expect(decide).toHaveBeenCalledTimes(1)
+    render([{ ...two, options: [{ id: 'replacement', label: '允许一次', kind: 'allow_once' }] }, approval('new', 'third')])
+    await act(async () => first.resolve(true))
+    expect(decide.mock.calls).toEqual([[one, 'allow', 'allow_once']])
+  })
+
+  it.each([{ ...viewer, id: 'other-device' }, device(['view', 'approve:standard']), { ...viewer, dataScope: 'work' as const }])(
+    'stops the pending queue on a device or permission change and requires a new review %#',
+    async changed => {
+      const first = pendingDecision()
+      decide.mockReturnValueOnce(first.promise)
+      render([one, two])
+      open()
+      act(() => confirm().click())
+      render([one, two], changed)
+      render([one, two])
+      expect(host.querySelector('dialog[open]')).toBeNull()
+      await act(async () => first.resolve(true))
+      expect(decide.mock.calls).toEqual([[one, 'allow', 'allow_once']])
+    },
+  )
 })

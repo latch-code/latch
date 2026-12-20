@@ -162,7 +162,20 @@ describe('route guards', () => {
     const thirdTicket = delivered[2]!.ticket
     const backgroundPhone = await reopen()
     const updateToken = randomBytes(32).toString('hex')
+    const rotatedToken = randomBytes(32).toString('hex')
+    expect(
+      (await owner.request('native/attention-token', { method: 'POST', body: { route: registration.route, token: rotatedToken } })).status,
+    ).toBe(403)
     expect((await backgroundPhone.request('POST', subscriptions, { disabled: true })).status).toBe(403)
+    expect(
+      (await backgroundPhone.request('POST', '/link/api/native/attention-token', { route: randomUUID(), token: rotatedToken })).status,
+    ).toBe(409)
+    expect(
+      (await backgroundPhone.request('POST', '/link/api/native/attention-token', { route: registration.route, token: rotatedToken }))
+        .status,
+    ).toBe(200)
+    expect((await backgroundPhone.request('POST', '/link/api/native/push/test', { target: 'apns' })).status).toBe(403)
+    expect((await phone.request('POST', '/link/api/native/push/test', { target: 'apns' })).status).toBe(200)
     expect((await backgroundPhone.request('POST', '/link/api/native/attention-activity', { disabled: true })).status).toBe(400)
     expect(
       (
@@ -182,8 +195,8 @@ describe('route guards', () => {
       ).status,
     ).toBe(200)
     await vi.waitFor(() => {
-      expect(delivered).toHaveLength(4)
-      expect(delivered[3]).toMatchObject({ kind: 'end', token: updateToken, ticket: thirdTicket })
+      const endMsg = delivered.find(item => item.kind === 'end' && item.ticket === thirdTicket)
+      expect(endMsg).toMatchObject({ kind: 'end', token: updateToken, ticket: thirdTicket })
     })
     await backgroundPhone.close()
 
@@ -500,6 +513,78 @@ describe('route guards', () => {
           anonymous: [404, 'native-relay-missing'],
         },
       ],
+      [
+        'PUT',
+        'native/padding-mode',
+        { mode: 'strict' },
+        {
+          loopback: [401, 'unauthorized'],
+          member: [403, 'scope-required'],
+          browser: [403, 'local-only'],
+          phone: [403, 'local-only'],
+          desktop: [200],
+        },
+      ],
+      [
+        'GET',
+        'native/push/status',
+        undefined,
+        {
+          loopback: [401, 'unauthorized'],
+          member: [403, 'scope-required'],
+          desktop: [200],
+          browser: [200],
+        },
+      ],
+      [
+        'GET',
+        'native/push-channels',
+        undefined,
+        {
+          loopback: [401, 'unauthorized'],
+          member: [403, 'scope-required'],
+          browser: [403, 'local-only'],
+          phone: [403, 'local-only'],
+          desktop: [200],
+        },
+      ],
+      [
+        'POST',
+        'native/push-channels',
+        {},
+        {
+          loopback: [401, 'unauthorized'],
+          member: [403, 'scope-required'],
+          browser: [403, 'local-only'],
+          phone: [403, 'local-only'],
+          desktop: [400, 'invalid-input'],
+        },
+      ],
+      [
+        'DELETE',
+        `native/push-channels/pch_${'0'.repeat(22)}`,
+        undefined,
+        {
+          loopback: [401, 'unauthorized'],
+          member: [403, 'scope-required'],
+          browser: [403, 'local-only'],
+          phone: [403, 'local-only'],
+          desktop: [404, 'push-channel-missing'],
+        },
+      ],
+      [
+        'POST',
+        'native/push/test',
+        { target: 'channel', channelId: `pch_${'0'.repeat(22)}` },
+        {
+          loopback: [401, 'unauthorized'],
+          member: [403, 'scope-required'],
+          browser: [403, 'local-only'],
+          phone: [403, 'local-only'],
+          desktop: [404, 'push-channel-missing'],
+        },
+      ],
+      ['POST', 'native/attention-token', {}, { anonymous: [401, 'unauthorized'], browser: [403, 'native-push-device'] }],
       ['GET', 'native/pairing', undefined, { anonymous: [401, 'unauthorized'], browser: [401, 'unauthorized'] }],
       ['GET', 'native/revocation', undefined, { anonymous: [401, 'unauthorized'], browser: [404, 'not-found'] }],
       ['POST', 'native/revocation/ack', {}, { browser: [404, 'not-found'] }],
@@ -510,6 +595,8 @@ describe('route guards', () => {
       ['POST', 'native/verification', { signature: 'x' }, { phone: [404, 'not-found'] }],
       ['POST', 'native/verification/recover', {}, { browser: [404, 'not-found'] }],
       ['POST', 'native/verification/resume', {}, { browser: [404, 'not-found'] }],
+      ['POST', 'native/verification/renew/challenge', { appOpenId: 'route-guard-open-0001' }, { browser: [404, 'not-found'] }],
+      ['POST', 'native/verification/renew', { signature: 'x' }, { phone: [404, 'not-found'] }],
     ]
     const results: Record<string, Outcome> = {}
     const expected: Record<string, Outcome> = {}

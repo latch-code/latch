@@ -500,3 +500,66 @@ export async function readIosSources(root: string): Promise<{ files: Array<{ pat
   }
   return { files, project: await readFile(join(root, 'native/ios/Latch.xcodeproj/project.pbxproj'), 'utf8') }
 }
+
+const ANDROID_SCREENS_ONLY = /\b(?:ScreensStage|LiveSoftwareKeys|RenderProbe|StreamBenchProbeScreen)\b/u
+const ANDROID_SOFTWARE_EC_KEY = /\bKeyPairGenerator\.getInstance\s*\(\s*(?:"EC"|KeyProperties\.KEY_ALGORITHM_EC)\s*\)/u
+
+/**
+ * The Android App's `screens` flavor code (canned scenes, emulator live software keys, and render probes) stays out of
+ * the shipping `product` flavor (`src/product/`, `src/main/`, and `:core`), and all Android source files stay Kotlin.
+ */
+export function checkAndroidScreensOnly(files: ReadonlyArray<{ path: string; text: string }>, appGradle: string): string[] {
+  const problems: string[] = []
+  for (const { path, text } of files) {
+    if (path.endsWith('.java')) {
+      problems.push(`${path}：Android 工程只使用 Kotlin（.kt / .gradle.kts），不添加 .java 源文件`)
+      continue
+    }
+    if (path.startsWith('native/android/app/src/screens/')) continue
+    const productOrCore = /^native\/android\/(?:core\/src\/main|app\/src\/(?:main|product))\//u.test(path)
+    const lines = text.split('\n')
+    for (const [index, raw] of lines.entries()) {
+      const line = raw.trim()
+      if (/^(?:\/\/|\/\*|\*)/u.test(line)) continue
+      if (ANDROID_SCREENS_ONLY.test(line)) {
+        problems.push(`${path}:${index + 1}：Android screens 变体的场景、软件密钥与探针只写在 native/android/app/src/screens/ 中`)
+      } else if (productOrCore && ANDROID_SOFTWARE_EC_KEY.test(line)) {
+        problems.push(
+          `${path}:${index + 1}：Android product 变体只用 AndroidKeyStore 硬件密钥；软件 EC 密钥只允许在 src/screens/ 或 :testkit`,
+        )
+      }
+    }
+  }
+  if (!/create\(\s*"product"\s*\)[\s\S]*?applicationId\s*=\s*"codes\.latch\.android"/u.test(appGradle)) {
+    problems.push('native/android/app/build.gradle.kts：缺少 product 变体（codes.latch.android）')
+  }
+  if (!/create\(\s*"screens"\s*\)[\s\S]*?applicationId\s*=\s*"codes\.latch\.android\.screens"/u.test(appGradle)) {
+    problems.push('native/android/app/build.gradle.kts：缺少 screens 变体（codes.latch.android.screens）')
+  }
+  return problems
+}
+
+export async function readAndroidSources(root: string): Promise<{ files: Array<{ path: string; text: string }>; appGradle: string }> {
+  const files: Array<{ path: string; text: string }> = []
+  for (const top of ['core/src', 'testkit/src', 'app/src']) {
+    const base = posix.join('native/android', top)
+    let entries: string[] = []
+    try {
+      entries = await readdir(join(root, base), { recursive: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries.toSorted()) {
+      if (entry.endsWith('.kt') || entry.endsWith('.java')) {
+        files.push({ path: posix.join(base, entry), text: await readFile(join(root, base, entry), 'utf8') })
+      }
+    }
+  }
+  let appGradle = ''
+  try {
+    appGradle = await readFile(join(root, 'native/android/app/build.gradle.kts'), 'utf8')
+  } catch {
+    // Reported by checkAndroidScreensOnly if absent.
+  }
+  return { files, appGradle }
+}

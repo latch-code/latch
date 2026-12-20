@@ -1,6 +1,6 @@
 import { useCallback, useContext, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { isFileMetadata, type AttachmentRef, type FileContext, type FileMetadata } from '@latch-code/protocol'
-import { api, ApiError } from '../core/api.ts'
+import { api, ApiError, ApiTimeoutError, NoAnswerError } from '../core/api.ts'
 import { fileContextBody, fileRoute } from './fileContext.ts'
 import { DRAWING_LIMITS } from './diagram-svg.ts'
 import { drawingFromAnswer, mediaBytes, mediaFromAnswer, thumbnailUrlFor, type MediaKind, type ResolvedMedia } from './fileImages.ts'
@@ -34,6 +34,7 @@ const FAILED_ATTACHMENT_TTL_MS = 15_000
 const DRAWING_TTL_MS = 10 * 60_000
 // Stay strictly below Host's per-device FileReadQuota concurrency limit (8) to leave headroom for video/audio/previews.
 const MAX_CONCURRENT_MEDIA_LOADS = 6
+const MAX_INFLIGHT_PRELOADS = 2
 const LOAD_SLOT_SAFETY_MS = 12_000
 
 type FileMediaEntry = {
@@ -70,6 +71,7 @@ const localAttachmentEntries = new Map<string, LocalAttachmentEntry>()
 const drawingCache = new Map<string, DrawingEntry>()
 let drawingCacheBytes = 0
 const loadedImageUrls = new Set<string>()
+const preloadingImages = new Map<string, HTMLImageElement>()
 const resetHooks = new Set<() => void>()
 
 function touchLru<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
@@ -216,6 +218,7 @@ function purgeAllCaches(): void {
   drawingCache.clear()
   drawingCacheBytes = 0
   loadedImageUrls.clear()
+  cancelAllPreloads()
   for (const bucket of pendingFileBatches.values()) {
     if (bucket.timer !== undefined) clearTimeout(bucket.timer)
     for (const item of bucket.items.values()) item.reject(abortError())
@@ -299,16 +302,60 @@ export function isImageLoaded(url: string | undefined): boolean {
   return !!url && loadedImageUrls.has(url)
 }
 
-export function unmarkImageLoaded(url: string): void {
-  loadedImageUrls.delete(url)
+function cancelPreload(url: string): void {
+  const img = preloadingImages.get(url)
+  if (!img) return
+  preloadingImages.delete(url)
+  img.onload = null
+  img.onerror = null
+  img.removeAttribute('src')
 }
 
-/** Quietly warms an image URL in the browser (e.g. adjacent pictures in PictureViewer). */
+function cancelAllPreloads(): void {
+  for (const img of preloadingImages.values()) {
+    img.onload = null
+    img.onerror = null
+    img.removeAttribute('src')
+  }
+  preloadingImages.clear()
+}
+
+export function unmarkImageLoaded(url: string): void {
+  loadedImageUrls.delete(url)
+  cancelPreload(url)
+}
+
+/**
+ * Quietly warms and off-thread decodes an image URL in the browser (e.g. adjacent pictures in PictureViewer or a
+ * hovered attachment tile), staying within the FileReadQuota headroom.
+ */
 export function preloadImage(url: string | undefined): void {
-  if (!url || typeof Image === 'undefined' || loadedImageUrls.has(url)) return
+  if (!url || typeof Image === 'undefined' || loadedImageUrls.has(url) || preloadingImages.has(url)) return
+  if (activeMediaLoads >= MAX_CONCURRENT_MEDIA_LOADS) return
+  while (preloadingImages.size >= MAX_INFLIGHT_PRELOADS) {
+    const oldest = preloadingImages.keys().next().value
+    if (oldest === undefined) break
+    cancelPreload(oldest)
+  }
+  const epoch = authorityEpoch
   const img = new Image()
   img.decoding = 'async'
-  img.onload = () => markImageLoaded(url)
+  preloadingImages.set(url, img)
+  const finish = (ok: boolean) => {
+    if (preloadingImages.get(url) === img) preloadingImages.delete(url)
+    img.onload = null
+    img.onerror = null
+    if (ok && authorityEpoch === epoch) markImageLoaded(url)
+  }
+  img.onload = () => {
+    if (typeof img.decode === 'function') {
+      img.decode().then(
+        () => finish(true),
+        () => finish(true),
+      )
+    } else finish(true)
+  }
+  img.onerror = () => finish(false)
   img.src = url
 }
 
@@ -316,6 +363,7 @@ export function preloadImage(url: string | undefined): void {
 
 function revokeLocalUrl(url: string): void {
   loadedImageUrls.delete(url)
+  cancelPreload(url)
   if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return
   try {
     URL.revokeObjectURL(url)
@@ -489,20 +537,20 @@ export function peekFileMediaThumb(
 export function invalidateFileMedia(scope: string | FileContext, reference: string, rootId?: string): void {
   const key = fileCacheKey(scope, reference, rootId)
   const entry = fileMediaCache.get(key)
-  if (entry && entry.value !== 'plain') loadedImageUrls.delete(entry.value.url)
+  if (entry && entry.value !== 'plain') unmarkImageLoaded(entry.value.url)
   fileMediaCache.delete(key)
 }
 
 /** Evicts any cached file or attachment entry matching a drawn URL (used when an `<img>`/`<video>` handle lapses). */
 export function invalidateMediaUrl(url: string): void {
-  loadedImageUrls.delete(url)
+  unmarkImageLoaded(url)
   for (const [key, entry] of fileMediaCache) {
     if (entry.value !== 'plain' && entry.value.url === url) fileMediaCache.delete(key)
   }
   for (const [key, entry] of attachmentCache) {
     if (entry.value !== 'failed' && (entry.value.url === url || entry.value.thumbUrl === url)) {
-      loadedImageUrls.delete(entry.value.url)
-      if (entry.value.thumbUrl) loadedImageUrls.delete(entry.value.thumbUrl)
+      unmarkImageLoaded(entry.value.url)
+      if (entry.value.thumbUrl) unmarkImageLoaded(entry.value.thumbUrl)
       attachmentCache.delete(key)
     }
   }
@@ -746,8 +794,8 @@ export function invalidateAttachmentMedia(sessionId: string, attachmentId: strin
   const key = attachmentCacheKey(sessionId, attachmentId, sha256)
   const entry = attachmentCache.get(key)
   if (entry && entry.value !== 'failed') {
-    loadedImageUrls.delete(entry.value.url)
-    if (entry.value.thumbUrl) loadedImageUrls.delete(entry.value.thumbUrl)
+    unmarkImageLoaded(entry.value.url)
+    if (entry.value.thumbUrl) unmarkImageLoaded(entry.value.thumbUrl)
   }
   attachmentCache.delete(key)
 }
@@ -846,32 +894,52 @@ function queueAttachmentMetadata(id: string, epoch: number): Promise<FileMetadat
   })
 }
 
-/** Resolves an attachment's preview handle using the authority-scoped in-memory cache and micro-batcher. */
+/** Batch misses and a single 404 can both be transient when another device's image is published. */
+async function attachmentMetadata(id: string, epoch: number, signal: AbortSignal, image: boolean) {
+  try {
+    const file = await queueAttachmentMetadata(id, epoch)
+    if (file || !image) return file
+  } catch (cause) {
+    const transient =
+      cause instanceof NoAnswerError
+      || cause instanceof ApiTimeoutError
+      || (cause instanceof ApiError && (cause.status === 404 || cause.status >= 500))
+    if (!image || !transient) throw cause
+  }
+  await new Promise<void>(resolve => setTimeout(resolve, 250))
+  if (epoch !== authorityEpoch || signal.aborted) throw abortError()
+  return queueAttachmentMetadata(id, epoch)
+}
+
+/** The editor's shorter-lived previews must not seed (or inherit) the transcript's handles and misses. */
 export async function resolveAttachmentMedia(
   sessionId: string,
   attachment: Pick<AttachmentRef, 'id' | 'sha256' | 'name' | 'mime' | 'size' | 'width' | 'height'>,
   type: MediaKind,
   signal?: AbortSignal,
-  options?: { force?: boolean },
+  options?: { force?: boolean; queued?: boolean },
 ): Promise<ResolvedAttachmentMedia> {
   const key = attachmentCacheKey(sessionId, attachment.id, attachment.sha256)
-  if (options?.force) invalidateAttachmentMedia(sessionId, attachment.id, attachment.sha256)
-  else {
+  const shared = !options?.queued
+  if (shared && options?.force) invalidateAttachmentMedia(sessionId, attachment.id, attachment.sha256)
+  else if (shared) {
     const cached = peekAttachmentMedia(sessionId, attachment.id, attachment.sha256)
     if (cached === 'failed') throw new Error('attachment-unavailable')
     if (cached) return cached
   }
   const epoch = authorityEpoch
   const inflightKey = `${epoch}\0${key}`
-  let inflight = options?.force ? undefined : inflightAttachments.get(inflightKey)
+  const coalesce = shared && !options?.force
+  let inflight = coalesce ? inflightAttachments.get(inflightKey) : undefined
   if (!inflight) {
     const controller = new AbortController()
     const promise = (async (): Promise<ResolvedAttachmentMedia | 'failed'> => {
       const file = options?.force
         ? await resolveSingleAttachment(attachment.id, controller.signal)
-        : await queueAttachmentMetadata(attachment.id, epoch)
+        : await attachmentMetadata(attachment.id, epoch, controller.signal, type === 'image')
+      if (epoch !== authorityEpoch || controller.signal.aborted) throw abortError()
       const resolved = attachmentFromMetadata(attachment, type, file)
-      if (epoch === authorityEpoch) {
+      if (shared) {
         const now = Date.now()
         touchLru(
           attachmentCache,
@@ -889,13 +957,13 @@ export async function resolveAttachmentMedia(
       if (inflightAttachments.get(inflightKey)?.promise === promise) inflightAttachments.delete(inflightKey)
     })
     inflight = { epoch, promise, waiters: 0, controller }
-    if (!options?.force) inflightAttachments.set(inflightKey, inflight)
+    if (coalesce) inflightAttachments.set(inflightKey, inflight)
   }
   inflight.waiters++
   const entry = inflight
   const resolved = await withCallerAbort(entry.promise, signal, () => {
     entry.waiters--
-    if (entry.waiters <= 0 && options?.force) entry.controller.abort()
+    if (entry.waiters <= 0 && !coalesce) entry.controller.abort()
   })
   if (resolved === 'failed') throw new Error('attachment-unavailable')
   return resolved

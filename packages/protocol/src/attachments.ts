@@ -1,5 +1,6 @@
-/** The most one attachment may hold, on every entrance; images are held to their own 5 MiB as pictures. */
+/** Limit for a single request and native uploads. Larger desktop files use ordered parts. */
 export const ATTACHMENT_FILE_BYTES = 50 * 1024 * 1024
+export const ATTACHMENT_LARGE_PART_BYTES = 8 * 1024 * 1024
 /** What a picture a model can see is encoded as. */
 export const ATTACHMENT_IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
 /**
@@ -59,7 +60,8 @@ export interface AttachmentUpload {
 /**
  * One chunked upload (`POST /attachments/uploads`): parts of `partBytes` each, the last one shorter. `next` is the first
  * missing part and null when every part is in; `bitmap` has one `1` or `0` per part, so a resume sends only the missing
- * ones, any of them within four places of `next`. `attachment` once it is complete.
+ * ones, any of them within four places of `next`. Large files are sequential and use only `next` (empty bitmap).
+ * `attachment` once it is complete.
  */
 export interface AttachmentUploadView {
   id: string
@@ -83,6 +85,8 @@ export interface AttachmentCapabilities {
   textBytes: number
   /** Every other file is taken by its path; absent on older Hosts, which take only `images` and `text`. */
   files?: boolean
+  /** Files beyond fileBytes can be sent in ordered parts and delivered by path. */
+  largeFiles?: true
   /** What the agent takes natively is not known until it first starts: each prompt is decided then. */
   pending?: true
   /** Per file over this connection and per image; absent on older Hosts. */
@@ -107,7 +111,7 @@ export function isAttachmentRef(value: unknown): value is AttachmentRef {
     && /^[a-f0-9]{64}$/u.test(item.sha256)
     && Number.isSafeInteger(item.size)
     && Number(item.size) > 0
-    && Number(item.size) <= ATTACHMENT_FILE_BYTES
+    && (Number(item.size) <= ATTACHMENT_FILE_BYTES || item.kind === 'file' || item.kind === 'text')
     && ((item.kind === 'text' && item.mime === 'text/plain')
       || (item.kind === 'image' && (ATTACHMENT_IMAGE_MIMES as readonly string[]).includes(String(item.mime)))
       || (item.kind === 'file' && (ATTACHMENT_FILE_MIMES as readonly string[]).includes(String(item.mime))))

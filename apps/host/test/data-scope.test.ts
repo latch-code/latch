@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppSnapshot, Device, Message, TaskDetail, TurnChanges } from '@latch-code/protocol'
 import type { HarnessPlugin } from '@latch-code/sdk'
+import { NativeReplay } from '../src/native-replay.ts'
 import { insideRootsSync } from '../src/paths.ts'
 import { filesTaskContent } from '../src/task-content.ts'
 import { FAKE_ACP_AGENT, seedLegacyAgents } from '@latch-code/testkit'
@@ -14,6 +15,7 @@ import { startTestHost, type TestHost } from './helpers/host.ts'
 const hosts: TestHost[] = []
 const folders: string[] = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const host of hosts.splice(0)) await host.close()
   for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true })
 })
@@ -312,78 +314,44 @@ describe('private sessions for a `files` device', () => {
   })
 
   it('lets snapshot reads at one revision share one session listing, each still shown only what its device may see', async () => {
-    const model = { providerId: 'scope-provider', model: 'fixture' }
-    const t = await startTestHost({
-      plugins: [provider],
-      seed: seedLegacyAgents({ general: { instructions: 'PRIVATE RULES', harnessId: 'standard', model } }),
-    })
-    hosts.push(t)
+    const t = await host()
+    const published = vi.spyOn(NativeReplay.prototype, 'publish')
     const owner = await t.enroll({ listener: 'unix' })
     const browser = await t.enroll({ scopes: ['view', 'run'] })
-    const setupListed = vi.spyOn(t.host.bridge, 'listTasksProven')
-    const controller = new AbortController()
-    const events = await owner.request('events', { signal: controller.signal })
-    let seenRevision = 0
-    const reading = (async () => {
-      const reader = events.body!.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
-      for (;;) {
-        const next = await reader.read()
-        if (next.done) return
-        buffer += decoder.decode(next.value, { stream: true })
-        for (let end = buffer.indexOf('\n'); end >= 0; end = buffer.indexOf('\n')) {
-          const line = buffer.slice(0, end).trim()
-          buffer = buffer.slice(end + 1)
-          if (!line.startsWith('data:')) continue
-          try {
-            const parsed = JSON.parse(line.slice(5)) as { revision?: number }
-            if (typeof parsed.revision === 'number' && parsed.revision > seenRevision) seenRevision = parsed.revision
-          } catch {
-            /* ignore non-JSON frames */
-          }
-        }
-      }
-    })().catch(() => {})
-    let sessionId: string
-    let alone: { owner: AppSnapshot; browser: AppSnapshot }
-    try {
-      ;({ sessionId } = await owner.json<{ sessionId: string }>('tasks', {
-        method: 'POST',
-        body: { prompt: 'Private plan', requestId: randomUUID(), customAgentId: 'general' },
-      }))
-      await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status, SLOW).toBe('idle')
-      alone = { owner: await owner.json<AppSnapshot>('snapshot'), browser: await browser.json<AppSnapshot>('snapshot') }
-      expect(alone.owner.tasks.map(task => task.id)).toContain(sessionId)
-      expect(alone.browser.tasks.map(task => task.id)).not.toContain(sessionId)
-      // Wait for the setup turn's debounced flush and background notification reconcile so they cannot collide with the spy below.
-      expect(alone.owner.revision).toBeTypeOf('number')
-      await expect.poll(() => seenRevision, SLOW).toBeGreaterThanOrEqual(alone.owner.revision!)
-    } finally {
-      controller.abort()
-      await reading
-    }
-    try {
-      for (let index = 0; index < setupListed.mock.results.length;) {
-        const pending = setupListed.mock.results.slice(index)
-        index = setupListed.mock.results.length
-        await Promise.allSettled(pending.map(item => item.value))
-        await new Promise(resolve => setTimeout(resolve, 10))
-      }
-    } finally {
-      setupListed.mockRestore()
-    }
-
-    // A listing that waits on its harnesses, as one reading sessions from disk or another process does: here until every
-    // reader has asked for its own listing, or long enough for all of them to have arrived.
-    const readers = [owner, browser, owner, browser]
+    // Keep the listing stable across requests. A live turn can advance the revision even after it reports idle.
+    const sessionId = randomUUID()
+    const idle = { harnessId: 'standard', status: 'idle', updatedAt: new Date().toISOString() } as const
     const list = t.host.bridge.listTasksProven.bind(t.host.bridge)
-    let release = () => {}
-    const everyone = new Promise<void>(resolve => (release = resolve))
-    const listed = vi.spyOn(t.host.bridge, 'listTasksProven').mockImplementation(async scope => {
-      if (listed.mock.calls.length >= readers.length) release()
-      await Promise.race([everyone, new Promise(resolve => setTimeout(resolve, 3_000))])
-      return list(scope)
+    const read: typeof list = async scope => {
+      const listing = await list(scope)
+      return {
+        ...listing,
+        tasks: [
+          ...listing.tasks,
+          { ...idle, id: 'shared', title: 'Shared' },
+          { ...idle, id: sessionId, title: 'Private', agentPrivate: true },
+        ],
+      }
+    }
+    const listed = vi.spyOn(t.host.bridge, 'listTasksProven').mockImplementation(read)
+    const alone = { owner: await owner.json<AppSnapshot>('snapshot'), browser: await browser.json<AppSnapshot>('snapshot') }
+    expect(alone.owner.tasks.map(task => task.id)).toContain(sessionId)
+    expect(alone.browser.tasks.map(task => task.id)).not.toContain(sessionId)
+    expect(alone.browser.tasks.map(task => task.id)).toContain('shared')
+    expect(alone.owner.revision).toBeTypeOf('number')
+    // Both enrollments trigger a global refresh and a background listing. Let that flush run before counting reads.
+    await expect
+      .poll(() => published.mock.calls.some(([event]) => event.type === 'refresh' && event.revision >= alone.owner.revision!), SLOW)
+      .toBe(true)
+    published.mockRestore()
+    listed.mockClear()
+
+    const readers = [owner, browser, owner, browser]
+    // Each full snapshot starts its own catalog after joining the shared read. Hold the first listing until all four have joined.
+    const panels = vi.spyOn(t.host.registry, 'uiPanels')
+    listed.mockImplementationOnce(async scope => {
+      await vi.waitFor(() => expect(panels).toHaveBeenCalledTimes(readers.length), { timeout: 3_000 })
+      return read(scope)
     })
     const together = await Promise.all(readers.map(reader => reader.json<AppSnapshot>('snapshot')))
     expect(new Set(together.map(snapshot => snapshot.revision)).size).toBe(1)

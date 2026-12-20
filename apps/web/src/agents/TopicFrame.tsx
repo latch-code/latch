@@ -1,5 +1,17 @@
-import { useEffect, type ReactNode } from 'react'
-import { Button, Count, IconButton, MessageGlyph, OverviewGlyph, ScheduleGlyph, SegmentedControl, StatusWord } from '@latch-code/ui'
+import { useEffect, useMemo, type ReactNode } from 'react'
+import {
+  Button,
+  ButtonLink,
+  Count,
+  ExternalGlyph,
+  Icon,
+  IconButton,
+  MessageGlyph,
+  OverviewGlyph,
+  ScheduleGlyph,
+  SegmentedControl,
+  StatusWord,
+} from '@latch-code/ui'
 import { api } from '../core/api.ts'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 
@@ -10,13 +22,16 @@ import { AgentFrame } from './AgentFrame.tsx'
 import { personalChat } from './chat.ts'
 import { draftPermission, permissionView } from '../composer/permission.ts'
 import { ACTIVITY_WORDS, agentActivity, agentLiveWord, dutyLine, findAgent, readsAgents, scheduleWords, sessionAgent } from './model.ts'
-import { ActivityWord, IsolationNote, PermissionNote, Unavailable } from './parts.tsx'
+import { ActivityWord, DispatchNote, IsolationNote, PermissionNote, Unavailable } from './parts.tsx'
 import { helperPermissionBlocked, permissionNote } from './personWords.ts'
 import { MODE_COPY } from '../core/securityCopy.ts'
 import { draftConfig, withLadderMode, type ComposerChoice } from '../composerChoice.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
-import { agentNeedsYouCount } from './workbench.ts'
+import { dispatchMark } from './dispatchLevels.ts'
+import { supportsDelegation } from './helpers.ts'
+import { agentNeedsYouCount, agentWork } from './workbench.ts'
 import { reachesHost, unreachableWords } from './connection.ts'
+import { wakeChip } from './wakes.ts'
 
 const COPY = defineCopy(
   {
@@ -84,9 +99,9 @@ export function TopicFrame({
   }, [warmable, owner, current])
   const named = sessionAgent(snapshot, owner === GENERAL_AGENT_ID ? { generalChat: true } : { agent: { customAgentId: owner } })
   const name = named?.name ?? 'Agent'
-  const state = agentActivity(snapshot, found ?? { id: owner, available: false })
+  const state = useMemo(() => agentActivity(snapshot, found ?? { id: owner, available: false }), [snapshot, found, owner])
   const gone = snapshot.customAgents !== undefined && !found
-  const schedules = snapshot.automations?.filter(item => item.customAgentId === owner) ?? []
+  const schedules = useMemo(() => snapshot.automations?.filter(item => item.customAgentId === owner) ?? [], [snapshot.automations, owner])
   // The permission chip is not in a helper's input, so what it would warn of (and 1-click mode switching on an open chat)
   // lives here: the open topic's own mode as its session reports it, or on a new topic what the helper's Harness declares.
   const detail = shell.current
@@ -129,18 +144,24 @@ export function TopicFrame({
           },
         }
       : undefined
-  const note = permissionNote(
+  const freshPermission =
+    freshHarness && fresh
+      ? draftPermission(
+          freshHarness,
+          fresh.mode ?? 'agent',
+          withLadderMode(freshHarness, draftConfig(freshHarness, fresh.config)?.config, fresh.config),
+          undefined,
+          access.scopes,
+        )
+      : undefined
+  const topicStartingWithoutMode =
     current !== null
-      ? topicPermission
-      : freshHarness && fresh
-        ? draftPermission(
-            freshHarness,
-            fresh.mode ?? 'agent',
-            withLadderMode(freshHarness, draftConfig(freshHarness, fresh.config)?.config, fresh.config),
-            undefined,
-            access.scopes,
-          )
-        : undefined,
+    && (!detail
+      || detail.summary.id !== current
+      || ((detail.activity?.phase === 'starting' || detail.activity?.phase === 'tracking')
+        && !detail.config?.some(option => option.category === 'mode')))
+  const note = permissionNote(
+    current !== null && !topicStartingWithoutMode ? topicPermission : (freshPermission ?? topicPermission),
     current !== null
       && detail?.summary.id === current
       && helperPermissionBlocked(detail, configFeedback?.kind === 'unknown' ? configFeedback.configId : undefined),
@@ -158,7 +179,36 @@ export function TopicFrame({
   ) : null
   const unavailable = !word && found && !found.available ? <Unavailable reason={found.unavailableReason} onRepair={repair} /> : undefined
   const canReadProfile = readsAgents(snapshot) && access.scopes.has('view') && !gone
-  const needsYou = canReadProfile ? agentNeedsYouCount(snapshot, owner, shell.stopping) : 0
+  // Only for an Agent that can start code work now: the switch is on and its Harness takes the dispatch tools.
+  const dispatchesCode =
+    found?.canDispatchCode
+    && !found.workComputer
+    && shell.catalog?.features?.agentMentions
+    && supportsDelegation(found.mode, found.harnessId, freshHarness?.skills)
+  const dispatches = dispatchesCode ? dispatchMark(found?.dispatchPreferences) : undefined
+  const permission = note ? (
+    <PermissionNote {...note} detail={boundary ? `${note.detail} ${boundary}` : note.detail} panel={topicPanel} />
+  ) : boundary ? (
+    <IsolationNote name={name} panel={topicPanel} />
+  ) : topicPanel ? (
+    <PermissionNote words={topicPanel.view.label} detail={topicPanel.view.line} tone="neutral" panel={topicPanel} />
+  ) : null
+  const needsYou = useMemo(
+    () => (canReadProfile ? agentNeedsYouCount(snapshot, owner, shell.stopping) : 0),
+    [canReadProfile, snapshot, owner, shell.stopping],
+  )
+  const showWorkTabs = canReadProfile && !phone && !found?.workComputer
+  const codeCount = useMemo(() => (showWorkTabs ? agentWork(snapshot, owner).code.length : 0), [showWorkTabs, snapshot, owner])
+  const activeTab: 'chat' | 'overview' | 'code' | 'collaboration' =
+    viewMode === 'chat'
+      ? 'chat'
+      : shell.route.entry === 'agents' && shell.route.myAgent?.work === 'code'
+        ? 'code'
+        : shell.route.entry === 'agents' && shell.route.myAgent?.work === 'collaboration'
+          ? 'collaboration'
+          : 'overview'
+  // A topic GitHub started says so beside its title, with the way out to what woke it.
+  const woken = current !== null && detail?.summary.id === current ? wakeChip(detail.summary.wake) : undefined
   return (
     <AgentFrame
       name={name}
@@ -168,13 +218,14 @@ export function TopicFrame({
       word={word}
       unavailable={unavailable}
       note={
-        note ? (
-          <PermissionNote {...note} detail={boundary ? `${note.detail} ${boundary}` : note.detail} panel={topicPanel} />
-        ) : boundary ? (
-          <IsolationNote name={name} panel={topicPanel} />
-        ) : topicPanel ? (
-          <PermissionNote words={topicPanel.view.label} detail={topicPanel.view.line} tone="neutral" panel={topicPanel} />
-        ) : null
+        dispatches ? (
+          <>
+            {permission}
+            <DispatchNote mark={dispatches} onSettings={canReadProfile ? () => shell.openProfile(owner, 'dispatch') : undefined} />
+          </>
+        ) : (
+          permission
+        )
       }
       topic={title}
       phone={phone}
@@ -182,7 +233,35 @@ export function TopicFrame({
       onProfile={canReadProfile ? () => shell.toggleProfile(owner) : undefined}
       actions={
         <>
-          {canReadProfile && !phone && (
+          {showWorkTabs && (
+            <SegmentedControl<'chat' | 'overview' | 'code' | 'collaboration'>
+              className="agent-view-switch"
+              label={COPY.viewSwitch}
+              size="sm"
+              value={activeTab}
+              options={[
+                { value: 'chat', label: COPY.chatTab },
+                {
+                  value: 'overview',
+                  label: COPY.homeTab,
+                  ...(needsYou > 0 && activeTab !== 'overview' ? { badge: <Count value={needsYou} tone="warn" /> } : {}),
+                },
+                {
+                  value: 'code',
+                  label: AGENT_SPACE_COPY.codeSessions,
+                  ...(codeCount > 0 ? { badge: <Count value={codeCount} /> } : {}),
+                },
+                { value: 'collaboration', label: AGENT_SPACE_COPY.collaboration },
+              ]}
+              onValueChange={next => {
+                if (next === activeTab) return
+                if (next === 'chat') shell.openMyAgent({ id: owner, tab: 'delegate' })
+                else if (next === 'overview') shell.openMyAgent({ id: owner, tab: 'home' })
+                else shell.openMyAgent({ id: owner, tab: 'home', work: next })
+              }}
+            />
+          )}
+          {canReadProfile && !phone && found?.workComputer && (
             <SegmentedControl<'chat' | 'home'>
               className="agent-view-switch"
               label={COPY.viewSwitch}
@@ -225,6 +304,26 @@ export function TopicFrame({
               </span>
             </Button>
           )}
+          {woken?.href ? (
+            <ButtonLink
+              variant="ghost"
+              size="sm"
+              className="agent-wake-chip"
+              href={woken.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={woken.open}
+              aria-label={woken.open}>
+              <span className="agent-wake-words">{woken.words}</span>
+              <span className="agent-wake-thing">{woken.thing}</span>
+              <Icon icon={ExternalGlyph} size={12} />
+            </ButtonLink>
+          ) : woken ? (
+            <span className="agent-wake-chip" title={woken.line}>
+              <span className="agent-wake-words">{woken.words}</span>
+              <span className="agent-wake-thing">{woken.thing}</span>
+            </span>
+          ) : null}
           {actions}
         </>
       }

@@ -1,0 +1,945 @@
+import Foundation
+
+/** Remote work-computer execution state mirrored from a bounded room turn receipt (HTTPS or managed SSH tunnel). */
+public enum PhoneRoomRemoteStatus: String, Equatable, Sendable {
+    case prepared
+    case offline
+    case unknown
+    case running
+    case waitingApproval = "waiting-approval"
+    case completed
+    case failed
+    case cancelled
+    case interrupted
+
+    public var isUnsettled: Bool {
+        switch self {
+        case .prepared, .offline, .unknown, .running, .waitingApproval: true
+        case .completed, .failed, .cancelled, .interrupted: false
+        }
+    }
+
+    public func label(hasSession: Bool) -> String {
+        switch self {
+        case .prepared: "待发送"
+        case .offline: "工作电脑离线"
+        case .unknown: "未确认送达"
+        case .running: "执行中"
+        case .waitingApproval: "等你审批"
+        case .completed: "已完成"
+        case .failed: hasSession ? "执行失败" : "没有送达"
+        case .cancelled: "已取消"
+        case .interrupted: "执行中断"
+        }
+    }
+}
+
+public struct PhoneRoomRemoteTurn: Equatable, Sendable {
+    public let customAgentId: String
+    public let hostId: String
+    public let agentId: String
+    public let status: PhoneRoomRemoteStatus
+    public let revision: Int
+    public let deviceId: String?
+    public let mentionId: String?
+    public let sessionId: String?
+    public let messageId: String?
+}
+
+public struct PhoneRoomDeliverySummary: Equatable, Sendable {
+    public let branch: String?
+    public let files: Int
+    public let add: Int
+    public let del: Int
+    public let paths: [String]
+}
+
+public struct PhoneRoomActiveSpeaker: Equatable, Sendable, Identifiable {
+    public let agentId: String
+    public let sessionId: String
+    public let messageId: String?
+    public let startedAt: String
+    public let activity: String?
+    public let toolCount: Int
+    public let remoteHostId: String?
+    public let waitingApproval: Bool
+    public var id: String { messageId ?? "\(agentId):\(sessionId)" }
+}
+
+public struct PhoneRoomAttention: Equatable, Sendable {
+    public enum Kind: String, Equatable, Sendable {
+        case approval, question, limit, failed
+    }
+    public let kind: Kind
+    public let count: Int
+    public let sessionId: String?
+    public let remoteHostId: String?
+    public let messageId: String?
+
+    public var label: String {
+        switch kind {
+        case .approval: "待审批"
+        case .question: "等你回答"
+        case .limit: "已暂停"
+        case .failed: "回应失败"
+        }
+    }
+}
+
+/** Bounded single-line preview of the latest visible message in a Chat Room (for the unified IM feed). */
+public struct PhoneRoomLastMessage: Equatable, Sendable {
+    public let id: String
+    public let at: String
+    public let authorKind: String
+    public let authorAgentId: String?
+    public let authorName: String?
+    public let preview: String
+}
+
+public struct PhoneRoomSummary: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let workspaceId: String?
+    public let worktree: Bool
+    public let memberIds: [String]
+    public let remoteHosts: [String]
+    public let autoRelay: Bool
+    public let relayLimit: Int
+    public let consecutiveBotTurns: Int
+    public let pausedReason: String?
+    public let activeSpeakers: [PhoneRoomActiveSpeaker]
+    public let attention: PhoneRoomAttention?
+    public let messageCount: Int
+    public let lastMessage: PhoneRoomLastMessage?
+    public let pinnedAt: String?
+    public let revision: Int
+    public let liveRevision: Int
+    public let createdAt: String
+    public let updatedAt: String
+    public let archived: Bool
+
+    /** Stable composite sync key for zero-polling delta updates driven strictly by snapshot revision/liveRevision changes. */
+    public var syncStamp: String {
+        let speakersKey = activeSpeakers.map { "\($0.agentId):\($0.activity ?? ""):\($0.toolCount):\($0.waitingApproval)" }.joined(separator: ",")
+        return "\(id)|\(revision)|\(liveRevision)|\(pinnedAt ?? "")|\(lastMessage?.id ?? "")|\(speakersKey)|\(attention?.kind.rawValue ?? ""):\(attention?.count ?? 0)"
+    }
+}
+
+public struct PhoneRoomMember: Equatable, Sendable, Identifiable {
+    public let agentId: String
+    public let addedAt: String
+    public let sessionId: String?
+    public let harnessOverride: String?
+    public let modeOverride: String?
+    public var id: String { agentId }
+}
+
+public enum PhoneRoomMessageAuthor: Equatable, Sendable {
+    case person(deviceId: String)
+    case agent(agentId: String, agentName: String?, harnessId: String, sessionId: String)
+    case system
+}
+
+public struct PhoneRoomMessage: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let at: String
+    public let author: PhoneRoomMessageAuthor
+    public let letter: String?
+    public let text: String
+    public let mentions: [String]
+    public let sessionRefs: [String]
+    public let attachments: [PhoneAttachChip]
+    public let replyToId: String?
+    public let sideSessionId: String?
+    public let status: String?
+    public let toolCount: Int
+    public let liveActivity: String?
+    public let error: String?
+    public let requestId: String?
+    public let relayDepth: Int
+    public let dispatchGroupId: String?
+    public let triggerMessageId: String?
+    public let remote: PhoneRoomRemoteTurn?
+    public let delivery: PhoneRoomDeliverySummary?
+    public let durationMs: Int?
+
+    public var isUnsettled: Bool {
+        if let status, ["running", "sending", "waiting-approval", "queued"].contains(status) { return true }
+        if let remote, remote.status.isUnsettled { return true }
+        return false
+    }
+}
+
+public struct PhoneRoomDetail: Equatable, Sendable {
+    public let room: PhoneRoomSummary
+    public let members: [PhoneRoomMember]
+    public let messages: [PhoneRoomMessage]
+    public let hasOlder: Bool
+    public let delta: Bool
+
+    public init(room: PhoneRoomSummary, members: [PhoneRoomMember], messages: [PhoneRoomMessage], hasOlder: Bool, delta: Bool) {
+        self.room = room
+        self.members = members
+        self.messages = messages
+        self.hasOlder = hasOlder
+        self.delta = delta
+    }
+}
+
+/** Timeline unit grouping parallel/multi-computer fan-outs into a compact orchestration card while keeping text replies readable. */
+public enum PhoneRoomTimelineBlock: Equatable, Sendable, Identifiable {
+    case message(PhoneRoomMessage)
+    case dispatch(groupId: String, messages: [PhoneRoomMessage])
+
+    public var id: String {
+        switch self {
+        case let .message(msg): "m:\(msg.id)"
+        case let .dispatch(groupId, _): "d:\(groupId)"
+        }
+    }
+}
+
+/** Inline token within a room person message for tinted `@mention`, `#session` chips, and tappable web links. */
+public enum PhoneRoomInlineSegment: Equatable, Sendable {
+    case text(String)
+    case mention(name: String, agentId: String)
+    case user(label: String)
+    case session(label: String, sessionId: String?)
+    case link(label: String, url: URL)
+}
+
+/** Top-level block within a room person message so fenced code renders cleanly like Code sessions. */
+public enum PhoneRoomMessageBlock: Equatable, Sendable {
+    case prose([PhoneRoomInlineSegment])
+    case code(language: String?, body: String)
+}
+
+/** Pure value-layer helpers for Agent Chat Rooms: parsing, incremental delta sync, pagination, and multi-host grouping. */
+public enum PhoneAgentRooms {
+    public static func supported(_ snapshot: NativeJSON) -> Bool {
+        snapshot["catalog"]["features"]["agentRooms"].bool
+    }
+
+    public static func validRoomId(_ id: String) -> Bool {
+        LinkBytes.matches(id, "rm_[A-Za-z0-9_-]{22}")
+    }
+
+    public static func validMessageId(_ id: String) -> Bool {
+        LinkBytes.matches(id, "rmsg_[A-Za-z0-9_-]{16,32}")
+    }
+
+    public static func detailPath(roomId: String, limit: Int? = nil, before: String? = nil, after: String? = nil) -> String? {
+        guard validRoomId(roomId) else { return nil }
+        var params: [String] = []
+        if let limit {
+            let clamped = max(10, min(400, limit))
+            params.append("limit=\(clamped)")
+        }
+        if let before {
+            guard validMessageId(before) else { return nil }
+            params.append("before=\(before)")
+        }
+        if let after {
+            guard validMessageId(after) else { return nil }
+            params.append("after=\(after)")
+        }
+        let base = "/link/api/agent-rooms/\(roomId)"
+        return params.isEmpty ? base : base + "?" + params.joined(separator: "&")
+    }
+
+    public static func summaries(from snapshot: NativeJSON) -> [PhoneRoomSummary] {
+        guard supported(snapshot) else { return [] }
+        return snapshot["agentRooms"].array
+            .compactMap(parseSummary)
+            .filter { !$0.archived }
+            .sorted { lhs, rhs in
+                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+                return lhs.id < rhs.id
+            }
+    }
+
+    public static func parseSummary(_ json: NativeJSON) -> PhoneRoomSummary? {
+        guard let id = json["id"].string, validRoomId(id),
+              let title = json["title"].string, !title.isEmpty else { return nil }
+        let memberIds = json["memberIds"].array.compactMap(\.string)
+        let remoteHosts = json["remoteHosts"].array.compactMap(\.string)
+        var speakers = json["activeSpeakers"].array.compactMap(parseSpeaker)
+        if speakers.isEmpty, let single = parseSpeaker(json["activeSpeaker"]) {
+            speakers = [single]
+        }
+        let attention = parseAttention(json["attention"])
+        return PhoneRoomSummary(
+            id: id,
+            title: title,
+            workspaceId: json["workspaceId"].string,
+            worktree: json["worktree"].bool,
+            memberIds: memberIds,
+            remoteHosts: remoteHosts,
+            autoRelay: json["autoRelay"].bool,
+            relayLimit: Int(json["relayLimit"].integer ?? 6),
+            consecutiveBotTurns: Int(json["consecutiveBotTurns"].integer ?? 0),
+            pausedReason: json["pausedReason"].string,
+            activeSpeakers: speakers,
+            attention: attention,
+            messageCount: Int(json["messageCount"].integer ?? 0),
+            lastMessage: parseLastMessage(json["lastMessage"]),
+            pinnedAt: json["pinnedAt"].string,
+            revision: Int(json["revision"].integer ?? 1),
+            liveRevision: Int(json["liveRevision"].integer ?? 0),
+            createdAt: json["createdAt"].string ?? "",
+            updatedAt: json["updatedAt"].string ?? "",
+            archived: json["archived"].bool
+        )
+    }
+
+    private static func parseLastMessage(_ json: NativeJSON) -> PhoneRoomLastMessage? {
+        guard let id = json["id"].string, !id.isEmpty,
+              let at = json["at"].string, !at.isEmpty,
+              let authorKind = json["authorKind"].string, !authorKind.isEmpty,
+              let preview = json["preview"].string, !preview.isEmpty else { return nil }
+        return PhoneRoomLastMessage(
+            id: id,
+            at: at,
+            authorKind: authorKind,
+            authorAgentId: json["authorAgentId"].string,
+            authorName: json["authorName"].string,
+            preview: preview
+        )
+    }
+
+    public static func parseDetail(_ json: NativeJSON) -> PhoneRoomDetail? {
+        guard let room = parseSummary(json["room"]) else { return nil }
+        let members = json["members"].array.compactMap { row -> PhoneRoomMember? in
+            guard let agentId = row["agentId"].string else { return nil }
+            return PhoneRoomMember(
+                agentId: agentId,
+                addedAt: row["addedAt"].string ?? "",
+                sessionId: row["sessionId"].string,
+                harnessOverride: row["harnessOverride"].string,
+                modeOverride: row["modeOverride"].string
+            )
+        }
+        let messages = json["messages"].array.compactMap(parseMessage)
+        return PhoneRoomDetail(
+            room: room,
+            members: members,
+            messages: messages,
+            hasOlder: json["hasOlder"].bool,
+            delta: json["delta"].bool
+        )
+    }
+
+    private static func parseSpeaker(_ json: NativeJSON) -> PhoneRoomActiveSpeaker? {
+        guard let agentId = json["agentId"].string else { return nil }
+        return PhoneRoomActiveSpeaker(
+            agentId: agentId,
+            sessionId: json["sessionId"].string ?? "",
+            messageId: json["messageId"].string,
+            startedAt: json["startedAt"].string ?? "",
+            activity: json["activity"].string,
+            toolCount: Int(json["toolCount"].integer ?? 0),
+            remoteHostId: json["remoteHostId"].string,
+            waitingApproval: json["waitingApproval"].bool
+        )
+    }
+
+    private static func parseAttention(_ json: NativeJSON) -> PhoneRoomAttention? {
+        guard let rawKind = json["kind"].string, let kind = PhoneRoomAttention.Kind(rawValue: rawKind) else { return nil }
+        return PhoneRoomAttention(
+            kind: kind,
+            count: max(1, Int(json["count"].integer ?? 1)),
+            sessionId: json["sessionId"].string,
+            remoteHostId: json["remoteHostId"].string,
+            messageId: json["messageId"].string
+        )
+    }
+
+    private static func parseRemote(_ json: NativeJSON) -> PhoneRoomRemoteTurn? {
+        guard let customAgentId = json["customAgentId"].string,
+              let hostId = json["hostId"].string,
+              let agentId = json["agentId"].string,
+              let rawStatus = json["status"].string,
+              let status = PhoneRoomRemoteStatus(rawValue: rawStatus) else { return nil }
+        return PhoneRoomRemoteTurn(
+            customAgentId: customAgentId,
+            hostId: hostId,
+            agentId: agentId,
+            status: status,
+            revision: Int(json["revision"].integer ?? 1),
+            deviceId: json["deviceId"].string,
+            mentionId: json["mentionId"].string,
+            sessionId: json["sessionId"].string,
+            messageId: json["messageId"].string
+        )
+    }
+
+    private static func parseDelivery(_ json: NativeJSON) -> PhoneRoomDeliverySummary? {
+        guard let files = json["files"].integer, files > 0 else { return nil }
+        return PhoneRoomDeliverySummary(
+            branch: json["branch"].string,
+            files: Int(files),
+            add: Int(json["add"].integer ?? 0),
+            del: Int(json["del"].integer ?? 0),
+            paths: Array(json["paths"].array.compactMap(\.string).prefix(8))
+        )
+    }
+
+    public static func parseMessage(_ json: NativeJSON) -> PhoneRoomMessage? {
+        guard let id = json["id"].string, validMessageId(id),
+              let at = json["at"].string else { return nil }
+        let authorJSON = json["author"]
+        let author: PhoneRoomMessageAuthor
+        switch authorJSON["kind"].string {
+        case "person":
+            author = .person(deviceId: authorJSON["deviceId"].string ?? "")
+        case "agent":
+            guard let agentId = authorJSON["agentId"].string else { return nil }
+            author = .agent(
+                agentId: agentId,
+                agentName: authorJSON["agentName"].string,
+                harnessId: authorJSON["harnessId"].string ?? "",
+                sessionId: authorJSON["sessionId"].string ?? ""
+            )
+        case "system":
+            author = .system
+        default:
+            return nil
+        }
+        return PhoneRoomMessage(
+            id: id,
+            at: at,
+            author: author,
+            letter: json["letter"].string,
+            text: json["text"].string ?? "",
+            mentions: json["mentions"].array.compactMap(\.string),
+            sessionRefs: json["sessionRefs"].array.compactMap(\.string),
+            attachments: PhoneAttachments.chips(json),
+            replyToId: json["replyToId"].string,
+            sideSessionId: json["sideSessionId"].string,
+            status: json["status"].string,
+            toolCount: Int(json["toolCount"].integer ?? 0),
+            liveActivity: json["liveActivity"].string,
+            error: json["error"].string,
+            requestId: json["requestId"].string,
+            relayDepth: Int(json["relayDepth"].integer ?? 0),
+            dispatchGroupId: json["dispatchGroupId"].string,
+            triggerMessageId: json["triggerMessageId"].string,
+            remote: parseRemote(json["remote"]),
+            delivery: parseDelivery(json["delivery"]),
+            durationMs: json["durationMs"].integer.map(Int.init)
+        )
+    }
+
+    /**
+     * Anchors `?after=` strictly BEFORE the earliest unsettled local/remote message so out-of-order parallel completions
+     * are never missed during incremental delta sync.
+     */
+    public static func lastSettledMessageId(_ messages: [PhoneRoomMessage]) -> String? {
+        for index in messages.indices {
+            if messages[index].isUnsettled {
+                return index > 0 ? messages[index - 1].id : nil
+            }
+        }
+        return messages.last?.id
+    }
+
+    /** O(k) incremental delta merge keeping identical settled `PhoneRoomMessage` values untouched for SwiftUI diffing. */
+    public static func mergeDelta(previous: PhoneRoomDetail?, incoming: PhoneRoomDetail) -> PhoneRoomDetail {
+        guard incoming.delta, let previous, previous.room.id == incoming.room.id else {
+            return incoming
+        }
+        guard !incoming.messages.isEmpty else {
+            return PhoneRoomDetail(
+                room: incoming.room,
+                members: incoming.members,
+                messages: previous.messages,
+                hasOlder: previous.hasOlder,
+                delta: false
+            )
+        }
+        var byId: [String: PhoneRoomMessage] = Dictionary(
+            incoming.messages.map { ($0.id, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        var merged: [PhoneRoomMessage] = []
+        merged.reserveCapacity(previous.messages.count + incoming.messages.count)
+        for existing in previous.messages {
+            if let updated = byId.removeValue(forKey: existing.id) {
+                merged.append(updated == existing ? existing : updated)
+            } else {
+                merged.append(existing)
+            }
+        }
+        // Preserve server order for newly appended messages.
+        for msg in incoming.messages where byId[msg.id] != nil {
+            merged.append(msg)
+        }
+        return PhoneRoomDetail(
+            room: incoming.room,
+            members: incoming.members,
+            messages: merged,
+            hasOlder: previous.hasOlder,
+            delta: false
+        )
+    }
+
+    /** Prepends an earlier page fetched via `?before=` without duplicating messages. */
+    public static func prependOlder(current: PhoneRoomDetail, older: PhoneRoomDetail) -> PhoneRoomDetail {
+        guard current.room.id == older.room.id else { return current }
+        let existingIds = Set(current.messages.map(\.id))
+        let prepended = older.messages.filter { !existingIds.contains($0.id) }
+        return PhoneRoomDetail(
+            room: older.room,
+            members: older.members,
+            messages: prepended + current.messages,
+            hasOlder: older.hasOlder,
+            delta: false
+        )
+    }
+
+    /** Groups parallel multi-Agent or cross-computer turns sharing `dispatchGroupId` into an orchestration card. */
+    public static func groupTimeline(_ messages: [PhoneRoomMessage]) -> [PhoneRoomTimelineBlock] {
+        var byGroup: [String: [PhoneRoomMessage]] = [:]
+        for msg in messages {
+            if let groupId = msg.dispatchGroupId, case .agent = msg.author {
+                byGroup[groupId, default: []].append(msg)
+            }
+        }
+        var emittedGroups = Set<String>()
+        var blocks: [PhoneRoomTimelineBlock] = []
+        blocks.reserveCapacity(messages.count)
+        for msg in messages {
+            if let groupId = msg.dispatchGroupId, case .agent = msg.author, let group = byGroup[groupId],
+               group.count >= 2 || group.contains(where: { $0.remote != nil }) {
+                if emittedGroups.insert(groupId).inserted {
+                    blocks.append(.dispatch(groupId: groupId, messages: group))
+                }
+                if msg.remote == nil && !msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    blocks.append(.message(msg))
+                }
+                continue
+            }
+            blocks.append(.message(msg))
+        }
+        return blocks
+    }
+
+    public static func formatDuration(_ ms: Int?) -> String? {
+        guard let ms, ms >= 1_000 else { return nil }
+        let sec = Int((Double(ms) / 1_000.0).rounded())
+        if sec < 60 { return "\(sec)s" }
+        let mins = sec / 60
+        let rem = sec % 60
+        return rem > 0 ? "\(mins)m\(rem)s" : "\(mins)m"
+    }
+
+    /** Detects a trailing `@query` token at the end of the mobile composer draft for instant member suggestions. */
+    public static func trailingMentionQuery(in text: String) -> (atIndex: String.Index, query: String)? {
+        guard let atIdx = text.lastIndex(of: "@") else { return nil }
+        if atIdx > text.startIndex {
+            let prev = text[text.index(before: atIdx)]
+            if prev.isLetter || prev.isNumber || prev == "." || prev == "_" || prev == "+" || prev == "-" { return nil }
+        }
+        let after = text[text.index(after: atIdx)...]
+        if after.hasPrefix("#") || after.contains(where: \.isWhitespace) || after.count > 32 { return nil }
+        return (atIdx, String(after))
+    }
+
+    /** Detects a trailing `#query` or `@#query` token at the end of the mobile composer draft for Code session linking. */
+    public static func trailingSessionQuery(in text: String) -> (startIndex: String.Index, query: String)? {
+        guard let hashIdx = text.lastIndex(of: "#") else { return nil }
+        let after = text[text.index(after: hashIdx)...]
+        if after.contains(where: \.isWhitespace) || after.count > 40 { return nil }
+        if hashIdx > text.startIndex {
+            let prevIdx = text.index(before: hashIdx)
+            let prev = text[prevIdx]
+            if prev == "@" {
+                if prevIdx > text.startIndex {
+                    let beforeAt = text[text.index(before: prevIdx)]
+                    if beforeAt.isASCII && (beforeAt.isLetter || beforeAt.isNumber || beforeAt == "." || beforeAt == "_" || beforeAt == "-") {
+                        return nil
+                    }
+                }
+                return (prevIdx, String(after))
+            }
+            if !(prev.isWhitespace || prev == "(" || prev == "（" || prev == "[" || prev == "【" || prev == "{") {
+                return nil
+            }
+        }
+        return (hashIdx, String(after))
+    }
+
+    /** Filters and ranks eligible Code sessions for `#` autocomplete (attention -> running -> room project -> recent). */
+    public static func eligibleCodeSessions(from tasks: [NativeJSON], query: String, preferWorkspaceId: String?) -> [NativeJSON] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        func priority(_ task: NativeJSON) -> Int {
+            let sameProject = (preferWorkspaceId != nil && task["workspaceId"].string == preferWorkspaceId) ? 0 : 1
+            let status = task["status"].string ?? ""
+            if status == "waiting-approval" || (task["pendingQuestions"].integer ?? 0) > 0 { return sameProject * 10 + 0 }
+            if status == "running" { return sameProject * 10 + 1 }
+            if status == "failed" { return sameProject * 10 + 2 }
+            return sameProject * 10 + 3
+        }
+        return tasks
+            .filter { task in
+                guard let id = task["id"].string, !id.isEmpty else { return false }
+                if task["archived"].bool || task["reviewOf"] != .null || task["roomOf"] != .null
+                    || task["personal"] != .null || task["agent"] != .null || task["agentPrivate"].bool
+                    || task["generalChat"].bool || task["automationId"].string != nil || task["pluginCreation"] != .null {
+                    return false
+                }
+                if needle.isEmpty { return true }
+                let title = (task["title"].string ?? "").lowercased()
+                let branch = (task["worktree"]["branch"].string ?? "").lowercased()
+                return title.contains(needle) || branch.contains(needle) || id.lowercased().contains(needle)
+            }
+            .sorted { lhs, rhs in
+                let lp = priority(lhs), rp = priority(rhs)
+                if lp != rp { return lp < rp }
+                return (lhs["updatedAt"].string ?? "") > (rhs["updatedAt"].string ?? "")
+            }
+            .prefix(8)
+            .map { $0 }
+    }
+
+    /** Extracts valid Code session IDs referenced via explicit `sessionRefs`, `@#<id>`, or `[code-session:<id>]`. */
+    public static func extractReferencedSessionIds(in text: String, explicit: [String], validIds: Set<String>) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        func push(_ id: String) {
+            guard validIds.contains(id), seen.insert(id).inserted else { return }
+            out.append(id)
+        }
+        for id in explicit { push(id) }
+        guard text.contains("[code-session:") || text.contains("@#") else { return out }
+        let markers = ["[code-session:", "@#"]
+        for marker in markers {
+            var searchStart = text.startIndex
+            while let range = text.range(of: marker, range: searchStart..<text.endIndex) {
+                var end = range.upperBound
+                while end < text.endIndex {
+                    let ch = text[end]
+                    if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_" || ch == "-") {
+                        end = text.index(after: end)
+                    } else {
+                        break
+                    }
+                }
+                let candidate = String(text[range.upperBound..<end])
+                if candidate.count >= 8 { push(candidate) }
+                searchStart = end
+            }
+        }
+        return out
+    }
+
+    /**
+     * Replaces raw `[code-session:<id>]` / `@#<id>` tokens in Agent markdown replies (outside fenced code blocks)
+     * with clean inline `` `# <Title>` `` badges whenever `<id>` resolves to a known session title.
+     */
+    public static func formatAgentSessionRefs(_ text: String, titlesById: [String: String]) -> String {
+        guard !titlesById.isEmpty, text.contains("[code-session:") || text.contains("@#") else { return text }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var out: [String] = []
+        out.reserveCapacity(lines.count)
+        var inFence = false
+
+        func rewriteProse(_ line: Substring) -> String {
+            guard line.contains("[code-session:") || line.contains("@#") else { return String(line) }
+            var result = ""
+            result.reserveCapacity(line.count)
+            var cursor = line.startIndex
+            while cursor < line.endIndex {
+                let tail = line[cursor...]
+                if tail.hasPrefix("[code-session:") {
+                    let idStart = line.index(cursor, offsetBy: 14)
+                    var end = idStart
+                    while end < line.endIndex {
+                        let ch = line[end]
+                        if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_" || ch == "-") {
+                            end = line.index(after: end)
+                        } else {
+                            break
+                        }
+                    }
+                    if end < line.endIndex, line[end] == "]" {
+                        let id = String(line[idStart..<end])
+                        if let title = titlesById[id] {
+                            let clean = title.replacingOccurrences(of: "`", with: "'")
+                            result.append("`# \(clean)`")
+                            cursor = line.index(after: end)
+                            continue
+                        }
+                    }
+                } else if tail.hasPrefix("@#") {
+                    let idStart = line.index(cursor, offsetBy: 2)
+                    var end = idStart
+                    while end < line.endIndex {
+                        let ch = line[end]
+                        if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_" || ch == "-") {
+                            end = line.index(after: end)
+                        } else {
+                            break
+                        }
+                    }
+                    let id = String(line[idStart..<end])
+                    if id.count >= 8, let title = titlesById[id] {
+                        let clean = title.replacingOccurrences(of: "`", with: "'")
+                        result.append("`# \(clean)`")
+                        cursor = end
+                        continue
+                    }
+                }
+                result.append(line[cursor])
+                cursor = line.index(after: cursor)
+            }
+            return result
+        }
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                inFence.toggle()
+                out.append(String(line))
+            } else if inFence {
+                out.append(String(line))
+            } else {
+                out.append(rewriteProse(line))
+            }
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /** Splits a person message into prose (with tinted `@mention`, `#session` & URL tokens) and fenced code blocks. */
+    public static func parsePersonBlocks(
+        _ text: String,
+        agents: [(id: String, name: String)],
+        sessionTitles: [String: String] = [:]
+    ) -> [PhoneRoomMessageBlock] {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var blocks: [PhoneRoomMessageBlock] = []
+        var proseLines: [String] = []
+        var inCode = false
+        var codeLang: String?
+        var codeLines: [String] = []
+
+        func flushProse() {
+            guard !proseLines.isEmpty else { return }
+            let joined = proseLines.joined(separator: "\n")
+            proseLines.removeAll(keepingCapacity: true)
+            if !joined.isEmpty {
+                blocks.append(.prose(tokenizePersonInline(joined, agents: agents, sessionTitles: sessionTitles)))
+            }
+        }
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if !inCode, trimmed.hasPrefix("```") {
+                flushProse()
+                let rest = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                codeLang = rest.isEmpty ? nil : rest
+                codeLines.removeAll(keepingCapacity: true)
+                inCode = true
+            } else if inCode, trimmed == "```" {
+                blocks.append(.code(language: codeLang, body: codeLines.joined(separator: "\n")))
+                codeLang = nil
+                codeLines.removeAll(keepingCapacity: true)
+                inCode = false
+            } else if inCode {
+                codeLines.append(line)
+            } else {
+                proseLines.append(line)
+            }
+        }
+
+        if inCode {
+            // Unclosed fence falls back to plain prose so nothing is ever lost.
+            proseLines.append("```" + (codeLang ?? ""))
+            proseLines.append(contentsOf: codeLines)
+        }
+        flushProse()
+        return blocks
+    }
+
+    /** Linear-time O(N) inline tokenizer matching `@AgentName`, `@#session`, `[code-session:<id>]`, and `http(s)://` URLs. */
+    public static func tokenizePersonInline(
+        _ text: String,
+        agents: [(id: String, name: String)],
+        sessionTitles: [String: String] = [:]
+    ) -> [PhoneRoomInlineSegment] {
+        guard !text.isEmpty else { return [] }
+        let sortedAgents = agents
+            .filter { !$0.name.isEmpty }
+            .sorted { $0.name.count > $1.name.count }
+
+        let trailingPunct: Set<Character> = [".", ",", "!", "?", ";", ":", ")", "]", "}"]
+        let stopURLChars: Set<Character> = ["<", ">", "\"", "'", "`"]
+        let stopSessionChars: Set<Character> = [",", "，", "。", "！", "？", "!", "?", "；", ";"]
+
+        func isEmailOrWordChar(_ ch: Character) -> Bool {
+            ch.isASCII && (ch.isLetter || ch.isNumber || ch == "." || ch == "_" || ch == "+" || ch == "-")
+        }
+
+        func isMentionBoundaryBefore(_ idx: String.Index) -> Bool {
+            guard idx > text.startIndex else { return true }
+            let prev = text[text.index(before: idx)]
+            return !isEmailOrWordChar(prev)
+        }
+
+        func isMentionBoundaryAfter(_ idx: String.Index, nameEndsASCII: Bool) -> Bool {
+            guard idx < text.endIndex else { return true }
+            guard nameEndsASCII else { return true }
+            let next = text[idx]
+            return !(next.isASCII && (next.isLetter || next.isNumber || next == "_" || next == "-"))
+        }
+
+        func isURLBoundaryBefore(_ idx: String.Index) -> Bool {
+            guard idx > text.startIndex else { return true }
+            let prev = text[text.index(before: idx)]
+            return !(prev.isASCII && (prev.isLetter || prev.isNumber || prev == "_" || prev == "/"))
+        }
+
+        var segments: [PhoneRoomInlineSegment] = []
+        var plainStart = text.startIndex
+        var cursor = text.startIndex
+
+        func flushPlain(upTo end: String.Index) {
+            guard plainStart < end else { return }
+            let chunk = String(text[plainStart..<end])
+            if case let .text(prev) = segments.last {
+                segments[segments.count - 1] = .text(prev + chunk)
+            } else {
+                segments.append(.text(chunk))
+            }
+        }
+
+        while cursor < text.endIndex {
+            let ch = text[cursor]
+
+            if ch == "[", !sessionTitles.isEmpty, text[cursor...].hasPrefix("[code-session:") {
+                if let idStart = text.index(cursor, offsetBy: 14, limitedBy: text.endIndex) {
+                    var end = idStart
+                    while end < text.endIndex {
+                        let c = text[end]
+                        if c.isASCII && (c.isLetter || c.isNumber || c == "_" || c == "-") {
+                            end = text.index(after: end)
+                        } else {
+                            break
+                        }
+                    }
+                    if end < text.endIndex, text[end] == "]" {
+                        let sid = String(text[idStart..<end])
+                        if let title = sessionTitles[sid] {
+                            flushPlain(upTo: cursor)
+                            segments.append(.session(label: title, sessionId: sid))
+                            cursor = text.index(after: end)
+                            plainStart = cursor
+                            continue
+                        }
+                    }
+                }
+            }
+
+            if ch == "@", isMentionBoundaryBefore(cursor) {
+                let afterAt = text.index(after: cursor)
+                if afterAt < text.endIndex, text[afterAt] == "#" {
+                    let tokenStart = text.index(after: afterAt)
+                    var end = tokenStart
+                    while end < text.endIndex, !text[end].isWhitespace, !stopSessionChars.contains(text[end]) {
+                        end = text.index(after: end)
+                    }
+                    if end > tokenStart {
+                        let token = String(text[tokenStart..<end])
+                        let resolved = sessionTitles[token]
+                        flushPlain(upTo: cursor)
+                        segments.append(.session(label: resolved ?? token, sessionId: resolved != nil ? token : nil))
+                        cursor = end
+                        plainStart = cursor
+                        continue
+                    }
+                }
+                if !sortedAgents.isEmpty {
+                    var matched: (id: String, name: String, end: String.Index)?
+                    for agent in sortedAgents {
+                        let endsASCII = agent.name.last?.isASCII == true
+                        if let end = text.index(afterAt, offsetBy: agent.name.count, limitedBy: text.endIndex),
+                           text[afterAt..<end].localizedCaseInsensitiveCompare(agent.name) == .orderedSame,
+                           isMentionBoundaryAfter(end, nameEndsASCII: endsASCII) {
+                            matched = (agent.id, agent.name, end)
+                            break
+                        }
+                    }
+                    if let m = matched {
+                        flushPlain(upTo: cursor)
+                        segments.append(.mention(name: m.name, agentId: m.id))
+                        cursor = m.end
+                        plainStart = cursor
+                        continue
+                    }
+                }
+                if text[afterAt...].hasPrefix("用户"), let end = text.index(afterAt, offsetBy: 2, limitedBy: text.endIndex) {
+                    flushPlain(upTo: cursor)
+                    segments.append(.user(label: "用户"))
+                    cursor = end
+                    plainStart = cursor
+                    continue
+                }
+                if let end = text.index(afterAt, offsetBy: 4, limitedBy: text.endIndex),
+                   text[afterAt..<end].localizedCaseInsensitiveCompare("user") == .orderedSame {
+                    let continuesWord: Bool = {
+                        guard end < text.endIndex else { return false }
+                        let after = text[end]
+                        if after.isASCII && (after.isLetter || after.isNumber || after == "_" || after == "-") { return true }
+                        if after == "." {
+                            let nextIdx = text.index(after: end)
+                            if nextIdx < text.endIndex {
+                                let nextCh = text[nextIdx]
+                                return nextCh.isASCII && (nextCh.isLetter || nextCh.isNumber)
+                            }
+                        }
+                        return false
+                    }()
+                    if !continuesWord {
+                        flushPlain(upTo: cursor)
+                        segments.append(.user(label: String(text[afterAt..<end])))
+                        cursor = end
+                        plainStart = cursor
+                        continue
+                    }
+                }
+            }
+
+            if (ch == "h" || ch == "H"), isURLBoundaryBefore(cursor) {
+                let tail = text[cursor...]
+                if tail.prefix(8).lowercased() == "https://" || tail.prefix(7).lowercased() == "http://" {
+                    var end = cursor
+                    while end < text.endIndex, text[end].isASCII, !text[end].isWhitespace, !stopURLChars.contains(text[end]) {
+                        end = text.index(after: end)
+                    }
+                    var trimmedEnd = end
+                    while trimmedEnd > cursor {
+                        let prev = text.index(before: trimmedEnd)
+                        if trailingPunct.contains(text[prev]) {
+                            trimmedEnd = prev
+                        } else {
+                            break
+                        }
+                    }
+                    let raw = String(text[cursor..<trimmedEnd])
+                    if let url = URL(string: raw), let scheme = url.scheme?.lowercased(), (scheme == "http" || scheme == "https"), url.host != nil {
+                        flushPlain(upTo: cursor)
+                        segments.append(.link(label: raw, url: url))
+                        cursor = trimmedEnd
+                        plainStart = cursor
+                        continue
+                    }
+                }
+            }
+
+            cursor = text.index(after: cursor)
+        }
+
+        flushPlain(upTo: text.endIndex)
+        return segments
+    }
+}

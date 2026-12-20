@@ -1,7 +1,8 @@
+import { DROP_COPY, ReferenceDrag, useReferenceDrag } from '../conversation/referenceDrag.ts'
 import { SHELL_COPY } from './copy.ts'
 import { DETACHED, DetachedPlace } from '../panel/terminal/fills.ts'
-import { useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
-import { dropAttachments } from '../composer/AttachmentDrafts.tsx'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { AttachmentDropTarget, DocumentPreview, dropAttachments, type AttachmentReceiver } from '../composer/AttachmentDrafts.tsx'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { FileOpenContext, FolderOpenContext } from '../preview/fileContext.ts'
 
@@ -20,6 +21,7 @@ import {
   Backdrop,
   Button,
   IconButton,
+  LaptopGlyph,
   LiveChanges,
   LayerHistory,
   Modal,
@@ -43,7 +45,7 @@ import { ProfileLayer } from '../agents/AgentProfile.tsx'
 import { AppsPage } from '../plugin-pages/AppsPage.tsx'
 import { AgentsSpaceList } from '../agents/AgentsSpaceList.tsx'
 import { listedAgents } from '../agents/model.ts'
-import { ShellNewAgent, shellOverview, shellSpaces } from './SpaceNav.tsx'
+import { ShellNewAgent, shellSidebarLinks, shellSpaces } from './SpaceNav.tsx'
 import { ConversationView } from './ConversationView.tsx'
 import { Overlays } from './Overlays.tsx'
 import { OnboardingLayer } from '../onboarding/OnboardingLayer.tsx'
@@ -66,13 +68,44 @@ import { StartCounts } from './StartCounts.tsx'
 import { codeSession } from '../board/items.ts'
 import type { BoardSurface as BoardView } from '../board/BoardSurface.tsx'
 import { FilePreview } from '../components/SessionPanels.tsx'
-import { DocumentPreview } from '../composer/AttachmentDrafts.tsx'
 import { boardCounts } from '../sessions.ts'
 import { conversationInFront } from './conversationShown.ts'
 import { backdropLevel } from '../preferences.ts'
 import type { AppSnapshot } from '@latch-code/protocol'
 import type { useHarness } from '../core/useHarness.ts'
 import { canEditPluginPackages } from '../settings/pluginAssets.ts'
+import { shellComputers } from '../core/shell.ts'
+import { computerState } from '../core/computers.ts'
+
+const OVERLAY_SELECTOR = 'dialog, [popover]:not(.ui-tooltip), [role="menu"], [role="listbox"]'
+
+function isOverlayNode(node: Node): boolean {
+  return node instanceof Element && (node.matches(OVERLAY_SELECTOR) || node.querySelector(OVERLAY_SELECTOR) !== null)
+}
+
+type StageInsets = { left: number; top: number; right: number; bottom: number }
+
+function sameInsets(a: StageInsets | null, b: StageInsets | null): boolean {
+  return a === b || (a !== null && b !== null && a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom)
+}
+
+/** Whether an open local dialog, popover or menu intersects the embedded right stage. */
+function overlayCoversStage(left: number, bottom: number): boolean {
+  const stageBottom = Math.max(0, window.innerHeight - bottom)
+  for (const element of document.querySelectorAll<HTMLElement>(
+    'dialog[open], [popover]:popover-open:not(.ui-tooltip), [role="menu"], [role="listbox"]',
+  )) {
+    // A menu or listbox inside a closed popover or dialog is only finishing an allow-discrete exit fade, not covering the stage.
+    const hostPopover = element.closest('[popover]')
+    if (hostPopover && !hostPopover.matches(':popover-open')) continue
+    const hostDialog = element.closest('dialog')
+    if (hostDialog && !hostDialog.hasAttribute('open')) continue
+    const rect = element.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) continue
+    if (rect.right > left && rect.left < window.innerWidth && rect.top < stageBottom && rect.bottom > 0) return true
+  }
+  return false
+}
 
 const PluginMarketplace = deferredComponent<Parameters<typeof MarketplaceView>[0]>(
   () => import('../plugin-marketplace/PluginMarketplace.tsx').then(module => ({ default: module.PluginMarketplace })),
@@ -119,11 +152,9 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     catalog,
     submission,
     choice,
-    attachmentDraft,
     unread,
     sessionMenu,
     gate,
-    rejectionNote,
     conversationEpoch,
     viewport,
     phone,
@@ -219,7 +250,133 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const homeShell = { ...shell, ...shell.homeComposerState }
   const panes = workbenchPanes(shell)
   const counts = useMemo(() => boardCounts(listed.tasks, listed.items), [listed.tasks, listed.items])
-  const hasConnectionStrip = !phone && route.entry === 'sessions'
+  const hasConnectionStrip =
+    !phone && (route.entry === 'sessions' || (!drawerMode && (route.entry === 'agents' || shell.marketplace))) && !shell.embeddedStage
+  const agentsActive = route.entry === 'agents' && !shell.marketplace
+  const [agentsKeepAlive, setAgentsKeepAlive] = useState(agentsActive)
+  useEffect(() => {
+    if (agentsActive) setAgentsKeepAlive(true)
+    else if (phone || shell.marketplace || settings || shell.space === 'agents') setAgentsKeepAlive(false)
+  }, [agentsActive, phone, shell.marketplace, settings, shell.space])
+  // Keep desktop AgentsPage mounted when stepping from an AgentsPage view (overview/room/schedules) to Code for
+  // instant return, while unmounting cleanly on Agent chats, phones, Settings, or Marketplace without remounting on Code clicks.
+  const keepAgents = agentsActive || (!phone && agentsKeepAlive && shell.space === 'code' && !shell.marketplace && !settings)
+  const canEmbedStage =
+    !shell.embeddedStage && sidebarColumn && !sidebarCollapsed && route.entry === 'sessions' && !board && !shell.marketplace && !settings
+  const [stageInsets, setStageInsets] = useState<StageInsets | null>(null)
+  const [stageOccluded, setStageOccluded] = useState(false)
+  const sentStageInsets = useRef<StageInsets | null | undefined>(undefined)
+  const sentStageOccluded = useRef<boolean | undefined>(undefined)
+  const sendStageInsets = useCallback((next: StageInsets | null) => {
+    if (sentStageInsets.current !== undefined && sameInsets(sentStageInsets.current, next)) return
+    sentStageInsets.current = next
+    shellComputers()?.setStageInsets?.(next)
+  }, [])
+  const sendStageOccluded = useCallback((covered: boolean) => {
+    if (sentStageOccluded.current === covered) return
+    sentStageOccluded.current = covered
+    shellComputers()?.setStageOccluded?.(covered)
+  }, [])
+  useLayoutEffect(() => {
+    const computers = shellComputers()
+    if (!computers?.setStageInsets) return undefined
+    if (!canEmbedStage) {
+      setStageInsets(null)
+      sendStageInsets(null)
+      return undefined
+    }
+    const read = () => {
+      const aside = navigation.current
+      const strip = appShell.current?.querySelector<HTMLElement>(':scope > .workbench-connection')
+      const left = Math.round(aside ? aside.getBoundingClientRect().right : sidebarWidth)
+      const bottom = hasConnectionStrip ? Math.round(strip ? strip.offsetHeight : 26) : 0
+      const next = left > 0 ? { left, top: 0, right: 0, bottom } : null
+      setStageInsets(previous => (sameInsets(previous, next) ? previous : next))
+      sendStageInsets(next)
+    }
+    read()
+    const observer = new ResizeObserver(read)
+    if (navigation.current) observer.observe(navigation.current)
+    if (appShell.current) observer.observe(appShell.current)
+    window.addEventListener('resize', read)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', read)
+    }
+  }, [canEmbedStage, sidebarWidth, hasConnectionStrip, navigation, appShell, sendStageInsets])
+  useEffect(() => {
+    const computers = shellComputers()
+    if (!computers?.setStageOccluded) return undefined
+    if (!shell.remoteStageActive || !stageInsets) {
+      setStageOccluded(false)
+      sendStageOccluded(false)
+      return undefined
+    }
+    let frame = 0
+    const check = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const covered = overlayCoversStage(stageInsets.left, stageInsets.bottom)
+        setStageOccluded(covered)
+        sendStageOccluded(covered)
+      })
+    }
+    const onMutation = (records: MutationRecord[]) => {
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          check()
+          return
+        }
+        for (const node of record.addedNodes) {
+          if (isOverlayNode(node)) {
+            check()
+            return
+          }
+        }
+        for (const node of record.removedNodes) {
+          if (isOverlayNode(node)) {
+            check()
+            return
+          }
+        }
+      }
+    }
+    const onToggle = (event: Event) => {
+      if (event.target instanceof Element && event.target.classList.contains('ui-tooltip')) return
+      check()
+    }
+    const observer = new MutationObserver(onMutation)
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['open'],
+    })
+    document.addEventListener('toggle', onToggle, true)
+    window.addEventListener('resize', check)
+    check()
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+      document.removeEventListener('toggle', onToggle, true)
+      window.removeEventListener('resize', check)
+      setStageOccluded(false)
+      sendStageOccluded(false)
+    }
+  }, [shell.remoteStageActive, stageInsets, sendStageOccluded])
+  useEffect(
+    () => () => {
+      sendStageOccluded(false)
+      sendStageInsets(null)
+    },
+    [sendStageOccluded, sendStageInsets],
+  )
+  const openComputerSettings = useCallback(() => {
+    openSettings('computers')
+  }, [openSettings])
+  const activeRemoteComputer = shell.remoteStageActive
+    ? shell.desktopComputers?.computers.find(computer => computer.hostId === shell.activeHostId)
+    : undefined
   useLayoutEffect(() => {
     if (!pendingStartId || settings || document.activeElement !== document.body) return
     if (phone) {
@@ -293,6 +450,66 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const level = backdropLevel(shell.preferences, phone)
   const backdropEnabled = level !== 'off' && shell.space === 'code' && !settings && !shell.marketplace
   const homeBackdrop = backdropEnabled && start
+  const referenceDrag = useReferenceDrag(
+    !phone
+      && !board
+      && route.entry === 'sessions'
+      && (start
+        ? !!shell.draftReferenceTarget
+        : !pendingStart && shell.current?.canReferenceConversation === true && shell.current.summary.id === selectedId),
+    start,
+  )
+  // Both surfaces can stay mounted. Never redirect a drop if its editor changed during the drag.
+  const conversationDrop = useRef<AttachmentReceiver | null>(null)
+  const homeDrop = useRef<AttachmentReceiver | null>(null)
+  const agentsDrop = useRef<AttachmentReceiver | null>(null)
+  const dropTarget = agentsActive ? agentsDrop : start ? homeDrop : conversationDrop
+  // null means the drag entered a locked editor. It stays blocked even if saving finishes before drop.
+  const [fileDrag, setFileDrag] = useState<{ key: string; queued: boolean } | null>()
+  const receiver = () => {
+    const target = dropTarget.current
+    return target && (fileDrag === undefined || fileDrag?.key === target.controller.trayKey) ? target : undefined
+  }
+  const dropEvents = {
+    onDragEnter(event: DragEvent) {
+      if (referenceDrag.enter(event)) return
+      if (event.dataTransfer.types.includes('Files')) {
+        event.preventDefault()
+        const target = receiver()
+        if (fileDrag === undefined) setFileDrag(target ? { key: target.controller.trayKey, queued: target.queued } : null)
+      }
+    },
+    onDragOver(event: DragEvent) {
+      if (referenceDrag.enter(event)) return
+      if (event.dataTransfer.types.includes('Files')) {
+        event.preventDefault()
+        event.dataTransfer.dropEffect = receiver() ? 'copy' : 'none'
+      }
+    },
+    onDragLeave(event: DragEvent) {
+      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+        referenceDrag.leave()
+        setFileDrag(undefined)
+      }
+    },
+    onDropCapture(event: DragEvent) {
+      if (referenceDrag.drop(event)) return
+      setFileDrag(undefined)
+      dropAttachments(event, receiver()?.controller)
+    },
+  }
+  const dropMask = referenceDrag.over ? (
+    <div className="attachment-drop-mask reference-drop-mask" role="status">
+      <div>
+        <strong>{DROP_COPY.title}</strong>
+        <span>{DROP_COPY.scope}</span>
+      </div>
+    </div>
+  ) : fileDrag ? (
+    <div className="attachment-drop-mask" role="status">
+      {fileDrag.queued ? SHELL_COPY.dropQueuedAttachments : SHELL_COPY.dropAttachments}
+    </div>
+  ) : null
   const workbench = (
     <FileOpenContext.Provider value={catalog?.features?.filePreview ? openFile : undefined}>
       <DetachedPlace.Provider value={catalog?.features?.terminal === true && !phone ? DETACHED : undefined}>
@@ -307,6 +524,8 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
               data-view={board ? 'board' : 'chat'}
               data-start={start ? '' : undefined}
               data-connection-strip={hasConnectionStrip ? '' : undefined}
+              data-embedded-stage={shell.embeddedStage ? '' : undefined}
+              data-remote-stage={shell.remoteStageActive ? '' : undefined}
               data-folding={folding ? '' : undefined}
               data-sidebar={sidebarColumn ? (sidebarCollapsed ? 'collapsed' : 'open') : undefined}
               data-inspector={columnOpen && !shell.marketplace ? (placement?.kind === 'sheet' ? 'sheet' : 'open') : undefined}
@@ -322,15 +541,17 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                 '--workbench-pane-count': Number(panes.left) + Number(panes.terminal) + Number(panes.right),
               }}>
               {!phone && <TitleBar shell={shell} draftSummary={draftSummary} boardWaiting={counts.attention} />}
-              {viewport === 'tablet' && <TabletRail shell={shell} boardWaiting={counts.attention} />}
-              <Scrim
-                open={drawerMode && drawer.open}
-                label={SHELL_COPY.closeSessions}
-                className="drawer-backdrop"
-                onDismiss={() => {
-                  drawer.setOpen(false)
-                }}
-              />
+              {viewport === 'tablet' && !shell.embeddedStage && <TabletRail shell={shell} boardWaiting={counts.attention} />}
+              {!shell.embeddedStage && (
+                <Scrim
+                  open={drawerMode && drawer.open}
+                  label={SHELL_COPY.closeSessions}
+                  className="drawer-backdrop"
+                  onDismiss={() => {
+                    drawer.setOpen(false)
+                  }}
+                />
+              )}
               {phone ? (
                 <section
                   id="session-navigation"
@@ -381,36 +602,46 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     onReview={phoneReview.open}
                   />
                 </section>
-              ) : (
+              ) : !shell.embeddedStage ? (
                 <aside
                   ref={navigation}
                   id="session-navigation"
                   className={`sidebar ${drawer.open ? 'is-open' : ''}`}
-                  inert={(route.entry !== 'sessions' && !shell.marketplace) || board || undefined}
+                  aria-hidden={
+                    (route.entry !== 'sessions' && (drawerMode || route.entry !== 'agents') && !shell.marketplace)
+                    || board
+                    || (drawerMode && !drawer.open)
+                    || undefined
+                  }
+                  inert={
+                    (route.entry !== 'sessions' && (drawerMode || route.entry !== 'agents') && !shell.marketplace) || board || undefined
+                  }
                   aria-label={SHELL_COPY.sessionNavigation}
                   role={drawerMode && drawer.open ? 'dialog' : undefined}
                   aria-modal={drawerMode && drawer.open ? true : undefined}
                   tabIndex={-1}>
                   <Sidebar
                     projectTree
-                    overview={shellOverview(shell)}
-                    onSchedules={catalog?.features?.automations ? shell.openAgentSchedules : undefined}
-                    onMarketplace={shell.canBrowseMarketplace ? shell.openMarketplace : undefined}
-                    marketplaceActive={shell.marketplace}
+                    projectOrder={shell.projectOrder}
+                    onReorderProjects={shell.reorderProjects}
+                    links={shellSidebarLinks(shell)}
                     computerAtFoot={viewport !== 'tablet' && access.scopes.has('view')}
                     {...(viewport !== 'tablet' && access.scopes.has('view') ? { quota: <UsageEntry /> } : {})}
                     update={<ShellUpdateCheck shell={shell} />}
                     snapshot={listed}
                     archiveBatch={archiveBatch}
                     archiveUndo={archiveUndo}
-                    selectedId={shell.marketplace ? null : selectedId}
+                    selectedId={shell.marketplace || shell.remoteStageActive ? null : selectedId}
                     isUnread={unread}
                     cancelling={stopping}
                     onSearch={openSearch}
                     onNewWithoutProject={startWithoutProject}
                     filter={filter}
                     onFilter={setFilter}
-                    onSelect={choose}
+                    onSelect={id => {
+                      shell.returnToLocalStage()
+                      choose(id)
+                    }}
                     onNew={startNew}
                     onNewIn={startIn}
                     onCreateProject={createProjectAndStart}
@@ -423,8 +654,11 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     }
                     spaces={shellSpaces(shell)}
                     agents={
-                      entries.includes('agents') && (route.entry === 'sessions' || shell.marketplace)
-                        ? { primary: <ShellNewAgent shell={shell} />, list: <AgentsSpaceList shell={shell} /> }
+                      entries.includes('agents')
+                        ? {
+                            primary: <ShellNewAgent shell={shell} compact size="sm" className="sidebar-compact-action is-primary" />,
+                            list: <AgentsSpaceList shell={shell} />,
+                          }
                         : undefined
                     }
                     hostProblem={hostProblem}
@@ -447,11 +681,18 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     now={now}
                     apps={entries.includes('apps') ? { current: false, onOpen: () => shell.openApp() } : undefined}
                     computerChip={computers => <SidebarComputer shell={shell} computers={computers} />}
+                    computersView={shell.desktopComputers}
+                    activeHostId={shell.activeHostId}
+                    activeRemoteSession={shell.activeRemoteSession}
+                    onSwitchComputer={shell.switchToComputer}
+                    onOpenRemoteSession={shell.openRemoteSession}
+                    onStartOnComputer={shell.startOnComputer}
+                    onManageComputers={entries.includes('settings') ? openComputerSettings : undefined}
                     {...(lifecycle.view?.keepAwake.active ? { keepAwake: keepAwakeLine(lifecycle.view.keepAwake) } : {})}
                   />
                 </aside>
-              )}
-              {sidebarColumn && (
+              ) : null}
+              {sidebarColumn && !shell.embeddedStage && (
                 <ResizeHandle
                   className="sidebar-resize"
                   label={SHELL_COPY.sidebarWidth}
@@ -474,40 +715,14 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   <main
                     ref={main}
                     inert={route.entry !== 'sessions' || start || board || undefined}
-                    onDragEnter={event => {
-                      if (
-                        catalog?.features?.attachments === true
-                        && gate.kind === 'open'
-                        && [...event.dataTransfer.types].includes('Files')
-                      ) {
-                        event.preventDefault()
-                        attachmentDraft.setDragging(true)
-                      }
-                    }}
-                    onDragOver={event => {
-                      if ([...event.dataTransfer.types].includes('Files')) event.preventDefault()
-                    }}
-                    onDragLeave={event => {
-                      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))
-                        attachmentDraft.setDragging(false)
-                    }}
-                    onDropCapture={event => {
-                      attachmentDraft.setDragging(false)
-                      if (catalog?.features?.attachments === true && gate.kind === 'open' && !rejectionNote?.open)
-                        dropAttachments(event, attachmentDraft)
-                      else if ([...event.dataTransfer.types].includes('Files')) event.preventDefault()
-                    }}
+                    {...dropEvents}
                     className={`workspace ${selectedId === null && !pendingStart ? 'is-new' : 'has-task'}`}
                     data-backdrop-hidden={visibleConversation || (pendingStart && !settings) ? undefined : ''}
                     data-pending-start={pendingStartId}
                     data-info-page={pageMode && infoPage ? '' : undefined}
                     data-pushed={phone && pushed ? '' : undefined}
                     data-leaving={phone && popping ? '' : undefined}>
-                    {attachmentDraft.dragging && !start && (
-                      <div className="attachment-drop-mask" role="status">
-                        {SHELL_COPY.dropAttachments}
-                      </div>
-                    )}
+                    {!start && dropMask}
                     {/* Under the panel's page the conversation cannot be reached until the page is closed. */}
                     <div className="workspace-view" inert={(pageMode && infoPage) || undefined}>
                       <ConversationHeader shell={shell} starting={pendingStart || null} onStartBack={toPhoneList} />
@@ -538,13 +753,15 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                         </div>
                       )}
                       {/* The conversation's paper: on phones it rises under the header on the ground. */}
-                      <ConversationView
-                        shell={shell}
-                        visible={visibleConversation}
-                        starting={pendingStart || null}
-                        backdrop={backdropEnabled ? level : 'off'}
-                        backdropKind={shell.preferences.backdropStyle}
-                      />
+                      <AttachmentDropTarget.Provider value={conversationDrop}>
+                        <ConversationView
+                          shell={shell}
+                          visible={visibleConversation}
+                          starting={pendingStart || null}
+                          backdrop={backdropEnabled ? level : 'off'}
+                          backdropKind={shell.preferences.backdropStyle}
+                        />
+                      </AttachmentDropTarget.Provider>
                     </div>
                     {page.present && (summary || filesVisible) && (
                       <section
@@ -632,7 +849,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     )}
                   </aside>
                 )}
-                {placement !== null && placement.kind !== 'page' && columnOpen && sidebarColumn && (
+                {placement !== null && placement.kind !== 'page' && columnOpen && (sidebarColumn || shell.embeddedStage) && (
                   <ResizeHandle
                     className="inspector-resize"
                     label={SHELL_COPY.panelWidth}
@@ -653,30 +870,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   hidden={coveredHome}
                   inert={coveredHome}
                   aria-label={SHELL_COPY.newSession}
-                  onDragEnter={event => {
-                    if (
-                      !shell.creator
-                      && catalog?.features?.attachments === true
-                      && homeShell.gate.kind === 'open'
-                      && [...event.dataTransfer.types].includes('Files')
-                    ) {
-                      event.preventDefault()
-                      attachmentDraft.setDragging(true)
-                    }
-                  }}
-                  onDragOver={event => {
-                    if ([...event.dataTransfer.types].includes('Files')) event.preventDefault()
-                  }}
-                  onDragLeave={event => {
-                    if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))
-                      attachmentDraft.setDragging(false)
-                  }}
-                  onDropCapture={event => {
-                    attachmentDraft.setDragging(false)
-                    if (!shell.creator && catalog?.features?.attachments === true && homeShell.gate.kind === 'open')
-                      dropAttachments(event, attachmentDraft)
-                    else if ([...event.dataTransfer.types].includes('Files')) event.preventDefault()
-                  }}>
+                  {...dropEvents}>
                   {homeBackdrop && (
                     <Backdrop
                       className="workbench-backdrop"
@@ -686,12 +880,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                       running={connection === 'connected' ? counts.running : 0}
                     />
                   )}
-                  {/* Files dropped anywhere on the start screen go to its input, as they go to the open session's elsewhere. */}
-                  {attachmentDraft.dragging && (
-                    <div className="attachment-drop-mask" role="status">
-                      {SHELL_COPY.dropAttachments}
-                    </div>
-                  )}
+                  {start && dropMask}
                   {phone && (
                     <header className="workbench-phone-heading">
                       <IconButton size="lg" label={SHELL_COPY.backToSessions} icon={ChevronLeftGlyph} onClick={toPhoneList} />
@@ -745,7 +934,9 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                       {/* On a phone the input keeps to the foot, and the count line stands over it. */}
                       {phone && <StartCounts counts={counts} onGroup={shell.askBoardGroup} />}
                       <SendingBubble shell={homeShell} />
-                      <SessionComposer shell={shell} home />
+                      <AttachmentDropTarget.Provider value={homeDrop}>
+                        <SessionComposer shell={shell} home />
+                      </AttachmentDropTarget.Provider>
                     </div>
                     {!phone && <StartCounts counts={counts} onGroup={shell.askBoardGroup} />}
                     {!submission.fork && !shell.creator && (
@@ -764,8 +955,21 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                 </div>
               )}
               {(shell.keepBoard || shell.itemReturn) && <BoardSurface shell={shell} />}
+              {shell.remoteStageActive && stageOccluded && stageInsets && (
+                <div className="remote-stage-scrim" aria-hidden="true">
+                  <div className="remote-stage-scrim-card">
+                    <LaptopGlyph size={20} aria-hidden="true" />
+                    <span className="remote-stage-scrim-name">{activeRemoteComputer?.name ?? ''}</span>
+                    {activeRemoteComputer && <span className="remote-stage-scrim-state">{computerState(activeRemoteComputer).text}</span>}
+                  </div>
+                </div>
+              )}
               {hasConnectionStrip && <WorkbenchConnection shell={shell} inert={drawer.open || !!settings} />}
-              {route.entry === 'agents' && <AgentsPage shell={shell} />}
+              {keepAgents && (
+                <AttachmentDropTarget.Provider value={agentsDrop}>
+                  <AgentsPage shell={shell} active={agentsActive} />
+                </AttachmentDropTarget.Provider>
+              )}
               {route.entry === 'apps' && <AppsPage shell={shell} />}
               {shell.showCreatorDraft && <SessionDraftEntry shell={shell} creator />}
               {settings && (
@@ -902,7 +1106,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
               }
             : undefined
         }>
-        {workbench}
+        <ReferenceDrag.Provider value={referenceDrag.channel}>{workbench}</ReferenceDrag.Provider>
       </CodeSideQuestions>
     </FolderOpenContext.Provider>
   )

@@ -282,10 +282,21 @@
   display: none;
 }
 .app-shell[data-view='board']
-  > :is(.sidebar, .sidebar-resize, main, .inspector-column, .inspector-resize, .terminal-dock, .workbench-tablet-rail, .phone-list) {
+  > :is(
+    .sidebar,
+    .sidebar-resize,
+    main,
+    .inspector-column,
+    .inspector-resize,
+    .terminal-dock,
+    .workbench-tablet-rail,
+    .phone-list,
+    .settings-page
+  ) {
   visibility: hidden;
   /* Protected approval descendants set their own visibility; hide the whole retained surface without changing its layout. */
   opacity: 0;
+  pointer-events: none;
 }
 /* Over 看板 the lead is no sidebar's head: it stands on the canvas, holding the brand and view switch. */
 .app-shell[data-view='board'] > .titlebar[data-board] .titlebar-lead {
@@ -319,6 +330,7 @@
     padding-left: 0;
     background: transparent;
     box-shadow: none;
+    pointer-events: auto;
   }
   .app-shell:not([data-entry='sessions'], [data-entry='marketplace'], [data-view='board']) > .titlebar .titlebar-wordmark {
     display: none;

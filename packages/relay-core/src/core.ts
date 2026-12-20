@@ -79,6 +79,30 @@ type Route = {
   denialBlocked?: boolean
 }
 type Pending = { client: number; route: string; nonce: Set<string>; opened: number }
+
+/** Compact JSON-serializable state attached to a hibernated Host control WebSocket (fits easily within DO's 16 KiB limit). */
+export interface SerializedControlRoute {
+  /** 32-byte Ed25519 route public key (hex). */
+  publicKeyHex: string
+  /** 16-byte route ID (hex). */
+  idHex: string
+  /** 32-byte resume/attach token (hex). */
+  tokenHex: string
+  day: number
+  alternate: boolean
+  since: number
+  denialBlocked?: boolean
+}
+
+export interface RelayStateStore {
+  hasReplay(nonce: string, now: number): boolean
+  addReplay(nonce: string, expires: number): void
+  hasHolder(holderKey: string): boolean
+  addHolder(holderKey: string, day: number, routeDay: string): void
+  countRouteHolders(routeDay: string): number
+  nextExpiry(now: number): number | null
+}
+
 export interface RelayCoreOptions {
   crypto: LinkCrypto
   relayId: Uint8Array
@@ -86,6 +110,10 @@ export interface RelayCoreOptions {
   openRegistration?: boolean
   now(): number
   serviceReady?(): boolean
+  /** Pre-authentication handshake timeout (ms); defaults to 8000 ms for weak cellular and cold edge wakeups. */
+  preauthTimeoutMs?: number
+  /** Pending client-to-host attach timeout (ms); defaults to 12000 ms. */
+  pendingTimeoutMs?: number
   maxConnections?: number
   maxRoutes?: number
   maxPrefixFraction?: number
@@ -97,6 +125,8 @@ export interface RelayCoreOptions {
     get(route: Uint8Array, day: number, limit: number): Uint8Array[] | Promise<Uint8Array[]>
     add(route: Uint8Array, day: number, tags: readonly Uint8Array[]): Promise<number>
   }
+  /** Optional durable replay/holder store so edge Durable Object hibernation preserves replay & daily-holder limits. */
+  stateStore?: RelayStateStore
   canAdmit?(): boolean
   waitBytes?(id: number, prefixes: readonly string[], route: string, bytes: number): Promise<boolean>
   waitWire?(id: number, prefixes: readonly string[], route: string, bytes: number, direction: 'in' | 'out'): Promise<boolean>
@@ -130,6 +160,8 @@ export class RelayCore {
   private draining = false
   private readonly registering = new Map<string, Connection>()
   private denialTags = 0
+  private readonly preauthTimeoutMs: number
+  private readonly pendingTimeoutMs: number
   constructor(options: RelayCoreOptions) {
     if (options.relayId.length !== 16 || (!options.openRegistration && options.registrationToken?.length !== 32))
       throw new RangeError('A private relay requires a registration token')
@@ -147,6 +179,105 @@ export class RelayCore {
     )
       throw new RangeError('Invalid registration work policy')
     this.options = options
+    this.preauthTimeoutMs = options.preauthTimeoutMs ?? 8_000
+    this.pendingTimeoutMs = options.pendingTimeoutMs ?? 12_000
+  }
+  /** Exports registered Host control routes owned by `peerId` so a hibernatable adapter can persist them in socket attachments. */
+  exportControlRoutes(peerId: number): SerializedControlRoute[] {
+    const connection = this.connections.get(peerId)
+    if (!connection || connection.role !== 'host' || connection.phase !== 'registered' || !connection.controlRoutes) return []
+    const out: SerializedControlRoute[] = []
+    for (const key of connection.controlRoutes) {
+      const route = this.routes.get(key)
+      if (!route || route.control !== peerId) continue
+      out.push({
+        publicKeyHex: hex(route.publicKey),
+        idHex: hex(route.id),
+        tokenHex: hex(route.token),
+        day: route.day,
+        alternate: route.alternate,
+        since: route.since,
+        ...(route.denialBlocked ? { denialBlocked: true } : {}),
+      })
+    }
+    return out
+  }
+  /** Rehydrates an already-authenticated Host control socket and its routes after Durable Object hibernation wake. */
+  async restoreControlConnection(peer: RelayPeer, routes: readonly SerializedControlRoute[]): Promise<boolean> {
+    if (this.connections.has(peer.id) || routes.length === 0 || routes.length > 8) return false
+    const now = this.options.now()
+    const parseHex = (value: string, bytes: number): Uint8Array | undefined => {
+      if (!new RegExp(`^[a-f0-9]{${bytes * 2}}$`, 'u').test(value)) return undefined
+      return Uint8Array.from(value.match(/../gu)!, byte => Number.parseInt(byte, 16))
+    }
+    const connection: Connection = {
+      peer,
+      role: 'host',
+      phase: 'registered',
+      opened: now,
+      controlRoutes: new Set(),
+    }
+    this.connections.set(peer.id, connection)
+    this.prefixConnections.set(peer.prefix, (this.prefixConnections.get(peer.prefix) ?? 0) + 1)
+    let restoredAny = false
+    for (const item of routes) {
+      const publicKey = parseHex(item.publicKeyHex, 32)
+      const id = parseHex(item.idHex, 16)
+      const token = parseHex(item.tokenHex, 32)
+      if (!publicKey || !id || !token || !Number.isSafeInteger(item.day)) continue
+      const key = item.idHex
+      const limit = Math.min(8192, this.denialCapacity())
+      let deny = new Set<string>()
+      try {
+        const stored = this.options.denials?.get(id, item.day, limit)
+        const tags = Array.isArray(stored) ? stored : ((await stored) ?? [])
+        for (const tag of tags) if (tag.length === 16) deny.add(hex(tag))
+      } catch {
+        deny = new Set()
+      }
+      if (deny.size > limit) continue
+      const existing = this.routes.get(key)
+      this.denialTags += deny.size - (existing?.deny.size ?? 0)
+      this.routes.set(key, {
+        control: peer.id,
+        publicKey,
+        prefix: peer.prefix,
+        alternate: Boolean(item.alternate),
+        id,
+        token,
+        day: item.day,
+        since: Number.isSafeInteger(item.since) ? item.since : now,
+        deny,
+        ...(item.denialBlocked ? { denialBlocked: true } : {}),
+      })
+      connection.controlRoutes!.add(key)
+      restoredAny = true
+    }
+    if (!restoredAny) {
+      this.disconnect(peer.id)
+      return false
+    }
+    return true
+  }
+  /** Earliest timestamp at which sweep() has work to do, or null when only healthy registered Host controls remain. */
+  nextSweepAt(): number | null {
+    let earliest: number | null = null
+    const consider = (at: number) => {
+      if (earliest === null || at < earliest) earliest = at
+    }
+    for (const value of this.connections.values()) {
+      if (value.phase === 'new' || value.phase === 'challenge') consider(value.opened + this.preauthTimeoutMs)
+      if (value.work) consider(value.work.expires)
+    }
+    for (const value of this.pending.values()) consider(value.opened + this.pendingTimeoutMs)
+    for (const value of this.replay.values()) consider(value.expires)
+    for (const value of this.holders.values()) consider(((value.day + 1) * UTC_DAY + 900) * 1000)
+    for (const route of this.routes.values()) {
+      if (route.control === undefined) consider(route.since + 86_400_000)
+    }
+    const storedNext = this.options.stateStore?.nextExpiry(this.options.now()) ?? null
+    if (storedNext !== null) consider(storedNext)
+    return earliest
   }
   private authenticated(connection: Connection): void {
     if (!this.preauth.delete(connection.peer.id)) return
@@ -220,7 +351,16 @@ export class RelayCore {
           return
         }
         if (this.connections.get(id) !== connection || this.connections.get(partner.peer.id) !== partner) return
-        await partner.peer.send(message)
+        const send = partner.peer.send(message)
+        const pending = partner.peer.metrics?.().pendingWriteBytes
+        if (pending === undefined || pending >= 24_576) {
+          await send
+        } else {
+          // Pipeline below the partner's cover/write watermark so multi-frame TLS flights pack into one 40 ms cover tick.
+          void send.catch(() => {
+            if (this.connections.get(id) === connection) this.close(id, 4400)
+          })
+        }
         return
       }
       const edge = this.options.edgeIdentity !== undefined && connection.peer.edge !== false
@@ -580,14 +720,19 @@ export class RelayCore {
     const nonce = `${holderPublic}:${hex(proof.nonce)}`,
       holderKey = `${key}:${pass.day}:${holderPublic}`
     const routeDay = `${key}:${pass.day}`
-    const holder = this.holders.get(holderKey)
+    const now = this.options.now()
+    const holder =
+      this.holders.get(holderKey)
+      ?? (this.options.stateStore?.hasHolder(holderKey) ? { day: pass.day, route: routeDay, prefixes: [] } : undefined)
     const prefixes = [...new Set([route?.prefix ?? connection.peer.prefix, connection.peer.prefix])]
     const prefixLimit = Math.max(1, Math.floor(16_384 * (this.options.maxPrefixFraction ?? 1)))
     const activity = this.holderActivity.get(holderPublic) ?? { active: 0, pending: 0 }
     const active = activity.active,
       unspliced = activity.pending
+    const seenReplay = this.replay.has(nonce) || Boolean(this.options.stateStore?.hasReplay(nonce, now))
+    const routeHolderCount = Math.max(this.routeHolders.get(routeDay) ?? 0, this.options.stateStore?.countRouteHolders(routeDay) ?? 0)
     if (
-      this.replay.has(nonce)
+      seenReplay
       || this.replay.size >= 16_384
       || (!holder && this.holders.size >= 16_384)
       || prefixes.some(
@@ -601,14 +746,17 @@ export class RelayCore {
       this.close(connection.peer.id, 4100)
       return
     }
-    if (active >= 4 || unspliced >= 2 || (!holder && (this.routeHolders.get(routeDay) ?? 0) >= 32)) {
+    if (active >= 4 || unspliced >= 2 || (!holder && routeHolderCount >= 32)) {
       this.close(connection.peer.id, 4102)
       return
     }
-    this.replay.set(nonce, { expires: this.options.now() + 300_000, prefixes })
+    const replayExpires = now + 300_000
+    this.replay.set(nonce, { expires: replayExpires, prefixes })
+    this.options.stateStore?.addReplay(nonce, replayExpires)
     for (const prefix of prefixes) this.replayPrefixes.set(prefix, (this.replayPrefixes.get(prefix) ?? 0) + 1)
     if (!holder) {
       this.holders.set(holderKey, { day: pass.day, route: routeDay, prefixes })
+      this.options.stateStore?.addHolder(holderKey, pass.day, routeDay)
       this.routeHolders.set(routeDay, (this.routeHolders.get(routeDay) ?? 0) + 1)
       for (const prefix of prefixes) this.holderPrefixes.set(prefix, (this.holderPrefixes.get(prefix) ?? 0) + 1)
     }
@@ -631,6 +779,11 @@ export class RelayCore {
       this.close(connection.peer.id, 4302)
       return
     }
+    const control = this.connections.get(route.control)
+    if (!control) {
+      this.close(connection.peer.id, 4101)
+      return
+    }
     this.authenticated(connection)
     connection.phase = 'pending'
     connection.route = key
@@ -639,24 +792,16 @@ export class RelayCore {
     connection.pendingKey = requestKey
     this.holderActivity.set(holderPublic, { active: activity.active + 1, pending: activity.pending + 1 })
     this.pending.set(requestKey, { client: connection.peer.id, route: key, nonce: new Set(), opened: this.options.now() })
-    await connection.peer.send({ type: 'admitted' })
-    if (
-      this.connections.get(connection.peer.id) !== connection
-      || connection.phase !== 'pending'
-      || this.pending.get(requestKey)?.client !== connection.peer.id
-    )
-      return
-    const control = this.connections.get(route.control)
-    if (!control) {
-      this.close(connection.peer.id, 4101)
-      return
-    }
-    await control.peer.send({
-      type: 'open',
-      connection: request,
-      routeId: route.id,
-      ...(connection.peer.profile ? { profile: connection.peer.profile } : {}),
-    })
+    // Send ADMITTED (padded phone leg) and OPEN (unpadded Host control leg) concurrently so Host dials immediately.
+    await Promise.all([
+      connection.peer.send({ type: 'admitted' }),
+      control.peer.send({
+        type: 'open',
+        connection: request,
+        routeId: route.id,
+        ...(connection.peer.profile ? { profile: connection.peer.profile } : {}),
+      }),
+    ])
   }
   private async attach(connection: Connection, message: Extract<RelayMessage, { type: 'attach' }>): Promise<void> {
     const key = hex(message.routeId),
@@ -699,10 +844,13 @@ export class RelayCore {
     client.partner = connection.peer.id
     connection.peer.markSpliced?.()
     client.peer.markSpliced?.()
-    await connection.peer.send({ type: 'attached' })
     const tag = Uint8Array.from(client.tag!.match(/../gu)!, byte => Number.parseInt(byte, 16))
-    await connection.peer.send({ type: 'spliced', connection: message.connection, passTag: tag })
-    await client.peer.send({ type: 'spliced', connection: message.connection, passTag: tag })
+    // Batch ATTACHED + SPLICED into one cover tick on the Host DATA leg and notify the phone in parallel.
+    await Promise.all([
+      connection.peer.send({ type: 'attached' }),
+      connection.peer.send({ type: 'spliced', connection: message.connection, passTag: tag }),
+      client.peer.send({ type: 'spliced', connection: message.connection, passTag: tag }),
+    ])
   }
   disconnect(id: number): void {
     const connection = this.connections.get(id)
@@ -740,10 +888,13 @@ export class RelayCore {
     const now = this.options.now()
     this.lastSweepAt = now
     for (const [id, value] of this.connections)
-      if (((value.phase === 'new' || value.phase === 'challenge') && now - value.opened > 3000) || (value.work && now > value.work.expires))
+      if (
+        ((value.phase === 'new' || value.phase === 'challenge') && now - value.opened > this.preauthTimeoutMs)
+        || (value.work && now > value.work.expires)
+      )
         this.close(id, 4100)
     for (const [key, value] of this.pending)
-      if (now - value.opened > 6000) {
+      if (now - value.opened > this.pendingTimeoutMs) {
         this.pending.delete(key)
         this.close(value.client, 4101)
       }

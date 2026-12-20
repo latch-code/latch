@@ -1,6 +1,6 @@
 # @latch-code/core
 
-Cordis 插件注册表（`src/registry.ts`）、Standard 执行循环（`src/runtime.ts`，单会话更新按需复制）、面板文档校验（`src/ui-panels.ts`）与每会话一个文件的会话存储（`src/store.ts`，布局与迁移在 `node-kit/session-files.ts`）；子路径 `@latch-code/core/node-kit` 放 Host 与 Harness 共用的 Node 工具：`canonicalJson`、`sha256Hex`、`writeFileAtomic`、`syncDirectory`、`sessionFiles`、`redactSecrets`，以及运行计时 `RunClock` 与 `ReasoningTimer`。`./file-tracking` 供 Driver 共用运行文件观察生命周期。Host 负责组合与 Harness 路由。
+`src/` 下有 Cordis 注册表 `registry.ts`、Standard 执行循环 `runtime.ts`（单会话按需复制）、面板校验 `ui-panels.ts`、每会话一文件的 `store.ts`（布局与迁移见 `node-kit/session-files.ts`）。Host 与 Harness 共用 `./node-kit` 的摘要、落盘、脱敏与运行计时。`./file-tracking` 供 Driver 共用运行文件观察生命周期。Host 负责组合与 Harness 路由。
 
 运行环境 node；只用 `@latch-code/protocol`、`@latch-code/sdk`、`cordis` 与 `zod`。`tsconfig.core.json` 开启 `erasableSyntaxOnly`。
 
@@ -12,7 +12,9 @@ Cordis 插件注册表（`src/registry.ts`）、Standard 执行循环（`src/run
 - Host 分级，抛错按 R2（`tests/runtime.test.ts`）。
 - 会话创建时固定文件夹，`cwd` 必须是项目主文件夹，其余也须属于项目。输入、审批前重验，否则 409 `workspace-changed`。
 - 新秘密格式补 `redactSecrets`。凭据格式供 `containsSecret` 检查，携带它的 Cookie、头、URL 参数与 userinfo 规则只用于日志。改 `canonicalJson` 前读根「共享安全编码」。
-- 引导在工具批次结算后随下一步交给模型，沿用原轮次和步数上限。
+- 首条消息引用会话时，提交前绑定授权，重试核对摘要。
+- 引导随工具批次后的下一步发出。仅显式 `maxSteps` 限制整轮。
+- 改冻结行用 `editableMessage`。步骤清单随所属轮完整保存。
 - 附件历史只持久化引用；每轮经注入的 `readAttachment` 读取并核对字节，图片必须由所选模型明确声明 vision，绝不把 base64 写入快照。
 - 工具结果按最终请求计量，限量保存字节数、纳入状态和来源引用。引用不发给模型。查项目标外部来源。
 - 文件产物只记运行期间的观察。保存创建证据和漏记原因，晚到结算只更新原消息。范围与预算见 ARCHITECTURE。

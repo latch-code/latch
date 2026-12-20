@@ -1,4 +1,4 @@
-import type { Message, RunLive, TaskDetail } from '@latch-code/protocol'
+import { LADDER_MODE, type Message, type RunLive, type TaskDetail } from '@latch-code/protocol'
 import type { PermissionView } from '../composer/permission.ts'
 import { livePhase, turnsOf, type LivePhaseOptions } from '../conversation.ts'
 import { defineCopy } from '../core/i18n.ts'
@@ -183,7 +183,17 @@ export function helperPermissionBlocked(detail: TaskDetail | null | undefined, p
   const mode = detail.config?.find(option => option.category === 'mode')
   if (pendingMode && mode?.id === pendingMode) return true
   const expected = detail.permission?.expectedMode
-  return detail.permission?.readback === 'mode' && expected !== undefined && mode?.currentValue !== expected
+  if (detail.permission?.readback !== 'mode' || expected === undefined || mode?.currentValue === expected) return false
+  // While the Harness process is still starting up (在准备), live config readback has not settled yet:
+  // wait for startup to finish before flashing a dashed lock on the composer when config is absent or startChoices
+  // is actively applying expectedMode.
+  const starting = detail.activity?.phase === 'starting' || detail.activity?.phase === 'tracking'
+  if (starting) {
+    if (!mode) return false
+    const pendingStart = detail.startChoices?.find(choice => choice.configId === mode.id || choice.configId === LADDER_MODE)
+    if (pendingStart?.value === expected) return false
+  }
+  return true
 }
 
 export function permissionNote(view: PermissionView | undefined, unconfirmed = false): PermissionNoteValue | undefined {

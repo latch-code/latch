@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Approval, Message, TaskDetail } from '@latch-code/protocol'
-import { allTaskContent, workTaskContent } from '../src/task-content.ts'
-import { taskDetailEntity, transcriptResponse } from '../src/transcript-page.ts'
+import { allTaskContent, deepFreezePlain, isDeepFrozen, workTaskContent } from '../src/task-content.ts'
+import { queuePreviewDetail, shapeNativeTaskDetail, taskDetailEntity, transcriptResponse } from '../src/transcript-page.ts'
 import { NATIVE_JSON, nativeJsonFits, nativeJsonGrowth } from '../src/native-json.ts'
 import { NativeReplay } from '../src/native-replay.ts'
 
@@ -47,6 +47,33 @@ it('refreshes the HTTP entity and ETag when a frozen accessor returns new text',
   const after = taskDetailEntity(detail, { instanceId: 'host', revision: 2 })
   expect(after.etag).not.toBe(before.etag)
   expect(JSON.parse(after.body).messages[0].text).toBe(text)
+})
+
+it('bounds a native queue preview without removing any actions or displacing the checklist', () => {
+  const queue = Array.from({ length: 1000 }, (_, i) => ({
+    id: 'queue-' + i,
+    text: '123456789012345' + '🧪'.repeat(7900),
+    state: 'waiting' as const,
+    queuedAt: '2026-12-07T00:00:00.000Z',
+    orderRevision: 7,
+    contentRevision: i,
+    attachmentCount: 2,
+    canSteer: true as const,
+  }))
+  const plan = [{ content: 'Keep the plan', status: 'in_progress' as const }]
+  const detail = source([reply(0)], { queue, plan })
+  const preview = queuePreviewDetail(detail)
+  const window = shapeNativeTaskDetail(preview, { instanceId: 'host', revision: 1 })!
+  expect(nativeJsonFits(window)).toBe(true)
+  expect(Buffer.byteLength(JSON.stringify(window))).toBeLessThan(NATIVE_JSON.body)
+  expect(window.queue).toHaveLength(queue.length)
+  expect(window.queue?.at(-1)).toEqual({ ...queue.at(-1), text: '123456789012345🧪…', textClipped: true })
+  expect(window.plan).toEqual(plan)
+  const busy = shapeNativeTaskDetail({ ...preview, liveText: 'x'.repeat(200_000) + 'end' }, { instanceId: 'host', revision: 2 })!
+  expect(busy.plan).toEqual(plan)
+  expect(busy.liveText.endsWith('end')).toBe(true)
+  expect(detail.queue![0]!.text).toHaveLength(15815)
+  expect(queuePreviewDetail(preview)).toBe(preview)
 })
 
 describe('NativeJSON limits', () => {
@@ -298,5 +325,145 @@ describe('native reader window', () => {
     const updated = taskDetailEntity({ ...detail, liveText: 'streaming…' }, { instanceId: 'host', revision: 12 })
     expect(updated.etag).not.toBe(first.etag)
     expect(JSON.parse(updated.body)).toMatchObject({ liveText: 'streaming…', sync: { instanceId: 'host', revision: 12 } })
+  })
+
+  it('keeps subagent metadata, team link, and shrunken recent steps instead of turning large children into plain tool rows', () => {
+    const bigSteps: Message[] = Array.from({ length: 8 }, (_, index) => ({
+      id: `step-${index}`,
+      role: 'tool',
+      toolName: 'bash',
+      state: 'completed',
+      text: '',
+      tool: {
+        kind: 'execute',
+        title: `Run check ${index}`,
+        input: JSON.stringify({ command: `echo ${index}` }),
+        output: `step-${index}-head ` + 'x'.repeat(45_000) + ` step-${index}-tail`,
+      },
+    }))
+    const nestedChild: Message = {
+      id: 'step-nested',
+      role: 'tool',
+      toolName: 'subagent',
+      state: 'running',
+      text: '',
+      subagent: {
+        title: 'Nested Worker',
+        status: 'running',
+        role: 'research',
+        steps: Array.from({ length: 4 }, (_, index) => ({
+          id: `n-${index}`,
+          role: 'assistant',
+          text: 'z'.repeat(12_000),
+        })),
+      },
+    }
+    const child: Message = {
+      id: 'child-1',
+      role: 'tool',
+      toolName: 'subagent',
+      state: 'running',
+      text: '',
+      subagent: {
+        title: 'Halley',
+        role: 'research',
+        model: 'gpt-5',
+        workspaceMode: 'branch',
+        status: 'running',
+        stoppable: true,
+        prompt: 'Inspect the codebase carefully',
+        team: { id: 'team-1', memberId: 'member-1', userMessageId: 'm0' },
+        stats: { toolCount: 9, startedAt: '2026-12-15T10:00:00Z', completedAt: '2026-12-15T10:00:42Z' },
+        steps: [...bigSteps, nestedChild],
+      },
+    }
+    const detail = source([reply(0), child], { steer: true, steerAttachments: true })
+    const shaped = shapeNativeTaskDetail(detail, { instanceId: 'host', revision: 7 })
+    expect(shaped).toBeDefined()
+    expect(shaped!.steer).toBe(true)
+    expect(shaped!.steerAttachments).toBe(true)
+    const out = shaped!.messages.find(message => message.id === 'child-1')
+    expect(out?.subagent).toMatchObject({
+      title: 'Halley',
+      role: 'research',
+      model: 'gpt-5',
+      workspaceMode: 'branch',
+      status: 'running',
+      stoppable: true,
+      truncated: true,
+      team: { id: 'team-1', memberId: 'member-1', userMessageId: 'm0' },
+    })
+    // Every single step exceeded 45 KiB, yet recent steps survive shrunk rather than collapsing to an empty array.
+    expect(out!.subagent!.steps.length).toBeGreaterThan(0)
+    expect(out!.subagent!.steps.at(-1)?.subagent).toMatchObject({ title: 'Nested Worker', status: 'running', truncated: true })
+    const lastShell = out!.subagent!.steps.find(step => step.id === 'step-7')
+    expect(lastShell?.tool?.output?.endsWith('step-7-tail')).toBe(true)
+    // Also fits when wrapped inside an SSE task-messages envelope.
+    expect(nativeJsonFits({ type: 'task-messages', messages: { update: [{ index: 1, message: out }] } })).toBe(true)
+  })
+
+  it('reuses immutable clipped previews only for the same projected content', () => {
+    const child: Message = {
+      id: 'child',
+      role: 'tool',
+      text: '',
+      subagent: {
+        title: 'Worker',
+        steps: [
+          {
+            id: 'edit',
+            role: 'tool',
+            text: '',
+            tool: { kind: 'edit', output: 'x'.repeat(160_000) + 'FILE_BODY', outputWithoutFiles: 'summary' },
+          },
+        ],
+      },
+    }
+    const detail = source([child])
+    const shape = (shown: TaskDetail, revision: number) => shapeNativeTaskDetail(shown, { instanceId: 'host', revision })!.messages[0]!
+    const before = shape(allTaskContent(detail), 1)
+    child.subagent!.status = 'done'
+    expect(shape(allTaskContent(detail), 2).subagent?.status).toBe('done')
+    expect(before.subagent?.status).toBeUndefined()
+    deepFreezePlain(child)
+
+    const full = shape(allTaskContent(detail), 3)
+    expect(isDeepFrozen(full)).toBe(true)
+    expect(full.subagent?.steps[0]?.tool?.output).toContain('FILE_BODY')
+    expect(shape(workTaskContent(detail), 4).subagent?.steps[0]?.tool?.output).toBe('summary')
+    expect(shape(allTaskContent(detail), 5)).toBe(full)
+    expect(read(detail, 'before=1', workTaskContent).body).not.toContain('FILE_BODY')
+  })
+
+  it('preserves minimal subagent identity even when a message hits extreme budget pressure and keeps steer in shaped state', () => {
+    const heavyChild: Message = {
+      id: 'child-extreme',
+      role: 'tool',
+      toolName: 'subagent',
+      state: 'completed',
+      text: 't'.repeat(200_000),
+      tool: { kind: 'other', title: 'subagent', input: 'i'.repeat(100_000), output: 'o'.repeat(200_000) },
+      subagent: {
+        title: 'Galileo',
+        status: 'done',
+        role: 'explorer',
+        steps: Array.from({ length: 30 }, (_, index) => ({ id: `s${index}`, role: 'assistant', text: 'w'.repeat(10_000) })),
+      },
+    }
+    const extraState = Object.fromEntries(Array.from({ length: 520 }, (_, index) => [`extra${index}`, index]))
+    const detail = source([reply(0), heavyChild], {
+      ...extraState,
+      steer: true,
+      steerAttachments: true,
+      clearContext: true,
+      canReferenceConversation: true,
+    } as unknown as Partial<TaskDetail>)
+    const { value } = ordinary(detail)
+    expect(value.steer).toBe(true)
+    expect(value.steerAttachments).toBe(true)
+    expect(value.clearContext).toBe(true)
+    expect(value.canReferenceConversation).toBe(true)
+    const out = value.messages.find(message => message.id === 'child-extreme')
+    expect(out?.subagent).toMatchObject({ title: 'Galileo', status: 'done', role: 'explorer', truncated: true })
   })
 })

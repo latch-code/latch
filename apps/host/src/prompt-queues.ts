@@ -9,6 +9,7 @@ import {
   LISTENER_CLASSES,
   SESSION_PROMPT_CHARS,
   codeContextStart,
+  isNativeListener,
   refusedBeforeAccepting,
   type AttachmentRef,
   type QueuedPromptContent,
@@ -25,6 +26,7 @@ const ACTIVE = new Set(['running', 'waiting-approval'])
 const VISIBLE = new Set(['waiting', 'parked', 'dropped', 'sending', 'uncertain'])
 const MAX_RECEIPTS = 100_000
 const RECEIPTS_PER_DEVICE = 10_000
+const CONTINUE_QUEUE = '发送第一条后，后续消息将依次发送'
 const attachmentIds = z
   .array(z.string().regex(/^[A-Za-z0-9_-]{22}$/u))
   .min(1)
@@ -104,6 +106,41 @@ const recordSchema = z.strictObject({
 })
 const fileSchema = z.strictObject({ version: z.literal(1), items: z.array(recordSchema).max(MAX_RECEIPTS) })
 type Record = z.infer<typeof recordSchema>
+
+function completedRun(detail: TaskDetail, waitRunId: string): boolean {
+  return !!waitRunId && detail.summary.runId === waitRunId && detail.summary.runOutcome === 'completed' && !detail.approvals.length
+}
+
+// Previously stored queue reasons must not send the user looking for a device-specific confirmation.
+function shownReason(reason: string): string {
+  switch (reason) {
+    case '验证窗口已变化，请检查后重新加入队列':
+    case '请在原手机上核对后发送或引导':
+    case '原授权已变化，队列已暂停':
+    case '队列已暂停，请确认后发送':
+    case '请先核对队首消息再继续发送':
+      return CONTINUE_QUEUE
+    default:
+      return reason
+  }
+}
+
+// Only writers of an already admitted item may outlive the old reading window. The operator's
+// request (including when it comes from the same device) is always checked with its own window.
+const queuedDelivery = Symbol('queuedDelivery')
+export function isQueuedDeliveryWriter(actor: QueueActor): boolean {
+  return actor[queuedDelivery] === true
+}
+function deliveryWriters(item: Record): Record {
+  const stored = <T extends QueueActor>(actor: T): T =>
+    isNativeListener(actor.listener) && actor.nativeWindowHash ? { ...actor, [queuedDelivery]: true } : actor
+  return {
+    ...stored(item),
+    editor: item.editor && stored(item.editor),
+    editedUploads: item.editedUploads?.map(group => ({ ...group, actor: stored(group.actor) })),
+  }
+}
+
 async function receivedSteer(item: Record, detail: TaskDetail, options: QueueOptions): Promise<boolean> {
   const received = detail.messages.some(
     message =>
@@ -142,6 +179,7 @@ export interface QueueActor {
   dataScope: DataScope
   /** Captured only from a Host-verified native opening; never accepted from the HTTP body. */
   nativeWindowHash?: string
+  [queuedDelivery]?: true
 }
 export interface QueueOptions {
   attachment?(id: string): AttachmentRef | undefined
@@ -211,6 +249,8 @@ export class PromptQueues {
   private closed = false
   /** Each session's visible items in queue order, rebuilt with `entries`: the event flush asks after a session often. */
   private bySession = new Map<string, readonly Record[]>()
+  private readonly receiptsByDevice = new Map<string, number>()
+  private visible = 0
   /** A `changed` per session still waiting for the lock: one made meanwhile would find what that one finds. */
   private readonly waitingChanges = new Map<string, Promise<void>>()
   private constructor(
@@ -293,6 +333,19 @@ export class PromptQueues {
     return this.items(sessionId).flatMap(item => item.attachmentIds ?? [])
   }
 
+  /** A reservation can outlive its item. Only an editable item still naming this exact upload can share it. */
+  hasEditableUpload(sessionId: string, attachmentId: string, owner: string, requestId: string): boolean {
+    return this.items(sessionId).some(
+      item =>
+        (item.state === 'waiting' || item.state === 'parked')
+        && !this.unconfirmedWrites.has(item.id)
+        && item.attachmentIds?.includes(attachmentId)
+        && queueUploads(item, [attachmentId], item.requestId).some(
+          group => group.actor.deviceId === owner && group.requestId === requestId,
+        ),
+    )
+  }
+
   knows(sessionId: string, deviceId: string, requestId: string): boolean {
     for (const item of this.entries.values())
       if (item.sessionId === sessionId && item.deviceId === deviceId && item.requestId === requestId) return true
@@ -325,6 +378,10 @@ export class PromptQueues {
     return count
   }
 
+  count(sessionId: string): number {
+    return this.items(sessionId).length
+  }
+
   view(sessionId: string, steerAttachments = false): PromptQueueItem[] {
     return this.items(sessionId).map(item => ({
       id: item.id,
@@ -342,7 +399,7 @@ export class PromptQueues {
             ? { reason: '追加结果未确认，请核对会话记录', delivery: 'steer-unknown' as const }
             : { reason: '发送结果未确认，请重试这一项', delivery: 'uncertain' as const }
           : item.reason
-            ? { reason: item.reason }
+            ? { reason: shownReason(item.reason) }
             : {}),
     }))
   }
@@ -398,10 +455,11 @@ export class PromptQueues {
       await this.options.check(actor, sessionId, model, binding)
       const detail = await this.options.detail(sessionId)
       const items = this.items(sessionId)
-      if (!ACTIVE.has(detail.summary.status) && !items.length) {
+      if (this.entries.size >= MAX_RECEIPTS || (this.receiptsByDevice.get(actor.deviceId) ?? 0) >= RECEIPTS_PER_DEVICE)
+        throw new AppError(409, 'queue-full', '排队回执存储已满，请等本轮结束后直接发送。')
+      const active = ACTIVE.has(detail.summary.status)
+      if (!active && !items.length) {
         const next = new Map(this.entries)
-        if (next.size >= MAX_RECEIPTS || [...next.values()].filter(item => item.deviceId === actor.deviceId).length >= RECEIPTS_PER_DEVICE)
-          throw new AppError(409, 'queue-full', '排队回执已满，请删除不需要的旧会话后重试')
         const immediate: Record = {
           ...actor,
           id: `queue-${randomUUID()}`,
@@ -462,12 +520,11 @@ export class PromptQueues {
         }
         return { accepted: true }
       }
-      if (items.length >= 5) throw new AppError(409, 'queue-full', '最多排队 5 条，请先移除一条')
-      if ([...this.entries.values()].filter(item => VISIBLE.has(item.state)).length >= 1000)
-        throw new AppError(409, 'queue-full', 'Host 的排队内容已满，请先移除不需要的内容')
+      if (this.visible >= 1000) throw new AppError(409, 'queue-capacity', '这台电脑的待发队列已满，请等队列发出一些消息后再试。')
+      // An upload can finish after the turn completes but before its waiting queue gets the lock to advance.
+      const waiting =
+        !!detail.summary.runId && items.every(row => row.state === 'waiting' && (active || completedRun(detail, row.waitRunId)))
       const next = new Map(this.entries)
-      if (next.size >= MAX_RECEIPTS || [...next.values()].filter(item => item.deviceId === actor.deviceId).length >= RECEIPTS_PER_DEVICE)
-        throw new AppError(409, 'queue-full', '排队回执已满，请删除不需要的旧会话后重试')
       const item: Record = {
         ...actor,
         id: `queue-${randomUUID()}`,
@@ -480,16 +537,13 @@ export class PromptQueues {
         text: input.prompt,
         queuedAt: new Date(this.now()).toISOString(),
         waitRunId: detail.summary.runId ?? '',
-        state:
-          ACTIVE.has(detail.summary.status) && !!detail.summary.runId && !items.some(item => item.state !== 'waiting')
-            ? 'waiting'
-            : 'parked',
+        state: waiting ? 'waiting' : 'parked',
         ...(model ? { model } : {}),
         ...(binding ? { binding } : {}),
         ...(coauthors ? { coauthors } : {}),
       }
       if (items[0]?.orderRevision !== undefined) item.orderRevision = items[0].orderRevision
-      if (item.state === 'parked') item.reason = '队列已暂停，请确认后发送'
+      if (item.state === 'parked') item.reason = CONTINUE_QUEUE
       valid(item)
       await this.options.beforeEnqueue(actor, sessionId, item.id)
       // Audit I/O can outlive revocation or a policy change.
@@ -621,10 +675,12 @@ export class PromptQueues {
     })
   }
 
-  send(sessionId: string, itemId: string, authorize?: () => Promise<void>, sender?: QueueActor): Promise<void> {
+  send(sessionId: string, itemId: string, authorize?: () => Promise<void>, sender?: QueueActor, contentRevision?: number): Promise<void> {
     return this.lock(async () => {
       this.assertOpen()
       const item = this.find(sessionId, itemId)
+      if (contentRevision !== undefined && contentRevision !== (item.contentRevision ?? 0))
+        throw new AppError(409, 'queue-content-changed', '这条消息已更新，请重新发送。')
       if (item.state === 'sent') return
       if (!VISIBLE.has(item.state) || item.state === 'dropped') throw new AppError(409, 'queue-settled', '这一项已移除或已失去发送权限')
       if (item.steerRunId) throw new AppError(409, 'steer-unknown', '追加结果未确认，请核对会话记录')
@@ -632,7 +688,7 @@ export class PromptQueues {
       const detail = await this.options.detail(sessionId)
       if (ACTIVE.has(detail.summary.status) || detail.approvals.length) throw new AppError(409, 'task-running', '请等当前轮次结束')
       await authorize?.()
-      await this.dispatch(item, true, authorize, sender)
+      await this.dispatch(item, { authorize, sender })
     })
   }
 
@@ -647,11 +703,12 @@ export class PromptQueues {
       await authorize()
       const items = this.items(sessionId)
       const { baseOrder, order, baseRevision } = input
+      const base = new Set(baseOrder)
       if (
         order.length !== baseOrder.length
-        || new Set(baseOrder).size !== baseOrder.length
+        || base.size !== baseOrder.length
         || new Set(order).size !== order.length
-        || !order.every(id => baseOrder.includes(id))
+        || !order.every(id => base.has(id))
       )
         throw new AppError(400, 'invalid-input', '请提供同一组排队内容的完整顺序。')
       if (items.length === order.length && items.every((item, i) => item.id === order[i])) return
@@ -692,7 +749,7 @@ export class PromptQueues {
   steer(
     sessionId: string,
     itemId: string,
-    input: { runId: string; contentRevision: number },
+    input: { runId: string; contentRevision: number; confirmWindow?: true | undefined },
     sender: QueueActor,
     authorize: () => Promise<void>,
   ): Promise<void> {
@@ -701,8 +758,7 @@ export class PromptQueues {
       await authorize()
       const item = this.find(sessionId, itemId)
       const { runId, contentRevision } = input
-      if ((item.contentRevision ?? 0) !== contentRevision)
-        throw new AppError(409, 'queue-content-changed', '这条排队内容已被修改，请核对后重新追加。')
+      if ((item.contentRevision ?? 0) !== contentRevision) throw new AppError(409, 'queue-content-changed', '这条消息已更新，请重新引导。')
       if (item.state === 'sent' && item.steerRunId === runId) return
       const detail = await this.options.detail(sessionId)
       if ((item.state === 'sending' || item.state === 'uncertain') && item.steerRunId) {
@@ -712,14 +768,19 @@ export class PromptQueues {
       if (!this.canSteer(item, !!detail.steerAttachments) || !this.options.steer || !detail.steer || detail.summary.runId !== runId)
         throw new AppError(409, 'queue-steer-unavailable', '该项目前不能追加到这一轮，请查看队列。')
 
-      if (!(await this.checkWriters(item))) throw new AppError(409, 'queue-paused', '排队内容的原授权已变化，请重新查看。')
+      const source = deliveryWriters(item)
+      try {
+        await this.checkWriters(source)
+      } catch (error) {
+        throw await this.writerRefusal(item, error)
+      }
       // The original request may already have tried to steer and received prompt-required before it was queued.
       const requestId = randomUUID()
       const sending: Record = { ...item, state: 'sending', steerRunId: runId, sendRequestId: requestId }
       await this.save(sending)
-      let outcome: 'injected' | 'prompt-required'
+      let outcome: 'injected' | 'prompt-required' | undefined
       try {
-        outcome = await this.options.steer(item, sessionId, {
+        outcome = await this.options.steer(source, sessionId, {
           sender,
           runId,
           requestId,
@@ -727,19 +788,19 @@ export class PromptQueues {
           text: item.text!,
           queuedAt: item.queuedAt,
           ...(item.attachmentIds ? { attachmentIds: item.attachmentIds, attachmentRequestId: item.requestId } : {}),
-          ...(item.editor ? { editor: item.editor } : {}),
+          ...(source.editor ? { editor: source.editor } : {}),
           ...(item.coauthors ? { coauthors: item.coauthors } : {}),
           authorize: async () => {
-            await this.options.check(item, sessionId, item.model, item.binding)
-            await this.checkEditors(item)
+            await this.checkWriters(source)
             await authorize()
           },
         })
         if (outcome === 'injected' && item.attachmentIds)
-          for (const group of queueUploads(item, item.attachmentIds, item.requestId))
+          for (const group of queueUploads(source, item.attachmentIds, item.requestId))
             await this.options.bindAttachments!(group.actor, sessionId, group.ids)
       } catch (error) {
-        if (error instanceof AppError && refusedBeforeAccepting(error.status, error.code)) {
+        if (outcome !== 'injected' && error instanceof AppError && refusedBeforeAccepting(error.status, error.code)) {
+          if (error.code === 'queue-context-changed') throw await this.writerRefusal(item, error)
           await this.save(item)
           throw error
         }
@@ -816,16 +877,11 @@ export class PromptQueues {
       }
       if (item?.state !== 'waiting') return
       if (ACTIVE.has(detail.summary.status)) return
-      if (
-        detail.summary.runOutcome !== 'completed'
-        || !item.waitRunId
-        || item.waitRunId !== detail.summary.runId
-        || detail.approvals.length
-      ) {
+      if (!completedRun(detail, item.waitRunId)) {
         await this.park(sessionId, '上一轮没有完成，请确认后发送')
         return
       }
-      await this.dispatch(item, false)
+      await this.dispatch(item)
     })
     this.waitingChanges.set(sessionId, change)
     return change
@@ -862,42 +918,56 @@ export class PromptQueues {
     if (item.editor) await this.options.check(item.editor, item.sessionId, item.model, item.binding)
   }
 
-  private async checkWriters(item: Record): Promise<boolean> {
-    try {
-      await this.options.check(item, item.sessionId, item.model, item.binding)
-      await this.checkEditors(item)
-      return true
-    } catch (error) {
-      if (error instanceof AppError && (error.code === 'queue-paused' || error.code === 'queue-context-changed')) {
-        await this.patch(item, {
-          state: 'parked',
-          reason:
-            error instanceof AppError && error.code === 'queue-context-changed'
-              ? 'Agent 的设置已改变，请移除此项后重新加入队列'
-              : '验证窗口已变化，请检查后重新加入队列',
-        })
-        await this.park(item.sessionId, '原授权已变化，队列已暂停')
-        return false
-      }
-      await this.patch(item, { state: 'dropped', reason: '设备权限或会话配置已变化，未发送' })
-      await this.park(item.sessionId, '上一条未发送，请检查队列')
-      return false
-    }
+  private async checkWriters(source: Record): Promise<void> {
+    await this.options.check(source, source.sessionId, source.model, source.binding)
+    await this.checkEditors(source)
   }
 
-  private async dispatch(item: Record, resume: boolean, authorize?: () => Promise<void>, sender?: QueueActor): Promise<void> {
-    if (!(await this.checkWriters(item))) return
+  private async writerRefusal(item: Record, error: unknown): Promise<AppError> {
+    // An expired window on a retry says nothing about whether the driver accepted the first attempt.
+    if (item.state === 'uncertain' || item.state === 'sending') return this.unknownSend(item)
+    if (error instanceof AppError && (error.code === 'queue-paused' || error.code === 'queue-context-changed')) {
+      const reason = error.code === 'queue-paused' ? CONTINUE_QUEUE : 'Agent 的设置已改变，请移除此项后重新加入队列'
+      await this.patch(item, { state: 'parked', reason })
+      await this.park(item.sessionId, CONTINUE_QUEUE)
+      return error
+    }
+    const reason = '设备权限或会话配置已变化，未发送'
+    await this.patch(item, { state: 'dropped', reason })
+    await this.park(item.sessionId, '上一条未发送，请检查队列')
+    return new AppError(409, 'queue-paused', reason)
+  }
+
+  private async unknownSend(item: Record): Promise<AppError> {
+    await this.patch(item, { state: 'uncertain', reason: '发送结果未确认，请重试这一项' })
+    await this.park(item.sessionId, '上一条未确认送达，请确认后发送')
+    return new AppError(503, 'queue-send-unknown', '这条消息的发送结果未确认，请在队列里重试这一项。')
+  }
+
+  private async dispatch(
+    item: Record,
+    resume?: { authorize: (() => Promise<void>) | undefined; sender: QueueActor | undefined },
+  ): Promise<void> {
+    const { authorize, sender } = resume ?? {}
+    const source = deliveryWriters(item)
+    try {
+      await this.checkWriters(source)
+    } catch (error) {
+      const refusal = await this.writerRefusal(item, error)
+      if (resume) throw refusal
+      return
+    }
     this.assertOpen()
     await this.patch(item, { state: 'sending', reason: undefined })
     const beforeSend =
       item.editor || authorize
         ? async () => {
-            await this.checkEditors(item)
+            await this.checkEditors(source)
             await authorize?.()
           }
         : undefined
     try {
-      await this.options.send(item, item.sessionId, {
+      await this.options.send(source, item.sessionId, {
         text: item.text!,
         requestId: item.sendRequestId,
         queuedAt: item.queuedAt,
@@ -905,45 +975,46 @@ export class PromptQueues {
         ...(sender ? { sender } : {}),
         ...(item.teamRequest ? { teamRequest: true } : {}),
         ...(item.attachmentIds ? { attachmentIds: item.attachmentIds, attachmentRequestId: item.requestId } : {}),
-        ...(item.editor ? { editor: item.editor } : {}),
+        ...(source.editor ? { editor: source.editor } : {}),
         ...(item.coauthors ? { coauthors: item.coauthors } : {}),
         ...(beforeSend ? { authorize: beforeSend } : {}),
         ...(item.model ? { model: item.model } : {}),
         ...(item.binding ? { binding: item.binding } : {}),
       })
     } catch (error) {
+      let failure: AppError
       if (
-        error instanceof AppError
-        && error.code === 'scope-required'
-        && (error.details?.required === 'approve:standard' || error.details?.required === 'approve:elevated')
+        item.state === 'uncertain'
+        || item.state === 'sending'
+        || !(error instanceof AppError && refusedBeforeAccepting(error.status, error.code))
       ) {
-        await this.patch(item, { state: 'parked', reason: '部分设备缺少当前权限档位所需的审批权限，请检查后发送' })
-        await this.park(item.sessionId, '原授权已变化，队列已暂停')
-        if (sender) throw error
-        return
+        failure = await this.unknownSend(item)
+      } else if (error.code === 'queue-paused' || error.code === 'queue-context-changed') {
+        failure = await this.writerRefusal(item, error)
+      } else {
+        const approval =
+          error.code === 'scope-required'
+          && (error.details?.required === 'approve:standard' || error.details?.required === 'approve:elevated')
+        const reason = approval ? '部分设备缺少当前权限档位所需的审批权限，请检查后发送' : '发送未被接受，请检查后重试这一项'
+        await this.patch(item, { state: 'parked', reason })
+        await this.park(item.sessionId, approval ? CONTINUE_QUEUE : '上一条未发送，请检查队列')
+        failure = error
       }
-      if (error instanceof AppError && (error.code === 'queue-paused' || error.code === 'queue-context-changed')) {
-        await this.patch(this.find(item.sessionId, item.id), {
-          state: 'parked',
-          reason:
-            error instanceof AppError && error.code === 'queue-context-changed'
-              ? 'Agent 的设置已改变，请移除此项后重新加入队列'
-              : '验证窗口已变化，请检查后重新加入队列',
-        })
-        await this.park(item.sessionId, '原授权已变化，队列已暂停')
-        return
-      }
-      await this.patch(this.find(item.sessionId, item.id), { state: 'uncertain', reason: '发送结果未确认，请重试这一项' })
-      await this.park(item.sessionId, '上一条未确认送达，请确认后发送')
+      if (resume) throw failure
       return
     }
-    const detail = await this.options.detail(item.sessionId)
+    // Acceptance is settled. Only followers need the new run ID, and a failed read must not strand this receipt.
+    const followers = this.items(item.sessionId).filter(row => row.state === 'waiting' || (resume && row.state === 'parked'))
     const next = new Map(this.entries)
     next.set(item.id, { ...item, state: 'sent', text: undefined, attachmentIds: undefined, editedUploads: undefined, reason: undefined })
-    for (const [key, pending] of next)
-      if (pending.sessionId === item.sessionId && (pending.state === 'waiting' || (resume && pending.state === 'parked'))) {
-        next.set(key, { ...pending, state: 'waiting', waitRunId: detail.summary.runId ?? '', reason: undefined })
+    if (followers.length) {
+      const runId = (await this.options.detail(item.sessionId).catch(() => undefined))?.summary.runId
+      for (const pending of followers) {
+        if (runId) next.set(pending.id, { ...pending, state: 'waiting', waitRunId: runId, reason: undefined })
+        else if (pending.state === 'waiting')
+          next.set(pending.id, { ...pending, state: 'parked', reason: '无法确认本轮进度，请核对后继续发送' })
       }
+    }
     await this.commit(next)
     this.options.changed(item.sessionId)
   }
@@ -954,8 +1025,12 @@ export class PromptQueues {
   /** After every change to `entries`, so `items` reads them as they now are. */
   private index(): void {
     const bySession = new Map<string, Record[]>()
+    this.receiptsByDevice.clear()
+    this.visible = 0
     for (const item of this.entries.values()) {
+      this.receiptsByDevice.set(item.deviceId, (this.receiptsByDevice.get(item.deviceId) ?? 0) + 1)
       if (!VISIBLE.has(item.state)) continue
+      this.visible++
       const items = bySession.get(item.sessionId)
       if (items) items.push(item)
       else bySession.set(item.sessionId, [item])

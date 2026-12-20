@@ -249,6 +249,8 @@ export interface CatalogueRead {
 }
 
 export interface HarnessInfo {
+  /** The Host can bind references before this harness runs a new Code session's first Agent prompt. */
+  canReferenceConversation?: true
   /** The saved definition's family, assigned by the Host. */
   presetId?: string
   /** An explicitly bound account for this preset. Its location stays on the Host. */
@@ -355,6 +357,11 @@ export interface HarnessInfo {
    * from it may also delete the original in its own record, when the person asks for that deletion. Absent: none.
    */
   history?: { list?: true; rebuild?: true; deleteOriginal?: true }
+  /**
+   * 在终端中续开: this Mac's desktop can detach an idle native session from Latch and paste the Harness's own CLI resume
+   * command into the session's built-in terminal for the person to run.
+   */
+  terminalResume?: true
   /**
    * A preset whose commands are on this computer and that has no saved definition yet: it can be chosen like any other,
    * and the first session saves the definition. Only a device that may save one receives these.

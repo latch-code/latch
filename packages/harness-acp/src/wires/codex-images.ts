@@ -10,8 +10,6 @@
  * generated images (at most 1536 px on the long side) are a few MiB.
  */
 export const GENERATED_IMAGE_BYTES = 5 * 1024 * 1024
-/** Pictures one turn passes on, as the runtime keeps at most 8 Agent pictures a turn. */
-export const GENERATED_IMAGES_PER_TURN = 8
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/u
 
@@ -46,7 +44,7 @@ export function savedImagePath(value: unknown): string | undefined {
 }
 
 /** The short line under the image tool's row when no picture is shown. */
-export function generatedImageNote(reason: 'failed' | 'usage-limit' | 'too-large' | 'invalid' | 'unread' | 'count'): string {
+export function generatedImageNote(reason: 'failed' | 'usage-limit' | 'too-large' | 'invalid' | 'unread'): string {
   switch (reason) {
     case 'usage-limit':
       return '图片生成失败：已达用量上限'
@@ -54,8 +52,6 @@ export function generatedImageNote(reason: 'failed' | 'usage-limit' | 'too-large
       return '图片生成失败'
     case 'too-large':
       return '图片超过 5 MB，未显示'
-    case 'count':
-      return `本轮图片超过 ${GENERATED_IMAGES_PER_TURN} 张，未显示`
     case 'unread':
       return '未能取得生成的图片'
     case 'invalid':

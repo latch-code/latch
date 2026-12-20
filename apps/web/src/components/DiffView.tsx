@@ -98,17 +98,53 @@ interface LineSlots {
   lineMark?: (line: DiffLine) => 'selected' | 'noted' | undefined
 }
 
-function tokensOf(tokens: SyntaxLines[number] | undefined, start: number, end: number): SyntaxLines[number] | undefined {
-  if (!tokens) return undefined
-  const out: SyntaxLines[number] = []
+/** Verifies that syntax tokens cover `text` verbatim without allocating an intermediate array or joined string. */
+export function tokensMatchText(tokens: SyntaxLines[number] | undefined, text: string): boolean {
+  if (!tokens) return true
   let at = 0
   for (const token of tokens) {
-    const from = Math.max(start, at)
-    const to = Math.min(end, at + token.text.length)
-    if (from < to) out.push({ ...token, text: token.text.slice(from - at, to - at) })
-    at += token.text.length
+    const len = token.text.length
+    if (at + len > text.length || !text.startsWith(token.text, at)) return false
+    at += len
   }
-  return out
+  return at === text.length
+}
+
+/**
+ * Single-pass forward cursor over a line's syntax tokens for monotonic `[start, end)` word pieces, reusing whole token
+ * objects whenever a token lies completely within `[start, end)`.
+ */
+export function createLineTokenSlicer(tokens: SyntaxLines[number] | undefined) {
+  if (!tokens) return (_start: number, _end: number): SyntaxLines[number] | undefined => undefined
+  let index = 0
+  let offset = 0
+  return (start: number, end: number): SyntaxLines[number] => {
+    while (index < tokens.length && offset + tokens[index]!.text.length <= start) {
+      offset += tokens[index]!.text.length
+      index++
+    }
+    const out: SyntaxLines[number] = []
+    let cursor = index
+    let at = offset
+    while (cursor < tokens.length && at < end) {
+      const token = tokens[cursor]!
+      const tokenEnd = at + token.text.length
+      const from = Math.max(start, at)
+      const to = Math.min(end, tokenEnd)
+      if (from < to) {
+        out.push(from === at && to === tokenEnd ? token : { ...token, text: token.text.slice(from - at, to - at) })
+      }
+      if (tokenEnd <= end) {
+        at = tokenEnd
+        cursor++
+      } else {
+        break
+      }
+    }
+    index = cursor
+    offset = at
+    return out
+  }
 }
 
 /**
@@ -116,11 +152,11 @@ function tokensOf(tokens: SyntaxLines[number] | undefined, start: number, end: n
  * whole to escape it, so a line with anything hidden in it is shown unmarked.
  */
 function LineText({ text, tokens, ranges }: { text: string; tokens: SyntaxLines[number] | undefined; ranges?: TextRange[] }) {
-  if (!ranges?.length || hasHiddenCharacters(text) || tokens?.map(token => token.text).join('') !== (tokens ? text : undefined))
-    return <SyntaxLine text={text} tokens={tokens} />
+  if (!ranges?.length || hasHiddenCharacters(text) || !tokensMatchText(tokens, text)) return <SyntaxLine text={text} tokens={tokens} />
   const parts: ReactNode[] = []
   let at = 0
-  const piece = (start: number, end: number) => <SyntaxLine text={text.slice(start, end)} tokens={tokensOf(tokens, start, end)} />
+  const sliceTokens = createLineTokenSlicer(tokens)
+  const piece = (start: number, end: number) => <SyntaxLine text={text.slice(start, end)} tokens={sliceTokens(start, end)} />
   for (const [start, end] of ranges) {
     if (start > at) parts.push(<Fragment key={at}>{piece(at, start)}</Fragment>)
     parts.push(

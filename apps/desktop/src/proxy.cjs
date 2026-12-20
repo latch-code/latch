@@ -30,8 +30,14 @@ const PLUGIN_DRAFT_BODY_LIMIT = 8 * 1024 * 1024 + 65536
 /** A 1 MiB text file in JSON, every character escaped at worst: the Host's own limit for an edit. */
 const FILE_EDIT_BODY_LIMIT = 6 * 1024 * 1024 + 4096
 const FILE_EDIT_PATH = /^\/link\/api\/tasks\/[^/]+\/files\/[A-Za-z0-9_-]{22}$/
-/** As the Host's `ATTACHMENT_FILE_BYTES`: one attachment on any entrance. */
+/** Streaming limits are per request. Larger attachments use one PUT per part. */
 const UPLOAD_BODY_LIMIT = 50 * 1024 * 1024
+const UPLOAD_PART_LIMIT = 8 * 1024 * 1024
+const UPLOAD_PART_PATH = /^\/link\/api\/attachments\/uploads\/[A-Za-z0-9_-]{22}\/parts\/(?:0|[1-9]\d{0,9})$/u
+const UPLOAD_COPY = defineCopy(
+  { invalid: '附件上传需要原始文件内容。' },
+  { invalid: 'Attachment uploads require the original file bytes.' },
+)
 const JSON_RESPONSE_LIMIT = 1024 * 1024
 /** Byte budget buffered per streamed upstream response so 8 KiB Unix-socket chunks drain without per-chunk IPC pauses. */
 const STREAM_HIGH_WATER_BYTES = 512 * 1024
@@ -614,7 +620,8 @@ function classifyRoute(method, pathname) {
   decoded = decoded.replace(/\/{2,}/g, '/').replace(/(.)\/+$/, '$1')
   const lower = decoded.toLowerCase()
   if (lower === '/link/api/credentials' || lower.startsWith('/link/api/credentials/')) return { kind: 'credentials' }
-  if (method === 'POST' && pathname === '/link/api/attachments') return { kind: 'attachment-upload' }
+  if ((method === 'POST' && pathname === '/link/api/attachments') || (method === 'PUT' && UPLOAD_PART_PATH.test(pathname)))
+    return { kind: 'attachment-upload' }
   if (/^\/link\/api\/work\/items\/[^/]+\/posts\/(?:[^/]+\/)?remote(?:\/|$)/u.test(lower)) return { kind: 'work-receipt' }
   if (isFolderAddRoute(method, lower)) return { kind: 'folders' }
   // The browser provider is main itself (browser-agent.cjs): the page can neither register as one nor answer its calls.
@@ -765,6 +772,22 @@ async function readRequestBody(request, limit) {
 
 async function discardRequestBody(request) {
   if (request.body) await request.body.cancel().catch(() => {})
+}
+
+/** Both proxies stream the raw bytes once. A renewal asks the renderer to send the same Blob again. */
+async function uploadOptions(request, target) {
+  const part = request.method === 'PUT'
+  if (
+    part
+    && (target.path !== target.pathname
+      || !request.body
+      || request.headers.get('content-type') !== 'application/octet-stream'
+      || request.headers.has('content-encoding'))
+  ) {
+    await discardRequestBody(request)
+    throw new ProxyError(415, 'attachment-invalid', UPLOAD_COPY.invalid)
+  }
+  return { bodyStream: request.body, bodyLimit: part ? UPLOAD_PART_LIMIT : UPLOAD_BODY_LIMIT, timeoutMs: 60_000 }
 }
 
 /** Reads a whole (small) upstream response; `json` is undefined when the body is not JSON. */
@@ -1297,6 +1320,7 @@ function createShellProxy(options) {
       await discardRequestBody(request)
       return errorResponse(401, 'unauthorized', NOT_ENROLLED)
     }
+    const upload = await uploadOptions(request, target)
     if (renewDue()) await renew()
     const current = store.current()
     if (!current) {
@@ -1313,12 +1337,10 @@ function createShellProxy(options) {
     let result
     try {
       result = await socketRequest(socketPath, {
-        method: 'POST',
+        method: request.method,
         path: target.path,
         headers,
-        bodyStream: request.body,
-        bodyLimit: UPLOAD_BODY_LIMIT,
-        timeoutMs: 60_000,
+        ...upload,
         signal: request.signal,
         check: () => {
           if (store.current()?.deviceId !== current.deviceId) throw new ProxyError(401, 'unauthorized', NOT_ENROLLED)
@@ -1332,12 +1354,12 @@ function createShellProxy(options) {
       throw error instanceof ProxyError ? error : hostUnreachable(error)
     }
     hostAnswered()
-    if (result.response.statusCode !== 401) return finish(result, 'POST', { kind: 'forward' })
+    if (result.response.statusCode !== 401) return finish(result, request.method, { kind: 'forward' })
     const failure = await bufferUpstream(result),
       action = authFailureAction(401, failure.json)
     if (action === 'renew' && (await renewUnlessWaiting())) return errorResponse(409, 'upload-retry', '连接凭据已更新，请重试上传。')
     if (action === 'clear') await forget(current.credential)
-    return bufferedResponse(failure, 'POST')
+    return bufferedResponse(failure, request.method)
   }
 
   async function forward(request, target, route) {
@@ -1716,6 +1738,7 @@ module.exports = {
   jsonResponse,
   readRequestBody,
   discardRequestBody,
+  uploadOptions,
   bufferUpstream,
   bufferedResponse,
   streamedResponse,

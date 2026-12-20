@@ -50,17 +50,27 @@ public enum NativePaddingWire {
     }
 }
 
+public enum NativePaddingMode: String, Sendable, CaseIterable {
+    case adaptive
+    case strict
+}
+
 /**
  * The phone's cell schedule, with time passed in. Clocked, it follows the Host's rule in `PaddingClock` (link-wire): a
  * 40 ms grid while data is queued, was queued in the last 2 s, a protect hold is in force or large mode is on, otherwise
- * 250 ms; small cells, large ones only from a 5 s boundary that found more than 4 KiB queued outside a hold. Missed slots
- * are skipped. One difference: in the first 3.5 s large cells keep the 250 ms grid, because the phone's outer cover has no
- * flush receipt and drains one large cell per 40 ms. (link-wire's `client` role, used by Node clients, stays on 250 ms.)
- * On a bulk connection, 3.5 s after the padding layer started (past both outer legs' cover), whole large cells as soon as
- * data is queued, capped by a token bucket, and once quiet the bulk total padded to its size bucket.
+ * 250 ms (stepping down in `adaptive` mode to 2 s after 10 s idle and 10 s after 30 s idle, or 0 dummy cells in
+ * background `standby`); small cells, large ones only from a 1 s boundary that found more than 4 KiB queued outside a
+ * hold, and the 40 ms grid for 2 s past large mode, whenever the queue emptied inside it. Missed slots are skipped. One
+ * difference: no large mode in the first 3.5 s, because the phone's outer cover has no flush receipt and its 64 KiB
+ * queue holds fewer than four large cells if the framer stalls. (link-wire's `client` role, used by Node clients, stays
+ * on 250 ms.) On a bulk connection, 3.5 s after the padding layer started (past both outer legs' cover), whole large
+ * cells as soon as data is queued, capped by a token bucket, and once quiet the bulk total padded to its size bucket.
  */
 public struct NativePaddingPacer: Sendable {
     public static let large = 16_384, small = 1024, gridMs: UInt64 = 250, activeGridMs: UInt64 = 40, activeHoldMs: UInt64 = 2000
+    public static let idleTier1Ms: UInt64 = 10_000, idleTier2Ms: UInt64 = 30_000, idleSlowMs: UInt64 = 2_000, idleStandbyMs: UInt64 = 10_000
+    /** Cell size is decided only at multiples of this, as `PADDING.modeMs` (link-wire). */
+    public static let modeMs: UInt64 = 1000
     public static let bulkDelayMs: UInt64 = 3500, bulkRate = 12 * 1024 * 1024, bulkBurst = 4 * 1024 * 1024
     public static let bulkQuietMs: UInt64 = 1000, bucketBase = 262_144
     /** The smallest size bucket at or above `bytes`: 256 KiB, then each ×1.25 rounded up to whole large cells. */
@@ -70,11 +80,20 @@ public struct NativePaddingPacer: Sendable {
         return bucket
     }
     private let opened: UInt64
+    public private(set) var mode: NativePaddingMode
+    public private(set) var standby = false
     private var holdUntil: UInt64 = 0, largeUntil: UInt64 = 0, activeUntil: UInt64 = 0, modeBucket: UInt64, lastSlot: UInt64
     public private(set) var bulk = false
     private var tokens = 0.0, refilled: UInt64 = 0, busyAt: UInt64 = 0
     public private(set) var bulkBytes = 0
-    public init(openedMs: UInt64) { opened = openedMs; modeBucket = openedMs / 5000; lastSlot = openedMs / Self.activeGridMs * Self.activeGridMs }
+    public init(openedMs: UInt64, mode: NativePaddingMode = .strict) {
+        opened = openedMs
+        self.mode = mode
+        modeBucket = openedMs / Self.modeMs
+        lastSlot = openedMs / Self.activeGridMs * Self.activeGridMs
+    }
+    public mutating func setMode(_ mode: NativePaddingMode) { self.mode = mode }
+    public mutating func setStandby(_ standby: Bool) { self.standby = standby }
     public mutating func protect(nowMs: UInt64) { holdUntil = max(holdUntil, nowMs + 15_000) }
     public mutating func enableBulk(nowMs: UInt64) {
         guard !bulk else { return }
@@ -82,10 +101,7 @@ public struct NativePaddingPacer: Sendable {
     }
     public func unclocked(nowMs: UInt64) -> Bool { bulk && nowMs >= opened + Self.bulkDelayMs }
     /** On the 40 ms grid now: what decides when a queued write or a hold may go sooner than the 250 ms grid. */
-    public func active(nowMs: UInt64) -> Bool {
-        let large = nowMs < largeUntil
-        return nowMs < max(activeUntil, holdUntil, largeUntil) && !(large && nowMs < opened + Self.bulkDelayMs)
-    }
+    public func active(nowMs: UInt64) -> Bool { nowMs < max(activeUntil, holdUntil, largeUntil) }
     /**
      * Clocked: the cell this slot sends (0 when this slot already sent one) and how long until the next slot. Asked again
      * at any time it answers for the current slot only, so a late timer sends one cell, never the slots it missed.
@@ -93,12 +109,31 @@ public struct NativePaddingPacer: Sendable {
     public mutating func clocked(nowMs: UInt64, queued: Int) -> (size: Int, waitMs: UInt64) {
         if queued > 0 { activeUntil = max(activeUntil, nowMs + Self.activeHoldMs) }
         if bulk, queued > 0 { busyAt = nowMs }
-        let current = nowMs / 5000
-        if current > modeBucket { modeBucket = current; if nowMs >= holdUntil && queued > 4096 { largeUntil = (current + 1) * 5000 } }
-        let interval = active(nowMs: nowMs) ? Self.activeGridMs : Self.gridMs, slot = nowMs / interval * interval
+        let current = nowMs / Self.modeMs
+        if current > modeBucket {
+            modeBucket = current
+            if nowMs >= holdUntil && nowMs >= opened + Self.bulkDelayMs && queued > 4096 {
+                largeUntil = (current + 1) * Self.modeMs
+                activeUntil = max(activeUntil, largeUntil + Self.activeHoldMs)
+            }
+        }
+        let isActive = active(nowMs: nowMs)
+        if !isActive, mode == .adaptive, standby {
+            return (0, Self.idleStandbyMs)
+        }
+        let interval = intervalFor(nowMs: nowMs, active: isActive), slot = nowMs / interval * interval
         let size = slot > lastSlot ? (nowMs < largeUntil ? Self.large : Self.small) : 0
         if size > 0 { lastSlot = slot }
         return (size, max(1, (nowMs / interval + 1) * interval - nowMs))
+    }
+    private func intervalFor(nowMs: UInt64, active: Bool) -> UInt64 {
+        if active { return Self.activeGridMs }
+        if mode == .strict { return Self.gridMs }
+        let idleAt = max(opened, max(activeUntil, max(holdUntil, largeUntil)))
+        let idleFor = nowMs > idleAt ? nowMs - idleAt : 0
+        if idleFor >= Self.idleTier2Ms { return Self.idleStandbyMs }
+        if idleFor >= Self.idleTier1Ms { return Self.idleSlowMs }
+        return Self.gridMs
     }
     /** Unclocked: a large cell now, or nothing and how long until it is worth asking again. */
     public mutating func next(nowMs: UInt64, queued: Int) -> (size: Int, waitMs: UInt64) {
@@ -123,8 +158,9 @@ public struct NativePaddingPacer: Sendable {
 
 /**
  * Client HTTP/2 bytes, including automatic flow control, share one clock below the entire pipeline: the pacer's 40 ms
- * grid while active, 250 ms otherwise; a write or a protect re-arms the timer to the next 40 ms slot. A bulk
- * connection's queue may hold the Host's 4 MiB connection window plus 64 KiB: NIO never writes more DATA than that window.
+ * grid while active, 250 ms otherwise (or adaptive step-down / standby); a write or a protect re-arms the timer to the
+ * next 40 ms slot. A bulk connection's queue may hold the Host's 4 MiB connection window plus 64 KiB: NIO never writes
+ * more DATA than that window.
  */
 final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
@@ -145,7 +181,21 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
     private var inboundAt: UInt64
     private var stopped = false
     private weak var context: ChannelHandlerContext?
-    init() { let now = NIODeadline.now().uptimeNanoseconds / 1_000_000; pacer = NativePaddingPacer(openedMs: now); inboundAt = now }
+    init(mode: NativePaddingMode = .adaptive) {
+        let now = NIODeadline.now().uptimeNanoseconds / 1_000_000
+        pacer = NativePaddingPacer(openedMs: now, mode: mode)
+        inboundAt = now
+    }
+    func setMode(_ mode: NativePaddingMode) {
+        guard pacer.mode != mode else { return }
+        pacer.setMode(mode)
+        if mode == .strict, let context { rearmGrid(context) }
+    }
+    func setStandby(_ standby: Bool) {
+        guard pacer.standby != standby else { return }
+        pacer.setStandby(standby)
+        if !standby, let context { rearmGrid(context) }
+    }
     func protect() { pacer.protect(nowMs: milliseconds()); if let context { rearm(context) } }
     /** Activated by the Host's answer; before every unclocked cell `permitted` is checked, and a refusal drops the queue. */
     func bulk(permitted: @escaping @Sendable () -> Bool) {
@@ -172,6 +222,15 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
         let now = milliseconds()
         guard !stopped, !pacer.unclocked(nowMs: now) else { return }
         let delay = NativePaddingPacer.activeGridMs - now % NativePaddingPacer.activeGridMs
+        let target = now &+ delay
+        guard target < timerAt else { return }
+        schedule(context, in: delay)
+    }
+    /** Leaving standby or switching back to strict: wake at the next 250 ms grid boundary if timer is sleeping longer. */
+    private func rearmGrid(_ context: ChannelHandlerContext) {
+        let now = milliseconds()
+        guard !stopped, !pacer.unclocked(nowMs: now) else { return }
+        let delay = NativePaddingPacer.gridMs - now % NativePaddingPacer.gridMs
         let target = now &+ delay
         guard target < timerAt else { return }
         schedule(context, in: delay)

@@ -46,6 +46,13 @@ export function hostView(snapshot: AppSnapshot): HostView | undefined {
   return host !== undefined && host !== null && typeof host.hostId === 'string' ? host : undefined
 }
 
+/** Whether the connected Host is running on a headless machine (e.g. Linux server without desktop GUI). */
+export function isHeadlessHost(snapshot: AppSnapshot | undefined): boolean {
+  if (!snapshot) return false
+  const runtime = hostView(snapshot)?.runtime
+  return runtime?.headless === true || runtime?.platform === 'linux'
+}
+
 export interface DeviceAccess {
   /** The Host predates device confirmation: no device API, plain approvals, the old owner role decides settings. */
   legacy: boolean

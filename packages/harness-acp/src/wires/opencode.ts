@@ -588,6 +588,9 @@ export class OpencodeWire implements AgentWire {
   get stopping(): boolean {
     return this.process.stopping
   }
+  get hasRunningExecution(): boolean {
+    return this.running.size > 0
+  }
 
   request(
     method: string,

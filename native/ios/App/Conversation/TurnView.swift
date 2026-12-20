@@ -34,7 +34,7 @@ struct TurnView: View, Equatable {
     var fileScope = PhoneFileScope()
     /** The prompt is a team's results the Host sent: drawn as their card, not as the person's words. */
     var teamCard: PhoneTeamReturn.Card? = nil
-    /** Agent's structured checklist (`TaskDetail.plan`) shown on the active/latest turn. */
+    /** This turn’s saved checklist, falling back to the session plan only on the latest turn. */
     var plan: [PhonePlanEntry] = []
     /** The run's own line says how it ended, so the footer does not say it twice. */
     let endSaid: Bool
@@ -42,6 +42,9 @@ struct TurnView: View, Equatable {
     var actions = PhoneTurnActions.none
     /** Keeps TurnActionBar space reserved while revalidating cached detail without allowing premature taps. */
     var actionsDisabled = false
+    var retryBlocked = false
+    var canHandOffBase = false
+    var canCopyTranscript = false
     var index = 0
     /** A settled reply's words may be quoted into the draft (`ReplyCitation`). */
     var canCite = false
@@ -56,8 +59,8 @@ struct TurnView: View, Equatable {
     nonisolated static func == (a: TurnView, b: TurnView) -> Bool {
         a.session == b.session && a.turn == b.turn && a.latest == b.latest && a.status == b.status && a.running == b.running && a.frozen == b.frozen && a.delivery == b.delivery
             && a.switched == b.switched && a.mark == b.mark && a.engine == b.engine && a.fileScope == b.fileScope
-            && a.endSaid == b.endSaid && a.actions == b.actions && a.actionsDisabled == b.actionsDisabled && a.helper == b.helper && a.teamCard == b.teamCard
-            && a.plan == b.plan && a.canCite == b.canCite && a.reseedNote == b.reseedNote && a.reseedBlocked == b.reseedBlocked
+            && a.endSaid == b.endSaid && a.actions == b.actions && a.actionsDisabled == b.actionsDisabled && a.retryBlocked == b.retryBlocked && a.canHandOffBase == b.canHandOffBase && a.canCopyTranscript == b.canCopyTranscript && a.helper == b.helper && a.teamCard == b.teamCard
+            && PhoneConversation.samePlan(a.plan, b.plan) && a.canCite == b.canCite && a.reseedNote == b.reseedNote && a.reseedBlocked == b.reseedBlocked
     }
     private var outcome: String { PhoneConversation.outcome(turn, latestStatus: status) }
     var body: some View {
@@ -65,14 +68,14 @@ struct TurnView: View, Equatable {
         let _ = RenderProbe.note(running ? "turn.live" : "turn.settled")
         let _ = WindowProbe.turn(open: window.open)
         #endif
-        let blocks = PhoneConversation.blocks(turn, settled: !running)
+        let folds = !running && PhoneConversation.workFolds(turn, outcome: outcome)
+        let blocks = PhoneConversation.blocks(turn, settled: !running, includeWork: !folds || unfolded)
         let external = turn.user?["requestId"].string.flatMap { larkReplyTurns[$0] }
         let delivered = external?.deliveredToLark == true ? external?.target : nil
         let deliveredAnchor = delivered == nil ? nil : blocks.compactMap { block -> String? in
             if case let .prose(message) = block { return message["id"].string }
             return nil
         }.last
-        let folds = !running && PhoneConversation.workFolds(turn, outcome: outcome)
         VStack(alignment: .leading, spacing: 12) {
             if let words = PhoneConversation.divider(turn) { TimelineDivider(words: words, symbol: "eraser") }
             if let switched { TimelineDivider(words: switched, symbol: nil) }
@@ -88,7 +91,7 @@ struct TurnView: View, Equatable {
                 }
                 messageCards(user)
             }
-            if !turn.replies.isEmpty || running || delivered != nil {
+            if !turn.replies.isEmpty || running || delivered != nil || !plan.isEmpty {
                 let author = AuthorLine(mark: mark, engine: engine, model: PhoneConversation.turnModel(turn), helper: helper)
                 if !latest && !actions.isEmpty {
                     Button { withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) { tapped.toggle() } } label: {
@@ -99,7 +102,7 @@ struct TurnView: View, Equatable {
             if !plan.isEmpty {
                 let liveStep = running ? turn.replies.last(where: { $0["role"].string == "tool" && $0["state"].string == "running" })
                     .map { let label = PhoneConversation.toolLabel($0); return [label.verb, label.object].compactMap { $0 }.joined(separator: " ") } : nil
-                PlanCardView(plan: plan, active: running && !frozen, activity: liveStep)
+                PlanCardView(plan: plan, active: running && !frozen, activity: liveStep, defaultOpen: latest || running).equatable()
             }
             if folds {
                 Button {
@@ -108,10 +111,10 @@ struct TurnView: View, Equatable {
                 } label: {
                     HStack(spacing: 4) {
                         Text(PhoneConversation.foldWords(turn))
-                        Image(systemName: unfolded ? "chevron.down" : "chevron.right").scaledFont(10, weight: .semibold)
+                        Image(systemName: unfolded ? "chevron.down" : "chevron.right").scaledFont(10, weight: .semibold).frame(width: 12)
                     }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
                         .frame(minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(PhonePressStyle())
             }
             // By what each block shows, so a settling turn's rows keep their own state (`WorkRow.expanded`).
             ForEach(PhoneConversation.keyed(blocks, key: \.key)) { entry in
@@ -129,21 +132,16 @@ struct TurnView: View, Equatable {
                                         WorkRow(session: session, item: item, frozen: frozen, person: helper != nil, open: open, scope: fileScope)
                                     }
                                 }
-                                ClippedWorkButtons(session: session, items: items)
                             }
                         }
                     case let .prose(message):
                         VStack(alignment: .leading, spacing: 10) {
                             if let delivered, message["id"].string == deliveredAnchor {
                                 DeliveredLarkReply(target: delivered, original: message["text"].string).id(delivered)
-                            } else if running && message["state"].string == "streaming" {
-                                LiveProseMarkdown(session: session, messageId: message["id"].string,
-                                    initialText: message["text"].string ?? "", open: open)
-                                    .environment(\.replyCitation, citation(for: message))
-                                    .environment(\.codeSideTextSelection, messageSelection(message))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            } else if !(message["text"].string ?? "").isEmpty {
-                                ReplyMarkdown(session: session, text: message["text"].string ?? "", streaming: running, open: open)
+                            } else if let text = message["text"].string, !text.isEmpty {
+                                // Keep one SwiftUI identity across the final publication, including the code cards' folds.
+                                ReplyMarkdown(session: session, initialText: text, streaming: running,
+                                    liveMessageId: running && message["state"].string == "streaming" ? message["id"].string : nil, open: open)
                                     .environment(\.replyCitation, citation(for: message))
                                     .environment(\.codeSideTextSelection, messageSelection(message))
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -169,7 +167,7 @@ struct TurnView: View, Equatable {
                         }
                     }
                 }
-                .background(TurnAnchorMarker(turnId: "\(turn.id)#\(entry.id)"))
+                .background(TurnAnchorMarker(turnId: "\(turn.id)#\(entry.id)", ownerTurnId: turn.id))
             }
             if let delivered, deliveredAnchor == nil {
                 DeliveredLarkReply(target: delivered, original: nil).id(delivered)
@@ -210,14 +208,7 @@ struct TurnView: View, Equatable {
         }
     }
     @ViewBuilder private func footer(copyInActionBar: Bool) -> some View {
-        let outputs = turn.replies.flatMap { $0["outputs"].array }
-        let summary = PhoneConversation.summary(turn, outputs: outputs, scope: fileScope)
-        if !summary.files.isEmpty {
-            ChangedFilesCard(summary: summary, partial: turn.replies.contains { $0["outputsTruncated"].bool || $0["outputsUnavailable"].bool }, open: open)
-        }
-        ForEach(outputs.filter { $0["change"].string == "created" && ["pptx", "pdf", "docx", "xlsx", "csv", "html", "image", "svg"].contains($0["kind"].string ?? "") }, id: \.path) { file in
-            FileCard(file: file, open: open)
-        }
+        TurnFileCards(session: session, turn: turn, scope: fileScope, open: open).equatable()
         switch endSaid ? "completed" : outcome {
         case "failed": Text("失败").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
         case "stopped": Text(PhoneConversation.turnText(turn).isEmpty ? "已停止" : "已停止 · 保留了部分回复").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
@@ -225,36 +216,11 @@ struct TurnView: View, Equatable {
         default: EmptyView()
         }
         if !actions.isEmpty && (latest || tapped) {
-            TurnActionBar(actions: actions, index: index, turn: turn, showsCopy: copyInActionBar)
+            TurnActionBar(actions: actions, index: index, turn: turn, showsCopy: copyInActionBar,
+                          retryBlocked: retryBlocked, canHandOffBase: canHandOffBase, canCopyTranscript: canCopyTranscript)
                 .disabled(actionsDisabled)
                 .opacity(actionsDisabled ? 0.5 : 1)
                 .padding(.leading, -8)
-        }
-    }
-}
-
-extension NativeJSON { var path: String { self["path"].string ?? "" } }
-
-/** Leaf view observing only `PhoneLiveStream.text` so streaming deltas redraw this reply without touching ConversationView. */
-private struct LiveProseMarkdown: View {
-    @Environment(\.phoneModel) private var phone
-    let session: String
-    let messageId: String?
-    let initialText: String
-    let open: (String, String?) -> Void
-
-    var body: some View {
-        let text: String = {
-            if let stream = phone.model?.liveStream,
-               stream.sessionId == session,
-               stream.messageId == messageId,
-               !stream.text.isEmpty {
-                return stream.text
-            }
-            return initialText
-        }()
-        if !text.isEmpty {
-            ReplyMarkdown(session: session, text: text, streaming: true, open: open)
         }
     }
 }
@@ -269,6 +235,8 @@ struct UserBubble: View {
     var open: ((String, String?) -> Void)? = nil
     /** A text rebuild's first message: the rebuilt conversation shown only when asked for. */
     @State private var unfolded = false
+    /** Long pasted prompts collapse to a readable preview by default and render in chunks when expanded. */
+    @State private var expandedLongText = false
     var body: some View {
         #if LATCH_SCREENS
         let _ = RenderProbe.note("bubble")
@@ -281,6 +249,7 @@ struct UserBubble: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             let text = fold?.rest ?? message["text"].string ?? ""
+            let longPreview = fold == nil ? PhoneConversation.longUserPreview(text) : nil
             if !text.isEmpty || fold != nil || !chips.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     if let fold {
@@ -291,30 +260,70 @@ struct UserBubble: View {
                             HStack(spacing: 5) {
                                 Image(systemName: "clock.arrow.circlepath").font(.caption)
                                 Text(PhoneConversation.visible(fold.summary))
-                                Image(systemName: unfolded ? "chevron.down" : "chevron.right").scaledFont(10, weight: .semibold)
+                                Image(systemName: unfolded ? "chevron.down" : "chevron.right").scaledFont(10, weight: .semibold).frame(width: 12)
                             }.font(.subheadline).foregroundStyle(PhoneTheme.ink2)
                                 .frame(minHeight: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityValue(unfolded ? "已展开" : "已折叠")
-                        if unfolded { ConversationText(text: PhoneConversation.visible(fold.context), monospaced: true, size: 14) }
+                        }.buttonStyle(PhonePressStyle()).accessibilityValue(unfolded ? "已展开" : "已折叠")
+                        if unfolded {
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(PhoneConversation.plainTextChunks(PhoneConversation.visible(fold.context)).enumerated()), id: \.offset) { part in
+                                    ConversationText(text: part.element, monospaced: true, size: 14)
+                                }
+                            }
+                        }
                     }
                     if !text.isEmpty || fold != nil {
-                        ForEach(Array(PhoneInputReferences.messageParts(text).enumerated()), id: \.offset) { entry in
-                            switch entry.element {
-                            case .text(let words):
-                                ConversationText(text: words)
-                            case .reply(let quote):
-                                VStack(alignment: .leading, spacing: 4) {
-                                    ConversationText(text: PhoneConversation.visible(quote.text))
-                                    if quote.session == window.session {
-                                        Button { original = quote } label: {
-                                            Label("查看引用原文", systemImage: "quote.bubble").font(.subheadline)
-                                                .foregroundStyle(PhoneTheme.ink2).frame(minHeight: 44).contentShape(Rectangle())
-                                        }.buttonStyle(.plain)
+                        if let longPreview, !expandedLongText {
+                            ConversationText(text: longPreview.preview)
+                        } else {
+                            ForEach(Array(PhoneInputReferences.messageParts(text).enumerated()), id: \.offset) { entry in
+                                switch entry.element {
+                                case .text(let words):
+                                    let chunks = PhoneConversation.plainTextChunks(words)
+                                    if chunks.count == 1 {
+                                        ConversationText(text: chunks[0])
+                                    } else {
+                                        VStack(alignment: .leading, spacing: 0) {
+                                            ForEach(Array(chunks.enumerated()), id: \.offset) { part in
+                                                ConversationText(text: part.element)
+                                            }
+                                        }
                                     }
+                                case .reply(let quote):
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        ForEach(Array(PhoneConversation.plainTextChunks(PhoneConversation.visible(quote.text)).enumerated()), id: \.offset) { part in
+                                            ConversationText(text: part.element)
+                                        }
+                                        if quote.session == window.session {
+                                            Button { original = quote } label: {
+                                                Label("查看引用原文", systemImage: "quote.bubble").font(.subheadline)
+                                                    .foregroundStyle(PhoneTheme.ink2).frame(minHeight: 44).contentShape(Rectangle())
+                                            }.buttonStyle(.plain)
+                                        }
+                                    }
+                                    .padding(.leading, 10)
+                                    .overlay(alignment: .leading) { Rectangle().fill(PhoneTheme.lineStrong).frame(width: 2) }
                                 }
-                                .padding(.leading, 10)
-                                .overlay(alignment: .leading) { Rectangle().fill(PhoneTheme.lineStrong).frame(width: 2) }
                             }
+                        }
+                        if let longPreview {
+                            Button {
+                                scrollStabilizer?.noteDisclosure(expanding: !expandedLongText)
+                                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expandedLongText.toggle() }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(expandedLongText ? "收起长消息" : "展开全文（共 \(longPreview.totalChars) 字）")
+                                        .font(PhoneTheme.caption.weight(.medium))
+                                    Image(systemName: expandedLongText ? "chevron.up" : "chevron.down")
+                                        .scaledFont(10, weight: .semibold)
+                                }
+                                .foregroundStyle(PhoneTheme.ink2)
+                                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(expandedLongText ? "已展开" : "已折叠")
+                            .accessibilityIdentifier("user-bubble-expand")
                         }
                     }
                     if !chips.isEmpty {
@@ -328,7 +337,7 @@ struct UserBubble: View {
             let line = [time, delivery].compactMap { $0 }.joined(separator: " · ")
             if !line.isEmpty { Text(line).font(.caption).foregroundStyle(PhoneTheme.faint) }
         }.frame(maxWidth: .infinity, alignment: .trailing)
-        .sheet(item: $original) { OriginalReplyPassage(quote: $0) }
+        .sheet(item: $original) { OriginalReplyPassage(quote: $0).presentationBackground(PhoneTheme.canvas) }
         .onChange(of: window.selection) { _, _ in original = nil }
     }
 }
@@ -505,7 +514,7 @@ private struct WorkRow: View {
             case let .tool(message):
                 if case .object = message["subagent"] { SubagentRowView(message: message) }
                 else if PhoneConversation.toolKind(message) == "execute", PhoneConversation.blocked(message) == nil {
-                    CommandRowView(message: message, frozen: frozen, open: open, scope: scope, selection: toolSelection(message), inRun: inRun)
+                    CommandRowView(session: session, message: message, frozen: frozen, open: open, scope: scope, selection: toolSelection(message), inRun: inRun)
                 } else { tool(message) }
             }
         }
@@ -555,7 +564,7 @@ private struct WorkRow: View {
             ? PhonePatchText.parse(output, paths: places) : nil
         row(icon: icon(message), words: verb + object, detail: patch == nil ? detail : nil, stat: blocked == nil ? PhoneConversation.diffStat(message["tool"]) : nil, tail: tail,
             running: state == "running" && !frozen, diff: blocked == nil ? diffs : [], open: blocked == nil && diffs.count == 1 ? diffs.first?["path"].string : nil,
-            places: patch == nil ? places : [], patch: patch, expandable: patch != nil || !(detail ?? "").isEmpty || !places.isEmpty || message["tool"]["plan"].string != nil, message: message)
+            places: patch == nil ? places : [], patch: patch, expandable: patch != nil || !(detail ?? "").isEmpty || !places.isEmpty || message["tool"]["plan"].string != nil || PhoneFullText(session: session, message: message) != nil, message: message)
         if !message["attachments"].array.isEmpty {
             ReplyAttachments(message: message, open: open).padding(.leading, Self.indent).padding(.bottom, 6)
         }
@@ -657,6 +666,10 @@ private struct WorkRow: View {
                     .padding(.leading, Self.indent)
             }
         }
+        if let message, message["clipped"] != .null {
+            ClippedMessageButton(session: session, message: message)
+                .padding(.leading, Self.indent)
+        }
     }
     private func toolSelection(_ message: NativeJSON?) -> CodeSideTextSelection? {
         guard let side, side.canAsk, !side.targets.isEmpty, let message, let id = message["id"].string,
@@ -666,16 +679,26 @@ private struct WorkRow: View {
 
 }
 
-/** Structured agent plan checklist matching PC's PlanRow/PlanCard. */
-struct PlanCardView: View {
+/** Structured agent plan checklist matching PC's PlanRow/PlanCard. Keeps its mounted open state so starting a new turn never jumps above the prompt. */
+struct PlanCardView: View, Equatable {
     let plan: [PhonePlanEntry]
     var active: Bool = false
     var activity: String? = nil
-    @State private var userChoice: Bool?
+    @State private var visibleSteps = 8
+    @State private var open: Bool
     @Environment(\.scrollStabilizer) private var scrollStabilizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var open: Bool { userChoice ?? true }
+    init(plan: [PhonePlanEntry], active: Bool = false, activity: String? = nil, defaultOpen: Bool = true) {
+        self.plan = plan
+        self.active = active
+        self.activity = activity
+        _open = State(initialValue: defaultOpen)
+    }
+
+    nonisolated static func == (a: PlanCardView, b: PlanCardView) -> Bool {
+        PhoneConversation.samePlan(a.plan, b.plan) && a.active == b.active && a.activity == b.activity
+    }
 
     var body: some View {
         let progress = PhoneConversation.planProgress(plan)
@@ -683,7 +706,7 @@ struct PlanCardView: View {
             Button {
                 let next = !open
                 scrollStabilizer?.noteDisclosure(expanding: next)
-                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { userChoice = next }
+                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { open = next }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "checklist")
@@ -710,7 +733,7 @@ struct PlanCardView: View {
             if open {
                 Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(plan) { entry in
+                    ForEach(plan.prefix(visibleSteps)) { entry in
                         HStack(alignment: .top, spacing: 8) {
                             stepIcon(entry.status)
                                 .frame(width: 16, height: 18)
@@ -726,8 +749,9 @@ struct PlanCardView: View {
                                         .font(PhoneTheme.caption)
                                         .foregroundStyle(PhoneTheme.muted)
                                 }
-                                if entry.status == .inProgress, active, let activity, !activity.isEmpty {
-                                    Text(PhoneConversation.visible(activity))
+                                if active, entry.id == progress.current?.id {
+                                    // Keep the line in place as consecutive tool calls start and finish.
+                                    Text(PhoneConversation.visible(activity ?? "进行中"))
                                         .font(.system(.caption, design: .monospaced))
                                         .foregroundStyle(PhoneTheme.accent)
                                         .lineLimit(1).truncationMode(.tail)
@@ -737,7 +761,20 @@ struct PlanCardView: View {
                         }
                         // One element per step: its words, then its state, which the icon and strikethrough only show.
                         .accessibilityElement(children: .combine)
-                        .accessibilityValue(Self.statusWords(entry.status))
+                        .accessibilityValue(!active && entry.status == .inProgress ? "未完成" : Self.statusWords(entry.status))
+                    }
+                    if plan.count > visibleSteps {
+                        if active, let current = progress.current, !plan.prefix(visibleSteps).contains(where: { $0.id == current.id }) {
+                            Text("当前 · \(PhoneConversation.visible(current.content))")
+                                .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink).lineLimit(2)
+                        }
+                        Button {
+                            scrollStabilizer?.noteDisclosure(expanding: true)
+                            visibleSteps += 32
+                        } label: {
+                            Label("显示更多步骤（还有 \(plan.count - visibleSteps) 项）", systemImage: "chevron.down")
+                                .font(PhoneTheme.caption.weight(.medium)).frame(minHeight: 44)
+                        }.buttonStyle(.plain).foregroundStyle(PhoneTheme.muted)
                     }
                 }
                 .padding(12)
@@ -851,6 +888,7 @@ private struct ThinkingRowView: View {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .scaledFont(10, weight: .semibold)
                         .foregroundStyle(PhoneTheme.muted)
+                        .frame(width: 12)
                         .accessibilityHidden(true)
                     Spacer(minLength: 0)
                 }
@@ -872,12 +910,12 @@ private struct ThinkingRowView: View {
                             }
                             if !section.body.isEmpty {
                                 MarkdownView(text: section.body, streaming: sectionLive, size: 13.5, inert: true,
-                                    ink: UIColor(PhoneTheme.muted), cacheParsedText: !sectionLive)
+                                    ink: UIColor(PhoneTheme.muted), cacheParsedText: true)
                             }
                         }
                     } else {
                         MarkdownView(text: rawReasoning, streaming: live, size: 13.5, inert: true,
-                            ink: UIColor(PhoneTheme.muted), cacheParsedText: !live)
+                            ink: UIColor(PhoneTheme.muted), cacheParsedText: true)
                     }
                 }
                 .padding(.leading, 10)
@@ -887,15 +925,15 @@ private struct ThinkingRowView: View {
                     RoundedRectangle(cornerRadius: 1).fill(PhoneTheme.lineStrong).frame(width: 2)
                 }
 
-                Group {
-                    if live {
-                        BoundedScroll(limit: 220) { bodyContent }
-                    } else {
-                        BoundedScroll(limit: 360) { bodyContent }
-                    }
+                ThinkingScrollBox(limit: live ? 220 : 360, followTail: live && !frozen) {
+                    bodyContent
                 }
                 .padding(.leading, WorkRow.indent)
                 .padding(.bottom, 8)
+                if message["clipped"] != .null {
+                    ClippedMessageButton(session: session, message: message)
+                        .padding(.leading, WorkRow.indent)
+                }
             }
         }
     }
@@ -910,12 +948,133 @@ private struct ThinkingRowView: View {
     }
 }
 
+/**
+ * Single-pass height-capped scroll container for reasoning blocks:
+ * - Mounts and measures `content` ONCE (avoiding `BoundedScroll`/`ViewThatFits` double-instantiation on every token).
+ * - Disables inner scrolling while content fits below `limit` so vertical drags pass straight to the transcript.
+ * - Auto-follows the growing bottom tail while `followTail` is true unless the reader scrolls upward inside the box.
+ */
+private struct ThinkingScrollBox<Content: View>: View {
+    let limit: CGFloat
+    let followTail: Bool
+    @ViewBuilder var content: Content
+    @State private var measuredHeight: CGFloat?
+
+    var body: some View {
+        let cap = limit
+        let clamped = min(cap, max(24, measuredHeight ?? cap))
+        ScrollView {
+            content
+                .onGeometryChange(for: CGFloat.self) { [cap] geo in
+                    min(cap + 1, ceil(geo.size.height))
+                } action: { next in
+                    if measuredHeight != next { measuredHeight = next }
+                }
+                .background(ThinkingTailFollower(followTail: followTail))
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollDisabled((measuredHeight ?? 0) <= cap)
+        .frame(height: min(cap, clamped))
+    }
+}
+
+private struct ThinkingTailFollower: UIViewRepresentable {
+    let followTail: Bool
+
+    func makeUIView(context: Context) -> FollowerView {
+        let view = FollowerView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.followTail = followTail
+        return view
+    }
+
+    func updateUIView(_ uiView: FollowerView, context: Context) {
+        uiView.followTail = followTail
+        uiView.attachIfNeeded()
+    }
+
+    static func dismantleUIView(_ uiView: FollowerView, coordinator: ()) {
+        uiView.detach()
+    }
+
+    final class FollowerView: UIView {
+        var followTail = false {
+            didSet {
+                if !followTail { userDetached = false }
+            }
+        }
+        private weak var scrollView: UIScrollView?
+        private var sizeObs: NSKeyValueObservation?
+        private var offsetObs: NSKeyValueObservation?
+        private var adjusting = false
+        private var userDetached = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { attachIfNeeded() } else { detach() }
+        }
+
+        func attachIfNeeded() {
+            guard window != nil else { return }
+            var current = superview
+            while let parent = current {
+                if let sv = parent as? UIScrollView, !(sv is UITextView) {
+                    guard scrollView !== sv else { return }
+                    detach()
+                    scrollView = sv
+                    sizeObs = sv.observe(\.contentSize, options: [.old, .new]) { [weak self] sv, change in
+                        MainActor.assumeIsolated {
+                            guard let self, self.followTail, !self.userDetached, !self.adjusting else { return }
+                            guard !sv.isTracking, !sv.isDragging else {
+                                self.userDetached = true
+                                return
+                            }
+                            let oldH = change.oldValue?.height ?? 0
+                            let newH = change.newValue?.height ?? sv.contentSize.height
+                            guard newH > sv.bounds.height + 1, abs(newH - oldH) > 0.5 else { return }
+                            let maxY = max(0, newH - sv.bounds.height + sv.adjustedContentInset.bottom)
+                            if abs(sv.contentOffset.y - maxY) > 0.5 {
+                                self.adjusting = true
+                                sv.contentOffset = CGPoint(x: sv.contentOffset.x, y: maxY)
+                                self.adjusting = false
+                            }
+                        }
+                    }
+                    offsetObs = sv.observe(\.contentOffset, options: [.old, .new]) { [weak self] sv, change in
+                        MainActor.assumeIsolated {
+                            guard let self, self.followTail, !self.adjusting, sv.bounds.height > 0 else { return }
+                            let maxY = max(0, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+                            let gap = maxY - sv.contentOffset.y
+                            if (sv.isTracking || sv.isDragging || sv.isDecelerating),
+                               let oldY = change.oldValue?.y, sv.contentOffset.y < oldY - 1, gap > 8 {
+                                self.userDetached = true
+                            } else if self.userDetached && gap <= 12 {
+                                self.userDetached = false
+                            }
+                        }
+                    }
+                    return
+                }
+                current = parent.superview
+            }
+        }
+
+        func detach() {
+            sizeObs?.invalidate(); sizeObs = nil
+            offsetObs?.invalidate(); offsetObs = nil
+            scrollView = nil
+        }
+    }
+}
+
 /** Dedicated shell/command tool view matching PC's ShellLine + CommandEvidence + AnsiText. */
 private struct CommandRowView: View {
     @Environment(\.codeSideQuestions) private var side
     @Environment(\.workDisclosure) private var disclosure
     @Environment(\.scrollStabilizer) private var scrollStabilizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let session: String
     let message: NativeJSON
     let frozen: Bool
     let open: (String, String?) -> Void
@@ -937,7 +1096,7 @@ private struct CommandRowView: View {
         let info = PhoneConversation.commandInfo(message, scope: scope)
         let command = info?.command ?? PhoneConversation.toolLabel(message).object
         let firstLine = info?.firstLine ?? command
-        let cleanOutput = PhoneAnsi.strip(output)
+        let cleanOutput = expanded || (running && runningLongEnough) ? PhoneAnsi.strip(output) : ""
         let hasOutput = !cleanOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let exitCode = info?.exitCode
         let duration = info?.durationMs.flatMap { $0 >= 100 ? PhoneTime.duration(seconds: Double($0) / 1000) : nil }
@@ -994,13 +1153,14 @@ private struct CommandRowView: View {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .scaledFont(10, weight: .semibold)
                         .foregroundStyle(PhoneTheme.muted)
+                        .frame(width: 12)
                         .accessibilityHidden(true)
                 }
                 .frame(minHeight: WorkRow.pitch)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityValue(expanded ? "已展开" : "已收起")
+            .accessibilityValue(running ? (expanded ? "运行中，已展开" : "运行中，已收起") : (expanded ? "已展开" : "已收起"))
 
             // Live 4-line terminal tail while running >= ~1 s even when collapsed (avoids sub-second pop-and-snap jumps).
             if running && runningLongEnough && !expanded && hasOutput {
@@ -1034,28 +1194,21 @@ private struct CommandRowView: View {
                             Text("命令").font(.caption2).foregroundStyle(PhoneTheme.muted)
                         }
                         Spacer(minLength: 4)
-                        Button {
+                        commandCopyButton(copied: copiedCommand, idleTitle: "复制命令", idleSymbol: "doc.on.doc") {
                             LocalClipboard.copy(command)
                             copiedCommand = true
                             Task { try? await Task.sleep(for: .seconds(2)); copiedCommand = false }
-                        } label: {
-                            Label(copiedCommand ? "已复制" : "复制命令", systemImage: copiedCommand ? "checkmark" : "doc.on.doc")
-                                .font(.caption2).foregroundStyle(copiedCommand ? PhoneTheme.accent : PhoneTheme.muted)
-                                .padding(.horizontal, 6).frame(minHeight: 32).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
+                        }
                         if hasOutput {
-                            Button {
+                            commandCopyButton(copied: copiedOutput, idleTitle: "输出", idleSymbol: "doc.text") {
                                 LocalClipboard.copy(cleanOutput)
                                 copiedOutput = true
                                 Task { try? await Task.sleep(for: .seconds(2)); copiedOutput = false }
-                            } label: {
-                                Label(copiedOutput ? "已复制" : "输出", systemImage: copiedOutput ? "checkmark" : "doc.text")
-                                    .font(.caption2).foregroundStyle(copiedOutput ? PhoneTheme.accent : PhoneTheme.muted)
-                                    .padding(.horizontal, 6).frame(minHeight: 32).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
+                            }
                         }
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .padding(.leading, 10).padding(.trailing, 4)
+                    .frame(minHeight: 40)
                     .background(PhoneTheme.bubble.opacity(0.6))
 
                     Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
@@ -1090,6 +1243,10 @@ private struct CommandRowView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .padding(.leading, WorkRow.indent)
                 .padding(.bottom, 8)
+                if message["clipped"] != .null {
+                    ClippedMessageButton(session: session, message: message)
+                        .padding(.leading, WorkRow.indent)
+                }
             }
 
             if !message["attachments"].array.isEmpty {
@@ -1112,6 +1269,25 @@ private struct CommandRowView: View {
             do { try await Task.sleep(for: .milliseconds(850)) } catch { return }
             if !Task.isCancelled { runningLongEnough = true }
         }
+    }
+
+    private func commandCopyButton(copied: Bool, idleTitle: String, idleSymbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            ZStack {
+                Label(idleTitle, systemImage: idleSymbol).opacity(0).accessibilityHidden(true)
+                Label("已复制", systemImage: "checkmark").opacity(0).accessibilityHidden(true)
+                Label(copied ? "已复制" : idleTitle, systemImage: copied ? "checkmark" : idleSymbol)
+            }
+            .font(.caption2)
+            .foregroundStyle(copied ? PhoneTheme.accent : PhoneTheme.muted)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 6)
+            .frame(minWidth: 44, minHeight: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePressStyle())
+        .sensoryFeedback(.success, trigger: copied) { _, now in now }
     }
 }
 private struct StepList: View {
@@ -1346,39 +1522,382 @@ private struct DiffLinesPage: View {
     }
 }
 
+/** Isolates turn file projection and disclosure cards from unrelated `TurnView` state changes (work fold, action bar, flags). */
+private struct TurnFileCards: View, Equatable {
+    let session: String
+    let turn: PhoneTurn
+    let scope: PhoneFileScope
+    let open: (String, String?) -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.session == rhs.session && lhs.turn == rhs.turn && lhs.scope == rhs.scope
+    }
+
+    var body: some View {
+        let files = PhoneConversation.turnFiles(turn, scope: scope)
+        if !files.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                if !files.onlyProduced && !files.summary.files.isEmpty {
+                    ChangedFilesCard(summary: files.summary, partial: files.partial, open: open)
+                }
+                if !files.produced.isEmpty {
+                    ProducedFilesCard(
+                        files: files.produced,
+                        ignoredCount: files.ignoredProducedCount,
+                        partial: files.onlyProduced && files.partial,
+                        open: open
+                    )
+                } else if files.partial && files.summary.files.isEmpty {
+                    Text("可能还有没列出的文件")
+                        .font(.caption)
+                        .foregroundStyle(PhoneTheme.amber)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line))
+                }
+            }
+        }
+    }
+}
+
 private struct ChangedFilesCard: View {
+    private static let initialLimit = 6
+    private static let pageStep = 24
     let summary: PhoneTurnSummary
     let partial: Bool
     let open: (String, String?) -> Void
     @Environment(\.scrollStabilizer) private var scrollStabilizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var expanded = false
+    @State private var visibleLimit = Self.initialLimit
     var body: some View {
+        let shownCount = min(visibleLimit, summary.files.count)
+        let remaining = summary.files.count - shownCount
+        let collapse: () -> Void = {
+            scrollStabilizer?.noteDisclosure(expanding: false)
+            withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                expanded = false
+                visibleLimit = Self.initialLimit
+            }
+        }
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                scrollStabilizer?.noteDisclosure(expanding: !expanded)
-                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { expanded.toggle() }
+                if expanded {
+                    collapse()
+                } else {
+                    scrollStabilizer?.noteDisclosure(expanding: true)
+                    withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                        expanded = true
+                    }
+                }
             } label: {
                 HStack(spacing: 8) {
-                    Text("改动了 \(summary.files.count) 个文件").scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
-                    DiffStatText(add: summary.add, del: summary.del)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down").scaledFont(10, weight: .semibold).foregroundStyle(PhoneTheme.muted)
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("改动了 \(summary.files.count) 个文件").scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
+                            DiffStatText(add: summary.add, del: summary.del)
+                        }
+                    } else {
+                        Text("改动了 \(summary.files.count) 个文件").scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
+                        DiffStatText(add: summary.add, del: summary.del)
+                    }
                     Spacer(minLength: 4)
-                }.padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            if partial { Text("可能还有没列出的文件").font(.caption).foregroundStyle(PhoneTheme.amber).padding(.horizontal, 12).padding(.bottom, 8) }
+                    Image(systemName: "chevron.down")
+                        .scaledFont(10, weight: .semibold)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .frame(width: 12)
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
+                        .accessibilityHidden(true)
+                }.padding(.horizontal, 12).padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePressStyle())
+            .accessibilityLabel("改动了 \(summary.files.count) 个文件")
+            .accessibilityValue(expanded ? "已展开" : "已折叠")
+            .accessibilityHint(expanded ? "收起改动的文件列表" : "展开查看改动的文件")
+            .accessibilityIdentifier("turn.changed-files")
+            if partial {
+                Text("可能还有没列出的文件").font(.caption).foregroundStyle(PhoneTheme.amber).padding(.horizontal, 12).padding(.bottom, 8)
+            }
             if expanded {
                 Divider().overlay(PhoneTheme.line)
-                ForEach(summary.files) { file in
-                    Button { if !file.deleted { open(file.path, file.root) } } label: {
-                        FileRowLabel(file: file).padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: WorkRow.pitch).contentShape(Rectangle())
+                let visibleFiles = Array(summary.files.prefix(shownCount))
+                ForEach(Array(visibleFiles.enumerated()), id: \.element.id) { index, file in
+                    if index > 0 {
+                        Divider().overlay(PhoneTheme.line.opacity(0.6)).padding(.leading, 12)
                     }
-                        .buttonStyle(.plain).disabled(file.deleted)
+                    Button { if !file.deleted { open(file.path, file.root) } } label: {
+                        FileRowLabel(file: file)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(PhonePressStyle())
+                    .disabled(file.deleted)
+                }
+                if summary.files.count > Self.initialLimit {
+                    Divider().overlay(PhoneTheme.line)
+                    FileCardFooterControls(
+                        remaining: remaining,
+                        moreIdentifier: "turn.changed-files.more",
+                        loadMore: {
+                            scrollStabilizer?.noteDisclosure(expanding: true)
+                            withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                                visibleLimit += Self.pageStep
+                            }
+                        },
+                        collapse: collapse
+                    )
                 }
             }
         }
         .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line))
+    }
+}
+
+/**
+ * Collapsible summary card for files produced in a turn (documents, media, and ignored temporary outputs).
+ * Collapsed by default and paginated when expanded so turns with dozens of artifacts stay compact and smooth.
+ */
+private struct ProducedFilesCard: View {
+    private static let initialLimit = 6
+    private static let pageStep = 24
+    let files: [PhoneProducedFile]
+    let ignoredCount: Int
+    let partial: Bool
+    let open: (String, String?) -> Void
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var expanded: Bool
+    @State private var visibleLimit = Self.initialLimit
+
+    init(files: [PhoneProducedFile], ignoredCount: Int, partial: Bool, open: @escaping (String, String?) -> Void) {
+        self.files = files
+        self.ignoredCount = ignoredCount
+        self.partial = partial
+        self.open = open
+        #if LATCH_SCREENS
+        self._expanded = State(initialValue: ScreensStage.producedFilesDefaultOpen)
+        #else
+        self._expanded = State(initialValue: false)
+        #endif
+    }
+
+    private var ignoredNote: String? {
+        guard ignoredCount > 0 else { return nil }
+        return ignoredCount == files.count ? "临时产物" : "含 \(ignoredCount) 个忽略文件"
+    }
+
+    var body: some View {
+        let shownCount = min(visibleLimit, files.count)
+        let remaining = files.count - shownCount
+        let collapse: () -> Void = {
+            scrollStabilizer?.noteDisclosure(expanding: false)
+            withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                expanded = false
+                visibleLimit = Self.initialLimit
+            }
+        }
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                if expanded {
+                    collapse()
+                } else {
+                    scrollStabilizer?.noteDisclosure(expanding: true)
+                    withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                        expanded = true
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("生成了 \(files.count) 个文件").scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
+                            if let ignoredNote {
+                                Text(ignoredNote).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                            }
+                        }
+                    } else {
+                        Text("生成了 \(files.count) 个文件").scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
+                        if let ignoredNote {
+                            Text(ignoredNote).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.down")
+                        .scaledFont(10, weight: .semibold)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .frame(width: 12)
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
+                        .accessibilityHidden(true)
+                }.padding(.horizontal, 12).padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePressStyle())
+            .accessibilityLabel(ignoredNote.map { "生成了 \(files.count) 个文件，\($0)" } ?? "生成了 \(files.count) 个文件")
+            .accessibilityValue(expanded ? "已展开" : "已折叠")
+            .accessibilityHint(expanded ? "收起生成的文件列表" : "展开查看生成的文件")
+            .accessibilityIdentifier("turn.produced-files")
+            if partial {
+                Text("可能还有没列出的文件").font(.caption).foregroundStyle(PhoneTheme.amber).padding(.horizontal, 12).padding(.bottom, 8)
+            }
+            if expanded {
+                Divider().overlay(PhoneTheme.line)
+                let visibleFiles = Array(files.prefix(shownCount))
+                let markRowIgnored = ignoredCount < files.count
+                ForEach(Array(visibleFiles.enumerated()), id: \.element.id) { index, file in
+                    if index > 0 {
+                        Divider().overlay(PhoneTheme.line.opacity(0.6)).padding(.leading, 40)
+                    }
+                    Button { open(file.path, file.root) } label: {
+                        ProducedFileRow(file: file, showIgnoredTag: markRowIgnored && file.gitIgnored)
+                    }
+                    .buttonStyle(PhonePressStyle())
+                }
+                if files.count > Self.initialLimit {
+                    Divider().overlay(PhoneTheme.line)
+                    FileCardFooterControls(
+                        remaining: remaining,
+                        moreIdentifier: "turn.produced-files.more",
+                        loadMore: {
+                            scrollStabilizer?.noteDisclosure(expanding: true)
+                            withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) {
+                                visibleLimit += Self.pageStep
+                            }
+                        },
+                        collapse: collapse
+                    )
+                }
+            }
+        }
+        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line))
+    }
+}
+
+private struct FileCardFooterControls: View {
+    let remaining: Int
+    let moreIdentifier: String
+    let loadMore: () -> Void
+    let collapse: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if remaining > 0 {
+                Button(action: loadMore) {
+                    HStack(spacing: 6) {
+                        Text("显示更多文件（还有 \(remaining) 个）").font(PhoneTheme.caption.weight(.medium))
+                        Image(systemName: "chevron.down").scaledFont(10, weight: .semibold)
+                    }
+                    .foregroundStyle(PhoneTheme.muted)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePressStyle())
+                .accessibilityIdentifier(moreIdentifier)
+                Button(action: collapse) {
+                    Text("收起")
+                        .font(PhoneTheme.caption.weight(.medium))
+                        .foregroundStyle(PhoneTheme.muted)
+                        .padding(.horizontal, 12)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePressStyle())
+            } else {
+                Button(action: collapse) {
+                    HStack(spacing: 6) {
+                        Text("收起列表").font(PhoneTheme.caption.weight(.medium))
+                        Image(systemName: "chevron.up").scaledFont(10, weight: .semibold)
+                    }
+                    .foregroundStyle(PhoneTheme.muted)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePressStyle())
+            }
+        }
+    }
+}
+
+private struct ProducedFileRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let file: PhoneProducedFile
+    let showIgnoredTag: Bool
+
+    private static func symbol(for kind: String?) -> String {
+        switch kind {
+        case "image", "svg": "photo"
+        case "video": "film"
+        case "audio": "waveform"
+        case "xlsx", "csv": "tablecells"
+        case "pptx": "rectangle.on.rectangle"
+        case "pdf": "doc.richtext"
+        case "html": "globe"
+        default: "doc.text"
+        }
+    }
+
+    var body: some View {
+        let name = PhoneConversation.visible(file.fileName)
+        let folder = file.folderPath.map(PhoneConversation.visible)
+        let sizeText = file.size.map(PhoneConversation.formatByteSize)
+        HStack(spacing: 10) {
+            Image(systemName: Self.symbol(for: file.kind))
+                .font(.subheadline)
+                .foregroundStyle(PhoneTheme.muted)
+                .frame(width: 18)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .scaledFont(14)
+                    .foregroundStyle(PhoneTheme.ink)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(.middle)
+                if folder != nil || showIgnoredTag || (typeSize.isAccessibilitySize && sizeText != nil) {
+                    HStack(spacing: 4) {
+                        if let folder {
+                            Text(folder)
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                        }
+                        if showIgnoredTag {
+                            if folder != nil { Text("·") }
+                            Text("临时产物").fixedSize()
+                        }
+                        if typeSize.isAccessibilitySize, let sizeText {
+                            if folder != nil || showIgnoredTag { Text("·") }
+                            Text(sizeText).monospacedDigit().fixedSize()
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(PhoneTheme.muted)
+                }
+            }
+            Spacer(minLength: 6)
+            if !typeSize.isAccessibilitySize {
+                if let sizeText {
+                    Text(sizeText)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(PhoneTheme.faint)
+                        .fixedSize()
+                }
+                Text("打开")
+                    .font(PhoneTheme.caption)
+                    .foregroundStyle(PhoneTheme.muted)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("打开文件")
     }
 }
 
@@ -1394,20 +1913,5 @@ private struct TimelineDivider: View {
             }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).fixedSize()
             Rectangle().fill(PhoneTheme.line).frame(height: 1)
         }.accessibilityElement(children: .combine)
-    }
-}
-
-private struct FileCard: View {
-    let file: NativeJSON
-    let open: (String, String?) -> Void
-    var body: some View {
-        Button { open(file.path, file["root"].string) } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "doc").foregroundStyle(PhoneTheme.muted)
-                Text(file.path.split(separator: "/").last.map(String.init) ?? file.path).scaledFont(14).foregroundStyle(PhoneTheme.ink).lineLimit(1)
-                Spacer()
-                Text("打开").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
-            }.padding(12).background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(PhoneTheme.line))
-        }.buttonStyle(.plain)
     }
 }

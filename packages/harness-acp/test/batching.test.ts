@@ -10,6 +10,7 @@ import { setKnownSecrets } from '@latch-code/core/node-kit'
 import { FAKE_ACP_AGENT, FAKE_CODEX_APP_SERVER } from '@latch-code/testkit'
 import { createAcpAgentPlugin, type AcpAgentOptions } from '../src/index.ts'
 import { TOOL_TEXT_LIMIT } from '../src/mapping.ts'
+import { createAcpStore } from '../src/store.ts'
 import { CodexWire } from '../src/wires/codex.ts'
 import { storedText } from './helpers/stored.ts'
 
@@ -158,14 +159,140 @@ const printed = (text: string, status = 'in_progress') => ({
 const toolRow = (detail: DriverTaskDetail): Message | undefined => detail.messages.find(message => message.role === 'tool')
 
 /** A session whose turn runs one call (`call_1`) until it is stopped, with everything so far written. */
-async function running(): Promise<{ bridge: Bridge; id: string; stored: () => Promise<string> }> {
+async function running(): Promise<{ bridge: Bridge; id: string; dataDir: string; stored: () => Promise<string> }> {
   const { bridge, dataDir, workspace } = await open()
   const id = await start(bridge, workspace, 'endturn')
   await until(bridge, id, detail => toolRow(detail)?.state === 'running')
   const stored = () => storedText(dataDir)
   await vi.waitFor(async () => expect(await stored()).toContain('Long job'))
-  return { bridge, id, stored }
+  return { bridge, id, dataDir, stored }
 }
+
+it('does not replay an older checklist when its tool finishes, and restores the full latest plan', async () => {
+  const { bridge, id, dataDir } = await running()
+  const send = agentOf(bridge, id)
+  const call = { sessionUpdate: 'tool_call', toolCallId: 'checklist', name: 'update_steps', kind: 'other', status: 'in_progress' }
+  const steps = Array.from({ length: 300 }, (_, index) => ({ title: String(index), status: 'pending' }))
+  send({ ...call, rawInput: { steps } })
+  const entries = steps.map(({ title, status }) => ({ content: title, status }))
+  expect((await bridge.detail(id)).plan).toEqual(entries)
+  // A changed input on the same call is a real revision.
+  send({ sessionUpdate: 'tool_call_update', toolCallId: call.toolCallId, rawInput: { steps: [{ title: 'Revised' }] } })
+  expect((await bridge.detail(id)).plan).toEqual([{ content: 'Revised', status: 'pending' }])
+  entries[299]!.status = 'completed'
+  send({ sessionUpdate: 'plan', entries })
+  const finish = { sessionUpdate: 'tool_call_update', toolCallId: call.toolCallId, status: 'completed' }
+  send(finish)
+  expect((await bridge.detail(id)).plan).toEqual(entries)
+  send({ ...finish, rawInput: { steps: [{ title: 'Revised' }] } })
+  expect((await bridge.detail(id)).plan).toEqual(entries)
+  await bridge.cancel(id)
+  await settled(bridge, id)
+  await bridge.close()
+  const store = createAcpStore(dataDir)
+  try {
+    const task = (await store.load()).tasks[id]!
+    expect(task.plan).toEqual(entries)
+    expect(task.messages.find(message => message.role === 'user')?.turn?.plan).toEqual(entries)
+  } finally {
+    await store.close()
+  }
+})
+
+it('keeps the previous turn checklist on that turn, clears detail.plan on a new turn, and ignores stale completed plan echoes', async () => {
+  const { bridge, id, dataDir } = await running()
+  const send = agentOf(bridge, id)
+  const settledPlan = [
+    { content: 'Audit plan lifecycle', status: 'completed' as const },
+    { content: 'Fix stale carryover', status: 'completed' as const },
+  ]
+  send({ sessionUpdate: 'plan', entries: settledPlan })
+  expect((await bridge.detail(id)).plan).toEqual(settledPlan)
+  await bridge.cancel(id)
+  await settled(bridge, id)
+
+  // Turn 2 starts: detail.plan clears immediately while Turn 1 retains its checklist.
+  await bridge.prompt(id, 'endturn', rid())
+  await until(
+    bridge,
+    id,
+    detail =>
+      detail.messages.filter(message => message.role === 'user').length === 2
+      && detail.summary.status === 'running'
+      && detail.messages.filter(message => message.role === 'tool').length === 4
+      && detail.messages.some(message => message.role === 'tool' && message.state === 'running'),
+  )
+  const send2 = agentOf(bridge, id)
+  const turn2Start = await bridge.detail(id)
+  expect(turn2Start.plan).toBeUndefined()
+  const usersAtStart = turn2Start.messages.filter(message => message.role === 'user')
+  expect(usersAtStart[0]!.turn?.plan).toEqual(settledPlan)
+  expect(usersAtStart[1]!.turn?.plan).toBeUndefined()
+
+  // A passive echo of Turn 1's identical already-completed checklist must not pollute Turn 2 or bump revision.
+  const cursorBeforeEcho = turn2Start.cursor
+  send2({ sessionUpdate: 'plan', entries: settledPlan })
+  await sleep(30)
+  const afterEcho = await bridge.detail(id)
+  expect(afterEcho.cursor).toBe(cursorBeforeEcho)
+  expect(afterEcho.plan).toBeUndefined()
+  expect(afterEcho.messages.filter(message => message.role === 'user')[1]!.turn?.plan).toBeUndefined()
+
+  // A genuine new active plan in Turn 2 is recorded on Turn 2 while Turn 1's plan stays intact.
+  const nextPlan = [
+    { content: 'Polish animations', status: 'in_progress' as const },
+    { content: 'Verify iOS and PC', status: 'pending' as const },
+  ]
+  send2({ sessionUpdate: 'plan', entries: nextPlan })
+  const afterNewPlan = await bridge.detail(id)
+  expect(afterNewPlan.plan).toEqual(nextPlan)
+  const usersAfterNewPlan = afterNewPlan.messages.filter(message => message.role === 'user')
+  expect(usersAfterNewPlan[0]!.turn?.plan).toEqual(settledPlan)
+  expect(usersAfterNewPlan[1]!.turn?.plan).toEqual(nextPlan)
+
+  await bridge.cancel(id)
+  await settled(bridge, id)
+
+  // Turn 3 with no plan clears detail.plan again, and a stale persisted task.plan on disk is hidden on reload.
+  await bridge.prompt(id, 'echo plain follow-up', rid())
+  const afterTurn3 = await settled(bridge, id)
+  expect(afterTurn3.plan).toBeUndefined()
+  expect(afterTurn3.messages.filter(message => message.role === 'user').map(message => message.turn?.plan)).toEqual([
+    settledPlan,
+    nextPlan,
+    undefined,
+  ])
+
+  await bridge.close()
+  const store = createAcpStore(dataDir)
+  try {
+    const state = await store.load()
+    state.tasks[id]!.plan = nextPlan
+    await store.write(state, { sessions: new Set([id]), header: false })
+  } finally {
+    await store.close()
+  }
+  const reopened = await activate(
+    createAcpAgentPlugin({ id: 'fake', name: 'Fake', command: process.execPath, args: [FAKE_ACP_AGENT], enabled: true, env: {} }, FAST),
+  )
+  const restoredBridge = reopened.create({
+    dataDir,
+    workspaceRoot: dataDir,
+    tmpRoot: dataDir,
+    providerId: 'unused',
+    registry: {
+      acquire() {
+        throw new Error('ACP sessions do not lease Host providers')
+      },
+    },
+    securityEvent: () => {},
+  })
+  cleanups.push(() => restoredBridge.close())
+  await restoredBridge.start()
+  const restored = await restoredBridge.detail(id)
+  expect(restored.plan).toBeUndefined()
+  expect(restored.messages.filter(message => message.role === 'user')[1]!.turn?.plan).toEqual(nextPlan)
+})
 
 it("batches a running call's output and records a settled call at once", async () => {
   const { bridge, id, stored } = await running()
@@ -314,6 +441,7 @@ async function codexCommand() {
   const root = await mkdtemp(join(tmpdir(), 'latch-batching-codex-'))
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   const updates: Array<{ status?: string; content?: Array<{ content?: { text?: string } }> }> = []
+  const plans: unknown[] = []
   const wire = CodexWire.spawn(
     {
       command: process.execPath,
@@ -326,7 +454,10 @@ async function codexCommand() {
     {
       request: async () => ({}),
       notification: (_method, params) => {
-        const update = (params as { update?: { toolCallId?: string } & (typeof updates)[number] }).update
+        const update = (
+          params as { update?: { toolCallId?: string; sessionUpdate?: string; entries?: unknown } & (typeof updates)[number] }
+        ).update
+        if (update?.sessionUpdate === 'plan') plans.push(update.entries)
         if (update?.toolCallId === 'cmd-1') updates.push(update)
       },
       exit: () => {},
@@ -345,8 +476,16 @@ async function codexCommand() {
   const output = (delta: string) =>
     native.onNotification('item/commandExecution/outputDelta', { threadId: native.threadId, itemId: 'cmd-1', delta })
   const texts = () => updates.map(update => update.content?.[0]?.content?.text ?? '')
-  return { updates, output, texts }
+  return { updates, output, texts, native, plans }
 }
+
+it('forwards a long Codex plan through its active step', async () => {
+  const { native, plans } = await codexCommand()
+  const plan = Array.from({ length: 250 }, (_, index) => ({ step: String(index), status: index === 249 ? 'inProgress' : 'completed' }))
+  native.onNotification('turn/plan/updated', { threadId: native.threadId, plan })
+  expect(plans.at(-1)).toHaveLength(plan.length)
+  expect(plans.at(-1)).toContainEqual({ content: '249', status: 'in_progress', priority: 'medium' })
+})
 
 it("sends a command's output up to the limit with secrets redacted, then only that it still runs", async () => {
   const { updates, output } = await codexCommand()

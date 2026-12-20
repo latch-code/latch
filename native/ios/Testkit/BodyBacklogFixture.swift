@@ -23,6 +23,29 @@ extension NativeWorkspace {
     }
 }
 
+/** A person can switch sessions while the previous streaming body's encrypted cache is being flushed. */
+@MainActor private func replaceWhileSaving(_ reading: NativeBodyReading, workspace: NativeWorkspace, vault: EncryptedVault, id: String) async throws -> Bool {
+    let pause = FixtureVaultPause()
+    defer { pause.release.signal() }
+    let storage = Task { await vault.fixturePause(pause) }
+    for _ in 0..<2000 {
+        if pause.hasEntered() { break }
+        try await Task.sleep(for: .milliseconds(1))
+    }
+    let ending = Task { await workspace.endBody(reading) }
+    for _ in 0..<2000 {
+        if (try? await workspace.checkBodyReading(reading)) == nil { break }
+        try await Task.sleep(for: .milliseconds(1))
+    }
+    let next = try await workspace.beginBody(id)
+    pause.release.signal()
+    await ending.value
+    guard !(await storage.value) else { throw NativeFailure.unavailable }
+    try await workspace.checkBodyReading(next)
+    await workspace.endBody(next)
+    return true
+}
+
 /** Two distinct reasons why applied body proofs can remain behind one pending operation. */
 @MainActor func bodyBacklogFixture(_ workspace: NativeWorkspace, vault: EncryptedVault, id: String, mode: String) async throws -> [String: Any] {
     let reading = try await workspace.beginBody(id), stream = try await workspace.events(for: reading, incremental: true)
@@ -75,8 +98,10 @@ extension NativeWorkspace {
         }
     }
     let after = try await workspace.storedCursors(vault).map { try NativeJSON.decode($0) }
-    await stream.cancel(); await workspace.endBody(reading); await workspace.closeOpening()
-    return ["storageTimedOut": storageTimedOut, "repaired": diagnosis != nil, "updates": updates, "applied": applied, "receiptRefused": receiptRefused,
+    await stream.cancel()
+    let switched = mode == "vault-covered" ? try await replaceWhileSaving(reading, workspace: workspace, vault: vault, id: id) : false
+    await workspace.endBody(reading); await workspace.closeOpening()
+    return ["storageTimedOut": storageTimedOut, "switchedDuringSave": switched, "repaired": diagnosis != nil, "updates": updates, "applied": applied, "receiptRefused": receiptRefused,
         "cursorHeldBeforeMetadata": beforeMetadata == nil, "cursor": after?.array.first?["cursor"]["sequence"].integer ?? 0,
         "cause": diagnosis?.cause.rawValue ?? "none", "pending": diagnosis?.pending ?? 0, "covered": diagnosis?.covered ?? 0,
         "prefix": diagnosis?.coveredPrefixCount ?? 0, "firstUncovered": diagnosis?.firstUncoveredKind.rawValue ?? "none", "offers": diagnosis?.offers ?? 0]

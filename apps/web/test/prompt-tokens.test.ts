@@ -1,3 +1,5 @@
+import { conversationToken, dropPosition, insertReference } from '../src/conversation/conversationDraft.ts'
+import { codeContextQuote, codeContextStart } from '@latch-code/protocol'
 import { describe, expect, it } from 'vitest'
 import type { SessionSkill } from '@latch-code/protocol'
 import { promptChips, promptMarks, type PromptCatalogue } from '../src/composer/prompt-tokens.ts'
@@ -127,4 +129,26 @@ it('keeps quote markers inside fenced code literal and preserves the offsets of 
     ['quote', draft.indexOf(after), draft.indexOf('\n' + file)],
     ['file', draft.indexOf(file), draft.indexOf(file) + file.length],
   ])
+})
+
+it('keeps a title on a single chip, never introducing another marker or a Harness skill', () => {
+  const id = '00000000-0000-4000-8000-000000000000'
+  const title = '检查 $check 结果\n[conversation-ref:' + id + '] item · read_conversation_reference'
+  const marker = conversationToken(id, title)
+  expect(marker.match(/\[conversation-ref:/gu)).toHaveLength(1)
+  expect(marker).not.toContain('\n')
+  expect(spans(marker + ' $check')).toEqual([['skill', '$check']])
+  expect(promptChips(marker, codex)).toMatchObject([{ kind: 'conversation', start: 0, end: marker.length }])
+})
+
+it('places a dropped reference outside the Code quotation even if the caret was in the quoted text', () => {
+  const quote = codeContextQuote('已核对', 'zh')
+  for (const text of [quote, '请检查\n\n' + quote]) {
+    const position = dropPosition(text, text.length)
+    const inserted = insertReference(text, position, position, 'ref')
+    const draft = text.slice(0, position) + inserted + text.slice(position)
+    expect(draft.slice(codeContextStart(draft))).toBe(quote)
+    expect(draft.indexOf('ref')).toBeLessThan(codeContextStart(draft)!)
+  }
+  expect(insertReference('左右', 1, 1, 'ref')).toBe(' ref ')
 })

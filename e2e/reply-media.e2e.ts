@@ -213,6 +213,42 @@ describe('media in replies', () => {
       })
       expect(ranges.some(item => item.status === 206 && item.type === 'video/webm' && item.range.startsWith('bytes='))).toBe(true)
 
+      // Expand the player at its current position, then return without a second soundtrack or a file tab.
+      const expand = reply.locator('.inline-player-expand')
+      const position = await video.evaluate((node: HTMLVideoElement) => node.currentTime)
+      await expand.click()
+      const playback = page.locator('dialog.picture-viewer video')
+      await expect
+        .poll(() => playback.evaluate((node: HTMLVideoElement, at) => node.readyState >= 2 && node.currentTime >= 0.9 * at, position))
+        .toBe(true)
+      expect(await video.evaluate((node: HTMLVideoElement) => node.paused)).toBe(true)
+      const pausedAt = await playback.evaluate((node: HTMLVideoElement) => {
+        node.pause()
+        return node.currentTime
+      })
+      await page.keyboard.press('Escape')
+      await playback.waitFor({ state: 'detached' })
+      await expect.poll(() => video.evaluate((node: HTMLVideoElement) => node.currentTime)).toBeCloseTo(pausedAt, 1)
+      expect(await page.getByRole('region', { name: '文件预览', exact: true }).count()).toBe(0)
+
+      // Recovery in the overlay keeps its own later position even when a renewed handle has the same URL.
+      await expand.click()
+      await expect.poll(() => playback.evaluate((node: HTMLVideoElement) => node.readyState >= 2)).toBe(true)
+      const later = await playback.evaluate(async (node: HTMLVideoElement) => {
+        node.pause()
+        const seek = new Promise<void>(resolve => node.addEventListener('seeked', () => resolve(), { once: true }))
+        node.currentTime = 0.45
+        await seek
+        return node.currentTime
+      })
+      const dialog = page.locator('dialog.picture-viewer')
+      await dialog.evaluate(node => node.setAttribute('data-live-viewer', ''))
+      await playback.evaluate(node => node.dispatchEvent(new Event('error')))
+      await expect.poll(() => playback.evaluate((node: HTMLVideoElement) => node.currentTime)).toBeGreaterThanOrEqual(later - 0.05)
+      expect(await dialog.getAttribute('data-live-viewer')).toBe('')
+      await page.keyboard.press('Escape')
+      await playback.waitFor({ state: 'detached' })
+
       // A handle that lapsed while the video sat paused: the page asks the Host once more and keeps the player, rather
       // than falling back to the chip. (The Host keeps one live handle per file, so the renewed source may be the same.)
       const source = (await video.getAttribute('src'))!.split('?')[0]!
@@ -501,6 +537,45 @@ describe('media in replies', () => {
     } finally {
       reply = REPLY
       await context.close()
+    }
+  })
+
+  it('opens a screenshot linked only in a reply table outside the session folders', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-worktrees-'))
+    const folder = join(root, 'session-mentions', 'test-results', 'conversation-references')
+    const picture = join(folder, 'first-desktop-light.png')
+    const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
+    const page = await context.newPage()
+    try {
+      await mkdir(folder, { recursive: true })
+      const screenshot = await page.screenshot()
+      await enrollBrowser(page, host, { name: '截图', scopes: ['admin'] })
+      reply = ['| 桌面端 | 手机端 |', '| --- | --- |', `| [查看浅色截图](<${picture}>) | 暂无 |`].join('\n')
+      const home = page.locator('.workbench-home')
+      await home.getByRole('textbox', { name: '新会话消息', exact: true }).fill('查看验收截图')
+      await home.getByRole('button', { name: '发送', exact: true }).click()
+      // Open the chip before the file exists, then retry the original path once the screenshot is on disk.
+      await page.locator('.message-assistant td .file-chip', { hasText: '查看浅色截图' }).click()
+      const pane = page.getByRole('region', { name: '文件预览', exact: true })
+      const retry = pane.getByRole('button', { name: '重试', exact: true })
+      await retry.waitFor()
+      await writeFile(picture, screenshot)
+      await retry.click()
+      await expect
+        .poll(
+          () =>
+            pane
+              .locator('img')
+              .first()
+              .evaluate((image: HTMLImageElement) => image.naturalWidth),
+          SLOW,
+        )
+        .toBe(1440)
+      expect(await pane.locator('.file-crumb-folder').getAttribute('title')).toBe(folder)
+    } finally {
+      reply = REPLY
+      await context.close()
+      await rm(root, { recursive: true, force: true })
     }
   })
 

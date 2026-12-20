@@ -9,6 +9,7 @@ import {
   ownChoice,
   serviceChoice,
   type AgentSettings,
+  type CustomAgent,
   type HarnessInfo,
   type ProviderSettings,
   type TaskDetail,
@@ -274,4 +275,98 @@ it('uses a cached target catalogue to switch accounts and thinking levels withou
   const entries = await logLines()
   const turn = entries.filter(entry => entry.event === 'recv' && entry.method === 'turn/start').at(-1)!
   expect(turn.params).toMatchObject({ model: 'gpt-fake-mini', effort: 'medium' })
+})
+
+it('lets a saved personal Agent and its chat switch only between ready shared-session-store accounts of its preset', async () => {
+  const c = await computer()
+  const homeC = join(c.root, 'home-c')
+  await mkdir(homeC)
+  let owner = await c.host().enroll({ listener: 'unix' })
+  const codex = { presetId: 'codex', command: 'codex', args: [], env: {}, enabled: true, sessions: 'separate' }
+  const define = async (name: string, accountDirectory: string) =>
+    (await owner.confirmedJson<{ agent: AgentSettings }>('agents', { body: { ...codex, name, accountDirectory } })).agent.id
+  const A = await define('Work A', c.homeA)
+  const B = await define('Work B', c.homeB)
+  const C = await define('Separate C', homeC)
+  await owner.confirmedJson('agents', {
+    body: { id: 'plain', name: 'Plain', command: process.execPath, args: [FAKE_ACP_AGENT], env: {}, enabled: true },
+  })
+  // Link B to A's session store (sharedSessions); C remains an independent store.
+  await c.host().close()
+  const settingsFile = join(c.options.dataDir, 'settings.json')
+  const settings = JSON.parse(await readFile(settingsFile, 'utf8')) as { agents: Array<Record<string, unknown>> }
+  for (const agent of settings.agents) if (agent.id === B) agent.sharedSessions = { home: c.homeA }
+  await writeFile(settingsFile, JSON.stringify(settings))
+  const host = await c.restart()
+  owner = await host.enroll({ listener: 'unix' })
+
+  const created = await owner.json<CustomAgent>('custom-agents', {
+    method: 'POST',
+    body: {
+      requestId: randomUUID(),
+      name: '专业 Reviewer',
+      description: '代码审阅',
+      harnessId: A,
+      mode: 'agent',
+      instructions: '只报真实问题',
+      skills: [],
+    },
+  })
+  // Separate-store account of the same preset and another Harness are both refused.
+  const toSeparate = await owner.request(`custom-agents/${created.id}`, {
+    method: 'PATCH',
+    body: { requestId: randomUUID(), baseRevision: created.revision, harnessId: C },
+  })
+  expect(toSeparate.status).toBe(409)
+  expect(await toSeparate.json()).toMatchObject({ error: 'agent-harness-fixed' })
+  const toOtherHarness = await owner.request(`custom-agents/${created.id}`, {
+    method: 'PATCH',
+    body: { requestId: randomUUID(), baseRevision: created.revision, harnessId: 'plain' },
+  })
+  expect(toOtherHarness.status).toBe(409)
+  expect(await toOtherHarness.json()).toMatchObject({ error: 'agent-harness-fixed' })
+  // A disabled shared-store account is refused until re-enabled.
+  expect((await owner.confirmed(`agents/${B}`, { method: 'PUT', body: { enabled: false } })).status).toBe(200)
+  const toDisabled = await owner.request(`custom-agents/${created.id}`, {
+    method: 'PATCH',
+    body: { requestId: randomUUID(), baseRevision: created.revision, harnessId: B },
+  })
+  expect(toDisabled.status).toBe(409)
+  expect(await toDisabled.json()).toMatchObject({ error: 'agent-harness-fixed' })
+  expect((await owner.confirmed(`agents/${B}`, { method: 'PUT', body: { enabled: true } })).status).toBe(200)
+
+  // Start the Agent's personal chat on A, then switch both the Agent definition and its idle chat to shared-store B.
+  const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+    method: 'POST',
+    body: { customAgentId: created.id, prompt: 'echo review', requestId: randomUUID() },
+  })
+  const chatPath = `tasks/${sessionId}`
+  const readChat = () => owner.json<TaskDetail>(chatPath)
+  await vi.waitFor(async () => expect((await readChat()).summary.status).toBe('idle'), { timeout: 10_000 })
+  const modelOpt = (await readChat()).config!.find(item => item.category === 'model')!
+
+  // Moving the personal chat to separate-store account C is refused on the Host.
+  const separateChatMove = await owner.request(`${chatPath}/config`, {
+    method: 'POST',
+    body: { configId: modelOpt.id, value: modelOpt.currentValue, account: C, requestId: randomUUID() },
+  })
+  expect(separateChatMove.status).toBe(409)
+  expect(await separateChatMove.json()).toMatchObject({ error: 'account-switch-unsupported' })
+
+  // Switching the saved Agent to ready shared-store account B succeeds and updates its harnessId.
+  const patched = await owner.json<CustomAgent>(`custom-agents/${created.id}`, {
+    method: 'PATCH',
+    body: { requestId: randomUUID(), baseRevision: created.revision, harnessId: B },
+  })
+  expect(patched).toMatchObject({ id: created.id, harnessId: B, revision: created.revision + 1 })
+
+  // Moving the idle personal chat to shared-store account B stays on one thread with no carried text record.
+  const sharedChatMove = await owner.request(`${chatPath}/config`, {
+    method: 'POST',
+    body: { configId: modelOpt.id, value: modelOpt.currentValue, account: B, requestId: randomUUID() },
+  })
+  expect(sharedChatMove.status).toBe(200)
+  const movedChat = await readChat()
+  expect(movedChat.summary).toMatchObject({ harnessId: A, account: B })
+  expect(movedChat.messages.at(-1)).toMatchObject({ role: 'system', text: '账号改为 Work B' })
 })

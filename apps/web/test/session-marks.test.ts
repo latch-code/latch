@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
-import { checkSettle, openedSettle, unknownChecked } from '../src/core/attend.ts'
+import { checkSettle, openedSettle, problemOpenedSettle, unknownChecked } from '../src/core/attend.ts'
 import { sessionSource } from '../src/sessionSource.ts'
 import { knownTags } from '../src/components/SessionTagsDialog.tsx'
 
@@ -28,6 +28,37 @@ describe('打开过', () => {
     expect(openedSettle(task({ status: 'running', runOutcome: 'failed', board: held('failed') }))).toBeUndefined()
     expect(openedSettle(task({ status: 'failed' }))).toBeUndefined()
     expect(openedSettle(task({ status: 'failed', board: { group: 'attention', reason: 'failed' } }))).toBeUndefined()
+  })
+
+  it('identifies abnormal interruptions eligible for opened attend marks without touching manual stops', () => {
+    expect(
+      problemOpenedSettle(
+        task({
+          status: 'interrupted',
+          runEnd: { reason: 'process-exited', at: '2026-11-17T00:00:01.000Z' },
+          board: { group: 'done', settle: 'run-int' },
+        }),
+      ),
+    ).toBe('run-int')
+    expect(
+      problemOpenedSettle(
+        task({
+          status: 'idle',
+          runOutcome: 'interrupted',
+          runEnd: { reason: 'login-required', at: '2026-11-17T00:00:01.000Z' },
+          board: { group: 'done', settle: 'run-auth' },
+        }),
+      ),
+    ).toBe('run-auth')
+    expect(
+      problemOpenedSettle(
+        task({
+          status: 'cancelled',
+          runEnd: { reason: 'forced-stop', at: '2026-11-17T00:00:01.000Z' },
+          board: { group: 'done', settle: 'run-stop' },
+        }),
+      ),
+    ).toBeUndefined()
   })
 })
 

@@ -91,14 +91,13 @@ struct ConversationFindSheet: View {
         if !turns.contains(where: { $0.user != nil }) {
             PhoneStateView(title: "还没有提问", symbol: "text.bubble")
         } else {
+            let userTurns = turns.enumerated().compactMap { index, turn in turn.user.map { (round: index + 1, turn: turn, user: $0) } }
             results {
                 Section {
-                    ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
-                        if let user = turn.user {
-                            let prompt = PhoneHistory.fold(user)?.rest ?? user["text"].string ?? ""
-                            row(numbered ? "第 \(index + 1) 轮" : "提问", Text(prompt.isEmpty ? "查看这一轮" : PhoneConversation.visible(String(prompt.prefix(120)))),
-                                turn: turn.id, lines: 2)
-                        }
+                    ForEach(Array(userTurns.enumerated()), id: \.element.turn.id) { pos, item in
+                        let prompt = PhoneHistory.fold(item.user)?.rest ?? item.user["text"].string ?? ""
+                        row(numbered ? "第 \(item.round) 轮" : "提问", Text(prompt.isEmpty ? "查看这一轮" : PhoneConversation.visible(String(prompt.prefix(120)))),
+                            turn: item.turn.id, lines: 2, showSeparator: pos < userTurns.count - 1)
                     }
                 } header: {
                     Text("提问").font(PhoneTheme.caption.weight(.medium)).foregroundStyle(PhoneTheme.muted).textCase(nil)
@@ -110,7 +109,7 @@ struct ConversationFindSheet: View {
     /** The plain list every state of this sheet shares, on the sheet's ground. */
     private func results<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         List { content() }
-            .listStyle(.plain).scrollContentBackground(.hidden).background(PhoneTheme.canvas)
+            .listStyle(.plain).listSectionSeparator(.hidden).scrollContentBackground(.hidden).background(PhoneTheme.canvas)
             .environment(\.defaultMinListRowHeight, 44)
             .scrollDismissesKeyboard(.interactively)
     }
@@ -121,9 +120,9 @@ struct ConversationFindSheet: View {
                 PhoneStateView(title: "没有匹配", detail: "「" + PhoneConversation.visible(String(term.prefix(40))) + "」", symbol: "magnifyingglass")
             } else {
                 results {
-                    ForEach(result.hits) { hit in
+                    ForEach(Array(result.hits.enumerated()), id: \.element.id) { index, hit in
                         let passage = Text("\(Text(verbatim: hit.before))\(Text(verbatim: hit.match).bold())\(Text(verbatim: hit.after))")
-                        row((hit.prompt ? "提问" : "回复") + (numbered ? " · 第 \(hit.turnNumber) 轮" : ""), passage, turn: hit.turnId, lines: 4)
+                        row((hit.prompt ? "提问" : "回复") + (numbered ? " · 第 \(hit.turnNumber) 轮" : ""), passage, turn: hit.turnId, lines: 4, showSeparator: index < result.hits.count - 1)
                     }
                 }
             }
@@ -132,7 +131,7 @@ struct ConversationFindSheet: View {
         }
     }
 
-    private func row(_ label: String, _ passage: Text, turn: String, lines: Int) -> some View {
+    private func row(_ label: String, _ passage: Text, turn: String, lines: Int, showSeparator: Bool) -> some View {
         Button {
             guard available else { return }
             select(turn)
@@ -144,7 +143,10 @@ struct ConversationFindSheet: View {
                 }.padding(.vertical, PhoneSpace.s)
             }
         }.buttonStyle(.plain).accessibilityHint("跳到这一轮")
-            .listRowBackground(Color.clear).listRowSeparatorTint(PhoneTheme.line)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden, edges: .top)
+            .listRowSeparator(showSeparator ? .visible : .hidden, edges: .bottom)
+            .listRowSeparatorTint(PhoneTheme.line)
             .listRowInsets(EdgeInsets(top: 0, leading: PhoneSpace.page, bottom: 0, trailing: PhoneSpace.page))
     }
 

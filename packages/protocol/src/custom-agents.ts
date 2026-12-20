@@ -1,24 +1,56 @@
 import type { ModelRef, PluginInfo, TaskMode, TaskSummary } from './types.ts'
 import type { AttachmentRef } from './attachments.ts'
 import type { AutomationRunState, AutomationSchedule, ScheduleResultOutcome } from './automations.ts'
+import type { DispatchPreferences } from './agent-dispatch.ts'
+import type { AgentWakeOn } from './github.ts'
+import type { AgentMatrixIcon, AgentMatrixTone } from './agent-matrix.ts'
+
+/** Bounded single-line preview of an Agent chat's latest message, populated only inside an open body window. */
+export interface AgentChatLastMessage {
+  at: string
+  role: 'user' | 'assistant'
+  preview: string
+}
 
 /** The Host's one interactive conversation for an Agent. Absent from the projection until it can verify old history. */
-export type PersonalAgentChat = { state: 'empty' | 'starting' } | { state: 'ready'; sessionId: string }
+export type PersonalAgentChat = { state: 'empty' | 'starting' } | { state: 'ready'; sessionId: string; lastMessage?: AgentChatLastMessage }
 
 /** The bracket face: a pair of brackets around two eyes on a soft plate. */
 export const AGENT_BRACKETS = ['round', 'curly', 'square', 'angle'] as const
 export type AgentBracket = (typeof AGENT_BRACKETS)[number]
 export const AGENT_EYES = ['dot', 'arc', 'oval', 'sleepy'] as const
 export type AgentEyes = (typeof AGENT_EYES)[number]
-/** Muted hues only: red, orange, yellow, bright green and bright blue already say something in the interface. */
-export const AGENT_HUES = ['ink', 'slate', 'pine', 'plum', 'wisteria', 'cocoa', 'sand', 'moss', 'mist'] as const
+/** Muted hues only: keep distinct from status red and amber while giving 13 calm identity colors (gcd(4,13)=1). */
+export const AGENT_HUES = [
+  'ink',
+  'slate',
+  'pine',
+  'plum',
+  'wisteria',
+  'cocoa',
+  'sand',
+  'moss',
+  'mist',
+  'cobalt',
+  'teal',
+  'rose',
+  'coral',
+] as const
 export type AgentHue = (typeof AGENT_HUES)[number]
 /**
- * The Host assigns a face when an agent is created; the user changes it. `kind: 'image'`: a picture the person gave it,
- * named by the SHA-256 of the Host's own re-encoded copy and read through `custom-agents/avatar-images/<hash>`; the face
- * stays as what is shown wherever the picture cannot be.
+ * The Host assigns a face when an agent is created; the user changes it.
+ * - `kind: 'face'`: classic bracket face.
+ * - `kind: 'matrix'`: 7x7 dot-matrix companion icon (`icon`, `tone`: `'spark'` accent-only or `'tint'` full-matrix),
+ *   keeping the classic `bracket` / `eyes` / `hue` fields for backward-compatible fallback on older clients.
+ * - `kind: 'image'`: a picture the person gave it, named by the SHA-256 of the Host's own re-encoded copy and read
+ *   through `custom-agents/avatar-images/<hash>`; the underlying vector choice stays preserved if the picture is cleared.
  */
-export type AgentAvatar = AgentFace & ({ kind: 'face' } | { kind: 'image'; image: string })
+export type AgentAvatar = AgentFace
+  & (
+    | { kind: 'face' }
+    | { kind: 'matrix'; icon: AgentMatrixIcon; tone?: AgentMatrixTone }
+    | { kind: 'image'; image: string; icon?: AgentMatrixIcon; tone?: AgentMatrixTone }
+  )
 export interface AgentFace {
   bracket: AgentBracket
   eyes: AgentEyes
@@ -142,7 +174,10 @@ export interface CustomAgentConfig {
   workComputer?: AgentWorkComputer
   name: string
   description: string
-  /** The engine, chosen once at creation: the Host refuses to change it (409 `agent-harness-fixed`). */
+  /**
+   * The engine, chosen at creation: the Host refuses to change it to another Harness or a separate-store account
+   * (409 `agent-harness-fixed`), while allowing switches between ready shared-session-store accounts of the same preset.
+   */
   harnessId: string
   /** Default mode on an engine that has several. */
   mode: TaskMode
@@ -163,6 +198,8 @@ export interface CustomAgentConfig {
   tools?: string[]
   /** Project a new session starts in unless the client names another. */
   defaultProjectId?: string
+  /** Foreground Code dispatch defaults. These never grant permission to dispatch. */
+  dispatchPreferences?: DispatchPreferences
 }
 /** Which of this Agent's notifications the desktop app sends: its topics and its scheduled runs. Absent: all of them. */
 export interface AgentNotifications {
@@ -186,6 +223,8 @@ export interface AgentConsultationSettings {
   canSearchWeb?: boolean
   /** Allows this Agent's turns `github_read`, through the person's own `gh` on this Mac. */
   canUseGitHub?: boolean
+  /** Allows read-only project Code session status/summary lookup during external-channel (e.g. Lark) triggers. */
+  canReadProjectSessionsExternally?: boolean
 }
 
 export function consultationScope(agent: AgentConsultationSettings): 'off' | 'builtin' | 'legacy-dsh' | 'local' {
@@ -194,13 +233,41 @@ export function consultationScope(agent: AgentConsultationSettings): 'off' | 'bu
   return agent.canConsultDeepSeek ? 'legacy-dsh' : 'builtin'
 }
 
+/** How many people one Agent's 「谁能找它」 list holds. */
+export const AGENT_REACH_PEOPLE_MAX = 64
+/** One person on an Agent's 「谁能找它」 list, as the owner accepted them from an outside conversation. */
+export interface AgentReachPerson {
+  /** The Host's own hash of the verified sender (plugin, its installation, the account, the sender); never the sender's key. */
+  id: string
+  /** The masked name the connector reported, one line of at most 80 characters; empty when it reported none. */
+  name: string
+  /** The masked label of the conversation the person was accepted from; absent when the Host had none. */
+  from?: string
+  addedAt: string
+}
+/** 「谁能找它」: who may start this Agent from a conversation a connector plugin brings in. */
+export interface AgentReach {
+  mode: 'listed'
+  people: AgentReachPerson[]
+}
+
 export interface CustomAgent extends CustomAgentConfig, AgentConsultationSettings {
   id: string
+  /**
+   * 「只有名单里的人」: an outside event starts a turn only when its verified sender is listed; anyone else is held for the
+   * owner. Absent: everyone a plugin lets through. Never part of the exported definition or `definitionHash`.
+   */
+  reach?: AgentReach
   /**
    * Repositories `github_read` reads without asking while nothing from outside has entered the turn: `owner/name` on
    * github.com, `host/owner/name` elsewhere (`GITHUB_REPOS_MAX`). Absent: none.
    */
   githubRepos?: string[]
+  /**
+   * 「什么时候叫醒它」: GitHub events that start a turn by themselves. Absent: none. The Host drops it when GitHub goes off
+   * or the last repository is removed.
+   */
+  wakeOn?: AgentWakeOn
   /** Host-allocated path relative to its start directory. Clients cannot choose or change it. */
   home?: string
   avatar: AgentAvatar
@@ -215,6 +282,8 @@ export interface CustomAgent extends CustomAgentConfig, AgentConsultationSetting
    * Stored only as off.
    */
   generalFactsOff?: true
+  /** ISO timestamp when the user pinned this Agent to the unified top grid; absent when unpinned. */
+  pinnedAt?: string
   revision: number
   createdAt: string
   updatedAt: string
@@ -242,9 +311,13 @@ export type CustomAgentCreate = CustomAgentConfig
     avatar?: AgentAvatar
     /** Watched repositories `github_read` may read without asking (`GITHUB_REPOS_MAX`). */
     githubRepos?: string[]
+    /** Refused with 400 `agent-wake-needs-github` unless GitHub is on and a repository is listed. */
+    wakeOn?: AgentWakeOn
   }
-/** `harnessId` may only repeat the Agent's own: another one is refused with 409 `agent-harness-fixed`. */
-export type CustomAgentPatch = Partial<Omit<CustomAgentConfig, 'model' | 'tools' | 'defaultProjectId' | 'workComputer' | 'engineOptions'>>
+/** `harnessId` may only repeat the Agent's own or switch to a ready shared-store account of the same preset (else 409 `agent-harness-fixed`). */
+export type CustomAgentPatch = Partial<
+  Omit<CustomAgentConfig, 'model' | 'tools' | 'defaultProjectId' | 'workComputer' | 'engineOptions' | 'dispatchPreferences'>
+>
   & AgentConsultationSettings & {
     requestId: string
     baseRevision: number
@@ -257,11 +330,22 @@ export type CustomAgentPatch = Partial<Omit<CustomAgentConfig, 'model' | 'tools'
     generalFacts?: boolean
     model?: ModelRef | null
     engineOptions?: Record<string, string> | null
+    /** Null restores smart confirmation and the Code defaults. */
+    dispatchPreferences?: DispatchPreferences | null
     tools?: string[] | null
     defaultProjectId?: string | null
     workComputer?: AgentWorkComputer | null
     /** The whole list; an empty one removes them all. */
     githubRepos?: string[]
+    /** The whole setting; null turns every event off. 400 `agent-wake-needs-github` without GitHub and a repository. */
+    wakeOn?: AgentWakeOn | null
+    /** True pins this Agent into the unified top grid; false unpins it. */
+    pinned?: boolean
+    /**
+     * 「谁能找它」. Null: back to everyone a plugin lets through. `people` names the IDs to keep: a patch removes people
+     * and never adds one (400 `agent-reach-person`); a person joins only through `…/reach/:id` with `add`.
+     */
+    reach?: { mode: 'listed'; people: string[] } | null
   }
 
 /**
@@ -282,6 +366,7 @@ export interface GeneralAgentPatch extends AgentConsultationSettings {
   harnessId?: string | null
   model?: ModelRef | null
   engineOptions?: Record<string, string> | null
+  dispatchPreferences?: DispatchPreferences | null
   instructions?: string
   skills?: string[] | null
 }
@@ -311,6 +396,8 @@ export interface AgentMemoryOrigin extends MemorySource {
 export interface AgentMemory {
   id: string
   content: string
+  /** ISO timestamp when the user pinned this Agent to the unified top grid; absent when unpinned. */
+  pinnedAt?: string
   revision: number
   createdAt: string
   updatedAt: string
@@ -371,8 +458,8 @@ export interface AgentFile {
     harnessId: string
     mode: TaskMode
     instructions: string
-    /** The bracket face only. */
-    avatar: AgentFace
+    /** The vector avatar only (classic bracket face, with optional dot-matrix icon & tone). */
+    avatar: AgentFace & { icon?: AgentMatrixIcon; tone?: AgentMatrixTone }
   }
   memories: AgentFileMemory[]
   schedules: AgentFileSchedule[]
@@ -477,6 +564,50 @@ export interface AgentProposalState {
   pending: number
   /** When any of them last changed. */
   at: string
+}
+/** What the snapshot says of the outside requests an Agent holds for its owner: counts only, never who or what. */
+export interface AgentReachState {
+  held: number
+  /** Requests that arrived while the Agent's held ones were full and were not kept. */
+  dropped?: number
+  /** When the held ones last changed. */
+  at: string
+}
+/** One outside request held because its sender is not on the Agent's list. Outside content: never an instruction. */
+export interface AgentReachRequest {
+  id: string
+  pluginId: string
+  /** The verified sender's masked name; absent when the connector named none. */
+  name?: string
+  /** False when the event named no verified sender: it can be taken once, and nobody can be added from it. */
+  canAdd: boolean
+  /** The conversation as the connector described it. */
+  source?: { kind: 'private' | 'group'; title?: string }
+  /** One cut, masked line of the message. */
+  line: string
+  heldAt: string
+  expiresAt: string
+  /** Why the last attempt to take it did not start; the request is still held. */
+  refused?: string
+}
+/** `GET /custom-agents/:id/reach`. */
+export interface AgentReachRequests {
+  requests: AgentReachRequest[]
+  dropped: number
+}
+export type AgentReachDecision = 'once' | 'add' | 'decline'
+/** `POST /custom-agents/:id/reach/:requestId`. `baseRevision` is the Agent's, needed for `add`. */
+export interface AgentReachDecide {
+  requestId: string
+  decision: AgentReachDecision
+  baseRevision?: number
+}
+export interface AgentReachDecided {
+  decision: AgentReachDecision
+  /** The topic the accepted request started or continued; absent after `decline`. */
+  sessionId?: string
+  /** The Agent after `add`. */
+  agent?: CustomAgent
 }
 export interface AgentMemoryCreate {
   requestId: string

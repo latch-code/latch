@@ -46,6 +46,8 @@ package func openNativeHTTP2Stream<Value: Sendable>(on loop: any EventLoop, usin
 public actor NativeHTTPConnection {
     @TaskLocal static var fileTransferBuffer = false
     @TaskLocal static var workspaceDirectDial = false
+    /** Default relay cell padding mode for newly established relay connections. */
+    @TaskLocal public static var defaultPaddingMode: NativePaddingMode = .adaptive
     /** The normal HTTP/2 PING period. Paired workspace direct paths lower it when needed. */
     @TaskLocal public static var livenessInterval: TimeAmount = NativeLivenessHandler.interval
     public nonisolated let usesRelay: Bool
@@ -91,7 +93,7 @@ public actor NativeHTTPConnection {
         cancellation: NativeConnectionCancellation, fastLiveness: Bool, pathProbe: Bool) async throws -> NativeHTTPConnection {
         // Control connections need enough receive window for a windowed task-state (~400 KiB) in one RTT over relay.
         let streamWindow = fileTransferBuffer ? 2_097_152 : 524_288
-        let connectionWindow = fileTransferBuffer ? 2_097_152 : 1_048_576
+        let connectionWindow = fileTransferBuffer ? 4_194_304 : 1_048_576
         let group = NIOTSEventLoopGroup(loopCount: 1)
         let completion = group.next().makePromise(of: Void.self), gate = HostProofGate(state: state, completion: completion)
         do {
@@ -106,7 +108,7 @@ public actor NativeHTTPConnection {
             guard !Task.isCancelled else { throw CancellationError() }
             try NativeTLS.validate(state)
             try await completion.futureResult.get()
-            let padding = NativeTLS.applicationProtocol(state) == "latch-pad/1" ? NativePaddingHandler() : nil
+            let padding = NativeTLS.applicationProtocol(state) == "latch-pad/1" ? NativePaddingHandler(mode: defaultPaddingMode) : nil
             if let padding { try await channel.pipeline.addHandler(padding, position: .after(gate)).get() }
             let streams = try await channel.configureHTTP2Pipeline(mode: .client, initialLocalSettings: [
                 HTTP2Setting(parameter: .headerTableSize, value: 0), HTTP2Setting(parameter: .enablePush, value: 0),
@@ -130,7 +132,7 @@ public actor NativeHTTPConnection {
         guard !closed, channel.isActive else { throw NativeFailure.unavailable }
         guard requests < 16, path.hasPrefix("/link/api/"), path.utf8.count <= 4096, path.utf8.allSatisfy({ $0 >= 33 && $0 < 127 }),
               (body?.count ?? 0) <= 1_048_576, (0...1_048_576).contains(maximum), headers.count <= 8,
-              headers.keys.allSatisfy({ ["content-type", "range", "if-match", "if-none-match", "x-latch-attachment", "x-latch-body"].contains($0) }),
+              headers.keys.allSatisfy({ ["content-type", "range", "if-match", "if-none-match", "x-latch-attachment", "x-latch-body", "x-latch-queue"].contains($0) }),
               headers.values.allSatisfy({ $0.utf8.count <= 8192 && $0.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) }) else { throw NativeFailure.invalidRecord }
         requests += 1
         defer { requests -= 1 }
@@ -142,8 +144,10 @@ public actor NativeHTTPConnection {
                 try stream.pipeline.syncOperations.addHandlers(HTTP2FramePayloadToHTTP1ClientCodec(httpProtocol: .https), HTTPResponseCollector(promise: response, maximum: maximum, timeoutSeconds: timeoutSeconds))
             }
         }
-        let stream = try await opening.stream.get()
+        var openedStream: (any Channel)?
         do {
+            let stream = try await opening.stream.get()
+            openedStream = stream
             if method == .get || method == .head { try Task.checkCancellation() }
             var fields = HTTPHeaders([("host", "native.latch.invalid"), ("accept", "application/json")])
             if headers["range"] == nil { fields.add(name: "accept-encoding", value: "br, gzip") }
@@ -159,8 +163,10 @@ public actor NativeHTTPConnection {
                 try await opening.response.get()
             } onCancel: { stream.close(promise: nil) }
         } catch {
-            try? await stream.close().get()
+            if let openedStream { try? await openedStream.close().get() }
             if Task.isCancelled && (method == .get || method == .head) { throw CancellationError() }
+            // A stream that failed to open sent no request bytes on the wire.
+            if openedStream == nil { throw NativeFailure.unavailable }
             throw NativeFailure.resultUnknown
         }
     }
@@ -305,7 +311,7 @@ public actor NativeHTTPConnection {
                 query += ["resumeEpoch=" + cursor.epoch, "resumeAfter=\(cursor.sequence)"]
             }
             let path = "/link/api/events" + (query.isEmpty ? "" : "?" + query.joined(separator: "&"))
-            var fields = HTTPHeaders([("host", "native.latch.invalid"), ("accept", "text/event-stream")])
+            var fields = HTTPHeaders([("host", "native.latch.invalid"), ("accept", "text/event-stream"), ("x-latch-queue", "preview-v1")])
             if incremental { fields.add(name: "x-latch-state", value: messages ? "delta-v2" : "delta-v1") }
             stream.write(HTTPClientRequestPart.head(HTTPRequestHead(version: .http2, method: .GET, uri: path, headers: fields)), promise: nil)
             try await stream.writeAndFlush(HTTPClientRequestPart.end(nil)).get()
@@ -337,6 +343,16 @@ public actor NativeHTTPConnection {
     func enableBulk(permitted: @escaping @Sendable () -> Bool) async throws {
         guard let padding, !closed else { throw NativeFailure.unavailable }
         try await channel.eventLoop.submit { padding.bulk(permitted: permitted) }.get()
+    }
+    /** Switches the inner relay cell pacer between adaptive low-power mode and strict constant cover live. */
+    public func setPaddingMode(_ mode: NativePaddingMode) async {
+        guard let padding, !closed, channel.isActive else { return }
+        try? await channel.eventLoop.submit { padding.setMode(mode) }.get()
+    }
+    /** Enters or leaves zero-dummy background standby on adaptive relay connections without breaking instant event wake. */
+    public func setPaddingStandby(_ standby: Bool) async {
+        guard let padding, !closed, channel.isActive else { return }
+        try? await channel.eventLoop.submit { padding.setStandby(standby) }.get()
     }
     /** Whether this companion's own uplink sent its end padding, so an upload companion closes only after it. */
     func outboundSettled() async -> Bool {
@@ -448,7 +464,8 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
     package init(fast: Bool, pathProbe: Bool = false, interval: TimeAmount = NativeLivenessHandler.interval, misses: Int = NativeLivenessHandler.misses) {
         self.pathProbeEnabled = fast || pathProbe
         self.interval = max(fast ? min(interval, .seconds(2)) : interval, .milliseconds(10))
-        self.probeDeadline = max(min(interval, fast ? .seconds(2) : .milliseconds(2500)), .milliseconds(10))
+        // Direct LAN fails fast (2 s); padded cross-region/cellular Relay needs headroom (5 s) so transient path notifications do not drop healthy downloads.
+        self.probeDeadline = max(min(interval, fast ? .seconds(2) : .seconds(5)), .milliseconds(10))
         self.misses = max(1, misses)
     }
     public func handlerAdded(context: ChannelHandlerContext) { if context.channel.isActive { start(context) } }

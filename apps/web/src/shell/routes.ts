@@ -42,6 +42,8 @@ export interface ShellRoute {
   topics?: boolean
   /** 我的 Agent: 定时任务, every Agent's schedules grouped by Agent, in the place of the 总览. */
   schedules?: boolean
+  /** 我的 Agent: an open Agent Chat Room (`rm_...`). */
+  roomId?: string
   /** 应用: the plugin page that is open (`apps/<pluginId>/<appId>`); absent, the list. */
   app?: AppTarget
 }
@@ -57,6 +59,8 @@ export interface MyAgentTarget {
   /** An Agent's ID (`general` for a kept 通用), or `new` for the form that creates one. */
   id: string
   tab?: MyAgentTab
+  /** The selected list on this Agent's home, otherwise its overview. */
+  work?: 'code' | 'collaboration'
   /** Optional starting template ID when `id === 'new'`. */
   template?: string
   /** A new topic: the next message starts a new session of the Agent instead of continuing the current one. */

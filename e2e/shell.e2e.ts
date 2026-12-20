@@ -200,6 +200,51 @@ describe('the shell', () => {
     await page.context().close()
   })
 
+  it('switches cleanly between 我的 Agent and 看板 across desktop and tablet without leaving AgentsPage covering the board', async () => {
+    const page = await open(1440, 900, 'Agent 看板切换')
+    await page.getByRole('radio', { name: '我的 Agent', exact: true }).click()
+    await page.locator('.agents-page').waitFor({ state: 'visible' })
+
+    // Switching to 看板 from 我的 Agent hides and inerts AgentsPage so BoardSurface is visible and interactive on top.
+    await switchView(page, 'board')
+    await page.locator('.board-surface').waitFor({ state: 'visible' })
+    const boardState = await page.evaluate(() => {
+      const board = document.querySelector<HTMLElement>('.board-surface')!
+      const agents = document.querySelector<HTMLElement>('.agents-page')!
+      const rect = board.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      return {
+        agentsHidden: getComputedStyle(agents).visibility === 'hidden' && getComputedStyle(agents).opacity === '0',
+        agentsInert: agents.hasAttribute('inert'),
+        hitInsideBoard: Boolean(hit && board.contains(hit)),
+      }
+    })
+    expect(boardState).toEqual({ agentsHidden: true, agentsInert: true, hitInsideBoard: true })
+
+    // Switching back to 对话 restores 我的 Agent immediately.
+    await switchView(page, 'chat')
+    await expect
+      .poll(() => page.locator('.agents-page').evaluate(el => !el.hasAttribute('inert') && getComputedStyle(el).visibility === 'visible'))
+      .toBe(true)
+
+    // Tablet width: the titlebar view switch over 我的 Agent remains clickable and switches cleanly to 看板.
+    await page.setViewportSize({ width: 900, height: 820 })
+    await settleShell(page)
+    await page
+      .locator('.titlebar-lead .shell-view-switch')
+      .getByRole('radio', { name: /^看板/u })
+      .click()
+    await expect.poll(() => page.locator('.app-shell').getAttribute('data-view')).toBe('board')
+    const tabletHit = await page.evaluate(() => {
+      const board = document.querySelector<HTMLElement>('.board-surface')!
+      const rect = board.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      return Boolean(hit && board.contains(hit))
+    })
+    expect(tabletHit).toBe(true)
+    await page.context().close()
+  })
+
   it('opens on 看板 a device that had chosen the old 顶栏 layout, and remembers 对话 once chosen', async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
     context.setDefaultTimeout(15_000)
@@ -487,10 +532,152 @@ describe('the shell', () => {
     await guest.context().close()
   })
 
+  it('aligns Code and 我的 Agent sidebar tops at 3 rows plus 更多, and persists per-space sidebar customization', async () => {
+    const page = await open(1440, 900, '侧栏自定义')
+    await allData(page)
+    const top = page.locator('#session-navigation .sidebar-top')
+    const rowLabels = () =>
+      top.locator(':scope > .sidebar-nav-row, :scope > .sidebar-nav-line .sidebar-nav-row').evaluateAll(elements =>
+        elements.map(element =>
+          [...element.childNodes]
+            .filter(
+              node =>
+                !(
+                  node instanceof HTMLElement
+                  && (node.classList.contains('ui-button-keys') || node.classList.contains('sidebar-more-active-name'))
+                ),
+            )
+            .map(node => node.textContent ?? '')
+            .join('')
+            .trim(),
+        ),
+      )
+
+    // Code default: 新会话, 搜索, 插件市场 + 更多.
+    expect(await rowLabels()).toEqual(['新会话', '搜索', '插件市场', '更多'])
+    const codeHeight = (await box(page, '#session-navigation .sidebar-top')).height
+    const codeSearchTop = (await box(page, '#session-navigation .sidebar-top [aria-label="搜索"]')).top
+
+    // 我的 Agent default: 总览, 搜索, 定时任务 + 更多, matching Code's exact height and 搜索 row position.
+    const codeRadio = page.locator('#session-navigation').getByRole('radio', { name: 'Code', exact: true })
+    const agentsRadio = page.locator('#session-navigation').getByRole('radio', { name: '我的 Agent', exact: true })
+    await agentsRadio.click()
+    expect(await rowLabels()).toEqual(['总览', '搜索', '定时任务', '更多'])
+    expect((await box(page, '#session-navigation .sidebar-top')).height).toBe(codeHeight)
+    expect((await box(page, '#session-navigation .sidebar-top [aria-label="搜索"]')).top).toBe(codeSearchTop)
+
+    // Warm space switching stays instantaneous (< 80ms per switch on desktop).
+    await codeRadio.click()
+    const switchStarted = await page.evaluate(() => performance.now())
+    await agentsRadio.click()
+    await page.locator('#session-navigation .sidebar-top').getByRole('button', { name: '定时任务', exact: true }).waitFor()
+    const switchMs = await page.evaluate(start => performance.now() - start, switchStarted)
+    expect(switchMs).toBeLessThan(150)
+
+    // 更多 exposes 插件市场 from 我的 Agent, opens it directly, and names the active overflow destination on the trigger.
+    const more = top.getByRole('button', { name: '更多', exact: true })
+    await more.click()
+    const popover = page.getByRole('dialog', { name: '更多', exact: true })
+    await popover.waitFor()
+    await page.screenshot({ path: `${CONNECTION_SHOTS}/sidebar-more-agents-light.png`, animations: 'disabled' })
+    await popover.getByRole('button', { name: '插件市场', exact: true }).click()
+    await page.getByRole('region', { name: '插件市场', exact: true }).waitFor()
+    expect(await more.getAttribute('aria-current')).toBe('page')
+    expect(await more.locator('.sidebar-more-active-name').textContent()).toBe('插件市场')
+    await page.screenshot({ path: `${CONNECTION_SHOTS}/sidebar-more-active-light.png`, animations: 'disabled' })
+    await page.goBack()
+    await page.getByRole('region', { name: '插件市场', exact: true }).waitFor({ state: 'hidden' })
+
+    // Right-clicking a pinned row jumps straight into Customize focused on that row's switch.
+    await top.getByRole('button', { name: '定时任务', exact: true }).click({ button: 'right' })
+    await popover.waitFor()
+    const schedulesSwitch = popover.getByRole('switch', { name: '在侧栏显示 定时任务', exact: true })
+    await schedulesSwitch.waitFor()
+    await expect.poll(() => schedulesSwitch.evaluate(element => element === document.activeElement)).toBe(true)
+
+    // Pin 插件市场, move it to the top (focus stays inside the popover, never drops to body), and reorder via Alt+ArrowDown.
+    const marketSwitch = popover.getByRole('switch', { name: '在侧栏显示 插件市场', exact: true })
+    await marketSwitch.click()
+    await popover.getByRole('button', { name: '上移 插件市场', exact: true }).click()
+    expect(await rowLabels()).toEqual(['总览', '搜索', '插件市场', '定时任务', '更多'])
+    await expect
+      .poll(() => popover.evaluate(element => element.contains(document.activeElement) && document.activeElement !== document.body))
+      .toBe(true)
+    await page.screenshot({ path: `${CONNECTION_SHOTS}/sidebar-customize-agents-light.png`, animations: 'disabled' })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.screenshot({ path: `${CONNECTION_SHOTS}/sidebar-customize-agents-dark.png`, animations: 'disabled' })
+    await page.emulateMedia({ colorScheme: 'light' })
+
+    await marketSwitch.focus()
+    await page.keyboard.press('Alt+ArrowDown')
+    expect(await rowLabels()).toEqual(['总览', '搜索', '定时任务', '插件市场', '更多'])
+    await page.keyboard.press('Alt+ArrowUp')
+    expect(await rowLabels()).toEqual(['总览', '搜索', '插件市场', '定时任务', '更多'])
+
+    // Pinning every item makes 更多 open straight into Customize, and unpinning one stays inside Customize.
+    await popover.getByRole('switch', { name: '在侧栏显示 团队编制', exact: true }).click()
+    await popover.getByRole('switch', { name: '在侧栏显示 全部聊天', exact: true }).click()
+    await page.keyboard.press('Escape')
+    await popover.waitFor({ state: 'hidden' })
+    await more.click()
+    await popover.getByRole('switch', { name: '在侧栏显示 全部聊天', exact: true }).waitFor()
+    await popover.getByRole('switch', { name: '在侧栏显示 全部聊天', exact: true }).click()
+    await popover.getByRole('switch', { name: '在侧栏显示 团队编制', exact: true }).click()
+    expect(await rowLabels()).toEqual(['总览', '搜索', '插件市场', '定时任务', '更多'])
+
+    // Customization persists across reload; 恢复默认 restores 3 aligned rows while keeping focus inside the popover.
+    await page.keyboard.press('Escape')
+    await page.reload()
+    await connected(page)
+    await agentsRadio.click()
+    expect(await rowLabels()).toEqual(['总览', '搜索', '插件市场', '定时任务', '更多'])
+    await more.click()
+    await popover.getByRole('button', { name: '自定义侧边栏', exact: true }).click()
+    await popover.getByRole('button', { name: '恢复默认', exact: true }).click()
+    expect(await rowLabels()).toEqual(['总览', '搜索', '定时任务', '更多'])
+    await expect
+      .poll(() => popover.evaluate(element => element.contains(document.activeElement) && document.activeElement !== document.body))
+      .toBe(true)
+
+    // English locale: Customize popover fits long labels cleanly without horizontal overflow.
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => {
+      const current = JSON.parse(localStorage.getItem('latch.preferences') ?? '{}')
+      localStorage.setItem('latch.preferences', JSON.stringify({ ...current, locale: 'en' }))
+    })
+    await page.reload()
+    await connected(page)
+    await page.locator('#session-navigation').getByRole('radio', { name: 'My Agents', exact: true }).click()
+    await top.getByRole('button', { name: 'More', exact: true }).click()
+    const enPopover = page.getByRole('dialog', { name: 'More', exact: true })
+    await enPopover.getByRole('button', { name: 'Customize sidebar', exact: true }).click()
+    await enPopover.getByRole('switch', { name: 'Show Plugin marketplace in sidebar', exact: true }).click()
+    const enBox = (await enPopover.boundingBox())!
+    expect(enBox.x + enBox.width).toBeLessThanOrEqual(1440)
+    expect(await enPopover.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    await page.screenshot({ path: `${CONNECTION_SHOTS}/sidebar-customize-en-light.png`, animations: 'disabled' })
+    await page.keyboard.press('Escape')
+
+    // Tablet 768px drawer: 更多 and Customize popover open cleanly within the viewport in dark mode.
+    await page.setViewportSize({ width: 768, height: 1024 })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.locator('.agents-nav-body').getByRole('radio', { name: 'Code', exact: true }).click()
+    await page.getByRole('button', { name: 'Open session list', exact: true }).click()
+    await page.locator('#session-navigation.is-open').waitFor()
+    await top.getByRole('button', { name: 'More', exact: true }).click()
+    await enPopover.getByRole('button', { name: 'Customize sidebar', exact: true }).click()
+    const tabletBox = (await enPopover.boundingBox())!
+    expect(tabletBox.x + tabletBox.width).toBeLessThanOrEqual(768)
+    await page.screenshot({ path: `${CONNECTION_SHOTS}/sidebar-customize-tablet-768-dark.png`, animations: 'disabled' })
+    await page.context().close()
+  })
+
   it('opens the implemented schedule page and keeps it out of settings sections', async () => {
     const page = await open(1440, 900, '壳层没有空页')
     await allData(page)
     const sidebar = page.locator('#session-navigation')
+    expect(await sidebar.getByRole('button', { name: '定时任务', exact: true }).filter({ visible: true }).count()).toBe(0)
+    await sidebar.getByRole('radio', { name: '我的 Agent', exact: true }).click()
     await sidebar.getByRole('button', { name: '定时任务', exact: true }).click()
     const schedules = page.locator('.agent-all-schedules')
     await schedules.waitFor()

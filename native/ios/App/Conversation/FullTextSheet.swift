@@ -10,7 +10,11 @@ struct PhoneFullText: Identifiable, Equatable {
 
     init?(session: String, message: NativeJSON) {
         guard let messageId = message["id"].string else { return nil }
-        let fields = NativeTranscriptPage.fields(of: message)
+        var fields = NativeTranscriptPage.fields(of: message)
+        // Subagents open in their dedicated inspector sheet rather than dumping raw JSON details.
+        if case .object = message["subagent"] {
+            fields.removeAll { $0 == .details }
+        }
         guard !fields.isEmpty else { return nil }
         self.session = session; self.messageId = messageId; self.fields = fields
     }

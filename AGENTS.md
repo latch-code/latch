@@ -28,7 +28,7 @@ Latch 是跨电脑与手机的 AI Agent 工作台。Node Host（`apps/host`）�
 | `tests/` | 根项目的用例：core 与 sdk 包、兼容入口、仓库脚本 |
 | `src/` | `latch/plugin-sdk`、`latch/harness-sdk`，再导出 `@latch-code/sdk` |
 | `scripts/` | 仓库工具：检查、文档与技能、安全扫描、依赖边界、供应链、工作流 |
-| `native/` | macOS 本机确认与目录组件；`ios/` 含独立 Swift 核心、iPhone/iPad App 与互操作夹具 |
+| `native/` | macOS 本机确认与目录组件；`ios/`（Swift）与 `android/`（Kotlin）原生核心、App 与夹具 |
 | `docs/`、`examples/` | 机制文档；插件示例 |
 
 依赖只向下：`apps/host` → `harness-acp` → `core` → `sdk` → `protocol`；`apps/web` 运行时只用 `protocol`、`ui` 与 `app-sdk`，`apps/desktop` 只用 `protocol`；`testkit` 与 `e2e` 只能写在 devDependencies。矩阵在 `scripts/boundaries.ts` 的 `PROJECTS`，由 `check:boundaries`、`knip` 与 `lint` 执行；违规在边界修，不加例外。

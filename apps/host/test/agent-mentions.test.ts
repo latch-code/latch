@@ -487,3 +487,31 @@ test('deleting the target disposes of a delivery, and a restart drops one whose 
   const reopened = await f.open()
   await expect(reopened.deliveryByRequest(caller, second.requestId)).rejects.toMatchObject({ code: 'agent-mention-missing' })
 })
+
+test('pages settled history without hiding older unresolved work or reading every target', async () => {
+  const f = await fixture()
+  const records = Array.from({ length: 137 }, (_, index) => ({
+    id: randomUUID(),
+    requestId: randomUUID(),
+    sourceAgentId: source,
+    targetAgentId: target,
+    initiator: 'person',
+    text: 'question ' + index,
+    createdAt: new Date(index).toISOString(),
+    deviceId: caller.device.id,
+    dispatchId: randomUUID(),
+    ...(index === 0 ? {} : { refusal: { status: 409, code: 'busy', message: 'busy' } }),
+  }))
+  await mkdir(join(f.directory, 'agents'), { mode: 0o700 })
+  await writeFile(join(f.directory, 'agents', 'mentions.json'), JSON.stringify({ records, retired: {} }), { mode: 0o600 })
+  const service = await f.open()
+  const first = await service.readPage(caller, source, { limit: 50 })
+  expect(first.mentions.map(m => m.id)).toEqual([records[0]!.id, ...records.slice(-50).map(r => r.id)])
+  const second = await service.readPage(caller, source, { limit: 50, before: first.before })
+  const third = await service.readPage(caller, source, { limit: 50, before: second.before })
+  expect([...third.mentions, ...second.mentions].map(m => m.id)).toEqual(records.slice(1, -50).map(r => r.id))
+  expect(third.before).toBeUndefined()
+  await expect(service.readPage(caller, source, { limit: 50, before: randomUUID() })).rejects.toMatchObject({
+    code: 'agent-history-changed',
+  })
+})

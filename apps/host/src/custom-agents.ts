@@ -8,6 +8,11 @@ import {
   AGENT_FILE_SCHEDULES,
   AGENT_FILE_VERSION,
   AGENT_HUES,
+  AGENT_MATRIX_ICONS,
+  AGENT_MATRIX_TONES,
+  AGENT_REACH_PEOPLE_MAX,
+  DEFAULT_MATRIX_ICONS,
+  fallbackMatrixIcon,
   builtinMode,
   LADDER_MODE,
   type BuiltinMode,
@@ -28,6 +33,7 @@ import {
   type AgentMemoryCreate,
   type AgentMemoryPatch,
   type AgentNote,
+  type AgentReach,
   type AgentSkillBody,
   type CustomAgent,
   type CustomAgentCreate,
@@ -42,10 +48,13 @@ import {
   type TaskSummary,
   MEMORY_UNDO_DAYS,
   outsideMemory,
+  GITHUB_LABEL_MAX,
   GITHUB_REPOS_MAX,
+  githubLabelName,
   githubRepoKey,
   normalizeGitHubRepos,
   parseGitHubRepo,
+  type AgentWakeOn,
 } from '@latch-code/protocol'
 import { MODE_CONFIG_ID } from '@latch-code/core'
 import { AppError, type MemoryRecallResult, type RecalledMemory } from '@latch-code/sdk'
@@ -64,7 +73,6 @@ import { scheduleSchema } from './schedule.ts'
 import { HELPER_HOME_NAME, homeBelongsTo } from './session-folders.ts'
 
 export { CUSTOM_AGENT_ID } from '@latch-code/protocol'
-const MAX_AGENTS = 64
 const MAX_MEMORIES = 128
 /** Per owner. Past it the oldest dismissed go first, then the oldest saved; pending ones are never dropped. */
 export const MAX_PROPOSALS = 64
@@ -105,6 +113,26 @@ const model = z.strictObject({
   effort: z.string().regex(MODEL_EFFORT).optional(),
 })
 const engineOptions = z.record(z.string().min(1).max(128), z.string().max(1024)).refine(value => Object.keys(value).length <= 8)
+const dispatchOption = (max: number) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    .refine(printable)
+    .refine(value => !looksSecret(value))
+export const dispatchProfileSchema = z.strictObject({
+  harnessId,
+  modelId: dispatchOption(1024).optional(),
+  effort: dispatchOption(256).optional(),
+  permission: z.enum(['ask', 'plan', 'rule']).optional(),
+})
+export const dispatchPreferencesSchema = z.strictObject({
+  mode: z.enum(['smart', 'always', 'defaults']),
+  profile: dispatchProfileSchema.optional(),
+  worktree: z.boolean().optional(),
+  returnScope: z.enum(['none', 'summary', 'summary-and-evidence']).optional(),
+})
 const instructions = z.string().max(32_000)
 const skills = z.array(skillId).max(64).refine(unique)
 const ownSkill = z
@@ -122,6 +150,24 @@ const ownSkills = z
   .refine(items => items.reduce((total, item) => total + item.content.length, 0) <= PERSONAL_SKILL_LIMITS.total)
 const tools = z.array(pluginId).max(64).refine(unique)
 const workComputer = z.strictObject({ hostId: z.string().regex(/^[a-z2-7]{52}$/u), agentId })
+/** One line a connector reported, already masked: no control characters or direction overrides. */
+const reachLine = (min: number) =>
+  z
+    .string()
+    .min(min)
+    .max(80)
+    .refine(value => !/[\p{Cc}\p{Surrogate}\u202a-\u202e\u2066-\u2069]/u.test(value))
+/** 「谁能找它」 as stored: a person is the Host's hash of a verified sender, never the sender's key. */
+const reachPerson = z.strictObject({ id: hash, name: reachLine(0), from: reachLine(1).optional(), addedAt: stamp })
+const storedReach = z.strictObject({
+  mode: z.literal('listed'),
+  people: z
+    .array(reachPerson)
+    .max(AGENT_REACH_PEOPLE_MAX)
+    .refine(people => unique(people.map(person => person.id))),
+})
+/** As a client sends it: the people to keep, by ID. It can only remove. */
+const reachPatch = z.strictObject({ mode: z.literal('listed'), people: z.array(hash).max(AGENT_REACH_PEOPLE_MAX).refine(unique) })
 /** As stored: each one a repository in its stored form, no repeats, at least one (none is stored as absent). */
 const storedGitHubRepos = z
   .array(
@@ -145,6 +191,23 @@ const githubRepos = z
     }
     return normalized
   })
+/** 「什么时候叫醒它」 as stored: only what is on, the label already in its stored form; never an empty object. */
+const storedWakeOn = z
+  .strictObject({
+    reviewRequested: z.literal(true).optional(),
+    ciFailed: z.literal(true).optional(),
+    issueLabel: z
+      .string()
+      .refine(value => githubLabelName(value) === value)
+      .optional(),
+  })
+  .refine(value => Object.keys(value).length > 0)
+/** As a client sends it: the whole setting. The label is checked in the write, so a bad one gets its own refusal. */
+const wakeOnInput = z.strictObject({
+  reviewRequested: z.literal(true).optional(),
+  ciFailed: z.literal(true).optional(),
+  issueLabel: z.string().max(400).optional(),
+})
 const config = z.strictObject({
   workComputer: workComputer.optional(),
   name,
@@ -162,13 +225,20 @@ const config = z.strictObject({
   ownSkills: ownSkills.optional(),
   tools: tools.optional(),
   defaultProjectId: projectId.optional(),
+  dispatchPreferences: dispatchPreferencesSchema.optional(),
 })
 const face = { bracket: z.enum(AGENT_BRACKETS), eyes: z.enum(AGENT_EYES), hue: z.enum(AGENT_HUES) }
-/** What a client may choose: a face. A picture is named only by the Host, once it has decoded and stored it. */
-const faceAvatar = z.discriminatedUnion('kind', [z.strictObject({ kind: z.literal('face'), ...face })])
+const matrixIcon = z.enum(AGENT_MATRIX_ICONS)
+const matrixTone = z.enum(AGENT_MATRIX_TONES)
+/** What a client may choose: a classic bracket face or a 7x7 dot-matrix icon. Pictures are named only by the Host. */
+const faceAvatar = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('face'), ...face }),
+  z.strictObject({ kind: z.literal('matrix'), ...face, icon: matrixIcon, tone: matrixTone.optional() }),
+])
 const avatar = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('face'), ...face }),
-  z.strictObject({ kind: z.literal('image'), image: hash, ...face }),
+  z.strictObject({ kind: z.literal('matrix'), ...face, icon: matrixIcon, tone: matrixTone.optional() }),
+  z.strictObject({ kind: z.literal('image'), image: hash, ...face, icon: matrixIcon.optional(), tone: matrixTone.optional() }),
 ])
 const notifications = z.strictObject({ completed: z.boolean(), failed: z.boolean(), waiting: z.boolean() })
 function consultationFields<T extends z.ZodType>(flag: T) {
@@ -180,6 +250,7 @@ function consultationFields<T extends z.ZodType>(flag: T) {
     canDispatchCode: flag,
     canSearchWeb: flag,
     canUseGitHub: flag,
+    canReadProjectSessionsExternally: flag,
   }
 }
 const consultationSettings = consultationFields(z.boolean().optional())
@@ -189,6 +260,7 @@ const createSchema = config.extend({
   avatar: faceAvatar.optional(),
   ...consultationSettings,
   githubRepos: githubRepos.optional(),
+  wakeOn: wakeOnInput.optional(),
 })
 const patchSchema = z.strictObject({
   workComputer: workComputer.nullable().optional(),
@@ -207,17 +279,22 @@ const patchSchema = z.strictObject({
   ownSkills: ownSkills.optional(),
   tools: tools.nullable().optional(),
   defaultProjectId: projectId.nullable().optional(),
+  dispatchPreferences: dispatchPreferencesSchema.nullable().optional(),
   avatar: faceAvatar.optional(),
   notifications: notifications.nullable().optional(),
   ...consultationSettings,
   githubRepos: githubRepos.optional(),
+  wakeOn: wakeOnInput.nullable().optional(),
   keepAwakeForSchedules: z.boolean().optional(),
   generalFacts: z.boolean().optional(),
+  pinned: z.boolean().optional(),
+  reach: reachPatch.nullable().optional(),
   requestId,
   baseRevision: revision,
 })
 const generalPatchSchema = z.strictObject({
   ...consultationSettings,
+  dispatchPreferences: dispatchPreferencesSchema.nullable().optional(),
   harnessId: harnessId.nullable().optional(),
   model: model.nullable().optional(),
   engineOptions: engineOptions.nullable().optional(),
@@ -237,6 +314,31 @@ export interface ConsultationChange {
   webSearchOff?: boolean
   /** GitHub switched off, or a watched repository removed: reads in flight are dropped. */
   githubOff?: boolean
+  /** External project-session read switched off: in-flight external lookups are dropped. */
+  externalProjectReadOff?: boolean
+}
+
+/** The setting a write asks for, as stored; undefined when it turns every event off. */
+function wakeOnOf(input: z.infer<typeof wakeOnInput>): AgentWakeOn | undefined {
+  const label = input.issueLabel === undefined ? undefined : githubLabelName(input.issueLabel)
+  if (input.issueLabel !== undefined && label === undefined)
+    throw new AppError(400, 'agent-wake-label', `标签名为 1 到 ${GITHUB_LABEL_MAX} 个字符，不能有逗号或控制字符。`)
+  const next: AgentWakeOn = {
+    ...(input.reviewRequested ? { reviewRequested: true as const } : {}),
+    ...(input.ciFailed ? { ciFailed: true as const } : {}),
+    ...(label !== undefined ? { issueLabel: label } : {}),
+  }
+  return Object.keys(next).length ? next : undefined
+}
+function wakeNeedsGitHub(): AppError {
+  return new AppError(400, 'agent-wake-needs-github', '先开启 GitHub 并至少列出一个仓库，GitHub 上的事件才能叫醒它。')
+}
+/** What the wake poller follows of every Agent; empty while no Agent has an event on, so nothing is compared then. */
+function wakeBasis(state: Readonly<State>): string {
+  const on = [...(state.general ? [state.general] : []), ...state.agents].filter(agent => agent.wakeOn)
+  return on.length
+    ? canonicalJson(on.map(agent => [agent.id, agent.wakeOn, agent.githubRepos ?? [], !!agent.canUseGitHub, !!agent.workComputer]))
+    : ''
 }
 
 function removesConsultationOnly(patch: ConsultationPatch): boolean {
@@ -247,8 +349,13 @@ function removesConsultationOnly(patch: ConsultationPatch): boolean {
  * A patch that only takes grants away: switches turned off and, when `reposOnlyRemoved` says so of the list it sends,
  * watched repositories removed. Its audit may fail without stopping it.
  */
-function lowersOnly(patch: ConsultationPatch & { githubRepos?: unknown }, reposOnlyRemoved: boolean | undefined): boolean {
-  const { githubRepos: _repos, ...rest } = patch
+function lowersOnly(
+  patch: ConsultationPatch & { githubRepos?: unknown; wakeOn?: unknown },
+  reposOnlyRemoved: boolean | undefined,
+): boolean {
+  const { githubRepos: _repos, wakeOn: wake, ...rest } = patch
+  // Turning every wake event off takes something away, like a switch turned off; any other wake setting is a grant.
+  if (wake !== undefined && wake !== null) return false
   if (reposOnlyRemoved === undefined) return removesConsultationOnly(rest)
   if (!reposOnlyRemoved) return false
   const others = Object.keys(rest).filter(key => key !== 'requestId' && key !== 'baseRevision')
@@ -263,6 +370,7 @@ function applyConsultationPatch(target: StoredConsultation, patch: ConsultationP
   const codeWasOn = !!target.canDispatchCode
   const searchWasOn = !!target.canSearchWeb
   const githubWasOn = !!target.canUseGitHub
+  const externalProjectReadWasOn = !!target.canReadProjectSessionsExternally
   for (const key of Object.keys(consultationSettings) as (keyof ConsultationPatch)[]) {
     const value = patch[key]
     if (value !== undefined) assign(target, key, value ? true : null)
@@ -282,6 +390,7 @@ function applyConsultationPatch(target: StoredConsultation, patch: ConsultationP
     ...(codeWasOn && !target.canDispatchCode ? { codeDispatchOff: true } : {}),
     ...(searchWasOn && !target.canSearchWeb ? { webSearchOff: true } : {}),
     ...(githubWasOn && !target.canUseGitHub ? { githubOff: true } : {}),
+    ...(externalProjectReadWasOn && !target.canReadProjectSessionsExternally ? { externalProjectReadOff: true } : {}),
   }
   if (before === after) return change
   if (after === 'off') change.outgoing = 'all'
@@ -316,8 +425,11 @@ const agentSchema = config.extend({
   notifications: notifications.optional(),
   ...storedConsultationSettings,
   githubRepos: storedGitHubRepos.optional(),
+  wakeOn: storedWakeOn.optional(),
   keepAwakeForSchedules: z.literal(true).optional(),
   generalFactsOff: z.literal(true).optional(),
+  pinnedAt: stamp.optional(),
+  reach: storedReach.optional(),
   revision,
   createdAt: stamp,
   updatedAt: stamp,
@@ -351,7 +463,7 @@ const agentFileSchema = z.strictObject({
     harnessId,
     mode: z.enum(['chat', 'agent']),
     instructions,
-    avatar: z.strictObject(face),
+    avatar: z.strictObject({ ...face, icon: matrixIcon.optional(), tone: matrixTone.optional() }),
   }),
   memories: z
     .array(z.strictObject({ content, savedAt: stamp, origin, external: z.boolean() }))
@@ -544,19 +656,19 @@ function checkRecords(state: OwnerRecords & { agents: Record_[]; general?: Recor
 }
 /** Version 3, frozen for the upgrade: 通用 always present, in its own shape. */
 const v3StateSchema = z
-  .strictObject({ version: z.literal(3), general: v3GeneralSchema, agents: z.array(agentSchema).max(MAX_AGENTS), ...ownerRecords })
+  .strictObject({ version: z.literal(3), general: v3GeneralSchema, agents: z.array(agentSchema), ...ownerRecords })
   .superRefine(checkRecords)
 type V3State = z.infer<typeof v3StateSchema>
 const stateSchema = z
   .strictObject({
     version: z.literal(4),
-    /** 通用 kept from an earlier version: an ordinary Agent with ID `general`, outside `agents` and its cap. */
+    /** 通用 kept from an earlier version: an ordinary Agent with ID `general`, outside `agents`. */
     general: generalRecordSchema.optional(),
     /** A version 3 通用 until `settleGeneral` keeps it as `general` or, blank in every record, drops it. */
     pendingGeneral: v3GeneralSchema.optional(),
     /** 通用's definition hash as version 3 had it, until its schedules name it (`finishGeneralSchedules`). */
     pendingGeneralSchedules: z.strictObject({ definition: hash }).optional(),
-    agents: z.array(agentSchema).max(MAX_AGENTS),
+    agents: z.array(agentSchema),
     ...ownerRecords,
   })
   .superRefine((state, ctx) => {
@@ -603,6 +715,10 @@ interface Options {
   audit: Pick<AuditLog, 'append'>
   now?: () => number
   consultationChanged?: (owner: string, change: ConsultationChange) => void
+  /** Some Agent's wake events, or what they depend on (GitHub, its repositories, its computer), changed. */
+  wakesChanged?: () => void
+  /** Whether a saved Agent may switch to another ready shared-session-store account of the same preset. */
+  canSwitchAccount?: (fromHarnessId: string, toHarnessId: string) => boolean
   atomicFs?: AtomicWriteFs
 }
 
@@ -627,6 +743,7 @@ function definitionHashOf(state: Readonly<OwnerRecords>, agent: State['agents'][
     workComputer: destination,
     canSearchWeb,
     canUseGitHub,
+    canReadProjectSessionsExternally,
     githubRepos: watched,
   } = agent
   const options = scheduledEngineOptions(harness, mode, engineOptions, state.legacyScheduleModes?.[id])
@@ -643,6 +760,7 @@ function definitionHashOf(state: Readonly<OwnerRecords>, agent: State['agents'][
     ...(options ? { engineOptions: options } : {}),
     ...(canSearchWeb ? { canSearchWeb: true } : {}),
     ...(canUseGitHub ? { canUseGitHub: true } : {}),
+    ...(canReadProjectSessionsExternally ? { canReadProjectSessionsExternally: true } : {}),
     ...(watched?.length ? { githubRepos: watched } : {}),
     memories: memoryBasis(state, id),
   })
@@ -841,7 +959,14 @@ export class CustomAgents {
         harnessId: agent.harnessId,
         mode: agent.mode,
         instructions: agent.instructions,
-        avatar: { bracket: agent.avatar.bracket, eyes: agent.avatar.eyes, hue: agent.avatar.hue },
+        avatar: {
+          bracket: agent.avatar.bracket,
+          eyes: agent.avatar.eyes,
+          hue: agent.avatar.hue,
+          ...('icon' in agent.avatar && agent.avatar.icon
+            ? { icon: agent.avatar.icon, ...(agent.avatar.tone ? { tone: agent.avatar.tone } : {}) }
+            : {}),
+        },
       },
       memories: memories.map(memory => ({
         content: memory.content,
@@ -893,15 +1018,24 @@ export class CustomAgents {
     const file = agentFileSchema.parse(input.file)
     const request = { requestId: rid, file }
     return this.mutate('create', 'agent', 'import', request, actor, state => {
-      if (state.agents.length >= MAX_AGENTS) throw new AppError(409, 'agent-limit', `最多保存 ${MAX_AGENTS} 个 Agent。`)
       const at = this.at(),
         id = `agt_${randomUUID()}`
       const { avatar: look, ...definition } = file.agent
+      const importedAvatar: AgentAvatar = look.icon
+        ? {
+            kind: 'matrix',
+            bracket: look.bracket,
+            eyes: look.eyes,
+            hue: look.hue,
+            icon: look.icon,
+            ...(look.tone ? { tone: look.tone } : {}),
+          }
+        : { kind: 'face', bracket: look.bracket, eyes: look.eyes, hue: look.hue }
       state.agents.push({
         ...definition,
         skills: [],
         id,
-        avatar: { kind: 'face', ...look },
+        avatar: importedAvatar,
         revision: 1,
         createdAt: at,
         updatedAt: at,
@@ -1113,10 +1247,10 @@ export class CustomAgents {
         || parsed.canDispatchCode === true
         || parsed.canSearchWeb === true
         || parsed.canUseGitHub === true
+        || parsed.canReadProjectSessionsExternally === true
         || (parsed.githubRepos?.length ?? 0) > 0
       if (parsed.workComputer && hasLocalGrant)
         throw new AppError(400, 'agent-work-computer-local', '工作电脑上的 Agent 不能在原电脑开启本机能力，请在目标电脑配置。')
-      if (state.agents.length >= MAX_AGENTS) throw new AppError(409, 'agent-limit', `最多保存 ${MAX_AGENTS} 个 Agent。`)
       const {
         requestId: _,
         avatar: chosen,
@@ -1127,9 +1261,13 @@ export class CustomAgents {
         canDispatchCode,
         canSearchWeb,
         canUseGitHub,
+        canReadProjectSessionsExternally,
         githubRepos: nextRepos,
+        wakeOn: nextWake,
         ...definition
       } = parsed
+      const wakeOn = nextWake && wakeOnOf(nextWake)
+      if (wakeOn && (canUseGitHub !== true || !nextRepos?.length)) throw wakeNeedsGitHub()
       const grants: StoredConsultation = {}
       applyConsultationPatch(grants, {
         canConsultAgents,
@@ -1139,6 +1277,7 @@ export class CustomAgents {
         canDispatchCode,
         canSearchWeb,
         canUseGitHub,
+        canReadProjectSessionsExternally,
       })
       const at = this.at()
       const id = `agt_${randomUUID()}`
@@ -1146,6 +1285,7 @@ export class CustomAgents {
         ...definition,
         ...grants,
         ...(nextRepos?.length ? { githubRepos: nextRepos } : {}),
+        ...(wakeOn ? { wakeOn } : {}),
         id,
         avatar: chosen ?? avatarFor(state.agents),
         revision: 1,
@@ -1153,7 +1293,12 @@ export class CustomAgents {
         updatedAt: at,
       })
       state.chats[id] = { state: 'empty' }
-      return { target: id, customAgentId: id, permission: standardAgentMode(parsed.harnessId, parsed.engineOptions) }
+      return {
+        target: id,
+        customAgentId: id,
+        permission: standardAgentMode(parsed.harnessId, parsed.engineOptions),
+        dispatchPermission: parsed.dispatchPreferences?.profile?.permission,
+      }
     }).then(result => ({ ...result, value: this.get(result.value) }))
   }
 
@@ -1170,8 +1315,13 @@ export class CustomAgents {
       const found = recordOf(state, id)
       if (!found) throw missing()
       if (found.revision !== parsed.baseRevision) throw changed()
-      // A helper is who it is: another Harness is another helper, so the Agent's own is the only one it takes.
-      if (parsed.harnessId !== undefined && parsed.harnessId !== found.harnessId) throw harnessFixed()
+      // A helper stays on its Harness: only another ready shared-session-store account of the same preset is allowed.
+      if (
+        parsed.harnessId !== undefined
+        && parsed.harnessId !== found.harnessId
+        && !this.options.canSwitchAccount?.(found.harnessId, parsed.harnessId)
+      )
+        throw harnessFixed()
       const {
         requestId: _,
         baseRevision: __,
@@ -1186,14 +1336,29 @@ export class CustomAgents {
         canConsultLocalAgents: local,
         useOwnPermissionsForConsultations: ownPermissions,
         canDispatchCode: dispatchCode,
+        dispatchPreferences: preferences,
         canSearchWeb: searchWeb,
         canUseGitHub: useGitHub,
+        canReadProjectSessionsExternally: readProjectSessionsExternally,
         githubRepos: nextRepos,
+        wakeOn: nextWake,
         keepAwakeForSchedules: wake,
         generalFacts: knows,
+        pinned: nextPinned,
+        reach: nextReach,
         ...rest
       } = parsed
       Object.assign(found, stripUndefined(rest), { revision: found.revision + 1, updatedAt: this.at() })
+      if (nextPinned === true && !found.pinnedAt) found.pinnedAt = this.at()
+      else if (nextPinned === false) delete found.pinnedAt
+      if (nextReach === null) delete found.reach
+      else if (nextReach) {
+        // A form can take people off the list. Only the owner's own decision on a held request puts one on.
+        const listed = found.reach?.people ?? []
+        if (nextReach.people.some(person => !listed.some(item => item.id === person)))
+          throw new AppError(400, 'agent-reach-person', '名单里的人只能在有人找它时由你加入。')
+        found.reach = { mode: 'listed', people: listed.filter(person => nextReach.people.includes(person.id)) }
+      }
       assign(found, 'notifications', nextNotifications)
       // Off is the default, so it is stored only as on.
       const consultation = applyConsultationPatch(found, {
@@ -1204,6 +1369,7 @@ export class CustomAgents {
         canDispatchCode: dispatchCode,
         canSearchWeb: searchWeb,
         canUseGitHub: useGitHub,
+        canReadProjectSessionsExternally: readProjectSessionsExternally,
       })
       const reposBefore = found.githubRepos ?? []
       if (nextRepos !== undefined) assign(found, 'githubRepos', nextRepos.length ? nextRepos : null)
@@ -1213,11 +1379,20 @@ export class CustomAgents {
       const reposRemoved = [...earlier].some(key => !kept.has(key))
       const reposAdded = [...kept].some(key => !earlier.has(key))
       if (reposRemoved) consultation.githubOff = true
+      const asked = nextWake ? wakeOnOf(nextWake) : undefined
+      if (nextWake !== undefined) assign(found, 'wakeOn', asked ?? null)
+      if (found.wakeOn && (!found.canUseGitHub || !found.githubRepos?.length)) {
+        if (asked) throw wakeNeedsGitHub()
+        // Left from before: dropped with the switch or the last repository, so turning GitHub on again later does not
+        // resume starts nobody chose again.
+        delete found.wakeOn
+      }
       assign(found, 'keepAwakeForSchedules', wake === undefined ? undefined : wake ? true : null)
       // On is the default, so it is stored only as off.
       assign(found, 'generalFactsOff', knows === undefined ? undefined : knows ? null : true)
       assign(found, 'model', nextModel)
       assign(found, 'engineOptions', nextOptions)
+      assign(found, 'dispatchPreferences', preferences)
       assign(found, 'tools', nextTools)
       assign(found, 'defaultProjectId', project)
       const moves =
@@ -1229,12 +1404,54 @@ export class CustomAgents {
         target: id,
         customAgentId: id,
         permission: standardAgentMode(found.harnessId, nextOptions),
+        dispatchPermission: preferences || dispatchCode ? found.dispatchPreferences?.profile?.permission : undefined,
         consultationChange: moves
-          ? { outgoing: 'all', receiverChanged: true, codeDispatchOff: true, webSearchOff: true, githubOff: true }
+          ? {
+              outgoing: 'all',
+              receiverChanged: true,
+              codeDispatchOff: true,
+              webSearchOff: true,
+              githubOff: true,
+              externalProjectReadOff: true,
+            }
           : consultation,
         ...(moves && pauseSchedules ? { beforeCommit: pauseSchedules } : {}),
+        ...(nextReach !== undefined ? { reach: reachAudit(found.reach) } : {}),
         lowering: lowersOnly(parsed, nextRepos === undefined ? undefined : !reposAdded),
       }
+    }).then(result => ({ ...result, value: this.record(id) }))
+  }
+
+  /** 「谁能找它」 of one Agent: undefined while everyone a plugin lets through may reach it, and for an Agent that is gone. */
+  reachOf(id: string): AgentReach | undefined {
+    return this.journal.read(state => recordOf(state, id)?.reach) as AgentReach | undefined
+  }
+
+  /**
+   * 「接并加入名单」: the owner's decision on a held request puts its verified sender on the list. Only while the Agent
+   * uses its list; audited and answered by its receipt like any change to the Agent.
+   */
+  addReachPerson(
+    id: string,
+    input: { requestId: string; baseRevision: number; person: { id: string; name: string; from?: string } },
+    actor: AgentActor,
+  ): Promise<AgentMutation<CustomAgent>> {
+    memoryOwner.parse(id)
+    const parsed = z.strictObject({ requestId, baseRevision: revision, person: reachPerson.omit({ addedAt: true }) }).parse(input)
+    return this.mutate('update', 'agent', `${id}/reach`, parsed, actor, state => {
+      const found = recordOf(state, id)
+      if (!found) throw missing()
+      if (found.revision !== parsed.baseRevision) throw changed()
+      if (!found.reach) throw new AppError(409, 'agent-reach-open', '这个 Agent 现在不看名单，先改成「只有名单里的人」再加入。')
+      if (!found.reach.people.some(person => person.id === parsed.person.id)) {
+        if (found.reach.people.length >= AGENT_REACH_PEOPLE_MAX)
+          throw new AppError(409, 'agent-reach-limit', `名单最多 ${AGENT_REACH_PEOPLE_MAX} 人，请先移除不再需要的人。`)
+        const at = this.at()
+        found.reach.people.push({ ...parsed.person, addedAt: at })
+        found.revision += 1
+        found.updatedAt = at
+      }
+      return { target: id, customAgentId: id, reach: reachAudit(found.reach) }
     }).then(result => ({ ...result, value: this.record(id) }))
   }
 
@@ -1254,7 +1471,11 @@ export class CustomAgents {
       if (!found) throw missing()
       if (found.revision !== parsed.baseRevision) throw changed()
       const { bracket, eyes, hue } = found.avatar
-      found.avatar = { kind: 'image', image: parsed.image, bracket, eyes, hue }
+      const preserved =
+        'icon' in found.avatar && found.avatar.icon
+          ? { icon: found.avatar.icon, ...(found.avatar.tone ? { tone: found.avatar.tone } : {}) }
+          : {}
+      found.avatar = { kind: 'image', image: parsed.image, bracket, eyes, hue, ...preserved }
       found.revision++
       found.updatedAt = this.at()
       return { target: id, customAgentId: id }
@@ -1269,7 +1490,10 @@ export class CustomAgents {
       if (!found) throw missing()
       if (found.revision !== parsed.baseRevision) throw changed()
       const { bracket, eyes, hue } = found.avatar
-      found.avatar = { kind: 'face', bracket, eyes, hue }
+      found.avatar =
+        found.avatar.kind === 'image' && found.avatar.icon
+          ? { kind: 'matrix', bracket, eyes, hue, icon: found.avatar.icon, ...(found.avatar.tone ? { tone: found.avatar.tone } : {}) }
+          : { kind: 'face', bracket, eyes, hue }
       found.revision++
       found.updatedAt = this.at()
       return { target: id, customAgentId: id }
@@ -1733,7 +1957,8 @@ export class CustomAgents {
   async migrateChats(tasks: readonly TaskSummary[], authorize: () => void): Promise<void> {
     const latest = new Map<string, TaskSummary>()
     for (const task of tasks) {
-      const owner = task.agent?.customAgentId ?? (task.generalChat ? GENERAL_AGENT_ID : undefined)
+      const owner =
+        task.roomOf || task.reviewOf ? undefined : (task.agent?.customAgentId ?? (task.generalChat ? GENERAL_AGENT_ID : undefined))
       if (!owner || task.archived || task.automationId || task.forkOf) continue
       const chosen = latest.get(owner)
       if (!chosen || task.updatedAt > chosen.updatedAt || (task.updatedAt === chosen.updatedAt && task.id < chosen.id))
@@ -1975,6 +2200,7 @@ export class CustomAgents {
       customAgentId?: string
       via?: 'proposal' | 'undo' | 'own'
       permission?: BuiltinMode | undefined
+      dispatchPermission?: BuiltinMode | undefined
       consultationChange?: ConsultationChange
       /** A scope reduction that must be durable before this agent change becomes visible. */
       beforeCommit?: () => Promise<void>
@@ -1982,11 +2208,17 @@ export class CustomAgents {
       record?: { action: 'agent.imported'; detail: { customAgentId: string; memories: number; schedules: number; fileHash: string } }
       /** Only takes something away: it goes through when the audit cannot be written. */
       lowering?: boolean
+      /** 「谁能找它」 after this change, when the change touched it. */
+      reach?: { reach: 'open' | 'listed'; reachPeople: number }
     },
     lowering = false,
   ): Promise<AgentMutation<string>> {
     let permission: BuiltinMode | undefined
-    const authorize = () => actor.authorize(permission)
+    let dispatchPermission: BuiltinMode | undefined
+    const authorize = () => {
+      actor.authorize(permission)
+      if (dispatchPermission && dispatchPermission !== permission) actor.authorize(dispatchPermission)
+    }
     authorize()
     const key = digest([actor.actor.deviceId, input.requestId]),
       payload = digest([operation, kind, subject, input])
@@ -2001,9 +2233,12 @@ export class CustomAgents {
         }
         this.prune(state)
         const before = digest([state.general ?? null, state.agents, state.memories, state.proposals]),
+          wakesBefore = wakeBasis(state),
           result = apply(state),
           after = digest([state.general ?? null, state.agents, state.memories, state.proposals])
+        const wakesMoved = wakeBasis(state) !== wakesBefore
         permission = result.permission
+        dispatchPermission = result.dispatchPermission
         authorize()
         let audited = true
         try {
@@ -2020,6 +2255,7 @@ export class CustomAgents {
                 after,
                 ...(result.customAgentId ? { customAgentId: result.customAgentId } : {}),
                 ...(result.via ? { via: result.via } : {}),
+                ...result.reach,
               },
             })
         } catch (error) {
@@ -2034,10 +2270,17 @@ export class CustomAgents {
         state.receipts[key] = stored
         keep(state.receipts)
         const change = result.consultationChange
+        const told =
+          change && (change.outgoing || change.receiverChanged || change.codeDispatchOff || change.webSearchOff || change.githubOff)
         return {
           value: stored,
-          ...(change && (change.outgoing || change.receiverChanged || change.codeDispatchOff || change.webSearchOff || change.githubOff)
-            ? { afterPublish: () => this.options.consultationChanged?.(result.target, change) }
+          ...(told || wakesMoved
+            ? {
+                afterPublish: () => {
+                  if (change && told) this.options.consultationChanged?.(result.target, change)
+                  if (wakesMoved) this.options.wakesChanged?.()
+                },
+              }
             : {}),
         }
       },
@@ -2070,6 +2313,9 @@ export function rememberRequest(prompt: string): string | undefined {
 function ownerDetail(owner: string): { customAgentId?: string } {
   return owner === GENERAL_AGENT_ID ? {} : { customAgentId: owner }
 }
+function reachAudit(reach: { people: readonly unknown[] } | undefined): { reach: 'open' | 'listed'; reachPeople: number } {
+  return { reach: reach ? 'listed' : 'open', reachPeople: reach?.people.length ?? 0 }
+}
 function stripUndefined<T extends object>(value: T): Partial<T> {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as Partial<T>
 }
@@ -2079,21 +2325,32 @@ function assign<T extends object, K extends keyof T>(target: T, key: K, next: T[
   else if (next !== undefined) target[key] = next
 }
 /**
- * An unused bracket and hue first, with dot eyes. Stepping both together visits all 36 pairs, since 4 and 9 share no
- * factor, so the first agents differ in bracket and in hue.
+ * An unused dot-matrix icon and hue first. Stepping both together visits all 208 pairs, since 16 and 13 share no
+ * factor, so new agents start with distinct companion icons and colors while retaining bracket/eyes for compatibility.
  */
 export function avatarFor(agents: ReadonlyArray<{ avatar: AgentAvatar }>): AgentAvatar {
-  const used = new Set(agents.map(agent => `${agent.avatar.bracket}:${agent.avatar.hue}`))
-  const count = AGENT_BRACKETS.length * AGENT_HUES.length
+  const used = new Set(
+    agents.map(agent => {
+      const icon =
+        agent.avatar.kind === 'matrix'
+          ? agent.avatar.icon
+          : (agent.avatar.kind === 'image' && agent.avatar.icon) || fallbackMatrixIcon(agent.avatar)
+      return `${icon}:${agent.avatar.hue}`
+    }),
+  )
+  const count = DEFAULT_MATRIX_ICONS.length * AGENT_HUES.length
   const at = (step: number): AgentAvatar => ({
-    kind: 'face',
+    kind: 'matrix',
     bracket: AGENT_BRACKETS[step % AGENT_BRACKETS.length]!,
     eyes: 'dot',
     hue: AGENT_HUES[step % AGENT_HUES.length]!,
+    icon: DEFAULT_MATRIX_ICONS[step % DEFAULT_MATRIX_ICONS.length]!,
+    tone: 'spark',
   })
   for (let step = 0; step < count; step++) {
     const next = at(step)
-    if (!used.has(`${next.bracket}:${next.hue}`)) return next
+    const icon = next.kind === 'matrix' ? next.icon : fallbackMatrixIcon(next)
+    if (!used.has(`${icon}:${next.hue}`)) return next
   }
   return at(agents.length % count)
 }
@@ -2113,6 +2370,7 @@ const V1_GLYPHS = [
   'palette',
   'telescope',
 ] as const
+const V1_HUES = ['ink', 'slate', 'pine', 'plum', 'wisteria', 'cocoa', 'sand', 'moss', 'mist'] as const
 export function avatarOfGlyph(glyph: string): AgentAvatar | undefined {
   const index = (V1_GLYPHS as readonly string[]).indexOf(glyph)
   if (index < 0) return undefined
@@ -2120,7 +2378,7 @@ export function avatarOfGlyph(glyph: string): AgentAvatar | undefined {
     kind: 'face',
     bracket: AGENT_BRACKETS[index % AGENT_BRACKETS.length]!,
     eyes: AGENT_EYES[Math.floor(index / AGENT_BRACKETS.length) % AGENT_EYES.length]!,
-    hue: AGENT_HUES[index % AGENT_HUES.length]!,
+    hue: V1_HUES[index % V1_HUES.length]!,
   }
 }
 /** Previously Standard ignored its saved engine mode. A dormant value must not start answering approvals after an upgrade. */

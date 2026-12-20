@@ -13,6 +13,8 @@ struct AgentMentionVisit: Hashable {
     @Published var readError: String?
     @Published var revision = 0
     @Published var visit: AgentMentionVisit?
+    @Published var batchPage = AgentBatchPage()
+    @Published var batchRevision = 0
 
     func observe(_ model: PhoneModel, owner: String) async {
         guard let path = PhoneAgentMentions.path(owner), model.agentAccess == .ready,
@@ -44,13 +46,14 @@ struct AgentMentionVisit: Hashable {
 struct AgentConsultations: View {
     @EnvironmentObject private var model: PhoneModel
     @ObservedObject var consultation: AgentMentionSession
+    var grouped: Set<String> = []
 
     var body: some View {
-        let entries = consultation.rows.isEmpty ? [] : PhoneAgents.entries(model.snapshot, windowOpen: model.hasContentWindow)
-        ForEach(consultation.rows) { row in
-            let recipient = entries.first { $0.id == row.target }
+        let workbenches = consultation.rows.isEmpty ? [:] : model.agentsDashboard().workbenches
+        ForEach(consultation.rows.filter { !grouped.contains($0.id) }) { row in
+            let recipient = workbenches[row.target]?.entry
             let recipientName = recipient?.name ?? "已移除的 Agent"
-            let senderName = entries.first { $0.id == row.source }?.name ?? "原 Agent"
+            let senderName = workbenches[row.source]?.entry.name ?? "原 Agent"
             VStack(alignment: .leading, spacing: 10) {
                 ConsultationQuestion(title: row.autonomous ? "\(senderName) 问 \(recipientName)" : "你问 \(recipientName)",
                     text: row.text, isPerson: !row.autonomous)
@@ -92,29 +95,51 @@ struct AgentConsultations: View {
 /** Keep the source conversation and its scroll position mounted while reading the addressed turn on this Host. */
 struct AgentMentionVisitPage: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.horizontalSizeClass) private var width
     @ObservedObject var consultation: AgentMentionSession
     let visit: AgentMentionVisit
     @State private var detail: PhoneAgentRead = .loading
     @State private var observedWindow: UUID?
     @State private var revision = 0
     private var destination: PhoneAgentMentionDestination { visit.destination }
-    private var accessible: Bool {
-        consultation.visit == visit && model.agentPath.first == visit.source && model.tab == .agents && model.connected
+    /** Keeps the pushed view rendered through normal pop transitions while immediately withdrawing content on lock, disconnect, or revocation. */
+    private var readable: Bool {
+        (consultation.visit == nil || consultation.visit == visit)
+            && model.agentPath.first == visit.source && model.tab == .agents && model.connected
             && model.hasContentWindow && model.agentAccess == .ready && PhoneAgents.entry(model.snapshot, id: visit.source) != nil
             && destination.available(in: model.snapshot)
     }
+    private var accessible: Bool {
+        consultation.visit == visit && readable
+    }
+    private var title: String {
+        PhoneAgents.entry(model.snapshot, id: destination.target).map { PhoneConversation.visible($0.name) } ?? "原回合"
+    }
+    private var detailPath: String { "/link/api/tasks/" + destination.session }
+    private var shownDetail: PhoneAgentRead {
+        if observedWindow == model.privateSnapshot.epoch { return detail }
+        if let cached = model.cachedAgentPart(detailPath) { return .ready(cached) }
+        return .loading
+    }
     var body: some View {
         Group {
-            if !accessible {
+            if !readable {
                 PhoneStateView(title: "原会话暂不可查看", symbol: "bubble.left")
+                    .background(PhoneTheme.canvas)
+                    .navigationTitle(title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .syncTabBar(hidden: width == .compact)
             } else if destination.focus == .chat {
                 // Hosts with no message anchor can still open the original, currently readable conversation.
                 AgentConversationPage(sessionId: destination.session, owner: visit.source)
-                    .task { if model.sessionId != destination.session { await model.openSession(destination.session) } }
+                    .task {
+                        guard accessible else { return }
+                        if model.needsOpenSession(destination.session) { await model.openSession(destination.session) }
+                    }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        switch observedWindow == model.privateSnapshot.epoch ? detail : .loading {
+                        switch shownDetail {
                         case let .ready(value):
                             if let record = destination.record(in: value, snapshot: model.snapshot) {
                                 switch destination.focus {
@@ -139,21 +164,27 @@ struct AgentMentionVisitPage: View {
                         }
                     }.frame(maxWidth: 760, alignment: .leading).padding(16).frame(maxWidth: .infinity)
                 }
-                .navigationTitle(PhoneAgents.entry(model.snapshot, id: destination.target).map { PhoneConversation.visible($0.name) } ?? "原回合")
+                .background(PhoneTheme.canvas)
+                .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
+                .syncTabBar(hidden: width == .compact)
             }
         }
-        .task(id: [model.privateSnapshot.epoch.uuidString, model.generation.uuidString, String(accessible), String(revision)]) {
+        .task(id: [model.privateSnapshot.epoch.uuidString, model.generation.uuidString, String(readable), String(accessible), String(revision)]) {
+            guard readable else {
+                detail = .loading
+                observedWindow = nil
+                return
+            }
+            guard accessible, destination.focus != .chat else { return }
             let window = model.privateSnapshot.epoch
             observedWindow = window
-            let path = "/link/api/tasks/" + destination.session
-            if let cached = model.cachedAgentPart(path) {
+            if let cached = model.cachedAgentPart(detailPath) {
                 detail = .ready(cached)
             } else {
                 detail = .loading
             }
-            guard accessible, destination.focus != .chat else { return }
-            let result = await model.readAgentPart(path)
+            let result = await model.readAgentPart(detailPath)
             guard accessible, model.privateSnapshot.accepts(window), !Task.isCancelled else { return }
             detail = result
         }
@@ -223,16 +254,21 @@ struct AgentMentionField<Content: View>: View {
         return hasMaterial || mentions.team?.round(in: remainder) != nil
     }
     private var materialNotice: String { "协作只发送文字，请先移除附件、引用或成员。" }
-    private var suggestions: MentionComposer {
+    private func resolvedSuggestions(token: (range: NSRange, query: String)?, options: [PhoneAgentEntry]) -> MentionComposer {
         var input = mentions
         if let token {
-            input.personal = .init(entries: PhoneAgentMentions.options(model.snapshot, owner: owner, query: token.query),
+            input.personal = .init(entries: options,
                 blocked: blockingMaterial ? materialNotice : held == nil ? nil : "有待确认的协作请求",
                 select: { choose($0, using: token.range) })
         }
         return input
     }
     var body: some View {
+        let activeToken = token
+        let tokenOptions: [PhoneAgentEntry] = activeToken.map {
+            PhoneAgentMentions.options(model.snapshot, owner: owner, query: $0.query)
+        } ?? []
+        let activeSuggestions = resolvedSuggestions(token: activeToken, options: tokenOptions)
         VStack(alignment: .leading, spacing: 6) {
             if let held {
                 HStack {
@@ -244,12 +280,12 @@ struct AgentMentionField<Content: View>: View {
             }
             if let target, available {
                 HStack(spacing: 7) {
-                    AgentFace(avatar: target.avatar, size: 22)
+                    AgentFace(avatar: target.avatar, size: 22, still: true)
                     Text("发给 " + PhoneConversation.visible(target.name)).font(.subheadline.weight(.medium))
                     Button {
                         text = message; self.target = nil; failure = nil; focused = true
                     } label: { PhoneActionLabel("移除接收者", systemImage: "xmark.circle", iconOnly: true) }
-                        .buttonStyle(.plain).foregroundStyle(PhoneTheme.muted).disabled(sending || held != nil)
+                        .buttonStyle(PhonePressStyle()).foregroundStyle(PhoneTheme.muted).disabled(sending || held != nil)
                 }.padding(.horizontal, 16)
                 if let failure { Text(failure).font(.caption).foregroundStyle(PhoneTheme.red).padding(.horizontal, 16) }
                 let body = message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -269,15 +305,22 @@ struct AgentMentionField<Content: View>: View {
                         .task(id: target.id) { await Task.yield(); addressedFocus = true }
                 } action: {
                     Button { send(to: target) } label: {
-                        Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold)).foregroundStyle(canSend ? .white : PhoneTheme.faint)
-                            .frame(width: 36, height: 36).background(canSend ? PhoneTheme.accent : PhoneTheme.bubble, in: Circle())
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }.disabled(!canSend).accessibilityLabel("发送给" + PhoneConversation.visible(target.name))
+                        Group {
+                            if sending { ProgressView().controlSize(.small).tint(PhoneTheme.ink2) }
+                            else { Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold)).foregroundStyle(canSend ? .white : PhoneTheme.faint) }
+                        }
+                        .frame(width: 36, height: 36)
+                        .background(sending ? PhoneTheme.bubble : canSend ? PhoneTheme.accent : PhoneTheme.bubble, in: Circle())
+                        .padding(4)
+                        .contentShape(.interaction, Rectangle())
+                        .contentShape(.hoverEffect, Circle().inset(by: 4))
+                        .hoverEffect(.highlight)
+                    }.buttonStyle(PhonePressStyle()).disabled(!canSend).accessibilityLabel("发送给" + PhoneConversation.visible(target.name))
                 }
             } else {
-                MentionSuggestions(input: suggestions, maximumHeight: maximumHeight).padding(.horizontal, 12)
-                if !mentions.handlesToken, let token { picker(token) }
-                field().environment(\.agentPickerKeys, pickerKeys)
+                MentionSuggestions(input: activeSuggestions, maximumHeight: maximumHeight).padding(.horizontal, 12)
+                if !mentions.handlesToken, let activeToken { picker(activeToken, options: tokenOptions) }
+                field().environment(\.agentPickerKeys, pickerKeys(token: activeToken, options: tokenOptions, suggestions: activeSuggestions))
             }
         }
         .onAppear {
@@ -295,8 +338,7 @@ struct AgentMentionField<Content: View>: View {
         guard let opened, available else { return }
         model.heldDrafts.address(target, owner: owner, message: message, original: previous, opening: opened)
     }
-    private func picker(_ token: (range: NSRange, query: String)) -> some View {
-        let options = PhoneAgentMentions.options(model.snapshot, owner: owner, query: token.query)
+    private func picker(_ token: (range: NSRange, query: String), options: [PhoneAgentEntry]) -> some View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("选择协作 Agent").font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
@@ -318,7 +360,7 @@ struct AgentMentionField<Content: View>: View {
                                 choose(entry, using: token.range)
                             } label: {
                                 HStack(spacing: 10) {
-                                    AgentFace(avatar: entry.avatar, size: 32, face: entry.face)
+                                    AgentFace(avatar: entry.avatar, size: 32, face: entry.face, still: true)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(PhoneConversation.visible(entry.name)).font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink)
                                         if !entry.duty.isEmpty { Text(PhoneConversation.visible(entry.duty)).font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
@@ -342,13 +384,12 @@ struct AgentMentionField<Content: View>: View {
         previous = text; message = text.replacingCharacters(in: range, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         target = entry; failure = nil; focused = true
     }
-    private var pickerKeys: AgentPickerKeys {
+    private func pickerKeys(token: (range: NSRange, query: String)?, options: [PhoneAgentEntry], suggestions: MentionComposer) -> AgentPickerKeys {
         guard let token else { return AgentPickerKeys() }
         if mentions.handlesToken {
-            let input = suggestions
-            return AgentPickerKeys(keys: input.keys, select: { _ = input.handle($0) })
+            return AgentPickerKeys(keys: suggestions.keys, select: { _ = suggestions.handle($0) })
         }
-        let entries = PhoneAgentMentions.options(model.snapshot, owner: owner, query: token.query).filter(\.available)
+        let entries = options.filter(\.available)
         var keys = [UIKeyCommand.inputEscape]
         if !blockingMaterial && !entries.isEmpty { keys += [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "\r", "\t"] }
         return AgentPickerKeys(keys: keys, select: { key in

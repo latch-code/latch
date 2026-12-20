@@ -16,7 +16,8 @@ import {
   TerminalGlyph,
   WarningGlyph,
 } from '@latch-code/ui'
-import { currentShell, type UpdateView } from '../core/shell.ts'
+import { currentShell, shellRemoteControl, type UpdateView } from '../core/shell.ts'
+import { ConfirmDialog } from '../components/overlays.tsx'
 import { defineCopy, formatNumber, listText, plural, useLocale } from '../core/i18n.ts'
 import { harnessPresetCopy } from '../core/harnessPresetCopy.ts'
 import { computerState, olderVersion, useComputers } from '../core/computers.ts'
@@ -44,6 +45,20 @@ const COPY = defineCopy(
     exporting: '正在导出',
     export: '导出诊断…',
     view: '查看',
+    remoteService: '远端服务',
+    remoteRuntimeHeadless: (platform: string) => `${platform} · 无界面模式`,
+    restartRemote: '重启远端 Latch',
+    restartingRemote: '正在重启…',
+    restartRemoteBusyTitle: '远端还有未结束的工作',
+    restartRemoteBusyConfirm: '强制重启',
+    restartRemoteBusyMessage: (running: number, waiting: number, terminals: number) => {
+      const parts = [
+        running > 0 ? `${running} 个运行中的会话` : '',
+        waiting > 0 ? `${waiting} 个待审批` : '',
+        terminals > 0 ? `${terminals} 个运行中的终端` : '',
+      ].filter(Boolean)
+      return `当前还有 ${parts.join('、')}。强制重启会中断它们，确认继续吗？`
+    },
   },
   {
     versions: 'Versions',
@@ -61,6 +76,20 @@ const COPY = defineCopy(
     exporting: 'Exporting',
     export: 'Export diagnostics…',
     view: 'View',
+    remoteService: 'Remote service',
+    remoteRuntimeHeadless: (platform: string) => `${platform} · Headless`,
+    restartRemote: 'Restart remote Latch',
+    restartingRemote: 'Restarting…',
+    restartRemoteBusyTitle: 'Remote computer still has active work',
+    restartRemoteBusyConfirm: 'Force restart',
+    restartRemoteBusyMessage: (running: number, waiting: number, terminals: number) => {
+      const parts = [
+        running > 0 ? `${running} running sessions` : '',
+        waiting > 0 ? `${waiting} pending approvals` : '',
+        terminals > 0 ? `${terminals} active terminals` : '',
+      ].filter(Boolean)
+      return `There are ${parts.join(', ')} still active. Force restarting will interrupt them. Continue?`
+    },
   },
 )
 
@@ -514,8 +543,42 @@ export function AboutSettings({
   onOpenSession?: (id: string) => void
 }) {
   const [licences, setLicences] = useState(false)
+  const [remoteRestarting, setRemoteRestarting] = useState(false)
+  const [remoteRestartError, setRemoteRestartError] = useState('')
+  const [remoteRestartBusy, setRemoteRestartBusy] = useState<{ running: number; waiting: number; terminals: number } | null>(null)
   const updates = useShellUpdates()
+  const remoteControl = shellRemoteControl()
   const diagnostics = currentShell()?.remote ? undefined : currentShell()?.diagnostics
+  const runRemoteRestart = async (force = false) => {
+    if (!remoteControl || remoteRestarting) return
+    setRemoteRestarting(true)
+    setRemoteRestartError('')
+    setRemoteRestartBusy(null)
+    try {
+      const res = await remoteControl.restartHost(force)
+      if (!res.ok) {
+        setRemoteRestartError(res.message)
+        return
+      }
+      if (res.data.status === 'busy') {
+        setRemoteRestartBusy({
+          running: res.data.running ?? 0,
+          waiting: res.data.waiting ?? 0,
+          terminals: res.data.terminals ?? 0,
+        })
+        return
+      }
+      if (res.data.status === 'failed') {
+        setRemoteRestartError(res.data.message || '远端 Latch 重启失败。')
+        return
+      }
+      window.setTimeout(() => {
+        window.location.reload()
+      }, 400)
+    } finally {
+      setRemoteRestarting(false)
+    }
+  }
   // The desktop app shows its own version beside the Host's; a browser or a phone sees the Host's only, and nothing to install.
   const desktop = updates.view !== null
   const host = access.legacy ? undefined : hostView(snapshot)
@@ -582,6 +645,44 @@ export function AboutSettings({
         />
       )}
       {access.local && diagnostics && <DiagnosticsRow export={diagnostics.export} />}
+      {remoteControl && (
+        <SettingsGroup title={COPY.remoteService}>
+          <SettingsRow
+            title={computerName(snapshot.hostName)}
+            description={
+              host?.runtime
+                ? host.runtime.headless
+                  ? COPY.remoteRuntimeHeadless(
+                      host.runtime.platform === 'linux' ? 'Linux' : host.runtime.platform === 'darwin' ? 'macOS' : host.runtime.platform,
+                    )
+                  : host.runtime.platform === 'darwin'
+                    ? 'macOS'
+                    : host.runtime.platform
+                : undefined
+            }
+            trailing={
+              <Button
+                variant="secondary"
+                loading={remoteRestarting}
+                loadingLabel={COPY.restartingRemote}
+                onClick={() => void runRemoteRestart(false)}>
+                {COPY.restartRemote}
+              </Button>
+            }
+          />
+          {remoteRestartError && <InlineNotice tone="error">{remoteRestartError}</InlineNotice>}
+        </SettingsGroup>
+      )}
+      {remoteRestartBusy && (
+        <ConfirmDialog
+          title={COPY.restartRemoteBusyTitle}
+          message={COPY.restartRemoteBusyMessage(remoteRestartBusy.running, remoteRestartBusy.waiting, remoteRestartBusy.terminals)}
+          confirmLabel={COPY.restartRemoteBusyConfirm}
+          danger
+          onClose={() => setRemoteRestartBusy(null)}
+          onConfirm={() => runRemoteRestart(true)}
+        />
+      )}
       <SettingsGroup
         note={<NoteLine icon={ShieldGlyph} brief={RUNS_AS_YOU_COPY.about(runsOn(access.local === true, snapshot.hostName))} />}>
         <SettingsRow

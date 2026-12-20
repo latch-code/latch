@@ -229,10 +229,24 @@ describe('creating a helper: 「用哪个 Harness 运行」', () => {
     expect(helperCandidates(catalog([agy])).ready[0]?.abilities).toEqual(['files', 'commands', 'mcp', 'ask', 'memory', 'schedule'])
   })
 
-  it('starts the face from the card, in a hue no other Agent wears', () => {
+  it('starts with an unused dot-matrix icon and hue no other Agent wears', () => {
     const taken = [{ avatar: { kind: 'face' as const, bracket: 'round' as const, eyes: 'dot' as const, hue: 'ink' as const } }]
-    expect(firstFace(helperCard(catalog(), pi), taken)).toEqual({ kind: 'face', bracket: 'curly', eyes: 'oval', hue: 'slate' })
-    expect(firstFace(undefined, [])).toEqual({ kind: 'face', bracket: 'round', eyes: 'dot', hue: 'ink' })
+    expect(firstFace(helperCard(catalog(), pi), taken)).toEqual({
+      kind: 'matrix',
+      bracket: 'curly',
+      eyes: 'oval',
+      hue: 'slate',
+      icon: 'rabbit',
+      tone: 'spark',
+    })
+    expect(firstFace(undefined, [])).toEqual({
+      kind: 'matrix',
+      bracket: 'round',
+      eyes: 'dot',
+      hue: 'ink',
+      icon: 'cat',
+      tone: 'spark',
+    })
   })
 
   it('sends the Harness once, with the face and what was written; a chosen model service goes with either kind of Harness', () => {
@@ -417,5 +431,19 @@ describe('a helper’s frame on an open topic', () => {
     expect(helperPermissionBlocked({ ...detail, config: [{ ...config[0]!, currentValue: 'read-only' }] })).toBe(false)
     expect(helperPermissionBlocked({ ...detail, permission: { ...permission, readback: 'none' } })).toBe(false)
     expect(helperPermissionBlocked({ ...detail, summary: { ...detail.summary, agent: undefined } })).toBe(false)
+    // While the Harness is still booting (activity.phase === 'starting') and has not reported its config yet,
+    // or while startChoices is actively applying expectedMode, do not flash a locked composer.
+    expect(helperPermissionBlocked({ ...detail, config: [], activity: { phase: 'starting', since: '2026-01-01T00:00:00Z' } })).toBe(false)
+    expect(
+      helperPermissionBlocked({
+        ...detail,
+        activity: { phase: 'starting', since: '2026-01-01T00:00:00Z' },
+        startChoices: [{ configId: 'mode', value: 'read-only' }],
+      }),
+    ).toBe(false)
+    // Even during starting, a reported mismatch without a matching startChoice still blocks.
+    expect(helperPermissionBlocked({ ...detail, activity: { phase: 'starting', since: '2026-01-01T00:00:00Z' } })).toBe(true)
+    // Once startup ends without reporting config, missing readback blocks as before.
+    expect(helperPermissionBlocked({ ...detail, config: [], activity: { phase: 'model', since: '2026-01-01T00:00:00Z' } })).toBe(true)
   })
 })

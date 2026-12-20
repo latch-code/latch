@@ -87,6 +87,27 @@ public enum SecureDeviceKeys {
             return try P256.Signing.ECDSASignature(derRepresentation: result).rawRepresentation
         }.value
     }
+    /**
+     * Signs a renewal challenge without ever prompting Face ID or passcode. Keys created with legacy `.userPresence`
+     * fail cleanly under `interactionNotAllowed` instead of interrupting the reader with an unexpected system sheet.
+     */
+    public static func signVerificationSilent(_ reference: DeviceKeyReference, statement: Data) async throws -> Data {
+        try await Task.detached(priority: .utility) {
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            context.touchIDAuthenticationAllowableReuseDuration = 0
+            defer { context.invalidate() }
+            let key = try find(tag: reference.verificationTag, context: context)
+            guard LinkBytes.equal(try publicSpki(key), reference.verificationSpki) else { throw NativeFailure.identityMismatch }
+            var failure: Unmanaged<CFError>?
+            guard SecKeyIsAlgorithmSupported(key, .sign, .ecdsaSignatureMessageX962SHA256),
+                  let result = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, statement as CFData, &failure) as Data? else {
+                let error = failure?.takeRetainedValue()
+                throw verificationFailure(domain: error.map { CFErrorGetDomain($0) as String } ?? "", code: error.map { CFErrorGetCode($0) } ?? 0)
+            }
+            return try P256.Signing.ECDSASignature(derRepresentation: result).rawRepresentation
+        }.value
+    }
     /** Backing out of the system sheet, or the system taking it away, is a choice the App respects quietly; anything else is said. */
     public static func verificationFailure(domain: String, code: Int) -> NativeFailure {
         let cancelled = domain == LAErrorDomain ? [LAError.userCancel.rawValue, LAError.systemCancel.rawValue, LAError.appCancel.rawValue, LAError.userFallback.rawValue].contains(code)

@@ -39,17 +39,37 @@ const source = z.strictObject({
     .record(z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/u), line)
     .refine(target => Object.keys(target).length > 0 && Object.keys(target).length <= 16),
 })
-export const pluginReplySourceSchema = source.refine(
-  value =>
-    Object.entries(value.target).every(([key, text]) => safeText(key) && safeText(text))
-    && [value.account, value.destination, value.message].every(safeText),
-  '回复来源含有凭据。',
-)
+const senderName = z
+  .string()
+  .min(1)
+  .max(80)
+  .refine(text => visible(text) && !/[\n\t]/u.test(text))
+  .transform(displayText)
+/** A reply source as a record keeps it: no sender key, and no check that depends on the secrets known right now. */
+export const storedReplySourceSchema = source
+/** What a plugin hands in. The sender's key is hashed before anything is stored; only `source` reaches a row. */
+export const pluginReplySourceSchema = source
+  .extend({ sender: z.strictObject({ key: requestHash, name: senderName.optional() }).optional() })
+  .refine(
+    value =>
+      Object.entries(value.target).every(([key, text]) => safeText(key) && safeText(text))
+      && [value.account, value.destination, value.message].every(safeText),
+    '回复来源含有凭据。',
+  )
 
-/** Retries may carry another bridge observation of the same original message. Keep the first binding's evidence. */
-export function replySourceIdentity({ receivedAt: _receivedAt, chat: _chat, ...identity }: PluginReplySource) {
-  return identity
+/**
+ * Retries may carry another bridge observation of the same original message. Keep the first binding's evidence. The
+ * sender's name is presentation like `chat`; who sent it is identity.
+ */
+export function replySourceIdentity({ receivedAt: _receivedAt, chat: _chat, sender, ...identity }: PluginReplySource) {
+  return sender ? { ...identity, sender: { key: sender.key } } : identity
 }
+
+/** A verified sender is kept only as this hash: which plugin installation saw them, on which account, under which key. */
+const senderHash = (binding: Pick<Binding, 'pluginId' | 'ownerKey' | 'source'>, key: string) =>
+  digest(['plugin-sender', binding.pluginId, binding.ownerKey, binding.source.account, key])
+/** How many choices made in the conversation one turn keeps for the timeline. */
+const MAX_DECIDED = 8
 
 const text = z.string().min(1).max(4_000).refine(visible)
 const replyFormat = z.enum(['text', 'markdown'])
@@ -83,6 +103,13 @@ const rowSchema = z.strictObject({
   receipt: line.optional(),
   format: replyFormat.optional(),
   requests: z.record(uuid, requestHash),
+  /** The verified author of this event, as `senderHash` and a masked name. Absent: the plugin named none. */
+  sender: z.strictObject({ hash: requestHash, name: line.optional() }).optional(),
+  /** Choices the permitted person made in the conversation during this turn; the newest last. */
+  decided: z
+    .array(z.strictObject({ at: stamp, choice: line }))
+    .max(MAX_DECIDED)
+    .optional(),
 })
 type Row = z.infer<typeof rowSchema>
 const MAX_ROWS = 512
@@ -96,6 +123,8 @@ const ruleSchema = z.strictObject({
   requestId: uuid,
   requestHash,
 })
+/** Who may answer this Agent's questions in one conversation of one topic. Without `deviceId` it was taken back. */
+const deciderSchema = ruleSchema.extend({ sender: requestHash, name: line.optional() })
 const schema = z
   .strictObject({
     version: z.literal(1),
@@ -103,6 +132,8 @@ const schema = z
     /** No conversation, body or routing data survives removal. */
     retired: z.array(uuid).max(MAX_RETIRED),
     rules: z.record(requestHash, ruleSchema).default({}),
+    /** Keyed like `rules`. Absent until the first permission is given, so an untouched file reads as before. */
+    deciders: z.record(requestHash, deciderSchema).optional(),
     larkOverrides: z.record(requestHash, z.union([z.literal('review'), requestHash])).optional(),
   })
   .transform(saved => {
@@ -146,6 +177,23 @@ interface ReplyPolicyMutation extends Mutation {
   deviceId: string
   mode: 'direct' | 'review'
 }
+interface DeciderMutation extends Mutation {
+  deviceId: string
+  mode: 'on' | 'off'
+}
+/** One accepted outside event as the decision relay reads it. `sender` is its verified author's hash. */
+export interface OpenReplyEvent extends Binding {
+  id: string
+  sender?: string
+}
+/** The permission one turn's verified sender holds right now. `sender` is the hash a reported choice must match. */
+export interface ConversationDecider {
+  deviceId: string
+  key: string
+  revision: number
+  sender: string
+  conversation: string
+}
 export interface PluginReplyDelivery extends Binding {
   id: string
   sessionId: string
@@ -163,6 +211,7 @@ const unavailable = () => new AppError(404, 'plugin-reply-not-found', '找不到
 const conflict = () => new AppError(409, 'request-conflict', '同一个请求标识不能用于不同操作。')
 const settled = () => new AppError(409, 'plugin-reply-settled', '这条回复已结束或正在发送，请查看原操作的结果。')
 const ruleChanged = () => new AppError(409, 'plugin-reply-policy-changed', '回复方式已变化，请重新读取。')
+const deciderChanged = () => new AppError(409, 'plugin-decider-changed', '这项许可已变化，请重新读取。')
 
 type Conversation = Pick<Binding, 'pluginId' | 'ownerKey' | 'pluginRevision' | 'settingsRevision' | 'agentId' | 'source'>
 export interface ReplyGrantTicket {
@@ -204,6 +253,13 @@ function retire(state: State, ids: Set<string>, replacementKey?: string): void {
   state.retired = state.retired.slice(-MAX_RETIRED)
   const remaining = new Set(state.rows.map(row => conversationKey(row, row.sessionId ?? row.continuedSessionId)))
   for (const key of Object.keys(state.rules)) if (key !== replacementKey && !remaining.has(key)) delete state.rules[key]
+  dropDeciders(state, key => key !== replacementKey && !remaining.has(key))
+}
+
+function dropDeciders(state: State, gone: (key: string, rule: z.infer<typeof deciderSchema>) => boolean): void {
+  if (!state.deciders) return
+  for (const [key, rule] of Object.entries(state.deciders)) if (gone(key, rule)) delete state.deciders[key]
+  if (!Object.keys(state.deciders).length) delete state.deciders
 }
 
 /** Each accepted event keeps its own destination and the permission in effect when it arrived. */
@@ -219,6 +275,7 @@ export class PluginReplies {
     private readonly grantCurrent: (deviceId: string, epoch?: string) => boolean,
     private readonly bindingCurrent: (binding: Conversation) => boolean,
     private readonly larkDefaults?: LarkDefaults,
+    private readonly decisionsOffered: (binding: Conversation) => boolean = () => false,
   ) {}
 
   static async open(options: {
@@ -229,6 +286,8 @@ export class PluginReplies {
     grantCurrent?: (deviceId: string, epoch?: string) => boolean
     bindingCurrent?: (binding: Conversation) => boolean
     larkDefaults?: LarkDefaults
+    /** Whether the plugin generation behind this binding can show a decision in its conversation. Absent: never. */
+    decisionsOffered?: (binding: Conversation) => boolean
   }): Promise<PluginReplies> {
     const journal = await AgentJournal.open<State>(
       options.dataDir,
@@ -248,6 +307,7 @@ export class PluginReplies {
       options.grantCurrent ?? (() => false),
       options.bindingCurrent ?? (() => true),
       options.larkDefaults,
+      options.decisionsOffered,
     )
   }
 
@@ -267,7 +327,7 @@ export class PluginReplies {
     this.requireOpen()
   }
 
-  private grantingDevice(rule?: z.infer<typeof ruleSchema>): string | undefined {
+  private grantingDevice(rule?: Pick<z.infer<typeof ruleSchema>, 'grantedAt' | 'deviceId' | 'deviceEpoch'>): string | undefined {
     return rule?.grantedAt && rule.deviceId && this.grantCurrent(rule.deviceId, rule.deviceEpoch) ? rule.deviceId : undefined
   }
 
@@ -301,20 +361,26 @@ export class PluginReplies {
   }
 
   /** Keep the chosen thread across a crash between dispatch, attachment and the inbound receipt. */
+  /** `heldSender`: the verified sender of an event that was held first, already hashed by `senderOf` when it arrived. */
   async bind(
     input: Binding,
     continuedSessionId?: string,
     receipt?: z.infer<typeof triggerReceipt>,
     ticket?: ReplyGrantTicket,
+    heldSender?: { hash: string; name?: string },
   ): Promise<{ continueId?: string; attachedId?: string }> {
     const { expiresAt, ...identity } = structuredClone(input)
     const parsed = pluginReplySourceSchema.safeParse(identity.source)
     if (!parsed.success) throw new AppError(400, 'plugin-reply-source', '原消息来源无效。')
-    identity.source = parsed.data
+    const { sender: from, ...stored } = parsed.data
+    identity.source = stored
+    const sender = from
+      ? { hash: senderHash(identity, from.key), ...(from.name ? { name: from.name } : {}) }
+      : heldSender && { hash: heldSender.hash, ...(heldSender.name ? { name: heldSender.name } : {}) }
     await this.recover()
     return this.journal.change<{ continueId?: string; attachedId?: string }>(
       `bind:${identity.turnRequestId}`,
-      digest({ ...identity, source: replySourceIdentity(identity.source) }),
+      digest({ ...identity, source: replySourceIdentity(identity.source), ...(sender ? { sender: sender.hash } : {}) }),
       state => {
         const prior = state.rows.find(row => row.turnRequestId === identity.turnRequestId)
         if (prior) {
@@ -327,6 +393,7 @@ export class PluginReplies {
             || (prior.promptHash !== undefined && prior.promptHash !== identity.promptHash)
             || prior.agentId !== identity.agentId
             || digest(replySourceIdentity(prior.source)) !== digest(replySourceIdentity(identity.source))
+            || prior.sender?.hash !== sender?.hash
           )
             throw conflict()
           return { value: { continueId: prior.continuedSessionId, attachedId: prior.sessionId }, changed: false }
@@ -367,6 +434,7 @@ export class PluginReplies {
           ...(direct !== undefined ? { direct: { epoch: this.epoch, revision: direct } } : {}),
           ...(continuedSessionId ? { continuedSessionId } : {}),
           ...(receipt ? { triggerReceipt: receipt } : {}),
+          ...(sender ? { sender } : {}),
           expiresAt,
           id: randomUUID(),
           status: 'available',
@@ -488,10 +556,16 @@ export class PluginReplies {
     }
   }
 
+  /** What the reply setting of this conversation reads right now, for a turn yet to come. */
+  private repliesDirectly(state: Readonly<State>, row: Row, key: string): boolean {
+    return (state.rules[key] ? this.manualDevice(state, row, key) : this.defaultGrant(state, row, false)) !== undefined
+  }
+
   private view(state: State, row: Row, sessionId: string): PluginReplyView {
     const key = conversationKey(row, sessionId)
     const rule = key ? state.rules[key] : undefined
     const current = key && this.bindingCurrent(row)
+    const decider = key ? state.deciders?.[key] : undefined
     return {
       ...this.summary(row, sessionId),
       pluginId: row.pluginId,
@@ -510,12 +584,28 @@ export class PluginReplies {
       ...(current && row.source.conversation
         ? {
             policy: {
-              mode: (rule ? this.manualDevice(state, row, key) : this.defaultGrant(state, row, false))
-                ? ('direct' as const)
-                : ('review' as const),
+              mode: this.repliesDirectly(state, row, key) ? ('direct' as const) : ('review' as const),
               revision: rule?.revision ?? 0,
               audience: row.source.conversation.kind,
             },
+          }
+        : {}),
+      ...(current && row.source.conversation && row.sender && this.decisionsOffered(row)
+        ? {
+            decider: {
+              ...(row.sender.name ? { name: displayText(row.sender.name) } : {}),
+              granted: decider?.sender === row.sender.hash && this.grantingDevice(decider) !== undefined,
+              revision: decider?.revision ?? 0,
+            },
+          }
+        : {}),
+      ...(row.decided?.length
+        ? {
+            decided: row.decided.map(item => ({
+              at: item.at,
+              choice: displayText(item.choice),
+              ...(row.sender?.name ? { by: displayText(row.sender.name) } : {}),
+            })),
           }
         : {}),
       ...(row.text !== undefined ? { text: redactKnownSecrets(row.text) } : {}),
@@ -649,6 +739,157 @@ export class PluginReplies {
     })
   }
 
+  private deciderChange(state: State, input: DeciderMutation) {
+    const row = state.rows.find(item => item.id === input.id && item.sessionId === input.sessionId)
+    const key = row && conversationKey(row, row.sessionId)
+    if (!row || !key || !row.sender) throw unavailable()
+    const rule = state.deciders?.[key]
+    const hash = digest(['decider', input])
+    if (rule?.requestId === input.requestId) {
+      if (rule.requestHash !== hash) throw conflict()
+      return { row, sender: row.sender, key, hash, changed: false }
+    } else if ((rule?.revision ?? 0) !== input.baseRevision) throw deciderChanged()
+    const granted = rule?.sender === row.sender.hash && this.grantingDevice(rule) !== undefined
+    // Taking it back ends whoever holds it in this conversation, also a person another device named.
+    return { row, sender: row.sender, key, hash, changed: input.mode === 'on' ? !granted : !!rule?.deviceId }
+  }
+
+  deciderPlan(input: DeciderMutation) {
+    return this.journal.read(state => {
+      const { row, sender, key, changed } = this.deciderChange(state, input)
+      const { agentId, pluginId, ownerKey, pluginRevision, settingsRevision, source } = row
+      return {
+        binding: { agentId, pluginId, ownerKey, pluginRevision, settingsRevision, source },
+        key,
+        changed,
+        senderHash: sender.hash,
+        ...(sender.name ? { senderName: displayText(sender.name) } : {}),
+        // Whatever the Agent asks there is its own wording, so the conversation must already take its replies unreviewed.
+        direct: this.repliesDirectly(state, row, key),
+      }
+    })
+  }
+
+  /** One verified sender per conversation of a topic: naming another replaces the first. */
+  async setDecider(
+    input: DeciderMutation,
+    authorize: () => void,
+    audit: (key: string, senderHash: string) => Promise<void>,
+    deviceEpoch?: string,
+  ): Promise<PluginReplyView> {
+    await this.recover()
+    await this.journal.change(
+      'decider:' + input.requestId,
+      digest(input),
+      async state => {
+        const { sender, key, hash, changed } = this.deciderChange(state, input)
+        if (!changed) return { value: undefined, changed: false }
+        await audit(key, sender.hash)
+        state.deciders = {
+          ...state.deciders,
+          [key]: {
+            sender: sender.hash,
+            ...(sender.name ? { name: sender.name } : {}),
+            sessionId: input.sessionId,
+            revision: input.baseRevision + 1,
+            requestId: input.requestId,
+            requestHash: hash,
+            ...(input.mode === 'on' ? { deviceId: input.deviceId, deviceEpoch, grantedAt: new Date(this.now()).toISOString() } : {}),
+          },
+        }
+        return { value: undefined, afterPublish: this.changed }
+      },
+      () => {
+        this.requireOpen()
+        authorize()
+      },
+    )
+    return this.get(input.sessionId, input.id)
+  }
+
+  /** Whether any permission is on record at all: the whole decision relay stays asleep until one is. */
+  hasDeciders(): boolean {
+    return this.journal.read(state => Object.values(state.deciders ?? {}).some(rule => rule.deviceId !== undefined))
+  }
+
+  /**
+   * The permission the verified sender of this turn's event holds, re-read each time: given for this very conversation
+   * of this topic before the event arrived, by a device that still may, to a plugin and settings that have not changed,
+   * and only while the conversation still takes this turn's replies unreviewed.
+   */
+  decider(sessionId: string, id: string): ConversationDecider | undefined {
+    return this.journal.read(state => {
+      const row = state.rows.find(item => item.id === id && item.sessionId === sessionId)
+      const key = row && conversationKey(row, sessionId)
+      const rule = key ? state.deciders?.[key] : undefined
+      const deviceId = this.grantingDevice(rule)
+      const received = Date.parse(row?.source.receivedAt ?? '')
+      if (
+        !row?.sender
+        || !row.source.conversation
+        || !key
+        || !rule?.grantedAt
+        || !deviceId
+        || rule.sender !== row.sender.hash
+        || !(Date.parse(rule.grantedAt) < received && received <= this.now())
+        || this.now() >= Date.parse(row.expiresAt)
+        || !this.bindingCurrent(row)
+        || !this.decisionsOffered(row)
+        || this.directDevice(sessionId, id) === undefined
+      )
+        return undefined
+      return { deviceId, key, revision: rule.revision, sender: row.sender.hash, conversation: row.source.conversation.key }
+    })
+  }
+
+  /** The newest event of a topic that still waits for its answer: the turn a pending question can belong to. */
+  latestOpen(sessionId: string): OpenReplyEvent | undefined {
+    return this.journal.read(state => {
+      const row = state.rows.findLast(item => item.sessionId === sessionId)
+      if (!row || this.status(row) !== 'available') return undefined
+      const { id, pluginId, ownerKey, pluginRevision, settingsRevision, triggerHash, agentId, turnRequestId, source, expiresAt } = row
+      return {
+        id,
+        pluginId,
+        ownerKey,
+        pluginRevision,
+        settingsRevision,
+        triggerHash,
+        agentId,
+        turnRequestId,
+        source,
+        expiresAt,
+        ...(row.sender ? { sender: row.sender.hash } : {}),
+      }
+    })
+  }
+
+  /** What a reported sender key hashes to for this plugin installation and account. */
+  senderOf(binding: Pick<Binding, 'pluginId' | 'ownerKey' | 'source'>, key: string): string {
+    return senderHash(binding, key)
+  }
+
+  /** Remembered on the turn so the timeline can say where its question was answered. */
+  async recordDecision(sessionId: string, id: string, decisionId: string, choice: string): Promise<void> {
+    const shown = displayText(choice)
+      .replace(/\s+/gu, ' ')
+      .trim()
+      .slice(0, 80)
+      .replace(/\p{Surrogate}$/u, '')
+    await this.recover()
+    await this.journal.change(
+      `decided:${decisionId}`,
+      digest([sessionId, id, shown]),
+      state => {
+        const row = state.rows.find(item => item.id === id && item.sessionId === sessionId)
+        if (!row || !line.safeParse(shown).success) return { value: undefined, changed: false }
+        row.decided = [...(row.decided ?? []), { at: new Date(this.now()).toISOString(), choice: shown }].slice(-MAX_DECIDED)
+        return { value: undefined, afterPublish: this.changed }
+      },
+      this.requireOpen,
+    )
+  }
+
   list(sessionId: string): PluginReplyView[] {
     return this.journal.read(state =>
       state.rows
@@ -684,8 +925,10 @@ export class PluginReplies {
           state.rows.filter(row => row.sessionId === sessionId || row.continuedSessionId === sessionId).map(row => row.id),
         )
         const rules = Object.entries(state.rules).filter(([, rule]) => rule.sessionId === sessionId)
-        if (!ids.size && !rules.length) return { value: undefined, changed: false }
+        const deciders = Object.values(state.deciders ?? {}).some(rule => rule.sessionId === sessionId)
+        if (!ids.size && !rules.length && !deciders) return { value: undefined, changed: false }
         for (const [key] of rules) delete state.rules[key]
+        dropDeciders(state, (_key, rule) => rule.sessionId === sessionId)
         retire(state, ids)
         return { value: undefined, afterPublish: this.changed }
       },

@@ -1040,6 +1040,18 @@ describe('plan', () => {
     expect(settled).toContain('，未完成')
   })
 
+  it('renders a late active step with its activity without mounting thousands of other steps', () => {
+    const steps = Array.from({ length: 2001 }, (_, index) => ({
+      content: 'Step ' + index,
+      status: index === 2000 ? ('in_progress' as const) : ('completed' as const),
+    }))
+    const running = renderToStaticMarkup(createElement(PlanList, { plan: steps, active: true, activity: '正在验证' }))
+    expect(running.match(/class="plan-entry /gu)).toHaveLength(24)
+    expect(running).toContain('Step 2000')
+    expect(running).toContain('正在验证')
+    expect(running).not.toContain('Step 0<')
+  })
+
   it('renders an open inline checklist card below prose with running subagent summary, folds earlier turns, and omits quiet checklist tool rows', () => {
     const runningDetail: TaskDetail = {
       summary: {

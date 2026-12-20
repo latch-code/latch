@@ -40,7 +40,33 @@ export function createStreamingMarkdown(
 ): StreamingMarkdown {
   let cache = new Map<number, CachedBlock>()
   let whole: { source: string; result: ReactNode | null; at: number } | undefined
+  let splitCache: { normalized: string; blocks: StreamBlock[] | null } | undefined
   let due = 0
+
+  const splitIncremental = (normalized: string): StreamBlock[] | null => {
+    const previous = splitCache
+    if (previous && normalized === previous.normalized) return previous.blocks
+    if (previous && normalized.startsWith(previous.normalized)) {
+      if (previous.blocks === null) {
+        splitCache = { normalized, blocks: null }
+        return null
+      }
+      if (previous.blocks.length >= 3) {
+        const keepCount = previous.blocks.length - 2
+        const resumeAt = previous.blocks[keepCount]!.start
+        const tail = splitStreamBlocks(normalized.slice(resumeAt))
+        const blocks =
+          tail === null
+            ? null
+            : [...previous.blocks.slice(0, keepCount), ...tail.map(block => ({ ...block, start: block.start + resumeAt }))]
+        splitCache = { normalized, blocks }
+        return blocks
+      }
+    }
+    const blocks = splitStreamBlocks(normalized)
+    splitCache = { normalized, blocks }
+    return blocks
+  }
   /**
    * The blocks of a source drawn as they would be in the whole document, or undefined when one cannot be: a block of
    * definitions that draws something besides them (text after a definition, or one that turned out not to be one).
@@ -84,7 +110,8 @@ export function createStreamingMarkdown(
   const draw = (source: string, streaming: boolean): ReactNode | null => {
     due = 0
     // CRLF or a leading byte order mark would send every frame to the whole parse; the blocks read the same document with LF.
-    const blocks = streaming ? splitStreamBlocks(streamSource(source)) : null
+    if (!streaming) splitCache = undefined
+    const blocks = streaming ? splitIncremental(streamSource(source)) : null
     const drawn = blocks ? drawBlocks(blocks) : undefined
     if (drawn !== undefined) {
       whole = undefined

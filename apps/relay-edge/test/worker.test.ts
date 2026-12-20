@@ -1,4 +1,4 @@
-import { scryptSync, webcrypto } from 'node:crypto'
+import { generateKeyPairSync, scryptSync, webcrypto } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { hex, REGISTRATION_WORK } from '@latch-code/link-wire'
 import { nodeCrypto } from '@latch-code/link-client/crypto'
@@ -130,6 +130,123 @@ describe('edge Worker front', () => {
     expect((await unset.worker.fetch(request(`${url}/admin/drain`, 'POST', { authorization: `Bearer ${ADMIN}` }), unset.env)).status).toBe(
       404,
     )
+  })
+
+  it('serves the stateless zero-knowledge APNs push bridge (/v1/push) without waking Durable Objects', async () => {
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    const apnsPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    const outbound: Array<{ url: string; headers: Record<string, string>; body: string }> = []
+    const clock = new FakeClock()
+    const platform = fakePlatform(clock, {
+      fetch: async (targetUrl, init) => {
+        outbound.push({ url: targetUrl, headers: init.headers ?? {}, body: String(init.body ?? '') })
+        return { status: 200, text: async () => '' }
+      },
+    })
+    let env: EdgeEnv = {}
+    const objects = new FakeObjects(platform, () => env)
+    const PUSH_TOKEN = 'p'.repeat(40)
+    env = {
+      NODE: objects.namespace(),
+      NODE_HOSTS: 'latch-relay-ne.example.workers.dev',
+      LOCATION_HINT: 'apac-ne',
+      RELAY_ID: hex(new Uint8Array(16).fill(7)),
+      OPEN_REGISTRATION: 'true',
+      RELAY_SIGNING_SEED: hex(new Uint8Array(32).fill(9)),
+      PUSH_TOKEN,
+      APNS_KEY_PEM: apnsPem,
+      APNS_KEY_ID: 'ABC1234567',
+      APNS_TEAM_ID: 'TEAM123456',
+      APNS_TOPIC: 'codes.latch.ios',
+    }
+    const worker = createEdgeWorker(platform)
+    const url = 'https://latch-relay-ne.example.workers.dev/v1/push'
+    const payload = new TextEncoder().encode(
+      JSON.stringify({
+        deviceToken: 'a'.repeat(64),
+        kind: 'alert',
+        attention: 'completed',
+        ticket: 'ticket_1234567890abcdef',
+        route: '11111111-2222-4333-8444-555555555555',
+        badge: 1,
+      }),
+    )
+    // Unauthenticated or wrong token is 404 (no oracle).
+    expect((await worker.fetch(request(url, 'POST', {}, payload), env)).status).toBe(404)
+    expect((await worker.fetch(request(url, 'POST', { authorization: `Bearer ${'x'.repeat(40)}` }, payload), env)).status).toBe(404)
+
+    // Authorized push signs ES256 JWT, uses 24h TTL for completed, and NEVER wakes a Durable Object.
+    const ok = (await worker.fetch(
+      request(url, 'POST', { authorization: `Bearer ${PUSH_TOKEN}`, 'content-type': 'application/json' }, payload),
+      env,
+    )) as FakeResponse
+    expect(ok.status).toBe(200)
+    expect(JSON.parse(ok.body!)).toEqual({ delivery: 'accepted', status: 200 })
+    expect(objects.requests).toEqual([])
+    expect(outbound).toHaveLength(1)
+    expect(outbound[0]!.url).toBe(`https://api.push.apple.com/3/device/${'a'.repeat(64)}`)
+    expect(outbound[0]!.headers['apns-topic']).toBe('codes.latch.ios')
+    expect(outbound[0]!.headers['apns-push-type']).toBe('alert')
+    expect(Number(outbound[0]!.headers['apns-expiration']) - Math.floor(clock.now / 1000)).toBe(86_400)
+    expect(JSON.parse(outbound[0]!.body)).toMatchObject({
+      aps: {
+        alert: { title: 'Latch', subtitle: '会话已完成', body: '一个会话已完成，点按查看结果。' },
+        category: 'latch.session.ready',
+        badge: 1,
+      },
+      route: '11111111-2222-4333-8444-555555555555',
+      ticket: 'ticket_1234567890abcdef',
+    })
+
+    // Live Activity start (with closed-vocabulary preview + sealed session) and end both work via the same bridge.
+    const startPayload = new TextEncoder().encode(
+      JSON.stringify({
+        deviceToken: 'a'.repeat(64),
+        kind: 'live-activity-start',
+        attention: 'approval',
+        ticket: 'ticket_1234567890abcdef',
+        route: '11111111-2222-4333-8444-555555555555',
+        agent: 'codex',
+        approvalPreview: { approvalOperation: 'runCommand', approvalCommand: 'swift test', approvalAgent: 'codex' },
+        approvalSession: 'A'.repeat(64),
+      }),
+    )
+    const startRes = (await worker.fetch(
+      request(url, 'POST', { authorization: `Bearer ${PUSH_TOKEN}`, 'content-type': 'application/json' }, startPayload),
+      env,
+    )) as FakeResponse
+    expect(startRes.status).toBe(200)
+    expect(outbound[1]!.headers['apns-topic']).toBe('codes.latch.ios.push-type.liveactivity')
+    expect(outbound[1]!.headers['apns-push-type']).toBe('liveactivity')
+    expect(JSON.parse(outbound[1]!.body).aps).toMatchObject({
+      event: 'start',
+      'attributes-type': 'LatchQuestionAttributes',
+      attributes: { approval: true, route: '11111111-2222-4333-8444-555555555555', ticket: 'ticket_1234567890abcdef' },
+      'content-state': {
+        approvalOperation: 'runCommand',
+        approvalCommand: 'swift test',
+        approvalAgent: 'codex',
+        approvalSession: 'A'.repeat(64),
+      },
+    })
+
+    const endPayload = new TextEncoder().encode(
+      JSON.stringify({
+        deviceToken: 'a'.repeat(64),
+        kind: 'live-activity-end',
+        ticket: 'ticket_1234567890abcdef',
+        route: '11111111-2222-4333-8444-555555555555',
+        ttlSeconds: 300,
+      }),
+    )
+    const endRes = (await worker.fetch(
+      request(url, 'POST', { authorization: `Bearer ${PUSH_TOKEN}`, 'content-type': 'application/json' }, endPayload),
+      env,
+    )) as FakeResponse
+    expect(endRes.status).toBe(200)
+    expect(outbound[2]!.headers['apns-topic']).toBe('codes.latch.ios.push-type.liveactivity')
+    expect(outbound[2]!.headers['apns-priority']).toBe('5')
+    expect(JSON.parse(outbound[2]!.body).aps).toMatchObject({ event: 'end', 'content-state': {} })
   })
 })
 

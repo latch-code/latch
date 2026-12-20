@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { RELAY_LOCATIONS } from '@latch-code/protocol'
 import { count, hex64 } from './fields.ts'
 
 /**
@@ -10,6 +11,12 @@ export const NATIVE_ACTIONS = {
   'native.relay.add.requested': z.strictObject({ base: hex64, profile: hex64 }),
   'native.relay.add.abandoned': z.strictObject({ profile: hex64 }),
   'native.relay.test': z.strictObject({ relayHash: hex64, profile: hex64 }),
+  'native.relay.setup.opened': z.strictObject({
+    provider: z.literal('cloudflare'),
+    action: z.enum(['login', 'deploy']),
+    nameHash: hex64.optional(),
+    location: z.enum(RELAY_LOCATIONS).optional(),
+  }),
   'native.network.remembered': z.strictObject({ networkHash: hex64 }),
   'native.config.changed': z.strictObject({ before: hex64, after: hex64, lowering: z.boolean(), direct: z.boolean(), relayCount: count }),
   'native.inputs.paused': z.strictObject({}),

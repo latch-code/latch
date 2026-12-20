@@ -34,6 +34,7 @@ export const PRIVATE_ENTRIES = [
   'automations',
   'automations.json',
   'review-notes',
+  'session-reviews',
   'queues.json',
   'attachments',
   'mcp',

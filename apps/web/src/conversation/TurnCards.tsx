@@ -121,6 +121,60 @@ function Stat({ add, del }: { add: number | undefined; del: number | undefined }
   )
 }
 
+const INLINE_FILE_LIMIT = 3
+
+/**
+ * What each chip of a card says: the file's name, with as many of its folders in front as it takes to tell it from
+ * the card's other files of the same name (`index.ts` twice reads `api/index.ts` and `web/index.ts`).
+ */
+export function pillLabels(files: readonly Pick<SummaryFile, 'root' | 'path'>[]): Array<{ folder: string; name: string }> {
+  const parts = files.map(file => file.path.split('/'))
+  const shown = (index: number, depth: number) => parts[index]!.slice(-depth).join('/')
+  return files.map((_, index) => {
+    const own = parts[index]!
+    let depth = 1
+    while (depth < own.length && files.some((_, other) => other !== index && shown(other, depth) === shown(index, depth))) depth += 1
+    return { folder: depth > 1 ? `${own.slice(-depth, -1).join('/')}/` : '', name: own.at(-1)! }
+  })
+}
+
+/** Compact 1-click file chip shown directly on the card when at most 3 files changed, saving an expand click. */
+function InlineFilePill({
+  file,
+  label,
+  onOpen,
+}: {
+  file: SummaryFile
+  label: { folder: string; name: string }
+  onOpen: (() => void) | undefined
+}) {
+  const content = (
+    <>
+      <span className="changed-file-pill-name">
+        {label.folder && (
+          <span className="changed-file-pill-folder">
+            <VisibleText text={label.folder} />
+          </span>
+        )}
+        <VisibleText text={label.name} />
+      </span>
+      {file.deleted && <span className="summary-file-note">{COPY.deleted}</span>}
+    </>
+  )
+  if (file.deleted || !onOpen) {
+    return (
+      <span className="changed-file-pill" data-deleted={file.deleted ? '' : undefined} title={file.path}>
+        {content}
+      </span>
+    )
+  }
+  return (
+    <button type="button" className="changed-file-pill" onClick={onOpen} title={file.path}>
+      {content}
+    </button>
+  )
+}
+
 /** A row of the card: the file's folder quietly, its name, who changed it when that is not the agent, and its lines. */
 function FileRow({ file, onOpen }: { file: SummaryFile; onOpen: () => void }) {
   const cut = file.path.lastIndexOf('/')
@@ -433,12 +487,32 @@ export function TurnCards({
       </div>
     )
   }
+  const inlineFiles = !open && summary.files.length > 0 && summary.files.length <= INLINE_FILE_LIMIT ? summary.files : undefined
+  const inlineLabels = inlineFiles && pillLabels(inlineFiles)
   return (
     <div className="turn-cards">
       <section ref={cardRef} className="changed-files" aria-label={COPY.changedFiles} data-open={open ? '' : undefined}>
         <div className="changed-files-head">
           <span className="changed-files-title">{COPY.changed(count)}</span>
           <Stat add={summary.add} del={summary.del} />
+          {inlineFiles && (
+            <span className="changed-files-inline">
+              {inlineFiles.map((file, index) => (
+                <InlineFilePill
+                  key={`${file.root ?? ''}\n${file.path}`}
+                  file={file}
+                  label={inlineLabels![index]!}
+                  onOpen={
+                    link && !file.deleted
+                      ? () => {
+                          link.open(target(file))
+                        }
+                      : undefined
+                  }
+                />
+              ))}
+            </span>
+          )}
           <FileListToggle expanded={open} onToggle={() => setOpen(!open)} />
           <span className="process-fill" />
           {undoControl}
