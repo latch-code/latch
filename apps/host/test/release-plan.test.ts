@@ -44,3 +44,13 @@ it('drafts a release from the built commit and never from a rehearsal', () => {
   ])
   expect(() => draftCommands({ ...record, rehearsal: true }, [])).toThrow('演练')
 })
+
+it('continues a draft that stopped half way and refuses a version that is used up', () => {
+  const record = { version: '0.2.0', commit: 'a'.repeat(40), arch: 'arm64' as const, rehearsal: false }
+  expect(draftCommands(record, ['/out/f'], { localTag: record.commit, remoteTag: record.commit, release: 'draft' })).toEqual([
+    { command: 'gh', args: ['release', 'upload', 'v0.2.0', '--clobber', '/out/f'] },
+  ])
+  expect(draftCommands(record, ['/out/f'], { localTag: record.commit }).map(item => item.args[0])).toEqual(['push', 'release'])
+  expect(() => draftCommands(record, [], { remoteTag: 'b'.repeat(40) })).toThrow('已经用掉')
+  expect(() => draftCommands(record, [], { remoteTag: record.commit, release: 'published' })).toThrow('不重发')
+})

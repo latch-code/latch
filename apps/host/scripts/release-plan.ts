@@ -73,16 +73,36 @@ export type ReleaseRecord = z.infer<typeof ReleaseRecord>
 
 export const RELEASE_FILES = (arch: string): string[] => [`Latch-${arch}.dmg`, `Latch-${arch}.zip`, 'SHA256SUMS', 'latch-update.json']
 
+/** What is already there when a draft is made: a run that failed half way is continued, not repeated. */
+export interface DraftState {
+  /** The commit the tag names in this checkout and on the remote, when it exists. */
+  localTag?: string
+  remoteTag?: string
+  release?: 'draft' | 'published'
+}
+
 /** The commands that put a built release on GitHub as a draft, in order. Publishing the draft stays a separate step. */
-export function draftCommands(record: ReleaseRecord, files: readonly string[]): Array<{ command: string; args: string[] }> {
+export function draftCommands(
+  record: ReleaseRecord,
+  files: readonly string[],
+  state: DraftState = {},
+): Array<{ command: string; args: string[] }> {
   if (record.rehearsal) throw new Error('这是一次演练构建，不能发布。去掉 --rehearsal 在 main 的提交上重新构建。')
   const tag = tagOf(record.version)
-  return [
-    { command: 'git', args: ['tag', tag, record.commit] },
-    { command: 'git', args: ['push', 'origin', `refs/tags/${tag}`] },
-    {
-      command: 'gh',
-      args: ['release', 'create', tag, '--draft', '--verify-tag', '--generate-notes', '--title', `Latch ${record.version}`, ...files],
-    },
-  ]
+  for (const commit of [state.localTag, state.remoteTag])
+    if (commit && commit !== record.commit)
+      throw new Error(`标签 ${tag} 已指向另一个提交；这个版本号已经用掉，请换一个更高的版本重新构建。`)
+  if (state.release === 'published') throw new Error(`${tag} 已经发布；发布过的版本不重发。`)
+  const commands: Array<{ command: string; args: string[] }> = []
+  if (!state.localTag) commands.push({ command: 'git', args: ['tag', tag, record.commit] })
+  if (!state.remoteTag) commands.push({ command: 'git', args: ['push', 'origin', `refs/tags/${tag}`] })
+  commands.push(
+    state.release === 'draft'
+      ? { command: 'gh', args: ['release', 'upload', tag, '--clobber', ...files] }
+      : {
+          command: 'gh',
+          args: ['release', 'create', tag, '--draft', '--verify-tag', '--generate-notes', '--title', `Latch ${record.version}`, ...files],
+        },
+  )
+  return commands
 }

@@ -116,6 +116,9 @@ async function readNotes(argv: readonly string[]): Promise<{ 'zh-CN': string; en
 /** Everything that can be wrong is found here, before the quarter hour of building and notarizing. */
 async function preflight(argv: readonly string[], rehearsal: boolean) {
   if (process.platform !== 'darwin' || process.arch !== RELEASE_ARCH) throw new Error('发布只在 Apple 芯片的 Mac 上构建。')
+  const validDaysText = option(argv, '--valid-days')
+  const validDays = validDaysText === undefined ? FEED_VALID_DAYS : Number(validDaysText)
+  if (!Number.isInteger(validDays) || validDays < 1 || validDays > 365) throw new Error('--valid-days 必须是 1 到 365 的整数。')
   const signing = releaseSigning(['--release', '--presence-team', RELEASE_TEAM], process.env)
   if (!signing) throw new Error('缺少签名设置。')
   releaseUpdateSource()
@@ -131,8 +134,10 @@ async function preflight(argv: readonly string[], rehearsal: boolean) {
   const commit = await git('rev-parse', 'HEAD')
   if (!rehearsal) {
     await git('fetch', '--quiet', 'origin', 'main')
-    if (commit !== (await git('rev-parse', 'origin/main')))
-      throw new Error('当前提交不是 origin/main 的最新提交；发布只从 main 构建。演练请加 --rehearsal。')
+    // On main, not necessarily its tip: main moves on while a build is retried, and the record pins this commit.
+    await git('merge-base', '--is-ancestor', commit, 'origin/main').catch(() => {
+      throw new Error('当前提交不在 origin/main 上；发布只从 main 构建。演练请加 --rehearsal。')
+    })
     const tags = (await git('ls-remote', '--tags', '--refs', 'origin')).split('\n').flatMap(line => {
       const name = line.split('\t')[1]
       return name?.startsWith('refs/tags/') ? [name.slice('refs/tags/'.length)] : []
@@ -149,15 +154,13 @@ async function preflight(argv: readonly string[], rehearsal: boolean) {
   }).catch(() => {
     throw new Error('公证凭据不可用：检查 LATCH_NOTARY_PROFILE，或重新运行 xcrun notarytool store-credentials。')
   })
-  return { signing, notes, privateKey, publicKey, version, commit }
+  return { signing, notes, privateKey, publicKey, version, commit, validDays }
 }
 
 async function build(argv: readonly string[]): Promise<void> {
   const out = resolve(required(argv, '--out'))
   const rehearsal = argv.includes('--rehearsal')
-  const validDaysText = option(argv, '--valid-days')
-  const validDays = validDaysText === undefined ? FEED_VALID_DAYS : Number(validDaysText)
-  const { signing, notes, privateKey, publicKey, version, commit } = await preflight(argv, rehearsal)
+  const { signing, notes, privateKey, publicKey, version, commit, validDays } = await preflight(argv, rehearsal)
 
   const record: ReleaseRecord = { version, commit, arch: RELEASE_ARCH, rehearsal }
   const earlier = await readRecord(out)
@@ -211,7 +214,20 @@ async function draft(argv: readonly string[]): Promise<void> {
   const record = await readRecord(out)
   if (!record) throw new Error(`${out} 里没有 pnpm release -- build 的产物。`)
   const files = RELEASE_FILES(record.arch).map(name => join(out, 'artifacts', name))
-  const commands = draftCommands(record, files)
+  const tag = tagOf(record.version)
+  const optional = (value: Promise<string>) => value.then(text => text || undefined).catch(() => undefined)
+  const state = {
+    localTag: await optional(git('rev-parse', '--quiet', '--verify', `refs/tags/${tag}^{commit}`)),
+    remoteTag: (await git('ls-remote', '--tags', 'origin', `refs/tags/${tag}`, `refs/tags/${tag}^{}`))
+      .split('\n')
+      .flatMap(line => (line ? [line.split('\t')[0]!] : []))
+      .at(-1),
+    release: await run('gh', ['release', 'view', tag, '--json', 'isDraft', '--jq', '.isDraft'], { cwd: REPOSITORY_ROOT }).then(
+      ({ stdout }) => (stdout.trim() === 'true' ? ('draft' as const) : ('published' as const)),
+      () => undefined,
+    ),
+  }
+  const commands = draftCommands(record, files, state)
   if (argv.includes('--dry-run')) {
     for (const { command, args } of commands) console.log([command, ...args].join(' '))
     return
@@ -219,7 +235,6 @@ async function draft(argv: readonly string[]): Promise<void> {
   if ((await git('rev-parse', 'HEAD')) !== record.commit) throw new Error('当前提交不是这次构建的提交。')
   await verifyStep(out, record.version)
   for (const { command, args } of commands) await step(command, args)
-  const tag = tagOf(record.version)
   console.log(`\n草稿已创建。等 release 工作流通过后发布：gh release edit ${tag} --draft=false --latest`)
 }
 
