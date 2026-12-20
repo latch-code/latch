@@ -295,6 +295,7 @@ private struct HeldNavigationRoute {
     let tab: PhoneTab
     let sessionId: String?
     let agentPath: [String]
+    let selectedRoomId: String?
     let appPath: [String]
     let workItemsShown: Bool
     let workItemId: String?
@@ -748,6 +749,8 @@ private struct HeldNavigationRoute {
     private static func connectionModeKey(_ hostId: String) -> String { "LatchConnectionMode." + hostId }
     /** Per-computer collapsed preference for the fixed 置顶 shelf (boolean UI state only; no session or project IDs). */
     static func pinnedShelfCollapsedKey(_ hostId: String) -> String { "LatchPinnedShelfCollapsed." + hostId }
+    /** Per-computer collapsed preference for the 我的 Agent 置顶 dock (boolean UI state only; no agent or room IDs). */
+    static func agentPinsCollapsedKey(_ hostId: String) -> String { "LatchAgentPinsCollapsed." + hostId }
     func connectionMode(for hostId: String) -> NativeConnectionMode {
         if let cached = connectionModeOverrides[hostId] { return cached }
         return UserDefaults.standard.string(forKey: Self.connectionModeKey(hostId))
@@ -877,7 +880,7 @@ private struct HeldNavigationRoute {
     @Published var agentPath: [String] = []
     @Published var selectedRoomId: String?
     @Published var roomHandoffTick: UInt64 = 0
-    @Published var agentInitialMode: (owner: String, mode: AgentViewMode, profilePart: AgentProfileSheet.Part?)?
+    @Published var agentInitialMode: (token: UUID, owner: String, mode: AgentViewMode, profilePart: AgentProfileSheet.Part?)?
     @Published var agentDraftDestination: AgentDraftDestination?
     var codeSideQuestionDrafts: [String: CodeSideQuestionForm] = [:]
     /** Preserves explicit @ file mention choices per composer across session/view switches within the same content window. */
@@ -1124,6 +1127,7 @@ private struct HeldNavigationRoute {
     var eventTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var streamGeneration = UUID()
+    private var streamSessionId: String?
     private var eventRetryAttempt = 0
     var previewing = false
     private var refreshId: UUID?
@@ -1275,6 +1279,7 @@ private struct HeldNavigationRoute {
             tab: tab,
             sessionId: activeWorkSession ? nil : sessionId,
             agentPath: agentPath,
+            selectedRoomId: selectedRoomId,
             appPath: appPath,
             workItemsShown: workItemsShown,
             workItemId: workItemId,
@@ -1299,7 +1304,7 @@ private struct HeldNavigationRoute {
         proximityTask?.cancel(); proximityTask = nil; cancelUpgrade()
         streamGeneration = UUID(); stopWatching(forget: false)
         cancelPreview(); clearPrivateContent(); verifiedUntil = nil
-        agentPath = []; appPath = []; resetWorkItems(); proposals.clear(); agentResults.clear()
+        agentPath = []; selectedRoomId = nil; appPath = []; resetWorkItems(); proposals.clear(); agentResults.clear()
         PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); windowCache.clear(); MarkdownCache.clear(); MarkdownStyle.clearCache()
     }
     /** Back within the hold: the Host rechecks the window on the kept connection, which never extends it. */
@@ -1330,6 +1335,7 @@ private struct HeldNavigationRoute {
                 noteInterruptedUploads()
                 if let route, tab == route.tab {
                     if !route.agentPath.isEmpty { agentPath = route.agentPath }
+                    if let room = route.selectedRoomId { selectedRoomId = room }
                     if !route.appPath.isEmpty { appPath = route.appPath }
                     if route.workItemsShown, offersWorkItems {
                         workItemsShown = true
@@ -1464,7 +1470,7 @@ private struct HeldNavigationRoute {
         store = nil; workspace = nil; installedTransport = nil; pairingConnection = nil
         cancelPreview()
         sessionId = nil; newSessionDraft = nil; startingSessionPreview = nil; detail = .null; snapshot = .null; verifiedUntil = nil; pairing = nil; pending = []; controlPending = .null; hosts = []; draft = nil; selectedHost = nil
-        agentPath = []; appPath = []; resetWorkItems(); proposals.clear(); agentResults.clear(); resetSessionActions(); resetReview()
+        agentPath = []; selectedRoomId = nil; appPath = []; resetWorkItems(); proposals.clear(); agentResults.clear(); resetSessionActions(); resetReview()
         connected = false; offline = false; retryingFromOffline = false; retryInitiated = false; lastManualRetryAt = nil; activePathKind = nil; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; storeState = .opening; busy = false; verifying = false; status = "正在连接…"
         PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); windowCache.clear(); MarkdownCache.clear(); MarkdownStyle.clearCache()
     }
@@ -1501,7 +1507,7 @@ private struct HeldNavigationRoute {
         if !sameHost { interruptedUploads = [:]; ConversationScrollMemory.shared.clear() }
         storageOpening.close { await savingDrafts?.value; await self.closeConnection(previous, hostId: previousHost) }
         workspace = nil; installedTransport = nil; activePathKind = nil; heldRoute = nil; pendingLoadedLease = nil; usageWarmupLease = nil; deferredPostOpenWork = false
-        clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview(); sessionId = nil; newSessionDraft = nil; agentPath = []; appPath = []; controlPending = .null; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; verifiedUntil = nil; connected = false; offline = false; retryingFromOffline = false
+        clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview(); sessionId = nil; newSessionDraft = nil; agentPath = []; selectedRoomId = nil; appPath = []; controlPending = .null; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; verifiedUntil = nil; connected = false; offline = false; retryingFromOffline = false
         // Preserve already-hydrated cached list for the same host (cold start / reconnect) unless offline cache is blocked.
         if !sameHost || offlineCacheBlocked.contains(host.id) {
             if sameHost { snapshot = .null; lastConfirmed = nil }
@@ -1916,7 +1922,7 @@ private struct HeldNavigationRoute {
             && (sessionId != nil || tab == .agents || workItemsShown)
         if willReopen { reopeningContent = true }
         bodyLease = nil; pendingLoadedLease = nil; expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; clearPrivateContent(); verifiedUntil = nil
-        eventTask?.cancel()
+        eventTask?.cancel(); streamSessionId = nil
         if willReopen {
             Task { await reopenContent(current) }
         } else if PhoneUnlock.reopensAtExpiry(faceID: PhoneFaceID.isOn) {
@@ -1958,7 +1964,7 @@ private struct HeldNavigationRoute {
         clearPrefetchedEarlier()
         conversationPrefetcher.cancelAll()
         let previous = bodyRead, opening = bodyOpening
-        bodyRead = nil; bodyOpening = nil
+        bodyRead = nil; bodyOpening = nil; streamSessionId = nil
         previous?.cancelPending(); opening?.task.cancel()
         if let previous { Task { await previous.workspace.endBody(previous.reading) } }
         if let opening { Task { if let reading = try? await opening.task.value { await opening.workspace.endBody(reading) } } }
@@ -2392,14 +2398,48 @@ private struct HeldNavigationRoute {
 #endif
         return true
     }
+    /** True when the active SSE event task is bound to `id`'s live body reading. */
+    func hasLiveBodyStream(for id: String) -> Bool {
+        guard sessionId == id, eventTask != nil, streamSessionId == id else { return false }
+        if let bodyRead, bodyIsCurrent(bodyRead) { return true }
+        if let bodyOpening, bodyOpening.session == id, bodyOpening.host == generation,
+           bodyOpening.selection == contentGeneration, privateSnapshot.accepts(bodyOpening.content),
+           bodyLease?.sameWindow(as: bodyOpening.lease) == true, bodyOpening.lease.valid {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * True when `id` still needs `openSession` to fetch live content and bind its body SSE stream.
+     * Catches Frame-0 cache hydration (`selectAgent`) where `sessionId` was pre-assigned before `openSession` ran.
+     */
+    func needsOpenSession(_ id: String) -> Bool {
+        PhoneAgentChat.needsSessionOpen(
+            target: id,
+            sessionId: sessionId,
+            openingSessionId: openingSessionId,
+            detailSessionId: detail["summary"]["id"].string,
+            detailCached: detailCached,
+            hasLiveBodyStream: hasLiveBodyStream(for: id)
+        )
+    }
+
     func startEvents(listOnly: Bool = false) {
         eventTask?.cancel()
         bodyRead?.cancelPending()
         refreshTask?.cancel(); refreshTask = nil; refreshId = nil; pendingEvent = nil
         streamGeneration = UUID()
+        streamSessionId = nil
         guard let workspace, let transport = installedTransport, !hold.holding, !restoringTransport else { return }
         let current = generation, selected = !listOnly && verifiedUntil != nil && !waitingForSessionList ? sessionId : nil, streamId = streamGeneration
+        streamSessionId = selected
         eventTask = Task {
+            defer {
+                if self.streamGeneration == streamId {
+                    self.streamSessionId = nil
+                }
+            }
             var streamLease: BodyLease?
             var selectedBody: PhoneBodyRead?
             let openedAt = ContinuousClock.now
@@ -2407,6 +2447,7 @@ private struct HeldNavigationRoute {
                 // The Host offers metadata snapshots without a body window, never an unverified SSE stream.
                 streamLease = await workspace.lease()
                 if streamLease == nil {
+                    self.streamSessionId = nil
                     while !Task.isCancelled, generation == current, streamGeneration == streamId {
                         try await Task.sleep(for: .seconds(15))
                         guard !Task.isCancelled, generation == current, streamGeneration == streamId else { return }
@@ -2628,7 +2669,7 @@ private struct HeldNavigationRoute {
         guard installedTransport === transport, transportReady, storageAvailable, !hold.holding,
               let interruption = reconnectPresentation.begin() else { return }
         reconnectingNoticeVisible = false
-        eventTask?.cancel(); refreshTask?.cancel(); initialListTask?.cancel()
+        eventTask?.cancel(); streamSessionId = nil; refreshTask?.cancel(); initialListTask?.cancel()
         bodyRead?.cancelPending(); cancelUpgrade()
         let current = generation
         // Brief sub-second handoffs stay quiet; longer Relay recoveries surface a calm reconnecting banner before offline.
@@ -3344,7 +3385,7 @@ private struct HeldNavigationRoute {
             }
             clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview()
             controlPending = .null; snapshot = .null; verifiedUntil = nil; selectedHost = nil; connected = false; offline = false; retryingFromOffline = false; activePathKind = nil
-            sessionId = nil; newSessionDraft = nil; resumeSession = nil; lastHostId = nil; agentPath = []; appPath = []; heldDrafts.clear()
+            sessionId = nil; newSessionDraft = nil; resumeSession = nil; lastHostId = nil; agentPath = []; selectedRoomId = nil; appPath = []; heldDrafts.clear()
             interruptedUploads = [:]; ConversationScrollMemory.shared.clear()
             returnedText = [:]; openAfterDismiss = nil
             controlsInFlight = []; controlTail = nil; discovery.stop()
@@ -3374,6 +3415,7 @@ private struct HeldNavigationRoute {
             connectionModeOverrides.removeValue(forKey: host.id)
             UserDefaults.standard.removeObject(forKey: Self.connectionModeKey(host.id))
             UserDefaults.standard.removeObject(forKey: Self.pinnedShelfCollapsedKey(host.id))
+            UserDefaults.standard.removeObject(forKey: Self.agentPinsCollapsedKey(host.id))
             PhonePush.shared.forget(host)
             if hosts.isEmpty { ApprovalSessionPreview.removeCompanionKey() }
             QuotaWidgetWriter.forget()
@@ -3661,7 +3703,7 @@ private struct HeldNavigationRoute {
         resumeAfterListing = nil
         showWorkItems(false); reviewTarget = nil
         if PhoneSpaces.split(snapshot), let owner = PhoneAgentChat.owner(row) {
-            tab = .agents; agentPath = [owner]; agentTopicToOpen = target
+            tab = .agents; selectedRoomId = nil; agentPath = [owner]; agentTopicToOpen = target
         } else {
             tab = .code
         }
@@ -3687,7 +3729,7 @@ private struct HeldNavigationRoute {
         resumeAfterListing = nil
         showWorkItems(false); reviewTarget = nil
         if PhoneSpaces.split(snapshot), let owner = PhoneAgentChat.owner(row) {
-            tab = .agents; agentPath = [owner]; agentTopicToOpen = target
+            tab = .agents; selectedRoomId = nil; agentPath = [owner]; agentTopicToOpen = target
         } else {
             tab = .code
         }

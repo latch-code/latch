@@ -33,7 +33,10 @@ struct HelperCreateSheet: View {
         }
     }
     private var locked: Bool { saving || write != nil }
-    private var canAdvance: Bool { !draft.harnessId.isEmpty && !candidates.ready.isEmpty }
+    private var canAdvance: Bool {
+        !draft.harnessId.isEmpty && candidates.ready.contains(where: { $0.id == draft.harnessId })
+    }
+    private var hasName: Bool { !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var canCreate: Bool {
         active && completedId == nil && model.canRun && model.agentAccess == .ready && !model.busy && !saving
             && model.pending.allSatisfy { $0.requestId == write?.requestId }
@@ -41,14 +44,15 @@ struct HelperCreateSheet: View {
                 && (try? PhoneHelperCreate.create(catalog, draft: draft, requestId: "helper-draft-validation")) != nil))
     }
     var body: some View {
+        let canSubmit = canCreate
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     stepperBar
                     if step == .basic {
-                        basicStep
+                        basicStep(canSubmit: canSubmit)
                     } else {
-                        configStep
+                        configStep(canSubmit: canSubmit)
                     }
                     if completedId != nil {
                         HStack {
@@ -73,25 +77,38 @@ struct HelperCreateSheet: View {
                 .frame(maxWidth: 560)
                 .frame(maxWidth: .infinity)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(PhoneTheme.canvas)
             .navigationTitle("新建 Agent")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(saving) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(write == nil ? (step == .basic ? "直接创建" : "创建") : "重试同一请求") { save() }
-                        .fontWeight(.semibold)
-                        .disabled(!canCreate)
+                if step == .config || write != nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button { save() } label: {
+                            if saving {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text(write == nil ? "创建" : "重试同一请求").fontWeight(.semibold)
+                            }
+                        }
+                        .disabled(!canSubmit)
+                    }
                 }
             }
         }
-        .interactiveDismissDisabled(saving)
+        .interactiveDismissDisabled(saving || write != nil)
         .onAppear {
             active = true
             restore()
             preselectFirst()
         }
         .onDisappear { active = false }
+        .onChange(of: draft.name) { _, next in
+            if next.contains(where: { $0.isNewline }) {
+                draft.name = next.replacingOccurrences(of: "[\r\n]+", with: " ", options: .regularExpression)
+            }
+        }
         .onChange(of: candidates.ready.map(\.id)) { _, _ in
             preselectFirst()
         }
@@ -144,7 +161,7 @@ struct HelperCreateSheet: View {
         .accessibilityAddTraits(activeStep ? .isSelected : [])
     }
 
-    private var basicStep: some View {
+    private func basicStep(canSubmit: Bool) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .top, spacing: 12) {
                 HelperAvatarPicker(avatar: $draft.avatar) {
@@ -163,7 +180,12 @@ struct HelperCreateSheet: View {
                 .disabled(locked)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    field("名字") { LocalTextEditor(text: $draft.name, placeholder: "给它一个名字", maximumLines: 1) }
+                    field("名字") {
+                        TextField("给它一个名字", text: $draft.name)
+                            .font(PhoneTheme.body)
+                            .foregroundStyle(PhoneTheme.ink)
+                            .submitLabel(.next)
+                    }
                     if draft.name.utf16.count > 80 { limit("名字最多 80 字") }
                 }
             }
@@ -184,6 +206,11 @@ struct HelperCreateSheet: View {
             .disabled(locked)
 
             if let reason = selected?.reason { limit(PhoneConversation.visible(reason)) }
+            else if !hasName && write == nil {
+                Text("填写名字后即可创建，或进入下一步自定义模型与权限。")
+                    .font(PhoneTheme.caption)
+                    .foregroundStyle(PhoneTheme.muted)
+            }
 
             HStack(spacing: 10) {
                 Button {
@@ -198,9 +225,14 @@ struct HelperCreateSheet: View {
                 .buttonStyle(PhoneActionStyle(.secondary))
                 .disabled(locked || !canAdvance)
 
-                Button(write == nil ? "直接创建" : "重试") { save() }
-                    .buttonStyle(PhoneActionStyle(.primary))
-                    .disabled(!canCreate)
+                Button { save() } label: {
+                    HStack(spacing: 6) {
+                        if saving { ProgressView().controlSize(.mini).tint(.white) }
+                        Text(write == nil ? "直接创建" : "重试")
+                    }
+                }
+                .buttonStyle(PhoneActionStyle(.primary))
+                .disabled(!canSubmit)
             }
             .padding(.top, 2)
         }
@@ -363,11 +395,11 @@ struct HelperCreateSheet: View {
         .contentShape(Rectangle())
     }
 
-    private var configStep: some View {
+    private func configStep(canSubmit: Bool) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 12) {
                 HelperAvatarPicker(avatar: $draft.avatar) {
-                    AgentFace(avatar: .parse(draft.avatar), size: 44)
+                    AgentFace(avatar: .parse(draft.avatar), size: 44, still: true)
                 }
                 .disabled(locked)
 
@@ -410,6 +442,11 @@ struct HelperCreateSheet: View {
 
             if PhoneStart.harness(catalog, draft.harnessId)["level"].string == "L3" { HelperBoundaryNote() }
             if let reason = selected?.reason { limit(PhoneConversation.visible(reason)) }
+            else if !hasName && write == nil {
+                Text("请返回上一步填写 Agent 名字后再创建。")
+                    .font(PhoneTheme.caption)
+                    .foregroundStyle(PhoneTheme.amber)
+            }
 
             HStack(spacing: 10) {
                 Button {
@@ -426,11 +463,14 @@ struct HelperCreateSheet: View {
                 Button {
                     save()
                 } label: {
-                    Text(write == nil ? "创建 Agent" : "重试同一请求")
-                        .frame(maxWidth: .infinity)
+                    HStack(spacing: 6) {
+                        if saving { ProgressView().controlSize(.mini).tint(.white) }
+                        Text(write == nil ? "创建 Agent" : "重试同一请求")
+                    }
+                    .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(PhoneActionStyle(.primary))
-                .disabled(!canCreate)
+                .disabled(!canSubmit)
             }
             .padding(.top, 2)
         }
@@ -542,7 +582,10 @@ extension HelperAvatarPicker where Label == AnyView {
 struct HelperAvatarPickerSheet: View {
     enum Mode {
         case live(Binding<NativeJSON>)
-        case save((NativeJSON) async -> String?)
+        case save(
+            submit: (NativeJSON, NativePendingWrite?) async -> (outcome: PhoneAgentWrite, write: NativePendingWrite?),
+            onSettled: () -> Void
+        )
     }
 
     let initial: NativeJSON
@@ -551,7 +594,8 @@ struct HelperAvatarPickerSheet: View {
     @State private var current: PhoneAgentAvatar
     @State private var category: PhoneAgentMatrix.Category? = nil
     @State private var saving = false
-    @State private var failure: String?
+    @State private var saveOutcome: PhoneAgentWrite?
+    @State private var pendingWrite: NativePendingWrite?
 
     private static let hueNames: [String: String] = [
         "ink": "墨", "slate": "石板", "pine": "松", "plum": "梅", "wisteria": "藤",
@@ -593,16 +637,36 @@ struct HelperAvatarPickerSheet: View {
         return false
     }
 
+    private var controlsLocked: Bool { saving || pendingWrite != nil }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     heroPreview
                     matrixSection
+                        .disabled(controlsLocked)
+                        .opacity(controlsLocked ? 0.65 : 1)
                     colorSection
+                        .disabled(controlsLocked)
+                        .opacity(controlsLocked ? 0.65 : 1)
 
-                    if let failure {
-                        Text(failure).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.red)
+                    if let saveOutcome {
+                        WriteNotice(
+                            state: saveOutcome,
+                            retry: pendingWrite != nil ? { commitSave() } : nil,
+                            reload: {
+                                if case let .save(_, onSettled) = mode { onSettled() }
+                                dismiss()
+                            },
+                            held: pendingWrite,
+                            settled: {
+                                pendingWrite = nil
+                                self.saveOutcome = nil
+                                if case let .save(_, onSettled) = mode { onSettled() }
+                                dismiss()
+                            }
+                        )
                     }
                 }
                 .padding(20)
@@ -611,21 +675,30 @@ struct HelperAvatarPickerSheet: View {
             .navigationTitle("选择头像")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(isSaveMode ? "取消" : "完成") { dismiss() }.disabled(saving)
-                }
                 if isSaveMode {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { dismiss() }.disabled(controlsLocked)
+                    }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("保存") { commitSave() }
-                            .fontWeight(.semibold)
-                            .disabled(saving)
+                        Button { commitSave() } label: {
+                            if saving {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text(pendingWrite == nil ? "保存" : "重试").fontWeight(.semibold)
+                            }
+                        }
+                        .disabled(saving)
+                    }
+                } else {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { dismiss() }.fontWeight(.semibold)
                     }
                 }
             }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .interactiveDismissDisabled(saving)
+        .interactiveDismissDisabled(controlsLocked)
     }
 
     private var heroPreview: some View {
@@ -634,9 +707,9 @@ struct HelperAvatarPickerSheet: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(heroTitle).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink).lineLimit(1)
                 HStack(spacing: 10) {
-                    AgentFace(avatar: current, size: 28)
-                    AgentFace(avatar: current, size: 20)
-                    AgentFace(avatar: current, size: 16)
+                    AgentFace(avatar: current, size: 28, still: true)
+                    AgentFace(avatar: current, size: 20, still: true)
+                    AgentFace(avatar: current, size: 16, still: true)
                 }
             }
             Spacer(minLength: 8)
@@ -650,7 +723,7 @@ struct HelperAvatarPickerSheet: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(PhoneTheme.ink2)
-            .disabled(saving)
+            .disabled(controlsLocked)
         }
         .padding(12)
         .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 14))
@@ -680,7 +753,7 @@ struct HelperAvatarPickerSheet: View {
                         haptic()
                         update(preview)
                     } label: {
-                        AgentFace(avatar: preview, size: 36)
+                        AgentFace(avatar: preview, size: 36, still: true)
                             .padding(3)
                             .background(
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -765,7 +838,7 @@ struct HelperAvatarPickerSheet: View {
 
     private func update(_ next: PhoneAgentAvatar) {
         current = next
-        failure = nil
+        if pendingWrite == nil { saveOutcome = nil }
         if case let .live(binding) = mode {
             binding.wrappedValue = next.json()
         }
@@ -773,9 +846,11 @@ struct HelperAvatarPickerSheet: View {
 
     private func shuffle() {
         haptic()
-        let nextHue = PhoneAgentAvatar.hues.randomElement() ?? current.hue
         let pool = filteredIcons.isEmpty ? PhoneAgentMatrix.all : filteredIcons
-        let nextIcon = pool.randomElement()?.id ?? "cat"
+        let otherIcons = pool.filter { $0.id != activeIconId }
+        let nextIcon = (otherIcons.isEmpty ? pool : otherIcons).randomElement()?.id ?? "cat"
+        let otherHues = PhoneAgentAvatar.hues.filter { $0 != current.hue }
+        let nextHue = (otherHues.isEmpty ? PhoneAgentAvatar.hues : otherHues).randomElement() ?? current.hue
         update(PhoneAgentAvatar(
             bracket: current.bracket, eyes: current.eyes, hue: nextHue,
             kind: "matrix", icon: nextIcon, tone: current.tone
@@ -783,14 +858,25 @@ struct HelperAvatarPickerSheet: View {
     }
 
     private func commitSave() {
-        guard case let .save(handler) = mode, !saving else { return }
+        guard case let .save(submit, _) = mode, !saving else { return }
         saving = true
-        failure = nil
         let payload = current.json()
+        let retryWrite = pendingWrite
         Task {
-            let error = await handler(payload)
+            let result = await submit(payload, retryWrite)
             saving = false
-            if let error { failure = error } else { dismiss() }
+            switch result.outcome {
+            case .done:
+                pendingWrite = nil
+                saveOutcome = nil
+                dismiss()
+            case .unknown:
+                pendingWrite = result.write ?? retryWrite
+                saveOutcome = .unknown
+            case .changed, .refused:
+                pendingWrite = nil
+                saveOutcome = result.outcome
+            }
         }
     }
 

@@ -164,7 +164,7 @@ public struct PhoneRoomMessage: Equatable, Sendable, Identifiable {
     public let durationMs: Int?
 
     public var isUnsettled: Bool {
-        if let status, ["running", "sending", "waiting-approval", "unknown"].contains(status) { return true }
+        if let status, ["running", "sending", "waiting-approval", "queued"].contains(status) { return true }
         if let remote, remote.status.isUnsettled { return true }
         return false
     }
@@ -176,6 +176,14 @@ public struct PhoneRoomDetail: Equatable, Sendable {
     public let messages: [PhoneRoomMessage]
     public let hasOlder: Bool
     public let delta: Bool
+
+    public init(room: PhoneRoomSummary, members: [PhoneRoomMember], messages: [PhoneRoomMessage], hasOlder: Bool, delta: Bool) {
+        self.room = room
+        self.members = members
+        self.messages = messages
+        self.hasOlder = hasOlder
+        self.delta = delta
+    }
 }
 
 /** Timeline unit grouping parallel/multi-computer fan-outs into a compact orchestration card while keeping text replies readable. */
@@ -449,7 +457,10 @@ public enum PhoneAgentRooms {
                 delta: false
             )
         }
-        var byId: [String: PhoneRoomMessage] = Dictionary(uniqueKeysWithValues: incoming.messages.map { ($0.id, $0) })
+        var byId: [String: PhoneRoomMessage] = Dictionary(
+            incoming.messages.map { ($0.id, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
         var merged: [PhoneRoomMessage] = []
         merged.reserveCapacity(previous.messages.count + incoming.messages.count)
         for existing in previous.messages {
@@ -775,10 +786,11 @@ public enum PhoneAgentRooms {
             return !isEmailOrWordChar(prev)
         }
 
-        func isMentionBoundaryAfter(_ idx: String.Index) -> Bool {
+        func isMentionBoundaryAfter(_ idx: String.Index, nameEndsASCII: Bool) -> Bool {
             guard idx < text.endIndex else { return true }
+            guard nameEndsASCII else { return true }
             let next = text[idx]
-            return !(next.isASCII && (next.isLetter || next.isNumber || next == "_"))
+            return !(next.isASCII && (next.isLetter || next.isNumber || next == "_" || next == "-"))
         }
 
         func isURLBoundaryBefore(_ idx: String.Index) -> Bool {
@@ -849,9 +861,10 @@ public enum PhoneAgentRooms {
                 if !sortedAgents.isEmpty {
                     var matched: (id: String, name: String, end: String.Index)?
                     for agent in sortedAgents {
+                        let endsASCII = agent.name.last?.isASCII == true
                         if let end = text.index(afterAt, offsetBy: agent.name.count, limitedBy: text.endIndex),
                            text[afterAt..<end].localizedCaseInsensitiveCompare(agent.name) == .orderedSame,
-                           isMentionBoundaryAfter(end) {
+                           isMentionBoundaryAfter(end, nameEndsASCII: endsASCII) {
                             matched = (agent.id, agent.name, end)
                             break
                         }
@@ -898,7 +911,7 @@ public enum PhoneAgentRooms {
 
             if (ch == "h" || ch == "H"), isURLBoundaryBefore(cursor) {
                 let tail = text[cursor...]
-                if tail.hasPrefix("https://") || tail.hasPrefix("http://") {
+                if tail.prefix(8).lowercased() == "https://" || tail.prefix(7).lowercased() == "http://" {
                     var end = cursor
                     while end < text.endIndex, text[end].isASCII, !text[end].isWhitespace, !stopURLChars.contains(text[end]) {
                         end = text.index(after: end)

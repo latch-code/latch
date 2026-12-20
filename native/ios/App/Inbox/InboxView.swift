@@ -873,6 +873,8 @@ struct FoldableListHeading: View {
     var symbol: String? = nil
     var titleColor = PhoneTheme.ink
     var collapsedSummary: PhoneFoldSummary? = nil
+    var topInset: CGFloat = 10
+    var bottomDivider = false
     let toggle: () -> Void
 
     var body: some View {
@@ -910,7 +912,12 @@ struct FoldableListHeading: View {
                     .accessibilityIdentifier(identifier)
             }
         }
-        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 0, trailing: 16))
+        .overlay(alignment: .bottom) {
+            if bottomDivider {
+                Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+            }
+        }
+        .listRowInsets(EdgeInsets(top: topInset, leading: 16, bottom: 0, trailing: 16))
         .listRowSeparator(.hidden).listRowBackground(PhoneTheme.canvas)
     }
 

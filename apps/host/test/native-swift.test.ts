@@ -13475,6 +13475,7 @@ S4 -->|是\n继续| End["保留\\n"]`
       appsDashboardOk: true,
       agentRoomsOk: true,
       homeSurfaceOk: true,
+      agentOverhaulOk: true,
     })
   })
 

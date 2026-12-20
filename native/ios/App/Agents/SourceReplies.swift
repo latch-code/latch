@@ -60,7 +60,13 @@ struct SourceReplyTopicEntry: ViewModifier {
                             }
                         }
                     } label: { Label("回复原消息", systemImage: "arrowshape.turn.up.left") }
-                        .font(.subheadline).padding(.horizontal, 16).frame(minHeight: 44)
+                        .font(.subheadline)
+                        .padding(.horizontal, 16)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .background(PhoneTheme.canvas)
+                        .overlay(alignment: .bottom) {
+                            Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                        }
                 }
             }
             .task(id: [session, String(visible), model.generation.uuidString, model.privateSnapshot.epoch.uuidString, signature, model.snapshot["sourceReplyRevision"].string ?? "", model.currentSummary["status"].string ?? ""]) {
@@ -185,21 +191,35 @@ struct DeliveredLarkReply: View {
     let original: String?
     @State private var details = false
     @State private var copied = false
+    @State private var copyTask: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let reply = read.reply, reply.status == .sent {
                 SourceReplyBody(reply: reply)
                 HStack(spacing: 12) {
-                    Button { details = true } label: { Label("已发送到飞书", systemImage: "checkmark") }
+                    Button { details = true } label: {
+                        Label("已发送到飞书", systemImage: "checkmark")
+                            .frame(minHeight: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                     Button {
                         guard let epoch = window.epoch, let model = phone.model, model.connected, model.sessionId == target.session,
                               model.privateSnapshot.accepts(epoch) else { return }
                         LocalClipboard.copy(reply.text); copied = true
-                        Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+                        copyTask?.cancel()
+                        copyTask = Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            if !Task.isCancelled { copied = false }
+                        }
                     } label: {
-                        Label(copied ? "已复制" : "复制已发送的回复", systemImage: copied ? "checkmark" : "doc.on.doc").labelStyle(.iconOnly)
+                        Label(copied ? "已复制" : "复制已发送的回复", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: 32, minHeight: 32)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }.font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             } else if read.failed {
                 Button("重新读取已发送回复", action: read.reload).font(PhoneTheme.caption)
@@ -207,6 +227,7 @@ struct DeliveredLarkReply: View {
                 Text("正在读取已发送回复…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             }
         }
+        .onDisappear { copyTask?.cancel() }
         .sheet(isPresented: $details) { SourceReplySheet(target: target, agentOriginal: original) }
     }
 }
@@ -273,7 +294,14 @@ struct SourceReplySheet: View {
                                     }
                                 } else {
                                     HStack(spacing: 10) {
-                                        Button("保存草稿") { submit(try? reply.write(.save(editing))) }
+                                        Button {
+                                            submit(try? reply.write(.save(editing)))
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                if working { ProgressView().controlSize(.mini) }
+                                                Text("保存草稿")
+                                            }
+                                        }
                                             .buttonStyle(PhoneActionStyle(.primary))
                                             .disabled(blocked || !model.canRun || editing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editing.utf16.count > 4000)
                                         Button("取消编辑") { edit = nil; editRevision = nil }
@@ -404,6 +432,7 @@ struct SourceReplySheet: View {
         .onChange(of: model.generation) { _, _ in edit = nil; reply = nil; dismiss() }
         .onChange(of: visible) { _, allowed in if !allowed { edit = nil; reply = nil; dismiss() } }
         .onDisappear { presented = false; edit = nil; reply = nil }
+        .interactiveDismissDisabled(edit != nil || working)
         .presentationDetents([.large])
     }
 

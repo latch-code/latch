@@ -288,6 +288,11 @@ public enum PhoneSessions {
         snapshot["device"]["status"].string == "active" && snapshot["device"]["scopes"].array.contains(.string("view"))
             && snapshot["tasks"].array.contains { $0["id"].string?.utf8.elementsEqual(sessionId.utf8) == true }
     }
+    /** Authoritative topic summary for conversation headers: prefers revision-checked `currentSummary` over stale `detail["summary"]`. */
+    public static func resolvedTopicSummary(currentSummary: NativeJSON, detailSummary: NativeJSON, hasContent: Bool) -> NativeJSON {
+        if currentSummary != .null { return currentSummary }
+        return hasContent ? detailSummary : .null
+    }
     /** Current conversation facts share the Host's global revision, not the driver's message cursor. */
     public static func currentSummary(snapshot: NativeJSON, detail: NativeJSON, sessionId: String?, cached: Bool) -> NativeJSON {
         guard let sessionId else { return .null }

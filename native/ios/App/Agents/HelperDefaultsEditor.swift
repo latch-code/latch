@@ -18,10 +18,15 @@ struct HelperDefaultsEditor: View {
         _draft = State(initialValue: PhoneHelperCreate.defaults(agent, general: general))
     }
     private var canSave: Bool {
-        guard !saving, !model.busy, model.canRun, model.agentAccess == .ready,
+        guard !saving, !model.busy, model.canRun, model.transportReady, model.agentAccess == .ready,
               model.pending.allSatisfy({ $0.requestId == write?.requestId }) else { return false }
         if write != nil { return true }
-        let sameOptions = draft.engineOptions == PhoneHelperCreate.defaults(agent, general: general).engineOptions
+        let baseline = PhoneHelperCreate.defaults(agent, general: general)
+        let sameOptions = draft.engineOptions == baseline.engineOptions
+        let changed = general
+            ? !sameOptions
+            : (!sameOptions || draft.model != baseline.model || draft.defaultProjectId != baseline.defaultProjectId)
+        guard changed else { return false }
         return sameOptions ? !general : model.canChooseBuiltinDefault(draft)
     }
     var body: some View {
@@ -47,23 +52,28 @@ struct HelperDefaultsEditor: View {
                 }
                 HStack {
                     Spacer()
-                    Button(write == nil ? "保存" : "重试同一请求", action: save)
-                        .buttonStyle(PhoneActionStyle(.primary))
-                        .disabled(!canSave)
+                    Button(action: save) {
+                        HStack(spacing: 6) {
+                            if saving { ProgressView().controlSize(.mini).tint(.white) }
+                            Text(write == nil ? "保存" : "重试同一请求")
+                        }
+                    }
+                    .buttonStyle(PhoneActionStyle(.primary))
+                    .disabled(!canSave)
                 }
             }.padding(20).frame(maxWidth: 560).frame(maxWidth: .infinity)
         }
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle(general ? "新聊天的权限" : "做事方式").navigationBarTitleDisplayMode(.inline).background(PhoneTheme.canvas)
-        .interactiveDismissDisabled(saving)
+        .interactiveDismissDisabled(saving || write != nil)
         .onAppear {
             active = true
-            if let id = agent["id"].string, let held = model.pending.first(where: {
-                guard $0.method == "PATCH", $0.path == "/link/api/custom-agents/" + id else { return false }
-                return !general || (try? NativeJSON.decode($0.body))?.object["engineOptions"] != nil
+            let targetId = agent["id"].string ?? PhoneAgents.generalId
+            if let held = model.pending.first(where: {
+                PhoneHelperCreate.isDefaultsWrite($0, agentId: targetId, general: general)
             }) {
                 write = held; outcome = .unknown
                 if let value = try? NativeJSON.decode(held.body) {
-                    // An earlier patch may belong to another settings page: keep it intact and show only fields it owns.
                     if value.object["model"] != nil { draft.model = value["model"] == .null ? nil : value["model"] }
                     if value.object["engineOptions"] != nil { draft.engineOptions = value["engineOptions"].object.compactMapValues(\.string) }
                     if value.object["defaultProjectId"] != nil { draft.defaultProjectId = value["defaultProjectId"].string }

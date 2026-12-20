@@ -109,7 +109,10 @@ private struct AgentFrameTitle: View {
                             FaceWord(face: entry.face, words: words).lineLimit(1)
                         }
                     }
-                    if let title = topic["title"].string, !title.isEmpty {
+                    if frame.viewMode == .home {
+                        Text("主页")
+                            .font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                    } else if let title = topic["title"].string, !title.isEmpty {
                         Text(PhoneConversation.visible(title))
                             .font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                     }
@@ -158,6 +161,7 @@ struct AgentDraftDestination: Equatable {
 
 extension PhoneModel {
     func openAgentDraft(owner: String, session: String?) {
+        if selectedRoomId != nil { selectedRoomId = nil }
         agentPath = [owner]
         agentDraftDestination = AgentDraftDestination(owner: owner, session: session)
         tab = .agents
@@ -211,12 +215,14 @@ struct AgentChat: View {
         }
         .background(PhoneTheme.canvas)
         .task(id: [id, model.privateSnapshot.epoch.uuidString, String(model.agentAccess == .ready), String(model.connected),
-            model.tab.rawValue, String(mentions.revision), String(model.snapshot["catalog"]["features"]["agentMentions"].bool)]) {
+            model.tab.rawValue, String(viewMode == .chat), String(mentions.revision), String(model.snapshot["catalog"]["features"]["agentMentions"].bool)]) {
+            guard viewMode == .chat else { return }
             await mentions.observe(model, owner: id)
         }
         .task(id: [id, shown ?? "", model.sessionId ?? "", model.privateSnapshot.epoch.uuidString, model.generation.uuidString,
-            String(model.agentAccess == .ready), String(model.connected), model.tab.rawValue, String(mentions.batchRevision),
+            String(model.agentAccess == .ready), String(model.connected), model.tab.rawValue, String(viewMode == .chat), String(mentions.batchRevision),
             String(model.snapshot["catalog"]["features"]["agentBatches"].bool), String(model.detail["questions"].array.count)]) {
+            guard viewMode == .chat else { return }
             await mentions.observeBatches(model, owner: id, session: shown)
         }
         .navigationDestination(item: $mentions.visit) { visit in
@@ -260,7 +266,7 @@ struct AgentChat: View {
             AgentProfileSheet(
                 id: id,
                 initialPart: requestedProfilePart,
-                openWorkbench: {
+                openWorkbench: viewMode == .home ? nil : {
                     profile = false
                     viewMode = .home
                 },
@@ -273,7 +279,15 @@ struct AgentChat: View {
             .presentationCornerRadius(28)
         }
         // The topic shown is the one this page keeps open; a topic opened elsewhere meanwhile is replaced when it shows again.
-        .task(id: [shown ?? "", model.verifiedUntil == nil ? "closed" : "open", mentions.visit == nil ? "source" : "visit", model.tab.rawValue]) {
+        .task(id: [
+            shown ?? "",
+            model.verifiedUntil == nil ? "closed" : "open",
+            mentions.visit == nil ? "source" : "visit",
+            model.tab.rawValue,
+            String(model.agentAccess == .ready),
+            String(model.connected),
+            model.generation.uuidString,
+        ]) {
             if mentions.visit == nil { await follow() }
         }
         .onChange(of: model.tab == .agents ? model.agentDraftDestination : nil, initial: true) { _, target in
@@ -282,25 +296,43 @@ struct AgentChat: View {
             picked = nil; firstPage = false; profile = false; mentions.visit = nil; viewMode = .chat
             model.agentDraftDestination = nil
         }
-        .onChange(of: model.agentInitialMode?.owner == id ? model.agentInitialMode?.mode : nil, initial: true) { _, requested in
+        .onChange(of: model.agentInitialMode?.token, initial: true) { _, _ in
             guard let initial = model.agentInitialMode, initial.owner == id else { return }
+            if model.agentTopicToOpen == nil {
+                picked = nil
+                firstPage = false
+            }
+            mentions.visit = nil
             viewMode = initial.mode
             if let part = initial.profilePart {
                 requestedProfilePart = part
                 profile = true
+            } else {
+                profile = false
+                requestedProfilePart = nil
             }
             model.agentInitialMode = nil
         }
         .onChange(of: model.agentTopicToOpen, initial: true) { _, target in
-            guard let target, model.agentPath.first == id,
-                  PhoneAgentChat.home(tasks, session: target, owner: id) == .agents else { return }
-            picked = target; profile = false; viewMode = .chat; model.agentTopicToOpen = nil
+            consumePendingTopic(target)
+        }
+        .onChange(of: model.snapshotVersion) { _, _ in
+            if let target = model.agentTopicToOpen { consumePendingTopic(target) }
         }
         .task(id: [id, PhoneProposals.signature(model.snapshot, owner: id), model.verifiedUntil == nil ? "closed" : "open"]) { await model.loadProposals(id) }
         .onChange(of: model.verifiedUntil == nil) { _, closed in if closed { profile = false; viewMode = .chat } }
         #if LATCH_SCREENS
         .onAppear { if ScreensStage.profile { profile = true } }
         #endif
+    }
+    private func consumePendingTopic(_ target: String?) {
+        guard let target, model.agentPath.first == id,
+              PhoneAgentChat.home(tasks, session: target, owner: id) == .agents else { return }
+        picked = target == PhoneAgentChat.session(model.snapshot, owner: id) ? nil : target
+        firstPage = false
+        profile = false
+        viewMode = .chat
+        model.agentTopicToOpen = nil
     }
     /**
      * Opens a session from this page: one of this Agent's own stays in its conversation; any other (a run of 通用's schedule
@@ -323,7 +355,7 @@ struct AgentChat: View {
         guard model.tab == .agents, model.agentAccess == .ready else { return }
         if let shown {
             model.warmAgentIfNeeded(owner: id, sessionId: shown)
-            if model.sessionId != shown { await model.openSession(shown) }
+            if model.needsOpenSession(shown) { await model.openSession(shown) }
         } else if model.sessionId != nil { model.closeSession() }
     }
     @ViewBuilder private func nonPrimaryTopicBar(currentId: String, slice: PhoneAgentWorkbenchSlice) -> some View {
@@ -338,7 +370,7 @@ struct AgentChat: View {
                     if let personal = slice.personalSessionId {
                         Button {
                             picked = nil; firstPage = false
-                            if model.sessionId != personal { Task { await model.openSession(personal) } }
+                            if model.needsOpenSession(personal) { Task { await model.openSession(personal) } }
                         } label: {
                             Label("固定聊天", systemImage: "bubble.left")
                         }
@@ -372,7 +404,7 @@ struct AgentChat: View {
             if let personal = slice.personalSessionId {
                 Button {
                     picked = nil; firstPage = false
-                    if model.sessionId != personal { Task { await model.openSession(personal) } }
+                    if model.needsOpenSession(personal) { Task { await model.openSession(personal) } }
                 } label: {
                     Text("回固定聊天")
                         .font(PhoneTheme.caption.weight(.semibold))
@@ -423,7 +455,10 @@ struct AgentChat: View {
                 } else if entry.destination != .local && !model.pending.contains(where: { PhonePending.topicOwner($0) == id }) {
                     Color.clear.navigationBarTitleDisplayMode(.inline).toolbar { AgentFrameItems(frame: frame, topic: .null, compact: width == .compact) }
                 } else {
-                    NewTopicView(frame: frame, started: { picked = $0; firstPage = false }).onAppear { firstPage = true }
+                    NewTopicView(frame: frame, started: { sessionId in
+                        firstPage = false
+                        picked = sessionId == PhoneAgentChat.session(model.snapshot, owner: id) ? nil : sessionId
+                    }).onAppear { firstPage = true }
                 }
             }
             .opacity(viewMode == .chat ? 1 : 0)
@@ -439,6 +474,7 @@ struct AgentChat: View {
                             reach(targetTopic)
                         } else {
                             picked = nil
+                            firstPage = false
                             viewMode = .chat
                         }
                     },
@@ -450,6 +486,7 @@ struct AgentChat: View {
                         let targetKey = PhoneAgentChat.session(model.snapshot, owner: id) ?? PhoneModel.topicTray(id)
                         model.addToDraft(starterText, session: targetKey)
                         picked = nil
+                        firstPage = false
                         viewMode = .chat
                     }
                 )
@@ -556,7 +593,7 @@ private struct NewTopicView: View {
         let chat = PhoneAgentChat.slot(model.snapshot, owner: frame.owner)
         if chat["state"].string != "empty" { return readyChat == nil ? "正在确认聊天" : nil }
         if PhoneSlash.actionOf(prompt) == nil, let issue = PhoneConversation.promptLengthIssue(prompt) { return issue }
-        return PhoneAgents.blocker(catalog, agent: agent, choice: choice, connected: model.connected, canRun: model.canRun)
+        return PhoneAgents.blocker(catalog, agent: agent, choice: choice, connected: model.connected, canRun: model.canRun, computerName: model.currentComputerName)
     }
     private var canSend: Bool { sendHighlighted && !slash.composing }
     private var sendHighlighted: Bool {
@@ -591,11 +628,29 @@ private struct NewTopicView: View {
             if sendingAttachments > 0 {
                 SendingAttachmentMessage(key: attachKey, text: sendingPrompt, status: "正在开始聊天…", count: sendingAttachments)
                     .frame(maxWidth: 760).padding(.horizontal, 16).padding(.vertical, 20).frame(maxWidth: .infinity)
+            } else if sending && !sendingPrompt.isEmpty {
+                VStack(alignment: .leading, spacing: 14) {
+                    UserBubble(message: .object(["text": .string(sendingPrompt)]), delivery: nil)
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini).tint(PhoneTheme.muted).accessibilityHidden(true)
+                        Text("正在开始聊天…")
+                    }
+                    .font(PhoneTheme.caption.weight(.medium))
+                    .foregroundStyle(PhoneTheme.muted)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(PhoneTheme.raised, in: Capsule())
+                    .overlay(Capsule().strokeBorder(PhoneTheme.line, lineWidth: 0.5))
+                }
+                .frame(maxWidth: 760, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 20)
+                .frame(maxWidth: .infinity)
             } else if waiting.isEmpty, PhoneResults.waiting(model.snapshot, owner: frame.owner),
                model.agentResults[frame.owner] == nil, model.verifiedUntil != nil {
                 PhoneStateView.loading("正在加载…", fill: false)
                     .frame(maxWidth: 760).padding(.horizontal, 20).padding(.vertical, 28).frame(maxWidth: .infinity)
-            } else if waiting.isEmpty, frame.mentions.rows.isEmpty, frame.entry.destination == .local, frame.entry.available, model.canRun, mine.isEmpty,
+            } else if !sending, !delivered, waiting.isEmpty, frame.mentions.rows.isEmpty, frame.entry.destination == .local, frame.entry.available, model.canRun, mine.isEmpty,
                PhoneAgentChat.slot(model.snapshot, owner: frame.owner)["state"].string == "empty" {
                 let starters = PhoneAgentOpening.starters(snapshot: model.snapshot, owner: frame.owner)
                 let caps = model.agentsDashboard().workbenches[frame.owner]?.capabilities ?? []
@@ -722,8 +777,9 @@ private struct NewTopicView: View {
         prompt = PhonePending.joined(prompt, added)
     }
     private var dock: some View {
-        VStack(spacing: 8) {
-            ForEach(sendingAttachments == 0 ? mine : [], id: \.requestId) { pending in
+        let suppressPending = sending || delivered || sendingAttachments > 0
+        return VStack(spacing: 8) {
+            ForEach(suppressPending ? [] : mine, id: \.requestId) { pending in
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Label("第一条消息结果待确认", systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
@@ -737,14 +793,20 @@ private struct NewTopicView: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
             }
-            if let readyChat, mine.isEmpty, sendingAttachments == 0 {
+            if let readyChat, mine.isEmpty, !suppressPending {
                 Button(phonePromptTrim(prompt).isEmpty ? "打开聊天" : "带上草稿打开聊天") {
                     let prior = model.takeDraft(for: readyChat) ?? ""
                     model.holdDraft(PhonePending.joined(prior, prompt), for: readyChat)
                     prompt = ""
                     started(readyChat)
                 }.buttonStyle(PhoneActionStyle(.primary)).disabled(model.hasAttachments(attachKey))
-                if model.hasAttachments(attachKey) { Text("打开聊天前请先在此移除附件，再到聊天中添加。").font(PhoneTheme.caption) }
+                if model.hasAttachments(attachKey) {
+                    Text("打开聊天前请先在此移除附件，再到聊天中添加。")
+                        .font(PhoneTheme.caption)
+                        .foregroundStyle(PhoneTheme.amber)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                }
             }
             if let blocker { Text(blocker).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).lineLimit(2).padding(.horizontal, 16).frame(maxWidth: .infinity, alignment: .leading) }
             if sendingAttachments == 0 { AttachmentRows(key: attachKey, selection: attachSelection) }
@@ -857,11 +919,17 @@ private struct NewTopicView: View {
             modelQuery = argument; modelPicker = true; prompt = ""; slash.clear(); return
         }
         let refs = mentions.references
+        let originalPrompt = prompt
         let text = phonePromptTrim(prompt)
         let host = model.generation, content = model.privateSnapshot.epoch, reading = model.contentGeneration
         let owner = frame.owner, chosenAgent = agent, chosen = choice, key = attachKey
         let specialists = autoTeam ? autoTeamAgents : []
         let submission = UUID(), count = model.attachmentCount(key)
+        let preview = PhoneStartingSessionPreview(
+            prompt: text,
+            attachmentCount: count,
+            engineName: PhoneStart.engineName(harness)
+        )
         if count > 0 {
             guard host == openedHost,
                   model.beginFirstAttachments(key, owner: submission, prompt: prompt) else { return }
@@ -869,12 +937,20 @@ private struct NewTopicView: View {
             sendingPrompt = text
             sendingAttachments = count
             prompt = ""
+        } else {
+            sendingPrompt = text
+            prompt = ""
         }
+        model.startingSessionPreview = preview
         sending = true
         Task {
             var accepted = false
+            var settled = false
             defer {
                 model.endAttachmentSend(key, owner: submission)
+                if !settled, model.startingSessionPreview == preview {
+                    model.startingSessionPreview = nil
+                }
                 if count > 0, !accepted, model.generation == host, model.privateSnapshot.accepts(content), model.hasContentWindow {
                     prompt = model.heldDrafts.text(for: key, visible: true)
                 }
@@ -894,10 +970,18 @@ private struct NewTopicView: View {
                                               autoTeam: autoTeam, autoTeamAgents: specialists, autoTeamEdits: autoTeamEdits)
             guard model.generation == host, model.privateSnapshot.accepts(content) else { return }
             if done { mentionState.clear(); model.clearHeldMentions(for: frame.owner); autoTeamAgents = [] }
-            accepted = done || (count > 0 && !mine.isEmpty)
+            accepted = done || !mine.isEmpty
             delivered = accepted
-            if count == 0 { prompt = PhoneAgentChat.promptAfterStart(prompt, pending: model.pending, owner: frame.owner, started: done) }
-            if done, let id = model.sessionId { started(id) }
+            if count == 0 {
+                prompt = PhoneAgentChat.promptAfterStart(originalPrompt, pending: model.pending, owner: frame.owner, started: done)
+            }
+            if done, let id = model.sessionId {
+                settled = true
+                if model.startingSessionPreview == preview {
+                    model.startingSessionPreview?.sessionId = id
+                }
+                started(id)
+            }
         }
     }
     private var slashKeys: [String] {
@@ -921,10 +1005,20 @@ private struct NewTopicView: View {
         if key == "\r", option.kind == .action { send() }
     }
     private func retry(_ pending: NativePendingWrite) {
+        let host = model.generation, content = model.privateSnapshot.epoch
         sending = true
         Task {
-            if await model.finishTopic(pending), let id = model.sessionId { prompt = ""; started(id) }
-            sending = false
+            defer { sending = false }
+            let done = await model.finishTopic(pending)
+            guard model.generation == host, model.privateSnapshot.accepts(content) else { return }
+            if done, let id = model.sessionId {
+                delivered = true
+                mentionState.clear()
+                model.clearHeldMentions(for: frame.owner)
+                autoTeamAgents = []
+                prompt = ""
+                started(id)
+            }
         }
     }
 }

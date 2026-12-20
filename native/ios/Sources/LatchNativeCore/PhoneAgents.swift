@@ -45,8 +45,20 @@ public enum PhoneTabs {
                 : PhoneSessions.inAttention(task, listedApproval: asking.contains(id))
             return waiting ? id : nil
         })
-        if space != nil { return shown.count }
-        return shown.count + asking.subtracting(rawTasks.compactMap { $0["id"].string }).count
+        var total = shown.count
+        if space == .agents || space == nil {
+            for room in snapshot["agentRooms"].array {
+                guard !room["archived"].bool else { continue }
+                let attention = room["attention"]
+                let hasAttention = attention != .null
+                let relayPaused = room["pausedReason"].string == "relay-limit"
+                guard hasAttention || relayPaused else { continue }
+                if let sid = attention["sessionId"].string, shown.contains(sid) { continue }
+                total += 1
+            }
+        }
+        if space != nil { return total }
+        return total + asking.subtracting(rawTasks.compactMap { $0["id"].string }).count
     }
     /** An amber dot on Code, never a number, while another place is on screen; it counts Code's own sessions. */
     public static func codeDot(_ snapshot: NativeJSON, current: PhoneTab) -> Bool {
@@ -375,7 +387,7 @@ public enum PhoneAgents {
         let general = record == .null
             ? []
             : [PhoneAgentEntry(id: generalId, name: record["name"].string ?? "Agent", general: true, avatar: PhoneAgentAvatar.parse(record["avatar"]),
-                face: face(snapshot, id: generalId, available: generalAvailable), duty: duty(record), runs: runsWith(catalog, agent: record),
+                face: .idle, duty: duty(record), runs: runsWith(catalog, agent: record),
                 harnessId: record["harnessId"].string, place: nil, available: generalAvailable,
                 unavailableReason: generalAvailable ? nil : record["unavailableReason"].string,
                 pinnedAt: record["pinnedAt"].string,
@@ -400,7 +412,7 @@ public enum PhoneAgents {
      */
     public static func face(_ snapshot: NativeJSON, id: String, available: Bool) -> PhoneAgentFace {
         let own = snapshot["tasks"].array.filter {
-            $0["roomOf"] == .null && $0["reviewOf"] == .null && $0["agent"]["customAgentId"].string == id
+            !$0["archived"].bool && PhoneAgentChat.owner($0) == id
         }
         let asking = Set(snapshot["approvals"].array.compactMap { $0["sessionId"].string })
         if own.contains(where: { PhoneSessions.waitsOnYou($0) || ($0["status"].string == "running" && asking.contains($0["id"].string ?? "")) }) {
@@ -408,7 +420,7 @@ public enum PhoneAgents {
         }
         if own.contains(where: { ["running", "waiting-approval"].contains($0["status"].string ?? "") }) { return .running }
         if !available { return .resting }
-        let latest = own.filter { !$0["archived"].bool }.max { ($0["updatedAt"].string ?? "") < ($1["updatedAt"].string ?? "") }
+        let latest = own.max { ($0["updatedAt"].string ?? "") < ($1["updatedAt"].string ?? "") }
         if let latest, PhoneSessions.rowStatus(latest) == .failed { return .failed }
         return .idle
     }
@@ -455,9 +467,9 @@ public enum PhoneAgents {
         return PhoneStartChoice(harnessId: harnessId, workspaceId: project?.id, model: model)
     }
     /** Why a new topic cannot start now, in the web's words; nil when it can. */
-    public static func blocker(_ catalog: NativeJSON, agent: NativeJSON, choice: PhoneStartChoice, connected: Bool, canRun: Bool) -> String? {
+    public static func blocker(_ catalog: NativeJSON, agent: NativeJSON, choice: PhoneStartChoice, connected: Bool, canRun: Bool, computerName: String = "Mac") -> String? {
         if let reason = PhoneAgentDestination(agent).localBlocker { return reason }
-        if !connected { return "Mac 不在线，恢复后再发" }
+        if !connected { return "\(computerName) 不在线，恢复后再发" }
         if !canRun { return "这台设备不能开始会话" }
         if !agent["available"].bool { return agent["unavailableReason"].string ?? "现在不能开始" }
         guard let id = choice.harnessId, harnesses(catalog).contains(where: { $0.id == id }) else { return "先选 Harness" }
@@ -632,7 +644,14 @@ public enum PhonePending {
         case .schedule: return "定时任务的开关结果待确认"
         case .run: return "立即运行结果待确认"
         case .scheduleCreate: return "定时任务的保存结果待确认"
-        case .agent: return (try? NativeJSON.decode(write.body))?["keepAwakeForSchedules"] != .null ? "保持唤醒的开关结果待确认" : "通知开关的结果待确认"
+        case .agent:
+            let fields = (try? NativeJSON.decode(write.body))?.object ?? [:]
+            if fields["keepAwakeForSchedules"] != nil { return "保持唤醒的开关结果待确认" }
+            if fields["pinned"] != nil { return "置顶状态待确认" }
+            if fields["avatar"] != nil { return "头像修改结果待确认" }
+            if fields["canDispatchCode"] != nil || fields["canReadProjectSessionsExternally"] != nil { return "代码权限设置待确认" }
+            if fields["model"] != nil || fields["engineOptions"] != nil || fields["defaultProjectId"] != nil { return "默认设置修改结果待确认" }
+            return "通知开关的结果待确认"
         case .start: return (try? NativeJSON.decode(write.body))?["forkOf"] != .null ? "分叉结果待确认" : "提交结果待确认"
         case .session:
             return write.path.hasSuffix("/config") ? "切换结果待确认" : "提交结果待确认"

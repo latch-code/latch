@@ -184,7 +184,9 @@ struct ConversationView: View {
         let turnStamp = active ? "\(turns.count):\(turns.first?.id ?? "")" : "\(model.transcriptTurns.settledGeneration)"
         return "\(id)|\(hasContent)|\(turnStamp)|\(model.hasContentWindow)|\(colorScheme == .dark)"
     }
-    private var topic: NativeJSON { hasContent ? model.detail["summary"] : summary }
+    private var topic: NativeJSON {
+        PhoneSessions.resolvedTopicSummary(currentSummary: summary, detailSummary: model.detail["summary"], hasContent: hasContent)
+    }
     private var showsTopicActions: Bool { frame != nil && !PhoneSessionMenu.sections(topic, canRun: model.canRun).isEmpty }
     private var filesInTopicMenu: Bool { width == .compact && showsTopicActions && canOpenFiles }
 
@@ -722,7 +724,7 @@ struct ConversationView: View {
                     // while keeping Stop in reach for running sessions and avoiding flashing "查看内容后可以回复".
                     let composerGate: String? = rebuiltInto != nil ? "已按文字重建为新会话 · 这个会话只能查看"
                         : hasContent || !model.connected ? inputReason
-                        : model.isLoadingSession(id) ? (inputReason ?? "正在读取会话…")
+                        : (model.isLoadingSession(id) || (model.verifiedUntil != nil && model.detailFailed != id)) ? (inputReason ?? "正在读取会话…")
                         : PromptComposer.closedWindow
                     PromptComposer(drafts: model.heldDrafts, dictation: dictation, draftId: id, placeholder: frame.map { PhoneAgentChat.placeholder($0.entry.name) },
                         gate: composerGate,

@@ -146,11 +146,22 @@ extension PhoneModel {
         openAgentDraft(owner: owner, session: PhoneAgentChat.session(snapshot, owner: owner))
     }
 
-    private func projectTimeWords(_ date: Date, exact: Bool = false) -> String {
+    @MainActor private static let projectTimeStandardFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = exact ? "yyyy-MM-dd HH:mm:ss.SSS 'UTC'xxx" : "yyyy-MM-dd HH:mm:ss 'UTC'xxx"
-        return formatter.string(from: date)
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss 'UTC'xxx"
+        return formatter
+    }()
+
+    @MainActor private static let projectTimeExactFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS 'UTC'xxx"
+        return formatter
+    }()
+
+    private func projectTimeWords(_ date: Date, exact: Bool = false) -> String {
+        (exact ? Self.projectTimeExactFormatter : Self.projectTimeStandardFormatter).string(from: date)
     }
 }
 
@@ -335,7 +346,7 @@ struct AgentProjectActivityView: View {
                     ForEach(rows) { row in
                         Button {
                             Task { await model.openProjectSession(row.reference, from: selection) }
-                        } label: { PhoneNavigationLabel { ProjectSessionLabel(row: row, showsGroup: group == nil) } }
+                        } label: { PhoneNavigationLabel { ProjectSessionLabel(row: row, showsGroup: group == nil, now: model.hostNow()) } }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("agents.project.session." + row.id)
                     }
@@ -375,11 +386,12 @@ struct AgentProjectActivityView: View {
 struct ProjectSessionLabel: View {
     let row: PhoneProjectActivity.Row
     var showsGroup = false
+    var now = Date()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(PhoneConversation.visible(row.title)).font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink).lineLimit(2)
-            let details = [status, row.updatedAt.map { PhoneTime.relative($0) }].compactMap { $0 }
+            let details = [status, row.updatedAt.map { PhoneTime.relative($0, now: now) }].compactMap { $0 }
             if !details.isEmpty {
                 Text(details.joined(separator: " · ")).font(PhoneTheme.caption)
                     .foregroundStyle(row.group == .attention ? PhoneTheme.amber : PhoneTheme.muted)
@@ -418,7 +430,7 @@ struct ProjectSessionSources: View {
                 ForEach(sources.rows) { row in
                     Button {
                         Task { await model.openProjectSession(row.reference, from: context, chat: chat) }
-                    } label: { PhoneNavigationLabel { ProjectSessionLabel(row: row, showsGroup: true) } }
+                    } label: { PhoneNavigationLabel { ProjectSessionLabel(row: row, showsGroup: true, now: model.hostNow()) } }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("agents.project.source." + row.id)
                 }

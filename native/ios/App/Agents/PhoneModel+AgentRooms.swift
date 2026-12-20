@@ -100,6 +100,7 @@ extension PhoneModel {
         if let roomId {
             guard PhoneAgentRooms.validRoomId(roomId) else { return }
             if !agentPath.isEmpty { agentPath = [] }
+            if sessionId != nil { closeSession() }
             if tab != .agents { tab = .agents }
             if selectedRoomId != roomId { selectedRoomId = roomId }
         } else if selectedRoomId != nil {
@@ -127,12 +128,38 @@ extension PhoneModel {
         }
     }
 
+    /** Per-room monotonic sequence guard so out-of-order delta / older-page reads never overwrite newer state. */
+    @MainActor private static var roomLoadSeq: [String: UInt64] = [:]
+    /** In-flight attend dedup so rapid `liveRevision` ticks never duplicate `POST /attend`. */
+    @MainActor private static var attendingRoomKeys: Set<String> = []
+
+    /** Merges a fresh Host mutation/page response with any earlier paginated history still in cache. */
+    private func mergeRoomPreservingOlder(_ roomId: String, incoming: PhoneRoomDetail) -> PhoneRoomDetail {
+        guard let existing = cachedAgentRoom(roomId),
+              !existing.messages.isEmpty,
+              let firstIncoming = incoming.messages.first?.id,
+              let overlapIdx = existing.messages.firstIndex(where: { $0.id == firstIncoming }),
+              overlapIdx > 0 else {
+            return incoming
+        }
+        let prefix = Array(existing.messages[..<overlapIdx])
+        return PhoneRoomDetail(
+            room: incoming.room,
+            members: incoming.members,
+            messages: prefix + incoming.messages,
+            hasOlder: existing.hasOlder,
+            delta: false
+        )
+    }
+
     /** Loads initial room page (`?limit=60`) or O(k) incremental delta (`?after=<lastSettledId>`) inside the content window. */
     func loadAgentRoom(_ roomId: String, incremental: Bool = true) async -> Result<PhoneRoomDetail, Error> {
         guard let workspace, connected else { return .failure(NativeFailure.unavailable) }
         let current = generation, content = privateSnapshot.epoch
-        let existing = incremental ? cachedAgentRoom(roomId) : nil
-        let after = existing.flatMap { PhoneAgentRooms.lastSettledMessageId($0.messages) }
+        let seq = (Self.roomLoadSeq[roomId] ?? 0) &+ 1
+        Self.roomLoadSeq[roomId] = seq
+        let beforeExisting = incremental ? cachedAgentRoom(roomId) : nil
+        let after = beforeExisting.flatMap { PhoneAgentRooms.lastSettledMessageId($0.messages) }
         guard let path = PhoneAgentRooms.detailPath(roomId: roomId, limit: after == nil ? 60 : nil, after: after) else {
             return .failure(NativeFailure.invalidRecord)
         }
@@ -143,12 +170,24 @@ extension PhoneModel {
                 return .failure(CancellationError())
             }
             guard let parsed = PhoneAgentRooms.parseDetail(raw) else { return .failure(NativeFailure.invalidRecord) }
-            let merged = PhoneAgentRooms.mergeDelta(previous: existing, incoming: parsed)
+            // Re-read the freshest cache after `await` so concurrent `loadOlder` or message sends are never clobbered.
+            let latestExisting = cachedAgentRoom(roomId) ?? beforeExisting
+            if (Self.roomLoadSeq[roomId] ?? 0) > seq, let latestExisting,
+               latestExisting.room.revision > parsed.room.revision
+                || (latestExisting.room.revision == parsed.room.revision && latestExisting.room.liveRevision > parsed.room.liveRevision) {
+                return .success(latestExisting)
+            }
+            let merged: PhoneRoomDetail = parsed.delta
+                ? PhoneAgentRooms.mergeDelta(previous: latestExisting, incoming: parsed)
+                : mergeRoomPreservingOlder(roomId, incoming: parsed)
             storeAgentRoom(merged)
             if merged.room.attention?.kind == .failed {
-                let attendId = roomId
-                Task { [weak self] in
-                    await self?.attendAgentRoom(attendId)
+                let attendKey = "\(roomId):\(merged.room.attention?.messageId ?? ""):\(merged.room.revision)"
+                if Self.attendingRoomKeys.insert(attendKey).inserted {
+                    Task { [weak self] in
+                        defer { Self.attendingRoomKeys.remove(attendKey) }
+                        await self?.attendAgentRoom(roomId)
+                    }
                 }
             }
             return .success(merged)
@@ -171,9 +210,9 @@ extension PhoneModel {
     /** Backward pagination via `?before=<oldestMessageId>&limit=50`. */
     func loadOlderRoomMessages(_ roomId: String) async -> Result<PhoneRoomDetail, Error> {
         guard let workspace, connected,
-              let existing = cachedAgentRoom(roomId),
-              existing.hasOlder,
-              let oldest = existing.messages.first?.id,
+              let initial = cachedAgentRoom(roomId),
+              initial.hasOlder,
+              let oldest = initial.messages.first?.id,
               let path = PhoneAgentRooms.detailPath(roomId: roomId, limit: 50, before: oldest) else {
             return .failure(NativeFailure.unavailable)
         }
@@ -185,7 +224,9 @@ extension PhoneModel {
                 return .failure(CancellationError())
             }
             guard let older = PhoneAgentRooms.parseDetail(raw) else { return .failure(NativeFailure.invalidRecord) }
-            let combined = PhoneAgentRooms.prependOlder(current: existing, older: older)
+            // Merge onto the freshest cached detail so any streaming/new messages that arrived during `await` are preserved.
+            let latest = cachedAgentRoom(roomId) ?? initial
+            let combined = PhoneAgentRooms.prependOlder(current: latest, older: older)
             storeAgentRoom(combined)
             return .success(combined)
         } catch {
@@ -220,11 +261,12 @@ extension PhoneModel {
         text: String,
         replyToId: String? = nil,
         sessionRefs: [String] = [],
-        attachmentIds: [String] = []
+        attachmentIds: [String] = [],
+        requestId: String = UUID().uuidString.lowercased()
     ) async throws -> PhoneRoomDetail {
         guard let workspace, connected, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
         var fields: [String: NativeJSON] = [
-            "requestId": .string(UUID().uuidString.lowercased()),
+            "requestId": .string(requestId),
             "text": .string(text),
         ]
         if let replyToId, PhoneAgentRooms.validMessageId(replyToId) {
@@ -242,9 +284,9 @@ extension PhoneModel {
             fields: fields,
             timeoutSeconds: 45
         )
-        guard let detail = PhoneAgentRooms.parseDetail(raw["room"]) else { throw NativeFailure.invalidRecord }
+        guard let parsed = PhoneAgentRooms.parseDetail(raw["room"]) else { throw NativeFailure.invalidRecord }
+        let detail = mergeRoomPreservingOlder(roomId, incoming: parsed)
         storeAgentRoom(detail)
-        Task { _ = await self.refresh() }
         return detail
     }
 
@@ -287,9 +329,9 @@ extension PhoneModel {
             fields: fields,
             timeoutSeconds: 45
         )
-        guard let detail = PhoneAgentRooms.parseDetail(raw) else { throw NativeFailure.invalidRecord }
+        guard let parsed = PhoneAgentRooms.parseDetail(raw) else { throw NativeFailure.invalidRecord }
+        let detail = mergeRoomPreservingOlder(roomId, incoming: parsed)
         storeAgentRoom(detail)
-        Task { _ = await self.refresh() }
         return detail
     }
 
@@ -299,9 +341,12 @@ extension PhoneModel {
         fields["requestId"] = .string(UUID().uuidString.lowercased())
         fields["baseRevision"] = .number(Double(baseRevision))
         let raw = try await workspace.agentRoomAction(method: .patch, path: "/link/api/agent-rooms/\(roomId)", fields: fields)
-        guard let detail = PhoneAgentRooms.parseDetail(raw) else { throw NativeFailure.invalidRecord }
+        guard let parsed = PhoneAgentRooms.parseDetail(raw) else { throw NativeFailure.invalidRecord }
+        let detail = mergeRoomPreservingOlder(roomId, incoming: parsed)
         storeAgentRoom(detail)
-        Task { _ = await self.refresh() }
+        if extra["pinned"] != nil || extra["title"] != nil {
+            Task { _ = await self.refresh() }
+        }
         return detail
     }
 
@@ -336,7 +381,6 @@ extension PhoneModel {
         let outcome = await writeAgent(request)
         if case .done = outcome { return true }
         if case .changed = outcome {
-            _ = await refresh()
             let fresh = PhoneAgents.record(snapshot, id: agentId)
             guard fresh != .null, let retryReq = try? PhoneHelperCreate.setPinned(agent: fresh, pinned: pinned) else {
                 return false

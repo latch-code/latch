@@ -199,18 +199,20 @@ struct AgentWorkbenchView: View {
         .background(PhoneTheme.canvas)
         .sheet(item: $replyTarget) { SourceReplySheet(target: $0) }
         .task(id: [owner, model.generation.uuidString, model.privateSnapshot.epoch.uuidString,
-                   model.snapshot["sourceReplyRevision"].string ?? "",
-                   String(model.snapshot["pluginTopics"].array.count)]) {
+                   model.snapshot["sourceReplyRevision"].string ?? ""]
+                   + model.snapshot["pluginTopics"].array.flatMap { [$0["sessionId"].string ?? "", $0["receivedAt"].string ?? ""] }) {
             guard model.agentAccess == .ready, model.connected, model.hasContentWindow,
                   model.snapshot["catalog"]["features"]["larkConversations"].bool,
                   !model.snapshot["pluginTopics"].array.isEmpty else {
                 larkInbox = nil
                 return
             }
+            let host = model.generation, window = model.privateSnapshot.epoch
             if larkInbox == nil, let cached = model.cachedAgentPart("/link/api/lark-conversations") {
                 larkInbox = cached
             }
-            if case let .ready(fresh) = await model.readAgentPart("/link/api/lark-conversations"), !Task.isCancelled {
+            if case let .ready(fresh) = await model.readAgentPart("/link/api/lark-conversations"),
+               !Task.isCancelled, host == model.generation, model.privateSnapshot.accepts(window) {
                 larkInbox = fresh
             }
         }
@@ -223,7 +225,8 @@ struct AgentWorkbenchView: View {
 
     private func hasNeedsYou(_ slice: PhoneAgentWorkbenchSlice) -> Bool {
         !slice.attentionTopics.isEmpty || !slice.delegatedAttention.isEmpty || !slice.handoffAttention.isEmpty
-            || !slice.readyDeliveries.isEmpty || !slice.replyAttention.isEmpty || !pendingProposals.isEmpty
+            || !slice.readyDeliveries.isEmpty || !slice.replyAttention.isEmpty
+            || !pendingProposals.isEmpty || slice.pendingProposals > 0
     }
 
     private func hasAnyWork(_ slice: PhoneAgentWorkbenchSlice) -> Bool {
@@ -431,7 +434,7 @@ struct AgentWorkbenchView: View {
                         if proposal.schedule != nil {
                             ScheduleProposalRow(owner: owner, proposal: proposal)
                         } else {
-                            ProposalRow(owner: owner, proposal: proposal, effect: effect, compact: false)
+                            ProposalRow(owner: owner, proposal: proposal, effect: effect, compact: true)
                         }
                     }
                 }
@@ -747,15 +750,28 @@ struct AgentWorkbenchView: View {
 
     private func acceptAllMemories() async {
         guard !acceptingAllMemories, model.canRun, model.connected, memoryProposals.count >= 2 else { return }
+        let host = model.generation, window = model.privateSnapshot.epoch
         acceptingAllMemories = true
         defer { acceptingAllMemories = false }
         let items = memoryProposals
+        var failedCount = 0
         for proposal in items {
+            guard model.generation == host, model.privateSnapshot.accepts(window), model.connected else { break }
             guard let write = try? PhoneProposals.save(owner: owner, proposalId: proposal.id) else { continue }
             let outcome = await model.writeAgent(write)
-            if outcome == .unknown { break }
+            guard model.generation == host, model.privateSnapshot.accepts(window) else { return }
+            if outcome == .unknown {
+                model.notify("部分记忆保存结果未知，请确认后重试。")
+                break
+            } else if outcome != .done {
+                failedCount += 1
+            }
         }
+        guard model.generation == host, model.privateSnapshot.accepts(window) else { return }
         await model.loadProposals(owner)
+        if failedCount > 0 {
+            model.notify("\(failedCount) 条记忆未能保存，请重试。")
+        }
     }
 }
 
@@ -866,7 +882,7 @@ struct AgentTopicsSheet: View {
                     ForEach(groups) { group in
                         Section {
                             HStack(spacing: 8) {
-                                AgentFace(avatar: group.avatar, size: 22)
+                                AgentFace(avatar: group.avatar, size: 22, still: true)
                                 Text(PhoneConversation.visible(group.name))
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(group.gone ? PhoneTheme.muted : PhoneTheme.ink)
@@ -942,6 +958,8 @@ struct AgentTopicsSheet: View {
             .listSectionSeparator(.hidden)
             .scrollContentBackground(.hidden)
             .background(PhoneTheme.canvas)
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable { await model.refreshInbox() }
             .navigationTitle("全部聊天")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -977,7 +995,7 @@ struct AgentSchedulesSheet: View {
                     ForEach(groups) { group in
                         Section {
                             HStack(spacing: 8) {
-                                AgentFace(avatar: group.avatar, size: 22)
+                                AgentFace(avatar: group.avatar, size: 22, still: true)
                                 Text(PhoneConversation.visible(group.name))
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(group.gone ? PhoneTheme.muted : PhoneTheme.ink)
@@ -1020,6 +1038,7 @@ struct AgentSchedulesSheet: View {
             .listSectionSeparator(.hidden)
             .scrollContentBackground(.hidden)
             .background(PhoneTheme.canvas)
+            .refreshable { await model.refreshInbox() }
             .navigationTitle("定时任务")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

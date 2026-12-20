@@ -4,17 +4,97 @@ import SwiftUI
 import UIKit
 
 /**
- * An Agent's face, drawn as the web draws it: brackets around two eyes on a 40 grid, round caps and joins, on a plate of
- * 13% of its hue. From 32pt it blinks, glances and now and then squints, and wears a prop for its state: a blinking `_`
- * while running, an amber ? while it waits for you, a red ! after a failure, closed eyes and a drifting z while it
- * cannot start. 20–31pt only blinks; smaller stands still. Reduce Motion, and the screenshot build, keep it still with
- * the props at rest. The state word always stands beside it; the face is decorative.
+ * Pre-built normalized 40×40 CGPaths per dot-matrix icon/frame/crop so `AgentFace` avoids allocating 60–80 Path
+ * rects on every redraw or 4 Hz animation tick.
  */
-struct AgentFace: View {
+@MainActor private enum MatrixPathCache {
+    struct Compiled {
+        let body: Path
+        let shade: Path
+        let cheek: Path
+        let halo: Path
+        let accents: Path
+        let eyes: Path
+        let shutEyes: Path
+        let happyEyes: Path
+    }
+
+    private static var cache: [String: Compiled] = [:]
+
+    static func paths(spec: PhoneAgentMatrix.Spec, useAlt: Bool, bare: Bool) -> Compiled {
+        let key = "\(spec.id):\(useAlt ? 1 : 0):\(bare ? 1 : 0)"
+        if let hit = cache[key] { return hit }
+        let frame = (useAlt ? spec.alt : nil) ?? spec.base
+
+        // Bare collage cells crop tightly to the 11×11 grid (5.5...34.5 → 0...40) to match Web's RoomAvatarCollage crispness.
+        let origin: CGFloat = bare ? 5.5 : 0
+        let zoom: CGFloat = bare ? (40.0 / 29.0) : 1.0
+        @inline(__always) func mapX(_ x: Double) -> CGFloat { (CGFloat(x) - origin) * zoom }
+        @inline(__always) func mapY(_ y: Double) -> CGFloat { (CGFloat(y) - origin) * zoom }
+
+        let bodyHalf = CGFloat(PhoneAgentMatrix.bodyHalf) * zoom
+        let bodySize = bodyHalf * 2
+        let shadeHalf = CGFloat(PhoneAgentMatrix.shadeHalf) * zoom
+        let shadeSize = shadeHalf * 2
+        let corner = CGFloat(PhoneAgentMatrix.dotCorner) * zoom
+        let cheekR = CGFloat(PhoneAgentMatrix.cheekRadius) * zoom
+        let cheekD = cheekR * 2
+        let eyeR = CGFloat(PhoneAgentMatrix.eyeRadius) * zoom
+        let eyeD = eyeR * 2
+        let haloR = CGFloat(PhoneAgentMatrix.haloRadius) * zoom
+        let haloD = haloR * 2
+
+        var body = Path()
+        for dot in frame.body {
+            body.addRoundedRect(in: CGRect(x: mapX(dot.x) - bodyHalf, y: mapY(dot.y) - bodyHalf, width: bodySize, height: bodySize), cornerSize: CGSize(width: corner, height: corner))
+        }
+        var shade = Path()
+        for dot in frame.shade {
+            shade.addRoundedRect(in: CGRect(x: mapX(dot.x) - shadeHalf, y: mapY(dot.y) - shadeHalf, width: shadeSize, height: shadeSize), cornerSize: CGSize(width: corner, height: corner))
+        }
+        var cheek = Path()
+        for dot in frame.cheek {
+            cheek.addEllipse(in: CGRect(x: mapX(dot.x) - cheekR, y: mapY(dot.y) - cheekR, width: cheekD, height: cheekD))
+        }
+        var halo = Path()
+        for dot in frame.halo {
+            halo.addEllipse(in: CGRect(x: mapX(dot.x) - haloR, y: mapY(dot.y) - haloR, width: haloD, height: haloD))
+        }
+        var accents = Path()
+        for dot in frame.accents {
+            accents.addEllipse(in: CGRect(x: mapX(dot.x) - eyeR, y: mapY(dot.y) - eyeR, width: eyeD, height: eyeD))
+        }
+        var eyes = Path()
+        var shutEyes = Path()
+        var happyEyes = Path()
+        for dot in frame.eyes {
+            let cx = mapX(dot.x), cy = mapY(dot.y)
+            eyes.addEllipse(in: CGRect(x: cx - eyeR, y: cy - eyeR, width: eyeD, height: eyeD))
+            shutEyes.move(to: CGPoint(x: cx - 1.45 * zoom, y: cy + 0.05 * zoom))
+            shutEyes.addLine(to: CGPoint(x: cx + 1.45 * zoom, y: cy + 0.05 * zoom))
+            happyEyes.move(to: CGPoint(x: cx - 1.55 * zoom, y: cy + 0.55 * zoom))
+            happyEyes.addQuadCurve(
+                to: CGPoint(x: cx + 1.55 * zoom, y: cy + 0.55 * zoom),
+                control: CGPoint(x: cx, y: cy - 1.45 * zoom)
+            )
+        }
+        let compiled = Compiled(body: body, shade: shade, cheek: cheek, halo: halo, accents: accents, eyes: eyes, shutEyes: shutEyes, happyEyes: happyEyes)
+        if cache.count < 160 { cache[key] = compiled }
+        return compiled
+    }
+}
+
+/**
+ * An Agent's 11×11 dot-matrix avatar on a 40×40 grid matching Web's `AgentAvatar`.
+ * Pass `still: true` on high-density grids, picker tiles, collage cells, and historical message bubbles to skip clock
+ * subscriptions and keyframe animators entirely.
+ */
+struct AgentFace: View, Equatable {
     let avatar: PhoneAgentAvatar
     let size: CGFloat
     var face: PhoneAgentFace = .idle
     var bare: Bool = false
+    var still: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     // Each motion is a keyframe animation started by bumping its counter; no face keeps a timer of its own.
     @State private var blinks = 0
@@ -27,24 +107,28 @@ struct AgentFace: View {
     @State private var phase = 0.0
     @State private var next: TimeInterval = 0
     @State private var shown = false
-    /** Whether this face counts among the clock's viewers; leaving goes by this, not by what `still` is now. */
+    /** Whether this face counts among the clock's viewers; leaving goes by this, not by what `isStill` is now. */
     @State private var joined = false
-    /** This face's own place in its loops, so cursors and z's never move in step, and its name for the shared places. */
-    @State private var offset = Double.random(in: 0..<3.2)
-    @State private var slot = UUID().uuidString
+    /** Lazily initialized only when joining `AgentFaceClock` so static avatars allocate zero UUIDs. */
+    @State private var offset = 0.0
+    @State private var slot = ""
     @State private var looping = false
+
+    nonisolated static func == (lhs: AgentFace, rhs: AgentFace) -> Bool {
+        lhs.avatar == rhs.avatar && lhs.size == rhs.size && lhs.face == rhs.face && lhs.bare == rhs.bare && lhs.still == rhs.still
+    }
 
     private enum Tier { case full, blink, still }
     private var tier: Tier { size >= 32 ? .full : size >= 20 ? .blink : .still }
-    private var still: Bool {
+    private var isStill: Bool {
         #if LATCH_SCREENS
         true
         #else
-        reduceMotion || tier == .still
+        still || bare || reduceMotion || tier == .still
         #endif
     }
     private var hue: Color { PhoneTheme.agentHue(avatar.hue) }
-    private var props: Bool { !bare && tier == .full }
+    private var props: Bool { !bare && !still && tier == .full }
     private var gaze: CGSize {
         guard props else { return .zero }
         switch face {
@@ -62,27 +146,87 @@ struct AgentFace: View {
 
     var body: some View {
         let scale = size / 40
-        ZStack {
-            matrixBody(spec: matrixSpec, scale: scale)
-            if props { prop(scale) }
+        Group {
+            if isStill {
+                ZStack {
+                    staticMatrixBody(spec: matrixSpec, scale: scale)
+                    if !bare && !still && tier == .full { prop(scale) }
+                }
+                .frame(width: size, height: size)
+            } else {
+                ZStack {
+                    animatedMatrixBody(spec: matrixSpec, scale: scale)
+                    if props { prop(scale) }
+                }
+                .frame(width: size, height: size)
+                .onReceive(AgentFaceClock.shared.ticks) { now in if !isStill && shown { tick(now) } }
+            }
         }
-        .frame(width: size, height: size)
         .accessibilityHidden(true)
         .onAppear { shown = true; syncClock() }
         .onDisappear { shown = false; syncClock() }
         .onChange(of: reduceMotion) { _, _ in syncClock() }
-        .onReceive(AgentFaceClock.shared.ticks) { now in if !still && shown { tick(now) } }
+        .onChange(of: still) { _, _ in syncClock() }
+        .onChange(of: size) { _, _ in syncClock() }
         // 刚完成: a run that ends while the face is shown gets one squint.
         .onChange(of: face) { old, new in
-            if looping && new != .running && new != .resting { looping = false; AgentFaceClock.shared.release(slot) }
-            if old == .running && new == .idle && !still && props { squint(AgentFaceClock.shared.now(), for: 1.8) }
+            if looping && new != .running && new != .resting {
+                looping = false
+                if !slot.isEmpty { AgentFaceClock.shared.release(slot) }
+            }
+            if old == .running && new == .idle && !isStill && props { squint(AgentFaceClock.shared.now(), for: 1.8) }
         }
     }
 
-    @ViewBuilder private func matrixBody(spec: PhoneAgentMatrix.Spec, scale: CGFloat) -> some View {
+    /** Zero-animator, single-Canvas fast path for still/bare/small/reduced-motion avatars. */
+    @ViewBuilder private func staticMatrixBody(spec: PhoneAgentMatrix.Spec, scale: CGFloat) -> some View {
         let isTint = avatar.tone == "tint"
-        let useAlt = face == .running && looping && !still && spec.alt != nil && Int((phase + offset) / 0.38) % 2 == 1
-        let frame = (useAlt ? spec.alt : nil) ?? spec.base
+        let plateFill = PhoneTheme.agentMatrixPlate(avatar.hue, tint: isTint)
+        let plateStroke = PhoneTheme.agentMatrixStroke(avatar.hue, tint: isTint)
+        let haloFill = bare ? PhoneTheme.sunken : plateFill
+        let bodyColor = isTint
+            ? hue.opacity(face == .resting ? 0.54 : 0.88)
+            : PhoneTheme.ink.opacity(face == .resting ? 0.54 : 0.92)
+        let shadeColor = isTint
+            ? hue.opacity(face == .resting ? 0.24 : 0.42)
+            : PhoneTheme.ink.opacity(face == .resting ? 0.22 : 0.38)
+        let cheekColor = hue.opacity(face == .resting ? 0.26 : 0.52)
+        let compiled = MatrixPathCache.paths(spec: spec, useAlt: false, bare: bare)
+        let restingShut = face == .resting && spec.expressive
+
+        ZStack {
+            if !bare {
+                RoundedRectangle(cornerRadius: 12.5 * scale)
+                    .fill(plateFill)
+                    .overlay(RoundedRectangle(cornerRadius: 12.5 * scale).stroke(plateStroke, lineWidth: max(0.5, 1 * scale)))
+                    .padding(0.5 * scale)
+                    .allowsHitTesting(false)
+            }
+            Canvas { context, canvasSize in
+                let s = canvasSize.width / 40
+                context.scaleBy(x: s, y: s)
+                context.fill(compiled.body, with: .color(bodyColor))
+                if !compiled.shade.isEmpty { context.fill(compiled.shade, with: .color(shadeColor)) }
+                if !compiled.cheek.isEmpty { context.fill(compiled.cheek, with: .color(cheekColor)) }
+                if !compiled.halo.isEmpty { context.fill(compiled.halo, with: .color(haloFill)) }
+                if !compiled.accents.isEmpty { context.fill(compiled.accents, with: .color(hue)) }
+                if !compiled.eyes.isEmpty {
+                    if restingShut {
+                        context.stroke(compiled.shutEyes, with: .color(hue), style: StrokeStyle(lineWidth: bare ? 2.0 : 1.5, lineCap: .round))
+                    } else {
+                        context.fill(compiled.eyes, with: .color(hue))
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder private func animatedMatrixBody(spec: PhoneAgentMatrix.Spec, scale: CGFloat) -> some View {
+        let isTint = avatar.tone == "tint"
+        // Steady 0.5s (2 ticks of 0.25s) cadence so running alt frames never stutter unevenly.
+        let useAlt = face == .running && looping && !isStill && spec.alt != nil && Int((phase + offset) / 0.5) % 2 == 1
+        let compiled = MatrixPathCache.paths(spec: spec, useAlt: useAlt, bare: bare)
         let plateFill = PhoneTheme.agentMatrixPlate(avatar.hue, tint: isTint)
         let plateStroke = PhoneTheme.agentMatrixStroke(avatar.hue, tint: isTint)
         let bodyColor = isTint
@@ -92,20 +236,8 @@ struct AgentFace: View {
             ? hue.opacity(face == .resting ? 0.24 : 0.42)
             : PhoneTheme.ink.opacity(face == .resting ? 0.22 : 0.38)
         let cheekColor = hue.opacity(face == .resting ? 0.26 : 0.52)
-        let bodyHalf = CGFloat(PhoneAgentMatrix.bodyHalf) * scale
-        let bodySize = bodyHalf * 2
-        let shadeHalf = CGFloat(PhoneAgentMatrix.shadeHalf) * scale
-        let shadeSize = shadeHalf * 2
-        let corner = CGFloat(PhoneAgentMatrix.dotCorner) * scale
-        let cheekR = CGFloat(PhoneAgentMatrix.cheekRadius) * scale
-        let cheekD = cheekR * 2
-        let eyeR = CGFloat(PhoneAgentMatrix.eyeRadius) * scale
-        let eyeD = eyeR * 2
-        let haloR = CGFloat(PhoneAgentMatrix.haloRadius) * scale
-        let haloD = haloR * 2
 
         ZStack {
-            // Stationary rounded tile plate (never tilts or squishes when the creature inside moves).
             if !bare {
                 RoundedRectangle(cornerRadius: 12.5 * scale)
                     .fill(plateFill)
@@ -114,75 +246,32 @@ struct AgentFace: View {
                     .allowsHitTesting(false)
             }
 
-            // Creature stage: single GPU Canvas pass + blinking/glancing eyes, animated with playful head-tilt & jelly-hop.
             ZStack {
                 Canvas { context, canvasSize in
                     let s = canvasSize.width / 40
-
-                    var bodyPath = Path()
-                    for dot in frame.body {
-                        let rect = CGRect(x: CGFloat(dot.x) * s - bodyHalf, y: CGFloat(dot.y) * s - bodyHalf, width: bodySize, height: bodySize)
-                        bodyPath.addRoundedRect(in: rect, cornerSize: CGSize(width: corner, height: corner))
-                    }
-                    context.fill(bodyPath, with: .color(bodyColor))
-
-                    if !frame.shade.isEmpty {
-                        var shadePath = Path()
-                        for dot in frame.shade {
-                            let rect = CGRect(x: CGFloat(dot.x) * s - shadeHalf, y: CGFloat(dot.y) * s - shadeHalf, width: shadeSize, height: shadeSize)
-                            shadePath.addRoundedRect(in: rect, cornerSize: CGSize(width: corner, height: corner))
-                        }
-                        context.fill(shadePath, with: .color(shadeColor))
-                    }
-
-                    if !frame.cheek.isEmpty {
-                        var cheekPath = Path()
-                        for dot in frame.cheek {
-                            cheekPath.addEllipse(in: CGRect(x: CGFloat(dot.x) * s - cheekR, y: CGFloat(dot.y) * s - cheekR, width: cheekD, height: cheekD))
-                        }
-                        context.fill(cheekPath, with: .color(cheekColor))
-                    }
-
-                    if !frame.halo.isEmpty {
-                        var haloPath = Path()
-                        for dot in frame.halo {
-                            haloPath.addEllipse(in: CGRect(x: CGFloat(dot.x) * s - haloR, y: CGFloat(dot.y) * s - haloR, width: haloD, height: haloD))
-                        }
-                        context.fill(haloPath, with: .color(plateFill))
-                    }
-
-                    if !frame.accents.isEmpty {
-                        var accentPath = Path()
-                        for dot in frame.accents {
-                            accentPath.addEllipse(in: CGRect(x: CGFloat(dot.x) * s - eyeR, y: CGFloat(dot.y) * s - eyeR, width: eyeD, height: eyeD))
-                        }
-                        context.fill(accentPath, with: .color(hue))
-                    }
+                    context.scaleBy(x: s, y: s)
+                    context.fill(compiled.body, with: .color(bodyColor))
+                    if !compiled.shade.isEmpty { context.fill(compiled.shade, with: .color(shadeColor)) }
+                    if !compiled.cheek.isEmpty { context.fill(compiled.cheek, with: .color(cheekColor)) }
+                    if !compiled.halo.isEmpty { context.fill(compiled.halo, with: .color(plateFill)) }
+                    if !compiled.accents.isEmpty { context.fill(compiled.accents, with: .color(hue)) }
                 }
                 .allowsHitTesting(false)
 
-                // Lightweight blinking/glancing/squinting eye layer (only true eyes blink, keeping noses/beaks/feet steady).
-                if !frame.eyes.isEmpty {
+                if !compiled.eyes.isEmpty {
                     let eyeAnchorY = CGFloat(spec.eyeAnchorY) / 40.0
                     ZStack {
                         if face == .resting, spec.expressive {
                             Canvas { context, canvasSize in
                                 let s = canvasSize.width / 40
-                                var shut = Path()
-                                for dot in frame.eyes {
-                                    shut.move(to: CGPoint(x: CGFloat(dot.x - 1.45) * s, y: CGFloat(dot.y + 0.05) * s))
-                                    shut.addLine(to: CGPoint(x: CGFloat(dot.x + 1.45) * s, y: CGFloat(dot.y + 0.05) * s))
-                                }
-                                context.stroke(shut, with: .color(hue), style: StrokeStyle(lineWidth: 1.5 * s, lineCap: .round))
+                                context.scaleBy(x: s, y: s)
+                                context.stroke(compiled.shutEyes, with: .color(hue), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                             }
                         } else {
                             Canvas { context, canvasSize in
                                 let s = canvasSize.width / 40
-                                var eyesPath = Path()
-                                for dot in frame.eyes {
-                                    eyesPath.addEllipse(in: CGRect(x: CGFloat(dot.x) * s - eyeR, y: CGFloat(dot.y) * s - eyeR, width: eyeD, height: eyeD))
-                                }
-                                context.fill(eyesPath, with: .color(hue))
+                                context.scaleBy(x: s, y: s)
+                                context.fill(compiled.eyes, with: .color(hue))
                             }
                             .keyframeAnimator(initialValue: 1.0, trigger: blinks) { content, value in
                                 content.scaleEffect(x: 1, y: value, anchor: UnitPoint(x: 0.5, y: eyeAnchorY))
@@ -198,15 +287,8 @@ struct AgentFace: View {
                             if props, spec.expressive {
                                 Canvas { context, canvasSize in
                                     let s = canvasSize.width / 40
-                                    var happy = Path()
-                                    for dot in frame.eyes {
-                                        happy.move(to: CGPoint(x: CGFloat(dot.x - 1.55) * s, y: CGFloat(dot.y + 0.55) * s))
-                                        happy.addQuadCurve(
-                                            to: CGPoint(x: CGFloat(dot.x + 1.55) * s, y: CGFloat(dot.y + 0.55) * s),
-                                            control: CGPoint(x: CGFloat(dot.x) * s, y: CGFloat(dot.y - 1.45) * s)
-                                        )
-                                    }
-                                    context.stroke(happy, with: .color(hue), style: StrokeStyle(lineWidth: 1.6 * s, lineCap: .round, lineJoin: .round))
+                                    context.scaleBy(x: s, y: s)
+                                    context.stroke(compiled.happyEyes, with: .color(hue), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
                                 }
                                 .keyframeAnimator(initialValue: 0.0, trigger: squints) { content, value in content.opacity(value) } keyframes: { _ in
                                     KeyframeTrack { LinearKeyframe(1, duration: 0.18); LinearKeyframe(1, duration: squintHold); LinearKeyframe(0, duration: 0.18) }
@@ -221,7 +303,7 @@ struct AgentFace: View {
                         KeyframeTrack { CubicKeyframe(glance, duration: 0.4); LinearKeyframe(glance, duration: glanceHold); CubicKeyframe(.zero, duration: 0.45) }
                     }
                     .offset(x: gaze.width * scale, y: gaze.height * scale)
-                    .animation(still ? nil : .easeInOut(duration: 0.5), value: gaze)
+                    .animation(isStill ? nil : .easeInOut(duration: 0.5), value: gaze)
                 }
             }
             .keyframeAnimator(initialValue: 0.0, trigger: glances) { content, value in
@@ -248,15 +330,14 @@ struct AgentFace: View {
             RoundedRectangle(cornerRadius: 0.9 * scale).fill(hue)
                 .frame(width: 4 * scale, height: 1.8 * scale)
                 .position(x: 33 * scale, y: 28.1 * scale)
-                .opacity(still || !looping || Int((phase + offset) * 2) % 2 == 0 ? 1 : 0)
+                .opacity(isStill || !looping || Int((phase + offset) * 2) % 2 == 0 ? 1 : 0)
         case .waiting:
             ZStack {
                 GridPath(d: FaceGeometry.ask).stroke(PhoneTheme.amberIcon, style: StrokeStyle(lineWidth: 1.5 * scale, lineCap: .round, lineJoin: .round))
                 GridPath(d: FaceGeometry.dot(33.6, 11.6, 0.95)).fill(PhoneTheme.amberIcon)
             }
             .keyframeAnimator(initialValue: 0.0, trigger: asks) { content, value in
-                // Still, the ? always shows; moving, it comes and goes with its keyframes.
-                content.opacity(still ? 1 : value).scaleEffect(still ? 1 : 0.4 + 0.6 * value, anchor: UnitPoint(x: 33.6 / 40, y: 8.4 / 40))
+                content.opacity(isStill ? 1 : value).scaleEffect(isStill ? 1 : 0.4 + 0.6 * value, anchor: UnitPoint(x: 33.6 / 40, y: 8.4 / 40))
             } keyframes: { _ in
                 KeyframeTrack { SpringKeyframe(1, duration: 0.3); LinearKeyframe(1, duration: 1.2); CubicKeyframe(0, duration: 0.3) }
             }
@@ -266,11 +347,12 @@ struct AgentFace: View {
                 GridPath(d: FaceGeometry.dot(33.6, 11.6, 1)).fill(PhoneTheme.red)
             }
         case .resting:
-            let drift = still || !looping ? 0 : (phase + offset).truncatingRemainder(dividingBy: 3.2) / 3.2
+            let drift = isStill || !looping ? 0 : (phase + offset).truncatingRemainder(dividingBy: 3.2) / 3.2
+            let wrapping = drift < 0.08
             GridPath(d: FaceGeometry.sleep).stroke(hue, style: StrokeStyle(lineWidth: 1.3 * scale, lineCap: .round, lineJoin: .round))
                 .offset(x: drift * 3 * scale, y: (2 - drift * 8) * scale)
-                .opacity(still || !looping ? 1 : drift < 0.25 ? drift * 4 : 1 - (drift - 0.25) / 0.75)
-                .animation(still || !looping ? nil : .linear(duration: AgentFaceClock.tick), value: phase)
+                .opacity(isStill || !looping ? 1 : drift < 0.25 ? drift * 4 : 1 - (drift - 0.25) / 0.75)
+                .animation(isStill || !looping || wrapping ? nil : .linear(duration: AgentFaceClock.tick), value: phase)
         case .idle:
             EmptyView()
         }
@@ -278,9 +360,20 @@ struct AgentFace: View {
 
     /** Joins the shared clock while shown and moving, and leaves it exactly once, whatever changed in between. */
     private func syncClock() {
-        let wanted = shown && !still
-        if wanted && !joined { joined = true; AgentFaceClock.shared.join() }
-        else if !wanted && joined { joined = false; looping = false; AgentFaceClock.shared.release(slot); AgentFaceClock.shared.leave() }
+        let wanted = shown && !isStill
+        if wanted && !joined {
+            if slot.isEmpty {
+                slot = UUID().uuidString
+                offset = Double.random(in: 0..<3.2)
+            }
+            joined = true
+            AgentFaceClock.shared.join()
+        } else if !wanted && joined {
+            joined = false
+            looping = false
+            if !slot.isEmpty { AgentFaceClock.shared.release(slot) }
+            AgentFaceClock.shared.leave()
+        }
     }
 
     /** One step of the shared clock: perhaps one motion, never more than three squints or props on screen at once. */

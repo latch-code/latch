@@ -47,7 +47,8 @@ struct AgentDispatchDrawer: View {
                 }.padding()
             }
         }
-        .onChange(of: question) { _, _ in reviewing = false }
+        .onChange(of: question["id"].string) { _, _ in reviewing = false }
+        .onChange(of: question["state"].string) { _, state in if state != "pending" { reviewing = false } }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in reviewing = false }
         .onChange(of: model.contentGeneration) { _, _ in reviewing = false }
         #if LATCH_SCREENS

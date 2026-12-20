@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentAvatar, AgentRoomDetail, AgentRoomSummary, AppSnapshot, CustomAgent, CustomAgentSummary } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
-import { currentLocale, defineCopy } from '../core/i18n.ts'
+import { currentLocale, defineCopy, plural } from '../core/i18n.ts'
+import type { FoldSummary } from '../components/ProjectNavigation.tsx'
 import { listedAgents } from './model.ts'
 import type { RosterRow, RosterState } from './roster.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -25,6 +26,11 @@ export const UNIFIED_COPY = defineCopy(
     noChatsYet: '还没聊过',
     pinnedToast: '已置顶',
     unpinnedToast: '已取消置顶',
+    waitingCount: (count: number) => plural(count, { other: '{n} 个等你处理' }),
+    failedCount: (count: number) => plural(count, { other: '{n} 个失败' }),
+    runningCount: (count: number) => plural(count, { other: '{n} 个运行中' }),
+    unreadCount: (count: number) => plural(count, { other: '{n} 个有新内容' }),
+    separator: ' · ',
   },
   {
     pinned: 'Pinned',
@@ -44,6 +50,11 @@ export const UNIFIED_COPY = defineCopy(
     noChatsYet: 'No messages yet',
     pinnedToast: 'Pinned',
     unpinnedToast: 'Unpinned',
+    waitingCount: (count: number) => plural(count, { one: '{n} needs you', other: '{n} need you' }),
+    failedCount: (count: number) => plural(count, { other: '{n} failed' }),
+    runningCount: (count: number) => plural(count, { other: '{n} running' }),
+    unreadCount: (count: number) => plural(count, { other: '{n} with new content' }),
+    separator: ' · ',
   },
 )
 
@@ -604,4 +615,70 @@ export function useUnifiedSeen(hostId: string | undefined, activeKey: string | u
   }, [activeKey, activeReplyAt, storageKey])
 
   return state
+}
+
+/** Condensed status mark & tooltip summary for pinned Agents/Rooms hidden while the 置顶 dock is collapsed. */
+export function unifiedPinsFoldSummary(items: readonly UnifiedChatItem[], frozen: boolean): FoldSummary | undefined {
+  if (items.length === 0) return undefined
+  const counts = { waiting: 0, failed: 0, running: 0, unread: 0 }
+  for (const item of items) {
+    if (!frozen && item.state === 'waiting') counts.waiting += 1
+    else if (!frozen && item.state === 'failed') counts.failed += 1
+    else if (!frozen && item.state === 'running') counts.running += 1
+    else if (item.unread) counts.unread += 1
+  }
+  const kinds = (['waiting', 'failed', 'running', 'unread'] as const).filter(kind => counts[kind] > 0)
+  const mark = kinds[0]
+  if (mark === undefined) return undefined
+  const words = kinds
+    .map(kind => {
+      switch (kind) {
+        case 'waiting':
+          return UNIFIED_COPY.waitingCount(counts.waiting)
+        case 'failed':
+          return UNIFIED_COPY.failedCount(counts.failed)
+        case 'running':
+          return UNIFIED_COPY.runningCount(counts.running)
+        case 'unread':
+          return UNIFIED_COPY.unreadCount(counts.unread)
+      }
+    })
+    .join(UNIFIED_COPY.separator)
+  return { mark, words }
+}
+
+function readPinsCollapsed(storageKey: string | undefined): boolean {
+  if (!storageKey || typeof window === 'undefined') return false
+  try {
+    return window.localStorage.getItem(storageKey) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** Per-host, per-device collapsed preference for the 我的 Agent 置顶 dock (boolean UI state only). */
+export function useUnifiedPinsCollapsed(hostId: string | undefined, deviceId: string): readonly [boolean, () => void] {
+  const storageKey = `latch.agent-pins-collapsed.${hostId ?? ''}.${deviceId}`
+  const [collapsed, setCollapsed] = useState(() => readPinsCollapsed(storageKey))
+  const loadedKey = useRef(storageKey)
+  useEffect(() => {
+    if (loadedKey.current === storageKey) return
+    loadedKey.current = storageKey
+    setCollapsed(readPinsCollapsed(storageKey))
+  }, [storageKey])
+
+  const toggle = useCallback(() => {
+    setCollapsed(previous => {
+      const next = !previous
+      try {
+        if (next) window.localStorage.setItem(storageKey, '1')
+        else window.localStorage.removeItem(storageKey)
+      } catch {
+        /* ignore quota errors */
+      }
+      return next
+    })
+  }, [storageKey])
+
+  return [collapsed, toggle] as const
 }

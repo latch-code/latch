@@ -49,11 +49,11 @@ struct AgentConsultations: View {
     var grouped: Set<String> = []
 
     var body: some View {
-        let entries = consultation.rows.isEmpty ? [] : PhoneAgents.entries(model.snapshot, windowOpen: model.hasContentWindow)
+        let workbenches = consultation.rows.isEmpty ? [:] : model.agentsDashboard().workbenches
         ForEach(consultation.rows.filter { !grouped.contains($0.id) }) { row in
-            let recipient = entries.first { $0.id == row.target }
+            let recipient = workbenches[row.target]?.entry
             let recipientName = recipient?.name ?? "已移除的 Agent"
-            let senderName = entries.first { $0.id == row.source }?.name ?? "原 Agent"
+            let senderName = workbenches[row.source]?.entry.name ?? "原 Agent"
             VStack(alignment: .leading, spacing: 10) {
                 ConsultationQuestion(title: row.autonomous ? "\(senderName) 问 \(recipientName)" : "你问 \(recipientName)",
                     text: row.text, isPerson: !row.autonomous)
@@ -134,7 +134,7 @@ struct AgentMentionVisitPage: View {
                 AgentConversationPage(sessionId: destination.session, owner: visit.source)
                     .task {
                         guard accessible else { return }
-                        if model.sessionId != destination.session { await model.openSession(destination.session) }
+                        if model.needsOpenSession(destination.session) { await model.openSession(destination.session) }
                     }
             } else {
                 ScrollView {
@@ -254,16 +254,21 @@ struct AgentMentionField<Content: View>: View {
         return hasMaterial || mentions.team?.round(in: remainder) != nil
     }
     private var materialNotice: String { "协作只发送文字，请先移除附件、引用或成员。" }
-    private var suggestions: MentionComposer {
+    private func resolvedSuggestions(token: (range: NSRange, query: String)?, options: [PhoneAgentEntry]) -> MentionComposer {
         var input = mentions
         if let token {
-            input.personal = .init(entries: PhoneAgentMentions.options(model.snapshot, owner: owner, query: token.query),
+            input.personal = .init(entries: options,
                 blocked: blockingMaterial ? materialNotice : held == nil ? nil : "有待确认的协作请求",
                 select: { choose($0, using: token.range) })
         }
         return input
     }
     var body: some View {
+        let activeToken = token
+        let tokenOptions: [PhoneAgentEntry] = activeToken.map {
+            PhoneAgentMentions.options(model.snapshot, owner: owner, query: $0.query)
+        } ?? []
+        let activeSuggestions = resolvedSuggestions(token: activeToken, options: tokenOptions)
         VStack(alignment: .leading, spacing: 6) {
             if let held {
                 HStack {
@@ -275,7 +280,7 @@ struct AgentMentionField<Content: View>: View {
             }
             if let target, available {
                 HStack(spacing: 7) {
-                    AgentFace(avatar: target.avatar, size: 22)
+                    AgentFace(avatar: target.avatar, size: 22, still: true)
                     Text("发给 " + PhoneConversation.visible(target.name)).font(.subheadline.weight(.medium))
                     Button {
                         text = message; self.target = nil; failure = nil; focused = true
@@ -313,9 +318,9 @@ struct AgentMentionField<Content: View>: View {
                     }.buttonStyle(PhonePressStyle()).disabled(!canSend).accessibilityLabel("发送给" + PhoneConversation.visible(target.name))
                 }
             } else {
-                MentionSuggestions(input: suggestions, maximumHeight: maximumHeight).padding(.horizontal, 12)
-                if !mentions.handlesToken, let token { picker(token) }
-                field().environment(\.agentPickerKeys, pickerKeys)
+                MentionSuggestions(input: activeSuggestions, maximumHeight: maximumHeight).padding(.horizontal, 12)
+                if !mentions.handlesToken, let activeToken { picker(activeToken, options: tokenOptions) }
+                field().environment(\.agentPickerKeys, pickerKeys(token: activeToken, options: tokenOptions, suggestions: activeSuggestions))
             }
         }
         .onAppear {
@@ -333,8 +338,7 @@ struct AgentMentionField<Content: View>: View {
         guard let opened, available else { return }
         model.heldDrafts.address(target, owner: owner, message: message, original: previous, opening: opened)
     }
-    private func picker(_ token: (range: NSRange, query: String)) -> some View {
-        let options = PhoneAgentMentions.options(model.snapshot, owner: owner, query: token.query)
+    private func picker(_ token: (range: NSRange, query: String), options: [PhoneAgentEntry]) -> some View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("选择协作 Agent").font(.caption.weight(.semibold)).foregroundStyle(PhoneTheme.muted)
@@ -356,7 +360,7 @@ struct AgentMentionField<Content: View>: View {
                                 choose(entry, using: token.range)
                             } label: {
                                 HStack(spacing: 10) {
-                                    AgentFace(avatar: entry.avatar, size: 32, face: entry.face)
+                                    AgentFace(avatar: entry.avatar, size: 32, face: entry.face, still: true)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(PhoneConversation.visible(entry.name)).font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink)
                                         if !entry.duty.isEmpty { Text(PhoneConversation.visible(entry.duty)).font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
@@ -380,13 +384,12 @@ struct AgentMentionField<Content: View>: View {
         previous = text; message = text.replacingCharacters(in: range, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         target = entry; failure = nil; focused = true
     }
-    private var pickerKeys: AgentPickerKeys {
+    private func pickerKeys(token: (range: NSRange, query: String)?, options: [PhoneAgentEntry], suggestions: MentionComposer) -> AgentPickerKeys {
         guard let token else { return AgentPickerKeys() }
         if mentions.handlesToken {
-            let input = suggestions
-            return AgentPickerKeys(keys: input.keys, select: { _ = input.handle($0) })
+            return AgentPickerKeys(keys: suggestions.keys, select: { _ = suggestions.handle($0) })
         }
-        let entries = PhoneAgentMentions.options(model.snapshot, owner: owner, query: token.query).filter(\.available)
+        let entries = options.filter(\.available)
         var keys = [UIKeyCommand.inputEscape]
         if !blockingMaterial && !entries.isEmpty { keys += [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "\r", "\t"] }
         return AgentPickerKeys(keys: keys, select: { key in

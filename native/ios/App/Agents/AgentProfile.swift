@@ -21,7 +21,9 @@ struct AgentProfileSheet: View {
     @State private var editingAvatar = false
     private var general: Bool { id == PhoneAgents.generalId }
     private var summary: NativeJSON { PhoneAgents.record(model.snapshot, id: id) }
-    private var entry: PhoneAgentEntry? { PhoneAgents.entry(model.snapshot, id: id, windowOpen: model.verifiedUntil != nil) }
+    private var entry: PhoneAgentEntry? {
+        model.agentsDashboard().workbenches[id]?.entry ?? PhoneAgents.entry(model.snapshot, id: id, windowOpen: model.verifiedUntil != nil)
+    }
     private var editableAgentRecord: NativeJSON {
         if case let .ready(value) = read, value["agent"] != .null { return value["agent"] }
         return summary
@@ -42,9 +44,12 @@ struct AgentProfileSheet: View {
         .sheet(isPresented: $editingAvatar) {
             HelperAvatarPickerSheet(
                 initial: editableAgentRecord["avatar"],
-                mode: .save { nextAvatar in
-                    await saveAvatar(nextAvatar)
-                }
+                mode: .save(
+                    submit: { nextAvatar, existingWrite in
+                        await saveAvatar(nextAvatar, existingWrite: existingWrite)
+                    },
+                    onSettled: { reload() }
+                )
             )
         }
         .presentationDetents([.medium, .large], selection: $detent)
@@ -118,7 +123,10 @@ struct AgentProfileSheet: View {
                     }
                 }
                 .padding(.horizontal, 20).padding(.bottom, 24).frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity)
-            }.onChange(of: part) { _, _ in reader.scrollTo("profile-top", anchor: .top) }
+            }.onChange(of: part) { _, nextPart in
+                reader.scrollTo("profile-top", anchor: .top)
+                if nextPart == .memory || nextPart == .runSettings { detent = .large }
+            }
         }
     }
     @ViewBuilder private func runSettings(_ entry: PhoneAgentEntry) -> some View {
@@ -193,7 +201,16 @@ struct AgentProfileSheet: View {
             HStack(alignment: .top) {
                 if canEditAvatar {
                     Button { editingAvatar = true } label: {
-                        AgentFace(avatar: entry.avatar, size: 64, face: entry.face)
+                        ZStack(alignment: .bottomTrailing) {
+                            AgentFace(avatar: entry.avatar, size: 64, face: entry.face)
+                            Image(systemName: "pencil")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(PhoneTheme.ink2)
+                                .frame(width: 22, height: 22)
+                                .background(PhoneTheme.raised, in: Circle())
+                                .overlay(Circle().stroke(PhoneTheme.lineStrong, lineWidth: 0.75))
+                                .offset(x: 3, y: 3)
+                        }
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("更换头像")
@@ -222,23 +239,48 @@ struct AgentProfileSheet: View {
             else if !model.connected { Label("\(model.currentComputerName) 不在线", systemImage: "wifi.slash").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
         }
     }
-    private func saveAvatar(_ nextAvatar: NativeJSON) async -> String? {
-        let record = editableAgentRecord
-        guard let request = try? PhoneHelperCreate.changeAvatar(agent: record, avatar: nextAvatar) else {
-            return "当前无法保存头像，请稍后重试。"
+    private func saveAvatar(_ nextAvatar: NativeJSON, existingWrite: NativePendingWrite?) async -> (outcome: PhoneAgentWrite, write: NativePendingWrite?) {
+        let host = model.generation, window = model.privateSnapshot.epoch
+        let request: NativePendingWrite
+        if let existingWrite {
+            request = existingWrite
+        } else if let created = try? PhoneHelperCreate.changeAvatar(agent: editableAgentRecord, avatar: nextAvatar) {
+            request = created
+        } else {
+            return (.refused("当前无法保存头像，请稍后重试。"), nil)
         }
-        let outcome = await model.writeAgent(request)
+        var outcome = await model.writeAgent(request)
+        guard model.generation == host, model.privateSnapshot.accepts(window) else {
+            return (.refused("窗口已切换，请重试。"), nil)
+        }
+        // Auto-retry once on 409 revision conflict with the refreshed agent record.
+        if outcome == .changed, existingWrite == nil {
+            let freshRecord: NativeJSON = {
+                let snapRecord = PhoneAgents.record(model.snapshot, id: id)
+                return snapRecord != .null ? snapRecord : editableAgentRecord
+            }()
+            if let retryRequest = try? PhoneHelperCreate.changeAvatar(agent: freshRecord, avatar: nextAvatar) {
+                outcome = await model.writeAgent(retryRequest)
+                guard model.generation == host, model.privateSnapshot.accepts(window) else {
+                    return (.refused("窗口已切换，请重试。"), nil)
+                }
+                if outcome == .done { reload(); return (.done, nil) }
+                if outcome == .unknown { return (.unknown, retryRequest) }
+                if outcome == .changed { reload() }
+                return (outcome, nil)
+            }
+        }
         switch outcome {
         case .done:
             reload()
-            return nil
-        case let .refused(message):
-            return message
+            return (.done, nil)
+        case .unknown:
+            return (.unknown, request)
         case .changed:
             reload()
-            return "这项记录已在别处更新，请重新打开后再改。"
-        case .unknown:
-            return "网络中断，结果未知，请稍后刷新确认。"
+            return (.changed, nil)
+        case .refused:
+            return (outcome, nil)
         }
     }
     private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
@@ -448,11 +490,11 @@ private struct MemorySection: View {
                                 Text(PhoneConversation.visible(task["title"].string ?? "话题")).font(PhoneTheme.caption).underline().lineLimit(1)
                             }.buttonStyle(.plain).foregroundStyle(PhoneTheme.ink2).accessibilityHint("打开话题")
                         }
-                        if let at = source.at { Text(PhoneTime.relative(at)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
+                        if let at = source.at { Text(PhoneTime.relative(at, now: model.hostNow())).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                         if memory["edited"].bool { Text("已修改").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                     }
                 } else {
-                    Text(PhoneTime.parse(memory["updatedAt"]).map { PhoneTime.relative($0) } ?? "").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    Text(PhoneTime.parse(memory["updatedAt"]).map { PhoneTime.relative($0, now: model.hostNow()) } ?? "").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                 }
             }
             Spacer(minLength: 4)
@@ -482,9 +524,11 @@ private struct MemorySection: View {
         .disabled(!canWrite || !held.isEmpty).padding(.vertical, 4)
     }
     private func send(_ memoryId: String, _ write: NativePendingWrite) {
+        let host = model.generation, window = model.privateSnapshot.epoch
         step = (memoryId, write, nil)
         Task {
             let outcome = await model.writeAgent(write)
+            guard model.generation == host, model.privateSnapshot.accepts(window) else { return }
             if outcome == .done { step = nil; reload() } else { step = (memoryId, write, outcome) }
         }
     }

@@ -3,7 +3,15 @@ import type { AgentRoomSummary, AppSnapshot, CustomAgentSummary, TaskSummary } f
 import { topicOwner } from '../src/agents/chat.ts'
 import { agentActivity, agentLiveWord } from '../src/agents/model.ts'
 import { rosterRows, type RosterRow } from '../src/agents/roster.ts'
-import { activeChatReplyAt, buildUnifiedChats, formatImTime, reconcileOptimisticPins, serverPinsMap } from '../src/agents/unifiedFeed.ts'
+import {
+  activeChatReplyAt,
+  buildUnifiedChats,
+  formatImTime,
+  reconcileOptimisticPins,
+  serverPinsMap,
+  unifiedPinsFoldSummary,
+  type UnifiedChatItem,
+} from '../src/agents/unifiedFeed.ts'
 
 function makeAgentSummary(id: string, name: string, extra: Partial<CustomAgentSummary> = {}): CustomAgentSummary {
   return {
@@ -314,5 +322,40 @@ describe('unified IM pinned grid & real-IM recent-reply feed', () => {
     const roomItem = feed.find(item => item.key === 'room:rm_test')!
     expect(roomItem.state).toBe('running')
     expect(roomItem.activityAt).toBe('2026-12-19T14:52:00.000Z')
+  })
+
+  it('summarizes collapsed pinned dock urgency in waiting > failed > running > unread order and respects frozen state', () => {
+    const base = (key: string, patch: Partial<UnifiedChatItem>): UnifiedChatItem => ({
+      kind: 'agent',
+      key,
+      id: key,
+      title: key,
+      state: 'idle',
+      previewText: '',
+      unread: false,
+      lastReplyFromOther: false,
+      baseOrder: 0,
+      ...patch,
+    })
+
+    expect(unifiedPinsFoldSummary([], false)).toBeUndefined()
+    expect(unifiedPinsFoldSummary([base('a', {})], false)).toBeUndefined()
+
+    const mixed = [
+      base('a', { state: 'waiting' }),
+      base('b', { state: 'failed' }),
+      base('c', { state: 'running' }),
+      base('d', { unread: true }),
+    ]
+    expect(unifiedPinsFoldSummary(mixed, false)).toEqual({
+      mark: 'waiting',
+      words: '1 个等你处理 · 1 个失败 · 1 个运行中 · 1 个有新内容',
+    })
+    // When disconnected/frozen, live states pause so only settled unread badges stay visible.
+    expect(unifiedPinsFoldSummary(mixed, true)).toEqual({
+      mark: 'unread',
+      words: '1 个有新内容',
+    })
+    expect(unifiedPinsFoldSummary([base('a', { state: 'running' })], true)).toBeUndefined()
   })
 })

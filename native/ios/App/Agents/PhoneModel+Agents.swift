@@ -137,11 +137,7 @@ extension PhoneModel {
             }
         }
 
-        if mode != .chat || profilePart != nil {
-            agentInitialMode = (owner: owner, mode: mode, profilePart: profilePart)
-        } else if agentInitialMode != nil {
-            agentInitialMode = nil
-        }
+        agentInitialMode = (token: UUID(), owner: owner, mode: mode, profilePart: profilePart)
         if let topic {
             agentTopicToOpen = topic
         } else if agentTopicToOpen != nil {
@@ -413,8 +409,8 @@ extension PhoneModel {
     }
     /** The first try, or a retry of the very same request; true once the Host answered with the new topic, now open. */
     func finishTopic(_ write: NativePendingWrite) async -> Bool {
-        guard await submit(write), pending.isEmpty, sessionId != nil else { return false }
-        startEvents()
+        guard await submit(write), pending.isEmpty, let active = sessionId else { return false }
+        if !hasLiveBodyStream(for: active) { startEvents() }
         return true
     }
 }

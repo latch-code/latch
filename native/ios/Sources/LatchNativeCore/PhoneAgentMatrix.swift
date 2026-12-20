@@ -153,7 +153,7 @@ public enum PhoneAgentMatrix {
             category: category,
             expressive: expressive,
             base: base,
-            alt: alt.map { compileFrame($0, expressive: expressive, splitEyes: false) },
+            alt: alt.map { compileFrame($0, expressive: expressive, splitEyes: true) },
             eyeAnchorY: anchorY
         )
     }

@@ -594,11 +594,17 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
             totalArchivedCount += mapped.count
         }
 
+        let sortedHandoffs = snapshot["handoffs"].array.sorted { a, b in
+            let ka = (a["updatedAt"].string ?? "", a["id"].string ?? "")
+            let kb = (b["updatedAt"].string ?? "", b["id"].string ?? "")
+            return ka > kb
+        }
+
         // 8. Delegate & Handoff classification per owner (matching web `workbench.ts` + `PhoneHandoffs.delegatedAttention`).
         let allDelegatedAttention = PhoneHandoffs.delegatedAttention(snapshot) { stoppingSessionIds.contains($0) }
         var delegatedAttentionByOwner: [String: [PhoneDelegatedTask]] = [:]
         for item in allDelegatedAttention {
-            if let sourceHandoff = snapshot["handoffs"].array.first(where: {
+            if let sourceHandoff = sortedHandoffs.first(where: {
                 $0["status"].string == "started" && $0["targetSessionId"].string == item.id
             }),
                let sourceId = sourceHandoff["sourceSessionId"].string,
@@ -606,12 +612,6 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
                let owner = PhoneAgentChat.owner(sourceTask) {
                 delegatedAttentionByOwner[owner, default: []].append(item)
             }
-        }
-
-        let sortedHandoffs = snapshot["handoffs"].array.sorted { a, b in
-            let ka = (a["updatedAt"].string ?? "", a["id"].string ?? "")
-            let kb = (b["updatedAt"].string ?? "", b["id"].string ?? "")
-            return ka > kb
         }
 
         // Latest handoff per (owner, targetSessionId) supersedes earlier settled receipts on the same target.
@@ -943,14 +943,16 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
         }
         globalRunningTopics.sort { $0.rawUpdatedAt > $1.rawUpdatedAt }
 
-        // 10. Topic groups (`全部聊天` and `已归档`), including orphan archived topics of deleted Agents.
+        // 10. Topic groups (`全部聊天` and `已归档`), including orphan open & archived topics of deleted Agents.
         var openGroups: [PhoneAgentTopicGroup] = []
         var archivedGroups: [PhoneAgentTopicGroup] = []
+        var listedOpenOwners = Set<String>()
         var listedArchivedOwners = Set<String>()
 
         for row in overviewRows {
             let openList = openTopicsByOwner[row.id] ?? []
             if !openList.isEmpty {
+                listedOpenOwners.insert(row.id)
                 openGroups.append(PhoneAgentTopicGroup(
                     id: row.id,
                     name: row.entry.name,
@@ -970,6 +972,19 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
                     topics: archList
                 ))
             }
+        }
+        let orphanOpen = discoveredOwnerOrder
+            .filter { !listedOpenOwners.contains($0) }
+            .flatMap { openTopicsByOwner[$0] ?? [] }
+            .sorted { $0.rawUpdatedAt > $1.rawUpdatedAt }
+        if !orphanOpen.isEmpty {
+            openGroups.append(PhoneAgentTopicGroup(
+                id: "deleted-open-orphans",
+                name: "已删除的 Agent",
+                avatar: .unknown,
+                gone: true,
+                topics: orphanOpen
+            ))
         }
         let orphanArchived = discoveredOwnerOrder
             .filter { !listedArchivedOwners.contains($0) }
@@ -1019,8 +1034,7 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
             ))
         }
 
-        var result = PhoneAgentsDashboard()
-        result = PhoneAgentsDashboard(
+        return PhoneAgentsDashboard(
             rows: overviewRows,
             attentionTopics: globalAttentionTopics,
             delegatedAttention: allDelegatedAttention,
@@ -1038,7 +1052,6 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
             totalScheduleCount: allAutomationsCount,
             enabledScheduleCount: allEnabledCount
         )
-        return result
     }
 
     private init(
@@ -1077,11 +1090,17 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
         self.enabledScheduleCount = enabledScheduleCount
     }
 
+    private static let gregorianCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        return calendar
+    }()
+    private static let imWeekdays = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+
     /** Formats future or past timestamps cleanly for schedule next-run and handoff rows (`今天 09:00`, `明天 09:00`, `12/18 09:00`). */
     public static func whenWords(_ date: Date, now: Date = Date()) -> String {
         if date <= now { return PhoneTime.relative(date, now: now) }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .autoupdatingCurrent
+        let calendar = gregorianCalendar
         let dayDiff = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
         let clock = PhoneTime.clock(date)
         if dayDiff == 0 { return clock }
@@ -1095,17 +1114,15 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
     /** Formats a chat timestamp in compact Feishu/IM style (`21:02`, `昨天`, `周一`, `12/15`, `25/12/15`). */
     public static func formatImTime(_ date: Date?, now: Date = Date()) -> String? {
         guard let date else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .autoupdatingCurrent
+        let calendar = gregorianCalendar
         let nowDay = calendar.startOfDay(for: now)
         let targetDay = calendar.startOfDay(for: date)
         let dayDiff = calendar.dateComponents([.day], from: targetDay, to: nowDay).day ?? 0
         if dayDiff == 0 { return PhoneTime.clock(date) }
         if dayDiff == 1 { return "昨天" }
         if dayDiff > 1 && dayDiff < 7 {
-            let weekdays = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
             let idx = calendar.component(.weekday, from: date)
-            if idx >= 1 && idx < weekdays.count { return weekdays[idx] }
+            if idx >= 1 && idx < imWeekdays.count { return imWeekdays[idx] }
         }
         let parts = calendar.dateComponents([.year, .month, .day], from: date)
         let nowYear = calendar.component(.year, from: now)
@@ -1285,6 +1302,30 @@ public struct PhoneAgentsDashboard: Equatable, Sendable {
         }
 
         return (pinned, feed)
+    }
+
+    /** Highest-priority status badge and VoiceOver summary for pinned items hidden inside a collapsed 我的 Agent 置顶 dock. */
+    public static func pinnedFoldSummary(items: [PhoneUnifiedChatItem], connected: Bool) -> PhoneFoldSummary? {
+        guard connected, !items.isEmpty else { return nil }
+        var waiting = 0, failed = 0, running = 0
+        for item in items {
+            switch item.face {
+            case .waiting: waiting += 1
+            case .failed: failed += 1
+            case .running: running += 1
+            case .idle, .resting: break
+            }
+        }
+        let dominant: PhoneFoldSummary.Mark? =
+            waiting > 0 ? .waiting :
+            failed > 0 ? .failed :
+            running > 0 ? .running : nil
+        guard let dominant else { return nil }
+        var parts: [String] = []
+        if waiting > 0 { parts.append("\(waiting) 个等你处理") }
+        if failed > 0 { parts.append("\(failed) 个失败") }
+        if running > 0 { parts.append("\(running) 个运行中") }
+        return PhoneFoldSummary(mark: dominant, words: parts.joined(separator: " · "))
     }
 }
 

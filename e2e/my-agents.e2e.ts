@@ -1537,3 +1537,107 @@ it('shows in-message loading and keeps the personal Agent composer rock-steady t
     await host.close()
   }
 })
+
+it('collapses and expands the 我的 Agent 置顶 dock and persists across reload on desktop and phone', async () => {
+  const host = await startTestHost({ plugins: [fixture] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const doc = await owner.json<{ id: string; revision: number }>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '文档助手',
+        description: '整理仓库文档',
+        harnessId: 'standard',
+        mode: 'agent',
+        instructions: '',
+        skills: [],
+      },
+    })
+    const rev = await owner.json<{ id: string; revision: number }>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '专业 Reviewer',
+        description: '审阅代码与方案',
+        harnessId: 'standard',
+        mode: 'agent',
+        instructions: '',
+        skills: [],
+      },
+    })
+    await owner.json(`custom-agents/${doc.id}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: doc.revision, pinned: true },
+    })
+    await owner.json(`custom-agents/${rev.id}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: rev.revision, pinned: true },
+    })
+
+    await mkdir(OUT, { recursive: true })
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    await fullScopeBrowser(page, host, owner, '置顶折叠桌面')
+    await place(page, '我的 Agent').click()
+
+    const pinsSection = agentsNav(page).locator('.unified-pins-section')
+    const toggleBtn = pinsSection.locator('.unified-pins-head-btn')
+    await toggleBtn.waitFor()
+    expect(await toggleBtn.getAttribute('aria-expanded')).toBe('true')
+    await expect.poll(() => pinsSection.locator('.unified-pin-btn').count()).toBe(2)
+    await page.screenshot({ path: `${OUT}/agent-pins-expanded-1440-dark.png`, animations: 'disabled' })
+
+    // Collapse the pinned dock.
+    await toggleBtn.click()
+    await expect.poll(() => toggleBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(await pinsSection.getAttribute('data-folded')).toBe('')
+    await expect.poll(() => pinsSection.locator('.ui-collapse').evaluate(el => Math.round(el.getBoundingClientRect().height))).toBe(0)
+    await page.screenshot({ path: `${OUT}/agent-pins-collapsed-1440-dark.png`, animations: 'disabled' })
+
+    // Reloading preserves the collapsed preference per host + device.
+    await page.reload()
+    await connected(page)
+    await place(page, '我的 Agent').click()
+    await toggleBtn.waitFor()
+    expect(await toggleBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(await pinsSection.getAttribute('data-folded')).toBe('')
+
+    // Expanding restores the tiles smoothly.
+    await toggleBtn.click()
+    await expect.poll(() => toggleBtn.getAttribute('aria-expanded')).toBe('true')
+    await expect
+      .poll(() => pinsSection.locator('.ui-collapse').evaluate(el => Math.round(el.getBoundingClientRect().height)))
+      .toBeGreaterThan(40)
+    await context.close()
+
+    // Phone layout (390px light, touch): full-width 44px header button folds and unfolds without horizontal overflow.
+    const phone = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      colorScheme: 'light',
+      reducedMotion: 'reduce',
+    })
+    const narrow = await phone.newPage()
+    narrow.setDefaultTimeout(15_000)
+    await fullScopeBrowser(narrow, host, owner, '置顶折叠手机')
+    await narrow.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '我的 Agent', exact: true }).click()
+    const phonePins = narrow.locator('.unified-pins-section').filter({ visible: true }).first()
+    const phoneToggle = phonePins.locator('.unified-pins-head-btn')
+    await phoneToggle.waitFor()
+    expect(await phoneToggle.evaluate(el => Math.round(el.getBoundingClientRect().height))).toBeGreaterThanOrEqual(44)
+    await noHorizontalOverflow(narrow)
+    await narrow.screenshot({ path: `${OUT}/agent-pins-expanded-390-light.png`, animations: 'disabled' })
+    await phoneToggle.click()
+    await expect.poll(() => phoneToggle.getAttribute('aria-expanded')).toBe('false')
+    await expect.poll(() => phonePins.locator('.ui-collapse').evaluate(el => Math.round(el.getBoundingClientRect().height))).toBe(0)
+    await noHorizontalOverflow(narrow)
+    await narrow.screenshot({ path: `${OUT}/agent-pins-collapsed-390-light.png`, animations: 'disabled' })
+    await phone.close()
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})

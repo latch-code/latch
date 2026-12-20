@@ -101,7 +101,14 @@ public enum PhoneHelperCreate {
     public static func choose(_ catalog: NativeJSON, harnessId: String, agents: [NativeJSON], previous: PhoneHelperDraft? = nil) throws -> PhoneHelperDraft {
         guard let selected = harness(catalog, id: harnessId) else { throw NativeFailure.invalidRecord }
         var draft = previous ?? PhoneHelperDraft(harnessId: harnessId)
-        if !same(draft.harnessId, harnessId) { draft.model = nil; draft.engineOptions = [:] }
+        if !same(draft.harnessId, harnessId) {
+            draft.model = nil
+            draft.engineOptions = [:]
+            if let projectId = draft.defaultProjectId, projectId != "default",
+               !projects(catalog, harnessId: harnessId).contains(where: { $0.id == projectId && $0.unavailable == nil }) {
+                draft.defaultProjectId = nil
+            }
+        }
         draft.harnessId = harnessId
         if draft.avatar == .null { draft.avatar = firstFace(selected["helperCard"], agents: agents) }
         return draft
@@ -197,6 +204,16 @@ public enum PhoneHelperCreate {
         }
         return try NativePendingWrite(method: .post, path: base, fields: fields, requestId: requestId)
     }
+    /** True when a pending write modifies this Agent's defaults (model, engineOptions, or defaultProjectId), not avatar/pin/notifications. */
+    public static func isDefaultsWrite(_ write: NativePendingWrite, agentId: String, general: Bool) -> Bool {
+        if general {
+            return write.method == "PATCH" && write.path == "/link/api/general-agent"
+        }
+        guard write.method == "PATCH", write.path == "\(base)/\(agentId)",
+              let fields = (try? NativeJSON.decode(write.body))?.object else { return false }
+        return fields["model"] != nil || fields["engineOptions"] != nil || fields["defaultProjectId"] != nil
+    }
+
     /** Validates an avatar payload before creating or patching an Agent (strict keys, known icon/tone/hue). */
     public static func validateAvatar(_ avatar: NativeJSON) throws {
         let keys = Set(avatar.object.keys)

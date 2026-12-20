@@ -64,6 +64,20 @@ public enum PhoneAgentChat {
         else { skills = "全部已启用的技能" }
         return skills + " · " + PhoneAgents.toolWords(agent["tools"])
     }
+    /** True when `target` still needs `openSession` to fetch fresh content and bind its live body SSE stream. */
+    public static func needsSessionOpen(
+        target: String,
+        sessionId: String?,
+        openingSessionId: String?,
+        detailSessionId: String?,
+        detailCached: Bool,
+        hasLiveBodyStream: Bool
+    ) -> Bool {
+        if openingSessionId == target { return false }
+        if sessionId != target { return true }
+        if detailCached || detailSessionId != target { return true }
+        return !hasLiveBodyStream
+    }
 }
 
 /** A memory or schedule proposal as a row draws it: its text and reason already made visible, never acted on. */

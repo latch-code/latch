@@ -559,6 +559,55 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         ]),
     ]))
     let unifiedFeed = PhoneAgentsDashboard.unifiedChats(rows: builtDash.rows, rooms: roomSummary.map { [$0] } ?? [], connected: true).feed
+    let pinnedFoldActive = PhoneAgentsDashboard.pinnedFoldSummary(items: unifiedFeed, connected: true)
+    let pinnedFoldOffline = PhoneAgentsDashboard.pinnedFoldSummary(items: unifiedFeed, connected: false)
+    let pinnedFoldQuiet = PhoneAgentsDashboard.pinnedFoldSummary(items: unifiedFeed.filter { $0.face == .idle }, connected: true)
+    // Frame-0 cache hydration (`selectAgent`) sets `sessionId` before `openSession` runs: `AgentChat.follow` must still
+    // open and bind the live body SSE stream on cache hit, cold miss, or list-only SSE, while suppressing double opens.
+    let agentStreamOpenOk = PhoneAgentChat.needsSessionOpen(
+        target: "ses_agent_1", sessionId: "ses_agent_1", openingSessionId: nil,
+        detailSessionId: "ses_agent_1", detailCached: true, hasLiveBodyStream: false
+    )
+        && PhoneAgentChat.needsSessionOpen(
+            target: "ses_agent_1", sessionId: "ses_agent_1", openingSessionId: nil,
+            detailSessionId: nil, detailCached: false, hasLiveBodyStream: false
+        )
+        && PhoneAgentChat.needsSessionOpen(
+            target: "ses_agent_1", sessionId: "ses_agent_1", openingSessionId: nil,
+            detailSessionId: "ses_agent_1", detailCached: false, hasLiveBodyStream: false
+        )
+        && !PhoneAgentChat.needsSessionOpen(
+            target: "ses_agent_1", sessionId: "ses_agent_1", openingSessionId: "ses_agent_1",
+            detailSessionId: "ses_agent_1", detailCached: true, hasLiveBodyStream: false
+        )
+        && !PhoneAgentChat.needsSessionOpen(
+            target: "ses_agent_1", sessionId: "ses_agent_1", openingSessionId: nil,
+            detailSessionId: "ses_agent_1", detailCached: false, hasLiveBodyStream: true
+        )
+        && PhoneAgentChat.needsSessionOpen(
+            target: "ses_agent_1", sessionId: "ses_other", openingSessionId: nil,
+            detailSessionId: "ses_other", detailCached: false, hasLiveBodyStream: true
+        )
+    let staleRunningSummary = NativeJSON.object([
+        "id": .string("ses_agent_1"),
+        "title": .string("你好呀"),
+        "status": .string("running"),
+        "live": .object(["activity": .string("model")]),
+    ])
+    let freshIdleSummary = NativeJSON.object([
+        "id": .string("ses_agent_1"),
+        "title": .string("你好呀"),
+        "status": .string("idle"),
+    ])
+    let resolvedTopic = PhoneSessions.resolvedTopicSummary(
+        currentSummary: freshIdleSummary, detailSummary: staleRunningSummary, hasContent: true
+    )
+    let topicFallback = PhoneSessions.resolvedTopicSummary(
+        currentSummary: .null, detailSummary: staleRunningSummary, hasContent: true
+    )
+    let topicHeaderSyncOk = resolvedTopic["status"].string == "idle"
+        && PhoneHelperSpeech.activity(resolvedTopic) == nil
+        && topicFallback["status"].string == "running"
     let startersRec = PhoneAgentOpening.starters(snapshot: dashSnapshot, owner: agentRecId)
     let larkRows = PhoneSourceReply.conversations(larkPayload, snapshot: dashSnapshot)
     let agentsDashboardOk = closedDash == .empty
@@ -569,6 +618,11 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         && unifiedFeed.map(\.id) == ["room:rm_1111111111111111111111", "agent:\(agentRecId)", "agent:\(agentDocId)"]
         && unifiedFeed.last?.activityDate == nil
         && unifiedFeed.last?.face == .idle
+        && pinnedFoldActive == PhoneFoldSummary(mark: .waiting, words: "1 个等你处理 · 1 个运行中")
+        && pinnedFoldOffline == nil
+        && pinnedFoldQuiet == nil
+        && agentStreamOpenOk
+        && topicHeaderSyncOk
         && builtDash.rows[1].entry.name == "Latch 推荐官"
         && builtDash.rows[1].entry.face == .waiting
         && builtDash.rows[1].liveWords == "等你批准"
@@ -882,6 +936,79 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         && PhoneHomeConnectionSurface.slowConnectingDockDelay == .milliseconds(2500)
         && PhoneHomeConnectionSurface.manualRetryCoalesce == .milliseconds(1500)
 
+    // 13. iOS Agent overhaul invariants: matrix alt eyes, room tab badge, archived face filter, pending labels, orphan topics, room unknown delta & mention parity, defaults write filter
+    let catSpec = PhoneAgentMatrix.spec(for: "cat")
+    let matrixAltEyesOk = catSpec != nil && !(catSpec?.alt?.eyes.isEmpty ?? true)
+    let roomBadgeSnap = NativeJSON.object([
+        "catalog": .object(["features": .object(["customAgents": .bool(true)])]),
+        "device": .object(["dataScope": .string("all")]),
+        "tasks": .array([
+            .object(["id": .string("ses_room_dup"), "roomOf": .string("rm_dup"), "status": .string("waiting-approval")]),
+            .object(["id": .string("ses_gen_run"), "generalChat": .bool(true), "status": .string("running")]),
+            .object(["id": .string("ses_arch_wait"), "agent": .object(["customAgentId": .string(agentDocId)]), "status": .string("waiting-approval"), "archived": .bool(true)]),
+        ]),
+        "agentRooms": .array([
+            .object(["id": .string("rm_dup"), "title": .string("重复审批"), "attention": .object(["kind": .string("approval"), "count": .number(1), "sessionId": .string("ses_room_dup")])]),
+            .object(["id": .string("rm_fail"), "title": .string("失败房"), "attention": .object(["kind": .string("failed"), "count": .number(1)])]),
+            .object(["id": .string("rm_limit"), "title": .string("暂停房"), "pausedReason": .string("relay-limit")]),
+        ]),
+    ])
+    let tabBadgeRoomsOk = PhoneTabs.waitingCount(roomBadgeSnap, space: .agents) == 3
+    let generalFaceOk = PhoneAgents.face(roomBadgeSnap, id: PhoneAgents.generalId, available: true) == .running
+        && PhoneAgents.face(roomBadgeSnap, id: agentDocId, available: true) == .idle
+    let blockerComputerOk = PhoneAgents.blocker(.null, agent: .null, choice: PhoneStartChoice(), connected: false, canRun: true, computerName: "Studio Mac") == "Studio Mac 不在线，恢复后再发"
+    let pendingPinWrite = try? NativePendingWrite(method: .patch, path: "/link/api/custom-agents/\(agentDocId)", fields: ["pinned": .bool(true), "baseRevision": .number(1)])
+    let pendingAvatarWrite = try? NativePendingWrite(method: .patch, path: "/link/api/custom-agents/\(agentDocId)", fields: ["avatar": .object(["hue": .string("pine")]), "baseRevision": .number(1)])
+    let pendingDefaultsWrite = try? NativePendingWrite(method: .patch, path: "/link/api/custom-agents/\(agentDocId)", fields: ["model": .null, "baseRevision": .number(1)])
+    let pendingGeneralWrite = try? NativePendingWrite(method: .patch, path: "/link/api/general-agent", fields: ["engineOptions": .object(["mode": .string("ask")]), "baseRevision": .number(1)])
+    let pendingWordsOk = pendingPinWrite.map(PhonePending.words) == "置顶状态待确认"
+        && pendingAvatarWrite.map(PhonePending.words) == "头像修改结果待确认"
+        && pendingDefaultsWrite.map(PhonePending.words) == "默认设置修改结果待确认"
+        && pendingPinWrite.map { !PhoneHelperCreate.isDefaultsWrite($0, agentId: agentDocId, general: false) } == true
+        && pendingAvatarWrite.map { !PhoneHelperCreate.isDefaultsWrite($0, agentId: agentDocId, general: false) } == true
+        && pendingDefaultsWrite.map { PhoneHelperCreate.isDefaultsWrite($0, agentId: agentDocId, general: false) } == true
+        && pendingGeneralWrite.map { PhoneHelperCreate.isDefaultsWrite($0, agentId: PhoneAgents.generalId, general: true) } == true
+    let orphanSnap = NativeJSON.object([
+        "catalog": .object(["features": .object(["customAgents": .bool(true)])]),
+        "device": .object(["dataScope": .string("all")]),
+        "customAgents": .array([]),
+        "tasks": .array([
+            .object(["id": .string("ses_orphan_open"), "title": .string("已删除帮手的遗留话题"), "agent": .object(["customAgentId": .string("agt_removed_99")]), "status": .string("idle"), "updatedAt": .string("2026-04-15T10:00:00Z")]),
+        ]),
+    ])
+    let orphanDash = PhoneAgentsDashboard.build(orphanSnap, windowOpen: true, connected: true)
+    let orphanOpenOk = orphanDash.openTopicGroups.count == 1
+        && orphanDash.openTopicGroups[0].id == "deleted-open-orphans"
+        && orphanDash.openTopicGroups[0].gone
+        && orphanDash.openTopicGroups[0].topics.first?.id == "ses_orphan_open"
+    let unknownStatusMsg = PhoneAgentRooms.parseMessage(.object([
+        "id": .string("rmsg_unknown_123456789012"),
+        "at": .string("2026-04-16T08:00:00.000Z"),
+        "author": .object(["kind": .string("agent"), "agentId": .string("a1"), "harnessId": .string("codex"), "sessionId": .string("s1")]),
+        "text": .string("partial"),
+        "status": .string("unknown"),
+    ]))
+    let unknownSettledOk = unknownStatusMsg != nil && unknownStatusMsg?.isUnsettled == false
+    let parityBlocks = PhoneAgentRooms.parsePersonBlocks(
+        "让 @助手PR 看看，不要匹配 @cod-2，打开 HTTPS://EXAMPLE.COM/PR/1",
+        agents: [(id: "a1", name: "助手"), (id: "a2", name: "cod")]
+    )
+    let mentionParityOk: Bool = {
+        guard parityBlocks.count == 1, case let .prose(segs) = parityBlocks[0] else { return false }
+        let cjkAsciiHit = segs.contains(.mention(name: "助手", agentId: "a1"))
+        let hyphenRejected = !segs.contains(.mention(name: "cod", agentId: "a2"))
+        let upperUrlHit = segs.contains { if case let .link(label, url) = $0 { return label == "HTTPS://EXAMPLE.COM/PR/1" && url.scheme?.lowercased() == "https" }; return false }
+        return cjkAsciiHit && hyphenRejected && upperUrlHit
+    }()
+    let agentOverhaulOk = matrixAltEyesOk
+        && tabBadgeRoomsOk
+        && generalFaceOk
+        && blockerComputerOk
+        && pendingWordsOk
+        && orphanOpenOk
+        && unknownSettledOk
+        && mentionParityOk
+
     return [
         "rfcParity": rfcParity,
         "rfcRejectsInvalid": rfcRejectsInvalid,
@@ -915,5 +1042,6 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         "appsDashboardOk": appsDashboardOk,
         "agentRoomsOk": agentRoomsOk,
         "homeSurfaceOk": homeSurfaceOk,
+        "agentOverhaulOk": agentOverhaulOk,
     ]
 }

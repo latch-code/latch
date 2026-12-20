@@ -58,6 +58,7 @@ import {
   serverPinsMap,
   UNIFIED_COPY,
   useUnifiedPins,
+  useUnifiedPinsCollapsed,
   useUnifiedSeen,
   type UnifiedChatItem,
 } from './unifiedFeed.ts'
@@ -734,6 +735,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   })
   const serverPins = useMemo(() => serverPinsMap(snapshot, rooms), [snapshot.customAgents, snapshot.generalAgent, rooms])
   const { optimisticPins, togglePin } = useUnifiedPins(snapshot.host?.hostId, serverPins, refreshShell, toastError)
+  const [pinsFolded, togglePinsFolded] = useUnifiedPinsCollapsed(snapshot.host?.hostId, snapshot.device.id)
 
   // Single O(A + R) pass: O(1) active reply timestamp drives `useUnifiedSeen`, then `buildUnifiedChats` runs ONCE.
   const activeReplyAt = useMemo(() => activeChatReplyAt(snapshot, rooms, activeKey), [snapshot.agentChats, rooms, activeKey])
@@ -862,6 +864,8 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
           activeKey={activeKey}
           frozen={frozen}
           canWrite={canWrite}
+          folded={pinsFolded}
+          onToggleFold={togglePinsFolded}
           onOpen={handleOpenItem}
           onUnpin={handleTogglePin}
           onRenameRoom={handleTriggerRenameFromPin}

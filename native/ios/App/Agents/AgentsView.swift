@@ -16,12 +16,14 @@ struct AgentsTabView: View {
                     if PhoneAgentRooms.validRoomId(next) {
                         model.selectAgentRoom(next)
                     } else {
-                        model.selectAgent(next)
+                        let waitingTopic = model.agentsDashboard().rows.first(where: { $0.id == next })?.waitingSessionId
+                        model.selectAgent(next, topic: waitingTopic)
                     }
                 } else {
                     selectionCoordinator.reset()
                     model.selectedRoomId = nil
                     model.agentPath = []
+                    if model.sessionId != nil { model.closeSession() }
                 }
             }
         )
@@ -58,6 +60,14 @@ struct AgentsTabView: View {
             }
         }
         .onChange(of: width) { _, _ in selectionCoordinator.reset() }
+        .onChange(of: column) { old, next in
+            if width == .compact && old == .detail && next == .sidebar {
+                selectionCoordinator.reset()
+                if model.selectedRoomId != nil { model.selectedRoomId = nil }
+                if !model.agentPath.isEmpty { model.agentPath = [] }
+                if model.sessionId != nil { model.closeSession() }
+            }
+        }
         .onChange(of: model.selectedRoomId ?? model.agentPath.first, initial: true) { _, id in
             if id == nil { selectionCoordinator.reset() }
             else { selectionCoordinator.noteSelectionActivated() }
@@ -145,6 +155,7 @@ private struct AgentList: View {
     @State private var deletingRoom: PhoneRoomSummary?
     @State private var optimisticPins: [String: (stamp: String?, settled: Bool, seq: Int)] = [:]
     @State private var pinSeq = 0
+    @State private var pinsCollapsed = false
     @State private var pinsExpanded = false
     @State private var query = ""
     @State private var reply: PhoneSourceReply.Target?
@@ -241,7 +252,7 @@ private struct AgentList: View {
         let hasUpperOrLowerSections = !pinnedItems.isEmpty || attentionTotal > 0 || !larkTopics.isEmpty || runningTotal > 0 || offersTopics || offersSchedules
 
         // A list with nothing in it draws its state in the middle of the page, not as a row under the title.
-        let bare = access != .ready || (!filtering && allRows.isEmpty && attentionTotal == 0 && allLarkTopics.isEmpty && model.createdHelper == nil)
+        let bare = access != .ready || (!filtering && allRows.isEmpty && allRooms.isEmpty && attentionTotal == 0 && allLarkTopics.isEmpty && model.createdHelper == nil)
 
         let prefetchOrder: [String] = {
             guard access == .ready else { return [] }
@@ -452,6 +463,9 @@ private struct AgentList: View {
         }
         #endif
         .sheet(item: $reply) { SourceReplySheet(target: $0) }
+        .onChange(of: model.selectedHost?.id ?? "", initial: true) { _, hostId in
+            hydrateAgentPinsCollapsed(for: hostId)
+        }
         .onChange(of: model.verifiedUntil == nil) { _, closed in
             if closed { query = ""; topicsSheet = nil; schedulesSheet = false }
         }
@@ -484,7 +498,13 @@ private struct AgentList: View {
                 let next = roomTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                 renamingRoom = nil
                 guard !next.isEmpty, next != room.title else { return }
-                Task { _ = try? await model.renameAgentRoom(roomId: room.id, baseRevision: room.revision, title: next) }
+                Task {
+                    do {
+                        _ = try await model.renameAgentRoom(roomId: room.id, baseRevision: room.revision, title: next)
+                    } catch {
+                        model.notify(error.localizedDescription)
+                    }
+                }
             }
             .disabled(roomTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
@@ -496,7 +516,13 @@ private struct AgentList: View {
             Button("删除聊天室", role: .destructive) {
                 guard let room = deletingRoom else { return }
                 deletingRoom = nil
-                Task { try? await model.deleteAgentRoom(room.id) }
+                Task {
+                    do {
+                        try await model.deleteAgentRoom(room.id)
+                    } catch {
+                        model.notify(error.localizedDescription)
+                    }
+                }
             }
             Button("取消", role: .cancel) { deletingRoom = nil }
         } message: {
@@ -686,14 +712,16 @@ private struct AgentList: View {
         guard model.canRun, model.connected else { return }
         let nextPinned = item.pinnedAt == nil
         let key = item.id
-        let stamp: String? = nextPinned ? Date().ISO8601Format() : nil
+        let stamp: String? = nextPinned ? model.hostNow().ISO8601Format() : nil
+        let host = model.generation
         pinSeq &+= 1
         let seq = pinSeq
-        withAnimation(PhoneMotion.moving(.sheet, reduce: reduceMotion)) {
+        _ = withAnimation(PhoneMotion.moving(.sheet, reduce: reduceMotion)) {
             optimisticPins[key] = (stamp: stamp, settled: false, seq: seq)
         }
         Task {
             var ok = false
+            var failureMessage: String?
             switch item.kind {
             case .agent:
                 ok = await model.setAgentPinned(agentId: item.rawId, pinned: nextPinned)
@@ -703,25 +731,63 @@ private struct AgentList: View {
                         try await model.setRoomPinned(roomId: room.id, baseRevision: room.revision, pinned: nextPinned)
                         ok = true
                     } catch {
+                        failureMessage = error.localizedDescription
                         ok = false
                     }
                 }
             }
-            guard optimisticPins[key]?.seq == seq else { return }
+            guard model.generation == host, optimisticPins[key]?.seq == seq else { return }
             if ok {
-                optimisticPins[key] = (stamp: stamp, settled: true, seq: seq)
-                _ = await model.refresh()
-                // Fallback cleanup in case snapshot never reflects the change while offline.
-                try? await Task.sleep(for: .seconds(10))
-                if optimisticPins[key]?.seq == seq {
+                let serverReflectsTarget: Bool = {
+                    switch item.kind {
+                    case .agent:
+                        return (PhoneAgents.record(model.snapshot, id: item.rawId)["pinnedAt"].string != nil) == nextPinned
+                    case .room:
+                        return (model.agentRoomSummary(item.rawId)?.pinnedAt != nil) == nextPinned
+                    }
+                }()
+                if serverReflectsTarget {
                     optimisticPins.removeValue(forKey: key)
+                } else {
+                    optimisticPins[key] = (stamp: stamp, settled: true, seq: seq)
+                    // Fallback cleanup if the snapshot never reflects the change while offline.
+                    try? await Task.sleep(for: .seconds(6))
+                    if model.generation == host, optimisticPins[key]?.seq == seq {
+                        optimisticPins.removeValue(forKey: key)
+                    }
                 }
             } else {
-                withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) {
+                _ = withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) {
                     optimisticPins.removeValue(forKey: key)
                 }
+                model.notify(failureMessage ?? (nextPinned ? "暂时无法置顶，请稍后再试。" : "暂时无法取消置顶，请稍后再试。"))
             }
         }
+    }
+
+    private func hydrateAgentPinsCollapsed(for hostId: String) {
+        #if LATCH_SCREENS
+        if model.staged {
+            pinsCollapsed = false
+            return
+        }
+        #endif
+        guard !hostId.isEmpty else {
+            pinsCollapsed = false
+            return
+        }
+        pinsCollapsed = UserDefaults.standard.bool(forKey: PhoneModel.agentPinsCollapsedKey(hostId))
+    }
+
+    private func toggleAgentPinsCollapsed() {
+        let next = !pinsCollapsed
+        pinsCollapsed = next
+        let hostId = model.selectedHost?.id ?? ""
+        guard !hostId.isEmpty else { return }
+        #if LATCH_SCREENS
+        if model.staged { return }
+        #endif
+        UserDefaults.standard.set(next, forKey: PhoneModel.agentPinsCollapsedKey(hostId))
     }
 
     private func unifiedPinnedSection(items: [PhoneUnifiedChatItem]) -> some View {
@@ -730,72 +796,92 @@ private struct AgentList: View {
         let shown = pinsExpanded || !overflow ? items : Array(items.prefix(collapsedLimit))
         let colCount = horizontalWidth == .regular ? 5 : 4
         let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: colCount)
+        let collapsedSummary = pinsCollapsed
+            ? PhoneAgentsDashboard.pinnedFoldSummary(items: items, connected: model.connected)
+            : nil
         return Section {
-            VStack(spacing: 8) {
-                LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(shown) { item in
-                        let active = selection == item.rawId
-                        Button {
-                            selectionCoordinator.noteSelectionActivated()
-                            if item.kind == .room { model.selectAgentRoom(item.rawId) }
-                            else { model.selectAgent(item.rawId) }
-                        } label: {
-                            UnifiedPinnedTileView(item: item, active: active, connected: model.connected)
-                                .equatable()
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            if model.canRun {
-                                Button("取消置顶", systemImage: "pin.slash") {
-                                    togglePin(item)
-                                }
-                                if item.kind == .room, let room = item.room {
-                                    Button("重命名", systemImage: "pencil") {
-                                        roomTitleDraft = room.title
-                                        renamingRoom = room
+            FoldableListHeading(
+                title: "置顶",
+                count: items.count,
+                noun: "置顶",
+                collapsed: pinsCollapsed,
+                filtering: false,
+                identifier: "agents.shelf.pinned",
+                symbol: "pin",
+                collapsedSummary: collapsedSummary,
+                topInset: 2,
+                bottomDivider: pinsCollapsed
+            ) {
+                toggleAgentPinsCollapsed()
+            }
+            if !pinsCollapsed {
+                VStack(spacing: 8) {
+                    LazyVGrid(columns: columns, spacing: 10) {
+                        ForEach(shown) { item in
+                            let active = selection == item.rawId
+                            Button {
+                                selectionCoordinator.noteSelectionActivated()
+                                if item.kind == .room { model.selectAgentRoom(item.rawId) }
+                                else { model.selectAgent(item.rawId, topic: item.row?.waitingSessionId) }
+                            } label: {
+                                UnifiedPinnedTileView(item: item, active: active, connected: model.connected)
+                                    .equatable()
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                if model.canRun {
+                                    Button("取消置顶", systemImage: "pin.slash") {
+                                        togglePin(item)
                                     }
-                                    Button("删除聊天室", systemImage: "trash", role: .destructive) {
-                                        deletingRoom = room
-                                    }
-                                } else if item.kind == .agent {
-                                    Button("Agent 主页", systemImage: "rectangle.grid.1x2") {
-                                        model.selectAgent(item.rawId, mode: .home)
-                                    }
-                                    Button("运行设置", systemImage: "gearshape") {
-                                        model.selectAgent(item.rawId, mode: .chat, profilePart: .runSettings)
+                                    if item.kind == .room, let room = item.room {
+                                        Button("重命名", systemImage: "pencil") {
+                                            roomTitleDraft = room.title
+                                            renamingRoom = room
+                                        }
+                                        Button("删除聊天室", systemImage: "trash", role: .destructive) {
+                                            deletingRoom = room
+                                        }
+                                    } else if item.kind == .agent {
+                                        Button("Agent 主页", systemImage: "rectangle.grid.1x2") {
+                                            model.selectAgent(item.rawId, mode: .home)
+                                        }
+                                        Button("运行设置", systemImage: "gearshape") {
+                                            model.selectAgent(item.rawId, mode: .chat, profilePart: .runSettings)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
-                if overflow {
-                    Button {
-                        withAnimation(PhoneMotion.moving(.sheet, reduce: reduceMotion)) {
-                            pinsExpanded.toggle()
+                    if overflow {
+                        Button {
+                            withAnimation(PhoneMotion.moving(.sheet, reduce: reduceMotion)) {
+                                pinsExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: pinsExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                Text(pinsExpanded ? "收起" : "展开全部 \(items.count) 个置顶")
+                                    .font(.caption)
+                            }
+                            .foregroundStyle(PhoneTheme.muted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: pinsExpanded ? "chevron.up" : "chevron.down")
-                                .font(.caption2.weight(.semibold))
-                            Text(pinsExpanded ? "收起" : "展开全部 \(items.count) 个置顶")
-                                .font(.caption)
-                        }
-                        .foregroundStyle(PhoneTheme.muted)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.top, 0)
+                .padding(.bottom, 10)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                }
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 2, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(PhoneTheme.canvas)
+                .transition(.opacity)
             }
-            .padding(.top, 4)
-            .padding(.bottom, 10)
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
-            }
-            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
-            .listRowSeparator(.hidden)
-            .listRowBackground(PhoneTheme.canvas)
         }
     }
 
@@ -826,7 +912,7 @@ private struct AgentList: View {
                                     .labelStyle(.iconOnly)
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(PhoneTheme.muted)
-                                    .frame(width: 28, height: 28)
+                                    .frame(width: 44, height: 44, alignment: .trailing)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -982,7 +1068,7 @@ private struct AgentList: View {
                     Spacer(minLength: 6)
                     Text(topic.statusWords ?? "运行中")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(PhoneTheme.muted)
+                        .foregroundStyle(PhoneTheme.accent)
                 }
             }
         }
@@ -1314,7 +1400,7 @@ private struct AgentList: View {
 }
 
 /** Compact 2x2 group-chat avatar collage (like Feishu/WeChat group tiles) using bare still `AgentFace` cells. */
-private struct RoomAvatarCollageView: View, @MainActor Equatable {
+struct RoomAvatarCollageView: View, @MainActor Equatable {
     let avatars: [PhoneAgentAvatar]
     var size: CGFloat = 44
 
@@ -1339,29 +1425,29 @@ private struct RoomAvatarCollageView: View, @MainActor Equatable {
                     .font(.system(size: size * 0.36, weight: .medium))
                     .foregroundStyle(PhoneTheme.muted)
             } else if count == 1 {
-                AgentFace(avatar: shown[0], size: cellSize, bare: true)
+                AgentFace(avatar: shown[0], size: cellSize, bare: true, still: true)
             } else if count == 2 {
                 HStack(spacing: 1) {
-                    AgentFace(avatar: shown[0], size: cellSize, bare: true)
-                    AgentFace(avatar: shown[1], size: cellSize, bare: true)
+                    AgentFace(avatar: shown[0], size: cellSize, bare: true, still: true)
+                    AgentFace(avatar: shown[1], size: cellSize, bare: true, still: true)
                 }
             } else if count == 3 {
                 VStack(spacing: 1) {
-                    AgentFace(avatar: shown[0], size: cellSize, bare: true)
+                    AgentFace(avatar: shown[0], size: cellSize, bare: true, still: true)
                     HStack(spacing: 1) {
-                        AgentFace(avatar: shown[1], size: cellSize, bare: true)
-                        AgentFace(avatar: shown[2], size: cellSize, bare: true)
+                        AgentFace(avatar: shown[1], size: cellSize, bare: true, still: true)
+                        AgentFace(avatar: shown[2], size: cellSize, bare: true, still: true)
                     }
                 }
             } else {
                 VStack(spacing: 1) {
                     HStack(spacing: 1) {
-                        AgentFace(avatar: shown[0], size: cellSize, bare: true)
-                        AgentFace(avatar: shown[1], size: cellSize, bare: true)
+                        AgentFace(avatar: shown[0], size: cellSize, bare: true, still: true)
+                        AgentFace(avatar: shown[1], size: cellSize, bare: true, still: true)
                     }
                     HStack(spacing: 1) {
-                        AgentFace(avatar: shown[2], size: cellSize, bare: true)
-                        AgentFace(avatar: shown[3], size: cellSize, bare: true)
+                        AgentFace(avatar: shown[2], size: cellSize, bare: true, still: true)
+                        AgentFace(avatar: shown[3], size: cellSize, bare: true, still: true)
                     }
                 }
             }
@@ -1397,7 +1483,8 @@ private struct UnifiedPinnedTileView: View, @MainActor Equatable {
                 if item.kind == .room {
                     RoomAvatarCollageView(avatars: item.memberAvatars, size: 42)
                 } else {
-                    AgentFace(avatar: item.memberAvatars.first ?? .unknown, size: 42, face: item.face)
+                    // The tile draws its own top-trailing status dot, so keep the avatar face calm and still to avoid double badges and per-tile timers.
+                    AgentFace(avatar: item.memberAvatars.first ?? .unknown, size: 42, face: .idle, still: true)
                 }
                 if let dotColor {
                     Circle()
@@ -1423,7 +1510,7 @@ private struct UnifiedPinnedTileView: View, @MainActor Equatable {
         .padding(.horizontal, 2)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(active ? PhoneTheme.sunken : Color.clear)
+                .fill(active ? PhoneTheme.selectedRow : Color.clear)
         )
         .contentShape(Rectangle())
     }
@@ -1457,7 +1544,7 @@ private struct UnifiedIMRowView: View, @MainActor Equatable {
             if item.kind == .room {
                 RoomAvatarCollageView(avatars: item.memberAvatars, size: 44)
             } else {
-                AgentFace(avatar: item.memberAvatars.first ?? .unknown, size: 44, face: item.face)
+                AgentFace(avatar: item.memberAvatars.first ?? .unknown, size: 44, face: item.face, still: item.face != .running)
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .center, spacing: 6) {
@@ -1585,7 +1672,7 @@ private struct LarkConversationRowView: View, @MainActor Equatable {
     var body: some View {
         PhoneNavigationLabel {
             HStack(alignment: .top, spacing: 12) {
-                AgentFace(avatar: topic.ownerAvatar, size: 38)
+                AgentFace(avatar: topic.ownerAvatar, size: 38, still: true)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1885,8 +1972,10 @@ struct NotYet: View {
 }
 
 struct ScheduleRow: View {
+    @EnvironmentObject private var model: PhoneModel
     let item: NativeJSON
     var body: some View {
+        let now = model.hostNow()
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(item["name"].string ?? "定时任务").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink).lineLimit(1)
@@ -1895,7 +1984,7 @@ struct ScheduleRow: View {
                     .foregroundStyle(item["state"].string == "paused" ? PhoneTheme.amber : PhoneTheme.muted)
             }
             Text(([PhoneAgents.scheduleWords(item["schedule"])] + [item["lastRun"] == .null ? "还没有运行" : PhoneAgents.runWords(item["lastRun"]["state"].string)
-                + (PhoneTime.parse(item["lastRun"]["at"]).map { " " + PhoneTime.relative($0) } ?? "")]).joined(separator: " · "))
+                + (PhoneTime.parse(item["lastRun"]["at"]).map { " " + PhoneTime.relative($0, now: now) } ?? "")]).joined(separator: " · "))
                 .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
             if let message = item["pause"]["message"].string { Text(message).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber).lineLimit(2) }
         }.padding(.vertical, 6).contentShape(Rectangle())
@@ -1921,7 +2010,7 @@ struct AutomationRuns: View {
                         Button { if let session { openTopic(session) } } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(PhoneTime.parse(run["at"]).map { PhoneTime.message($0) } ?? "").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
+                                    Text(PhoneTime.parse(run["at"]).map { PhoneTime.message($0, now: model.hostNow()) } ?? "").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)
                                     Text(run["trigger"].string == "manual" ? "立即运行" : "按时运行").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                                 }
                                 Spacer()

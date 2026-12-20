@@ -264,7 +264,7 @@ extension PhoneModel {
             try attachStartFiles(fileRefs, to: &fields)
             if !attachments.isEmpty { fields["attachmentIds"] = .array(attachments.map { .string($0) }) }
             let done = await submit(try NativePendingWrite(method: .post, path: "/link/api/tasks", fields: fields))
-            if done, sessionId != nil { startEvents() }
+            if done, let active = sessionId, !hasLiveBodyStream(for: active) { startEvents() }
             return done
         } catch { report(error); return false }
     }
@@ -475,6 +475,9 @@ extension PhoneModel {
             }
             noteWriteReceipt()
             await refresh()
+            if let active = sessionId, connected, hasContentWindow, !hasLiveBodyStream(for: active) {
+                startEvents()
+            }
             // A new topic keeps its original editor mounted until finishTopic returns.
             if attached, PhonePending.topicOwner(request) != nil { moveNextDraft() }
             return true

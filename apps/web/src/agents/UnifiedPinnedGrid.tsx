@@ -1,13 +1,14 @@
-import { memo, useState } from 'react'
-import { ChevronDown, ChevronUp, PinOff } from 'lucide-react'
-import { EditGlyph, Icon, TrashGlyph } from '@latch-code/ui'
+import { memo, useMemo, useState } from 'react'
+import { ChevronDown, ChevronUp, Pin, PinOff } from 'lucide-react'
+import { ChevronRightGlyph, Collapse, EditGlyph, ICON_STROKE, Icon, Tooltip, TrashGlyph } from '@latch-code/ui'
+import { FoldMark } from '../components/ProjectNavigation.tsx'
 import { Menu, rowOf } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { useLocale } from '../core/i18n.ts'
+import { formatNumber, useLocale } from '../core/i18n.ts'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { RoomAvatarCollage } from './RoomAvatarCollage.tsx'
 import type { AvatarState } from './avatarFace.ts'
-import { UNIFIED_COPY, type UnifiedChatItem } from './unifiedFeed.ts'
+import { UNIFIED_COPY, unifiedPinsFoldSummary, type UnifiedChatItem } from './unifiedFeed.ts'
 import { ROOM_COPY } from './rooms/roomsModel.ts'
 
 const COLLAPSED_LIMIT = 4
@@ -156,6 +157,8 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
   activeKey,
   frozen,
   canWrite,
+  folded: controlledFolded,
+  onToggleFold,
   onOpen,
   onUnpin,
   onRenameRoom,
@@ -165,40 +168,61 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
   activeKey?: string
   frozen: boolean
   canWrite: boolean
+  folded?: boolean
+  onToggleFold?: () => void
   onOpen: (item: UnifiedChatItem) => void
   onUnpin: (item: UnifiedChatItem) => void
   onRenameRoom?: (item: UnifiedChatItem) => void
   onDeleteRoom?: (item: UnifiedChatItem) => void
 }) {
   useLocale()
+  const [localFolded, setLocalFolded] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  const folded = controlledFolded ?? localFolded
+  const handleToggleFold = onToggleFold ?? (() => setLocalFolded(v => !v))
+  const hidden = useMemo(() => (folded ? unifiedPinsFoldSummary(items, frozen) : undefined), [folded, items, frozen])
   if (items.length === 0) return null
   const overflow = items.length > COLLAPSED_LIMIT
   const shown = expanded || !overflow ? items : items.slice(0, COLLAPSED_LIMIT)
 
   return (
-    <section className="space-group unified-pins-section" aria-label={UNIFIED_COPY.pinned}>
-      <ul className="unified-pins-grid">
-        {shown.map(item => (
-          <PinnedTile
-            key={item.key}
-            item={item}
-            active={activeKey === item.key}
-            frozen={frozen}
-            canWrite={canWrite}
-            onOpen={onOpen}
-            onUnpin={onUnpin}
-            onRenameRoom={onRenameRoom}
-            onDeleteRoom={onDeleteRoom}
-          />
-        ))}
-      </ul>
-      {overflow && (
-        <button type="button" className="unified-pins-toggle" onClick={() => setExpanded(v => !v)}>
-          <Icon icon={expanded ? ChevronUp : ChevronDown} size={12} />
-          <span>{expanded ? UNIFIED_COPY.collapsePins : UNIFIED_COPY.expandPins(items.length)}</span>
-        </button>
-      )}
+    <section className="space-group unified-pins-section" aria-label={UNIFIED_COPY.pinned} data-folded={folded ? '' : undefined}>
+      <div className="shelf-head unified-pins-head" data-folded={folded ? '' : undefined}>
+        <Tooltip content={hidden?.words || undefined}>
+          <button type="button" className="shelf-toggle unified-pins-head-btn" aria-expanded={!folded} onClick={handleToggleFold}>
+            <Icon icon={Pin} size={12} className="unified-pins-lead" />
+            <span className="shelf-label">{UNIFIED_COPY.pinned}</span>
+            <ChevronRightGlyph className="shelf-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+            <span className="unified-pins-tail">
+              {hidden && <FoldMark mark={hidden.mark} />}
+              <span className="shelf-count">{formatNumber(items.length)}</span>
+            </span>
+          </button>
+        </Tooltip>
+      </div>
+      <Collapse open={!folded}>
+        <ul className="unified-pins-grid">
+          {shown.map(item => (
+            <PinnedTile
+              key={item.key}
+              item={item}
+              active={activeKey === item.key}
+              frozen={frozen}
+              canWrite={canWrite}
+              onOpen={onOpen}
+              onUnpin={onUnpin}
+              onRenameRoom={onRenameRoom}
+              onDeleteRoom={onDeleteRoom}
+            />
+          ))}
+        </ul>
+        {overflow && (
+          <button type="button" className="unified-pins-toggle" onClick={() => setExpanded(v => !v)}>
+            <Icon icon={expanded ? ChevronUp : ChevronDown} size={12} />
+            <span>{expanded ? UNIFIED_COPY.collapsePins : UNIFIED_COPY.expandPins(items.length)}</span>
+          </button>
+        )}
+      </Collapse>
     </section>
   )
 })
