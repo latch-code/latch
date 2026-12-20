@@ -2,6 +2,7 @@ import { mkdtemp, rm, readdir, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { connect as tlsConnect } from 'node:tls'
+import { request as httpsRequest } from 'node:https'
 import { createHash, generateKeyPairSync, createPublicKey, sign } from 'node:crypto'
 import { once } from 'node:events'
 import { resolve } from 'node:path'
@@ -88,7 +89,7 @@ describe('relay trust and bounded state', () => {
     await core.receive(1, { type: 'pad', data: new Uint8Array(4087) })
     expect(waitWire).toHaveBeenCalledWith(1, ['192.0.2.0/24'], 'setup:1', 4096, 'in')
     expect(client.output).toEqual([])
-    now = 3001
+    now = 8001
     core.sweep()
     expect(client.closed).toBe(4100)
   })
@@ -425,7 +426,7 @@ describe('relay trust and bounded state', () => {
     expect(oldest.closed).toBe(4302)
     expect(second.closed).toBeUndefined()
     expect(core.status().connections).toBe(2)
-    now += 3001
+    now += 8001
     core.sweep()
     expect(core.status().connections).toBe(0)
     expect(addressPrefix('::ffff:192.0.2.3')).toBe('192.0.2.0/24')
@@ -706,4 +707,111 @@ it('rejects actual outer TLS session resumption in the Node validation adapter',
   expect(first.resumed).toBe(false)
   const second = await dial(first.stored)
   expect(second.resumed).toBe(false)
+})
+
+it('serves optional authenticated zero-knowledge APNs push bridge (/v1/push) on self-hosted relay', async () => {
+  const certificate = createTransportCertificate(Date.now(), 3_600_000, 'localhost')
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const apnsKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+  const delivered: Array<{ origin: string; path: string; headers: Record<string, string>; body: string }> = []
+  const authToken = 's'.repeat(40)
+  const relay = await startRelay({
+    cert: certificate.cert,
+    key: certificate.key,
+    host: '127.0.0.1',
+    port: 0,
+    relayId: nodeCrypto.random(16),
+    registrationToken: nodeCrypto.random(32),
+    pushBridge: {
+      apnsKeyPem,
+      keyId: 'KEY1234567',
+      teamId: 'TEAM123456',
+      authToken,
+      sendApns: async req => {
+        delivered.push(req)
+        return { status: 200, body: '' }
+      },
+    },
+  })
+  cleanup.push(() => relay.close())
+  expect(relay.status().pushBridge).toBe(true)
+
+  const postPush = (token?: string, body?: Record<string, unknown>) =>
+    new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const payload = JSON.stringify(body ?? {})
+      const req = httpsRequest(
+        {
+          host: '127.0.0.1',
+          port: relay.port,
+          path: '/v1/push',
+          method: 'POST',
+          ca: certificate.cert,
+          servername: 'localhost',
+          headers: {
+            'content-type': 'application/json',
+            'content-length': Buffer.byteLength(payload),
+            ...(token ? { authorization: `Bearer ${token}` } : {}),
+          },
+        },
+        res => {
+          const chunks: Buffer[] = []
+          res.on('data', c => chunks.push(c as Buffer))
+          res.once('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }))
+        },
+      )
+      req.once('error', reject)
+      req.end(payload)
+    })
+
+  const validBody = {
+    kind: 'alert',
+    deviceToken: 'b'.repeat(64),
+    attention: 'completed',
+    ticket: 'ticket_abcdef1234567890',
+    route: '11111111-2222-4333-8444-555555555555',
+    badge: 2,
+  }
+  expect((await postPush(undefined, validBody)).status).toBe(404)
+  expect((await postPush('wrong'.repeat(8), validBody)).status).toBe(404)
+  const ok = await postPush(authToken, validBody)
+  expect(ok.status).toBe(200)
+  expect(JSON.parse(ok.body)).toEqual({ delivery: 'accepted', status: 200 })
+  expect(delivered).toHaveLength(1)
+  expect(delivered[0]!.path).toBe(`/3/device/${'b'.repeat(64)}`)
+  expect(JSON.parse(delivered[0]!.body)).toMatchObject({
+    aps: {
+      alert: { title: 'Latch', subtitle: '会话已完成', body: '一个会话已完成，点按查看结果。' },
+      category: 'latch.session.ready',
+      badge: 2,
+    },
+    route: '11111111-2222-4333-8444-555555555555',
+    ticket: 'ticket_abcdef1234567890',
+  })
+
+  // Live Activity start and end match iOS LatchQuestionAttributes format.
+  const startOk = await postPush(authToken, {
+    kind: 'live-activity-start',
+    deviceToken: 'b'.repeat(64),
+    attention: 'approval',
+    ticket: 'ticket_abcdef1234567890',
+    route: '11111111-2222-4333-8444-555555555555',
+    approvalPreview: { approvalOperation: 'runCommand', approvalCommand: 'pnpm test' },
+    approvalSession: 'B'.repeat(64),
+  })
+  expect(startOk.status).toBe(200)
+  expect(delivered[1]!.headers['apns-topic']).toBe('codes.latch.ios.push-type.liveactivity')
+  expect(JSON.parse(delivered[1]!.body).aps).toMatchObject({
+    event: 'start',
+    'attributes-type': 'LatchQuestionAttributes',
+    'content-state': { approvalOperation: 'runCommand', approvalCommand: 'pnpm test', approvalSession: 'B'.repeat(64) },
+  })
+
+  const endOk = await postPush(authToken, {
+    kind: 'live-activity-end',
+    deviceToken: 'b'.repeat(64),
+    ttlSeconds: 300,
+  })
+  expect(endOk.status).toBe(200)
+  expect(delivered[2]!.headers['apns-priority']).toBe('5')
+  expect(JSON.parse(delivered[2]!.body).aps).toMatchObject({ event: 'end', 'content-state': {} })
 })

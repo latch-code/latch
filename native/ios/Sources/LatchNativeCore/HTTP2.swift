@@ -46,6 +46,8 @@ package func openNativeHTTP2Stream<Value: Sendable>(on loop: any EventLoop, usin
 public actor NativeHTTPConnection {
     @TaskLocal static var fileTransferBuffer = false
     @TaskLocal static var workspaceDirectDial = false
+    /** Default relay cell padding mode for newly established relay connections. */
+    @TaskLocal public static var defaultPaddingMode: NativePaddingMode = .adaptive
     /** The normal HTTP/2 PING period. Paired workspace direct paths lower it when needed. */
     @TaskLocal public static var livenessInterval: TimeAmount = NativeLivenessHandler.interval
     public nonisolated let usesRelay: Bool
@@ -106,7 +108,7 @@ public actor NativeHTTPConnection {
             guard !Task.isCancelled else { throw CancellationError() }
             try NativeTLS.validate(state)
             try await completion.futureResult.get()
-            let padding = NativeTLS.applicationProtocol(state) == "latch-pad/1" ? NativePaddingHandler() : nil
+            let padding = NativeTLS.applicationProtocol(state) == "latch-pad/1" ? NativePaddingHandler(mode: defaultPaddingMode) : nil
             if let padding { try await channel.pipeline.addHandler(padding, position: .after(gate)).get() }
             let streams = try await channel.configureHTTP2Pipeline(mode: .client, initialLocalSettings: [
                 HTTP2Setting(parameter: .headerTableSize, value: 0), HTTP2Setting(parameter: .enablePush, value: 0),
@@ -341,6 +343,16 @@ public actor NativeHTTPConnection {
     func enableBulk(permitted: @escaping @Sendable () -> Bool) async throws {
         guard let padding, !closed else { throw NativeFailure.unavailable }
         try await channel.eventLoop.submit { padding.bulk(permitted: permitted) }.get()
+    }
+    /** Switches the inner relay cell pacer between adaptive low-power mode and strict constant cover live. */
+    public func setPaddingMode(_ mode: NativePaddingMode) async {
+        guard let padding, !closed, channel.isActive else { return }
+        try? await channel.eventLoop.submit { padding.setMode(mode) }.get()
+    }
+    /** Enters or leaves zero-dummy background standby on adaptive relay connections without breaking instant event wake. */
+    public func setPaddingStandby(_ standby: Bool) async {
+        guard let padding, !closed, channel.isActive else { return }
+        try? await channel.eventLoop.submit { padding.setStandby(standby) }.get()
     }
     /** Whether this companion's own uplink sent its end padding, so an upload companion closes only after it. */
     func outboundSettled() async -> Bool {

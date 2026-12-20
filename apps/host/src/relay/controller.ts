@@ -1,9 +1,13 @@
 import { createHmac } from 'node:crypto'
+import { constants, lstatSync, openSync, readFileSync, closeSync, fstatSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Duplex } from 'node:stream'
+import { z } from 'zod'
 import { ascii, CLOSE, hex, holder, routeId, routeKey, UTC_DAY, type KnockBinding } from '@latch-code/link-wire'
 import { nodeCrypto, RelayClosed, RelayControl, type RelayDialLease, type RelaySetup } from '@latch-code/link-client'
-import { sha256Hex } from '@latch-code/core/node-kit'
+import { sha256Hex, writeFileAtomic } from '@latch-code/core/node-kit'
 import { AppError } from '@latch-code/sdk'
 import type { AuditLog } from '../audit.ts'
 import type { DeviceStore } from '../auth.ts'
@@ -55,6 +59,8 @@ export interface RelayControllerOptions {
   profiles: RelayProfiles
   devices: DeviceStore
   audit: AuditLog
+  /** Private Host data directory; when supplied, relay resume tokens persist across Host restarts (mode 0600). */
+  dataDir?: string
   resolve(url: URL): Promise<Lease>
   directory?: HostRelayDirectory
   resolvePublic?(url: URL, address: string): Promise<Lease>
@@ -64,12 +70,33 @@ export interface RelayControllerOptions {
   ca?: string | Buffer
 }
 
+const persistedResumeSchema = z.strictObject({
+  version: z.literal(1),
+  entries: z.record(
+    z.string().regex(/^[a-f0-9]{32}$/u),
+    z.strictObject({
+      fingerprint: z.string().regex(/^[a-f0-9]{64}$/u),
+      tokens: z.record(
+        z.string().regex(/^[a-f0-9]{32,64}$/u),
+        z.strictObject({
+          day: z.int().nonnegative(),
+          token: z.base64(),
+        }),
+      ),
+    }),
+  ),
+})
+
+type RetainedResume = { fingerprint: string; tokens: Map<string, Uint8Array>; days: Map<string, number> }
+
 /** Exactly one retry owner and control connection per configured node. No node response can erase an identity. */
 export class HostRelayController {
   private readonly options: RelayControllerOptions
+  private readonly resumePath?: string
   private readonly nodes = new Map<string, NodeState>()
   private readonly retiring = new Map<string, Promise<void>>()
-  private readonly resumeTokens = new Map<string, { fingerprint: string; tokens: Map<string, Uint8Array> }>()
+  private readonly resumeTokens = new Map<string, RetainedResume>()
+  private resumeWrite: Promise<void> = Promise.resolve()
   private readonly dialLeases = new Map<RelayDialLease, AbortController>()
   private readonly timer: ReturnType<typeof setInterval>
   private checking?: { abort: AbortController; done: Promise<Verification> }
@@ -80,9 +107,70 @@ export class HostRelayController {
   private region?: string
   constructor(options: RelayControllerOptions) {
     this.options = options
+    this.resumePath = options.dataDir ? join(options.dataDir, 'native', 'relay-resume.json') : undefined
+    this.loadPersistedResumeTokens()
     this.timer = setInterval(() => this.reconcile(), 1000)
     this.timer.unref()
     this.reconcile()
+  }
+  private loadPersistedResumeTokens(): void {
+    if (!this.resumePath) return
+    let fd: number | undefined
+    try {
+      const folder = lstatSync(join(this.options.dataDir!, 'native'))
+      const uid = process.getuid?.()
+      if (!folder.isDirectory() || folder.isSymbolicLink() || (folder.mode & 0o077) !== 0 || (uid !== undefined && folder.uid !== uid))
+        return
+      fd = openSync(this.resumePath, constants.O_RDONLY | constants.O_NOFOLLOW)
+      const info = fstatSync(fd)
+      if (!info.isFile() || info.size > 64 * 1024 || (info.mode & 0o077) !== 0 || (uid !== undefined && info.uid !== uid)) return
+      const parsed = persistedResumeSchema.safeParse(JSON.parse(readFileSync(fd, 'utf8')))
+      if (!parsed.success) return
+      const minDay = Math.floor(Date.now() / 1000 / UTC_DAY) - 1
+      for (const [relayId, entry] of Object.entries(parsed.data.entries)) {
+        const tokens = new Map<string, Uint8Array>()
+        const days = new Map<string, number>()
+        for (const [routeHex, record] of Object.entries(entry.tokens)) {
+          if (record.day < minDay) continue
+          const bytes = Buffer.from(record.token, 'base64')
+          if (bytes.length === 0 || bytes.length > 64) continue
+          tokens.set(routeHex, bytes)
+          days.set(routeHex, record.day)
+        }
+        if (tokens.size > 0) this.resumeTokens.set(relayId, { fingerprint: entry.fingerprint, tokens, days })
+      }
+    } catch {
+      /* Missing or unreadable resume cache simply falls back to a cold register. */
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd)
+        } catch {
+          /* Ignore close error. */
+        }
+      }
+    }
+  }
+  private persistResumeTokens(): void {
+    if (!this.resumePath) return
+    const path = this.resumePath
+    const entries: Record<string, { fingerprint: string; tokens: Record<string, { day: number; token: string }> }> = {}
+    const minDay = Math.floor(Date.now() / 1000 / UTC_DAY) - 1
+    for (const [relayId, retained] of this.resumeTokens) {
+      const serialized: Record<string, { day: number; token: string }> = {}
+      for (const [routeHex, token] of retained.tokens) {
+        const day = retained.days.get(routeHex) ?? Math.floor(Date.now() / 1000 / UTC_DAY)
+        if (day < minDay) continue
+        serialized[routeHex] = { day, token: Buffer.from(token).toString('base64') }
+      }
+      if (Object.keys(serialized).length > 0) entries[relayId] = { fingerprint: retained.fingerprint, tokens: serialized }
+    }
+    const payload = `${JSON.stringify({ version: 1, entries })}\n`
+    const next = this.resumeWrite.then(async () => {
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+      await writeFileAtomic(path, payload)
+    })
+    this.resumeWrite = next.catch(() => {})
   }
   status(): Array<{ relayId: string; status: NodeState['status']; retryAt?: number; connectedAt?: number; latencyMs?: number }> {
     return [...this.nodes].map(([relayId, state]) => ({
@@ -122,12 +210,17 @@ export class HostRelayController {
     const profiles = snapshot.profiles.filter(
       profile => relayUsable(profile) && !profile.disabled && (!profile.builtIn || (reachable && !snapshot.officialOff)),
     )
+    let prunedResume = false
     for (const [id, retained] of this.resumeTokens) {
       const profile =
         profiles.find(item => item.relayId === id)
         ?? (snapshot.pendingRelay?.profile.relayId === id ? snapshot.pendingRelay.profile : undefined)
-      if (!profile || retained.fingerprint !== profileFingerprint(profile)) this.resumeTokens.delete(id)
+      if (!profile || retained.fingerprint !== profileFingerprint(profile)) {
+        this.resumeTokens.delete(id)
+        prunedResume = true
+      }
     }
+    if (prunedResume) this.persistResumeTokens()
     for (const id of this.probeTokens.keys()) if (!snapshot.profiles.some(item => item.relayId === id)) this.probeTokens.delete(id)
     for (const [id, state] of this.nodes) {
       const profile = profiles.find(item => item.relayId === id)
@@ -148,7 +241,11 @@ export class HostRelayController {
     for (const profile of profiles) {
       if (this.nodes.has(profile.relayId) || this.retiring.has(profile.relayId) || this.retiring.size >= 16) continue
       const fingerprint = profileFingerprint(profile),
-        retained = this.resumeTokens.get(profile.relayId) ?? { fingerprint, tokens: new Map<string, Uint8Array>() }
+        retained = this.resumeTokens.get(profile.relayId) ?? {
+          fingerprint,
+          tokens: new Map<string, Uint8Array>(),
+          days: new Map<string, number>(),
+        }
       // Reconnecting a configured node after egress changes must retain its route tokens.
       this.resumeTokens.set(profile.relayId, retained)
       const state: NodeState = {
@@ -343,8 +440,12 @@ export class HostRelayController {
     const fingerprint = profileFingerprint(profile)
     const retained = this.resumeTokens.get(profile.relayId)
     const tokens = retained?.fingerprint === fingerprint ? retained.tokens : new Map<string, Uint8Array>()
-    tokens.set(hex(verification.routeId), verification.token)
-    this.resumeTokens.set(profile.relayId, { fingerprint, tokens })
+    const days = retained?.fingerprint === fingerprint ? retained.days : new Map<string, number>()
+    const routeHex = hex(verification.routeId)
+    tokens.set(routeHex, verification.token)
+    days.set(routeHex, Math.floor(Date.now() / 1000 / UTC_DAY))
+    this.resumeTokens.set(profile.relayId, { fingerprint, tokens, days })
+    this.persistResumeTokens()
   }
   cancelVerification(): void {
     this.checking?.abort.abort()
@@ -393,14 +494,22 @@ export class HostRelayController {
       day = Math.floor(Date.now() / 1000 / UTC_DAY)
     const seed = secretBytes(profile.seeds[profile.activeSlot]),
       members = new Map<string, { day: number; seed: Buffer }>()
+    const retained = this.resumeTokens.get(profile.relayId)
     for (const date of [day, day + 1, day - 1]) {
       const key = await routeKey(nodeCrypto, seed, relayId, date),
         id = hex(await routeId(nodeCrypto, await nodeCrypto.publicKey(key)))
       const result = await control.register({ routeKey: key, day: date, previous: state.tokens.get(id), alternate: false })
       state.tokens.set(id, result.token)
+      retained?.days.set(id, date)
       members.set(id, { day: date, seed })
     }
-    for (const id of state.tokens.keys()) if (!members.has(id)) state.tokens.delete(id)
+    for (const id of state.tokens.keys()) {
+      if (!members.has(id)) {
+        state.tokens.delete(id)
+        retained?.days.delete(id)
+      }
+    }
+    this.persistResumeTokens()
     return members
   }
   private async synchronizeDenials(
@@ -608,7 +717,12 @@ export class HostRelayController {
       state.abort.abort()
       state.control?.close()
     }
-    await Promise.allSettled([...states.map(state => state.done), ...this.retiring.values(), ...(checking ? [checking.done] : [])])
+    await Promise.allSettled([
+      ...states.map(state => state.done),
+      ...this.retiring.values(),
+      ...(checking ? [checking.done] : []),
+      this.resumeWrite,
+    ])
     this.nodes.clear()
     this.resumeTokens.clear()
   }

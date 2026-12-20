@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "description": "Adaptive low-power padding step-down, standby zero-dummy mode, instant wake on write/protect, and strict cover parity across TypeScript, Swift, and Kotlin.",
+  "constants": {
+    "idleMs": 250,
+    "idleTier1Ms": 10000,
+    "idleTier2Ms": 30000,
+    "idleSlowMs": 2000,
+    "idleStandbyMs": 10000,
+    "activeMs": 40,
+    "holdMs": 15000
+  },
+  "cases": [
+    {
+      "name": "adaptive_idle_stepdown",
+      "mode": "adaptive",
+      "openedMs": 0,
+      "durationMs": 45000,
+      "writes": [[500, 200]],
+      "protects": [],
+      "standbyAt": null,
+      "expectedTier2Timestamps": [14000, 16000, 18000, 20000, 22000, 24000, 26000, 28000, 30000, 32000],
+      "expectedTier3Timestamps": [40000]
+    },
+    {
+      "name": "adaptive_wake_on_protect",
+      "mode": "adaptive",
+      "openedMs": 0,
+      "durationMs": 55000,
+      "writes": [],
+      "protects": [35100],
+      "standbyAt": null,
+      "expectedFirstAfterProtect": [35120, 1024],
+      "minHoldCells": 370
+    },
+    {
+      "name": "adaptive_standby_zero_dummy",
+      "mode": "adaptive",
+      "openedMs": 0,
+      "durationMs": 35000,
+      "writes": [[20100, 100]],
+      "protects": [],
+      "standbyAt": 2000,
+      "expectedQuietBeforeWrite": 0,
+      "expectedFirstWriteCell": [20120, 1024],
+      "expectedQuietAfterTail": 0
+    },
+    {
+      "name": "strict_ignores_standby_and_stepdown",
+      "mode": "strict",
+      "openedMs": 0,
+      "durationMs": 45000,
+      "writes": [],
+      "protects": [],
+      "standbyAt": 2000,
+      "expectedCellsFrom10s": 140
+    }
+  ]
+}

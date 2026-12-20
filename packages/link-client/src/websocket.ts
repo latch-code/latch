@@ -5,10 +5,14 @@ import { checkServerIdentity, connect as tlsConnect } from 'node:tls'
 import { isIP, type LookupFunction } from 'node:net'
 import {
   decodeMessage,
+  decodeTextKeepalive,
   EDGE_RELAY,
   encodeFrame,
   encodeMessage,
+  encodeTextKeepalive,
   equal,
+  RELAY_TEXT_PING,
+  RELAY_TEXT_PONG,
   relayWireVersion,
   WebSocketParser,
   type RelayMessage,
@@ -59,8 +63,14 @@ interface RelaySocketPolicy {
    * with PONG, and only relay messages count as signs of life.
    */
   applicationPing?: boolean
+  /**
+   * Hibernatable edge control socket: send exact text `'latch-ping'` answered with `'latch-pong'` at Cloudflare edge
+   * via WebSocket AutoResponse without waking the Durable Object.
+   */
+  textPing?: boolean
 }
 const EDGE_PING_MIN_SPACING_MS = 16_000
+const TEXT_PING_MIN_SPACING_MS = 2_000
 export class RelaySocket {
   readonly closed: Promise<void>
   private readonly stream: Duplex
@@ -109,7 +119,7 @@ export class RelaySocket {
     })
     this.policy = policy
     this.outgoingMask = client
-    this.parser = new WebSocketParser(!client)
+    this.parser = new WebSocketParser(!client, { allowTextPing: Boolean(policy.textPing) })
     if (policy.outerPadding) {
       if (policy.version !== 2) throw new RangeError('Outer padding requires relay v2')
       this.outer = new RelayOuterPadding({
@@ -164,9 +174,11 @@ export class RelaySocket {
       this.pongTimer.unref()
     }
     void (
-      this.policy.applicationPing
-        ? this.send({ type: 'ping' })
-        : this.writeFrame(encodeFrame({ opcode: 9, payload: new Uint8Array() }, this.outgoingMask ? randomBytes(4) : undefined))
+      this.policy.textPing
+        ? this.writeFrame(encodeTextKeepalive(RELAY_TEXT_PING, this.outgoingMask ? randomBytes(4) : undefined))
+        : this.policy.applicationPing
+          ? this.send({ type: 'ping' })
+          : this.writeFrame(encodeFrame({ opcode: 9, payload: new Uint8Array() }, this.outgoingMask ? randomBytes(4) : undefined))
     ).catch(() => this.close(4302))
   }
   private feed(chunk: Uint8Array): void {
@@ -176,7 +188,7 @@ export class RelaySocket {
         const frameBytes =
           frame.payload.length + (frame.payload.length <= 125 ? 2 : frame.payload.length <= 65535 ? 4 : 10) + (this.outgoingMask ? 0 : 4)
         this.readWireBytes += frameBytes
-        if (!this.policy.applicationPing || frame.opcode === 2 || frame.opcode === 8) {
+        if (!this.policy.applicationPing || frame.opcode === 2 || frame.opcode === 8 || (this.policy.textPing && frame.opcode === 1)) {
           this.lastSeenMono = performance.now()
           this.lastSeenWall = Date.now()
           this.pingPending = false
@@ -189,6 +201,14 @@ export class RelaySocket {
             clearTimeout(this.pongTimer)
             this.pongTimer = undefined
           }
+        }
+        if (frame.opcode === 1) {
+          const kind = decodeTextKeepalive(frame.payload)
+          if (!this.policy.textPing || !kind) throw new Error('Unexpected text frame')
+          if (kind === RELAY_TEXT_PING && !this.outgoingMask) {
+            void this.writeFrame(encodeTextKeepalive(RELAY_TEXT_PONG)).catch(() => this.close(4302))
+          }
+          continue
         }
         if (frame.opcode === 8) {
           if (frame.payload.length === 1) throw new Error('Invalid relay close')
@@ -388,7 +408,7 @@ export class RelaySocket {
       clearTimeout(this.deferredProbeTimer)
       this.deferredProbeTimer = undefined
     }
-    const minSpacing = this.policy.applicationPing ? EDGE_PING_MIN_SPACING_MS : 0
+    const minSpacing = this.policy.textPing ? TEXT_PING_MIN_SPACING_MS : this.policy.applicationPing ? EDGE_PING_MIN_SPACING_MS : 0
     const sincePing = this.elapsedSince(this.lastPingMono, this.lastPingWall)
     const armDeadline = () => {
       const baseline = this.seenCount
@@ -707,6 +727,8 @@ export async function connectRelay(options: {
           lease.revoked.addEventListener('abort', revoke, { once: true })
           socket.once('close', () => lease.revoked.removeEventListener('abort', revoke))
         }
+        const isControlPath = url.pathname.startsWith('/v1/h')
+        const textPing = Boolean(options.edge) && isControlPath && response.headers['x-latch-keepalive'] === 'text-ping'
         resolve(
           new RelaySocket(socket, true, head, {
             ...(lease ? { permitted } : {}),
@@ -715,8 +737,9 @@ export async function connectRelay(options: {
             deadAfterMs: options.edge ? EDGE_RELAY.clientDeadAfterMs : 60_000,
             pongTimeoutMs: 10_000,
             applicationPing: Boolean(options.edge),
+            textPing,
             version,
-            outerPadding: version === 2 && !url.pathname.startsWith('/v1/h'),
+            outerPadding: version === 2 && !isControlPath,
           }),
         )
       })

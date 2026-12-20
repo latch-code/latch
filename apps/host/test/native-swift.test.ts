@@ -2398,6 +2398,44 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
     expect(tail.every(([at, size]) => at % PADDING.activeMs === 0 && size === PADDING.small)).toBe(true)
     expect(short.filter(([at]) => at >= 308_000).every(([at]) => at % PADDING.idleMs === 0)).toBe(true)
   })
+  it('matches shared padding-adaptive-v1 vectors identically between Swift NativePaddingPacer and TypeScript PaddingClock', async () => {
+    const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/padding-adaptive-v1.json'), 'utf8')) as {
+      cases: Array<{
+        name: string
+        mode: 'adaptive' | 'strict'
+        openedMs: number
+        durationMs: number
+        writes: Array<[number, number]>
+        protects: number[]
+        standbyAt: number | null
+      }>
+    }
+    const swiftOut = (await invoke({ operation: 'paddingAdaptive', cases: vectors.cases })) as {
+      outcomes: Array<{ name: string; cells: Array<[number, number]> }>
+    }
+    expect(swiftOut.outcomes).toHaveLength(vectors.cases.length)
+    for (const [index, item] of vectors.cases.entries()) {
+      const clock = new PaddingClock('host', item.openedMs, item.mode)
+      const tsCells: Array<[number, number]> = []
+      let queued = 0
+      let wake = (Math.floor(item.openedMs / PADDING.idleMs) + 1) * PADDING.idleMs
+      const rearm = (now: number) => (wake = Math.min(wake, (Math.floor(now / PADDING.activeMs) + 1) * PADDING.activeMs))
+      for (let now = item.openedMs; now < item.openedMs + item.durationMs; now++) {
+        if (item.standbyAt !== null && now === item.standbyAt) clock.setStandby(true)
+        for (const [at, bytes] of item.writes) if (at === now) ((queued += bytes), rearm(now))
+        for (const at of item.protects) if (at === now) (clock.protect(now), rearm(now))
+        if (now < wake) continue
+        const next = clock.next(now, queued)
+        if (next.size) {
+          queued -= Math.min(queued, next.size - 3)
+          tsCells.push([now, next.size])
+        }
+        wake = now + next.wait
+      }
+      expect(swiftOut.outcomes[index]?.name).toBe(item.name)
+      expect(swiftOut.outcomes[index]?.cells).toEqual(tsCells)
+    }
+  })
   it('keeps the explicit v3 relay profile and outer-padding HMAC bound to the shared wire vector', async () => {
     const vectors = JSON.parse(await readFile(join(root, 'packages/testkit/vectors/link-v1.json'), 'utf8')) as {
       outerRelayV2: { knock: string; serverBinding: string }

@@ -84,6 +84,20 @@ const configSchema = z
       })
       .strict()
       .optional(),
+    pushBridge: z
+      .object({
+        apnsKeyFile: z.string().min(1),
+        keyId: z.string().regex(/^[A-Za-z0-9]{10}$/u),
+        teamId: z.string().regex(/^[A-Za-z0-9]{10}$/u),
+        topic: z
+          .string()
+          .regex(/^[A-Za-z0-9.-]{3,128}$/u)
+          .default('codes.latch.ios'),
+        environment: z.enum(['production', 'sandbox']).default('production'),
+        tokenFile: z.string().min(1).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .superRefine((value, context) => {
@@ -192,6 +206,33 @@ export async function loadRelayConfig(path: string) {
   const registrationToken = config.registrationTokenFile ? await privateBinary(config.registrationTokenFile) : undefined
   const relaySigningSeed = config.relaySigningSeedFile ? await privateBinary(config.relaySigningSeedFile) : undefined
   if (config.gateway) await checkGateway(config.gateway.binary)
+  let pushBridge:
+    | {
+        apnsKeyPem: string
+        keyId: string
+        teamId: string
+        topic: string
+        environment: 'production' | 'sandbox'
+        authToken: string
+      }
+    | undefined
+  if (config.pushBridge) {
+    const apnsKeyPem = (await privateFile(config.pushBridge.apnsKeyFile)).toString('utf8')
+    const authToken = config.pushBridge.tokenFile
+      ? (await privateFile(config.pushBridge.tokenFile, 512)).toString('utf8').trim()
+      : registrationToken
+        ? registrationToken.toString('hex')
+        : ''
+    if (authToken.length < 32) throw new Error('Push bridge requires tokenFile or registrationTokenFile')
+    pushBridge = {
+      apnsKeyPem,
+      keyId: config.pushBridge.keyId,
+      teamId: config.pushBridge.teamId,
+      topic: config.pushBridge.topic,
+      environment: config.pushBridge.environment,
+      authToken,
+    }
+  }
   return {
     ...config,
     relayId: unhex(config.relayId, 16),
@@ -199,6 +240,7 @@ export async function loadRelayConfig(path: string) {
     key: tls?.key,
     registrationToken,
     relaySigningSeed,
+    pushBridge,
   }
 }
 async function privateBinary(path: string): Promise<Buffer> {

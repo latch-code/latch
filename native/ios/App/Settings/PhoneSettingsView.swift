@@ -20,6 +20,8 @@ struct PhoneSettingsView: View {
     @AppStorage(PhoneFollowUpDefault.key) private var followUpDefault = PhoneFollowUpDefault.steer
     @State private var changingNotices = false
     @State private var noticesRefused = false
+    @State private var sendingTestPush = false
+    @State private var testPushFeedback: (ok: Bool, message: String)?
     @State private var usage: UsageTab?
     var body: some View {
         NavigationStack(path: $path) {
@@ -56,6 +58,21 @@ struct PhoneSettingsView: View {
                         Text("排队").tag(PhoneFollowUpDefault.queue)
                     }
                     DictationLanguagePicker()
+                }
+                Section {
+                    Picker("中继连接省电", selection: Binding(
+                        get: { model.paddingMode },
+                        set: { model.setPaddingMode($0) }
+                    )) {
+                        Text("智能低功耗（推荐）").tag(NativePaddingMode.adaptive)
+                        Text("恒定流量掩护").tag(NativePaddingMode.strict)
+                    }
+                } header: { Text("连接与省电") } footer: {
+                    if model.paddingMode == .adaptive {
+                        Text("对话、审批与停止操作仍保持全速掩护；静置后自动降低心跳频率，切入后台立即静默待机，显著节省电量与中继流量。")
+                    } else {
+                        Text("始终保持每 250 毫秒恒定流量掩护，提供最高流量分析防护，但会增加电量与中继流量消耗。")
+                    }
                 }
                 Section {
                     Toggle("查看会话前用 Face ID", isOn: Binding(get: { faceID }, set: { next in
@@ -128,6 +145,29 @@ struct PhoneSettingsView: View {
                         }
                         if push.route(model.selectedHost) != nil && !push.confirmed(model.selectedHost) {
                             Button("等待电脑确认 · 重试登记") { Task { await push.toggle(true, model: model) } }
+                        }
+                        if pushRouted && model.connected {
+                            Button {
+                                sendingTestPush = true
+                                testPushFeedback = nil
+                                Task {
+                                    let result = await push.sendTestPush(model)
+                                    sendingTestPush = false
+                                    testPushFeedback = result
+                                }
+                            } label: {
+                                HStack {
+                                    Text(sendingTestPush ? "正在发送测试通知…" : "发送测试通知")
+                                    Spacer()
+                                    if sendingTestPush { ProgressView().controlSize(.small) }
+                                }
+                            }
+                            .disabled(sendingTestPush || push.changing)
+                            if let feedback = testPushFeedback {
+                                Text(feedback.message)
+                                    .font(PhoneTheme.caption)
+                                    .foregroundStyle(feedback.ok ? PhoneTheme.muted : PhoneTheme.amberIcon)
+                            }
                         }
                     }
                     Picker("图标角标", selection: Binding(

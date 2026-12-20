@@ -86,6 +86,11 @@ const COPY = defineCopy(
     preferred: '优先使用',
     officialKind: '官方',
     ownKind: '自己的',
+    paddingMode: '连接省电模式',
+    paddingAdaptive: '智能低功耗',
+    paddingStrict: '恒定掩护',
+    paddingAdaptiveHint: '对话与敏感操作保持全速掩护；静置后自动降低心跳频率，手机离屏自动静默待机。',
+    paddingStrictHint: '始终保持 250ms 恒定流量掩护，防护最高但会增加电量与中继流量消耗。',
     more: '更多',
     test: '测试',
     enable: '启用',
@@ -241,6 +246,13 @@ const COPY = defineCopy(
     preferred: 'Preferred',
     officialKind: 'Official',
     ownKind: 'Self-hosted',
+    paddingMode: 'Power & traffic cover',
+    paddingAdaptive: 'Smart low-power',
+    paddingStrict: 'Strict constant',
+    paddingAdaptiveHint:
+      'Full-speed cover during chat and sensitive controls; steps down automatically when idle and sleeps in background.',
+    paddingStrictHint:
+      'Constant 250 ms cover traffic at all times for maximum traffic-analysis resistance at higher battery and relay cost.',
     more: 'More',
     test: 'Test',
     enable: 'Turn on',
@@ -1078,6 +1090,22 @@ export function RelaySettings({
             }
           />
         )}
+        <SettingsRow
+          title={COPY.paddingMode}
+          description={(info.paddingMode ?? 'adaptive') === 'strict' ? COPY.paddingStrictHint : COPY.paddingAdaptiveHint}
+          trailing={
+            <SegmentedControl
+              label={COPY.paddingMode}
+              value={info.paddingMode ?? 'adaptive'}
+              disabled={!manage || configuring}
+              options={[
+                { value: 'adaptive', label: COPY.paddingAdaptive, ...(manage ? {} : { title: COPY.onlyOnMac }) },
+                { value: 'strict', label: COPY.paddingStrict, ...(manage ? {} : { title: COPY.onlyOnMac }) },
+              ]}
+              onValueChange={mode => void run(() => api('native/padding-mode', { method: 'PUT', body: { mode } }))}
+            />
+          }
+        />
       </SettingsGroup>
       {manage && (
         <div className="relay-add">

@@ -559,4 +559,82 @@ class SharedVectorsTest {
       tmpDir.deleteRecursively()
     }
   }
+
+  @Test
+  fun verifiesPaddingAdaptiveV1Vectors() {
+    val root = parseVectorRoot("padding-adaptive-v1.json")
+    for (item in root["cases"]!!.jsonArray) {
+      val obj = item.jsonObject
+      val name = obj["name"]!!.jsonPrimitive.content
+      val mode = if (obj["mode"]!!.jsonPrimitive.content == "adaptive") PaddingMode.ADAPTIVE else PaddingMode.STRICT
+      val opened = obj["openedMs"]!!.jsonPrimitive.long
+      val duration = obj["durationMs"]!!.jsonPrimitive.long
+      val writes = obj["writes"]!!.jsonArray.map { arr ->
+        val pair = arr.jsonArray
+        pair[0].jsonPrimitive.long to pair[1].jsonPrimitive.int
+      }
+      val protects = obj["protects"]!!.jsonArray.map { it.jsonPrimitive.long }
+      val standbyAt = obj["standbyAt"]?.let { if (it is JsonNull) null else it.jsonPrimitive.long }
+
+      val clock = PaddingClock(role = "host", nowMs = opened, phonePacer = true, mode = mode)
+      var queued = 0
+      var wake = (opened / Padding.IDLE_MS + 1L) * Padding.IDLE_MS
+      val cells = ArrayList<Pair<Long, Int>>()
+      fun rearm(now: Long) {
+        wake = minOf(wake, (now / Padding.ACTIVE_MS + 1L) * Padding.ACTIVE_MS)
+      }
+      for (now in opened until (opened + duration)) {
+        if (standbyAt != null && now == standbyAt) clock.setStandby(true)
+        for ((at, bytes) in writes) {
+          if (at == now) {
+            queued += bytes
+            rearm(now)
+          }
+        }
+        for (at in protects) {
+          if (at == now) {
+            clock.protect(now)
+            rearm(now)
+          }
+        }
+        if (now < wake) continue
+        val step = clock.next(now, queued)
+        if (step.size > 0) {
+          queued -= minOf(queued, step.size - 3)
+          cells.add(now to step.size)
+        }
+        wake = now + step.waitMs
+      }
+
+      obj["expectedTier2Timestamps"]?.jsonArray?.let { expected ->
+        val actual = cells.filter { it.first in 14_000L..32_000L }.map { it.first }
+        assertEquals("$name tier2", expected.map { it.jsonPrimitive.long }, actual)
+      }
+      obj["expectedTier3Timestamps"]?.jsonArray?.let { expected ->
+        val actual = cells.filter { it.first > 32_000L }.map { it.first }
+        assertEquals("$name tier3", expected.map { it.jsonPrimitive.long }, actual)
+      }
+      obj["expectedFirstAfterProtect"]?.jsonArray?.let { expected ->
+        val afterProtect = cells.filter { it.first >= 35_100L }
+        assertEquals("$name firstAfterProtect time", expected[0].jsonPrimitive.long, afterProtect.first().first)
+        assertEquals("$name firstAfterProtect size", expected[1].jsonPrimitive.int, afterProtect.first().second)
+        val minHold = obj["minHoldCells"]!!.jsonPrimitive.int
+        assertTrue("$name hold cells >= $minHold", afterProtect.count { it.first <= 50_100L } >= minHold)
+      }
+      obj["expectedQuietBeforeWrite"]?.jsonPrimitive?.intOrNull?.let { expectedQuiet ->
+        assertEquals("$name quietBeforeWrite", expectedQuiet, cells.count { it.first in 2_000L until 20_100L })
+      }
+      obj["expectedFirstWriteCell"]?.jsonArray?.let { expected ->
+        val afterWrite = cells.filter { it.first >= 20_100L }
+        assertEquals("$name firstWriteCell time", expected[0].jsonPrimitive.long, afterWrite.first().first)
+        assertEquals("$name firstWriteCell size", expected[1].jsonPrimitive.int, afterWrite.first().second)
+      }
+      obj["expectedQuietAfterTail"]?.jsonPrimitive?.intOrNull?.let { expectedQuiet ->
+        assertEquals("$name quietAfterTail", expectedQuiet, cells.count { it.first >= 23_000L })
+      }
+      obj["expectedCellsFrom10s"]?.jsonPrimitive?.intOrNull?.let { expectedCells ->
+        assertEquals("$name cellsFrom10s", expectedCells, cells.count { it.first >= 10_000L })
+      }
+    }
+  }
 }

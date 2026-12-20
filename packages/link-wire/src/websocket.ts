@@ -1,4 +1,32 @@
-export type WebSocketFrame = { opcode: 2 | 8 | 9 | 10; payload: Uint8Array }
+export const RELAY_TEXT_PING = 'latch-ping' as const
+export const RELAY_TEXT_PONG = 'latch-pong' as const
+
+function asciiBytes(text: string): Uint8Array {
+  const out = new Uint8Array(text.length)
+  for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 0x7f
+  return out
+}
+
+const TEXT_PING_BYTES = asciiBytes(RELAY_TEXT_PING)
+const TEXT_PONG_BYTES = asciiBytes(RELAY_TEXT_PONG)
+
+function bytesMatch(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+export type WebSocketFrame = { opcode: 1 | 2 | 8 | 9 | 10; payload: Uint8Array }
+
+export function encodeTextKeepalive(text: typeof RELAY_TEXT_PING | typeof RELAY_TEXT_PONG, mask?: Uint8Array): Uint8Array {
+  return encodeFrame({ opcode: 1, payload: text === RELAY_TEXT_PING ? TEXT_PING_BYTES : TEXT_PONG_BYTES }, mask)
+}
+
+export function decodeTextKeepalive(payload: Uint8Array): typeof RELAY_TEXT_PING | typeof RELAY_TEXT_PONG | undefined {
+  if (bytesMatch(payload, TEXT_PING_BYTES)) return RELAY_TEXT_PING
+  if (bytesMatch(payload, TEXT_PONG_BYTES)) return RELAY_TEXT_PONG
+  return undefined
+}
 
 const EMPTY = new Uint8Array(0)
 
@@ -47,13 +75,15 @@ export function encodeFrame(frame: WebSocketFrame, mask?: Uint8Array): Uint8Arra
   return out
 }
 
-/** A bounded incremental parser: no fragments, extensions or text are accepted. */
+/** A bounded incremental parser: no fragments or extensions; text is rejected unless text keepalive is enabled. */
 export class WebSocketParser {
   private pending: Uint8Array = EMPTY
   private readOffset = 0
   private readonly masked: boolean
-  constructor(masked: boolean) {
+  private readonly allowTextPing: boolean
+  constructor(masked: boolean, options?: { allowTextPing?: boolean }) {
     this.masked = masked
+    this.allowTextPing = Boolean(options?.allowTextPing)
   }
   feed(chunk: Uint8Array): WebSocketFrame[] {
     const output: WebSocketFrame[] = []
@@ -85,7 +115,7 @@ export class WebSocketParser {
           opcode = head & 0x0f
         if (
           (head & 0xf0) !== 0x80
-          || (opcode !== 2 && opcode !== 8 && opcode !== 9 && opcode !== 10)
+          || (opcode !== 2 && opcode !== 8 && opcode !== 9 && opcode !== 10 && !(this.allowTextPing && opcode === 1))
           || Boolean(second & 0x80) !== this.masked
         )
           throw new RangeError('Invalid WebSocket header')
@@ -127,7 +157,8 @@ export class WebSocketParser {
           payload.set(buf.subarray(payloadStart, payloadStart + length))
         }
         if (opcode === 8 && length === 1) throw new RangeError('Invalid close frame')
-        output.push({ opcode: opcode as 2 | 8 | 9 | 10, payload })
+        if (opcode === 1 && !decodeTextKeepalive(payload)) throw new RangeError('Invalid WebSocket header')
+        output.push({ opcode: opcode as 1 | 2 | 8 | 9 | 10, payload })
         pos += header + length
       }
       if (pos === total) {

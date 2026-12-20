@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { once } from 'node:events'
 import { acceptNative, createTransportCertificate, validateNativeTlsBinary, RelayTunnel } from '@latch-code/link-client'
-import { formatPairingPayload, hex, invitationSecret, type KnockBinding } from '@latch-code/link-wire'
+import { formatPairingPayload, hex, invitationSecret, type KnockBinding, type PaddingMode } from '@latch-code/link-wire'
 import type { Device } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import type { DeviceStore, EnrollmentService } from './auth.ts'
@@ -46,6 +46,8 @@ export interface NativeOpening {
     protect(): void
     protectUntil(deadline: number): void
     guard(check: () => boolean): void
+    setMode(mode: PaddingMode): void
+    setStandby(standby: boolean): void
   }
 }
 export interface NativeHostOptions {
@@ -55,6 +57,8 @@ export interface NativeHostOptions {
   enrollments: EnrollmentService
   bind?: { host: string; port: number }
   relayAvailable?(): boolean
+  /** Current relay cover-traffic mode; defaults to `'adaptive'`. */
+  paddingMode?(): PaddingMode
   handler(req: IncomingMessage, res: ServerResponse, opening: NativeOpening): void | Promise<void>
   /** Told once per accepted socket when it ends, and once per socket refused before it was counted. */
   closed?(close: NativeClose): void
@@ -186,6 +190,7 @@ export async function startNativeHost(options: NativeHostOptions) {
         certificate,
         devices: () => candidates,
         replay,
+        paddingMode: options.paddingMode?.() ?? 'adaptive',
         onKnock(id) {
           if (options.devices.get(id)?.status === 'revoked') {
             if ([...sockets].filter(([peer, item]) => !peer.destroyed && item.revoked).length >= 2) {
@@ -412,7 +417,7 @@ export async function startNativeHost(options: NativeHostOptions) {
       }
       h2.on('error', failed)
       h2.on('sessionError', failed)
-      h2.setTimeout(45_000, () => {
+      h2.setTimeout(90_000, () => {
         ending(state, 'idle-timeout')
         accepted.socket.destroy()
       })
@@ -570,6 +575,9 @@ export async function startNativeHost(options: NativeHostOptions) {
           ending(item, 'relay-removed')
           stream.destroy()
         }
+    },
+    setPaddingMode(mode: PaddingMode): void {
+      for (const item of sockets.values()) item.padding?.setMode(mode)
     },
     async close(): Promise<void> {
       closing = true

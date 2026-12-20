@@ -168,6 +168,8 @@ const schema = z.strictObject({
   officialOff: z.literal(true).optional(),
   /** The person's own relays come before the official ones in address books; absent means official first. */
   ownFirst: z.literal(true).optional(),
+  /** Relay cover-traffic pacing mode; absent means `adaptive` (low-power idle step-down), `strict` keeps constant 250 ms cover. */
+  paddingMode: z.enum(['adaptive', 'strict']).optional(),
   profiles: z
     .array(profile)
     .max(6)
@@ -274,6 +276,7 @@ export class RelayProfiles {
         // Only when set, so that a Host that never touched the switch keeps the hash it had.
         ...(state.officialOff ? { officialOff: true } : {}),
         ...(state.ownFirst ? { ownFirst: true } : {}),
+        ...(state.paddingMode === 'strict' ? { paddingMode: 'strict' } : {}),
       }),
     )
   }
@@ -585,6 +588,28 @@ export class RelayProfiles {
       if (change.enabled === false) draft.officialOff = true
       if (change.ownFirst === true) draft.ownFirst = true
       if (change.ownFirst === false) delete draft.ownFirst
+      this.advanceConfiguration(draft)
+      const audited = await record({
+        before,
+        after: this.hashConfiguration(draft),
+        relayCount: draft.profiles.filter(profile => !profile.builtIn).length,
+      })
+      return { audited }
+    }, authorize)
+  }
+  /** Switches relay cover-traffic pacing between `adaptive` (low-power default) and `strict` (constant 250 ms cover). */
+  setPaddingMode(
+    mode: 'adaptive' | 'strict',
+    authorize: () => void,
+    record: (detail: { before: string; after: string; relayCount: number }) => Promise<boolean>,
+  ): Promise<{ audited: boolean }> {
+    return this.change(async draft => {
+      authorize()
+      const current = draft.paddingMode ?? 'adaptive'
+      if (current === mode) return { audited: true }
+      const before = this.hashConfiguration(draft)
+      if (mode === 'strict') draft.paddingMode = 'strict'
+      else delete draft.paddingMode
       this.advanceConfiguration(draft)
       const audited = await record({
         before,

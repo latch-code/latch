@@ -744,6 +744,20 @@ private struct HeldNavigationRoute {
     @Published private(set) var retryingFromOffline = false
     /** Live transport kind of the installed connection (`.direct` vs `.relay`), updated on install and upgrade. */
     @Published private(set) var activePathKind: NativePathCandidate.Kind?
+    /** Relay inner cell padding mode (`adaptive` low-power default vs `strict` constant cover). */
+    private static let paddingModeKey = "LatchRelayPaddingMode"
+    @Published private(set) var paddingMode: NativePaddingMode = UserDefaults.standard.string(forKey: PhoneModel.paddingModeKey)
+        .flatMap(NativePaddingMode.init(rawValue:)) ?? .adaptive
+    func setPaddingMode(_ mode: NativePaddingMode) {
+        guard paddingMode != mode else { return }
+        paddingMode = mode
+        if mode == .adaptive {
+            UserDefaults.standard.removeObject(forKey: Self.paddingModeKey)
+        } else {
+            UserDefaults.standard.set(mode.rawValue, forKey: Self.paddingModeKey)
+        }
+        if let workspace { Task { await workspace.setPaddingMode(mode) } }
+    }
     /** Per-computer transport preference persisted by host ID (enum rawValue only; no addresses or secrets). */
     @Published private var connectionModeOverrides: [String: NativeConnectionMode] = [:]
     private static func connectionModeKey(_ hostId: String) -> String { "LatchConnectionMode." + hostId }
@@ -1300,17 +1314,56 @@ private struct HeldNavigationRoute {
         eventTask?.cancel(); eventTask = nil
         refreshTask?.cancel(); expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; initialListTask?.cancel(); cancelReconnect()
         // The process may not come back from the background: flush dirty session bodies and stream cursors now.
-        if let workspace { Task { await workspace.flushDirtyBodies(); await workspace.flushCursors() } }
+        if let workspace {
+            Task {
+                await workspace.setPaddingStandby(true)
+                await workspace.flushDirtyBodies()
+                await workspace.flushCursors()
+            }
+        }
         proximityTask?.cancel(); proximityTask = nil; cancelUpgrade()
         streamGeneration = UUID(); stopWatching(forget: false)
         cancelPreview(); clearPrivateContent(); verifiedUntil = nil
         agentPath = []; selectedRoomId = nil; appPath = []; resetWorkItems(); proposals.clear(); agentResults.clear()
         PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); windowCache.clear(); MarkdownCache.clear(); MarkdownStyle.clearCache()
+        // When APNs is not active for this computer, keep a lightweight list-only SSE stream during the 30s hold (0
+        // dummy cells via standby, 0 private content) so completion/approval/failure events can fire a local alert.
+        if let workspace, let transport = installedTransport, transport.valid, !PhonePush.shared.confirmed(selectedHost) {
+            startHoldStatusEvents(workspace: workspace, transport: transport, current: generation)
+        }
+    }
+    private func startHoldStatusEvents(workspace: NativeWorkspace, transport: NativeTransportEpoch, current: UUID) {
+        let streamId = streamGeneration
+        eventTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                guard let streamLease = await workspace.lease(), streamLease.valid else { return }
+                let stream = try await workspace.events(sessionId: nil, expectedLease: streamLease)
+                defer { Task { await stream.cancel() } }
+                for try await event in stream.events {
+                    guard !Task.isCancelled, self.generation == current, self.streamGeneration == streamId,
+                          self.hold.holding, self.installedTransport === transport, transport.valid else { return }
+                    guard try await workspace.accepts(event, from: stream, sessionId: nil) else { continue }
+                    if event.type == "heartbeat" || event.type == "resumed" { continue }
+                    let checkpoint = try await workspace.listCheckpoint()
+                    guard !Task.isCancelled, self.generation == current, self.streamGeneration == streamId,
+                          self.hold.holding, self.installedTransport === transport, transport.valid else { return }
+                    self.adoptSnapshot(checkpoint, windowOpen: false)
+                    if let applied = self.snapshot["revision"].integer {
+                        try? await workspace.acknowledge(event, from: stream, sessionId: nil, appliedRevision: applied)
+                    }
+                }
+            } catch {
+                // Background hold is best-effort; if the socket drops, lock() cleans up when the hold expires.
+            }
+        }
     }
     /** Back within the hold: the Host rechecks the window on the kept connection, which never extends it. */
     private func returnFromHold() async {
         guard hold.resume() else { return }
+        eventTask?.cancel(); eventTask = nil; streamGeneration = UUID()
         guard let workspace, let host = selectedHost, let transport = installedTransport, transport.valid, storageAvailable else { lock(); await open(); return }
+        await workspace.setPaddingStandby(false)
         resumingHold = true
         defer { resumingHold = false }
         timeline.begin()
@@ -1539,6 +1592,7 @@ private struct HeldNavigationRoute {
                 onRevoked: { [weak self, store] proof in Task { @MainActor in await self?.retire(host, proof: proof, retiredStore: store) } },
                 onTransportInstalled: { [weak self] path in self?.adoptTransport(path, current: current) },
                 prefetchChallenge: { !PhoneFaceID.isOn })
+            await next.setPaddingMode(paddingMode)
             workspace = next
             bookRefresher = NativeBookRefresher(workspace: next, persist: { device in
                 var saved = host; saved.device = device; saved.prepared = false

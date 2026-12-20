@@ -76,6 +76,7 @@ async function setup(options: { managedDirect?: { host: string; port: number } }
       stream.destroy()
     },
     closeRelay() {},
+    setPaddingMode() {},
     async close() {},
   }
   const resolve = vi.fn(async (direct: NativeDirect, current: NativeDirect | null) => selectAutoDirect(snapshot, direct, current))

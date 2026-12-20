@@ -1,5 +1,15 @@
 import { approvalAgent } from './apple-push.ts'
-import { approvalPresentation, NativePush, pushActivity, pushChange, pushLookup, type PendingPush } from './native-push.ts'
+import {
+  approvalPresentation,
+  NativePush,
+  pushActivity,
+  pushChange,
+  pushLookup,
+  pushTokenRefresh,
+  type PendingPush,
+} from './native-push.ts'
+import { PushChannelDispatcher, pushChannelCreateInput, pushChannelUpdateInput } from './push-channels.ts'
+import type { PushStatusResponse } from '@latch-code/protocol'
 import { HostNotificationHub, type RemoteWorkNoticeInput } from './notifications.ts'
 import { SessionObservations } from './session-observations.ts'
 import { ConfigRequests, notSentConfig, type ConfigBegin } from './config-requests.ts'
@@ -2510,6 +2520,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     let nativePush: NativePush | undefined
     /** What 设置 › 设备 says of lock-screen push: set once when the Host reads identity/apns.json at start. */
     let nativePushState: 'not-configured' | 'unusable' | undefined
+    let pushChannels: PushChannelDispatcher | undefined
+    const schedulePush = () => {
+      nativePush?.schedule()
+      pushChannels?.schedule()
+    }
     /** What the latest launch that reused this Host brought and did not apply (`HostView.ignoredLaunch`), in memory. */
     let ignoredLaunch: HostView['ignoredLaunch']
     let hub: HarnessHub | undefined
@@ -9347,6 +9362,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           enabled: nativeRoutes.enabled(),
           ...(nativePush ? { attentionPush: true as const, attentionPreview: true as const } : {}),
           ...(nativePush ? { attentionPushState: 'ready' as const } : nativePushState ? { attentionPushState: nativePushState } : {}),
+          ...(pushChannels && pushChannels.enabledCount() > 0 ? { pushChannels: { enabledCount: pushChannels.enabledCount() } } : {}),
           discoveryEpoch: discoveryEpoch(),
           directoryEpoch: relayDirectory.epoch(),
           relayEpoch: relayEpoch(),
@@ -16174,7 +16190,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         at,
       }
       await keepReceipt(approval.sessionId, recorded)
-      nativePush?.schedule()
+      schedulePush()
       json(res, { accepted: true, receipt: approvalReceipt(recorded) })
     }
 
@@ -16802,7 +16818,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             .changed(sessionId, running.has(sessionId), observed.get(sessionId))
             .catch(() => logNoted('queue-update-failed', {}, '排队状态未能更新，请手动检查队列'))
         // An unreadable session may have gone with its decisions. Ordinary display updates do not need another full scan.
-        if (anyAttentionChanged || fallback) nativePush?.schedule()
+        if (anyAttentionChanged || fallback) schedulePush()
         if (global || anyAttentionChanged || (tasks.length > 0 && !notificationHub?.isSeeded())) scheduleNotificationReconcile()
         if (fallback && !global) {
           const event = nativeReplay.publish({
@@ -16828,7 +16844,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * a change without a session reconciles it here; its own interval covers the rest.
      */
     function refresh(sessionId?: string): void {
-      nativePush?.schedule()
+      schedulePush()
       if (!sessionId) nativeRoutes.reconcile()
       queueChange(sessionId)
     }
@@ -16900,7 +16916,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       notificationReconciling = true
       void reconcileNotifications()
         .then(changed => {
-          if (changed && !closing) nativePush?.schedule()
+          if (changed && !closing) schedulePush()
         })
         .catch(() => {})
         .finally(() => {
@@ -17014,6 +17030,119 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     lifecycleListeners.on('sessionDeleted', ({ sessionId }) => {
       notifications.sessionDeleted(sessionId)
     })
+    const pushPending = async () => {
+      // A session a Harness could not read must not stop every other session's decisions: what is listed is pushed,
+      // and only what the list speaks for is withdrawn (`PartialPending`).
+      const { tasks, complete, held, onlyHeld } = await harnessHub.listTasksProven()
+      const listed = harnessHub.approvals()
+      const reported = new Set(listed.map(approval => approval.sessionId))
+      // Some drivers publish their pending decision only in detail(), never in the global approvals list.
+      for (const task of tasks) {
+        if (task.archived || task.status !== 'waiting-approval' || reported.has(task.id) || questions.view(task.id).length) continue
+        const detail = await harnessHub.detail(task.id)
+        listed.push(...detail.approvals.filter(approval => approval.sessionId === task.id))
+      }
+      const approvals = await decorateAll(listed, tasks)
+      const agentWaitingMuted = new Map<string, boolean>()
+      if (!customAgents.hasPending()) {
+        for (const custom of customAgents.list()) {
+          if (custom.notifications?.waiting === false) agentWaitingMuted.set(custom.id, true)
+        }
+      }
+      const automationOwners = new Map<string, string>()
+      if (!automations.hasPending()) {
+        for (const automation of automations.list()) {
+          if (automation.customAgentId) automationOwners.set(automation.id, automation.customAgentId)
+        }
+      }
+      const items: PendingPush[] = []
+      let agents: ReturnType<typeof config.settings>['agents'] | undefined
+      for (const task of tasks) {
+        if (task.archived || !ACTIVE_STATUSES.has(task.status)) continue
+        const customOwnerId = task.agent?.customAgentId ?? (task.automationId ? automationOwners.get(task.automationId) : undefined)
+        if (customOwnerId && agentWaitingMuted.get(customOwnerId)) continue
+        const owner = { sessionId: task.id, private: privateSession(task) || harnessHub.agentPrivate(task.id) }
+        const agent = !owner.private && (agents ??= config.settings().agents).find(record => record.id === task.harnessId)
+        const preset = agent && agent.enabled && agent.confirmedCommand && runsPresetCommand(agent) ? agent.presetId : undefined
+        for (const a of approvals) {
+          if (a.sessionId !== task.id) continue
+          const presentation = owner.private
+            ? undefined
+            : approvalPresentation(a, preset, task.harnessId === STANDARD && isBuiltinWrite(a.toolName))
+          const detail = owner.private
+            ? undefined
+            : a.plan || a.tool?.plan
+              ? ('plan-approval' as const)
+              : a.risk === 'R2' && !a.advisory
+                ? ('elevated' as const)
+                : undefined
+          items.push({
+            ...owner,
+            id: a.id,
+            kind: 'approval',
+            scope: a.advisory ? 'run' : a.risk === 'R2' ? 'approve:elevated' : 'approve:standard',
+            ...(detail ? { detail } : {}),
+            approvalPreview: presentation?.preview,
+            ...(presentation ? { sessionPreview: { title: task.title, fileName: presentation.fileName } } : {}),
+          })
+        }
+        for (const q of questions.view(task.id))
+          if (q.state === 'pending') {
+            const safePreset = !owner.private && preset ? approvalAgent.safeParse(preset).data : undefined
+            items.push({ ...owner, id: q.id, kind: 'question', scope: 'run', ...(safePreset ? { agent: safePreset } : {}) })
+          }
+      }
+      if (complete) return items
+      return { partial: true as const, items, present: new Set(tasks.map(task => task.id)), ...(onlyHeld ? { held } : {}) }
+    }
+    const pushSettlements = () => {
+      let agents: ReturnType<typeof config.settings>['agents'] | undefined
+      return {
+        sequence: notifications.currentSequence(),
+        items: notifications.settlementItems().flatMap(item => {
+          if (!item.sessionId) return []
+          const isPriv = item.private || harnessHub.agentPrivate(item.sessionId)
+          const harnessId = !isPriv ? harnessHub.ownerOf(item.sessionId) : undefined
+          const agentRecord = harnessId ? (agents ??= config.settings().agents).find(record => record.id === harnessId) : undefined
+          const safePreset =
+            agentRecord && agentRecord.enabled && agentRecord.confirmedCommand && runsPresetCommand(agentRecord)
+              ? approvalAgent.safeParse(agentRecord.presetId).data
+              : undefined
+          const detail = isPriv
+            ? undefined
+            : item.kind === 'schedule-result'
+              ? ('schedule-result' as const)
+              : item.kind === 'team-ready'
+                ? ('team-ready' as const)
+                : item.kind === 'pr-feedback'
+                  ? ('pr-feedback' as const)
+                  : item.kind === 'unknown-outcome'
+                    ? ('unknown-outcome' as const)
+                    : item.kind === 'schedule-paused'
+                      ? ('schedule-paused' as const)
+                      : item.endReason === 'login-required'
+                        ? ('login-required' as const)
+                        : item.endReason === 'process-exited'
+                          ? ('process-exited' as const)
+                          : item.endReason === 'turn-ended'
+                            ? ('turn-ended' as const)
+                            : undefined
+          return [
+            {
+              seq: item.seq,
+              eventId: item.eventId,
+              sessionId: item.sessionId,
+              kind: item.category === 'problem' ? ('failed' as const) : ('completed' as const),
+              private: isPriv,
+              scope: item.requiredScope,
+              active: item.active,
+              ...(detail ? { detail } : {}),
+              ...(safePreset ? { agent: safePreset } : {}),
+            },
+          ]
+        }),
+      }
+    }
     nativePush = await NativePush.open(dataDir, {
       active(id) {
         const device = devices.get(id)
@@ -17029,119 +17158,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
       privateNow: id => harnessHub.agentPrivate(id),
       settledApproval: id => harnessHub.receipts.approval(id) !== undefined,
-      async pending() {
-        // A session a Harness could not read must not stop every other session's decisions: what is listed is pushed,
-        // and only what the list speaks for is withdrawn (`PartialPending`).
-        const { tasks, complete, held, onlyHeld } = await harnessHub.listTasksProven()
-        const listed = harnessHub.approvals()
-        const reported = new Set(listed.map(approval => approval.sessionId))
-        // Some drivers publish their pending decision only in detail(), never in the global approvals list.
-        for (const task of tasks) {
-          if (task.archived || task.status !== 'waiting-approval' || reported.has(task.id) || questions.view(task.id).length) continue
-          const detail = await harnessHub.detail(task.id)
-          listed.push(...detail.approvals.filter(approval => approval.sessionId === task.id))
-        }
-        const approvals = await decorateAll(listed, tasks)
-        const agentWaitingMuted = new Map<string, boolean>()
-        if (!customAgents.hasPending()) {
-          for (const custom of customAgents.list()) {
-            if (custom.notifications?.waiting === false) agentWaitingMuted.set(custom.id, true)
-          }
-        }
-        const automationOwners = new Map<string, string>()
-        if (!automations.hasPending()) {
-          for (const automation of automations.list()) {
-            if (automation.customAgentId) automationOwners.set(automation.id, automation.customAgentId)
-          }
-        }
-        const items: PendingPush[] = []
-        let agents: ReturnType<typeof config.settings>['agents'] | undefined
-        for (const task of tasks) {
-          if (task.archived || !ACTIVE_STATUSES.has(task.status)) continue
-          const customOwnerId = task.agent?.customAgentId ?? (task.automationId ? automationOwners.get(task.automationId) : undefined)
-          if (customOwnerId && agentWaitingMuted.get(customOwnerId)) continue
-          const owner = { sessionId: task.id, private: privateSession(task) || harnessHub.agentPrivate(task.id) }
-          const agent = !owner.private && (agents ??= config.settings().agents).find(record => record.id === task.harnessId)
-          const preset = agent && agent.enabled && agent.confirmedCommand && runsPresetCommand(agent) ? agent.presetId : undefined
-          for (const a of approvals) {
-            if (a.sessionId !== task.id) continue
-            const presentation = owner.private
-              ? undefined
-              : approvalPresentation(a, preset, task.harnessId === STANDARD && isBuiltinWrite(a.toolName))
-            const detail = owner.private
-              ? undefined
-              : a.plan || a.tool?.plan
-                ? ('plan-approval' as const)
-                : a.risk === 'R2' && !a.advisory
-                  ? ('elevated' as const)
-                  : undefined
-            items.push({
-              ...owner,
-              id: a.id,
-              kind: 'approval',
-              scope: a.advisory ? 'run' : a.risk === 'R2' ? 'approve:elevated' : 'approve:standard',
-              ...(detail ? { detail } : {}),
-              approvalPreview: presentation?.preview,
-              ...(presentation ? { sessionPreview: { title: task.title, fileName: presentation.fileName } } : {}),
-            })
-          }
-          for (const q of questions.view(task.id))
-            if (q.state === 'pending') {
-              const safePreset = !owner.private && preset ? approvalAgent.safeParse(preset).data : undefined
-              items.push({ ...owner, id: q.id, kind: 'question', scope: 'run', ...(safePreset ? { agent: safePreset } : {}) })
-            }
-        }
-        if (complete) return items
-        return { partial: true as const, items, present: new Set(tasks.map(task => task.id)), ...(onlyHeld ? { held } : {}) }
-      },
-      settlements() {
-        let agents: ReturnType<typeof config.settings>['agents'] | undefined
-        return {
-          sequence: notifications.currentSequence(),
-          items: notifications.settlementItems().flatMap(item => {
-            if (!item.sessionId) return []
-            const isPriv = item.private || harnessHub.agentPrivate(item.sessionId)
-            const harnessId = !isPriv ? harnessHub.ownerOf(item.sessionId) : undefined
-            const agentRecord = harnessId ? (agents ??= config.settings().agents).find(record => record.id === harnessId) : undefined
-            const safePreset =
-              agentRecord && agentRecord.enabled && agentRecord.confirmedCommand && runsPresetCommand(agentRecord)
-                ? approvalAgent.safeParse(agentRecord.presetId).data
-                : undefined
-            const detail = isPriv
-              ? undefined
-              : item.kind === 'schedule-result'
-                ? ('schedule-result' as const)
-                : item.kind === 'team-ready'
-                  ? ('team-ready' as const)
-                  : item.kind === 'pr-feedback'
-                    ? ('pr-feedback' as const)
-                    : item.kind === 'unknown-outcome'
-                      ? ('unknown-outcome' as const)
-                      : item.kind === 'schedule-paused'
-                        ? ('schedule-paused' as const)
-                        : item.endReason === 'login-required'
-                          ? ('login-required' as const)
-                          : item.endReason === 'process-exited'
-                            ? ('process-exited' as const)
-                            : item.endReason === 'turn-ended'
-                              ? ('turn-ended' as const)
-                              : undefined
-            return [
-              {
-                seq: item.seq,
-                eventId: item.eventId,
-                sessionId: item.sessionId,
-                kind: item.category === 'problem' ? ('failed' as const) : ('completed' as const),
-                private: isPriv,
-                scope: item.requiredScope,
-                active: item.active,
-                ...(detail ? { detail } : {}),
-                ...(safePreset ? { agent: safePreset } : {}),
-              },
-            ]
-          }),
-        }
-      },
+      pending: pushPending,
+      settlements: pushSettlements,
     }).catch(() => {
       log('Apple 推送配置或登记文件无法使用，后台通知已停用。')
       nativePushState = 'unusable'
@@ -17154,6 +17172,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })
       nativePush.schedule()
       startupCleanup.push(() => nativePush?.close())
+    }
+    pushChannels = await PushChannelDispatcher.open(dataDir, {
+      pending: pushPending,
+      settlements: pushSettlements,
+      settledApproval: id => harnessHub.receipts.approval(id) !== undefined,
+      privateNow: id => harnessHub.agentPrivate(id),
+      sessionTitle: id => notifications.settlementItems().find(item => item.sessionId === id)?.sessionTitle,
+      ...(options.egressLookup ? { lookup: options.egressLookup } : {}),
+    }).catch(() => {
+      log('通用低功耗推送通道配置无法读取，通道推送已停用。')
+      return undefined
+    })
+    if (pushChannels) {
+      pushChannels.schedule()
+      startupCleanup.push(() => pushChannels?.close())
     }
     const unsubscribe = harnessHub.subscribe(harnessChanged)
     let lastWakeTick = Date.now()
@@ -22430,6 +22463,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (
         (path === '/link/api/native/attention-subscription'
           || path === '/link/api/native/attention-activity'
+          || path === '/link/api/native/attention-token'
           || path === '/link/api/native/attention-target')
         && method === 'POST'
       ) {
@@ -22447,6 +22481,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (path.endsWith('-target')) {
           const target = await nativePush.resolve(caller.device.id, pushLookup.parse(input), verify)
           json(res, { target: target ? { session: target.sessionId, id: target.id, kind: target.kind } : null })
+        } else if (path.endsWith('-token')) {
+          const refreshInput = pushTokenRefresh.parse(input)
+          const seq = await audited({
+            action: 'native.push.changed',
+            actor: actorOf(caller),
+            target: caller.device.id,
+            detail: { enabled: true },
+          })
+          try {
+            await nativePush.refreshToken(caller.device.id, refreshInput, verify)
+          } catch (error) {
+            auditFailed(seq, caller)
+            throw error
+          }
+          json(res, { saved: true })
         } else {
           const change = path.endsWith('-activity') ? pushActivity.parse(input) : pushChange.parse(input)
           const seq = await audited(
@@ -22466,6 +22515,141 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
           json(res, { saved: true })
         }
+        return
+      }
+      if (path === '/link/api/native/push/status' && method === 'GET') {
+        if (!caller.device) throw authFailure('unauthorized')
+        const isLocalAdmin = isLocalListener(caller.connection.listener) && caller.device.scopes.includes('admin')
+        const isPairedPhone = Boolean(nativeOpening && !nativeOpening.pairing && nativeOpening.deviceId === caller.device.id)
+        if (!isLocalAdmin && !isPairedPhone) {
+          requireScope(caller, 'admin')
+        } else {
+          requireScope(caller, 'view')
+        }
+        const apnsState: 'ready' | 'not-configured' | 'unusable' = nativePush ? 'ready' : (nativePushState ?? 'not-configured')
+        const apnsHealth = nativePush?.health(isPairedPhone ? caller.device.id : undefined)
+        const payload: PushStatusResponse = {
+          paddingMode: nativeRoutes.paddingMode(),
+          health: {
+            apns: {
+              state: apnsState,
+              ...(apnsHealth
+                ? apnsHealth
+                : {
+                    subscribedDevices: 0,
+                    ...(isPairedPhone ? { deviceSubscribed: false } : {}),
+                  }),
+            },
+            channels: pushChannels ? pushChannels.health() : { total: 0, enabled: 0 },
+          },
+          ...(isLocalAdmin && pushChannels ? { channels: pushChannels.list() } : {}),
+        }
+        json(res, payload)
+        return
+      }
+      if (path === '/link/api/native/push-channels' && method === 'GET') {
+        requireLocal(caller)
+        requireScope(caller, 'admin')
+        json(res, { channels: pushChannels ? pushChannels.list() : [] })
+        return
+      }
+      if (path === '/link/api/native/push-channels' && method === 'POST') {
+        requireLocal(caller)
+        requireScope(caller, 'admin')
+        if (!pushChannels) throw new AppError(503, 'push-channel-unavailable', '低功耗推送通道服务暂不可用。')
+        limits.classC.take(caller.device.id)
+        const parsed = pushChannelCreateInput.parse(await jsonBody(req, 8 * KIB))
+        recheck(caller, 'admin')
+        const seq = await audited({
+          action: 'native.push.channel.changed',
+          actor: actorOf(caller),
+          detail: { action: 'create', kind: parsed.kind },
+        })
+        let created: Awaited<ReturnType<PushChannelDispatcher['create']>>
+        try {
+          created = await pushChannels.create(parsed)
+        } catch (error) {
+          auditFailed(seq, caller)
+          throw error
+        }
+        refresh()
+        json(res, { channel: created.channel, channels: pushChannels.list() }, 201)
+        return
+      }
+      const pushChannelRoute = /^\/link\/api\/native\/push-channels\/(pch_[A-Za-z0-9_-]{16,32})$/u.exec(path)
+      if (pushChannelRoute && (method === 'PUT' || method === 'DELETE')) {
+        requireLocal(caller)
+        requireScope(caller, 'admin')
+        if (!pushChannels) throw new AppError(503, 'push-channel-unavailable', '低功耗推送通道服务暂不可用。')
+        limits.classC.take(caller.device.id)
+        const channelId = pushChannelRoute[1]!
+        const existingKind = pushChannels.kindOf(channelId)
+        if (!existingKind) throw new AppError(404, 'push-channel-missing', '没有找到这个推送通道。')
+        if (method === 'DELETE') {
+          recheck(caller, 'admin')
+          await audited(
+            {
+              action: 'native.push.channel.changed',
+              actor: actorOf(caller),
+              detail: { action: 'delete', kind: existingKind },
+            },
+            res,
+          )
+          await pushChannels.remove(channelId)
+          refresh()
+          json(res, { channels: pushChannels.list() })
+          return
+        }
+        const parsed = pushChannelUpdateInput.parse(await jsonBody(req, 8 * KIB))
+        recheck(caller, 'admin')
+        const seq = await audited({
+          action: 'native.push.channel.changed',
+          actor: actorOf(caller),
+          detail: { action: 'update', kind: existingKind },
+        })
+        let updated: Awaited<ReturnType<PushChannelDispatcher['update']>>
+        try {
+          updated = await pushChannels.update(channelId, parsed)
+        } catch (error) {
+          auditFailed(seq, caller)
+          throw error
+        }
+        refresh()
+        json(res, { channel: updated.channel, channels: pushChannels.list() })
+        return
+      }
+      if (path === '/link/api/native/push/test' && method === 'POST') {
+        if (!caller.device) throw authFailure('unauthorized')
+        limits.classC.take(caller.device.id)
+        const body = z
+          .discriminatedUnion('target', [
+            z.strictObject({ target: z.literal('channel'), channelId: z.string().regex(/^pch_[A-Za-z0-9_-]{16,32}$/u) }),
+            z.strictObject({ target: z.literal('apns'), deviceId: z.string().min(1).max(128).optional() }),
+          ])
+          .parse(await jsonBody(req, 2 * KIB))
+        if (body.target === 'channel') {
+          requireLocal(caller)
+          requireScope(caller, 'admin')
+          if (!pushChannels) throw new AppError(503, 'push-channel-unavailable', '低功耗推送通道服务暂不可用。')
+          recheck(caller, 'admin')
+          json(res, await pushChannels.sendTest(body.channelId))
+          return
+        }
+        if (!nativePush) throw new AppError(409, 'push-unavailable', '这台电脑未配置 Apple 推送。')
+        const isPairedPhone = Boolean(nativeOpening && !nativeOpening.pairing && nativeOpening.deviceId === caller.device.id)
+        if (isPairedPhone) {
+          requireScope(caller, 'view')
+          if (body.deviceId && body.deviceId !== caller.device.id)
+            throw new AppError(403, 'native-push-device', '只能测试当前手机自身的推送通道。')
+          recheck(caller, 'view')
+          json(res, await nativePush.sendTest(caller.device.id))
+          return
+        }
+        requireLocal(caller)
+        requireScope(caller, 'admin')
+        if (!body.deviceId) throw new AppError(400, 'push-device-required', '请指定要测试的已配对设备。')
+        recheck(caller, 'admin')
+        json(res, await nativePush.sendTest(body.deviceId))
         return
       }
       if (path === '/link/api/snapshot' && method === 'GET') {
@@ -22641,7 +22825,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           hasBodyWindow() && !attentionOnly ? sessionReviews.summaries(new Set(snapshot.tasks.map(task => task.id))) : []
         if (reviewSummaries.length) snapshot.sessionReviews = reviewSummaries
         if (!hasBodyWindow()) snapshot.tasks = snapshot.tasks.map(({ teamOf: _team, reviewOf: _review, roomOf: _room, ...task }) => task)
-        if (await reconcileNotifications(listing.tasks.map(questionSummary))) nativePush?.schedule()
+        if (await reconcileNotifications(listing.tasks.map(questionSummary))) schedulePush()
         recheck(caller, 'view')
         const current = currentDevice(caller)
         if (
@@ -23511,6 +23695,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           await runStopSteps([
             { run: () => endStreams(lifecycle.stopping()), timeoutMs: 2_000 },
             { run: () => nativePush?.close(), timeoutMs: 3_000 },
+            { run: () => pushChannels?.close(), timeoutMs: 3_000 },
             // First, while the engines still answer: a check made against a closing Host would pause on its way out.
             { run: () => automations.close(), timeoutMs: 5_000 },
             { run: () => sideQuestions.close(), timeoutMs: 5_000 },

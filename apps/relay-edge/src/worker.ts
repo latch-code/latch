@@ -10,6 +10,11 @@ interface RuntimeGlobals {
   crypto: { subtle: EdgeSubtle; getRandomValues(array: Uint8Array): Uint8Array }
   Response: new (body: string | null, init: { status: number; headers?: Record<string, string>; webSocket?: unknown }) => EdgeResponse
   WebSocketPair: new () => Record<'0' | '1', unknown>
+  WebSocketRequestResponsePair?: new (request: string, response: string) => unknown
+  fetch(
+    url: string,
+    init: { method: string; headers?: Record<string, string>; body?: string | Uint8Array },
+  ): Promise<{ status: number; text(): Promise<string> }>
   setTimeout(callback: () => void, ms: number): unknown
   clearTimeout(handle: unknown): void
   setInterval(callback: () => void, ms: number): unknown
@@ -26,8 +31,18 @@ const platform: EdgePlatform = {
     const pair = new runtime.WebSocketPair()
     return [pair[0], pair[1] as EdgeWebSocket]
   },
-  upgrade: (client, protocol) =>
-    new runtime.Response(null, { status: 101, webSocket: client, headers: { 'Sec-WebSocket-Protocol': protocol } }),
+  upgrade: (client, protocol, extraHeaders) =>
+    new runtime.Response(null, {
+      status: 101,
+      webSocket: client,
+      headers: { 'Sec-WebSocket-Protocol': protocol, ...extraHeaders },
+    }),
+  ...(runtime.WebSocketRequestResponsePair
+    ? {
+        autoResponsePair: (request: string, response: string) => new runtime.WebSocketRequestResponsePair!(request, response),
+      }
+    : {}),
+  fetch: (url, init) => runtime.fetch(url, init),
   setTimeout: (callback, ms) => runtime.setTimeout(callback, ms),
   clearTimeout: handle => runtime.clearTimeout(handle),
   setInterval: (callback, ms) => runtime.setInterval(callback, ms),
@@ -41,7 +56,7 @@ export default {
   },
 }
 
-/** The node object class bound as `NODE`. Plain fetch and alarm handlers: no RPC, no hibernation API. */
+/** The node object class bound as `NODE`. Uses Durable Object WebSocket Hibernation for ~0 GB-s idle cost. */
 export class RelayNode {
   private readonly node: EdgeNode
   constructor(state: EdgeState, env: EdgeEnv) {
@@ -52,5 +67,14 @@ export class RelayNode {
   }
   alarm(): Promise<void> {
     return this.node.alarm()
+  }
+  webSocketMessage(ws: EdgeWebSocket, message: ArrayBuffer | string): Promise<void> {
+    return this.node.webSocketMessage(ws, message)
+  }
+  webSocketClose(ws: EdgeWebSocket): Promise<void> {
+    return this.node.webSocketClose(ws)
+  }
+  webSocketError(ws: EdgeWebSocket): Promise<void> {
+    return this.node.webSocketError(ws)
   }
 }

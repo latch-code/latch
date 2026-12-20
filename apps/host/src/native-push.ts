@@ -38,9 +38,11 @@ const enable = z.strictObject({
   badgeMode: badgeModeSchema.optional(),
 })
 const activity = z.strictObject({ route: pushRoute, ticket: pushTicket, update: pushToken })
+const tokenRefresh = z.strictObject({ route: pushRoute, token: pushToken, start: pushToken.optional() })
 const lookup = z.strictObject({ route: pushRoute, ticket: pushTicket })
 const itemsOf = (pending: PendingPush[] | PartialPending): PendingPush[] => (Array.isArray(pending) ? pending : pending.items)
 export const pushActivity = activity
+export const pushTokenRefresh = tokenRefresh
 export const pushChange = z.union([enable, activity, z.strictObject({ disabled: z.literal(true) })])
 export const pushLookup = lookup
 /** `session`: a keyed tag of the decision's session (`sessionTag`), so a partial list can still end what it knows is over. */
@@ -57,6 +59,7 @@ const saved = enable.extend({
   update: pushToken.optional(),
   active: z.record(pushTicket, slotRecord).optional(),
   settledTickets: z.array(settledTicketRecord).max(16).optional(),
+  deliveredSettlementIds: z.array(z.string().min(1).max(320)).max(64).optional(),
   settlementWatermark: z.int().nonnegative().optional(),
 })
 const records = z.record(z.string().min(1).max(256), saved)
@@ -327,6 +330,9 @@ export class NativePush {
   private readonly delayedUntil = new Map<string, number>()
   private soon = false
   private failed = 0
+  private lastSentAt?: string
+  private lastStatus?: 'ok' | 'error'
+  private lastError?: string
   constructor(
     private readonly options: PushOptions,
     private readonly send: AppleSend,
@@ -500,6 +506,7 @@ export class NativePush {
       const next: Subscription = {
         ...input,
         ...(same && old?.settledTickets?.length ? { settledTickets: old.settledTickets } : {}),
+        ...(same && old?.deliveredSettlementIds?.length ? { deliveredSettlementIds: old.deliveredSettlementIds } : {}),
         ...(initialWatermark !== undefined ? { settlementWatermark: initialWatermark } : {}),
       }
       this.setSlots(next, preservedSlots)
@@ -523,9 +530,97 @@ export class NativePush {
     }
     this.schedule()
   }
+  /**
+   * Window-exempt token rotation for an already-subscribed phone: updates only the APNs device/start tokens when the
+   * route matches, never enabling, disabling, or altering preview keys or notification preferences.
+   */
+  async refreshToken(deviceId: string, input: z.infer<typeof tokenRefresh>, authorize: () => void): Promise<void> {
+    authorize()
+    if (this.changing.has(deviceId)) throw new AppError(409, 'push-busy', '正在更新这台设备的通知登记，请重试。')
+    if (!this.options.active(deviceId)) throw refused()
+    const old = this.entries[deviceId]
+    if (!old || old.route !== input.route) throw refused()
+    if (Object.values(this.entries).some(entry => entry !== old && entry.token === input.token)) throw refused()
+    const nextStart = input.start ?? old.start
+    if (old.token === input.token && old.start === nextStart) return
+    const next: Subscription = {
+      ...structuredClone(old),
+      token: input.token,
+      ...(nextStart ? { start: nextStart } : {}),
+    }
+    this.entries[deviceId] = next
+    this.changing.add(deviceId)
+    try {
+      await this.persist()
+      authorize()
+      if (this.entries[deviceId] !== next) throw refused()
+    } catch (error) {
+      if (this.entries[deviceId] === next) {
+        this.entries[deviceId] = old
+        await this.persist().catch(() => {})
+      }
+      throw error
+    } finally {
+      this.changing.delete(deviceId)
+    }
+    this.schedule()
+  }
   /** Whether this phone has a subscription: it turned on 这台电脑的锁屏提醒 and has not turned it off or been removed. */
   subscribed(deviceId: string): boolean {
     return Object.hasOwn(this.entries, deviceId)
+  }
+  health(deviceId?: string): {
+    mode: 'direct' | 'relay-bridge'
+    subscribedDevices: number
+    deviceSubscribed?: boolean
+    lastSentAt?: string
+    lastStatus?: 'ok' | 'error'
+    lastError?: string
+  } {
+    return {
+      mode: this.send.mode ?? 'direct',
+      subscribedDevices: Object.keys(this.entries).length,
+      ...(deviceId ? { deviceSubscribed: this.subscribed(deviceId) } : {}),
+      ...(this.lastSentAt ? { lastSentAt: this.lastSentAt } : {}),
+      ...(this.lastStatus ? { lastStatus: this.lastStatus } : {}),
+      ...(this.lastError ? { lastError: this.lastError } : {}),
+    }
+  }
+  private noteDelivery(outcome: 'accepted' | 'invalid' | 'retry'): void {
+    this.lastSentAt = new Date().toISOString()
+    if (outcome === 'accepted') {
+      this.lastStatus = 'ok'
+      delete this.lastError
+    } else {
+      this.lastStatus = 'error'
+      this.lastError = outcome === 'invalid' ? 'invalid-token' : 'delivery-retry'
+    }
+  }
+  /** Sends a test APNs alert to one already-subscribed device to verify end-to-end reachability. */
+  async sendTest(deviceId: string): Promise<{ ok: boolean; delivery: 'accepted' | 'invalid' | 'retry' }> {
+    if (this.closed) throw refused()
+    const sub = this.entries[deviceId]
+    if (!sub || !this.options.active(deviceId))
+      throw new AppError(404, 'push-device-unsubscribed', '这台设备尚未启用锁屏推送，请先在手机设置中开启。')
+    const abort = new AbortController()
+    const timer = setTimeout(() => abort.abort(), 10_000)
+    timer.unref()
+    try {
+      const outcome = await this.send(
+        {
+          kind: 'alert',
+          token: sub.token,
+          route: sub.route,
+          ticket: randomBytes(16).toString('hex'),
+          attention: 'completed',
+        },
+        abort.signal,
+      )
+      this.noteDelivery(outcome)
+      return { ok: outcome === 'accepted', delivery: outcome }
+    } finally {
+      clearTimeout(timer)
+    }
   }
   async remove(deviceId: string) {
     this.sending.get(deviceId)?.abort.abort()
@@ -634,6 +729,7 @@ export class NativePush {
               abort.signal,
             )
             if (abort.signal.aborted || this.entries[id] !== sub) continue
+            this.noteDelivery(outcome)
             if (outcome === 'retry') {
               this.delayedUntil.set(id, Date.now() + 30_000)
               continue
@@ -683,6 +779,7 @@ export class NativePush {
               abort.signal,
             )
             if (abort.signal.aborted || this.entries[id] !== sub) continue
+            this.noteDelivery(outcome)
             if (outcome === 'retry') {
               this.delayedUntil.set(id, Date.now() + 30_000)
               continue
@@ -713,17 +810,32 @@ export class NativePush {
             sub.settledTickets = sub.settledTickets.filter(entry => now - entry.at <= SETTLED_TICKET_TTL_MS)
             dirty = true
           }
-          if (sub.settlementWatermark === undefined || feed.sequence < sub.settlementWatermark) {
+          if (sub.settlementWatermark === undefined) {
             sub.settlementWatermark = feed.sequence
             this.setSlots(sub, slots)
             await this.persist()
             continue
           }
+          // Host restart resets `HostNotificationHub.seq` to 0: reset watermark to 0 (not `feed.sequence`) so the first
+          // completions after a restart are never silently swallowed, while deduplicating against persisted event IDs.
+          if (feed.sequence < sub.settlementWatermark) {
+            sub.settlementWatermark = 0
+            dirty = true
+          }
+          const deliveredIds = new Set<string>([
+            ...(sub.deliveredSettlementIds ?? []),
+            ...(sub.settledTickets ?? []).map(entry => entry.id),
+          ])
           let watermark = sub.settlementWatermark
           let nextSettlement: SettlementPush | undefined
           for (const item of feed.items) {
             if (item.seq <= watermark) continue
-            if (item.active !== false && this.wantsSettlement(sub, item.kind) && this.visibleSettlement(id, item)) {
+            if (
+              item.active !== false
+              && !deliveredIds.has(item.eventId)
+              && this.wantsSettlement(sub, item.kind)
+              && this.visibleSettlement(id, item)
+            ) {
               nextSettlement = item
               break
             }
@@ -763,12 +875,17 @@ export class NativePush {
                 abort.signal,
               )
               if (abort.signal.aborted || this.entries[id] !== sub) continue
+              this.noteDelivery(outcome)
               if (outcome === 'retry') {
                 this.delayedUntil.set(id, Date.now() + 30_000)
                 continue
               }
               if (outcome === 'accepted') {
                 sub.settlementWatermark = nextSettlement.seq
+                sub.deliveredSettlementIds = [
+                  ...(sub.deliveredSettlementIds ?? []).filter(entry => entry !== nextSettlement.eventId),
+                  nextSettlement.eventId,
+                ].slice(-64)
                 sub.settledTickets = [
                   ...(sub.settledTickets ?? []).filter(entry => entry.ticket !== ticket),
                   {
@@ -824,6 +941,7 @@ export class NativePush {
     this.closed = true
     clearTimeout(this.timer)
     for (const flight of this.sending.values()) flight.abort.abort()
+    this.send.close?.()
     return this.serial
   }
 }

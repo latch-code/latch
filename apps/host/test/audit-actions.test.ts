@@ -482,6 +482,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
     targetSessionId: 'session-2',
     draftHash: hex,
   },
+  'native.push.channel.changed': { action: 'create', kind: 'bark' },
 }
 
 describe('audit actions', () => {

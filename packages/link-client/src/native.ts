@@ -16,6 +16,7 @@ import {
   uint,
   verifyKnock,
   type KnockBinding,
+  type PaddingMode,
 } from '@latch-code/link-wire'
 import { nodeCrypto } from './crypto.ts'
 import { createDeviceTrustAnchor } from './certificate.ts'
@@ -73,6 +74,7 @@ export interface NativeHostOptions {
   now?(): number
   replay: Map<string, number>
   onKnock?(deviceId: string): void
+  paddingMode?: PaddingMode
 }
 
 /** No application callback runs until the knock, platform mutual TLS and current device check pass. */
@@ -128,7 +130,7 @@ export async function acceptNative(
     const signature = options.identity.sign(input)
     await writeRecord(secure, concat(field(root), uint(before, 8), uint(after, 8), fixed(signature, 64)))
     if (!options.isActive(device.id)) throw new Error('Native authentication failed')
-    const padding = binding.path === 'relay' ? new PaddedStream(secure, 'host') : undefined
+    const padding = binding.path === 'relay' ? new PaddedStream(secure, 'host', { mode: options.paddingMode ?? 'adaptive' }) : undefined
     return {
       socket: padding ?? secure,
       ...(padding ? { padding } : {}),
@@ -148,7 +150,7 @@ export async function acceptNative(
 export async function connectNative(
   stream: Duplex,
   binding: KnockBinding,
-  options: { rootSpki: Uint8Array; knockKey: Uint8Array } & (
+  options: { rootSpki: Uint8Array; knockKey: Uint8Array; paddingMode?: PaddingMode } & (
     | { pairing: true; certificate?: never; key?: never }
     | { pairing?: false; certificate: string; key: string }
   ),
@@ -201,7 +203,7 @@ export async function connectNative(
       )
     )
       throw new Error('Native Host identity mismatch')
-    return binding.path === 'relay' ? new PaddedStream(secure, 'client') : secure
+    return binding.path === 'relay' ? new PaddedStream(secure, 'client', { mode: options.paddingMode ?? 'adaptive' }) : secure
   } catch {
     secure?.destroy()
     stream.destroy()

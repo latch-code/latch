@@ -143,7 +143,7 @@ struct PhoneRootView: View {
             push.refreshAuthorizationStatus()
             Task { await push.open(model); await push.sync(model) }
         } else {
-            Task { await push.syncActivities(model) }
+            Task { await push.syncActivities(model); await push.syncTokenOnly(model) }
         }
     }
 

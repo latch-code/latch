@@ -418,8 +418,8 @@ export async function runAcceptance(input: AcceptanceInput, options: AcceptanceO
           },
           challenge.signature,
         ))
-      // Never authenticating, the socket is closed by the node after its three-second window.
-      const closed = await client.closed(8000)
+      // Never authenticating, the socket is closed by the node after its preauth window (8 s).
+      const closed = await client.closed(11_000)
       const pads = client.frames.filter(frame => frame.message?.type === 'pad')
       const cover = client.frames.filter(frame => frame.at <= 3600).reduce((sum, frame) => sum + frame.bytes + 4, 0)
       const late = client.frames.filter(frame => frame.at > 4500).length
@@ -445,7 +445,7 @@ export async function runAcceptance(input: AcceptanceInput, options: AcceptanceO
     const refused = opened.length - clients.length
     // None ever reads or authenticates; the node must refuse or close every one of them by itself.
     for (const client of clients) client.socket.pause()
-    await sleep(6000)
+    await sleep(9500)
     const left = (await sockets()) - before
     for (const client of clients) client.close()
     await sleep(1000)
@@ -466,7 +466,7 @@ export async function runAcceptance(input: AcceptanceInput, options: AcceptanceO
     record(
       'unauthenticated',
       registered && kept && left <= 0 ? 'pass' : 'fail',
-      `${input.sockets} 个未认证连接：${refused} 个被拒绝，${left <= 0 ? '其余都被节点关闭' : `${left} 个 6 s 后仍未关闭`}；${kept ? '节点对象未重置' : '节点对象已重置'}；之后${registered ? '仍可登记' : '无法登记'}`,
+      `${input.sockets} 个未认证连接：${refused} 个被拒绝，${left <= 0 ? '其余都被节点关闭' : `${left} 个 9.5 s 后仍未关闭`}；${kept ? '节点对象未重置' : '节点对象已重置'}；之后${registered ? '仍可登记' : '无法登记'}`,
     )
   })
 

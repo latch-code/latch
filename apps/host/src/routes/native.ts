@@ -10,6 +10,7 @@ import {
   RELAY_SETUP_SESSION,
   type Device,
   type HostFeatures,
+  type NativePaddingMode,
   type NativePairingStatus,
   type RelayLocation,
   type RelaySetupTerminalResponse,
@@ -167,6 +168,8 @@ export interface NativeRoutes extends RouteModule {
   wake(): void
   /** The region of the nearest connected official node, for the address book's hint. */
   nearestRelayRegion(): string | undefined
+  /** Current relay traffic-shaping mode (`adaptive` low-power default or `strict` constant cover). */
+  paddingMode(): NativePaddingMode
   /** Starts the native entry, plugin transports, relay controller, network watcher and settings. */
   start(host: NativeStart): Promise<void>
   /** Stops them, closing the relay directory between the plugin transports and the relay controller. */
@@ -652,10 +655,12 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       const cancel = method === 'POST' && /^\/link\/api\/tasks\/[^/]+\/cancel$/u.test(path)
       const reject = method === 'POST' && /^\/link\/api\/approvals\/[^/]+$/u.test(path)
       const activityToken = method === 'POST' && path === '/link/api/native/attention-activity'
+      const refreshToken = method === 'POST' && path === '/link/api/native/attention-token'
       caller.nativeWindowExempt =
         (path === '/link/api/snapshot' && method === 'GET')
         || cancel
         || activityToken
+        || refreshToken
         || (path === '/link/api/devices/current' && method === 'DELETE')
       if (nativeVerifiedUntil(nativeOpening) <= now() && !caller.nativeWindowExempt && !reject)
         throw new AppError(403, 'native-verification-required', '请先在手机上完成身份验证')
@@ -915,6 +920,20 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       json(res, nativeSettings.info(caller.device.id))
       return true
     }
+    if (path === '/link/api/native/padding-mode' && method === 'PUT') {
+      requireLocal(caller)
+      requireScope(caller, 'admin')
+      if (!nativeSettings) throw new AppError(503, 'native-not-ready', '手机连接服务正在准备')
+      const { mode } = z.strictObject({ mode: z.enum(['adaptive', 'strict']) }).parse(await jsonBody(req, KIB))
+      const authorize = () => recheck(caller, 'admin')
+      await nativeSettings.settleRelayWrite()
+      const result = await nativeSettings.setPaddingMode(mode, actorOf(caller), authorize, auditFailed)
+      if (!result.audited) res.setHeader('x-latch-audit', 'failed')
+      refresh()
+      authorize()
+      json(res, nativeSettings.info(caller.device.id))
+      return true
+    }
     if (path === '/link/api/native/relays/order' && method === 'PUT') {
       requireLocal(caller)
       requireScope(caller, 'admin')
@@ -1003,6 +1022,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       devices,
       enrollments,
       ...(options.native ? { bind: options.native } : {}),
+      paddingMode: () => relayProfiles.snapshot().paddingMode ?? 'adaptive',
       closed: close => deps.nativeCloses.note(close),
       relayAvailable: () => {
         const state = relayProfiles.snapshot()
@@ -1055,6 +1075,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       profiles: relayProfiles,
       devices,
       audit,
+      dataDir,
       resolve: createRelayEgress({
         allow: () => [...policy.get().hostEgressAllow, ...egressExtra],
         ...(options.egressLookup ? { lookup: options.egressLookup } : {}),
@@ -1141,6 +1162,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       relayController?.wake()
     },
     nearestRelayRegion: () => relayController?.nearestRegion(),
+    paddingMode: () => relayProfiles.snapshot().paddingMode ?? 'adaptive',
     start,
     async close() {
       await nativeNetwork?.close()

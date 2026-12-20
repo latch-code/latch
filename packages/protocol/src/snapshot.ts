@@ -59,6 +59,8 @@ export interface HostView {
      */
     attentionPushState?: 'ready' | 'not-configured' | 'unusable'
     attentionPreview?: true
+    /** Present when at least one universal low-power push channel (Bark / ntfy / Webhook) is enabled. */
+    pushChannels?: { enabledCount: number }
     discoveryEpoch?: string
     directoryEpoch?: string
     relayEpoch?: string

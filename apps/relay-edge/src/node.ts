@@ -6,20 +6,37 @@ import {
   MAX_MESSAGE,
   OUTER_PADDING,
   REGISTRATION_WORK,
+  RELAY_TEXT_PING,
+  RELAY_TEXT_PONG,
   UTC_DAY,
   type LinkCrypto,
   type RelayMessage,
 } from '@latch-code/link-wire'
-import { RelayCore, type RegistrationWorkInput, type RegistrationWorkResult, type RelayPeer } from '@latch-code/relay-core'
+import {
+  RelayCore,
+  type RegistrationWorkInput,
+  type RegistrationWorkResult,
+  type RelayPeer,
+  type SerializedControlRoute,
+} from '@latch-code/relay-core'
 import { webLinkCrypto } from './crypto.ts'
 import type { EdgeEnv, EdgePlatform, EdgeRequest, EdgeResponse, EdgeState, EdgeWebSocket } from './platform.ts'
 import { encodeWorkRequest } from './scrypt.ts'
-import { EdgeDenials } from './storage.ts'
+import { EdgeDenials, EdgeStateStore } from './storage.ts'
 import { EDGE_BUFFER_LIMITS, EdgeBuffers } from './buffers.ts'
 
 export const EDGE_PROTOCOL = 'latch-relay.2'
 type Role = 'host' | 'data' | 'client'
-const ALARM_MS = 30_000
+const MIN_ALARM_DELAY_MS = 1_000
+
+/** Compact per-socket attachment persisted via Durable Object WebSocket Hibernation (`<= 16 KiB` platform cap). */
+interface ControlSocketAttachment {
+  v: 1
+  role: 'host'
+  prefix: string
+  opened: number
+  routes: SerializedControlRoute[]
+}
 
 /** Bytes of one WebSocket frame on the wire for a payload: the node's frames are unmasked, a client's masked. */
 export function frameBytes(payload: number, masked: boolean): number {
@@ -40,9 +57,7 @@ export interface EdgeLimits {
   maxQueuedBytes: number
   /**
    * Joined pairs one node object carries; past it new phones are refused with 4302 (more shards are the way to scale).
-   * Unmeasured; kept low against the platform's documented soft limit of about 1,000 requests per second per object,
-   * where an idle pair costs about 8 received messages a second, a streaming one up to about 50, and an explicit transfer
-   * at line rate (16 KiB DATA) several hundred.
+   * Adaptive idle padding reduces steady-state idle load by >95%, allowing significantly higher headroom per shard.
    */
   maxPairs: number
   /**
@@ -69,7 +84,7 @@ const DEFAULT_LIMITS: EdgeLimits = {
   maxBits: 18,
   maxConcurrent: 4,
   maxQueuedBytes: 262_144,
-  maxPairs: 40,
+  maxPairs: 120,
   maxBacklogBytes: EDGE_BUFFER_LIMITS.maxBacklogBytes,
   joinedSendBytes: EDGE_BUFFER_LIMITS.joinedSendBytes,
   joinedSendRate: EDGE_BUFFER_LIMITS.joinedSendRate,
@@ -191,11 +206,14 @@ class OuterPadding {
 interface Socket {
   peer: RelayPeer
   role: Role
+  prefix: string
   ws: EdgeWebSocket
   opened: number
   firstMessageAt?: number
   lastSeen: number
   lastPing: number
+  /** True when a legacy Host sends binary application PING frames (requires DO dead-peer sweeping). */
+  usesBinaryPing: boolean
   closed: boolean
   queue: Promise<void>
   queuedBytes: number
@@ -210,10 +228,12 @@ interface Socket {
 }
 
 /**
- * One relay node: a Durable Object that never hibernates and runs the shared relay core over WebSockets. Routes, route
- * tokens, pending joins and replay records stay in memory only; DENY tags are in SQLite storage. There is no spend limit:
- * the operator's billing alert at the provider is the ceiling. Nothing here logs, and no client address reaches it: the
- * Worker passes only the /24 or /48 prefix that the per-prefix connection limit uses.
+ * One relay node: a Hibernatable Durable Object running the shared relay core over WebSockets.
+ *
+ * Registered Host control sockets persist their compact route tokens in WebSocket attachments (`<= 16 KiB`), while
+ * DENY tags, replay nonces and daily holder counters live in DO SQLite. Keepalives use edge WebSocket AutoResponse
+ * (`'latch-ping'` -> `'latch-pong'`) so idle Host connections incur ~0 GB-s duration and 0 DO requests while waiting
+ * for a phone to dial.
  */
 export class EdgeNode {
   private readonly platform: EdgePlatform
@@ -221,13 +241,15 @@ export class EdgeNode {
   private readonly byRuntime = new Map<EdgeWebSocket, Socket>()
   private readonly buffers: EdgeBuffers
   private readonly configured: boolean
-  /** When this object started: a reset (deploy, runtime update, memory limit) shows as a new value in /admin/status. */
+  /** When this object started or woke from hibernation. */
   private readonly startedAt: number
+  private readonly hibernatable: boolean
   private core?: RelayCore
   private denials?: EdgeDenials
+  private stateStore?: EdgeStateStore
   private sequence = 0
   private working = 0
-  private alarmArmed = false
+  private alarmAt: number | null = null
   private sweeper: unknown
   private readonly limits: EdgeLimits
   private readonly crypto: LinkCrypto
@@ -238,6 +260,7 @@ export class EdgeNode {
     this.state = state
     this.env = env
     this.platform = platform
+    this.hibernatable = typeof state.acceptWebSocket === 'function' && typeof state.getWebSockets === 'function'
     this.crypto = webLinkCrypto(platform.subtle, platform.random)
     let parsed: EdgeLimits | undefined
     try {
@@ -262,11 +285,20 @@ export class EdgeNode {
     const token = env.REGISTRATION_TOKEN ? hexBytes(env.REGISTRATION_TOKEN, 32) : undefined
     const open = env.OPEN_REGISTRATION === 'true'
     this.configured = Boolean(relayId && seed && parsed && (token ? !open : open && !env.REGISTRATION_TOKEN))
+    if (this.hibernatable && state.setWebSocketAutoResponse && platform.autoResponsePair) {
+      try {
+        state.setWebSocketAutoResponse(platform.autoResponsePair(RELAY_TEXT_PING, RELAY_TEXT_PONG))
+      } catch {
+        /* Older runtime or fake without auto-response; text pings fall through to webSocketMessage(). */
+      }
+    }
     void state.blockConcurrencyWhile(async () => {
       try {
         this.denials = new EdgeDenials(state.storage.sql)
+        this.stateStore = new EdgeStateStore(state.storage.sql)
       } catch {
         this.denials = undefined
+        this.stateStore = undefined
       }
       if (this.configured && relayId && seed && this.denials) {
         this.core = new RelayCore({
@@ -282,6 +314,7 @@ export class EdgeNode {
           maxPreauthConnections: this.limits.maxPreauthConnections,
           maxDenialTags: 16_384,
           denials: this.denials,
+          ...(this.stateStore ? { stateStore: this.stateStore } : {}),
           registrationWork: {
             softRoutesPerPrefix: this.limits.softRoutesPerPrefix,
             minBits: this.limits.minBits,
@@ -290,9 +323,84 @@ export class EdgeNode {
             verify: request => this.verifyWork(request),
           },
         })
+        await this.rehydrateHibernatedSockets(this.core)
       }
     })
-    this.sweeper = platform.setInterval(() => this.sweep(), 1000)
+  }
+  private async rehydrateHibernatedSockets(core: RelayCore): Promise<void> {
+    if (!this.hibernatable || !this.state.getWebSockets) return
+    const now = this.platform.now()
+    for (const ws of this.state.getWebSockets('host')) {
+      const raw = ws.deserializeAttachment?.()
+      const attachment = this.parseAttachment(raw)
+      if (!attachment || attachment.routes.length === 0) {
+        try {
+          ws.close(4300, '')
+        } catch {
+          /* Already closed. */
+        }
+        continue
+      }
+      const admission = this.buffers.accept(ws, attachment.prefix, false)
+      if (!admission.accepted) {
+        try {
+          ws.close(4302, '')
+        } catch {
+          /* Already closed. */
+        }
+        continue
+      }
+      this.buffers.authenticate(ws)
+      const id = ++this.sequence
+      const socket = this.createSocket(id, 'host', attachment.prefix, ws, attachment.opened, true)
+      socket.lastSeen = now
+      this.sockets.set(id, socket)
+      this.byRuntime.set(ws, socket)
+      const restored = await core.restoreControlConnection(socket.peer, attachment.routes)
+      if (!restored) this.close(socket, 4300)
+    }
+    // Transient or spliced data/client sockets cannot survive an object eviction/restart; close cleanly so peers redial.
+    for (const tag of ['data', 'client'] as const) {
+      for (const ws of this.state.getWebSockets(tag)) {
+        try {
+          ws.close(4300, '')
+        } catch {
+          /* Already closed. */
+        }
+      }
+    }
+    this.reconcileTimers()
+  }
+  private parseAttachment(raw: unknown): ControlSocketAttachment | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+    const obj = raw as Record<string, unknown>
+    if (
+      obj.v !== 1
+      || obj.role !== 'host'
+      || typeof obj.prefix !== 'string'
+      || !/^[0-9a-f.:]{1,40}\/(24|48)$/u.test(obj.prefix)
+      || typeof obj.opened !== 'number'
+      || !Number.isSafeInteger(obj.opened)
+      || !Array.isArray(obj.routes)
+    )
+      return undefined
+    return obj as unknown as ControlSocketAttachment
+  }
+  private persistAttachment(socket: Socket): void {
+    if (!this.hibernatable || socket.role !== 'host' || !this.core || !socket.ws.serializeAttachment) return
+    const routes = this.core.exportControlRoutes(socket.peer.id)
+    const attachment: ControlSocketAttachment = {
+      v: 1,
+      role: 'host',
+      prefix: socket.prefix,
+      opened: socket.opened,
+      routes,
+    }
+    try {
+      socket.ws.serializeAttachment(attachment)
+    } catch {
+      /* Ignore attachment error on closing socket. */
+    }
   }
   ready(): boolean {
     return Boolean(this.core) && !this.core!.status().draining
@@ -314,36 +422,20 @@ export class EdgeNode {
     if (!this.core) return this.platform.respond(503)
     return this.accept(this.core, role, prefix)
   }
-  private accept(core: RelayCore, role: Role, prefix: string): EdgeResponse {
-    const now = this.platform.now()
-    const [client, ws] = this.platform.pair()
-    // A full object makes room by closing the oldest unauthenticated socket of the prefix holding the most, as the core
-    // does; a newcomer is refused only when its own prefix already holds its share.
-    const admission = this.buffers.accept(ws, prefix, role !== 'host')
-    for (const evicted of admission.evict) {
-      const holder = this.byRuntime.get(evicted)
-      if (holder) this.close(holder, 4302)
-    }
-    if (!admission.accepted) return this.platform.respond(503)
-    try {
-      ws.binaryType = 'arraybuffer'
-      ws.accept()
-    } catch {
-      this.buffers.close(ws)
-      return this.platform.respond(503)
-    }
-    const id = ++this.sequence
+  private createSocket(id: number, role: Role, prefix: string, ws: EdgeWebSocket, opened: number, authenticated: boolean): Socket {
     const socket: Socket = {
       role,
+      prefix,
       ws,
-      opened: now,
-      lastSeen: now,
+      opened,
+      lastSeen: opened,
       lastPing: Number.NEGATIVE_INFINITY,
+      usesBinaryPing: false,
       closed: false,
       queue: Promise.resolve(),
       queuedBytes: 0,
       spliced: false,
-      authenticated: false,
+      authenticated,
       preauth: 0,
       workAsked: false,
       pads: 0,
@@ -357,9 +449,36 @@ export class EdgeNode {
         markSpliced: () => {
           socket.spliced = true
           this.buffers.join(ws)
+          this.reconcileTimers()
         },
       },
     }
+    return socket
+  }
+  private accept(core: RelayCore, role: Role, prefix: string): EdgeResponse {
+    const now = this.platform.now()
+    const [client, ws] = this.platform.pair()
+    // A full object makes room by closing the oldest unauthenticated socket of the prefix holding the most, as the core
+    // does; a newcomer is refused only when its own prefix already holds its share.
+    const admission = this.buffers.accept(ws, prefix, role !== 'host')
+    for (const evicted of admission.evict) {
+      const holder = this.byRuntime.get(evicted)
+      if (holder) this.close(holder, 4302)
+    }
+    if (!admission.accepted) return this.platform.respond(503)
+    try {
+      ws.binaryType = 'arraybuffer'
+      if (this.hibernatable && this.state.acceptWebSocket) {
+        this.state.acceptWebSocket(ws, [role])
+      } else {
+        ws.accept()
+      }
+    } catch {
+      this.buffers.close(ws)
+      return this.platform.respond(503)
+    }
+    const id = ++this.sequence
+    const socket = this.createSocket(id, role, prefix, ws, now, false)
     if (role !== 'host')
       socket.outer = new OuterPadding(
         this.platform,
@@ -368,21 +487,90 @@ export class EdgeNode {
       )
     this.sockets.set(id, socket)
     this.byRuntime.set(ws, socket)
-    this.armAlarm()
-    ws.addEventListener('message', event => this.receive(core, socket, event.data))
-    ws.addEventListener('close', () => this.disconnect(socket))
-    ws.addEventListener('error', () => this.close(socket, 1001))
+    if (!this.hibernatable) {
+      ws.addEventListener('message', event => this.receive(core, socket, event.data))
+      ws.addEventListener('close', () => this.disconnect(socket))
+      ws.addEventListener('error', () => this.close(socket, 1001))
+    }
     if (role === 'client' && this.pairs() >= this.limits.maxPairs) this.close(socket, 4302)
     else core.connect(socket.peer, role)
-    return this.platform.upgrade(client, EDGE_PROTOCOL)
+    this.reconcileTimers()
+    const extraHeaders = role === 'host' && this.hibernatable ? { 'X-Latch-Keepalive': 'text-ping' } : undefined
+    return this.platform.upgrade(client, EDGE_PROTOCOL, extraHeaders)
   }
-  /** One pending alarm while anything is connected; an idle or orphaned object is not kept awake by its own alarm. */
-  private armAlarm(): void {
-    if (this.alarmArmed) return
-    this.alarmArmed = true
-    void this.state.storage.setAlarm(this.platform.now() + ALARM_MS).catch(() => {
-      this.alarmArmed = false
-    })
+  /** Hibernation API handler: invoked by workerd when a frame arrives on an accepted WebSocket. */
+  async webSocketMessage(ws: EdgeWebSocket, message: ArrayBuffer | string): Promise<void> {
+    const core = this.core
+    const socket = this.byRuntime.get(ws)
+    if (!core || !socket || socket.closed) {
+      try {
+        ws.close(4300, '')
+      } catch {
+        /* Already closed. */
+      }
+      return
+    }
+    // Fallback if runtime did not intercept auto-response text keepalive.
+    if (typeof message === 'string') {
+      if (socket.role === 'host' && message === RELAY_TEXT_PING) {
+        socket.lastSeen = this.platform.now()
+        try {
+          ws.send(RELAY_TEXT_PONG)
+        } catch {
+          this.close(socket, 1001)
+        }
+        return
+      }
+      this.close(socket, 4400)
+      return
+    }
+    this.receive(core, socket, message)
+    await socket.queue
+  }
+  /** Hibernation API handler: invoked by workerd when an accepted WebSocket closes. */
+  async webSocketClose(ws: EdgeWebSocket): Promise<void> {
+    const socket = this.byRuntime.get(ws)
+    if (socket) this.disconnect(socket)
+  }
+  /** Hibernation API handler: invoked by workerd on a WebSocket error. */
+  async webSocketError(ws: EdgeWebSocket): Promise<void> {
+    const socket = this.byRuntime.get(ws)
+    if (socket) this.close(socket, 1001)
+  }
+  /** True when the object has any transient/active work that requires the 1 s in-memory sweep loop. */
+  private needsSweeper(): boolean {
+    for (const socket of this.sockets.values()) {
+      if (socket.closed) continue
+      if (socket.role !== 'host' || !socket.authenticated || socket.usesBinaryPing || socket.workAsked) return true
+    }
+    return false
+  }
+  /**
+   * Starts or stops the 1 s sweeper and updates the Durable Object alarm.
+   * When only idle registered Host control sockets remain (using edge text-ping AutoResponse), both the interval timer
+   * and DO alarm are cleared so Cloudflare can hibernate the object at ~0 GB-s.
+   */
+  private reconcileTimers(): void {
+    const activeSweep = this.needsSweeper()
+    if (activeSweep && !this.sweeper) {
+      this.sweeper = this.platform.setInterval(() => this.sweep(), 1000)
+    } else if (!activeSweep && this.sweeper) {
+      this.platform.clearInterval(this.sweeper)
+      this.sweeper = undefined
+    }
+    const coreNext = this.core?.nextSweepAt() ?? null
+    if (coreNext !== null) {
+      const target = Math.max(this.platform.now() + MIN_ALARM_DELAY_MS, coreNext)
+      if (this.alarmAt === null || Math.abs(this.alarmAt - target) > 500) {
+        this.alarmAt = target
+        void this.state.storage.setAlarm(target).catch(() => {
+          this.alarmAt = null
+        })
+      }
+    } else if (this.alarmAt !== null) {
+      this.alarmAt = null
+      void this.state.storage.deleteAlarm?.().catch(() => {})
+    }
   }
   private pairs(): number {
     let spliced = 0
@@ -401,6 +589,7 @@ export class EdgeNode {
     if (message.type === 'registered' || message.type === 'admitted' || message.type === 'attached') {
       socket.authenticated = true
       this.buffers.authenticate(socket.ws)
+      if (message.type === 'registered') this.persistAttachment(socket)
     }
     if (message.type === 'registration-work') socket.workAsked = true
     let payload: Uint8Array
@@ -422,6 +611,7 @@ export class EdgeNode {
       }
       socket.outer.send(payload)
     } else this.write(socket, payload)
+    this.reconcileTimers()
     return socket.closed ? Promise.reject(new Error('Relay output unavailable')) : Promise.resolve()
   }
   private receive(core: RelayCore, socket: Socket, data: unknown): void {
@@ -454,6 +644,8 @@ export class EdgeNode {
         return
       }
       socket.lastPing = now
+      socket.usesBinaryPing = true
+      this.reconcileTimers()
       void this.send(socket, { type: 'pong' }).catch(() => {})
       return
     }
@@ -476,11 +668,18 @@ export class EdgeNode {
     // Messages of one socket reach the core in order, one at a time, as the self-hosted relay's receive loop does.
     socket.queuedBytes += data.byteLength
     socket.queue = socket.queue
-      .then(() => (socket.closed ? undefined : core.receive(socket.peer.id, message)))
+      .then(async () => {
+        if (socket.closed) return
+        await core.receive(socket.peer.id, message)
+        if (!socket.closed && socket.role === 'host' && (message.type === 'drop' || message.type === 'deny')) {
+          this.persistAttachment(socket)
+        }
+      })
       .catch(() => this.close(socket, 4400))
       .finally(() => {
         socket.queuedBytes -= data.byteLength
         this.buffers.received(socket.ws, data.byteLength)
+        this.reconcileTimers()
       })
   }
   private close(socket: Socket, code: number): void {
@@ -500,6 +699,7 @@ export class EdgeNode {
     this.byRuntime.delete(socket.ws)
     this.buffers.close(socket.ws)
     this.core?.disconnect(socket.peer.id)
+    this.reconcileTimers()
   }
   private sweep(): void {
     const core = this.core
@@ -509,20 +709,26 @@ export class EdgeNode {
     const overloaded = new Set(this.buffers.overloaded())
     for (const socket of [...this.sockets.values()]) {
       if (overloaded.has(socket.ws)) this.close(socket, 4302)
-      else if (now - socket.lastSeen > EDGE_RELAY.nodeDeadAfterMs) this.close(socket, 1001)
+      else if (
+        (socket.role !== 'host' || socket.usesBinaryPing || !socket.authenticated)
+        && now - socket.lastSeen > EDGE_RELAY.nodeDeadAfterMs
+      )
+        this.close(socket, 1001)
     }
+    this.reconcileTimers()
   }
-  /** The alarm: drop expired denials. Re-arms itself only while sockets are connected. */
+  /** The alarm: drop expired denials, replays and holders. Never re-arms while only idle hibernated Host controls exist. */
   async alarm(): Promise<void> {
     const now = this.platform.now()
+    const today = Math.floor(now / 1000 / UTC_DAY)
     try {
-      this.denials?.sweep(Math.floor(now / 1000 / UTC_DAY))
+      this.denials?.sweep(today)
+      this.stateStore?.sweep(now, today)
     } catch {
       /* Expired rows are only wasted space; the core never admits with a stale pass. */
     }
+    this.alarmAt = null
     this.sweep()
-    this.alarmArmed = false
-    if (this.sockets.size) this.armAlarm()
   }
   /** Runs off this object's thread, in the stateless work Worker; bounded here like the self-hosted pool. */
   private async verifyWork(request: RegistrationWorkInput): Promise<RegistrationWorkResult> {
@@ -553,6 +759,9 @@ export class EdgeNode {
       ready: this.ready(),
       configured: this.configured,
       startedAt: this.startedAt,
+      hibernatable: this.hibernatable,
+      hibernationReady: this.hibernatable && this.sweeper === undefined && this.alarmAt === null,
+      activeTimers: this.sweeper ? 1 : 0,
       ...(this.core ? this.core.status() : {}),
       sockets: this.sockets.size,
       pairs: this.pairs(),
@@ -562,6 +771,9 @@ export class EdgeNode {
   }
   /** Stops the sweep timer; only tests call it, the runtime discards the object instead. */
   dispose(): void {
-    this.platform.clearInterval(this.sweeper)
+    if (this.sweeper) {
+      this.platform.clearInterval(this.sweeper)
+      this.sweeper = undefined
+    }
   }
 }

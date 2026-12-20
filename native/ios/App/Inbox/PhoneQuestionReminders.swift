@@ -165,6 +165,7 @@ struct PhoneQuestionReminders: ViewModifier {
                 publishBanner()
             }
             .onChange(of: model.lastConfirmed, initial: true) { _, _ in reconcile() }
+            .onChange(of: model.snapshotVersion) { _, _ in reconcile() }
             .onChange(of: model.questionAttention) { _, _ in reconcile() }
             .onChange(of: model.sessionId) { _, _ in reconcile() }
             .onChange(of: model.tab) { _, _ in reconcile() }

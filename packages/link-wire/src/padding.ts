@@ -1,9 +1,16 @@
+export type PaddingMode = 'adaptive' | 'strict'
+
 export const PADDING = {
   protocol: 'latch-pad/1',
   small: 1024,
   large: 16384,
   queue: 65536,
   idleMs: 250,
+  /** Adaptive mode steps idle dummy traffic down after sustained inactivity: 250ms -> 2s (at 10s) -> 10s (at 30s). */
+  idleTier1Ms: 10_000,
+  idleTier2Ms: 30_000,
+  idleSlowMs: 2_000,
+  idleStandbyMs: 10_000,
   activeMs: 40,
   holdMs: 15000,
   /** Cell size is decided only at multiples of this: a boundary that finds a backlog keeps large cells until the next one. */
@@ -84,6 +91,8 @@ export class PaddingDecoder {
 export class PaddingClock {
   private readonly role: 'host' | 'client'
   private readonly opened: number
+  private mode: PaddingMode
+  private standby = false
   private activeUntil = 0
   private holdUntil = 0
   private largeUntil = 0
@@ -94,11 +103,24 @@ export class PaddingClock {
   private refilled = 0
   private bulkBytes = 0
   private busyAt = 0
-  constructor(role: 'host' | 'client', now: number) {
+  constructor(role: 'host' | 'client', now: number, mode: PaddingMode = 'strict') {
     this.role = role
     this.opened = now
+    this.mode = mode
     this.bucket = Math.floor(now / PADDING.modeMs)
     this.lastSlot = Math.floor(now / PADDING.activeMs) * PADDING.activeMs
+  }
+  currentMode(): PaddingMode {
+    return this.mode
+  }
+  setMode(mode: PaddingMode): void {
+    this.mode = mode
+  }
+  isStandby(): boolean {
+    return this.standby
+  }
+  setStandby(standby: boolean): void {
+    this.standby = standby
   }
   protect(now: number, deadline = now + PADDING.holdMs): void {
     this.holdUntil = Math.max(this.holdUntil, Math.min(deadline, now + PADDING.holdMs))
@@ -131,10 +153,8 @@ export class PaddingClock {
     if (this.bulk && this.unclocked(now)) return this.nextUnclocked(now, queued, streaming)
     if (queued || streaming) this.activeUntil = Math.max(this.activeUntil, now + 2000)
     if (this.bulk && (queued || streaming)) this.busyAt = now
-    const active = this.bulk || now < Math.max(this.activeUntil, this.holdUntil, this.largeUntil),
-      interval = this.role === 'host' && active ? PADDING.activeMs : PADDING.idleMs,
-      slot = Math.floor(now / interval) * interval,
-      bucket = Math.floor(now / PADDING.modeMs)
+    const active = this.bulk || now < Math.max(this.activeUntil, this.holdUntil, this.largeUntil)
+    const bucket = Math.floor(now / PADDING.modeMs)
     if (bucket > this.bucket) {
       this.bucket = bucket
       if (now >= this.holdUntil && queued > 4096) {
@@ -143,9 +163,23 @@ export class PaddingClock {
         this.activeUntil = Math.max(this.activeUntil, this.largeUntil + 2000)
       }
     }
+    if (!active && this.mode === 'adaptive' && this.standby) {
+      return { size: 0, wait: PADDING.idleStandbyMs }
+    }
+    const interval = this.intervalFor(now, active)
+    const slot = Math.floor(now / interval) * interval
     const size = slot > this.lastSlot ? (this.bulk || now < this.largeUntil ? PADDING.large : PADDING.small) : 0
     if (size) this.lastSlot = slot
     return { size, wait: Math.max(1, (Math.floor(now / interval) + 1) * interval - now) }
+  }
+  private intervalFor(now: number, active: boolean): number {
+    if (active) return this.role === 'host' ? PADDING.activeMs : PADDING.idleMs
+    if (this.mode === 'strict') return PADDING.idleMs
+    const idleAt = Math.max(this.opened, this.activeUntil, this.holdUntil, this.largeUntil)
+    const idleFor = Math.max(0, now - idleAt)
+    if (idleFor >= PADDING.idleTier2Ms) return PADDING.idleStandbyMs
+    if (idleFor >= PADDING.idleTier1Ms) return PADDING.idleSlowMs
+    return PADDING.idleMs
   }
   private nextUnclocked(now: number, queued: number, streaming: boolean): { size: number; wait: number } {
     this.refill(now)

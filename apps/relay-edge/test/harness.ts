@@ -27,6 +27,9 @@ export class FakeClock {
   clear(id: unknown): void {
     this.timers.delete(id as number)
   }
+  activeTimers(): number {
+    return this.timers.size
+  }
   /** Advance time, firing due timers in order and letting promises settle between them. */
   async advance(ms: number): Promise<void> {
     const end = this.now + ms
@@ -90,11 +93,16 @@ export class FakeResponse implements EdgeResponse {
 export class ClientSocket {
   server!: ServerSocket
   readonly received: Uint8Array[] = []
+  readonly receivedTexts: string[] = []
   closed?: number
   private waiters: Array<() => void> = []
   deliver(payload: Uint8Array, written?: () => void): void {
     this.received.push(payload)
     written?.()
+    for (const waiter of this.waiters.splice(0)) waiter()
+  }
+  deliverText(text: string): void {
+    this.receivedTexts.push(text)
     for (const waiter of this.waiters.splice(0)) waiter()
   }
   /** Sends one relay message to the node as a binary WebSocket message. */
@@ -105,12 +113,12 @@ export class ClientSocket {
     if (this.closed !== undefined) return
     const value =
       typeof data === 'string' ? data : this.server.binaryType === 'blob' ? new Blob([Uint8Array.from(data)]) : Uint8Array.from(data).buffer
-    void Promise.resolve().then(() => this.server.emit('message', { data: value }))
+    void Promise.resolve().then(() => this.server.receiveFromClient(value))
   }
   close(): void {
     if (this.closed !== undefined) return
     this.closed = 1000
-    void Promise.resolve().then(() => this.server.emit('close'))
+    void Promise.resolve().then(() => this.server.closeFromClient())
   }
   shut(code: number): void {
     if (this.closed !== undefined) return
@@ -131,20 +139,40 @@ export class ClientSocket {
     throw new Error('no message')
   }
 }
+
 export class ServerSocket implements EdgeWebSocket {
   accepted = false
   bufferedAmount = 0
   binaryType: EdgeWebSocket['binaryType'] = 'blob'
   closeCode?: number
   paused = false
-  private pending: Uint8Array[] = []
+  private attachmentJson?: string
+  private pending: Array<Uint8Array | string> = []
   private listeners = new Map<string, Array<(event: { data: unknown }) => void>>()
+  hibernationDispatch?: {
+    onMessage(ws: ServerSocket, data: ArrayBuffer | string): void
+    onClose(ws: ServerSocket): void
+    onError(ws: ServerSocket): void
+  }
   constructor(readonly client: ClientSocket) {}
   accept(): void {
     this.accepted = true
   }
-  send(data: ArrayBuffer | Uint8Array): void {
+  serializeAttachment(value: unknown): void {
+    const json = JSON.stringify(value)
+    if (Buffer.byteLength(json) > 16_384) throw new RangeError('WebSocket attachment exceeds 16 KiB limit')
+    this.attachmentJson = json
+  }
+  deserializeAttachment(): unknown {
+    return this.attachmentJson === undefined ? undefined : (JSON.parse(this.attachmentJson) as unknown)
+  }
+  send(data: ArrayBuffer | Uint8Array | string): void {
     if (this.closeCode !== undefined) throw new Error('closed')
+    if (typeof data === 'string') {
+      this.pending.push(data)
+      this.flush()
+      return
+    }
     const payload = new Uint8Array(data instanceof Uint8Array ? data.slice() : data)
     this.bufferedAmount += payload.length
     this.pending.push(payload)
@@ -152,10 +180,18 @@ export class ServerSocket implements EdgeWebSocket {
   }
   flush(): void {
     if (this.paused) return
-    for (const payload of this.pending.splice(0)) this.client.deliver(payload, () => (this.bufferedAmount -= payload.length))
+    for (const item of this.pending.splice(0)) {
+      if (typeof item === 'string') this.client.deliverText(item)
+      else this.client.deliver(item, () => (this.bufferedAmount -= item.length))
+    }
     if (this.closeCode !== undefined) {
       this.client.shut(this.closeCode)
-      void Promise.resolve().then(() => this.emit('close'))
+      if (this.hibernationDispatch) {
+        const dispatch = this.hibernationDispatch
+        void Promise.resolve().then(() => dispatch.onClose(this))
+      } else {
+        void Promise.resolve().then(() => this.emit('close'))
+      }
     }
   }
   close(code?: number): void {
@@ -163,15 +199,37 @@ export class ServerSocket implements EdgeWebSocket {
     this.closeCode = code ?? 1000
     this.flush()
   }
+  receiveFromClient(data: unknown): void {
+    if (this.hibernationDispatch) {
+      this.hibernationDispatch.onMessage(this, data as ArrayBuffer | string)
+      return
+    }
+    this.emit('message', { data })
+  }
+  closeFromClient(): void {
+    if (this.hibernationDispatch) {
+      this.hibernationDispatch.onClose(this)
+      return
+    }
+    this.emit('close')
+  }
   addEventListener(type: string, listener: (event: { data: unknown }) => void): void {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener])
   }
   emit(type: string, event: { data: unknown } = { data: undefined }): void {
+    if (type === 'error' && this.hibernationDispatch) {
+      this.hibernationDispatch.onError(this)
+      return
+    }
+    if (type === 'close' && this.hibernationDispatch) {
+      this.hibernationDispatch.onClose(this)
+      return
+    }
     for (const listener of this.listeners.get(type) ?? []) listener(event)
   }
 }
 
-export function fakePlatform(clock: FakeClock): EdgePlatform {
+export function fakePlatform(clock: FakeClock, options?: { fetch?: EdgePlatform['fetch'] }): EdgePlatform {
   return {
     subtle: trackedSubtle as unknown as EdgeSubtle,
     random: size => webcrypto.getRandomValues(new Uint8Array(size)),
@@ -183,7 +241,10 @@ export function fakePlatform(clock: FakeClock): EdgePlatform {
       client.server = server
       return [client, server]
     },
-    upgrade: (client, protocol) => new FakeResponse(101, undefined, { 'Sec-WebSocket-Protocol': protocol }, client as ClientSocket),
+    upgrade: (client, protocol, extraHeaders) =>
+      new FakeResponse(101, undefined, { 'Sec-WebSocket-Protocol': protocol, ...extraHeaders }, client as ClientSocket),
+    autoResponsePair: (request, response) => ({ request, response }),
+    ...(options?.fetch ? { fetch: options.fetch } : {}),
     setTimeout: (callback, ms) => clock.set(callback, ms),
     clearTimeout: handle => clock.clear(handle),
     setInterval: (callback, ms) => clock.set(callback, ms, ms),
@@ -203,27 +264,54 @@ export function fakeSql(database: DatabaseSync): EdgeSql {
     },
   }
 }
+
+interface HibernatedSlot {
+  ws: ServerSocket
+  tags: string[]
+}
+
 export class FakeObjects {
   readonly databases = new Map<string, DatabaseSync>()
   readonly nodes = new Map<string, EdgeNode>()
   readonly alarms = new Map<string, number>()
   readonly requests: Array<{ name: string; url: string; headers: Record<string, string> }> = []
   readonly hints = new Map<string, string | undefined>()
+  readonly autoResponses = new Map<string, { request: string; response: string }>()
+  readonly acceptedSockets = new Map<string, HibernatedSlot[]>()
+  /** Counts how many times each DO name was instantiated (cold start or wake from hibernation). */
+  readonly wakes = new Map<string, number>()
+  /** Counts zero-wakeup edge auto-responses delivered while the DO was hibernated or awake. */
+  autoResponseHits = 0
+  private readonly creating = new Map<string, Promise<EdgeNode>>()
   constructor(
     private readonly platform: EdgePlatform,
     private readonly env: () => EdgeEnv,
   ) {}
   async object(name: string): Promise<EdgeNode> {
-    let node = this.nodes.get(name)
-    if (!node) {
+    const existing = this.nodes.get(name)
+    if (existing) return existing
+    const pending = this.creating.get(name)
+    if (pending) return pending
+    const creation = (async () => {
       let database = this.databases.get(name)
       if (!database) this.databases.set(name, (database = new DatabaseSync(':memory:')))
       let ready: Promise<unknown> = Promise.resolve()
+      const slots = this.acceptedSockets.get(name) ?? []
+      this.acceptedSockets.set(name, slots)
+      const removeSlot = (ws: ServerSocket) => {
+        const list = this.acceptedSockets.get(name)
+        if (!list) return
+        const idx = list.findIndex(item => item.ws === ws)
+        if (idx >= 0) list.splice(idx, 1)
+      }
       const state: EdgeState = {
         storage: {
           sql: fakeSql(database),
           setAlarm: async time => {
             this.alarms.set(name, time)
+          },
+          deleteAlarm: async () => {
+            this.alarms.delete(name)
           },
         },
         blockConcurrencyWhile: callback => {
@@ -231,17 +319,71 @@ export class FakeObjects {
           ready = result
           return result
         },
+        acceptWebSocket: (ws, tags = []) => {
+          const server = ws as ServerSocket
+          server.accepted = true
+          slots.push({ ws: server, tags: [...tags] })
+          server.hibernationDispatch = {
+            onMessage: (socket, data) => {
+              const pair = this.autoResponses.get(name)
+              if (typeof data === 'string' && pair && data === pair.request) {
+                this.autoResponseHits++
+                socket.send(pair.response)
+                return
+              }
+              void this.object(name).then(target => target.webSocketMessage(socket, data))
+            },
+            onClose: socket => {
+              removeSlot(socket)
+              const live = this.nodes.get(name)
+              if (live) void live.webSocketClose(socket)
+              else void this.object(name).then(target => target.webSocketClose(socket))
+            },
+            onError: socket => {
+              removeSlot(socket)
+              const live = this.nodes.get(name)
+              if (live) void live.webSocketError(socket)
+              else void this.object(name).then(target => target.webSocketError(socket))
+            },
+          }
+        },
+        getWebSockets: tag => {
+          const live = (this.acceptedSockets.get(name) ?? []).filter(slot => slot.ws.closeCode === undefined)
+          return (tag === undefined ? live : live.filter(slot => slot.tags.includes(tag))).map(slot => slot.ws)
+        },
+        setWebSocketAutoResponse: pair => {
+          const value = pair as { request?: string; response?: string } | undefined
+          if (value?.request && value?.response) this.autoResponses.set(name, { request: value.request, response: value.response })
+        },
       }
-      node = new EdgeNode(state, this.env(), this.platform)
+      this.wakes.set(name, (this.wakes.get(name) ?? 0) + 1)
+      const node = new EdgeNode(state, this.env(), this.platform)
       await ready
       this.nodes.set(name, node)
+      return node
+    })()
+    this.creating.set(name, creation)
+    try {
+      return await creation
+    } finally {
+      if (this.creating.get(name) === creation) this.creating.delete(name)
     }
-    return node
+  }
+  /** Simulates Cloudflare DO Hibernation: memory & timers are discarded while accepted WebSockets & SQLite remain intact. */
+  hibernate(name: string): void {
+    this.nodes.get(name)?.dispose()
+    this.nodes.delete(name)
   }
   /** The runtime discarding an object (a deploy or a reset): sockets close, memory is gone, storage stays. */
   reset(name: string): void {
     this.nodes.get(name)?.dispose()
     this.nodes.delete(name)
+    const oldSlots = this.acceptedSockets.get(name) ?? []
+    this.acceptedSockets.delete(name)
+    for (const slot of oldSlots) {
+      slot.ws.hibernationDispatch = undefined
+      slot.ws.close(1006)
+    }
   }
   namespace(): EdgeNamespace {
     return {

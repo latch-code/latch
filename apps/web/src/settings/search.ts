@@ -11,6 +11,7 @@ import { settingsSectionsAt, type SettingsSection } from '../shell/routes.ts'
 /** Groups a search can open, each on its section's page under `data-settings-anchor`. */
 export type SettingsAnchor =
   | 'notifications'
+  | 'mobile-push'
   | 'computer'
   | 'templates'
   | 'theme'
@@ -20,7 +21,7 @@ export type SettingsAnchor =
   | 'confirmed-addresses'
 
 const SECTION_GROUPS: Partial<Record<SettingsSection, readonly SettingsAnchor[]>> = {
-  general: ['notifications', 'computer', 'templates'],
+  general: ['notifications', 'mobile-push', 'computer', 'templates'],
   appearance: ['theme', 'look', 'customize'],
   providers: ['visible-models', 'confirmed-addresses'],
 }
@@ -39,7 +40,7 @@ const SECTION_TERMS = defineCopy<Partial<Record<SettingsSection, string>>>(
     shortcuts: '键盘',
     data: '数据目录 保留 多久 大小 安全记录 审计 记录 导出 隐私',
     devices: '设备 手机 连接手机 二维码 配对 重命名 移除 撤销 浏览器 在浏览器中打开 关于连接 policy 开始新会话',
-    relays: '转发服务 中继 直连 直接连接 自建 cloudflare workers linux 服务器 配置文件 中继文件 添加中继',
+    relays: '转发服务 中继 直连 直接连接 自建 cloudflare workers linux 服务器 配置文件 中继文件 添加中继 省电 低功耗 流量掩护 休眠',
     computers: '添加电脑 其他电脑 粘贴链接 连接文件 SSH 主机 移除 切换 打开',
     about: '版本 许可与条款 更新',
   },
@@ -56,7 +57,7 @@ const SECTION_TERMS = defineCopy<Partial<Record<SettingsSection, string>>>(
     shortcuts: 'keyboard',
     data: 'data directory retention size audit log activity records export privacy',
     devices: 'device phone connect qr code pair rename remove privacy browser open start session',
-    relays: 'relay direct self-hosted cloudflare workers linux server relay file add',
+    relays: 'relay direct self-hosted cloudflare workers linux server relay file add low power adaptive strict cover sleep',
     computers: 'add computer other paste link connection file SSH host remove switch open',
     about: 'versions licenses terms update',
   },
@@ -65,6 +66,7 @@ const SECTION_TERMS = defineCopy<Partial<Record<SettingsSection, string>>>(
 const GROUP_COPY = defineCopy(
   {
     notifications: { label: '通知', terms: '通知 提醒 测试通知 会话标题 完成 失败 异常 提示音 声音' },
+    mobilePush: { label: '低功耗推送', terms: '低功耗 推送 通道 锁屏 bark ntfy webhook apns 完成 提醒 通知' },
     templates: { label: '提示模板', terms: '模板 提示' },
     computer: { terms: '名称 编辑器 登录时打开 唤醒 命令行' },
     theme: {
@@ -78,6 +80,10 @@ const GROUP_COPY = defineCopy(
   },
   {
     notifications: { label: 'Notifications', terms: 'notification notify alert test session titles finish fail error sound' },
+    mobilePush: {
+      label: 'Low-power push',
+      terms: 'low power push channel lock screen bark ntfy webhook apns completion alert',
+    },
     templates: { label: 'Prompt templates', terms: 'template prompt' },
     computer: { terms: 'name editor login awake command line cli' },
     theme: {
@@ -100,6 +106,8 @@ function settingsGroupLabel(anchor: SettingsAnchor): string {
   switch (anchor) {
     case 'notifications':
       return GROUP_COPY.notifications.label
+    case 'mobile-push':
+      return GROUP_COPY.mobilePush.label
     case 'computer':
       return computerLabel(true)
     case 'templates':
@@ -118,7 +126,14 @@ function settingsGroupLabel(anchor: SettingsAnchor): string {
 }
 
 function groupTerms(anchor: SettingsAnchor): string {
-  const key = anchor === 'visible-models' ? 'visibleModels' : anchor === 'confirmed-addresses' ? 'confirmedAddresses' : anchor
+  const key =
+    anchor === 'visible-models'
+      ? 'visibleModels'
+      : anchor === 'confirmed-addresses'
+        ? 'confirmedAddresses'
+        : anchor === 'mobile-push'
+          ? 'mobilePush'
+          : anchor
   return `${settingsGroupLabel(anchor)} ${GROUP_COPY[key].terms}`
 }
 

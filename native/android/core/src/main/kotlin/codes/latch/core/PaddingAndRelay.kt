@@ -31,12 +31,21 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.X509ExtendedTrustManager
 import kotlin.math.ceil
 
+enum class PaddingMode {
+  ADAPTIVE,
+  STRICT,
+}
+
 object Padding {
   const val PROTOCOL = "latch-pad/1"
   const val SMALL = 1024
   const val LARGE = 16_384
   const val QUEUE = 65_536
   const val IDLE_MS = 250L
+  const val IDLE_TIER1_MS = 10_000L
+  const val IDLE_TIER2_MS = 30_000L
+  const val IDLE_SLOW_MS = 2_000L
+  const val IDLE_STANDBY_MS = 10_000L
   const val ACTIVE_MS = 40L
   const val HOLD_MS = 15_000L
   const val MODE_MS = 1000L
@@ -113,8 +122,10 @@ class PaddingClock(
   private val role: String,
   nowMs: Long,
   private val phonePacer: Boolean = false,
+  private var mode: PaddingMode = PaddingMode.STRICT,
 ) {
   private val opened = nowMs
+  private var standby = false
   private var activeUntil = 0L
   private var holdUntil = 0L
   private var largeUntil = 0L
@@ -125,6 +136,18 @@ class PaddingClock(
   private var refilled = 0L
   private var bulkBytes = 0L
   private var busyAt = 0L
+
+  fun currentMode(): PaddingMode = mode
+
+  fun setMode(mode: PaddingMode) {
+    this.mode = mode
+  }
+
+  fun isStandby(): Boolean = standby
+
+  fun setStandby(standby: Boolean) {
+    this.standby = standby
+  }
 
   fun protect(nowMs: Long, deadline: Long = nowMs + Padding.HOLD_MS) {
     holdUntil = maxOf(holdUntil, minOf(deadline, nowMs + Padding.HOLD_MS))
@@ -169,13 +192,26 @@ class PaddingClock(
         activeUntil = maxOf(activeUntil, largeUntil + 2000L)
       }
     }
+    if (!active && mode == PaddingMode.ADAPTIVE && standby) {
+      return PaddingStep(0, Padding.IDLE_STANDBY_MS)
+    }
     val useLarge = bulk || nowMs < largeUntil
-    val interval = if ((role == "host" || phonePacer) && active) Padding.ACTIVE_MS else Padding.IDLE_MS
+    val interval = intervalFor(nowMs, active)
     val slot = Math.floorDiv(nowMs, interval) * interval
     val size = if (slot > lastSlot) (if (useLarge) Padding.LARGE else Padding.SMALL) else 0
     if (size > 0) lastSlot = slot
     val wait = maxOf(1L, (Math.floorDiv(nowMs, interval) + 1L) * interval - nowMs)
     return PaddingStep(size, wait)
+  }
+
+  private fun intervalFor(nowMs: Long, active: Boolean): Long {
+    if (active) return if (role == "host" || phonePacer) Padding.ACTIVE_MS else Padding.IDLE_MS
+    if (mode == PaddingMode.STRICT) return Padding.IDLE_MS
+    val idleAt = maxOf(opened, maxOf(activeUntil, maxOf(holdUntil, largeUntil)))
+    val idleFor = maxOf(0L, nowMs - idleAt)
+    if (idleFor >= Padding.IDLE_TIER2_MS) return Padding.IDLE_STANDBY_MS
+    if (idleFor >= Padding.IDLE_TIER1_MS) return Padding.IDLE_SLOW_MS
+    return Padding.IDLE_MS
   }
 
   private fun nextUnclocked(nowMs: Long, queued: Int, streaming: Boolean): PaddingStep {
@@ -552,11 +588,12 @@ class PaddedSocket(
   private val underlying: Socket,
   role: String = "host",
   phonePacer: Boolean = true,
+  mode: PaddingMode = PaddingMode.ADAPTIVE,
 ) : Socket() {
   private val closed = AtomicBoolean(false)
   private val clockLock = ReentrantLock()
   private val bufferSpaceAvailable = clockLock.newCondition()
-  private val clock = PaddingClock(role = role, nowMs = monotonicMs(), phonePacer = phonePacer)
+  private val clock = PaddingClock(role = role, nowMs = monotonicMs(), phonePacer = phonePacer, mode = mode)
   private var ringBuf = ByteArray(Padding.QUEUE)
   private var ringHead = 0
   private var ringSize = 0
@@ -698,6 +735,20 @@ class PaddedSocket(
     clockLock.withLock {
       clock.protect(monotonicMs())
       scheduleTickLocked(0L)
+    }
+  }
+
+  fun setMode(mode: PaddingMode) {
+    clockLock.withLock {
+      clock.setMode(mode)
+      if (mode == PaddingMode.STRICT) scheduleTickLocked(0L)
+    }
+  }
+
+  fun setStandby(standby: Boolean) {
+    clockLock.withLock {
+      clock.setStandby(standby)
+      if (!standby) scheduleTickLocked(0L)
     }
   }
 

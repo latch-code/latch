@@ -168,3 +168,57 @@ it('pads the bulk total to its size bucket once quiet, and never pads a control 
   expect(control.bulkTotal()).toBe(0)
   expect(control.unclocked(10_000)).toBe(false)
 })
+
+it('steps idle pacing down exponentially in adaptive mode, wakes instantly on traffic/protect, and emits zero idle dummies in standby', () => {
+  const simulate = (options: {
+    mode: 'adaptive' | 'strict'
+    durationMs: number
+    writes?: Array<[number, number]>
+    protects?: number[]
+    standbyAt?: number
+  }) => {
+    const clock = new PaddingClock('host', 0, options.mode),
+      cells: Array<[number, number]> = []
+    let queued = 0,
+      wake: number = PADDING.idleMs
+    const rearm = (now: number) => {
+      wake = Math.min(wake, (Math.floor(now / PADDING.activeMs) + 1) * PADDING.activeMs)
+    }
+    for (let now = 0; now < options.durationMs; now++) {
+      if (options.standbyAt === now) clock.setStandby(true)
+      for (const [at, bytes] of options.writes ?? []) if (at === now) ((queued += bytes), rearm(now))
+      for (const at of options.protects ?? []) if (at === now) (clock.protect(now), rearm(now))
+      if (now < wake) continue
+      const next = clock.next(now, queued)
+      if (next.size) {
+        queued -= Math.min(queued, next.size - 3)
+        cells.push([now, next.size])
+      }
+      wake = now + next.wait
+    }
+    return cells
+  }
+
+  // Adaptive step-down: 250ms warm idle -> 2s after 10s -> 10s after 30s.
+  const adaptive = simulate({ mode: 'adaptive', durationMs: 45_000, writes: [[500, 200]] })
+  const tier2 = adaptive.filter(([at]) => at >= 14_000 && at <= 32_000)
+  expect(tier2.map(([at]) => at)).toEqual([14000, 16000, 18000, 20000, 22000, 24000, 26000, 28000, 30000, 32000])
+  expect(adaptive.filter(([at]) => at > 32_000).map(([at]) => at)).toEqual([40000])
+
+  // Instant wake from deep 10s idle on protect(): full 15s 40ms small-cell hold preserved.
+  const woken = simulate({ mode: 'adaptive', durationMs: 55_000, protects: [35_100] })
+  expect(woken.find(([at]) => at >= 35_100)).toEqual([35_120, PADDING.small])
+  const holdCells = woken.filter(([at]) => at >= 35_120 && at < 50_100)
+  expect(holdCells.every(([at, size]) => at % 40 === 0 && size === PADDING.small)).toBe(true)
+  expect(holdCells.length).toBeGreaterThanOrEqual(370)
+
+  // Standby emits zero dummy cells while quiet, yet transmits immediately when real traffic arrives.
+  const standby = simulate({ mode: 'adaptive', durationMs: 35_000, standbyAt: 2_000, writes: [[20_100, 100]] })
+  expect(standby.filter(([at]) => at >= 2_000 && at < 20_100)).toEqual([])
+  expect(standby.find(([at]) => at >= 20_100)).toEqual([20_120, PADDING.small])
+  expect(standby.filter(([at]) => at >= 22_200)).toEqual([])
+
+  // Strict mode ignores standby and step-down, preserving constant 250ms cover.
+  const strict = simulate({ mode: 'strict', durationMs: 45_000, standbyAt: 2_000 })
+  expect(strict.filter(([at]) => at >= 10_000).length).toBe(140)
+})

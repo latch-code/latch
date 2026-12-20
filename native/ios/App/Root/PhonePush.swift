@@ -19,6 +19,7 @@ import UserNotifications
     private var activityUpdates: Task<Void, Never>?
     private var tokenUpdates: [String: Task<Void, Never>] = [:]
     private var acknowledged: [String: String] = [:]
+    private var acknowledgedToken: [String: String] = [:]
     private var updating = false
     /** A notification is being opened now; a change of place meanwhile is the opening's own, not the person's. */
     private(set) var opening = false
@@ -320,6 +321,7 @@ import UserNotifications
                 }
                 let previous = route(host)
                 acknowledged.removeValue(forKey: host.id)
+                acknowledgedToken.removeValue(forKey: host.id)
                 remember(nil, for: host)
                 if let previous {
                     previewSignatures.removeValue(forKey: previous)
@@ -335,6 +337,7 @@ import UserNotifications
         ApprovalSessionPreview.remove(route: old)
         remember(nil, for: host)
         acknowledged.removeValue(forKey: host.id)
+        acknowledgedToken.removeValue(forKey: host.id)
         if hint?.route == old { hint = nil }
         for activity in Live.activities where activity.attributes.route == old {
             let activityId = activity.id
@@ -365,8 +368,45 @@ import UserNotifications
             }
         }
     }
+    /** Rotates the APNs token on an already-subscribed route without waiting for a Face ID content window. */
+    func syncTokenOnly(_ model: PhoneModel) async {
+        guard !updating, !opening, model.connected,
+              let host = model.selectedHost, let route = route(host), let workspace = model.workspace, let token,
+              model.snapshot["host"]["native"]["attentionPush"].bool else { return }
+        let device = LinkBytes.hex(token)
+        let liveStart = ActivityAuthorizationInfo().areActivitiesEnabled ? start.map(LinkBytes.hex) : nil
+        let tokenSig = device + "-" + (liveStart ?? "")
+        if acknowledgedToken[host.id] == tokenSig || acknowledged[host.id]?.hasPrefix(tokenSig + "-") == true { return }
+        var value: [String: NativeJSON] = ["route": .string(route), "token": .string(device)]
+        if let liveStart { value["start"] = .string(liveStart) }
+        do {
+            try await workspace.refreshAttentionToken(.object(value))
+            guard self.route(host) == route, model.workspace === workspace else { return }
+            acknowledgedToken[host.id] = tokenSig
+        } catch {
+            // Unsubscribed or route changed on Host: full `sync(_:)` re-registers once a content window opens.
+        }
+    }
+    /** Sends a live end-to-end APNs test notification via the Host to verify token & relay-bridge/APNs health. */
+    func sendTestPush(_ model: PhoneModel) async -> (ok: Bool, message: String) {
+        guard let host = model.selectedHost, let workspace = model.workspace, model.connected else {
+            return (false, "请先连接电脑后再测试推送。")
+        }
+        do {
+            try await model.ensureVerified(whileCurrent: { model.selectedHost?.id == host.id })
+            let answer = try await workspace.sendTestPush()
+            if answer["ok"].bool {
+                return (true, "测试通知已发出，请留意锁屏或通知中心。")
+            }
+            let reason = answer["reason"].string ?? "请检查电脑推送配置"
+            return (false, "发送未成功（\(reason)）。")
+        } catch {
+            return (false, "暂时无法发送测试通知，请确认连接正常后重试。")
+        }
+    }
     func sync(_ model: PhoneModel) async {
         await syncActivities(model)
+        await syncTokenOnly(model)
         guard Date() >= retryAfter, !updating, !opening, model.connected, model.hasContentWindow, UIApplication.shared.applicationState == .active,
               let host = model.selectedHost, let route = route(host), let workspace = model.workspace, let token,
               model.snapshot["host"]["native"]["attentionPush"].bool else { return }
@@ -402,6 +442,7 @@ import UserNotifications
                 try await workspace.setAttentionSubscription(.object(value))
                 guard self.route(host) == route, model.workspace === workspace else { return }
                 acknowledged[host.id] = signature
+                acknowledgedToken[host.id] = device + "-" + (liveStart ?? "")
                 changed()
             }
         } catch {
@@ -480,7 +521,7 @@ enum PhonePushOffer: Equatable {
     func reason(_ computer: String) -> String? {
         switch self {
         case .ready: return nil
-        case .notConfigured: return "\(computer) 还没配置推送，App 在后台时收不到提醒"
+        case .notConfigured: return "\(computer) 还没配置 Apple 推送，App 离开超过 30 秒后收不到原生锁屏提醒（也可在电脑端配置 Bark / ntfy / Webhook 低功耗推送）"
         case .unusable: return "\(computer) 上的推送配置不能用，App 在后台时收不到提醒。请在那台电脑上查看 host.log"
         }
     }

@@ -190,6 +190,8 @@ public actor NativeWorkspace {
     private var reopen: (@Sendable () async throws -> NativeHTTPConnection)?
     private var installedKind: NativePathCandidate.Kind?
     private var installedCandidateId: String?
+    private var paddingMode: NativePaddingMode = .adaptive
+    private var paddingStandby = false
     private let prefetchChallenge: @Sendable () -> Bool
     private var bulk: (connection: NativeHTTPConnection, handle: String, etag: String, size: Int, until: Date)?
     private var bulkBusy = false
@@ -366,6 +368,8 @@ public actor NativeWorkspace {
             installedTransport?.withdraw()
             installedTransport = transport
             connection = path.connection; reopen = path.reopen; epoch = transport.id; installedKind = path.kind; installedCandidateId = path.candidateId
+            await path.connection.setPaddingMode(paddingMode)
+            if paddingStandby { await path.connection.setPaddingStandby(true) }
             bodyState?.authority.replaceConnection(); bodyState?.resetStream(); bodyState?.offers.removeAll()
             if let old { Task { await old.close() } }
             if lease == nil, prefetchChallenge(), metadata["device"]["scopes"].array.contains(.string("view")) {
@@ -485,28 +489,41 @@ public actor NativeWorkspace {
         guard let endpoint = book.relays.first(where: { LinkBytes.equal($0.relayId, relayId) }), LinkBytes.equal(endpoint.spkiHash, spkiHash), endpoint.profile == profile,
               endpoint.edge == edge else { throw NativeFailure.contextChanged }
         let admission = try NativeRelayAdmission.current(endpoint: endpoint, bookExpiresAt: book.expiresAt, nowMs: UInt64(max(0, Date().timeIntervalSince1970 * 1000)))
+        let desiredPaddingMode = paddingMode
         func current() -> Bool { round == attempt && LinkBytes.equal(hash, bookDevice.bookHash) && revocation == nil && !Task.isCancelled }
-        do {
-            let connection = try await NativeHTTPConnection.relay(endpoint: endpoint, admission: admission, rootSpki: device.rootSpki, knockKey: device.knockKey, identity: keys.identity())
-            guard current() else { await connection.close(); throw NativeFailure.unavailable }; return connection
-        } catch {
-            // The address directory pins self-hosted nodes by TLS key and IP; an edge node is reached only by its origins.
-            guard current(), endpoint.edge == nil, let source = book.directory else { throw error }
-            try await directoryResolver.configure(source)
-            guard current() else { throw NativeFailure.unavailable }
-            await directoryResolver.refresh()
-            for target in await directoryResolver.targets(for: endpoint) {
-                guard current(), try currentBook().expiresAt > UInt64(max(0, Date().timeIntervalSince1970 * 1000)) else { throw NativeFailure.unavailable }
-                do {
-                    let freshPass = try NativeRelayAdmission.current(endpoint: endpoint, bookExpiresAt: book.expiresAt, nowMs: UInt64(max(0, Date().timeIntervalSince1970 * 1000)))
-                    let connection = try await NativeHTTPConnection.relay(target: target, admission: freshPass, rootSpki: device.rootSpki, knockKey: device.knockKey, identity: keys.identity())
-                    guard current() else { await connection.close(); throw NativeFailure.unavailable }
-                    try await directoryResolver.retain(connection, target: target)
-                    guard current() else { await connection.close(); throw NativeFailure.unavailable }; return connection
-                } catch { if !current() { throw NativeFailure.unavailable } }
+        return try await NativeHTTPConnection.$defaultPaddingMode.withValue(desiredPaddingMode) {
+            do {
+                let connection = try await NativeHTTPConnection.relay(endpoint: endpoint, admission: admission, rootSpki: device.rootSpki, knockKey: device.knockKey, identity: keys.identity())
+                guard current() else { await connection.close(); throw NativeFailure.unavailable }; return connection
+            } catch {
+                // The address directory pins self-hosted nodes by TLS key and IP; an edge node is reached only by its origins.
+                guard current(), endpoint.edge == nil, let source = book.directory else { throw error }
+                try await directoryResolver.configure(source)
+                guard current() else { throw NativeFailure.unavailable }
+                await directoryResolver.refresh()
+                for target in await directoryResolver.targets(for: endpoint) {
+                    guard current(), try currentBook().expiresAt > UInt64(max(0, Date().timeIntervalSince1970 * 1000)) else { throw NativeFailure.unavailable }
+                    do {
+                        let freshPass = try NativeRelayAdmission.current(endpoint: endpoint, bookExpiresAt: book.expiresAt, nowMs: UInt64(max(0, Date().timeIntervalSince1970 * 1000)))
+                        let connection = try await NativeHTTPConnection.relay(target: target, admission: freshPass, rootSpki: device.rootSpki, knockKey: device.knockKey, identity: keys.identity())
+                        guard current() else { await connection.close(); throw NativeFailure.unavailable }
+                        try await directoryResolver.retain(connection, target: target)
+                        guard current() else { await connection.close(); throw NativeFailure.unavailable }; return connection
+                    } catch { if !current() { throw NativeFailure.unavailable } }
+                }
+                throw NativeFailure.unavailable
             }
-            throw NativeFailure.unavailable
         }
+    }
+    /** Updates the relay padding mode for the active connection and future relay dials. */
+    public func setPaddingMode(_ mode: NativePaddingMode) async {
+        paddingMode = mode
+        if let connection { await connection.setPaddingMode(mode) }
+    }
+    /** Places the active adaptive relay connection in zero-dummy standby during background hold, or wakes it on return. */
+    public func setPaddingStandby(_ standby: Bool) async {
+        paddingStandby = standby
+        if let connection { await connection.setPaddingStandby(standby) }
     }
     public func setAttentionSubscription(_ value: NativeJSON) async throws {
         let answer = try await getJSON("/link/api/native/attention-subscription", body: true, on: nil, post: value.encoded())
@@ -515,6 +532,16 @@ public actor NativeWorkspace {
     public func setAttentionActivity(_ value: NativeJSON) async throws {
         let answer = try await getJSON("/link/api/native/attention-activity", body: false, on: nil, post: value.encoded())
         guard answer["saved"].bool else { throw NativeFailure.invalidRecord }
+    }
+    /** Window-exempt APNs token rotation for an already-subscribed phone route. */
+    public func refreshAttentionToken(_ value: NativeJSON) async throws {
+        let answer = try await getJSON("/link/api/native/attention-token", body: false, on: nil, post: value.encoded())
+        guard answer["saved"].bool else { throw NativeFailure.invalidRecord }
+    }
+    /** Sends a test APNs push notification to this phone through the Host (requires an open verification window). */
+    public func sendTestPush() async throws -> NativeJSON {
+        let body = try NativeJSON.object(["target": .string("apns")]).encoded()
+        return try await getJSON("/link/api/native/push/test", body: true, on: nil, post: body)
     }
     public func attentionTarget(_ hint: PhonePushHint) async throws -> PhonePushTarget? {
         let body = try NativeJSON.object(["route": .string(hint.route), "ticket": .string(hint.ticket)]).encoded()

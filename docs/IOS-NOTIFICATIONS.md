@@ -3,6 +3,7 @@ description: 已配对 iPhone 的锁屏通知、实时活动、Apple 凭据配�
 sources:
   - apps/host/src/apple-push.ts
   - apps/host/src/native-push.ts
+  - apps/host/src/push-channels.ts
   - apps/host/src/notifications.ts
   - native/ios/App/Conversation/Drawers.swift
   - native/ios/App/Inbox/PhoneQuestionReminders.swift
@@ -13,14 +14,17 @@ sources:
 ---
 # iPhone 锁屏提醒与灵动岛
 
-已配对的 iPhone 可以订阅这台 Host 的待审批、待回答提醒，以及会话完成或异常结束的提醒。手机与 Host 不需要同时打开 Latch 的会话页。Host 直接连 Apple Push Notification service（APNs），需要互联网和与 App 签名团队匹配的 APNs 凭据。默认关闭，不需要另建通知中转服务。
+已配对的 iPhone 可以订阅这台 Host 的待审批、待回答提醒，以及会话完成或异常结束的提醒。手机与 Host 不需要同时打开 Latch 的会话页；手机离开 App 超过 30 秒后中继隧道自动断开省电，所有状态完成与决策提醒均由低功耗推送平面即时送达。Host 支持三种低功耗推送路径：
+1. **Apple 原生 APNs 直连**（复用持久 HTTP/2 连接池，按事件类型设置分层 `apns-expiration`：完成/失败 24 小时、审批/提问/活动启动 1 小时、活动结束 5 分钟）；
+2. **中继内置零知识推送桥（`mode: "relay-bridge"`）**，在 `identity/apns.json` 中指向运营者自己的 Workers 或 Linux 中继 `POST /v1/push` 端点，中继不持有业务明文与设备状态，仅转发封闭词表与密文负载；
+3. **通用零门槛低功耗推送通道（Bark / ntfy / Custom Webhook）**，无需 Apple 开发者账号即可在 Mac「设置 › 通用 › 手机低功耗推送」直接配置、测试并接收任务完成、异常与审批提醒。
 
 ## 配置
 
-1. 在 Apple Developer 账号下为 App ID `codes.latch.ios` 启用 Push Notifications，用相同团队的描述文件给 App 签名安装。模拟器构建、未签名 App、其他团队的 APNs 密钥不能验证真实投递。
-2. 在 Host 数据目录的 `identity` 子目录创建私有文件 `apns.json`。文件归当前系统用户，权限为 0600。用本地编辑器填写 Apple 提供的 Team ID、Key ID 和整段 P-256 私钥。JSON 中的换行用 `\n` 表示。开发签名用 `sandbox`，分发签名用 `production`。该文件只在 Host 启动时读取。由运营者在方便时重启自己的 Host。
-3. 在手机的「设置 → 通知」打开「这台电脑的锁屏提醒」。这一行总在：Host 报告没有配置推送（`HostView.native.attentionPushState` 为 `not-configured`）或配置不能用（`unusable`，原因在那台电脑的 `host.log`）时，开关停用，下面一行写明 App 在后台时收不到这台电脑的提醒；旧 Host 只报告 `attentionPush`。电脑的「设置 › 设备」也在这台手机的设备页写出锁屏提醒是否已开启（`Device.native.lockScreenPush`，手机在这台 Host 有订阅时为真）。若系统通知权限被拒，设置顶部直接提示并给出「去开启」直达系统设置。打开后允许系统通知（含角标），可独立开关「会话完成时提醒」与「会话异常或失败时提醒」（默认开启，向后兼容旧版单开关），并在「图标角标」选择本机与 APNs 同步的角标统计模式（`全部未读`［默认，含待处理、异常、未读已完成及其他在线电脑待处理项］、`仅待处理与异常`、`关闭`）。确认目标电脑后，App 在已验证的原生连接里登记 Apple 令牌。可以分别为每台电脑开关；关闭时需连上对应 Host 得到确认。手机被 Host 撤销后也会停止投递。某个「我的 Agent」在运行设置中关闭了对应类别的通知，或定时任务关闭了完成提醒时，Host 同样不会向手机推送该条提醒。
-4. 可在 iOS 设置控制 Latch 通知和实时活动。iOS 17.2 及以上支持 Apple 远程启动实时活动。关闭实时活动或设备还没有活动令牌时，使用普通通知；会话完成与异常提醒始终走普通锁屏通知（采用封闭词表结构化 `title` + `subtitle`［非私有会话附已校验预设 Agent 名，如 `Codex · 已完成`］、`body`、按电脑与类别划分的 `thread-id`、`interruption-level`［决策/异常为 `time-sensitive`，完成为 `active`］、`relevance-score`［决策 1.0 / 异常 0.85 / 完成 0.65］、对应操作分类 `category` 以及遵循 `badgeMode` 的 `badge` 计数；私有会话仅发通用文案且不含 Agent 名）。灵动岛的呈现取决于设备及系统设置。未开启 APNs 时，App 退后台仍在 30 秒连接窗口内结算的会话会遵循完成/异常开关发一条带结构化副标题与角标的本机封闭词表提醒兜底，打开对应会话后自动撤回。
+1. **通用低功耗推送通道（零门槛推荐）**：在 Mac 的「设置 › 通用 › 手机低功耗推送」添加 Bark（iOS 免费极速直推）、ntfy 或自定义 Webhook，可分别勾选审批、提问、完成、异常事件并一键「测试」。凭据与通道配置以 `0600` 权限保存在 `identity/push-channels.json`（不进入日志与数据导出），出站请求经 `createEgressFetch` 做 SSRF 防护（云元数据地址始终禁止，仅显式勾选「允许内网地址」时放行局域网/Tailscale），私有会话永不包含会话标题。
+2. **Apple 原生 APNs（直连或中继桥）**：在 Apple Developer 账号下为 App ID `codes.latch.ios` 启用 Push Notifications，用相同团队的描述文件给 App 签名安装。在 Host 数据目录的 `identity` 子目录创建私有文件 `apns.json`（`0600`）。直连模式填写 `environment`、`teamId`、`keyId`、`privateKey`；中继桥模式填写 `{"mode":"relay-bridge","url":"https://relay.example.com","token":"<桥令牌>","environment":"production"}`。该文件在 Host 启动时读取。
+3. 在手机的「设置 → 通知」打开「这台电脑的锁屏提醒」，已登记后可在设置页点击「发送测试通知」端到端验证推送链路。这一行总在：Host 报告没有配置推送（`HostView.native.attentionPushState` 为 `not-configured`）或配置不能用（`unusable`，原因在那台电脑的 `host.log`）时，开关停用，下面一行写明 App 在后台时收不到这台电脑的提醒；旧 Host 只报告 `attentionPush`。电脑的「设置 › 设备」也在这台手机的设备页写出锁屏提醒是否已开启（`Device.native.lockScreenPush`，手机在这台 Host 有订阅时为真）。若系统通知权限被拒，设置顶部直接提示并给出「去开启」直达系统设置。打开后允许系统通知（含角标），可独立开关「会话完成时提醒」与「会话异常或失败时提醒」（默认开启，向后兼容旧版单开关），并在「图标角标」选择本机与 APNs 同步的角标统计模式（`全部未读`［默认，含待处理、异常、未读已完成及其他在线电脑待处理项］、`仅待处理与异常`、`关闭`）。确认目标电脑后，App 在已验证的原生连接里登记 Apple 令牌；之后 iOS 轮换 APNs 令牌时可通过免正文窗口的窄接口 `POST /link/api/native/attention-token`（仅在 `route` 匹配已登记设备时更新令牌）自动续期，避免长时间未打开 Face ID 导致令牌失效。Host 重启后也会自动重置内存序号水位并结合持久化去重窗口（`deliveredSettlementIds`）确保重启后的新完成事件绝不漏推、旧事件绝不重推。可以分别为每台电脑开关；关闭时需连上对应 Host 得到确认。手机被 Host 撤销后也会停止投递。某个「我的 Agent」在运行设置中关闭了对应类别的通知，或定时任务关闭了完成提醒时，Host 同样不会向手机推送该条提醒。
+4. 可在 iOS 设置控制 Latch 通知和实时活动。iOS 17.2 及以上支持 Apple 远程启动实时活动。关闭实时活动或设备还没有活动令牌时，使用普通通知；会话完成与异常提醒始终走普通锁屏通知（采用封闭词表结构化 `title` + `subtitle`［非私有会话附已校验预设 Agent 名，如 `Codex · 已完成`］、`body`、按电脑与类别划分的 `thread-id`、`interruption-level`［决策/异常为 `time-sensitive`，完成为 `active`］、`relevance-score`［决策 1.0 / 异常 0.85 / 完成 0.65］、对应操作分类 `category` 以及遵循 `badgeMode` 的 `badge` 计数；私有会话仅发通用文案且不含 Agent 名）。灵动岛的呈现取决于设备及系统设置。未开启 APNs 时，App 退后台进入 30 秒连接暂留期后，自适应填充立即转入零空包 `standby` 待机，同时维持一条不含任何私密正文的轻量列表状态流；该窗口内结算的会话会遵循完成/异常开关即时发出一条带结构化副标题与角标的本机封闭词表提醒兜底，打开对应会话后自动撤回。
 
 ```json
 {

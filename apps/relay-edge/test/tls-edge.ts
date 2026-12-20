@@ -3,11 +3,11 @@ import { webcrypto } from 'node:crypto'
 import type { Duplex } from 'node:stream'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
-import { encodeFrame, hex, WebSocketParser } from '@latch-code/link-wire'
+import { decodeTextKeepalive, encodeFrame, encodeTextKeepalive, hex, WebSocketParser } from '@latch-code/link-wire'
 import { acceptKey } from '@latch-code/link-client/websocket'
 import { createEdgeWorker } from '../src/edge.ts'
-import type { EdgeEnv, EdgePlatform, EdgeSubtle, EdgeWebSocket } from '../src/platform.ts'
-import { ClientSocket, FakeObjects, FakeResponse, request } from './harness.ts'
+import type { EdgeEnv, EdgePlatform, EdgeSubtle } from '../src/platform.ts'
+import { ClientSocket, FakeObjects, FakeResponse, ServerSocket, request } from './harness.ts'
 
 function realPlatform(): EdgePlatform {
   return {
@@ -17,33 +17,13 @@ function realPlatform(): EdgePlatform {
     respond: (status, body, headers) => new FakeResponse(status, body, headers),
     pair() {
       const client = new ClientSocket()
-      const server = new (class {
-        listeners = new Map<string, Array<(event: { data: unknown }) => void>>()
-        closed = false
-        bufferedAmount = 0
-        binaryType: EdgeWebSocket['binaryType'] = 'blob'
-        accept() {}
-        send(data: Uint8Array) {
-          if (this.closed) throw new Error('closed')
-          this.bufferedAmount += data.length
-          client.deliver(new Uint8Array(data), () => (this.bufferedAmount -= data.length))
-        }
-        close(code?: number) {
-          if (this.closed) return
-          this.closed = true
-          client.shut(code ?? 1000)
-        }
-        addEventListener(type: string, listener: (event: { data: unknown }) => void) {
-          this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener])
-        }
-        emit(type: string, event: { data: unknown } = { data: undefined }) {
-          for (const listener of this.listeners.get(type) ?? []) listener(event)
-        }
-      })()
-      client.server = server as never
+      const server = new ServerSocket(client)
+      client.server = server
       return [client, server]
     },
-    upgrade: (client, protocol) => new FakeResponse(101, undefined, { 'Sec-WebSocket-Protocol': protocol }, client as ClientSocket),
+    upgrade: (client, protocol, extraHeaders) =>
+      new FakeResponse(101, undefined, { 'Sec-WebSocket-Protocol': protocol, ...extraHeaders }, client as ClientSocket),
+    autoResponsePair: (req, res) => ({ request: req, response: res }),
     setTimeout: (callback, ms) => setTimeout(callback, ms),
     clearTimeout: handle => clearTimeout(handle as NodeJS.Timeout),
     setInterval: (callback, ms) => setInterval(callback, ms),
@@ -94,12 +74,21 @@ export async function startTlsEdge(options: {
         raw.end(`HTTP/1.1 ${response.status} Refused\r\nContent-Length: 0\r\n\r\n`)
         return
       }
+      const answer = response as FakeResponse
+      const extraLines = Object.entries(answer.headers)
+        .filter(([name]) => name.toLowerCase() !== 'sec-websocket-protocol')
+        .map(([name, value]) => `${name}: ${value}\r\n`)
+        .join('')
       raw.write(
-        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(String(incoming.headers['sec-websocket-key']))}\r\nSec-WebSocket-Protocol: latch-relay.2\r\n\r\n`,
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(String(incoming.headers['sec-websocket-key']))}\r\nSec-WebSocket-Protocol: latch-relay.2\r\n${extraLines}\r\n`,
       )
-      const parser = new WebSocketParser(true)
+      const allowTextPing = answer.headers['X-Latch-Keepalive'] === 'text-ping'
+      const parser = new WebSocketParser(true, { allowTextPing })
       client.deliver = (payload, written) => {
         if (!raw.destroyed) raw.write(encodeFrame({ opcode: 2, payload }), () => written?.())
+      }
+      client.deliverText = text => {
+        if (!raw.destroyed && (text === 'latch-ping' || text === 'latch-pong')) raw.write(encodeTextKeepalive(text))
       }
       client.shut = code => {
         client.closed = code
@@ -108,7 +97,11 @@ export async function startTlsEdge(options: {
       const feed = (chunk: Buffer) => {
         try {
           for (const frame of parser.feed(chunk)) {
-            if (frame.opcode === 2) client.raw(frame.payload)
+            if (frame.opcode === 1) {
+              const text = decodeTextKeepalive(frame.payload)
+              if (text) client.raw(text)
+              else raw.destroy()
+            } else if (frame.opcode === 2) client.raw(frame.payload)
             else if (frame.opcode === 9) raw.write(encodeFrame({ opcode: 10, payload: frame.payload }))
             else if (frame.opcode === 8) raw.destroy()
           }

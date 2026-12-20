@@ -119,3 +119,31 @@ it('drops queued bulk bytes and closes when the guard fails before the next uncl
   expect(transport.destroyed).toBe(true)
   expect(cells.length).toBe(before + 1)
 })
+
+it('cuts idle dummy traffic in adaptive mode while allowing live switching to strict cover and standby', async () => {
+  vi.useFakeTimers(fakeClock)
+  const { transport, cells } = recordingTransport()
+  const socket = new PaddedStream(transport, 'host', { mode: 'adaptive' })
+  socket.on('error', () => {})
+  // Advance 60 seconds completely idle: warm 10s (40 cells) + 20s at 2s (10 cells) + 30s at 10s (3 cells) ~= 53 cells (vs 240 in strict).
+  await vi.advanceTimersByTimeAsync(60_000)
+  const afterAdaptive = cells.length
+  expect(afterAdaptive).toBeLessThan(65)
+  // Switching to standby produces zero dummy cells over the next 30 seconds.
+  socket.setStandby(true)
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(cells.length).toBe(afterAdaptive)
+  // Writing real bytes during standby transmits immediately, then falls silent again after the 2s active tail.
+  socket.write(Buffer.from('status-update'))
+  await vi.advanceTimersByTimeAsync(100)
+  expect(cells.length).toBeGreaterThan(afterAdaptive)
+  await vi.advanceTimersByTimeAsync(3_000)
+  const afterTail = cells.length
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(cells.length).toBe(afterTail)
+  // Switching to strict mode immediately resumes 250ms constant cover even if standby was requested.
+  socket.setMode('strict')
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(cells.length - afterTail).toBeGreaterThanOrEqual(18)
+  socket.destroy()
+})
