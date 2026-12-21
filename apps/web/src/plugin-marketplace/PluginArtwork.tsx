@@ -9,6 +9,7 @@ import {
   FileText,
   Layers,
   LayoutList,
+  MessageSquare,
   Network,
   Orbit,
   Shapes,
@@ -36,6 +37,8 @@ function bundledIcon(id: string) {
       return LayoutList
     case 'context-insights':
       return ChartColumn
+    case 'lark':
+      return MessageSquare
   }
 }
 

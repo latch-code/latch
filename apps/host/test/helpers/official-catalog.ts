@@ -2,11 +2,11 @@ import type { PluginCatalogListing } from '@latch-code/protocol'
 import { createHash } from 'node:crypto'
 import { vi } from 'vitest'
 import { officialGithubResponse } from '@latch-code/testkit'
+import bundledCatalog from '../../../../examples/latch.catalog.json' with { type: 'json' }
 import type { FetchLike } from '../../src/egress.ts'
 import { requireBundledPlugin } from '../../src/plugin-catalog.ts'
 
 const id = 'context-insights'
-const ids = ['shift-handoff', 'release-review', 'release-check', id]
 
 interface ExtraOfficialPlugin {
   id: string
@@ -17,10 +17,11 @@ interface ExtraOfficialPlugin {
 
 function snapshot(version?: string, suffix = '', extra?: ExtraOfficialPlugin) {
   const files = new Map<string, string>()
-  const catalog: Array<Record<string, unknown>> = ids.map(pluginId => {
+  const catalog: Array<Record<string, unknown>> = bundledCatalog.plugins.map(entry => {
+    const pluginId = entry.id
     const { manifest, files: contents } = requireBundledPlugin(pluginId).bundle
     const folder = `plugins/${pluginId}`
-    const declaration = manifest.formatVersion === 2 ? 'latch-app.json' : 'latch-plugin.json'
+    const declaration = entry.manifest
     files.set(`${folder}/${declaration}`, JSON.stringify(pluginId === id && version ? { ...manifest, version } : manifest))
     for (const file of contents) files.set(`${folder}/${file.path}`, file.content + (pluginId === id ? suffix : ''))
     return { id: pluginId, folder, manifest: declaration, files: contents.map(file => file.path) }

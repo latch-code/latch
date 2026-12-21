@@ -181,7 +181,7 @@ it('checks the official catalog and updates an existing bundled installation thr
   const commit = github.publishContext('9.0.0', '\n// New panel.\n')
   const check = () => owner.json<PluginCatalogCheckResult>(`${route}/check`, { body: { force: true } })
   const result = await check()
-  expect(result.plugins).toHaveLength(4)
+  expect(result.plugins).toHaveLength(5)
   expect(result.plugins.find(item => item.id === pluginId)).toMatchObject({ commit, version: '9.0.0', updateStatus: 'available' })
   const known = (await owner.json<{ packages: PluginPackageSummary[] }>('plugin-packages')).packages
   expect(known.find(item => item.id === pluginId)?.catalogUpdate).toEqual({ version: '9.0.0', status: 'available' })

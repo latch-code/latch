@@ -92,6 +92,29 @@
         "agent": "Shows you session statistics without requiring extra work from the agent.",
         "access": "The panel runs with workbench page permissions. The context interface provides read-only statistics and turn navigation for the current session. Confirm this code on the host Mac before applying it."
       }
+    },
+    {
+      "id": "lark",
+      "folder": "lark",
+      "manifest": "latch-plugin.json",
+      "files": ["lib/host.mjs", "lib/bridge.mjs", "SKILL.md", "src/settings.tsx"],
+      "facets": ["tool", "skill", "app"],
+      "zh": {
+        "name": "飞书 / Lark",
+        "kind": "工具 · 技能 · 设置页",
+        "summary": "连接飞书机器人和个人 Agent，即可在私聊或群里 @ 机器人对话，也能在 Latch 查看往来消息。",
+        "use": "在运行 Latch 的电脑上安装官方 @larksuite/cli 并连接机器人，然后在插件设置页选一个个人 Agent。支持直接回复的 Latch 会将答复送回原对话；你可以在该对话中改为先审后发，也可以在插件设置中限制接收范围或暂停连接。",
+        "agent": "按多账号路由规则将外部消息送入对应个人 Agent 的独立话题会话（不碰唯一聊天）；另提供支持按 profile 调用的列出、读取、搜索、回复与发送五个需逐次审批的工具与协作技能。",
+        "access": "可信本机 Host 模块与托管回环桥接服务，调用你本机已登录的 lark-cli；外部消息按不可信资料处理。首次应用与授权设置页需在 Mac 确认。"
+      },
+      "en": {
+        "name": "Lark / Feishu",
+        "kind": "Tools · Skill · Settings page",
+        "summary": "Chat with a Personal Agent through a Lark or Feishu bot in direct messages or group mentions, and follow the conversation in Latch.",
+        "use": "Connect your bot with the official @larksuite/cli on the computer running Latch, then select a Personal Agent in plugin settings. On compatible hosts, the bot replies in the original conversation. You can choose to review replies in a particular conversation, restrict incoming messages, or pause a connection.",
+        "agent": "Routes inbound messages per account and filter into dedicated external threads of the matching Personal Agents without touching their main chats, and adds five profile-aware approval-gated tools plus a workflow skill.",
+        "access": "Trusted local Host module and loopback bridge service running your signed-in lark-cli; inbound text is treated as untrusted external material. Confirm code and settings page capabilities on the host Mac."
+      }
     }
   ]
 }

@@ -23,6 +23,8 @@
     "apps/site/public/",
     // The official plugins' modules as the plugin-market repository builds and ships them: their bytes are the
     // reviewed revision (apps/host/test/plugin-bundle-hashes.test.ts).
-    "examples/*/lib/"
+    "examples/*/lib/",
+    // Shipped byte-for-byte mirror of the official lark plugin from plugin-market.
+    "examples/lark/"
   ]
 }

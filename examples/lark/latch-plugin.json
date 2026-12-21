@@ -1,0 +1,138 @@
+{
+  "formatVersion": 2,
+  "id": "lark",
+  "name": "飞书 / Lark",
+  "version": "1.5.0",
+  "description": "把飞书或 Lark 机器人连接到个人 Agent，在私聊和群里的 @ 中对话，并在 Latch 查看往来消息。",
+  "requires": {
+    "appSdk": "^1"
+  },
+  "host": [
+    "./lib/host.mjs"
+  ],
+  "skills": [
+    {
+      "id": "lark-workflow",
+      "name": "飞书 / Lark 协作",
+      "description": "在 Latch 个人 Agent 中处理来自飞书或 Lark（含多账号）的外部消息、查看上下文并安全起草回复。",
+      "file": "./SKILL.md"
+    }
+  ],
+  "settings": [
+    {
+      "key": "inboundEnabled",
+      "title": "接收飞书 / Lark 消息触发 Agent",
+      "description": "已连接的机器人会把来信交给选定的 Agent。关闭后暂停接收。",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "reactionFeedback",
+      "title": "消息表情反馈",
+      "description": "收到消息开始处理时在原消息贴 Typing 表情；默认在回复发出后替换为 DONE，也可仅在执行期间显示或关闭（需机器人开通 im:message.reactions:write_only 权限）。",
+      "type": "select",
+      "options": [
+        { "value": "typing-done", "label": "处理中 Typing，回复后换 DONE" },
+        { "value": "typing-only", "label": "仅处理中显示 Typing" },
+        { "value": "off", "label": "关闭表情反馈" }
+      ],
+      "default": "typing-done"
+    },
+    {
+      "key": "streamingCards",
+      "title": "直回流式进度卡片（CardKit 2.0）",
+      "description": "在已允许直接回复的会话中，思考较久或输出正文时通过飞书 CardKit 2.0 卡片实时展示进度并在原卡片内完成回复；缺少 cardkit:card:write 权限时自动回退为普通消息。",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "routesJson",
+      "title": "多账号路由规则（JSON）",
+      "description": "由插件设置页维护的多账号 × 多 Agent 路由配置（最多 16 条，单条可独立指定 profile、目标 Agent、消息范围与白名单）。",
+      "type": "text"
+    },
+    {
+      "key": "targetAgentId",
+      "title": "默认接收消息的 Agent（单路由兼容）",
+      "description": "未配置多路由时生效的个人 Agent ID（形如 agt_...）。",
+      "type": "text"
+    },
+    {
+      "key": "chatScope",
+      "title": "默认消息范围（单路由兼容）",
+      "description": "仅私聊最安全；选群内 @ 或全部消息时，建议配合会话或发送者白名单使用。",
+      "type": "select",
+      "options": [
+        { "value": "p2p", "label": "仅私聊消息" },
+        { "value": "mentions", "label": "私聊与群内 @ 提及" },
+        { "value": "all", "label": "全部机器人可见消息" }
+      ],
+      "default": "p2p"
+    },
+    {
+      "key": "allowedChatIds",
+      "title": "默认允许的会话 ID（单路由兼容）",
+      "description": "留空不限；填写逗号分隔的 oc_ 开头会话 ID。",
+      "type": "text"
+    },
+    {
+      "key": "allowedSenderIds",
+      "title": "默认允许的发送者 ID（单路由兼容）",
+      "description": "留空不限；填写逗号分隔的 ou_ 开头用户 open_id。",
+      "type": "text"
+    },
+    {
+      "key": "profile",
+      "title": "默认 lark-cli 配置档案（单路由兼容）",
+      "description": "留空使用 lark-cli 默认档案；多账号场景请优先使用上方多路由规则。",
+      "type": "text"
+    }
+  ],
+  "services": [
+    {
+      "id": "bridge",
+      "title": "飞书 / Lark 事件桥接",
+      "script": "./lib/bridge.mjs",
+      "args": [
+        "--port",
+        "{port}",
+        "--token-file",
+        "{tokenFile}",
+        "--enabled",
+        "{setting:inboundEnabled}",
+        "--managed"
+      ],
+      "health": {
+        "path": "/healthz"
+      },
+      "startupTimeoutMs": 30000,
+      "waits": {
+        "3": "login"
+      },
+      "login": {
+        "command": "lark-cli",
+        "args": [
+          "auth",
+          "login"
+        ]
+      }
+    }
+  ],
+  "apps": [
+    {
+      "id": "settings",
+      "title": "设置",
+      "icon": "settings",
+      "entry": "src/settings.tsx",
+      "placement": "settings",
+      "dataVersion": 1,
+      "capabilities": {
+        "plugin.methods": [
+          "status",
+          "testTrigger"
+        ],
+        "plugin.settings": "write"
+      }
+    }
+  ]
+}

@@ -231,6 +231,7 @@ const catalogManifests = {
   'release-review': { name: 'Release checklist panel', version: '1.0.0' },
   'release-check': { name: 'Release check history', version: '1.0.0' },
   'context-insights': { name: 'Context', version: '1.0.0' },
+  lark: { name: '飞书 / Lark', version: '1.5.0' },
 }
 
 it('finds bundled plugins by their displayed English filter labels', async () => {
@@ -256,15 +257,15 @@ it('finds bundled plugins by their displayed English filter labels', async () =>
     )
     const search = element.querySelector('input[type="search"]') as HTMLInputElement
     const nativeInputSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-    for (const [term, title] of [
-      ['App pages', 'Release check history'],
-      ['Tools', 'Release checklist panel'],
-    ]) {
+    for (const [term, titles] of [
+      ['App pages', ['Release check history', 'Lark / Feishu']],
+      ['Tools', ['Release checklist panel', 'Lark / Feishu']],
+    ] as const) {
       await act(async () => {
         nativeInputSetter.call(search, term)
         search.dispatchEvent(new Event('input', { bubbles: true }))
       })
-      expect(Array.from(element.querySelectorAll('h3'), item => item.textContent)).toEqual([title])
+      expect(Array.from(element.querySelectorAll('h3'), item => item.textContent)).toEqual(titles)
     }
   } finally {
     act(() => root.unmount())

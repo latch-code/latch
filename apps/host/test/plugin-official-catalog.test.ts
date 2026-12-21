@@ -9,16 +9,17 @@ const refs = 'https://github.com/latch-code/plugin-market.git/info/refs?service=
 const codeload = 'https://codeload.github.com/latch-code/plugin-market/tar.gz/'
 const raw = 'https://raw.githubusercontent.com/latch-code/plugin-market/'
 
-it('checks all four packages in one anonymous, commit-pinned read and rechecks only main when it has not changed', async () => {
+it('checks all bundled packages in one anonymous, commit-pinned read and rechecks only main when it has not changed', async () => {
   const github = officialCatalogFixture()
   const catalog = createOfficialCatalog({ fetch: github.fetch, dataDir: '' })
   const bundled = catalog.get(id)!
   expect(bundled.commit).toBeUndefined()
+  expect(catalog.get('lark')?.checked.bundle.manifest.version).toBe('1.5.0')
   expect(catalog.get('not-in-market')).toBeUndefined()
   const commit = github.publishContext('9.0.0')
   const [snapshot, same] = await Promise.all([catalog.checkAll(authorize), catalog.checkAll(authorize)])
   expect(snapshot).toEqual(same)
-  expect(snapshot).toHaveLength(4)
+  expect(snapshot).toHaveLength(5)
   const candidate = catalog.get(id)!
   expect(candidate).toMatchObject({ commit, checked: { bundle: { manifest: { id, version: '9.0.0' } } } })
   expect(catalog.at(id, bundled.checked.revision)).toBeUndefined()
@@ -148,28 +149,28 @@ it('includes non-bundled official plugins from plugin-market and requires their 
   }
   const extraManifest = {
     formatVersion: 1,
-    id: 'lark',
-    name: '飞书协作',
-    version: '1.3.1',
+    id: 'extra-workflow',
+    name: '团队协作',
+    version: '1.0.0',
     description: '官方扩展插件。',
-    skills: [{ id: 'lark', name: '飞书协作', description: '协作说明。', file: 'SKILL.md' }],
+    skills: [{ id: 'workflow', name: '团队协作', description: '协作说明。', file: 'SKILL.md' }],
   }
-  expect(catalog.get('lark')).toBeUndefined()
+  expect(catalog.get('extra-workflow')).toBeUndefined()
   const commit = github.publishExtra({
-    id: 'lark',
+    id: 'extra-workflow',
     manifest: extraManifest,
-    files: [{ path: 'SKILL.md', content: '# Lark\n\nFollow the workflow.\n' }],
+    files: [{ path: 'SKILL.md', content: '# Extra\n\nFollow the workflow.\n' }],
     listing: { ...listing, facets: [...listing.facets] },
   })
   const releases = await catalog.checkAll(authorize, true)
-  expect(releases).toHaveLength(5)
-  const lark = catalog.get('lark')!
-  expect(lark).toMatchObject({
+  expect(releases).toHaveLength(6)
+  const extra = catalog.get('extra-workflow')!
+  expect(extra).toMatchObject({
     commit,
     listing: { facets: ['skill'], zh: { name: '飞书协作' }, en: { name: 'Lark workflow' } },
-    checked: { bundle: { manifest: { id: 'lark', version: '1.3.1' } } },
+    checked: { bundle: { manifest: { id: 'extra-workflow', version: '1.0.0' } } },
   })
-  expect(catalog.at('lark', lark.checked.revision)).toEqual(lark)
+  expect(catalog.at('extra-workflow', extra.checked.revision)).toEqual(extra)
 
   github.publishExtra({
     id: 'unlisted-plugin',
@@ -177,5 +178,5 @@ it('includes non-bundled official plugins from plugin-market and requires their 
     files: [{ path: 'SKILL.md', content: '# Unlisted\n' }],
   })
   await expect(catalog.checkAll(authorize, true)).rejects.toMatchObject({ code: 'plugin-external-content-invalid' })
-  expect(catalog.get('lark')).toEqual(lark)
+  expect(catalog.get('extra-workflow')).toEqual(extra)
 })
