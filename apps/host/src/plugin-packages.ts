@@ -87,6 +87,12 @@ export const pluginManifestSchema = z
     if (modelProblem) context.addIssue({ code: 'custom', message: modelProblem, path: ['modelServices'] })
   })
 
+/**
+ * The `formatVersion`s this Host loads, read from the schema that loads them. A release's update feed carries this list,
+ * and an installed app turns off every plugin whose format is missing from it, so it must never fall behind the schema.
+ */
+export const PLUGIN_PACKAGE_FORMATS: readonly number[] = pluginManifestSchema.options.map(option => option.shape.formatVersion.value)
+
 function hostModule(value: unknown): value is HostModule {
   return typeof value === 'object' && value !== null && 'activate' in value && typeof value.activate === 'function'
 }

@@ -3,7 +3,8 @@ import type { KeyObject } from 'node:crypto'
 import { constants, createReadStream } from 'node:fs'
 import { lstat, open, realpath, stat } from 'node:fs/promises'
 import { dirname, resolve, sep } from 'node:path'
-import { HOST_PROTOCOL, PLUGIN_PACKAGE_FORMATS } from '../src/update-window.ts'
+import { PLUGIN_PACKAGE_FORMATS } from '../src/plugin-packages.ts'
+import { HOST_PROTOCOL } from '../src/update-window.ts'
 import { REPOSITORY_ROOT } from './host-bundle.ts'
 
 /**

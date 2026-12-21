@@ -12,11 +12,11 @@ import { PushChannelDispatcher, pushChannelCreateInput, pushChannelUpdateInput }
 import type { PushStatusResponse } from '@latch-code/protocol'
 import { HostNotificationHub, type RemoteWorkNoticeInput } from './notifications.ts'
 import { SessionObservations } from './session-observations.ts'
+import { PLUGIN_PACKAGE_FORMATS } from './plugin-packages.ts'
 import { ConfigRequests, notSentConfig, type ConfigBegin } from './config-requests.ts'
 import {
   HeldPlugins,
   HOST_PROTOCOL,
-  PLUGIN_PACKAGE_FORMATS,
   RequestRecords,
   TurnReceipts,
   UPDATE_COMMIT_TTL_MS,

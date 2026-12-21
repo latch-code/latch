@@ -10,8 +10,6 @@ import { writeFileAtomic } from '@latch-code/core/node-kit'
  * what a release's bundled Host speaks to tell an App-only update from one that changes the Host.
  */
 export const HOST_PROTOCOL = 1
-/** The plugin package `formatVersion`s this Host loads (`plugin-packages.ts`). */
-export const PLUGIN_PACKAGE_FORMATS: readonly number[] = [1]
 /** An install window lapses unless the desktop app renews it; a desktop app that went away cannot hold starts shut. */
 export const UPDATE_WINDOW_TTL_MS = 10 * 60_000
 /** A committed window (the Host about to be stopped) holds this long at most: a desktop app that quit in between does not shut starts until a restart. */

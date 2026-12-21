@@ -18,6 +18,7 @@ import {
   writeInfoPlist,
 } from '../scripts/desktop-release.ts'
 import { hostBundleOptions } from '../scripts/host-bundle.ts'
+import { pluginManifestSchema } from '../src/plugin-packages.ts'
 import { MACOS_MINIMUM, swiftTarget } from '../scripts/native-target.ts'
 import {
   createReleaseKey,
@@ -282,6 +283,16 @@ it('keeps the release key in a private file outside the repository and signs a f
     },
   ])
   expect(release.expiresAt).toBe('2027-03-01T00:00:00.000Z')
+  // An installed app turns off every plugin whose format the feed leaves out: each format the Host loads has to be there.
+  for (const formatVersion of [1, 2]) {
+    const manifest = { formatVersion, id: 'notes', name: 'Notes', version: '1.0.0', description: 'Notes.' }
+    expect(pluginManifestSchema.safeParse(manifest).error?.issues).toBeUndefined()
+    expect(release.pluginApi.formats).toContain(formatVersion)
+  }
+  expect(
+    pluginManifestSchema.safeParse({ formatVersion: 3, id: 'notes', name: 'Notes', version: '1.0.0', description: 'Notes.' }).success,
+  ).toBe(false)
+  expect(release.pluginApi.formats).not.toContain(3)
   await expect(feedRelease({ version: '0.2.0-beta.1', archive, arch: 'arm64', notes: { 'zh-CN': '', en: '' } })).rejects.toThrow('x.y.z')
 
   const feed = signFeed(release, privateKey, publicKey)
