@@ -244,6 +244,9 @@
   flex: 1;
   min-width: 0;
   min-height: 0;
+  /* The lists inside bleed into the column's side padding for their scrollbar and row edges; the pane clips out there too. */
+  margin-inline: calc(-1 * var(--sp-8));
+  padding-inline: var(--sp-8);
   overflow: hidden;
 }
 .sidebar-space-pane[hidden] {
