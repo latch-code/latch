@@ -257,11 +257,43 @@ export interface PluginReplyDispatch {
   target: Readonly<Record<string, string>>
   text: string
   operationId: string
+  /** Opaque identity of the bound outside turn on this Host; matches `PluginFeedbackEvent.turnId`. */
+  turnId?: string
   signal: AbortSignal
   /** Check again after account lookup, immediately before the platform write. */
   authorize(): void
 }
 export type PluginReplyHandler = (input: PluginReplyDispatch) => Promise<PluginReplyResult>
+
+export type PluginTurnFeedbackPhase = 'accepted' | 'working' | 'waiting-input' | 'streaming' | 'settled'
+export type PluginTurnOutcome = 'replied' | 'review-pending' | 'failed' | 'cancelled' | 'no-reply'
+/**
+ * Best-effort progress of one bound outside turn, delivered only to the active plugin generation that received the
+ * event. Held triggers never emit feedback. `streaming` fires only when the conversation holds a standing direct-reply
+ * permission and the Agent is writing inside its final reply envelope; ordinary reasoning and tool data stay in Latch.
+ */
+export interface PluginFeedbackEvent {
+  /** Opaque identity of this bound outside turn; matches `PluginReplyDispatch.turnId`. */
+  turnId: string
+  /** The reply target of the event that started this turn, exactly as the plugin supplied it. */
+  target: Readonly<Record<string, string>>
+  phase: PluginTurnFeedbackPhase
+  /** Whether the conversation currently permits unreviewed direct replies for this turn. */
+  directReply: boolean
+  /** Short, sanitized, high-level status label (no file paths, arguments or secrets), e.g. for `working` or `waiting-input`. */
+  activity?: string
+  /** Current verified partial reply body for `phase: 'streaming'`, never secret-bearing and never internal prose. */
+  text?: string
+  /** Set only for `phase: 'settled'`. */
+  outcome?: PluginTurnOutcome
+  /** Confirmed reply receipt when `outcome` is `'replied'`. */
+  receipt?: string
+  /** Aborts after the Host's feedback deadline; stop platform writes once aborted. */
+  signal: AbortSignal
+  /** Check again immediately before any platform write that exposes `text` or mutates the conversation. */
+  authorize(): void
+}
+export type PluginFeedbackHandler = (event: PluginFeedbackEvent) => void | Promise<void>
 
 export interface PluginDecisionOption {
   /** Opaque: hand it back unchanged in `decide()`. */
@@ -375,6 +407,8 @@ export interface PluginAgentBridge {
    * `PluginReplySource.sender`, `registerDecisionHandler` and `decide` are understood.
    */
   readonly conversationDecisions?: true
+  /** Hosts that emit turn lifecycle and authorized direct-reply progress to a registered feedback handler. */
+  readonly conversationFeedback?: true
   /** Available on Hosts with source-bound replies. Register during plugin activation. */
   registerReplyHandler?(handler: PluginReplyHandler, options: { outboundTools: readonly string[] }): void
   /**
@@ -382,6 +416,11 @@ export interface PluginAgentBridge {
    * `handler` shows one pending decision in its conversation; `settled` is told once when a shown decision stops waiting.
    */
   registerDecisionHandler?(handler: PluginDecisionHandler, options?: { settled?: PluginDecisionSettledHandler }): void
+  /**
+   * Available with `conversationFeedback`. Register once, during plugin activation, after `registerReplyHandler`.
+   * Receives best-effort progress for bound outside turns (`accepted` -> `working` / `waiting-input` / `streaming` -> `settled`).
+   */
+  registerFeedbackHandler?(handler: PluginFeedbackHandler): void
   /**
    * Available with `conversationDecisions`. Reports a choice made in the conversation. Resolves with the Host's verdict;
    * rejects only for a malformed input (400) or a plugin that is no longer active (409).

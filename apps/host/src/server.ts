@@ -80,6 +80,7 @@ import { DataInventoryService } from './data-inventory.ts'
 import { Automations, automationSummary, type AutomationStartInput } from './automations.ts'
 import { PluginReplies, type PluginReplyDelivery } from './plugin-replies.ts'
 import { PluginDecisions } from './plugin-decisions.ts'
+import { PluginFeedback } from './plugin-feedback.ts'
 import {
   collectSourceReplyDrafts,
   recoverSourceReplyBindings,
@@ -2267,6 +2268,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     let larkActiveSince = now()
     registry.watch(id => {
       if (id === 'lark') larkActiveSince = now()
+      pluginFeedback?.sweep()
     })
     startupCleanup.push(() => registry.close())
     // Whose settings a plugin reads: a `--plugin` package's are its ID's (`startup`), an asset's its installation's.
@@ -2287,6 +2289,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     let pluginTriggers: PluginTriggers | undefined
     let githubWakes: GitHubWakes | undefined
     let pluginDecisions: PluginDecisions | undefined
+    let pluginFeedback: PluginFeedback | undefined
     let pokeAgentCodeReturns: (() => void) | undefined
     let triggerNotificationReconcile: (() => void) | undefined
     let recoveringTriggerReceipts = false
@@ -2296,6 +2299,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             conversationReplies: true,
             conversationReplyTiming: true,
             conversationDecisions: true,
+            conversationFeedback: true,
             decide: input =>
               pluginDecisions ? pluginDecisions.decide(id, input) : Promise.reject(new AppError(503, 'host-starting', 'Latch 正在启动。')),
             list: () =>
@@ -3218,6 +3222,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         refresh(id)
         // Asleep unless someone was let to answer in an outside conversation (plugin-decisions.ts).
         pluginDecisions?.touch(id)
+        pluginFeedback?.touch(id)
       },
       detail: id => hub!.detail(id),
       log,
@@ -8329,6 +8334,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       changed: () => {
         sourceReplyRevision = randomUUID()
         pluginDecisions?.sweep()
+        pluginFeedback?.sweep()
         if (!starting && !closing) refreshPrivate()
       },
     })
@@ -8377,7 +8383,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       )
     }
     const onReplySettled = (sessionId: string) => {
-      void reconcileReplyDrafts(sessionId).catch(() => log('外部消息的回复草稿暂未同步。'))
+      void reconcileReplyDrafts(sessionId)
+        .then(() => pluginFeedback?.reconcile(sessionId))
+        .catch(() => {
+          log('外部消息的回复草稿暂未同步。')
+          pluginFeedback?.reconcile(sessionId)
+        })
     }
     const decisionRelay = new PluginDecisions({
       now,
@@ -8442,6 +8453,30 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     })
     pluginDecisions = decisionRelay
     startupCleanup.push(() => decisionRelay.close())
+    const feedbackRelay = new PluginFeedback({
+      now,
+      anyFeedback: () => registry.anyFeedback(),
+      offersFeedback: (id, revision) => registry.offersFeedback(id, revision),
+      openTurns: id => pluginReplies.openTurns(id),
+      replyState: (sessionId, eventId) => pluginReplies.replyState(sessionId, eventId),
+      detail: id => hub!.detail(id),
+      hasPendingQuestion: id => questions.view(id).some(item => item.state === 'pending'),
+      isNativeCodex: harnessId => {
+        const record = config.settings().agents.find(agent => agent.id === harnessId)
+        return record !== undefined && selectProfile(record).profile?.wire === 'codex'
+      },
+      verifySource: (sessionId, event) => verifyReplySource(sessionId, event),
+      verifyDirect: (sessionId, event) => {
+        verifyReplySource(sessionId, event)
+        const deviceId = pluginReplies.directDevice(sessionId, event.id)
+        if (!deviceId || !hub!.pluginContextOf(sessionId)) throw new AppError(403, 'plugin-reply-policy-inactive', '直接回复的授权已失效。')
+        authorizeAutomation(deviceId, { customAgentId: event.agentId }, 'schedule')
+      },
+      acquire: (id, revision) => registry.acquireFeedbackHandler(id, revision),
+      log,
+    })
+    pluginFeedback = feedbackRelay
+    startupCleanup.push(() => feedbackRelay.close())
     const triggerOptions: PluginTriggersOptions = {
       dataDir,
       audit,
@@ -8464,6 +8499,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           return new Date(now() + policy.get().unattended.approvalTtlHours[kind] * 3_600_000).toISOString()
         },
         attached: sessionId => {
+          feedbackRelay.onAttached(sessionId)
           onReplySettled(sessionId)
           decisionRelay.touch(sessionId)
         },
@@ -9320,6 +9356,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       agentCodeReturns.poke()
     })
     lifecycleListeners.on('sessionDeleted', ({ sessionId }) => {
+      pluginFeedback?.onSessionDeleted(sessionId)
       void pluginReplies.deleteSession(sessionId).catch(() => log('已删除话题的回复记录暂未清理。'))
     })
     const reviewNotes = await ReviewNotes.open({ dataDir, now, log })
@@ -16492,6 +16529,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             target: binding.source.target,
             text: binding.text,
             operationId: binding.operationId,
+            turnId: binding.id,
             signal,
             authorize: () => {
               signal.throwIfAborted()
@@ -17544,6 +17582,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     function harnessChanged(sessionId?: string): void {
       if (!sessionId) return refresh()
       nativePush?.sweep()
+      pluginFeedback?.touch(sessionId)
       queueChange(sessionId)
     }
 
@@ -24829,6 +24868,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             { run: () => agentMentions.close(), timeoutMs: 5_000 },
             // A trigger waiting behind a running turn ends here, before the turn is ended for the stop.
             { run: () => pluginTriggers?.close(), timeoutMs: 5_000 },
+            { run: () => pluginFeedback?.close(), timeoutMs: 3_000 },
+            { run: () => pluginDecisions?.close(), timeoutMs: 3_000 },
             { run: () => githubWakes?.close(), timeoutMs: 5_000 },
             { run: () => pluginReplies.close(), timeoutMs: 5_000 },
             { run: () => agentCodeReturns.close(), timeoutMs: 5_000 },

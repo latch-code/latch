@@ -844,23 +844,40 @@ export class PluginReplies {
 
   /** The newest event of a topic that still waits for its answer: the turn a pending question can belong to. */
   latestOpen(sessionId: string): OpenReplyEvent | undefined {
+    return this.openTurns(sessionId).at(-1)
+  }
+
+  /** Every outside event of a topic that still waits for its reply, oldest first. */
+  openTurns(sessionId: string): OpenReplyEvent[] {
+    return this.journal.read(state =>
+      state.rows.flatMap(row => {
+        if (row.sessionId !== sessionId || this.status(row) !== 'available') return []
+        const { id, pluginId, ownerKey, pluginRevision, settingsRevision, triggerHash, agentId, turnRequestId, source, expiresAt } = row
+        return [
+          {
+            id,
+            pluginId,
+            ownerKey,
+            pluginRevision,
+            settingsRevision,
+            triggerHash,
+            agentId,
+            turnRequestId,
+            source,
+            expiresAt,
+            ...(row.sender ? { sender: row.sender.hash } : {}),
+          },
+        ]
+      }),
+    )
+  }
+
+  /** Current reply state of one bound outside event, for turn-feedback reconciliation. */
+  replyState(sessionId: string, id: string): { status: PluginReplyView['status']; receipt?: string } | undefined {
     return this.journal.read(state => {
-      const row = state.rows.findLast(item => item.sessionId === sessionId)
-      if (!row || this.status(row) !== 'available') return undefined
-      const { id, pluginId, ownerKey, pluginRevision, settingsRevision, triggerHash, agentId, turnRequestId, source, expiresAt } = row
-      return {
-        id,
-        pluginId,
-        ownerKey,
-        pluginRevision,
-        settingsRevision,
-        triggerHash,
-        agentId,
-        turnRequestId,
-        source,
-        expiresAt,
-        ...(row.sender ? { sender: row.sender.hash } : {}),
-      }
+      const row = state.rows.find(item => item.id === id && item.sessionId === sessionId)
+      if (!row) return undefined
+      return { status: this.status(row), ...(row.receipt ? { receipt: redactKnownSecrets(row.receipt) } : {}) }
     })
   }
 

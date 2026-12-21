@@ -15,6 +15,7 @@ import {
   type PluginDecisionHandler,
   type PluginDecisionInput,
   type PluginDecisionSettledHandler,
+  type PluginFeedbackHandler,
   type PluginReplyHandler,
   type PluginMethodContext,
   type PluginMethodDefinition,
@@ -148,6 +149,7 @@ interface Entry {
   harnessOffers: Array<Readonly<HarnessOffer>>
   reply?: { handler: PluginReplyHandler; outboundTools: ReadonlySet<string> }
   decisions?: { handler: PluginDecisionHandler; settled?: PluginDecisionSettledHandler }
+  feedback?: { handler: PluginFeedbackHandler }
   methods: RegisteredMethod[]
   disposers: Array<() => void | Promise<void>>
   cleanupFailures: unknown[]
@@ -555,6 +557,21 @@ export class PluginRegistry implements RuntimeRegistry {
                         },
                       }
                     : {}),
+                  ...(rawAgents.conversationFeedback
+                    ? {
+                        conversationFeedback: true as const,
+                        registerFeedbackHandler: (handler: PluginFeedbackHandler) => {
+                          assertLive()
+                          if (entry.enabled || entry.feedback || !entry.reply || typeof handler !== 'function')
+                            throw new AppError(
+                              409,
+                              'plugin-feedback-registration',
+                              '此插件只能在启用时、登记回复处理器之后登记一次进度反馈处理器。',
+                            )
+                          entry.feedback = { handler }
+                        },
+                      }
+                    : {}),
                   list: async () => {
                     assertLive()
                     return rawAgents.list()
@@ -671,6 +688,7 @@ export class PluginRegistry implements RuntimeRegistry {
     entry.harnessOffers = []
     delete entry.reply
     delete entry.decisions
+    delete entry.feedback
     entry.methods = []
     const disposers = entry.disposers.splice(0).reverse()
     for (const dispose of disposers) {
@@ -871,6 +889,34 @@ export class PluginRegistry implements RuntimeRegistry {
       throw new AppError(409, 'plugin-decision-unavailable', '来源插件已变更或不支持在对话里作决定。')
     return {
       ...entry.decisions,
+      isCurrent: () => this.entries.get(id) === entry && entry.enabled && !this.mutating.has(id),
+      release: this.lease([entry], false),
+    }
+  }
+
+  /** Whether any active plugin registered a turn feedback handler. */
+  anyFeedback(): boolean {
+    return [...this.entries.values()].some(entry => entry.enabled && entry.feedback !== undefined)
+  }
+
+  /** Whether this generation of a plugin receives turn feedback. Takes no lease and never throws. */
+  offersFeedback(id: string, revision: string): boolean {
+    const entry = this.entries.get(id)
+    if (!entry?.enabled || !entry.feedback || this.mutating.has(id)) return false
+    try {
+      return this.revisionSnapshot([id]).revisions[id] === revision
+    } catch {
+      return false
+    }
+  }
+
+  /** Pins the plugin generation that received the event until one feedback notification settles. */
+  acquireFeedbackHandler(id: string, revision: string): { handler: PluginFeedbackHandler; isCurrent(): boolean; release(): void } {
+    const entry = this.entries.get(id)
+    if (this.revisionSnapshot([id]).revisions[id] !== revision || !entry?.feedback || !entry.enabled)
+      throw new AppError(409, 'plugin-feedback-unavailable', '来源插件已变更或不支持进度反馈。')
+    return {
+      ...entry.feedback,
       isCurrent: () => this.entries.get(id) === entry && entry.enabled && !this.mutating.has(id),
       release: this.lease([entry], false),
     }

@@ -682,6 +682,12 @@ activate(context) {
 
 Host 的边界：只转交「向你提问」的单选题，且题面、选项里没有任何凭据；多题、多选、需要填写文字的题，以及工具审批、权限档位变更、代码派发确认、团队配置和一切涉及凭据的内容，永远只在 Latch 里确认。每个决定只接受一次回答；每个对话每分钟至多 6 次选择、每个插件安装每分钟至多 30 次上报，超出返回 `rate-limited`。Host 接受选择前会重新核对许可、发送者、对话、选项、题目是否仍在等待且未变、许可设备是否仍可为该 Agent 的无人值守运行作保，然后以给出许可的那台设备的身份走与人在 Latch 里回答相同的路径，并写审计。
 
+**可选的回合进度反馈。** `context.agents.conversationFeedback === true` 的 Host 允许连接器在激活期间、`registerReplyHandler` 之后调用一次 `registerFeedbackHandler(handler)`，接收已绑定原消息的回合生命周期通知（`accepted` → `working` / `waiting-input` / `streaming` → `settled`）：
+
+- **绝不泄漏未放行或私有内容。** 返回 `status: 'held'` 的事件从未绑定原消息，因此绝不会触发任何进度回调。`working` 与 `waiting-input` 只携带经过 Host 归类脱敏的高层阶段描述（如「正在检索资料…」「等待权限确认…」），绝不包含工具参数、文件路径或推理过程。
+- **流式正文严格受直回授权与围栏约束。** 仅当该对话当前仍持有有效的直接回复许可、无人从 Latch 接管该话题，且模型输出已进入合法的 `latch-reply` 围栏且不含已知凭据时，Host 才按节流间隔推送 `phase: 'streaming'`（附带围栏内已验证正文 `text`）。审阅模式或被撤回许可的会话绝不收到 `streaming`。插件向平台写入 `text` 或更新对话状态前应调用 `event.authorize()`，超时 `signal` 中止后立即停止写入。
+- **与最终回复同一回合标识。** `PluginFeedbackEvent.turnId` 与 `registerReplyHandler` 收到的 `PluginReplyDispatch.turnId` 一致：连接器在 `sendSourceReply` 阶段可凭 `turnId` 原位定稿已打开的流式卡片，避免重复发出第二条消息。每个 `turnId` 至多收到一次 `phase: 'settled'`（`outcome` 为 `replied`、`review-pending`、`failed`、`cancelled` 或 `no-reply`），用于移除处理中状态或收尾清理。进度通知仅存内存、尽力而为，插件异常或超时不会影响回合与回复主链路。
+
 
 - **`context.service(id)`**：只返回**同一插件包当前已发布且启用代**的托管服务本机回环连接 `{ state, baseURL?, token? }`（未声明服务返回 `undefined`，未就绪时无 `baseURL`，未使用 `{tokenFile}` 时无 `token`）。供同一包的 Host 模块拉取本包服务队列或转发内部调用，不跨插件共享，也不把端口与 `lst1.` 令牌交给客户端页面。
 - **`context.agents`**：`list()` 返回当前我的 Agent 摘要与在当前 `unattended.maxLevel` 下是否可触发（`canTrigger`）；新数据目录里一个都没有，列表可以是空的，`general` 只在旧版本留下的「通用」还在时有效（它被删掉后和别的已删 Agent 一样，触发答 404 `agent-not-found`，绝不改投别的 Agent）；`trigger({ requestId, agentId, prompt, title?, threadKey?, projectId? })` 把已验签的外部事件送入指定 Agent 的独立无人值守话题会话（绝不改写人的唯一聊天）。同一 `(pluginId, ownerKey, requestId)` 幂等重放，同一 `(pluginId, ownerKey, agentId, threadKey)` 续聊同一话题会话：会话有一轮正在运行或等审批时，这次调用一直挂起到那一轮结束再送入，不另开会话；至多等 30 分钟，超过答 409 `plugin-trigger-busy`；同一话题至多 5 个在等，再来的答 429 `plugin-trigger-queue-full`。话题会话已删、已归档、不再属于这个 Agent，或空闲却有待答的提问或排队内容时，新开一个。调用须满足：插件当前代已发布且启用、Host 上有一台仍可用（原生接入的凭据仍在有效期内）、带 `run` 与数据范围 `all`、在 `unattended.pauseAfterIdleDays` 内用过的已登记设备（任何接入方式，不限本机）、目标 Agent 的 Harness 等级不超过 `policy.json` 的 `unattended.maxLevel`、每插件每分钟不超过 12 次（被拒绝的触发不计入）；正文经 `redactKnownSecrets` 并标为外部事件内容，启动或续聊前写 `plugin.agent.triggered`；触发的一轮遇到审批时与定时一样按 `approvalTtlHours` 到期取消。Agent 设了名单而发送者不在其中时不开始任何一轮，返回 `status: 'held'`（见上文「主人的名单与 `held`」）。
