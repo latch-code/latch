@@ -14,13 +14,16 @@ import {
 } from '../src/index.ts'
 import {
   extractAntigravityConversationId,
+  readAntigravityParentSize,
   readAntigravityParentSubagents,
+  readAntigravityParentTurnProgress,
   readAntigravityParentTurnState,
   readAntigravitySubagent,
 } from '../src/antigravity-store.ts'
 import { antigravitySavedRules } from '../src/profiles/antigravity.ts'
 import { readAntigravityMcpList, readAntigravityPluginList } from '../src/profiles/antigravity-extensions.ts'
 import {
+  isAntigravityBackgroundToolCall,
   readAntigravitySubagentCall,
   readClaudeSubagentCall,
   readGooseSubagentCall,
@@ -150,13 +153,17 @@ rl.on('line', line => {
       id: msg.id,
       result: {
         protocolVersion: 1,
-        agentInfo: { name: 'antigravity', version: '1.5.17' },
+        agentInfo: { name: 'antigravity', version: process.env.FAKE_AGY_VERSION || '1.5.17' },
         agentCapabilities: {
           promptCapabilities: { image: true, embeddedContext: true },
           sessionCapabilities: { resume: {}, list: {} },
         },
       },
     })
+    return
+  }
+  if (msg.method === 'session/resume') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: configOptions() } })
     return
   }
   if (msg.method === 'session/new') {
@@ -265,6 +272,184 @@ rl.on('line', line => {
         },
       })
       finishActive('end_turn')
+      return
+    }
+    if (text.includes('in-prompt-subagent-flow')) {
+      const sid = msg.params.sessionId
+      const sendUpdate = update => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update } })
+      const child1 = process.env.FAKE_AGY_CHILD1 || '11111111-1111-4111-8111-111111111111'
+      const child2 = process.env.FAKE_AGY_CHILD2 || '22222222-2222-4222-8222-222222222222'
+      const singleChild = text.includes('single-child')
+      const homeDir = process.env.FAKE_AGY_CLI_HOME
+      sendUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'sub-ip-1',
+        title: 'Run invoke_subagent',
+        kind: 'other',
+        status: 'in_progress',
+        rawInput: { TypeName: 'research', Role: 'Alpha Worker', Prompt: 'Inspect alpha', Workspace: 'branch' },
+      })
+      if (!singleChild) {
+        sendUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'sub-ip-2',
+          title: 'Run invoke_subagent',
+          kind: 'other',
+          status: 'in_progress',
+          rawInput: { TypeName: 'research', Role: 'Beta Worker', Prompt: 'Inspect beta' },
+        })
+      }
+      sendUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-ip-1', status: 'completed' })
+      if (!singleChild) sendUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-ip-2', status: 'completed' })
+      if (homeDir) {
+        const appDir = homeDir + '/.gemini/antigravity-cli'
+        const parentTranscript = appDir + '/brain/' + sid + '/.system_generated/logs/transcript.jsonl'
+        const toolCalls = [
+          { name: 'invoke_subagent', args: { Role: '"Alpha Worker"', TypeName: '"research"', Prompt: '"Inspect alpha"' } },
+          ...(singleChild
+            ? []
+            : [{ name: 'invoke_subagent', args: { Role: '"Beta Worker"', TypeName: '"research"', Prompt: '"Inspect beta"' } }]),
+        ]
+        const parentLines = [
+          JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 100, status: 'DONE', tool_calls: toolCalls }),
+          JSON.stringify({ type: 'GENERIC', step_index: 101, status: 'DONE', content: '{"conversationId":"' + child1 + '"}' }),
+          ...(singleChild
+            ? []
+            : [JSON.stringify({ type: 'GENERIC', step_index: 102, status: 'DONE', content: '{"conversationId":"' + child2 + '"}' })]),
+        ]
+        fs.appendFileSync(parentTranscript, parentLines.join('\\n') + '\\n')
+        const writeRunningChild = (id, label) => {
+          const dir = appDir + '/brain/' + id + '/.system_generated/logs'
+          fs.mkdirSync(dir, { recursive: true })
+          const lines = [
+            JSON.stringify({
+              type: 'SYSTEM_MESSAGE',
+              step_index: 0,
+              created_at: '2026-12-20T10:00:00.000Z',
+              content: '<SYSTEM_MESSAGE>[Message] timestamp=2026-12-20T10:00:00Z sender=' + sid + ' priority=normal content=Inspect ' + label + '</SYSTEM_MESSAGE>',
+            }),
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              step_index: 1,
+              created_at: '2026-12-20T10:00:01.000Z',
+              status: 'DONE',
+              tool_calls: [{ name: 'read_file', args: { Path: JSON.stringify('/repo/' + label + '.ts') } }],
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              step_index: 2,
+              created_at: '2026-12-20T10:00:01.500Z',
+              status: 'DONE',
+              content: label + ' contents',
+            }),
+          ]
+          fs.writeFileSync(dir + '/transcript.jsonl', lines.join('\\n') + '\\n')
+        }
+        writeRunningChild(child1, 'alpha')
+        if (!singleChild) writeRunningChild(child2, 'beta')
+      }
+      const completeInPrompt = () => {
+        if (homeDir) {
+          const appDir = homeDir + '/.gemini/antigravity-cli'
+          const finishChild = (id, reply) => {
+            const file = appDir + '/brain/' + id + '/.system_generated/logs/transcript.jsonl'
+            fs.appendFileSync(
+              file,
+              JSON.stringify({
+                type: 'PLANNER_RESPONSE',
+                step_index: 3,
+                created_at: '2026-12-20T10:00:03.000Z',
+                status: 'DONE',
+                content: reply,
+                model: 'GEMINI_4_CARBON',
+                input_tokens: 90,
+                output_tokens: 15,
+                cache_read_tokens: 10,
+              }) + '\\n',
+            )
+          }
+          finishChild(child1, singleChild ? 'alpha-turn2' : 'alpha-ok')
+          if (!singleChild) finishChild(child2, 'beta-ok')
+        }
+        sendUpdate({
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: singleChild ? 'Alpha Turn 2 Done.' : 'All in-prompt subagents done.' },
+        })
+        finishActive('end_turn', { inputTokens: 200, cachedReadTokens: 40, cachedWriteTokens: 0, outputTokens: 30, thoughtTokens: 5 })
+      }
+      const gateFile = process.env.FAKE_AGY_WAKE_GATE
+      if (gateFile && !text.includes('no-gate')) {
+        const timer = setInterval(() => {
+          if (fs.existsSync(gateFile)) {
+            clearInterval(timer)
+            completeInPrompt()
+          }
+        }, 15)
+        timer.unref()
+      } else {
+        setTimeout(completeInPrompt, Number(process.env.FAKE_AGY_WAKEUP_MS || '40'))
+      }
+      return
+    }
+    if (text.includes('v1520-followup-system')) {
+      const sid = msg.params.sessionId
+      const child1 = process.env.FAKE_AGY_CHILD1 || '11111111-1111-4111-8111-111111111111'
+      const sendUpdate = update => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update } })
+      sendUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'ask-sys-1',
+        title: 'Run send_message',
+        status: 'completed',
+        rawInput: { Recipient: child1, Message: 'Double check edge cases' },
+      })
+      const homeDir = process.env.FAKE_AGY_CLI_HOME
+      if (homeDir) {
+        const file = homeDir + '/.gemini/antigravity-cli/brain/' + child1 + '/.system_generated/logs/transcript.jsonl'
+        fs.appendFileSync(
+          file,
+          [
+            JSON.stringify({
+              type: 'SYSTEM_MESSAGE',
+              step_index: 4,
+              created_at: '2026-12-20T10:00:05.000Z',
+              content:
+                '<SYSTEM_MESSAGE>[Message] timestamp=2026-12-20T10:00:05Z sender='
+                + sid
+                + ' priority=normal content=Double check edge cases</SYSTEM_MESSAGE>',
+            }),
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              step_index: 5,
+              created_at: '2026-12-20T10:00:06.000Z',
+              status: 'DONE',
+              content: 'Edge cases verified',
+            }),
+          ].join('\\n') + '\\n',
+        )
+      }
+      sendUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Follow-up completed.' } })
+      finishActive('end_turn', { inputTokens: 120, cachedReadTokens: 0, cachedWriteTokens: 0, outputTokens: 15, thoughtTokens: 0 })
+      return
+    }
+    if (text.includes('v1520-bg-task')) {
+      const sid = msg.params.sessionId
+      const sendUpdate = update => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update } })
+      sendUpdate({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'bg-task-1',
+        title: 'Run run_command',
+        kind: 'execute',
+        status: 'in_progress',
+        rawInput: { CommandLine: 'pnpm test', WaitMsBeforeAsync: 500 },
+      })
+      sendUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'bg-task-1',
+        status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: 'Tool is running as a background task with task id: bg_42' } }],
+      })
+      sendUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Tests passed inside prompt.' } })
+      finishActive('end_turn', { inputTokens: 100, cachedReadTokens: 0, cachedWriteTokens: 0, outputTokens: 15, thoughtTokens: 0 })
       return
     }
     if (text.includes('subagent-flow')) {
@@ -576,17 +761,17 @@ async function activateDriver(plugin: HarnessPlugin): Promise<HarnessDriver> {
 }
 
 async function openFakeAntigravity(
-  options: { requestTimeoutMs?: number; env?: Record<string, string>; pluginOptions?: Partial<AcpAgentOptions> } = {},
+  options: { requestTimeoutMs?: number; env?: Record<string, string>; pluginOptions?: Partial<AcpAgentOptions>; root?: string } = {},
 ): Promise<{ bridge: Bridge; root: string; workspace: string }> {
-  const root = await mkdtemp(join(tmpdir(), 'latch-agy-'))
-  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const root = options.root ?? (await mkdtemp(join(tmpdir(), 'latch-agy-')))
+  if (!options.root) cleanups.push(() => rm(root, { recursive: true, force: true }))
   const binDir = join(root, 'bin')
   const workspace = join(root, 'workspace')
   const dataDir = join(root, 'data')
   const tmpRoot = join(root, 'tmp')
   await mkdir(binDir, { recursive: true })
   await mkdir(workspace, { recursive: true })
-  await mkdir(tmpRoot, { mode: 0o700 })
+  await mkdir(tmpRoot, { recursive: true, mode: 0o700 })
   const bin = join(binDir, 'agy')
   await writeFile(bin, FAKE_AGY)
   await chmod(bin, 0o755)
@@ -1399,4 +1584,344 @@ it('re-enters a live running turn when an idle Antigravity session receives an u
   await expect(bridge.cancel(hung.sessionId, { runId: hungWake.summary.runId })).resolves.toBe(true)
   const cancelled = await waitForDetail(bridge, hung.sessionId, detail => detail.summary.status === 'cancelled')
   expect(cancelled.summary.runOutcome).toBe('cancelled')
+})
+
+it('reads >16 MiB Antigravity parent transcripts via bounded tail windows, supports minOffset, and parses SYSTEM_MESSAGE subagent follow-ups', async () => {
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-large-parent-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const appDir = join(cliHome, '.gemini', 'antigravity-cli')
+  const parentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const oldChild = '11111111-1111-4111-8111-111111111111'
+  const newChild = '22222222-2222-4222-8222-222222222222'
+  const parentLogs = join(appDir, 'brain', parentId, '.system_generated', 'logs')
+  await mkdir(parentLogs, { recursive: true })
+  const parentFile = join(parentLogs, 'transcript.jsonl')
+
+  // Build a >16 MiB parent transcript (previously rejected by the 16 MiB cap).
+  const padLine = JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 1, status: 'DONE', content: 'x'.repeat(32_768) })
+  const padBlock = Array.from({ length: 540 }, () => padLine).join('\n') + '\n'
+  const tailTurn1 =
+    [
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 600,
+        status: 'DONE',
+        tool_calls: [{ name: 'invoke_subagent', args: { Role: '"Old Worker"', TypeName: '"research"', Prompt: '"Old task"' } }],
+      }),
+      JSON.stringify({ type: 'GENERIC', step_index: 601, status: 'DONE', content: `{"conversationId":"${oldChild}"}` }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 602, status: 'DONE', content: 'Turn 1 complete.' }),
+    ].join('\n') + '\n'
+  await writeFile(parentFile, padBlock + tailTurn1)
+
+  const place = {
+    home: cliHome,
+    uid: process.getuid!(),
+    args: [],
+    redact: (s: string) => s,
+    parentProgress: new Map(),
+    parentSubagents: new Map(),
+    leaves: new Map(),
+  }
+  const sizeAfterTurn1 = await readAntigravityParentSize(place, parentId)
+  expect(sizeAfterTurn1).toBeGreaterThan(16 * 1024 * 1024)
+
+  const refs1 = await readAntigravityParentSubagents(place, parentId)
+  expect(refs1).toEqual([{ conversationId: oldChild, role: 'Old Worker', typeName: 'research', prompt: 'Old task' }])
+  // Stat-revision cache returns the identical array reference when the file has not changed.
+  expect(await readAntigravityParentSubagents(place, parentId)).toBe(refs1)
+  expect(await readAntigravityParentSubagents(place, parentId, { minOffset: sizeAfterTurn1! })).toEqual([])
+
+  const prog1 = await readAntigravityParentTurnProgress(place, parentId)
+  expect(prog1).toMatchObject({ byteSize: sizeAfterTurn1, midTurn: false })
+  expect(await readAntigravityParentTurnProgress(place, parentId)).toBe(prog1)
+
+  // Append a Turn 2 spawn and confirm minOffset isolates only the new spawn while byteSize advances monotonically.
+  const tailTurn2 =
+    [
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 603,
+        status: 'DONE',
+        tool_calls: [{ name: 'invoke_subagent', args: { Role: '"New Worker"', TypeName: '"research"', Prompt: '"New task"' } }],
+      }),
+      JSON.stringify({ type: 'GENERIC', step_index: 604, status: 'DONE', content: `{"conversationId":"${newChild}"}` }),
+    ].join('\n') + '\n'
+  await writeFile(parentFile, tailTurn2, { flag: 'a' })
+
+  const scopedRefs = await readAntigravityParentSubagents(place, parentId, { minOffset: sizeAfterTurn1! })
+  expect(scopedRefs).toEqual([{ conversationId: newChild, role: 'New Worker', typeName: 'research', prompt: 'New task' }])
+  const prog2 = await readAntigravityParentTurnProgress(place, parentId)
+  expect(prog2!.byteSize).toBeGreaterThan(prog1!.byteSize)
+  expect(prog2!.midTurn).toBe(true)
+
+  // Verify real agy SYSTEM_MESSAGE handling in child transcripts: initial brief, send_message follow-up, child bg wakeup, system notice.
+  const childLogs = join(appDir, 'brain', newChild, '.system_generated', 'logs')
+  await mkdir(childLogs, { recursive: true })
+  const childFile = join(childLogs, 'transcript.jsonl')
+  const writeChildLines = (rows: unknown[]) => writeFile(childFile, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+
+  await writeChildLines([
+    {
+      type: 'SYSTEM_MESSAGE',
+      step_index: 0,
+      created_at: '2026-12-20T10:00:00.000Z',
+      content: `<SYSTEM_MESSAGE>[Message] timestamp=2026-12-20T10:00:00Z sender=${parentId} priority=normal content=Initial brief</SYSTEM_MESSAGE>`,
+    },
+    { type: 'PLANNER_RESPONSE', step_index: 1, created_at: '2026-12-20T10:00:01.000Z', status: 'DONE', content: 'First answer' },
+    // `sender=system` notice must NOT reopen a completed subagent or add a user step.
+    {
+      type: 'SYSTEM_MESSAGE',
+      step_index: 2,
+      created_at: '2026-12-20T10:00:02.000Z',
+      content: '<SYSTEM_MESSAGE>[Message] timestamp=2026-12-20T10:00:02Z sender=system priority=normal content=Note</SYSTEM_MESSAGE>',
+    },
+  ])
+  const snap1 = await readAntigravitySubagent(place, newChild)
+  expect(snap1?.status).toBe('done')
+  expect(snap1?.result).toBe('First answer')
+  expect(snap1?.steps.filter(step => step.role === 'user')).toEqual([])
+
+  // Follow-up from parent UUID arrives as a second SYSTEM_MESSAGE -> adds user step and reopens running status.
+  await writeFile(
+    childFile,
+    JSON.stringify({
+      type: 'SYSTEM_MESSAGE',
+      step_index: 3,
+      created_at: '2026-12-20T10:00:03.000Z',
+      content: `<SYSTEM_MESSAGE>[Message] timestamp=2026-12-20T10:00:03Z sender=${parentId} priority=normal content=Follow-up question</SYSTEM_MESSAGE>`,
+    }) + '\n',
+    { flag: 'a' },
+  )
+  const snap2 = await readAntigravitySubagent(place, newChild)
+  expect(snap2?.status).toBe('running')
+  expect(snap2?.result).toBeUndefined()
+  expect(snap2?.steps.filter(step => step.role === 'user').map(step => step.text)).toEqual(['Follow-up question'])
+
+  // Child finishes, then receives a child background task wakeup (`sender=<selfId>/...`) -> reopens running without a user bubble.
+  await writeFile(
+    childFile,
+    [
+      { type: 'PLANNER_RESPONSE', step_index: 4, created_at: '2026-12-20T10:00:04.000Z', status: 'DONE', content: 'Second answer' },
+      {
+        type: 'SYSTEM_MESSAGE',
+        step_index: 5,
+        created_at: '2026-12-20T10:00:05.000Z',
+        content: `<SYSTEM_MESSAGE>[Message] timestamp=2026-12-20T10:00:05Z sender=${newChild}/cmd-1 priority=normal content=Task exited</SYSTEM_MESSAGE>`,
+      },
+    ]
+      .map(row => JSON.stringify(row))
+      .join('\n') + '\n',
+    { flag: 'a' },
+  )
+  const snap3 = await readAntigravitySubagent(place, newChild)
+  expect(snap3?.status).toBe('running')
+  expect(snap3?.steps.filter(step => step.role === 'user').map(step => step.text)).toEqual(['Follow-up question'])
+
+  // Verify background-task phrasing recognition.
+  expect(
+    isAntigravityBackgroundToolCall({
+      toolCallId: 'bg-1',
+      title: 'Run run_command',
+      status: 'completed',
+      rawInput: { CommandLine: 'npm test', WaitMsBeforeAsync: 500 },
+      content: [{ type: 'content', content: { type: 'text', text: 'Tool is running as a background task with task id: abc' } }],
+    }),
+  ).toBe(true)
+  expect(
+    isAntigravityBackgroundToolCall({
+      toolCallId: 'bg-2',
+      title: 'Run run_command',
+      status: 'completed',
+      rawInput: { CommandLine: 'npm run dev', IsDaemon: true, WaitMsBeforeAsync: 500 },
+      content: [{ type: 'content', content: { type: 'text', text: 'Tool is running as a background task with task id: abc' } }],
+    }),
+  ).toBe(false)
+})
+
+it('streams subagents live during open session/prompt on agy >= 1.5.20, settles immediately at end_turn on >16 MiB logs, and handles SYSTEM_MESSAGE follow-ups', async () => {
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-v1520-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const appDir = join(cliHome, '.gemini', 'antigravity-cli')
+  const parentUuid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const child1 = '11111111-1111-4111-8111-111111111111'
+  const child2 = '22222222-2222-4222-8222-222222222222'
+  const parentLogs = join(appDir, 'brain', parentUuid, '.system_generated', 'logs')
+  await mkdir(parentLogs, { recursive: true })
+  const padLine = JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 1, status: 'DONE', content: 'p'.repeat(32_768) })
+  await writeFile(join(parentLogs, 'transcript.jsonl'), Array.from({ length: 540 }, () => padLine).join('\n') + '\n')
+
+  const gate = join(cliHome, 'finish-prompt')
+  // Deliberately huge subagentWakeupIdleMs (5s): accidentally entering awaitReactiveSubagents would stall 15s and fail!
+  const { bridge } = await openFakeAntigravity({
+    env: {
+      FAKE_AGY_VERSION: '1.6.1',
+      FAKE_AGY_CLI_HOME: cliHome,
+      FAKE_AGY_SESSION_ID: parentUuid,
+      FAKE_AGY_WAKE_GATE: gate,
+      FAKE_AGY_CHILD1: child1,
+      FAKE_AGY_CHILD2: child2,
+    },
+    pluginOptions: {
+      subagentPollMs: 25,
+      subagentWakeupIdleMs: 5_000,
+      cliStore: { home: cliHome },
+    },
+  })
+
+  const { sessionId } = await bridge.createTask({ prompt: 'in-prompt-subagent-flow', requestId: 'v1520-1' })
+
+  // While session/prompt stays open, in-prompt polling streams real child steps and sets awaitingSubagents + tool activity.
+  const midPrompt = await waitForDetail(
+    bridge,
+    sessionId,
+    detail =>
+      detail.summary.status === 'running'
+      && detail.summary.live?.awaitingSubagents === 2
+      && detail.summary.live?.activity === 'tool'
+      && detail.messages.filter(m => m.subagent?.observability === 'streamed').length === 2,
+  )
+  expect(midPrompt.messages.filter(m => m.subagent).map(m => [m.subagent!.title, m.subagent!.stats?.toolCount])).toEqual([
+    ['Alpha Worker', 1],
+    ['Beta Worker', 1],
+  ])
+
+  // Release the parent prompt -> settles IMMEDIATELY at end_turn without post-turn reactive wait.
+  const releasedAt = Date.now()
+  await writeFile(gate, '1')
+  const settled = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  expect(Date.now() - releasedAt).toBeLessThan(2_000)
+  expect(settled.summary.runOutcome).toBe('completed')
+  expect(settled.summary.live).toBeUndefined()
+  expect(settled.messages.filter(m => m.role === 'assistant').at(-1)?.text).toBe('All in-prompt subagents done.')
+  expect(settled.messages.filter(m => m.subagent).map(m => [m.subagent!.status, m.subagent!.result, m.subagent!.observability])).toEqual([
+    ['done', 'alpha-ok', 'streamed'],
+    ['done', 'beta-ok', 'streamed'],
+  ])
+
+  // Follow-up via send_message written as SYSTEM_MESSAGE settles immediately on end_turn too.
+  const followAt = Date.now()
+  await bridge.prompt(sessionId, 'v1520-followup-system', 'v1520-2')
+  const afterFollow = await waitForDetail(
+    bridge,
+    sessionId,
+    detail => detail.summary.status === 'idle' && detail.messages.at(-1)?.text === 'Follow-up completed.',
+  )
+  expect(Date.now() - followAt).toBeLessThan(2_000)
+  const updatedChild = afterFollow.messages.find(m => m.subagent)?.subagent
+  expect(updatedChild?.status).toBe('done')
+  expect(updatedChild?.result).toBe('Edge cases verified')
+  expect(updatedChild?.steps.filter(step => step.role === 'user').map(step => step.text)).toEqual(['Double check edge cases'])
+
+  // Non-daemon background command during an open 1.6.1 prompt also settles immediately at end_turn (never hangs).
+  const bgAt = Date.now()
+  await bridge.prompt(sessionId, 'v1520-bg-task', 'v1520-3')
+  const afterBg = await waitForDetail(
+    bridge,
+    sessionId,
+    detail => detail.summary.status === 'idle' && detail.messages.at(-1)?.text === 'Tests passed inside prompt.',
+  )
+  expect(Date.now() - bgAt).toBeLessThan(2_000)
+  expect(afterBg.summary.runOutcome).toBe('completed')
+})
+
+it('settles envelope-only subagents immediately at end_turn on agy >= 1.5.20, isolates resumed turns via minOffset, and still handles late unsolicited wakeups', async () => {
+  // 1. Envelope-only mode (no cliStore): previously hung forever on agy >= 1.5.20.
+  const { bridge: envBridge } = await openFakeAntigravity({
+    env: { FAKE_AGY_VERSION: '1.6.1', FAKE_AGY_WAKEUP_MS: '30' },
+    pluginOptions: { subagentPollMs: 25, subagentWakeupIdleMs: 5_000 },
+  })
+  const startEnv = Date.now()
+  const { sessionId: envSession } = await envBridge.createTask({ prompt: 'in-prompt-subagent-flow no-gate', requestId: 'env-1' })
+  const envSettled = await waitForDetail(envBridge, envSession, detail => detail.summary.status === 'idle')
+  expect(Date.now() - startEnv).toBeLessThan(2_000)
+  expect(envSettled.summary.runOutcome).toBe('completed')
+  expect(envSettled.messages.filter(m => m.subagent).map(m => [m.subagent!.status, m.subagent!.observability])).toEqual([
+    ['done', 'envelope'],
+    ['done', 'envelope'],
+  ])
+
+  // 2. Late unsolicited wakeup after idle still works on agy >= 1.5.20.
+  const { bridge: wakeBridge } = await openFakeAntigravity({
+    env: { FAKE_AGY_VERSION: '1.6.1', FAKE_AGY_WAKEUP_MS: '80' },
+    pluginOptions: { subagentPollMs: 25, subagentWakeupIdleMs: 60 },
+  })
+  const { sessionId: wakeSession } = await wakeBridge.createTask({ prompt: 'late-unsolicited-wake', requestId: 'v1520-late-1' })
+  const firstIdle = await waitForDetail(wakeBridge, wakeSession, detail => detail.summary.status === 'idle')
+  const lateRunning = await waitForDetail(
+    wakeBridge,
+    wakeSession,
+    detail => detail.summary.status === 'running' && detail.summary.runId !== firstIdle.summary.runId,
+  )
+  const lateSettled = await waitForDetail(
+    wakeBridge,
+    wakeSession,
+    detail => detail.summary.status === 'idle' && detail.summary.runId === lateRunning.summary.runId,
+  )
+  expect(lateSettled.messages.filter(m => m.role === 'assistant').at(-1)?.text).toBe('延迟唤醒的任务已执行完成。')
+
+  // 3. After a process restart (resumed session with empty live.children), minOffset prevents binding Turn 2 to Turn 1's historical subagent.
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-restart-offset-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const appDir = join(cliHome, '.gemini', 'antigravity-cli')
+  const parentUuid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const oldChild = '33333333-3333-4333-8333-333333333333'
+  const newChild = '44444444-4444-4444-8444-444444444444'
+  const parentLogs = join(appDir, 'brain', parentUuid, '.system_generated', 'logs')
+  await mkdir(parentLogs, { recursive: true })
+  const oldChildLogs = join(appDir, 'brain', oldChild, '.system_generated', 'logs')
+  await mkdir(oldChildLogs, { recursive: true })
+  await writeFile(
+    join(oldChildLogs, 'transcript.jsonl'),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 1, status: 'DONE', content: 'stale-turn1-result' }) + '\n',
+  )
+  await writeFile(
+    join(parentLogs, 'transcript.jsonl'),
+    [
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        status: 'DONE',
+        tool_calls: [{ name: 'invoke_subagent', args: { Role: '"Alpha Worker"', TypeName: '"research"', Prompt: '"Inspect alpha"' } }],
+      }),
+      JSON.stringify({ type: 'GENERIC', step_index: 2, status: 'DONE', content: `{"conversationId":"${oldChild}"}` }),
+    ].join('\n') + '\n',
+  )
+
+  const sharedRoot = await mkdtemp(join(tmpdir(), 'latch-agy-shared-root-'))
+  cleanups.push(() => rm(sharedRoot, { recursive: true, force: true }))
+  const openShared = () =>
+    openFakeAntigravity({
+      root: sharedRoot,
+      env: {
+        FAKE_AGY_VERSION: '1.6.1',
+        FAKE_AGY_CLI_HOME: cliHome,
+        FAKE_AGY_SESSION_ID: parentUuid,
+        FAKE_AGY_CHILD1: newChild,
+        FAKE_AGY_WAKEUP_MS: '30',
+      },
+      pluginOptions: {
+        subagentPollMs: 25,
+        subagentWakeupIdleMs: 5_000,
+        cliStore: { home: cliHome },
+      },
+    })
+
+  // Run Turn 1 to persist acpSessionId, then close the bridge (simulating Host/process restart).
+  const first = await openShared()
+  const { sessionId: persistedSession } = await first.bridge.createTask({ prompt: 'finish-now', requestId: 'restart-1' })
+  await waitForDetail(first.bridge, persistedSession, detail => detail.summary.status === 'idle')
+  await first.bridge.close()
+
+  // Reopen on the same dataDir (empty live.children!) and spawn an identically named Alpha Worker -> must bind to newChild, NOT oldChild!
+  const second = await openShared()
+  await second.bridge.prompt(persistedSession, 'in-prompt-subagent-flow single-child no-gate', 'restart-2')
+  const afterRestart = await waitForDetail(
+    second.bridge,
+    persistedSession,
+    detail => detail.summary.status === 'idle' && detail.messages.at(-1)?.text === 'Alpha Turn 2 Done.',
+  )
+  const spawned = afterRestart.messages.filter(m => m.subagent)
+  expect(spawned).toHaveLength(1)
+  expect(spawned[0]!.subagent?.status).toBe('done')
+  expect(spawned[0]!.subagent?.result).toBe('alpha-turn2')
 })

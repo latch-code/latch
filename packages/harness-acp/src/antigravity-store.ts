@@ -17,6 +17,8 @@ import { MAX_DEPTH, upsertSubagentStep } from './subagents.ts'
 
 const AGY_CONVERSATION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 const FILE_BYTES = 16 * 1024 * 1024
+const PARENT_TAIL_BYTES = 4 * 1024 * 1024
+const PARENT_PROGRESS_BYTES = 512 * 1024
 const LINE_BYTES = 4 * 1024 * 1024
 const MAX_LINES = 20_000
 const TERMINATED_REPLY = '⚠ Agent execution terminated due to error.'
@@ -29,8 +31,12 @@ export interface AntigravityStorePlace {
   uid: number
   args: readonly string[]
   redact: (text: string) => string
-  /** Only for one reactive wait. A nested transcript can advance without a write to its parent. */
+  /** Only for one run or reactive wait. A nested transcript can advance without a write to its parent. */
   leaves?: Map<string, { revision: string; snapshot: AntigravitySubagentSnapshot }>
+  /** Stat-revision cache for parent transcript progress polling within one run or wait. */
+  parentProgress?: Map<string, { revision: string; progress: AntigravityParentTurnProgress }>
+  /** Stat-revision cache for parent `invoke_subagent` recovery within one run or wait. */
+  parentSubagents?: Map<string, { revision: string; refs: AntigravitySpawnedRef[] }>
 }
 
 export interface AntigravitySubagentSnapshot {
@@ -107,7 +113,7 @@ async function verifyOwnedChain(base: string, segments: readonly string[], uid: 
   return current
 }
 
-async function openOwnFile(path: string, uid: number, limit: number): Promise<{ handle: FileHandle; info: Stats } | undefined> {
+async function openOwnFile(path: string, uid: number, limit?: number): Promise<{ handle: FileHandle; info: Stats } | undefined> {
   let handle: FileHandle
   try {
     handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -116,7 +122,7 @@ async function openOwnFile(path: string, uid: number, limit: number): Promise<{ 
   }
   try {
     const info = await handle.stat()
-    if (info.isFile() && info.uid === uid && info.size > 0 && info.size <= limit) return { handle, info }
+    if (info.isFile() && info.uid === uid && info.size > 0 && (limit === undefined || info.size <= limit)) return { handle, info }
   } catch {
     /* Closed below. */
   }
@@ -124,13 +130,45 @@ async function openOwnFile(path: string, uid: number, limit: number): Promise<{ 
   return undefined
 }
 
-async function readJsonLines(handle: FileHandle, size: number): Promise<Record<string, unknown>[] | undefined> {
+function statRevision(info: Stats): string {
+  return [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':')
+}
+
+async function resolveVerifiedTranscriptPath(place: AntigravityStorePlace, conversationId: string): Promise<string | undefined> {
+  if (!AGY_CONVERSATION_UUID.test(conversationId)) return undefined
+  const normalizedId = conversationId.toLowerCase()
+  const appDataDir = resolveAntigravityAppDataDir(place.home, place.args)
+  if (!appDataDir) return undefined
+  if (appDataDir.startsWith(`${place.home}${sep}`)) {
+    const relParts = relative(place.home, appDataDir).split(sep).filter(Boolean)
+    if (!(await verifyOwnedChain(place.home, relParts, place.uid))) return undefined
+  } else if (!(await ownDirectory(appDataDir, place.uid))) {
+    return undefined
+  }
+  const logsDir = await verifyOwnedChain(appDataDir, ['brain', normalizedId, '.system_generated', 'logs'], place.uid)
+  return logsDir ? join(logsDir, 'transcript.jsonl') : undefined
+}
+
+async function readJsonLines(handle: FileHandle, size: number, startOffset = 0): Promise<Record<string, unknown>[] | undefined> {
   const entries: Record<string, unknown>[] = []
   let pending: Buffer[] = []
   let pendingBytes = 0
-  const chunk = Buffer.alloc(Math.min(size, 256 * 1024))
+  const from = Math.max(0, Math.min(startOffset, size))
+  if (from >= size) return entries
+  let skipLeadingPartial = false
+  if (from > 0) {
+    // Check whether `from` lands directly on a line boundary; otherwise discard up to the first newline.
+    const prev = Buffer.allocUnsafe(1)
+    const { bytesRead } = await handle.read(prev, 0, 1, from - 1)
+    skipLeadingPartial = !(bytesRead === 1 && prev[0] === 0x0a)
+  }
+  const chunk = Buffer.alloc(Math.min(size - from, 256 * 1024))
   let lines = 0
   const pushLine = (raw: Buffer): boolean => {
+    if (skipLeadingPartial) {
+      skipLeadingPartial = false
+      return true
+    }
     const text = raw.toString('utf8').trim()
     if (!text) return true
     if (++lines > MAX_LINES) return false
@@ -142,7 +180,7 @@ async function readJsonLines(handle: FileHandle, size: number): Promise<Record<s
     }
     return true
   }
-  for (let position = 0; position < size;) {
+  for (let position = from; position < size;) {
     const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, size - position), position)
     if (!bytesRead) break
     position += bytesRead
@@ -151,6 +189,12 @@ async function readJsonLines(handle: FileHandle, size: number): Promise<Record<s
     for (let newline = data.indexOf(0x0a); newline !== -1; newline = data.indexOf(0x0a, start)) {
       const piece = data.subarray(start, newline)
       start = newline + 1
+      if (skipLeadingPartial) {
+        skipLeadingPartial = false
+        pending = []
+        pendingBytes = 0
+        continue
+      }
       if (pendingBytes + piece.length > LINE_BYTES) return undefined
       const line = pendingBytes ? Buffer.concat([...pending, piece]) : piece
       pending = []
@@ -159,6 +203,7 @@ async function readJsonLines(handle: FileHandle, size: number): Promise<Record<s
       if (!pushLine(line)) return undefined
     }
     if (start < data.length) {
+      if (skipLeadingPartial) continue
       const rest = Buffer.from(data.subarray(start))
       pendingBytes += rest.length
       if (pendingBytes > LINE_BYTES) return undefined
@@ -369,35 +414,58 @@ export interface AntigravitySpawnedRef {
   prompt?: string
 }
 
+/** Returns the current byte size of a parent Antigravity session's `transcript.jsonl` (0 if not created yet). */
+export async function readAntigravityParentSize(place: AntigravityStorePlace, parentConversationId: string): Promise<number | undefined> {
+  const transcriptPath = await resolveVerifiedTranscriptPath(place, parentConversationId)
+  if (!transcriptPath) return undefined
+  const opened = await openOwnFile(transcriptPath, place.uid)
+  if (!opened) return 0
+  try {
+    return opened.info.size
+  } finally {
+    await opened.handle.close().catch(() => {})
+  }
+}
+
 /**
  * Reads `invoke_subagent` calls from a parent Antigravity session's `transcript.jsonl` to recover child `conversationId`s
- * when `agy acp` omits tool output on `tool_call_update`.
+ * when `agy acp` omits tool output on `tool_call_update`. Reads only a bounded tail window (or from `minOffset` when
+ * scoped to the current turn), so arbitrarily large long-lived parent transcripts remain O(1) and never fail at 16 MiB.
  */
 export async function readAntigravityParentSubagents(
   place: AntigravityStorePlace,
   parentConversationId: string,
+  options?: { minOffset?: number },
 ): Promise<AntigravitySpawnedRef[]> {
-  if (!AGY_CONVERSATION_UUID.test(parentConversationId)) return []
+  const transcriptPath = await resolveVerifiedTranscriptPath(place, parentConversationId)
+  if (!transcriptPath) return []
   const normalizedParent = parentConversationId.toLowerCase()
-  const appDataDir = resolveAntigravityAppDataDir(place.home, place.args)
-  if (!appDataDir) return []
-  if (appDataDir.startsWith(`${place.home}${sep}`)) {
-    const relParts = relative(place.home, appDataDir).split(sep).filter(Boolean)
-    if (!(await verifyOwnedChain(place.home, relParts, place.uid))) return []
-  } else if (!(await ownDirectory(appDataDir, place.uid))) {
-    return []
-  }
-  const logsDir = await verifyOwnedChain(appDataDir, ['brain', normalizedParent, '.system_generated', 'logs'], place.uid)
-  if (!logsDir) return []
-  const opened = await openOwnFile(join(logsDir, 'transcript.jsonl'), place.uid, FILE_BYTES)
+  const opened = await openOwnFile(transcriptPath, place.uid)
   if (!opened) return []
+  const size = opened.info.size
+  const rawMin = options?.minOffset
+  const minOffset = rawMin !== undefined && Number.isFinite(rawMin) && rawMin > 0 && rawMin <= size ? rawMin : 0
+  const cacheKey = `${normalizedParent}:${minOffset}`
+  const revision = statRevision(opened.info)
   let entries: Record<string, unknown>[] | undefined
   try {
-    entries = await readJsonLines(opened.handle, opened.info.size)
+    const cached = place.parentSubagents?.get(cacheKey)
+    if (cached?.revision === revision) return cached.refs
+    if (rawMin !== undefined && rawMin === size && rawMin > 0) {
+      const empty: AntigravitySpawnedRef[] = []
+      place.parentSubagents?.set(cacheKey, { revision, refs: empty })
+      return empty
+    }
+    const startOffset = Math.max(minOffset, size - PARENT_TAIL_BYTES)
+    entries = await readJsonLines(opened.handle, size, startOffset)
   } finally {
     await opened.handle.close().catch(() => {})
   }
-  if (!entries?.length) return []
+  if (!entries?.length) {
+    const empty: AntigravitySpawnedRef[] = []
+    place.parentSubagents?.set(cacheKey, { revision, refs: empty })
+    return empty
+  }
 
   const refs: AntigravitySpawnedRef[] = []
   for (let i = 0; i < entries.length; i++) {
@@ -423,6 +491,7 @@ export async function readAntigravityParentSubagents(
     }
     i = genericCursor - 1
   }
+  place.parentSubagents?.set(cacheKey, { revision, refs })
   return refs
 }
 
@@ -433,6 +502,8 @@ export interface AntigravityParentTurnState {
 }
 
 export interface AntigravityParentTurnProgress extends AntigravityParentTurnState {
+  /** Monotonic file byte size of the parent transcript, used alongside `entryCount` for tail-window progress checks. */
+  byteSize: number
   /** Compact fingerprint of the latest recorded entry so in-place tail updates count as progress. */
   tailKey: string
   /** Timestamp of the latest recorded entry when present, used to recognize wakeups that wrote before baseline capture. */
@@ -441,34 +512,11 @@ export interface AntigravityParentTurnProgress extends AntigravityParentTurnStat
 
 const PARENT_MID_TURN_TYPES = new Set(['USER_INPUT', 'GENERIC', 'SYSTEM_MESSAGE', 'NOTIFICATION', 'TOOL_RESULT'])
 
-/**
- * Reads parent Antigravity `transcript.jsonl` progress, including a tail fingerprint and timestamp for wakeup detection.
- */
-export async function readAntigravityParentTurnProgress(
-  place: AntigravityStorePlace,
-  parentConversationId: string,
-): Promise<AntigravityParentTurnProgress | undefined> {
-  if (!AGY_CONVERSATION_UUID.test(parentConversationId)) return undefined
-  const normalizedParent = parentConversationId.toLowerCase()
-  const appDataDir = resolveAntigravityAppDataDir(place.home, place.args)
-  if (!appDataDir) return undefined
-  if (appDataDir.startsWith(`${place.home}${sep}`)) {
-    const relParts = relative(place.home, appDataDir).split(sep).filter(Boolean)
-    if (!(await verifyOwnedChain(place.home, relParts, place.uid))) return undefined
-  } else if (!(await ownDirectory(appDataDir, place.uid))) {
-    return undefined
-  }
-  const logsDir = await verifyOwnedChain(appDataDir, ['brain', normalizedParent, '.system_generated', 'logs'], place.uid)
-  if (!logsDir) return undefined
-  const opened = await openOwnFile(join(logsDir, 'transcript.jsonl'), place.uid, FILE_BYTES)
-  if (!opened) return undefined
-  let entries: Record<string, unknown>[] | undefined
-  try {
-    entries = await readJsonLines(opened.handle, opened.info.size)
-  } finally {
-    await opened.handle.close().catch(() => {})
-  }
-  if (!entries) return undefined
+function summarizeParentEntries(entries: readonly Record<string, unknown>[]): {
+  midTurn: boolean
+  tailKey: string
+  lastAtMs?: number
+} {
   let midTurn = false
   let tailKey = 'empty'
   let lastAtMs: number | undefined
@@ -490,7 +538,47 @@ export async function readAntigravityParentTurnProgress(
       tailKey = `${type}:${status}:${stepIndex}:${hasCalls ? 1 : 0}:${contentLen}`
     }
   }
-  return { entryCount: entries.length, midTurn, tailKey, ...(lastAtMs !== undefined ? { lastAtMs } : {}) }
+  return { midTurn, tailKey, ...(lastAtMs !== undefined ? { lastAtMs } : {}) }
+}
+
+/**
+ * Reads parent Antigravity `transcript.jsonl` progress, including a tail fingerprint, byte size and timestamp for wakeup
+ * detection. Reads only a bounded tail window for large parent transcripts and reuses cached snapshots on unchanged stat.
+ */
+export async function readAntigravityParentTurnProgress(
+  place: AntigravityStorePlace,
+  parentConversationId: string,
+): Promise<AntigravityParentTurnProgress | undefined> {
+  const transcriptPath = await resolveVerifiedTranscriptPath(place, parentConversationId)
+  if (!transcriptPath) return undefined
+  const normalizedParent = parentConversationId.toLowerCase()
+  const opened = await openOwnFile(transcriptPath, place.uid)
+  if (!opened) return undefined
+  const size = opened.info.size
+  const revision = statRevision(opened.info)
+  let entries: Record<string, unknown>[] | undefined
+  try {
+    const cached = place.parentProgress?.get(normalizedParent)
+    if (cached?.revision === revision) return cached.progress
+    const startOffset = size > PARENT_PROGRESS_BYTES ? size - PARENT_PROGRESS_BYTES : 0
+    entries = await readJsonLines(opened.handle, size, startOffset)
+    if (startOffset > 0 && (!entries || summarizeParentEntries(entries).tailKey === 'empty')) {
+      entries = await readJsonLines(opened.handle, size, Math.max(0, size - PARENT_TAIL_BYTES))
+    }
+  } finally {
+    await opened.handle.close().catch(() => {})
+  }
+  if (!entries) return undefined
+  const summary = summarizeParentEntries(entries)
+  const progress: AntigravityParentTurnProgress = {
+    entryCount: entries.length,
+    byteSize: size,
+    midTurn: summary.midTurn,
+    tailKey: summary.tailKey,
+    ...(summary.lastAtMs !== undefined ? { lastAtMs: summary.lastAtMs } : {}),
+  }
+  place.parentProgress?.set(normalizedParent, { revision, progress })
+  return progress
 }
 
 /**
@@ -515,6 +603,20 @@ function extractUserFollowUp(content: string): string | undefined {
   return raw || undefined
 }
 
+type SubagentSystemMessage = { kind: 'agent-message'; text: string } | { kind: 'background-wakeup' } | { kind: 'other' }
+
+function classifySubagentSystemMessage(content: string, selfId: string): SubagentSystemMessage {
+  const inner = /<SYSTEM_MESSAGE>\s*([\s\S]*?)\s*<\/SYSTEM_MESSAGE>/u.exec(content)?.[1] ?? content
+  const match = /^\[Message\]\s+timestamp=\S+\s+sender=([^\s]+)\s+priority=\S+\s+content=([\s\S]*)$/u.exec(inner.trim())
+  if (!match) return { kind: 'other' }
+  const sender = match[1]!.trim().toLowerCase()
+  const body = match[2]!.trim()
+  if (sender === 'system') return { kind: 'other' }
+  if (sender.startsWith(`${selfId}/`)) return { kind: 'background-wakeup' }
+  if (AGY_CONVERSATION_UUID.test(sender) && sender !== selfId && body) return { kind: 'agent-message', text: body }
+  return { kind: 'other' }
+}
+
 function safeIso(value: unknown): string | undefined {
   return typeof value === 'string' && value.length <= 100 && Number.isFinite(Date.parse(value)) ? value : undefined
 }
@@ -537,22 +639,13 @@ export async function readAntigravitySubagent(
   const normalizedId = conversationId.toLowerCase()
   if (visited.has(normalizedId)) return undefined
 
-  const appDataDir = resolveAntigravityAppDataDir(place.home, place.args)
-  if (!appDataDir) return undefined
-  // Verify `.gemini` (or custom parent) when under `home`, then `appDataDir/brain/<id>/.system_generated/logs`.
-  if (appDataDir.startsWith(`${place.home}${sep}`)) {
-    const relParts = relative(place.home, appDataDir).split(sep).filter(Boolean)
-    if (!(await verifyOwnedChain(place.home, relParts, place.uid))) return undefined
-  } else if (!(await ownDirectory(appDataDir, place.uid))) {
-    return undefined
-  }
-  const logsDir = await verifyOwnedChain(appDataDir, ['brain', normalizedId, '.system_generated', 'logs'], place.uid)
-  if (!logsDir) return undefined
+  const transcriptPath = await resolveVerifiedTranscriptPath(place, normalizedId)
+  if (!transcriptPath) return undefined
 
-  const opened = await openOwnFile(join(logsDir, 'transcript.jsonl'), place.uid, FILE_BYTES)
+  const opened = await openOwnFile(transcriptPath, place.uid, FILE_BYTES)
   if (!opened) return undefined
-  const { dev, ino, size, mtimeMs, ctimeMs } = opened.info
-  const revision = [dev, ino, size, mtimeMs, ctimeMs].join(':')
+  const size = opened.info.size
+  const revision = statRevision(opened.info)
   const leaves = depth === 1 ? place.leaves : undefined
   let entries: Record<string, unknown>[] | undefined
   try {
@@ -582,7 +675,7 @@ export async function readAntigravitySubagent(
 
   const pushStep = (step: Message): void => upsertSubagentStep(steps, step)
 
-  let seenUserInputs = 0
+  let seenPromptInputs = 0
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!
     const at = safeIso(entry.created_at)
@@ -593,10 +686,10 @@ export async function readAntigravitySubagent(
     const type = typeof entry.type === 'string' ? entry.type : ''
 
     if (type === 'USER_INPUT') {
-      seenUserInputs++
-      // The first USER_INPUT is the initial prompt already shown in the Subagent's Task Brief (`prompt`).
-      // Subsequent USER_INPUT entries come from `send_message` follow-ups: show them in the rail and reopen running status.
-      if (seenUserInputs > 1 && typeof entry.content === 'string') {
+      seenPromptInputs++
+      // The first prompt is already shown in the Subagent's Task Brief (`prompt`).
+      // Subsequent USER_INPUT entries come from follow-ups: show them in the rail and reopen running status.
+      if (seenPromptInputs > 1 && typeof entry.content === 'string') {
         const followUp = extractUserFollowUp(entry.content)
         if (followUp) {
           settledStatus = 'running'
@@ -609,6 +702,27 @@ export async function readAntigravitySubagent(
             ...(at ? { createdAt: at } : {}),
           })
         }
+      }
+      continue
+    }
+
+    if (type === 'SYSTEM_MESSAGE' && typeof entry.content === 'string') {
+      const classified = classifySubagentSystemMessage(entry.content, normalizedId)
+      if (classified.kind === 'agent-message') {
+        seenPromptInputs++
+        if (seenPromptInputs > 1) {
+          settledStatus = 'running'
+          lastReply = undefined
+          errorText = undefined
+          pushStep({
+            id: `agy:${sha256Hex(JSON.stringify([normalizedId, 'followup', entry.step_index ?? i]))}`,
+            role: 'user',
+            text: clip(redact(classified.text), 8_000),
+            ...(at ? { createdAt: at } : {}),
+          })
+        }
+      } else if (classified.kind === 'background-wakeup') {
+        settledStatus = 'running'
       }
       continue
     }

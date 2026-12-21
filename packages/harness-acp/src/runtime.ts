@@ -319,6 +319,7 @@ import {
 } from './history.ts'
 import { listPiSessions, piProjectTrust, readPiHeader, readPiSession, type PiPlace } from './pi-store.ts'
 import {
+  readAntigravityParentSize,
   readAntigravityParentSubagents,
   readAntigravityParentTurnProgress,
   readAntigravitySubagent,
@@ -544,10 +545,21 @@ interface Run {
   graceTimer?: NodeJS.Timeout
   /** System notes appended once the turn settles, after its last reply. */
   notes: string[]
-  /** Background subagents still running after `session/prompt` returned `end_turn` (`reactiveSubagentWakeup`). */
+  /** Background subagents still running while `session/prompt` waits or after `end_turn` (`reactiveSubagentWakeup`). */
   awaitingSubagents?: number
   /** Non-subagent background tools (`run_workflow`, backgrounded `run_command`, `swarm add`) launched per wakeup wave. */
   awaitingBackgroundTools?: Map<string, { wave: number; label: string }>
+  /** Byte size of the parent Antigravity transcript before this turn, scoping `invoke_subagent` recovery to this turn. */
+  parentLogStartOffset?: number
+  /** Per-run Antigravity store cache shared across in-prompt polling, settlement and reactive waits. */
+  subagentPlace?: AntigravityStorePlace
+  /** Active in-prompt poller syncing Antigravity subagent transcripts while `session/prompt` stays open. */
+  subagentPollTimer?: NodeJS.Timeout
+  subagentPollInFlight?: boolean
+  /** Last time the parent emitted visible output or a non-subagent tool call while `session/prompt` was open. */
+  subagentLastParentAt?: number
+  /** True once the turn's `session/prompt` request has resolved, stopping in-prompt subagent polling. */
+  promptSettled?: boolean
   reactivePhase?: boolean
   /** True when this run was re-entered automatically from an unsolicited reactive wakeup after an idle gap. */
   reactiveOnly?: boolean
@@ -7747,6 +7759,7 @@ export class AgentRuntime implements Bridge {
 
   private release(run: Run): void {
     clearTimeout(run.graceTimer)
+    this.stopInPromptSubagentPoll(run)
     if (this.runs.get(run.taskId) === run) this.runs.delete(run.taskId)
     run.resolveDone()
     this.afterRunProcess(run)
@@ -7771,6 +7784,7 @@ export class AgentRuntime implements Bridge {
         return
       }
       const task = this.task(run.taskId)
+      const hadAcpSession = Boolean(task.acp.acpSessionId)
       if (task.summary.mode !== 'chat' && this.fileTracking.active) {
         // Recording the folders before the turn can take a while in a large project: said as its own phase.
         this.phase(run, 'tracking')
@@ -7837,6 +7851,17 @@ export class AgentRuntime implements Bridge {
       if (run.needsToolGateway && !binding.live.tools?.active())
         throw new AppError(409, 'conversation-reference-unavailable', '会话引用工具不可用，未发送首条消息。')
       this.prepareTurnUsage(task, run)
+      if (this.selection.profile?.reactiveSubagentWakeup) {
+        const place = this.ensureSubagentPlace(task, run)
+        if (place && binding.acpSessionId && (hadAcpSession || task.acp.turnSeq > 1)) {
+          const size = await readAntigravityParentSize(place, binding.acpSessionId)
+          if (run.cancelRequested) {
+            status = 'cancelled'
+            return
+          }
+          if (size !== undefined && size > 0) run.parentLogStartOffset = size
+        }
+      }
       run.sent = true
       if (binding.live.gateway) {
         run.gatewayMark = binding.live.gateway.requests()
@@ -7864,13 +7889,19 @@ export class AgentRuntime implements Bridge {
       if (brief) this.briefSent(run, brief)
       if (note) this.noteSent(run, note)
       const result = run.promptTurn ? await this.awaitPromptTurn(run.promptTurn) : await answer
+      run.promptSettled = true
+      this.stopInPromptSubagentPoll(run)
       status = this.outcome(run, result, notes)
       const currentTask = this.state.tasks[run.taskId]
-      const place = currentTask && this.antigravityPlace(currentTask)
+      const place = currentTask && this.ensureSubagentPlace(currentTask, run)
       if (status === 'idle' && run.reactivePhase) status = await this.awaitReactiveSubagents(run, notes, place)
-      else if (currentTask && run.live && place) {
-        await this.syncAntigravitySubagents(currentTask, run.live, run, place)
-        if (status === 'idle' && this.selection.profile?.reactiveSubagentWakeup && currentTask.acp.acpSessionId) {
+      else if (currentTask && run.live) {
+        if (status === 'idle' && this.promptWaitsSubagents(run.live)) {
+          await this.settleAntigravityPromptSubagents(currentTask, run.live, run, place)
+        } else if (place) {
+          await this.syncAntigravitySubagents(currentTask, run.live, run, place)
+        }
+        if (status === 'idle' && place && this.selection.profile?.reactiveSubagentWakeup && currentTask.acp.acpSessionId) {
           const progress = await readAntigravityParentTurnProgress(place, currentTask.acp.acpSessionId)
           if (progress) run.live.lastParentTurn = progress
         }
@@ -7878,9 +7909,191 @@ export class AgentRuntime implements Bridge {
     } catch (error) {
       status = this.failure(run, error, notes)
     } finally {
+      this.stopInPromptSubagentPoll(run)
       await run.imageChain
       await this.toolsSettled(run, notes)
       this.finishTurn(run, status, [...run.notes, ...notes])
+    }
+  }
+
+  /** True when the connected harness holds `session/prompt` open until background subagents and tasks complete. */
+  private promptWaitsSubagents(live: Live | undefined): boolean {
+    const since = this.selection.profile?.promptWaitsSubagentsSince
+    if (!since || !live?.agentVersion) return false
+    const compared = compareVersions(live.agentVersion, since)
+    return compared !== undefined && compared >= 0
+  }
+
+  private ensureSubagentPlace(task: AcpTask, run: Run): AntigravityStorePlace | undefined {
+    if (run.subagentPlace) return run.subagentPlace
+    const base = this.antigravityPlace(task)
+    if (!base) return undefined
+    const place: AntigravityStorePlace = {
+      ...base,
+      leaves: new Map(),
+      parentProgress: new Map(),
+      parentSubagents: new Map(),
+    }
+    run.subagentPlace = place
+    return place
+  }
+
+  private stopInPromptSubagentPoll(run: Run): void {
+    if (run.subagentPollTimer) {
+      clearTimeout(run.subagentPollTimer)
+      delete run.subagentPollTimer
+    }
+  }
+
+  private startInPromptSubagentPoll(run: Run, live: Live): void {
+    if (!this.selection.profile?.reactiveSubagentWakeup || run.reactivePhase || run.promptSettled || run.cancelRequested || this.closed)
+      return
+    if (this.runs.get(run.taskId) !== run || run.live !== live) return
+    if (run.subagentPollTimer || run.subagentPollInFlight) return
+    run.subagentPollTimer = setTimeout(() => {
+      delete run.subagentPollTimer
+      void this.pollInPromptSubagents(run, live)
+    }, this.limits.subagentPollMs)
+    run.subagentPollTimer.unref()
+  }
+
+  private async pollInPromptSubagents(run: Run, live: Live): Promise<void> {
+    if (run.subagentPollInFlight) return
+    if (
+      run.reactivePhase
+      || run.promptSettled
+      || run.cancelRequested
+      || this.closed
+      || live.wire.stopping
+      || this.runs.get(run.taskId) !== run
+      || run.live !== live
+    ) {
+      this.stopInPromptSubagentPoll(run)
+      return
+    }
+    const task = this.state.tasks[run.taskId]
+    if (!task) return
+    run.subagentPollInFlight = true
+    try {
+      const place = this.ensureSubagentPlace(task, run)
+      if (place) await this.syncAntigravitySubagents(task, live, run, place)
+      if (
+        run.reactivePhase
+        || run.promptSettled
+        || run.cancelRequested
+        || this.closed
+        || live.wire.stopping
+        || this.runs.get(run.taskId) !== run
+        || run.live !== live
+      )
+        return
+      const currentTask = this.state.tasks[run.taskId]
+      if (!currentTask) return
+      const active = this.activeAsyncChildren(currentTask, live)
+      if (!active.length) {
+        if (run.awaitingSubagents !== undefined) {
+          delete run.awaitingSubagents
+          if (run.activity.phase === 'tool' && run.activity.toolName === 'subagent' && !this.hasOpenInteraction(run)) {
+            this.working(run)
+          }
+          this.notify(run.taskId)
+        }
+        return
+      }
+      const pauseMs = Math.min(1_500, this.limits.subagentPollMs * 3)
+      const parentQuiet = run.subagentLastParentAt === undefined || this.clock() - run.subagentLastParentAt >= pauseMs
+      if (parentQuiet && !this.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
+        const changed = run.awaitingSubagents !== active.length || run.activity.phase !== 'tool' || run.activity.toolName !== 'subagent'
+        run.awaitingSubagents = active.length
+        run.runningTool = undefined
+        this.phase(run, 'tool', 'subagent')
+        if (changed) this.notify(run.taskId)
+      }
+    } finally {
+      run.subagentPollInFlight = false
+    }
+    const currentTask = this.state.tasks[run.taskId]
+    if (
+      currentTask
+      && !run.reactivePhase
+      && !run.promptSettled
+      && !run.cancelRequested
+      && !this.closed
+      && !live.wire.stopping
+      && this.runs.get(run.taskId) === run
+      && run.live === live
+      && this.activeAsyncChildren(currentTask, live).length > 0
+    ) {
+      this.startInPromptSubagentPoll(run, live)
+    }
+  }
+
+  private noteParentPromptOutput(run: Run, kind: 'text' | 'thought' | 'tool'): void {
+    if (!this.selection.profile?.reactiveSubagentWakeup || run.reactivePhase) return
+    run.subagentLastParentAt = this.clock()
+    if (run.awaitingSubagents === undefined) return
+    delete run.awaitingSubagents
+    if (kind !== 'tool' && !this.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
+      this.phase(run, 'model')
+    }
+  }
+
+  /**
+   * Settles background subagents at `end_turn` for harnesses that keep `session/prompt` open until subagents finish
+   * (`promptWaitsSubagentsSince`). Runs a final transcript sync with a bounded grace for trailing disk flushes, marks
+   * envelope-only rows done, and clears background tool markers without entering a post-turn reactive wait.
+   */
+  private async settleAntigravityPromptSubagents(task: AcpTask, live: Live, run: Run, place?: AntigravityStorePlace): Promise<void> {
+    delete run.awaitingSubagents
+    delete run.awaitingBackgroundTools
+    let active = this.activeAsyncChildren(task, live)
+    if (!active.length) return
+    if (place) {
+      await this.syncAntigravitySubagents(task, live, run, place)
+      active = this.activeAsyncChildren(task, live)
+      const graceMs = Math.max(20, Math.min(150, this.limits.subagentPollMs))
+      for (
+        let attempt = 0;
+        attempt < 2
+        && active.length > 0
+        && !run.cancelRequested
+        && !this.closed
+        && !live.wire.stopping
+        && this.lives.get(run.taskId) === live;
+        attempt++
+      ) {
+        await new Promise<void>(resolve => {
+          const wake = () => {
+            clearTimeout(timer)
+            delete run.wakeReactiveWait
+            resolve()
+          }
+          const timer = setTimeout(wake, graceMs).unref()
+          run.wakeReactiveWait = wake
+        })
+        if (run.cancelRequested || this.closed || live.wire.stopping || this.lives.get(run.taskId) !== live) return
+        const currentTask = this.state.tasks[run.taskId]
+        if (!currentTask) return
+        await this.syncAntigravitySubagents(currentTask, live, run, place)
+        active = this.activeAsyncChildren(currentTask, live)
+      }
+    }
+    const currentTask = this.state.tasks[run.taskId]
+    if (!currentTask || run.cancelRequested || this.closed || live.wire.stopping || this.lives.get(run.taskId) !== live) return
+    let changed = false
+    for (const child of active) {
+      const row = this.childRow(currentTask, child)
+      if (!row?.subagent) continue
+      if (row.subagent.observability === 'envelope') {
+        patchSubagent(row, { sessionId: child.acpSessionId, state: { state: 'idle', stopReason: 'end_turn' } }, this.redact, this.now())
+        child.status = 'done'
+        changed = true
+      }
+    }
+    if (changed) {
+      this.touch(currentTask)
+      this.mark(currentTask.summary.id)
+      this.notify(currentTask.summary.id)
     }
   }
 
@@ -7891,7 +8104,10 @@ export class AgentRuntime implements Bridge {
       turn.superseded(result)
       return
     }
+    run.promptSettled = true
+    this.stopInPromptSubagentPoll(run)
     if (!this.selection.profile?.reactiveSubagentWakeup || run.cancelRequested || this.closed) return
+    if (this.promptWaitsSubagents(run.live)) return
     const task = this.state.tasks[run.taskId]
     if (!task || !run.live || promptResult.safeParse(result).data?.stopReason !== 'end_turn') return
     if (!this.activeAsyncChildren(task, run.live).length && !run.awaitingBackgroundTools?.size) return
@@ -7948,6 +8164,7 @@ export class AgentRuntime implements Bridge {
       reactivePhase: true,
       reactiveOnly: true,
       reactiveBaselineMs: now,
+      ...(live.lastParentTurn?.byteSize ? { parentLogStartOffset: live.lastParentTurn.byteSize } : {}),
       wakeupWave: 1,
       wakeupEventAt: now,
       lastWakeupKind: kind,
@@ -7970,7 +8187,7 @@ export class AgentRuntime implements Bridge {
     const notes: string[] = []
     try {
       const currentTask = this.state.tasks[run.taskId]
-      const place = currentTask && this.antigravityPlace(currentTask)
+      const place = currentTask && this.ensureSubagentPlace(currentTask, run)
       status = await this.awaitReactiveSubagents(run, notes, place)
     } catch (error) {
       status = this.failure(run, error, notes)
@@ -8019,12 +8236,18 @@ export class AgentRuntime implements Bridge {
     if (!children.length) return unavailable
 
     if (task.acp.acpSessionId && children.some(child => !child.nativeSessionId)) {
-      const spawned = await readAntigravityParentSubagents(place, task.acp.acpSessionId)
+      const spawned = await readAntigravityParentSubagents(
+        place,
+        task.acp.acpSessionId,
+        run.parentLogStartOffset ? { minOffset: run.parentLogStartOffset } : undefined,
+      )
       const unbound = new Set(children.filter(child => !child.nativeSessionId))
+      const unmatchedRefs: typeof spawned = []
+      // First pass: bind exact role + prompt matches before falling back positionally.
       for (const ref of spawned) {
         if (!unbound.size) break
         if (live.children.has(ref.conversationId)) continue
-        let matched = unbound.values().next().value!
+        let matched: Child | undefined
         for (const child of unbound) {
           const row = this.childRow(task, child)?.subagent
           const sameRole = ref.role ? row?.title === ref.role : ref.typeName ? row?.role === ref.typeName : false
@@ -8033,6 +8256,19 @@ export class AgentRuntime implements Bridge {
             break
           }
         }
+        if (matched) {
+          matched.nativeSessionId = ref.conversationId
+          live.children.set(ref.conversationId, matched)
+          unbound.delete(matched)
+        } else {
+          unmatchedRefs.push(ref)
+        }
+      }
+      // Second pass: bind remaining refs from this turn positionally (for truncated prompts or custom titles).
+      for (const ref of unmatchedRefs) {
+        if (!unbound.size) break
+        if (live.children.has(ref.conversationId)) continue
+        const matched = unbound.values().next().value!
         matched.nativeSessionId = ref.conversationId
         live.children.set(ref.conversationId, matched)
         unbound.delete(matched)
@@ -8052,13 +8288,13 @@ export class AgentRuntime implements Bridge {
       }
       const subagent = row.subagent
       if (subagent.steps === snap.steps || subagent.status === 'cancelled') continue
-      // A send_message can reopen a finished child before its new USER_INPUT reaches the transcript.
+      // A send_message can reopen a finished child before its new USER_INPUT / SYSTEM_MESSAGE reaches the transcript.
       // Match newly written entries only: an earlier question with identical text is not the new one.
       const local = subagent.steps.filter(step => step.id.startsWith('followup:'))
       if (local.length) {
         const previous = new Set(subagent.steps.filter(step => step.role === 'user').map(step => step.id))
         const written = snap.steps.filter(step => step.role === 'user' && !previous.has(step.id))
-        if (local.some(step => step.state !== 'failed' && !written.some(entry => entry.text === step.text))) continue
+        if (local.some(step => step.state !== 'failed' && !written.some(entry => entry.text.trim() === step.text.trim()))) continue
       }
       const failed = local.filter(step => step.state === 'failed')
       const steps = failed.length ? [...snap.steps, ...failed] : snap.steps
@@ -8085,7 +8321,11 @@ export class AgentRuntime implements Bridge {
    * unsolicited reactive-wakeup continuation in place until all background subagents and the wakeup reply settle.
    */
   private async awaitReactiveSubagents(run: Run, notes: string[], place?: AntigravityStorePlace): Promise<TaskStatus> {
-    if (place) place.leaves = new Map()
+    if (place) {
+      place.leaves ??= new Map()
+      place.parentProgress ??= new Map()
+      place.parentSubagents ??= new Map()
+    }
     let allSettledSince: number | undefined
     const initialTask = this.state.tasks[run.taskId]
     let baselineParent: AntigravityParentTurnProgress | undefined =
@@ -8124,12 +8364,14 @@ export class AgentRuntime implements Bridge {
         if (run.awaitingSubagents !== nextCount) {
           run.awaitingSubagents = nextCount
           if (nextCount && run.wakeupEventAt === undefined && !this.openApprovals(run.taskId).length) {
+            run.runningTool = undefined
             this.phase(run, 'tool', 'subagent')
           }
           this.notify(run.taskId)
         } else if (hasPendingBg && !nextCount && run.wakeupEventAt === undefined && !this.openApprovals(run.taskId).length) {
           const label = pendingBg!.values().next().value?.label
           if (label && (run.activity.phase !== 'tool' || run.activity.toolName !== label)) {
+            run.runningTool = undefined
             this.phase(run, 'tool', label)
             this.notify(run.taskId)
           }
@@ -8141,7 +8383,8 @@ export class AgentRuntime implements Bridge {
             ? parentTurn.lastAtMs !== undefined
               && run.reactiveBaselineMs !== undefined
               && parentTurn.lastAtMs >= run.reactiveBaselineMs - 2_000
-            : parentTurn.entryCount > baselineParent.entryCount
+            : parentTurn.byteSize > baselineParent.byteSize
+              || parentTurn.entryCount > baselineParent.entryCount
               || (parentTurn.entryCount === baselineParent.entryCount && parentTurn.tailKey !== baselineParent.tailKey)
               || (run.reactiveOnly === true
                 && parentTurn.lastAtMs !== undefined
@@ -8209,6 +8452,7 @@ export class AgentRuntime implements Bridge {
             delete run.wakeupTurnEnded
             run.awaitingSubagents = remaining.length || undefined
             const nextLabel = remaining.length ? 'subagent' : (pendingBg?.values().next().value?.label ?? 'subagent')
+            run.runningTool = undefined
             this.phase(run, 'tool', nextLabel)
             this.notify(run.taskId)
           }
@@ -8647,6 +8891,9 @@ export class AgentRuntime implements Bridge {
 
   private finishTurn(run: Run, status: TaskStatus, notes: string[]): void {
     clearTimeout(run.graceTimer)
+    this.stopInPromptSubagentPoll(run)
+    delete run.awaitingSubagents
+    delete run.awaitingBackgroundTools
     // The end records and announces the session with every row as it now stands.
     this.dropLag(run.taskId)
     for (const asking of run.asking ?? []) asking.abort()
@@ -8700,6 +8947,7 @@ export class AgentRuntime implements Bridge {
         const row = this.childRow(task, child)
         const status = row ? row.subagent?.status : child.status
         if (status === 'done' || status === 'failed' || status === 'cancelled') child.ended = true
+        else if (status === 'unknown') child.status = 'unknown'
       }
       // Output after the latest addition is the only sign the agent went on with it; without one, the person is told.
       if (status !== 'idle' && run.steersSinceOutput?.size)
@@ -8811,6 +9059,7 @@ export class AgentRuntime implements Bridge {
       for (const asking of run.asking ?? []) asking.abort()
       // The browser calls its server has in flight stop too; the Host settles each with the desktop app.
       run.live?.tools?.cancel()
+      this.stopInPromptSubagentPoll(run)
       run.wakeReactiveWait?.()
       this.notify(run.taskId)
     }
@@ -9274,7 +9523,11 @@ export class AgentRuntime implements Bridge {
     const current = this.lives.get(live.key) === live
     if (current) {
       this.lives.delete(live.key)
-      this.runs.get(live.key)?.wakeReactiveWait?.()
+      const activeRun = this.runs.get(live.key)
+      if (activeRun) {
+        this.stopInPromptSubagentPoll(activeRun)
+        activeRun.wakeReactiveWait?.()
+      }
       const task = this.state.tasks[live.key]
       if (
         task
@@ -10963,6 +11216,7 @@ export class AgentRuntime implements Bridge {
           if (!this.options.saveAttachment) return
           if (!run && this.canBeginReactiveWakeup(task, live)) run = this.beginReactiveWakeup(task, live, 'text')
           else if (run?.reactivePhase) this.reactiveOutput(run, 'text')
+          else if (run) this.noteParentPromptOutput(run, 'text')
           if (!run) return
           run.sensitiveOutput = true
           const data = parsed.data.content.data,
@@ -11000,6 +11254,7 @@ export class AgentRuntime implements Bridge {
         const wakeupKind = kind === 'text' ? 'text' : 'thought'
         if (!run && this.canBeginReactiveWakeup(task, live)) run = this.beginReactiveWakeup(task, live, wakeupKind)
         else if (run?.reactivePhase) this.reactiveOutput(run, wakeupKind)
+        else if (run) this.noteParentPromptOutput(run, wakeupKind)
         const acpMessageId = parsed.data.messageId && parsed.data.messageId.length <= 200 ? parsed.data.messageId : undefined
         if (run) this.appendLive(run, task, kind, piece, acpMessageId)
         else this.appendStray(task, kind, piece, acpMessageId)
@@ -11627,6 +11882,7 @@ export class AgentRuntime implements Bridge {
       if (!askedOnParent) state.coalescedSubagent = true
       else this.upsert(task, toolMessage(state))
     } else if (!state.coalescedSubagent || askedOnParent) {
+      if (run && !run.reactivePhase) this.noteParentPromptOutput(run, 'tool')
       row = toolMessage(state)
       replaced = this.upsert(task, row)
     }
@@ -11751,6 +12007,7 @@ export class AgentRuntime implements Bridge {
           ...(action.async ? { async: true, spawnWave: wave } : {}),
         },
       )
+      if (action.async && action.status === 'running' && run && !run.reactivePhase) this.startInPromptSubagentPoll(run, live)
       return true
     }
 
@@ -11776,6 +12033,7 @@ export class AgentRuntime implements Bridge {
         delete row.subagent.error
         patchSubagent(row, { sessionId: target.acpSessionId, async: true, state: { state: 'running' } }, this.redact, this.now())
         target.status = 'running'
+        if (run && !run.reactivePhase) this.startInPromptSubagentPoll(run, live)
       }
       return true
     }
@@ -11798,6 +12056,12 @@ export class AgentRuntime implements Bridge {
       target.status = 'cancelled'
       if (row)
         patchSubagent(row, { sessionId: target.acpSessionId, state: { state: 'idle', stopReason: 'cancelled' } }, this.redact, this.now())
+    }
+    if (action.settled && run && !run.reactivePhase && run.awaitingSubagents && !this.activeAsyncChildren(task, live).length) {
+      delete run.awaitingSubagents
+      if (run.activity.phase === 'tool' && run.activity.toolName === 'subagent' && !this.hasOpenInteraction(run)) {
+        this.working(run)
+      }
     }
     return true
   }

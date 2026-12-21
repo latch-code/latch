@@ -194,6 +194,8 @@ export const antigravityProfile: HarnessProfile = {
   promptSteer: true,
   readSubagentCall: fields => readAntigravitySubagentCall(fields),
   reactiveSubagentWakeup: true,
+  // 1.5.20+ keeps `session/prompt` open across background subagents and non-daemon background tasks until they settle.
+  promptWaitsSubagentsSince: '1.5.20',
   // agy sums step usage since the turn's start and clears it when session/prompt ends; TotalTokens = input + cachedRead + cachedWrite + output (1.5.8 fixture, 1.5.17 binary).
   usageScope: 'turn',
   inputExcludesCache: true,

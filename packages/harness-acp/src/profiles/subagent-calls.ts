@@ -109,7 +109,7 @@ export function readAntigravitySubagentCall(fields: ToolFields): SubagentCallAct
 }
 
 const BACKGROUND_OUTPUT_RE =
-  /\b(?:running in (?:the )?background|continu(?:e|ing) running in (?:the )?background|background(?:ed)?(?:\s+(?:at once|as a? ?task|command|workflow|process)))\b/iu
+  /\b(?:running (?:in (?:the )?background|as a background task)|continu(?:e|ing) running in (?:the )?background|background(?:ed)?(?:\s+(?:at once|as a? ?task|command|workflow|process)))\b/iu
 const COMMAND_EXITED_RE = /^Command exited with code \d+/mu
 
 /**

@@ -620,6 +620,13 @@ export interface HarnessProfile {
    * Changes nothing at launch, so `version` stays.
    */
   readonly reactiveSubagentWakeup?: true
+  /**
+   * Minimum `initialize.agentInfo.version` whose `session/prompt` stays open across background subagents and non-daemon
+   * background tasks until they finish (Antigravity 1.5.20+). On these versions `end_turn` already covers them instead
+   * of entering post-prompt reactive wait, while late unsolicited wakeups still re-enter a live turn.
+   * Changes nothing at launch, so `version` stays.
+   */
+  readonly promptWaitsSubagentsSince?: string
   readonly extensions?: HarnessExtensions
   /**
    * Its own session options Latch never reads, offers or sets, on every session and in every read of its lists: one that
