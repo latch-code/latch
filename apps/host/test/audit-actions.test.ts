@@ -65,6 +65,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'mcp.server.test': { serverId: `mcp_${'F'.repeat(22)}`, specHash: hex },
   'mcp.server.started': { serverId: `mcp_${'F'.repeat(22)}`, sessionId, specHash: hex },
   'mcp.prompt.got': { serverId: `mcp_${'F'.repeat(22)}`, sessionId, promptHash: hex },
+  'mcp.resource.read': { serverId: `mcp_${'F'.repeat(22)}`, sessionId, uriHash: hex },
   'mcp.tool.called': {
     serverId: `mcp_${'F'.repeat(22)}`,
     sessionId,

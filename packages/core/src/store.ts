@@ -12,8 +12,12 @@ import {
   type FileChange,
   type FileMention,
   isAttachmentRef,
+  isLatchUiDocument,
+  isMcpAppMeta,
   type AttachmentRef,
   type Approval,
+  type LatchUiDocument,
+  type McpAppMeta,
   type Message,
   type PlanEntry,
   type DriverTaskSummary,
@@ -242,6 +246,8 @@ const toolDetailSchema = z.object({
     })
     .optional(),
   blocked: z.object({ by: z.string().max(200), source: z.enum(['model', 'rule']), reason: z.string().max(1000).optional() }).optional(),
+  ui: z.custom<LatchUiDocument>(isLatchUiDocument).optional(),
+  mcpApp: z.custom<McpAppMeta>(isMcpAppMeta).optional(),
 })
 const messageSchema = z.object({
   origin: z.enum(['mcp-prompt', 'conversation-reference', 'agent-mention', 'personal-chat-history', 'project-session-lookup']).optional(),

@@ -82,6 +82,10 @@ import { useEditFrom } from '../conversation/EditFrom.tsx'
 import { sendingMessageFor, type SendingMessage as SendingView } from '../core/sendingMessage.ts'
 import { SendingMessage } from '../components/SendingMessage.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { currentShell } from '../core/shell.ts'
+import { GenerativeUiActionContext, type GenerativeUiActions } from '../generative-ui/actionContext.tsx'
+import { GenerativeUiStage } from '../generative-ui/GenerativeUiStage.tsx'
+import { GenerativeUiStageProvider } from '../generative-ui/stageContext.tsx'
 import { hostNow } from '../core/hostClock.ts'
 
 const COPY = defineCopy(
@@ -390,6 +394,28 @@ export function ConversationView({
     || sessionReviews.starting
     || sessionReviews.reviews.some(item => item.status === 'starting' || item.status === 'running')
   const defaultReviewer = useMemo(() => defaultReviewerFor(snapshot, catalog, current?.summary), [snapshot, catalog, current?.summary])
+  const fillGenerativeUiPrompt = useStableCallback((prompt: string) => {
+    submission.setDraft(prompt)
+    requestAnimationFrame(() => composerRef.current?.focus())
+  })
+  const sendGenerativeUiPrompt = useStableCallback((prompt: string) => {
+    void submission.send({ prompt })
+  })
+  const canFillGenUi =
+    gate.kind === 'open' && !current?.summary.archived && connection === 'connected' && !submission.pending && !submission.sending
+  const canSendGenUi = canFillGenUi && !active
+  const canRunWidgetScripts =
+    access.local && currentShell()?.previews?.protocolVersion === 1 && currentShell()?.previews?.htmlScripts === true
+  const generativeUiActions = useMemo<GenerativeUiActions>(
+    () => ({
+      ...(current?.summary.id ? { sessionId: current.summary.id } : {}),
+      canWrite: canFillGenUi,
+      canRunWidgetScripts,
+      ...(canFillGenUi ? { fillPrompt: fillGenerativeUiPrompt } : {}),
+      ...(canSendGenUi ? { sendPrompt: sendGenerativeUiPrompt } : {}),
+    }),
+    [current?.summary.id, canFillGenUi, canSendGenUi, canRunWidgetScripts, fillGenerativeUiPrompt, sendGenerativeUiPrompt],
+  )
   const latestTurnKey = projection.turns.at(-1)?.key
   const turnReviewControl = useMemo<TurnReviewActions | null>(() => {
     if (
@@ -868,318 +894,332 @@ export function ConversationView({
         </Banner>
       )}
       {starting || selectedId !== null ? (
-        <div className="conversation">
-          {!starting && selectedId && !sideQuestionPage && <ExternalConversationHeader shell={shell} sessionId={selectedId} />}
-          <div className="transcript-shell" data-preparing={preparingHistory || undefined} inert={sideQuestionPage || undefined}>
-            {!starting && visible && current && access.scopes.has('run') && !current.summary.archived && !submission.pending && (
-              <ReplyQuoteControl key={current.summary.id} sessionId={current.summary.id} insert={handleInsertReplyQuote} />
-            )}
-            {showBackdrop && <span className="transcript-backdrop-clear" data-backdrop-clear="" aria-hidden="true" />}
-            {!starting && findOpen && current && (
-              <FindBar
-                sessionId={current.summary.id}
-                revision={current.sync?.revision ?? current.cursor}
-                messages={current.messages}
-                complete={findComplete}
-                focusRequest={findFocus}
-                fallbackFocus={composerRef}
-                onReveal={findReveal}
-                onClose={() => setFindOpen(false)}
-              />
-            )}
-            {!starting && current && (
-              <ConversationRail
-                key={`rail:${current.summary.id}`}
-                turns={projection.turns}
-                sessionId={current.summary.id}
-                earlierTurns={displayedHistory?.earlier.turns ?? 0}
-                older={olderHeld}
-                liveId={isLive(current) ? liveMessageId(current) : undefined}
-                getReadingMessageId={reading.getReadingMessageId}
-                subscribeToReadingAnchor={reading.subscribeToReadingAnchor}
-                onReveal={reading.reveal}
-              />
-            )}
-            <div
-              className="transcript"
-              ref={reading.containerRef}
-              {...reading.handlers}
-              data-backdrop-scroll={showBackdrop ? '' : undefined}
-              tabIndex={0}
-              aria-label={SHELL_COPY.transcript}>
-              <div
-                className="transcript-content"
-                ref={reading.contentRef}
-                inert={preparingHistory || undefined}
-                data-retained={shell.retainedDetail ? '' : undefined}>
-                {starting ? (
-                  <SendingMessage view={starting} showUnknown={false} />
-                ) : current === null ? (
-                  activeSendingView ? (
-                    <SendingMessage
-                      key={activeSendingView.submission.requestId}
-                      view={activeSendingView}
-                      {...(speaker ? { speaker } : {})}
-                    />
-                  ) : (
-                    <SendingBubble shell={shell} />
-                  )
-                ) : (
-                  <FillPlace.Provider
-                    value={shell.canTerminal && shell.terminalTarget?.sessionId === current.summary.id ? current.summary.id : undefined}>
-                    <ChangesLinkContext.Provider value={changesLink}>
-                      <ToolDiffOpenContext.Provider value={openToolDiff}>
-                        <OutputsOpenContext.Provider value={shell.openOutputs}>
-                          <TeamPageContext.Provider value={teamPage}>
-                            <RoundPageContext.Provider value={roundPage}>
-                              <TurnReviewContext.Provider value={turnReviewControl}>
-                                {olderHeld && <OlderHistoryRow detail={current} />}
-                                {mentions && <EarlierMentions mentions={mentions} />}
-                                {!olderHeld && current.summary.worktree?.unfiltered !== undefined && (
-                                  <div className="session-start-note" role="note">
-                                    <Hint label={COPY.unfiltered(current.summary.worktree.unfiltered)}>{COPY.unfilteredHint}</Hint>
-                                  </div>
-                                )}
-                                {!olderHeld && current.summary.teamOf && (
-                                  <MemberLine
-                                    summary={current.summary}
-                                    teams={snapshot.teams}
-                                    tasks={snapshot.tasks}
-                                    harnesses={catalog?.harnesses}
-                                    untitled={SHELL_COPY.untitled}
-                                    onOpen={choose}
-                                  />
-                                )}
-                                {!olderHeld && current.summary.forkOf?.moved && (
-                                  <MoveHistory
-                                    snapshot={snapshot}
-                                    currentId={current.summary.id}
-                                    fork={current.summary.forkOf}
-                                    harnesses={catalog?.harnesses}
-                                    to={{ name: harnessName, harness: harnessInfo }}
-                                    resumed={firstUserForked(current)}
-                                  />
-                                )}
-                                <ReplyQuoteSource.Provider value={replyQuoteSource!}>
-                                  <SentCatalogue.Provider value={sentCatalogue}>
-                                    <BatchProvider shell={shell} returned={returned} renderResult={renderResult}>
-                                      <Transcript
-                                        detail={current}
-                                        refreshingHistory={historyRefresh !== undefined}
-                                        retained={shell.retainedDetail}
-                                        projectSessionContext={projectContext}
-                                        live={shell.liveDetail}
-                                        observeStream={showTranscript && frozenAt === undefined}
-                                        projection={projection}
-                                        wrapSourceTurn={sourceReplies.wrapTurn}
-                                        replyViewport={reading.containerRef}
-                                        getReadingMessageId={reading.getReadingMessageId}
-                                        onSource={choose}
-                                        failureSteps={failureSteps}
-                                        checkUnknown={access.scopes.has('run')}
-                                        onFailureStep={handleFailureStep}
-                                        onCopyError={handleCopyError}
-                                        {...(canEditFrom ? { onEditFrom: handleEditFrom } : {})}
-                                        onFork={canFork ? handleFork : undefined}
-                                        approvals={approvals}
-                                        harnessName={harnessName}
-                                        startingModel={startingModel}
-                                        {...(speaker ? { speaker } : {})}
-                                        login={transcriptLogin}
-                                        harness={topHarness}
-                                        demo={demo}
-                                        active={active}
-                                        changes={transcriptChanges}
-                                        {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
-                                        onReveal={reading.reveal}
-                                        onInspectSubagent={shell.inspectSubagent}
-                                        contextToolMessageId={shell.contextToolMessageId}
-                                        findOpen={findOpen}
-                                        revealMessageId={shell.revealMessageId}
-                                        newMarkMessageId={current.summary.id === selectedId ? shell.newMark : null}
-                                        {...(handing ? { onHandoff: handOff } : {})}
-                                        {...(stableOwnTeams ? { teams: stableOwnTeams } : {})}
-                                        {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
-                                        {...(frozenAt !== undefined ? { frozenAt } : {})}
-                                        cancelling={cancelState === 'cancelling'}
-                                        coarse={coarse}
-                                        providerName={providerName}
-                                        {...(fallbackStart !== undefined ? { fallbackStart } : {})}
-                                        {...(retry ? { retry } : {})}
-                                      />
-                                    </BatchProvider>
-                                  </SentCatalogue.Provider>
-                                </ReplyQuoteSource.Provider>
-                                {projectOwner && shell.agentBatches.source === projectOwner && <BatchReadError shell={shell} />}
-                                {mentions?.readError && (
-                                  <AgentMentionHistory mentions={mentions} items={[]} snapshot={snapshot} open={shell.openMentionTarget} />
-                                )}
-                                <SendingBubble shell={shell} />
-                              </TurnReviewContext.Provider>
-                            </RoundPageContext.Provider>
-                          </TeamPageContext.Provider>
-                        </OutputsOpenContext.Provider>
-                      </ToolDiffOpenContext.Provider>
-                    </ChangesLinkContext.Provider>
-                  </FillPlace.Provider>
-                )}
-              </div>
-              {loadingTranscript && (
-                <div className="transcript-loading">
-                  <TranscriptSkeleton />
-                </div>
-              )}
-            </div>
-            {/* Keyed by session: another session's block count is not news here. */}
-            {!starting && (
-              <JumpLatest
-                key={`latest:${selectedId}`}
-                show={!reading.isFollowing}
-                onJump={jumpToLatest}
-                blocks={
-                  current
-                    ? (current.history?.total ?? current.messages.length)
-                      + (isLive(current) && !projection.ids.has(liveMessageId(current)) ? 1 : 0)
-                    : 0
-                }
-              />
-            )}
-          </div>
-          <div className="composer-dock" data-backdrop-clear={showBackdrop ? '' : undefined}>
-            {!starting && sourceReplies.statusNotice}
-            {!starting && rebuiltInto && (
-              <p className="composer-stop history-rebuilt" role="status">
-                <HistoryGlyph size={14} aria-hidden="true" />
-                <span>{SHELL_COPY.rebuiltNewSession}</span>
-                <Button size="xs" onClick={() => choose(rebuiltInto.id)}>
-                  {COPY.openRebuilt(rebuiltInto.title || SHELL_COPY.untitled)}
-                </Button>
-              </p>
-            )}
-            {!starting && stopCode && !rebuiltInto && (
-              <p
-                className="composer-stop"
-                data-secure=""
-                data-tone={stopCode === 'permission-drift' ? 'err' : stopCode === 'permission-unverified' ? 'warn' : undefined}
-                role="status">
-                <ShieldAlertGlyph size={14} aria-hidden="true" />
-                <span>{stopText}</span>
-                {stopRetry && (
-                  <Button size="xs" onClick={retryStopped}>
-                    {APPROVAL_COPY.retry}
-                  </Button>
-                )}
-                {lostImport && current && (
-                  <Button size="xs" icon={HistoryGlyph} onClick={() => setRebuilding(current.summary.id)}>
-                    {SHELL_COPY.rebuild}
-                  </Button>
-                )}
-                <Button size="xs" onClick={continueInNew}>
-                  {RECOVERY_COPY.continueInNew}
-                </Button>
-              </p>
-            )}
-            {!starting && homeStop && !rebuiltInto && !stopCode && (
-              <div className="composer-stop" role="status">
-                <Hint label={COPY.homeUnavailable} lead={<FolderGlyph size={14} aria-hidden="true" />}>
-                  {homeStop.reason}
-                </Hint>
-                <Button size="xs" onClick={retryHome}>
-                  {APPROVAL_COPY.retry}
-                </Button>
-              </div>
-            )}
-            {!starting && lostImport && current && rebuilding === current.summary.id && catalog && (
-              <RebuildLostDialog
-                key={JSON.stringify([snapshot.instanceId, current.summary.id])}
-                phone={phone}
-                catalog={catalog}
-                summary={current.summary}
-                sourceLabel={importedFrom ? harnessLabel(importedFrom) : current.summary.imported!.from}
-                onClose={() => setRebuilding(undefined)}
-                onOpen={taskId => {
-                  setRebuilding(undefined)
-                  choose(taskId)
-                  void refresh()
-                }}
-              />
-            )}
-            {!starting && handing && (
-              <>
-                <SourceHandoffDock
-                  key={current.summary.id}
-                  shell={shell}
-                  request={handoffRequest}
-                  onTaken={() => setHandoffRequest(null)}
-                  handoffs={handoffs}
-                />
-                <TargetHandoffDock key={`target:${current.summary.id}`} shell={shell} handoffs={handoffs} />
-              </>
-            )}
-            {!starting && selectedId && (
-              <SideQuestionPanel
-                key={sideQuestion?.body.requestId ?? selectedId}
-                sourceId={selectedId}
-                question={sideQuestion}
-                visible={visible}
-                observeStream={visible && frozenAt === undefined}
-                tasks={shell.snapshot.tasks ?? []}
-                phone={phone}
-                onInsert={text => {
-                  submission.setDraft(previous => (previous.trim() ? `${previous}\n\n${text}` : text))
-                  composerRef.current?.focus()
-                }}
-                onOpen={id => choose(id)}
-              />
-            )}
-            {!starting && selectedId && visible && !frozenAt && shell.canDeliver && readsProjectFiles(snapshot.device.dataScope) && (
-              <PrFollowNotice key={selectedId} sessionId={selectedId} open={() => shell.showSurface({ kind: 'delivery' })} />
-            )}
-            <div inert={sideQuestionPage || undefined}>
-              {!starting
-                && projectOwner
-                && queryAvailable
-                && projectIndex
-                && visible
-                && access.scopes.has('run')
-                && gate.kind === 'open' && (
-                  <ProjectQuestion
-                    key={current?.summary.id}
-                    projects={projectIndex.projects}
-                    picked={shell.projectWorkSelection.projectId}
-                    recipientName={speaker?.name}
-                    disabled={connection !== 'connected' || !!submission.pending || submission.sending}
-                    onAsk={projectId => shell.askAgentAboutProject(projectOwner, projectId)}
-                  />
-                )}
-              {!starting
-              && personalAgent?.workComputer
-              && !shell.submission.pending
-              && !shell.stopping.has(selectedId ?? '')
-              && current?.summary.status !== 'running'
-              && current?.summary.status !== 'waiting-approval' ? (
-                <AgentWorkDestination owner={personalAgent.id} target={personalAgent.workComputer} />
-              ) : (
-                <>
-                  {!starting && (
-                    <CodeSideQuestionHistory
-                      hasTurn={messageId => projection.turns.some(turn => turn.user?.id === messageId)}
-                      revealTurn={reading.reveal}
+        <GenerativeUiActionContext.Provider value={generativeUiActions}>
+          <GenerativeUiStageProvider key={selectedId ?? 'starting'}>
+            <div className="genui-stage-layout">
+              <div className="conversation">
+                {!starting && selectedId && !sideQuestionPage && <ExternalConversationHeader shell={shell} sessionId={selectedId} />}
+                <div className="transcript-shell" data-preparing={preparingHistory || undefined} inert={sideQuestionPage || undefined}>
+                  {!starting && visible && current && access.scopes.has('run') && !current.summary.archived && !submission.pending && (
+                    <ReplyQuoteControl key={current.summary.id} sessionId={current.summary.id} insert={handleInsertReplyQuote} />
+                  )}
+                  {showBackdrop && <span className="transcript-backdrop-clear" data-backdrop-clear="" aria-hidden="true" />}
+                  {!starting && findOpen && current && (
+                    <FindBar
+                      sessionId={current.summary.id}
+                      revision={current.sync?.revision ?? current.cursor}
+                      messages={current.messages}
+                      complete={findComplete}
+                      focusRequest={findFocus}
+                      fallbackFocus={composerRef}
+                      onReveal={findReveal}
+                      onClose={() => setFindOpen(false)}
                     />
                   )}
-                  <SessionComposer
-                    shell={shell}
-                    home={Boolean(starting)}
-                    pendingInTranscript={Boolean(starting)}
-                    visible={visible || Boolean(starting)}
-                    historyHint={!starting && !rebuiltInto ? sourceReplies.historyHint : undefined}
-                    sidePanel={starting ? undefined : sideQuestion}
-                  />
-                </>
-              )}
+                  {!starting && current && (
+                    <ConversationRail
+                      key={`rail:${current.summary.id}`}
+                      turns={projection.turns}
+                      sessionId={current.summary.id}
+                      earlierTurns={displayedHistory?.earlier.turns ?? 0}
+                      older={olderHeld}
+                      liveId={isLive(current) ? liveMessageId(current) : undefined}
+                      getReadingMessageId={reading.getReadingMessageId}
+                      subscribeToReadingAnchor={reading.subscribeToReadingAnchor}
+                      onReveal={reading.reveal}
+                    />
+                  )}
+                  <div
+                    className="transcript"
+                    ref={reading.containerRef}
+                    {...reading.handlers}
+                    data-backdrop-scroll={showBackdrop ? '' : undefined}
+                    tabIndex={0}
+                    aria-label={SHELL_COPY.transcript}>
+                    <div
+                      className="transcript-content"
+                      ref={reading.contentRef}
+                      inert={preparingHistory || undefined}
+                      data-retained={shell.retainedDetail ? '' : undefined}>
+                      {starting ? (
+                        <SendingMessage view={starting} showUnknown={false} />
+                      ) : current === null ? (
+                        activeSendingView ? (
+                          <SendingMessage
+                            key={activeSendingView.submission.requestId}
+                            view={activeSendingView}
+                            {...(speaker ? { speaker } : {})}
+                          />
+                        ) : (
+                          <SendingBubble shell={shell} />
+                        )
+                      ) : (
+                        <FillPlace.Provider
+                          value={
+                            shell.canTerminal && shell.terminalTarget?.sessionId === current.summary.id ? current.summary.id : undefined
+                          }>
+                          <ChangesLinkContext.Provider value={changesLink}>
+                            <ToolDiffOpenContext.Provider value={openToolDiff}>
+                              <OutputsOpenContext.Provider value={shell.openOutputs}>
+                                <TeamPageContext.Provider value={teamPage}>
+                                  <RoundPageContext.Provider value={roundPage}>
+                                    <TurnReviewContext.Provider value={turnReviewControl}>
+                                      {olderHeld && <OlderHistoryRow detail={current} />}
+                                      {mentions && <EarlierMentions mentions={mentions} />}
+                                      {!olderHeld && current.summary.worktree?.unfiltered !== undefined && (
+                                        <div className="session-start-note" role="note">
+                                          <Hint label={COPY.unfiltered(current.summary.worktree.unfiltered)}>{COPY.unfilteredHint}</Hint>
+                                        </div>
+                                      )}
+                                      {!olderHeld && current.summary.teamOf && (
+                                        <MemberLine
+                                          summary={current.summary}
+                                          teams={snapshot.teams}
+                                          tasks={snapshot.tasks}
+                                          harnesses={catalog?.harnesses}
+                                          untitled={SHELL_COPY.untitled}
+                                          onOpen={choose}
+                                        />
+                                      )}
+                                      {!olderHeld && current.summary.forkOf?.moved && (
+                                        <MoveHistory
+                                          snapshot={snapshot}
+                                          currentId={current.summary.id}
+                                          fork={current.summary.forkOf}
+                                          harnesses={catalog?.harnesses}
+                                          to={{ name: harnessName, harness: harnessInfo }}
+                                          resumed={firstUserForked(current)}
+                                        />
+                                      )}
+                                      <ReplyQuoteSource.Provider value={replyQuoteSource!}>
+                                        <SentCatalogue.Provider value={sentCatalogue}>
+                                          <BatchProvider shell={shell} returned={returned} renderResult={renderResult}>
+                                            <Transcript
+                                              detail={current}
+                                              refreshingHistory={historyRefresh !== undefined}
+                                              retained={shell.retainedDetail}
+                                              projectSessionContext={projectContext}
+                                              live={shell.liveDetail}
+                                              observeStream={showTranscript && frozenAt === undefined}
+                                              projection={projection}
+                                              wrapSourceTurn={sourceReplies.wrapTurn}
+                                              replyViewport={reading.containerRef}
+                                              getReadingMessageId={reading.getReadingMessageId}
+                                              onSource={choose}
+                                              failureSteps={failureSteps}
+                                              checkUnknown={access.scopes.has('run')}
+                                              onFailureStep={handleFailureStep}
+                                              onCopyError={handleCopyError}
+                                              {...(canEditFrom ? { onEditFrom: handleEditFrom } : {})}
+                                              onFork={canFork ? handleFork : undefined}
+                                              approvals={approvals}
+                                              harnessName={harnessName}
+                                              startingModel={startingModel}
+                                              {...(speaker ? { speaker } : {})}
+                                              login={transcriptLogin}
+                                              harness={topHarness}
+                                              demo={demo}
+                                              active={active}
+                                              changes={transcriptChanges}
+                                              {...(current.summary.personal ? {} : { onStopSubagent: shell.stopSubagent })}
+                                              onReveal={reading.reveal}
+                                              onInspectSubagent={shell.inspectSubagent}
+                                              contextToolMessageId={shell.contextToolMessageId}
+                                              findOpen={findOpen}
+                                              revealMessageId={shell.revealMessageId}
+                                              newMarkMessageId={current.summary.id === selectedId ? shell.newMark : null}
+                                              {...(handing ? { onHandoff: handOff } : {})}
+                                              {...(stableOwnTeams ? { teams: stableOwnTeams } : {})}
+                                              {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
+                                              {...(frozenAt !== undefined ? { frozenAt } : {})}
+                                              cancelling={cancelState === 'cancelling'}
+                                              coarse={coarse}
+                                              providerName={providerName}
+                                              {...(fallbackStart !== undefined ? { fallbackStart } : {})}
+                                              {...(retry ? { retry } : {})}
+                                            />
+                                          </BatchProvider>
+                                        </SentCatalogue.Provider>
+                                      </ReplyQuoteSource.Provider>
+                                      {projectOwner && shell.agentBatches.source === projectOwner && <BatchReadError shell={shell} />}
+                                      {mentions?.readError && (
+                                        <AgentMentionHistory
+                                          mentions={mentions}
+                                          items={[]}
+                                          snapshot={snapshot}
+                                          open={shell.openMentionTarget}
+                                        />
+                                      )}
+                                      <SendingBubble shell={shell} />
+                                    </TurnReviewContext.Provider>
+                                  </RoundPageContext.Provider>
+                                </TeamPageContext.Provider>
+                              </OutputsOpenContext.Provider>
+                            </ToolDiffOpenContext.Provider>
+                          </ChangesLinkContext.Provider>
+                        </FillPlace.Provider>
+                      )}
+                    </div>
+                    {loadingTranscript && (
+                      <div className="transcript-loading">
+                        <TranscriptSkeleton />
+                      </div>
+                    )}
+                  </div>
+                  {/* Keyed by session: another session's block count is not news here. */}
+                  {!starting && (
+                    <JumpLatest
+                      key={`latest:${selectedId}`}
+                      show={!reading.isFollowing}
+                      onJump={jumpToLatest}
+                      blocks={
+                        current
+                          ? (current.history?.total ?? current.messages.length)
+                            + (isLive(current) && !projection.ids.has(liveMessageId(current)) ? 1 : 0)
+                          : 0
+                      }
+                    />
+                  )}
+                </div>
+                <div className="composer-dock" data-backdrop-clear={showBackdrop ? '' : undefined}>
+                  {!starting && sourceReplies.statusNotice}
+                  {!starting && rebuiltInto && (
+                    <p className="composer-stop history-rebuilt" role="status">
+                      <HistoryGlyph size={14} aria-hidden="true" />
+                      <span>{SHELL_COPY.rebuiltNewSession}</span>
+                      <Button size="xs" onClick={() => choose(rebuiltInto.id)}>
+                        {COPY.openRebuilt(rebuiltInto.title || SHELL_COPY.untitled)}
+                      </Button>
+                    </p>
+                  )}
+                  {!starting && stopCode && !rebuiltInto && (
+                    <p
+                      className="composer-stop"
+                      data-secure=""
+                      data-tone={stopCode === 'permission-drift' ? 'err' : stopCode === 'permission-unverified' ? 'warn' : undefined}
+                      role="status">
+                      <ShieldAlertGlyph size={14} aria-hidden="true" />
+                      <span>{stopText}</span>
+                      {stopRetry && (
+                        <Button size="xs" onClick={retryStopped}>
+                          {APPROVAL_COPY.retry}
+                        </Button>
+                      )}
+                      {lostImport && current && (
+                        <Button size="xs" icon={HistoryGlyph} onClick={() => setRebuilding(current.summary.id)}>
+                          {SHELL_COPY.rebuild}
+                        </Button>
+                      )}
+                      <Button size="xs" onClick={continueInNew}>
+                        {RECOVERY_COPY.continueInNew}
+                      </Button>
+                    </p>
+                  )}
+                  {!starting && homeStop && !rebuiltInto && !stopCode && (
+                    <div className="composer-stop" role="status">
+                      <Hint label={COPY.homeUnavailable} lead={<FolderGlyph size={14} aria-hidden="true" />}>
+                        {homeStop.reason}
+                      </Hint>
+                      <Button size="xs" onClick={retryHome}>
+                        {APPROVAL_COPY.retry}
+                      </Button>
+                    </div>
+                  )}
+                  {!starting && lostImport && current && rebuilding === current.summary.id && catalog && (
+                    <RebuildLostDialog
+                      key={JSON.stringify([snapshot.instanceId, current.summary.id])}
+                      phone={phone}
+                      catalog={catalog}
+                      summary={current.summary}
+                      sourceLabel={importedFrom ? harnessLabel(importedFrom) : current.summary.imported!.from}
+                      onClose={() => setRebuilding(undefined)}
+                      onOpen={taskId => {
+                        setRebuilding(undefined)
+                        choose(taskId)
+                        void refresh()
+                      }}
+                    />
+                  )}
+                  {!starting && handing && (
+                    <>
+                      <SourceHandoffDock
+                        key={current.summary.id}
+                        shell={shell}
+                        request={handoffRequest}
+                        onTaken={() => setHandoffRequest(null)}
+                        handoffs={handoffs}
+                      />
+                      <TargetHandoffDock key={`target:${current.summary.id}`} shell={shell} handoffs={handoffs} />
+                    </>
+                  )}
+                  {!starting && selectedId && (
+                    <SideQuestionPanel
+                      key={sideQuestion?.body.requestId ?? selectedId}
+                      sourceId={selectedId}
+                      question={sideQuestion}
+                      visible={visible}
+                      observeStream={visible && frozenAt === undefined}
+                      tasks={shell.snapshot.tasks ?? []}
+                      phone={phone}
+                      onInsert={text => {
+                        submission.setDraft(previous => (previous.trim() ? `${previous}\n\n${text}` : text))
+                        composerRef.current?.focus()
+                      }}
+                      onOpen={id => choose(id)}
+                    />
+                  )}
+                  {!starting && selectedId && visible && !frozenAt && shell.canDeliver && readsProjectFiles(snapshot.device.dataScope) && (
+                    <PrFollowNotice key={selectedId} sessionId={selectedId} open={() => shell.showSurface({ kind: 'delivery' })} />
+                  )}
+                  <div inert={sideQuestionPage || undefined}>
+                    {!starting
+                      && projectOwner
+                      && queryAvailable
+                      && projectIndex
+                      && visible
+                      && access.scopes.has('run')
+                      && gate.kind === 'open' && (
+                        <ProjectQuestion
+                          key={current?.summary.id}
+                          projects={projectIndex.projects}
+                          picked={shell.projectWorkSelection.projectId}
+                          recipientName={speaker?.name}
+                          disabled={connection !== 'connected' || !!submission.pending || submission.sending}
+                          onAsk={projectId => shell.askAgentAboutProject(projectOwner, projectId)}
+                        />
+                      )}
+                    {!starting
+                    && personalAgent?.workComputer
+                    && !shell.submission.pending
+                    && !shell.stopping.has(selectedId ?? '')
+                    && current?.summary.status !== 'running'
+                    && current?.summary.status !== 'waiting-approval' ? (
+                      <AgentWorkDestination owner={personalAgent.id} target={personalAgent.workComputer} />
+                    ) : (
+                      <>
+                        {!starting && (
+                          <CodeSideQuestionHistory
+                            hasTurn={messageId => projection.turns.some(turn => turn.user?.id === messageId)}
+                            revealTurn={reading.reveal}
+                          />
+                        )}
+                        <SessionComposer
+                          shell={shell}
+                          home={Boolean(starting)}
+                          pendingInTranscript={Boolean(starting)}
+                          visible={visible || Boolean(starting)}
+                          historyHint={!starting && !rebuiltInto ? sourceReplies.historyHint : undefined}
+                          sidePanel={starting ? undefined : sideQuestion}
+                        />
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <GenerativeUiStage />
             </div>
-          </div>
-        </div>
+          </GenerativeUiStageProvider>
+        </GenerativeUiActionContext.Provider>
       ) : null}
       {sourceReplies.dialog}
       {editFrom.dialog}

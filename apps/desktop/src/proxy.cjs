@@ -163,7 +163,7 @@ function previewFrameName(raw, home = LOCAL_HOME) {
   if (!url) return undefined
   const match =
     home === LOCAL_HOME
-      ? url.hostname === 'preview' && /^\/(office|diagram|html|html-script)\.html$/u.exec(url.pathname)
+      ? url.hostname === 'preview' && /^\/(office|diagram|html|html-script|widget)\.html$/u.exec(url.pathname)
       : url.hostname === home && /^\/preview\/(office|diagram|html)\.html$/u.exec(url.pathname)
   return match ? match[1] : undefined
 }
@@ -185,9 +185,9 @@ function appFrameCsp(scriptHash, home = LOCAL_HOME) {
   return `sandbox allow-scripts; default-src 'none'; script-src '${scriptHash}' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data:; connect-src 'none'; media-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors latch://${home}`
 }
 
-/** A preview bootstrap's policy: its one script by hash (html-script: the document's own), framed only by the app page. */
+/** A preview bootstrap's policy: its one script by hash (html-script/widget: the document's own), framed only by the app page. */
 function previewFrameCsp(name, scriptHash, home = LOCAL_HOME) {
-  return `sandbox allow-scripts; default-src 'none'; script-src ${name === 'html-script' ? "'unsafe-inline' 'unsafe-eval'" : `'${scriptHash}'`}; style-src 'unsafe-inline'; img-src blob: data:; font-src blob: data:; media-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors latch://${home}`
+  return `sandbox allow-scripts; default-src 'none'; script-src ${name === 'html-script' || name === 'widget' ? "'unsafe-inline' 'unsafe-eval'" : `'${scriptHash}'`}; style-src 'unsafe-inline'; img-src blob: data:; font-src blob: data:; media-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors latch://${home}`
 }
 
 function isAllowedRendererDetails(details, options) {

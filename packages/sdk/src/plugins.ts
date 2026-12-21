@@ -3,6 +3,8 @@ import type { HarnessDriver } from './harness.ts'
 import type { TransportDriver } from './transports.ts'
 export type * from './transports.ts'
 import type {
+  LatchUiDocument,
+  McpAppMeta,
   ModelCapabilities,
   PluginChatMessage,
   PluginHarnessOffer,
@@ -105,6 +107,10 @@ export interface ToolResult {
   /** A result's public status/metadata without file contents, for devices whose data scope is work. Not model input. */
   textWithoutFiles?: string
   images?: ToolImage[]
+  /** Validated inline Generative UI document emitted by Latch's built-in `render_ui` tool. */
+  ui?: LatchUiDocument
+  /** Host-verified SEP-1865 MCP App view metadata attached to a remote MCP tool call. */
+  mcpApp?: McpAppMeta
 }
 export interface ToolDefinition {
   name: string

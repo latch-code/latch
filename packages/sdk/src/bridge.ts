@@ -284,6 +284,11 @@ export interface CreateTaskInput {
    * them once it has. The driver keeps it for the session's life; it gives no other permission.
    */
   teamMember?: true
+  /**
+   * Set by the Host only: enables Latch's built-in Generative UI guide and `render_ui` tool for this session.
+   * Grants no extra file, network, or approval permission.
+   */
+  generativeUi?: true
   /** L3 drivers: the launch fingerprint this start recorded. ACP refuses when absent (409 l3-confirmation-missing) or different (409 agent-definition-changed). */
   expectedLaunchHash?: string
 }

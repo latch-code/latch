@@ -305,6 +305,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'mcp.oauth.revoked': { serverId: 'short', result: 'show' },
   'mcp.oauth.started': { serverId: 'short' },
   'mcp.prompt.got': { serverId: 'short', sessionId: 'short', promptHash: 'short' },
+  'mcp.resource.read': { serverId: 'short', sessionId: 'short', uriHash: 'short' },
   'mcp.server.added': {
     serverId: 'short',
     specHash: 'short',

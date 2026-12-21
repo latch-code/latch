@@ -22,8 +22,10 @@ func phoneWorkRunsFixture(_ input: Data) throws -> [String: Any] {
         let turn = PhoneConversation.turns([user] + entry["replies"].array)[0]
         return PhoneConversation.blocks(turn, settled: !entry["live"].bool).map { block -> Any in
             switch block {
-            case let .work(_, items): items.map(row)
-            case let .prose(message), let .note(message): message["id"].string ?? ""
+            case let .work(_, items): return items.map(row)
+            case let .prose(message): return message["id"].string ?? ""
+            case let .note(message): return message["id"].string ?? ""
+            case let .ui(message): return message["id"].string ?? ""
             }
         }
     }

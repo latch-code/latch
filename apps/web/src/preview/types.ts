@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import type { FileMetadata } from '@latch-code/protocol'
 import type { PreviewQuote } from './quote.ts'
 export type OfficeKind = 'pptx' | 'docx' | 'xlsx'
-export type FrameKind = OfficeKind | 'mermaid' | 'svg' | 'html' | 'html-script'
+export type FrameKind = OfficeKind | 'mermaid' | 'svg' | 'html' | 'html-script' | 'widget'
 export interface GridCell {
   text: string
   formula?: string
@@ -34,6 +34,9 @@ export type FrameCommand =
   | { type: 'fit'; value: boolean }
   | { type: 'zoom'; percent: number }
   | { type: 'language'; locale: 'zh-CN' | 'en' }
+  | { type: 'theme'; theme: 'light' | 'dark'; tokens?: Record<string, string> }
+  | { type: 'mcp-result'; id: string; text: string; isError?: boolean }
+  | { type: 'ping'; seq: number }
 export type FrameEvent =
   | { type: 'quote'; id: string; text: string; page?: number }
   | { type: 'initialized' }
@@ -54,6 +57,11 @@ export type FrameEvent =
   | { type: 'page'; index: number; count: number }
   | { type: 'sheet-page'; sheet: number; start: number; rows: GridCell[][]; truncated?: boolean }
   | { type: 'link'; href: string }
+  | { type: 'widget-height'; px: number }
+  | { type: 'widget-action'; kind: 'fill-prompt' | 'send-prompt' | 'copy'; text: string }
+  | { type: 'widget-context'; summary: string }
+  | { type: 'mcp-call'; id: string; tool: string; argsJson: string }
+  | { type: 'pong'; seq: number }
 export interface FrameOrigin {
   versionKey: string
   data: ArrayBuffer
@@ -103,6 +111,26 @@ export function isFrameCommand(value: unknown): value is FrameCommand {
     )
   if (value.type === 'zoom') return keys(value, ['type', 'percent']) && integer(value.percent, 400) && Number(value.percent) >= 10
   if (value.type === 'language') return keys(value, ['type', 'locale']) && (value.locale === 'zh-CN' || value.locale === 'en')
+  if (value.type === 'theme') {
+    if (!keys(value, ['type', 'theme', 'tokens']) || (value.theme !== 'light' && value.theme !== 'dark')) return false
+    if (value.tokens === undefined) return true
+    return (
+      plain(value.tokens)
+      && Object.keys(value.tokens).length <= 32
+      && Object.entries(value.tokens).every(([k, v]) => /^--[a-z0-9-]+$/u.test(k) && typeof v === 'string' && v.length <= 240)
+    )
+  }
+  if (value.type === 'mcp-result') {
+    return (
+      keys(value, ['type', 'id', 'text', 'isError'])
+      && typeof value.id === 'string'
+      && /^[A-Za-z0-9_-]{1,32}$/u.test(value.id)
+      && typeof value.text === 'string'
+      && value.text.length <= 262_144
+      && (value.isError === undefined || typeof value.isError === 'boolean')
+    )
+  }
+  if (value.type === 'ping') return keys(value, ['type', 'seq']) && integer(value.seq, 1_000_000)
   if (value.type === 'page') return keys(value, ['type', 'index']) && integer(value.index, 9999)
   return value.type === 'fit' && keys(value, ['type', 'value']) && typeof value.value === 'boolean'
 }
@@ -171,6 +199,30 @@ export function isFrameEvent(value: unknown): value is FrameEvent {
     case 'link':
       return (
         keys(value, ['type', 'href']) && typeof value.href === 'string' && value.href.length <= 4096 && /^https?:\/\//u.test(value.href)
+      )
+    case 'widget-height':
+      return keys(value, ['type', 'px']) && integer(value.px, 2000) && Number(value.px) >= 80
+    case 'widget-action':
+      return (
+        keys(value, ['type', 'kind', 'text'])
+        && (value.kind === 'fill-prompt' || value.kind === 'send-prompt' || value.kind === 'copy')
+        && typeof value.text === 'string'
+        && value.text.length > 0
+        && value.text.length <= 16_000
+      )
+    case 'widget-context':
+      return keys(value, ['type', 'summary']) && typeof value.summary === 'string' && value.summary.length <= 2000
+    case 'pong':
+      return keys(value, ['type', 'seq']) && integer(value.seq, 1_000_000)
+    case 'mcp-call':
+      return (
+        keys(value, ['type', 'id', 'tool', 'argsJson'])
+        && typeof value.id === 'string'
+        && /^[A-Za-z0-9_-]{1,32}$/u.test(value.id)
+        && typeof value.tool === 'string'
+        && /^[A-Za-z0-9_.:/-]{1,128}$/u.test(value.tool)
+        && typeof value.argsJson === 'string'
+        && value.argsJson.length <= 32_768
       )
     case 'rendered':
       return (

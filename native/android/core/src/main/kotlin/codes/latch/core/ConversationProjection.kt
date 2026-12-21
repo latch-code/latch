@@ -595,6 +595,16 @@ sealed interface RichBlock {
     val headers: List<List<InlineRun>>,
     val rows: List<List<List<InlineRun>>>,
   ) : RichBlock
+  /**
+   * Inline Generative UI fence (`latch-ui` / `latch-widget`). Its `stableKey` stays invariant across streaming chunks
+   * so Compose preserves user slider/tab/filter state (`dirtyKeys`) while tokens arrive.
+   */
+  data class GenerativeUi(
+    override val stableKey: String,
+    val language: String,
+    val source: String,
+    val closed: Boolean,
+  ) : RichBlock
 }
 
 data class RichListItem(
@@ -724,23 +734,32 @@ object RichMarkdownEngine {
           block.items.map { RichListItem(parseInline(it.text), it.text, it.indent, it.checked) },
         )
       is MarkdownBlock.CodeFence -> {
-        val lines = block.code.split('\n')
-        val preview = if (lines.size > 18) lines.take(18).joinToString("\n") else block.code
-        val shouldCache = cacheSyntax && block.closed
-        val previewSpans = SyntaxHighlighter.tokenize(preview, block.language, cacheable = shouldCache)
-        val fullSpans = if (lines.size <= 18) previewSpans else if (shouldCache && block.code.length <= 24_000) {
-          SyntaxHighlighter.tokenize(block.code, block.language, cacheable = true)
-        } else null
-        RichBlock.CodeFence(
-          stableKey = "$keyPrefix:code:$idx:${block.language}:${block.closed}:${block.code.hashCode()}",
-          language = block.language,
-          code = block.code,
-          closed = block.closed,
-          lineCount = lines.size,
-          previewCode = preview,
-          previewSpans = previewSpans,
-          fullSpans = fullSpans,
-        )
+        if (LatchUiParser.isFenceLanguage(block.language)) {
+          RichBlock.GenerativeUi(
+            stableKey = "$keyPrefix:genui:$idx:${block.language.trim().lowercase()}",
+            language = block.language.trim().lowercase(),
+            source = block.code,
+            closed = block.closed,
+          )
+        } else {
+          val lines = block.code.split('\n')
+          val preview = if (lines.size > 18) lines.take(18).joinToString("\n") else block.code
+          val shouldCache = cacheSyntax && block.closed
+          val previewSpans = SyntaxHighlighter.tokenize(preview, block.language, cacheable = shouldCache)
+          val fullSpans = if (lines.size <= 18) previewSpans else if (shouldCache && block.code.length <= 24_000) {
+            SyntaxHighlighter.tokenize(block.code, block.language, cacheable = true)
+          } else null
+          RichBlock.CodeFence(
+            stableKey = "$keyPrefix:code:$idx:${block.language}:${block.closed}:${block.code.hashCode()}",
+            language = block.language,
+            code = block.code,
+            closed = block.closed,
+            lineCount = lines.size,
+            previewCode = preview,
+            previewSpans = previewSpans,
+            fullSpans = fullSpans,
+          )
+        }
       }
       is MarkdownBlock.MermaidFence -> layoutMermaid("$keyPrefix:mmd:$idx:${block.source.hashCode()}", block)
       is MarkdownBlock.Table ->
@@ -995,6 +1014,7 @@ class ProjectedTurn internal constructor(
   val steeredNotes: List<SteeredPromptNote>,
   val reasoning: String?,
   val toolCalls: List<ProjectedToolCall>,
+  val uiCards: List<ProjectedUiCard> = emptyList(),
   val subagentLinks: List<Pair<String, String>>, // sessionId to title
   val assistantText: String,
   val assistantBlocks: List<RichBlock>,
@@ -1019,6 +1039,7 @@ internal data class TurnFingerprint(
   val steeredTextHash: Int,
   val reasoning: String?,
   val toolFingerprint: Int,
+  val uiCardFingerprint: Int = 0,
   val subagentLinks: List<Pair<String, String>>,
   val assistantText: String,
   val assistantAttachments: List<AttachmentLabel>,
@@ -1084,6 +1105,7 @@ object TranscriptTurnProjector {
     val steeredNotes = ArrayList<SteeredPromptNote>()
     val reasoningParts = ArrayList<String>()
     val toolCalls = ArrayList<ProjectedToolCall>()
+    val uiCards = ArrayList<ProjectedUiCard>()
     val subagents = ArrayList<Pair<String, String>>()
     val proseParts = ArrayList<String>()
     val assistantAttachments = ArrayList<AttachmentLabel>()
@@ -1144,6 +1166,22 @@ object TranscriptTurnProjector {
           extractedTools++
         }
       } else if (rawRole == "tool" || singleToolObj != null) {
+        val uiObj = singleToolObj?.get("ui") as? JsonObject
+        val mcpObj = singleToolObj?.get("mcpApp") as? JsonObject
+        val decodedDoc = LatchUiParser.decodeDocument(uiObj)
+        val decodedMcp = LatchUiParser.decodeMcpApp(mcpObj)
+        if (decodedDoc != null || decodedMcp != null) {
+          uiCards.add(
+            ProjectedUiCard(
+              id = mid,
+              document = decodedDoc,
+              mcpApp = decodedMcp,
+              rawSource = uiObj?.toString() ?: singleToolObj?.get("output")?.strOrNull(),
+            ),
+          )
+          extractedTools++
+          continue
+        }
         val tname = singleToolObj?.get("name")?.strOrNull() ?: "tool"
         if (tname != "ask_user") {
           val rawCmd = singleToolObj?.get("command")?.strOrNull() ?: singleToolObj?.get("title")?.strOrNull() ?: tname
@@ -1193,6 +1231,7 @@ object TranscriptTurnProjector {
       combinedProse.isBlank() &&
       combinedReasoning == null &&
       toolCalls.isEmpty() &&
+      uiCards.isEmpty() &&
       steeredNotes.isEmpty() &&
       assistantAttachments.isEmpty() &&
       subagents.isEmpty()
@@ -1203,6 +1242,7 @@ object TranscriptTurnProjector {
     val toolFp = toolCalls.fold(1) { acc, tc ->
       31 * acc + tc.id.hashCode() + tc.status.hashCode() + tc.outputPreview.length + tc.displayCommand.hashCode()
     }
+    val uiFp = uiCards.fold(1) { acc, card -> 31 * acc + card.hashCode() }
     val fp = TurnFingerprint(
       id = turnId,
       turnRecordId = turnRecordId,
@@ -1212,6 +1252,7 @@ object TranscriptTurnProjector {
       steeredTextHash = steeredNotes.fold(0) { acc, s -> 31 * acc + s.text.hashCode() + s.attachments.hashCode() },
       reasoning = combinedReasoning,
       toolFingerprint = toolFp,
+      uiCardFingerprint = uiFp,
       subagentLinks = subagents,
       assistantText = combinedProse,
       assistantAttachments = assistantAttachments,
@@ -1237,6 +1278,7 @@ object TranscriptTurnProjector {
       steeredNotes = steeredNotes,
       reasoning = combinedReasoning,
       toolCalls = toolCalls,
+      uiCards = uiCards,
       subagentLinks = subagents,
       assistantText = combinedProse,
       assistantBlocks = blocks,

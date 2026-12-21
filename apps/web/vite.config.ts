@@ -135,6 +135,27 @@ export async function buildHtmlFrames(directory = resolve('dist/web/preview-fram
   }
 }
 
+export async function buildWidgetFrame(directory = resolve('dist/web/preview-frame')): Promise<void> {
+  const result = await bundle({
+    entryPoints: [fileURLToPath(new URL('./src/preview/widget-frame.ts', import.meta.url))],
+    bundle: true,
+    format: 'iife',
+    platform: 'browser',
+    target: 'es2023',
+    minify: true,
+    write: false,
+    legalComments: 'none',
+  })
+  const script = result.outputFiles[0]!.text.replace(/<\/script/giu, '<\\/script')
+  const scriptHash = `sha256-${createHash('sha256').update(script).digest('base64')}`
+  await mkdir(directory, { recursive: true })
+  await writeFile(
+    resolve(directory, 'widget.html'),
+    `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script>${script}</script></body></html>`,
+  )
+  await writeFile(resolve(directory, 'widget.json'), JSON.stringify({ file: 'widget.html', scriptHash }))
+}
+
 /**
  * The plugin page runtime: one inline script (React, the primitives and the bridge) whose hash the Host and the desktop
  * app put in the frame's CSP, and the design system's styles. The same sources give the same bytes, so the hash is
@@ -214,6 +235,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
           await buildOfficeFrame()
           await buildDiagramFrame()
           await buildHtmlFrames()
+          await buildWidgetFrame()
           await buildAppFrame()
           // The Host serves these compressed copies to a browser that takes them: a remote device's first load.
           await precompressAssets(resolve(import.meta.dirname, '../../dist/web'))

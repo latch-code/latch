@@ -6,7 +6,7 @@ import { AppError } from '@latch-code/sdk'
 
 const manifest = z
   .object({
-    file: z.enum(['office.html', 'diagram.html', 'html.html', 'html-script.html']),
+    file: z.enum(['office.html', 'diagram.html', 'html.html', 'html-script.html', 'widget.html']),
     scriptHash: z.string().regex(/^sha256-[A-Za-z0-9+/]{43}=$/u),
   })
   .strict()
@@ -25,7 +25,8 @@ const PREVIEW_FRAME_CACHE_LIMIT = 16
 
 /** A renderer gets one fixed application bootstrap, never arbitrary HTML from the workspace. */
 export async function readPreviewFrame(uiDir: string, name: string): Promise<VerifiedFrame> {
-  if (!['office', 'diagram', 'html', 'html-script'].includes(name)) throw new AppError(404, 'preview-unavailable', '没有这个文档预览器')
+  if (!['office', 'diagram', 'html', 'html-script', 'widget'].includes(name))
+    throw new AppError(404, 'preview-unavailable', '没有这个文档预览器')
   try {
     const directory = join(uiDir, 'preview-frame')
     const metaFile = join(directory, `${name}.json`)
@@ -42,7 +43,7 @@ export async function readPreviewFrame(uiDir: string, name: string): Promise<Ver
     const scripts = [...source.matchAll(/<script>([\s\S]*?)<\/script>/gu)]
     if (scripts.length !== 1 || `sha256-${createHash('sha256').update(scripts[0]![1]!).digest('base64')}` !== meta.scriptHash)
       throw new Error('mismatch')
-    const scriptsPolicy = name === 'html-script' ? "'unsafe-inline' 'unsafe-eval'" : `'${meta.scriptHash}'`
+    const scriptsPolicy = name === 'html-script' || name === 'widget' ? "'unsafe-inline' 'unsafe-eval'" : `'${meta.scriptHash}'`
     const csp = `sandbox allow-scripts; default-src 'none'; script-src ${scriptsPolicy}; style-src 'unsafe-inline'; img-src blob: data:; font-src blob: data:; media-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'`
     const etag = `"${createHash('sha256').update(meta.scriptHash).update('\0').update(data).digest('hex').slice(0, 32)}"`
     const frame: VerifiedFrame = { data, hash: meta.scriptHash, csp, etag, file }

@@ -4,6 +4,7 @@
 // declined, as the `latch-mcp` bridge declines a local server's. See docs/MCP.md.
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { isSafeMcpUiUri } from '@latch-code/protocol'
 import type { FetchLike } from './egress.ts'
 import { sseData } from './plugins/providers/http.ts'
 
@@ -103,9 +104,27 @@ const toolSchema = z
     name: z.string().min(1).max(128),
     description: z.string().optional(),
     inputSchema: z.record(z.string(), z.unknown()).optional(),
+    _meta: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough()
 export type RemoteTool = z.infer<typeof toolSchema>
+
+/** Maximum bytes accepted for a SEP-1865 MCP App `ui://` HTML resource. */
+export const MAX_MCP_UI_RESOURCE_BYTES = 512 * 1024
+
+/** Extracts a verified SEP-1865 `ui://` resource URI from an MCP tool or tool-call result `_meta` object. */
+export function extractMcpUiUri(meta: unknown): string | undefined {
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined
+  const record = meta as Record<string, unknown>
+  const nested = record.ui
+  if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+    const uri = (nested as Record<string, unknown>).resourceUri
+    if (isSafeMcpUiUri(uri)) return uri
+  }
+  const flat = record['ui/resourceUri']
+  if (isSafeMcpUiUri(flat)) return flat
+  return undefined
+}
 
 /** A stream that errors once more than `limit` bytes passed. */
 function bounded(body: ReadableStream<Uint8Array>, limit: number): ReadableStream<Uint8Array> {
@@ -259,6 +278,40 @@ export class McpRemoteSession {
 
   callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<RemoteAnswer> {
     return this.request('tools/call', { name, arguments: args }, signal)
+  }
+
+  /**
+   * Reads a SEP-1865 MCP App `ui://` HTML resource from this confirmed remote server. Refuses any non-`ui://` URI,
+   * non-HTML MIME type, or oversized payload; redirects and egress rules are enforced by the Host's fetch.
+   */
+  async readUiResource(uri: string, signal?: AbortSignal): Promise<{ uri: string; mimeType: string; html: string }> {
+    if (!isSafeMcpUiUri(uri)) throw failed('refused')
+    const answer = await this.request('resources/read', { uri }, signal)
+    if ('error' in answer) throw failed('protocol')
+    const parsed = z
+      .object({
+        contents: z
+          .array(
+            z
+              .object({
+                uri: z.string().max(1024).optional(),
+                mimeType: z.string().max(128).optional(),
+                text: z.string().optional(),
+              })
+              .passthrough(),
+          )
+          .min(1)
+          .max(16),
+      })
+      .passthrough()
+      .safeParse(answer.result)
+    if (!parsed.success) throw failed('protocol')
+    const entry = parsed.data.contents.find(item => typeof item.text === 'string' && (!item.uri || item.uri === uri))
+    if (!entry || typeof entry.text !== 'string') throw failed('protocol')
+    const mimeType = (entry.mimeType ?? 'text/html').toLowerCase().trim()
+    if (!mimeType.startsWith('text/html')) throw failed('refused')
+    if (Buffer.byteLength(entry.text, 'utf8') > MAX_MCP_UI_RESOURCE_BYTES) throw failed('output-too-large')
+    return { uri, mimeType, html: entry.text }
   }
 
   /** Ends the session on the server, when it gave one; nothing waits on the answer for long. */

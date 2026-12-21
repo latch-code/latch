@@ -49,7 +49,9 @@ import { quotedEmphasis } from './markdown/quotedEmphasis.ts'
 import { TerminalFillButton } from './components/TerminalFillButton.tsx'
 import { isShellLanguage } from './panel/terminal/fill.ts'
 import { FillPlace } from './panel/terminal/fills.ts'
+import { isGenerativeUiFenceLanguage } from '@latch-code/protocol'
 import { ICON_STROKE, CheckGlyph, ChevronDownGlyph, ChevronUpGlyph, CopyGlyph, writeClipboard } from '@latch-code/ui'
+import { GenerativeUiFence } from './generative-ui/GenerativeUiCard.tsx'
 import { defineCopy, plural, useLocale } from './core/i18n.ts'
 import { registerAuthorityCleanup } from './core/authorityRegistry.ts'
 
@@ -409,6 +411,7 @@ function ClosedCode({ code, language, start, end }: { code: string; language?: s
     settled = useContext(ReplySettled)
   const delimited = start !== undefined && end !== undefined && codeClosed(source, start, end)
   const closed = settled || delimited
+  if (language && isGenerativeUiFenceLanguage(language)) return <GenerativeUiFence language={language} source={code} closed={closed} />
   if (language === 'mermaid' && delimited && renderFrame) return <Diagram key={code} source={code} renderFrame={renderFrame} />
   if (language === 'svg' && delimited && renderFrame)
     return (

@@ -2,6 +2,8 @@
 import type {
   AttachmentRef,
   FileDiff,
+  LatchUiDocument,
+  McpAppMeta,
   Message,
   PlanEntry,
   SessionConfigOption,
@@ -13,7 +15,7 @@ import type {
   ToolKind,
   SimulatorInputTool,
 } from '@latch-code/protocol'
-import { simulatorInputDetail, simulatorInputTool } from '@latch-code/protocol'
+import { RENDER_UI_TOOL_NAME, isMcpAppMeta, simulatorInputDetail, simulatorInputTool, validateLatchUiDocument } from '@latch-code/protocol'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { WireKind } from './wires/index.ts'
@@ -125,6 +127,8 @@ export interface ToolState {
   plan?: string
   /** The Harness's image tool, as Latch's own wire marks it (`ToolDetail.imageGeneration`). */
   imageGeneration?: true
+  /** Host-verified SEP-1865 MCP App view metadata attached to an MCP tool row. */
+  mcpApp?: McpAppMeta
   /** The picture the image tool made, kept by the Host: the row's `Message.attachments`. */
   attachments?: AttachmentRef[]
   /** When Latch first saw the call, when the agent reported it in progress, and when it settled (ISO). */
@@ -303,6 +307,7 @@ export function toolDetail(state: ToolState): ToolDetail {
       return [parsed.data.line != null ? `${parsed.data.path}:${parsed.data.line}` : parsed.data.path]
     })
     .slice(0, 64)
+  const ui = extractToolUi(state)
   return {
     ...(kind ? { kind } : {}),
     ...(state.title ? { title: clip(state.title, 1000) } : {}),
@@ -326,7 +331,21 @@ export function toolDetail(state: ToolState): ToolDetail {
       : {}),
     ...(state.plan ? { plan: clip(state.plan, TOOL_TEXT_LIMIT) } : {}),
     ...(state.imageGeneration ? { imageGeneration: true as const } : {}),
+    ...(ui ? { ui } : {}),
+    ...(state.mcpApp && isMcpAppMeta(state.mcpApp) ? { mcpApp: state.mcpApp } : {}),
   }
+}
+
+const RENDER_UI_PATTERN = new RegExp(`^(?:mcp__latch[-_]skills__|latch[-_]skills(?:\\s*[:/.]\\s*|__))?${RENDER_UI_TOOL_NAME}$`, 'u')
+
+function extractToolUi(state: ToolState): LatchUiDocument | undefined {
+  if (state.status !== 'completed' || state.final?.state === 'failed' || state.final?.state === 'cancelled') return undefined
+  const label = (state.title ?? '').trim()
+  if (!RENDER_UI_PATTERN.test(label) && !label.endsWith(`:${RENDER_UI_TOOL_NAME}`) && !label.endsWith(`__${RENDER_UI_TOOL_NAME}`)) {
+    return undefined
+  }
+  const checked = validateLatchUiDocument(state.rawInput)
+  return checked.ok ? checked.document : undefined
 }
 
 function toolMessageState(state: ToolState): Message['state'] {

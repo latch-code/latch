@@ -4,6 +4,7 @@ import {
   CONTEXT_WINDOW_HISTORY_LIMIT,
   currentTurnPlan,
   fileMentionContext,
+  GENERATIVE_UI_GUIDE,
   PLUGIN_CREATION_GUIDE,
   LADDER_MODE,
   MAX_MODEL_FALLBACKS,
@@ -3744,6 +3745,7 @@ export class AgentRuntime implements Bridge {
       ...(input.pluginCreation ? { pluginCreation: true as const } : {}),
       ...(input.workProposals && this.options.proposeWork ? { workProposals: true as const } : {}),
       ...(input.workProposals && input.teamMember && this.options.proposeWork ? { teamMember: true as const } : {}),
+      ...(input.generativeUi ? { generativeUi: true as const } : {}),
     }
     if (scope?.passed?.via !== 'acp') return this.record(create)
     // Whether the agent takes the other folders is known only once it has started, so it starts before the session
@@ -3797,6 +3799,7 @@ export class AgentRuntime implements Bridge {
     workProposals?: true
     /** With it: started as a member of a team (`CreateTaskInput.teamMember`). */
     teamMember?: true
+    generativeUi?: true
     pluginCreation?: true
   }): Promise<{ sessionId: string }> {
     const { sessionId, prompt, cwd, launch, scope, attachments, fileRefs = [], agentContext, startConfig, route, fork } = create
@@ -3809,7 +3812,7 @@ export class AgentRuntime implements Bridge {
       throw new AppError(400, 'file-reference-invalid', '文件引用无效。')
     }
     const skills =
-      agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals
+      agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals || create.generativeUi
         ? skillsDirectory(this.options.dataDir, sessionId)
         : undefined
     if (skills) await writeSessionSkills(skills, agentContext?.skillBodies ?? [])
@@ -3866,6 +3869,7 @@ export class AgentRuntime implements Bridge {
           ...(this.proposing(agentContext) ? { proposals: true as const } : {}),
           ...(create.workProposals ? { workProposals: true as const } : {}),
           ...(create.workProposals && create.teamMember ? { teamMember: true as const } : {}),
+          ...(create.generativeUi ? { generativeUi: true as const } : {}),
           ...(agentContext?.unattended ? { unattended: true as const } : {}),
           ...(agentContext?.brief ? { brief: agentContext.brief } : {}),
           ...(agentContext?.note ? { note: agentContext.note } : {}),
@@ -3950,6 +3954,7 @@ export class AgentRuntime implements Bridge {
         ...(this.proposing(agentContext) ? { proposals: true as const } : {}),
         ...(create.workProposals ? { workProposals: true as const } : {}),
         ...(create.workProposals && create.teamMember ? { teamMember: true as const } : {}),
+        ...(create.generativeUi ? { generativeUi: true as const } : {}),
         ...(create.pluginCreation ? { pluginCreation: true as const } : {}),
         // Whether or not it may propose: an unattended run also keeps Code's idle reclaim (`idleFor`).
         ...(agentContext?.unattended ? { unattended: true as const } : {}),
@@ -3985,7 +3990,7 @@ export class AgentRuntime implements Bridge {
       this.assertOpen()
     }
     const skills =
-      agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals
+      agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals || create.generativeUi
         ? skillsDirectory(this.options.dataDir, sessionId)
         : undefined
     const at = this.now()
@@ -4020,6 +4025,7 @@ export class AgentRuntime implements Bridge {
         ...(this.proposing(agentContext) ? { proposals: true as const } : {}),
         ...(create.workProposals ? { workProposals: true as const } : {}),
         ...(create.workProposals && create.teamMember ? { teamMember: true as const } : {}),
+        ...(create.generativeUi ? { generativeUi: true as const } : {}),
         // Whether or not it may propose: an unattended run also keeps Code's idle reclaim (`idleFor`).
         ...(agentContext?.unattended ? { unattended: true as const } : {}),
         ...(agentContext?.brief ? { brief: agentContext.brief } : {}),
@@ -4661,7 +4667,7 @@ export class AgentRuntime implements Bridge {
     const { acpSessionId, earlierSessionIds = [], cwd, deletable } = task.acp
     const recorded = structuredClone(task)
     this.fileTracking.dispose(sessionId)
-    if (task.acp.skills || task.acp.proposals || task.acp.workProposals)
+    if (task.acp.skills || task.acp.proposals || task.acp.workProposals || task.acp.generativeUi)
       await removeSessionSkills(skillsDirectory(this.options.dataDir, sessionId))
     delete this.state.tasks[sessionId]
     this.terminalHandoffs.delete(sessionId)
@@ -9971,7 +9977,8 @@ export class AgentRuntime implements Bridge {
           this.limits.log(`${this.agent.name} 会话 ${taskId} 的团队名单没有写入：${clip(this.redact(message(error)), 200)}`),
       )
     }
-    const skilled = !live.consultationRun && (task.acp.skills === true || task.acp.proposals === true || board || team)
+    const generativeUi = task.acp.generativeUi === true
+    const skilled = !live.consultationRun && (task.acp.skills === true || task.acp.proposals === true || board || team || generativeUi)
     const mcpServers: unknown[] = skilled
       ? [
           skillsServer(
@@ -9981,6 +9988,7 @@ export class AgentRuntime implements Bridge {
             board,
             undefined,
             team ? { roundsTaken: task.acp.roundsCleared ?? 0 } : undefined,
+            generativeUi,
           ),
         ]
       : []
@@ -9998,10 +10006,19 @@ export class AgentRuntime implements Bridge {
     }
     // The guides of the servers given this time, before the agent starts its skills server.
     if (skilled)
-      await writeSessionGuides(
-        skillsDirectory(this.options.dataDir, taskId),
-        leases.flatMap(lease => (lease.skill ? [lease.skill] : [])),
-      ).catch((error: unknown) =>
+      await writeSessionGuides(skillsDirectory(this.options.dataDir, taskId), [
+        ...leases.flatMap(lease => (lease.skill ? [lease.skill] : [])),
+        ...(generativeUi
+          ? [
+              {
+                id: 'latch-generative-ui',
+                name: 'Latch Generative UI',
+                description: 'How to render inline interactive metrics, charts, tables, controls, forms, and HTML widgets in Latch.',
+                content: GENERATIVE_UI_GUIDE,
+              },
+            ]
+          : []),
+      ]).catch((error: unknown) =>
         this.limits.log(`${this.agent.name} 会话 ${taskId} 的内置技能没有写入：${clip(this.redact(message(error)), 200)}`),
       )
     if (passed?.via === 'acp' && !live.capabilities.additionalDirectories) {
@@ -13222,6 +13239,8 @@ const OWN_TOOLS: ReadonlySet<string> = new Set([
   'send_to_members',
   // A note it writes; `team_contract` is not here: it reads other agents' words.
   'team_note',
+  // Read-only inline UI rendering tool.
+  'render_ui',
 ])
 /** How agents name an MCP tool of `latch-skills`: Claude Code's `mcp__latch-skills__x`, others' `latch-skills: x` and similar. */
 const SERVER_PREFIX = /^(?:mcp__latch[-_]skills__|latch[-_]skills(?:\s*[:/.]\s*|__))/u

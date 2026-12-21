@@ -72,6 +72,7 @@ export const BUILTIN_TOOL_PLUGINS: ReadonlySet<string> = new Set([
   'workspace-files',
   'user-questions',
   'agent-plan',
+  'generative-ui',
   BROWSER_PLUGIN,
   DEVICE_PLUGIN,
   'safe-tools',
@@ -86,6 +87,7 @@ export const R0_TOOLS: readonly string[] = [
   'workspace-files:read_file',
   'user-questions:ask_user',
   'agent-plan:update_plan',
+  'generative-ui:render_ui',
 ]
 /**
  * The Host's own tool that reads a conversation the person referenced in this turn's message. No plugin owns it; the

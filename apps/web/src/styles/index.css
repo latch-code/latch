@@ -35,6 +35,7 @@
 @import './handoffs.css' layer(app.base);
 @import './workflows.css' layer(app.base);
 @import './diagram-canvas.css' layer(app.base);
+@import './generative-ui.css' layer(app.base);
 @import './questions.css' layer(app.base);
 @import './attachments.css' layer(app.base);
 @import './history.css' layer(app.base);

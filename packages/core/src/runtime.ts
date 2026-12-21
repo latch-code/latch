@@ -4,6 +4,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import {
+  isLatchUiDocument,
+  isMcpAppMeta,
+  type LatchUiDocument,
+  type McpAppMeta,
   PLUGIN_CREATION_GUIDE,
   BUILTIN_DEFAULT_MODE,
   BUILTIN_HARNESS_LABEL,
@@ -626,6 +630,7 @@ function recordResult(
   interrupted = false,
   images: AttachmentRef[] = [],
   outputWithoutFiles?: string,
+  extras?: { ui?: LatchUiDocument; mcpApp?: McpAppMeta },
 ): void {
   const previous = toolMessage(task, call.id)
   const resultId = previous?.contextToolId
@@ -650,7 +655,13 @@ function recordResult(
     state: cancelled ? 'cancelled' : isError ? 'failed' : 'completed',
     ...(interrupted ? { interrupted: true as const } : {}),
     ...(images.length ? { attachments: images } : {}),
-    tool: { ...shown, output: text, ...(outputWithoutFiles !== undefined ? { outputWithoutFiles } : {}) },
+    tool: {
+      ...shown,
+      output: text,
+      ...(outputWithoutFiles !== undefined ? { outputWithoutFiles } : {}),
+      ...(extras?.ui ? { ui: extras.ui } : {}),
+      ...(extras?.mcpApp ? { mcpApp: extras.mcpApp } : {}),
+    },
     ...(previous?.createdAt ? { createdAt: previous.createdAt } : { createdAt: at }),
     ...(previous?.startedAt ? { startedAt: previous.startedAt } : {}),
     completedAt: at,
@@ -2748,6 +2759,8 @@ class HarnessRuntime implements Bridge {
           }
         }
       }
+      const ui = risk === 'R0' && isLatchUiDocument(result.ui) ? result.ui : undefined
+      const mcpApp = isMcpAppMeta(result.mcpApp) ? result.mcpApp : undefined
       recordResult(
         task,
         call,
@@ -2758,6 +2771,7 @@ class HarnessRuntime implements Bridge {
         false,
         images,
         typeof result.textWithoutFiles === 'string' ? result.textWithoutFiles : undefined,
+        ui || mcpApp ? { ...(ui ? { ui } : {}), ...(mcpApp ? { mcpApp } : {}) } : undefined,
       )
     })
     await tool.resultCommitted?.({ sessionId: run.sessionId, callId: call.id, state: 'completed' })

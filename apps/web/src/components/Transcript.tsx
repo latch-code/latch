@@ -31,6 +31,7 @@ import {
   reasoningSections,
   isBlocked,
   isPictureRow,
+  isUiRow,
   isLive,
   liveMessageId,
   outcomeWords,
@@ -89,6 +90,7 @@ import {
 import { MESSAGE_COPY } from './messageRow.copy.ts'
 import { ScreenshotGroup, ToolCard } from './ToolCard.tsx'
 import { GeneratedImage } from './GeneratedImage.tsx'
+import { GenerativeUiToolRow } from '../generative-ui/GenerativeUiCard.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
 import { SubagentApprovals, SubagentGroup, SubagentInspect, SubagentRow, SubagentStop } from './SubagentRow.tsx'
 import { QuestionResultCard } from '../composer/QuestionDrawer.tsx'
@@ -1056,8 +1058,8 @@ const TurnView = memo(function TurnView({
     const failedHere = (message: Message) =>
       (message.role === 'tool' || message.role === 'system') && message.state === 'failed' && !isBlocked(message)
     return {
-      // A picture that was not made says so in its own place, with no 重试 of its own.
-      lastFailed: committed.replies.findLast(message => failedHere(message) && !isPictureRow(message))?.id,
+      // A picture or interactive UI card that was not made says so in its own place, with no 重试 of its own.
+      lastFailed: committed.replies.findLast(message => failedHere(message) && !isPictureRow(message) && !isUiRow(message))?.id,
       speaksFailure: committed.replies.some(failedHere),
     }
   }, [committed])
@@ -1171,6 +1173,8 @@ const TurnView = memo(function TurnView({
                   )
               } else if (block.kind === 'picture') {
                 node = <GeneratedImage key={block.message.id} message={block.message} frozen={rowContext.frozen} />
+              } else if (block.kind === 'ui') {
+                node = <GenerativeUiToolRow key={block.message.id} message={block.message} />
               } else if (block.kind === 'note') {
                 if (block.message.role === 'tool') {
                   node = <QuestionRow key={block.message.id} message={block.message} context={rowContext} />

@@ -14,8 +14,12 @@ import {
   isFileMention,
   type FileMention,
   isAttachmentRef,
+  isLatchUiDocument,
+  isMcpAppMeta,
   readSessionSkills,
   type AttachmentRef,
+  type LatchUiDocument,
+  type McpAppMeta,
   type SessionSkill,
 } from '@latch-code/protocol'
 import type { ModelRoute } from '@latch-code/sdk'
@@ -99,6 +103,8 @@ export interface AcpRecord {
   workProposals?: true
   /** Started as a member of a team (`CreateTaskInput.teamMember`): its server lists the member's tools from the start. */
   teamMember?: true
+  /** Host enabled Latch Generative UI (`render_ui` + built-in guide) on this session. */
+  generativeUi?: true
   pluginCreation?: true
   /** How many lines of that file the Host has been handed. */
   proposalsRead?: number
@@ -367,6 +373,8 @@ const toolDetail = z.object({
     .max(64 * 1024)
     .optional(),
   imageGeneration: z.literal(true).optional(),
+  ui: z.custom<LatchUiDocument>(isLatchUiDocument).optional(),
+  mcpApp: z.custom<McpAppMeta>(isMcpAppMeta).optional(),
 })
 const planEntry = z.object({
   content: z.string(),
@@ -648,6 +656,7 @@ const taskSchema = z.object({
     proposals: z.literal(true).optional(),
     workProposals: z.literal(true).optional(),
     teamMember: z.literal(true).optional(),
+    generativeUi: z.literal(true).optional(),
     pluginCreation: z.literal(true).optional(),
     proposalsRead: z.number().int().min(0).max(1000).optional(),
     proposalsOffset: z.number().int().min(0).max(1_048_576).optional(),

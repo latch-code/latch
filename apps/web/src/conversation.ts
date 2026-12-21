@@ -1082,6 +1082,7 @@ export type TurnBlock =
   | { kind: 'prose'; message: Message }
   | { kind: 'note'; message: Message }
   | { kind: 'picture'; message: Message }
+  | { kind: 'ui'; message: Message }
 
 /** A question stays in reading order: its card or its record 「你选了…」 is what the person said, not the agent's work. */
 const isQuestion = (message: Message) => message.toolName === 'ask_user'
@@ -1091,6 +1092,13 @@ const isQuestion = (message: Message) => message.toolName === 'ask_user'
  * never folds, holding the picture once it is made.
  */
 export const isPictureRow = (message: Message) => message.role === 'tool' && message.tool?.imageGeneration === true
+
+/**
+ * A tool call carrying a Generative UI document (`render_ui`) or an MCP App resource (`_meta.ui.resourceUri`):
+ * rendered directly in reading order rather than folded inside routine work steps.
+ */
+export const isUiRow = (message: Message) =>
+  message.role === 'tool' && (message.tool?.ui !== undefined || message.tool?.mcpApp !== undefined)
 
 /**
  * A row that stays visible: a call that waits for the reader, one that failed, was refused,
@@ -1404,6 +1412,8 @@ export function turnBlocks(turn: Turn, keepMessageId?: string): TurnBlock[] {
   for (const message of turn.replies) {
     if (isPictureRow(message)) {
       blocks.push({ kind: 'picture', message })
+    } else if (isUiRow(message)) {
+      blocks.push({ kind: 'ui', message })
     } else if (message.role === 'tool' && !isQuestion(message)) {
       const separate = message.subagent !== undefined || alwaysShown(message) || separateWorkRow(message)
       if (!separate && message.id !== keepMessageId && isChecklistRow(message)) continue

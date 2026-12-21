@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import {
   isMcpServerName,
+  isSafeMcpUiUri,
   type McpComputerCheck,
   type McpXcodeCheck,
   type McpFailure,
@@ -157,7 +158,14 @@ const LOGIN_PATH = /^\/link\/api\/mcp\/servers\/([^/]+)\/oauth\/login$/u
 const LOGOUT_PATH = /^\/link\/api\/mcp\/servers\/([^/]+)\/oauth\/logout$/u
 const SERVER_PATH = /^\/link\/api\/mcp\/servers\/([^/]+)$/u
 const TEST_PATH = /^\/link\/api\/mcp\/servers\/([^/]+)\/test$/u
+const UI_RESOURCE_PATH = /^\/link\/api\/mcp\/servers\/([^/]+)\/ui-resource$/u
+const UI_CALL_PATH = /^\/link\/api\/mcp\/servers\/([^/]+)\/ui-call$/u
 const IMPORT_PATH = '/link/api/mcp/import'
+const uiCallSchema = z.strictObject({
+  sessionId: z.string().min(1).max(128),
+  tool: toolName,
+  arguments: z.record(z.string(), z.unknown()).optional(),
+})
 const COMPUTER_PATH = '/link/api/mcp/computer'
 const XCODE_PATH = '/link/api/mcp/xcode'
 
@@ -209,6 +217,23 @@ export interface McpRouteDeps {
   computer?: ComputerDriverOptions
   /** Where Xcode's bridge is looked for (「Xcode」); absent, as off macOS and in tests that do not name one, no preset. */
   xcode?: XcodeBridgeOptions
+  /** Reads a confirmed remote MCP server's SEP-1865 `ui://` HTML resource for a session readable by `caller`. */
+  readUiResource?: (
+    caller: Caller,
+    serverId: string,
+    sessionId: string,
+    uri: string,
+    signal: AbortSignal,
+  ) => Promise<{ uri: string; mimeType: string; html: string }>
+  /** Invokes a confirmed remote MCP server's tool on behalf of an active MCP App view on this Mac (audited first). */
+  callUiTool?: (
+    caller: Caller,
+    serverId: string,
+    sessionId: string,
+    tool: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ) => Promise<{ text: string; isError?: boolean }>
 }
 
 const changed = () => new AppError(409, 'mcp-changed', 'MCP 服务器已被修改，请刷新后重试')
@@ -1580,6 +1605,41 @@ export function createMcpRoutes(context: RouteContext, deps: McpRouteDeps): Rout
         const result = (await promise) as Awaited<ReturnType<typeof testServer>>
         context.recheck(caller as DeviceCaller, 'admin')
         json(res, { ...result, server: viewOf(id) })
+        return true
+      }
+      const uiResourceMatch = UI_RESOURCE_PATH.exec(path)
+      if (uiResourceMatch && method === 'GET') {
+        context.requireScope(caller, 'view')
+        if (!deps.readUiResource) throw new AppError(404, 'mcp-ui-unavailable', '不支持读取 MCP 交互视图')
+        const id = safeDecode(uiResourceMatch[1]!)
+        if (!MCP_ID.test(id)) throw missing()
+        const params = new URL(req.url ?? '/', 'http://localhost').searchParams
+        const sessionId = params.get('sessionId')?.trim() ?? ''
+        const uri = params.get('uri')?.trim() ?? ''
+        if (!sessionId || sessionId.length > 128 || !isSafeMcpUiUri(uri)) {
+          throw new AppError(400, 'invalid-input', '缺少有效的会话标识或 ui:// 资源地址')
+        }
+        const controller = new AbortController()
+        req.once('close', () => controller.abort())
+        const resource = await deps.readUiResource(caller, id, sessionId, uri, controller.signal)
+        context.recheck(caller, 'view')
+        json(res, resource)
+        return true
+      }
+      const uiCallMatch = UI_CALL_PATH.exec(path)
+      if (uiCallMatch && method === 'POST') {
+        context.requireScope(caller, 'run')
+        context.requireLocal(caller)
+        if (!deps.callUiTool) throw new AppError(404, 'mcp-ui-unavailable', '不支持在交互视图中调用 MCP 工具')
+        const id = safeDecode(uiCallMatch[1]!)
+        if (!MCP_ID.test(id)) throw missing()
+        const input = uiCallSchema.parse(await jsonBody(req, CONFIG_BODY_LIMIT))
+        context.recheck(caller, 'run')
+        const controller = new AbortController()
+        req.once('close', () => controller.abort())
+        const result = await deps.callUiTool(caller, id, input.sessionId, input.tool, input.arguments ?? {}, controller.signal)
+        context.recheck(caller, 'run')
+        json(res, result)
         return true
       }
       return false

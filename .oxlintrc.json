@@ -113,6 +113,7 @@
         "apps/web/src/preview/office-frame.ts",
         "apps/web/src/preview/diagram-frame.ts",
         "apps/web/src/preview/html-frame.ts",
+        "apps/web/src/preview/widget-frame.ts",
         "apps/web/src/preview/zip.ts"
       ],
       "rules": {

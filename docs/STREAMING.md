@@ -911,6 +911,7 @@ Codex 的原生委派在同一会话的详情里沿用 `Message.subagent`。
 - 消息里的 Markdown 不执行原始 HTML：`literalHtml` 把它换成文字（句中）或 HTML 代码块（成块），`<br>` 换成换行，注释省略，`<details>` 与 `<summary>` 只留其中的文字。文字不丢失。
 - URL 只允许安全协议，图片不加载。
 - Mermaid、svg 围栏与块数学必须实际闭合才交给各自的安全渲染器；取消或失败不替未闭合的内容补围栏，未闭合时保留代码。
+- **生成式交互视图（Generative UI）**：`latch-ui` / `latch-widget` 围栏与工具行 `ToolDetail.ui`、`ToolDetail.mcpApp` 走统一协议（`packages/protocol/src/generative-ui.ts`）。声明式视图零可执行代码，支持流式部分 JSON 自动闭合、大表格/图表/列表的逐行与逐项流式拯救、`dirtyKeys` 状态合并、AST 预编译表达式缓存与按块选择性依赖重渲染（确保拖动滑块或点击 `selectBind` 表格行时只更新依赖该状态键的块、图表实时联动且不会因后续 token 到达而回跳），并支持声明式 `diff` 块与带稳定 `id` 的右侧停靠分屏视图（`v1`/`v2` 版本切换与自动跟进最新修订）。交互画布（`latch-widget`）与 MCP 交互视图仅在本机 Mac 桌面端声明网络限制的隔离 `preview-frame/widget.html` 中运行脚本，内建离线令牌样式与 `window.latchUi` 绘图辅助、完整 MCP Apps JSON-RPC 适配及心跳看门狗（无响应自动终止并可重置）；远程浏览器与手机端自动降级为静态内容/摘要与源码查看。表单拒绝疑似密钥内容，自动发送消息须经卡片外显式确认条确认；画布上下文（`ui/update-model-context`）仅提供显式填入输入框入口，不自动发送。
 - 脚注 ID 按消息隔离。
 
 **流式解析。**

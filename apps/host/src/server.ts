@@ -169,6 +169,7 @@ import { isQueuedDeliveryWriter, PromptQueues, queueUploads, type QueueActor } f
 import { Questions } from './questions.ts'
 import { buildDispatchProfiles } from './dispatch-profiles.ts'
 import { checkSelection, DispatchConfirmations, initialSelection, staleDispatch } from './agent-dispatch.ts'
+import { createGenerativeUiPlugin } from './plugins/tools/generative-ui/index.ts'
 import { createPlanPlugin } from './plugins/tools/plan/index.ts'
 import { createQuestionsPlugin } from './plugins/tools/questions/index.ts'
 import { forkSeed, relaySeed } from './forks.ts'
@@ -541,7 +542,15 @@ import {
   computerRules,
   type ComputerDriverOptions,
 } from './mcp-computer.ts'
-import { McpRemotePool, McpRemoteSession, builtinToolName, maskStrings, remoteFailure, type RemoteAnswer } from './mcp-remote.ts'
+import {
+  McpRemotePool,
+  McpRemoteSession,
+  builtinToolName,
+  extractMcpUiUri,
+  maskStrings,
+  remoteFailure,
+  type RemoteAnswer,
+} from './mcp-remote.ts'
 import {
   authFailure,
   createRateLimits,
@@ -3235,6 +3244,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     await registry.enable('user-questions')
     registry.register(createPlanPlugin(), { managed: 'core', revision: executionBuildRevision('agent-plan') })
     await registry.enable('agent-plan')
+    registry.register(createGenerativeUiPlugin(), { managed: 'core', revision: executionBuildRevision('generative-ui') })
+    await registry.enable('generative-ui')
     // The built-in harness's browser tools reach the desktop app's tabs on this Mac through the broker.
     const browserBroker = new BrowserBroker({
       async auditCall(detail) {
@@ -6634,6 +6645,83 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         },
         ...(options.computerDriver ? { computer: options.computerDriver } : {}),
         ...(options.xcodeBridge ? { xcode: options.xcodeBridge } : {}),
+        async readUiResource(caller, serverId, sessionId, uri, signal) {
+          requireScope(caller, 'view')
+          checkPrivateSession(caller, sessionId)
+          const detail = await hub!.detail(sessionId)
+          recheck(caller, 'view')
+          privateAccess(caller, detail.summary)
+          const record = mcpStore.get(serverId)
+          const where = {
+            ...(detail.summary.agent ? { agentId: detail.summary.agent.customAgentId } : {}),
+            projectId: projectIdOf(detail.summary),
+          }
+          if (!record || record.transport !== 'http' || !record.enabled || !mcpConfirmed(record) || !mcpUsedIn(record.scope, where)) {
+            throw new AppError(404, 'mcp-not-found', '找不到该会话可用的远程 MCP 服务器')
+          }
+          try {
+            await audit.append({
+              action: 'mcp.resource.read',
+              actor: actorOf(caller),
+              target: sessionId,
+              detail: { serverId: record.id, sessionId, uriHash: sha256Hex(uri) },
+            })
+          } catch {
+            throw new AppError(503, 'audit-failed', '审计记录写入失败，未读取该交互视图')
+          }
+          const key = `ui:${sessionId}:${record.id}`
+          const { session, signal: stop } = remoteSession(key, record)
+          try {
+            const loaded = await session.readUiResource(uri, AbortSignal.any([signal, stop, AbortSignal.timeout(BUILTIN_LIST_MS)]))
+            return { uri: loaded.uri, mimeType: loaded.mimeType, html: redactKnownSecrets(loaded.html) }
+          } catch (error) {
+            if (signal.aborted) throw error
+            throw new AppError(
+              502,
+              'mcp-ui-failed',
+              error instanceof Error && error.name === 'McpRemoteError' ? error.message : '无法读取 MCP 交互视图',
+            )
+          }
+        },
+        async callUiTool(caller, serverId, sessionId, toolName, args, signal) {
+          requireScope(caller, 'run')
+          requireLocal(caller)
+          checkPrivateSession(caller, sessionId)
+          const detail = await hub!.detail(sessionId)
+          recheck(caller, 'run')
+          privateAccess(caller, detail.summary)
+          const record = mcpStore.get(serverId)
+          const where = {
+            ...(detail.summary.agent ? { agentId: detail.summary.agent.customAgentId } : {}),
+            projectId: projectIdOf(detail.summary),
+          }
+          if (!record || record.transport !== 'http' || !record.enabled || !mcpConfirmed(record) || !mcpUsedIn(record.scope, where)) {
+            throw new AppError(409, 'mcp-server-gone', '这个 MCP 服务器已在 Latch 里移除、停用或修改')
+          }
+          if (!isMcpToolOn(record, toolName)) throw new AppError(403, 'mcp-tool-disabled', '这个 MCP 工具已在 Latch 里停用')
+          const callId = await recordCall(record, sessionId, toolName)
+          const key = `ui:${sessionId}:${record.id}`
+          let answer: RemoteAnswer
+          try {
+            answer = await remoteCall(key, record, sessionId, callId, toolName, args, signal)
+          } catch (error) {
+            if (signal.aborted) throw error
+            throw new AppError(
+              502,
+              'mcp-ui-failed',
+              error instanceof Error && error.name === 'McpRemoteError' ? error.message : 'MCP 工具调用失败',
+            )
+          }
+          if ('error' in answer) return { text: redactKnownSecrets(answer.error.message), isError: true }
+          const result = answer.result as { content?: unknown; isError?: unknown; structuredContent?: unknown } | null
+          const content = Array.isArray(result?.content) ? (result.content as Array<Record<string, unknown>>) : []
+          const text =
+            content
+              .map(item => (item.type === 'text' && typeof item.text === 'string' ? item.text : `[${String(item.type ?? 'content')}]`))
+              .join('\n') || (result?.structuredContent !== undefined ? JSON.stringify(result.structuredContent) : '')
+          const masked = redactKnownSecrets(text).slice(0, 256 * 1024)
+          return { text: masked, ...(result?.isError === true ? { isError: true } : {}) }
+        },
       },
       simulators: {
         simulators,
@@ -13502,7 +13590,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   throw new Error(error instanceof Error && error.name === 'McpRemoteError' ? error.message : 'MCP 服务器调用失败。')
                 }
                 if ('error' in answer) throw new Error(redactKnownSecrets(answer.error.message))
-                const result = answer.result as { content?: unknown; isError?: unknown; structuredContent?: unknown } | null
+                const result = answer.result as {
+                  content?: unknown
+                  isError?: unknown
+                  structuredContent?: unknown
+                  _meta?: unknown
+                } | null
                 const content = Array.isArray(result?.content) ? (result.content as Array<Record<string, unknown>>) : []
                 const text =
                   content
@@ -13512,7 +13605,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                     .join('\n') || (result?.structuredContent !== undefined ? JSON.stringify(result.structuredContent) : '')
                 const masked = redactKnownSecrets(text).slice(0, 256 * 1024)
                 if (result?.isError === true) throw new Error(masked || 'MCP 工具报告了错误。')
-                return { text: masked }
+                const resourceUri = extractMcpUiUri(result?._meta) ?? extractMcpUiUri(tool._meta)
+                return {
+                  text: masked,
+                  ...(resourceUri
+                    ? {
+                        mcpApp: {
+                          serverId: latest.id,
+                          serverName: latest.name,
+                          toolName: tool.name,
+                          resourceUri,
+                          title: redactKnownSecrets(`${latest.name} · ${tool.name}`).slice(0, 120),
+                        },
+                      }
+                    : {}),
+                }
               },
             },
           ]
@@ -19522,6 +19629,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(!pageStart && !reviewStart && !roomMemberStart && canPropose(harness)
             ? { workProposals: true as const, ...(teamMember ? { teamMember: true as const } : {}) }
             : {}),
+          // Enable inline Generative UI guide & `render_ui` on Code, Agent, and Room sessions (never plugin pages or reviews).
+          ...(!pageStart && !reviewStart && canPropose(harness) ? { generativeUi: true as const } : {}),
           // A fork's first message holds the source's record: outside content when that record carries any tool output,
           // or when the source itself ran unwatched or started from outside content.
           ...(outsideStart
@@ -24664,9 +24773,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return false
       }
       if (relativePath.startsWith('preview-frame/')) {
-        const match = /^preview-frame\/(office|diagram|html|html-script)\.html$/u.exec(relativePath)
+        const match = /^preview-frame\/(office|diagram|html|html-script|widget)\.html$/u.exec(relativePath)
         if (!match) throw new AppError(404, 'not-found', '页面不存在')
-        if (!isLocalListener(listener.listener) && (match[1] === 'html-script' || req.headers['sec-fetch-dest'] !== 'iframe'))
+        if (
+          !isLocalListener(listener.listener)
+          && (match[1] === 'html-script' || match[1] === 'widget' || req.headers['sec-fetch-dest'] !== 'iframe')
+        )
           throw new AppError(403, 'preview-refused', '请在文档预览中打开这个文件')
         const frame = await readPreviewFrame(resolve(options.uiDir), match[1]!)
         res.removeHeader('x-frame-options')

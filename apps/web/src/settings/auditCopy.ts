@@ -215,6 +215,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'mcp.tool.refused': 'Refused MCP tool',
   'mcp.tool.settled': 'MCP tool finished',
   'mcp.prompt.got': 'Read MCP prompt',
+  'mcp.resource.read': 'Read MCP interactive view',
   'mcp.oauth.started': 'Started MCP sign-in',
   'mcp.oauth.authorized': 'Signed in to MCP',
   'mcp.oauth.failed': 'MCP sign-in failed',

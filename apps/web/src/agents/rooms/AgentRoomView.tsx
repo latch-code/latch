@@ -53,7 +53,10 @@ import { projectGitFolderCount } from '../../composerChoice.ts'
 import { errorMessage } from '../../core/api.ts'
 import { useRoomOpenedMark } from '../../core/attend.ts'
 import { useComputers } from '../../core/computers.ts'
-import { shellComputers } from '../../core/shell.ts'
+import { currentShell, shellComputers } from '../../core/shell.ts'
+import { GenerativeUiActionContext, type GenerativeUiActions } from '../../generative-ui/actionContext.tsx'
+import { GenerativeUiStage } from '../../generative-ui/GenerativeUiStage.tsx'
+import { GenerativeUiStageProvider } from '../../generative-ui/stageContext.tsx'
 import { FileSession, type FileSessionInfo } from '../../components/FileChip.tsx'
 import { FileReferences } from '../../components/FileReferences.tsx'
 import { MessageAttachments } from '../../components/MessageAttachments.tsx'
@@ -1864,6 +1867,21 @@ export function AgentRoomView({
     composerRef.current?.insertStarterMention(agentName)
   })
 
+  const fillGenerativeUiPrompt = useStableCallback((prompt: string) => {
+    composerRef.current?.setDraftText(prompt)
+    requestAnimationFrame(() => composerRef.current?.focus())
+  })
+  const canRunWidgetScripts =
+    shell.access.local && currentShell()?.previews?.protocolVersion === 1 && currentShell()?.previews?.htmlScripts === true
+  const generativeUiActions = useMemo<GenerativeUiActions>(
+    () => ({
+      canWrite,
+      canRunWidgetScripts,
+      ...(canWrite ? { fillPrompt: fillGenerativeUiPrompt } : {}),
+    }),
+    [canWrite, canRunWidgetScripts, fillGenerativeUiPrompt],
+  )
+
   const handleClearReply = useStableCallback(() => {
     setReplyTarget(null)
   })
@@ -2260,352 +2278,364 @@ export function AgentRoomView({
   )
 
   return (
-    <div className="agent-room-shell" data-drawer={drawerOpen ? 'open' : 'closed'} data-in-titlebar={inTitlebar ? '' : undefined}>
-      {inTitlebar && shell.titleSlot && createPortal(<div className="agent-room-titlebar-inner">{headerContent}</div>, shell.titleSlot)}
-      <div className="agent-room-main">
-        {!inTitlebar && <header className="agent-room-header">{headerContent}</header>}
+    <GenerativeUiActionContext.Provider value={generativeUiActions}>
+      <GenerativeUiStageProvider key={roomId}>
+        <div className="agent-room-shell" data-drawer={drawerOpen ? 'open' : 'closed'} data-in-titlebar={inTitlebar ? '' : undefined}>
+          {inTitlebar && shell.titleSlot && createPortal(<div className="agent-room-titlebar-inner">{headerContent}</div>, shell.titleSlot)}
+          <div className="agent-room-main">
+            {!inTitlebar && <header className="agent-room-header">{headerContent}</header>}
 
-        {syncError && (
-          <div className="agent-room-sync-banner">
-            <InlineNotice
-              tone="warn"
-              title={ROOM_COPY.syncFailed}
-              action={
-                <div className="agent-room-unknown-actions">
-                  <Button size="xs" variant="outline" onClick={reload}>
-                    {ROOM_COPY.retry}
-                  </Button>
-                  <IconButton size="xs" icon={CloseGlyph} label={ROOM_COPY.closePanel} onClick={dismissSyncError} />
-                </div>
-              }>
-              {syncError}
-            </InlineNotice>
-          </div>
-        )}
-
-        <div className={showBackdrop ? 'agent-room-body ui-backdrop-host' : 'agent-room-body'}>
-          {showBackdrop && (
-            <Backdrop
-              className="workbench-backdrop"
-              kind={shell.preferences.backdropStyle}
-              level={backdrop}
-              paused={!active}
-              running={active && activeSpeakers.length > 0 ? 1 : 0}
-            />
-          )}
-          <div className="agent-room-timeline-shell" data-has-backdrop={showBackdrop ? '' : undefined}>
-            <div className="sr-only" aria-live="polite" aria-atomic="true">
-              {activeSpeakers.length > 0 ? speakerSubtitle : ''}
-            </div>
-            {showBackdrop && <span className="transcript-backdrop-clear" data-backdrop-clear="" aria-hidden="true" />}
-            <ReplyViewport.Provider value={scrollRef}>
-              <div
-                ref={scrollRef}
-                className="agent-room-timeline"
-                role="log"
-                aria-live="off"
-                data-backdrop-scroll={showBackdrop ? '' : undefined}
-                onScroll={handleTimelineScroll}
-                onWheel={handleTimelineWheel}
-                onPointerDown={handleTimelinePointerDown}
-                onTouchStart={handleTimelineTouchStart}>
-                <div ref={streamRef} className="agent-room-stream" data-empty={messages.length === 0 ? 'true' : undefined}>
-                  {detail.hasOlder && (
-                    <div className="agent-room-older-wrap">
-                      <Button size="xs" variant="ghost" disabled={loadingOlder} onClick={() => void handleLoadOlder()}>
-                        {loadingOlder ? ROOM_COPY.loadingOlder : ROOM_COPY.loadOlder}
+            {syncError && (
+              <div className="agent-room-sync-banner">
+                <InlineNotice
+                  tone="warn"
+                  title={ROOM_COPY.syncFailed}
+                  action={
+                    <div className="agent-room-unknown-actions">
+                      <Button size="xs" variant="outline" onClick={reload}>
+                        {ROOM_COPY.retry}
                       </Button>
+                      <IconButton size="xs" icon={CloseGlyph} label={ROOM_COPY.closePanel} onClick={dismissSyncError} />
                     </div>
-                  )}
+                  }>
+                  {syncError}
+                </InlineNotice>
+              </div>
+            )}
 
-                  {messages.length === 0 ? (
-                    <div className="agent-room-empty">
-                      {detail.members.length === 0 ? (
-                        <p>{ROOM_COPY.emptyNoMembers}</p>
-                      ) : (
-                        <>
-                          <div className="agent-room-empty-faces">
-                            {detail.members.map(member => {
-                              const info = findAgent(snapshot, member.agentId)
-                              return <AgentAvatar key={member.agentId} avatar={info?.avatar ?? 'unknown'} size={36} />
-                            })}
-                          </div>
-                          <p>{ROOM_COPY.emptyPrompt}</p>
-                          <div className="agent-room-empty-chips">
-                            {detail.members.map(member => {
-                              const info = findAgent(snapshot, member.agentId)
-                              if (!info) return null
-                              return (
-                                <button
-                                  key={member.agentId}
-                                  type="button"
-                                  className="agent-room-starter-chip"
-                                  data-hue={info.avatar.hue}
-                                  disabled={!canWrite}
-                                  onClick={() => insertStarterMention(info.name)}>
-                                  <AgentAvatar avatar={info.avatar} size={18} bare />
-                                  <span className="agent-room-starter-name">{info.name}</span>
-                                  {info.description && <span className="agent-room-starter-desc">{info.description}</span>}
-                                </button>
-                              )
-                            })}
-                          </div>
-                        </>
+            <div className={showBackdrop ? 'agent-room-body ui-backdrop-host' : 'agent-room-body'}>
+              {showBackdrop && (
+                <Backdrop
+                  className="workbench-backdrop"
+                  kind={shell.preferences.backdropStyle}
+                  level={backdrop}
+                  paused={!active}
+                  running={active && activeSpeakers.length > 0 ? 1 : 0}
+                />
+              )}
+              <div className="agent-room-timeline-shell" data-has-backdrop={showBackdrop ? '' : undefined}>
+                <div className="sr-only" aria-live="polite" aria-atomic="true">
+                  {activeSpeakers.length > 0 ? speakerSubtitle : ''}
+                </div>
+                {showBackdrop && <span className="transcript-backdrop-clear" data-backdrop-clear="" aria-hidden="true" />}
+                <ReplyViewport.Provider value={scrollRef}>
+                  <div
+                    ref={scrollRef}
+                    className="agent-room-timeline"
+                    role="log"
+                    aria-live="off"
+                    data-backdrop-scroll={showBackdrop ? '' : undefined}
+                    onScroll={handleTimelineScroll}
+                    onWheel={handleTimelineWheel}
+                    onPointerDown={handleTimelinePointerDown}
+                    onTouchStart={handleTimelineTouchStart}>
+                    <div ref={streamRef} className="agent-room-stream" data-empty={messages.length === 0 ? 'true' : undefined}>
+                      {detail.hasOlder && (
+                        <div className="agent-room-older-wrap">
+                          <Button size="xs" variant="ghost" disabled={loadingOlder} onClick={() => void handleLoadOlder()}>
+                            {loadingOlder ? ROOM_COPY.loadingOlder : ROOM_COPY.loadOlder}
+                          </Button>
+                        </div>
                       )}
-                    </div>
-                  ) : (
-                    timelineBlocks.map((block, blockIdx) => {
-                      const blockKey = roomBlockKeys[blockIdx]!
-                      if (blockWindow.active && !blockWindow.mounted(blockIdx)) {
-                        return (
-                          <div
-                            key={blockKey}
-                            ref={el => blockWindow.slotRef(blockKey, el)}
-                            className="agent-room-block-slot"
-                            data-room-block-slot={blockKey}
-                            aria-hidden="true"
-                            style={{ blockSize: `${blockWindow.heightOf(blockKey)}px` }}
-                          />
-                        )
-                      }
-                      if (block.kind === 'dispatch') {
-                        const dispatchCard = (
-                          <RoomDispatchCard
-                            key={`dispatch:${block.groupId}`}
-                            roomId={currentRoom.id}
-                            messages={block.messages}
-                            agents={allRoomAgents}
-                            computers={computersView?.computers}
-                            taskById={taskById}
-                            bridge={computersBridge}
-                            canWrite={canWrite}
-                            onInspectSide={handleInspectSide}
-                            onOpenDiff={handleOpenDiff}
-                            onStopAll={handleStopAll}
-                            onStopMember={handleStopMember}
-                            onSynthesize={handleSynthesize}
-                            onRefreshRoom={handleRefreshRoom}
-                          />
-                        )
-                        if (!blockWindow.active) return dispatchCard
-                        return (
-                          <div
-                            key={blockKey}
-                            ref={el => blockWindow.slotRef(blockKey, el)}
-                            className="agent-room-block"
-                            data-room-block={blockKey}>
-                            {dispatchCard}
-                          </div>
-                        )
-                      }
-                      const { message: msg, index: idx } = block
-                      const agentInfo =
-                        msg.author.kind === 'agent'
-                          ? (agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId))
-                          : undefined
-                      const memberEntry = msg.author.kind === 'agent' ? memberById.get(msg.author.agentId) : undefined
-                      const authorName = msg.author.kind === 'agent' ? (agentInfo?.name ?? msg.author.agentName ?? 'Agent') : ''
-                      const isLiveLocalMember =
-                        msg.author.kind === 'agent' && Boolean(agentInfo && !agentInfo.workComputer && memberIds.has(msg.author.agentId))
-                      const currentHarnessId =
-                        msg.author.kind === 'agent' ? (memberEntry?.harnessOverride ?? agentInfo?.harnessId ?? msg.author.harnessId) : ''
-                      const overridden =
-                        msg.author.kind === 'agent' && agentInfo && !agentInfo.workComputer && msg.author.harnessId !== agentInfo.harnessId
-                          ? roomHarnessLabel(catalog, msg.author.harnessId)
-                          : undefined
-                      const remoteBadge = remoteBadgeByMsgId.get(msg.id)
-                      const sideTask = msg.sideSessionId ? taskById.get(msg.sideSessionId) : undefined
-                      const quoted = replyPreviewByMsgId.get(msg.id)
-                      const referencedSessions = referencedSessionsByMsgId.get(msg.id)
-                      const grouped = groupedByMsgId.get(msg.id) === true
-                      const surfaceKind = surfaceKindByMsgId.get(msg.id) ?? 'compact'
-                      const timeDivider = timeDividerByMsgId.get(msg.id)
-                      const isAnchored = anchoredMessage?.id === msg.id
-                      const isSettledRow = idx < settledCutoff && msg.status !== 'running' && msg.status !== 'sending' && !isAnchored
-                      const msgKey = roomMessageKey(msg)
-                      const rowNode = (
-                        <AgentRoomMessageRow
-                          key={msgKey}
-                          roomId={currentRoom.id}
-                          active={active}
-                          message={msg}
-                          authorName={authorName}
-                          avatar={agentInfo?.avatar ?? 'unknown'}
-                          agents={allRoomAgents}
-                          replyPreview={quoted}
-                          anchored={isAnchored}
-                          {...(isAnchored ? { anchorSeq: anchoredMessage.seq } : {})}
-                          grouped={grouped}
-                          surfaceKind={surfaceKind}
-                          settled={isSettledRow}
-                          engineOverriddenLabel={overridden}
-                          currentHarnessId={currentHarnessId}
-                          canHandoff={isLiveLocalMember}
-                          canRetry={isLiveLocalMember}
-                          remoteBadge={remoteBadge}
-                          sideTask={sideTask}
-                          referencedSessions={referencedSessions}
-                          isLatestAgent={idx === latestAgentIdx}
-                          coarse={shell.coarse}
-                          readyHarnesses={readyHarnesses}
-                          canWrite={canWrite}
-                          onInspectSide={handleInspectSide}
-                          onOpenDiff={handleOpenDiff}
-                          onOpenSession={handleOpenSession}
-                          onOpenAttachment={handleOpenAttachment}
-                          onJumpToMessage={handleJumpToMessage}
-                          onHandoff={handleHandoff}
-                          onMentionClick={insertStarterMention}
-                          onReply={handleReply}
-                          onRetry={handleRetry}
-                          onStopMember={handleStopMember}
-                        />
-                      )
-                      if (blockWindow.active) {
-                        return (
-                          <div
-                            key={blockKey}
-                            ref={el => blockWindow.slotRef(blockKey, el)}
-                            className="agent-room-block"
-                            data-room-block={blockKey}
-                            data-grouped={!timeDivider && grouped ? 'true' : undefined}>
-                            {timeDivider && (
+
+                      {messages.length === 0 ? (
+                        <div className="agent-room-empty">
+                          {detail.members.length === 0 ? (
+                            <p>{ROOM_COPY.emptyNoMembers}</p>
+                          ) : (
+                            <>
+                              <div className="agent-room-empty-faces">
+                                {detail.members.map(member => {
+                                  const info = findAgent(snapshot, member.agentId)
+                                  return <AgentAvatar key={member.agentId} avatar={info?.avatar ?? 'unknown'} size={36} />
+                                })}
+                              </div>
+                              <p>{ROOM_COPY.emptyPrompt}</p>
+                              <div className="agent-room-empty-chips">
+                                {detail.members.map(member => {
+                                  const info = findAgent(snapshot, member.agentId)
+                                  if (!info) return null
+                                  return (
+                                    <button
+                                      key={member.agentId}
+                                      type="button"
+                                      className="agent-room-starter-chip"
+                                      data-hue={info.avatar.hue}
+                                      disabled={!canWrite}
+                                      onClick={() => insertStarterMention(info.name)}>
+                                      <AgentAvatar avatar={info.avatar} size={18} bare />
+                                      <span className="agent-room-starter-name">{info.name}</span>
+                                      {info.description && <span className="agent-room-starter-desc">{info.description}</span>}
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      ) : (
+                        timelineBlocks.map((block, blockIdx) => {
+                          const blockKey = roomBlockKeys[blockIdx]!
+                          if (blockWindow.active && !blockWindow.mounted(blockIdx)) {
+                            return (
+                              <div
+                                key={blockKey}
+                                ref={el => blockWindow.slotRef(blockKey, el)}
+                                className="agent-room-block-slot"
+                                data-room-block-slot={blockKey}
+                                aria-hidden="true"
+                                style={{ blockSize: `${blockWindow.heightOf(blockKey)}px` }}
+                              />
+                            )
+                          }
+                          if (block.kind === 'dispatch') {
+                            const dispatchCard = (
+                              <RoomDispatchCard
+                                key={`dispatch:${block.groupId}`}
+                                roomId={currentRoom.id}
+                                messages={block.messages}
+                                agents={allRoomAgents}
+                                computers={computersView?.computers}
+                                taskById={taskById}
+                                bridge={computersBridge}
+                                canWrite={canWrite}
+                                onInspectSide={handleInspectSide}
+                                onOpenDiff={handleOpenDiff}
+                                onStopAll={handleStopAll}
+                                onStopMember={handleStopMember}
+                                onSynthesize={handleSynthesize}
+                                onRefreshRoom={handleRefreshRoom}
+                              />
+                            )
+                            if (!blockWindow.active) return dispatchCard
+                            return (
+                              <div
+                                key={blockKey}
+                                ref={el => blockWindow.slotRef(blockKey, el)}
+                                className="agent-room-block"
+                                data-room-block={blockKey}>
+                                {dispatchCard}
+                              </div>
+                            )
+                          }
+                          const { message: msg, index: idx } = block
+                          const agentInfo =
+                            msg.author.kind === 'agent'
+                              ? (agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId))
+                              : undefined
+                          const memberEntry = msg.author.kind === 'agent' ? memberById.get(msg.author.agentId) : undefined
+                          const authorName = msg.author.kind === 'agent' ? (agentInfo?.name ?? msg.author.agentName ?? 'Agent') : ''
+                          const isLiveLocalMember =
+                            msg.author.kind === 'agent'
+                            && Boolean(agentInfo && !agentInfo.workComputer && memberIds.has(msg.author.agentId))
+                          const currentHarnessId =
+                            msg.author.kind === 'agent'
+                              ? (memberEntry?.harnessOverride ?? agentInfo?.harnessId ?? msg.author.harnessId)
+                              : ''
+                          const overridden =
+                            msg.author.kind === 'agent'
+                            && agentInfo
+                            && !agentInfo.workComputer
+                            && msg.author.harnessId !== agentInfo.harnessId
+                              ? roomHarnessLabel(catalog, msg.author.harnessId)
+                              : undefined
+                          const remoteBadge = remoteBadgeByMsgId.get(msg.id)
+                          const sideTask = msg.sideSessionId ? taskById.get(msg.sideSessionId) : undefined
+                          const quoted = replyPreviewByMsgId.get(msg.id)
+                          const referencedSessions = referencedSessionsByMsgId.get(msg.id)
+                          const grouped = groupedByMsgId.get(msg.id) === true
+                          const surfaceKind = surfaceKindByMsgId.get(msg.id) ?? 'compact'
+                          const timeDivider = timeDividerByMsgId.get(msg.id)
+                          const isAnchored = anchoredMessage?.id === msg.id
+                          const isSettledRow = idx < settledCutoff && msg.status !== 'running' && msg.status !== 'sending' && !isAnchored
+                          const msgKey = roomMessageKey(msg)
+                          const rowNode = (
+                            <AgentRoomMessageRow
+                              key={msgKey}
+                              roomId={currentRoom.id}
+                              active={active}
+                              message={msg}
+                              authorName={authorName}
+                              avatar={agentInfo?.avatar ?? 'unknown'}
+                              agents={allRoomAgents}
+                              replyPreview={quoted}
+                              anchored={isAnchored}
+                              {...(isAnchored ? { anchorSeq: anchoredMessage.seq } : {})}
+                              grouped={grouped}
+                              surfaceKind={surfaceKind}
+                              settled={isSettledRow}
+                              engineOverriddenLabel={overridden}
+                              currentHarnessId={currentHarnessId}
+                              canHandoff={isLiveLocalMember}
+                              canRetry={isLiveLocalMember}
+                              remoteBadge={remoteBadge}
+                              sideTask={sideTask}
+                              referencedSessions={referencedSessions}
+                              isLatestAgent={idx === latestAgentIdx}
+                              coarse={shell.coarse}
+                              readyHarnesses={readyHarnesses}
+                              canWrite={canWrite}
+                              onInspectSide={handleInspectSide}
+                              onOpenDiff={handleOpenDiff}
+                              onOpenSession={handleOpenSession}
+                              onOpenAttachment={handleOpenAttachment}
+                              onJumpToMessage={handleJumpToMessage}
+                              onHandoff={handleHandoff}
+                              onMentionClick={insertStarterMention}
+                              onReply={handleReply}
+                              onRetry={handleRetry}
+                              onStopMember={handleStopMember}
+                            />
+                          )
+                          if (blockWindow.active) {
+                            return (
+                              <div
+                                key={blockKey}
+                                ref={el => blockWindow.slotRef(blockKey, el)}
+                                className="agent-room-block"
+                                data-room-block={blockKey}
+                                data-grouped={!timeDivider && grouped ? 'true' : undefined}>
+                                {timeDivider && (
+                                  <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
+                                    <span>{timeDivider}</span>
+                                  </div>
+                                )}
+                                {rowNode}
+                              </div>
+                            )
+                          }
+                          if (!timeDivider) return rowNode
+                          return (
+                            <Fragment key={msgKey}>
                               <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
                                 <span>{timeDivider}</span>
                               </div>
-                            )}
-                            {rowNode}
-                          </div>
-                        )
-                      }
-                      if (!timeDivider) return rowNode
-                      return (
-                        <Fragment key={msgKey}>
-                          <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
-                            <span>{timeDivider}</span>
-                          </div>
-                          {rowNode}
-                        </Fragment>
-                      )
-                    })
-                  )}
+                              {rowNode}
+                            </Fragment>
+                          )
+                        })
+                      )}
 
-                  {currentRoom.pausedReason === 'relay-limit' && (
-                    <InlineNotice
-                      tone="warn"
-                      title={ROOM_COPY.limitBannerTitle(currentRoom.relayLimit)}
-                      action={
-                        <Button size="sm" variant="primary" disabled={!canWrite} onClick={() => void runControl('continue-limit')}>
-                          {ROOM_COPY.continueLimit}
-                        </Button>
-                      }>
-                      {ROOM_COPY.limitBannerBody}
-                    </InlineNotice>
-                  )}
+                      {currentRoom.pausedReason === 'relay-limit' && (
+                        <InlineNotice
+                          tone="warn"
+                          title={ROOM_COPY.limitBannerTitle(currentRoom.relayLimit)}
+                          action={
+                            <Button size="sm" variant="primary" disabled={!canWrite} onClick={() => void runControl('continue-limit')}>
+                              {ROOM_COPY.continueLimit}
+                            </Button>
+                          }>
+                          {ROOM_COPY.limitBannerBody}
+                        </InlineNotice>
+                      )}
 
-                  {attentionTasks.map(task => (
-                    <div key={task.id} data-room-decision={task.id}>
-                      <WorkbenchDecision task={task} shell={shell} />
+                      {attentionTasks.map(task => (
+                        <div key={task.id} data-room-decision={task.id}>
+                          <WorkbenchDecision task={task} shell={shell} />
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              </div>
-            </ReplyViewport.Provider>
-            <JumpLatest
-              key={`room-latest:${currentRoom.id}`}
-              show={away && messages.length > 0}
-              blocks={messageCount}
-              onJump={jumpToLatest}
-            />
-          </div>
-
-          <AgentRoomComposer
-            composerRef={composerRef}
-            deviceId={snapshot.device.id}
-            tasks={snapshot.tasks}
-            sendKey={shell.preferences.sendKey}
-            connectionReported={connection === 'offline' || connection === 'reconnecting'}
-            roomId={roomId}
-            roomWorkspaceId={currentRoom.workspaceId}
-            members={detail.members}
-            activeSpeakerCount={activeSpeakers.length}
-            allRoomAgents={allRoomAgents}
-            memberIds={memberIds}
-            workspaceNameById={workspaceNameById}
-            computers={computersView?.computers}
-            fileSearchHarnessId={fileSearchHarnessId}
-            defaultResponder={defaultResponder}
-            defaultResponderName={defaultResponder?.name}
-            canWrite={canWrite}
-            backdropClear={showBackdrop}
-            optimisticStatus={optimisticMsg?.status}
-            replyTarget={replyTarget}
-            replyBanner={replyBanner}
-            onClearReply={handleClearReply}
-            onOptimisticMessage={setOptimisticMsg}
-            onDetailUpdated={setDetail}
-            onStopAll={handleStopAll}
-            onRefresh={handleRefreshRoom}
-            onReloadRoom={reload}
-            onToast={handleToast}
-          />
-        </div>
-      </div>
-
-      {panel
-        && (phone || shell.drawerMode ? (
-          <Modal label={ROOM_COPY.sidePanel} variant="page" className="agent-room-drawer-overlay" onClose={closeDrawer}>
-            {panel}
-          </Modal>
-        ) : (
-          panel
-        ))}
-
-      {active && previewAttachment && (
-        <Modal
-          label={previewAttachment.reference}
-          variant="page"
-          className="agent-room-attachment-modal"
-          onClose={() => setPreviewAttachment(null)}>
-          <div className="agent-room-attachment-modal-head">
-            <strong className="agent-room-attachment-modal-title">
-              <VisibleText text={previewAttachment.reference} />
-            </strong>
-            <IconButton icon={CloseGlyph} label={ROOM_COPY.closePanel} onClick={() => setPreviewAttachment(null)} />
-          </div>
-          <div className="agent-room-attachment-modal-body">
-            <FolderOpenContext.Provider value={undefined}>
-              <FileOpenContext.Provider value={previewAttachment.attachmentId ? undefined : handleOpenAttachment}>
-                <FilePreview
-                  key={JSON.stringify(previewAttachment)}
-                  tab={{ id: 'room-preview', target: previewAttachment }}
-                  readOnly
-                  rootLabel={ROOM_COPY.roomFiles}
-                  local={shell.access.local}
-                  deviceId={snapshot.device.id}
-                  onResolved={() => {}}
+                  </div>
+                </ReplyViewport.Provider>
+                <JumpLatest
+                  key={`room-latest:${currentRoom.id}`}
+                  show={away && messages.length > 0}
+                  blocks={messageCount}
+                  onJump={jumpToLatest}
                 />
-              </FileOpenContext.Provider>
-            </FolderOpenContext.Provider>
-          </div>
-        </Modal>
-      )}
+              </div>
 
-      {confirmDelete && (
-        <AgentRoomDeleteDialog
-          roomId={currentRoom.id}
-          roomTitle={currentRoom.title}
-          phone={phone}
-          defaultClean={catalog?.worktreeCleanup?.autoCleanPristineOnDelete !== false}
-          onDeleted={async summaryText => {
-            discardAttachmentTray(`room:${currentRoom.id}`)
-            await shell.refresh()
-            shell.setToast({ text: summaryText ?? ROOM_COPY.roomDeleted, tone: 'ok' })
-            onBack()
-          }}
-          onClose={() => setConfirmDelete(false)}
-        />
-      )}
-    </div>
+              <AgentRoomComposer
+                composerRef={composerRef}
+                deviceId={snapshot.device.id}
+                tasks={snapshot.tasks}
+                sendKey={shell.preferences.sendKey}
+                connectionReported={connection === 'offline' || connection === 'reconnecting'}
+                roomId={roomId}
+                roomWorkspaceId={currentRoom.workspaceId}
+                members={detail.members}
+                activeSpeakerCount={activeSpeakers.length}
+                allRoomAgents={allRoomAgents}
+                memberIds={memberIds}
+                workspaceNameById={workspaceNameById}
+                computers={computersView?.computers}
+                fileSearchHarnessId={fileSearchHarnessId}
+                defaultResponder={defaultResponder}
+                defaultResponderName={defaultResponder?.name}
+                canWrite={canWrite}
+                backdropClear={showBackdrop}
+                optimisticStatus={optimisticMsg?.status}
+                replyTarget={replyTarget}
+                replyBanner={replyBanner}
+                onClearReply={handleClearReply}
+                onOptimisticMessage={setOptimisticMsg}
+                onDetailUpdated={setDetail}
+                onStopAll={handleStopAll}
+                onRefresh={handleRefreshRoom}
+                onReloadRoom={reload}
+                onToast={handleToast}
+              />
+            </div>
+          </div>
+
+          <GenerativeUiStage />
+
+          {panel
+            && (phone || shell.drawerMode ? (
+              <Modal label={ROOM_COPY.sidePanel} variant="page" className="agent-room-drawer-overlay" onClose={closeDrawer}>
+                {panel}
+              </Modal>
+            ) : (
+              panel
+            ))}
+
+          {active && previewAttachment && (
+            <Modal
+              label={previewAttachment.reference}
+              variant="page"
+              className="agent-room-attachment-modal"
+              onClose={() => setPreviewAttachment(null)}>
+              <div className="agent-room-attachment-modal-head">
+                <strong className="agent-room-attachment-modal-title">
+                  <VisibleText text={previewAttachment.reference} />
+                </strong>
+                <IconButton icon={CloseGlyph} label={ROOM_COPY.closePanel} onClick={() => setPreviewAttachment(null)} />
+              </div>
+              <div className="agent-room-attachment-modal-body">
+                <FolderOpenContext.Provider value={undefined}>
+                  <FileOpenContext.Provider value={previewAttachment.attachmentId ? undefined : handleOpenAttachment}>
+                    <FilePreview
+                      key={JSON.stringify(previewAttachment)}
+                      tab={{ id: 'room-preview', target: previewAttachment }}
+                      readOnly
+                      rootLabel={ROOM_COPY.roomFiles}
+                      local={shell.access.local}
+                      deviceId={snapshot.device.id}
+                      onResolved={() => {}}
+                    />
+                  </FileOpenContext.Provider>
+                </FolderOpenContext.Provider>
+              </div>
+            </Modal>
+          )}
+
+          {confirmDelete && (
+            <AgentRoomDeleteDialog
+              roomId={currentRoom.id}
+              roomTitle={currentRoom.title}
+              phone={phone}
+              defaultClean={catalog?.worktreeCleanup?.autoCleanPristineOnDelete !== false}
+              onDeleted={async summaryText => {
+                discardAttachmentTray(`room:${currentRoom.id}`)
+                await shell.refresh()
+                shell.setToast({ text: summaryText ?? ROOM_COPY.roomDeleted, tone: 'ok' })
+                onBack()
+              }}
+              onClose={() => setConfirmDelete(false)}
+            />
+          )}
+        </div>
+      </GenerativeUiStageProvider>
+    </GenerativeUiActionContext.Provider>
   )
 }

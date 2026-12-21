@@ -394,6 +394,7 @@ func phoneProjectionFixture(_ input: [String: Any]) throws -> [String: Any] {
         case let .work(_, items): return ["work": items.map(item)]
         case let .prose(message): return ["prose": message["text"].string ?? ""]
         case let .note(message): return [message["steered"].bool ? "steer" : "note": message["text"].string ?? ""]
+        case let .ui(message): return ["ui": message["tool"]["ui"]["title"].string ?? message["tool"]["mcpApp"]["title"].string ?? ""]
         }
     }
     let choice = PhoneStart.defaults(catalog)

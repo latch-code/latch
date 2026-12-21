@@ -103,13 +103,14 @@ public enum PhoneWorkItem: Equatable, Sendable {
 }
 public enum PhoneTurnBlock: Equatable, Sendable {
     case work(key: String, items: [PhoneWorkItem])
-    case prose(NativeJSON), note(NativeJSON)
+    case prose(NativeJSON), note(NativeJSON), ui(NativeJSON)
     /** What the block shows, not where: a growing run keeps its key, and a row's own state stays with its message. */
     public var key: String {
         switch self {
         case let .work(key, _): key
         case let .prose(message): "prose:" + (message["id"].string ?? "")
         case let .note(message): "note:" + (message["id"].string ?? "")
+        case let .ui(message): "ui:" + (message["id"].string ?? "")
         }
     }
 }
@@ -763,6 +764,9 @@ public enum PhoneConversation {
         }
         for message in turn.replies {
             let role = message["role"].string
+            if role == "tool" && (message["tool"]["ui"] != .null || message["tool"]["mcpApp"] != .null) {
+                flush(); blocks.append(.ui(message)); continue
+            }
             if role == "tool" && !isQuestion(message) {
                 if includeWork { work.append(.tool(message)) }
                 continue

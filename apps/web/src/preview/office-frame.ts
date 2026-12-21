@@ -148,6 +148,7 @@ function command(value: unknown) {
     send({ type: 'view', fit, zoomPercent: zoom })
     return
   }
+  if (value.type !== 'page') return
   if (viewer) resizeViewer(async () => {}, Math.min(value.index, viewer.slideCount - 1))
   else if (pages[value.index]) {
     pages[value.index]!.scrollIntoView({ block: 'start' })

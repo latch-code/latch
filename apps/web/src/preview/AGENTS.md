@@ -17,7 +17,7 @@ Browser UI. Room previews are read-only and ignore edit drafts. `office-frame.ts
 - Keep queue previews out of transcript caches.
 - File history uses recorded tool diffs and frozen root IDs. Keep both sides' line numbers and unknown previous-content warnings; split review expands the desktop pane, while phones stay unified.
 - Keep Markdown URL/depth rules and the math DOM allowlist. Render, zoom and download only lexer-validated diagram images; touch and WebKit render on demand. `drawing-frame.ts`: frame-only. Never use HTML string sinks or a default Trusted Types policy.
-- HTML DOMParser stays in `html-frame.ts`. Static mode strips document scripts; `html-script` is only offered by a desktop shell that declares network restrictions. Never pass a secret, session state or another file to either variant. `html-canvas.ts`: frame-only.
+- HTML DOMParser stays in `html-frame.ts` and `widget-frame.ts` (frame-only). Static mode strips scripts; `html-script` and `widget` require a desktop shell with network restrictions. Never pass secrets or session state. `html-canvas.ts`: frame-only.
 - Dependency versions live in the catalog. Preserve distributed licenses and corresponding-source links in `public/licenses/` and its `README.txt`.
 - Retain unsaved edits and unanswered saves when evicting clean tabs.
 

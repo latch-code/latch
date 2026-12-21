@@ -57,11 +57,13 @@ try {
     if (skill && typeof skill.id === 'string' && !skills.some(item => item.id === skill.id)) skills.push(skill)
 } catch {}
 // 'propose': memories and schedules (one of 我的 Agent's sessions or 通用's); 'board': 待办 and card changes for the board;
-// 'team': the members of the team this session leads, listed only while the person lets the agent send them work.
+// 'team': the members of the team this session leads, listed only while the person lets the agent send them work;
+// 'ui': read-only render_ui tool for inline Latch Generative UI.
 const modes = String(process.argv[2] || '').split(',')
 const proposing = modes.includes('propose')
 const board = modes.includes('board')
 const team = modes.includes('team')
+const generativeUi = modes.includes('ui')
 // Round lines the Host already took from earlier copies of the rounds file: the next line's index goes on from them.
 const roundsEarlier = Math.max(0, Math.min(Number(process.argv[5]) || 0, 1000))
 const ROUNDS = ${JSON.stringify(ROUND_LIMITS)}
@@ -193,6 +195,31 @@ const tools = [
               note: { type: 'string', maxLength: WORK.noteChars, description: 'One line.' },
             },
             required: ['target'],
+            additionalProperties: false,
+          },
+        },
+      ]
+    : []),
+  ...(generativeUi
+    ? [
+        {
+          name: 'render_ui',
+          description:
+            'Render inline Latch Generative UI in the conversation (declarative metrics/charts/tables/reactive controls/forms or a self-contained HTML widget). Read-only display only; never include secrets or fake approval dialogs. Read the latch-generative-ui skill for the full schema.',
+          annotations: sessionRead,
+          inputSchema: {
+            type: 'object',
+            properties: {
+              version: { type: 'integer', enum: [1] },
+              kind: { type: 'string', enum: ['declarative', 'widget'] },
+              title: { type: 'string', maxLength: 120 },
+              subtitle: { type: 'string', maxLength: 240 },
+              summary: { type: 'string', maxLength: 400 },
+              state: { type: 'object', additionalProperties: true },
+              blocks: { type: 'array', maxItems: 48, items: { type: 'object' } },
+              html: { type: 'string', maxLength: 262144 },
+              height: { type: 'integer', minimum: 120, maximum: 720 },
+            },
             additionalProperties: false,
           },
         },
@@ -599,12 +626,30 @@ function roundAnswer(first, unanswered = 'Written for the team; if it is taken, 
     look()
   })
 }
+function renderUiCall(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return refused('render_ui arguments must be an object.')
+  const kind = args.kind || (typeof args.html === 'string' ? 'widget' : Array.isArray(args.blocks) ? 'declarative' : '')
+  if (kind === 'widget') {
+    if (typeof args.title !== 'string' || !args.title.trim()) return refused('widget requires a non-empty title.')
+    if (typeof args.summary !== 'string' || !args.summary.trim()) return refused('widget requires a non-empty summary.')
+    if (typeof args.html !== 'string' || !args.html.trim() || args.html.length > 262144) return refused('widget html must be 1 to 262144 characters.')
+    return text('Rendered interactive widget: ' + args.title.trim())
+  }
+  if (kind === 'declarative') {
+    if (!Array.isArray(args.blocks) || args.blocks.length < 1 || args.blocks.length > 48) return refused('declarative UI requires 1 to 48 blocks.')
+    if (JSON.stringify(args).length > 65536) return refused('declarative UI exceeds 65536 bytes.')
+    const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : 'Interactive UI'
+    return text('Rendered interactive UI: ' + title)
+  }
+  return refused('Specify kind "declarative" (with blocks) or "widget" (with title, summary, html).')
+}
 function call(params) {
   if (params?.name === 'list_skills') return text(JSON.stringify(skills.map(({ id, name, description }) => ({ id, name, description }))))
   if (params?.name === 'read_skill') {
     const found = skills.find(skill => skill.id === params.arguments?.id)
     return found ? text(found.content) : { ...text('No such skill.'), isError: true }
   }
+  if (generativeUi && params?.name === 'render_ui') return renderUiCall(params.arguments)
   if (proposing && params?.name === 'propose_memory') return propose(params.arguments)
   if (proposing && params?.name === 'propose_schedule') return schedule(params.arguments)
   if (board && params?.name === 'propose_todo') return proposeTodo(params.arguments)
@@ -715,8 +760,10 @@ export function skillsServer(
   waitMs = 15_000,
   /** `list_members` and `send_to_members`, listed only while `team.json` is there; `roundsTaken`: round lines cleared. */
   team?: { roundsTaken: number },
+  /** Enables Latch's read-only `render_ui` tool for inline Generative UI. */
+  generativeUi = false,
 ): { name: string; command: string; args: string[]; env: never[] } {
-  const modes = [...(propose ? ['propose'] : []), ...(board ? ['board'] : []), ...(team ? ['team'] : [])]
+  const modes = [...(propose ? ['propose'] : []), ...(board ? ['board'] : []), ...(team ? ['team'] : []), ...(generativeUi ? ['ui'] : [])]
   return {
     name: 'latch-skills',
     command: process.execPath,

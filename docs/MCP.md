@@ -108,6 +108,8 @@ Latch 的服务器有两种：
 | `GET /mcp/import?project=<项目 ID>` | `host.sock` 的 `admin` | 见[从项目导入](#从项目导入) |
 | `GET /mcp/computer` | `host.sock` 的 `admin` | 见[操控这台 Mac](#操控这台-mac)；Host 没有指定位置时 404 |
 | `GET /mcp/xcode` | `host.sock` 的 `admin` | 「Xcode」预设的状态，见 [Xcode](#xcode)；Host 不找 Xcode 时 404 |
+| `GET /mcp/servers/:id/ui-resource` | `view` | 读取远程 MCP 服务器声明的 `ui://` HTML 视图资源（仅限 `text/html*`、上限 512 KiB、先记 `mcp.resource.read` 审计并经 `redactKnownSecrets` 脱敏） |
+| `POST /mcp/servers/:id/ui-call` | `host.sock` 的 `run` | 仅限本机桌面端，经 Host 代理执行 MCP 交互视图发出的工具调用（核对会话可见范围与已启用的服务器/工具、先记 `mcp.tool.called` 审计并脱敏返回） |
 | `POST /agents/:id/mcp` | `run` | 「读取」这个 Harness 自己的 MCP |
 
 - 同一设备的同一 `requestId` 带同样的请求体：按回执回答，不再确认、不再执行；带不同的请求体：409 `request-conflict`。修订号不对：409 `mcp-changed`。
@@ -153,6 +155,7 @@ detail 只有 ID、哈希、枚举、布尔与计数，没有名称、命令、�
 | `mcp.tool.refused` | 「操控这台 Mac」的调用按参数被 Host 拒绝，先于回答；`reason` 是枚举（见[逐次核对](#逐次核对)），不记参数 |
 | `mcp.server.stopped` | 会话里按「停」结束这个会话的桥之前 |
 | `mcp.prompt.got` | 取提示之前 |
+| `mcp.resource.read` | 读取远程 MCP `ui://` 交互视图资源之前；只记 `serverId`、`sessionId` 与 `uriHash` |
 | `mcp.oauth.*` | 见[登录](#登录) |
 
 ## 测试

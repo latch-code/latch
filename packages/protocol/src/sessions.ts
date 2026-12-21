@@ -1,4 +1,5 @@
 import type { TaskHistory } from './task-history.ts'
+import type { LatchUiDocument, McpAppMeta } from './generative-ui.ts'
 import type { SessionOrigin } from './apps.ts'
 import type { FileChange, FileObservationReason } from './files.ts'
 import type { FileMention } from './file-refs.ts'
@@ -579,6 +580,10 @@ export interface ToolDetail {
    * where the picture will be, and the picture it made is the row's `Message.attachments`.
    */
   imageGeneration?: true
+  /** Validated inline Generative UI document emitted by `render_ui`. */
+  ui?: LatchUiDocument
+  /** Host-verified SEP-1865 MCP App view metadata attached to an MCP tool call. */
+  mcpApp?: McpAppMeta
 }
 
 /**

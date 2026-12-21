@@ -12,7 +12,7 @@ const gunzipAsync = promisify(gunzip)
 
 /** What the page build carries compressed next to itself (`.br`, `.gz`): its hashed text assets and fixed frame HTML. */
 const COMPRESSED_KINDS = new Set(['.js', '.mjs', '.css', '.svg', '.json', '.webmanifest'])
-const FRAME_HTML = /^(?:preview-frame\/(?:office|diagram|html|html-script)|app-frame\/runtime)\.html$/u
+const FRAME_HTML = /^(?:preview-frame\/(?:office|diagram|html|html-script|widget)|app-frame\/runtime)\.html$/u
 const SUFFIX: Record<ResponseEncoding, string> = { br: '.br', gzip: '.gz' }
 /** Smaller files are served as they are: their compressed form saves less than a round of headers. */
 const MIN_BYTES = 1024

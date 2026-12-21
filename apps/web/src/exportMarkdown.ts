@@ -1,4 +1,4 @@
-import type { FileDiff, Message, PlanEntry, TaskDetail } from '@latch-code/protocol'
+import { summarizeLatchUi, type FileDiff, type Message, type PlanEntry, type TaskDetail } from '@latch-code/protocol'
 import {
   appliedDiffs,
   blockedLine,
@@ -244,6 +244,9 @@ function unifiedDiff(diff: FileDiff): string {
 }
 
 function toolBlock(message: Message): string[] {
+  if (message.tool?.ui) {
+    return [inertMarkdown(summarizeLatchUi(message.tool.ui)), '']
+  }
   const title = toolHeading(message.tool, message.toolName)
   const state = message.state ? COPY.toolState(toolStates[shownToolState(message)]) : ''
   const out = ['<details>', COPY.tool(escapeHtml(title), escapeHtml(state)), '']

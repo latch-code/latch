@@ -529,6 +529,8 @@ fun ConversationScreen(
             isZh = isZh,
             onOpenSubagent = onOpenSubagentSession,
             onOpenFile = { path -> onOpenInlineFilePreview(path) },
+            onFillPrompt = onDraftChange,
+            onSendPrompt = { prompt -> onSendPrompt(prompt, false, false) },
             onOpenTurnChanges = {
               onSelectChangesScope("turn", turn.turnRecordId)
               changesSheetOpen = true
@@ -1527,6 +1529,8 @@ private fun ProjectedTurnRow(
   isZh: Boolean,
   onOpenSubagent: (String) -> Unit,
   onOpenFile: (String) -> Unit,
+  onFillPrompt: ((String) -> Unit)? = null,
+  onSendPrompt: ((String) -> Unit)? = null,
   onOpenTurnChanges: () -> Unit,
   onForkTurn: () -> Unit,
   onComposed: (() -> Unit)?,
@@ -1648,6 +1652,23 @@ private fun ProjectedTurnRow(
       ToolWorkSegmentCard(steps = turn.toolCalls, isZh = isZh, onOpenFile = onOpenFile)
     }
 
+    // 5b. Standalone Generative UI / MCP App tool cards in reading order
+    if (turn.uiCards.isNotEmpty()) {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (card in turn.uiCards) {
+          key(card.id) {
+            ProjectedUiCardView(
+              card = card,
+              isZh = isZh,
+              onFillPrompt = onFillPrompt,
+              onSendPrompt = onSendPrompt,
+              onOpenFile = onOpenFile,
+            )
+          }
+        }
+      }
+    }
+
     // 6. Subagent links
     turn.subagentLinks.forEach { (subId, subTitle) ->
       OutlinedButton(
@@ -1668,6 +1689,8 @@ private fun ProjectedTurnRow(
         confirmedFiles = confirmedFiles,
         isZh = isZh,
         onOpenFile = onOpenFile,
+        onFillPrompt = onFillPrompt,
+        onSendPrompt = onSendPrompt,
       )
     }
 
@@ -1979,6 +2002,8 @@ fun RichMarkdownBlocksView(
   confirmedFiles: Set<String> = emptySet(),
   isZh: Boolean,
   onOpenFile: (String) -> Unit = {},
+  onFillPrompt: ((String) -> Unit)? = null,
+  onSendPrompt: ((String) -> Unit)? = null,
 ) {
   Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
     for (block in blocks) {
@@ -1988,6 +2013,8 @@ fun RichMarkdownBlocksView(
           confirmedFiles = confirmedFiles,
           isZh = isZh,
           onOpenFile = onOpenFile,
+          onFillPrompt = onFillPrompt,
+          onSendPrompt = onSendPrompt,
         )
       }
     }
@@ -2000,6 +2027,8 @@ private fun RichSingleBlockView(
   confirmedFiles: Set<String>,
   isZh: Boolean,
   onOpenFile: (String) -> Unit,
+  onFillPrompt: ((String) -> Unit)? = null,
+  onSendPrompt: ((String) -> Unit)? = null,
 ) {
   val colors = LocalLatchColors.current
   val context = LocalContext.current
@@ -2179,6 +2208,15 @@ private fun RichSingleBlockView(
     }
     is RichBlock.MermaidDiagram -> {
       LayeredMermaidDiagramCard(block = block, isZh = isZh)
+    }
+    is RichBlock.GenerativeUi -> {
+      GenerativeUiFenceCard(
+        block = block,
+        isZh = isZh,
+        onFillPrompt = onFillPrompt,
+        onSendPrompt = onSendPrompt,
+        onOpenFile = onOpenFile,
+      )
     }
     is RichBlock.Table -> {
       Column(

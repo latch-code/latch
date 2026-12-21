@@ -27,14 +27,17 @@ describe('classifyStandardCall', () => {
       'workspace-files:read_file',
       'user-questions:ask_user',
       'agent-plan:update_plan',
+      'generative-ui:render_ui',
     ])
     expect(classifyStandardCall(call('workspace-files', 'list_folders'))).toEqual({ risk: 'R0' })
     expect(classifyStandardCall(call('workspace-files', 'list_files', { path: '.' }))).toEqual({ risk: 'R0' })
     expect(classifyStandardCall(call('workspace-files', 'read_file', { path: '.git/config' }))).toEqual({ risk: 'R0' })
     expect(classifyStandardCall(call('user-questions', 'ask_user'))).toEqual({ risk: 'R0' })
     expect(classifyStandardCall(call('agent-plan', 'update_plan', { steps: [] }))).toEqual({ risk: 'R0' })
+    expect(classifyStandardCall(call('generative-ui', 'render_ui', { blocks: [] }))).toEqual({ risk: 'R0' })
     expect(classifyStandardCall(call('third-party', 'ask_user'))).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
     expect(classifyStandardCall(call('third-party', 'update_plan'))).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
+    expect(classifyStandardCall(call('third-party', 'render_ui'))).toEqual({ risk: 'R2', reason: 'unlisted-tool' })
   })
 
   it('pre-authorizes only Host web reads bound to a directly requested turn', () => {

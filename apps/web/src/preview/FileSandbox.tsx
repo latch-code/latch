@@ -52,7 +52,8 @@ export function FileSandbox({ kind, data, versionKey, options, onMessage, onChan
   }, [fitted])
   const scale = canvas && room ? Math.min(room.width / canvas.width, room.height / canvas.height) : 0
   const nonce = useMemo(() => crypto.randomUUID().replaceAll('-', ''), [kind, data, versionKey, options?.theme, options?.showChanges])
-  const name = kind === 'html' || kind === 'html-script' ? kind : kind === 'mermaid' || kind === 'svg' ? 'diagram' : 'office'
+  const name =
+    kind === 'html' || kind === 'html-script' || kind === 'widget' ? kind : kind === 'mermaid' || kind === 'svg' ? 'diagram' : 'office'
   const src = currentShell()
     ? `${shellFrameUrl('preview', `${name}.html`)}#nonce=${nonce}`
     : `/link/preview-frame/${name}.html#nonce=${nonce}`
@@ -101,6 +102,9 @@ export function FileSandbox({ kind, data, versionKey, options, onMessage, onChan
         ...(Number.isInteger(options?.zoomPercent) && Number(options?.zoomPercent) >= 10 && Number(options?.zoomPercent) <= 400
           ? { zoomPercent: options!.zoomPercent }
           : {}),
+        ...(kind === 'widget' && options?.tokens && typeof options.tokens === 'object' ? { tokens: options.tokens } : {}),
+        ...(kind === 'widget' && typeof options?.mcpTool === 'string' ? { mcpTool: options.mcpTool } : {}),
+        ...(kind === 'widget' && typeof options?.mcpOutput === 'string' ? { mcpOutput: options.mcpOutput } : {}),
       }
       channel.port1.onmessage = message => {
         if (disposed) return

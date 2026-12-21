@@ -22,7 +22,7 @@ async function fixture() {
   const html = `<!doctype html><html><body><script>${script}</script></body></html>`
   await writeFile(join(root, 'preview-frame/office.html'), html)
   await writeFile(join(root, 'preview-frame/office.json'), JSON.stringify({ file: 'office.html', scriptHash: hash }))
-  for (const name of ['html', 'html-script']) {
+  for (const name of ['html', 'html-script', 'widget']) {
     await writeFile(join(root, `preview-frame/${name}.html`), html)
     await writeFile(join(root, `preview-frame/${name}.json`), JSON.stringify({ file: `${name}.html`, scriptHash: hash }))
   }
@@ -63,10 +63,16 @@ describe('document frame static boundary', () => {
     expect(staticFrame.status).toBe(200)
     expect(staticFrame.headers.get('content-security-policy')).toContain(`script-src '${hash}'`)
     expect((await host.raw('loopback-tcp', 'preview-frame/html-script.html', { headers: { 'sec-fetch-dest': 'iframe' } })).status).toBe(403)
+    expect((await host.raw('loopback-tcp', 'preview-frame/widget.html', { headers: { 'sec-fetch-dest': 'iframe' } })).status).toBe(403)
     const desktop = await host.raw('unix', 'preview-frame/html-script.html')
     expect(desktop.status).toBe(200)
     expect(desktop.headers.get('content-security-policy')).toContain("script-src 'unsafe-inline' 'unsafe-eval'")
     expect(desktop.headers.get('content-security-policy')).toContain("connect-src 'none'")
+    const widget = await host.raw('unix', 'preview-frame/widget.html')
+    expect(widget.status).toBe(200)
+    expect(widget.headers.get('content-security-policy')).toContain("script-src 'unsafe-inline' 'unsafe-eval'")
+    expect(widget.headers.get('content-security-policy')).toContain("connect-src 'none'")
+    expect(widget.headers.get('content-security-policy')).toContain("frame-src 'none'")
   })
 
   it('serves precompressed preview frames with ETag and 304 revalidation, rejecting tampered .br and tampered .html', async () => {

@@ -234,6 +234,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'mcp.tool.refused': ['mcp', '拒绝 MCP 工具'],
   'mcp.tool.settled': ['mcp', 'MCP 工具结束'],
   'mcp.prompt.got': ['mcp', '读取 MCP 提示'],
+  'mcp.resource.read': ['mcp', '读取 MCP 交互视图'],
   'mcp.oauth.started': ['mcp', '开始 MCP 登录'],
   'mcp.oauth.authorized': ['mcp', 'MCP 已登录'],
   'mcp.oauth.failed': ['mcp', 'MCP 登录失败'],

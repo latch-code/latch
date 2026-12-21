@@ -209,6 +209,9 @@ struct TurnView: View, Equatable {
                             messageCards(message)
                             ReplyAttachments(message: message, open: open)
                         }
+                    case let .ui(message):
+                        GenerativeUIToolRowView(message: message, inert: !window.open)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     case let .note(message) where message["steered"].bool:
                         VStack(alignment: .trailing, spacing: 4) {
                             Text("已追加到本轮").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
@@ -235,6 +238,14 @@ struct TurnView: View, Equatable {
             if !running { footer(copyInActionBar: delivered == nil) }
         }
         .environment(\.workDisclosure, workDisclosure)
+        .environment(\.generativeUIActions, GenerativeUIActions(
+            canWrite: window.open && phone.model?.canRun == true,
+            fillPrompt: { prompt in
+                guard let model = phone.model, model.sessionId == session, model.canRun else { return }
+                model.addToDraft(prompt, session: session)
+            },
+            openFile: { path in open(path, nil) }
+        ))
         .modifier(LarkTurnReceipt(row: external))
     }
     private func messageSelection(_ message: NativeJSON) -> CodeSideTextSelection? {

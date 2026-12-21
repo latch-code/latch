@@ -346,7 +346,9 @@ private struct MarkdownPieceView: View, Equatable {
                 }
             }
         case let .code(language, code, open):
-            if language?.lowercased() == "mermaid", !open, !inert {
+            if LatchUIParser.isFenceLanguage(language) {
+                GenerativeUIFenceView(language: language ?? "latch-ui", source: code, open: open, inert: inert)
+            } else if language?.lowercased() == "mermaid", !open, !inert {
                 MermaidDiagramView(source: code)
             } else {
                 MarkdownCode(code: code, language: language, arriving: open && streaming && last, cached: settled)
