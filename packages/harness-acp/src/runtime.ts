@@ -8000,10 +8000,20 @@ export class AgentRuntime implements Bridge {
         }
         return
       }
-      const pauseMs = Math.min(1_500, this.limits.subagentPollMs * 3)
+      // While the parent has an open text/reasoning segment, allow normal pauses between streamed chunks (especially
+      // extended-thinking summaries) before concluding it is idle waiting on subagents; settle that segment once it
+      // genuinely goes quiet so the UI does not show live "思考中" alongside "等待 N 个子 Agent 返回结果…".
+      const pauseMs = run.segment
+        ? run.segment.text
+          ? Math.min(5_000, this.limits.subagentPollMs * 12)
+          : Math.min(10_000, this.limits.subagentPollMs * 25)
+        : Math.min(2_500, this.limits.subagentPollMs * 6)
       const parentQuiet = run.subagentLastParentAt === undefined || this.clock() - run.subagentLastParentAt >= pauseMs
       if (parentQuiet && !this.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
-        const changed = run.awaitingSubagents !== active.length || run.activity.phase !== 'tool' || run.activity.toolName !== 'subagent'
+        const settledSegment = Boolean(run.segment)
+        if (run.segment) this.settleSegment(run, currentTask, 'completed')
+        const changed =
+          settledSegment || run.awaitingSubagents !== active.length || run.activity.phase !== 'tool' || run.activity.toolName !== 'subagent'
         run.awaitingSubagents = active.length
         run.runningTool = undefined
         this.phase(run, 'tool', 'subagent')
@@ -8033,7 +8043,8 @@ export class AgentRuntime implements Bridge {
     run.subagentLastParentAt = this.clock()
     if (run.awaitingSubagents === undefined) return
     delete run.awaitingSubagents
-    if (kind !== 'tool' && !this.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
+    const waitingSubagent = run.activity.phase === 'tool' && run.activity.toolName === 'subagent'
+    if ((kind !== 'tool' || waitingSubagent) && !this.hasOpenInteraction(run) && !this.hasRunningParentTool(run)) {
       this.phase(run, 'model')
     }
   }
@@ -11917,7 +11928,9 @@ export class AgentRuntime implements Bridge {
           run.runningTool = state
           this.phase(run, 'tool', toolLabel(state))
         }
-      } else if (state.status === 'completed' || state.status === 'failed') this.working(run)
+      } else if ((state.status === 'completed' || state.status === 'failed') && !(state.coalescedSubagent && run.awaitingSubagents)) {
+        this.working(run)
+      }
     }
     // Still running, still the turn's phase, nobody asked: the row is current, the notice waits.
     if (progress && row && !subCall && !denial && !asked && streaming(state) && run?.activity === activity) {
@@ -12007,7 +12020,11 @@ export class AgentRuntime implements Bridge {
           ...(action.async ? { async: true, spawnWave: wave } : {}),
         },
       )
-      if (action.async && action.status === 'running' && run && !run.reactivePhase) this.startInPromptSubagentPoll(run, live)
+      if (action.async && action.status === 'running' && run && !run.reactivePhase) {
+        run.subagentLastParentAt = this.clock()
+        if (run.awaitingSubagents !== undefined) run.awaitingSubagents = this.activeAsyncChildren(task, live).length || undefined
+        this.startInPromptSubagentPoll(run, live)
+      }
       return true
     }
 
@@ -12033,7 +12050,11 @@ export class AgentRuntime implements Bridge {
         delete row.subagent.error
         patchSubagent(row, { sessionId: target.acpSessionId, async: true, state: { state: 'running' } }, this.redact, this.now())
         target.status = 'running'
-        if (run && !run.reactivePhase) this.startInPromptSubagentPoll(run, live)
+        if (run && !run.reactivePhase) {
+          run.subagentLastParentAt = this.clock()
+          if (run.awaitingSubagents !== undefined) run.awaitingSubagents = this.activeAsyncChildren(task, live).length || undefined
+          this.startInPromptSubagentPoll(run, live)
+        }
       }
       return true
     }

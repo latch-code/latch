@@ -2,8 +2,9 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { Approval, Message, Subagent, TaskDetail } from '@latch-code/protocol'
-import { joinSubagentSteps, runStatus, subagentDuration, subagentStepCount, subagentTicker } from '../src/conversation.ts'
+import { joinSubagentSteps, projectTurns, runStatus, subagentDuration, subagentStepCount, subagentTicker } from '../src/conversation.ts'
 import { SubagentApprovals, SubagentConversation, SubagentGroup, SubagentInspect, SubagentRow } from '../src/components/SubagentRow.tsx'
+import { Transcript } from '../src/components/Transcript.tsx'
 import { TranscriptHydrationContext } from '../src/components/transcriptHydration.ts'
 import { overviewAgents } from '../src/shell/overviewAgents.ts'
 import { SubagentInspector } from '../src/shell/SubagentInspector.tsx'
@@ -192,6 +193,76 @@ describe('subagent execution flow presentation', () => {
       clock: '0:05',
     })
     expect(status.inHeader).toBeUndefined()
+  })
+
+  it('keeps settled thoughts settled and suppresses ThinkingLine while awaitingSubagents is active, without masking live reasoning', () => {
+    const runningChild = (id: string, title: string) =>
+      subagentMessage(id, { title, role: 'research', status: 'running', observability: 'streamed', steps: [] }, { state: 'running' })
+    const renderTurn = (messages: Message[], live: NonNullable<TaskDetail['summary']['live']>, extra: Partial<TaskDetail> = {}) => {
+      const detail: TaskDetail = {
+        summary: {
+          id: 's-sub',
+          harnessId: 'antigravity',
+          title: 'Subagents',
+          status: 'running',
+          updatedAt: '2026-12-01T10:00:05.000Z',
+          live,
+        },
+        runStartedAt: '2026-12-01T10:00:00.000Z',
+        messages,
+        approvals: [],
+        liveText: '',
+        cursor: 1,
+        ...extra,
+      }
+      return renderToStaticMarkup(
+        createElement(Transcript, {
+          detail,
+          projection: projectTurns(detail.messages),
+          approvals: [],
+          harnessName: 'Antigravity',
+          active: true,
+        }),
+      )
+    }
+    const baseLive = {
+      runId: 'r1',
+      activity: 'tool' as const,
+      since: '2026-12-01T10:00:01.000Z',
+      lastEventAt: '2026-12-01T10:00:01.000Z',
+      runStartedAt: '2026-12-01T10:00:00.000Z',
+    }
+    const baseMessages: Message[] = [
+      { id: 'u1', role: 'user', text: 'Run checks' },
+      runningChild('sub-1', 'Alpha'),
+      runningChild('sub-2', 'Beta'),
+    ]
+
+    // Settled lone thought after running subagents stays 思考了 4 秒 rather than turning back into 思考中.
+    const withSettledThought = renderTurn(
+      [...baseMessages, { id: 't1', role: 'assistant', text: '', reasoning: 'Dispatched.', reasoningMs: 4_000 }],
+      { ...baseLive, awaitingSubagents: 2 },
+    )
+    expect(withSettledThought).toContain('思考了 4 秒')
+    expect(withSettledThought).not.toContain('思考中')
+    expect(withSettledThought).not.toContain('thinking-line')
+    expect(withSettledThought).toContain('等待 2 个子 Agent 返回结果…')
+
+    // Trailing running subagents alone also suppress ThinkingLine when awaitingSubagents is shown.
+    const subagentsOnly = renderTurn(baseMessages, { ...baseLive, awaitingSubagents: 2 })
+    expect(subagentsOnly).not.toContain('thinking-line')
+    expect(subagentsOnly).not.toContain('思考中')
+    expect(subagentsOnly).toContain('等待 2 个子 Agent 返回结果…')
+
+    // Active parent live reasoning alongside running subagents is not masked by the subagent rows.
+    const activeReasoning = renderTurn(
+      baseMessages,
+      { ...baseLive, activity: 'model' },
+      { liveReasoning: 'Comparing results', liveReasoningStartedAt: '2026-12-01T10:00:02.000Z', liveMessageId: 'live-1' },
+    )
+    expect(activeReasoning).toContain('思考中')
+    expect(activeReasoning).toContain('is-live')
+    expect(activeReasoning).not.toContain('等待 2 个子 Agent 返回结果…')
   })
 
   it('switches between members of the same parent turn and locates nested members at their original row', () => {

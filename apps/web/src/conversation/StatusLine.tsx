@@ -16,14 +16,14 @@ import { VisibleText } from '../components/VisibleText.tsx'
 
 const COPY = defineCopy({ view: '查看', checked: '已核对', retry: '重试' }, { view: 'View', checked: 'Checked', retry: 'Retry' })
 
-/** The words change at most once a second; waiting on a person and stopping do not wait for that. */
+/** The words change at most once a second; waiting on a person, stopping, and showing/hiding the line do not wait. */
 function useHeldStatus(status: RunStatus): RunStatus {
   const [shown, setShown] = useState(status)
   const latest = useRef(status)
   latest.current = status
   const key = `${status.tone}\n${status.text}`
   const shownKey = `${shown.tone}\n${shown.text}`
-  const urgent = status.tone !== 'plain' || status.text === phaseText({ kind: 'cancelling' }, '')
+  const urgent = status.tone !== 'plain' || status.text === phaseText({ kind: 'cancelling' }, '') || status.inHeader !== shown.inHeader
   useEffect(() => {
     if (key === shownKey) return undefined
     const timer = setTimeout(
@@ -36,7 +36,7 @@ function useHeldStatus(status: RunStatus): RunStatus {
       clearTimeout(timer)
     }
   }, [key, shownKey, urgent])
-  return key === shownKey ? status : shown
+  return key === shownKey || urgent ? status : shown
 }
 
 /**

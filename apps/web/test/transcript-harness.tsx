@@ -1,4 +1,4 @@
-import { useState, type ComponentProps } from 'react'
+import { useMemo, useState, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { TaskDetail } from '@latch-code/protocol'
 import { FindBar } from '../src/components/FindBar.tsx'
@@ -6,7 +6,7 @@ import { ConversationRail } from '../src/components/ConversationRail.tsx'
 import { isLive, liveMessageId } from '../src/conversation.ts'
 import { JumpLatest } from '../src/components/JumpLatest.tsx'
 import { Transcript } from '../src/components/Transcript.tsx'
-import { useReadingPosition } from '../src/core/useReadingPosition.ts'
+import { useNewContentMark, useReadingPosition } from '../src/core/useReadingPosition.ts'
 import { useWindowedReading } from '../src/hooks/useWindowedReading.ts'
 import { announceChangesWrite } from '../src/conversation/useTurnChanges.ts'
 import { useTranscriptProjection } from '../src/conversation/useTranscriptProjection.ts'
@@ -25,6 +25,8 @@ declare global {
     refreshTurnRecords: () => void
     openFind: () => void
     revealMessage: (id: string) => void
+    setMarkPresent: (present: boolean) => void
+    getReadingMessageId: () => string | null
   }
 }
 const noApprovals = new Map<string, string>()
@@ -37,15 +39,23 @@ function Harness() {
   const [detail, setDetail] = useState<TaskDetail | null>(null)
   const [options, setOptions] = useState<Partial<Omit<ComponentProps<typeof Transcript>, 'detail' | 'projection'>>>({})
   const [find, setFind] = useState(false)
+  const [markPresent, setMarkPresent] = useState(true)
   const projection = useTranscriptProjection(detail)
   const reading = useWindowedReading(
     useReadingPosition({
       sessionId: detail?.summary.id ?? null,
       ready: detail !== null,
-      contentVersion: `${detail?.cursor ?? 0}:${detail?.liveText.length ?? 0}`,
+      contentVersion: `${detail?.cursor ?? 0}:${detail?.liveText.length ?? 0}:${detail?.liveReasoning?.length ?? 0}`,
     }),
     detail,
   )
+  const messageIds = useMemo(() => detail?.messages.map(message => message.id) ?? [], [detail?.messages])
+  const newMark = useNewContentMark(reading, {
+    sessionId: detail?.summary.id ?? null,
+    ids: messageIds,
+    present: detail !== null && markPresent,
+    sending: '',
+  })
   window.showDetail = next => {
     setDetail(JSON.parse(JSON.stringify(next)) as TaskDetail)
   }
@@ -80,6 +90,8 @@ function Harness() {
     setFind(true)
   }
   window.revealMessage = reading.reveal
+  window.setMarkPresent = setMarkPresent
+  window.getReadingMessageId = reading.getReadingMessageId
   return (
     <div className="transcript-shell" style={{ height: '100dvh' }}>
       {find && detail && (
@@ -105,6 +117,13 @@ function Harness() {
       )}
       <div className="transcript" ref={reading.containerRef} {...reading.handlers} tabIndex={0} aria-label="会话记录">
         <div className="transcript-content" ref={reading.contentRef}>
+          {newMark && (
+            <div className="new-mark-layer" aria-hidden="true">
+              <div className="new-mark" style={{ top: newMark.top }}>
+                <span>新</span>
+              </div>
+            </div>
+          )}
           {detail && (
             <Transcript
               detail={detail}

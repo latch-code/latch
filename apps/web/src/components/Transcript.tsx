@@ -908,7 +908,16 @@ const TurnView = memo(function TurnView({
   const hasAnswer = end?.role === 'assistant' && (end.text || end.attachments?.length || end.id === rowContext.streamingId)
   const live = trailingLive && !rowContext.frozen && summary?.status === 'running' ? summary.live : undefined
   const queued = live?.harnessQueue !== undefined || live?.queued === true
-  const activeStepId = live && !queued ? (status?.messageFacts?.trailing?.id ?? rowContext.streamingId) : undefined
+  const awaitingSubagents = Boolean(live?.awaitingSubagents && live.awaitingSubagents > 0)
+  const trailingTool = status?.messageFacts?.trailing
+  // Running subagent rows sit outside step groups; do not let them mask a live parent step or streaming thought.
+  const activeToolId =
+    trailingTool && !trailingTool.subagent
+      ? trailingTool.id
+      : trailingTool?.subagent
+        ? committed.replies.findLast(message => message.role === 'tool' && message.state === 'running' && !message.subagent)?.id
+        : undefined
+  const activeStepId = live && !queued ? (activeToolId ?? rowContext.streamingId) : undefined
   const clockLive = live !== undefined && !queued
   const committedActiveId = activeStepId === liveReply?.id ? undefined : activeStepId
   const committedClock = useMemo(() => {
@@ -928,11 +937,11 @@ const TurnView = memo(function TurnView({
   const lastItem = lastBlock?.kind === 'work' ? lastBlock.items.at(-1) : undefined
   const clockPlace =
     committedClock
-    ?? (clockLive && lastBlock?.kind === 'work' && lastItem?.kind === 'steps'
+    ?? (clockLive && (!awaitingSubagents || reasoningNow) && lastBlock?.kind === 'work' && lastItem?.kind === 'steps'
       ? { blockKey: lastBlock.key, step: lastItem.items[0] }
       : undefined)
-  const between = !committedClock && !reasoningNow
-  const thinking = (queued || !hasAnswer) && !clockPlace ? live : undefined
+  const between = !committedClock && !reasoningNow && !awaitingSubagents
+  const thinking = (queued || (!hasAnswer && !awaitingSubagents)) && !clockPlace ? live : undefined
   const voice = speaker?.name ?? engine ?? harnessName
   const endVoice = summary?.runEnd?.reason === 'login-required' ? harnessName : voice
   const runEnd = summary && !trailingLive && latest ? runEndLine(summary, endVoice) : undefined

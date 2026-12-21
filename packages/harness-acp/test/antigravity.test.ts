@@ -378,6 +378,38 @@ rl.on('line', line => {
         finishActive('end_turn', { inputTokens: 200, cachedReadTokens: 40, cachedWriteTokens: 0, outputTokens: 30, thoughtTokens: 5 })
       }
       const gateFile = process.env.FAKE_AGY_WAKE_GATE
+      if (text.includes('thinking-then-wait')) {
+        // Parent emits intermittent thought chunks with gaps longer than 3*subagentPollMs (previously flickered awaitingSubagents),
+        // then stops emitting and waits for subagents until gateFile appears; a second gate triggers a late coalesced tool_call_update.
+        const thoughtGapMs = Number(process.env.FAKE_AGY_THOUGHT_GAP_MS || '110')
+        const lateUpdateGate = process.env.FAKE_AGY_LATE_UPDATE_GATE
+        const resumeGate = process.env.FAKE_AGY_RESUME_GATE
+        sendUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Analyzing wave 1. ' } })
+        setTimeout(() => {
+          sendUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Analyzing wave 2. ' } })
+        }, thoughtGapMs)
+        setTimeout(() => {
+          sendUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Now waiting for subagents.' } })
+        }, thoughtGapMs * 2)
+        let sentLateUpdate = false
+        let sentResume = false
+        const timer = setInterval(() => {
+          if (lateUpdateGate && !sentLateUpdate && fs.existsSync(lateUpdateGate)) {
+            sentLateUpdate = true
+            sendUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-ip-1', status: 'completed' })
+          }
+          if (resumeGate && !sentResume && fs.existsSync(resumeGate)) {
+            sentResume = true
+            sendUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Synthesizing now.' } })
+          }
+          if (gateFile && fs.existsSync(gateFile)) {
+            clearInterval(timer)
+            completeInPrompt()
+          }
+        }, 15)
+        timer.unref()
+        return
+      }
       if (gateFile && !text.includes('no-gate')) {
         const timer = setInterval(() => {
           if (fs.existsSync(gateFile)) {
@@ -1924,4 +1956,100 @@ it('settles envelope-only subagents immediately at end_turn on agy >= 1.5.20, is
   expect(spawned).toHaveLength(1)
   expect(spawned[0]!.subagent?.status).toBe('done')
   expect(spawned[0]!.subagent?.result).toBe('alpha-turn2')
+})
+
+it('avoids awaitingSubagents flicker during intermittent parent thinking, settles segment before waiting, and preserves tool phase across coalesced updates', async () => {
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-thinking-wait-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const appDir = join(cliHome, '.gemini', 'antigravity-cli')
+  const parentUuid = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  const child1 = '55555555-5555-4555-8555-555555555555'
+  const child2 = '66666666-6666-4666-8666-666666666666'
+  await mkdir(join(appDir, 'brain', parentUuid, '.system_generated', 'logs'), { recursive: true })
+  await writeFile(join(appDir, 'brain', parentUuid, '.system_generated', 'logs', 'transcript.jsonl'), '')
+
+  const finishGate = join(cliHome, 'finish')
+  const lateUpdateGate = join(cliHome, 'late-update')
+  const resumeGate = join(cliHome, 'resume')
+  const { bridge } = await openFakeAntigravity({
+    env: {
+      FAKE_AGY_VERSION: '1.6.1',
+      FAKE_AGY_CLI_HOME: cliHome,
+      FAKE_AGY_SESSION_ID: parentUuid,
+      FAKE_AGY_WAKE_GATE: finishGate,
+      FAKE_AGY_LATE_UPDATE_GATE: lateUpdateGate,
+      FAKE_AGY_RESUME_GATE: resumeGate,
+      FAKE_AGY_THOUGHT_GAP_MS: '120',
+      FAKE_AGY_CHILD1: child1,
+      FAKE_AGY_CHILD2: child2,
+    },
+    pluginOptions: {
+      // With subagentPollMs=25: thinking pause threshold is 25*25=625ms, well above the 120ms thought gaps
+      // (whereas the old 25*3=75ms threshold flickered awaitingSubagents between every chunk).
+      subagentPollMs: 25,
+      subagentWakeupIdleMs: 5_000,
+      cliStore: { home: cliHome },
+    },
+  })
+
+  const { sessionId } = await bridge.createTask({ prompt: 'in-prompt-subagent-flow thinking-then-wait', requestId: 'think-wait-1' })
+
+  // Track every notification while the 3 intermittent thought chunks stream in: awaitingSubagents must stay undefined throughout.
+  const sawAwaitingWhileStreaming: boolean[] = []
+  let finishedStreamingChunks = false
+  const recordSample = () => {
+    if (finishedStreamingChunks) return
+    void bridge.detail(sessionId).then(snap => {
+      if (finishedStreamingChunks) return
+      if (snap.liveReasoning?.includes('Now waiting for subagents.')) finishedStreamingChunks = true
+      else if (snap.liveReasoning) sawAwaitingWhileStreaming.push(snap.summary.live?.awaitingSubagents !== undefined)
+    })
+  }
+  const unsub = bridge.subscribe(recordSample)
+  const sampler = setInterval(recordSample, 15)
+  try {
+    await waitForDetail(bridge, sessionId, detail => Boolean(detail.liveReasoning?.includes('Now waiting for subagents.')))
+  } finally {
+    clearInterval(sampler)
+    unsub()
+  }
+  expect(sawAwaitingWhileStreaming.length).toBeGreaterThan(0)
+  expect(sawAwaitingWhileStreaming).not.toContain(true)
+
+  // Once the parent stays quiet past the thinking threshold, its open reasoning segment settles cleanly before awaitingSubagents turns on.
+  const waiting = await waitForDetail(
+    bridge,
+    sessionId,
+    detail =>
+      detail.summary.status === 'running' && detail.summary.live?.awaitingSubagents === 2 && detail.summary.live?.activity === 'tool',
+  )
+  expect(waiting.liveReasoning).toBeUndefined()
+  expect(
+    waiting.messages.some(m => m.role === 'assistant' && m.state === 'completed' && m.reasoning?.includes('Now waiting for subagents.')),
+  ).toBe(true)
+
+  // A late coalesced subagent tool_call_update(completed) must not reset live.activity back to 'model' while waiting.
+  await writeFile(lateUpdateGate, '1')
+  await new Promise(resolve => setTimeout(resolve, 100))
+  const afterCoalesced = await bridge.detail(sessionId)
+  expect(afterCoalesced.summary.live?.awaitingSubagents).toBe(2)
+  expect(afterCoalesced.summary.live?.activity).toBe('tool')
+
+  // When the parent resumes thinking later, awaitingSubagents clears and activity returns to 'model'.
+  await writeFile(resumeGate, '1')
+  const resumed = await waitForDetail(
+    bridge,
+    sessionId,
+    detail =>
+      detail.summary.status === 'running'
+      && detail.summary.live?.awaitingSubagents === undefined
+      && detail.summary.live?.activity === 'model'
+      && Boolean(detail.liveReasoning?.includes('Synthesizing now.')),
+  )
+  expect(resumed.summary.live?.awaitingSubagents).toBeUndefined()
+
+  // Complete the prompt and ensure clean settlement.
+  await writeFile(finishGate, '1')
+  const settled = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
+  expect(settled.summary.runOutcome).toBe('completed')
 })

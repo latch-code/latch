@@ -419,6 +419,80 @@ export class ReadingPositionController {
   }
 }
 
+/**
+ * Closed `<Collapse>` sections stay mounted under `hidden="until-found"` and `grid-template-rows: 0fr; overflow: clip`.
+ * Chromium still returns their unclipped inner rect from `getClientRects()` / `getBoundingClientRect()`, which can sit
+ * hundreds of pixels below the collapsed disclosure toggle.
+ */
+const COLLAPSED_ANCESTOR = '[hidden="until-found"], .ui-collapse:not([data-state="open"])'
+
+function outermostCollapsed(element: Element): HTMLElement | null {
+  let outer: HTMLElement | null = null
+  let cursor: Element | null = element
+  while (cursor) {
+    const match: HTMLElement | null = cursor.closest<HTMLElement>(COLLAPSED_ANCESTOR)
+    if (!match) break
+    const collapse: HTMLElement = match.classList.contains('ui-collapse') ? match : (match.closest<HTMLElement>('.ui-collapse') ?? match)
+    outer = collapse
+    cursor = collapse.parentElement
+  }
+  return outer
+}
+
+/**
+ * The on-screen element representing a `[data-message-id]` row: the row itself when open and laid out, or its
+ * outermost closed disclosure header when folded inside a closed `<Collapse>`.
+ */
+function visibleMessageTarget(element: HTMLElement): HTMLElement | null {
+  const collapsed = outermostCollapsed(element)
+  if (!collapsed) return element.getClientRects().length > 0 ? element : null
+  const header = collapsed.previousElementSibling instanceof HTMLElement ? collapsed.previousElementSibling : collapsed.parentElement
+  if (!header || outermostCollapsed(header) || header.getClientRects().length === 0) return null
+  return header
+}
+
+function isAfterLastTurnSlot(content: HTMLElement, ids: readonly string[], targetId: string): boolean {
+  const slots = content.querySelectorAll('.turn-slot')
+  if (slots.length === 0) return true
+  const lastSlot = slots[slots.length - 1]!
+  const targetIndex = ids.indexOf(targetId)
+  if (targetIndex < 0) return false
+  for (let node = lastSlot.nextElementSibling; node; node = node.nextElementSibling) {
+    const firstId = node.querySelector<HTMLElement>('[data-message-id]')?.dataset.messageId
+    if (firstId !== undefined) {
+      const firstIndex = ids.indexOf(firstId)
+      return firstIndex >= 0 && targetIndex >= firstIndex
+    }
+  }
+  return false
+}
+
+/**
+ * Resolves a marked message ID to the first on-screen element at or after it. Rows folded inside a closed `<Collapse>`
+ * map to their visible disclosure toggle; rows whose turn is still windowed out behind a `.turn-slot` wait for that
+ * turn to mount instead of jumping ahead to a later turn.
+ */
+function resolveMarkTarget(
+  content: HTMLElement,
+  ids: readonly string[],
+  target: string,
+): { messageId: string; element: HTMLElement } | null {
+  const direct = content.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(target)}"]`)
+  if (direct) {
+    const element = visibleMessageTarget(direct)
+    if (element) return { messageId: target, element }
+  }
+  if (!isAfterLastTurnSlot(content, ids, target)) return null
+  for (let index = ids.indexOf(target); index >= 0 && index < ids.length; index++) {
+    const messageId = ids[index]!
+    const raw = content.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`)
+    if (!raw) continue
+    const element = visibleMessageTarget(raw)
+    if (element) return { messageId, element }
+  }
+  return null
+}
+
 function disclosureCollapse(toggle: HTMLElement): Element | null {
   if (toggle.nextElementSibling?.classList.contains('ui-collapse')) return toggle.nextElementSibling
   if (toggle.parentElement?.nextElementSibling?.classList.contains('ui-collapse')) return toggle.parentElement.nextElementSibling
@@ -515,6 +589,7 @@ export function useReadingPosition({
           if (bounds.top >= bottom) break
           if (bounds.bottom <= top) continue
           for (const message of turn.querySelectorAll<HTMLElement>('[data-message-id]')) {
+            if (outermostCollapsed(message)) continue
             const rect = message.getBoundingClientRect()
             // Measuring a row can lay out its turn. The row only counts where the turn actually reaches the view.
             if (rect.height > 0 && rect.bottom > top && rect.top < bottom && turn.getBoundingClientRect().bottom > top) {
@@ -528,8 +603,9 @@ export function useReadingPosition({
         const container = containerRef.current
         const content = contentRef.current
         if (!container || !content) return null
-        const message = content.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(anchor.messageId)}"]`)
-        if (!message || message.getClientRects().length === 0) return null
+        const raw = content.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(anchor.messageId)}"]`)
+        const message = raw ? visibleMessageTarget(raw) : null
+        if (!message) return null
         draw(message, message.getBoundingClientRect().top - anchor.offset + container.clientHeight)
         return (
           container.scrollTop
@@ -832,18 +908,30 @@ export function useNewContentMark(
       if (sending !== '') mark.clear()
     }
     const land = mark.update(sessionId, ids, present && visible, following())
-    if (land !== null) reveal(land, MARK_MARGIN, true)
+    if (land !== null) {
+      const content = contentRef.current
+      const resolved = content ? resolveMarkTarget(content, ids, land) : null
+      reveal(resolved?.messageId ?? land, MARK_MARGIN, true)
+    }
     const place = () => {
       const content = contentRef.current
       const target = mark.messageId
       if (!content || target === null) return setShown(null)
-      // The marked row, or the first row after it that the transcript draws on its own.
-      let row: HTMLElement | null = null
-      for (let index = ids.indexOf(target); index >= 0 && index < ids.length && !row; index++)
-        row = content.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(ids[index]!)}"]`)
-      if (!row || row.getClientRects().length === 0) return setShown(null)
-      const top =
-        row.getBoundingClientRect().top - content.getBoundingClientRect().top - (parseFloat(getComputedStyle(content).paddingTop) || 0)
+      const resolved = resolveMarkTarget(content, ids, target)
+      if (!resolved) return setShown(null)
+      const contentRect = content.getBoundingClientRect()
+      const paddingTop = parseFloat(getComputedStyle(content).paddingTop) || 0
+      let rawTop = resolved.element.getBoundingClientRect().top - contentRect.top - paddingTop
+      // While an enclosing Collapse is mid-transition (`0fr -> 1fr`, before `data-settled`), its inner row can still
+      // report a coordinate below the clipped collapse bottom; clamp to the visible box so `.new-mark` never inflates
+      // `.transcript.scrollHeight`.
+      const opening = resolved.element.closest<HTMLElement>('.ui-collapse[data-state="open"]:not([data-settled])')
+      if (opening) {
+        const openingBottom = opening.getBoundingClientRect().bottom - contentRect.top - paddingTop
+        if (rawTop > openingBottom) rawTop = openingBottom
+      }
+      const maxTop = Math.max(0, contentRect.height - paddingTop)
+      const top = Number.isFinite(rawTop) ? Math.max(0, Math.min(rawTop, maxTop)) : 0
       setShown(previous => (previous?.messageId === target && Math.abs(previous.top - top) < 0.5 ? previous : { messageId: target, top }))
     }
     place()
@@ -855,9 +943,9 @@ export function useNewContentMark(
     // Scrolled past: the divider has gone above the top of the view.
     const scrolled = () => {
       const target = mark.messageId
-      const row = target === null ? null : content.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(target)}"]`)
-      if (!row) return
-      if (row.getBoundingClientRect().bottom < container.getBoundingClientRect().top + container.clientTop) {
+      const resolved = target === null ? null : resolveMarkTarget(content, ids, target)
+      if (!resolved) return
+      if (resolved.element.getBoundingClientRect().bottom < container.getBoundingClientRect().top + container.clientTop) {
         mark.clear()
         setShown(null)
       }

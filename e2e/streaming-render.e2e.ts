@@ -2186,4 +2186,207 @@ describe('streaming render', () => {
     // Both capped and expanded states overflow vertically, so overflowY stays auto without hiding/re-showing the scrollbar.
     expect(collapseFrames.every(frame => frame.overflowY === 'auto')).toBe(true)
   })
+
+  it('keeps the 新 divider and scroll extent anchored to visible disclosures when new steps fold into a closed StepsRow', async () => {
+    await open(1005, 560)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const preamble: Message[] = Array.from({ length: 6 }, (_, index) => [
+      { id: `pre-u-${index}`, role: 'user' as const, text: `前置问题 ${index}\n\n${'内容 '.repeat(24)}` },
+      { id: `pre-a-${index}`, role: 'assistant' as const, text: `前置回答 ${index}\n\n${'说明 '.repeat(28)}` },
+    ]).flat()
+    const baseUser: Message = { id: 'u-latest', role: 'user', text: '帮我分析这 12 个模块' }
+    await show(detail([...preamble, baseUser], { running: false }))
+
+    // Leave the page while following, then receive interleaved thinking and 12 tool steps folded inside a closed StepsRow.
+    await page.evaluate(() => window.setMarkPresent(false))
+    const foldedSteps: Message[] = Array.from({ length: 12 }, (_, index) => [
+      { id: `think-${index}`, role: 'assistant' as const, text: '', reasoning: `分析步骤 ${index}`, reasoningMs: 1200 },
+      {
+        id: `tool-${index}`,
+        role: 'tool' as const,
+        state: 'completed' as const,
+        toolName: 'read_file',
+        text: `line ${index}`,
+        tool: { kind: 'read' as const, input: JSON.stringify({ Path: `/repo/mod-${index}.ts` }), output: `line ${index}` },
+      },
+    ]).flat()
+    await show(detail([...preamble, baseUser, ...foldedSteps], { running: true }))
+    await page.evaluate(() => window.setMarkPresent(true))
+
+    const mark = page.locator('.new-mark')
+    await mark.waitFor({ state: 'visible' })
+
+    const closedMetrics = await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>('.transcript')!
+      const content = document.querySelector<HTMLElement>('.transcript-content')!
+      const divider = document.querySelector<HTMLElement>('.new-mark')!
+      const toggle = document.querySelector<HTMLElement>('.steps-row > .process-row')!
+      const contentRect = content.getBoundingClientRect()
+      const toggleRect = toggle.getBoundingClientRect()
+      const paddingTop = parseFloat(getComputedStyle(content).paddingTop) || 0
+      return {
+        scrollHeight: scroller.scrollHeight,
+        contentHeight: Math.round(contentRect.height),
+        markTop: parseFloat(divider.style.top),
+        expectedToggleTop: Math.round((toggleRect.top - contentRect.top - paddingTop) * 10) / 10,
+        expanded: toggle.getAttribute('aria-expanded'),
+      }
+    })
+    expect(closedMetrics.expanded).toBe('false')
+    expect(closedMetrics.scrollHeight).toBeLessThanOrEqual(closedMetrics.contentHeight + 2)
+    expect(Math.abs(closedMetrics.markTop - closedMetrics.expectedToggleTop)).toBeLessThan(2)
+
+    // Opening the disclosure moves the divider to the actual first mounted step inside it; closing snaps it back cleanly.
+    await page.locator('.steps-row > .process-row').click()
+    await expect.poll(() => page.locator('.steps-row > .process-row').getAttribute('aria-expanded')).toBe('true')
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const content = document.querySelector<HTMLElement>('.transcript-content')!
+          const divider = document.querySelector<HTMLElement>('.new-mark')!
+          const firstTool = document.querySelector<HTMLElement>('[data-message-id="tool-0"]')!
+          const paddingTop = parseFloat(getComputedStyle(content).paddingTop) || 0
+          return Math.abs(
+            parseFloat(divider.style.top) - (firstTool.getBoundingClientRect().top - content.getBoundingClientRect().top - paddingTop),
+          )
+        }),
+      )
+      .toBeLessThan(2)
+
+    await page.locator('.steps-row > .process-row').click()
+    await expect.poll(() => page.locator('.steps-row > .process-row').getAttribute('aria-expanded')).toBe('false')
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const scroller = document.querySelector<HTMLElement>('.transcript')!
+          const content = document.querySelector<HTMLElement>('.transcript-content')!
+          return scroller.scrollHeight - Math.round(content.getBoundingClientRect().height)
+        }),
+      )
+      .toBeLessThanOrEqual(2)
+
+    // Scrolling past the closed disclosure dismisses 新 even though the marked messageId was an unmounted ThinkingRow (`think-0`).
+    const trailingAnswer: Message = {
+      id: 'final-answer',
+      role: 'assistant',
+      text: Array.from({ length: 40 }, (_, i) => `总结段落 ${i}：详细说明分析结果与验证步骤。`).join('\n\n'),
+    }
+    await show(detail([...preamble, baseUser, ...foldedSteps, trailingAnswer], { running: false }))
+    await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>('.transcript')!
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: 2000, bubbles: true }))
+      scroller.scrollTop = scroller.scrollHeight
+      scroller.dispatchEvent(new Event('scroll'))
+    })
+    await expect.poll(() => mark.count()).toBe(0)
+
+    // Scrolling near the closed StepsRow never anchors reading position onto a folded tool inside it.
+    await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>('.transcript')!
+      const toggle = document.querySelector<HTMLElement>('.steps-row > .process-row')!
+      const top = scroller.scrollTop + toggle.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, bubbles: true }))
+      scroller.scrollTop = Math.max(0, top - 10)
+      scroller.dispatchEvent(new Event('scroll'))
+    })
+    const anchor = await page.evaluate(() => window.getReadingMessageId())
+    expect(anchor).not.toMatch(/^tool-/u)
+  })
+
+  it('does not show stale 思考中 or overlapping status while waiting on running subagents', async () => {
+    await open(1005, 560)
+    const now = new Date().toISOString()
+    const subagent = (id: string, title: string): Message => ({
+      id,
+      role: 'tool',
+      state: 'running',
+      text: title,
+      subagent: {
+        title,
+        role: 'research',
+        status: 'running',
+        observability: 'streamed',
+        steps: [
+          {
+            id: `${id}-step`,
+            role: 'tool',
+            toolName: 'run_command',
+            state: 'running',
+            text: '',
+            tool: { kind: 'execute', input: JSON.stringify({ command: 'git status' }) },
+          },
+        ],
+      },
+    })
+    const baseMessages: Message[] = [
+      { id: 'u-sub', role: 'user', text: '并发排查两个模块' },
+      subagent('sub-1', 'Backend Auditor'),
+      subagent('sub-2', 'iOS Auditor'),
+      { id: 't-settled', role: 'assistant', text: '', reasoning: '已派发两个子 Agent。', reasoningMs: 4_000 },
+    ]
+    const liveBase = {
+      runId: 'run-sub',
+      activity: 'tool' as const,
+      since: now,
+      lastEventAt: now,
+      runStartedAt: now,
+    }
+
+    // 1. Waiting on 2 subagents: settled thought stays 思考了 4 秒 (no spinner, no 思考中), only 等待 2 个子 Agent 返回结果… shows.
+    const waitingDetail: TaskDetail = {
+      ...detail(baseMessages, { running: true }),
+      summary: {
+        ...detail(baseMessages, { running: true }).summary,
+        live: { ...liveBase, awaitingSubagents: 2 },
+      },
+    }
+    await show(waitingDetail)
+    await page.locator('.status-line', { hasText: '等待 2 个子 Agent 返回结果…' }).waitFor({ state: 'visible' })
+    expect(await page.locator('.thinking-line').count()).toBe(0)
+    expect(await page.locator('.steps-row.thinking').textContent()).toContain('思考了 4 秒')
+    expect(await page.locator('.steps-row.thinking').textContent()).not.toContain('思考中')
+    expect(await page.locator('.steps-row.thinking .ui-spinner').count()).toBe(0)
+
+    // 2. Parent resumes active reasoning: 等待 2 个子 Agent 返回结果… clears immediately (no 1s overlap with live 思考中).
+    const resumedDetail: TaskDetail = {
+      ...detail(baseMessages, { running: true }),
+      summary: {
+        ...detail(baseMessages, { running: true }).summary,
+        live: { ...liveBase, activity: 'model' },
+      },
+      liveReasoning: '继续汇总子 Agent 结果…',
+      liveReasoningStartedAt: now,
+      liveMessageId: 'live-reason',
+    }
+    await show(resumedDetail)
+    expect(await page.locator('.status-line').count()).toBe(0)
+    await page.locator('.steps-row', { hasText: '思考中' }).waitFor({ state: 'visible' })
+    expect(await page.locator('.steps-row .ui-spinner').count()).toBeGreaterThan(0)
+
+    // 3. Running subagents alone (without a prior settled thought) suppress ThinkingLine while waiting, and show live lone thought on resume.
+    const subagentsOnlyWaiting: TaskDetail = {
+      ...detail(baseMessages.slice(0, 3), { running: true }),
+      summary: {
+        ...detail(baseMessages.slice(0, 3), { running: true }).summary,
+        live: { ...liveBase, awaitingSubagents: 2 },
+      },
+    }
+    await show(subagentsOnlyWaiting)
+    await page.locator('.status-line', { hasText: '等待 2 个子 Agent 返回结果…' }).waitFor({ state: 'visible' })
+    expect(await page.locator('.thinking-line').count()).toBe(0)
+
+    const subagentsOnlyResumed: TaskDetail = {
+      ...detail(baseMessages.slice(0, 3), { running: true }),
+      summary: {
+        ...detail(baseMessages.slice(0, 3), { running: true }).summary,
+        live: { ...liveBase, activity: 'model' },
+      },
+      liveReasoning: '收到部分回报，继续思考…',
+      liveReasoningStartedAt: now,
+      liveMessageId: 'live-lone',
+    }
+    await show(subagentsOnlyResumed)
+    expect(await page.locator('.status-line').count()).toBe(0)
+    await page.locator('.steps-row.thinking.is-live', { hasText: '思考中' }).waitFor({ state: 'visible' })
+  })
 })
