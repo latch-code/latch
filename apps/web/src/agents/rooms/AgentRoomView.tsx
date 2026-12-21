@@ -29,6 +29,7 @@ import {
   InlineNotice,
   Modal,
   MoreGlyph,
+  motionAllowed,
   PanelRightGlyph,
   Popover,
   Skeleton,
@@ -73,6 +74,7 @@ import {
   handoffAgentRoomMember,
   mergeOptimisticRoomMessages,
   patchAgentRoom,
+  plainRoomQuoteExcerpt,
   RELAY_LIMIT_STEPS,
   renameAgentRoom,
   ROOM_COPY,
@@ -419,6 +421,7 @@ function HandoffPickerBody({
 }
 
 interface QuotedPreview {
+  messageId?: string
   speaker: string
   text: string
   hue?: string
@@ -431,6 +434,8 @@ interface MessageRowProps {
   avatar: CustomAgentSummary['avatar'] | 'unknown'
   agents: readonly CustomAgentSummary[]
   replyPreview: QuotedPreview | undefined
+  anchored: boolean
+  anchorSeq?: number
   engineOverriddenLabel: string | undefined
   currentHarnessId: string
   canHandoff: boolean
@@ -446,6 +451,7 @@ interface MessageRowProps {
   onOpenDiff: (sessionId: string) => void
   onOpenSession: (sessionId: string) => void
   onOpenAttachment: (target: ContextFileOpenTarget) => void
+  onJumpToMessage: (messageId: string) => void
   onHandoff: (agentId: string, harnessId: string) => void
   onMentionClick: (agentName: string) => void
   onReply: (message: AgentRoomMessage) => void
@@ -525,6 +531,8 @@ const RoomPersonMessage = memo(function RoomPersonMessage({
   message,
   agents,
   replyPreview,
+  anchored,
+  anchorSeq,
   referencedSessions,
   canWrite,
   coarse,
@@ -533,11 +541,14 @@ const RoomPersonMessage = memo(function RoomPersonMessage({
   onOpenDiff,
   onOpenSession,
   onOpenAttachment,
+  onJumpToMessage,
 }: {
   roomId: string
   message: AgentRoomMessage
   agents: readonly CustomAgentSummary[]
   replyPreview: QuotedPreview | undefined
+  anchored: boolean
+  anchorSeq?: number
   referencedSessions: readonly { task: TaskSummary; projectName?: string }[] | undefined
   canWrite: boolean
   coarse: boolean
@@ -546,6 +557,7 @@ const RoomPersonMessage = memo(function RoomPersonMessage({
   onOpenDiff: (sessionId: string) => void
   onOpenSession: (sessionId: string) => void
   onOpenAttachment: (target: ContextFileOpenTarget) => void
+  onJumpToMessage: (messageId: string) => void
 }) {
   const bubbleRef = useRef<HTMLDivElement>(null)
   const prepareBubble = useHeightTransition(bubbleRef)
@@ -571,6 +583,8 @@ const RoomPersonMessage = memo(function RoomPersonMessage({
   return (
     <article
       className="message message-user agent-room-msg agent-room-msg-person"
+      data-room-message-id={message.id}
+      data-anchored={anchored ? String(anchorSeq ?? 1) : undefined}
       data-status={message.status}
       data-shown={shown ? '' : undefined}
       onClick={
@@ -590,16 +604,35 @@ const RoomPersonMessage = memo(function RoomPersonMessage({
       {hasBubbleBody && (
         <div className="user-bubble agent-room-person-bubble" data-clamped={!alwaysFits && tall && !whole ? '' : undefined}>
           <div className="user-bubble-text" ref={bubbleRef}>
-            {replyPreview && (
-              <div className="agent-room-quote-inline" data-hue={replyPreview.hue}>
-                <span className="agent-room-quote-speaker">
-                  <VisibleText text={replyPreview.speaker} />
-                </span>
-                <span className="agent-room-quote-excerpt">
-                  <VisibleText text={replyPreview.text} />
-                </span>
-              </div>
-            )}
+            {replyPreview
+              && (replyPreview.messageId ? (
+                <button
+                  type="button"
+                  className="agent-room-quote-inline"
+                  data-hue={replyPreview.hue}
+                  aria-label={`${ROOM_COPY.jumpToQuoted}：${replyPreview.speaker} ${replyPreview.text}`}
+                  title={ROOM_COPY.jumpToQuoted}
+                  onClick={event => {
+                    event.stopPropagation()
+                    onJumpToMessage(replyPreview.messageId!)
+                  }}>
+                  <span className="agent-room-quote-speaker">
+                    <VisibleText text={replyPreview.speaker} />
+                  </span>
+                  <span className="agent-room-quote-excerpt">
+                    <VisibleText text={replyPreview.text} />
+                  </span>
+                </button>
+              ) : (
+                <div className="agent-room-quote-inline" data-hue={replyPreview.hue}>
+                  <span className="agent-room-quote-speaker">
+                    <VisibleText text={replyPreview.speaker} />
+                  </span>
+                  <span className="agent-room-quote-excerpt">
+                    <VisibleText text={replyPreview.text} />
+                  </span>
+                </div>
+              ))}
             {message.text && (
               <RoomPersonText
                 text={message.text}
@@ -657,6 +690,8 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   avatar,
   agents,
   replyPreview,
+  anchored,
+  anchorSeq,
   engineOverriddenLabel,
   currentHarnessId,
   canHandoff,
@@ -672,6 +707,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   onOpenDiff,
   onOpenSession,
   onOpenAttachment,
+  onJumpToMessage,
   onHandoff,
   onMentionClick,
   onReply,
@@ -710,6 +746,8 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
         message={message}
         agents={agents}
         replyPreview={replyPreview}
+        anchored={anchored}
+        {...(anchorSeq !== undefined ? { anchorSeq } : {})}
         referencedSessions={referencedSessions}
         canWrite={canWrite}
         coarse={coarse}
@@ -718,6 +756,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
         onOpenDiff={onOpenDiff}
         onOpenSession={onOpenSession}
         onOpenAttachment={onOpenAttachment}
+        onJumpToMessage={onJumpToMessage}
       />
     )
   }
@@ -755,6 +794,8 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   return (
     <article
       className={`message message-assistant agent-room-msg agent-room-msg-agent${running ? ' is-live' : ''}`}
+      data-room-message-id={message.id}
+      data-anchored={anchored ? String(anchorSeq ?? 1) : undefined}
       data-status={message.status}
       data-hue={hue}>
       <header className="agent-room-agent-head">
@@ -915,7 +956,12 @@ export function AgentRoomView({
   const pointerHeldRef = useRef(false)
   const touchHeldRef = useRef(false)
   const writtenTopRef = useRef<number | null>(null)
+  const smoothJumpUntilRef = useRef(0)
   const [away, setAway] = useState(false)
+  const [anchoredMessage, setAnchoredMessage] = useState<{ id: string; seq: number } | null>(null)
+  const anchorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const anchorSeqRef = useRef(0)
+  const pendingAnchorRef = useRef<{ id: string; attempts: number } | null>(null)
 
   const allRoomAgents = useMemo(() => roomAgentsOf(snapshot), [snapshot])
   const agentById = useMemo(() => new Map(allRoomAgents.map(a => [a.id, a])), [allRoomAgents])
@@ -974,6 +1020,8 @@ export function AgentRoomView({
 
   const jumpToLatest = useCallback(() => {
     const el = scrollRef.current
+    pendingAnchorRef.current = null
+    smoothJumpUntilRef.current = 0
     followBottomRef.current = true
     readerIntentUntilRef.current = 0
     pointerHeldRef.current = false
@@ -981,6 +1029,89 @@ export function AgentRoomView({
     setAway(false)
     if (el) writeRoomScrollTop(el, el.scrollHeight)
   }, [writeRoomScrollTop])
+
+  const scrollAndHighlightMessage = useCallback(
+    (targetId: string): boolean => {
+      const scroller = scrollRef.current
+      const stream = streamRef.current
+      if (!scroller || !stream) return false
+      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(targetId) : targetId.replace(/"/gu, '\\"')
+      const targetEl = stream.querySelector<HTMLElement>(`[data-room-message-id="${escaped}"]`)
+      if (!targetEl) return false
+      followBottomRef.current = false
+      readerIntentUntilRef.current = performance.now() + 2000
+      const scrollerRect = scroller.getBoundingClientRect()
+      const targetRect = targetEl.getBoundingClientRect()
+      const targetCenter = targetRect.top - scrollerRect.top + scroller.scrollTop + targetRect.height / 2
+      const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+      const nextTop = Math.max(0, Math.min(maxTop, Math.round(targetCenter - scroller.clientHeight / 2)))
+      if (motionAllowed() && typeof scroller.scrollTo === 'function') {
+        smoothJumpUntilRef.current = performance.now() + 900
+        scroller.scrollTo({ top: nextTop, behavior: 'smooth' })
+        writtenTopRef.current = nextTop
+      } else {
+        smoothJumpUntilRef.current = 0
+        writeRoomScrollTop(scroller, nextTop)
+      }
+      setAway(maxTop - nextTop > 40)
+      if (anchorTimerRef.current) clearTimeout(anchorTimerRef.current)
+      anchorSeqRef.current += 1
+      const seq = anchorSeqRef.current
+      setAnchoredMessage(null)
+      requestAnimationFrame(() => {
+        if (anchorSeqRef.current !== seq) return
+        setAnchoredMessage({ id: targetId, seq })
+      })
+      anchorTimerRef.current = setTimeout(() => {
+        anchorTimerRef.current = null
+        setAnchoredMessage(cur => (cur?.seq === seq ? null : cur))
+      }, 1700)
+      return true
+    },
+    [writeRoomScrollTop],
+  )
+
+  const handleJumpToMessage = useCallback(
+    (targetId: string) => {
+      if (!targetId) return
+      pendingAnchorRef.current = null
+      if (scrollAndHighlightMessage(targetId)) return
+      if (detail?.hasOlder) {
+        pendingAnchorRef.current = { id: targetId, attempts: 1 }
+        void handleLoadOlder()
+        return
+      }
+      shell.setToast({ text: ROOM_COPY.quotedUnavailable, tone: 'ok' })
+    },
+    [detail?.hasOlder, handleLoadOlder, scrollAndHighlightMessage, shell],
+  )
+
+  useEffect(() => {
+    const pending = pendingAnchorRef.current
+    if (!pending || !detail || detail.room.id !== roomId) return
+    if (scrollAndHighlightMessage(pending.id)) {
+      pendingAnchorRef.current = null
+      return
+    }
+    if (detail.hasOlder && pending.attempts < 5) {
+      pendingAnchorRef.current = { id: pending.id, attempts: pending.attempts + 1 }
+      void handleLoadOlder()
+      return
+    }
+    pendingAnchorRef.current = null
+    shell.setToast({ text: ROOM_COPY.quotedUnavailable, tone: 'ok' })
+  }, [detail, roomId, scrollAndHighlightMessage, handleLoadOlder, shell])
+
+  useEffect(() => {
+    pendingAnchorRef.current = null
+    setAnchoredMessage(null)
+    return () => {
+      if (anchorTimerRef.current) {
+        clearTimeout(anchorTimerRef.current)
+        anchorTimerRef.current = null
+      }
+    }
+  }, [roomId])
 
   // Frame-0 bottom positioning on room entry, prepend anchor preservation on loadOlder, and follow-pinning on new messages.
   useLayoutEffect(() => {
@@ -1070,6 +1201,7 @@ export function AgentRoomView({
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight
     const readerActive = pointerHeldRef.current || touchHeldRef.current || performance.now() < readerIntentUntilRef.current
     if (distance <= 24) {
+      if (performance.now() < smoothJumpUntilRef.current) return
       if (!followBottomRef.current) {
         followBottomRef.current = true
         setAway(false)
@@ -1134,7 +1266,7 @@ export function AgentRoomView({
       }
     }
     const replyTextOf = (msg: AgentRoomMessage): string => {
-      if (msg.text.trim()) return msg.text.slice(0, 120)
+      if (msg.text.trim()) return plainRoomQuoteExcerpt(msg.text, 120)
       if (msg.attachments?.length) {
         return msg.attachments.length === 1 ? `[附件] ${msg.attachments[0]!.name}` : `[${msg.attachments.length} 个附件]`
       }
@@ -1142,10 +1274,10 @@ export function AgentRoomView({
     }
     const previewOf = (msg: AgentRoomMessage | undefined): QuotedPreview | undefined => {
       if (!msg) return undefined
-      if (msg.author.kind === 'person') return { speaker: '你', text: replyTextOf(msg) }
+      if (msg.author.kind === 'person') return { messageId: msg.id, speaker: '你', text: replyTextOf(msg) }
       if (msg.author.kind === 'agent') {
         const info = agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId)
-        return { speaker: info?.name ?? msg.author.agentName ?? 'Agent', text: replyTextOf(msg), hue: info?.avatar.hue }
+        return { messageId: msg.id, speaker: info?.name ?? msg.author.agentName ?? 'Agent', text: replyTextOf(msg), hue: info?.avatar.hue }
       }
       return undefined
     }
@@ -1155,7 +1287,15 @@ export function AgentRoomView({
     for (const msg of messages) {
       if (msg.replyToId) {
         const q = previewOf(messageById.get(msg.replyToId))
-        if (q) replyPreviewByMsgId.set(msg.id, q)
+        if (q) {
+          replyPreviewByMsgId.set(msg.id, q)
+        } else if (detail?.hasOlder) {
+          replyPreviewByMsgId.set(msg.id, {
+            messageId: msg.replyToId,
+            speaker: ROOM_COPY.earlierMessage,
+            text: ROOM_COPY.jumpToQuoted,
+          })
+        }
       }
       if (msg.author.kind === 'agent') {
         const info = agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId)
@@ -1183,16 +1323,21 @@ export function AgentRoomView({
   const replyBanner = useMemo<QuotedPreview | undefined>(() => {
     if (!replyTarget) return undefined
     const excerpt = replyTarget.text.trim()
-      ? replyTarget.text.slice(0, 120)
+      ? plainRoomQuoteExcerpt(replyTarget.text, 120)
       : replyTarget.attachments?.length
         ? replyTarget.attachments.length === 1
           ? `[附件] ${replyTarget.attachments[0]!.name}`
           : `[${replyTarget.attachments.length} 个附件]`
         : ''
-    if (replyTarget.author.kind === 'person') return { speaker: '你', text: excerpt }
+    if (replyTarget.author.kind === 'person') return { messageId: replyTarget.id, speaker: '你', text: excerpt }
     if (replyTarget.author.kind === 'agent') {
       const info = agentById.get(replyTarget.author.agentId) ?? findAgent(snapshot, replyTarget.author.agentId)
-      return { speaker: info?.name ?? replyTarget.author.agentName ?? 'Agent', text: excerpt, hue: info?.avatar.hue }
+      return {
+        messageId: replyTarget.id,
+        speaker: info?.name ?? replyTarget.author.agentName ?? 'Agent',
+        text: excerpt,
+        hue: info?.avatar.hue,
+      }
     }
     return undefined
   }, [replyTarget, agentById, snapshot])
@@ -1719,6 +1864,8 @@ export function AgentRoomView({
                           avatar={agentInfo?.avatar ?? 'unknown'}
                           agents={allRoomAgents}
                           replyPreview={quoted}
+                          anchored={anchoredMessage?.id === msg.id}
+                          {...(anchoredMessage?.id === msg.id ? { anchorSeq: anchoredMessage.seq } : {})}
                           engineOverriddenLabel={overridden}
                           currentHarnessId={currentHarnessId}
                           canHandoff={isLiveLocalMember}
@@ -1734,6 +1881,7 @@ export function AgentRoomView({
                           onOpenDiff={handleOpenDiff}
                           onOpenSession={handleOpenSession}
                           onOpenAttachment={handleOpenAttachment}
+                          onJumpToMessage={handleJumpToMessage}
                           onHandoff={handleHandoff}
                           onMentionClick={insertStarterMention}
                           onReply={handleReply}

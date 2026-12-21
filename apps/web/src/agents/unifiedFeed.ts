@@ -13,6 +13,8 @@ export const UNIFIED_COPY = defineCopy(
     chats: '聊天',
     pin: '置顶',
     unpin: '取消置顶',
+    movePinFirst: '移到最前',
+    reorderPinHint: '拖动调整顺序',
     expandPins: (count: number) => `展开全部 ${count} 个置顶`,
     collapsePins: '收起',
     yesterday: '昨天',
@@ -37,6 +39,8 @@ export const UNIFIED_COPY = defineCopy(
     chats: 'Chats',
     pin: 'Pin',
     unpin: 'Unpin',
+    movePinFirst: 'Move to front',
+    reorderPinHint: 'Drag to reorder',
     expandPins: (count: number) => `Show all ${count} pinned`,
     collapsePins: 'Collapse',
     yesterday: 'Yesterday',
@@ -142,11 +146,37 @@ export interface BuildUnifiedChatsInput {
   readonly seenMap: Readonly<Record<string, string>>
   readonly seenBaseline?: string
   readonly activeKey?: string
+  /** Optional custom display order of pinned item keys (`agent:<id>` / `room:<id>`). */
+  readonly pinOrder?: readonly string[]
+}
+
+/**
+ * Applies a saved custom pin order while appending newly pinned items in their Host `pinnedAt` ascending order.
+ */
+export function orderPinnedItems<T extends { readonly key: string }>(
+  pinned: readonly T[],
+  customOrder: readonly string[] | undefined,
+): T[] {
+  if (!customOrder || customOrder.length === 0 || pinned.length <= 1) return [...pinned]
+  const rank = new Map<string, number>()
+  for (let i = 0; i < customOrder.length; i += 1) {
+    const key = customOrder[i]!
+    if (!rank.has(key)) rank.set(key, i)
+  }
+  return pinned
+    .map((item, idx) => ({ item, idx, r: rank.get(item.key) }))
+    .toSorted((a, b) => {
+      if (a.r !== undefined && b.r !== undefined) return a.r - b.r
+      if (a.r !== undefined) return -1
+      if (b.r !== undefined) return 1
+      return a.idx - b.idx
+    })
+    .map(entry => entry.item)
 }
 
 /**
  * Single O(A + R) pass merging 1:1 Personal Agents and Agent Chat Rooms into:
- * - `pinned`: unified top icon grid (Agents + Rooms together, stable pin order by `pinnedAt` ascending)
+ * - `pinned`: unified top icon grid (Agents + Rooms together, custom drag order with `pinnedAt` fallback)
  * - `feed`: unified real IM recent-reply feed (newest message/reply first, untouched chats below in Host order)
  */
 export function buildUnifiedChats({
@@ -158,6 +188,7 @@ export function buildUnifiedChats({
   seenMap,
   seenBaseline,
   activeKey,
+  pinOrder,
 }: BuildUnifiedChatsInput): { pinned: UnifiedChatItem[]; feed: UnifiedChatItem[] } {
   const agents = listedAgents(snapshot) ?? []
   const agentById = new Map<string, CustomAgentSummary>()
@@ -311,10 +342,11 @@ export function buildUnifiedChats({
     })
   }
 
-  // Unified Pinned Grid: Agents & Rooms together, ordered by pin time ascending (stable grid positions).
-  const pinned = items
+  // Unified Pinned Grid: Agents & Rooms together, ordered by custom drag order with `pinnedAt` ascending fallback.
+  const basePinned = items
     .filter(item => Boolean(item.pinnedAt))
     .toSorted((a, b) => (a.pinnedAt ?? '').localeCompare(b.pinnedAt ?? '') || a.baseOrder - b.baseOrder)
+  const pinned = orderPinnedItems(basePinned, pinOrder)
 
   // Unified IM Feed: real recent-reply ordering (newest activity first; never-chatted items keep stable order below).
   const feed = [...items].sort((a, b) => {
@@ -686,4 +718,45 @@ export function useUnifiedPinsCollapsed(hostId: string | undefined, deviceId: st
   }, [storageKey])
 
   return [collapsed, toggle] as const
+}
+
+function readPinOrder(storageKey: string | undefined): string[] {
+  if (!storageKey || typeof window === 'undefined') return []
+  try {
+    const raw = window.localStorage.getItem(storageKey)
+    if (!raw) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return [...new Set(parsed.filter((item): item is string => typeof item === 'string' && item.length > 0))].slice(0, 128)
+  } catch {
+    return []
+  }
+}
+
+/** Per-host custom order for the unified 置顶 dock (Agents and Rooms mixed freely via drag-and-drop). */
+export function useUnifiedPinOrder(hostId: string | undefined): readonly [readonly string[], (order: readonly string[]) => void] {
+  const storageKey = `latch.agent-pins-order.${hostId ?? ''}`
+  const [order, setOrder] = useState<string[]>(() => readPinOrder(storageKey))
+  const loadedKey = useRef(storageKey)
+  useEffect(() => {
+    if (loadedKey.current === storageKey) return
+    loadedKey.current = storageKey
+    setOrder(readPinOrder(storageKey))
+  }, [storageKey])
+
+  const saveOrder = useCallback(
+    (next: readonly string[]) => {
+      const cleaned = [...new Set(next.filter(key => typeof key === 'string' && key.length > 0))].slice(0, 128)
+      setOrder(cleaned)
+      try {
+        if (cleaned.length > 0) window.localStorage.setItem(storageKey, JSON.stringify(cleaned))
+        else window.localStorage.removeItem(storageKey)
+      } catch {
+        /* ignore quota errors */
+      }
+    },
+    [storageKey],
+  )
+
+  return [order, saveOrder] as const
 }

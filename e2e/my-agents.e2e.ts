@@ -1242,8 +1242,53 @@ it('gives a Host with no Agents one way on, 新建 Agent, on a phone, a tablet a
     const tabletForm = page.getByRole('form', { name: '新建 Agent' })
     await tabletForm.waitFor()
     await tabletForm.getByRole('button', { name: '选择模板', exact: true }).click()
-    await page.getByRole('dialog', { name: '从场景模板开始', exact: true }).waitFor()
+    const galleryDialog = page.getByRole('dialog', { name: '从场景模板开始', exact: true })
+    await galleryDialog.waitFor()
+    await galleryDialog.locator('[data-template-id="deps-upgrade"]').click()
+    const tabletMetrics = await galleryDialog.evaluate(el => {
+      const dialog = el.getBoundingClientRect()
+      const nav = el.querySelector('.helper-tpl-nav')?.getBoundingClientRect()
+      const detail = el.querySelector('.helper-tpl-detail')?.getBoundingClientRect()
+      return {
+        dialogBottom: dialog.bottom,
+        navBottom: nav?.bottom ?? 0,
+        detailBottom: detail?.bottom ?? 0,
+      }
+    })
+    expect(Math.abs(tabletMetrics.navBottom - tabletMetrics.detailBottom)).toBeLessThanOrEqual(1)
+    expect(Math.abs(tabletMetrics.navBottom - tabletMetrics.dialogBottom)).toBeLessThanOrEqual(1)
     await page.screenshot({ path: `${OUT}/template-gallery-popover-768-light.png`, animations: 'disabled' })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.screenshot({ path: `${OUT}/template-gallery-popover-768-dark.png`, animations: 'disabled' })
+    await page.setViewportSize({ width: 1280, height: 600 })
+    await settled(page)
+    const shortMetrics = await galleryDialog.evaluate(el => {
+      const dialog = el.getBoundingClientRect()
+      const nav = el.querySelector<HTMLElement>('.helper-tpl-nav')!
+      const detail = el.querySelector<HTMLElement>('.helper-tpl-detail')!
+      const useBtn = el.querySelector<HTMLElement>('[data-template-use]')?.getBoundingClientRect()
+      nav.scrollTop = 80
+      return {
+        dialogBottom: dialog.bottom,
+        navBottom: nav.getBoundingClientRect().bottom,
+        detailBottom: detail.getBoundingClientRect().bottom,
+        useBottom: useBtn?.bottom ?? 0,
+        navScrollable: nav.scrollHeight > nav.clientHeight,
+        navScrollTop: nav.scrollTop,
+      }
+    })
+    expect(Math.abs(shortMetrics.navBottom - shortMetrics.detailBottom)).toBeLessThanOrEqual(1)
+    expect(Math.abs(shortMetrics.navBottom - shortMetrics.dialogBottom)).toBeLessThanOrEqual(1)
+    expect(shortMetrics.useBottom).toBeGreaterThan(0)
+    expect(shortMetrics.useBottom).toBeLessThanOrEqual(shortMetrics.dialogBottom + 1)
+    if (shortMetrics.navScrollable) {
+      await galleryDialog.locator('[data-template-id="oncall-handoff"]').hover()
+      await settled(page)
+      const afterHoverScrollTop = await galleryDialog.locator('.helper-tpl-nav').evaluate(el => el.scrollTop)
+      expect(afterHoverScrollTop).toBeGreaterThan(0)
+    }
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.screenshot({ path: `${OUT}/template-gallery-popover-short-light.png`, animations: 'disabled' })
     await context.close()
 
     const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
@@ -1636,6 +1681,98 @@ it('collapses and expands the 我的 Agent 置顶 dock and persists across reloa
     await noHorizontalOverflow(narrow)
     await narrow.screenshot({ path: `${OUT}/agent-pins-collapsed-390-light.png`, animations: 'disabled' })
     await phone.close()
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('scales 置顶 columns as the sidebar widens and supports drag-and-drop & keyboard reordering across reloads', async () => {
+  const host = await startTestHost({ plugins: [fixture] })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const names = ['甲一', '乙二', '丙三', '丁四', '戊五', '己六']
+    for (const name of names) {
+      const created = await owner.json<{ id: string; revision: number }>('custom-agents', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          name,
+          description: `${name}助手`,
+          harnessId: 'standard',
+          mode: 'agent',
+          instructions: '',
+          skills: [],
+        },
+      })
+      await owner.json(`custom-agents/${created.id}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: created.revision, pinned: true },
+      })
+    }
+
+    await mkdir(OUT, { recursive: true })
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    await fullScopeBrowser(page, host, owner, '置顶调宽与拖拽')
+    await place(page, '我的 Agent').click()
+
+    const pinsSection = agentsNav(page).locator('.unified-pins-section')
+    const grid = pinsSection.locator('.unified-pins-grid')
+    await grid.waitFor()
+    // At default 264px sidebar: 4 columns, showing first 4 pins + expand toggle for all 6.
+    await expect.poll(() => grid.getAttribute('data-cols')).toBe('4')
+    await expect.poll(() => grid.locator('.unified-pin-btn').count()).toBe(4)
+    await pinsSection.locator('.unified-pins-toggle').waitFor({ state: 'visible' })
+    await page.screenshot({ path: `${OUT}/agent-pins-sidebar-default-light.png`, animations: 'disabled' })
+
+    // Drag the sidebar handle wider to ~390px: columns grow to 6, revealing all 6 pins on one row and removing the overflow toggle.
+    const sidebarHandle = page.getByRole('separator', { name: '调整侧栏宽度', exact: true })
+    const sbBox = (await sidebarHandle.boundingBox())!
+    await page.mouse.move(sbBox.x + sbBox.width / 2, sbBox.y + sbBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(sbBox.x + sbBox.width / 2 + 130, sbBox.y + sbBox.height / 2, { steps: 6 })
+    await page.mouse.up()
+
+    await expect.poll(() => grid.getAttribute('data-cols')).toBe('6')
+    await expect.poll(() => grid.locator('.unified-pin-btn').count()).toBe(6)
+    await expect.poll(() => pinsSection.locator('.unified-pins-toggle').count()).toBe(0)
+    await page.screenshot({ path: `${OUT}/agent-pins-sidebar-wide-light.png`, animations: 'disabled' })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.screenshot({ path: `${OUT}/agent-pins-sidebar-wide-dark.png`, animations: 'disabled' })
+    await page.emulateMedia({ colorScheme: 'light' })
+
+    const pinLabels = () => grid.locator('.unified-pin-label').allTextContents()
+    expect(await pinLabels()).toEqual(names)
+
+    // Drag the 6th pin (`己六`) onto the 1st pin (`甲一`) and verify instant reorder without falsely opening `己六`.
+    const fromBox = (await grid.locator('.unified-pin-btn').nth(5).boundingBox())!
+    const toBox = (await grid.locator('.unified-pin-btn').nth(0).boundingBox())!
+    await page.mouse.move(fromBox.x + fromBox.width / 2, fromBox.y + fromBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(toBox.x + toBox.width / 2, toBox.y + toBox.height / 2, { steps: 8 })
+    await page.mouse.up()
+
+    const expectedAfterDrag = ['己六', '甲一', '乙二', '丙三', '丁四', '戊五']
+    await expect.poll(pinLabels).toEqual(expectedAfterDrag)
+    await page.screenshot({ path: `${OUT}/agent-pins-reordered-light.png`, animations: 'disabled' })
+
+    // Reloading preserves the dragged pin order.
+    await page.reload()
+    await connected(page)
+    await place(page, '我的 Agent').click()
+    await grid.waitFor()
+    await expect.poll(pinLabels).toEqual(expectedAfterDrag)
+
+    // Keyboard reorder: Alt+ArrowRight moves focused first pin (`己六`) one slot right.
+    const firstPin = grid.locator('.unified-pin-btn').nth(0)
+    await firstPin.focus()
+    await page.keyboard.press('Alt+ArrowRight')
+    await expect.poll(pinLabels).toEqual(['甲一', '己六', '乙二', '丙三', '丁四', '戊五'])
+
+    await context.close()
   } finally {
     await browser.close()
     await host.close()

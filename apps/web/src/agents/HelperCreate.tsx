@@ -472,7 +472,7 @@ export function TemplateGalleryPanel({
         options={TEMPLATE_FILTERS.map(value => ({ value, label: templateFilterLabel(value) }))}
         onValueChange={setFilter}
       />
-      <ul className="helper-tpl-nav" aria-label={COPY.templatesTitle} onKeyDown={move}>
+      <ul className="helper-tpl-nav" data-layer-scroll="" aria-label={COPY.templatesTitle} onKeyDown={move}>
         {visible.map(template => {
           const active = template.id === selected
           const focused = template.id === preview?.id
@@ -514,27 +514,29 @@ export function TemplateGalleryPanel({
       </ul>
       {preview && (
         <div ref={detail} className="helper-tpl-detail" data-template-preview={preview.id}>
-          <div className="helper-tpl-detail-head">
-            <AgentAvatar avatar={templateAvatar(preview)} size={32} />
-            <div className="helper-tpl-detail-title">
-              <h4>{preview.name}</h4>
-              <p>{preview.tagline}</p>
-            </div>
-          </div>
-          <dl className="helper-tpl-rows">
-            {templatePreviewRows(preview).map(row => (
-              <div key={row.id} className="helper-tpl-row" data-row={row.id}>
-                <dt>{row.label}</dt>
-                <dd>
-                  <span>{row.id === 'can' ? <TermText text={row.value} /> : row.value}</span>
-                  {row.note && <span className="helper-tpl-row-note">{row.note}</span>}
-                </dd>
+          <div className="helper-tpl-detail-body">
+            <div className="helper-tpl-detail-head">
+              <AgentAvatar avatar={templateAvatar(preview)} size={32} />
+              <div className="helper-tpl-detail-title">
+                <h4>{preview.name}</h4>
+                <p>{preview.tagline}</p>
               </div>
-            ))}
-          </dl>
-          <div className="helper-tpl-preview-block">
-            <span className="helper-tpl-preview-label">{COPY.templatesPreviewInstructions}</span>
-            <pre className="helper-tpl-instructions">{preview.instructions}</pre>
+            </div>
+            <dl className="helper-tpl-rows">
+              {templatePreviewRows(preview).map(row => (
+                <div key={row.id} className="helper-tpl-row" data-row={row.id}>
+                  <dt>{row.label}</dt>
+                  <dd>
+                    <span>{row.id === 'can' ? <TermText text={row.value} /> : row.value}</span>
+                    {row.note && <span className="helper-tpl-row-note">{row.note}</span>}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <div className="helper-tpl-preview-block">
+              <span className="helper-tpl-preview-label">{COPY.templatesPreviewInstructions}</span>
+              <pre className="helper-tpl-instructions">{preview.instructions}</pre>
+            </div>
           </div>
           <div className="helper-tpl-detail-foot">
             {preview.id === selected ? (

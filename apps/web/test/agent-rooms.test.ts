@@ -24,6 +24,7 @@ import {
   lastSettledMessageId,
   mergeOptimisticRoomMessages,
   mergeRoomDelta,
+  plainRoomQuoteExcerpt,
   prefetchAgentRoom,
   queueRoomSessionRef,
   readCachedRoom,
@@ -861,5 +862,10 @@ describe('agent rooms web model', () => {
     // splitRoomMentions recognizes remote workComputer agents as interactive mention chips.
     const segs = splitRoomMentions('请 @远端开发 跑下测试', [liveA, remoteB])
     expect(segs.some(s => s.kind === 'agent' && s.agent.id === 'agt_remote')).toBe(true)
+
+    // plainRoomQuoteExcerpt strips inline Markdown noise for clean single-line quote previews.
+    expect(plainRoomQuoteExcerpt('### 评审\n> 大家好，我是 **专业 Reviewer**，详见 [报告](https://example.com) 和 `foo()`')).toBe(
+      '评审 大家好，我是 专业 Reviewer，详见 报告 和 foo()',
+    )
   })
 })

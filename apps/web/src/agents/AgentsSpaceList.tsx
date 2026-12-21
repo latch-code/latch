@@ -66,6 +66,7 @@ import {
   formatImTime,
   serverPinsMap,
   UNIFIED_COPY,
+  useUnifiedPinOrder,
   useUnifiedPins,
   useUnifiedPinsCollapsed,
   useUnifiedSeen,
@@ -764,6 +765,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   }, [snapshot.customAgents, snapshot.generalAgent, rooms])
   const { optimisticPins, togglePin } = useUnifiedPins(snapshot.host?.hostId, serverPins, refreshShell, toastError, livePinKeys)
   const [pinsFolded, togglePinsFolded] = useUnifiedPinsCollapsed(snapshot.host?.hostId, snapshot.device.id)
+  const [pinOrder, savePinOrder] = useUnifiedPinOrder(snapshot.host?.hostId)
 
   // Single O(A + R) pass: O(1) active reply timestamp drives `useUnifiedSeen`, then `buildUnifiedChats` runs ONCE.
   const activeReplyAt = useMemo(() => activeChatReplyAt(snapshot, rooms, activeKey), [snapshot.agentChats, rooms, activeKey])
@@ -779,8 +781,9 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
         seenMap: seenState.seen,
         seenBaseline: seenState.baseline,
         activeKey,
+        pinOrder,
       }),
-    [snapshot, rows, rooms, frozen, optimisticPins, seenState.seen, seenState.baseline, activeKey],
+    [snapshot, rows, rooms, frozen, optimisticPins, seenState.seen, seenState.baseline, activeKey, pinOrder],
   )
 
   // If a `resume` task is explicitly promoted (phone home), bring its owner row to the top of the feed.
@@ -909,6 +912,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
           canWrite={canWrite}
           folded={pinsFolded}
           onToggleFold={togglePinsFolded}
+          onReorder={savePinOrder}
           onOpen={handleOpenItem}
           onPrefetch={handlePrefetchItem}
           onUnpin={handleTogglePin}

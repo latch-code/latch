@@ -35,6 +35,10 @@ struct AgentRoomView: View {
     @State private var composerFocused = false
     @State private var scrollToBottomTick = 0
     @State private var pendingPrependAnchorId: String?
+    @State private var anchoredMessageId: String?
+    @State private var anchorClearTask: Task<Void, Never>?
+    @State private var jumpToMessageId: String?
+    @State private var jumpToMessageTick = 0
     @State private var optimisticBubble: OptimisticRoomBubble?
     @State private var replyTo: PhoneRoomMessage?
     @State private var composerInsertion: ComposerInsertion?
@@ -641,6 +645,7 @@ struct AgentRoomView: View {
                                         roomMentionChips: index.roomMentionChips,
                                         fileScope: row?.fileScope,
                                         isLatest: isLatest,
+                                        isAnchored: anchoredMessageId == msg.id,
                                         canInspectSideSession: row?.canInspectSideSession ?? false,
                                         canWrite: canWrite,
                                         onInspect: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 0, isCodeSession: false) },
@@ -649,6 +654,10 @@ struct AgentRoomView: View {
                                         onOpenSession: { sid in model.openAppOriginSession(sid) },
                                         onOpenFile: { ref, root, sid in files.open(model, reference: ref, root: root, session: sid) },
                                         onOpenAttachment: { chip in files.open(model, reference: chip.id, root: PreviewFiles.attachmentRoot, session: roomId) },
+                                        onJumpToMessage: { targetId in
+                                            jumpToMessageId = targetId
+                                            jumpToMessageTick &+= 1
+                                        },
                                         onReply: { replyTo = msg },
                                         onRetry: {
                                             if case let .agent(aid, _, _, _) = msg.author {
@@ -791,6 +800,37 @@ struct AgentRoomView: View {
                     if let lastBlockId { proxy.scrollTo(lastBlockId, anchor: .bottom) }
                     proxy.scrollTo("room-bottom", anchor: .bottom)
                 }
+            }
+            .onChange(of: jumpToMessageTick) { _, _ in
+                guard let targetId = jumpToMessageId else { return }
+                let matchedBlock = blocks.first { block in
+                    switch block {
+                    case let .message(m): return m.id == targetId
+                    case let .dispatch(_, list): return list.contains { $0.id == targetId }
+                    }
+                }
+                guard let blockId = matchedBlock?.id else { return }
+                nearBottom = false
+                withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
+                    proxy.scrollTo(blockId, anchor: .center)
+                }
+                anchorClearTask?.cancel()
+                withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
+                    anchoredMessageId = targetId
+                }
+                anchorClearTask = Task {
+                    try? await Task.sleep(for: .milliseconds(1600))
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
+                            if anchoredMessageId == targetId { anchoredMessageId = nil }
+                        }
+                    }
+                }
+            }
+            .onDisappear {
+                anchorClearTask?.cancel()
+                anchorClearTask = nil
             }
         }
     }
@@ -1954,6 +1994,7 @@ private struct AgentRoomMessageRowView: View, Equatable {
     let roomMentionChips: [PromptMentionChip]
     let fileScope: ReplyFileScope?
     let isLatest: Bool
+    let isAnchored: Bool
     let canInspectSideSession: Bool
     let canWrite: Bool
     let onInspect: (String) -> Void
@@ -1962,6 +2003,7 @@ private struct AgentRoomMessageRowView: View, Equatable {
     let onOpenSession: (String) -> Void
     let onOpenFile: (String, String?, String) -> Void
     let onOpenAttachment: (PhoneAttachChip) -> Void
+    let onJumpToMessage: (String) -> Void
     let onReply: () -> Void
     let onRetry: () -> Void
     let onStop: () -> Void
@@ -1986,6 +2028,7 @@ private struct AgentRoomMessageRowView: View, Equatable {
             && lhs.roomMentionChips == rhs.roomMentionChips
             && lhs.fileScope == rhs.fileScope
             && lhs.isLatest == rhs.isLatest
+            && lhs.isAnchored == rhs.isAnchored
             && lhs.canInspectSideSession == rhs.canInspectSideSession
             && lhs.canWrite == rhs.canWrite
     }
@@ -2024,7 +2067,9 @@ private struct AgentRoomMessageRowView: View, Equatable {
                 if !message.text.isEmpty || replyPreview != nil || !fileChips.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         if let replyPreview {
-                            RoomReplyQuoteStrip(preview: replyPreview)
+                            RoomReplyQuoteStrip(preview: replyPreview) {
+                                onJumpToMessage(replyPreview.id)
+                            }
                         }
                         if !message.text.isEmpty {
                             RoomPersonBodyView(
@@ -2045,6 +2090,10 @@ private struct AgentRoomMessageRowView: View, Equatable {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
                     .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(isAnchored ? PhoneTheme.accent.opacity(0.55) : Color.clear, lineWidth: 2)
+                    )
                     .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in width * 0.86 }
                     .contextMenu {
                         if !message.text.isEmpty {
@@ -2123,7 +2172,9 @@ private struct AgentRoomMessageRowView: View, Equatable {
 
                 VStack(alignment: .leading, spacing: 8) {
                     if let replyPreview {
-                        RoomReplyQuoteStrip(preview: replyPreview)
+                        RoomReplyQuoteStrip(preview: replyPreview) {
+                            onJumpToMessage(replyPreview.id)
+                        }
                     }
 
                     if running && !hasBody {
@@ -2272,6 +2323,12 @@ private struct AgentRoomMessageRowView: View, Equatable {
                     }
                 }
             }
+            .padding(.horizontal, isAnchored ? 8 : 0)
+            .padding(.vertical, isAnchored ? 6 : 0)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isAnchored ? PhoneTheme.accent.opacity(0.12) : Color.clear)
+            )
             .onDisappear { copyTask?.cancel() }
             .contextMenu {
                 if hasBody {
@@ -2384,13 +2441,14 @@ private struct AgentRoomSessionRefCardsView: View {
     }
 }
 
-/** Compact quote strip shown inside a room message when replying to an earlier turn (with clean Markdown stripping). */
+/** Compact quote strip shown inside a room message when replying to an earlier turn (with clean Markdown stripping and tap-to-anchor). */
 private struct RoomReplyQuoteStrip: View {
     let preview: PhoneRoomReplyPreview
+    var onTap: (() -> Void)? = nil
 
     var body: some View {
         let cleanText = PhoneAgentRooms.plainQuotePreview(preview.text)
-        HStack(spacing: 7) {
+        let content = HStack(spacing: 7) {
             RoundedRectangle(cornerRadius: 1.5)
                 .fill(PhoneTheme.lineStrong)
                 .frame(width: 2.5)
@@ -2409,6 +2467,18 @@ private struct RoomReplyQuoteStrip: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PhoneTheme.canvas.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .fixedSize(horizontal: false, vertical: true)
+        .contentShape(Rectangle())
+
+        if let onTap {
+            Button(action: onTap) {
+                content
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("引用 \(PhoneConversation.visible(preview.author))：\(PhoneConversation.visible(cleanText))")
+            .accessibilityHint("轻点跳转到原消息")
+        } else {
+            content
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { ExternalLink, FileDiff, GitBranch, Hash, Terminal } from 'lucide-react'
 import type { AgentRoomDetail, ChangedFile, ChangeList, FileChangeDetail, TaskDetail } from '@latch-code/protocol'
 import {
@@ -9,12 +9,15 @@ import {
   Icon,
   IconButton,
   InlineNotice,
+  ResizeHandle,
   SegmentedControl,
   SendGlyph,
   Skeleton,
+  type ResizePhase,
 } from '@latch-code/ui'
 import { api, errorMessage } from '../../core/api.ts'
 import { hostNow } from '../../core/hostClock.ts'
+import { storageGet, storageSet } from '../../preferences.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { workStatus } from '../../sessions.ts'
 import type { ShellState } from '../../shell/useShellLayout.tsx'
@@ -190,6 +193,31 @@ function RoomChangesTab({
   )
 }
 
+const ROOM_DRAWER_WIDTH_KEY = 'latch:agent-room-drawer-width'
+const ROOM_DRAWER_DEFAULT = 360
+const ROOM_DRAWER_MIN = 320
+const ROOM_DRAWER_MAX_HARD = 1200
+const ROOM_CHAT_MIN = 340
+const ROOM_OVERLAY_GAP = 52
+
+function readRoomDrawerWidth(): number | undefined {
+  const raw = storageGet(ROOM_DRAWER_WIDTH_KEY)
+  if (!raw) return undefined
+  const parsed = Number(raw)
+  return Number.isInteger(parsed) && parsed >= ROOM_DRAWER_MIN && parsed <= ROOM_DRAWER_MAX_HARD ? parsed : undefined
+}
+
+function computeRoomDrawerMax(containerWidth: number): number {
+  if (containerWidth <= 0) return 680
+  if (typeof window !== 'undefined' && window.innerWidth <= 960) {
+    return Math.max(ROOM_DRAWER_MIN, Math.min(ROOM_DRAWER_MAX_HARD, Math.floor(containerWidth - ROOM_OVERLAY_GAP)))
+  }
+  return Math.max(
+    ROOM_DRAWER_MIN,
+    Math.min(ROOM_DRAWER_MAX_HARD, Math.round(containerWidth * 0.72), Math.floor(containerWidth - ROOM_CHAT_MIN)),
+  )
+}
+
 /**
  * Quiet contextual activity timeline & diff drawer for a single room member's backing session.
  * Stays hidden by default and loads session detail / diffs strictly on demand when opened.
@@ -209,9 +237,43 @@ export function AgentRoomDrawer({
   onSelectSession: (sessionId: string) => void
   onClose: () => void
 }) {
-  const { snapshot, catalog } = shell
+  const { snapshot, catalog, phone } = shell
   const room = detail.room
+  const asideRef = useRef<HTMLElement>(null)
+  const [storedWidth, setStoredWidth] = useState<number | undefined>(() => readRoomDrawerWidth())
+  const [shellWidth, setShellWidth] = useState<number>(() => (typeof window === 'undefined' ? 1200 : window.innerWidth))
   const [viewMode, setViewMode] = useState<'structured' | 'changes' | 'logs'>(initialTab ?? 'structured')
+
+  useEffect(() => {
+    const parent = asideRef.current?.parentElement
+    if (!parent) return undefined
+    const measure = () => {
+      const next = Math.round(parent.getBoundingClientRect().width)
+      if (next > 0) setShellWidth(next)
+    }
+    measure()
+    if (typeof ResizeObserver !== 'function') return undefined
+    const observer = new ResizeObserver(measure)
+    observer.observe(parent)
+    return () => observer.disconnect()
+  }, [])
+
+  const drawerMax = computeRoomDrawerMax(shellWidth)
+  const drawerWidth = Math.round(Math.min(Math.max(storedWidth ?? ROOM_DRAWER_DEFAULT, ROOM_DRAWER_MIN), drawerMax))
+
+  const handleResize = (raw: number, phase: ResizePhase) => {
+    const next = Math.round(Math.min(Math.max(raw, ROOM_DRAWER_MIN), drawerMax))
+    asideRef.current?.style.setProperty('--room-drawer-width', `${next}px`)
+    if (phase === 'drag') return
+    setStoredWidth(next)
+    storageSet(ROOM_DRAWER_WIDTH_KEY, String(next))
+  }
+
+  const handleResetWidth = () => {
+    asideRef.current?.style.removeProperty('--room-drawer-width')
+    setStoredWidth(undefined)
+    storageSet(ROOM_DRAWER_WIDTH_KEY, null)
+  }
 
   useEffect(() => {
     if (initialTab) setViewMode(initialTab)
@@ -356,9 +418,23 @@ export function AgentRoomDrawer({
 
   return (
     <aside
+      ref={asideRef}
       className="agent-room-drawer"
       data-hue={activeHue}
+      style={!phone ? ({ '--room-drawer-width': `${drawerWidth}px` } as CSSProperties) : undefined}
       aria-label={isCodeSession ? drawerTitle : activeEntry ? ROOM_COPY.processTitle(activeEntry.agentName) : ROOM_COPY.viewProcess}>
+      {!phone && (
+        <ResizeHandle
+          className="agent-room-drawer-resize"
+          label={ROOM_COPY.drawerWidth}
+          edge="start"
+          value={drawerWidth}
+          min={ROOM_DRAWER_MIN}
+          max={drawerMax}
+          onResize={handleResize}
+          onReset={handleResetWidth}
+        />
+      )}
       <header className="agent-room-drawer-head">
         <div className="agent-room-drawer-title">
           {isCodeSession ? (

@@ -3799,9 +3799,21 @@ button.helper-card:focus-visible {
 .ui-popover:has(> .helper-tpl-gallery) {
   padding: 0;
 }
+@media (min-width: 768px) {
+  .ui-popover:popover-open:has(> .helper-tpl-gallery) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .ui-popover:popover-open > .helper-tpl-gallery {
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+}
 .helper-tpl-gallery {
   display: grid;
   grid-template-columns: 204px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   min-width: 0;
 }
 .helper-tpl-filter {
@@ -3809,12 +3821,12 @@ button.helper-card:focus-visible {
   padding: var(--sp-8);
   border-bottom: 1px solid var(--line);
 }
-/* Nine templates: the list scrolls by itself, so the preview and its one action stay in view beside it. */
+/* Both panes fill the gallery's body row and scroll inside it only when the popover hits its viewport max-height. */
 .helper-tpl-nav {
   display: grid;
   align-content: start;
   gap: var(--sp-2);
-  max-height: 408px;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   margin: 0;
@@ -3886,11 +3898,21 @@ button.helper-card:focus-visible {
   color: var(--ink);
 }
 .helper-tpl-detail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.helper-tpl-detail-body {
   display: grid;
   align-content: start;
   gap: var(--sp-12);
+  flex: 1 1 auto;
   min-width: 0;
-  padding: var(--sp-16);
+  min-height: 0;
+  padding: var(--sp-16) var(--sp-16) var(--sp-12);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .helper-tpl-detail-head {
   display: flex;
@@ -3973,9 +3995,10 @@ button.helper-card:focus-visible {
   overflow-wrap: anywhere;
 }
 .helper-tpl-detail-foot {
+  flex: none;
   display: flex;
   justify-content: flex-end;
-  padding-top: var(--sp-4);
+  padding: var(--sp-8) var(--sp-16) var(--sp-16);
 }
 .helper-template-tags {
   display: flex;
@@ -4003,6 +4026,7 @@ button.helper-card:focus-visible {
 @media (max-width: 767.98px) {
   .helper-tpl-gallery {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
   }
   .helper-tpl-filter {
     padding: 0 0 var(--sp-8);
@@ -4010,7 +4034,6 @@ button.helper-card:focus-visible {
   /* The sheet scrolls as one: the list stacks and the preview follows it. */
   .helper-tpl-nav {
     gap: var(--sp-4);
-    max-height: none;
     overflow-y: visible;
     border-inline-end: 0;
     padding: var(--sp-8) 0;
@@ -4018,6 +4041,13 @@ button.helper-card:focus-visible {
   .helper-tpl-detail {
     padding: var(--sp-12) 0 0;
     border-top: 1px solid var(--line);
+  }
+  .helper-tpl-detail-body {
+    padding: 0;
+    overflow-y: visible;
+  }
+  .helper-tpl-detail-foot {
+    padding: var(--sp-12) 0 0;
   }
   .helper-tpl-item {
     min-height: max(44px, var(--touch));
@@ -5248,23 +5278,48 @@ button.helper-card:focus-visible {
   margin-top: var(--sp-10);
 }
 .space-group ul.unified-pins-grid {
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--sp-4) var(--sp-2);
+  grid-template-columns: repeat(var(--pin-cols, 4), minmax(0, 1fr));
+  gap: var(--sp-4);
   margin: 0;
   padding: var(--sp-4) var(--sp-2) 0;
   list-style: none;
-}
-@media (min-width: 600px) {
-  .space-list[data-page] .space-group ul.unified-pins-grid {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-  }
 }
 .unified-pin-cell {
   position: relative;
   display: grid;
   min-width: 0;
   animation: unified-pin-enter var(--m-enter) var(--e-enter) both;
+}
+.unified-pins-section[data-reordering] .unified-pin-cell {
+  animation: none;
+}
+.unified-pin-cell[data-drag-source] > .unified-pin-btn {
+  opacity: 0.22;
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  pointer-events: none;
+}
+.unified-pin-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: calc(var(--z-float, 40) + 10);
+  margin: 0;
+  background: var(--pop);
+  color: var(--ink);
+  box-shadow: var(--sh-pop);
+  pointer-events: none;
+  will-change: transform;
+  transform-origin: center center;
+}
+:root[data-pin-dragging] {
+  cursor: grabbing;
+  user-select: none;
+}
+:root[data-pin-dragging] * {
+  cursor: grabbing !important;
 }
 @keyframes unified-pin-enter {
   from {

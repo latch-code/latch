@@ -105,6 +105,7 @@ export const ROOM_COPY = defineCopy(
     closePanel: '关闭',
     openSidePanel: '展开侧边面板',
     closeSidePanel: '收起侧边面板',
+    drawerWidth: '调整右侧面板宽度',
     viewStructured: '步骤',
     viewChanges: '改动',
     viewLogs: '日志',
@@ -132,6 +133,9 @@ export const ROOM_COPY = defineCopy(
     retry: '重试',
     replyAction: '引用',
     replyingTo: (name: string) => `引用 ${name}`,
+    jumpToQuoted: '跳转到原消息',
+    earlierMessage: '较早消息',
+    quotedUnavailable: '找不到对应的原消息',
     loadOlder: '加载更早消息',
     loadingOlder: '正在加载…',
     membersGroup: '成员',
@@ -251,6 +255,7 @@ export const ROOM_COPY = defineCopy(
     closePanel: 'Close',
     openSidePanel: 'Open side panel',
     closeSidePanel: 'Close side panel',
+    drawerWidth: 'Resize details panel',
     viewStructured: 'Steps',
     viewChanges: 'Changes',
     viewLogs: 'Logs',
@@ -278,6 +283,9 @@ export const ROOM_COPY = defineCopy(
     retry: 'Retry',
     replyAction: 'Reply',
     replyingTo: (name: string) => `Replying to ${name}`,
+    jumpToQuoted: 'Jump to original message',
+    earlierMessage: 'Earlier message',
+    quotedUnavailable: 'Original message not found',
     loadOlder: 'Load earlier messages',
     loadingOlder: 'Loading…',
     membersGroup: 'Members',
@@ -331,6 +339,24 @@ export const ROOM_COPY = defineCopy(
 )
 
 export const RELAY_LIMIT_STEPS = [2, 4, 6, 8, 12] as const
+
+/** Strips inline Markdown syntax and collapses whitespace into a clean single-line quote preview. */
+export function plainRoomQuoteExcerpt(raw: string, maxChars = 120): string {
+  const cleaned = raw
+    .replace(/```[^\n]*\n?/gu, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, (_m, alt: string) => (alt.trim() ? `[${alt.trim()}]` : '[图片]'))
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, '$1')
+    .replace(/`([^`]+)`/gu, '$1')
+    .replace(/\*\*([^*]+)\*\*/gu, '$1')
+    .replace(/__([^_]+)__/gu, '$1')
+    .replace(/~~([^~]+)~~/gu, '$1')
+    .replace(/(^|\s)\*([^*\n]+)\*(?=\s|$)/gu, '$1$2')
+    .replace(/^[ \t]*#{1,6}[ \t]+/gmu, '')
+    .replace(/^[ \t]*>[ \t]?/gmu, '')
+    .replace(/\s+/gu, ' ')
+    .trim()
+  return cleaned.length > maxChars ? `${cleaned.slice(0, maxChars).trimEnd()}…` : cleaned
+}
 
 export interface RoomInboxItem {
   roomId: string

@@ -257,6 +257,39 @@ it(
         .toContain('老周已收到你上传的截图附件并核对完成')
       await page.screenshot({ path: join(OUT, 'desktop-dark-attachment-sent.png') })
 
+      // Reply-quote anchor jump: reply to the first Agent message, then click the inline quote button inside the sent
+      // bubble and confirm the timeline scrolls to & anchors the original message with `data-anchored`.
+      const firstAgentMsg = page.locator('.agent-room-msg-agent').first()
+      const firstAgentId = (await firstAgentMsg.getAttribute('data-room-message-id'))!
+      expect(firstAgentId).toBeTruthy()
+      await firstAgentMsg.hover()
+      await firstAgentMsg.getByRole('button', { name: '引用', exact: true }).click({ timeout: 5_000 })
+      await page.locator('.agent-room-reply-bar').waitFor({ state: 'visible', timeout: 5_000 })
+      await composer.click()
+      await page.keyboard.type('好的收到，已核对')
+      await page.getByRole('button', { name: '发送' }).click({ timeout: 5_000 })
+      const inlineQuote = page.locator('button.agent-room-quote-inline').last()
+      await inlineQuote.waitFor({ state: 'visible', timeout: 5_000 })
+      await inlineQuote.click()
+      await expect
+        .poll(() => page.locator(`[data-room-message-id="${firstAgentId}"]`).getAttribute('data-anchored'), { timeout: 5_000 })
+        .toBeTruthy()
+      await expect
+        .poll(
+          async () =>
+            page.evaluate(id => {
+              const scroller = document.querySelector<HTMLElement>('.agent-room-timeline')
+              const target = document.querySelector<HTMLElement>(`[data-room-message-id="${id}"]`)
+              if (!scroller || !target) return false
+              const sr = scroller.getBoundingClientRect()
+              const tr = target.getBoundingClientRect()
+              return tr.top >= sr.top - 8 && tr.top < sr.bottom - 20
+            }, firstAgentId),
+          { timeout: 5_000 },
+        )
+        .toBe(true)
+      await page.screenshot({ path: join(OUT, 'desktop-dark-quote-anchored.png') })
+
       // Governance assertions: ZERO spurious notifications on the Bell badge, ZERO leaked room sessions in Code sidebar,
       // and in 我的 Agent the left-sidebar toggle sits on the LEFT inside `.titlebar-lead` (never stranded on the far right),
       // while the right-side toggle genuinely opens the room's right process/diff drawer.
@@ -269,9 +302,34 @@ it(
       const roomRightPanel = page.getByRole('button', { name: '展开侧边面板', exact: true })
       await roomRightPanel.waitFor({ state: 'visible', timeout: 5_000 })
       await roomRightPanel.click()
-      await page.locator('.agent-room-drawer').waitFor({ state: 'visible', timeout: 5_000 })
+      await drawer.waitFor({ state: 'visible', timeout: 5_000 })
+      // Verify the right drawer can be dragged wider via its ResizeHandle, persists across reopen, and resets on double-click.
+      const handle = drawer.getByRole('separator', { name: '调整右侧面板宽度', exact: true })
+      await handle.waitFor({ state: 'visible', timeout: 5_000 })
+      const initialWidth = Math.round((await drawer.boundingBox())!.width)
+      expect(initialWidth).toBe(360)
+      const handleBox = (await handle.boundingBox())!
+      await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(handleBox.x + handleBox.width / 2 - 220, handleBox.y + handleBox.height / 2, { steps: 6 })
+      await page.mouse.up()
+      const widenedWidth = Math.round((await drawer.boundingBox())!.width)
+      expect(widenedWidth).toBeGreaterThanOrEqual(initialWidth + 200)
+      await page.screenshot({ path: join(OUT, 'desktop-dark-drawer-resized.png') })
+      await page.emulateMedia({ colorScheme: 'light' })
+      await page.screenshot({ path: join(OUT, 'desktop-light-drawer-resized.png') })
+      await page.emulateMedia({ colorScheme: 'dark' })
+      // Close and reopen: custom width is persisted.
       await page.getByRole('button', { name: '收起侧边面板', exact: true }).click()
-      await page.locator('.agent-room-drawer').waitFor({ state: 'hidden', timeout: 5_000 })
+      await drawer.waitFor({ state: 'hidden', timeout: 5_000 })
+      await roomRightPanel.click()
+      await drawer.waitFor({ state: 'visible', timeout: 5_000 })
+      expect(Math.round((await drawer.boundingBox())!.width)).toBe(widenedWidth)
+      // Double-clicking the handle resets back to the default width.
+      await handle.dblclick()
+      expect(Math.round((await drawer.boundingBox())!.width)).toBe(initialWidth)
+      await page.getByRole('button', { name: '收起侧边面板', exact: true }).click()
+      await drawer.waitFor({ state: 'hidden', timeout: 5_000 })
       await page.getByRole('radio', { name: 'Code', exact: true }).first().click()
       await page.waitForTimeout(200)
       const codeTitlebar = await page.evaluate(() => ({
@@ -326,11 +384,7 @@ it(
       await expect.poll(() => page.locator('.titlebar .agent-room-titlebar-inner').count(), { timeout: 5_000 }).toBe(1)
 
       // Switch to a Single Personal Agent and confirm pixel-level header parity with Group Chat Room.
-      await page
-        .locator('aside')
-        .getByRole('button', { name: /小满/u })
-        .first()
-        .click({ timeout: 5_000 })
+      await page.locator('aside button[data-agent-id]').filter({ hasText: '小满' }).first().click({ timeout: 5_000 })
       await page.locator('.topbar-frame .agent-frame-who').first().waitFor({ state: 'visible', timeout: 5_000 })
       await page.screenshot({ path: join(OUT, 'desktop-dark-single-agent.png') })
       const agentHeaderMetrics = await page.evaluate(() => {

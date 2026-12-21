@@ -7,11 +7,13 @@ import {
   activeChatReplyAt,
   buildUnifiedChats,
   formatImTime,
+  orderPinnedItems,
   reconcileOptimisticPins,
   serverPinsMap,
   unifiedPinsFoldSummary,
   type UnifiedChatItem,
 } from '../src/agents/unifiedFeed.ts'
+import { computePinGridColumns } from '../src/agents/UnifiedPinnedGrid.tsx'
 
 function makeAgentSummary(id: string, name: string, extra: Partial<CustomAgentSummary> = {}): CustomAgentSummary {
   return {
@@ -400,5 +402,24 @@ describe('unified IM pinned grid & real-IM recent-reply feed', () => {
     }
     const pruned = reconcileOptimisticPins(entries, {}, new Set(['agent:agt_live', 'room:rm_mix']))
     expect(Object.keys(pruned)).toEqual(['agent:agt_live'])
+  })
+
+  it('orders pinned items by custom drag order while appending newly pinned items in pinnedAt order', () => {
+    const pinned = [{ key: 'agent:a' }, { key: 'room:r1' }, { key: 'agent:b' }, { key: 'agent:c' }]
+    expect(orderPinnedItems(pinned, ['agent:b', 'agent:gone', 'room:r1']).map(i => i.key)).toEqual([
+      'agent:b',
+      'room:r1',
+      'agent:a',
+      'agent:c',
+    ])
+    expect(orderPinnedItems(pinned, []).map(i => i.key)).toEqual(['agent:a', 'room:r1', 'agent:b', 'agent:c'])
+  })
+
+  it('scales pinned grid column count with container width so widening the sidebar reveals more pinned items', () => {
+    expect(computePinGridColumns(204)).toBe(3)
+    expect(computePinGridColumns(248)).toBe(4)
+    expect(computePinGridColumns(304)).toBe(5)
+    expect(computePinGridColumns(364)).toBe(6)
+    expect(computePinGridColumns(640)).toBe(8)
   })
 })

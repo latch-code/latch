@@ -1185,13 +1185,20 @@
 
 /* ---- Contextual Activity Timeline Drawer (2-tier compact header + hairline step rail) ---- */
 .agent-room-drawer {
+  position: relative;
   display: flex;
   flex-direction: column;
-  width: 348px;
-  max-width: 40vw;
+  width: var(--room-drawer-width, 360px);
+  max-width: 100%;
   border-left: 1px solid var(--line);
   background: var(--canvas);
   flex-shrink: 0;
+}
+.agent-room-drawer-resize {
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  z-index: 5;
 }
 .agent-room-drawer-head {
   display: flex;
@@ -1460,17 +1467,41 @@
   display: flex;
   align-items: baseline;
   gap: var(--sp-6);
-  margin-bottom: var(--sp-6);
+  width: 100%;
+  margin: 0 0 var(--sp-6);
   padding: var(--sp-4) var(--sp-8);
-  border-left: 2px solid var(--room-agent-hue, var(--line-strong));
+  border: 0;
+  border-left: 2.5px solid var(--room-agent-hue, var(--line-strong));
   border-radius: var(--r-4);
   background: color-mix(in srgb, var(--surface) 60%, transparent);
+  color: inherit;
+  font: inherit;
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
+  text-align: left;
   min-width: 0;
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    border-color var(--m-micro) var(--e-micro);
+}
+button.agent-room-quote-inline {
+  cursor: pointer;
+}
+@media (hover: hover) {
+  button.agent-room-quote-inline:hover {
+    background: color-mix(in srgb, var(--surface) 88%, var(--room-agent-hue, var(--ink)) 6%);
+    border-left-color: var(--room-agent-hue, var(--ink));
+  }
+}
+button.agent-room-quote-inline:active {
+  background: color-mix(in srgb, var(--surface) 82%, var(--room-agent-hue, var(--ink)) 10%);
+}
+button.agent-room-quote-inline:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .agent-room-quote-speaker {
-  color: var(--muted);
+  color: var(--ink-2);
   font-weight: 500;
   flex-shrink: 0;
 }
@@ -1480,6 +1511,59 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+/* Brief highlight pulse when jumping to an anchored original message from a quoted reply. */
+.agent-room-msg-agent[data-anchored] {
+  border-radius: var(--r-12);
+  animation: room-message-anchor 1.6s var(--e-enter) both;
+}
+.agent-room-msg-person[data-anchored] .agent-room-person-bubble {
+  animation: room-bubble-anchor 1.6s var(--e-enter) both;
+}
+@keyframes room-message-anchor {
+  0% {
+    background-color: color-mix(in srgb, var(--room-agent-hue, var(--accent)) 16%, transparent);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--room-agent-hue, var(--accent)) 14%, transparent);
+  }
+  35% {
+    background-color: color-mix(in srgb, var(--room-agent-hue, var(--accent)) 12%, transparent);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--room-agent-hue, var(--accent)) 10%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+@keyframes room-bubble-anchor {
+  0% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 48%, transparent);
+  }
+  40% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-room-msg-agent[data-anchored] {
+    animation: none;
+    background-color: color-mix(in srgb, var(--room-agent-hue, var(--accent)) 12%, transparent);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--room-agent-hue, var(--accent)) 10%, transparent);
+  }
+  .agent-room-msg-person[data-anchored] .agent-room-person-bubble {
+    animation: none;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 42%, transparent);
+  }
+}
+:root[data-motion='reduce'] .agent-room-msg-agent[data-anchored] {
+  animation: none;
+  background-color: color-mix(in srgb, var(--room-agent-hue, var(--accent)) 12%, transparent);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--room-agent-hue, var(--accent)) 10%, transparent);
+}
+:root[data-motion='reduce'] .agent-room-msg-person[data-anchored] .agent-room-person-bubble {
+  animation: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 42%, transparent);
 }
 .agent-room-reply-bar {
   display: flex;
@@ -2154,7 +2238,7 @@
     top: 0;
     right: 0;
     bottom: 0;
-    width: min(348px, 100%);
+    width: min(var(--room-drawer-width, 360px), 100%);
     max-width: 100%;
     z-index: 4;
     box-shadow: var(--sh-lift);
@@ -2164,6 +2248,12 @@
   }
 }
 @media (max-width: 767.98px) {
+  .agent-room-drawer {
+    width: 100%;
+  }
+  .agent-room-drawer-resize {
+    display: none;
+  }
   .agent-room-header {
     padding: 0 var(--sp-8) 0 var(--sp-4);
     gap: var(--sp-6);
