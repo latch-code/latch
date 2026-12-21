@@ -18,7 +18,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/readme/agents-dark.png">
-    <img src=".github/readme/agents.png" width="410" alt="Icons of the supported agents: Codex, Claude Code, OpenCode, pi, DeepSeek Harness, Qwen Code, goose, Cursor, Antigravity, Grok Build, GitHub Copilot">
+    <img src=".github/readme/agents.png" width="450" alt="Icons of the supported agents: Codex, Claude Code, OpenCode, pi, DeepSeek Harness, Qwen Code, goose, Cursor, Antigravity, Grok Build, GitHub Copilot, Kimi Code, Kiro, Kilo, Cline, Auggie, Factory Droid, Devin, CodeBuddy, Hermes, MiMo Code, Qoder CLI, OMP, Mistral Vibe">
   </picture>
 </p>
 

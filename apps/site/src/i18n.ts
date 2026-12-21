@@ -132,7 +132,7 @@ const en = {
   meta: {
     homeTitle: 'Latch | One workbench for the agents on your computers',
     homeDescription:
-      'Run Personal Agents, reusable Agent Teams, and 11+ coding agents on Mac or Linux, extended by reviewed plugins and iPhone or iPad.',
+      'Run Personal Agents, reusable Agent Teams, and 24+ coding agents on Mac or Linux, extended by reviewed plugins and iPhone or iPad.',
     dlTitle: 'Download Latch for Mac, Linux, iPhone and iPad',
     dlDescription:
       'Get Latch for Mac, iPhone and iPad, or run the Host from source on Linux with SSH pairing. Windows and Android are coming later.',
@@ -523,7 +523,7 @@ const zh: Copy = {
   },
   meta: {
     homeTitle: 'Latch | 把电脑上的 Agent 放进同一个工作台',
-    homeDescription: '在 Mac 与 Linux 运行个人 Agent、可复用团队与 11+ 编程 Agent，支持先审后用的插件与 iPhone、iPad 随时跟进。',
+    homeDescription: '在 Mac 与 Linux 运行个人 Agent、可复用团队与 24+ 编程 Agent，支持先审后用的插件与 iPhone、iPad 随时跟进。',
     dlTitle: '下载 Latch：Mac、Linux 与 iPhone/iPad',
     dlDescription: '获取 Latch Mac、iPhone 与 iPad 版，或在 Linux 源码运行 Host 并经 SSH 免证书配对。Windows 与 Android 稍后推出。',
     notFoundTitle: '找不到这个页面 | Latch',
