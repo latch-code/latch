@@ -1118,9 +1118,6 @@
   display: grid;
   gap: var(--sp-16);
 }
-.agent-room-select {
-  height: 36px;
-}
 .agent-room-member-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
