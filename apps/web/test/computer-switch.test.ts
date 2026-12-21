@@ -9,6 +9,7 @@ import { cutRemoteSessions, orderComputerLists, otherComputerLists, otherWaiting
 import { useOpenedMark } from '../src/core/attend.ts'
 import type { ComputerResult, ComputersView, LatchShell, SshToolEvent } from '../src/core/shell.ts'
 import { useSshPanels } from '../src/shell/useSshPanels.tsx'
+import { RemoteFolderDialog } from '../src/components/RemoteFolderDialog.tsx'
 
 const localId = 'a'.repeat(52)
 const remoteId = 'b'.repeat(52)
@@ -101,6 +102,67 @@ it('unmounts a minimized SSH panel on scope loss and never resurrects its output
     expect(container.querySelector('[data-panels="1"]')).toBeTruthy()
     display(view)
     expect(container.querySelector('[data-panels="0"]')).toBeTruthy()
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    delete window.latchShell
+    vi.unstubAllGlobals()
+  }
+})
+
+it('resumes a remote folder read after disconnection, discards the late answer and never replays a write', async () => {
+  const folder = (path: string) => ({
+    ok: true as const,
+    data: { path, parent: '/', home: '/home', roots: [], entries: [], source: 'latch' as const },
+  })
+  let reply!: (result: ReturnType<typeof folder>) => void
+  const pending = new Promise<ReturnType<typeof folder>>(resolve => {
+    reply = resolve
+  })
+  const browse = vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce(folder('/home/recovered'))
+  const write = vi.fn()
+  let update!: (next: ComputersView) => void
+  window.latchShell = {
+    kind: 'electron',
+    remote: true,
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => view,
+      subscribe: callback => {
+        update = callback
+        return () => {}
+      },
+      open: async () => ({ ok: true }),
+    },
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    await act(async () =>
+      root.render(
+        createElement(RemoteFolderDialog, {
+          hostId: remoteId,
+          remote: { browse, addProject: write, addProjectFolders: write, cloneProject: write },
+          computerName: 'build-mini',
+          onClose: vi.fn(),
+          onAdded: vi.fn(),
+        }),
+      ),
+    )
+    expect(browse).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('[aria-busy="true"]')).toBeTruthy()
+    await act(async () => update({ computers: [{ ...view.computers[1]!, state: 'offline' }] }))
+    expect(container.textContent).toContain('电脑已离线')
+    expect(container.querySelector('.remote-dir-list[aria-busy]')).toBeNull()
+    await act(async () => update(view))
+    expect(browse).toHaveBeenCalledTimes(2)
+    expect(container.textContent).toContain('添加当前目录（recovered）')
+    await act(async () => reply(folder('/home/stale')))
+    expect(container.textContent).not.toContain('stale')
+    expect(container.textContent).toContain('添加当前目录（recovered）')
+    expect(write).not.toHaveBeenCalled()
   } finally {
     act(() => root.unmount())
     container.remove()

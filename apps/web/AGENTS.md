@@ -32,7 +32,7 @@
 - 读 `HarnessInfo.capabilities` 与 `level`，不判 Driver；共享编码与 Host、测试向量一致。
 - 侧栏按设备排项目，旧会话用主目录；活跃按本轮开始时间排。
 - 项目菜单仅新会话、编辑；会话冻结目录；可见时每 30 秒按 Host 的 `checkedOut` 分类（GIT-REVIEW）。
-- 桌面文件夹签名需 `folders.protocolVersion === 1`。缺听写桥提示重开桌面端。跨机核来源，导航等选中回执；SSH 管理走 `shellRemoteControl()`。
+- 桌面文件夹签名需 `folders.protocolVersion === 1`。缺听写桥提示重开桌面端。跨机核来源，导航等选中回执；SSH 走 `shellRemoteControl()`，重连只重读目录。
 - 头像 URL 末次释放即收。计量同 Host。拖入引用整删不补，输出勾选。首屏补齐，重读留锚，新消息淡入。派发按快照、目标去重定位，批审限原项。
 - 分工绑原文，确认列收件人，偏好不授权。删会话勾选才清临时产物，过期重选。
 - 设置留草稿、授权读回/准备原号；终端按需挂载保活，可删摘录。壳层原样重试未知写，接入离页不跳转，自行组队限本条。ProfileLayer 跨断点只移容器，保留实例，失去 `view`/`all` 即卸载。

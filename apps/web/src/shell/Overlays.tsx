@@ -359,6 +359,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
       )}
       {shell.remoteFolderDialog && shell.remoteControl && (
         <RemoteFolderDialog
+          hostId={snapshot.host.hostId}
           remote={shell.remoteControl}
           computerName={shell.computer}
           onClose={shell.closeRemoteFolderDialog}
