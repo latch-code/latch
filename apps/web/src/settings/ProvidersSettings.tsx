@@ -150,6 +150,7 @@ const COPY = defineCopy(
     removeKey: '移除密钥',
     deleteService: '删除服务',
     ownedBy: (plugin: string) => `由 ${plugin} 提供`,
+    configurePlugin: '配置插件',
     delete: '删除',
     renameService: '重命名服务',
     changeAddress: '修改地址',
@@ -257,6 +258,7 @@ const COPY = defineCopy(
     removeKey: 'Remove key',
     deleteService: 'Delete service',
     ownedBy: (plugin: string) => `From ${plugin}`,
+    configurePlugin: 'Configure plugin',
     delete: 'Delete',
     renameService: 'Rename service',
     changeAddress: 'Change address',
@@ -1471,6 +1473,7 @@ export function ProviderPage({
   onProbed,
   onSaved,
   onDeleted,
+  onOpenPlugin,
 }: {
   admin: boolean
   configReady: boolean
@@ -1491,6 +1494,7 @@ export function ProviderPage({
   onProbed: (failure: ProbeFailure | null) => void
   onSaved: (provider: ProviderSettings) => void
   onDeleted: () => void
+  onOpenPlugin?: ((pluginId: string) => void) | undefined
 }) {
   const [saving, setSaving] = useState(false)
   const [waiting, setWaiting] = useState(false)
@@ -1684,7 +1688,18 @@ export function ProviderPage({
             })
           }}
         />
-        {owned && <SettingsRow title={COPY.ownedBy(provider.offer!.pluginName ?? provider.offer!.pluginId)} />}
+        {owned && (
+          <SettingsRow
+            title={COPY.ownedBy(provider.offer!.pluginName ?? provider.offer!.pluginId)}
+            trailing={
+              onOpenPlugin && (
+                <Button variant="ghost" size="sm" onClick={() => onOpenPlugin(provider.offer!.pluginId)}>
+                  {COPY.configurePlugin}
+                </Button>
+              )
+            }
+          />
+        )}
         <SettingsRow
           title={SERVICE_FORM.address}
           description={<MiddleEllipsis text={provider.baseURL} className="settings-mono" />}

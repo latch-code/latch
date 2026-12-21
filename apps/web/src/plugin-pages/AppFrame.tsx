@@ -89,7 +89,12 @@ interface FrameProps {
    * A draft's preview: the bundle from `moduleUrl` (the build route), a bridge that never calls the Host, and no
    * diagnostics sent anywhere.
    */
-  preview?: { moduleUrl: string; tasks?: readonly AppPreviewTask[]; settings?: readonly PluginSettingField[]; onPreviewOnly: () => void }
+  preview?: {
+    moduleUrl: string
+    tasks?: readonly AppPreviewTask[]
+    settings?: readonly PluginSettingField[]
+    onPreviewOnly: (reason?: 'session' | 'plugin') => void
+  }
   /** This device is this computer (`host.sock`). */
   local?: boolean
   /** The Host offers this device Latch terminals: a login runs in one. */

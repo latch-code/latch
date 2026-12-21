@@ -30,8 +30,8 @@ export interface PreviewBridgeDeps {
   info: () => AppHostInfo
   send: (message: AppShellMessage) => void
   setView: (state: unknown) => void
-  /** The page tried something the preview does not do (start or continue a session, open one). */
-  onPreviewOnly: () => void
+  /** The page tried something the preview does not do (start or continue a session, open one, or call local plugin APIs). */
+  onPreviewOnly: (reason?: 'session' | 'plugin') => void
   now?: () => number
 }
 
@@ -117,7 +117,7 @@ export function createPreviewBridge(deps: PreviewBridgeDeps): ParentBridge {
       case 'tasks.start':
       case 'tasks.continue':
       case 'nav.openSession':
-        deps.onPreviewOnly()
+        deps.onPreviewOnly('session')
         throw new Refusal('preview')
       case 'tasks.lookup':
         return { status: 'not-found' }
@@ -182,7 +182,7 @@ export function createPreviewBridge(deps: PreviewBridgeDeps): ParentBridge {
       case 'plugin.services.restart':
       case 'plugin.login':
       case 'nav.openLink':
-        deps.onPreviewOnly()
+        deps.onPreviewOnly('plugin')
         throw new Refusal('preview')
     }
   }

@@ -26,6 +26,7 @@ const COPY = defineCopy(
     preview: '预览',
     apply: '确认',
     newApp: '应用页面',
+    settingsApp: '插件设置页',
     inDevelopment: '开发中',
     progress: '进度',
     sourceSession: '来自会话',
@@ -38,6 +39,7 @@ const COPY = defineCopy(
     sample: '样例预览',
     previousSample: '上次构建成功的样例预览',
     previewNoSessions: '预览里不会开会话',
+    previewNoPlugin: '预览不调用本机插件或服务，安装后即可使用',
     applied: '已安装',
     open: '打开',
     retrySame: '重试同一请求',
@@ -59,6 +61,7 @@ const COPY = defineCopy(
     preview: 'Preview',
     apply: 'Confirm',
     newApp: 'App page',
+    settingsApp: 'Plugin settings page',
     inDevelopment: 'In development',
     progress: 'Progress',
     sourceSession: 'From session',
@@ -71,6 +74,7 @@ const COPY = defineCopy(
     sample: 'Sample preview',
     previousSample: 'Sample preview from the last successful build',
     previewNoSessions: 'The preview cannot start sessions',
+    previewNoPlugin: 'The preview does not call local plugin methods or services. Install to use them.',
     applied: 'Installed',
     open: 'Open',
     retrySame: 'Retry same request',
@@ -219,7 +223,8 @@ export function AppDraftCard({
   const source = record.source
   const sessionTitle = source ? snapshot.tasks.find(task => task.id === source.sessionId)?.title : undefined
   const manifest = detail?.revision === record.revision ? detail.bundle.manifest : undefined
-  const app = manifest?.apps?.[0]
+  const app = manifest?.apps?.find(item => item.placement !== 'settings') ?? manifest?.apps?.[0]
+  const settingsOnly = Boolean(manifest?.apps?.length) && manifest!.apps!.every(item => item.placement === 'settings')
   const preview = record.preview?.modules.find(module => module.appId === (app?.id ?? record.preview?.modules[0]?.appId))
   const failed = phase === 'build-failed'
   const lines = diagnostics?.revision === build?.revision ? (diagnostics?.items ?? []) : []
@@ -251,7 +256,7 @@ export function AppDraftCard({
   return (
     <section className="new-app-card" aria-label={COPY.appId(record.id)} data-phase={phase}>
       <header className="new-app-head">
-        <h3>{COPY.newApp}</h3>
+        <h3>{settingsOnly ? COPY.settingsApp : COPY.newApp}</h3>
         <span className="new-app-id">{record.id}</span>
         <span className="new-app-spacer" />
         {source && <span className="new-app-dev">{COPY.inDevelopment}</span>}
@@ -337,7 +342,7 @@ export function AppDraftCard({
                 moduleUrl: `${route(record.id)}/builds/${pagePreview.bundleHash}.js`,
                 ...(app?.preview?.tasks ? { tasks: app.preview.tasks } : {}),
                 ...(manifest?.settings ? { settings: manifest.settings } : {}),
-                onPreviewOnly: () => setNotice(COPY.previewNoSessions),
+                onPreviewOnly: reason => setNotice(reason === 'plugin' ? COPY.previewNoPlugin : COPY.previewNoSessions),
               }}
             />
           </div>
@@ -350,7 +355,7 @@ export function AppDraftCard({
           <strong>{COPY.applied}</strong>
           <span className="new-app-meta">{`· ${record.id} ${record.version}`}</span>
           <span className="new-app-spacer" />
-          {app && onOpenApp && record.enabled && (
+          {app && app.placement !== 'settings' && onOpenApp && record.enabled && (
             <Button variant="ghost" onClick={() => onOpenApp({ pluginId: record.id, appId: app.id })}>
               {COPY.open}
             </Button>

@@ -670,9 +670,14 @@ export function PluginRiskFacts({ review, extra }: { review: PluginPackageReview
 }
 
 export interface AppliedPluginChange {
+  id?: string
   name: string
   version: string
   kind: ReturnType<typeof pluginChangeCopy>['kind']
+  /** True when the plugin declares a settings page, options, services, model services or Harnesses to configure. */
+  needsConfiguration?: boolean
+  /** First standalone sidebar App page (`placement !== 'settings'`), when present. */
+  openApp?: { pluginId: string; appId: string; title: string }
 }
 
 export function PluginAppliedResult({ change }: { change: AppliedPluginChange }) {

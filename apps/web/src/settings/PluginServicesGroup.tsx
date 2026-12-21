@@ -4,11 +4,12 @@ import { Button, Collapse, FoldHeader, InlineNotice, StatusPill } from '@latch-c
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
-import { SettingsGroup, SettingsRow } from './common.tsx'
+import { SettingsFold, SettingsGroup, SettingsRow } from './common.tsx'
 
 const COPY = defineCopy(
   {
     title: '服务',
+    foldedTitle: '托管服务与日志',
     restart: '重启',
     changePort: '换端口',
     logs: '日志',
@@ -35,6 +36,7 @@ const COPY = defineCopy(
   },
   {
     title: 'Services',
+    foldedTitle: 'Managed services & logs',
     restart: 'Restart',
     changePort: 'Change port',
     logs: 'Logs',
@@ -62,10 +64,14 @@ const COPY = defineCopy(
 )
 
 const servicesPath = (id: string) => `plugins/${encodeURIComponent(id)}/services`
+const needsAttention = (service: PluginServiceView) =>
+  service.state !== 'starting' && service.state !== 'running' && service.state !== 'stopped'
 
 /**
- * The services a plugin package declares, under its page in 设置 › 插件: state, the port on this Mac, 重启 and 换端口 on
- * this Mac, and the last output for a device that sees everything. Read again whenever the Host says something changed.
+ * The services a plugin package declares: state, the port on this Mac, 重启 and 换端口 on this Mac, and the last output
+ * for a device that sees everything. When rendered alongside a custom settings page (`collapsible`), healthy services
+ * fold away so ports and logs stay 1 click away without duplicating status controls; any unhealthy service expands
+ * automatically.
  */
 export function PluginServicesGroup({
   pluginId,
@@ -73,14 +79,17 @@ export function PluginServicesGroup({
   logs: mayReadLogs,
   revision,
   disabled,
+  collapsible = false,
 }: {
   pluginId: string
   local: boolean
   /** The device's data scope is all: the Host gives it the output. */
   logs: boolean
-  /** The snapshot's revision: a change reads the services again. */
+  /** The snapshot's revision or plugin fingerprint: a change reads the services again. */
   revision: number | string | undefined
   disabled: boolean
+  /** Fold under a compact disclosure when paired with a custom settings page and all services are healthy. */
+  collapsible?: boolean
 }) {
   useLocale()
   const [services, setServices] = useState<PluginServiceView[] | null>(null)
@@ -132,10 +141,11 @@ export function PluginServicesGroup({
     }
   }
 
-  return (
-    <SettingsGroup title={COPY.title}>
+  const anyAttention = services.some(needsAttention)
+  const rows = (
+    <SettingsGroup title={collapsible && !anyAttention ? undefined : COPY.title}>
       {services.map(service => {
-        const warn = service.state !== 'starting' && service.state !== 'running' && service.state !== 'stopped'
+        const warn = needsAttention(service)
         const reason = service.error ? COPY.error[service.error] : undefined
         const details = [
           ...(service.port !== undefined ? [COPY.port(service.port)] : []),
@@ -181,6 +191,16 @@ export function PluginServicesGroup({
       {error && <InlineNotice tone="error">{error}</InlineNotice>}
     </SettingsGroup>
   )
+
+  if (collapsible && !anyAttention) {
+    const summary = services.map(service => `${service.title} · ${COPY.state[service.state]}`).join(' / ')
+    return (
+      <SettingsFold label={`${COPY.foldedTitle} · ${summary}`} lazy>
+        {rows}
+      </SettingsFold>
+    )
+  }
+  return rows
 }
 
 /** The last lines of a service's output, read when opened. */

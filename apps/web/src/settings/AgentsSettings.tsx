@@ -231,6 +231,7 @@ const COPY = defineCopy(
     copyInstallFor: (name: string) => `复制 ${name} 的安装命令`,
     pluginOffers: '插件提供',
     addPluginOffer: (name: string) => `添加 ${name}`,
+    configurePlugin: '配置插件',
     newSessionDefault: '新会话默认',
     lastUsed: '上次所用',
     defaultTip: (fallback: string) =>
@@ -394,6 +395,7 @@ const COPY = defineCopy(
     copyInstallFor: (name: string) => `Copy the ${name} install command`,
     pluginOffers: 'From plugins',
     addPluginOffer: (name: string) => `Add ${name}`,
+    configurePlugin: 'Configure plugin',
     newSessionDefault: 'Default for new sessions',
     lastUsed: 'Last used',
     defaultTip: (fallback: string) =>
@@ -1129,6 +1131,7 @@ export function AgentPage({
   onSaved,
   onDeleted,
   onAddAccount,
+  onOpenPlugin,
   on,
   local = false,
   sessions = 0,
@@ -1146,6 +1149,7 @@ export function AgentPage({
   onSaved: () => Promise<void>
   onDeleted: () => void
   onAddAccount?: ((preset: AgentPreset) => void) | undefined
+  onOpenPlugin?: ((pluginId: string) => void) | undefined
   /** How many sessions this device sees on this Harness. */
   sessions?: number
   /** 「这台 Mac 上」 or 「 <name> 上」: where the definition starts. */
@@ -1237,6 +1241,18 @@ export function AgentPage({
             })
           }}
         />
+        {owned && agent.offer && (
+          <SettingsRow
+            title={COPY.ownedBy(agent.offer.pluginName ?? agent.offer.pluginId)}
+            trailing={
+              onOpenPlugin && (
+                <Button variant="ghost" size="sm" onClick={() => onOpenPlugin(agent.offer!.pluginId)}>
+                  {COPY.configurePlugin}
+                </Button>
+              )
+            }
+          />
+        )}
       </SettingsGroup>
       <SettingsGroup
         title={COPY.launch}
@@ -2004,12 +2020,14 @@ export function AgentsSettings({
   snapshot,
   onChanged,
   initialPage,
+  onOpenPlugin,
 }: {
   snapshot: AppSnapshot
   /** Reads the snapshot again; settles once one read after the call is in. */
   onChanged: () => void | Promise<void>
   /** A page to open on, each time a new one is given. */
   initialPage?: AgentPageTarget | undefined
+  onOpenPlugin?: ((pluginId: string) => void) | undefined
 }) {
   const [data, setData] = useSectionRead('agents')
   const [error, setError] = useState('')
@@ -2391,6 +2409,7 @@ export function AgentsSettings({
           onSaved={refreshed}
           onDeleted={done}
           onAddAccount={canManageAccounts ? setAccountPreset : undefined}
+          {...(onOpenPlugin ? { onOpenPlugin } : {})}
           on={on}
           local={local}
           sessions={snapshot.tasks.filter(task => task.harnessId === agent.id).length}

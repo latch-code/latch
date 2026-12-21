@@ -14,6 +14,7 @@ import {
 import { PluginMarketplace } from '../src/plugin-marketplace/PluginMarketplace.tsx'
 import { useInstalledPluginSwitch } from '../src/plugin-marketplace/InstalledPluginSwitch.tsx'
 import { provideSessionLinks } from '../src/core/sessionLinks.ts'
+import { resetPluginCache } from '../src/settings/pluginCache.ts'
 
 const catalogManifests = {
   'shift-handoff': { name: 'Shift handoff', version: '1.0.0' },
@@ -64,6 +65,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   element.remove()
+  resetPluginCache()
   vi.unstubAllGlobals()
 })
 
@@ -73,6 +75,9 @@ const render = (props: {
   connected?: boolean
   source?: Parameters<typeof PluginMarketplace>[0]['source']
   onManage?: (id: string) => void
+  managingPluginId?: string | null
+  onManagingPluginChange?: (id: string | null) => void
+  onOpenApp?: (target: { pluginId: string; appId: string }) => void
 }) =>
   act(async () =>
     root.render(
@@ -83,6 +88,9 @@ const render = (props: {
         source: props.source ?? 'bundled',
         onSourceChange: vi.fn(),
         onManage: props.onManage ?? vi.fn(),
+        ...(props.managingPluginId !== undefined ? { managingPluginId: props.managingPluginId } : {}),
+        ...(props.onManagingPluginChange ? { onManagingPluginChange: props.onManagingPluginChange } : {}),
+        ...(props.onOpenApp ? { onOpenApp: props.onOpenApp } : {}),
         snapshot: props.snapshot,
         access: props.access,
       }),
@@ -1017,4 +1025,184 @@ it('lists and stages a non-bundled official plugin returned by the remote catalo
   )
   await act(async () => buttons(dialog(), '审阅并安装')[0]!.click())
   expect(stage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pluginId: 'lark', revision: larkRevision }))
+})
+
+it('auto-builds a settings-page TSX plugin inside install review and routes straight to configuration', async () => {
+  const settingsRev = revision
+  const bundleHash = 'f'.repeat(64)
+  const buildCalls: unknown[] = []
+  let failOnce = true
+  const onManagingPluginChange = vi.fn()
+  const onManage = vi.fn()
+  const settingsManifest = {
+    formatVersion: 2 as const,
+    id: 'release-check',
+    version: '1.0.0',
+    name: 'Bridge Settings Demo',
+    description: 'Configure your bridge directly.',
+    requires: { appSdk: '^1' },
+    settings: [{ key: 'token', type: 'secret' as const, title: 'Token' }],
+    apps: [
+      {
+        id: 'settings',
+        title: 'Bridge Settings',
+        entry: 'src/settings.tsx',
+        placement: 'settings' as const,
+        capabilities: {},
+        dataVersion: 1,
+      },
+    ],
+  }
+  const settingsDetail: PluginPackageDetail = {
+    id: 'release-check',
+    name: 'Bridge Settings Demo',
+    version: '1.0.0',
+    description: 'Configure your bridge directly.',
+    revision: settingsRev,
+    enabled: false,
+    trusted: false,
+    capabilities: ['setting:token'],
+    state: 'draft',
+    pages: 1,
+    catalog: { revision: settingsRev, version: '1.0.0' },
+    bundle: { manifest: settingsManifest, files: [{ path: 'src/settings.tsx', content: 'export default () => null' }] },
+    review: {
+      ...review,
+      revision: settingsRev,
+      version: '1.0.0',
+      pages: [{ id: 'settings', title: 'Bridge Settings', capabilities: {}, dataVersion: 1 }],
+    },
+  }
+  const settingsReview: PluginPackageReview = settingsDetail.review
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/catalog/check')) return Response.json(checkedCatalog('1.0.0'))
+    if (url.endsWith('/catalog/preview')) {
+      return Response.json({ bundle: settingsDetail.bundle, review: settingsReview } satisfies PluginCatalogPreview)
+    }
+    if (url.endsWith('/catalog/stage') && init?.method === 'POST') {
+      return Response.json({ package: settingsDetail })
+    }
+    if (url.endsWith('/plugin-packages')) return Response.json({ packages: [] })
+    if (url.endsWith('/plugin-packages/release-check')) return Response.json({ package: settingsDetail })
+    if (url.includes('/plugin-packages/release-check/review')) return Response.json({ review: { ...settingsReview, installId } })
+    if (url.endsWith('/plugin-packages/release-check/build') && init?.method === 'POST') {
+      buildCalls.push(JSON.parse(String(init.body)))
+      if (failOnce) {
+        failOnce = false
+        return Response.json({
+          build: {
+            id: 'b-fail',
+            revision: settingsRev,
+            status: 'failed',
+            at: new Date().toISOString(),
+            durationMs: 12,
+            typeChecked: true,
+            modules: [],
+            diagnostics: [{ tool: 'tsc', file: 'src/settings.tsx', line: 1, column: 1, message: 'syntax error' }],
+          },
+        })
+      }
+      return Response.json({
+        build: {
+          id: 'b-ok',
+          revision: settingsRev,
+          status: 'ok',
+          at: new Date().toISOString(),
+          durationMs: 18,
+          typeChecked: true,
+          modules: [{ appId: 'settings', bundleHash, bytes: 128 }],
+          diagnostics: [],
+        },
+      })
+    }
+    if (url.endsWith('/plugin-packages/release-check/apply') && init?.method === 'POST') {
+      return Response.json({ package: { ...settingsDetail, state: 'applied', appliedRevision: settingsRev, enabled: true } })
+    }
+    if (url.endsWith('/plugins')) return Response.json({ plugins: [] })
+    return new Response(null, { status: 404 })
+  })
+
+  const state = admin('auto-build-settings')
+  state.snapshot.catalog = { features: { pluginPackages: true, appPages: 1 } } as AppSnapshot['catalog']
+  await render({ ...state, source: 'bundled', onManage, onManagingPluginChange })
+  await settle()
+
+  // Open the catalog card and click 审阅并安装 -> stages draft and immediately auto-builds inside the review dialog.
+  await act(async () => card('发布检查记录').click())
+  await settle()
+  const stageBtn = buttons(dialog(), '审阅并安装')[0]!
+  expect(stageBtn).toBeDefined()
+  await act(async () => stageBtn.click())
+  await settle()
+
+  // Must NEVER show the old redirect cliff "在插件设置中构建"; first build failed so retry is shown.
+  expect(dialog().textContent).not.toContain('在插件设置中构建')
+  expect(dialog().textContent).toContain('syntax error')
+  expect(enabled(buttons(dialog(), '确认安装')[0]!)).toBe(false)
+
+  // Retry build inside the same dialog — succeeds and enables 确认安装 with no broken settings sample preview.
+  await act(async () => buttons(dialog(), '重新构建')[0]!.click())
+  await settle()
+  expect(buildCalls).toHaveLength(2)
+  expect(dialog().textContent).not.toContain('样例预览')
+  const confirm = buttons(dialog(), '确认安装')[0]!
+  expect(enabled(confirm)).toBe(true)
+
+  // Confirm install -> done screen offers 前往配置 as the primary CTA and routes into in-workspace detail.
+  await act(async () => confirm.click())
+  await settle()
+  const configureNow = buttons(dialog(), '前往配置')[0]!
+  expect(configureNow).toBeDefined()
+  await act(async () => configureNow.click())
+  expect(onManagingPluginChange).toHaveBeenCalledWith('release-check')
+  expect(onManage).not.toHaveBeenCalled()
+})
+
+it('renders plugin detail and configuration directly inside the marketplace workspace without leaving to Settings', async () => {
+  const onManagingPluginChange = vi.fn()
+  const onManage = vi.fn()
+  const appliedRecord: PluginPackageSummary = {
+    ...summary,
+    state: 'applied',
+    appliedRevision: revision,
+    appliedVersion: '1.0.0',
+    enabled: true,
+    capabilities: ['setting:mode'],
+  }
+  const appliedDetail: PluginPackageDetail = { ...appliedRecord, bundle, review: { ...review, baseAppliedRevision: revision } }
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/catalog/check')) return Response.json(checkedCatalog('1.0.0'))
+    if (url.endsWith('/plugin-packages')) return Response.json({ packages: [appliedRecord] })
+    if (url.endsWith('/plugin-packages/' + id)) return Response.json({ package: appliedDetail })
+    if (url.endsWith('/plugins')) {
+      return Response.json({
+        plugins: [{ id, name: bundle.manifest.name, version: '1.0.0', enabled: true, capabilities: ['setting:mode'], managed: 'package' }],
+      })
+    }
+    if (url.endsWith('/settings')) return Response.json({ schema: [], values: {}, secretSet: {}, paths: {} })
+    if (url.endsWith('/provides')) return Response.json({ models: [], harnesses: [] })
+    if (url.endsWith('/services')) return Response.json({ services: [] })
+    if (url.endsWith('/tool-trust')) return Response.json({ tools: [] })
+    return new Response(null, { status: 404 })
+  })
+
+  const state = admin('in-workspace-detail')
+  await render({ ...state, source: 'installed', managingPluginId: null, onManage, onManagingPluginChange })
+  await settle()
+
+  const configureBtn = buttons(element, '配置')[0]!
+  expect(configureBtn).toBeDefined()
+  await act(async () => configureBtn.click())
+  expect(onManagingPluginChange).toHaveBeenCalledExactlyOnceWith(id)
+  expect(onManage).not.toHaveBeenCalled()
+
+  // Now render with managingPluginId set -> full-canvas detail renders inside the marketplace with a Back button.
+  await render({ ...state, source: 'installed', managingPluginId: id, onManage, onManagingPluginChange })
+  await settle()
+  expect(element.querySelector('.plugin-market-detail')).not.toBeNull()
+  expect(element.querySelector('.plugin-detail-view[data-surface="workspace"]')).not.toBeNull()
+  const backBtn = buttons(element, '返回已安装')[0]!
+  expect(backBtn).toBeDefined()
+  await act(async () => backBtn.click())
+  expect(onManagingPluginChange).toHaveBeenLastCalledWith(null)
 })

@@ -330,7 +330,7 @@ function LatchProvides({
   plugins: PluginInfo[] | undefined
   pages: ReadonlyMap<string, number>
   onMcp?: () => void
-  onPlugins?: () => void
+  onPlugins?: (pluginId?: string) => void
 }) {
   const [developer, setDeveloper] = useState(false)
   const servers = harnesses.filter(takesLatchServers)
@@ -371,7 +371,7 @@ function LatchProvides({
                 <span className="extension-trailing">
                   <Badge>{COPY.data}</Badge>
                   {onPlugins && (
-                    <Button variant="link" size="xs" onClick={onPlugins}>
+                    <Button variant="link" size="xs" onClick={() => onPlugins(plugin.id)}>
                       {COPY.manage}
                     </Button>
                   )}
@@ -415,7 +415,7 @@ export function ExtensionsSettings({
 }: {
   snapshot: AppSnapshot
   initialHarness?: string
-  onSection?: (section: 'mcp' | 'plugins') => void
+  onSection?: (section: 'mcp' | 'plugins', extra?: { pluginId?: string }) => void
 }) {
   const [open, setOpen] = useState<string | undefined>(initialHarness)
   const [reportRead, setReportRead] = useState<{ key: string; reports?: ExtensionsResponse; error?: string }>()
@@ -531,7 +531,7 @@ export function ExtensionsSettings({
         plugins={currentProvisions?.plugins}
         pages={currentProvisions?.pages ?? NO_PAGES}
         {...(onSection && mcp ? { onMcp: () => onSection('mcp') } : {})}
-        {...(onSection ? { onPlugins: () => onSection('plugins') } : {})}
+        {...(onSection ? { onPlugins: pluginId => onSection('plugins', pluginId ? { pluginId } : undefined) } : {})}
       />
     </>
   )

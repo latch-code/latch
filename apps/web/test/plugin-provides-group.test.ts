@@ -60,4 +60,47 @@ describe('the 提供 group of a plugin', () => {
     document.body.replaceChildren()
     expect((await mount(404)).host.textContent).toBe('')
   })
+
+  it('offers direct navigation buttons for wired model services and Harnesses', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          models: [
+            { id: 'chat', name: 'Local chat', kind: 'openai-compatible', providerId: 'local-models-chat', state: 'running', models: 2 },
+            { id: 'gateway', name: 'Gateway', kind: 'openai-compatible', state: 'stopped', models: 0 },
+          ],
+          harnesses: [
+            { id: 'vendor', name: 'Vendor Agent', found: true, agentId: 'vendor' },
+            { id: 'later', name: 'Later Agent', found: false },
+          ],
+        } satisfies PluginProvidesView),
+      ),
+    )
+    setLocale('zh-CN')
+    const onOpenProvider = vi.fn()
+    const onOpenHarness = vi.fn()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () =>
+      root.render(
+        createElement(PluginProvidesGroup, {
+          pluginId: 'local-models',
+          revision: 1,
+          onOpenProvider,
+          onOpenHarness,
+        }),
+      ),
+    )
+    const providerButtons = [...host.querySelectorAll('button')].filter(button => button.textContent === '查看模型服务')
+    const harnessButtons = [...host.querySelectorAll('button')].filter(button => button.textContent === '查看 Harness')
+    expect(providerButtons).toHaveLength(1)
+    expect(harnessButtons).toHaveLength(1)
+    await act(async () => providerButtons[0]!.click())
+    await act(async () => harnessButtons[0]!.click())
+    expect(onOpenProvider).toHaveBeenCalledExactlyOnceWith('local-models-chat')
+    expect(onOpenHarness).toHaveBeenCalledExactlyOnceWith('vendor')
+  })
 })

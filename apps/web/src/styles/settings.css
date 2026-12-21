@@ -2074,6 +2074,24 @@
   border: 1px solid var(--line-strong);
   border-radius: var(--r-12);
   background: var(--card);
+  transition:
+    border-color var(--m-micro) var(--e-micro),
+    box-shadow var(--m-micro) var(--e-micro);
+}
+.plugin-setting-card:hover {
+  border-color: var(--ink-2);
+  box-shadow: var(--sh-1);
+}
+.plugin-nav-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.plugin-nav-title-group .plugin-market-icon {
+  width: var(--sp-28);
+  height: var(--sp-28);
+  border-radius: var(--r-6);
 }
 .plugin-nav-row {
   display: flex;
@@ -2192,9 +2210,153 @@
   -webkit-app-region: no-drag;
 }
 .plugin-description {
+  margin: 0;
   color: var(--ink-2);
   font-size: var(--fs-ui);
   line-height: var(--lh-ui-para);
+}
+
+/* Unified plugin detail & configuration layout (shared by Marketplace workspace and 设置 › 插件). */
+.plugin-detail-view {
+  display: grid;
+  gap: var(--sp-16);
+  min-width: 0;
+}
+.plugin-detail-view[data-surface='workspace'] {
+  gap: var(--sp-20);
+}
+.plugin-detail-hero {
+  display: grid;
+  gap: var(--sp-12);
+  padding: var(--sp-20);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--card);
+  box-shadow: var(--sh-1);
+}
+.plugin-detail-view[data-surface='settings'] .plugin-detail-hero {
+  padding: var(--sp-16);
+  box-shadow: none;
+}
+.plugin-detail-hero-main {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-16);
+  min-width: 0;
+}
+.plugin-detail-hero-main .plugin-market-icon {
+  width: var(--sp-48);
+  height: var(--sp-48);
+  border-radius: var(--r-12);
+}
+.plugin-detail-hero-text {
+  display: grid;
+  gap: var(--sp-6);
+  flex: 1;
+  min-width: 0;
+}
+.plugin-detail-hero-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.plugin-detail-title {
+  margin: 0;
+  font-size: var(--fs-work-section);
+  line-height: var(--lh-work-section);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.plugin-detail-view[data-surface='workspace'] .plugin-detail-title {
+  font-size: var(--fs-work-title);
+  line-height: var(--lh-work-title);
+  letter-spacing: var(--ls-work-title);
+}
+.plugin-detail-version {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-variant-numeric: tabular-nums;
+}
+.plugin-detail-capabilities {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.plugin-detail-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--sp-8);
+  padding-block-start: var(--sp-12);
+  border-block-start: 1px solid var(--line);
+}
+.plugin-detail-switch {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: auto;
+  padding-block-start: var(--sp-2);
+}
+.plugin-detail-in-use {
+  margin: 0;
+  color: var(--amber);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+}
+.plugin-detail-settings-section {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+.plugin-detail-settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding-inline: var(--sp-2);
+}
+.plugin-detail-section-label {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 600;
+}
+.plugin-detail-settings-section .plugin-settings-page {
+  margin-bottom: 0;
+}
+.plugin-detail-danger {
+  color: var(--red);
+}
+.plugin-provides-trailing {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-8);
+}
+.plugin-delete-data-check {
+  margin-block-start: var(--sp-12);
+}
+@media (max-width: 599px) {
+  .plugin-detail-hero {
+    padding: var(--sp-16);
+  }
+  .plugin-detail-hero-main {
+    gap: var(--sp-12);
+  }
+  .plugin-detail-hero-main .plugin-market-icon {
+    width: var(--sp-40);
+    height: var(--sp-40);
+    border-radius: var(--r-8);
+  }
 }
 .plugin-risk-facts {
   display: grid;

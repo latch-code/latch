@@ -344,12 +344,14 @@ export function ProvidersSection({
   access,
   reads,
   initialProviderId,
+  onOpenPlugin,
   onChanged,
 }: {
   snapshot: AppSnapshot
   access: DeviceAccess
   reads: ModelSettingsReads
   initialProviderId?: string | undefined
+  onOpenPlugin?: ((pluginId: string) => void) | undefined
   onChanged: () => void
 }) {
   const [data, setData] = useState(reads.providers)
@@ -900,6 +902,7 @@ export function ProvidersSection({
               saved(provider)
             }}
             onDeleted={deleted}
+            {...(onOpenPlugin ? { onOpenPlugin } : {})}
           />
         </>
       ),

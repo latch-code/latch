@@ -24,7 +24,8 @@ import {
 import { ArrowRight, LibraryBig, ListChecks, Package } from 'lucide-react'
 import { plugins as bundledCatalog } from '../../../../examples/latch.catalog.json'
 import releasePreview from '../../../../examples/marketplace/release-check-preview.webp?url'
-import { api, inlineError } from '../core/api.ts'
+import { inlineError } from '../core/api.ts'
+import { onAppUpdated } from '../core/appEvents.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { beforeHan, computerName, describeFailure, hereComputer, thisComputer } from '../core/securityCopy.ts'
@@ -32,11 +33,20 @@ import { VisibleText } from '../components/VisibleText.tsx'
 import { Loading } from '../settings/common.tsx'
 import { PluginFileViewer } from '../settings/CreatorPluginReview.tsx'
 import { PluginAppliedResult, PluginRiskFacts, type AppliedPluginChange } from '../settings/PluginMutationReview.tsx'
-import { canEditPluginPackages, needsPageBuild, pendingPluginChange } from '../settings/pluginAssets.ts'
+import { canEditPluginPackages, pendingPluginChange } from '../settings/pluginAssets.ts'
+import {
+  invalidatePluginCache,
+  peekPluginPackages,
+  pluginAudienceKey,
+  pluginSnapshotKey,
+  prefetchPluginDetail,
+  readPluginPackages,
+} from '../settings/pluginCache.ts'
 import { SHELL_COPY } from '../shell/copy.ts'
 import { BundledPluginPreview } from './BundledPluginPreview.tsx'
 import { InstalledPluginList, type OfficialCatalogListing } from './InstalledPluginList.tsx'
 import { useInstalledPluginSwitch } from './InstalledPluginSwitch.tsx'
+import { MarketplacePluginDetail } from './MarketplacePluginDetail.tsx'
 import type { MarketplaceTab } from './route.ts'
 import { PluginMarketIcon } from './PluginArtwork.tsx'
 import { usePluginAddMarketplace } from './PluginAddMarketplace.tsx'
@@ -85,7 +95,9 @@ const COPY = defineCopy(
     reviewUpdate: '审阅更新',
     reviewVersion: '审阅插件',
     confirm: '确认',
-    buildInSettings: '在插件设置中构建',
+    configureNow: '前往配置',
+    openApp: (title: string) => `打开 ${title}`,
+    managePlugin: '管理插件',
     manage: '查看已有插件',
     installedVersion: (version: string) => `已安装 v${version}`,
     availableVersion: (version: string) => `可更新到 v${version}`,
@@ -155,7 +167,9 @@ const COPY = defineCopy(
     reviewUpdate: 'Review update',
     reviewVersion: 'Review plugin',
     confirm: 'Confirm',
-    buildInSettings: 'Build in plugin settings',
+    configureNow: 'Configure',
+    openApp: (title: string) => `Open ${title}`,
+    managePlugin: 'Manage plugin',
     manage: 'View local plugin',
     installedVersion: (version: string) => `Installed v${version}`,
     availableVersion: (version: string) => `Update to v${version} available`,
@@ -384,7 +398,14 @@ export function PluginMarketplace({
   showBundled,
   source,
   onSourceChange,
+  managingPluginId,
+  onManagingPluginChange,
   onManage,
+  onChanged,
+  onOpenSession,
+  onOpenApp,
+  onOpenProvider,
+  onOpenHarness,
   onCreatePlugin,
   creatorBlockedReason,
 }: {
@@ -395,7 +416,15 @@ export function PluginMarketplace({
   showBundled: boolean
   source: MarketplaceTab
   onSourceChange: (value: MarketplaceTab) => void
-  onManage: (id: string) => void
+  /** When provided alongside `onManagingPluginChange`, plugin details render inline in the full Marketplace canvas. */
+  managingPluginId?: string | null | undefined
+  onManagingPluginChange?: ((id: string | null) => void) | undefined
+  onManage?: ((id: string) => void) | undefined
+  onChanged?: (() => void) | undefined
+  onOpenSession?: ((id: string) => void) | undefined
+  onOpenApp?: ((target: { pluginId: string; appId: string }) => void) | undefined
+  onOpenProvider?: ((providerId: string) => void) | undefined
+  onOpenHarness?: ((agentId: string) => void) | undefined
   onCreatePlugin?: (query?: string) => void
   creatorBlockedReason?: string | undefined
 }) {
@@ -408,6 +437,8 @@ export function PluginMarketplace({
   const showTabs = canEdit && showBundled
   const showInstalled = showTabs && source === 'installed'
   const showFeatured = showBundled && !showAdd && !showInstalled
+  const inWorkspaceDetail = onManagingPluginChange !== undefined
+  const activeDetailId = inWorkspaceDetail && canEdit && managingPluginId ? managingPluginId : null
   const [selected, setSelected] = useState<OfficialCatalogListing | null>(null)
   // The saved draft the dialog reviews, then what was applied.
   const [review, setReview] = useState<{ id: string; revision?: string; done?: AppliedPluginChange } | null>(null)
@@ -419,6 +450,8 @@ export function PluginMarketplace({
   const [query, setQuery] = useState('')
   const [facet, setFacet] = useState<Facet>('all')
   const storageKey = JSON.stringify([snapshot.host?.hostId, snapshot.device.id])
+  const audience = pluginAudienceKey(snapshot, access)
+  const structureKey = pluginSnapshotKey(snapshot)
   const official = useOfficialPluginCheck(open && showBundled && !showAdd && canEdit && connected, storageKey, catalogIds)
   const checkedCatalog = canEdit ? official.check?.result : undefined
   const activeCatalog = useMemo<OfficialCatalogListing[]>(() => {
@@ -436,7 +469,10 @@ export function PluginMarketplace({
     scope: string
     catalog: PluginCatalogCheckResult | undefined
     packages: PluginPackageSummary[]
-  } | null>(null)
+  } | null>(() => {
+    const cached = canEdit ? peekPluginPackages(audience) : undefined
+    return cached ? { scope: storageKey, catalog: undefined, packages: cached } : null
+  })
   const records = canEdit && installationList?.scope === storageKey ? installationList.packages : null
   const [recordsError, setRecordsError] = useState('')
   const [retry, setRetry] = useState(0)
@@ -453,12 +489,13 @@ export function PluginMarketplace({
   const addPosition = useRef(0)
   const searchField = useRef<HTMLInputElement>(null)
   const dialogFor = useRef<string | undefined>(undefined)
+  const detailReturnId = useRef<string | null>(null)
   useLayoutEffect(() => {
     dialogFor.current = selected?.id
   }, [selected?.id])
   useLayoutEffect(() => {
-    if (open && showFeatured && bundledResults.current) bundledResults.current.scrollTop = bundledPosition.current
-  }, [open, showFeatured])
+    if (open && showFeatured && !activeDetailId && bundledResults.current) bundledResults.current.scrollTop = bundledPosition.current
+  }, [activeDetailId, open, showFeatured])
 
   useEffect(() => {
     if (!canEdit) {
@@ -469,23 +506,37 @@ export function PluginMarketplace({
     if (!open || !connected) return
     const abort = new AbortController()
     setRecordsError('')
-    void api<{ packages: PluginPackageSummary[] }>('plugin-packages', { signal: abort.signal }).then(
-      result => {
-        if (!abort.signal.aborted) setInstallationList({ scope: storageKey, catalog: checkedCatalog, packages: result.packages })
+    void readPluginPackages(audience, { signal: abort.signal, fresh: true }).then(
+      packages => {
+        if (!abort.signal.aborted) setInstallationList({ scope: storageKey, catalog: checkedCatalog, packages })
       },
       cause => {
         if (!abort.signal.aborted) setRecordsError(inlineError(cause))
       },
     )
     return () => abort.abort()
-  }, [canEdit, connected, open, retry, snapshot.revision, storageKey, checkedCatalog])
-  const reloadRecords = () => setRetry(current => current + 1)
+  }, [audience, canEdit, connected, open, retry, structureKey, storageKey, checkedCatalog])
+
+  useEffect(() => {
+    if (!canEdit || !open) return undefined
+    return onAppUpdated(() => {
+      invalidatePluginCache(audience)
+      setRetry(current => current + 1)
+    })
+  }, [audience, canEdit, open])
+
+  const reloadRecords = () => {
+    invalidatePluginCache(audience)
+    setRetry(current => current + 1)
+    onChanged?.()
+  }
   const installedSwitch = useInstalledPluginSwitch({
-    active: open && showInstalled,
+    active: open && showInstalled && !activeDetailId,
     editable: canEdit,
     connected,
     storageKey,
-    revision: snapshot.revision,
+    audience,
+    revision: structureKey,
     onChanged: reloadRecords,
   })
   const local = records?.find(item => item.id === selected?.id)
@@ -503,9 +554,19 @@ export function PluginMarketplace({
       if (dialogFor.current === id) setReview({ id, revision })
     },
   })
+  const openDetail = (id: string) => {
+    setSelected(null)
+    setReview(null)
+    if (inWorkspaceDetail) {
+      detailReturnId.current = id
+      onManagingPluginChange(id)
+    } else {
+      onManage?.(id)
+    }
+  }
   const addView = usePluginAddMarketplace({
-    active: open && (showAdd || showInstalled),
-    installedView: showInstalled,
+    active: open && (showAdd || showInstalled || activeDetailId !== null),
+    installedView: showInstalled || activeDetailId !== null,
     connected,
     editable: canAdd,
     npmEnabled,
@@ -513,24 +574,28 @@ export function PluginMarketplace({
     storageKey: `latch:npm-market:${storageKey}`,
     records: records ?? [],
     onStage: reloadRecords,
-    onManage,
+    onManage: openDetail,
     onReview: (id, revision) => {
       setSelected(null)
       setReview({ id, revision })
     },
   })
+  // If an update check for a modified local draft opens the npm replacement preview, exit detail view so the user sees it.
+  useEffect(() => {
+    if (activeDetailId && !addView.browsing && onManagingPluginChange) {
+      onSourceChange('installed')
+      onManagingPluginChange(null)
+    }
+  }, [activeDetailId, addView.browsing, onManagingPluginChange, onSourceChange])
+
   const appPages = snapshot.catalog?.features?.appPages === 1
   const reviewRecord = records?.find(item => item.id === review?.id)
   const reviewRevisionHint = review?.revision ?? reviewRecord?.revision
-  const canPrefetchReview =
-    reviewRevisionHint !== reviewRecord?.appliedRevision
-    && (!appPages
-      || (selected?.id === review?.id && bundledView.preview
-        ? !needsPageBuild(bundledView.preview.bundle.manifest)
-        : reviewRecord !== undefined && !reviewRecord.capabilities.some(item => item.startsWith('app:'))))
+  const canPrefetchReview = reviewRevisionHint !== reviewRecord?.appliedRevision
   const installReview = usePluginInstallReview({
     id: review?.id,
     scope: storageKey,
+    audience,
     active: open && canEdit && connected && review !== null && review.done === undefined,
     revisionHint: reviewRevisionHint,
     nameHint: reviewRecord?.name,
@@ -543,16 +608,16 @@ export function PluginMarketplace({
   })
 
   useLayoutEffect(() => {
-    if (showAdd && addResults.current) {
+    if (showAdd && !activeDetailId && addResults.current) {
       addResults.current.scrollTop = addView.browsing ? addPosition.current : 0
     }
-  }, [addView.browsing, showAdd])
+  }, [activeDetailId, addView.browsing, showAdd])
 
   useLayoutEffect(() => {
-    if (showInstalled && installedResults.current) {
+    if (showInstalled && !activeDetailId && installedResults.current) {
       installedResults.current.scrollTop = addView.browsing ? installedPosition.current : 0
     }
-  }, [addView.browsing, showInstalled])
+  }, [activeDetailId, addView.browsing, showInstalled])
 
   const resetResults = () => {
     bundledPosition.current = 0
@@ -721,9 +786,19 @@ export function PluginMarketplace({
     setReview(null)
   }
   const manage = (id: string) => {
-    setSelected(null)
-    setReview(null)
-    onManage(id)
+    openDetail(id)
+  }
+  const closeDetail = () => {
+    const returnId = detailReturnId.current ?? activeDetailId
+    detailReturnId.current = null
+    onManagingPluginChange?.(null)
+    if (returnId) {
+      requestAnimationFrame(() => {
+        const container = showAdd ? addResults.current : showInstalled ? installedResults.current : bundledResults.current
+        const target = container?.querySelector<HTMLElement>(`[data-review-return="${CSS.escape(returnId)}"]`) ?? container
+        target?.focus({ preventScroll: true })
+      })
+    }
   }
   const reviewName = installReview.name ?? reviewRecord?.name
   const dialogTitle =
@@ -741,15 +816,32 @@ export function PluginMarketplace({
       {COPY.cancel}
     </Button>
   )
+  const installedUpToDate = Boolean(canEdit && selectedInstallId && status === 'current' && !canStage && !savedDraft)
+  const selectedConfigurable = Boolean(
+    (shownLocal?.pages ?? 0) > 0
+    || shownLocal?.capabilities.some(
+      capability =>
+        capability.startsWith('setting:')
+        || capability.startsWith('service:')
+        || capability.startsWith('tool:')
+        || capability.startsWith('provider:')
+        || capability.startsWith('harness:'),
+    ),
+  )
   const dialogFooter =
     shownStep === 'overview' ? (
       <>
-        {canEdit && selectedInstallId && (
+        {canEdit && selectedInstallId && !installedUpToDate && (
           <Button size="md" variant="ghost" disabled={!connected || dialogLocked} onClick={() => manage(selectedInstallId)}>
             {COPY.manage}
           </Button>
         )}
         {cancel}
+        {installedUpToDate && selectedInstallId && (
+          <Button size="md" variant="primary" disabled={!connected || dialogLocked} onClick={() => manage(selectedInstallId)}>
+            {selectedConfigurable ? COPY.configureNow : COPY.managePlugin}
+          </Button>
+        )}
         {canEdit && canStage && (
           <Button
             size="md"
@@ -787,6 +879,11 @@ export function PluginMarketplace({
           </Button>
         ) : (
           <>
+            {installReview.buildFailed && (
+              <Button size="md" variant="ghost" disabled={!connected || dialogLocked} onClick={() => manage(review.id)}>
+                {COPY.managePlugin}
+              </Button>
+            )}
             {selected && (
               <Button size="md" variant="ghost" disabled={dialogLocked} onClick={() => setReview(null)}>
                 {COPY.back}
@@ -795,27 +892,57 @@ export function PluginMarketplace({
             {cancel}
           </>
         )}
-        {installReview.pageBuild ? (
-          <Button size="md" variant="primary" disabled={!connected} onClick={() => manage(review.id)}>
-            {COPY.buildInSettings}
+        {(installReview.retrying || !installReview.applied) && (
+          <Button
+            size="md"
+            variant="primary"
+            loading={installReview.busy || installReview.building}
+            disabled={!connected || !installReview.ready}
+            onClick={installReview.apply}>
+            {installReview.retrying ? COPY.retrySame : (installReview.confirmLabel ?? COPY.confirm)}
           </Button>
-        ) : (
-          (installReview.retrying || !installReview.applied) && (
-            <Button
-              size="md"
-              variant="primary"
-              loading={installReview.busy}
-              disabled={!connected || !installReview.ready}
-              onClick={installReview.apply}>
-              {installReview.retrying ? COPY.retrySame : (installReview.confirmLabel ?? COPY.confirm)}
-            </Button>
-          )
         )}
       </>
     ) : shownStep === 'done' ? (
-      <Button size="md" variant="primary" onClick={closeDialog}>
-        {COPY.done}
-      </Button>
+      <>
+        {shownDone?.needsConfiguration && shownDone.id ? (
+          <>
+            <Button size="md" onClick={closeDialog}>
+              {COPY.done}
+            </Button>
+            <Button size="md" variant="primary" disabled={!connected} onClick={() => manage(shownDone.id!)}>
+              {COPY.configureNow}
+            </Button>
+          </>
+        ) : shownDone?.openApp && onOpenApp ? (
+          <>
+            <Button size="md" onClick={closeDialog}>
+              {COPY.done}
+            </Button>
+            <Button
+              size="md"
+              variant="primary"
+              onClick={() => {
+                const target = shownDone.openApp!
+                closeDialog()
+                onOpenApp(target)
+              }}>
+              {COPY.openApp(shownDone.openApp.title)}
+            </Button>
+          </>
+        ) : (
+          <>
+            {canEdit && shownDone?.id && inWorkspaceDetail && (
+              <Button size="md" variant="ghost" disabled={!connected} onClick={() => manage(shownDone.id!)}>
+                {COPY.managePlugin}
+              </Button>
+            )}
+            <Button size="md" variant="primary" onClick={closeDialog}>
+              {COPY.done}
+            </Button>
+          </>
+        )}
+      </>
     ) : undefined
   const dialog = (
     <Dialog
@@ -871,6 +998,65 @@ export function PluginMarketplace({
       ) : null}
     </Dialog>
   )
+  const detailRecord = activeDetailId ? records?.find(item => item.id === activeDetailId) : undefined
+  const detailRelease = activeDetailId ? releaseById.get(activeDetailId) : undefined
+  const detailOfficial = Boolean(detailRecord?.catalog && detailRelease)
+  const detailHasDraft = Boolean(detailRecord && pendingPluginChange(detailRecord))
+  const detailExtraUpdate = detailRecord && !detailOfficial ? addView.updateControl(detailRecord, false, detailHasDraft) : null
+  const detailUpdateActions = detailRecord ? (
+    detailOfficial && detailRelease ? (
+      <>
+        <Button size="sm" variant="ghost" disabled={!connected || checking || dialogLocked} loading={checking} onClick={official.refresh}>
+          {COPY.check}
+        </Button>
+        {detailRelease.status === 'available' && (
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={!connected || checking || dialogLocked}
+            onClick={() => setSelected(detailRelease.entry)}>
+            {COPY.reviewUpdate}
+          </Button>
+        )}
+      </>
+    ) : (
+      (detailExtraUpdate?.actions ?? null)
+    )
+  ) : null
+  const detailUpdateNotice = detailExtraUpdate?.error ? (
+    <InlineNotice tone="error">{detailExtraUpdate.error}</InlineNotice>
+  ) : detailExtraUpdate?.status === 'available' && detailExtraUpdate.version ? (
+    <InlineNotice>{COPY.availableVersion(detailExtraUpdate.version)}</InlineNotice>
+  ) : detailOfficial && official.check?.status === 'failed' && checkFailure ? (
+    <InlineNotice tone="error">{checkFailure}</InlineNotice>
+  ) : null
+
+  if (activeDetailId) {
+    return (
+      <section className="plugin-market plugin-market-in-detail" aria-label={SHELL_COPY.marketplace}>
+        {dialog}
+        <MarketplacePluginDetail
+          key={activeDetailId}
+          pluginId={activeDetailId}
+          fromTab={showAdd ? 'add' : showInstalled ? 'installed' : 'bundled'}
+          connected={connected}
+          snapshot={snapshot}
+          access={access}
+          records={records}
+          updateActions={detailUpdateActions}
+          updateNotice={detailUpdateNotice}
+          onBack={closeDetail}
+          onReloadRecords={reloadRecords}
+          onChanged={() => onChanged?.()}
+          onOpenSession={onOpenSession}
+          onOpenApp={onOpenApp}
+          onOpenProvider={onOpenProvider}
+          onOpenHarness={onOpenHarness}
+        />
+      </section>
+    )
+  }
+
   return (
     <section className="plugin-market" aria-labelledby={titleId}>
       {dialog}
@@ -980,8 +1166,13 @@ export function PluginMarketplace({
                               type="button"
                               className="plugin-market-card-heading"
                               id={titleId + item.id}
+                              data-review-return={item.id}
                               aria-describedby={`${titleId}${item.id}-description ${titleId}${item.id}-kind`}
                               aria-haspopup="dialog"
+                              onMouseEnter={() => {
+                                if (release.record)
+                                  prefetchPluginDetail(audience, release.record.id, release.record.revision, release.record.appliedRevision)
+                              }}
                               onClick={() => {
                                 setReview(null)
                                 setSelected(item)
@@ -1063,6 +1254,7 @@ export function PluginMarketplace({
                     onReviewUpdate={setSelected}
                     onReviewDraft={id => setReview({ id })}
                     onManage={manage}
+                    onPrefetch={record => prefetchPluginDetail(audience, record.id, record.revision, record.appliedRevision)}
                   />
                 )}
               </div>

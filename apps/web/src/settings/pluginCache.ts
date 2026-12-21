@@ -1,0 +1,227 @@
+import type { AppSnapshot, PluginInfo, PluginPackageDetail, PluginPackageSummary } from '@latch-code/protocol'
+import { api } from '../core/api.ts'
+import type { DeviceAccess } from '../core/permissions.ts'
+
+/**
+ * In-memory, audience-scoped read cache for plugin lists, package summaries and package details.
+ *
+ * Keeps transitions between the marketplace, installed grid and plugin detail pages instant (0 ms first paint via
+ * stale-while-revalidate) while deduplicating concurrent requests and isolating every Host / device / permission scope.
+ * Lives only in process memory; switching Host, device or scope discards earlier entries immediately.
+ */
+
+const MAX_DETAILS = 24
+
+interface AudienceStore {
+  packages?: PluginPackageSummary[]
+  plugins?: PluginInfo[]
+  details: Map<string, PluginPackageDetail>
+  inFlightPackages?: Promise<PluginPackageSummary[]>
+  inFlightPlugins?: Promise<PluginInfo[]>
+  inFlightDetails: Map<string, Promise<PluginPackageDetail>>
+}
+
+let currentAudience = ''
+let store: AudienceStore = emptyStore()
+
+function emptyStore(): AudienceStore {
+  return { details: new Map(), inFlightDetails: new Map() }
+}
+
+function storeFor(audience: string): AudienceStore {
+  if (audience !== currentAudience) {
+    currentAudience = audience
+    store = emptyStore()
+  }
+  return store
+}
+
+/** Audience key binding cached reads to one Host instance, device identity and permission scope. */
+export function pluginAudienceKey(snapshot: AppSnapshot, access: DeviceAccess): string {
+  return JSON.stringify([
+    snapshot.instanceId ?? '',
+    snapshot.host?.hostId ?? '',
+    snapshot.device.id,
+    snapshot.device.dataScope ?? '',
+    access.local,
+    access.admin,
+    [...access.scopes].toSorted(),
+  ])
+}
+
+/**
+ * Fingerprint of snapshot fields that change when plugins, apps, panels, skills, models or Harnesses change.
+ * Unrelated task streaming updates do not change this key, preventing redundant API storms during active runs.
+ */
+export function pluginSnapshotKey(snapshot: AppSnapshot): string {
+  const apps = (snapshot.apps ?? []).map(app => `${app.pluginId}/${app.appId}:${app.revision}:${app.bundleHash ?? ''}:${app.status}`)
+  const catalog = snapshot.catalog
+  const panels = (catalog?.uiPanels ?? []).map(panel => `${panel.pluginId}:${panel.id}:${panel.moduleHash ?? ''}`)
+  const skills = (catalog?.skills ?? []).map(skill => `${skill.pluginId}:${skill.id}`)
+  const providers = (catalog?.providers ?? []).map(provider => `${provider.id}:${provider.models.length}`)
+  const unusable = (catalog?.unusableProviders ?? []).map(provider => `${provider.id}:${provider.reason}`)
+  const harnesses = (catalog?.harnesses ?? []).map(harness => `${harness.id}:${harness.status ?? ''}`)
+  const pages = (catalog?.workspacePages ?? []).map(page => `${page.pluginId}/${page.pageId}:${page.version}`)
+  return JSON.stringify([apps, panels, skills, providers, unusable, harnesses, pages])
+}
+
+export function peekPluginPackages(audience: string): PluginPackageSummary[] | undefined {
+  return audience === currentAudience ? store.packages : undefined
+}
+
+export function peekPluginList(audience: string): PluginInfo[] | undefined {
+  return audience === currentAudience ? store.plugins : undefined
+}
+
+export function peekPluginDetail(
+  audience: string,
+  id: string,
+  revision?: string,
+  appliedRevision?: string,
+): PluginPackageDetail | undefined {
+  if (audience !== currentAudience) return undefined
+  const detail = store.details.get(id)
+  if (!detail) return undefined
+  if (revision !== undefined && detail.revision !== revision) return undefined
+  if (appliedRevision !== undefined && detail.appliedRevision !== appliedRevision) return undefined
+  return detail
+}
+
+function keepDetail(bucket: AudienceStore, detail: PluginPackageDetail): void {
+  bucket.details.delete(detail.id)
+  bucket.details.set(detail.id, detail)
+  if (bucket.details.size > MAX_DETAILS) {
+    const oldest = bucket.details.keys().next().value
+    if (oldest !== undefined) bucket.details.delete(oldest)
+  }
+}
+
+function seedPluginPackages(audience: string, packages: PluginPackageSummary[]): void {
+  const bucket = storeFor(audience)
+  bucket.packages = packages
+  // Drop any cached detail whose saved or applied revision moved on.
+  const byId = new Map(packages.map(item => [item.id, item]))
+  for (const [id, detail] of bucket.details) {
+    const summary = byId.get(id)
+    if (!summary || summary.revision !== detail.revision || summary.appliedRevision !== detail.appliedRevision) {
+      bucket.details.delete(id)
+    }
+  }
+}
+
+export function seedPluginList(audience: string, plugins: PluginInfo[]): void {
+  storeFor(audience).plugins = plugins
+}
+
+export function seedPluginDetail(audience: string, detail: PluginPackageDetail): void {
+  keepDetail(storeFor(audience), detail)
+}
+
+export function invalidatePluginCache(audience?: string, id?: string): void {
+  if (audience === undefined || audience === currentAudience) {
+    if (id !== undefined) {
+      store.details.delete(id)
+      store.inFlightDetails.delete(id)
+    } else {
+      store.details.clear()
+      store.inFlightDetails.clear()
+    }
+    store.packages = undefined
+    store.plugins = undefined
+    store.inFlightPackages = undefined
+    store.inFlightPlugins = undefined
+  }
+}
+
+export function resetPluginCache(): void {
+  currentAudience = ''
+  store = emptyStore()
+}
+
+export async function readPluginPackages(
+  audience: string,
+  options: { signal?: AbortSignal; fresh?: boolean } = {},
+): Promise<PluginPackageSummary[]> {
+  const bucket = storeFor(audience)
+  if (!options.fresh && bucket.packages !== undefined) return bucket.packages
+  if (options.fresh || !bucket.inFlightPackages) {
+    const request = api<{ packages: PluginPackageSummary[] }>('plugin-packages').then(result => {
+      if (audience === currentAudience) seedPluginPackages(audience, result.packages)
+      return result.packages
+    })
+    bucket.inFlightPackages = request
+    void request.finally(() => {
+      if (bucket.inFlightPackages === request) bucket.inFlightPackages = undefined
+    })
+  }
+  return await withSignal(bucket.inFlightPackages, options.signal)
+}
+
+export async function readPluginList(audience: string, options: { signal?: AbortSignal; fresh?: boolean } = {}): Promise<PluginInfo[]> {
+  const bucket = storeFor(audience)
+  if (!options.fresh && bucket.plugins !== undefined) return bucket.plugins
+  if (options.fresh || !bucket.inFlightPlugins) {
+    const request = api<{ plugins: PluginInfo[] }>('plugins').then(result => {
+      if (audience === currentAudience) bucket.plugins = result.plugins
+      return result.plugins
+    })
+    bucket.inFlightPlugins = request
+    void request.finally(() => {
+      if (bucket.inFlightPlugins === request) bucket.inFlightPlugins = undefined
+    })
+  }
+  return await withSignal(bucket.inFlightPlugins, options.signal)
+}
+
+export async function readPluginDetail(
+  audience: string,
+  id: string,
+  options: { revision?: string; appliedRevision?: string; signal?: AbortSignal; fresh?: boolean } = {},
+): Promise<PluginPackageDetail> {
+  const bucket = storeFor(audience)
+  if (!options.fresh) {
+    const cached = peekPluginDetail(audience, id, options.revision, options.appliedRevision)
+    if (cached) return cached
+  }
+  const key = `${id}\0${options.revision ?? ''}`
+  let request = options.fresh ? undefined : bucket.inFlightDetails.get(key)
+  if (!request) {
+    request = api<{ package: PluginPackageDetail }>('plugin-packages/' + encodeURIComponent(id)).then(result => {
+      if (audience === currentAudience) keepDetail(bucket, result.package)
+      return result.package
+    })
+    bucket.inFlightDetails.set(key, request)
+    void request.finally(() => {
+      if (bucket.inFlightDetails.get(key) === request) bucket.inFlightDetails.delete(key)
+    })
+  }
+  return await withSignal(request, options.signal)
+}
+
+/** Fire-and-forget prefetch on card hover/focus so drilling into plugin detail paints at 0 ms. */
+export function prefetchPluginDetail(audience: string, id: string, revision?: string, appliedRevision?: string): void {
+  if (peekPluginDetail(audience, id, revision, appliedRevision)) return
+  void readPluginDetail(audience, id, {
+    ...(revision !== undefined ? { revision } : {}),
+    ...(appliedRevision !== undefined ? { appliedRevision } : {}),
+  }).catch(() => {})
+}
+
+function withSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      cause => {
+        signal.removeEventListener('abort', onAbort)
+        reject(cause)
+      },
+    )
+  })
+}

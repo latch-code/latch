@@ -219,17 +219,23 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         const install = pageDialog.getByRole('button', { name: '审阅并安装', exact: true })
         await expect.poll(() => install.getAttribute('aria-disabled')).toBe(null)
         await install.click()
-        // A page draft is reviewed in the dialog; its build and sample preview run in plugin settings.
-        const buildInSettings = pageDialog.getByRole('button', { name: '在插件设置中构建', exact: true })
-        await buildInSettings.waitFor()
+        // A page draft now builds automatically inside the install review dialog; confirm becomes ready without leaving.
+        await pageDialog.getByText('页面构建已通过。', { exact: true }).waitFor({ timeout: 90_000 })
+        expect(await pageDialog.getByRole('button', { name: '在插件设置中构建', exact: true }).count()).toBe(0)
+        await expect.poll(() => pageDialog.getByRole('button', { name: '确认安装', exact: true }).getAttribute('aria-disabled')).toBe(null)
+        await page.screenshot({ path: 'test-results/plugin-editor/release-check-in-dialog-build.png', animations: 'disabled' })
         const filesDisclosure = pageDialog.getByRole('button', { name: '文件与源码', exact: true })
         const fileSource = pageDialog.locator('.creator-plugin-source')
         expect(await fileSource.isVisible()).toBe(false)
         await filesDisclosure.click()
         await fileSource.waitFor()
-        await buildInSettings.click()
+        // Close review without installing so we can exercise editing, syntax highlighting and sample preview in Settings.
+        await pageDialog.getByRole('button', { name: '取消', exact: true }).click()
         await pageDialog.waitFor({ state: 'hidden' })
-        await settings.getByRole('button', { name: '编辑…', exact: true }).click()
+        const draftSettings = await openSettings(page)
+        await openSection(draftSettings, '插件')
+        await draftSettings.locator('.plugin-nav-row', { hasText: '发布检查记录' }).click()
+        await draftSettings.getByRole('button', { name: '编辑…', exact: true }).click()
         const files = editor.getByRole('group', { name: '插件文件', exact: true })
         const tsx = files.getByRole('button', { name: 'src/index.tsx', exact: true })
         const css = files.getByRole('button', { name: 'src/style.css', exact: true })
@@ -323,7 +329,10 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         expect(host.presence.requests.at(-1)?.preview.action).toBe('plugin.package.apply')
         host.presence.approveNext()
         await finishReview('已安装 v1.0.1')
-        await expect.poll(() => card.getAttribute('data-phase')).toBe('applied')
+        // Once a marketplace page plugin is applied, the draft pipeline card retires and the hero opens the live app directly.
+        await card.waitFor({ state: 'hidden' })
+        const openLiveApp = settings.getByRole('button', { name: '打开 发布检查', exact: true })
+        await openLiveApp.waitFor()
         const exported = join(directory, 'release-check.latch-plugin.json')
         await application.evaluate(({ BrowserWindow }, output) => {
           const session = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().startsWith('latch://app/'))!.webContents
@@ -353,9 +362,9 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
           manifest: expect.objectContaining({ formatVersion: 2, description }),
           files: expect.arrayContaining([expect.objectContaining({ path: 'src/index.tsx', content: sourceText })]),
         })
-        await card.getByRole('button', { name: '打开', exact: true }).click()
+        await openLiveApp.click()
         const live = page.frameLocator('.apps-page iframe.app-frame')
-        await live.getByRole('heading', { name: '发布检查', exact: true }).waitFor()
+        await live.getByText('还没有检查项', { exact: true }).waitFor()
         expect(await live.getByText('ledger-web', { exact: true }).count()).toBe(0)
         const reopened = await openSettings(page)
         await openSection(reopened, '插件')

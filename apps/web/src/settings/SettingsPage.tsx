@@ -38,7 +38,7 @@ import {
   HarnessGlyph,
   ModelGlyph,
 } from '@latch-code/ui'
-import { SETTINGS_GROUPS, settingsSectionsAt, type AgentPageTarget, type SettingsSection } from '../shell/routes.ts'
+import { SETTINGS_GROUPS, settingsSectionsAt, type AgentPageTarget, type SettingsSection, type ShellRoute } from '../shell/routes.ts'
 
 export type { SettingsSection }
 
@@ -311,7 +311,7 @@ export function SettingsPage({
   /** Closes the settings panel, returning to the underlying workbench. */
   onClose: () => void
   /** Opens a section. Without an argument, goes back to the section list. */
-  onSection: (section?: SettingsSection) => void
+  onSection: (section?: SettingsSection, extra?: Pick<ShellRoute, 'providerId' | 'pluginId' | 'agent'>) => void
   /** Reads the Host's state again; settles once a snapshot read after the call is in. */
   onChanged: () => void | Promise<void>
   onOpenSession?: (id: string) => void
@@ -634,6 +634,7 @@ export function SettingsPage({
                             access={access}
                             reads={reads}
                             {...(initialProviderId ? { initialProviderId } : {})}
+                            {...(ids.includes('plugins') ? { onOpenPlugin: pluginId => onSection('plugins', { pluginId }) } : {})}
                             onChanged={changed}
                           />
                         ))}
@@ -641,7 +642,12 @@ export function SettingsPage({
                         && (remoteControl ? (
                           <RemoteHarnessesSettings remote={remoteControl} onChanged={onChanged} />
                         ) : (
-                          <AgentsSettings snapshot={snapshot} onChanged={onChanged} initialPage={initialAgent} />
+                          <AgentsSettings
+                            snapshot={snapshot}
+                            onChanged={onChanged}
+                            initialPage={initialAgent}
+                            {...(ids.includes('plugins') ? { onOpenPlugin: pluginId => onSection('plugins', { pluginId }) } : {})}
+                          />
                         ))}
                       {panel === 'teams' && (
                         <TeamPresetsSettings
@@ -692,6 +698,10 @@ export function SettingsPage({
                           onChanged={changed}
                           {...(access.scopes.has('view') && onOpenSession ? { onOpenSession } : {})}
                           {...(onOpenApp ? { onOpenApp } : {})}
+                          {...(ids.includes('providers') ? { onOpenProvider: providerId => onSection('providers', { providerId }) } : {})}
+                          {...(ids.includes('engines')
+                            ? { onOpenHarness: agentId => onSection('engines', { agent: { kind: 'agent', id: agentId } }) }
+                            : {})}
                         />
                       )}
                       {panel === 'devices' && <PhoneDevicesPage snapshot={snapshot} access={access} onChanged={changed} />}

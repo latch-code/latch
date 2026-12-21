@@ -349,6 +349,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     && canEditPluginPackages(snapshot, marketAccess)
     && (snapshot.catalog?.features?.pluginExternalSources === true || snapshot.catalog?.features?.pluginNpmRegistry === true)
   const [marketplaceSource, setMarketplaceSource] = useState<MarketplaceTab>('bundled')
+  const [marketplacePluginId, setMarketplacePluginId] = useState<string | null>(null)
   const [marketOrigin, setMarketOrigin] = useState<'settings' | 'settings-without-market' | null>(null)
   const [marketplaceVisit, setMarketplaceVisit] = useState<'open' | 'closed' | null>(() =>
     isMarketplaceLink(location.href) && canBrowseMarketplace ? 'open' : null,
@@ -359,6 +360,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const marketFocus = useRef<HTMLDivElement>(null)
   const closeMarketplace = useCallback(() => {
     setMarketOrigin(null)
+    setMarketplacePluginId(null)
     setMarketplaceVisit(previous => (previous === null ? previous : 'closed'))
   }, [])
   // A direct link has its own Back entry as well. Keep the entry underneath usable on every device.
@@ -1284,7 +1286,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       }),
     [choose, closeSettings],
   )
-  const openSettings = useStableCallback((section?: SettingsSection, extra?: Pick<ShellRoute, 'providerId'>) => {
+  const openSettings = useStableCallback((section?: SettingsSection, extra?: Pick<ShellRoute, 'providerId' | 'pluginId' | 'agent'>) => {
     returnToLocalStage()
     if (!marketplace) leaveBoard()
     setSettings(section ? { section, ...extra } : {})
@@ -1862,6 +1864,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const openMarketplace = () => {
     returnToLocalStage()
     if (!canBrowseMarketplace) return
+    setMarketplacePluginId(null)
     if (!marketplace) {
       setMarketOrigin(null)
       marketReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -1873,6 +1876,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const openAddPlugin = () => {
     returnToLocalStage()
     if (!canAddPlugins) return
+    setMarketplacePluginId(null)
     if (!marketplace) setMarketOrigin(canBrowseMarketplace ? 'settings' : 'settings-without-market')
     setMarketplaceSource('add')
     setMarketplaceVisit('open')
@@ -3805,6 +3809,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     marketplaceVisited: marketAvailable && marketplaceVisit !== null,
     marketplaceSource,
     setMarketplaceSource,
+    marketplacePluginId,
+    setMarketplacePluginId,
+    closeMarketplace,
     marketplaceBackInPage: !sidebarColumn || marketOrigin !== null,
     canAddPlugins,
     marketplace,

@@ -77,4 +77,56 @@ describe('plugin services group', () => {
     ])
     expect(buttons(host, '重启')).toHaveLength(2)
   })
+
+  it('folds healthy services when collapsible and auto-expands when any service needs attention', async () => {
+    const healthy: PluginServiceView[] = [
+      { id: 'gateway', title: 'Gateway', state: 'running', port: 41234, restarts: 0, startedAt: '2026-11-28T00:00:00.000Z' },
+    ]
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ services: healthy })),
+    )
+    setLocale('zh-CN')
+    const foldedHost = document.createElement('div')
+    document.body.append(foldedHost)
+    const foldedRoot = createRoot(foldedHost)
+    await act(async () =>
+      foldedRoot.render(
+        createElement(PluginServicesGroup, {
+          pluginId: 'local-gateway',
+          revision: 1,
+          disabled: false,
+          local: true,
+          logs: true,
+          collapsible: true,
+        }),
+      ),
+    )
+    expect(foldedHost.textContent).toContain('托管服务与日志 · Gateway · 运行中')
+    expect(buttons(foldedHost, '重启')).toHaveLength(0)
+
+    // Unhealthy services stay expanded even when collapsible is set.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ services: SERVICES })),
+    )
+    const openHost = document.createElement('div')
+    document.body.append(openHost)
+    const openRoot = createRoot(openHost)
+    await act(async () =>
+      openRoot.render(
+        createElement(PluginServicesGroup, {
+          pluginId: 'local-gateway',
+          revision: 1,
+          disabled: false,
+          local: true,
+          logs: true,
+          collapsible: true,
+        }),
+      ),
+    )
+    expect(buttons(openHost, '重启')).toHaveLength(3)
+    expect(buttons(openHost, '换端口')).toHaveLength(1)
+  })
 })

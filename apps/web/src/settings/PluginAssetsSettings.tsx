@@ -8,6 +8,7 @@ import {
 } from '@latch-code/protocol'
 import {
   Button,
+  Checkbox,
   ConfirmDialog,
   Dialog,
   Hint,
@@ -51,6 +52,7 @@ import {
   typedManifest,
   type PluginReach,
 } from './pluginAssets.ts'
+import { invalidatePluginCache, peekPluginPackages, readPluginDetail, readPluginPackages } from './pluginCache.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -96,7 +98,9 @@ const COPY = defineCopy(
     unknownKept: '结果尚未确认，编辑内容已保留。',
     retrySame: '重试同一请求',
     deleteTitle: '删除这个插件？',
+    deleteNamedTitle: (name: string) => `卸载「${name}」？`,
     deleteDetails: '新的会话将不再使用它；正在运行的工作会保留已经取得的能力。',
+    deleteDataOption: '同时删除该插件保存的数据',
     deletePlugin: '删除插件',
     unknown: '结果尚未确认。',
   },
@@ -142,7 +146,9 @@ const COPY = defineCopy(
     unknownKept: 'Result unknown. Your edits are kept.',
     retrySame: 'Retry same request',
     deleteTitle: 'Delete this plugin?',
+    deleteNamedTitle: (name: string) => `Uninstall “${name}”?`,
     deleteDetails: 'New sessions won’t use it. Work already running keeps what it has loaded.',
+    deleteDataOption: 'Also delete data saved by this plugin',
     deletePlugin: 'Delete plugin',
     unknown: 'Result unknown.',
   },
@@ -201,17 +207,24 @@ export function PluginReachGroup({ reach, onRetryRead }: { reach: PluginReach[];
 /** Manages local plugin packages. Edits take effect when the exact saved revision is applied. */
 export function usePluginAssets({
   canEdit,
+  audience,
   onChanged,
   onPreview,
+  onDeleted,
   initialBundle,
 }: {
   canEdit: boolean
+  /** Optional audience key to share in-memory cached reads with the marketplace and detail pages. */
+  audience?: string | undefined
   onChanged: () => void
   onPreview: (id: string) => void
+  onDeleted?: ((id: string) => void) | undefined
   initialBundle?: PluginPackageBundle | undefined
 }) {
   const bundleToReview = canEdit ? initialBundle : undefined
-  const [records, setRecords] = useState<PluginPackageSummary[] | null>(null)
+  const [records, setRecords] = useState<PluginPackageSummary[] | null>(() =>
+    canEdit && audience ? (peekPluginPackages(audience) ?? null) : null,
+  )
   const [editor, setEditor] = useState<Editor | null>(() => (bundleToReview ? { bundle: bundleToReview } : null))
   const [busy, setBusy] = useState(false)
   const [readingFile, setReadingFile] = useState(false)
@@ -219,7 +232,8 @@ export function usePluginAssets({
   const [error, setError] = useState('')
   const [reviewErrorId, setReviewErrorId] = useState<string | undefined>()
   const [reviewTarget, setReviewTarget] = useState<PluginMutationTarget | null>(null)
-  const [deleting, setDeleting] = useState(false)
+  const [deletingTarget, setDeletingTarget] = useState<{ id: string; name: string; revision: string; pages?: number } | null>(null)
+  const [deleteData, setDeleteData] = useState(false)
   const [tab, setTab] = useState<'content' | 'files' | 'manifest'>(() =>
     bundleToReview && !bundleToReview.manifest.skills?.length ? 'files' : 'content',
   )
@@ -233,9 +247,13 @@ export function usePluginAssets({
   const reloading = useRef(false)
   const changed = useRef(onChanged)
   changed.current = onChanged
-  async function load() {
-    const value = await api<{ packages: PluginPackageSummary[] }>('plugin-packages')
-    if (alive.current) setRecords(value.packages)
+  const deletedCallback = useRef(onDeleted)
+  deletedCallback.current = onDeleted
+  async function load(fresh = true) {
+    const packages = audience
+      ? await readPluginPackages(audience, { fresh })
+      : (await api<{ packages: PluginPackageSummary[] }>('plugin-packages')).packages
+    if (alive.current) setRecords(packages)
   }
   useLayoutEffect(() => {
     if (!canEdit) setReadingFile(false)
@@ -251,15 +269,21 @@ export function usePluginAssets({
       setPending(null)
       setReviewTarget(null)
       setError('')
-      setDeleting(false)
-    } else
-      void load().catch(cause => {
+      setDeletingTarget(null)
+      setDeleteData(false)
+    } else {
+      if (audience) {
+        const cached = peekPluginPackages(audience)
+        if (cached) setRecords(cached)
+      }
+      void load(true).catch(cause => {
         if (alive.current) setError(inlineError(cause))
       })
+    }
     return () => {
       alive.current = false
     }
-  }, [canEdit])
+  }, [canEdit, audience])
   const open = (next: Editor) => {
     setEditor(next)
     setDirty(false)
@@ -274,7 +298,8 @@ export function usePluginAssets({
     setDirty(true)
   }
   const refresh = async () => {
-    await load()
+    invalidatePluginCache(audience)
+    await load(true)
     changed.current()
   }
   // Preserve the full immutable body and requestId when the result is unknown.
@@ -318,8 +343,11 @@ export function usePluginAssets({
         setPending(null)
         if (current.reviewId) setReviewTarget(current.completedReview ?? null)
         if (result.removed) {
+          const removedId = deletingTarget?.id ?? editor?.record?.id
           setEditor(null)
-          setDeleting(false)
+          setDeletingTarget(null)
+          setDeleteData(false)
+          if (removedId) deletedCallback.current?.(removedId)
         }
         await refresh()
         if (alive.current && current.afterSave?.operation === 'review' && shown) {
@@ -374,13 +402,21 @@ export function usePluginAssets({
     setBusy(true)
     setError('')
     try {
-      const value = await api<{ package: PluginPackageDetail }>(route(record.id))
-      if (alive.current) open({ bundle: value.package.bundle, record: value.package })
+      const detail = audience
+        ? await readPluginDetail(audience, record.id, { revision: record.revision, appliedRevision: record.appliedRevision })
+        : (await api<{ package: PluginPackageDetail }>(route(record.id))).package
+      if (alive.current) open({ bundle: detail.bundle, record: detail })
     } catch (cause) {
       if (alive.current) setError(inlineError(cause))
     } finally {
       if (alive.current) setBusy(false)
     }
+  }
+  const askDelete = (target: { id: string; name: string; revision: string; pages?: number }) => {
+    if (!canEdit || locked) return
+    setError('')
+    setDeleteData(false)
+    setDeletingTarget(target)
   }
   const locked = busy || readingFile || pending !== null || reviewTarget !== null
   const review = (record: PluginPackageSummary, operation: PluginMutationTarget['operation'], revision: string) => {
@@ -451,7 +487,10 @@ export function usePluginAssets({
         footer={
           <>
             {record && (
-              <Button variant="ghost" disabled={locked} onClick={() => setDeleting(true)}>
+              <Button
+                variant="ghost"
+                disabled={locked}
+                onClick={() => askDelete({ id: record.id, name: record.name, revision: record.revision, pages: record.pages })}>
                 {COPY.delete}
               </Button>
             )}
@@ -658,21 +697,40 @@ export function usePluginAssets({
           }}
         />
       )}
-      {deleting && (
+      {deletingTarget && (
         <ConfirmDialog
-          title={COPY.deleteTitle}
+          title={editor ? COPY.deleteTitle : COPY.deleteNamedTitle(deletingTarget.name)}
           message={COPY.deleteDetails}
+          {...((deletingTarget.pages ?? 0) > 0
+            ? {
+                extra: (
+                  <Checkbox
+                    className="plugin-delete-data-check"
+                    label={COPY.deleteDataOption}
+                    checked={deleteData}
+                    onChange={event => setDeleteData(event.target.checked)}
+                  />
+                ),
+              }
+            : {})}
           confirmLabel={COPY.deletePlugin}
           danger
           onConfirm={async () => {
-            if (!record) return
+            const target = deletingTarget
+            if (!target) return
             await perform({
-              path: route(record.id),
-              options: { method: 'DELETE', body: { requestId: newRequestId(), baseRevision: record.revision } },
+              path: route(target.id),
+              options: {
+                method: 'DELETE',
+                body: { requestId: newRequestId(), baseRevision: target.revision, ...(deleteData ? { deleteData: true } : {}) },
+              },
             })
           }}
           onClose={() => {
-            if (!busy) setDeleting(false)
+            if (!busy) {
+              setDeletingTarget(null)
+              setDeleteData(false)
+            }
           }}
         />
       )}
@@ -696,6 +754,9 @@ export function usePluginAssets({
     open: (record: PluginPackageSummary) => {
       void selectRecord(record)
     },
+    /** Opens the delete confirmation dialog for a package directly from its detail page. */
+    remove: (record: PluginPackageSummary) =>
+      askDelete({ id: record.id, name: record.name, revision: record.revision, pages: record.pages }),
     /** Turns an applied package on or off from its page. */
     setEnabled,
     /** A change from the page, with no editor open to show its confirmation or an unknown result. */
@@ -717,7 +778,10 @@ export function usePluginAssets({
         </>
       ) : null,
     /** A package's whole content, for what its page says about it. */
-    read: async (record: PluginPackageSummary) => (await api<{ package: PluginPackageDetail }>(route(record.id))).package,
+    read: async (record: PluginPackageSummary) =>
+      audience
+        ? await readPluginDetail(audience, record.id, { revision: record.revision, appliedRevision: record.appliedRevision })
+        : (await api<{ package: PluginPackageDetail }>(route(record.id))).package,
     applyingId: busy ? pending?.completedReview?.id : undefined,
     applyDraft: (record: PluginPackageSummary) => review(record, 'apply', record.revision),
     updateCreatorDraft: (id: string, sessionId: string) =>

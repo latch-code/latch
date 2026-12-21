@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { PluginProvidedModel, PluginProvidesView } from '@latch-code/protocol'
-import { InlineNotice, StatusPill } from '@latch-code/ui'
+import { Button, InlineNotice, StatusPill } from '@latch-code/ui'
 import { api, ApiError, errorMessage } from '../core/api.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -21,6 +21,8 @@ const COPY = defineCopy(
     installed: '已接好',
     notInstalled: '未安装',
     notWired: '未接',
+    openProvider: '查看模型服务',
+    openHarness: '查看 Harness',
   },
   {
     title: 'Provides',
@@ -35,14 +37,26 @@ const COPY = defineCopy(
     installed: 'Wired',
     notInstalled: 'Not installed',
     notWired: 'Not wired',
+    openProvider: 'Open model service',
+    openHarness: 'Open Harness',
   },
 )
 
 /**
- * The model services and Harnesses a plugin offers, in its page under 设置 › 插件: whether each is wired and usable.
- * Read again whenever the Host says something changed.
+ * The model services and Harnesses a plugin offers, in its detail page: whether each is wired and usable,
+ * with direct navigation links to the corresponding 模型服务 or Harness settings when available.
  */
-export function PluginProvidesGroup({ pluginId, revision }: { pluginId: string; revision: number | string | undefined }) {
+export function PluginProvidesGroup({
+  pluginId,
+  revision,
+  onOpenProvider,
+  onOpenHarness,
+}: {
+  pluginId: string
+  revision: number | string | undefined
+  onOpenProvider?: ((providerId: string) => void) | undefined
+  onOpenHarness?: ((agentId: string) => void) | undefined
+}) {
   useLocale()
   const [view, setView] = useState<PluginProvidesView | null>(null)
   const [error, setError] = useState('')
@@ -75,7 +89,16 @@ export function PluginProvidesGroup({ pluginId, revision }: { pluginId: string; 
           key={`model:${model.id}`}
           title={<VisibleText text={model.name} />}
           description={[providerKindLabels[model.kind], ...(model.providerId ? [COPY.models(model.models)] : [])].join(' · ')}
-          trailing={<StatusPill tone={model.state === 'running' ? 'neutral' : 'warn'}>{COPY.state[model.state]}</StatusPill>}
+          trailing={
+            <div className="plugin-provides-trailing">
+              <StatusPill tone={model.state === 'running' ? 'neutral' : 'warn'}>{COPY.state[model.state]}</StatusPill>
+              {model.providerId && onOpenProvider && (
+                <Button variant="ghost" size="xs" onClick={() => onOpenProvider(model.providerId!)}>
+                  {COPY.openProvider}
+                </Button>
+              )}
+            </div>
+          }
         />
       ))}
       {view.harnesses.map(harness => (
@@ -84,9 +107,16 @@ export function PluginProvidesGroup({ pluginId, revision }: { pluginId: string; 
           title={<VisibleText text={harness.name} />}
           description="Harness"
           trailing={
-            <StatusPill tone={harness.agentId ? 'neutral' : 'warn'}>
-              {harness.agentId ? COPY.installed : harness.found ? COPY.notWired : COPY.notInstalled}
-            </StatusPill>
+            <div className="plugin-provides-trailing">
+              <StatusPill tone={harness.agentId ? 'neutral' : 'warn'}>
+                {harness.agentId ? COPY.installed : harness.found ? COPY.notWired : COPY.notInstalled}
+              </StatusPill>
+              {harness.agentId && onOpenHarness && (
+                <Button variant="ghost" size="xs" onClick={() => onOpenHarness(harness.agentId!)}>
+                  {COPY.openHarness}
+                </Button>
+              )}
+            </div>
           }
         />
       ))}

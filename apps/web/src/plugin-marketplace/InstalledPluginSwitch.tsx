@@ -6,6 +6,7 @@ import { api, inlineError, type ApiOptions } from '../core/api.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { pluginInUseReason } from '../settings/pluginAssets.ts'
+import { invalidatePluginCache, peekPluginList, readPluginList } from '../settings/pluginCache.ts'
 import { pluginEnabledBody, PluginMutationDialog, type PluginMutationTarget } from '../settings/PluginMutationReview.tsx'
 import {
   dataObject,
@@ -57,6 +58,7 @@ export function useInstalledPluginSwitch({
   editable,
   connected,
   storageKey,
+  audience,
   revision,
   onChanged,
 }: {
@@ -64,7 +66,9 @@ export function useInstalledPluginSwitch({
   editable: boolean
   connected: boolean
   storageKey: string
-  revision: number | undefined
+  /** Optional audience key to share the in-memory plugins cache with detail pages. */
+  audience?: string | undefined
+  revision: number | string | undefined
   onChanged: () => void
 }) {
   const available = active && editable && connected
@@ -75,7 +79,10 @@ export function useInstalledPluginSwitch({
   const [busy, setBusy] = useState(false)
   const running = useRef(false)
   const [error, setError] = useState('')
-  const [runtimeState, setRuntimeState] = useState<{ key: string; plugins: PluginInfo[] } | null>(null)
+  const [runtimeState, setRuntimeState] = useState<{ key: string; plugins: PluginInfo[] } | null>(() => {
+    const cached = editable && audience ? peekPluginList(audience) : undefined
+    return cached ? { key, plugins: cached } : null
+  })
   const runtime = editable && runtimeState?.key === key ? runtimeState.plugins : null
   const [readError, setReadError] = useState('')
   const [retry, setRetry] = useState(0)
@@ -92,10 +99,13 @@ export function useInstalledPluginSwitch({
   useEffect(() => {
     if (!available) return
     const abort = new AbortController()
-    void api<{ plugins: PluginInfo[] }>('plugins', { signal: abort.signal }).then(
-      result => {
+    const request = audience
+      ? readPluginList(audience, { signal: abort.signal, fresh: true })
+      : api<{ plugins: PluginInfo[] }>('plugins', { signal: abort.signal }).then(result => result.plugins)
+    void request.then(
+      plugins => {
         if (abort.signal.aborted) return
-        setRuntimeState({ key, plugins: result.plugins })
+        setRuntimeState({ key, plugins })
         setReadError('')
       },
       cause => {
@@ -105,7 +115,7 @@ export function useInstalledPluginSwitch({
       },
     )
     return () => abort.abort()
-  }, [available, key, revision, retry])
+  }, [audience, available, key, revision, retry])
 
   const send = async (change: Change) => {
     const signal = writeSignal()
@@ -128,6 +138,7 @@ export function useInstalledPluginSwitch({
         { signal, api: request },
       )
       forgetReceipt(key, change.requestId)
+      invalidatePluginCache(audience, id)
       setPending(null)
       setTarget(null)
       onChanged()

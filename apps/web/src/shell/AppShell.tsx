@@ -1005,10 +1005,14 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     {...(shell.creatorAvailable ? { onCreatePlugin: shell.openCreator } : {})}
                     {...(shell.creatorBlockedReason ? { creatorBlockedReason: shell.creatorBlockedReason } : {})}
                     {...(settings.agent ? { initialAgent: settings.agent } : {})}
-                    onSection={section => openSettings(section)}
-                    onOpenSession={id => choose(id, closeSettings)}
+                    onSection={(section, extra) => openSettings(section, extra)}
+                    onOpenSession={id => {
+                      shell.closeMarketplace()
+                      choose(id, closeSettings)
+                    }}
                     onOpenApp={app => {
                       closeSettings()
+                      shell.closeMarketplace()
                       setRoute({ entry: 'apps', app })
                     }}
                     onChanged={refresh}
@@ -1024,7 +1028,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   hidden={!shell.marketplace}
                   inert={!shell.marketplace || drawer.open}
                   tabIndex={-1}>
-                  {shell.marketplaceBackInPage && (
+                  {shell.marketplaceBackInPage && !shell.marketplacePluginId && (
                     <div className="marketplace-workspace-controls">
                       <IconButton label={SHELL_COPY.back} icon={ChevronLeftGlyph} onClick={shell.dismissMarketplace} />
                     </div>
@@ -1037,8 +1041,24 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     access={access}
                     showBundled={shell.canBrowseMarketplace}
                     source={shell.marketplaceSource}
-                    onSourceChange={shell.setMarketplaceSource}
+                    onSourceChange={next => {
+                      shell.setMarketplacePluginId(null)
+                      shell.setMarketplaceSource(next)
+                    }}
+                    managingPluginId={shell.marketplacePluginId}
+                    onManagingPluginChange={shell.setMarketplacePluginId}
                     onManage={shell.manageMarketPlugin}
+                    onChanged={refresh}
+                    onOpenSession={id => {
+                      shell.closeMarketplace()
+                      choose(id)
+                    }}
+                    onOpenApp={app => {
+                      shell.closeMarketplace()
+                      setRoute({ entry: 'apps', app })
+                    }}
+                    onOpenProvider={providerId => openSettings('providers', { providerId })}
+                    onOpenHarness={agentId => openSettings('engines', { agent: { kind: 'agent', id: agentId } })}
                     {...(shell.creatorAvailable ? { onCreatePlugin: shell.openCreator } : {})}
                     creatorBlockedReason={shell.creatorBlockedReason}
                   />
