@@ -773,14 +773,25 @@ export function resolveChoice(catalog: HostCatalog | undefined, stored: Partial<
   }
 }
 
+/** How many usable Git repository folders a saved project currently has, as read by the Host. */
+export function projectGitFolderCount(project: WorkspaceInfo | undefined): number {
+  if (!project || project.unavailable) return 0
+  if (project.folders?.length) {
+    const withBranch = project.folders.filter(folder => !folder.unavailable && folder.branch !== undefined).length
+    if (withBranch > 0) return withBranch
+    return project.folders.length === 1 && project.branch !== undefined ? 1 : 0
+  }
+  return project.branch !== undefined ? 1 : 0
+}
+
 /**
- * The project a new session could start in a new worktree of: a saved project with one folder whose Git branch the Host
- * read, for a session that reads and writes files and is not a fork (a fork starts where its source left off).
+ * The project a new session could start in a new worktree (or multi-repo bundle) of: a saved project with at least one
+ * Git repository folder whose branch the Host read, for a session that reads and writes files and is not a fork.
  */
 export function worktreeProject(catalog: HostCatalog | undefined, choice: ComposerChoice, forking: boolean): WorkspaceInfo | undefined {
   if (!catalog || forking || choice.mode !== 'agent' || choice.workspaceId === undefined || choice.workspaceId === 'default') return
   const project = catalog.workspaces.find(item => item.id === choice.workspaceId)
-  return project && !project.unavailable && project.branch !== undefined && (project.folders?.length ?? 1) === 1 ? project : undefined
+  return project && projectGitFolderCount(project) > 0 ? project : undefined
 }
 
 /**

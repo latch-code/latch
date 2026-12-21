@@ -1,4 +1,5 @@
 import type { ChangeHunk, GitOperation } from './changes.ts'
+import type { WorktreeCleanupTier } from './settings.ts'
 
 /**
  * The writes a session's 交付 makes in its repository (`pr` creates or binds its pull request; `fetch` updates its
@@ -301,6 +302,23 @@ export type GitDeliveryError =
   | 'git-no-operation'
   | 'git-operation-changed'
   | 'git-abort-failed'
+
+/** Per-repository delivery summary for a session with multiple project folders (`GET /tasks/:id/git/repos`). */
+export interface SessionGitRepoSummary {
+  folderId: string
+  name: string
+  branch?: string
+  dirty: number
+  ahead: number
+  behind: number
+  pr?: { number: number; state: GitPrStatus; url: string }
+  worktree?: { branch: string; removed?: true; tier?: WorktreeCleanupTier }
+  notGit?: true
+}
+
+export interface SessionGitReposResponse {
+  repos: SessionGitRepoSummary[]
+}
 
 /** `POST /link/api/workspaces/clone`'s refusals and a clone's fixed failure reasons (`GitCloneState.code`). */
 export type GitCloneError =

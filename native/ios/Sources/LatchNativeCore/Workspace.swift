@@ -811,6 +811,8 @@ public actor NativeWorkspace {
                 && query.split(separator: "&", omittingEmptySubsequences: false).allSatisfy { part in
                     LinkBytes.matches(String(part), "(limit=[0-9]{1,3}|before=rmsg_[A-Za-z0-9_-]{16,32}|after=rmsg_[A-Za-z0-9_-]{16,32})")
                 })
+            || (LinkBytes.matches(base, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/git(/pr)?")
+                && LinkBytes.matches(query, "folderId=[A-Za-z0-9_%-]{1,120}"))
             || (LinkBytes.matches(base, "/link/api/custom-agents/(general|agt_[a-f0-9-]{36})/(activity|library)") && query.hasPrefix("before=") && !query.contains("&"))
     }
     public func read(_ path: String, body: Bool, on expectedTransport: NativeTransportEpoch? = nil) async throws -> NativeJSON {
@@ -1918,12 +1920,33 @@ public actor NativeWorkspace {
         let (connection, current) = try transport()
         guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
         try lease.requireValid()
-        let body = request.method == .delete ? nil : try NativeJSON.object(request.fields).encoded()
+        let body = (request.method == .delete && request.fields.isEmpty) ? nil : try NativeJSON.object(request.fields).encoded()
         let response: NativeHTTPResponse
         do { response = try await connection.request(request.method, path: request.path, body: body) }
         catch { throw NativeFailure.resultUnknown }
         guard epoch == current else { throw NativeFailure.resultUnknown }
         guard (200..<300).contains(response.status) else { throw await responseFailure(response, lease: lease) }
+        return (try? NativeJSON.decode(response.body)) ?? .null
+    }
+    /** Explicit user-triggered worktree release (`POST /link/api/tasks/:id/worktree[s]/remove`) inside a verified window. */
+    public func worktreeAction(
+        path: String,
+        fields: [String: NativeJSON],
+        timeoutSeconds: Int64 = 60
+    ) async throws -> NativeJSON {
+        guard LinkBytes.matches(path, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/worktrees?/remove") else {
+            throw NativeFailure.invalidRecord
+        }
+        let (connection, current) = try transport()
+        guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
+        try lease.requireValid()
+        let body = try NativeJSON.object(fields).encoded()
+        let response: NativeHTTPResponse
+        do { response = try await connection.request(.post, path: path, body: body, timeoutSeconds: timeoutSeconds) }
+        catch { throw NativeFailure.resultUnknown }
+        guard epoch == current else { throw NativeFailure.resultUnknown }
+        guard (200..<300).contains(response.status) else { throw await responseFailure(response, lease: lease) }
+        try lease.requireValid()
         return (try? NativeJSON.decode(response.body)) ?? .null
     }
     /** Agent Chat Room mutations inside a verified content window; body is never persisted to disk. */

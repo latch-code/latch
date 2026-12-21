@@ -59,8 +59,10 @@ import {
   type ImportedMeta,
   type PageOrigin,
   type SessionReceipts,
+  type StoredMeta,
   type StoredPrFollow,
   type StoredWake,
+  type StoredWorktreeSlot,
 } from './session-meta.ts'
 import { SESSION_FOLDER_NAME } from './session-folders.ts'
 import { BranchReader } from './branch-reader.ts'
@@ -97,6 +99,8 @@ export interface HubCreateInput extends CreateTaskInput {
   sessionFolder?: string
   /** The worktree the Host made for this session (`cwd`), its branch and its unfiltered count; never sent to the driver. */
   worktree?: { path: string; branch: string; unfiltered?: number; sharedFrom?: string }
+  /** Per-repository worktree slots when a multi-folder project starts with a bundle; never sent to the driver. */
+  worktrees?: StoredWorktreeSlot[]
   /** Kept in the Host's session metadata; never sent to the driver. */
   firstStart?: true
   forkOf?: TaskSummary['forkOf']
@@ -1034,6 +1038,7 @@ export class HarnessHub implements Bridge {
       sessionFolder,
       authoringSource,
       worktree,
+      worktrees: inputWorktrees,
       firstStart,
       forkOf,
       reviewOf,
@@ -1158,7 +1163,7 @@ export class HarnessHub implements Bridge {
     const needsAgentWrite = agentOwner !== undefined && existing?.agent?.customAgentId !== agentOwner.customAgentId
     const needsPrivateWrite = agentPrivate && !existing?.agentPrivate
     const needsGeneralWrite = Boolean(generalChat) && !existing?.generalChat
-    const needsWorkspaceWrite = Boolean(workspaceId || worktree)
+    const needsWorkspaceWrite = Boolean(workspaceId || worktree || inputWorktrees?.length)
     const needsMetaWrite =
       needsAgentWrite
       || needsPrivateWrite
@@ -1214,6 +1219,20 @@ export class HarnessHub implements Bridge {
                           ...(worktree.unfiltered ? { unfiltered: worktree.unfiltered } : {}),
                           ...(worktree.sharedFrom ? { sharedFrom: worktree.sharedFrom } : {}),
                         },
+                      }
+                    : {}),
+                  ...(inputWorktrees?.length
+                    ? {
+                        worktrees: inputWorktrees.map(slot => ({
+                          folderId: slot.folderId,
+                          folderName: slot.folderName,
+                          path: slot.path,
+                          branch: slot.branch,
+                          ...(slot.bundleId ? { bundleId: slot.bundleId } : {}),
+                          ...(slot.unfiltered ? { unfiltered: slot.unfiltered } : {}),
+                          ...(slot.removed ? { removed: true as const } : {}),
+                          ...(slot.sharedFrom ? { sharedFrom: slot.sharedFrom } : {}),
+                        })),
                       }
                     : {}),
                   ...(firstStart ? { firstStart } : {}),
@@ -1527,8 +1546,17 @@ export class HarnessHub implements Bridge {
     return result
   }
 
-  /** The worktrees the Host made for sessions, from the session metadata. */
-  worktrees(): Array<{ sessionId: string; path: string; workspaceId?: string; removed?: true; sharedFrom?: string }> {
+  /** The worktrees the Host made for sessions, from the session metadata (covers both single and bundle slots). */
+  worktrees(): Array<{
+    sessionId: string
+    path: string
+    workspaceId?: string
+    folderId?: string
+    folderName?: string
+    bundleId?: string
+    removed?: true
+    sharedFrom?: string
+  }> {
     return this.meta.worktrees()
   }
 
@@ -1546,6 +1574,27 @@ export class HarnessHub implements Bridge {
     )
   }
 
+  /** All worktree slots belonging to a session (multi-repo bundle or legacy single worktree normalized to 1 slot). */
+  worktreesOf(sessionId: string): StoredWorktreeSlot[] {
+    const meta = this.meta.get(sessionId)
+    if (!meta) return []
+    if (meta.worktrees?.length) return meta.worktrees.map(slot => ({ ...slot }))
+    if (meta.worktree) {
+      return [
+        {
+          folderId: 'default',
+          folderName: meta.worktree.path.split('/').pop() || 'worktree',
+          path: meta.worktree.path,
+          branch: meta.worktree.branch,
+          ...(meta.worktree.unfiltered ? { unfiltered: meta.worktree.unfiltered } : {}),
+          ...(meta.worktree.removed ? { removed: true as const } : {}),
+          ...(meta.worktree.sharedFrom ? { sharedFrom: meta.worktree.sharedFrom } : {}),
+        },
+      ]
+    }
+    return []
+  }
+
   /**
    * What the Host's own records say about a session, whether or not its Harness lists it now: undefined once its
    * metadata is gone (the session was deleted). `private`: personal, of 我的 Agent, or with private context.
@@ -1559,17 +1608,48 @@ export class HarnessHub implements Bridge {
     }
   }
 
-  /** The session's worktree was removed: it stays, read-only for files, and says so (along with any session sharing it). */
-  async worktreeRemoved(sessionId: string): Promise<void> {
+  /**
+   * Marks a session's worktree (or a specific slot `folderId` within a multi-repo bundle) as removed, along with any
+   * session sharing it. When all slots are removed (or no `folderId` is given), legacy `worktree.removed` is set too.
+   */
+  async worktreeRemoved(sessionId: string, folderId?: string): Promise<void> {
     const affected = [
-      sessionId,
-      ...this.meta
-        .worktrees()
-        .filter(entry => !entry.removed && entry.sharedFrom === sessionId)
-        .map(entry => entry.sessionId),
+      ...new Set([
+        sessionId,
+        ...this.meta
+          .worktrees()
+          .filter(entry => !entry.removed && entry.sharedFrom === sessionId)
+          .map(entry => entry.sessionId),
+      ]),
     ]
     for (const id of affected) {
-      await this.meta.update(id, current => (current.worktree ? { ...current, worktree: { ...current.worktree, removed: true } } : current))
+      await this.meta.update(id, current => {
+        if (!current.worktree && !current.worktrees?.length) return current
+        const nextSlots = current.worktrees?.map(slot =>
+          folderId === undefined || slot.folderId === folderId ? { ...slot, removed: true as const } : slot,
+        )
+        const firstActive = nextSlots?.find(slot => !slot.removed)
+        const allRemoved = nextSlots ? firstActive === undefined : true
+        const nextWorktree = !current.worktree
+          ? undefined
+          : folderId === undefined || allRemoved
+            ? { ...current.worktree, removed: true as const }
+            : firstActive
+                && current.worktree.path !== firstActive.path
+                && nextSlots?.some(slot => slot.folderId === folderId && slot.path === current.worktree!.path && slot.removed)
+              ? {
+                  path: firstActive.path,
+                  branch: firstActive.branch,
+                  ...(firstActive.unfiltered !== undefined ? { unfiltered: firstActive.unfiltered } : {}),
+                  ...(firstActive.sharedFrom ? { sharedFrom: firstActive.sharedFrom } : {}),
+                }
+              : current.worktree
+        return {
+          ...current,
+          ...(nextWorktree ? { worktree: nextWorktree } : {}),
+          ...(nextSlots ? { worktrees: nextSlots } : {}),
+        }
+      })
       this.emit(id)
     }
   }
@@ -1580,10 +1660,31 @@ export class HarnessHub implements Bridge {
     return attended && { ...attended }
   }
 
-  /** The pull request 交付 bound to the session. */
-  prOf(sessionId: string): GitPrBinding | undefined {
-    const pr = this.meta.get(sessionId)?.pr
-    return pr && { ...pr }
+  /** The pull request 交付 bound to the session (optionally for a specific `folderId` in a multi-folder session). */
+  prOf(sessionId: string, folderId?: string): GitPrBinding | undefined {
+    const meta = this.meta.get(sessionId)
+    if (!meta) return undefined
+    if (folderId && meta.prs?.[folderId]) return { ...meta.prs[folderId]! }
+    const pr = meta.pr
+    if (!pr) return undefined
+    if (!folderId) return { ...pr }
+    const primaryFolderId = meta.worktrees?.[0]?.folderId
+    return !primaryFolderId || primaryFolderId === folderId ? { ...pr } : undefined
+  }
+
+  /** All pull requests bound to a session by folderId. */
+  prsOf(sessionId: string): Record<string, GitPrBinding> {
+    const meta = this.meta.get(sessionId)
+    if (!meta) return {}
+    const out: Record<string, GitPrBinding> = {}
+    if (meta.prs) {
+      for (const [k, v] of Object.entries(meta.prs)) out[k] = { ...v }
+    }
+    if (meta.pr) {
+      const primaryKey = meta.worktrees?.[0]?.folderId ?? 'default'
+      out[primaryKey] ??= { ...meta.pr }
+    }
+    return out
   }
 
   followedPrs(): string[] {
@@ -1604,20 +1705,38 @@ export class HarnessHub implements Bridge {
   }
 
   /** Settles when the session metadata holds it; only a session the Host knows. */
-  async bindPr(sessionId: string, pr: GitPrBinding): Promise<void> {
+  async bindPr(sessionId: string, pr: GitPrBinding, folderId?: string): Promise<void> {
     await this.route(sessionId)
     await this.meta.update(sessionId, current => {
-      const next = { ...current, pr: { ...pr } }
-      if (current.pr?.url !== pr.url) delete next.prFollow
+      const primaryFolderId = current.worktrees?.[0]?.folderId
+      const isPrimary = !folderId || !primaryFolderId || folderId === primaryFolderId
+      const next: StoredMeta = {
+        ...current,
+        ...(isPrimary ? { pr: { ...pr } } : {}),
+        ...(folderId ? { prs: { ...(current.prs ?? {}), [folderId]: { ...pr } } } : {}),
+      }
+      if (isPrimary && current.pr?.url !== pr.url) delete next.prFollow
       return next
     })
   }
 
-  async unbindPr(sessionId: string): Promise<void> {
+  async unbindPr(sessionId: string, folderId?: string): Promise<void> {
     await this.meta.update(sessionId, current => {
       const next = { ...current }
-      delete next.pr
-      delete next.prFollow
+      const primaryFolderId = current.worktrees?.[0]?.folderId
+      const isPrimary = !folderId || !primaryFolderId || folderId === primaryFolderId
+      if (isPrimary) {
+        delete next.pr
+        delete next.prFollow
+      }
+      if (folderId && next.prs) {
+        const rest = { ...next.prs }
+        delete rest[folderId]
+        if (Object.keys(rest).length) next.prs = rest
+        else delete next.prs
+      } else if (!folderId) {
+        delete next.prs
+      }
       return next
     })
   }
@@ -2196,6 +2315,7 @@ export class HarnessHub implements Bridge {
       sessionFolder: _sessionFolder,
       pluginCreation: _pluginCreation,
       worktree: _worktree,
+      worktrees: _worktrees,
       firstStart: _firstStart,
       forkOf: _forkOf,
       imported: _imported,
@@ -2271,6 +2391,18 @@ export class HarnessHub implements Bridge {
               ...(meta.worktree.unfiltered ? { unfiltered: meta.worktree.unfiltered } : {}),
               ...(meta.worktree.removed ? { removed: true as const } : {}),
             },
+          }
+        : {}),
+      ...(meta?.worktrees?.length && !meta.worktrees[0]?.sharedFrom
+        ? {
+            worktrees: meta.worktrees.map(slot => ({
+              folderId: slot.folderId,
+              folderName: slot.folderName,
+              branch: slot.branch,
+              ...(slot.bundleId ? { bundleId: slot.bundleId } : {}),
+              ...(slot.unfiltered ? { unfiltered: slot.unfiltered } : {}),
+              ...(slot.removed ? { removed: true as const } : {}),
+            })),
           }
         : {}),
       ...(meta?.firstStart ? { firstStart: true as const } : {}),

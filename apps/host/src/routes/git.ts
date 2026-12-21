@@ -1,8 +1,10 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { basename } from 'node:path'
 import { z } from 'zod'
 import { advancePrFollow, followPrompt, freshFeedback, observedPr, prFollowLive, publicFollow } from '../pr-follow.ts'
 import type { StoredPrFollow } from '../session-meta.ts'
 import { WorkbenchDeliveryReader, workbenchReadFailure, type WorkbenchDeliveryTarget } from '../workbench-delivery.ts'
-import { readsProjectFiles, type GitDeliveryKind } from '@latch-code/protocol'
+import { readsProjectFiles, type GitDeliveryKind, type SessionGitRepoSummary } from '@latch-code/protocol'
 import { AppError, type ProjectFolder } from '@latch-code/sdk'
 import { derivedUuid } from '../teams.ts'
 import { sha256Hex } from '@latch-code/core/node-kit'
@@ -14,9 +16,11 @@ import { isInsidePath } from '../paths.ts'
 import type { Caller, CallerRequest, DeviceCaller, RouteContext, RouteModule } from './registry.ts'
 
 const PATH = /^\/link\/api\/tasks\/([^/]+)\/git(?:\/(stage|unstage|commit|push|pr|fetch|pull|abort))?$/u
+const REPOS_PATH = /^\/link\/api\/tasks\/([^/]+)\/git\/repos$/u
 const LINES_PATH = /^\/link\/api\/tasks\/([^/]+)\/git\/(stage|unstage)-lines$/u
 const READ_PATH = /^\/link\/api\/tasks\/([^/]+)\/git\/(diff|compare|compare-branches|history(?:\/([0-9a-f]{40}|[0-9a-f]{64}))?)$/u
 const LOG_PATH = /^\/link\/api\/tasks\/([^/]+)\/git\/pr\/checks\/(\d{1,20})\/log$/u
+const FOLDER_ID_PARAM = /^[A-Za-z0-9_-]{1,64}$/u
 const ACTIVE_STATUSES = new Set(['running', 'waiting-approval'])
 const requestId = z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u)
 const pathsSchema = z.strictObject({ requestId, paths: z.array(z.string().min(1).max(4096)).min(1).max(1000) })
@@ -78,14 +82,15 @@ const READS: ReadonlySet<Access> = new Set(['state', 'pr-state', 'pr-log', 'file
 export function createGitRoutes(context: RouteContext, options: GitRouteOptions = {}): RouteModule {
   const { audited, actorOf, board, devices, hub, lifecycle, limits, recheck, refresh, sessionRoots } = context
   const requireScope: RouteContext['requireScope'] = context.requireScope
+  const activeFolderId = new AsyncLocalStorage<string | undefined>()
   const delivery = new GitDelivery({
     ...options,
     holds: context.repositoryHolds,
     receipts: hub.receipts,
     prs: {
-      get: sessionId => hub.prOf(sessionId),
-      bind: (sessionId, pr) => hub.bindPr(sessionId, pr),
-      unbind: sessionId => hub.unbindPr(sessionId),
+      get: sessionId => hub.prOf(sessionId, activeFolderId.getStore()),
+      bind: (sessionId, pr) => hub.bindPr(sessionId, pr, activeFolderId.getStore()),
+      unbind: sessionId => hub.unbindPr(sessionId, activeFolderId.getStore()),
     },
     now: context.now,
     log: context.log,
@@ -263,11 +268,23 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
     await poll
   })
 
-  /** The session's working folder: its worktree or its project's primary folder. */
-  async function folderOf(sessionId: string): Promise<string> {
+  function requestedFolderId(url: string | undefined): string | undefined {
+    const raw = new URL(url ?? '/', 'http://latch.invalid').searchParams.get('folderId')
+    if (raw === null || raw === '') return undefined
+    if (!FOLDER_ID_PARAM.test(raw)) throw new AppError(400, 'bad-request', '文件夹标识无效。')
+    return raw
+  }
+
+  /** The session's working folder (for optional `folderId` in a multi-folder session): its worktree or project folder. */
+  async function folderOf(sessionId: string, folderId?: string): Promise<string> {
     const roots = await sessionRoots(sessionId)
     if (!roots) throw new AppError(404, 'task-not-found', '找不到这个会话。')
     if (roots === 'removed' || !roots[0]) throw new AppError(409, 'workspace-changed', '这个会话使用的文件夹已不在项目中或找不到了。')
+    if (folderId !== undefined) {
+      const picked = roots.find(root => root.id === folderId)
+      if (!picked) throw new AppError(409, 'workspace-changed', '这个会话不包含所选的文件夹或它的工作树已移除。')
+      return picked.path
+    }
     return roots[0].path
   }
 
@@ -298,7 +315,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
     if (busy) throw new AppError(409, 'git-turn-running', '这个文件夹里有一轮正在运行，结束后再试。')
   }
 
-  function callerOf(caller: DeviceCaller, sessionId: string, folder: string, request: string): DeliveryCaller {
+  function callerOf(caller: DeviceCaller, sessionId: string, folder: string, request: string, folderId?: string): DeliveryCaller {
     const requestHash = sha256Hex(request)
     return {
       sessionId,
@@ -307,7 +324,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
       async authorize(kind) {
         await context.assertSessionInput(caller, sessionId)
         permitted(caller, sessionId, kind)
-        if ((await folderOf(sessionId)) !== folder) throw new AppError(409, 'workspace-changed', '这个会话使用的文件夹已经变了。')
+        if ((await folderOf(sessionId, folderId)) !== folder) throw new AppError(409, 'workspace-changed', '这个会话使用的文件夹已经变了。')
         if (TURN_SENSITIVE.has(kind)) await assertNoTurn(sessionId, folder)
         permitted(caller, sessionId, kind)
       },
@@ -525,13 +542,73 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
       }
       return true
     }
+    const reposMatch = REPOS_PATH.exec(path)
+    if (reposMatch && method === 'GET') {
+      const sessionId = safeDecode(reposMatch[1]!)
+      requireScope(caller, 'view')
+      permitted(caller, sessionId, 'state')
+      limits.files.take(caller.device.id)
+      const roots = await sessionRoots(sessionId)
+      if (!roots) throw new AppError(404, 'task-not-found', '找不到这个会话。')
+      if (roots === 'removed') throw new AppError(409, 'workspace-changed', '这个会话使用的文件夹已不在项目中或找不到了。')
+      const wtSlots = hub.worktreesOf(sessionId)
+      const prs = hub.prsOf(sessionId)
+      const repos: SessionGitRepoSummary[] = await Promise.all(
+        roots.map(async root => {
+          const wt = wtSlots.find(slot => slot.folderId === root.id || slot.path === root.path)
+          const name = wt?.folderName ?? basename(root.path)
+          if (wt?.removed) {
+            return {
+              folderId: root.id,
+              name,
+              branch: wt.branch,
+              dirty: 0,
+              ahead: 0,
+              behind: 0,
+              worktree: { branch: wt.branch, removed: true as const },
+            }
+          }
+          try {
+            const state = await delivery.state(root.path)
+            const prBinding = prs[root.id] ?? (root === roots[0] ? hub.prOf(sessionId) : undefined)
+            const dirty = state.staged.length + state.unstaged.length + state.untracked.length + state.conflicted.length
+            return {
+              folderId: root.id,
+              name,
+              ...(state.branch ? { branch: state.branch } : {}),
+              dirty,
+              ahead: state.ahead,
+              behind: state.behind,
+              ...(prBinding ? { pr: { number: prBinding.number, state: 'open' as const, url: prBinding.url } } : {}),
+              ...(wt ? { worktree: { branch: wt.branch } } : {}),
+            }
+          } catch (error) {
+            if (error instanceof AppError && error.code === 'git-not-repository') {
+              return { folderId: root.id, name, dirty: 0, ahead: 0, behind: 0, notGit: true as const }
+            }
+            return {
+              folderId: root.id,
+              name,
+              ...(wt ? { branch: wt.branch, worktree: { branch: wt.branch } } : {}),
+              dirty: 0,
+              ahead: 0,
+              behind: 0,
+            }
+          }
+        }),
+      )
+      permitted(caller, sessionId, 'state')
+      json(res, { repos })
+      return true
+    }
     const log = LOG_PATH.exec(path)
     if (log && method === 'GET') {
       const sessionId = safeDecode(log[1]!)
+      const folderId = requestedFolderId(req.url)
       requireScope(caller, 'view')
       permitted(caller, sessionId, 'pr-log')
       limits.classC.take(caller.device.id)
-      const folder = await folderOf(sessionId)
+      const folder = await folderOf(sessionId, folderId)
       const excerpt = await delivery.checkLog({ sessionId, folder, job: log[2]! })
       permitted(caller, sessionId, 'pr-log')
       json(res, excerpt)
@@ -541,6 +618,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
     if (read && method === 'GET') {
       const sessionId = safeDecode(read[1]!)
       const params = new URL(req.url ?? '/', 'http://latch.invalid').searchParams
+      const folderId = requestedFolderId(req.url)
       const filePath = params.get('path') ?? undefined
       requireScope(caller, 'view')
       if (read[2] === 'diff') {
@@ -548,7 +626,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
         if ((view !== 'unstaged' && view !== 'staged') || !filePath) throw new AppError(400, 'bad-request', '请求无效。')
         permitted(caller, sessionId, 'file')
         limits.files.take(caller.device.id)
-        const diff = await delivery.hunkDiff(await folderOf(sessionId), view, filePath)
+        const diff = await delivery.hunkDiff(await folderOf(sessionId, folderId), view, filePath)
         permitted(caller, sessionId, 'file')
         json(res, diff)
         return true
@@ -559,7 +637,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
       const access = branchChoices || selectedBase !== null ? 'comparison' : 'file'
       permitted(caller, sessionId, access)
       limits.files.take(caller.device.id)
-      const folder = await folderOf(sessionId)
+      const folder = await folderOf(sessionId, folderId)
       permitted(caller, sessionId, access)
       let answer
       try {
@@ -583,6 +661,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
     if (lines && method === 'POST') {
       const sessionId = safeDecode(lines[1]!),
         kind = lines[2] as 'stage' | 'unstage'
+      const folderId = requestedFolderId(req.url)
       requireScope(caller, 'run')
       const leave = context.repositoryHolds.enter()
       try {
@@ -590,10 +669,10 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
         limits.classC.take(caller.device.id)
         const input = linesSchema.parse(await jsonBody(req))
         await context.assertSessionInput(caller, sessionId)
-        const folder = await folderOf(sessionId)
+        const folder = await folderOf(sessionId, folderId)
         json(
           res,
-          await delivery.stageLines(callerOf(caller, sessionId, folder, input.requestId), kind, {
+          await delivery.stageLines(callerOf(caller, sessionId, folder, input.requestId, folderId), kind, {
             requestId: input.requestId,
             path: input.path,
             base: {
@@ -614,15 +693,16 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
     if (!match) return false
     const sessionId = safeDecode(match[1]!),
       part = match[2] as GitDeliveryKind | undefined
+    const folderId = requestedFolderId(req.url)
     if (method === 'GET' && part === 'pr') {
       requireScope(caller, 'view')
       permitted(caller, sessionId, 'pr-state')
       limits.classC.take(caller.device.id)
-      const folder = await folderOf(sessionId)
+      const folder = await folderOf(sessionId, folderId)
       // Reviews, comments and the last commit's subject are the repository's words: for devices that may read its files.
       const all = readsProjectFiles(devices.get(caller.device.id)?.dataScope)
-      const state = await delivery.prState({ sessionId, folder, discussion: all, title: all })
-      if (state.pr) board.recordPr(sessionId, state.pr.state)
+      const state = await activeFolderId.run(folderId, () => delivery.prState({ sessionId, folder, discussion: all, title: all }))
+      if (state.pr && !folderId) board.recordPr(sessionId, state.pr.state)
       const admission =
         state.pr?.state === 'open' && all && devices.get(caller.device.id)?.scopes.includes('run')
           ? await context.prFollowBasis(sessionId, caller.device.id)
@@ -634,7 +714,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
         delete state.discussionCapped
         if (state.draft) delete state.draft.title
       }
-      const grant = still ? currentFollow(sessionId) : undefined
+      const grant = still && !folderId ? currentFollow(sessionId) : undefined
       if (grant && state.pr) state.follow = grant
       if (still && admission && 'reason' in admission) state.automaticRestriction = admission.reason
       json(res, caller.nativeOpening ? nativePrState(state) : state)
@@ -650,7 +730,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
       }
       res.on('close', onClose)
       try {
-        const folder = await folderOf(sessionId)
+        const folder = await folderOf(sessionId, folderId)
         if (controller.signal.aborted || res.writableEnded) return true
         const state = await delivery.state(folder, controller.signal)
         if (controller.signal.aborted || res.writableEnded) return true
@@ -666,22 +746,28 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
     // The Host is about to stop for an update: no new write starts the user's git now.
     const leave = context.repositoryHolds.enter()
     try {
-      return await write(request, caller, sessionId, part)
+      return await write(request, caller, sessionId, part, folderId)
     } finally {
       leave()
     }
   }
 
-  async function write(request: CallerRequest, caller: DeviceCaller, sessionId: string, part: GitDeliveryKind): Promise<boolean> {
+  async function write(
+    request: CallerRequest,
+    caller: DeviceCaller,
+    sessionId: string,
+    part: GitDeliveryKind,
+    folderId?: string,
+  ): Promise<boolean> {
     const { req, res } = request
     permitted(caller, sessionId, part)
     limits.classC.take(caller.device.id)
     const body = await jsonBody(req)
     await context.assertSessionInput(caller, sessionId)
-    const folder = await folderOf(sessionId)
+    const folder = await folderOf(sessionId, folderId)
     if (part === 'stage' || part === 'unstage') {
       const input = pathsSchema.parse(body)
-      const target = callerOf(caller, sessionId, folder, input.requestId)
+      const target = callerOf(caller, sessionId, folder, input.requestId, folderId)
       json(res, part === 'stage' ? await delivery.stage(target, input) : await delivery.unstage(target, input))
       return true
     }
@@ -689,7 +775,7 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
       const input = commitSchema.parse(body)
       json(
         res,
-        await delivery.commit(callerOf(caller, sessionId, folder, input.requestId), {
+        await delivery.commit(callerOf(caller, sessionId, folder, input.requestId, folderId), {
           requestId: input.requestId,
           message: input.message,
           ...(input.skipHooks ? { skipHooks: true } : {}),
@@ -699,25 +785,27 @@ export function createGitRoutes(context: RouteContext, options: GitRouteOptions 
     }
     if (part === 'pr') {
       const input = prSchema.parse(body)
-      const result = await delivery.createPr(callerOf(caller, sessionId, folder, input.requestId), {
-        requestId: input.requestId,
-        title: input.title,
-        body: input.body,
-        base: input.base,
-        ...(input.draft ? { draft: true } : {}),
-      })
+      const result = await activeFolderId.run(folderId, () =>
+        delivery.createPr(callerOf(caller, sessionId, folder, input.requestId, folderId), {
+          requestId: input.requestId,
+          title: input.title,
+          body: input.body,
+          base: input.base,
+          ...(input.draft ? { draft: true } : {}),
+        }),
+      )
       // Made now or found open for the branch: either way it is open. A replay says nothing about now.
-      if (!result.replay) board.recordPr(sessionId, 'open')
+      if (!result.replay && !folderId) board.recordPr(sessionId, 'open')
       json(res, result)
       return true
     }
     if (part === 'abort') {
       const input = abortSchema.parse(body)
-      json(res, await delivery.abort(callerOf(caller, sessionId, folder, input.requestId), input))
+      json(res, await delivery.abort(callerOf(caller, sessionId, folder, input.requestId, folderId), input))
       return true
     }
     const input = pushSchema.parse(body)
-    const target = callerOf(caller, sessionId, folder, input.requestId)
+    const target = callerOf(caller, sessionId, folder, input.requestId, folderId)
     json(
       res,
       part === 'fetch'

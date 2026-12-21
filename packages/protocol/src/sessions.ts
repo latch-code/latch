@@ -321,6 +321,11 @@ export interface DriverTaskSummary {
    * session stays readable, its files are gone.
    */
   worktree?: { branch: string; unfiltered?: number; removed?: true }
+  /**
+   * Per-repository worktrees when a multi-folder project started with a worktree bundle. Each entry maps to a project
+   * folder ID; `worktree` stays populated with the primary/summary entry for older clients.
+   */
+  worktrees?: TaskWorktreeEntry[]
   /** The first start of this launch in this project, the one the system sheet asks about: the timeline says what it can do. */
   firstStart?: true
   /**
@@ -722,6 +727,16 @@ export interface Message {
 export type MessageClip = 'text' | 'reasoning' | 'input' | 'output' | 'details'
 
 export type SubagentWorkspaceMode = 'inherit' | 'branch' | 'share' | 'worktree'
+
+/** One repository worktree entry in a multi-folder session's worktree bundle (client-safe; no absolute paths). */
+export interface TaskWorktreeEntry {
+  folderId: string
+  folderName: string
+  branch: string
+  bundleId?: string
+  unfiltered?: number
+  removed?: true
+}
 export type SubagentObservability = 'streamed' | 'envelope'
 
 export interface SubagentStats {

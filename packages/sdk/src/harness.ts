@@ -47,6 +47,11 @@ export interface HostProject {
   id: string
   /** Ordered; `[0]` is the primary folder. */
   folders: ReadonlyArray<ProjectFolder>
+  /**
+   * Host-authorized worktree paths currently bound to (or starting for) each project folder ID. Drivers use this to
+   * allow a multi-folder worktree bundle session without loosening cross-project boundaries.
+   */
+  worktreePaths?: Readonly<Record<string, readonly string[]>>
 }
 
 export type HarnessSecurityEvent =

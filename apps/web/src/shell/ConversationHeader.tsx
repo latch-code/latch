@@ -210,8 +210,15 @@ function ProjectCrumb({
   children?: ReactNode
   after?: ReactNode
 }) {
-  const worktree = summary.worktree && (summary.branch ?? summary.worktree.branch)
-  const lead = summary.worktree?.removed ? SHELL_COPY.worktreeRemoved : SHELL_COPY.worktree
+  const wtSlots = summary.worktrees
+  const activeSlots = wtSlots ? wtSlots.filter(s => !s.removed).length : 0
+  const totalSlots = wtSlots?.length ?? 0
+  const allRemoved = wtSlots ? activeSlots === 0 : summary.worktree?.removed === true
+  const worktree =
+    (wtSlots?.length ? (wtSlots.find(s => !s.removed)?.branch ?? wtSlots[0]!.branch) : undefined)
+    ?? (summary.worktree && (summary.branch ?? summary.worktree.branch))
+  const lead = allRemoved ? SHELL_COPY.worktreeRemoved : SHELL_COPY.worktree
+  const repoCountTag = totalSlots > 1 ? (activeSlots === totalSlots ? `${totalSlots} 仓` : `${activeSlots}/${totalSlots} 仓`) : ''
   const [crumb, cut] = useCutText<HTMLButtonElement>(`${project ?? ''}\n${worktree || ''}`)
   // The whole place while the line cuts it short; a worktree's branch also says why it is not switched here.
   const hint = [
@@ -257,6 +264,7 @@ function ProjectCrumb({
                 <span className="topbar-crumb-worktree">
                   <span className="topbar-crumb-lead">{lead} · </span>
                   <BranchName branch={worktree} />
+                  {repoCountTag && <span className="topbar-crumb-repos">{repoCountTag}</span>}
                 </span>
               )}
             </button>

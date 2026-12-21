@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
-import { ExternalLink, FileDiff, GitBranch, Hash, Terminal } from 'lucide-react'
+import { ExternalLink, FileDiff, FolderGit2, GitBranch, Hash, Terminal } from 'lucide-react'
 import type { AgentRoomDetail, ChangedFile, ChangeList, FileChangeDetail, TaskDetail } from '@latch-code/protocol'
 import {
   Button,
@@ -19,6 +19,7 @@ import { api, errorMessage } from '../../core/api.ts'
 import { hostNow } from '../../core/hostClock.ts'
 import { storageGet, storageSet } from '../../preferences.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
+import { RemoveWorktreeDialog, batchRemovalWords, removalWords } from '../../components/RemoveWorktreeDialog.tsx'
 import { workStatus } from '../../sessions.ts'
 import type { ShellState } from '../../shell/useShellLayout.tsx'
 import { AgentAvatar } from '../AgentAvatar.tsx'
@@ -283,6 +284,7 @@ export function AgentRoomDrawer({
   const [sideError, setSideError] = useState('')
   const [steerText, setSteerText] = useState('')
   const [steering, setSteering] = useState(false)
+  const [managingWorktrees, setManagingWorktrees] = useState(false)
 
   const allLocalAgents = useMemo(() => localAgentsOf(snapshot), [snapshot])
 
@@ -337,6 +339,19 @@ export function AgentRoomDrawer({
     [activeTask?.workspaceId, catalog?.workspaces],
   )
   const activeBranch = activeTask?.worktree?.branch ?? activeTask?.branch
+  const activeWorktreeSlots = activeTask?.worktrees ?? []
+  const liveWorktreeCount = activeWorktreeSlots.length
+    ? activeWorktreeSlots.filter(slot => !slot.removed).length
+    : activeTask?.worktree && !activeTask.worktree.removed
+      ? 1
+      : 0
+  const canManageWorktrees =
+    Boolean(activeTask)
+    && liveWorktreeCount > 0
+    && catalog?.features?.worktreeLifecycle === true
+    && shell.access.scopes.has('run')
+    && shell.connection === 'connected'
+    && shell.access.device?.dataScope !== 'work'
   const statusInfo = activeTask ? workStatus(activeTask, { connected: true, now: hostNow() }) : undefined
   const hasWorkspace = isCodeSession
     ? Boolean(activeTask?.workspaceId || activeTask?.cwd)
@@ -486,19 +501,33 @@ export function AgentRoomDrawer({
                     <span className="agent-room-branch-tag">
                       <Icon icon={GitBranch} size={12} />
                       {activeBranch}
+                      {activeWorktreeSlots.length > 1
+                        ? ` · ${
+                            liveWorktreeCount === activeWorktreeSlots.length
+                              ? ROOM_COPY.roomWorktreesCount(activeWorktreeSlots.length)
+                              : `${liveWorktreeCount}/${activeWorktreeSlots.length}`
+                          }`
+                        : ''}
                     </span>
                   )}
                 </div>
-                {activeTask && (
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    icon={ExternalLink}
-                    className="agent-room-side-open"
-                    onClick={() => shell.choose(activeTask.id)}>
-                    {ROOM_COPY.openFullSession}
-                  </Button>
-                )}
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  {canManageWorktrees && (
+                    <Button variant="ghost" size="xs" icon={FolderGit2} onClick={() => setManagingWorktrees(true)}>
+                      {ROOM_COPY.manageWorktrees}
+                    </Button>
+                  )}
+                  {activeTask && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      icon={ExternalLink}
+                      className="agent-room-side-open"
+                      onClick={() => shell.choose(activeTask.id)}>
+                      {ROOM_COPY.openFullSession}
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -614,6 +643,22 @@ export function AgentRoomDrawer({
           </div>
         )}
       </div>
+
+      {managingWorktrees && activeTask && (
+        <RemoveWorktreeDialog
+          target={{ kind: 'session', sessionId: activeTask.id }}
+          title={activeEntry?.agentName ?? activeTask.title ?? activeTask.id}
+          onClose={() => setManagingWorktrees(false)}
+          onRemoved={result => {
+            shell.setToast({ text: removalWords(result), tone: 'ok' })
+            void shell.refresh()
+          }}
+          onBatchRemoved={result => {
+            shell.setToast({ text: batchRemovalWords(result), tone: 'ok' })
+            void shell.refresh()
+          }}
+        />
+      )}
     </aside>
   )
 }

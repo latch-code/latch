@@ -21,7 +21,7 @@ import { FillTerminalDialog } from '../panel/terminal/FillTerminalDialog.tsx'
 import { RunOutputDialog } from '../panel/terminal/RunOutputDialog.tsx'
 import { detachedWorkspace } from './detached.ts'
 import { EditProjectDialog } from '../components/EditProjectDialog.tsx'
-import { RemoveWorktreeDialog, removalWords } from '../components/RemoveWorktreeDialog.tsx'
+import { RemoveWorktreeDialog, batchRemovalWords, removalWords } from '../components/RemoveWorktreeDialog.tsx'
 import { knownTags, SessionTagsDialog } from '../components/SessionTagsDialog.tsx'
 import { ItemJoinDialog } from '../board/ItemPageJoin.tsx'
 import { triggerNotificationCenter } from './NotificationCenter.tsx'
@@ -428,6 +428,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
           authority={JSON.stringify([snapshot.device.dataScope, [...access.scopes].toSorted()])}
           missingFromCompleteList={snapshot.tasksComplete === true && !deletionListed}
           harnesses={snapshot.catalog?.harnesses ?? []}
+          defaultClean={snapshot.catalog?.worktreeCleanup?.autoCleanPristineOnDelete !== false}
           canCheckOutputs={
             snapshot.catalog?.features?.changes === true
             && access.scopes.has('run')
@@ -466,6 +467,10 @@ export function Overlays({ shell }: { shell: ShellState }) {
           }}
           onRemoved={result => {
             setToast({ text: removalWords(result), tone: 'ok' })
+            void refresh()
+          }}
+          onBatchRemoved={result => {
+            setToast({ text: batchRemovalWords(result), tone: 'ok' })
             void refresh()
           }}
         />

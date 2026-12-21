@@ -154,6 +154,8 @@ export interface WorkspaceFolder {
   path: string
   /** Chinese reason this folder cannot be used now, e.g. 找不到这个文件夹. */
   unavailable?: string
+  /** Host-read, display-only Git branch of this folder; omitted when not a Git repository or metadata cannot be verified. */
+  branch?: string
 }
 
 /** A project: a name and 1–8 ordered folders. `id: 'default'` is the Host's start directory (默认文件夹). */
@@ -194,7 +196,10 @@ export interface WorktreeBranchChoice {
   checkedOut?: true
 }
 
-/** A worktree Latch made for this project, by its folder name; `reason`: why it cannot be reused. */
+/** Safety classification of a worktree for user-controlled release and background GC. */
+export type WorktreeCleanupTier = 'pristine' | 'merged-clean' | 'committed-unmerged' | 'dirty' | 'blocked'
+
+/** A worktree Latch made for this project, by its folder name (or bundle ID); `reason`: why it cannot be reused. */
 export interface LatchWorktree {
   name: string
   /** Its current branch, as the Host shows branches; absent when HEAD is detached. */
@@ -204,24 +209,59 @@ export interface LatchWorktree {
   sessionId?: string
   reusable: boolean
   reason?: string
+  /** Shared bundle ID when created as part of a multi-folder project's worktree bundle. */
+  bundleId?: string
+  /** Project folder ID this worktree belongs to (present for multi-folder projects and newer Hosts). */
+  folderId?: string
+  /** Display folder basename for the source repository. */
+  folderName?: string
+  /** When inspected: safety tier classifying whether it can be released cleanly without data loss. */
+  tier?: WorktreeCleanupTier
+  /** Uncommitted file count when inspected. */
+  files?: number
+  /** Ignored file count (excluding unmodified `.worktreeinclude` copies) when inspected. */
+  ignored?: number
+  /** Unpushed commit count when inspected. */
+  unpushed?: number
+  /** Creation time (ISO) recorded in the marker, when present. */
+  createdAt?: string
 }
 
-/** `GET workspaces/:id/worktree`: where a new worktree of the project's folder would start, and the other start points. */
-export interface WorktreeBase {
-  /** The folder's branch, as the Host shows branches; absent when HEAD is detached. */
+/** Per-folder preflight status for starting a worktree bundle in a multi-folder project. */
+export interface WorktreeFolderBase {
+  folderId: string
+  name: string
+  status: 'ready' | 'shared-repo' | 'non-git' | 'blocked'
+  /** When `shared-repo`: folderId whose worktree this folder shares (same Git common directory). */
+  sharedWith?: string
   branch?: string
-  /** The commit HEAD names. */
+  commit?: string
+  /** Why this folder is blocked when `status === 'blocked'`. */
+  reason?: string
+}
+
+/** `GET workspaces/:id/worktree`: where a new worktree of the project's folder(s) would start, and the other start points. */
+export interface WorktreeBase {
+  /** The primary Git folder's branch, as the Host shows branches; absent when HEAD is detached. */
+  branch?: string
+  /** The commit HEAD names (primary Git folder). */
   commit: string
   /** Local branches, most recently committed first (at most 200). */
   branches?: WorktreeBranchChoice[]
   /** Latch worktrees of this project a new session could reuse. */
   reusable?: LatchWorktree[]
+  /** Per-folder preflight breakdown when the project has multiple folders. */
+  folders?: WorktreeFolderBase[]
 }
 
 /** `GET …/worktree` of a session or a leftover: what removing it would lose, read without running the repository's programs. */
 export interface WorktreeInventory {
   name: string
   branch?: string
+  /** Project folder ID and display name when part of a multi-folder bundle. */
+  folderId?: string
+  folderName?: string
+  bundleId?: string
   staged: number
   unstaged: number
   untracked: number
@@ -229,6 +269,8 @@ export interface WorktreeInventory {
   files: number
   /** Ignored files and folders (as Git lists them), which removing the folder deletes as well; one of them as an example. */
   ignored: number
+  /** Ignored files verified as unmodified copies from `.worktreeinclude` at creation time. */
+  includeIgnored?: number
   ignoredExample?: string
   /** The largest ignored folders with how many files each holds (at most three). */
   ignoredFolders?: Array<{ path: string; files: number }>
@@ -257,8 +299,36 @@ export interface WorktreeInventory {
    * it has none of its own past where it started. Absent: no evidence it is merged, so it is kept.
    */
   merged?: { into: 'default'; ref: string } | { into: 'start' }
+  /** Safety classification derived from uncommitted files, effective ignored files, commits and blockers. */
+  tier?: WorktreeCleanupTier
   /** Why it cannot be removed now. */
   busy?: 'turn' | 'delivery' | 'terminal' | 'starting' | 'removing'
+}
+
+/** One repository slot inside a session's worktree bundle inventory (`GET /tasks/:id/worktrees`). */
+export interface WorktreeBundleSlot {
+  folderId: string
+  folderName: string
+  branch?: string
+  removed?: true
+  inventory?: WorktreeInventory
+  error?: string
+}
+
+/** Full multi-repo worktree inventory for a session (`GET /tasks/:id/worktrees`). */
+export interface WorktreeBundleInventory {
+  bundleId?: string
+  slots: WorktreeBundleSlot[]
+  summary: {
+    total: number
+    active: number
+    pristine: number
+    mergedClean: number
+    committedUnmerged: number
+    dirty: number
+    blocked: number
+    busy: number
+  }
 }
 
 /** `POST …/worktree/remove`: `branch` is what happened to the branch Latch made (`none` when it made none). */
@@ -267,6 +337,38 @@ export interface WorktreeRemoval {
   discarded: number
   branch: 'deleted' | 'kept' | 'none'
   branchName?: string
+  folderId?: string
+}
+
+/** Per-slot outcome in a batch or multi-repo bundle worktree release. */
+export interface WorktreeSlotRemovalResult {
+  folderId?: string
+  folderName?: string
+  name: string
+  removed: boolean
+  discarded: number
+  branch: 'deleted' | 'kept' | 'none'
+  branchName?: string
+  error?: string
+  code?: string
+}
+
+/** Outcome of releasing multiple worktrees in one user action (session bundle or project cleanup). */
+export interface WorktreeBatchRemovalResult {
+  results: WorktreeSlotRemovalResult[]
+  removedCount: number
+  keptCount: number
+  branchesDeleted: number
+}
+
+/** Host-level automatic cleanup policy for clean, zero-risk worktrees. Never touches dirty or unmerged worktrees. */
+export interface WorktreeCleanupPolicy {
+  /** Hours before auto-reclaiming L0 pristine leftover worktrees (0 disables). Default 24. */
+  leftoverPristineHours: number
+  /** Days before auto-reclaiming L0/L1 clean archived worktrees (0 disables). Default 14. */
+  archivedCleanDays: number
+  /** Default choice in session/room deletion dialogs for L0 pristine worktrees. Default true. */
+  autoCleanPristineOnDelete: boolean
 }
 
 export interface SessionDefaults {

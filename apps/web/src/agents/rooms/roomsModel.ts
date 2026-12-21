@@ -19,6 +19,7 @@ import {
   type AgentRoomRemoteStatus,
   type AgentRoomSteer,
   type AgentRoomSummary,
+  type AgentRoomWorktreesSummary,
   type AppSnapshot,
   type ComputerSummary,
   type CustomAgentSummary,
@@ -26,6 +27,7 @@ import {
   type HarnessInfo,
   type ModelRef,
   type TaskSummary,
+  type WorktreeBatchRemovalResult,
 } from '@latch-code/protocol'
 import { findHarness } from '../../composerChoice.ts'
 import { ApiError, api, errorMessage, newRequestId } from '../../core/api.ts'
@@ -47,6 +49,20 @@ export const ROOM_COPY = defineCopy(
     noProject: '不关联项目',
     worktree: '每位成员使用独立 Git 工作树',
     worktreeHint: '互不干扰地改代码，提交与合并仍由你确认。',
+    worktreeModeLabel: '目录隔离方式',
+    worktreeModeShared: '共享项目目录',
+    worktreeModeSharedHint: '零开销直接启动，适合评审、架构讨论与只读分析。',
+    worktreeModeIsolated: '每位成员独立工作树',
+    worktreeModeIsolatedSingle: '为每位成员建立独立分支与副本，互不干扰改代码。',
+    worktreeModeIsolatedMulti: (gitCount: number, nonGitCount: number) =>
+      nonGitCount > 0
+        ? `为 ${gitCount} 个 Git 仓库各建独立工作树（另 ${nonGitCount} 个非 Git 目录保持原路径共享）。`
+        : `为项目内的 ${gitCount} 个 Git 仓库各建独立工作树，同成员共用同一分支名。`,
+    worktreeModeUnavailable: '该项目暂无可用 Git 仓库，将以共享目录模式启动。',
+    worktreeSwitchedOn: '已开启独立工作树（下轮生效）',
+    worktreeSwitchedOff: '已切换为共享项目目录（下轮生效）',
+    roomWorktreesCount: (n: number) => `${n} 仓`,
+    manageWorktrees: '释放工作树…',
     members: '成员',
     membersHint: '选择要加入的 Agent（支持这台电脑与已配对的 SSH / 工作电脑）；聊起来后也可随时 @其他 Agent 拉进房间。',
     relayLimit: '连续自动回应上限',
@@ -197,6 +213,20 @@ export const ROOM_COPY = defineCopy(
     noProject: 'No project',
     worktree: 'Separate Git worktree per member',
     worktreeHint: 'Edits stay isolated; commits and merges remain yours.',
+    worktreeModeLabel: 'Workspace isolation',
+    worktreeModeShared: 'Shared project folder',
+    worktreeModeSharedHint: 'Instant start — best for reviews, discussions, and read-only analysis.',
+    worktreeModeIsolated: 'Isolated worktree per member',
+    worktreeModeIsolatedSingle: 'Each member gets its own Git branch and working copy for parallel edits.',
+    worktreeModeIsolatedMulti: (gitCount: number, nonGitCount: number) =>
+      nonGitCount > 0
+        ? `Creates isolated worktrees for all ${gitCount} Git repos (${nonGitCount} non-Git folder stays shared).`
+        : `Creates isolated worktrees for all ${gitCount} Git repos per member on a shared branch name.`,
+    worktreeModeUnavailable: 'No Git repository found in this project; members will share the project folder.',
+    worktreeSwitchedOn: 'Enabled isolated worktrees (applies on next turn)',
+    worktreeSwitchedOff: 'Switched to shared project folder (applies on next turn)',
+    roomWorktreesCount: (n: number) => `${n} repos`,
+    manageWorktrees: 'Release worktrees…',
     members: 'Members',
     membersHint: 'Pick Agents to join (local or paired SSH / work computers). You can @mention any other Agent later to bring them in.',
     relayLimit: 'Auto-reply turn cap',
@@ -1175,8 +1205,29 @@ export async function renameAgentRoom(roomId: string, baseRevision: number, titl
   }
 }
 
-export async function deleteAgentRoom(roomId: string): Promise<{ deleted: true }> {
-  const res = await api<{ deleted: true }>(`agent-rooms/${encodeURIComponent(roomId)}`, { method: 'DELETE' })
+export function fetchAgentRoomWorktrees(roomId: string): Promise<AgentRoomWorktreesSummary> {
+  return api<AgentRoomWorktreesSummary>(`agent-rooms/${encodeURIComponent(roomId)}/worktrees`)
+}
+
+export async function deleteAgentRoom(
+  roomId: string,
+  options?: {
+    worktreeRelease?: 'keep' | 'clean' | 'selected'
+    slots?: Array<{ sessionId: string; folderId: string; discard?: number; digest?: string; deleteBranch?: boolean }>
+  },
+): Promise<{ deleted: true; worktrees?: WorktreeBatchRemovalResult }> {
+  const res = await api<{ deleted: true; worktrees?: WorktreeBatchRemovalResult }>(`agent-rooms/${encodeURIComponent(roomId)}`, {
+    method: 'DELETE',
+    ...(options
+      ? {
+          body: {
+            requestId: newRequestId(),
+            ...(options.worktreeRelease ? { worktreeRelease: options.worktreeRelease } : {}),
+            ...(options.slots?.length ? { slots: options.slots } : {}),
+          },
+        }
+      : {}),
+  })
   evictCachedRoom(roomId)
   return res
 }

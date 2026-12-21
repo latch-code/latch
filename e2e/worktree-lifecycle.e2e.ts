@@ -9,7 +9,7 @@ import { AGENT_PRESETS, type AppSnapshot, type TaskDetail } from '@latch-code/pr
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost } from './helpers/host.ts'
-import { backToPhoneSessions, closeSettings, noHorizontalOverflow, openSection, openSettings } from './helpers/layout.ts'
+import { backToPhoneSessions, closeSettings, noHorizontalOverflow, openPanelTab, openSection, openSettings } from './helpers/layout.ts'
 
 const OUT = 'test-results/worktree-lifecycle'
 
@@ -239,6 +239,173 @@ it('starts a worktree from another branch, then removes a dirty one after the di
     await leftover.waitFor({ state: 'detached' })
     expect(existsSync(thirdCwd)).toBe(false)
     await closeSettings(settings)
+    await context.close()
+  } finally {
+    await browser.close()
+    await host.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 180_000)
+
+it('renders multi-repo worktree bundles, selective release, session delete disposition, repo switcher, room isolation, and cleanup settings', async () => {
+  await mkdir(OUT, { recursive: true })
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'latch-e2e-multi-wt-')))
+  const bin = join(directory, 'bin')
+  await mkdir(bin)
+  await writeFile(
+    join(bin, 'qwen'),
+    [
+      '#!/bin/sh',
+      `export FAKE_ACP_LOG='${join(directory, 'qwen.log')}' FAKE_ACP_CONFIG=options FAKE_ACP_MODES=plan,default,auto-edit,auto,yolo FAKE_ACP_INITIAL_MODE=default`,
+      `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
+    ].join('\n'),
+  )
+  await chmod(join(bin, 'qwen'), 0o755)
+  const host = await startTestHost({
+    demo: false,
+    sessionFolders: true,
+    detectPreset: preset => (preset.id === 'qwen' ? { found: true, path: join(bin, 'qwen') } : { found: false }),
+    commandDirectories: () => [bin],
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const repoWeb = join(host.root, 'repo-web')
+    const repoApi = join(host.root, 'repo-api')
+    const plainDocs = join(host.root, 'plain-docs')
+    for (const dir of [repoWeb, repoApi, plainDocs]) await mkdir(dir)
+    for (const [dir, file] of [
+      [repoWeb, 'web.ts'],
+      [repoApi, 'api.ts'],
+    ] as const) {
+      const git = (...args: string[]) =>
+        execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main', ...args], {
+          cwd: dir,
+          stdio: 'pipe',
+        }).toString('utf8')
+      git('init', '-q')
+      await writeFile(join(dir, file), `export const ok = true\n`)
+      git('add', '-A')
+      git('commit', '-qm', 'init')
+    }
+    const owner = await host.enroll({ listener: 'unix' })
+    const preset = AGENT_PRESETS.find(item => item.id === 'qwen')!
+    await owner.confirmedJson('agents', {
+      method: 'POST',
+      body: { id: 'qwen', name: preset.name, presetId: 'qwen', command: 'qwen', args: ['--acp'], env: {} },
+    })
+    const wsRes = await owner.addFolders({ paths: [repoWeb, repoApi, plainDocs], name: 'multi-stack' })
+    expect(wsRes.status).toBe(201)
+    const { workspace: ws } = (await wsRes.json()) as { workspace: { id: string } }
+    await owner.request('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: crypto.randomUUID(),
+        name: '评审助手',
+        description: '多仓代码评审',
+        harnessId: 'qwen',
+        mode: 'agent',
+        instructions: '你是评审助手',
+        skills: [],
+      },
+    })
+
+    // Start a multi-repo worktree session via API and wait for idle.
+    const started = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: {
+        prompt: 'hello multi repo',
+        requestId: crypto.randomUUID(),
+        mode: 'agent',
+        harnessId: 'qwen',
+        workspaceId: ws.id,
+        worktree: true,
+      },
+    })
+    await expect
+      .poll(async () => (await owner.json<TaskDetail>(`tasks/${started.sessionId}`)).summary.status, { timeout: 30_000 })
+      .toBe('idle')
+
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15_000)
+    await enrollBrowser(page, host, { name: '多仓工作树', scopes: ['admin'] })
+    const devices = await owner.json<{ devices: Array<{ id: string; name: string }> }>('devices')
+    const id = devices.devices.find(item => item.name === '多仓工作树')!.id
+    expect((await owner.confirmed(`devices/${id}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
+    await page.reload()
+    await connected(page)
+
+    // 1. Open multi-repo session, verify `2 仓` header pill, and check `.delivery-repo-bar` with both active Git repos!
+    await page
+      .getByRole('button', { name: /hello multi repo/u })
+      .first()
+      .click()
+    await page.locator('.topbar-crumb-repos').getByText('2 仓').waitFor({ timeout: 15_000 })
+    await openPanelTab(page, '交付')
+    await page.locator('.delivery-repo-bar').waitFor({ timeout: 15_000 })
+    expect(await page.locator('.delivery-repo-pill').count()).toBe(2)
+    await page.screenshot({ path: `${OUT}/multi-delivery--1440--light.png` })
+
+    // 2. Open selective multi-repo release modal -> screenshot desktop light/dark + 390px phone -> partially release 1 repo!
+    await page.getByRole('button', { name: '会话操作' }).first().click()
+    await page.getByRole('menuitem', { name: '移除工作树…' }).click()
+    const bundleDialog = page.getByRole('dialog', { name: /的工作树$/u })
+    await bundleDialog.locator('.worktree-bundle-card').first().waitFor({ timeout: 15_000 })
+    expect(await bundleDialog.locator('.worktree-bundle-card').count()).toBe(2)
+    await noHorizontalOverflow(page)
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      await page.screenshot({ path: `${OUT}/multi-release--1440--${colorScheme}.png` })
+    }
+
+    // Also inspect multi-repo release sheet at 390px phone viewport!
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await noHorizontalOverflow(page)
+    await page.screenshot({ path: `${OUT}/multi-release--390--light.png` })
+
+    // Back to 1440px, uncheck repo-api and partially release ONLY repo-web -> header updates to `1/2 仓`!
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const apiCard = bundleDialog.locator('.worktree-bundle-card', { hasText: 'repo-api' })
+    await apiCard.locator('input[type="checkbox"]').first().uncheck()
+    await bundleDialog.getByRole('button', { name: /释放所选 1 个工作树/u }).click()
+    await bundleDialog.waitFor({ state: 'detached' })
+    await page.locator('.topbar-crumb-repos').getByText('1/2 仓').waitFor({ timeout: 15_000 })
+
+    // 3. Open Delete Session dialog -> verify user-controlled worktree disposition choices!
+    await page.getByRole('button', { name: '会话操作' }).first().click()
+    await page.getByRole('menuitem', { name: '删除' }).click()
+    const delDialog = page.getByRole('dialog', { name: '删除会话' })
+    await delDialog.locator('.worktree-choice-group').waitFor({ timeout: 15_000 })
+    await page.screenshot({ path: `${OUT}/delete-disposition--1440--light.png` })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.screenshot({ path: `${OUT}/delete-disposition--1440--dark.png` })
+    await delDialog.getByRole('button', { name: '取消' }).click()
+    await delDialog.waitFor({ state: 'detached' })
+
+    // 4. Open Settings › 数据 -> verify Worktree auto-cleanup policy section!
+    await page.emulateMedia({ colorScheme: 'light' })
+    const settings = await openSettings(page)
+    await openSection(settings, '数据')
+    const gcHeading = settings.getByRole('heading', { name: '工作树自动回收' })
+    await gcHeading.waitFor({ timeout: 15_000 })
+    await gcHeading.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: `${OUT}/data-gc-settings--1440--light.png` })
+    await closeSettings(settings)
+
+    // 5. Switch to 我的 Agent -> open 新建聊天室 -> select multi-stack -> verify 2-card Workspace Isolation selector (default Shared)!
+    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await page.getByRole('button', { name: '新建聊天室' }).first().click()
+    const roomDialog = page.getByRole('dialog', { name: '新建聊天室' })
+    await roomDialog.waitFor({ timeout: 15_000 })
+    await roomDialog.locator('select').first().selectOption(ws.id)
+    await roomDialog.locator('.worktree-mode-cards').waitFor({ timeout: 15_000 })
+    expect(await roomDialog.getByRole('radio', { name: /共享项目目录/u }).getAttribute('aria-checked')).toBe('true')
+    await roomDialog.locator('.worktree-mode-badge', { hasText: '2 仓' }).waitFor()
+    await page.screenshot({ path: `${OUT}/room-create-isolation--1440--light.png` })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.screenshot({ path: `${OUT}/room-create-isolation--1440--dark.png` })
+
     await context.close()
   } finally {
     await browser.close()

@@ -168,6 +168,13 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
     unpushed: 2,
   },
   'worktree.result': { workspaceId: 'ws-1', worktreeHash: hex, requestHash: hex, outcome: 'removed', branch: 'kept' },
+  'worktree.auto_reclaimed': {
+    workspaceId: 'ws-1',
+    worktreeHash: hex,
+    tier: 'pristine',
+    reason: 'leftover-ttl',
+    branch: 'deleted',
+  },
   'presence.launch-trusted': { keyHash: hex },
   'host.started': { hostId: 'a'.repeat(52), version: '0.1.0', policyHash: hex, settingsHash: hex, devMode: true },
   'audit.torn-tail-removed': { bytes: 12 },

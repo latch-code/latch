@@ -1183,6 +1183,9 @@ button.overview-agent-line:hover {
 .workspace .topbar-crumb-button {
   max-width: 180px;
 }
+.workspace .topbar-crumb-button:has(.topbar-crumb-worktree) {
+  max-width: min(100%, 440px);
+}
 .topbar-session-branch,
 .topbar-computer {
   display: inline-flex;

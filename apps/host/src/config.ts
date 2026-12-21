@@ -21,6 +21,7 @@ import {
   type ProjectGlyph,
   type StoredProviderKind,
   type TaskMode,
+  type WorktreeCleanupPolicy,
 } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { setKnownSecrets, syncDirectory } from '@latch-code/core/node-kit'
@@ -109,7 +110,21 @@ export interface HostSettings {
   /** Owner-added projects. The startup workspace is the implicit `default` and is not stored. */
   workspaces: WorkspaceRecord[]
   agents: AgentRecord[]
+  /** Host-level worktree automatic cleanup preferences; defaults applied when absent. */
+  worktreeCleanup?: WorktreeCleanupPolicy
 }
+
+export const DEFAULT_WORKTREE_CLEANUP_POLICY: WorktreeCleanupPolicy = {
+  leftoverPristineHours: 24,
+  archivedCleanDays: 14,
+  autoCleanPristineOnDelete: true,
+}
+
+export const worktreeCleanupPolicySchema = z.strictObject({
+  leftoverPristineHours: z.number().int().min(0).max(8760),
+  archivedCleanDays: z.number().int().min(0).max(365),
+  autoCleanPristineOnDelete: z.boolean(),
+})
 
 /** Provider, agent and stored-workspace IDs. Provider IDs double as plugin IDs. */
 export const PROVIDER_ID = /^[a-z0-9][a-z0-9_-]{0,47}$/
@@ -499,6 +514,7 @@ const settingsSchema = z
     plugins: z.object({ disabled: z.array(z.string().min(1).max(128)).max(256) }).default({ disabled: [] }),
     workspaces: z.array(workspaceSchema).max(100, '项目数量过多').default([]),
     agents: z.array(agentSchema).max(64, 'Agent 数量过多').default([]),
+    worktreeCleanup: worktreeCleanupPolicySchema.optional(),
   })
   .superRefine((settings, context) => {
     const duplicate = (values: string[]) => new Set(values).size !== values.length

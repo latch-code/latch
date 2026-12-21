@@ -8,7 +8,14 @@ const hooks = z.array(z.enum(KNOWN_HOOKS)).max(KNOWN_HOOKS.length)
 const request = { sessionId: opaqueId, requestHash: hex64 }
 const prNumber = z.number().int().positive().max(999_999_999)
 /** A Latch worktree being removed: its project, its session when it has one, and the hash of its path. */
-const worktree = { workspaceId: opaqueId, sessionId: opaqueId.optional(), worktreeHash: hex64, requestHash: hex64 }
+const worktree = {
+  workspaceId: opaqueId,
+  sessionId: opaqueId.optional(),
+  worktreeHash: hex64,
+  requestHash: hex64,
+  bundleId: opaqueId.optional(),
+  folderId: opaqueId.optional(),
+}
 /** Why a write that ran did not succeed. */
 export const RESULT_CODES = [
   'git-stage-failed',
@@ -174,5 +181,16 @@ export const GIT_ACTIONS = {
     outcome: z.enum(['removed', 'failed']),
     branch: z.enum(['deleted', 'kept', 'none']).optional(),
     discarded: count.optional(),
+  }),
+  /** Safe automated reclamation of a clean zero-risk worktree (orphan, leftover, archived TTL, or delete cleanup). */
+  'worktree.auto_reclaimed': z.strictObject({
+    workspaceId: opaqueId.optional(),
+    sessionId: opaqueId.optional(),
+    worktreeHash: hex64,
+    bundleId: opaqueId.optional(),
+    folderId: opaqueId.optional(),
+    tier: z.enum(['pristine', 'merged-clean']),
+    reason: z.enum(['orphan', 'leftover-ttl', 'archived-ttl', 'session-delete', 'room-delete', 'room-retire', 'batch-cleanup']),
+    branch: z.enum(['deleted', 'kept', 'none']),
   }),
 } as const satisfies Record<string, ZodType>

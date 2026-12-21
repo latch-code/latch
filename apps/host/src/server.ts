@@ -178,7 +178,19 @@ import { AttachmentStore, ATTACHMENT_FILE_LIMIT, ATTACHMENT_IMAGE_LIMIT } from '
 import { createAttachmentRoutes, assertAttachmentCapability } from './attachment-routes.ts'
 import { AttachmentUploads } from './attachment-uploads.ts'
 import type { AttachmentSelection, AttachmentCapabilities, AttachmentRef } from '@latch-code/protocol'
-import type { LatchWorktree, WorktreeBase, WorktreeInventory, WorktreeRemoval } from '@latch-code/protocol'
+import type {
+  AgentRoomWorktreeSlot,
+  AgentRoomWorktreesSummary,
+  LatchWorktree,
+  WorktreeBase,
+  WorktreeBatchRemovalResult,
+  WorktreeBundleInventory,
+  WorktreeBundleSlot,
+  WorktreeCleanupPolicy,
+  WorktreeInventory,
+  WorktreeRemoval,
+  WorktreeSlotRemovalResult,
+} from '@latch-code/protocol'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
@@ -568,6 +580,8 @@ import {
   HostConfig,
   PROVIDER_ID,
   BACKUP_EXCLUDED_CONFIG_FILES,
+  DEFAULT_WORKTREE_CLEANUP_POLICY,
+  worktreeCleanupPolicySchema,
   availableId,
   addressOf,
   keyScopeOf,
@@ -607,7 +621,7 @@ import { SessionLifecycle, projectIdOf, type LifecycleBounds, type LifecycleList
 import { RUN_ID, type ApprovalRecord, type CancelRecord } from './session-meta.ts'
 import { sendNotFoundPage } from './not-found.ts'
 import { SessionFolders, homeBelongsTo } from './session-folders.ts'
-import { WORKTREE_NAME, Worktrees, type Worktree } from './worktrees.ts'
+import { WORKTREE_NAME, Worktrees, type MarkedWorktree, type Worktree, type WorktreeBundle } from './worktrees.ts'
 import { RepositoryHolds } from './git-delivery.ts'
 import { writeProjectContext } from './project-context.ts'
 import { AgentProbes } from './agent-probes.ts'
@@ -844,6 +858,41 @@ const removeWorktreeSchema = z.strictObject({
     .optional(),
   /** The dialog said Latch's merged branch goes: without it the branch is always kept. */
   deleteBranch: z.literal(true).optional(),
+  /** Specific folder ID within a multi-folder session worktree bundle. */
+  folderId: z.string().min(1).max(64).optional(),
+})
+const removeWorktreeSlotSchema = z.strictObject({
+  folderId: z.string().min(1).max(64),
+  discard: z.number().int().min(1).max(10_000_000).optional(),
+  digest: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/u)
+    .optional(),
+  deleteBranch: z.boolean().optional(),
+})
+const removeWorktreeBundleSchema = z.strictObject({
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u),
+  slots: z.array(removeWorktreeSlotSchema).min(1).max(16),
+})
+const projectWorktreesCleanupSchema = z.strictObject({
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u),
+  mode: z.enum(['pristine', 'clean', 'selected']),
+  includeArchived: z.boolean().optional(),
+  items: z
+    .array(
+      z.strictObject({
+        name: z.string().regex(WORKTREE_NAME),
+        folderId: z.string().min(1).max(64).optional(),
+        discard: z.number().int().min(1).max(10_000_000).optional(),
+        digest: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/u)
+          .optional(),
+        deleteBranch: z.boolean().optional(),
+      }),
+    )
+    .max(64)
+    .optional(),
 })
 
 const createTaskSchema = promptSchema.extend({
@@ -1098,6 +1147,14 @@ const sessionDeleteSchema = z.strictObject({
   // NativePendingWrite also sends its local receipt ID on an ordinary session deletion.
   requestId: requestIdSchema.optional(),
   temporaryOutputs: z.strictObject({ confirm: z.string().regex(/^[0-9a-f]{64}$/u), requestId: requestIdSchema }).optional(),
+  /** User-chosen disposition for worktree(s) owned by the deleted session. */
+  worktree: z
+    .strictObject({
+      mode: z.enum(['keep', 'clean', 'selected']),
+      requestId: requestIdSchema,
+      slots: z.array(removeWorktreeSlotSchema).max(16).optional(),
+    })
+    .optional(),
 })
 /** 核对 names what the change asked for; the receipt holds only its hash. */
 const configCheckSchema = z.strictObject({
@@ -4033,7 +4090,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         throw error
       }
       const available = await canonicalSet(usablePrimaries())
-      const folders = scopeFolders(task, workspaceRoot)
+      const removedFolderIds = new Set(
+        harnessHub
+          .worktreesOf(sessionId)
+          .filter(slot => slot.removed)
+          .map(slot => slot.folderId),
+      )
+      const folders = scopeFolders(task, workspaceRoot).filter(folder => !removedFolderIds.has(folder.id))
+      if (!folders.length) return 'removed'
       for (const folder of folders) {
         const root = await canonicalPath(folder.path).catch(() => undefined)
         if (root === undefined || !available.has(root)) return 'removed'
@@ -5524,12 +5588,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             return false
           }
         },
-        async retireSession(sessionId) {
+        async retireSession(sessionId, options) {
           const summary = await hub!.summary(sessionId).catch(() => undefined)
-          if (!summary) return
-          if (ACTIVE_STATUSES.has(summary.status)) {
+          const slots = hub!.worktreesOf(sessionId).filter(slot => !slot.removed && !slot.sharedFrom)
+          const workspaceId = summary?.workspaceId ?? hub!.worktrees().find(w => w.sessionId === sessionId)?.workspaceId
+          if (summary && ACTIVE_STATUSES.has(summary.status)) {
             await hub!.cancel(sessionId).catch(() => {})
           }
+          // Preserve privacy markers on every worktree in the bundle before the session metadata is removed.
+          await keepWorktreePrivacy(sessionId).catch(() => {})
           try {
             await hub!.remove(sessionId)
           } catch (error) {
@@ -5537,6 +5604,180 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               await hub!.updateMeta(sessionId, { archived: true }).catch(() => {})
             }
           }
+          if (options?.releasePristine !== false && slots.length) {
+            for (const slot of slots) {
+              await autoReclaimCleanSlot(slot.path, {
+                workspaceId,
+                sessionId,
+                folderId: slot.folderId,
+                bundleId: slot.bundleId,
+                reason: options?.reason ?? 'room-retire',
+                allowMergedClean: false,
+              }).catch(() => {})
+            }
+          }
+        },
+        async roomWorktreesSummary(caller, roomId, members, ownedSessionIds) {
+          const agentBySession = new Map<string, { agentId: string; agentName: string }>()
+          for (const m of members) {
+            if (!m.sessionId) continue
+            const found = m.agentId === GENERAL_AGENT_ID ? customAgents.general() : customAgents.find(m.agentId)
+            agentBySession.set(m.sessionId, { agentId: m.agentId, agentName: found?.name ?? 'Agent' })
+          }
+          const sessionIds = [...new Set([...ownedSessionIds, ...agentBySession.keys()])]
+          const slots: AgentRoomWorktreeSlot[] = []
+          const counts = { total: 0, pristine: 0, mergedClean: 0, committedUnmerged: 0, dirty: 0, blocked: 0, busy: 0 }
+          if (!projectFiles(caller)) return { roomId, slots, summary: counts }
+          for (const sid of sessionIds) {
+            const wtSlots = hub!.worktreesOf(sid).filter(slot => !slot.removed && !slot.sharedFrom)
+            if (!wtSlots.length) continue
+            const owner = agentBySession.get(sid) ?? {
+              agentId: hub!.roomOf(sid)?.agentId ?? '',
+              agentName: (() => {
+                const aid = hub!.roomOf(sid)?.agentId
+                if (!aid) return 'Agent'
+                const found = aid === GENERAL_AGENT_ID ? customAgents.general() : customAgents.find(aid)
+                return found?.name ?? 'Agent'
+              })(),
+            }
+            for (const slot of wtSlots) {
+              const facts = await worktreeFacts(caller, slot.path).catch(() => undefined)
+              if (!facts) continue
+              const tier = facts.tier ?? 'dirty'
+              slots.push({
+                sessionId: sid,
+                agentId: owner.agentId,
+                agentName: owner.agentName,
+                folderId: slot.folderId,
+                folderName: slot.folderName,
+                name: facts.name,
+                ...(facts.branch ? { branch: facts.branch } : {}),
+                tier,
+                files: facts.files,
+                ignored: facts.ignored,
+                ...(facts.unpushed !== undefined ? { unpushed: facts.unpushed } : {}),
+                ...(facts.ahead !== undefined ? { ahead: facts.ahead } : {}),
+                ownBranch: facts.ownBranch,
+                ...(facts.merged ? { merged: facts.merged } : {}),
+                digest: facts.digest,
+                ...(facts.busy ? { busy: facts.busy } : {}),
+              })
+              counts.total += 1
+              if (facts.busy) counts.busy += 1
+              if (tier === 'pristine') counts.pristine += 1
+              else if (tier === 'merged-clean') counts.mergedClean += 1
+              else if (tier === 'committed-unmerged') counts.committedUnmerged += 1
+              else if (tier === 'dirty') counts.dirty += 1
+              else if (tier === 'blocked') counts.blocked += 1
+            }
+          }
+          return { roomId, slots, summary: counts }
+        },
+        async releaseRoomWorktrees(caller, res, _roomId, sessionIds, choice) {
+          const results: WorktreeSlotRemovalResult[] = []
+          let removedCount = 0
+          let keptCount = 0
+          let branchesDeleted = 0
+          if (choice.mode === 'keep' || !projectFiles(caller)) return { results, removedCount, keptCount, branchesDeleted }
+          const selectedMap = new Map((choice.slots ?? []).map(slot => [`${slot.sessionId}\0${slot.folderId}`, slot]))
+          // Because member sessions were just retired, look up their marked worktrees across saved projects.
+          const allMarked = await worktrees.listAllMarked()
+          const sessionSet = new Set(sessionIds)
+          const candidates = allMarked.filter(entry => entry.sessionId && sessionSet.has(entry.sessionId))
+          for (const entry of candidates) {
+            const sid = entry.sessionId!
+            const folderId = entry.folderId ?? 'default'
+            const folderName = entry.folderName ?? entry.name
+            const workspaceId = entry.workspaceId
+            const record = workspaceId ? savedProject(workspaceId) : undefined
+            if (choice.mode === 'selected') {
+              const pick = selectedMap.get(`${sid}\0${folderId}`)
+              if (!pick) {
+                keptCount += 1
+                continue
+              }
+              if (!record) {
+                keptCount += 1
+                results.push({
+                  folderId,
+                  folderName,
+                  name: entry.name,
+                  removed: false,
+                  discarded: 0,
+                  branch: 'none',
+                  error: '找不到所属项目',
+                })
+                continue
+              }
+              try {
+                const outcome = await removeWorktree(
+                  caller,
+                  res,
+                  record,
+                  entry.path,
+                  undefined,
+                  {
+                    requestId: derivedUuid(['room-wt-remove', choice.requestId ?? randomUUID(), sid, folderId]),
+                    ...(pick.discard !== undefined ? { discard: pick.discard } : {}),
+                    ...(pick.digest !== undefined ? { digest: pick.digest } : {}),
+                    ...(pick.deleteBranch ? { deleteBranch: true } : {}),
+                    folderId,
+                  },
+                  { folderId, bundleId: entry.bundleId },
+                )
+                removedCount += 1
+                if (outcome.branch === 'deleted') branchesDeleted += 1
+                results.push({
+                  folderId,
+                  folderName,
+                  name: entry.name,
+                  removed: true,
+                  discarded: outcome.discarded,
+                  branch: outcome.branch,
+                  ...(outcome.branchName ? { branchName: outcome.branchName } : {}),
+                })
+              } catch (error) {
+                keptCount += 1
+                results.push({
+                  folderId,
+                  folderName,
+                  name: entry.name,
+                  removed: false,
+                  discarded: 0,
+                  branch: 'none',
+                  error: error instanceof Error ? error.message : String(error),
+                  ...(error instanceof AppError ? { code: error.code } : {}),
+                })
+              }
+            } else {
+              // mode === 'clean': auto-reclaim only zero-risk L0 pristine / L1 merged-clean worktrees.
+              const reclaimed = await autoReclaimCleanSlot(entry.path, {
+                workspaceId,
+                sessionId: sid,
+                folderId,
+                bundleId: entry.bundleId,
+                reason: 'room-delete',
+                allowMergedClean: true,
+              }).catch(() => ({ removed: false as const }))
+              if (reclaimed.removed) {
+                removedCount += 1
+                if (reclaimed.branch === 'deleted') branchesDeleted += 1
+                results.push({
+                  folderId,
+                  folderName,
+                  name: entry.name,
+                  removed: true,
+                  discarded: reclaimed.discarded,
+                  branch: reclaimed.branch,
+                  ...(reclaimed.branchName ? { branchName: reclaimed.branchName } : {}),
+                })
+              } else {
+                keptCount += 1
+                results.push({ folderId, folderName, name: entry.name, removed: false, discarded: 0, branch: 'kept' })
+              }
+            }
+          }
+          return { results, removedCount, keptCount, branchesDeleted }
         },
         async cancelSession(caller, sessionId, res) {
           await cancelTask(caller, sessionId, {}, res)
@@ -5788,17 +6029,46 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         rosterChanged(leadSessionId) {
           void hub?.teamChanged(leadSessionId)
         },
-        // Read with the restricted Git, as removing a worktree reads it: staged, unstaged and untracked files.
+        // Read with the restricted Git across every active worktree slot of the session: staged, unstaged and untracked files.
         async uncommitted(sessionId) {
-          const worktree = hub?.worktreeOf(sessionId)
-          if (!worktree || (await worktrees.sessionOf(worktree.path)) !== sessionId) return undefined
-          return (await worktrees.inventory(worktree.path)).files
+          const slots = hub?.worktreesOf(sessionId).filter(slot => !slot.removed) ?? []
+          if (!slots.length) return undefined
+          let total = 0
+          let checked = 0
+          for (const slot of slots) {
+            const expectedOwner = slot.sharedFrom ?? sessionId
+            if ((await worktrees.sessionOf(slot.path)) !== expectedOwner) continue
+            total += (await worktrees.inventory(slot.path)).files
+            checked += 1
+          }
+          return checked > 0 ? total : undefined
         },
-        // In the project's own repository, where the members' branches are: a project of one folder, as `worktrees` says.
+        // Check member branches across every Git repository folder in the project (single- or multi-folder).
         async mergeCheck(projectId, branches) {
           const record = projectId === 'default' ? undefined : savedProject(projectId)
-          if (!record || record.folders.length !== 1) return { skipped: 'not-repository' }
-          return worktrees.conflicts(record.folders[0].path, branches)
+          if (!record || !record.folders.length) return { skipped: 'not-repository' }
+          if (record.folders.length === 1) return worktrees.conflicts(record.folders[0].path, branches)
+          const checkedSet = new Set<string>()
+          const withoutSet = new Set<string>()
+          const pairs: Array<{ a: string; b: string; files: string[] }> = []
+          let anyGit = false
+          for (const folder of record.folders) {
+            const result = await worktrees.conflicts(folder.path, branches)
+            if ('skipped' in result) continue
+            anyGit = true
+            const prefix = basename(folder.path)
+            for (const b of result.checked) checkedSet.add(b)
+            for (const b of result.without) withoutSet.add(b)
+            for (const pair of result.pairs) {
+              const existing = pairs.find(p => (p.a === pair.a && p.b === pair.b) || (p.a === pair.b && p.b === pair.a))
+              const prefixed = pair.files.map(file => `${prefix}/${file}`)
+              if (existing) existing.files = [...existing.files, ...prefixed].slice(0, 20)
+              else pairs.push({ a: pair.a, b: pair.b, files: prefixed.slice(0, 20) })
+            }
+          }
+          if (!anyGit) return { skipped: 'not-repository' }
+          for (const b of checkedSet) withoutSet.delete(b)
+          return { checked: [...checkedSet], without: [...withoutSet], pairs }
         },
       },
       teamPresets: {
@@ -7160,11 +7430,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     async function projectWorktreeSupported(projectId: string): Promise<boolean> {
       const record = projectId === 'default' ? undefined : savedProject(projectId)
-      if (!record || record.folders.length !== 1) return false
-      return worktrees.base(record.folders[0].path).then(
-        () => true,
-        error => !['worktree-not-repository', 'worktree-no-git'].includes(String(codeOf(error))),
-      )
+      if (!record || !record.folders.length) return false
+      if (record.folders.length === 1) {
+        return worktrees.base(record.folders[0].path).then(
+          () => true,
+          error => !['worktree-not-repository', 'worktree-no-git'].includes(String(codeOf(error))),
+        )
+      }
+      const { items } = await worktrees.preflightProject(record.folders).catch(() => ({ items: [] }))
+      return items.some(item => item.status === 'ready') && !items.some(item => item.status === 'blocked')
     }
 
     async function automaticTeamInput(
@@ -14297,11 +14571,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         name: record.name,
         path: record.path,
         ...(state.failure ? { unavailable: state.failure.message } : {}),
-        folders: state.folders.map(folder => ({
-          id: folder.id,
-          path: folder.path,
-          ...(folder.message ? { unavailable: folder.message } : {}),
-        })),
+        folders: state.folders.map(folder => {
+          const branch = folder.message ? undefined : hub?.branchOf(folder.path)
+          return {
+            id: folder.id,
+            path: folder.path,
+            ...(folder.message ? { unavailable: folder.message } : {}),
+            ...(branch ? { branch } : {}),
+          }
+        }),
         ...(record.glyph ? { glyph: record.glyph } : {}),
         ...(record.defaultModel ? { defaultModel: { ...record.defaultModel } } : {}),
         ...(state.folders.some(folder => folder.codeRoot) ? { codeRoot: true as const } : {}),
@@ -14346,14 +14624,38 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       ]
     }
 
-    /** The start directory and the usable saved projects with their folders, for drivers that take every folder. */
+    /** The start directory and the usable saved projects with their folders and active worktrees, for drivers that take every folder. */
     function usableProjects(): HostProject[] {
+      const worktreePathsByProject = new Map<string, Record<string, string[]>>()
+      const addPath = (workspaceId: string | undefined, folderId: string | undefined, wtPath: string) => {
+        if (!workspaceId || !folderId) return
+        let map = worktreePathsByProject.get(workspaceId)
+        if (!map) {
+          map = {}
+          worktreePathsByProject.set(workspaceId, map)
+        }
+        const list = (map[folderId] ??= [])
+        if (!list.includes(wtPath)) list.push(wtPath)
+      }
+      for (const entry of hub?.worktrees() ?? []) {
+        if (!entry.removed) addPath(entry.workspaceId, entry.folderId, entry.path)
+      }
+      for (const entry of worktrees.startingEntries()) {
+        addPath(entry.workspaceId, entry.folderId, entry.path)
+      }
       return [
         { id: 'default', folders: [{ id: 'default', path: workspaceRoot }] },
         ...config
           .settings()
           .workspaces.filter(record => lastSeenUsable(record))
-          .map(record => ({ id: record.id, folders: record.folders.map(folder => ({ id: folder.id, path: folder.path })) })),
+          .map(record => {
+            const wtPaths = worktreePathsByProject.get(record.id)
+            return {
+              id: record.id,
+              folders: record.folders.map(folder => ({ id: folder.id, path: folder.path })),
+              ...(wtPaths ? { worktreePaths: wtPaths } : {}),
+            }
+          }),
       ]
     }
 
@@ -14398,8 +14700,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     function worktreeProject(id: string): WorkspaceRecord {
       const record = requireProject(id)
-      if (record.folders.length !== 1)
-        throw new AppError(409, 'worktree-project-folders', '这个项目有多个文件夹，新工作树只用于只有一个文件夹的项目。')
+      if (!record.folders.length) throw new AppError(409, 'worktree-project-folders', '这个项目没有文件夹，无法使用工作树。')
       return record
     }
 
@@ -14437,15 +14738,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     /**
-     * A private session's worktree stays private after the session is gone: its marker is marked before the session's
-     * records go (privacy can come after the start, so this is not only done when the worktree is bound).
+     * A private session's worktree(s) stay private after the session is gone: every active slot's marker is marked
+     * before the session's records go (privacy can come after the start, so this is not only done when bound).
      */
     async function keepWorktreePrivacy(sessionId: string): Promise<void> {
-      const worktree = harnessHub.worktreeOf(sessionId)
-      if (!worktree || worktree.removed || !harnessHub.sessionRecord(sessionId)?.private) return
-      await worktrees.markPrivate(worktree.path, worktree.sharedFrom ?? sessionId).catch(() => {
-        throw new AppError(500, 'worktree-mark-failed', '没有记下这个会话的工作树是私有的，会话没有删除。请稍后再试。')
-      })
+      if (!harnessHub.sessionRecord(sessionId)?.private) return
+      const slots = harnessHub.worktreesOf(sessionId).filter(slot => !slot.removed)
+      for (const slot of slots) {
+        await worktrees.markPrivate(slot.path, slot.sharedFrom ?? sessionId).catch(() => {
+          throw new AppError(500, 'worktree-mark-failed', '没有记下这个会话的工作树是私有的，会话没有删除。请稍后再试。')
+        })
+      }
     }
 
     /**
@@ -14549,12 +14852,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     /**
-     * The Latch worktrees of a project, with whose they are and whether this caller may reuse them; a private session's
-     * id and branch are left out for a device without the full data scope.
+     * The Latch worktrees of a project (across all of its Git folders), with whose they are and whether this caller may
+     * reuse them; a private session's id and branch are left out for a device without the full data scope.
      */
-    async function latchWorktrees(record: WorkspaceRecord, caller: Caller): Promise<LatchWorktree[]> {
+    async function latchWorktrees(record: WorkspaceRecord, caller: Caller, inspect = false): Promise<LatchWorktree[]> {
+      const entries =
+        record.folders.length === 1 ? await worktrees.list(record.folders[0]!.path) : await worktrees.listProject(record.folders)
+      const canInspect = inspect && projectFiles(caller)
       const listed: LatchWorktree[] = []
-      for (const entry of await worktrees.list(record.folders[0].path)) {
+      for (const entry of entries) {
         const owner = entry.sessionId ? await worktreeOwner(entry.sessionId) : { state: 'leftover' as const, private: false }
         // The marker keeps a private session's mark after that session is deleted.
         const secret = owner.private || entry.private
@@ -14562,6 +14868,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const reason = worktrees.busy(entry.path)
           ? '这个工作树正在开始会话或正在移除。'
           : await worktreeHolder(caller, entry.sessionId, entry.private)
+        let inspected: WorktreeInventory | undefined
+        if (canInspect && !hidden && !worktrees.busy(entry.path)) {
+          inspected = await worktrees.inventory(entry.path).catch(() => undefined)
+        }
+        const effectiveIgnored = inspected ? Math.max(0, inspected.ignored - (inspected.includeIgnored ?? 0)) : undefined
         listed.push({
           name: entry.name,
           ...(entry.branch && !hidden ? { branch: entry.branch } : {}),
@@ -14569,6 +14880,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(entry.sessionId && owner.state !== 'leftover' && !hidden ? { sessionId: entry.sessionId } : {}),
           reusable: reason === undefined,
           ...(reason ? { reason } : {}),
+          ...(entry.bundleId ? { bundleId: entry.bundleId } : {}),
+          ...(entry.folderId ? { folderId: entry.folderId } : {}),
+          ...(entry.folderName ? { folderName: entry.folderName } : {}),
+          ...(entry.createdAt ? { createdAt: new Date(entry.createdAt).toISOString() } : {}),
+          ...(inspected?.tier ? { tier: inspected.tier } : {}),
+          ...(inspected ? { files: inspected.files } : {}),
+          ...(effectiveIgnored !== undefined ? { ignored: effectiveIgnored } : {}),
+          ...(inspected?.unpushed !== undefined ? { unpushed: inspected.unpushed } : {}),
         })
       }
       return listed
@@ -14623,6 +14942,155 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
 
     const removals = new Map<string, Promise<WorktreeRemoval>>()
 
+    function currentWorktreeCleanupPolicy(): WorktreeCleanupPolicy {
+      return { ...DEFAULT_WORKTREE_CLEANUP_POLICY, ...(config.settings().worktreeCleanup ?? {}) }
+    }
+
+    /**
+     * Safely auto-reclaims a zero-risk (`pristine`, or `merged-clean` when `allowMergedClean` is set) worktree slot.
+     * Verifies all hard locks (no turn, no delivery hold, no open terminal, no active borrower) and audits before removal.
+     */
+    async function autoReclaimCleanSlot(
+      path: string,
+      meta: {
+        workspaceId?: string
+        sessionId?: string
+        folderId?: string
+        bundleId?: string
+        reason: 'orphan' | 'leftover-ttl' | 'archived-ttl' | 'session-delete' | 'room-delete' | 'room-retire' | 'batch-cleanup'
+        allowMergedClean: boolean
+        markSessionRemoved?: boolean
+      },
+    ): Promise<{ removed: true; discarded: number; branch: 'deleted' | 'kept' | 'none'; branchName?: string } | { removed: false }> {
+      if (worktrees.busy(path)) return { removed: false }
+      const common = await worktrees.common(path).catch(() => undefined)
+      if (!common) return { removed: false }
+      const leave = repositoryHolds.enter()
+      try {
+        const release = repositoryHolds.take(common, 'worktree-remove')
+        if (!release) return { removed: false }
+        try {
+          if (await turnIn(path)) return { removed: false }
+          const owners = await worktreeSessions(path)
+          const worktreeDirectory = await canonicalPath(path).catch(() => undefined)
+          if (!worktreeDirectory) return { removed: false }
+          if (terminals.openIn(owners) || terminals.openInside(worktreeDirectory)) return { removed: false }
+          const outcome = await worktrees.removeAutoClean(path, {
+            directory: worktreeDirectory,
+            allowMergedClean: meta.allowMergedClean,
+            audit: async facts => {
+              if (await turnIn(path)) throw new AppError(409, 'worktree-turn-running', '这个工作树里有一轮正在运行。')
+              if (terminals.openIn(owners) || terminals.openInside(worktreeDirectory))
+                throw new AppError(409, 'worktree-terminal-open', '这个工作树还有打开的终端。')
+              const tier = facts.tier === 'merged-clean' ? ('merged-clean' as const) : ('pristine' as const)
+              await audited({
+                action: 'worktree.auto_reclaimed',
+                actor: { listener: 'host' },
+                target: meta.sessionId ?? meta.workspaceId ?? 'worktrees',
+                stepup: 'none',
+                detail: {
+                  ...(meta.workspaceId ? { workspaceId: meta.workspaceId } : {}),
+                  ...(meta.sessionId ? { sessionId: meta.sessionId } : {}),
+                  worktreeHash: sha256Hex(path),
+                  ...(meta.bundleId ? { bundleId: meta.bundleId } : {}),
+                  ...(meta.folderId ? { folderId: meta.folderId } : {}),
+                  tier,
+                  reason: meta.reason,
+                  branch: facts.ownBranch && facts.merged ? 'deleted' : facts.ownBranch ? 'kept' : 'none',
+                },
+              })
+            },
+          })
+          if (!outcome.removed) return { removed: false }
+          if (meta.markSessionRemoved && meta.sessionId) {
+            await hub!.worktreeRemoved(meta.sessionId, meta.folderId)
+            refresh(meta.sessionId)
+          }
+          return {
+            removed: true,
+            discarded: outcome.facts.files + outcome.facts.ignored,
+            branch: outcome.branch,
+            ...(outcome.branchName ? { branchName: outcome.branchName } : {}),
+          }
+        } finally {
+          release()
+        }
+      } catch {
+        return { removed: false }
+      } finally {
+        leave()
+      }
+    }
+
+    /** Full multi-repo worktree inventory for a session (`GET /tasks/:id/worktrees`). */
+    async function sessionWorktreeBundleInventory(caller: Caller, sessionId: string): Promise<WorktreeBundleInventory> {
+      if (!projectFiles(caller)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括项目文件夹中的文件。')
+      const stored = hub!.worktreesOf(sessionId)
+      if (!stored.length || stored[0]?.sharedFrom) throw new AppError(404, 'worktree-not-found', '这个会话不在 Latch 新建的工作树里。')
+      const bundleId = stored.find(slot => slot.bundleId)?.bundleId
+      const summary = {
+        total: stored.length,
+        active: 0,
+        pristine: 0,
+        mergedClean: 0,
+        committedUnmerged: 0,
+        dirty: 0,
+        blocked: 0,
+        busy: 0,
+      }
+      const slots: WorktreeBundleSlot[] = await Promise.all(
+        stored.map(async slot => {
+          if (slot.removed) {
+            return {
+              folderId: slot.folderId,
+              folderName: slot.folderName,
+              branch: slot.branch,
+              removed: true as const,
+            }
+          }
+          summary.active += 1
+          try {
+            if ((await worktrees.sessionOf(slot.path)) !== sessionId) {
+              return {
+                folderId: slot.folderId,
+                folderName: slot.folderName,
+                branch: slot.branch,
+                error: '这个工作树已不属于这个会话。',
+              }
+            }
+            const inventory = await worktreeFacts(caller, slot.path)
+            const enriched: WorktreeInventory = {
+              ...inventory,
+              folderId: slot.folderId,
+              folderName: slot.folderName,
+              ...(slot.bundleId ? { bundleId: slot.bundleId } : {}),
+            }
+            if (enriched.busy) summary.busy += 1
+            const tier = enriched.tier ?? 'dirty'
+            if (tier === 'pristine') summary.pristine += 1
+            else if (tier === 'merged-clean') summary.mergedClean += 1
+            else if (tier === 'committed-unmerged') summary.committedUnmerged += 1
+            else if (tier === 'dirty') summary.dirty += 1
+            else if (tier === 'blocked') summary.blocked += 1
+            return {
+              folderId: slot.folderId,
+              folderName: slot.folderName,
+              branch: enriched.branch ?? slot.branch,
+              inventory: enriched,
+            }
+          } catch (cause) {
+            return {
+              folderId: slot.folderId,
+              folderName: slot.folderName,
+              branch: slot.branch,
+              error: cause instanceof Error ? cause.message : String(cause),
+            }
+          }
+        }),
+      )
+      return { ...(bundleId ? { bundleId } : {}), slots, summary }
+    }
+
     /**
      * Removes a Latch worktree of `record` (the session's, or a leftover with no session): in the project's queue, with
      * the repository held against delivery, refused while a turn runs there. The audit record comes before Git runs;
@@ -14635,6 +15103,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       path: string,
       sessionId: string | undefined,
       body: z.infer<typeof removeWorktreeSchema>,
+      meta?: { folderId?: string; bundleId?: string },
     ): Promise<WorktreeRemoval> {
       requireScope(caller, 'run')
       if (!projectFiles(caller)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括项目文件夹中的文件。')
@@ -14644,7 +15113,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // Counted as a Git write from here, so the install waits for it; refused once the install window is committed.
       const leave = repositoryHolds.enter()
       const requestHash = sha256Hex(body.requestId)
-      const target = { workspaceId: record.id, ...(sessionId ? { sessionId } : {}), worktreeHash: sha256Hex(path), requestHash }
+      const folderId = meta?.folderId ?? body.folderId
+      const target = {
+        workspaceId: record.id,
+        ...(sessionId ? { sessionId } : {}),
+        worktreeHash: sha256Hex(path),
+        requestHash,
+        ...(meta?.bundleId ? { bundleId: meta.bundleId } : {}),
+        ...(folderId ? { folderId } : {}),
+      }
       const removal = (): Promise<WorktreeRemoval> =>
         projectExclusive(record.id, caller, 'run', async () => {
           if (!projectFiles(caller)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括项目文件夹中的文件。')
@@ -14653,7 +15130,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             // Git removed it before and only the session's record was left: finish that.
             const done = !existsSync(path) && earlierRemoval({ worktreeHash: sha256Hex(path) })
             if (done) {
-              await hub!.worktreeRemoved(sessionId)
+              await hub!.worktreeRemoved(sessionId, folderId)
               refresh(sessionId)
               return done
             }
@@ -14661,11 +15138,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             // finish from the record written before Git ran, and say whether its branch is still there.
             const begun = !existsSync(path) && audit.worktreeRemovalBegun(sha256Hex(path))
             if (begun && begun.detail.sessionId === sessionId) {
-              // Latch deletes its branch only after Git removed the folder: it may or may not have got that far.
-              const left =
-                begun.detail.ownBranch === true
-                  ? await worktrees.branchLeft(record.folders[0]?.path ?? record.path, basename(path))
-                  : undefined
+              const sourceFolder =
+                (folderId ? record.folders.find(f => f.id === folderId)?.path : undefined) ?? record.folders[0]?.path ?? record.path
+              const wtName = meta?.bundleId ?? basename(path)
+              const left = begun.detail.ownBranch === true ? await worktrees.branchLeft(sourceFolder, wtName) : undefined
               const branch = begun.detail.ownBranch !== true ? ('none' as const) : left === false ? ('deleted' as const) : ('kept' as const)
               await audited(
                 {
@@ -14677,9 +15153,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 },
                 res,
               )
-              await hub!.worktreeRemoved(sessionId)
+              await hub!.worktreeRemoved(sessionId, folderId)
               refresh(sessionId)
-              return { removed: true as const, discarded: 0, branch }
+              return { removed: true as const, discarded: 0, branch, ...(folderId ? { folderId } : {}) }
             }
             if ((await worktrees.sessionOf(path)) !== sessionId)
               throw new AppError(409, 'worktree-owned', '这个工作树已不属于这个会话，没有改动。')
@@ -14761,13 +15237,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               },
               res,
             )
-            if (sessionId) await hub!.worktreeRemoved(sessionId)
+            if (sessionId) await hub!.worktreeRemoved(sessionId, folderId)
             refresh(sessionId)
             return {
               removed: true as const,
               discarded,
               branch: removed.branch,
               ...(removed.branchName ? { branchName: removed.branchName } : {}),
+              ...(folderId ? { folderId } : {}),
             }
           } finally {
             release()
@@ -14787,6 +15264,132 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       })
       return answer
     }
+
+    /** Releases a user-selected subset of worktree slots for a session (or after deletion). */
+    async function releaseSessionWorktreeSlots(
+      caller: Caller,
+      res: ServerResponse,
+      record: WorkspaceRecord,
+      sessionId: string | undefined,
+      storedSlots: ReadonlyArray<{ folderId: string; folderName: string; path: string; bundleId?: string; removed?: true }>,
+      requestId: string,
+      picks: ReadonlyArray<z.infer<typeof removeWorktreeSlotSchema>>,
+    ): Promise<WorktreeBatchRemovalResult> {
+      const results: WorktreeSlotRemovalResult[] = []
+      let removedCount = 0
+      let keptCount = 0
+      let branchesDeleted = 0
+      for (const pick of picks) {
+        const slot = storedSlots.find(s => s.folderId === pick.folderId)
+        if (!slot || slot.removed) continue
+        const name = slot.bundleId ?? basename(slot.path)
+        try {
+          const outcome = await removeWorktree(
+            caller,
+            res,
+            record,
+            slot.path,
+            sessionId,
+            {
+              requestId: derivedUuid(['wt-slot-remove', requestId, pick.folderId]),
+              ...(pick.discard !== undefined ? { discard: pick.discard } : {}),
+              ...(pick.digest !== undefined ? { digest: pick.digest } : {}),
+              ...(pick.deleteBranch ? { deleteBranch: true } : {}),
+              folderId: slot.folderId,
+            },
+            { folderId: slot.folderId, bundleId: slot.bundleId },
+          )
+          removedCount += 1
+          if (outcome.branch === 'deleted') branchesDeleted += 1
+          results.push({
+            folderId: slot.folderId,
+            folderName: slot.folderName,
+            name,
+            removed: true,
+            discarded: outcome.discarded,
+            branch: outcome.branch,
+            ...(outcome.branchName ? { branchName: outcome.branchName } : {}),
+          })
+        } catch (error) {
+          keptCount += 1
+          results.push({
+            folderId: slot.folderId,
+            folderName: slot.folderName,
+            name,
+            removed: false,
+            discarded: 0,
+            branch: 'none',
+            error: error instanceof Error ? error.message : String(error),
+            ...(error instanceof AppError ? { code: error.code } : {}),
+          })
+        }
+      }
+      return { results, removedCount, keptCount, branchesDeleted }
+    }
+
+    /** Conservative background sweeper: reclaims only zero-risk L0 orphans/leftovers and policy-enabled L0/L1 archived trees. */
+    async function sweepCleanWorktrees(): Promise<void> {
+      const cleanupPolicy = currentWorktreeCleanupPolicy()
+      const entries = await worktrees.listAllMarked().catch(() => [] as MarkedWorktree[])
+      const nowMs = Date.now()
+      const ORPHAN_GRACE_MS = 10 * 60_000
+      const leftoverMs = cleanupPolicy.leftoverPristineHours > 0 ? cleanupPolicy.leftoverPristineHours * 3_600_000 : Infinity
+      const archivedMs = cleanupPolicy.archivedCleanDays > 0 ? cleanupPolicy.archivedCleanDays * 86_400_000 : Infinity
+      for (const entry of entries) {
+        if (worktrees.busy(entry.path)) continue
+        const mtimeMs =
+          entry.createdAt
+          ?? (await lstat(entry.path)
+            .then(info => info.mtimeMs)
+            .catch(() => nowMs))
+        const ageMs = nowMs - mtimeMs
+        if (!entry.sessionId) {
+          if (ageMs < ORPHAN_GRACE_MS) continue
+          await autoReclaimCleanSlot(entry.path, {
+            workspaceId: entry.workspaceId,
+            folderId: entry.folderId,
+            bundleId: entry.bundleId,
+            reason: 'orphan',
+            allowMergedClean: false,
+          })
+          continue
+        }
+        const owner = await worktreeOwner(entry.sessionId)
+        if (owner.state === 'leftover' && ageMs >= leftoverMs) {
+          await autoReclaimCleanSlot(entry.path, {
+            workspaceId: entry.workspaceId,
+            sessionId: entry.sessionId,
+            folderId: entry.folderId,
+            bundleId: entry.bundleId,
+            reason: 'leftover-ttl',
+            allowMergedClean: false,
+          })
+        } else if (owner.state === 'archived' && !owner.reason && ageMs >= archivedMs) {
+          await autoReclaimCleanSlot(entry.path, {
+            workspaceId: entry.workspaceId,
+            sessionId: entry.sessionId,
+            folderId: entry.folderId,
+            bundleId: entry.bundleId,
+            reason: 'archived-ttl',
+            allowMergedClean: true,
+            markSessionRemoved: true,
+          })
+        }
+      }
+    }
+
+    const sweepDelay = setTimeout(() => {
+      void sweepCleanWorktrees().catch(() => {})
+    }, 2 * 60_000)
+    sweepDelay.unref()
+    const sweepInterval = setInterval(() => {
+      void sweepCleanWorktrees().catch(() => {})
+    }, 6 * 3_600_000)
+    sweepInterval.unref()
+    startupCleanup.push(() => {
+      clearTimeout(sweepDelay)
+      clearInterval(sweepInterval)
+    })
 
     /** Where a session's terminals open: its primary folder, while the session may still use it. */
     async function terminalFolder(sessionId: string): Promise<{ path: string; check?(opened: BigIntStats): void } | 'removed' | undefined> {
@@ -14890,14 +15493,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         && !(managedGeneralPath(task.cwd ?? '') ? await verifyHelperHome(task.cwd!) : await ownFolders.verify(task.cwd))
       )
         throw workspaceChanged()
-      // A worktree session needs its project, and the worktree still Latch's and this session's (or its shared owner's), where it started.
-      const worktree = task && hub!.worktreeOf(task.id)
-      if (task && worktree) {
-        if (worktree.removed) throw new AppError(409, 'worktree-removed', '这个会话的工作树已经移除，会话只能查看。')
-        if (worktrees.busy(worktree.path) === 'removing') throw new AppError(409, 'worktree-removing', '正在移除这个会话的工作树。')
+      // A worktree session needs its project, and every active worktree slot still Latch's and owned by this session.
+      const wtSlots = task ? hub!.worktreesOf(task.id) : []
+      if (task && wtSlots.length > 0) {
+        const activeSlots = wtSlots.filter(slot => !slot.removed)
+        if (!activeSlots.length) throw new AppError(409, 'worktree-removed', '这个会话的工作树已经移除，会话只能查看。')
+        for (const slot of activeSlots) {
+          if (worktrees.busy(slot.path) === 'removing') throw new AppError(409, 'worktree-removing', '正在移除这个会话的工作树。')
+        }
         const record = savedProject(task.workspaceId)
-        const expectedOwner = worktree.sharedFrom ?? task.id
-        if (!record || task.cwd !== worktree.path || (await worktrees.sessionOf(worktree.path)) !== expectedOwner) throw workspaceChanged()
+        if (!record) throw workspaceChanged()
+        for (const slot of activeSlots) {
+          const expectedOwner = slot.sharedFrom ?? task.id
+          if ((await worktrees.sessionOf(slot.path)) !== expectedOwner) throw workspaceChanged()
+        }
+        // Single-slot legacy sessions must still have `cwd === worktree.path`; multi-slot sessions may have a non-Git primary folder.
+        if (wtSlots.length === 1 && !wtSlots[0]!.bundleId && task.cwd !== wtSlots[0]!.path) throw workspaceChanged()
         const state = await projectState(record, options)
         if (state.failure) throw workspaceDisabled(record, state)
         return
@@ -15655,6 +16266,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         projectFolders: { max: PROJECT_FOLDER_LIMIT },
         ...(makeOwnFolders ? { sessionFolders: true as const } : {}),
         unattendedMaxLevel: policy.get().unattended.maxLevel,
+        worktreeCleanup: currentWorktreeCleanupPolicy(),
       }
     }
 
@@ -18312,6 +18924,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // A request's folder or worktree is its device's: another device naming the same request ID gets one of its own.
       const folderRequest = `${caller.device.id}:${input.requestId}`
       let made: Worktree | undefined
+      let madeBundle: WorktreeBundle | undefined
       let startedIn = false
       recheck(caller, 'run')
       if (codeContext !== undefined) {
@@ -18593,8 +19206,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           if (!chosen) throw new AppError(400, 'worktree-project', '新工作树要从一个项目开始，请先选项目。')
           if (fork) throw new AppError(400, 'worktree-fork', '分叉的会话在原来的项目文件夹里开始，不能新建工作树。')
           if (mode !== 'agent') throw new AppError(400, 'worktree-mode', '只对话的会话不读写文件，不需要工作树。')
-          if (chosen.folders.length !== 1)
-            throw new AppError(409, 'worktree-project-folders', '这个项目有多个文件夹，新工作树只用于只有一个文件夹的项目。')
+          if (!chosen.folders.length) throw new AppError(409, 'worktree-project-folders', '这个项目没有文件夹，无法新建工作树。')
         }
         // The session starts in the project's primary folder. Only what the client chose reaches the driver as `cwd`;
         // without a choice the start directory stays the driver's default.
@@ -18670,21 +19282,30 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             recheck(caller, 'run')
             if (!projectFiles(caller)) throw new AppError(403, 'file-scope', '此设备不能查看项目文件。')
           }
-          made = await worktrees.create({
-            source: chosen.folders[0].path,
+          madeBundle = await worktrees.createBundle({
+            workspaceId: chosen.id,
+            folders: chosen.folders,
             requestId: folderRequest,
             start: input.worktree === true ? { from: 'head' } : input.worktree,
             held: (holder, secret) => worktreeHolder(caller, holder, secret),
           })
-          // The session reads them in the worktree, which has the committed files and none of the uncommitted ones.
-          if (fileRefs.length)
+          made = madeBundle.entries[0]
+          // The session reads them in the worktree(s), which have the committed files and none of the uncommitted ones.
+          if (fileRefs.length) {
+            const wtMentionRoots =
+              chosen.folders.length === 1
+                ? [{ id: 'default', path: madeBundle.primaryPath }]
+                : harness.projectFolders?.access === 'all'
+                  ? madeBundle.folders
+                  : [{ id: 'default', path: madeBundle.primaryPath }]
             startRefs = await checkedFileMentions(
-              fileRefs.map(ref => ({ root: 'default', path: ref.path })),
-              [{ id: 'default', path: made.path }],
+              fileRefs.map(ref => ({ root: chosen.folders.length === 1 ? 'default' : ref.root, path: ref.path })),
+              wtMentionRoots,
               guardedPaths,
               home,
               '引用的文件不在新工作树里：新工作树只有已提交的文件。请先提交它，或在当前文件夹里开始。',
             )
+          }
           recheck(caller, 'run')
         }
         const directPersonalInput =
@@ -18791,10 +19412,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(input.model ? { model: input.model } : {}),
           ...(modelRoute ? { modelRoute } : {}),
           ...(input.config?.length ? { config: input.config } : {}),
-          ...(made
+          ...(madeBundle && made
             ? {
-                cwd: made.path,
+                cwd: madeBundle.primaryPath,
                 worktree: { path: made.path, branch: made.branch, ...(made.unfiltered ? { unfiltered: made.unfiltered } : {}) },
+                ...(madeBundle.folders.length > 1
+                  ? {
+                      worktrees: madeBundle.entries.map(entry => ({
+                        folderId: entry.folderId,
+                        folderName: entry.folderName,
+                        path: entry.path,
+                        branch: entry.branch,
+                        bundleId: madeBundle!.bundleId,
+                        ...(entry.unfiltered ? { unfiltered: entry.unfiltered } : {}),
+                      })),
+                    }
+                  : {}),
               }
             : sharedWorktree
               ? {
@@ -18867,13 +19500,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             privateAccess(caller, fork.source)
           }
         }
-        /** The session created in the worktree made for this start owns it from now on. */
+        /** The session created in the worktree(s) made for this start owns them from now on. */
         const createInWorktree = async (operation: () => Promise<{ sessionId: string }>) => {
           const created = await operation()
           startedIn = true
-          if (made)
+          if (madeBundle)
             await worktrees
-              .bind(made.path, folderRequest, created.sessionId, hub!.sessionRecord(created.sessionId)?.private === true)
+              .bindBundle(madeBundle, folderRequest, created.sessionId, hub!.sessionRecord(created.sessionId)?.private === true)
               .catch(error =>
                 logNoted(
                   'worktree-mark-failed',
@@ -18892,11 +19525,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             )
           }
           const folders =
-            task.cwd === undefined || helperHome || sharedSessionFolder || made || sharedWorktree || reviewStart?.explicitCwd
-              ? undefined
-              : chosen
-                ? chosen.folders
-                : [{ id: 'default', path: workspaceRoot }]
+            madeBundle && madeBundle.folders.length > 1
+              ? madeBundle.folders
+              : task.cwd === undefined || helperHome || sharedSessionFolder || made || sharedWorktree || reviewStart?.explicitCwd
+                ? undefined
+                : chosen
+                  ? chosen.folders
+                  : [{ id: 'default', path: workspaceRoot }]
           checkStart()
           return await respondCreated(
             await acceptCreate(() =>
@@ -18928,7 +19563,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (own && input.appDraft) await writeAppDraft(own.path, own.name)
         // A worktree's project configuration is read there, now that it exists: it is what the session will run with.
         const cwd = await realpath(
-          made?.path
+          madeBundle?.primaryPath
+            ?? made?.path
             ?? sharedWorktree?.path
             ?? helperHome?.path
             ?? own?.path
@@ -18939,11 +19575,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         )
         // As for L1; the audit below counts the ones the driver says it passes to the agent.
         const folders =
-          task.cwd === undefined || helperHome || own || sharedSessionFolder || made || sharedWorktree || reviewStart?.explicitCwd
-            ? undefined
-            : chosen
-              ? chosen.folders.map(({ id, path }) => ({ id, path }))
-              : [{ id: 'default', path: workspaceRoot }]
+          madeBundle && madeBundle.folders.length > 1
+            ? madeBundle.folders.map(({ id, path }) => ({ id, path }))
+            : task.cwd === undefined || helperHome || own || sharedSessionFolder || made || sharedWorktree || reviewStart?.explicitCwd
+              ? undefined
+              : chosen
+                ? chosen.folders.map(({ id, path }) => ({ id, path }))
+                : [{ id: 'default', path: workspaceRoot }]
         const promptHash = sha256Hex(
           attachments.length
             || fileRefs.length
@@ -19113,8 +19751,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return await respondCreated(created)
       }).catch(async (error: unknown) => {
         // A start that definitively did not happen leaves no worktree behind, unless something was already done in it.
-        if (made && !startedIn && error instanceof AppError && error.status >= 400 && error.status < 500 && error.status !== 408)
-          await worktrees.discard(made, folderRequest).catch(() => false)
+        if (madeBundle && !startedIn && error instanceof AppError && error.status >= 400 && error.status < 500 && error.status !== 408)
+          await worktrees.discardBundle(madeBundle, folderRequest).catch(() => false)
         throw error
       })
     }
@@ -20227,16 +20865,21 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const empty =
           req.headers['content-length'] === '0'
           || (req.httpVersionMajor === 1 && !req.headers['content-length'] && !req.headers['transfer-encoding'])
-        const { temporaryOutputs } = sessionDeleteSchema.parse(empty ? {} : await optionalJsonBody(req))
+        const { temporaryOutputs, worktree: worktreeDelete } = sessionDeleteSchema.parse(empty ? {} : await optionalJsonBody(req))
         const recheckDeletion = () => {
           recheck(caller, 'run')
           checkPrivateSession(caller, id, true)
           restrictChatRemoval(id)
           terminalRoutes.checkSessionEnd(caller, id)
-          if (temporaryOutputs && !projectFiles(caller)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括会话文件夹中的文件')
+          if ((temporaryOutputs || (worktreeDelete && worktreeDelete.mode !== 'keep')) && !projectFiles(caller))
+            throw new AppError(403, 'file-scope', '这台设备的数据范围不包括会话文件夹中的文件')
           if (temporaryOutputs && changeRoutes.recording(id)) throw new AppError(409, 'change-running', '会话的改动尚未结算，请稍后重试。')
         }
         recheckDeletion()
+        // Capture worktree slots and owning workspace BEFORE removing session records (which keeps privacy markers).
+        const worktreeMeta = harnessHub.worktreesOf(id).filter(slot => !slot.removed && !slot.sharedFrom)
+        const worktreeWorkspaceId =
+          harnessHub.worktrees().find(entry => entry.sessionId === id)?.workspaceId ?? (await harnessHub.listedTask(id))?.workspaceId
         // The person chose, for this deletion, to delete the imported session's original in its harness too: refused
         // where that cannot be done, and on record before anything is deleted.
         const original = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('original') === '1'
@@ -20280,7 +20923,55 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const failure = cause instanceof AppError ? cause : new AppError(500, 'internal-error', '操作未完成，请刷新确认状态后重试')
           throw new AppError(failure.status, failure.code, failure.message, { ...failure.details, temporaryOutputsRemoved: removed })
         }
-        json(res, { deleted: true })
+        let worktreeResult: WorktreeBatchRemovalResult | undefined
+        if (worktreeDelete && worktreeDelete.mode !== 'keep' && worktreeMeta.length) {
+          const record = worktreeWorkspaceId ? savedProject(worktreeWorkspaceId) : undefined
+          if (worktreeDelete.mode === 'selected' && record && worktreeDelete.slots?.length) {
+            worktreeResult = await releaseSessionWorktreeSlots(
+              caller,
+              res,
+              record,
+              undefined,
+              worktreeMeta,
+              worktreeDelete.requestId,
+              worktreeDelete.slots,
+            )
+          } else if (worktreeDelete.mode === 'clean') {
+            const results: WorktreeSlotRemovalResult[] = []
+            let removedCount = 0
+            let keptCount = 0
+            let branchesDeleted = 0
+            for (const slot of worktreeMeta) {
+              const name = slot.bundleId ?? basename(slot.path)
+              const reclaimed = await autoReclaimCleanSlot(slot.path, {
+                workspaceId: worktreeWorkspaceId,
+                sessionId: id,
+                folderId: slot.folderId,
+                bundleId: slot.bundleId,
+                reason: 'session-delete',
+                allowMergedClean: true,
+              })
+              if (reclaimed.removed) {
+                removedCount += 1
+                if (reclaimed.branch === 'deleted') branchesDeleted += 1
+                results.push({
+                  folderId: slot.folderId,
+                  folderName: slot.folderName,
+                  name,
+                  removed: true,
+                  discarded: reclaimed.discarded,
+                  branch: reclaimed.branch,
+                  ...(reclaimed.branchName ? { branchName: reclaimed.branchName } : {}),
+                })
+              } else {
+                keptCount += 1
+                results.push({ folderId: slot.folderId, folderName: slot.folderName, name, removed: false, discarded: 0, branch: 'kept' })
+              }
+            }
+            worktreeResult = { results, removedCount, keptCount, branchesDeleted }
+          }
+        }
+        json(res, { deleted: true, ...(worktreeResult ? { worktrees: worktreeResult } : {}) })
         return true
       }
       if (method === 'POST' && action === 'prompt') {
@@ -23440,14 +24131,164 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         json(res, { workspaces: await projectInfos() })
         return
       }
+      if (path === '/link/api/worktree-cleanup-policy') {
+        if (method === 'GET') {
+          requireScope(caller, 'view')
+          json(res, { policy: currentWorktreeCleanupPolicy() })
+          return
+        }
+        if (method === 'PUT') {
+          requireScope(caller, 'admin')
+          const next = worktreeCleanupPolicySchema.parse(await jsonBody(req))
+          await writeSettings(
+            caller,
+            draft => {
+              draft.worktreeCleanup = next
+            },
+            'admin',
+          )
+          refresh()
+          json(res, { policy: currentWorktreeCleanupPolicy() })
+          return
+        }
+        throw new AppError(405, 'method-not-allowed', '不支持这个方法')
+      }
       const worktreeMatch = path.match(/^\/link\/api\/workspaces\/([^/]+)\/worktree$/)
       if (worktreeMatch && method === 'GET') {
         requireScope(caller, 'run')
         const record = worktreeProject(safeDecode(worktreeMatch[1]!))
-        const base = await worktrees.base(record.folders[0].path)
+        const base = await worktrees.baseProject(record.folders)
         const reusable = (await latchWorktrees(record, caller)).filter(entry => entry.reusable)
         recheck(caller, 'run')
         json(res, { ...base, ...(reusable.length ? { reusable } : {}) } satisfies WorktreeBase)
+        return
+      }
+      const projectCleanupMatch = path.match(/^\/link\/api\/workspaces\/([^/]+)\/worktrees\/cleanup$/)
+      if (projectCleanupMatch && method === 'POST') {
+        requireScope(caller, 'run')
+        if (!projectFiles(caller)) throw new AppError(403, 'file-scope', '这台设备的数据范围不包括项目文件夹中的文件。')
+        const record = worktreeProject(safeDecode(projectCleanupMatch[1]!))
+        const body = projectWorktreesCleanupSchema.parse(await jsonBody(req))
+        const entries =
+          record.folders.length === 1 ? await worktrees.list(record.folders[0]!.path) : await worktrees.listProject(record.folders)
+        const results: WorktreeSlotRemovalResult[] = []
+        let removedCount = 0
+        let keptCount = 0
+        let branchesDeleted = 0
+        if (body.mode === 'selected') {
+          const picks = body.items ?? []
+          for (const pick of picks) {
+            const matched = entries.find(
+              item => item.name === pick.name && (pick.folderId === undefined || item.folderId === pick.folderId),
+            )
+            if (!matched) continue
+            const owner = matched.sessionId ? await worktreeOwner(matched.sessionId) : { state: 'leftover' as const, private: false }
+            if ((owner.private || matched.private) && !fullData(caller)) {
+              keptCount += 1
+              results.push({
+                ...(matched.folderId ? { folderId: matched.folderId } : {}),
+                ...(matched.folderName ? { folderName: matched.folderName } : {}),
+                name: matched.name,
+                removed: false,
+                discarded: 0,
+                branch: 'none',
+                error: '这个工作树含有私有内容，当前设备无权移除。',
+                code: 'agent-scope-required',
+              })
+              continue
+            }
+            if (owner.state === 'session') {
+              keptCount += 1
+              results.push({
+                ...(matched.folderId ? { folderId: matched.folderId } : {}),
+                ...(matched.folderName ? { folderName: matched.folderName } : {}),
+                name: matched.name,
+                removed: false,
+                discarded: 0,
+                branch: 'none',
+                error: '这个工作树属于活跃会话，请在会话里移除。',
+                code: 'worktree-owned',
+              })
+              continue
+            }
+            try {
+              const targetSession = owner.state === 'archived' ? matched.sessionId : undefined
+              const outcome = await removeWorktree(
+                caller,
+                res,
+                record,
+                matched.path,
+                targetSession,
+                {
+                  requestId: derivedUuid(['project-wt-cleanup', body.requestId, matched.path]),
+                  ...(pick.discard !== undefined ? { discard: pick.discard } : {}),
+                  ...(pick.digest !== undefined ? { digest: pick.digest } : {}),
+                  ...(pick.deleteBranch ? { deleteBranch: true } : {}),
+                  ...(matched.folderId ? { folderId: matched.folderId } : {}),
+                },
+                { folderId: matched.folderId, bundleId: matched.bundleId },
+              )
+              removedCount += 1
+              if (outcome.branch === 'deleted') branchesDeleted += 1
+              results.push({
+                ...(matched.folderId ? { folderId: matched.folderId } : {}),
+                ...(matched.folderName ? { folderName: matched.folderName } : {}),
+                name: matched.name,
+                removed: true,
+                discarded: outcome.discarded,
+                branch: outcome.branch,
+                ...(outcome.branchName ? { branchName: outcome.branchName } : {}),
+              })
+            } catch (error) {
+              keptCount += 1
+              results.push({
+                ...(matched.folderId ? { folderId: matched.folderId } : {}),
+                ...(matched.folderName ? { folderName: matched.folderName } : {}),
+                name: matched.name,
+                removed: false,
+                discarded: 0,
+                branch: 'none',
+                error: error instanceof Error ? error.message : String(error),
+                ...(error instanceof AppError ? { code: error.code } : {}),
+              })
+            }
+          }
+        } else {
+          const allowMerged = body.mode === 'clean'
+          for (const entry of entries) {
+            const owner = entry.sessionId ? await worktreeOwner(entry.sessionId) : { state: 'leftover' as const, private: false }
+            if (owner.state === 'session') continue
+            if (owner.state === 'archived' && !body.includeArchived) continue
+            if (owner.reason) continue
+            if ((owner.private || entry.private) && !fullData(caller)) continue
+            const reclaimed = await autoReclaimCleanSlot(entry.path, {
+              workspaceId: record.id,
+              sessionId: entry.sessionId,
+              folderId: entry.folderId,
+              bundleId: entry.bundleId,
+              reason: 'batch-cleanup',
+              allowMergedClean: allowMerged,
+              markSessionRemoved: owner.state === 'archived',
+            })
+            if (reclaimed.removed) {
+              removedCount += 1
+              if (reclaimed.branch === 'deleted') branchesDeleted += 1
+              results.push({
+                ...(entry.folderId ? { folderId: entry.folderId } : {}),
+                ...(entry.folderName ? { folderName: entry.folderName } : {}),
+                name: entry.name,
+                removed: true,
+                discarded: reclaimed.discarded,
+                branch: reclaimed.branch,
+                ...(reclaimed.branchName ? { branchName: reclaimed.branchName } : {}),
+              })
+            } else {
+              keptCount += 1
+            }
+          }
+        }
+        refresh()
+        json(res, { results, removedCount, keptCount, branchesDeleted } satisfies WorktreeBatchRemovalResult)
         return
       }
       const leftoversMatch = path.match(/^\/link\/api\/workspaces\/([^/]+)\/worktrees(?:\/(\d{8}-[0-9a-f]{4})(\/remove)?)?$/)
@@ -23455,18 +24296,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         requireScope(caller, 'run')
         const record = worktreeProject(safeDecode(leftoversMatch[1]!))
         const name = leftoversMatch[2]
+        const params = new URL(req.url ?? '/', 'http://latch.invalid').searchParams
+        const folderIdParam = params.get('folderId') ?? undefined
         if (method === 'GET' && name === undefined) {
-          json(res, { worktrees: await latchWorktrees(record, caller) })
+          const inspect = params.get('inspect') === '1'
+          json(res, { worktrees: await latchWorktrees(record, caller, inspect) })
           return
         }
         if (name === undefined) throw new AppError(405, 'method-not-allowed', '不支持这个方法')
         const body = method === 'POST' && leftoversMatch[3] ? removeWorktreeSchema.parse(await jsonBody(req)) : undefined
+        const targetFolderId = body?.folderId ?? folderIdParam
         const known = body && caller.device && removals.get(`${caller.device.id}:${body.requestId}`)
         if (known) {
           json(res, await known)
           return
         }
-        const entry = (await latchWorktrees(record, caller)).find(item => item.name === name)
+        const entry = (await latchWorktrees(record, caller)).find(
+          item => item.name === name && (targetFolderId === undefined || item.folderId === targetFolderId),
+        )
         // After a restart a retry finds its removal on record.
         const earlier =
           !entry && body && caller.device
@@ -23477,19 +24324,49 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           return
         }
         if (!entry) throw new AppError(404, 'worktree-not-found', '找不到这个工作树，或它不是 Latch 新建的。')
-        // A worktree a session owns is removed from that session's menu, where its record is.
+        // A worktree a session owns (active or archived) is removed from its session menu or via batch cleanup (never while unlisted).
         if (entry.state !== 'leftover') throw new AppError(409, 'worktree-owned', '这个工作树属于一个会话，请在那个会话的菜单里移除它。')
-        const leftover = (await worktrees.list(record.folders[0].path)).find(item => item.name === name)!
-        const path = leftover.path
+        const allListed =
+          record.folders.length === 1 ? await worktrees.list(record.folders[0]!.path) : await worktrees.listProject(record.folders)
+        const leftover = allListed.find(item => item.name === name && (targetFolderId === undefined || item.folderId === targetFolderId))!
+        const wtPath = leftover.path
         // A private session's leftover: its file names and its removal stay with devices that may see private content.
         if (leftover.private && !fullData(caller))
           throw new AppError(403, 'agent-scope-required', 'Agent 含有私有记忆，请先在电脑上允许这台设备使用。')
         if (method === 'GET' && !leftoversMatch[3]) {
-          json(res, await worktreeFacts(caller, path))
+          json(res, await worktreeFacts(caller, wtPath))
           return
         }
         if (body) {
-          json(res, await removeWorktree(caller, res, record, path, undefined, body))
+          json(
+            res,
+            await removeWorktree(caller, res, record, wtPath, undefined, body, {
+              folderId: leftover.folderId,
+              bundleId: leftover.bundleId,
+            }),
+          )
+          return
+        }
+        throw new AppError(405, 'method-not-allowed', '不支持这个方法')
+      }
+      const sessionBundleMatch = path.match(/^\/link\/api\/tasks\/([^/]+)\/worktrees(\/remove)?$/)
+      if (sessionBundleMatch) {
+        requireScope(caller, 'run')
+        const sessionId = safeDecode(sessionBundleMatch[1]!)
+        checkPrivateSession(caller, sessionId)
+        const task = await sessionTask(sessionId)
+        const storedSlots = task ? hub!.worktreesOf(sessionId) : []
+        if (!task || !storedSlots.length || storedSlots[0]?.sharedFrom)
+          throw new AppError(404, 'worktree-not-found', '这个会话不在 Latch 新建的工作树里。')
+        if (method === 'GET' && !sessionBundleMatch[2]) {
+          json(res, await sessionWorktreeBundleInventory(caller, sessionId))
+          return
+        }
+        if (method === 'POST' && sessionBundleMatch[2]) {
+          const body = removeWorktreeBundleSchema.parse(await jsonBody(req))
+          const record = worktreeProject(task.workspaceId ?? 'default')
+          const outcome = await releaseSessionWorktreeSlots(caller, res, record, sessionId, storedSlots, body.requestId, body.slots)
+          json(res, outcome)
           return
         }
         throw new AppError(405, 'method-not-allowed', '不支持这个方法')
@@ -23500,25 +24377,37 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const sessionId = safeDecode(sessionWorktreeMatch[1]!)
         checkPrivateSession(caller, sessionId)
         const task = await sessionTask(sessionId)
-        const worktree = task && hub!.worktreeOf(sessionId)
-        if (!task || !worktree || worktree.sharedFrom) throw new AppError(404, 'worktree-not-found', '这个会话不在 Latch 新建的工作树里。')
+        const storedSlots = task ? hub!.worktreesOf(sessionId) : []
         const body = method === 'POST' && sessionWorktreeMatch[2] ? removeWorktreeSchema.parse(await jsonBody(req)) : undefined
+        const folderIdParam = body?.folderId ?? new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('folderId') ?? undefined
+        const targetSlot =
+          (folderIdParam ? storedSlots.find(s => s.folderId === folderIdParam) : undefined)
+          ?? storedSlots.find(s => !s.removed)
+          ?? storedSlots[0]
+        if (!task || !targetSlot || targetSlot.sharedFrom)
+          throw new AppError(404, 'worktree-not-found', '这个会话不在 Latch 新建的工作树里。')
         // A retry of a removal this Host answered gets the same answer.
         const known = body && caller.device && removals.get(`${caller.device.id}:${body.requestId}`)
         if (known) {
           json(res, await known)
           return
         }
-        if (worktree.removed) throw new AppError(409, 'worktree-removed', '这个会话的工作树已经移除。')
+        if (targetSlot.removed) throw new AppError(409, 'worktree-removed', '这个会话的工作树已经移除。')
         const record = worktreeProject(task.workspaceId ?? 'default')
         if (method === 'GET' && !sessionWorktreeMatch[2]) {
-          if ((await worktrees.sessionOf(worktree.path)) !== sessionId)
+          if ((await worktrees.sessionOf(targetSlot.path)) !== sessionId)
             throw new AppError(409, 'worktree-owned', '这个工作树已不属于这个会话，没有改动。')
-          json(res, await worktreeFacts(caller, worktree.path))
+          json(res, await worktreeFacts(caller, targetSlot.path))
           return
         }
         if (body) {
-          json(res, await removeWorktree(caller, res, record, worktree.path, sessionId, body))
+          json(
+            res,
+            await removeWorktree(caller, res, record, targetSlot.path, sessionId, body, {
+              folderId: storedSlots.length > 1 || folderIdParam ? targetSlot.folderId : undefined,
+              bundleId: targetSlot.bundleId,
+            }),
+          )
           return
         }
         throw new AppError(405, 'method-not-allowed', '不支持这个方法')

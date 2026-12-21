@@ -456,13 +456,75 @@ extension PhoneModel {
         Task { _ = await self.refresh() }
     }
 
-    func deleteAgentRoom(_ roomId: String) async throws {
+    /** Previews every active member worktree in a room for user-controlled release during room deletion. */
+    func fetchAgentRoomWorktrees(_ roomId: String) async -> PhoneRoomWorktreesSummary? {
+        guard PhoneAgentRooms.validRoomId(roomId) else { return nil }
+        if case let .ready(json) = await readAgentPart("/link/api/agent-rooms/\(roomId)/worktrees") {
+            return PhoneWorktreeSlots.parseRoomWorktrees(json)
+        }
+        return nil
+    }
+
+    @discardableResult
+    func deleteAgentRoom(
+        _ roomId: String,
+        worktreeRelease: String? = nil,
+        slots: [[String: NativeJSON]]? = nil
+    ) async throws -> Int {
         guard let workspace, transportReady, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
-        _ = try await workspace.agentRoomAction(method: .delete, path: "/link/api/agent-rooms/\(roomId)")
+        var fields: [String: NativeJSON]? = nil
+        if let worktreeRelease {
+            var obj: [String: NativeJSON] = [
+                "requestId": .string(UUID().uuidString.lowercased()),
+                "worktreeRelease": .string(worktreeRelease),
+            ]
+            if let slots {
+                obj["slots"] = .array(slots.map(NativeJSON.object))
+            }
+            fields = obj
+        }
+        let raw = try await workspace.agentRoomAction(
+            method: .delete,
+            path: "/link/api/agent-rooms/\(roomId)",
+            fields: fields,
+            timeoutSeconds: 60
+        )
         agentRoomCache.removeValue(forKey: roomId)
         agentRoomCacheOrder.removeAll { $0 == roomId }
         if selectedRoomId == roomId { selectedRoomId = nil }
         Task { _ = await self.refresh() }
+        return Int(raw["worktrees"]["removedCount"].integer ?? 0)
+    }
+
+    /** Reads the multi-repo worktree bundle inventory for a session (`GET /link/api/tasks/:id/worktrees`). */
+    func fetchSessionWorktrees(_ sessionId: String) async -> PhoneWorktreeBundle? {
+        guard LinkBytes.matches(sessionId, "[A-Za-z0-9_-]{1,160}") else { return nil }
+        if case let .ready(json) = await readAgentPart("/link/api/tasks/\(sessionId)/worktrees") {
+            return PhoneWorktreeSlots.parseBundle(json)
+        }
+        return nil
+    }
+
+    /** Releases user-selected worktree slots for a session (`POST /link/api/tasks/:id/worktrees/remove`). */
+    func removeSessionWorktrees(
+        sessionId: String,
+        slots: [[String: NativeJSON]]
+    ) async throws -> (removed: Int, branches: Int, failed: Int) {
+        guard let workspace, connected, canRun,
+              LinkBytes.matches(sessionId, "[A-Za-z0-9_-]{1,160}") else { throw NativeFailure.unavailable }
+        let fields: [String: NativeJSON] = [
+            "requestId": .string(UUID().uuidString.lowercased()),
+            "slots": .array(slots.map(NativeJSON.object)),
+        ]
+        let raw = try await workspace.worktreeAction(
+            path: "/link/api/tasks/\(sessionId)/worktrees/remove",
+            fields: fields
+        )
+        let removed = Int(raw["removedCount"].integer ?? 0)
+        let branches = Int(raw["branchesDeleted"].integer ?? 0)
+        let failed = raw["results"].array.filter { !$0["removed"].bool }.count
+        Task { _ = await self.refresh() }
+        return (removed, branches, failed)
     }
 
     /** Reads uncommitted/session file changes for a local room member's backing session inside the content window. */

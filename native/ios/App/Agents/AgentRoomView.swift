@@ -433,6 +433,36 @@ struct AgentRoomView: View {
                         }
                         .disabled(!canWrite)
 
+                        if let wsId = activeDetail.room.workspaceId, !wsId.isEmpty {
+                            let ws = model.snapshot["catalog"]["workspaces"].array.first { $0["id"].string == wsId }
+                            let gitRepos = ws.map { PhoneWorktreeSlots.gitRepoCount($0).git } ?? 0
+                            let nextWt = !activeDetail.room.worktree
+                            Button {
+                                Task {
+                                    do {
+                                        let updated = try await model.patchAgentRoom(
+                                            roomId: roomId,
+                                            baseRevision: activeDetail.room.revision,
+                                            fields: ["worktree": .bool(nextWt)]
+                                        )
+                                        self.detail = updated
+                                        refreshTimelineCache(updated)
+                                        model.notify(nextWt ? "已开启独立工作树（下轮生效）" : "已切换为共享项目目录（下轮生效）")
+                                    } catch {
+                                        actionError = error.localizedDescription
+                                    }
+                                }
+                            } label: {
+                                Label(
+                                    activeDetail.room.worktree
+                                        ? "切换为共享项目目录"
+                                        : (gitRepos > 1 ? "开启独立工作树（\(gitRepos) 仓）" : "开启独立工作树"),
+                                    systemImage: activeDetail.room.worktree ? "folder" : "arrow.triangle.branch"
+                                )
+                            }
+                            .disabled(!canWrite || (nextWt && gitRepos == 0))
+                        }
+
                         Divider()
 
                         Button(role: .destructive) {
@@ -542,20 +572,20 @@ struct AgentRoomView: View {
             }
             .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .confirmationDialog("删除聊天室？", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("删除聊天室", role: .destructive) {
-                model.dropAttachments(PhoneModel.roomTray(roomId))
-                Task {
-                    do {
-                        try await model.deleteAgentRoom(roomId)
-                    } catch {
-                        actionError = error.localizedDescription
+        .sheet(isPresented: $confirmDelete) {
+            let roomTitle = detail?.room.title ?? summary?.title ?? "聊天室"
+            let defaultClean = model.snapshot["catalog"]["worktreeCleanup"]["autoCleanPristineOnDelete"] != .bool(false)
+            AgentRoomDeleteSheet(
+                roomId: roomId,
+                roomTitle: roomTitle,
+                defaultClean: defaultClean,
+                onDeleted: { released in
+                    model.dropAttachments(PhoneModel.roomTray(roomId))
+                    if released > 0 {
+                        model.notify("已删除聊天室 · 释放 \(released) 个工作树")
                     }
                 }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("聊天记录与房间内的临时执行会话会一并清理。")
+            )
         }
     }
 
@@ -2983,6 +3013,7 @@ private struct AgentRoomDrawerSheet: View {
     @State private var steering = false
     @State private var steerFeedback: String?
     @State private var steerFailed = false
+    @State private var releasingWorktrees = false
 
     var body: some View {
         NavigationStack {
@@ -3025,6 +3056,10 @@ private struct AgentRoomDrawerSheet: View {
                     loadingChanges = false
                 }
             }
+            .sheet(isPresented: $releasingWorktrees) {
+                let title = model.roomSnapshotIndex().taskById[sessionId]?["title"].string ?? "会话"
+                SessionWorktreeReleaseSheet(sessionId: sessionId, title: title)
+            }
         }
     }
 
@@ -3032,7 +3067,12 @@ private struct AgentRoomDrawerSheet: View {
         let index = model.roomSnapshotIndex()
         let task = index.taskById[sessionId]
         let proj = task?["workspaceId"].string.flatMap { index.workspaceNameById[$0] }
-        let branch = task?["worktree"]["branch"].string ?? task?["branch"].string
+        let branch = task.flatMap { PhoneWorktreeSlots.multiRepoBranchBadge($0) } ?? task?["worktree"]["branch"].string ?? task?["branch"].string
+        let wtActive = task.map { PhoneWorktreeSlots.counts($0).active } ?? 0
+        let canReleaseWt = wtActive > 0
+            && canWrite
+            && model.snapshot["catalog"]["features"]["worktreeLifecycle"].bool
+            && model.snapshot["device"]["dataScope"].string != "work"
         let toolSteps: [NativeJSON] = (sessionDetail?["messages"].array ?? []).filter { $0["role"].string == "tool" }
         return List {
             if let task {
@@ -3044,6 +3084,14 @@ private struct AgentRoomDrawerSheet: View {
                     }
                     if let branch, !branch.isEmpty {
                         LabeledContent("分支", value: PhoneConversation.visible(branch))
+                    }
+                    if canReleaseWt {
+                        Button {
+                            releasingWorktrees = true
+                        } label: {
+                            Label(wtActive > 1 ? "释放工作树（\(wtActive) 仓）…" : "释放工作树…", systemImage: "folder.badge.minus")
+                                .foregroundStyle(PhoneTheme.accent)
+                        }
                     }
                 }
             }
@@ -3219,16 +3267,22 @@ struct AgentRoomCreateSheet: View {
     @State private var selected = Set<String>()
     @State private var title = ""
     @State private var workspaceId = ""
-    @State private var worktree = true
+    @State private var worktree = false
     @State private var saving = false
     @State private var error: String?
 
     private var allAgents: [PhoneAgentEntry] { PhoneAgents.entries(model.snapshot) }
-    private var workspaces: [(id: String, name: String)] {
+    private var workspaces: [(id: String, name: String, raw: NativeJSON)] {
         model.snapshot["catalog"]["workspaces"].array.compactMap { ws in
             guard let id = ws["id"].string, id != "default", let name = ws["name"].string else { return nil }
-            return (id, name)
+            return (id, name, ws)
         }
+    }
+    private var selectedWorkspace: NativeJSON? {
+        workspaces.first(where: { $0.id == workspaceId })?.raw
+    }
+    private var gitInfo: (git: Int, nonGit: Int) {
+        selectedWorkspace.map(PhoneWorktreeSlots.gitRepoCount) ?? (0, 0)
     }
     private var autoTitle: String {
         let names = allAgents.filter { selected.contains($0.id) }.prefix(3).map(\.name)
@@ -3277,9 +3331,69 @@ struct AgentRoomCreateSheet: View {
                                 Text(PhoneConversation.visible(ws.name)).tag(ws.id)
                             }
                         }
-                        if !workspaceId.isEmpty {
-                            Toggle("每位成员使用独立 Git 工作树", isOn: $worktree)
-                                .tint(PhoneTheme.accent)
+                        .onChange(of: workspaceId) { _, next in
+                            if next.isEmpty || (workspaces.first(where: { $0.id == next }).map({ PhoneWorktreeSlots.gitRepoCount($0.raw).git }) ?? 0) == 0 {
+                                worktree = false
+                            }
+                        }
+                    }
+
+                    if !workspaceId.isEmpty {
+                        Section("目录隔离方式") {
+                            Button {
+                                worktree = false
+                            } label: {
+                                HStack(alignment: .top, spacing: 10) {
+                                    Image(systemName: !worktree ? "largecircle.fill.circle" : "circle")
+                                        .foregroundStyle(!worktree ? PhoneTheme.accent : PhoneTheme.faint)
+                                        .padding(.top, 2)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("共享项目目录").font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
+                                        Text("零开销直接启动，适合评审、架构讨论与只读分析。")
+                                            .font(.caption).foregroundStyle(PhoneTheme.muted)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                if gitInfo.git > 0 { worktree = true }
+                            } label: {
+                                HStack(alignment: .top, spacing: 10) {
+                                    Image(systemName: worktree ? "largecircle.fill.circle" : "circle")
+                                        .foregroundStyle(worktree ? PhoneTheme.accent : (gitInfo.git > 0 ? PhoneTheme.faint : PhoneTheme.faint.opacity(0.4)))
+                                        .padding(.top, 2)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text("每位成员独立工作树")
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(gitInfo.git > 0 ? PhoneTheme.ink : PhoneTheme.muted)
+                                            if gitInfo.git > 0 {
+                                                Text("\(gitInfo.git) 仓")
+                                                    .font(.caption2.weight(.medium))
+                                                    .foregroundStyle(PhoneTheme.muted)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(PhoneTheme.sunken, in: Capsule())
+                                            }
+                                        }
+                                        Text(
+                                            gitInfo.git == 0
+                                                ? "该项目暂无可用 Git 仓库，将以共享目录模式启动。"
+                                                : gitInfo.git > 1
+                                                    ? (gitInfo.nonGit > 0
+                                                        ? "为 \(gitInfo.git) 个 Git 仓库各建独立工作树（另 \(gitInfo.nonGit) 个非 Git 目录保持共享）。"
+                                                        : "为项目内的 \(gitInfo.git) 个 Git 仓库各建独立工作树，同成员共用同一分支名。")
+                                                    : "为每位成员建立独立分支与副本，互不干扰改代码。"
+                                        )
+                                        .font(.caption).foregroundStyle(PhoneTheme.muted)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(gitInfo.git == 0)
                         }
                     }
                 }
@@ -3323,13 +3437,257 @@ struct AgentRoomCreateSheet: View {
             let created = try await model.createAgentRoom(
                 title: cleanTitle.isEmpty ? autoTitle : cleanTitle,
                 workspaceId: workspaceId.isEmpty ? nil : workspaceId,
-                worktree: worktree,
+                worktree: gitInfo.git > 0 && worktree,
                 memberIds: allAgents.filter { selected.contains($0.id) }.map(\.id)
             )
             onCreated(created.room.id)
         } catch {
             self.error = error.localizedDescription
             saving = false
+        }
+    }
+}
+
+/** User-controlled room deletion sheet allowing clean/keep/per-slot worktree disposition on iOS. */
+struct AgentRoomDeleteSheet: View {
+    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dismiss) private var dismiss
+    let roomId: String
+    let roomTitle: String
+    let defaultClean: Bool
+    let onDeleted: (Int) -> Void
+
+    @State private var loading = true
+    @State private var summary: PhoneRoomWorktreesSummary?
+    @State private var mode = "clean"
+    @State private var selectedKeys = Set<String>()
+    @State private var discardKeys = Set<String>()
+    @State private var branchKeys = Set<String>()
+    @State private var busy = false
+    @State private var error: String?
+
+    private var cleanTotal: Int { summary?.cleanTotal ?? 0 }
+    private var keptOnClean: Int { max(0, (summary?.total ?? 0) - cleanTotal) }
+    private var releaseCount: Int {
+        guard let summary, summary.total > 0 else { return 0 }
+        if mode == "keep" { return 0 }
+        if mode == "clean" { return cleanTotal }
+        return selectedKeys.count
+    }
+    private var ready: Bool {
+        guard mode == "selected", let summary else { return true }
+        for slot in summary.slots where selectedKeys.contains(slot.id) {
+            if slot.isBlocked { return false }
+            if slot.tier == "dirty" && !discardKeys.contains(slot.id) { return false }
+        }
+        return true
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("删除「\(PhoneConversation.visible(roomTitle))」？聊天记录与房间内的临时执行会话会一并清理。")
+                        .font(.subheadline)
+                        .foregroundStyle(PhoneTheme.ink2)
+                }
+
+                if loading {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text("正在检查成员工作树…").font(.subheadline).foregroundStyle(PhoneTheme.muted)
+                        }
+                    }
+                } else if let summary, !summary.slots.isEmpty {
+                    Section("成员工作树处置（共 \(summary.total) 个）") {
+                        if cleanTotal > 0 {
+                            modeRow(
+                                id: "clean",
+                                title: "清理空白与已合并工作树（推荐）",
+                                detail: keptOnClean > 0
+                                    ? "自动释放 \(cleanTotal) 个干净工作树，其余 \(keptOnClean) 个保留为项目残留。"
+                                    : "自动释放全部 \(cleanTotal) 个干净工作树，不留磁盘残留。"
+                            )
+                        }
+                        modeRow(
+                            id: "keep",
+                            title: "保留全部工作树",
+                            detail: "仅删除聊天室，工作树留作项目残留供稍后沿用或清理。"
+                        )
+                        modeRow(
+                            id: "selected",
+                            title: "逐项自主选择",
+                            detail: "按「成员 · 仓库」勾选释放或丢弃项。"
+                        )
+                    }
+
+                    if mode == "selected" {
+                        Section("选择要释放的工作树") {
+                            ForEach(summary.slots) { slot in
+                                let picked = selectedKeys.contains(slot.id)
+                                let badge = PhoneWorktreeSlots.tierBadge(slot.tier)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Button {
+                                        guard !slot.isBlocked else { return }
+                                        if picked { selectedKeys.remove(slot.id) } else { selectedKeys.insert(slot.id) }
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: picked ? "checkmark.square.fill" : "square")
+                                                .foregroundStyle(slot.isBlocked ? PhoneTheme.faint : (picked ? PhoneTheme.accent : PhoneTheme.muted))
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text("\(PhoneConversation.visible(slot.agentName)) · \(PhoneConversation.visible(slot.folderName))")
+                                                    .font(.subheadline.weight(.medium))
+                                                    .foregroundStyle(PhoneTheme.ink)
+                                                if !slot.branch.isEmpty {
+                                                    Text(PhoneConversation.visible(slot.branch))
+                                                        .font(.caption.monospaced())
+                                                        .foregroundStyle(PhoneTheme.muted)
+                                                }
+                                            }
+                                            Spacer(minLength: 4)
+                                            Text(badge.label)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(tierColor(badge.tone))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(tierColor(badge.tone).opacity(0.12), in: Capsule())
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(busy || slot.isBlocked)
+
+                                    if picked && !slot.isBlocked {
+                                        if slot.ownBranch && slot.merged != nil {
+                                            Toggle("同时删除已合并/空白分支", isOn: Binding(
+                                                get: { branchKeys.contains(slot.id) },
+                                                set: { if $0 { branchKeys.insert(slot.id) } else { branchKeys.remove(slot.id) } }
+                                            ))
+                                            .font(.caption)
+                                            .disabled(busy)
+                                        }
+                                        if slot.tier == "dirty" {
+                                            let countWords = slot.files > 0 && slot.ignored > 0
+                                                ? "确认丢弃 \(slot.files) 个未提交与 \(slot.ignored) 个被忽略文件"
+                                                : slot.files > 0
+                                                    ? "确认丢弃 \(slot.files) 个未提交文件"
+                                                    : "确认丢弃 \(slot.ignored) 个被忽略文件"
+                                            Toggle(countWords, isOn: Binding(
+                                                get: { discardKeys.contains(slot.id) },
+                                                set: { if $0 { discardKeys.insert(slot.id) } else { discardKeys.remove(slot.id) } }
+                                            ))
+                                            .font(.caption)
+                                            .tint(PhoneTheme.red)
+                                            .disabled(busy)
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                    }
+                }
+
+                if let error {
+                    Section { Text(error).font(.footnote).foregroundStyle(PhoneTheme.red) }
+                }
+            }
+            .navigationTitle("删除聊天室")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }.disabled(busy)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(role: .destructive) {
+                        Task { await confirmDelete() }
+                    } label: {
+                        if busy { ProgressView().controlSize(.small) }
+                        else {
+                            Text(releaseCount > 0 ? "删除并释放 (\(releaseCount))" : "删除")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(PhoneTheme.red)
+                        }
+                    }
+                    .disabled(busy || !ready)
+                }
+            }
+            .task(id: roomId) {
+                loading = true
+                mode = defaultClean ? "clean" : "keep"
+                let loaded = await model.fetchAgentRoomWorktrees(roomId)
+                summary = loaded
+                if let loaded {
+                    var initSel = Set<String>()
+                    var initBr = Set<String>()
+                    for slot in loaded.slots {
+                        if slot.isClean { initSel.insert(slot.id) }
+                        if slot.ownBranch && slot.merged != nil { initBr.insert(slot.id) }
+                    }
+                    selectedKeys = initSel
+                    branchKeys = initBr
+                    if loaded.cleanTotal == 0 && loaded.total > 0 { mode = "keep" }
+                }
+                loading = false
+            }
+        }
+        .interactiveDismissDisabled(busy)
+    }
+
+    private func modeRow(id: String, title: String, detail: String) -> some View {
+        Button { mode = id } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: mode == id ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(mode == id ? PhoneTheme.accent : PhoneTheme.faint)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
+                    Text(detail).font(.caption).foregroundStyle(PhoneTheme.muted)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+    }
+
+    private func tierColor(_ tone: String) -> Color {
+        switch tone {
+        case "ok": PhoneTheme.green
+        case "warn": PhoneTheme.amber
+        case "err": PhoneTheme.red
+        default: PhoneTheme.muted
+        }
+    }
+
+    private func confirmDelete() async {
+        guard !busy, ready else { return }
+        busy = true
+        error = nil
+        do {
+            var picks: [[String: NativeJSON]]? = nil
+            if mode == "selected", let summary {
+                picks = summary.slots.filter { selectedKeys.contains($0.id) }.map { slot in
+                    var item: [String: NativeJSON] = [
+                        "sessionId": .string(slot.sessionId),
+                        "folderId": .string(slot.folderId),
+                        "deleteBranch": .bool(slot.ownBranch && slot.merged != nil && branchKeys.contains(slot.id)),
+                    ]
+                    let totalDiscard = slot.files + slot.ignored
+                    if totalDiscard > 0 {
+                        item["discard"] = .number(Double(totalDiscard))
+                        item["digest"] = .string(slot.digest)
+                    }
+                    return item
+                }
+            }
+            let releaseMode = (summary?.slots.isEmpty == false) ? mode : nil
+            let released = try await model.deleteAgentRoom(roomId, worktreeRelease: releaseMode, slots: picks)
+            onDeleted(released)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+            busy = false
         }
     }
 }

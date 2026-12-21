@@ -404,12 +404,34 @@ struct SessionMenuButtons: View {
                 }
             }
         }
+        let wtCounts = PhoneWorktreeSlots.counts(task)
+        if wtCounts.active > 0
+            && model.canRun
+            && model.snapshot["catalog"]["features"]["worktreeLifecycle"].bool
+            && model.snapshot["device"]["dataScope"].string != "work" {
+            Section {
+                Button {
+                    model.releasingWorktreeTask = task
+                } label: {
+                    Label(wtCounts.total > 1 ? "释放工作树（\(wtCounts.active) 仓）…" : "移除工作树…", systemImage: "folder.badge.minus")
+                }
+                .disabled(transportReason != nil || model.busy)
+            }
+        }
     }
 }
 
-/** 重命名 and 删除, asked once for the list and the conversation alike. */
+/** 重命名, 释放工作树 and 删除, asked once for the list and the conversation alike. */
 struct SessionDialogs: ViewModifier {
     @EnvironmentObject private var model: PhoneModel
+    private var plainDeleting: Bool {
+        guard let task = model.deleting else { return false }
+        return PhoneWorktreeSlots.counts(task).active == 0
+    }
+    private var worktreeDeleting: Bool {
+        guard let task = model.deleting else { return false }
+        return PhoneWorktreeSlots.counts(task).active > 0
+    }
     func body(content: Content) -> some View {
         content
             .alert("重命名会话", isPresented: Binding(get: { model.renaming != nil }, set: { if !$0 { model.renaming = nil } })) {
@@ -420,14 +442,426 @@ struct SessionDialogs: ViewModifier {
                     model.renaming = nil
                 }.disabled((try? PhoneSessionWrite.rename("x", title: model.renameDraft)) == nil)
             }
-            // A dialog, as the web's: an action sheet has no place to anchor beside an iPad's list.
-            .alert("删除会话", isPresented: Binding(get: { model.deleting != nil }, set: { if !$0 { model.deleting = nil } })) {
+            // Plain sessions without active worktrees keep the lightweight native alert.
+            .alert("删除会话", isPresented: Binding(get: { plainDeleting }, set: { if !$0 { model.deleting = nil } })) {
                 Button("删除", role: .destructive) {
                     if let task = model.deleting { Task { await model.delete(task) } }
                     model.deleting = nil
                 }
                 Button("取消", role: .cancel) { model.deleting = nil }
             } message: { Text(model.deleting.map(PhoneSessionMenu.deleteQuestion) ?? "") }
+            // Sessions with active worktrees open a dedicated user-controlled disposition sheet.
+            .sheet(isPresented: Binding(get: { worktreeDeleting }, set: { if !$0 { model.deleting = nil } })) {
+                if let task = model.deleting {
+                    let defaultClean = model.snapshot["catalog"]["worktreeCleanup"]["autoCleanPristineOnDelete"] != .bool(false)
+                    SessionDeleteWorktreeSheet(task: task, defaultClean: defaultClean) {
+                        model.deleting = nil
+                    }
+                }
+            }
+            .sheet(isPresented: Binding(get: { model.releasingWorktreeTask != nil }, set: { if !$0 { model.releasingWorktreeTask = nil } })) {
+                if let task = model.releasingWorktreeTask, let sid = task["id"].string {
+                    SessionWorktreeReleaseSheet(sessionId: sid, title: task["title"].string ?? "未命名会话")
+                }
+            }
+    }
+}
+
+/** Interactive multi-repo / single-repo worktree release sheet on iOS. */
+struct SessionWorktreeReleaseSheet: View {
+    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dismiss) private var dismiss
+    let sessionId: String
+    let title: String
+
+    @State private var loading = true
+    @State private var bundle: PhoneWorktreeBundle?
+    @State private var selected = Set<String>()
+    @State private var discardConfirmed = Set<String>()
+    @State private var deleteBranches = Set<String>()
+    @State private var busy = false
+    @State private var error: String?
+
+    private var activeSlots: [PhoneWorktreeBundleSlot] { bundle?.activeSlots ?? [] }
+    private var cleanCount: Int { activeSlots.filter(\.isClean).count }
+    private var selectableCount: Int { activeSlots.filter { !$0.blocked && $0.busy == nil }.count }
+    private var ready: Bool {
+        guard !selected.isEmpty else { return false }
+        for slot in activeSlots where selected.contains(slot.folderId) {
+            if slot.blocked || slot.busy != nil { return false }
+            if slot.needsDirtyDiscard && !discardConfirmed.contains(slot.folderId) { return false }
+        }
+        return true
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if loading {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text("正在检查工作树状态…").font(.subheadline).foregroundStyle(PhoneTheme.muted)
+                        }
+                    }
+                } else if let bundle, !bundle.slots.isEmpty {
+                    if bundle.slots.count > 1 && selectableCount > 0 {
+                        Section {
+                            HStack(spacing: 8) {
+                                if cleanCount > 0 {
+                                    Button("仅选空白/已合并 (\(cleanCount))") {
+                                        selected = Set(activeSlots.filter(\.isClean).map(\.folderId))
+                                    }
+                                    .font(.caption.weight(.medium))
+                                    .buttonStyle(.bordered)
+                                }
+                                Button(selected.count == selectableCount ? "取消全选" : "全选可释放") {
+                                    if selected.count == selectableCount { selected.removeAll() }
+                                    else { selected = Set(activeSlots.filter { !$0.blocked && $0.busy == nil }.map(\.folderId)) }
+                                }
+                                .font(.caption.weight(.medium))
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
+
+                    Section("仓库工作树（活跃 \(activeSlots.count)/\(bundle.slots.count)）") {
+                        ForEach(bundle.slots) { slot in
+                            let isPicked = selected.contains(slot.folderId)
+                            let disabled = slot.removed || slot.blocked || slot.busy != nil
+                            let badge = PhoneWorktreeSlots.tierBadge(slot.tier)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Button {
+                                    guard !disabled else { return }
+                                    if isPicked { selected.remove(slot.folderId) } else { selected.insert(slot.folderId) }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: slot.removed ? "checkmark.circle" : (isPicked ? "checkmark.square.fill" : "square"))
+                                            .foregroundStyle(disabled ? PhoneTheme.faint : (isPicked ? PhoneTheme.accent : PhoneTheme.muted))
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(PhoneConversation.visible(slot.folderName))
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(disabled ? PhoneTheme.muted : PhoneTheme.ink)
+                                            if !slot.branch.isEmpty {
+                                                Text(PhoneConversation.visible(slot.branch))
+                                                    .font(.caption.monospaced())
+                                                    .foregroundStyle(PhoneTheme.muted)
+                                            }
+                                        }
+                                        Spacer(minLength: 4)
+                                        Text(slot.removed ? "已释放" : badge.label)
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(slot.removed ? PhoneTheme.muted : wtTierColor(badge.tone))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background((slot.removed ? PhoneTheme.muted : wtTierColor(badge.tone)).opacity(0.12), in: Capsule())
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(busy || disabled)
+
+                                if isPicked && !disabled {
+                                    if slot.ownBranch && slot.merged != nil {
+                                        Toggle("同时删除已合并/空白分支", isOn: Binding(
+                                            get: { deleteBranches.contains(slot.folderId) },
+                                            set: { if $0 { deleteBranches.insert(slot.folderId) } else { deleteBranches.remove(slot.folderId) } }
+                                        ))
+                                        .font(.caption)
+                                        .disabled(busy)
+                                    }
+                                    if slot.needsDirtyDiscard {
+                                        let label = slot.files > 0 && slot.effectiveIgnored > 0
+                                            ? "确认丢弃 \(slot.files) 个未提交与 \(slot.effectiveIgnored) 个被忽略文件"
+                                            : slot.files > 0
+                                                ? "确认丢弃 \(slot.files) 个未提交文件"
+                                                : "确认丢弃 \(slot.effectiveIgnored) 个被忽略文件"
+                                        Toggle(label, isOn: Binding(
+                                            get: { discardConfirmed.contains(slot.folderId) },
+                                            set: { if $0 { discardConfirmed.insert(slot.folderId) } else { discardConfirmed.remove(slot.folderId) } }
+                                        ))
+                                        .font(.caption)
+                                        .tint(PhoneTheme.red)
+                                        .disabled(busy)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                } else {
+                    Section {
+                        Text("没有可释放的活动工作树。").font(.subheadline).foregroundStyle(PhoneTheme.muted)
+                    }
+                }
+
+                if let error {
+                    Section { Text(error).font(.footnote).foregroundStyle(PhoneTheme.red) }
+                }
+            }
+            .navigationTitle("释放工作树")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }.disabled(busy)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(role: .destructive) {
+                        Task { await release() }
+                    } label: {
+                        if busy { ProgressView().controlSize(.small) }
+                        else {
+                            Text("释放 (\(selected.count))")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(ready ? PhoneTheme.red : PhoneTheme.muted)
+                        }
+                    }
+                    .disabled(busy || !ready)
+                }
+            }
+            .task(id: sessionId) {
+                loading = true
+                let loaded = await model.fetchSessionWorktrees(sessionId)
+                bundle = loaded
+                if let loaded {
+                    var initSel = Set<String>()
+                    var initBr = Set<String>()
+                    for slot in loaded.activeSlots {
+                        if slot.isClean || loaded.activeSlots.count == 1 { initSel.insert(slot.folderId) }
+                        if slot.ownBranch && slot.merged != nil { initBr.insert(slot.folderId) }
+                    }
+                    selected = initSel
+                    deleteBranches = initBr
+                }
+                loading = false
+            }
+        }
+        .interactiveDismissDisabled(busy)
+    }
+
+    private func release() async {
+        guard !busy, ready, let bundle else { return }
+        busy = true
+        error = nil
+        do {
+            let slots: [[String: NativeJSON]] = bundle.activeSlots.filter { selected.contains($0.folderId) }.map { slot in
+                var obj: [String: NativeJSON] = [
+                    "folderId": .string(slot.folderId),
+                    "deleteBranch": .bool(slot.ownBranch && slot.merged != nil && deleteBranches.contains(slot.folderId)),
+                ]
+                let totalDiscard = slot.files + slot.ignored
+                if totalDiscard > 0 {
+                    obj["discard"] = .number(Double(totalDiscard))
+                    obj["digest"] = .string(slot.digest)
+                }
+                return obj
+            }
+            let res = try await model.removeSessionWorktrees(sessionId: sessionId, slots: slots)
+            if res.failed == 0 {
+                let words = res.branches > 0
+                    ? "已释放 \(res.removed) 个工作树并删除 \(res.branches) 个分支"
+                    : "已释放 \(res.removed) 个工作树"
+                model.notify(words)
+                dismiss()
+            } else {
+                error = "已释放 \(res.removed) 个，另有 \(res.failed) 个未能释放，请重试。"
+                self.bundle = await model.fetchSessionWorktrees(sessionId)
+                busy = false
+            }
+        } catch {
+            self.error = error.localizedDescription
+            busy = false
+        }
+    }
+}
+
+/** User-controlled worktree disposition sheet presented when deleting a session that owns active worktrees. */
+private struct SessionDeleteWorktreeSheet: View {
+    @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dismiss) private var dismiss
+    let task: NativeJSON
+    let defaultClean: Bool
+    let onDone: () -> Void
+
+    @State private var loading = true
+    @State private var bundle: PhoneWorktreeBundle?
+    @State private var mode = "clean"
+    @State private var selected = Set<String>()
+    @State private var discardConfirmed = Set<String>()
+    @State private var deleteBranches = Set<String>()
+    @State private var busy = false
+
+    private var sessionId: String { task["id"].string ?? "" }
+    private var activeSlots: [PhoneWorktreeBundleSlot] { bundle?.activeSlots ?? [] }
+    private var cleanCount: Int { activeSlots.filter(\.isClean).count }
+    private var keptCount: Int { max(0, activeSlots.count - cleanCount) }
+    private var ready: Bool {
+        guard mode == "selected" else { return true }
+        for slot in activeSlots where selected.contains(slot.folderId) {
+            if slot.blocked || slot.busy != nil { return false }
+            if slot.needsDirtyDiscard && !discardConfirmed.contains(slot.folderId) { return false }
+        }
+        return true
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text(PhoneSessionMenu.deleteQuestion(task))
+                        .font(.subheadline)
+                        .foregroundStyle(PhoneTheme.ink2)
+                }
+
+                if loading {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text("正在检查会话工作树…").font(.subheadline).foregroundStyle(PhoneTheme.muted)
+                        }
+                    }
+                } else if !activeSlots.isEmpty {
+                    Section(activeSlots.count > 1 ? "会话工作树处置（\(activeSlots.count) 仓）" : "会话工作树处置") {
+                        if cleanCount > 0 {
+                            optionRow("clean", "同时释放空白/已合并工作树（推荐）",
+                                      keptCount > 0
+                                          ? "释放 \(cleanCount) 个干净工作树，其余 \(keptCount) 个保留在项目残留中。"
+                                          : "释放 \(cleanCount) 个干净工作树，不留磁盘残留。")
+                        }
+                        optionRow("keep", "保留工作树", "仅删除会话记录，工作树移至项目残留项供后续沿用或移除。")
+                        optionRow("selected", "自主选择释放项", "按仓库勾选要释放或丢弃的工作树。")
+                    }
+
+                    if mode == "selected" {
+                        Section("按仓库选择") {
+                            ForEach(activeSlots) { slot in
+                                let picked = selected.contains(slot.folderId)
+                                let disabled = slot.blocked || slot.busy != nil
+                                let badge = PhoneWorktreeSlots.tierBadge(slot.tier)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Button {
+                                        guard !disabled else { return }
+                                        if picked { selected.remove(slot.folderId) } else { selected.insert(slot.folderId) }
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: picked ? "checkmark.square.fill" : "square")
+                                                .foregroundStyle(disabled ? PhoneTheme.faint : (picked ? PhoneTheme.accent : PhoneTheme.muted))
+                                            Text(PhoneConversation.visible(slot.folderName))
+                                                .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
+                                            Spacer(minLength: 4)
+                                            Text(badge.label)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(wtTierColor(badge.tone))
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(busy || disabled)
+
+                                    if picked && !disabled {
+                                        if slot.ownBranch && slot.merged != nil {
+                                            Toggle("删已合并/空白分支", isOn: Binding(
+                                                get: { deleteBranches.contains(slot.folderId) },
+                                                set: { if $0 { deleteBranches.insert(slot.folderId) } else { deleteBranches.remove(slot.folderId) } }
+                                            ))
+                                            .font(.caption)
+                                        }
+                                        if slot.needsDirtyDiscard {
+                                            Toggle("确认丢弃未提交/被忽略文件", isOn: Binding(
+                                                get: { discardConfirmed.contains(slot.folderId) },
+                                                set: { if $0 { discardConfirmed.insert(slot.folderId) } else { discardConfirmed.remove(slot.folderId) } }
+                                            ))
+                                            .font(.caption)
+                                            .tint(PhoneTheme.red)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("删除会话")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { onDone(); dismiss() }.disabled(busy)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(role: .destructive) {
+                        Task { await confirm() }
+                    } label: {
+                        if busy { ProgressView().controlSize(.small) }
+                        else { Text(mode == "keep" ? "删除" : "删除并清理").fontWeight(.semibold).foregroundStyle(PhoneTheme.red) }
+                    }
+                    .disabled(busy || !ready)
+                }
+            }
+            .task(id: sessionId) {
+                loading = true
+                mode = defaultClean ? "clean" : "keep"
+                let loaded = await model.fetchSessionWorktrees(sessionId)
+                bundle = loaded
+                if let loaded {
+                    selected = Set(loaded.activeSlots.filter(\.isClean).map(\.folderId))
+                    deleteBranches = Set(loaded.activeSlots.filter { $0.ownBranch && $0.merged != nil }.map(\.folderId))
+                    if loaded.activeSlots.filter(\.isClean).isEmpty { mode = "keep" }
+                }
+                loading = false
+            }
+        }
+        .interactiveDismissDisabled(busy)
+    }
+
+    private func optionRow(_ id: String, _ title: String, _ detail: String) -> some View {
+        Button { mode = id } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: mode == id ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(mode == id ? PhoneTheme.accent : PhoneTheme.faint)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink)
+                    Text(detail).font(.caption).foregroundStyle(PhoneTheme.muted)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+    }
+
+    private func confirm() async {
+        guard !busy, ready else { return }
+        busy = true
+        var wtObj: [String: NativeJSON] = [
+            "mode": .string(mode),
+            "requestId": .string(UUID().uuidString.lowercased()),
+        ]
+        if mode == "selected" {
+            let picks: [NativeJSON] = activeSlots.filter { selected.contains($0.folderId) }.map { slot in
+                var item: [String: NativeJSON] = [
+                    "folderId": .string(slot.folderId),
+                    "deleteBranch": .bool(slot.ownBranch && slot.merged != nil && deleteBranches.contains(slot.folderId)),
+                ]
+                let totalDiscard = slot.files + slot.ignored
+                if totalDiscard > 0 {
+                    item["discard"] = .number(Double(totalDiscard))
+                    item["digest"] = .string(slot.digest)
+                }
+                return .object(item)
+            }
+            wtObj["slots"] = .array(picks)
+        }
+        await model.delete(task, worktree: .object(wtObj))
+        onDone()
+        dismiss()
+    }
+}
+
+private func wtTierColor(_ tone: String) -> Color {
+    switch tone {
+    case "ok": PhoneTheme.green
+    case "warn": PhoneTheme.amber
+    case "err": PhoneTheme.red
+    default: PhoneTheme.muted
     }
 }
 

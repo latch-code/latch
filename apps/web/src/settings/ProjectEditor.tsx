@@ -47,6 +47,7 @@ import { modelFromKey, modelGroups, modelKey } from '../components/pickerOptions
 import { LeftoverWorktrees } from './LeftoverWorktrees.tsx'
 import { IconTile, MiddleEllipsis, moreButton, NavRow, NoteLine, SectionHeading, SettingsGroup, SettingsRow } from './common.tsx'
 import { harnessName } from '../core/harnessName.ts'
+import { projectGitFolderCount } from '../composerChoice.ts'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -602,7 +603,7 @@ export function ProjectEditor({
             ))}
         </SettingsGroup>
       )}
-      {owner && folders.length === 1 && project.branch !== undefined && snapshot.catalog?.features?.worktreeLifecycle && (
+      {owner && projectGitFolderCount(project) > 0 && snapshot.catalog?.features?.worktreeLifecycle && (
         <LeftoverWorktrees project={project} />
       )}
       {owner && (

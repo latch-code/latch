@@ -19,7 +19,7 @@ import type { SessionReviewSummary } from './session-reviews.ts'
 import type { Approval, RunLive, TaskDetail, TaskSummary } from './sessions.ts'
 import type { CurrentDevice, PermissionLevel, PresenceAvailability } from './devices.ts'
 import type { HarnessInfo } from './harnesses.ts'
-import type { ProviderSummary, SessionDefaults, UnusableProvider, WorkspaceInfo } from './settings.ts'
+import type { ProviderSummary, SessionDefaults, UnusableProvider, WorkspaceInfo, WorktreeCleanupPolicy } from './settings.ts'
 import type { TaskStreamStamp } from './task-delta.ts'
 import type { CustomizationState } from './customization.ts'
 import type { HostNotificationsView } from './notifications.ts'
@@ -104,6 +104,8 @@ export interface HostCatalog {
   sessionFolders?: true
   /** Current unattended background ceiling from `policy.json`; absent from older Hosts. */
   unattendedMaxLevel?: 'L0' | 'L1' | 'L2' | 'L3'
+  /** Host-level worktree automatic cleanup preferences; absent from older Hosts. */
+  worktreeCleanup?: WorktreeCleanupPolicy
 }
 
 export interface AppSnapshot {

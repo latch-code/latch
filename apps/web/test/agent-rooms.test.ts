@@ -41,6 +41,8 @@ import {
 import { bindAgentDataAuthority } from '../src/agents/useAgentData.ts'
 import { RoomAgentText, RoomPersonText } from '../src/agents/rooms/RoomMessageText.tsx'
 import { buildNotificationCenter } from '../src/core/notificationCenter.ts'
+import { projectGitFolderCount, worktreeProject } from '../src/composerChoice.ts'
+import { batchRemovalWords, worktreeTierBadge } from '../src/components/RemoveWorktreeDialog.tsx'
 import { filterSessions, inSpace, spaceOf, waitingCount } from '../src/sessions.ts'
 
 const makeRoom = (overrides: Partial<AgentRoomSummary>): AgentRoomSummary => ({
@@ -867,5 +869,56 @@ describe('agent rooms web model', () => {
     expect(plainRoomQuoteExcerpt('### 评审\n> 大家好，我是 **专业 Reviewer**，详见 [报告](https://example.com) 和 `foo()`')).toBe(
       '评审 大家好，我是 专业 Reviewer，详见 报告 和 foo()',
     )
+  })
+
+  it('counts Git folders across multi-folder projects and allows multi-repo worktree sessions', () => {
+    expect(
+      projectGitFolderCount({
+        id: 'ws_multi',
+        name: 'multi',
+        path: '/a',
+        folders: [
+          { id: 'f1', path: '/a', branch: 'main' },
+          { id: 'f2', path: '/b', branch: 'dev' },
+          { id: 'f3', path: '/c' },
+        ],
+      }),
+    ).toBe(2)
+    expect(
+      projectGitFolderCount({
+        id: 'ws_single',
+        name: 'single',
+        path: '/a',
+        branch: 'main',
+      }),
+    ).toBe(1)
+    expect(
+      projectGitFolderCount({
+        id: 'ws_plain',
+        name: 'plain',
+        path: '/c',
+        folders: [{ id: 'f3', path: '/c' }],
+      }),
+    ).toBe(0)
+    const multiProject = {
+      id: 'ws_multi',
+      name: 'multi',
+      path: '/a',
+      folders: [
+        { id: 'f1', path: '/a', branch: 'main' },
+        { id: 'f2', path: '/b', branch: 'dev' },
+      ],
+    }
+    expect(
+      worktreeProject(
+        { workspaces: [multiProject], harnesses: [], providers: [], models: [] } as never,
+        { mode: 'agent', workspaceId: 'ws_multi' },
+        false,
+      )?.id,
+    ).toBe('ws_multi')
+    expect(worktreeTierBadge('pristine').tone).toBe('neutral')
+    expect(worktreeTierBadge('merged-clean').tone).toBe('ok')
+    expect(worktreeTierBadge('blocked').tone).toBe('err')
+    expect(batchRemovalWords({ removedCount: 2, keptCount: 0, branchesDeleted: 2, results: [] })).toContain('2')
   })
 })

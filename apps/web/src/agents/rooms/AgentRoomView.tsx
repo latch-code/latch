@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type WheelEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowRightLeft, CornerUpLeft, GitBranch, Pause, Play, RotateCcw, Square } from 'lucide-react'
+import { ArrowRightLeft, CornerUpLeft, FolderGit2, GitBranch, Pause, Play, RotateCcw, Square } from 'lucide-react'
 import {
   AGENT_ROOM_LIMITS,
   type AgentRoomDetail,
@@ -12,6 +12,7 @@ import {
   type FileOpenTarget,
   type HarnessInfo,
   type TaskSummary,
+  type WorkspaceInfo,
 } from '@latch-code/protocol'
 import {
   Backdrop,
@@ -19,7 +20,6 @@ import {
   ChevronLeftGlyph,
   ChevronRightGlyph,
   CloseGlyph,
-  ConfirmDialog,
   CopyButton,
   EditGlyph,
   EmptyState,
@@ -33,9 +33,11 @@ import {
   PanelRightGlyph,
   Popover,
   Skeleton,
+  Switch,
   TrashGlyph,
   useLayerClose,
 } from '@latch-code/ui'
+import { projectGitFolderCount } from '../../composerChoice.ts'
 import { errorMessage } from '../../core/api.ts'
 import { useRoomOpenedMark } from '../../core/attend.ts'
 import { useComputers } from '../../core/computers.ts'
@@ -59,6 +61,7 @@ import { AgentAvatar } from '../AgentAvatar.tsx'
 import { RoomAvatarCollage } from '../RoomAvatarCollage.tsx'
 import { findAgent } from '../model.ts'
 import { AgentRoomComposer, type AgentRoomComposerHandle } from './AgentRoomComposer.tsx'
+import { AgentRoomDeleteDialog } from './AgentRoomDeleteDialog.tsx'
 import { AgentRoomDrawer } from './AgentRoomDrawer.tsx'
 import { RoomAgentText, RoomPersonText, RoomSystemText } from './RoomMessageText.tsx'
 import { RoomDeliveryCard, RoomDispatchCard, RoomRemoteBadge } from './RoomRichCards.tsx'
@@ -68,7 +71,6 @@ import {
   computerBadgeOf,
   controlAgentRoom,
   defaultRoomResponder,
-  deleteAgentRoom,
   extractReferencedSessionIds,
   groupRoomTimeline,
   handoffAgentRoomMember,
@@ -267,28 +269,32 @@ function MembersPopoverBody({
   )
 }
 
-/** Popover content for quiet room settings (`···`): project, auto-reply limit, pause/resume, delete. */
+/** Popover content for quiet room settings (`···`): project, worktree isolation, auto-reply limit, pause/resume, delete. */
 function RoomSettingsPopoverBody({
   detail,
   workspaces,
   canWrite,
   onStartRename,
   onSwitchProject,
+  onToggleWorktree,
   onChangeLimit,
   onTogglePause,
   onRequestDelete,
 }: {
   detail: AgentRoomDetail
-  workspaces: ReadonlyArray<{ id: string; name: string }>
+  workspaces: readonly WorkspaceInfo[]
   canWrite: boolean
   onStartRename: () => void
   onSwitchProject: (workspaceId: string | null) => void
+  onToggleWorktree: (next: boolean) => void
   onChangeLimit: (limit: number) => void
   onTogglePause: () => void
   onRequestDelete: () => void
 }) {
   const close = useLayerClose()
   const room = detail.room
+  const selectedWorkspace = room.workspaceId ? workspaces.find(w => w.id === room.workspaceId) : undefined
+  const gitRepoCount = projectGitFolderCount(selectedWorkspace)
   return (
     <div className="agent-room-settings-pop">
       <div className="agent-room-settings-section">
@@ -322,6 +328,35 @@ function RoomSettingsPopoverBody({
           ))}
         </div>
       </div>
+
+      {room.workspaceId && (
+        <div className="agent-room-settings-section">
+          <span className="agent-room-settings-label">{ROOM_COPY.worktreeModeLabel}</span>
+          <label
+            className="agent-room-pop-item"
+            style={{ justifyContent: 'space-between', cursor: canWrite && gitRepoCount > 0 ? 'pointer' : 'default' }}>
+            <span className="agent-room-pop-item-main" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Icon icon={FolderGit2} size={14} />
+              <span>{ROOM_COPY.worktreeModeIsolated}</span>
+              {gitRepoCount > 0 && <span className="worktree-mode-badge">{ROOM_COPY.roomWorktreesCount(gitRepoCount)}</span>}
+            </span>
+            <Switch
+              label={ROOM_COPY.worktreeModeIsolated}
+              checked={room.worktree === true}
+              disabled={!canWrite || (!room.worktree && gitRepoCount === 0)}
+              onCheckedChange={next => {
+                close()
+                onToggleWorktree(next)
+              }}
+            />
+          </label>
+          {gitRepoCount === 0 && !room.worktree && (
+            <span className="agent-room-pop-item-sub" style={{ paddingInline: 8 }}>
+              {ROOM_COPY.worktreeModeUnavailable}
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="agent-room-settings-section">
         <span className="agent-room-settings-label">{ROOM_COPY.relayLimit}</span>
@@ -1383,6 +1418,18 @@ export function AgentRoomView({
     }
   }
 
+  const toggleWorktree = async (next: boolean) => {
+    if (!detail || !canWrite || next === detail.room.worktree) return
+    try {
+      const updated = await patchAgentRoom(detail.room.id, { baseRevision: detail.room.revision, worktree: next })
+      setDetail(updated)
+      shell.setToast({ text: next ? ROOM_COPY.worktreeSwitchedOn : ROOM_COPY.worktreeSwitchedOff, tone: 'ok' })
+      void shell.refresh()
+    } catch (cause) {
+      shell.setToast({ text: errorMessage(cause), tone: 'error' })
+    }
+  }
+
   const updateRelayLimit = async (limit: number) => {
     if (!detail || !canWrite || limit === detail.room.relayLimit) return
     try {
@@ -1716,6 +1763,7 @@ export function AgentRoomView({
               setEditingTitle(true)
             }}
             onSwitchProject={id => void switchProject(id)}
+            onToggleWorktree={next => void toggleWorktree(next)}
             onChangeLimit={limit => void updateRelayLimit(limit)}
             onTogglePause={() => void runControl(currentRoom.autoRelay ? 'pause' : 'resume')}
             onRequestDelete={() => setConfirmDelete(true)}
@@ -1978,17 +2026,16 @@ export function AgentRoomView({
       )}
 
       {confirmDelete && (
-        <ConfirmDialog
-          title={ROOM_COPY.deleteRoomTitle(currentRoom.title)}
-          message={ROOM_COPY.deleteRoomMessage}
-          confirmLabel={ROOM_COPY.deleteRoom}
-          danger
-          onConfirm={async () => {
+        <AgentRoomDeleteDialog
+          roomId={currentRoom.id}
+          roomTitle={currentRoom.title}
+          phone={phone}
+          defaultClean={catalog?.worktreeCleanup?.autoCleanPristineOnDelete !== false}
+          onDeleted={async summaryText => {
             discardAttachmentTray(`room:${currentRoom.id}`)
-            await deleteAgentRoom(currentRoom.id)
-            shell.setToast({ text: ROOM_COPY.roomDeleted, tone: 'ok' })
+            await shell.refresh()
+            shell.setToast({ text: summaryText ?? ROOM_COPY.roomDeleted, tone: 'ok' })
             onBack()
-            void shell.refresh()
           }}
           onClose={() => setConfirmDelete(false)}
         />

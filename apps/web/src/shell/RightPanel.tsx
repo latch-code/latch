@@ -279,10 +279,14 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
                   {...(snapshot.hostName ? { hostName: snapshot.hostName } : {})}
                   offline={offline}
                   phone={phone}
-                  onOpenFile={path => {
-                    const root = summary.folders?.[0]?.id
+                  onOpenFile={(path, rootId) => {
+                    const root = rootId ?? summary.folders?.[0]?.id
                     if (readsChanges) openChangesTab({ scope: 'uncommitted', file: { path, ...(root ? { root } : {}) } })
                     else openFile({ sessionId: summary.id, reference: path, ...(root ? { rootId: root } : {}) })
+                  }}
+                  onWorktreeChanged={toastText => {
+                    if (toastText) setToast({ text: toastText, tone: 'ok' })
+                    void shell.refresh()
                   }}
                   onCompose={canCompose ? compose : undefined}
                   sync={catalog?.features?.gitSync === true}

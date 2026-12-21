@@ -19,6 +19,8 @@ import { defineCopy } from '../core/i18n.ts'
 const COPY = defineCopy(
   {
     worktree: '工作树',
+    worktreeCount: (active: number, total: number) => (active === total ? `工作树 · ${total} 仓` : `工作树 · ${active}/${total} 仓`),
+    worktreeReleased: '已释放',
     namedFolder: (name: number) => `文件夹 · ${name}`,
     folder: '文件夹',
     missing: '找不到',
@@ -36,6 +38,9 @@ const COPY = defineCopy(
   },
   {
     worktree: 'Worktree',
+    worktreeCount: (active: number, total: number) =>
+      active === total ? `Worktree · ${total} repos` : `Worktree · ${active}/${total} repos`,
+    worktreeReleased: 'Released',
     namedFolder: (name: number) => `Folder · ${name}`,
     folder: 'Folder',
     missing: 'Missing',
@@ -99,19 +104,32 @@ export function SessionFolders({
   const shell = local && admin ? shellFolders() : null
   const allFolders = harness?.projectFolders?.access === 'all'
   const codeRoot = summary.cwd ? codeRootWorkspace(catalog?.workspaces, { path: summary.cwd }) : undefined
+  const wtSlotByFolder = new Map((summary.worktrees ?? []).map(slot => [slot.folderId, slot]))
+  const wtTotal = summary.worktrees?.length ?? 0
+  const wtActive = summary.worktrees ? summary.worktrees.filter(slot => !slot.removed).length : 0
+  const label =
+    wtTotal > 1
+      ? COPY.worktreeCount(wtActive, wtTotal)
+      : summary.worktree
+        ? COPY.worktree
+        : folders.length > 1
+          ? COPY.namedFolder(folders.length)
+          : COPY.folder
   if (summary.mode === 'chat' || folders.length === 0) return null
   return (
     <>
-      <CrumbRow label={summary.worktree ? COPY.worktree : folders.length > 1 ? COPY.namedFolder(folders.length) : COPY.folder}>
+      <CrumbRow label={label}>
         {folders.map((folder, index) => {
+          const wtSlot = wtSlotByFolder.get(folder.id)
           const known = project ? projectFolders(project).find(item => item.id === folder.id && item.path === folder.path) : undefined
-          const removed = project !== undefined && summary.folders !== undefined && known === undefined
+          const removed = project !== undefined && summary.folders !== undefined && known === undefined && wtSlot === undefined
           const unused = index > 0 && !allFolders
           return (
             <div key={folder.id} className="crumb-folder" data-unused={unused ? '' : undefined}>
               <code>
                 <MiddleText text={folder.path} />
               </code>
+              {wtSlot?.removed ? <Badge>{COPY.worktreeReleased}</Badge> : wtSlot?.branch ? <Badge>{wtSlot.branch}</Badge> : null}
               {known?.unavailable ? <Badge tone="warn">{COPY.missing}</Badge> : removed ? <Badge>{COPY.removed}</Badge> : null}
               {shell && project && known && !known.unavailable && (
                 <IconButton

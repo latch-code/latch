@@ -1048,6 +1048,7 @@ struct PhoneWindowKey: Equatable {
     /** The rename field's text, starting from the session's title. */
     @Published var renameDraft = ""
     @Published var deleting: NativeJSON?
+    @Published var releasingWorktreeTask: NativeJSON?
     /** Per-session mutating actions (delete, archive, pin, rename) currently in flight so rows show progress and block duplicate taps. */
     @Published var sessionActionsInFlight: [String: PhoneSessionActionKind] = [:]
     /** Session config option currently saving over the connection (model, thinking, permission) so its chip shows subtle progress. */

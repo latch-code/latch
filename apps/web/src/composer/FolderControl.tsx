@@ -15,18 +15,28 @@ const COPY = defineCopy(
   {
     fromBranch: (value1: string, value2: string) => `从 ${value1} 的 ${value2}`,
     fromRef: (value1: string) => `从 ${value1}`,
+    fromMultiBranch: (value1: string, count: number) => `从 ${value1} 等 ${count} 个仓库`,
+    fromMultiCount: (count: number) => `${count} 个 Git 仓库各建独立工作树`,
     checkout: (value1: string) => `检出 ${value1}`,
     reuse: (value1: string) => `沿用 ${value1}`,
     readingBranch: '正在读取分支…',
     folderLabel: '文件夹',
+    nonGitShared: '非 Git · 原路径共享',
+    sameRepoShared: '同仓复用',
+    blocked: '已阻断',
   },
   {
     fromBranch: (value1: string, value2: string) => `From ${value2} on ${value1}`,
     fromRef: (value1: string) => `From ${value1}`,
+    fromMultiBranch: (value1: string, count: number) => `From ${value1} + ${count - 1} more repos`,
+    fromMultiCount: (count: number) => `Separate worktree per repo (${count})`,
     checkout: (value1: string) => `Check out ${value1}`,
     reuse: (value1: string) => `Reuse ${value1}`,
     readingBranch: 'Reading branch…',
     folderLabel: 'Folder',
+    nonGitShared: 'Not Git · Shared path',
+    sameRepoShared: 'Same repo',
+    blocked: 'Blocked',
   },
 )
 
@@ -56,8 +66,12 @@ const WORKTREE_COPY = defineCopy(
   },
 )
 
-/** 从 main 的 3f2a1c9; a detached HEAD has no branch to name. */
+/** 从 main 的 3f2a1c9 (or 从 main 等 3 个仓库 for multi-repo bundles). */
 export function baseWords(base: WorktreeBase): string {
+  const readyRepos = base.folders?.filter(f => f.status === 'ready') ?? []
+  if (readyRepos.length > 1) {
+    return base.branch ? COPY.fromMultiBranch(base.branch, readyRepos.length) : COPY.fromMultiCount(readyRepos.length)
+  }
   const commit = base.commit.slice(0, 7)
   return base.branch ? COPY.fromBranch(base.branch, commit) : COPY.fromRef(commit)
 }
@@ -186,6 +200,24 @@ export function FolderControl({
       ]}
       footer={
         <>
+          {base?.state === 'ready' && base.base.folders && base.base.folders.length > 1 && (
+            <div className="worktree-bundle-preview" aria-label={COPY.folderLabel}>
+              {base.base.folders.map(folder => (
+                <div key={folder.folderId} className="worktree-bundle-preview-row" data-status={folder.status}>
+                  <span className="worktree-bundle-preview-name">{escapeHiddenCharacters(folder.name)}</span>
+                  <span className="worktree-bundle-preview-meta">
+                    {folder.status === 'ready'
+                      ? escapeHiddenCharacters(folder.branch ?? folder.commit?.slice(0, 7) ?? '')
+                      : folder.status === 'non-git'
+                        ? COPY.nonGitShared
+                        : folder.status === 'shared-repo'
+                          ? COPY.sameRepoShared
+                          : COPY.blocked}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
           {starts && base?.state !== 'refused' && (
             <MenuFooterLink
               onClick={() => {

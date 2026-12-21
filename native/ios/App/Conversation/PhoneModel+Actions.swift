@@ -183,7 +183,7 @@ extension PhoneModel {
         guard let id = task["id"].string else { return false }
         return await sessionAction(id: id, kind: .rename) { try PhoneSessionWrite.rename(id, title: title) }
     }
-    func delete(_ task: NativeJSON) async {
+    func delete(_ task: NativeJSON, worktree: NativeJSON? = nil) async {
         guard let id = task["id"].string else { return }
         guard !isSessionActionInFlight(id) else {
             inform("正在删除这条会话，请稍候。")
@@ -198,7 +198,11 @@ extension PhoneModel {
         }
         // Off the session first: a read of what is being deleted would only fail.
         if sessionId == id { closeSession() }
-        if await sessionAction(id: id, kind: .delete, { try PhoneSessionWrite.remove(id) }) {
+        let ok = await sessionAction(id: id, kind: .delete) {
+            if let worktree { return try PhoneSessionWrite.remove(id, worktree: worktree) }
+            return try PhoneSessionWrite.remove(id)
+        }
+        if ok {
             clearing.remove(id); _ = heldDrafts.take(for: id)
         }
     }

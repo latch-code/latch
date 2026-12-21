@@ -450,6 +450,7 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
 }
 .topbar-crumb-worktree {
   display: inline-flex;
+  align-items: center;
   min-width: 0;
   overflow: hidden;
   color: var(--muted);

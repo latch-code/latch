@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowDownToLine, CircleHelp, GitPullRequest, MessageSquarePlus, RefreshCw, Upload, Webhook } from 'lucide-react'
-import type { GitDeliveryState, HandoffDeliveryDraft, TaskSummary } from '@latch-code/protocol'
+import { ArrowDownToLine, CircleHelp, FolderGit2, GitPullRequest, MessageSquarePlus, RefreshCw, Upload, Webhook } from 'lucide-react'
+import type {
+  GitDeliveryState,
+  HandoffDeliveryDraft,
+  SessionGitRepoSummary,
+  SessionGitReposResponse,
+  TaskSummary,
+} from '@latch-code/protocol'
 import {
   Button,
   ConfirmDialog,
   Hint,
   ICON_STROKE,
+  InlineNotice,
   Spinner,
   SplitButton,
   StatusWord,
@@ -21,6 +28,8 @@ import {
   InfoGlyph,
   WarningGlyph,
 } from '@latch-code/ui'
+import { api } from '../../core/api.ts'
+import { RemoveWorktreeDialog, removalWords } from '../../components/RemoveWorktreeDialog.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../../components/VisibleText.tsx'
 import { computerName, SETUP_COPY } from '../../core/securityCopy.ts'
 import { TerminalFillButton } from '../../components/TerminalFillButton.tsx'
@@ -182,6 +191,10 @@ const COPY = defineCopy(
     /** A combined press while a step it would run has an unknown result: the retry on its line sends the same request. */
     unsettled: (step: DeliveryPress) =>
       `${step === 'commit' ? '提交' : step === 'push' ? '推送' : '创建 PR '}结果未知，先重试同一请求或放弃`,
+    repoSwitchLabel: '切换交付仓库',
+    repoReleased: '已释放',
+    prMergedRelease: 'PR 已合并且当前工作树无改动，可以安全释放此工作树。',
+    releaseThisWorktree: '释放此工作树…',
   },
   {
     exitCode: (code: number) => `Exit code ${formatNumber(code)}`,
@@ -292,6 +305,10 @@ const COPY = defineCopy(
     prNotReady: 'This branch cannot open a PR',
     unsettled: (step: DeliveryPress) =>
       `${step === 'commit' ? 'Commit' : step === 'push' ? 'Push' : 'PR creation'} outcome unknown · Retry the same request or stop waiting first`,
+    repoSwitchLabel: 'Switch repository',
+    repoReleased: 'Released',
+    prMergedRelease: 'PR is merged and this worktree is clean — safe to release.',
+    releaseThisWorktree: 'Release worktree…',
   },
 )
 
@@ -311,11 +328,13 @@ export interface DeliveryPanelProps {
   offline: boolean
   phone: boolean
   /** Opens the file's diff (or the file) in the panel. */
-  onOpenFile: (path: string) => void
+  onOpenFile: (path: string, rootId?: string) => void
   /** Puts text into the session's composer draft without sending it. */
   onCompose?: ((text: string) => void) | undefined
   /** A commit or push the Host answered as done, for a page that leads somewhere after it. */
   onOutcome?: ((kind: 'committed' | 'pushed') => void) | undefined
+  /** Invoked after a worktree is released from the merged-PR banner. */
+  onWorktreeChanged?: ((toastText?: string) => void) | undefined
   /** The Host fetches, pulls (fast-forward only) and aborts an operation under way (`features.gitSync`). */
   sync?: boolean
   /** What the Agent that dispatched this session drafted (`draft_delivery`), for 起草提交信息. */
@@ -451,12 +470,58 @@ export function UnknownLine({
 
 /** The right panel's 交付 tab: stage, commit and push the session's repository. */
 export function DeliveryPanel(props: DeliveryPanelProps) {
-  const { summary, revision, open, canRun, hostName, offline, phone, onOpenFile, onCompose, onOutcome, sync = false, agentDraft } = props
-  const delivery = useDelivery({ sessionId: summary.id, status: summary.status, revision, open, offline })
+  const {
+    summary,
+    revision,
+    open,
+    canRun,
+    hostName,
+    offline,
+    phone,
+    onOpenFile,
+    onCompose,
+    onOutcome,
+    onWorktreeChanged,
+    sync = false,
+    agentDraft,
+  } = props
+  const multiFolder = (summary.folders?.length ?? 0) > 1 || (summary.worktrees?.length ?? 0) > 1
+  const [repos, setRepos] = useState<SessionGitRepoSummary[]>([])
+  const [selectedFolderId, setSelectedFolderId] = useState<string | undefined>(() => {
+    const activeWt = summary.worktrees?.find(slot => !slot.removed)
+    return activeWt?.folderId ?? summary.folders?.[0]?.id
+  })
+  const [releasingWorktree, setReleasingWorktree] = useState(false)
+  const [repoRefreshTick, setRepoRefreshTick] = useState(0)
+
+  useEffect(() => {
+    if (!multiFolder || !open || offline) return
+    let cancelled = false
+    void api<SessionGitReposResponse>(`tasks/${encodeURIComponent(summary.id)}/git/repos`)
+      .then(res => {
+        if (cancelled) return
+        setRepos(res.repos)
+        setSelectedFolderId(prev => {
+          if (prev && res.repos.some(r => r.folderId === prev)) return prev
+          const firstActiveGit = res.repos.find(r => !r.notGit && !r.worktree?.removed)
+          return firstActiveGit?.folderId ?? res.repos[0]?.folderId
+        })
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [multiFolder, open, offline, summary.id, revision, repoRefreshTick])
+
+  const activeFolderId = multiFolder ? selectedFolderId : undefined
+  const delivery = useDelivery({ sessionId: summary.id, folderId: activeFolderId, status: summary.status, revision, open, offline })
   const { pending, writing, failure, unknown, outcome, writes } = delivery
   const read = props.canReadFiles ? delivery.read : ({ kind: 'denied' } as const)
   useEffect(() => {
-    if (outcome?.kind === 'committed' || outcome?.kind === 'pushed') onOutcome?.(outcome.kind)
+    if (outcome?.kind === 'committed' || outcome?.kind === 'pushed') {
+      setRepoRefreshTick(v => v + 1)
+      onOutcome?.(outcome.kind)
+    }
   }, [outcome, onOutcome])
   const [aborting, setAborting] = useState(false)
   /** 保持原样 on the diverged card: hidden until the counts change. */
@@ -492,6 +557,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
   }, [props.focusPr, open, prEnabled])
   const pull = usePullRequest({
     sessionId: summary.id,
+    folderId: activeFolderId,
     enabled: prEnabled,
     open,
     offline,
@@ -628,8 +694,64 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
   const computer = computerName(hostName)
   const runningWord = hostRunning ? runningLabel(hostRunning) : writing ? RUNNING_WORD[writing] : undefined
 
+  const selectedSlot = activeFolderId ? summary.worktrees?.find(slot => slot.folderId === activeFolderId) : summary.worktrees?.[0]
+  const currentRepoHasActiveWorktree = selectedSlot ? !selectedSlot.removed : Boolean(summary.worktree && !summary.worktree.removed)
+  const showMergedReleaseBanner =
+    currentRepoHasActiveWorktree
+    && canWrite
+    && !offline
+    && prState?.pr?.state === 'merged'
+    && state !== undefined
+    && changedCount(state) === 0
+    && stagedTotal(state) === 0
+  const selectedRepoInfo = repos.find(r => r.folderId === activeFolderId)
+  const gitRepos = repos.filter(r => !r.notGit)
+  const visibleRepos = gitRepos.length > 0 ? gitRepos : repos
+  const repoSwitcher =
+    multiFolder && visibleRepos.length > 1 ? (
+      <div className="delivery-repo-bar" role="tablist" aria-label={COPY.repoSwitchLabel}>
+        {visibleRepos.map(repo => {
+          const active = repo.folderId === activeFolderId
+          return (
+            <button
+              key={repo.folderId}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              className="delivery-repo-pill"
+              onClick={() => {
+                setSelectedFolderId(repo.folderId)
+                setMessage('')
+                setPrForm({ title: '', body: '', base: '', draft: false })
+              }}>
+              <VisibleText text={repo.name} />
+              {repo.worktree?.removed ? (
+                <span className="delivery-count">{COPY.repoReleased}</span>
+              ) : repo.dirty > 0 ? (
+                <span className="delivery-repo-dirty">{formatNumber(repo.dirty)}</span>
+              ) : null}
+            </button>
+          )
+        })}
+      </div>
+    ) : null
+
   const notes = (
     <>
+      {repoSwitcher}
+      {showMergedReleaseBanner && (
+        <div className="delivery-pr-release-banner">
+          <InlineNotice
+            tone="neutral"
+            action={
+              <Button size="xs" variant="outline" icon={FolderGit2} onClick={() => setReleasingWorktree(true)}>
+                {COPY.releaseThisWorktree}
+              </Button>
+            }>
+            {COPY.prMergedRelease}
+          </InlineNotice>
+        </div>
+      )}
       {offline && (
         <Line tone="amber" icon={WarningGlyph}>
           {COPY.offline(computer)}
@@ -834,6 +956,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
     return (
       <div className="delivery-panel" data-phone={phone ? '' : undefined}>
         <div className="delivery-body">
+          {repoSwitcher}
           {read.kind === 'failed' ? (
             <div className="changes-empty">
               <div>
@@ -949,7 +1072,7 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
                           className="delivery-file-name"
                           title={escapeHiddenCharacters(row.path)}
                           onClick={() => {
-                            onOpenFile(row.path)
+                            onOpenFile(row.path, activeFolderId)
                           }}>
                           <bdi>
                             <VisibleText text={row.path} />
@@ -1023,6 +1146,18 @@ export function DeliveryPanel(props: DeliveryPanelProps) {
             await writes.abort(abortable(state)!)
           }}
           onClose={() => setAborting(false)}
+        />
+      )}
+      {releasingWorktree && (
+        <RemoveWorktreeDialog
+          target={{ kind: 'session', sessionId: summary.id, ...(activeFolderId ? { folderId: activeFolderId } : {}) }}
+          title={selectedRepoInfo?.name ?? summary.title ?? summary.id}
+          onClose={() => setReleasingWorktree(false)}
+          onRemoved={result => {
+            setReleasingWorktree(false)
+            setRepoRefreshTick(v => v + 1)
+            onWorktreeChanged?.(removalWords(result))
+          }}
         />
       )}
       <div className="delivery-foot">

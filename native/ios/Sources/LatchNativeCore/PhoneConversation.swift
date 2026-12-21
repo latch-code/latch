@@ -1241,7 +1241,8 @@ public enum PhoneConversation {
             } else if permission["approvals"].string == "none" { parts.append("由 " + engine + " 决定") }
             else if permission != .null, permission["readback"].string != "mode" { parts.append("权限无法确认") }
         }
-        if let branch = summary["branch"].string { parts.append(branch) }
+        if let multiBranch = PhoneWorktreeSlots.multiRepoBranchBadge(summary) { parts.append(multiBranch) }
+        else if let branch = summary["branch"].string { parts.append(branch) }
         if let used = detail["usageReport"]["contextUsed"].integer, let size = detail["usageReport"]["contextSize"].integer, size > 0 {
             let percent = Int((Double(used) / Double(size) * 100).rounded())
             if percent >= 50 { parts.append("\(percent)%") }

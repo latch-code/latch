@@ -736,4 +736,158 @@ describe.skipIf(!git)('sessions in a new worktree', () => {
       expect((await removing).status).toBe(200)
     }
   })
+
+  it(
+    'creates multi-folder worktree bundles, supports per-folder git delivery, partial slot release, user-controlled deletion, and cleanup policy',
+    SLOW,
+    async () => {
+      const f = await fixture()
+      const repo1 = join(f.t.root, 'repo-one')
+      const repo2 = join(f.t.root, 'repo-two')
+      const docs = join(f.t.root, 'plain-docs')
+      await mkdir(repo1, { recursive: true })
+      await mkdir(repo2, { recursive: true })
+      await mkdir(docs, { recursive: true })
+      for (const [dir, file] of [
+        [repo1, 'web.txt'],
+        [repo2, 'api.txt'],
+      ] as const) {
+        const runRepo = (...args: string[]) =>
+          execFileSync(git!, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main', ...args], {
+            cwd: dir,
+            env: { PATH: process.env.PATH, HOME: f.t.root, GIT_CONFIG_NOSYSTEM: '1' },
+            stdio: 'pipe',
+          }).toString('utf8')
+        runRepo('init', '-q')
+        await writeFile(join(dir, file), 'v1\n')
+        runRepo('add', '-A')
+        runRepo('commit', '-qm', `init ${file}`)
+      }
+
+      // Create a 3-folder project (2 Git repos + 1 non-Git folder).
+      const addRes = await f.owner.addFolders({ paths: [repo1, repo2, docs], name: 'multi-proj' })
+      expect(addRes.status).toBe(201)
+      const { workspace: multiWs } = (await addRes.json()) as {
+        workspace: { id: string; folders: Array<{ id: string; name: string; branch?: string }> }
+      }
+      expect(multiWs.folders).toHaveLength(3)
+      // Verify catalog snapshot populates branch per Git folder (`WorkspaceFolder.branch`) once BranchReader settles.
+      await vi.waitFor(async () => {
+        const snap = await f.owner.json<{
+          catalog?: { workspaces: Array<{ id: string; folders?: Array<{ id: string; branch?: string }> }> }
+        }>('snapshot')
+        const snapWs = snap.catalog!.workspaces.find(w => w.id === multiWs.id)!
+        expect(snapWs.folders!.filter(folder => Boolean(folder.branch))).toHaveLength(2)
+      }, SLOW)
+
+      // Start session with worktree: true on the multi-folder project.
+      const started = await f.start(f.owner, { workspaceId: multiWs.id, worktree: true })
+      expect(started.status).toBe(201)
+      const { sessionId } = (await started.json()) as { sessionId: string }
+      await vi.waitFor(async () => expect((await summaryOf(f.owner, sessionId)).status).toBe('idle'), SLOW)
+
+      const summary = await summaryOf(f.owner, sessionId)
+      expect(summary.worktrees).toHaveLength(2)
+      expect(summary.worktrees![0]!.branch).toBe(summary.worktrees![1]!.branch)
+      // Inspect bundle inventory via GET /tasks/:id/worktrees.
+      const bundleInv = await f.owner.json<{
+        sessionId: string
+        slots: Array<{ folderId: string; folderName: string; removed?: true; inventory?: WorktreeInventory }>
+      }>(`tasks/${sessionId}/worktrees`)
+      expect(bundleInv.slots).toHaveLength(2)
+      expect(bundleInv.slots.every(slot => slot.inventory?.tier === 'pristine')).toBe(true)
+
+      // Inspect per-repo git delivery endpoints (`GET /git/repos` + `GET /git?folderId=`).
+      const reposRes = await f.owner.json<{ repos: Array<{ folderId: string; name: string; dirty: number; notGit?: true }> }>(
+        `tasks/${sessionId}/git/repos`,
+      )
+      expect(reposRes.repos).toHaveLength(3)
+      expect(reposRes.repos.filter(r => !r.notGit)).toHaveLength(2)
+      const slot0 = bundleInv.slots[0]!
+      const slot1 = bundleInv.slots[1]!
+      const git1 = await f.owner.json<{ branch?: string }>(`tasks/${sessionId}/git?folderId=${encodeURIComponent(slot1.folderId)}`)
+      expect(git1.branch).toBe(summary.worktrees![1]!.branch)
+
+      // Partial slot release: release slot 0 while keeping slot 1 active -> session stays writable!
+      const partialRes = await f.owner.request(`tasks/${sessionId}/worktrees/remove`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), slots: [{ folderId: slot0.folderId, deleteBranch: true }] },
+      })
+      expect(partialRes.status).toBe(200)
+      const partialBody = (await partialRes.json()) as { removedCount: number; branchesDeleted: number }
+      expect(partialBody).toMatchObject({ removedCount: 1, branchesDeleted: 1 })
+
+      const afterPartial = await summaryOf(f.owner, sessionId)
+      expect(afterPartial.worktree?.removed).toBeUndefined()
+      expect(afterPartial.worktrees?.find(w => w.folderId === slot0.folderId)?.removed).toBe(true)
+      expect(afterPartial.worktrees?.find(w => w.folderId === slot1.folderId)?.removed).toBeUndefined()
+
+      // Dirty slot 1 and delete the session with `mode: 'clean'` -> dirty slot 1 MUST be preserved as a leftover!
+      const wtDir = join(f.t.dataDir, 'worktrees')
+      const findSlotPath = async (branch: string, folderName: string) => {
+        const bundlesRoot = join(wtDir, 'bundles')
+        const buckets = existsSync(bundlesRoot) ? await readdir(bundlesRoot) : []
+        for (const bucket of buckets) {
+          const bDir = join(bundlesRoot, bucket)
+          for (const bid of await readdir(bDir)) {
+            const candidate = join(bDir, bid, folderName)
+            if (existsSync(candidate) && branch.endsWith(bid)) return candidate
+          }
+        }
+        return undefined
+      }
+      const slot1Path =
+        summary.folders?.find(folder => folder.id === slot1.folderId)?.path
+        ?? (await findSlotPath(summary.worktrees![1]!.branch, slot1.folderName))!
+      await writeFile(join(slot1Path, 'unsaved.txt'), 'do not lose\n')
+      const delRes = await f.owner.request(`tasks/${sessionId}`, {
+        method: 'DELETE',
+        body: { worktree: { mode: 'clean', requestId: randomUUID() } },
+      })
+      expect(delRes.status).toBe(200)
+      expect(existsSync(join(slot1Path, 'unsaved.txt'))).toBe(true)
+
+      // Start a second multi-folder session, keep it pristine, and delete with `mode: 'clean'` -> BOTH slots auto-released!
+      const started2 = await f.start(f.owner, { workspaceId: multiWs.id, worktree: true })
+      expect(started2.status).toBe(201)
+      const { sessionId: sessionId2 } = (await started2.json()) as { sessionId: string }
+      await vi.waitFor(async () => expect((await summaryOf(f.owner, sessionId2)).status).toBe('idle'), SLOW)
+      const s2 = await summaryOf(f.owner, sessionId2)
+      const beforeDel2 = await f.owner.json<{ worktrees: Array<{ name: string; state: string; branch?: string }> }>(
+        `workspaces/${multiWs.id}/worktrees?inspect=1`,
+      )
+      expect(beforeDel2.worktrees.filter(w => w.branch === s2.worktrees![0]!.branch)).toHaveLength(2)
+      const del2Res = await f.owner.request(`tasks/${sessionId2}`, {
+        method: 'DELETE',
+        body: { worktree: { mode: 'clean', requestId: randomUUID() } },
+      })
+      expect(del2Res.status).toBe(200)
+      const afterDel2 = await f.owner.json<{ worktrees: Array<{ name: string; state: string; branch?: string }> }>(
+        `workspaces/${multiWs.id}/worktrees?inspect=1`,
+      )
+      expect(afterDel2.worktrees.filter(w => w.branch === s2.worktrees![0]!.branch)).toHaveLength(0)
+
+      // Project batch cleanup skips dirty leftovers (preserving `slot1Path`) and cleanup policy persists cleanly.
+      const batchCleanRes = await f.owner.request(`workspaces/${multiWs.id}/worktrees/cleanup`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), mode: 'clean', includeArchived: false },
+      })
+      expect(batchCleanRes.status).toBe(200)
+      expect(existsSync(join(slot1Path, 'unsaved.txt'))).toBe(true)
+
+      const policyPut = await f.owner.request('worktree-cleanup-policy', {
+        method: 'PUT',
+        body: { autoCleanPristineOnDelete: false, leftoverPristineHours: 72, archivedCleanDays: 14 },
+      })
+      expect(policyPut.status).toBe(200)
+      const policyGet = await f.owner.json<{
+        policy: { autoCleanPristineOnDelete: boolean; leftoverPristineHours: number; archivedCleanDays: number }
+      }>('worktree-cleanup-policy')
+      expect(policyGet.policy).toEqual({
+        autoCleanPristineOnDelete: false,
+        leftoverPristineHours: 72,
+        archivedCleanDays: 14,
+      })
+    },
+  )
 })

@@ -197,6 +197,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'git.result': 'Git action ended',
   'worktree.remove': 'Removed worktree',
   'worktree.result': 'Worktree removal ended',
+  'worktree.auto_reclaimed': 'Auto-reclaimed clean worktree',
   'terminal.open': 'Opened terminal',
   'browser.call': 'Agent used the browser',
   'browser.origin.changed': 'Changed browser site permission',

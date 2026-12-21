@@ -527,25 +527,19 @@ private struct AgentList: View {
             }
             .disabled(roomTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .confirmationDialog(
-            deletingRoom.map { "删除「\($0.title)」？" } ?? "删除聊天室？",
-            isPresented: Binding(get: { deletingRoom != nil }, set: { if !$0 { deletingRoom = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("删除聊天室", role: .destructive) {
-                guard let room = deletingRoom else { return }
-                deletingRoom = nil
-                Task {
-                    do {
-                        try await model.deleteAgentRoom(room.id)
-                    } catch {
-                        model.notify(error.localizedDescription)
+        .sheet(item: $deletingRoom) { room in
+            let defaultClean = model.snapshot["catalog"]["worktreeCleanup"]["autoCleanPristineOnDelete"] != .bool(false)
+            AgentRoomDeleteSheet(
+                roomId: room.id,
+                roomTitle: room.title,
+                defaultClean: defaultClean,
+                onDeleted: { released in
+                    model.dropAttachments(PhoneModel.roomTray(room.id))
+                    if released > 0 {
+                        model.notify("已删除聊天室 · 释放 \(released) 个工作树")
                     }
                 }
-            }
-            Button("取消", role: .cancel) { deletingRoom = nil }
-        } message: {
-            Text("聊天记录与房间内的临时执行会话会一并清理。")
+            )
         }
         .onChange(of: prefetchTrigger, initial: true) { _, _ in
             guard access == .ready else { return }

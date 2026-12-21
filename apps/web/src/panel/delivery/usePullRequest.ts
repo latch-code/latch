@@ -55,6 +55,7 @@ function prMetadata({ pr, checks, draft }: GitPrState): GitPrState {
  */
 export function usePullRequest(input: {
   sessionId: string
+  folderId?: string | undefined
   /** The branch is on its remote (or a pull request may be bound): only then is there anything to read. */
   enabled: boolean
   open: boolean
@@ -63,40 +64,43 @@ export function usePullRequest(input: {
   /** Changes after each push that went through: the pull request's checks start over. */
   pushed?: string | undefined
 }) {
-  const { sessionId, enabled, open, offline, canReadFiles, pushed } = input
+  const { sessionId, folderId, enabled, open, offline, canReadFiles, pushed } = input
+  const query = folderId ? `?folderId=${encodeURIComponent(folderId)}` : ''
   const base = `tasks/${encodeURIComponent(sessionId)}/git/pr`
-  const prKey = `${sessionId}\0${canReadFiles ? 'files' : 'meta'}`
+  const scopePrefix = folderId ? `${sessionId}\0${folderId}` : sessionId
+  const prKey = `${scopePrefix}\0${canReadFiles ? 'files' : 'meta'}`
   const readCachedPr = (): GitPrState | undefined => {
     const exact = prStateCache.get(prKey)
     if (exact) return exact
     if (!canReadFiles) {
-      const full = prStateCache.get(`${sessionId}\0files`)
+      const full = prStateCache.get(`${scopePrefix}\0files`)
       if (full) return prMetadata(full)
     }
     return undefined
   }
-  const [readState, setReadState] = useState<{ sessionId: string; read: PrRead }>(() => {
+  const [readState, setReadState] = useState<{ scopePrefix: string; read: PrRead }>(() => {
     const cached = enabled ? readCachedPr() : undefined
-    return { sessionId, read: cached ? { kind: 'ready', state: cached } : { kind: 'idle' } }
+    return { scopePrefix, read: cached ? { kind: 'ready', state: cached } : { kind: 'idle' } }
   })
   const cachedPr = enabled ? readCachedPr() : undefined
-  const read: PrRead = readState.sessionId === sessionId ? readState.read : cachedPr ? { kind: 'ready', state: cachedPr } : { kind: 'idle' }
+  const read: PrRead =
+    readState.scopePrefix === scopePrefix ? readState.read : cachedPr ? { kind: 'ready', state: cachedPr } : { kind: 'idle' }
   const setRead = useCallback(
     (next: PrRead | ((previous: PrRead) => PrRead)) => {
       setReadState(current => {
         const previous =
-          current.sessionId === sessionId
+          current.scopePrefix === scopePrefix
             ? current.read
             : (() => {
-                const exact = prStateCache.get(`${sessionId}\0${filesAllowed.current ? 'files' : 'meta'}`)
-                const full = !exact && !filesAllowed.current ? prStateCache.get(`${sessionId}\0files`) : undefined
+                const exact = prStateCache.get(`${scopePrefix}\0${filesAllowed.current ? 'files' : 'meta'}`)
+                const full = !exact && !filesAllowed.current ? prStateCache.get(`${scopePrefix}\0files`) : undefined
                 const hit = exact ?? (full ? prMetadata(full) : undefined)
                 return hit ? ({ kind: 'ready', state: hit } as const) : ({ kind: 'idle' } as const)
               })()
-        return { sessionId, read: typeof next === 'function' ? next(previous) : next }
+        return { scopePrefix, read: typeof next === 'function' ? next(previous) : next }
       })
     },
-    [sessionId],
+    [scopePrefix],
   )
   const [creating, setCreating] = useState(false)
   const [failure, setFailure] = useState<PrFailure>()
@@ -104,7 +108,7 @@ export function usePullRequest(input: {
   const [created, setCreated] = useState<GitPrResult>()
   const [logReads, setLogReads] = useState<{ version: string; entries: Record<string, LogRead> }>()
   const checked = read.kind === 'ready' ? read.state.pr : undefined
-  const version = checked && canReadFiles ? JSON.stringify([sessionId, checked.url, checked.number, checked.headSha]) : undefined
+  const version = checked && canReadFiles ? JSON.stringify([scopePrefix, checked.url, checked.number, checked.headSha]) : undefined
   const logVersion = useRef(version)
   const logRequests = useRef(new Map<string, AbortController>())
   const asked = useRef(0)
@@ -115,10 +119,15 @@ export function usePullRequest(input: {
     filesAllowed.current = canReadFiles
     ++asked.current
     if (!canReadFiles) {
-      prStateCache.delete(`${sessionId}\0files`)
+      prStateCache.delete(`${scopePrefix}\0files`)
       setRead(previous => (previous.kind === 'ready' ? { kind: 'ready', state: prMetadata(previous.state) } : previous))
     }
-  }, [canReadFiles, sessionId, setRead])
+  }, [canReadFiles, scopePrefix, setRead])
+  useEffect(() => {
+    setFailure(undefined)
+    setUnknown(undefined)
+    setCreated(undefined)
+  }, [scopePrefix])
   useLayoutEffect(() => {
     const requests = logRequests.current
     logVersion.current = version
@@ -145,10 +154,13 @@ export function usePullRequest(input: {
       const activeSignal = signal ?? inflight.current?.signal
       setRead(previous => (previous.kind === 'ready' ? previous : { kind: 'loading' }))
       try {
-        const nextRead = await api<GitPrState>(base, { timeoutMs: READ_WAIT_MS, ...(activeSignal ? { signal: activeSignal } : {}) })
+        const nextRead = await api<GitPrState>(`${base}${query}`, {
+          timeoutMs: READ_WAIT_MS,
+          ...(activeSignal ? { signal: activeSignal } : {}),
+        })
         const state = filesAllowed.current ? nextRead : prMetadata(nextRead)
         if (mine === asked.current && !activeSignal?.aborted) {
-          prStateCache.set(`${sessionId}\0${filesAllowed.current ? 'files' : 'meta'}`, state)
+          prStateCache.set(`${scopePrefix}\0${filesAllowed.current ? 'files' : 'meta'}`, state)
           setRead({ kind: 'ready', state })
         }
         return state
@@ -156,13 +168,13 @@ export function usePullRequest(input: {
         if (mine !== asked.current || activeSignal?.aborted) return undefined
         const code = cause instanceof ApiError ? cause.code : 'request-failed'
         const ghDrop = cause instanceof ApiError && cause.code.startsWith('gh-') && cause.code !== 'gh-unreachable'
-        if (ghDrop) prStateCache.deleteByPrefix(`${sessionId}\0`)
+        if (ghDrop) prStateCache.deleteByPrefix(`${scopePrefix}\0`)
         // gh going away or logging out replaces what was shown; a network hiccup keeps it.
         setRead(previous => (previous.kind === 'ready' && !ghDrop ? previous : { kind: 'failed', code, text: errorMessage(cause) }))
         return undefined
       }
     },
-    [base, sessionId, setRead],
+    [base, query, scopePrefix, setRead],
   )
 
   useEffect(() => {
@@ -216,7 +228,7 @@ export function usePullRequest(input: {
       setCreating(true)
       setFailure(undefined)
       try {
-        const result = await api<GitPrResult>(base, {
+        const result = await api<GitPrResult>(`${base}${query}`, {
           method: 'POST',
           body: { requestId: write.requestId, ...write.body },
           timeoutMs: CREATE_WAIT_MS,
@@ -258,7 +270,7 @@ export function usePullRequest(input: {
         await load()
       }
     },
-    [base, load],
+    [base, query, load],
   )
 
   const readLog = useCallback(
@@ -273,7 +285,7 @@ export function usePullRequest(input: {
       }
       show({ kind: 'loading' })
       try {
-        const log = await api<GitCheckLog>(`${base}/checks/${encodeURIComponent(job)}/log`, {
+        const log = await api<GitCheckLog>(`${base}/checks/${encodeURIComponent(job)}/log${query}`, {
           timeoutMs: READ_WAIT_MS,
           signal: request.signal,
         })
@@ -284,7 +296,7 @@ export function usePullRequest(input: {
         if (logRequests.current.get(job) === request) logRequests.current.delete(job)
       }
     },
-    [base, version],
+    [base, query, version],
   )
 
   return {

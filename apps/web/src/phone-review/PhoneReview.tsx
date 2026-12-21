@@ -291,8 +291,8 @@ export function PhoneReview(props: PhoneReviewProps) {
               offline={props.offline}
               phone
               sync={snapshot.catalog?.features?.gitSync === true}
-              onOpenFile={path => {
-                const root = summary.folders?.[0]?.id
+              onOpenFile={(path, rootId) => {
+                const root = rootId ?? summary.folders?.[0]?.id
                 onTarget({ ...target, level: 'changes', scope: 'uncommitted', file: { path, ...(root ? { root } : {}) } })
               }}
               onOutcome={kind => {

@@ -214,6 +214,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'git.result': ['git', 'Git 操作结束'],
   'worktree.remove': ['git', '移除工作树'],
   'worktree.result': ['git', '移除工作树结束'],
+  'worktree.auto_reclaimed': ['git', '自动回收空白工作树'],
   // 终端与浏览器
   'terminal.open': ['tools', '打开终端'],
   'browser.call': ['tools', 'Agent 使用浏览器'],

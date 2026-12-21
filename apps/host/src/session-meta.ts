@@ -263,9 +263,25 @@ const sessionEntrySchema = z.object({
       sharedFrom: z.string().min(1).max(256).optional(),
     })
     .optional(),
+  worktrees: z
+    .array(
+      z.strictObject({
+        folderId: z.string().min(1).max(64),
+        folderName: z.string().min(1).max(256),
+        path: z.string().min(2).max(4096).startsWith('/'),
+        branch: z.string().regex(BRANCH_NAME),
+        bundleId: z.string().min(1).max(64).optional(),
+        unfiltered: z.number().int().min(1).max(10_000_000).optional(),
+        removed: z.literal(true).optional(),
+        sharedFrom: z.string().min(1).max(256).optional(),
+      }),
+    )
+    .max(16)
+    .optional(),
   firstStart: z.literal(true).optional(),
   prFollow: prFollowSchema.optional(),
   pr: prBindingSchema.optional(),
+  prs: z.record(z.string().min(1).max(64), prBindingSchema).optional(),
   forkOf: z
     .object({
       taskId: z.string().min(1).max(256),
@@ -382,9 +398,13 @@ export interface StoredMeta {
    * read-only).
    */
   worktree?: { path: string; branch: string; unfiltered?: number; removed?: true; sharedFrom?: string }
+  /** Per-repository worktrees for a multi-folder session bundle (one entry per isolated Git repository). */
+  worktrees?: StoredWorktreeSlot[]
   firstStart?: true
-  /** The pull request 交付 made or found for the session's branch. */
+  /** The pull request 交付 made or found for the session's branch (primary folder). */
   pr?: GitPrBinding
+  /** Per-folder pull requests bound to a multi-folder session, keyed by folderId. */
+  prs?: Record<string, GitPrBinding>
   prFollow?: StoredPrFollow
   forkOf?: TaskSummary['forkOf']
   reviewOf?: TaskSummary['reviewOf']
@@ -394,6 +414,17 @@ export interface StoredMeta {
    * from the Latch session `fromTaskId` that was. Makes the session private. One Latch session per external session.
    */
   imported?: ImportedMeta
+}
+
+export interface StoredWorktreeSlot {
+  folderId: string
+  folderName: string
+  path: string
+  branch: string
+  bundleId?: string
+  unfiltered?: number
+  removed?: true
+  sharedFrom?: string
 }
 
 export interface ImportedMeta {
@@ -597,10 +628,31 @@ export class SessionMetaStore implements SessionReceipts {
     return [...this.meta.values()].flatMap(meta => (meta.sessionFolder ? [meta.sessionFolder] : []))
   }
 
-  /** The worktrees the Host made for sessions, with the project each session started in. */
-  worktrees(): Array<{ sessionId: string; path: string; workspaceId?: string; removed?: true; sharedFrom?: string }> {
-    return [...this.meta.entries()].flatMap(([sessionId, meta]) =>
-      meta.worktree
+  /** The worktrees the Host made for sessions, with the project each session started in (covers both single and bundle slots). */
+  worktrees(): Array<{
+    sessionId: string
+    path: string
+    workspaceId?: string
+    folderId?: string
+    folderName?: string
+    bundleId?: string
+    removed?: true
+    sharedFrom?: string
+  }> {
+    return [...this.meta.entries()].flatMap(([sessionId, meta]) => {
+      if (meta.worktrees?.length) {
+        return meta.worktrees.map(slot => ({
+          sessionId,
+          path: slot.path,
+          ...(meta.workspaceId ? { workspaceId: meta.workspaceId } : {}),
+          folderId: slot.folderId,
+          folderName: slot.folderName,
+          ...(slot.bundleId ? { bundleId: slot.bundleId } : {}),
+          ...(slot.removed ? { removed: true as const } : {}),
+          ...(slot.sharedFrom ? { sharedFrom: slot.sharedFrom } : {}),
+        }))
+      }
+      return meta.worktree
         ? [
             {
               sessionId,
@@ -610,8 +662,8 @@ export class SessionMetaStore implements SessionReceipts {
               ...(meta.worktree.sharedFrom ? { sharedFrom: meta.worktree.sharedFrom } : {}),
             },
           ]
-        : [],
-    )
+        : []
+    })
   }
 
   /** Whether the session has metadata or receipts to remove. */

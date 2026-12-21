@@ -885,6 +885,204 @@ public enum PhoneSessionWrite {
     public static func remove(_ id: String) throws -> PhoneSessionRequest {
         PhoneSessionRequest(method: .delete, path: try path(id), fields: [:])
     }
+    public static func remove(_ id: String, worktree: NativeJSON) throws -> PhoneSessionRequest {
+        PhoneSessionRequest(method: .delete, path: try path(id), fields: ["worktree": worktree])
+    }
+}
+
+/** One repository slot inside a multi-repo worktree bundle returned by `GET /link/api/tasks/:id/worktrees`. */
+public struct PhoneWorktreeBundleSlot: Equatable, Sendable, Identifiable {
+    public let folderId: String
+    public let folderName: String
+    public let branch: String
+    public let removed: Bool
+    public let tier: String
+    public let files: Int
+    public let ignored: Int
+    public let includeIgnored: Int
+    public let unpushed: Int
+    public let digest: String
+    public let ownBranch: Bool
+    public let merged: String?
+    public let busy: String?
+    public let blocked: Bool
+    public var id: String { folderId }
+
+    public var isClean: Bool { !removed && !blocked && busy == nil && (tier == "pristine" || tier == "merged-clean") }
+    public var effectiveIgnored: Int { max(0, ignored - includeIgnored) }
+    public var needsDirtyDiscard: Bool { tier == "dirty" && (files > 0 || effectiveIgnored > 0) }
+}
+
+/** Session worktree bundle inventory parsed from `GET /link/api/tasks/:id/worktrees`. */
+public struct PhoneWorktreeBundle: Equatable, Sendable {
+    public let sessionId: String
+    public let bundleId: String?
+    public let slots: [PhoneWorktreeBundleSlot]
+    public var activeSlots: [PhoneWorktreeBundleSlot] { slots.filter { !$0.removed } }
+}
+
+/** One `(member, repo)` worktree slot returned by `GET /link/api/agent-rooms/:id/worktrees`. */
+public struct PhoneRoomWorktreeSlot: Equatable, Sendable, Identifiable {
+    public let sessionId: String
+    public let agentId: String
+    public let agentName: String
+    public let folderId: String
+    public let folderName: String
+    public let branch: String
+    public let tier: String
+    public let files: Int
+    public let ignored: Int
+    public let unpushed: Int
+    public let digest: String
+    public let ownBranch: Bool
+    public let merged: String?
+    public let busy: String?
+    public var id: String { "\(sessionId)\u{0}\(folderId)" }
+
+    public var isClean: Bool { busy == nil && (tier == "pristine" || tier == "merged-clean") }
+    public var isBlocked: Bool { busy != nil || tier == "blocked" }
+}
+
+/** Room worktree deletion preview parsed from `GET /link/api/agent-rooms/:id/worktrees`. */
+public struct PhoneRoomWorktreesSummary: Equatable, Sendable {
+    public let roomId: String
+    public let slots: [PhoneRoomWorktreeSlot]
+    public let total: Int
+    public let pristine: Int
+    public let mergedClean: Int
+    public let unmerged: Int
+    public let dirty: Int
+    public let blocked: Int
+    public var cleanTotal: Int { pristine + mergedClean }
+}
+
+/** Pure value helpers for multi-folder Git repository counts, multi-repo badges, and safety tiers. */
+public enum PhoneWorktreeSlots {
+    /** Counts Git repositories inside a workspace catalog entry (`folders[].branch` or legacy `workspace.branch`). */
+    public static func gitRepoCount(_ workspace: NativeJSON) -> (git: Int, nonGit: Int) {
+        let folders = workspace["folders"].array
+        if !folders.isEmpty {
+            let git = folders.filter {
+                guard let b = $0["branch"].string else { return false }
+                return !b.isEmpty
+            }.count
+            if git > 0 { return (git, max(0, folders.count - git)) }
+            if folders.count == 1, let b = workspace["branch"].string, !b.isEmpty { return (1, 0) }
+            return (0, folders.count)
+        }
+        if let b = workspace["branch"].string, !b.isEmpty { return (1, 0) }
+        return (0, 0)
+    }
+
+    /** Returns `(active, total)` worktree slot counts for a `TaskSummary` JSON. */
+    public static func counts(_ task: NativeJSON) -> (active: Int, total: Int) {
+        let slots = task["worktrees"].array
+        if !slots.isEmpty {
+            let active = slots.filter { !$0["removed"].bool }.count
+            return (active, slots.count)
+        }
+        if task["worktree"] != .null {
+            return (task["worktree"]["removed"].bool ? 0 : 1, 1)
+        }
+        return (0, 0)
+    }
+
+    /** Multi-repo worktree branch badge (`branch · N 仓` or `branch · M/N 仓`) when the session owns >1 worktree slot. */
+    public static func multiRepoBranchBadge(_ task: NativeJSON) -> String? {
+        let slots = task["worktrees"].array
+        guard slots.count > 1 else { return nil }
+        let branch = task["branch"].string ?? task["worktree"]["branch"].string ?? slots.first?["branch"].string
+        guard let branch, !branch.isEmpty else { return nil }
+        let active = slots.filter { !$0["removed"].bool }.count
+        if active == 0 { return "\(branch) · 已释放" }
+        if active == slots.count { return "\(branch) · \(slots.count) 仓" }
+        return "\(branch) · \(active)/\(slots.count) 仓"
+    }
+
+    /** Human label & semantic tone (`neutral` | `ok` | `warn` | `err`) for a Host worktree safety tier. */
+    public static func tierBadge(_ tier: String?) -> (label: String, tone: String) {
+        switch tier {
+        case "pristine": ("空白可安全释放", "neutral")
+        case "merged-clean": ("已合并且干净", "ok")
+        case "committed-unmerged": ("有未合并提交", "warn")
+        case "blocked": ("受安全限制阻断", "err")
+        default: ("有未提交改动", "warn")
+        }
+    }
+
+    public static func parseBundle(_ json: NativeJSON) -> PhoneWorktreeBundle? {
+        guard let sessionId = json["sessionId"].string, !sessionId.isEmpty else { return nil }
+        let slots: [PhoneWorktreeBundleSlot] = json["slots"].array.compactMap { row in
+            guard let folderId = row["folderId"].string, !folderId.isEmpty else { return nil }
+            let inv = row["inventory"]
+            let busy = inv["busy"].string
+            let blocked =
+                inv == .null
+                || busy != nil
+                || inv["nested"].string != nil
+                || inv["tooLarge"].string != nil
+                || (inv["submodules"].integer ?? 0) > 0
+                || inv["submoduleData"] != .null
+            return PhoneWorktreeBundleSlot(
+                folderId: folderId,
+                folderName: row["folderName"].string ?? folderId,
+                branch: row["branch"].string ?? inv["branch"].string ?? "",
+                removed: row["removed"].bool,
+                tier: inv["tier"].string ?? (blocked ? "blocked" : "dirty"),
+                files: Int(inv["files"].integer ?? 0),
+                ignored: Int(inv["ignored"].integer ?? 0),
+                includeIgnored: Int(inv["includeIgnored"].integer ?? 0),
+                unpushed: Int(inv["unpushed"].integer ?? 0),
+                digest: inv["digest"].string ?? "",
+                ownBranch: inv["ownBranch"].bool,
+                merged: inv["merged"].string,
+                busy: busy,
+                blocked: blocked
+            )
+        }
+        return PhoneWorktreeBundle(sessionId: sessionId, bundleId: json["bundleId"].string, slots: slots)
+    }
+
+    public static func parseRoomWorktrees(_ json: NativeJSON) -> PhoneRoomWorktreesSummary? {
+        guard let roomId = json["roomId"].string, !roomId.isEmpty else { return nil }
+        let slots: [PhoneRoomWorktreeSlot] = json["slots"].array.compactMap { row in
+            guard let sid = row["sessionId"].string, !sid.isEmpty,
+                  let fid = row["folderId"].string, !fid.isEmpty else { return nil }
+            return PhoneRoomWorktreeSlot(
+                sessionId: sid,
+                agentId: row["agentId"].string ?? "",
+                agentName: row["agentName"].string ?? "Agent",
+                folderId: fid,
+                folderName: row["folderName"].string ?? fid,
+                branch: row["branch"].string ?? "",
+                tier: row["tier"].string ?? "dirty",
+                files: Int(row["files"].integer ?? 0),
+                ignored: Int(row["ignored"].integer ?? 0),
+                unpushed: Int(row["unpushed"].integer ?? 0),
+                digest: row["digest"].string ?? "",
+                ownBranch: row["ownBranch"].bool,
+                merged: row["merged"].string,
+                busy: row["busy"].string
+            )
+        }
+        let s = json["summary"]
+        let total = s["total"].integer.map(Int.init) ?? slots.count
+        let pristine = Int(s["pristine"].integer ?? 0)
+        let mergedClean = Int(s["mergedClean"].integer ?? 0)
+        let unmerged = Int(s["unmerged"].integer ?? 0)
+        let dirty = Int(s["dirty"].integer ?? 0)
+        let blocked = Int(s["blocked"].integer ?? 0)
+        return PhoneRoomWorktreesSummary(
+            roomId: roomId,
+            slots: slots,
+            total: total,
+            pristine: pristine,
+            mergedClean: mergedClean,
+            unmerged: unmerged,
+            dirty: dirty,
+            blocked: blocked
+        )
+    }
 }
 
 /** A fork's start: what a new session runs on, with the source and the message it keeps up to. */

@@ -8,6 +8,7 @@ import {
   type DataExportState,
   type DataInventory,
   type LeftoverAgentFolder,
+  type WorktreeCleanupPolicy,
 } from '@latch-code/protocol'
 import {
   ActionMenu,
@@ -19,6 +20,7 @@ import {
   SelectButton,
   Spinner,
   StatusWord,
+  Switch,
   FilterPills,
 } from '@latch-code/ui'
 import { api, errorMessage, MessageError, newRequestId } from '../core/api.ts'
@@ -312,12 +314,166 @@ function DataMain({ onAudit }: { onAudit: () => void }) {
         </>
       )}
       <LeftoverFolders />
+      <WorktreeCleanupSettings />
       <SettingsGroup title={COPY.recordsAndExport}>
         <NavRow title={COPY.audit} description={COPY.auditHint} onClick={onAudit} />
         {folders?.exportData && <ExportRow start={folders.exportData} />}
       </SettingsGroup>
       {error && <InlineNotice tone="error">{error}</InlineNotice>}
     </div>
+  )
+}
+
+const WORKTREE_GC_COPY = defineCopy(
+  {
+    title: '工作树自动回收',
+    note: '仅自动回收零改动且无未合并提交的工作树；任何有未提交改动或未合并提交的工作树永不自动删除。',
+    deleteDefault: '删除会话或聊天室时默认建议释放空白工作树',
+    deleteDefaultDesc: '删除弹窗会默认选中「释放空白与已合并工作树」，仍可每次手动改为保留或逐仓勾选。',
+    leftoverLabel: '残留空白工作树自动回收',
+    leftoverDesc: '已删除会话留下的零改动工作树超过等待期后自动释放',
+    archivedLabel: '已归档会话的空白/已合并工作树',
+    archivedDesc: '已归档会话中无本地改动且已合入默认分支的工作树到期自动释放',
+    off: '关闭（仅手动）',
+    hours: (n: number) => `${formatNumber(n)} 小时后`,
+    days: (n: number) => `${formatNumber(n)} 天后`,
+    saveFailed: '保存工作树回收策略失败',
+  },
+  {
+    title: 'Worktree auto-cleanup',
+    note: 'Only clean worktrees with zero uncommitted changes and no unmerged commits are ever reclaimed automatically.',
+    deleteDefault: 'Pre-select clean worktree release when deleting',
+    deleteDefaultDesc: 'Session and room delete dialogs pre-select releasing pristine/merged worktrees; you can change it each time.',
+    leftoverLabel: 'Auto-reclaim pristine leftovers',
+    leftoverDesc: 'Release zero-change worktrees left behind by deleted sessions after a grace period',
+    archivedLabel: 'Auto-reclaim clean archived worktrees',
+    archivedDesc: 'Release pristine or merged worktrees of archived sessions after the chosen window',
+    off: 'Off (manual only)',
+    hours: (n: number) => `After ${formatNumber(n)}h`,
+    days: (n: number) => `After ${formatNumber(n)} days`,
+    saveFailed: 'Couldn’t save worktree cleanup policy',
+  },
+)
+
+function WorktreeCleanupSettings() {
+  const [policy, setPolicy] = useState<WorktreeCleanupPolicy | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    void api<{ policy: WorktreeCleanupPolicy }>('worktree-cleanup-policy')
+      .then(res => setPolicy(res.policy))
+      .catch(() => {})
+  }, [])
+
+  const update = async (patch: Partial<WorktreeCleanupPolicy>) => {
+    if (!policy) return
+    const prev = policy
+    const next = { ...policy, ...patch }
+    setPolicy(next)
+    setSaving(true)
+    setError('')
+    try {
+      const saved = await api<{ policy: WorktreeCleanupPolicy }>('worktree-cleanup-policy', {
+        method: 'PUT',
+        body: next,
+      })
+      setPolicy(saved.policy)
+    } catch (cause) {
+      setPolicy(prev)
+      setError(errorMessage(cause) || WORKTREE_GC_COPY.saveFailed)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (!policy) return null
+  const leftoverOptions = [
+    { value: 0, label: WORKTREE_GC_COPY.off },
+    { value: 24, label: WORKTREE_GC_COPY.hours(24) },
+    { value: 72, label: WORKTREE_GC_COPY.hours(72) },
+    { value: 168, label: WORKTREE_GC_COPY.days(7) },
+  ]
+  const archivedOptions = [
+    { value: 0, label: WORKTREE_GC_COPY.off },
+    { value: 7, label: WORKTREE_GC_COPY.days(7) },
+    { value: 14, label: WORKTREE_GC_COPY.days(14) },
+    { value: 30, label: WORKTREE_GC_COPY.days(30) },
+  ]
+  const leftoverLabel =
+    leftoverOptions.find(opt => opt.value === policy.leftoverPristineHours)?.label
+    ?? (policy.leftoverPristineHours === 0 ? WORKTREE_GC_COPY.off : WORKTREE_GC_COPY.hours(policy.leftoverPristineHours))
+  const archivedLabel =
+    archivedOptions.find(opt => opt.value === policy.archivedCleanDays)?.label
+    ?? (policy.archivedCleanDays === 0 ? WORKTREE_GC_COPY.off : WORKTREE_GC_COPY.days(policy.archivedCleanDays))
+  return (
+    <SettingsGroup title={WORKTREE_GC_COPY.title} note={WORKTREE_GC_COPY.note}>
+      <SettingsRow
+        title={WORKTREE_GC_COPY.deleteDefault}
+        description={WORKTREE_GC_COPY.deleteDefaultDesc}
+        trailing={
+          <Switch
+            checked={policy.autoCleanPristineOnDelete}
+            disabled={saving}
+            label={WORKTREE_GC_COPY.deleteDefault}
+            onCheckedChange={checked => void update({ autoCleanPristineOnDelete: checked })}
+          />
+        }
+      />
+      <SettingsRow
+        title={WORKTREE_GC_COPY.leftoverLabel}
+        description={WORKTREE_GC_COPY.leftoverDesc}
+        trailing={
+          <ActionMenu
+            label={WORKTREE_GC_COPY.leftoverLabel}
+            selection
+            sections={[
+              {
+                id: 'leftover',
+                items: leftoverOptions.map(opt => ({
+                  id: String(opt.value),
+                  label: opt.label,
+                  checked: policy.leftoverPristineHours === opt.value,
+                  onSelect: () => void update({ leftoverPristineHours: opt.value }),
+                })),
+              },
+            ]}
+            trigger={props => (
+              <SelectButton {...props} disabled={saving}>
+                {leftoverLabel}
+              </SelectButton>
+            )}
+          />
+        }
+      />
+      <SettingsRow
+        title={WORKTREE_GC_COPY.archivedLabel}
+        description={WORKTREE_GC_COPY.archivedDesc}
+        trailing={
+          <ActionMenu
+            label={WORKTREE_GC_COPY.archivedLabel}
+            selection
+            sections={[
+              {
+                id: 'archived',
+                items: archivedOptions.map(opt => ({
+                  id: String(opt.value),
+                  label: opt.label,
+                  checked: policy.archivedCleanDays === opt.value,
+                  onSelect: () => void update({ archivedCleanDays: opt.value }),
+                })),
+              },
+            ]}
+            trigger={props => (
+              <SelectButton {...props} disabled={saving}>
+                {archivedLabel}
+              </SelectButton>
+            )}
+          />
+        }
+      />
+      {error && <InlineNotice tone="error">{error}</InlineNotice>}
+    </SettingsGroup>
   )
 }
 

@@ -285,7 +285,8 @@ Latch 的安全边界是「谁能让 Host 做什么」，不是对执行代码�
   网页用上次读取的分支列表保留菜单高度，再读当前列表。Host 确认切换后，网页立即更新该项目的勾选，丢弃此前已发出的列表读取。重放回执只确认原请求的结果，当前分支仍按最新 Host 状态显示。
 
 - **团队的试合并。** 团队交回结果前，Host 在项目仓库里把成员的分支两两试合并，只为找冲突：`git merge-tree --write-tree`，不在任何工作区里合并，不建分支，不改引用。用受限 Git 并置空所有 filter；新对象写进临时对象库（仓库自己的对象库作 alternates），用完删除，仓库的对象库不变。配置了合并驱动（`merge.*.driver`）时什么也不运行，记作没有检查。只合并成员分支上比项目 HEAD 新的提交；未提交的文件不在其中，另行写明。
-- **工作树。** 工作树的根不在仓库、数据目录或 Latch 自己的目录里，也不包含它们；Driver 自报的位置被丢弃。新建时另关掉 attributes、LFS 下载与 replace 对象，`safe.bareRepository=explicit`，先 `--no-checkout`、置空 filter 再检出，不运行任何 setup 脚本；遇到名字含 `=` 或换行的 filter 与钩子、仓库的 `includeIf`、LFS 的程序设置或链接的位置就拒绝。`.worktreeinclude` 只复制既匹配又被忽略的文件，不跟随链接、不覆盖。只有带本用户标记的链接工作树算 Latch 的；嵌套仓库或检出的子模块拒绝，Latch 从不删 `modules/`；有未提交的文件时要带与当前一致的计数与摘要。分支从不强制删除：回滚只删这次新建且仍指向起点的分支，`existingBranch` 从不删，移除时只删 Latch 建的 `latch/<名字>`、已合并、人要求了的，经 `update-ref --stdin` 核对后删除。原会话的工作树仍有效且未在移除中时，它的跨 Agent 只读审查子会话经 `worktree.sharedFrom` 共用该工作树目录（可读未提交改动，不转移工作树标记所有权，移除原会话工作树时一并置为 `removed`）；普通分叉仍按项目主文件夹开始，不共用原会话工作树。
+- **工作树。** 工作树的根不在仓库、数据目录或 Latch 自己的目录里，也不包含它们；Driver 自报的位置被丢弃。新建时另关掉 attributes、LFS 下载与 replace 对象，`safe.bareRepository=explicit`，先 `--no-checkout`、置空 filter 再检出，不运行任何 setup 脚本；遇到名字含 `=` 或换行的 filter 与钩子、仓库的 `includeIf`、LFS 的程序设置或链接的位置就拒绝。`.worktreeinclude` 只复制既匹配又被忽略的文件，不跟随链接、不覆盖，并记录复制时文件的 SHA-256（标记 v2 `copiedFiles`）用于安全分级校验。单文件夹项目沿用 `<root>/<repoBucket>/<id>`；多文件夹项目经 `preflightProject` 按 `commonDir` 去重（同仓库不同工作树或子目录复用同一工作树、非 Git 目录保留原路径共享、嵌套仓库拒绝）后，经 `createBundle` 在 `<root>/bundles/<projectBucket>/<bundleId>/<slotName>` 并置建立同 `bundleId`、同 `latch/<id>` 分支名的工作树组，任一仓库失败即原子回滚全部已建槽位与分支，并在 `HostProject.worktreePaths` 中按 `(projectId, folderId)` 授权给运行时驱动。只有带本用户标记的链接工作树算 Latch 的；嵌套仓库或检出的子模块拒绝，Latch 从不删 `modules/`；有未提交的文件时要带与当前一致的计数与摘要。分支从不强制删除：回滚只删这次新建且仍指向起点的分支，`existingBranch` 从不删，移除时只删 Latch 建的 `latch/<名字>`、已合并、人要求了的，经 `update-ref --stdin` 核对后删除。原会话的工作树仍有效且未在移除中时，它的跨 Agent 只读审查子会话经 `worktree.sharedFrom` 共用该工作树目录（可读未提交改动，不转移工作树标记所有权，移除原会话工作树时一并置为 `removed`）；普通分叉仍按项目主文件夹开始，不共用原会话工作树。
+- **工作树安全分级与生命周期释放。** `inspect` 将每个工作树归为五档安全级别：`pristine`（无新提交、无改动、仅含未修改 `.worktreeinclude` 副本）、`merged-clean`（分支已合入主分支且工作区干净）、`committed-unmerged`、`dirty`、`blocked`。会话多仓工作树支持按仓库部分释放（`POST /tasks/:id/worktrees/remove`），仅在全部槽位均移除后才将整条会话置为只读；交付接口（`/tasks/:id/git…`）支持 `?folderId=` 切换仓库并提供 `GET /tasks/:id/git/repos` 汇总各仓库状态。删除会话（`DELETE /tasks/:id` 的 `worktree`）与删除聊天室（`GET /agent-rooms/:id/worktrees`、`DELETE /agent-rooms/:id` 的 `worktreeRelease`）由人明确选择「清理空白/已合并」「保留全部」或「逐项选择」（含单仓丢弃未提交改动与是否删除分支）；项目设置提供残留/已归档工作树筛选与一键清理（`POST /workspaces/:id/worktrees/cleanup`，跳过未列出的 Harness 所属会话）。后台保守回收（策略经 `GET/PUT /worktree-cleanup-policy` 保存，默认开启删除空白清理、72h 空白残留回收与 14d 已归档干净回收）仅在无运行回合、无交付锁、无打开终端且无借用者时回收 `pristine` / 到期 `merged-clean` 槽位，先写 `worktree.auto_reclaimed` 审计，绝不自动删除 `dirty`、`committed-unmerged` 或 `blocked` 工作树。
 
 ### 终端
 
@@ -1270,7 +1271,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `GET /prompts`；`PUT`/`DELETE /prompts/:id` | 读 `view`；写 `admin` | 见「提示模板」 |
 | `GET /workspaces/:id/branches`、`POST …/branches/switch` | 列表 `view`，切换 `run`；都要数据范围 `files` | 项目文件夹的本地分支与切换（见「Git 与工作树」） |
 | `GET /workspaces/:id/folder-branches` | `view` 与数据范围 `files` 或 `all` | 项目当前各文件夹的分支，按项目中的顺序返回 |
-| `GET /tasks/:id/worktree`、`POST …/remove`、`GET /workspaces/:id/worktree`、`/workspaces/:id/worktrees…` | `run`；清单与移除另需数据范围 `files`，私有会话的工作树只给 `all` | 工作树（见「Git 与工作树」） |
+| `GET /tasks/:id/worktree`、`GET /tasks/:id/worktrees`、`POST …/worktree[s]/remove`、`GET /workspaces/:id/worktree`、`/workspaces/:id/worktrees…`、`POST /workspaces/:id/worktrees/cleanup`、`GET`/`PUT /worktree-cleanup-policy` | 读策略 `view`，其余 `run`；清单、移除与批量清理另需数据范围 `files`，私有会话的工作树只给 `all` | 工作树与多仓工作树组释放治理（见「Git 与工作树」） |
 
 **按领域分出的路由**
 

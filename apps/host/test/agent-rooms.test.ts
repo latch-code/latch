@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -13,6 +15,7 @@ import type {
   TaskSummary,
 } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT } from '@latch-code/testkit'
+import { findGit } from '../src/changes/git.ts'
 import {
   AgentRoomStore,
   buildRoomTurnPrompt,
@@ -1684,6 +1687,154 @@ describe('Host Agent Chat Rooms integration', () => {
       const healed = await owner2.json<AgentRoomDetail>(`agent-rooms/${room1.id}`)
       expect(healed.members.map(m => m.agentId)).toEqual([agentB])
       expect(healed.room.memberIds).toEqual([agentB])
+    },
+  )
+
+  it(
+    'runs multi-folder project chat rooms with isolated per-repo worktrees for each member and supports user-controlled room deletion cleanup',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+
+      const repoA = join(host.root, 'room-repo-a')
+      const repoB = join(host.root, 'room-repo-b')
+      await mkdir(repoA, { recursive: true })
+      await mkdir(repoB, { recursive: true })
+      const git = findGit()!
+      for (const [dir, file] of [
+        [repoA, 'a.ts'],
+        [repoB, 'b.ts'],
+      ] as const) {
+        const run = (...args: string[]) =>
+          execFileSync(git, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main', ...args], {
+            cwd: dir,
+            env: { PATH: process.env.PATH, HOME: host.root, GIT_CONFIG_NOSYSTEM: '1' },
+            stdio: 'pipe',
+          })
+        run('init', '-q')
+        await writeFile(join(dir, file), `export const x = 1\n`)
+        run('add', '-A')
+        run('commit', '-qm', 'init')
+      }
+
+      const wsRes = await owner.addFolders({ paths: [repoA, repoB], name: 'multi-room-proj' })
+      expect(wsRes.status).toBe(201)
+      const { workspace } = (await wsRes.json()) as { workspace: { id: string } }
+
+      const replyQueueA = join(host.root, 'multi-wt-a.json')
+      const replyQueueB = join(host.root, 'multi-wt-b.json')
+      await writeFile(replyQueueA, JSON.stringify(['Reviewer 已在双仓独立工作树中完成评审。']))
+      await writeFile(replyQueueB, JSON.stringify(['架构师 已在双仓独立工作树中核对完方案。']))
+
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'multi-wt-acp-a',
+              name: 'ACP A',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: replyQueueA },
+            },
+          })
+        ).status,
+      ).toBe(201)
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'multi-wt-acp-b',
+              name: 'ACP B',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: replyQueueB },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      const mkAgent = async (name: string, harnessId: string) => {
+        const res = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+          method: 'POST',
+          body: {
+            requestId: randomUUID(),
+            name,
+            description: name,
+            harnessId,
+            mode: 'agent',
+            instructions: `你是 ${name}`,
+            skills: [],
+          },
+        })
+        return res.id ?? res.agent!.id
+      }
+      const reviewerId = await mkAgent('专业 Reviewer', 'multi-wt-acp-a')
+      const architectId = await mkAgent('专业架构师', 'multi-wt-acp-b')
+
+      // Create multi-folder room with worktree: true — previously failed with "新工作树只用于只有一个文件夹的项目".
+      const createRes = await owner.request('agent-rooms', {
+        method: 'POST',
+        body: {
+          requestId: randomUUID(),
+          title: '多仓并行评审',
+          workspaceId: workspace.id,
+          worktree: true,
+          memberIds: [reviewerId, architectId],
+        },
+      })
+      expect(createRes.status).toBe(201)
+      const { room: created } = (await createRes.json()) as { room: AgentRoomDetail }
+      const roomId = created.room.id
+
+      // Parallel fan-out to both members on the 2-repo project MUST succeed cleanly!
+      const postRes = await owner.request(`agent-rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@专业 Reviewer @专业架构师 请一起看看评测算法' },
+      })
+      expect(postRes.status).toBe(201)
+
+      const settled = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+        const done = d.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
+        return done.length >= 2 ? d : undefined
+      })
+      expect(settled.messages.filter(m => m.author.kind === 'agent' && m.status === 'failed')).toHaveLength(0)
+
+      // Both members own 2 worktrees (total 4 slots across the room).
+      const wtPreview = await owner.json<{
+        roomId: string
+        slots: Array<{ sessionId: string; folderId: string; tier: string }>
+        summary: { total: number; pristine: number; dirty: number }
+      }>(`agent-rooms/${roomId}/worktrees`)
+      expect(wtPreview.summary.total).toBe(4)
+      expect(wtPreview.summary.pristine).toBe(4)
+
+      // Dirty one member's repoA worktree, then delete the room with `worktreeRelease: 'clean'`.
+      const sidA = settled.members.find(m => m.agentId === reviewerId)!.sessionId!
+      const taskA = await owner.json<TaskDetail>(`tasks/${sidA}`)
+      expect(taskA.summary.worktrees).toHaveLength(2)
+      const dirtyDir = taskA.summary.cwd!
+      await writeFile(join(dirtyDir, 'notes.md'), 'keep my review notes\n')
+
+      const wtPreview2 = await owner.json<{
+        summary: { total: number; pristine: number; dirty: number }
+      }>(`agent-rooms/${roomId}/worktrees`)
+      expect(wtPreview2.summary).toMatchObject({ total: 4, pristine: 3, dirty: 1 })
+
+      const delRes = await owner.request(`agent-rooms/${roomId}`, {
+        method: 'DELETE',
+        body: { requestId: randomUUID(), worktreeRelease: 'clean' },
+      })
+      expect(delRes.status).toBe(200)
+      const delBody = (await delRes.json()) as { deleted: boolean; worktrees?: { removedCount: number } }
+      expect(delBody.deleted).toBe(true)
+      expect(delBody.worktrees?.removedCount).toBe(3)
+      // Dirty worktree is preserved intact!
+      expect(existsSync(join(dirtyDir, 'notes.md'))).toBe(true)
     },
   )
 })

@@ -81,35 +81,38 @@ interface Queued {
  */
 export function useDelivery(input: {
   sessionId: string
+  folderId?: string | undefined
   status: string
   /** The Host's revision of the session: a write from another device moves it. */
   revision?: number | undefined
   open: boolean
   offline: boolean
 }) {
-  const { sessionId, status, revision, open, offline } = input
+  const { sessionId, folderId, status, revision, open, offline } = input
+  const query = folderId ? `?folderId=${encodeURIComponent(folderId)}` : ''
   const base = `tasks/${encodeURIComponent(sessionId)}/git`
-  const [readState, setReadState] = useState<{ sessionId: string; read: DeliveryRead }>(() => {
-    const cached = deliveryStateCache.get(sessionId)
-    return { sessionId, read: cached ? { kind: 'ready', state: cached } : { kind: 'loading' } }
+  const cacheKey = folderId ? `${sessionId}\0${folderId}` : sessionId
+  const [readState, setReadState] = useState<{ cacheKey: string; read: DeliveryRead }>(() => {
+    const cached = deliveryStateCache.get(cacheKey)
+    return { cacheKey, read: cached ? { kind: 'ready', state: cached } : { kind: 'loading' } }
   })
-  const cachedState = deliveryStateCache.get(sessionId)
+  const cachedState = deliveryStateCache.get(cacheKey)
   const read: DeliveryRead =
-    readState.sessionId === sessionId ? readState.read : cachedState ? { kind: 'ready', state: cachedState } : { kind: 'loading' }
+    readState.cacheKey === cacheKey ? readState.read : cachedState ? { kind: 'ready', state: cachedState } : { kind: 'loading' }
   const setRead = useCallback(
     (next: DeliveryRead | ((previous: DeliveryRead) => DeliveryRead)) => {
       setReadState(current => {
         const previous =
-          current.sessionId === sessionId
+          current.cacheKey === cacheKey
             ? current.read
             : (() => {
-                const hit = deliveryStateCache.get(sessionId)
+                const hit = deliveryStateCache.get(cacheKey)
                 return hit ? ({ kind: 'ready', state: hit } as const) : ({ kind: 'loading' } as const)
               })()
-        return { sessionId, read: typeof next === 'function' ? next(previous) : next }
+        return { cacheKey, read: typeof next === 'function' ? next(previous) : next }
       })
     },
-    [sessionId],
+    [cacheKey],
   )
   const [queue, setQueue] = useState<Queued[]>([])
   const [writing, setWriting] = useState<'commit' | 'push' | SyncKind | undefined>()
@@ -123,6 +126,13 @@ export function useDelivery(input: {
     openRef.current = open
   }, [open])
 
+  useEffect(() => {
+    setQueue([])
+    setFailure(undefined)
+    setUnknown(undefined)
+    setOutcome(undefined)
+  }, [cacheKey])
+
   /** The state as read now, for a caller that goes on from it; undefined when the read failed. */
   const load = useCallback(
     async (signal?: AbortSignal): Promise<GitDeliveryState | undefined> => {
@@ -133,16 +143,16 @@ export function useDelivery(input: {
       }
       const activeSignal = signal ?? inflight.current?.signal
       try {
-        const state = await api<GitDeliveryState>(base, activeSignal ? { signal: activeSignal } : {})
+        const state = await api<GitDeliveryState>(`${base}${query}`, activeSignal ? { signal: activeSignal } : {})
         if (mine === asked.current && !activeSignal?.aborted) {
-          deliveryStateCache.set(sessionId, state)
+          deliveryStateCache.set(cacheKey, state)
           setRead({ kind: 'ready', state })
         }
         return state
       } catch (cause) {
         if (mine !== asked.current || activeSignal?.aborted) return undefined
         if (cause instanceof ApiError && cause.code === 'file-scope') {
-          deliveryStateCache.delete(sessionId)
+          deliveryStateCache.delete(cacheKey)
           setRead({ kind: 'denied' })
         }
         // A refresh that failed keeps the state it was refreshing.
@@ -155,7 +165,7 @@ export function useDelivery(input: {
         return undefined
       }
     },
-    [base, sessionId, setRead],
+    [base, query, cacheKey, setRead],
   )
 
   // Opening the tab reads it; so does coming back to it.
@@ -245,7 +255,7 @@ export function useDelivery(input: {
     draining.current = true
     void (async () => {
       try {
-        await api<GitStageResult>(`${base}/${next.kind}`, {
+        await api<GitStageResult>(`${base}/${next.kind}${query}`, {
           method: 'POST',
           body: { requestId: next.requestId, paths: next.paths },
           timeoutMs: WAIT_MS.stage,
@@ -259,7 +269,7 @@ export function useDelivery(input: {
       draining.current = false
       setQueue(previous => previous.filter(item => item !== next))
     })()
-  }, [queue, base, load])
+  }, [queue, base, query, load, sessionId])
 
   const send = useCallback(
     async (write: UnknownWrite, retry = false) => {
@@ -267,7 +277,7 @@ export function useDelivery(input: {
       setFailure(undefined)
       setOutcome(undefined)
       try {
-        const result = await api<GitCommitResult | GitPushResult>(`${base}/${write.kind}`, {
+        const result = await api<GitCommitResult | GitPushResult>(`${base}/${write.kind}${query}`, {
           method: 'POST',
           body: { requestId: write.requestId, ...write.body },
           timeoutMs: WAIT_MS[write.kind],
@@ -303,7 +313,7 @@ export function useDelivery(input: {
         await load()
       }
     },
-    [base, load],
+    [base, query, load],
   )
 
   /** 获取, 拉取 and 中止: each a new request; the state read after it shows what took, whatever the answer. */
@@ -313,7 +323,7 @@ export function useDelivery(input: {
       setFailure(undefined)
       setOutcome(undefined)
       try {
-        const result = await api<GitFetchResult | GitPullResult | GitAbortResult>(`${base}/${kind}`, {
+        const result = await api<GitFetchResult | GitPullResult | GitAbortResult>(`${base}/${kind}${query}`, {
           method: 'POST',
           body: { requestId: newRequestId(), ...body },
           timeoutMs: WAIT_MS[kind],
@@ -335,7 +345,7 @@ export function useDelivery(input: {
         await load()
       }
     },
-    [base, load],
+    [base, query, load],
   )
 
   const writes: DeliveryWrites = {

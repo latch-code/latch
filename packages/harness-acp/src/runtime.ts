@@ -6438,6 +6438,24 @@ export class AgentRuntime implements Bridge {
    * with each of them (same ID and real path, and for the folders the agent receives the real path it was given); a
    * different primary folder now does not matter. One without folders needs its directory among `workspaces()`.
    */
+  private async matchProjectFolderPath(
+    project: { folders: ReadonlyArray<ProjectFolder>; worktreePaths?: Readonly<Record<string, readonly string[]>> },
+    listed: ProjectFolder,
+    path: string,
+  ): Promise<{ real: string; resolved: string } | undefined> {
+    const real = await realpath(path).catch(() => undefined)
+    if (!real) return undefined
+    const listedReal = await realpath(listed.path).catch(() => undefined)
+    if (listedReal && real === listedReal) return { real, resolved: resolve(listed.path) }
+    const allowed = project.worktreePaths?.[listed.id]
+    if (!allowed?.length) return undefined
+    for (const candidate of allowed) {
+      const candidateReal = await realpath(candidate).catch(() => undefined)
+      if (candidateReal && real === candidateReal) return { real, resolved: resolve(candidate) }
+    }
+    return undefined
+  }
+
   private async stillListed(task: AcpTask): Promise<boolean> {
     const { workspaceId, folders } = task.summary
     // A session brought in works in a directory at or below the primary folder: it must still be the one it was then.
@@ -6458,17 +6476,18 @@ export class AgentRuntime implements Bridge {
     const passed = task.acp.folders ?? []
     for (const [index, folder] of folders.entries()) {
       const listed = project.folders.find(item => item.id === folder.id)
-      const real = listed && (await realpath(listed.path).catch(() => undefined))
-      if (!real || real !== (await realpath(folder.path).catch(() => undefined))) return false
-      if (index > 0 && task.acp.folderVia !== undefined && passed[index - 1] !== real) return false
+      const matched = listed && (await this.matchProjectFolderPath(project, listed, folder.path))
+      if (!matched) return false
+      if (index > 0 && task.acp.folderVia !== undefined && passed[index - 1] !== matched.real) return false
     }
     return true
   }
 
   /**
    * The project a new session records, for a harness that takes a project's folders. `workspaceId` must name a project
-   * in `projects()` whose primary folder is at `cwd`; `folders[0]` must be that folder and every folder one of the
-   * project's (same ID and real path). Undefined when the input names no project or the profile takes no folders.
+   * in `projects()` whose primary folder (or one of its Host-authorized worktree paths) is at `cwd`; `folders[0]` must
+   * be that folder and every folder one of the project's (same ID and real path or Host-authorized worktree path).
+   * Undefined when the input names no project or the profile takes no folders.
    */
   private async scopeOf(input: { workspaceId?: unknown; folders?: unknown }, cwd: string): Promise<Scope | undefined> {
     const take = this.selection.profile?.folders
@@ -6477,9 +6496,9 @@ export class AgentRuntime implements Bridge {
     if (typeof input.workspaceId !== 'string' || !Array.isArray(requested) || !requested.length || requested.length > 64)
       throw scopeUnavailable()
     const project = this.options.projects?.().find(item => item.id === input.workspaceId)
-    const primary = await realpath(cwd).catch(() => undefined)
-    if (!project?.folders.length || !primary || (await realpath(project.folders[0]!.path).catch(() => undefined)) !== primary)
-      throw scopeUnavailable()
+    const primaryMatch = project?.folders[0] && (await this.matchProjectFolderPath(project, project.folders[0], cwd))
+    if (!project?.folders.length || !primaryMatch) throw scopeUnavailable()
+    const primary = primaryMatch.real
     const folders: ProjectFolder[] = []
     const paths: string[] = []
     for (const [index, folder] of (requested as unknown[]).entries()) {
@@ -6487,16 +6506,16 @@ export class AgentRuntime implements Bridge {
       if (typeof id !== 'string' || typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) throw scopeUnavailable()
       const listed = project.folders.find(item => item.id === id)
       if (!listed || folders.some(item => item.id === id) || (index === 0 && id !== project.folders[0]!.id)) throw scopeUnavailable()
-      const real = await realpath(path).catch(() => undefined)
-      if (!real || real !== (await realpath(listed.path).catch(() => undefined))) throw scopeUnavailable()
+      const matched = await this.matchProjectFolderPath(project, listed, path)
+      if (!matched) throw scopeUnavailable()
       if (index === 0) {
         folders.push({ id, path: cwd })
         continue
       }
       // ACP asks clients to leave out the session directory and repeats; folders of one project never are either.
-      if (real === primary || paths.includes(real)) throw scopeUnavailable()
-      folders.push({ id, path: resolve(listed.path) })
-      paths.push(real)
+      if (matched.real === primary || paths.includes(matched.real)) throw scopeUnavailable()
+      folders.push({ id, path: matched.resolved })
+      paths.push(matched.real)
     }
     if (take.via === 'args') {
       if (paths.length > take.maxExtra)

@@ -852,6 +852,7 @@ describe.skipIf(!git)('removing a worktree', () => {
       unpushed: 0,
       ownBranch: true,
       merged: { into: 'default', ref: 'main' },
+      tier: 'pristine',
     })
     const audits: unknown[] = []
     const removed = await worktrees.remove(made.path, { deleteBranch: true, audit: async facts => void audits.push(facts) })
@@ -1413,5 +1414,187 @@ describe.skipIf(!git)('trial merges of members’ branches', () => {
     expect(await t.ran()).toEqual([])
     expect(await t.service().conflicts(t.home, ['one', 'two'])).toEqual({ skipped: 'not-repository' })
     expect(await t.service({ git: join(t.base, 'missing-git') }).conflicts(t.root, ['one', 'two'])).toEqual({ skipped: 'no-git' })
+  })
+
+  describe('multi-folder bundles and safe release governance', () => {
+    async function initRepo(dir: string, home: string, filename = 'README.md') {
+      await mkdir(dir, { recursive: true })
+      const run = (...args: string[]) =>
+        execFileSync(git!, ['-c', 'user.name=Latch', '-c', 'user.email=latch@example.invalid', '-c', 'init.defaultBranch=main', ...args], {
+          cwd: dir,
+          env: { PATH: '/usr/bin:/bin', HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_COUNT: '0' },
+          stdio: 'pipe',
+        }).toString('utf8')
+      run('init', '-q')
+      await writeFile(join(dir, filename), `init ${filename}\n`)
+      run('add', '-A')
+      run('commit', '-qm', 'init')
+      return run
+    }
+
+    it('preflights multi-folder projects, deduplicates shared commonDir, skips non-Git folders, and refuses nested repos', async () => {
+      const t = await setup()
+      const repoA = join(t.base, 'repo-a')
+      const repoB = join(t.base, 'repo-b')
+      const notes = join(t.base, 'notes')
+      await initRepo(repoA, t.home, 'a.ts')
+      await initRepo(repoB, t.home, 'b.ts')
+      await mkdir(join(repoA, 'packages', 'sub'), { recursive: true })
+      await mkdir(notes, { recursive: true })
+
+      const worktrees = t.service()
+      const plan = await worktrees.preflightProject([
+        { id: 'f_a', path: repoA },
+        { id: 'f_a_sub', path: join(repoA, 'packages', 'sub') },
+        { id: 'f_b', path: repoB },
+        { id: 'f_notes', path: notes },
+      ])
+      expect(plan.items.filter(i => i.status === 'ready').map(i => i.folderId)).toEqual(['f_a', 'f_b'])
+      expect(plan.items.filter(i => i.status === 'shared-repo').map(i => [i.folderId, i.sharedWith])).toEqual([['f_a_sub', 'f_a']])
+      expect(plan.items.filter(i => i.status === 'non-git').map(i => i.folderId)).toEqual(['f_notes'])
+      expect(plan.items.filter(i => i.status === 'blocked')).toEqual([])
+
+      // Nested repository inside repoA is blocked cleanly.
+      const nested = join(repoA, 'vendor-repo')
+      await initRepo(nested, t.home, 'v.ts')
+      const nestedPlan = await worktrees.preflightProject([
+        { id: 'f_a', path: repoA },
+        { id: 'f_nested', path: nested },
+      ])
+      expect(nestedPlan.items.filter(i => i.status === 'blocked').map(i => i.folderId)).toEqual(['f_nested'])
+    })
+
+    it('creates co-located multi-repo bundles with one shared bundleId/branch and rolls back atomically on partial failure', async () => {
+      const t = await setup()
+      const repoA = join(t.base, 'frontend')
+      const repoB = join(t.base, 'backend')
+      const docs = join(t.base, 'docs')
+      const runA = await initRepo(repoA, t.home, 'web.ts')
+      const runB = await initRepo(repoB, t.home, 'api.ts')
+      await mkdir(docs, { recursive: true })
+
+      const worktrees = t.service({ suffix: () => '9f9f' })
+      const bundle = await worktrees.createBundle({
+        workspaceId: 'ws_multi',
+        folders: [
+          { id: 'f_web', path: repoA },
+          { id: 'f_api', path: repoB },
+          { id: 'f_docs', path: docs },
+        ],
+        requestId: 'req-bundle-1',
+      })
+      expect(bundle.entries).toHaveLength(2)
+      expect(bundle.entries[0]!.branch).toBe(bundle.entries[1]!.branch)
+      expect(dirname(bundle.entries[0]!.path)).toBe(dirname(bundle.entries[1]!.path))
+      expect(bundle.folders.find(f => f.id === 'f_docs')?.path).toBe(docs)
+      await worktrees.bindBundle(bundle, 'req-bundle-1', 'session-multi-1')
+
+      // All newly created slots classify as `pristine`.
+      for (const entry of bundle.entries) {
+        const inv = await worktrees.inventory(entry.path)
+        expect(inv.tier).toBe('pristine')
+        expect(inv.bundleId).toBe(bundle.bundleId)
+        expect(inv.folderId).toBe(entry.folderId)
+      }
+
+      // Discard refuses an already-bound bundle (security invariant); removeAutoClean reclaims both slots + branches.
+      expect(await worktrees.discardBundle(bundle, 'req-bundle-1')).toBe(false)
+      for (const entry of bundle.entries) expect(existsSync(entry.path)).toBe(true)
+      for (const entry of bundle.entries) {
+        expect(await worktrees.removeAutoClean(entry.path, { audit: async () => {} })).toMatchObject({
+          removed: true,
+          branch: 'deleted',
+        })
+        expect(existsSync(entry.path)).toBe(false)
+      }
+      expect(runA('for-each-ref', '--format=%(refname)', 'refs/heads').trim().split('\n')).toEqual(['refs/heads/main'])
+      expect(runB('for-each-ref', '--format=%(refname)', 'refs/heads').trim().split('\n')).toEqual(['refs/heads/main'])
+
+      // Unbound bundle discard cleanly removes both co-located worktrees and both branches.
+      const unbound = await worktrees.createBundle({
+        workspaceId: 'ws_multi',
+        folders: [
+          { id: 'f_web', path: repoA },
+          { id: 'f_api', path: repoB },
+        ],
+        requestId: 'req-bundle-unbound',
+      })
+      expect(await worktrees.discardBundle(unbound, 'req-bundle-unbound')).toBe(true)
+      for (const entry of unbound.entries) expect(existsSync(entry.path)).toBe(false)
+      expect(runA('for-each-ref', '--format=%(refname)', 'refs/heads').trim().split('\n')).toEqual(['refs/heads/main'])
+      expect(runB('for-each-ref', '--format=%(refname)', 'refs/heads').trim().split('\n')).toEqual(['refs/heads/main'])
+
+      // Atomic rollback when repo #2 fails `worktree add`: repo #1 is fully rolled back.
+      const failingGit = await wrapper(t.base, '/backend', 'exit 1')
+      const failingService = t.service({ git: failingGit, suffix: () => 'beef' })
+      await expect(
+        failingService.createBundle({
+          workspaceId: 'ws_multi',
+          folders: [
+            { id: 'f_web', path: repoA },
+            { id: 'f_api', path: repoB },
+          ],
+          requestId: 'req-bundle-fail',
+        }),
+      ).rejects.toThrow()
+      expect(runA('for-each-ref', '--format=%(refname)', 'refs/heads').trim().split('\n')).toEqual(['refs/heads/main'])
+      expect(
+        runA('worktree', 'list', '--porcelain')
+          .split('\n')
+          .filter(l => l.startsWith('worktree ')),
+      ).toEqual([`worktree ${repoA}`])
+    })
+
+    it('classifies unmodified .worktreeinclude copies as pristine for safe auto-clean, while blocking edited copies and unmerged commits', async () => {
+      const t = await setup()
+      await writeFile(join(t.root, '.gitignore'), '.env\n')
+      await writeFile(join(t.root, '.worktreeinclude'), '.env\n')
+      t.run('add', '.gitignore', '.worktreeinclude')
+      t.run('commit', '-qm', 'include env')
+      await writeFile(join(t.root, '.env'), 'PORT=4317\n')
+
+      const worktrees = t.service()
+      const cleanWt = await worktrees.create({ source: t.root, requestId: 'req-inc-clean' })
+      await worktrees.bind(cleanWt.path, 'req-inc-clean', 'ses-inc-clean')
+      const cleanInv = await worktrees.inventory(cleanWt.path)
+      expect(cleanInv).toMatchObject({ files: 0, ignored: 1, includeIgnored: 1, tier: 'pristine' })
+
+      // Safe auto-clean reclaims unmodified `.worktreeinclude` copy + its empty branch.
+      const reclaimed = await worktrees.removeAutoClean(cleanWt.path, { audit: async () => {} })
+      expect(reclaimed).toMatchObject({ removed: true, branch: 'deleted' })
+      expect(existsSync(cleanWt.path)).toBe(false)
+
+      // Once edited, `.worktreeinclude` copy upgrades to `dirty` and auto-clean MUST refuse it.
+      const dirtyWt = await worktrees.create({ source: t.root, requestId: 'req-inc-dirty' })
+      await worktrees.bind(dirtyWt.path, 'req-inc-dirty', 'ses-inc-dirty')
+      await writeFile(join(dirtyWt.path, '.env'), 'PORT=9999\n')
+      expect((await worktrees.inventory(dirtyWt.path)).tier).toBe('dirty')
+      expect(await worktrees.removeAutoClean(dirtyWt.path, { audit: async () => {} })).toEqual({ removed: false, tier: 'dirty' })
+      expect(existsSync(dirtyWt.path)).toBe(true)
+
+      // Committed-unmerged worktree is preserved by auto-clean; merged-clean worktree is reclaimed.
+      const unmergedWt = await worktrees.create({ source: t.root, requestId: 'req-unmerged' })
+      await worktrees.bind(unmergedWt.path, 'req-unmerged', 'ses-unmerged')
+      await writeFile(join(unmergedWt.path, 'feat.txt'), 'new work\n')
+      t.run('-C', unmergedWt.path, 'add', 'feat.txt')
+      t.run('-C', unmergedWt.path, 'commit', '-qm', 'feat')
+      expect((await worktrees.inventory(unmergedWt.path)).tier).toBe('committed-unmerged')
+      expect(await worktrees.removeAutoClean(unmergedWt.path, { audit: async () => {} })).toEqual({
+        removed: false,
+        tier: 'committed-unmerged',
+      })
+
+      t.run('merge', '--ff-only', unmergedWt.branch)
+      expect((await worktrees.inventory(unmergedWt.path)).tier).toBe('merged-clean')
+      expect(await worktrees.removeAutoClean(unmergedWt.path, { audit: async () => {} })).toEqual({
+        removed: false,
+        tier: 'merged-clean',
+      })
+      expect(await worktrees.removeAutoClean(unmergedWt.path, { allowMergedClean: true, audit: async () => {} })).toMatchObject({
+        removed: true,
+        branch: 'deleted',
+      })
+      expect(existsSync(unmergedWt.path)).toBe(false)
+    })
   })
 })

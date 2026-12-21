@@ -1084,8 +1084,24 @@ class HarnessRuntime implements Bridge {
   }
 
   /**
-   * The project and folders a new session records. `workspaceId` must name a listed project whose primary folder is
-   * at `cwd`; `folders[0]` must be that primary folder and every folder one of the project's (same ID and real path).
+   * Whether `path` matches the project folder `listed` itself or one of the Host-authorized worktree paths currently
+   * recorded for that folder ID. Returns the canonical matched path on success.
+   */
+  private async matchProjectFolder(project: HostProject, listed: ProjectFolder, path: string): Promise<string | undefined> {
+    const target = await canonical(path)
+    if (target === (await canonical(listed.path))) return resolve(listed.path)
+    const allowed = project.worktreePaths?.[listed.id]
+    if (!allowed?.length) return undefined
+    for (const candidate of allowed) {
+      if (target === (await canonical(candidate))) return resolve(candidate)
+    }
+    return undefined
+  }
+
+  /**
+   * The project and folders a new session records. `workspaceId` must name a listed project whose primary folder (or
+   * one of its Host-authorized worktree paths) is at `cwd`; `folders[0]` must be that primary folder and every folder
+   * one of the project's (same ID and real path or Host-authorized worktree path).
    * Undefined when the input names no project; null when it names one that does not match, or the Host lists none.
    */
   private async projectOf(
@@ -1097,7 +1113,7 @@ class HarnessRuntime implements Bridge {
     if (cwd === undefined || input.cwd === undefined || typeof input.workspaceId !== 'string') return null
     if (!Array.isArray(requested) || requested.length === 0 || requested.length > 64) return null
     const project = this.options.projects?.().find(item => item.id === input.workspaceId)
-    if (!project?.folders.length || (await canonical(project.folders[0]!.path)) !== (await canonical(cwd))) return null
+    if (!project?.folders.length || !(await this.matchProjectFolder(project, project.folders[0]!, cwd))) return null
     const folders: ProjectFolder[] = []
     for (const [index, folder] of (requested as unknown[]).entries()) {
       const { id, path } = (folder ?? {}) as { id?: unknown; path?: unknown }
@@ -1105,15 +1121,16 @@ class HarnessRuntime implements Bridge {
       if (folders.some(item => item.id === id)) return null
       const listed = project.folders.find(item => item.id === id)
       if (!listed || (index === 0 && listed !== project.folders[0])) return null
-      if ((await canonical(path)) !== (await canonical(listed.path))) return null
-      folders.push({ id, path: index === 0 ? cwd : resolve(listed.path) })
+      const matched = await this.matchProjectFolder(project, listed, path)
+      if (!matched) return null
+      folders.push({ id, path: index === 0 ? cwd : matched })
     }
     return { workspaceId: project.id, folders }
   }
 
   /**
    * Whether a session may still work in what it recorded. A session with folders needs its project listed and every
-   * one of its folders still a folder of that project (same ID and real path); a different primary folder now does
+   * one of its folders still a folder (or active worktree) of that project; a different primary folder now does
    * not matter. A session without folders needs its directory to be listed.
    */
   private async stillAllowed(summary: DriverTaskSummary): Promise<boolean> {
@@ -1122,7 +1139,7 @@ class HarnessRuntime implements Bridge {
     if (!project) return false
     for (const folder of summary.folders) {
       const listed = project.folders.find(item => item.id === folder.id)
-      if (!listed || (await canonical(listed.path)) !== (await canonical(folder.path))) return false
+      if (!listed || !(await this.matchProjectFolder(project, listed, folder.path))) return false
     }
     return true
   }
@@ -1133,7 +1150,13 @@ class HarnessRuntime implements Bridge {
     const project = summary.workspaceId === undefined ? undefined : this.options.projects?.().find(item => item.id === summary.workspaceId)
     return (
       project !== undefined
-      && summary.folders.every(folder => project.folders.some(item => item.id === folder.id && resolve(item.path) === resolve(folder.path)))
+      && summary.folders.every(folder => {
+        const listed = project.folders.find(item => item.id === folder.id)
+        if (!listed) return false
+        const target = resolve(folder.path)
+        if (resolve(listed.path) === target) return true
+        return project.worktreePaths?.[listed.id]?.some(candidate => resolve(candidate) === target) === true
+      })
     )
   }
 

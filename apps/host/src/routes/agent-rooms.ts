@@ -13,16 +13,18 @@ import {
   type AgentRoomRemoteDispatchRef,
   type AgentRoomRemoteStatus,
   type AgentRoomSummary,
+  type AgentRoomWorktreesSummary,
   type Approval,
   type AttachmentRef,
   type HostFeatures,
   type ModelRef,
   type TaskDetail,
   type TaskSummary,
+  type WorktreeBatchRemovalResult,
 } from '@latch-code/protocol'
 import { canonicalJson, redactKnownSecrets, sha256Hex } from '@latch-code/core/node-kit'
 import { mentionsConversationReference } from '../conversation-references.ts'
-import { json, jsonBody, KIB } from '../http-util.ts'
+import { json, jsonBody, KIB, optionalJsonBody } from '../http-util.ts'
 import {
   buildRoomTurnPrompt,
   classifyRoomLetter,
@@ -135,7 +137,24 @@ export interface AgentRoomRouteDeps {
   releaseTurnAttachments?: (caller: DeviceCaller, ids: readonly string[]) => Promise<void>
   removeRoomAttachments?: (roomId: string) => Promise<void>
   setMemberSessionMode: (caller: DeviceCaller, sessionId: string, harnessId: string, mode: string) => Promise<boolean>
-  retireSession: (sessionId: string) => Promise<void>
+  retireSession: (sessionId: string, options?: { reason?: 'room-delete' | 'room-retire'; releasePristine?: boolean }) => Promise<void>
+  roomWorktreesSummary?: (
+    caller: DeviceCaller,
+    roomId: string,
+    members: ReadonlyArray<{ agentId: string; sessionId?: string }>,
+    ownedSessionIds: readonly string[],
+  ) => Promise<AgentRoomWorktreesSummary>
+  releaseRoomWorktrees?: (
+    caller: DeviceCaller,
+    res: ServerResponse,
+    roomId: string,
+    sessionIds: readonly string[],
+    choice: {
+      mode: 'keep' | 'clean' | 'selected'
+      requestId?: string
+      slots?: Array<{ sessionId: string; folderId: string; discard?: number; digest?: string; deleteBranch?: boolean }>
+    },
+  ) => Promise<WorktreeBatchRemovalResult | undefined>
   cancelSession: (caller: DeviceCaller, sessionId: string, res: ServerResponse) => Promise<void>
   sessionBrief: (caller: DeviceCaller, sessionId: string) => Promise<RoomSessionRefBrief | undefined>
   sessionDeliverySummary?: (sessionId: string) => Promise<AgentRoomDeliverySummary | undefined>
@@ -161,6 +180,7 @@ const ROOM_MESSAGE_REMOTE = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/
 const ROOM_CONTROL = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/control$/u
 const ROOM_ATTEND = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/attend$/u
 const ROOM_STEER = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/steer$/u
+const ROOM_WORKTREES = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/worktrees$/u
 const ROOM_HANDOFF = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/members\/(general|agt_[a-f0-9-]{36})\/handoff$/u
 
 const BODY_LIMIT = 64 * KIB
@@ -266,6 +286,26 @@ const controlSchema = z.strictObject({
   action: z.enum(['pause', 'resume', 'stop', 'continue-limit', 'retry']),
   agentId: agentIdSchema.optional(),
   messageId: msgIdSchema.optional(),
+})
+
+const deleteRoomSchema = z.strictObject({
+  requestId: reqIdSchema.optional(),
+  worktreeRelease: z.enum(['keep', 'clean', 'selected']).optional(),
+  slots: z
+    .array(
+      z.strictObject({
+        sessionId: z.string().min(1).max(256),
+        folderId: z.string().min(1).max(64),
+        discard: z.number().int().min(1).max(10_000_000).optional(),
+        digest: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/u)
+          .optional(),
+        deleteBranch: z.boolean().optional(),
+      }),
+    )
+    .max(64)
+    .optional(),
 })
 
 interface ActiveRun {
@@ -1398,10 +1438,12 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                 ? undefined
                 : body.workspaceId
           const workspaceWillChange = nextWorkspaceCheck !== current.workspaceId
+          const worktreeWillChange = body.worktree !== undefined && body.worktree !== current.worktree
+          const resetMembers = workspaceWillChange || worktreeWillChange
           const toRetire = new Set<string>()
           const runsToStop: ActiveRun[] = []
           const activeInRoom = roomRunsOf(roomId)
-          if (workspaceWillChange) {
+          if (resetMembers) {
             for (const m of current.members) {
               if (m.sessionId) toRetire.add(m.sessionId)
             }
@@ -1459,8 +1501,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
                   ? undefined
                   : body.workspaceId
             const workspaceChanged = nextWorkspace !== record.workspaceId
-            if (workspaceChanged) {
-              // Switching room project detaches old member sessions and resets delta cursors so next turns start clean.
+            const worktreeChanged = body.worktree !== undefined && body.worktree !== record.worktree
+            if (workspaceChanged || worktreeChanged) {
+              // Switching room project or worktree mode detaches old member sessions and resets delta cursors.
               members = members.map(({ sessionId: _old, lastSeenMessageId: _oldSeen, ...rest }) => rest)
             }
             const { pausedReason: _oldPause, archived: _oldArch, workspaceId: _oldWs, pinnedAt: _oldPin, ...base } = record
@@ -1487,7 +1530,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             }
           })
           if (toRetire.size) {
-            await Promise.allSettled([...toRetire].map(sid => deps.retireSession(sid)))
+            await Promise.allSettled([...toRetire].map(sid => deps.retireSession(sid, { reason: 'room-retire', releasePristine: true })))
           }
           deps.notifyChanged()
           json(res, projectRoomDetail(updated, liveOf(updated, undefined, hub.approvals())))
@@ -1497,6 +1540,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         if (method === 'DELETE') {
           context.requireScope(caller, 'run')
           deps.agentAccess(caller, true)
+          const empty =
+            req.headers['content-length'] === '0'
+            || (req.httpVersionMajor === 1 && !req.headers['content-length'] && !req.headers['transfer-encoding'])
+          const deleteInput = deleteRoomSchema.parse(empty ? {} : await optionalJsonBody(req, BODY_LIMIT))
           const current = store.get(roomId)
           if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
           const ownedIds = new Set(store.ownedSessionIds(roomId))
@@ -1526,13 +1573,50 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           }
           await store.delete(roomId)
           await deps.removeRoomAttachments?.(roomId).catch(() => {})
+          const releaseMode = deleteInput.worktreeRelease ?? 'clean'
+          let worktreeResult: WorktreeBatchRemovalResult | undefined
           if (ownedIds.size) {
-            await Promise.allSettled([...ownedIds].map(sid => deps.retireSession(sid)))
+            if (deps.releaseRoomWorktrees && releaseMode !== 'keep') {
+              // Retire sessions first (preserving privacy markers on all worktrees), then release chosen worktrees.
+              await Promise.allSettled([...ownedIds].map(sid => deps.retireSession(sid, { reason: 'room-delete', releasePristine: false })))
+              worktreeResult = await deps
+                .releaseRoomWorktrees(caller, res, roomId, [...ownedIds], {
+                  mode: releaseMode,
+                  ...(deleteInput.requestId ? { requestId: deleteInput.requestId } : {}),
+                  ...(deleteInput.slots ? { slots: deleteInput.slots } : {}),
+                })
+                .catch(() => undefined)
+            } else {
+              await Promise.allSettled(
+                [...ownedIds].map(sid => deps.retireSession(sid, { reason: 'room-delete', releasePristine: releaseMode !== 'keep' })),
+              )
+            }
           }
           deps.notifyChanged()
-          json(res, { deleted: true })
+          json(res, { deleted: true, ...(worktreeResult ? { worktrees: worktreeResult } : {}) })
           return true
         }
+      }
+
+      // GET /link/api/agent-rooms/:id/worktrees
+      const roomWorktreesMatch = ROOM_WORKTREES.exec(pathname)
+      if (roomWorktreesMatch && method === 'GET') {
+        const roomId = roomWorktreesMatch[1]!
+        context.requireScope(caller, 'view')
+        deps.agentAccess(caller, true)
+        const current = store.get(roomId)
+        if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+        if (!deps.roomWorktreesSummary) {
+          json(res, {
+            roomId,
+            slots: [],
+            summary: { total: 0, pristine: 0, mergedClean: 0, committedUnmerged: 0, dirty: 0, blocked: 0, busy: 0 },
+          } satisfies AgentRoomWorktreesSummary)
+          return true
+        }
+        const summary = await deps.roomWorktreesSummary(caller, roomId, current.members, store.ownedSessionIds(roomId))
+        json(res, summary)
+        return true
       }
 
       // POST /link/api/agent-rooms/:id/messages

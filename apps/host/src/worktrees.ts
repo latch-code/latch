@@ -1,13 +1,15 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { AppError } from '@latch-code/sdk'
+import { AppError, type ProjectFolder } from '@latch-code/sdk'
 import {
   escapeSecurityText,
   type WorktreeBase,
   type WorktreeBranchChoice,
+  type WorktreeCleanupTier,
+  type WorktreeFolderBase,
   type WorktreeInventory,
   type WorktreeStart,
 } from '@latch-code/protocol'
@@ -35,10 +37,15 @@ import { sessionFolderName } from './session-folders.ts'
 export const WORKTREE_NAME = /^\d{8}-[0-9a-f]{4}$/u
 export const WORKTREE_BRANCH = /^latch\/\d{8}-[0-9a-f]{4}$/u
 const BUCKET_NAME = /^[A-Za-z0-9._-]{1,64}-[0-9a-f]{8}$/u
+const SLOT_NAME = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,64}$/u
+const BUNDLES_DIR = 'bundles'
 const MARKER_FILE = 'latch-session.json'
+const MARKER_MAX_BYTES = 64 * 1024
 const INCLUDE_FILE = '.worktreeinclude'
 const INCLUDE_FILE_LIMIT = 64 * 1024
 const INCLUDE_LIMIT = 10_000
+const INCLUDE_RECORD_LIMIT = 512
+const INCLUDE_HASH_BYTES = 16 * 1024 * 1024
 const ATTEMPTS = 16
 const REQUEST_LIMIT = 512
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u
@@ -72,7 +79,7 @@ const WRITE_CONFIG = [
 const WRITE_ENV = { GIT_LFS_SKIP_SMUDGE: '1', GIT_NO_REPLACE_OBJECTS: '1' }
 
 const markerSchema = z.strictObject({
-  version: z.literal(1),
+  version: z.union([z.literal(1), z.literal(2)]),
   request: z.string().regex(/^[a-f0-9]{64}$/u),
   sessionId: z.string().min(1).max(256).optional(),
   /** Checked out an existing branch: Latch did not make it and never deletes it. */
@@ -84,6 +91,16 @@ const markerSchema = z.strictObject({
     .string()
     .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u)
     .optional(),
+  /** Shared bundle identifier (`yyyymmdd-4hex`) when created for a multi-folder project. */
+  bundleId: z.string().regex(WORKTREE_NAME).optional(),
+  /** Owning project ID when recorded at creation time. */
+  workspaceId: z.string().min(1).max(64).optional(),
+  /** Project folder ID this worktree isolates. */
+  folderId: z.string().min(1).max(64).optional(),
+  /** Creation epoch timestamp in milliseconds, for orphan grace windows and safe GC TTLs. */
+  createdAt: z.number().int().positive().optional(),
+  /** SHA-256 digests of `.worktreeinclude` files copied at creation time, to distinguish unmodified template copies. */
+  copiedFiles: z.record(z.string().min(1).max(512), z.string().regex(/^[a-f0-9]{64}$/u)).optional(),
 })
 
 /**
@@ -93,7 +110,7 @@ const markerSchema = z.strictObject({
 export type BranchMerged = { into: 'default' | 'start'; ref: string; oid: string }
 
 export interface Worktree {
-  /** The new work tree's root: a session's `cwd`. */
+  /** The new work tree's root: a session's `cwd` (or one slot inside a multi-repo bundle). */
   path: string
   branch: string
   /** The commit it starts from: the source folder's HEAD when it was made; empty when found again after a restart. */
@@ -105,6 +122,30 @@ export interface Worktree {
   /** An existing local branch checked out here: Latch never deletes it. */
   existingBranch?: true
   /** An earlier worktree of the project, taken over by this start: never removed when the start fails. */
+  reused?: true
+  /** Multi-folder bundle metadata when part of a bundle. */
+  bundleId?: string
+  folderId?: string
+  folderName?: string
+  sourcePath?: string
+}
+
+/** One repository slot created inside a multi-folder project's worktree bundle. */
+export interface WorktreeBundleEntry extends Worktree {
+  folderId: string
+  folderName: string
+  sourcePath: string
+}
+
+/** Result of creating (or reusing) a worktree bundle for a 1..8 folder project. */
+export interface WorktreeBundle {
+  bundleId: string
+  /** Primary session working directory (`folders[0].path`). */
+  primaryPath: string
+  /** All session folders in project order, with Git folders mapped to their worktrees and non-Git folders kept in place. */
+  folders: ProjectFolder[]
+  /** One entry per isolated Git repository (deduplicated by `commonDir`). */
+  entries: WorktreeBundleEntry[]
   reused?: true
 }
 
@@ -118,6 +159,11 @@ export interface MarkedWorktree {
   existingBranch: boolean
   /** A private session owned it at some point. */
   private: boolean
+  bundleId?: string
+  workspaceId?: string
+  folderId?: string
+  folderName?: string
+  createdAt?: number
 }
 
 export interface WorktreeOptions {
@@ -164,6 +210,7 @@ function countStatus(out: Buffer) {
     files: 0,
     /** Ignored files Git listed one by one; ignored folders are counted by the scan. */
     ignoredFiles: 0,
+    ignoredFilePaths: [] as string[],
     ignoredExample: undefined as string | undefined,
     /** Ignored entries Git listed as a whole folder (`dir/`): their files are counted and searched for a repository. */
     ignoredDirs: [] as string[],
@@ -191,7 +238,10 @@ function countStatus(out: Buffer) {
       const gitEntry = entry === '.git' || entry.endsWith('/.git')
       if (kind === '!') {
         if (entry.endsWith('/') && !gitEntry) counted.ignoredDirs.push(entry)
-        else counted.ignoredFiles++
+        else {
+          counted.ignoredFiles++
+          if (!gitEntry) counted.ignoredFilePaths.push(entry)
+        }
         if (gitEntry) counted.untrackedDirs.push(entry)
         counted.ignoredExample ??= shownName(entry.length > 120 ? `${entry.slice(0, 120)}…` : entry)
         continue
@@ -409,12 +459,113 @@ function bucketName(root: string): string {
   return `${name || 'repo'}-${sha256Hex(root).slice(0, 8)}`
 }
 
+function projectBucketName(workspaceId: string, primaryRoot: string): string {
+  const clean = workspaceId
+    .replace(/[^A-Za-z0-9._-]+/gu, '-')
+    .replace(/^[.-]+/u, '')
+    .slice(0, 48)
+  return `${clean || 'project'}-${sha256Hex(`${workspaceId}\0${primaryRoot}`).slice(0, 8)}`
+}
+
+function slotNameFor(folderPath: string, taken: Set<string>): string {
+  const raw = basename(folderPath)
+    .replace(/[^A-Za-z0-9._-]+/gu, '-')
+    .replace(/^[.-]+/u, '')
+    .slice(0, 48)
+  const base = raw && raw !== '.' && raw !== '..' ? raw : 'repo'
+  if (!taken.has(base)) {
+    taken.add(base)
+    return base
+  }
+  for (let suffix = 2; ; suffix++) {
+    const candidate = `${base.slice(0, 56)}-${suffix}`
+    if (!taken.has(candidate)) {
+      taken.add(candidate)
+      return candidate
+    }
+  }
+}
+
+/** Hash a regular file without following symlinks; undefined when missing, symlinked, or larger than `maxBytes`. */
+async function hashPlainFile(filePath: string, maxBytes: number): Promise<string | undefined> {
+  let handle
+  try {
+    handle = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW)
+  } catch {
+    return undefined
+  }
+  try {
+    const info = await handle.stat()
+    if (!info.isFile() || info.size > maxBytes) return undefined
+    const hash = createHash('sha256')
+    const buffer = Buffer.allocUnsafe(64 * 1024)
+    for (let read; (read = (await handle.read(buffer, 0, buffer.length, null)).bytesRead);) {
+      hash.update(buffer.subarray(0, read))
+    }
+    return hash.digest('hex')
+  } catch {
+    return undefined
+  } finally {
+    await handle.close()
+  }
+}
+
+/** Count ignored files that are exact unmodified copies created by `.worktreeinclude`. */
+async function countUnmodifiedIncludeCopies(
+  worktreeRoot: string,
+  ignoredFilePaths: readonly string[],
+  ignoredDirs: readonly string[],
+  copiedFiles: Record<string, string> | undefined,
+): Promise<number> {
+  if (!copiedFiles) return 0
+  const entries = Object.entries(copiedFiles)
+  if (!entries.length) return 0
+  const fileSet = new Set(ignoredFilePaths)
+  let matched = 0
+  for (const [relPath, expectedSha] of entries) {
+    const parts = relPath.split('/')
+    if (isAbsolute(relPath) || parts.some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git')) continue
+    const listed = fileSet.has(relPath) || ignoredDirs.some(dir => relPath.startsWith(dir))
+    if (!listed) continue
+    const actual = await hashPlainFile(join(worktreeRoot, ...parts), INCLUDE_HASH_BYTES)
+    if (actual === expectedSha) matched++
+  }
+  return matched
+}
+
+/** Classify a worktree's cleanup safety tier from its inspection facts. */
+export function classifyWorktreeTier(facts: {
+  files: number
+  ignored: number
+  includeIgnored?: number
+  nested?: string
+  tooLarge?: string
+  submodules?: number
+  submoduleData?: { path: string }
+  ownBranch: boolean
+  atStart?: boolean
+  merged?: { into: 'default'; ref: string } | { into: 'start' }
+  ahead?: number
+  unpushed?: number
+}): WorktreeCleanupTier {
+  if (facts.nested !== undefined || facts.tooLarge !== undefined || !!facts.submodules || facts.submoduleData !== undefined)
+    return 'blocked'
+  const effectiveIgnored = Math.max(0, facts.ignored - (facts.includeIgnored ?? 0))
+  if (facts.files > 0 || effectiveIgnored > 0) return 'dirty'
+  if (facts.atStart || facts.merged?.into === 'start') return 'pristine'
+  if (facts.merged?.into === 'default') return 'merged-clean'
+  if (!facts.ownBranch && !facts.ahead && !facts.unpushed) return 'pristine'
+  return 'committed-unmerged'
+}
+
 export class Worktrees {
   private readonly git: GitReader | undefined
   /** By request ID: a retried start gets the same worktree. */
   private readonly requests = new Map<string, Promise<Worktree>>()
-  /** Made by this process for a start whose session does not own it yet. */
-  private readonly unbound = new Set<string>()
+  /** By request ID: a retried multi-folder start gets the same worktree bundle. */
+  private readonly bundleRequests = new Map<string, Promise<WorktreeBundle>>()
+  /** Made by this process for a start whose session does not own it yet, with optional project/folder metadata. */
+  private readonly unbound = new Map<string, { workspaceId?: string; folderId?: string }>()
   /** Being removed now: no start reuses one, and no second removal begins. */
   private readonly removing = new Map<string, string>()
   /** The start request each worktree this process made or reused answers, by path. */
@@ -439,6 +590,8 @@ export class Worktrees {
     source: string
     requestId: string
     start?: WorktreeStart
+    workspaceId?: string
+    folderId?: string
     held?: (sessionId: string | undefined, secret: boolean) => Promise<string | undefined>
   }): Promise<Worktree> {
     const known = this.requests.get(input.requestId)
@@ -447,9 +600,15 @@ export class Worktrees {
     const made = (
       start.from === 'reuse'
         ? this.reuse(input.source, start.name, input.requestId, input.held)
-        : this.make(input.source, input.requestId, start)
+        : this.make(input.source, input.requestId, start, {
+            ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+            ...(input.folderId ? { folderId: input.folderId } : {}),
+          })
     ).then(worktree => {
-      this.unbound.add(worktree.path)
+      this.unbound.set(worktree.path, {
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+        ...(input.folderId ? { folderId: input.folderId } : {}),
+      })
       this.requestOf.set(worktree.path, input.requestId)
       while (this.requestOf.size > REQUEST_LIMIT) this.requestOf.delete(this.requestOf.keys().next().value!)
       return worktree
@@ -460,6 +619,218 @@ export class Worktrees {
       if (this.requests.get(input.requestId) === made) this.requests.delete(input.requestId)
     })
     return made
+  }
+
+  /**
+   * Preflights every folder of a 1..8 folder project without writing anything: detects Git repositories, deduplicates
+   * folders sharing the same Git common directory, rejects nested distinct Git repositories, and checks hooks/filters.
+   */
+  async preflightProject(folders: readonly ProjectFolder[]): Promise<{
+    items: Array<
+      WorktreeFolderBase & {
+        sourcePath: string
+        relativePath?: string
+        prepared?: Awaited<ReturnType<Worktrees['prepare']>>
+      }
+    >
+  }> {
+    const seenByCommon = new Map<string, { folderId: string; sourceRoot: string; canonicalRoot: string }>()
+    const items: Array<
+      WorktreeFolderBase & {
+        sourcePath: string
+        relativePath?: string
+        prepared?: Awaited<ReturnType<Worktrees['prepare']>>
+      }
+    > = []
+    for (const folder of folders) {
+      const name = basename(folder.path)
+      const layout = await readGitLayout(folder.path).catch(() => undefined)
+      const common = layout && commonDirOf(layout)
+      if (!layout || !common) {
+        const canonicalFolder = await canonicalPath(folder.path).catch(() => resolve(folder.path))
+        let parentRepo: { folderId: string; sourceRoot: string; canonicalRoot: string } | undefined
+        for (const other of seenByCommon.values()) {
+          if (isInsidePath(canonicalFolder, other.canonicalRoot)) {
+            parentRepo = other
+            break
+          }
+        }
+        if (parentRepo) {
+          items.push({
+            folderId: folder.id,
+            name,
+            sourcePath: folder.path,
+            status: 'shared-repo',
+            sharedWith: parentRepo.folderId,
+            relativePath: relative(parentRepo.canonicalRoot, canonicalFolder),
+          })
+          continue
+        }
+        items.push({ folderId: folder.id, name, sourcePath: folder.path, status: 'non-git' })
+        continue
+      }
+      const canonicalCommon = await canonicalPath(common).catch(() => resolve(common))
+      const existing = seenByCommon.get(canonicalCommon)
+      if (existing) {
+        items.push({
+          folderId: folder.id,
+          name,
+          sourcePath: folder.path,
+          status: 'shared-repo',
+          sharedWith: existing.folderId,
+          relativePath: relative(existing.sourceRoot, folder.path),
+        })
+        continue
+      }
+      const canonicalRoot = await canonicalPath(layout.root).catch(() => resolve(layout.root))
+      let nestedWith: string | undefined
+      for (const other of seenByCommon.values()) {
+        if (isInsidePath(canonicalRoot, other.canonicalRoot) || isInsidePath(other.canonicalRoot, canonicalRoot)) {
+          nestedWith = other.folderId
+          break
+        }
+      }
+      if (nestedWith) {
+        items.push({
+          folderId: folder.id,
+          name,
+          sourcePath: folder.path,
+          status: 'blocked',
+          reason: `这个文件夹（${escapeSecurityText(name)}）与项目中的另一个 Git 仓库嵌套，无法创建独立工作树。`,
+        })
+        continue
+      }
+      try {
+        const prepared = await this.prepare(folder.path)
+        const branch = 'branch' in prepared.source.head ? shownName(prepared.source.head.branch) : undefined
+        seenByCommon.set(canonicalCommon, { folderId: folder.id, sourceRoot: prepared.source.root, canonicalRoot })
+        items.push({
+          folderId: folder.id,
+          name,
+          sourcePath: folder.path,
+          status: 'ready',
+          ...(branch ? { branch } : {}),
+          commit: prepared.base,
+          prepared,
+        })
+      } catch (error) {
+        items.push({
+          folderId: folder.id,
+          name,
+          sourcePath: folder.path,
+          status: 'blocked',
+          reason: error instanceof Error ? error.message : '无法为这个仓库创建工作树。',
+        })
+      }
+    }
+    return { items }
+  }
+
+  /**
+   * Preflights a 1..8 folder project and returns where a new worktree (or bundle) would start, with per-folder details
+   * when the project has multiple folders.
+   */
+  async baseProject(folders: readonly ProjectFolder[]): Promise<WorktreeBase> {
+    if (folders.length === 1) return this.base(folders[0]!.path)
+    const { items } = await this.preflightProject(folders)
+    const ready = items.filter(item => item.status === 'ready')
+    if (!ready.length) {
+      const blocked = items.find(item => item.status === 'blocked')
+      if (blocked?.reason) throw refuse('worktree-project-blocked', blocked.reason)
+      throw refuse('worktree-not-repository', '这个项目里没有可用的 Git 仓库文件夹，无法新建工作树。')
+    }
+    const primary = await this.base(ready[0]!.sourcePath)
+    const folderBases: WorktreeFolderBase[] = items.map(item => ({
+      folderId: item.folderId,
+      name: item.name,
+      status: item.status,
+      ...(item.sharedWith ? { sharedWith: item.sharedWith } : {}),
+      ...(item.branch ? { branch: item.branch } : {}),
+      ...(item.commit ? { commit: item.commit } : {}),
+      ...(item.reason ? { reason: item.reason } : {}),
+    }))
+    return { ...primary, folders: folderBases }
+  }
+
+  /**
+   * Creates (or reuses) a Worktree Bundle for a 1..8 folder project. Single-folder projects keep the legacy
+   * `<root>/<repoBucket>/<id>` layout; multi-folder projects co-locate every Git repository under
+   * `<root>/bundles/<projectBucket>/<bundleId>/<slotName>` so sibling relative paths stay isolated, with atomic
+   * rollback across all created repositories if any slot fails.
+   */
+  createBundle(input: {
+    workspaceId: string
+    folders: readonly ProjectFolder[]
+    requestId: string
+    start?: WorktreeStart
+    held?: (sessionId: string | undefined, secret: boolean) => Promise<string | undefined>
+  }): Promise<WorktreeBundle> {
+    if (input.folders.length === 1) {
+      const sole = input.folders[0]!
+      return this.create({
+        source: sole.path,
+        requestId: input.requestId,
+        workspaceId: input.workspaceId,
+        folderId: sole.id,
+        ...(input.start ? { start: input.start } : {}),
+        ...(input.held ? { held: input.held } : {}),
+      }).then(made => {
+        const bundleId = WORKTREE_NAME.test(basename(made.path)) ? basename(made.path) : (made.bundleId ?? basename(made.path))
+        const entry: WorktreeBundleEntry = {
+          ...made,
+          bundleId,
+          folderId: sole.id,
+          folderName: basename(sole.path),
+          sourcePath: sole.path,
+        }
+        return {
+          bundleId,
+          primaryPath: made.path,
+          folders: [{ id: sole.id, path: made.path }],
+          entries: [entry],
+          ...(made.reused ? { reused: true as const } : {}),
+        }
+      })
+    }
+    const known = this.bundleRequests.get(input.requestId)
+    if (known) return known
+    const start = input.start ?? { from: 'head' }
+    const made = (
+      start.from === 'reuse'
+        ? this.reuseBundle(input.workspaceId, input.folders, start.name, input.requestId, input.held)
+        : this.makeBundle(input.workspaceId, input.folders, input.requestId, start)
+    ).then(bundle => {
+      for (const entry of bundle.entries) {
+        this.unbound.set(entry.path, { workspaceId: input.workspaceId, folderId: entry.folderId })
+        this.requestOf.set(entry.path, input.requestId)
+      }
+      while (this.requestOf.size > REQUEST_LIMIT) this.requestOf.delete(this.requestOf.keys().next().value!)
+      return bundle
+    })
+    this.bundleRequests.set(input.requestId, made)
+    while (this.bundleRequests.size > REQUEST_LIMIT) this.bundleRequests.delete(this.bundleRequests.keys().next().value!)
+    made.catch(() => {
+      if (this.bundleRequests.get(input.requestId) === made) this.bundleRequests.delete(input.requestId)
+    })
+    return made
+  }
+
+  /** Binds every worktree slot of a bundle to `sessionId` once the session exists. */
+  async bindBundle(bundle: WorktreeBundle, requestId: string, sessionId: string, secret = false): Promise<void> {
+    for (const entry of bundle.entries) {
+      await this.bind(entry.path, requestId, sessionId, secret)
+    }
+  }
+
+  /** Rolls back every newly created clean worktree in a bundle after a start definitively failed. */
+  async discardBundle(bundle: WorktreeBundle, requestId: string): Promise<boolean> {
+    let all = true
+    for (let index = bundle.entries.length - 1; index >= 0; index -= 1) {
+      const ok = await this.discard(bundle.entries[index]!, requestId)
+      if (!ok) all = false
+    }
+    this.bundleRequests.delete(requestId)
+    return all
   }
 
   /** The session created in a worktree made for `requestId` now owns it. */
@@ -484,7 +855,12 @@ export class Worktrees {
 
   /** Worktrees this process made for starts still under way: a session may be created in them before it owns one. */
   starting(): string[] {
-    return [...this.unbound]
+    return [...this.unbound.keys()]
+  }
+
+  /** Unbound starting worktrees with their project/folder association, for driver folder authorization during create. */
+  startingEntries(): Array<{ path: string; workspaceId?: string; folderId?: string }> {
+    return [...this.unbound.entries()].map(([path, meta]) => ({ path, ...meta }))
   }
 
   /** The session a worktree belongs to: only one under the root, at Latch's layout, whose Git metadata carries the marker. */
@@ -492,15 +868,33 @@ export class Worktrees {
     return (await this.marked(path))?.marker.sessionId
   }
 
-  private async marked(path: string): Promise<{ layout: GitLayout; marker: z.infer<typeof markerSchema> } | undefined> {
+  private worktreeNameOf(path: string, marker?: z.infer<typeof markerSchema>): string {
+    if (marker?.bundleId && WORKTREE_NAME.test(marker.bundleId)) return marker.bundleId
+    const leaf = basename(path)
+    if (WORKTREE_NAME.test(leaf)) return leaf
+    const parent = basename(dirname(path))
+    return WORKTREE_NAME.test(parent) ? parent : leaf
+  }
+
+  private async marked(path: string): Promise<{ layout: GitLayout; marker: z.infer<typeof markerSchema>; bundle: boolean } | undefined> {
     if (!isAbsolute(path) || resolve(path) !== path) return
-    if (
-      !this.roots().some(root => {
-        const tail = relative(root, path).split(sep)
-        return tail.length === 2 && BUCKET_NAME.test(tail[0]!) && WORKTREE_NAME.test(tail[1]!)
-      })
-    )
-      return
+    let bundle = false
+    const underRoot = this.roots().some(root => {
+      const tail = relative(root, path).split(sep)
+      if (tail.length === 2 && BUCKET_NAME.test(tail[0]!) && WORKTREE_NAME.test(tail[1]!)) return true
+      if (
+        tail.length === 4
+        && tail[0] === BUNDLES_DIR
+        && BUCKET_NAME.test(tail[1]!)
+        && WORKTREE_NAME.test(tail[2]!)
+        && SLOT_NAME.test(tail[3]!)
+      ) {
+        bundle = true
+        return true
+      }
+      return false
+    })
+    if (!underRoot) return
     try {
       await realDirectories(path)
       if ((await realpath(path)) !== path) return
@@ -513,11 +907,11 @@ export class Worktrees {
     const file = join(layout.gitdir, MARKER_FILE)
     try {
       const info = await lstat(file)
-      if (!info.isFile() || info.size > 1024 || (process.getuid && info.uid !== process.getuid())) return
+      if (!info.isFile() || info.size > MARKER_MAX_BYTES || (process.getuid && info.uid !== process.getuid())) return
       const marker = markerSchema.parse(
         JSON.parse(await readFile(file, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW })),
       )
-      return { layout, marker }
+      return { layout, marker, bundle }
     } catch {
       return
     }
@@ -705,11 +1099,166 @@ export class Worktrees {
   /** Every worktree Latch made from this source folder's repository, found under the root by its marker. */
   async list(sourcePath: string): Promise<MarkedWorktree[]> {
     const { common, source } = await this.repository(sourcePath)
-    const groups = await Promise.all(this.roots().map(root => this.listBucket(join(root, bucketName(source.root)), common)))
-    return groups.flat().sort((a, b) => b.name.localeCompare(a.name))
+    const legacy = await Promise.all(this.roots().map(root => this.listBucket(join(root, bucketName(source.root)), common)))
+    const bundled = await Promise.all(this.roots().map(root => this.listBundlesMatching(root, new Set([common]))))
+    return [...legacy.flat(), ...bundled.flat()].sort((a, b) => b.name.localeCompare(a.name))
   }
 
-  private async listBucket(bucket: string, common: string): Promise<MarkedWorktree[]> {
+  /** Every Latch worktree belonging to any Git repository of a 1..8 folder project (legacy buckets + co-located bundles). */
+  async listProject(folders: readonly ProjectFolder[]): Promise<MarkedWorktree[]> {
+    const commons = new Set<string>()
+    const folderByCommon = new Map<string, { id: string; name: string; root: string }>()
+    for (const folder of folders) {
+      const layout = await readGitLayout(folder.path).catch(() => undefined)
+      const common = layout && commonDirOf(layout)
+      if (!layout || !common) continue
+      const key = await canonicalPath(common).catch(() => resolve(common))
+      if (!commons.has(key)) {
+        commons.add(key)
+        folderByCommon.set(key, { id: folder.id, name: basename(folder.path), root: layout.root })
+      }
+    }
+    if (!commons.size) return []
+    const legacyGroups = await Promise.all(
+      [...folderByCommon.entries()].flatMap(([commonKey, info]) =>
+        this.roots().map(root =>
+          this.listBucket(join(root, bucketName(info.root)), commonKey, { folderId: info.id, folderName: info.name }),
+        ),
+      ),
+    )
+    const bundleGroups = await Promise.all(this.roots().map(root => this.listBundlesMatching(root, commons, folderByCommon)))
+    const seenPaths = new Set<string>()
+    const combined: MarkedWorktree[] = []
+    for (const entry of [...legacyGroups.flat(), ...bundleGroups.flat()]) {
+      if (seenPaths.has(entry.path)) continue
+      seenPaths.add(entry.path)
+      combined.push(entry)
+    }
+    return combined.sort((a, b) => b.name.localeCompare(a.name) || (a.folderName ?? '').localeCompare(b.folderName ?? ''))
+  }
+
+  /** Scans every root (both legacy buckets and bundle directories) for all marked Latch worktrees. */
+  async listAllMarked(): Promise<MarkedWorktree[]> {
+    const seen = new Set<string>()
+    const out: MarkedWorktree[] = []
+    for (const root of this.roots()) {
+      let buckets: string[]
+      try {
+        await realDirectories(root)
+        buckets = await readdir(root)
+      } catch {
+        continue
+      }
+      for (const entry of buckets) {
+        if (entry === BUNDLES_DIR) {
+          const bundled = await this.listBundlesMatching(root)
+          for (const item of bundled) {
+            if (seen.has(item.path)) continue
+            seen.add(item.path)
+            out.push(item)
+          }
+          continue
+        }
+        if (!BUCKET_NAME.test(entry)) continue
+        const bucket = join(root, entry)
+        let names: string[]
+        try {
+          await realDirectories(bucket)
+          names = await readdir(bucket)
+        } catch {
+          continue
+        }
+        for (const name of names) {
+          if (!WORKTREE_NAME.test(name)) continue
+          const path = join(bucket, name)
+          if (seen.has(path)) continue
+          const found = await this.marked(path)
+          if (!found) continue
+          seen.add(path)
+          const branch = 'branch' in found.layout.head ? shownName(found.layout.head.branch) : undefined
+          out.push({
+            name: this.worktreeNameOf(path, found.marker),
+            path,
+            ...(branch ? { branch } : {}),
+            ...(found.marker.sessionId ? { sessionId: found.marker.sessionId } : {}),
+            existingBranch: found.marker.existingBranch === true,
+            private: found.marker.private === true,
+            ...(found.marker.bundleId ? { bundleId: found.marker.bundleId } : {}),
+            ...(found.marker.workspaceId ? { workspaceId: found.marker.workspaceId } : {}),
+            ...(found.marker.folderId ? { folderId: found.marker.folderId } : {}),
+            ...(found.marker.createdAt ? { createdAt: found.marker.createdAt } : {}),
+          })
+        }
+      }
+    }
+    return out.sort((a, b) => b.name.localeCompare(a.name))
+  }
+
+  private async listBundlesMatching(
+    root: string,
+    commons?: ReadonlySet<string>,
+    folderByCommon?: ReadonlyMap<string, { id: string; name: string; root: string }>,
+  ): Promise<MarkedWorktree[]> {
+    const bundlesRoot = join(root, BUNDLES_DIR)
+    let projectBuckets: string[]
+    try {
+      await realDirectories(bundlesRoot)
+      projectBuckets = await readdir(bundlesRoot)
+    } catch {
+      return []
+    }
+    const listed: MarkedWorktree[] = []
+    for (const projBucket of projectBuckets) {
+      if (!BUCKET_NAME.test(projBucket)) continue
+      const projDir = join(bundlesRoot, projBucket)
+      let bundleIds: string[]
+      try {
+        await realDirectories(projDir)
+        bundleIds = await readdir(projDir)
+      } catch {
+        continue
+      }
+      for (const bundleId of bundleIds) {
+        if (!WORKTREE_NAME.test(bundleId)) continue
+        const bundleDir = join(projDir, bundleId)
+        let slots: string[]
+        try {
+          await realDirectories(bundleDir)
+          slots = await readdir(bundleDir)
+        } catch {
+          continue
+        }
+        for (const slot of slots) {
+          if (!SLOT_NAME.test(slot)) continue
+          const path = join(bundleDir, slot)
+          const found = await this.marked(path)
+          if (!found) continue
+          const common = commonDirOf(found.layout)
+          if (!common) continue
+          const canonicalCommon = await canonicalPath(common).catch(() => resolve(common))
+          if (commons && !commons.has(canonicalCommon) && !commons.has(common)) continue
+          const info = folderByCommon?.get(canonicalCommon) ?? folderByCommon?.get(common)
+          const branch = 'branch' in found.layout.head ? shownName(found.layout.head.branch) : undefined
+          listed.push({
+            name: this.worktreeNameOf(path, found.marker),
+            path,
+            ...(branch ? { branch } : {}),
+            ...(found.marker.sessionId ? { sessionId: found.marker.sessionId } : {}),
+            existingBranch: found.marker.existingBranch === true,
+            private: found.marker.private === true,
+            bundleId: found.marker.bundleId ?? bundleId,
+            ...(found.marker.workspaceId ? { workspaceId: found.marker.workspaceId } : {}),
+            folderId: found.marker.folderId ?? info?.id,
+            folderName: info?.name ?? slot,
+            ...(found.marker.createdAt ? { createdAt: found.marker.createdAt } : {}),
+          })
+        }
+      }
+    }
+    return listed
+  }
+
+  private async listBucket(bucket: string, common: string, fallback?: { folderId: string; folderName: string }): Promise<MarkedWorktree[]> {
     let names: string[]
     try {
       await realDirectories(bucket)
@@ -717,12 +1266,17 @@ export class Worktrees {
     } catch {
       return []
     }
+    const canonicalTarget = await canonicalPath(common).catch(() => resolve(common))
     const listed: MarkedWorktree[] = []
     for (const name of names) {
       if (!WORKTREE_NAME.test(name)) continue
       const path = join(bucket, name)
       const found = await this.marked(path)
-      if (!found || commonDirOf(found.layout) !== common) continue
+      if (!found) continue
+      const foundCommon = commonDirOf(found.layout)
+      if (!foundCommon) continue
+      const canonicalFound = await canonicalPath(foundCommon).catch(() => resolve(foundCommon))
+      if (foundCommon !== common && canonicalFound !== canonicalTarget) continue
       const branch = 'branch' in found.layout.head ? shownName(found.layout.head.branch) : undefined
       listed.push({
         name,
@@ -731,6 +1285,11 @@ export class Worktrees {
         ...(found.marker.sessionId ? { sessionId: found.marker.sessionId } : {}),
         existingBranch: found.marker.existingBranch === true,
         private: found.marker.private === true,
+        ...(found.marker.bundleId ? { bundleId: found.marker.bundleId } : {}),
+        ...(found.marker.workspaceId ? { workspaceId: found.marker.workspaceId } : {}),
+        ...((found.marker.folderId ?? fallback?.folderId) ? { folderId: found.marker.folderId ?? fallback?.folderId } : {}),
+        ...(fallback?.folderName ? { folderName: fallback.folderName } : {}),
+        ...(found.marker.createdAt ? { createdAt: found.marker.createdAt } : {}),
       })
     }
     return listed
@@ -1028,7 +1587,8 @@ export class Worktrees {
         { maxBytes: 16 * 1024 * 1024, env },
       )
       .then(numstat, () => undefined)
-    const name = basename(path)
+    const name = this.worktreeNameOf(path, found.marker)
+    const includeIgnored = await countUnmodifiedIncludeCopies(path, counted.ignoredFilePaths, counted.ignoredDirs, found.marker.copiedFiles)
     const head = 'branch' in found.layout.head ? found.layout.head.branch : undefined
     let unpushed: number | undefined
     if (!counted.upstream && counted.head) {
@@ -1062,14 +1622,37 @@ export class Worktrees {
       ? await this.mergedInto(git, source, ownTip!, { name: own!, ...(base ? { base } : {}) }).catch(() => undefined)
       : undefined
     const shown = head ? shownName(head) : undefined
+    const mergedView = merged
+      ? merged.into === 'default'
+        ? { into: 'default' as const, ref: shownName(merged.ref.replace(/^refs\/(?:heads|remotes)\//u, '')) ?? '…' }
+        : { into: 'start' as const }
+      : undefined
+    const tier = classifyWorktreeTier({
+      files: counted.files,
+      ignored,
+      includeIgnored,
+      nested: scan.nested,
+      tooLarge: scan.tooLarge,
+      submodules,
+      submoduleData: modules,
+      ownBranch,
+      atStart: Boolean(ownBranch && base && ownTip === base),
+      merged: mergedView,
+      ahead: counted.upstream ? counted.ahead : undefined,
+      unpushed,
+    })
     const facts: WorktreeInventory = {
       name,
       ...(shown ? { branch: shown } : {}),
+      ...(found.marker.folderId ? { folderId: found.marker.folderId } : {}),
+      ...(found.bundle ? { folderName: basename(path) } : {}),
+      ...(found.marker.bundleId ? { bundleId: found.marker.bundleId } : {}),
       staged: counted.staged,
       unstaged: counted.unstaged,
       untracked: counted.untracked,
       files: counted.files,
       ignored,
+      ...(includeIgnored > 0 ? { includeIgnored } : {}),
       ...(counted.ignoredExample ? { ignoredExample: counted.ignoredExample } : {}),
       ...(ignoredFolders.length
         ? {
@@ -1087,14 +1670,8 @@ export class Worktrees {
       ...(counted.upstream ? { upstream: counted.upstream, ahead: counted.ahead } : {}),
       ...(unpushed !== undefined ? { unpushed } : {}),
       ownBranch,
-      ...(merged
-        ? {
-            merged:
-              merged.into === 'default'
-                ? { into: 'default' as const, ref: shownName(merged.ref.replace(/^refs\/(?:heads|remotes)\//u, '')) ?? '…' }
-                : { into: 'start' as const },
-          }
-        : {}),
+      ...(mergedView ? { merged: mergedView } : {}),
+      tier,
     }
     return { found, git, source, drivers, facts, own: ownBranch ? { name: own!, tip: ownTip!, ...(base ? { base } : {}) } : undefined }
   }
@@ -1167,15 +1744,55 @@ export class Worktrees {
       }
       this.unbound.delete(path)
       const request = this.requestOf.get(path)
-      if (request !== undefined) this.requests.delete(request)
+      if (request !== undefined) {
+        this.requests.delete(request)
+        this.bundleRequests.delete(request)
+      }
       this.requestOf.delete(path)
       let branch: 'deleted' | 'kept' | 'none' = 'none'
       if (own) branch = input.deleteBranch === true && (await this.dropBranch(git, source, own)) ? 'deleted' : 'kept'
-      await rmdir(dirname(path)).catch(() => {})
+      const parent = dirname(path)
+      await rmdir(parent).catch(() => {})
+      if (basename(dirname(dirname(parent))) === BUNDLES_DIR) {
+        await rmdir(dirname(parent)).catch(() => {})
+      }
       return { facts, branch, ...(own ? { branchName: own.name } : {}) }
     } finally {
       this.removing.delete(path)
     }
+  }
+
+  /**
+   * Safe automated removal for zero-risk (`pristine`, or `merged-clean` when `allowMergedClean` is set) worktrees.
+   * Re-inspects live state and refuses unless every ignored file is an unmodified `.worktreeinclude` copy, zero files
+   * are uncommitted, and no blocker exists. Never touches dirty or unmerged worktrees.
+   */
+  async removeAutoClean(
+    path: string,
+    input: {
+      directory?: string
+      allowMergedClean?: boolean
+      deleteBranch?: boolean
+      audit: (facts: WorktreeInventory) => Promise<void>
+    },
+  ): Promise<
+    | { removed: true; facts: WorktreeInventory; branch: 'deleted' | 'kept' | 'none'; branchName?: string }
+    | { removed: false; tier?: WorktreeCleanupTier }
+  > {
+    if (this.busy(path)) return { removed: false }
+    const inspected = await this.inspect(path).catch(() => undefined)
+    if (!inspected) return { removed: false }
+    const { facts } = inspected
+    const allowed = facts.tier === 'pristine' || (input.allowMergedClean === true && facts.tier === 'merged-clean')
+    if (!allowed) return { removed: false, tier: facts.tier }
+    const totalDiscard = facts.files + facts.ignored
+    const outcome = await this.remove(path, {
+      ...(input.directory ? { directory: input.directory } : {}),
+      ...(totalDiscard > 0 ? { discard: totalDiscard, digest: facts.digest } : {}),
+      deleteBranch: input.deleteBranch ?? (facts.ownBranch && facts.merged !== undefined),
+      audit: input.audit,
+    })
+    return { removed: true, ...outcome }
   }
 
   private config(git: GitReader, layout: GitLayout): Promise<Buffer> {
@@ -1278,21 +1895,15 @@ export class Worktrees {
       await git
         .run(source, [...WRITE_CONFIG, 'update-ref', '-d', `refs/heads/${made.branch}`, made.base], { maxBytes: 64 * 1024, env: WRITE_ENV })
         .catch(() => this.options.log(`会话没有开始，工作树已移除，分支 ${made.branch} 保留。`))
-    await rmdir(dirname(made.path)).catch(() => {})
+    const parent = dirname(made.path)
+    await rmdir(parent).catch(() => {})
+    if (basename(dirname(dirname(parent))) === BUNDLES_DIR) {
+      await rmdir(dirname(parent)).catch(() => {})
+    }
     return true
   }
 
-  private async make(sourcePath: string, requestId: string, start: Exclude<WorktreeStart, { from: 'reuse' }>): Promise<Worktree> {
-    const { git, source, common, base: head, drivers: sourceDrivers, root, placed } = await this.prepare(sourcePath)
-    const repository = bucketName(source.root)
-    const buckets = this.roots().map(path => join(path, repository))
-    // A retry can belong to a previously allocated checkout even after its root or branch changed.
-    for (const bucket of buckets) {
-      const known = await this.earlier(bucket, common, requestId)
-      if (known) return known
-    }
-    const { commit: base, existing } = await this.resolve(git, source, start, head)
-    const config = (layout: GitLayout) => this.config(git, layout)
+  private async ensureRoot(root: string, placed: (at: string) => void): Promise<void> {
     try {
       await mkdir(root, { recursive: true, mode: 0o700 })
     } catch {
@@ -1308,6 +1919,140 @@ export class Worktrees {
         throw failed('新建工作树文件夹')
       }
     }
+  }
+
+  /** Performs the restricted `worktree add --no-checkout` -> marker write -> `reset --hard` -> `.worktreeinclude` sequence. */
+  private async checkoutInto(input: {
+    git: GitReader
+    source: GitLayout
+    common: string
+    sourceDrivers: readonly string[]
+    path: string
+    branch: string
+    base: string
+    existing?: string
+    requestId: string
+    bundleId?: string
+    workspaceId?: string
+    folderId?: string
+  }): Promise<Worktree> {
+    const { git, source, common, sourceDrivers, path, branch, base, existing, requestId, bundleId, workspaceId, folderId } = input
+    let added = false
+    const rollback = async () => {
+      const problems: string[] = []
+      const registered = added || (await readGitLayout(path)) !== undefined
+      let removed = false
+      if (registered)
+        removed = await git
+          .run(source, [...WRITE_CONFIG, 'worktree', 'remove', '--force', '--force', path], {
+            maxBytes: 64 * 1024,
+            env: { ...WRITE_ENV, ...filterOverrides(sourceDrivers) },
+          })
+          .then(
+            () => true,
+            () => (problems.push('worktree remove'), false),
+          )
+      if (!removed) await rm(path, { recursive: true, force: true }).catch(() => problems.push('folder'))
+      const tip = existing ? undefined : await git.commit(source, `refs/heads/${branch}`).catch(() => base)
+      if (tip)
+        await git
+          .run(source, [...WRITE_CONFIG, 'update-ref', '-d', `refs/heads/${branch}`, base], { maxBytes: 64 * 1024, env: WRITE_ENV })
+          .catch(() => problems.push('branch'))
+      if (problems.length) {
+        this.options.log(`新建工作树失败后没能完全撤销（${problems.join('、')}）：${path}，分支 ${branch}。`)
+        return new AppError(500, 'worktree-rollback-failed', `新建工作树失败，也没能完全撤销：请检查 ${path} 与分支 ${branch}。`)
+      }
+      return undefined
+    }
+
+    try {
+      try {
+        const add = existing
+          ? ['worktree', 'add', '--no-checkout', path, existing]
+          : ['worktree', 'add', '--no-checkout', '-b', branch, path, base]
+        await git.run(source, [...WRITE_CONFIG, ...add], {
+          maxBytes: 64 * 1024,
+          env: { ...WRITE_ENV, ...filterOverrides(sourceDrivers) },
+        })
+      } catch {
+        throw failed('git worktree add')
+      }
+      added = true
+      const layout = await readGitLayout(path)
+      if (
+        !layout
+        || layout.root !== path
+        || dirname(dirname(layout.gitdir)) !== common
+        || !('branch' in layout.head)
+        || layout.head.branch !== branch
+      )
+        throw failed('检查新工作树')
+      const createdAt = (this.options.clock ?? Date.now)()
+      const baseMarker = {
+        version: 2 as const,
+        request: sha256Hex(requestId),
+        ...(existing ? { existingBranch: true as const } : { base }),
+        ...(bundleId ? { bundleId } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(folderId ? { folderId } : {}),
+        ...(createdAt > 0 ? { createdAt } : {}),
+      }
+      try {
+        await writeFile(join(layout.gitdir, MARKER_FILE), `${JSON.stringify(baseMarker)}\n`, {
+          flag: 'wx',
+          mode: 0o600,
+        })
+      } catch {
+        throw failed('写入标记')
+      }
+      const drivers = readConfig(await this.config(git, layout))
+      try {
+        await git.run(layout, [...WRITE_CONFIG, 'reset', '--quiet', '--hard', '--no-recurse-submodules', base], {
+          maxBytes: 1024 * 1024,
+          env: { ...WRITE_ENV, ...filterOverrides(drivers) },
+          timeoutMs: CHECKOUT_TIMEOUT_MS,
+        })
+      } catch {
+        throw failed('检出文件')
+      }
+      await realDirectories(path)
+      const { copied, copiedFiles } = await this.include(git, source, path)
+      if (Object.keys(copiedFiles).length > 0) {
+        await writeFileAtomic(join(layout.gitdir, MARKER_FILE), `${JSON.stringify({ ...baseMarker, copiedFiles })}\n`).catch(() => {})
+      }
+      const unfiltered = drivers.length ? await this.unfiltered(git, layout, drivers) : 0
+      return {
+        path,
+        branch,
+        base,
+        copied,
+        ...(unfiltered === undefined ? {} : { unfiltered }),
+        ...(existing ? { existingBranch: true as const } : {}),
+        ...(bundleId ? { bundleId } : {}),
+        ...(folderId ? { folderId } : {}),
+      }
+    } catch (error) {
+      const incomplete = await rollback()
+      throw incomplete ?? error
+    }
+  }
+
+  private async make(
+    sourcePath: string,
+    requestId: string,
+    start: Exclude<WorktreeStart, { from: 'reuse' }>,
+    meta?: { workspaceId?: string; folderId?: string },
+  ): Promise<Worktree> {
+    const { git, source, common, base: head, drivers: sourceDrivers, root, placed } = await this.prepare(sourcePath)
+    const repository = bucketName(source.root)
+    const buckets = this.roots().map(path => join(path, repository))
+    // A retry can belong to a previously allocated checkout even after its root or branch changed.
+    for (const bucket of buckets) {
+      const known = await this.earlier(bucket, common, requestId)
+      if (known) return known
+    }
+    const { commit: base, existing } = await this.resolve(git, source, start, head)
+    await this.ensureRoot(root, placed)
 
     const bucket = join(root, repository)
     try {
@@ -1339,95 +2084,317 @@ export class Worktrees {
       await rmdir(bucket).catch(() => {})
       throw failed('工作树名称连续重复')
     }
-
-    let added = false
-    const rollback = async () => {
-      const problems: string[] = []
-      // A `worktree add` that failed or was stopped can still have registered the worktree or made the branch.
-      const registered = added || (await readGitLayout(path)) !== undefined
-      let removed = false
-      if (registered)
-        removed = await git
-          .run(source, [...WRITE_CONFIG, 'worktree', 'remove', '--force', '--force', path], {
-            maxBytes: 64 * 1024,
-            env: { ...WRITE_ENV, ...filterOverrides(sourceDrivers) },
-          })
-          .then(
-            () => true,
-            () => (problems.push('worktree remove'), false),
-          )
-      if (!removed) await rm(path, { recursive: true, force: true }).catch(() => problems.push('folder'))
-      const tip = existing ? undefined : await git.commit(source, `refs/heads/${branch}`).catch(() => base)
-      // Only a branch this start made, and only while it still names the commit it was made at: nothing else has used it.
-      if (tip)
-        await git
-          .run(source, [...WRITE_CONFIG, 'update-ref', '-d', `refs/heads/${branch}`, base], { maxBytes: 64 * 1024, env: WRITE_ENV })
-          .catch(() => problems.push('branch'))
-      await rmdir(bucket).catch(() => {})
-      if (problems.length) {
-        this.options.log(`新建工作树失败后没能完全撤销（${problems.join('、')}）：${path}，分支 ${branch}。`)
-        return new AppError(500, 'worktree-rollback-failed', `新建工作树失败，也没能完全撤销：请检查 ${path} 与分支 ${branch}。`)
-      }
-      return undefined
-    }
-
     try {
-      try {
-        // An existing branch is checked out by its name; Git itself refuses one checked out in another worktree.
-        const add = existing
-          ? ['worktree', 'add', '--no-checkout', path, existing]
-          : ['worktree', 'add', '--no-checkout', '-b', branch, path, base]
-        await git.run(source, [...WRITE_CONFIG, ...add], {
-          maxBytes: 64 * 1024,
-          env: { ...WRITE_ENV, ...filterOverrides(sourceDrivers) },
-        })
-      } catch {
-        throw failed('git worktree add')
-      }
-      added = true
-      const layout = await readGitLayout(path)
-      if (
-        !layout
-        || layout.root !== path
-        || dirname(dirname(layout.gitdir)) !== common
-        || !('branch' in layout.head)
-        || layout.head.branch !== branch
-      )
-        throw failed('检查新工作树')
-      try {
-        const marker = { version: 1, request: sha256Hex(requestId), ...(existing ? { existingBranch: true } : { base }) }
-        await writeFile(join(layout.gitdir, MARKER_FILE), `${JSON.stringify(marker)}\n`, {
-          flag: 'wx',
-          mode: 0o600,
-        })
-      } catch {
-        throw failed('写入标记')
-      }
-      // Read again where the files will be written: configuration can depend on the worktree and its branch.
-      const drivers = readConfig(await config(layout))
-      try {
-        await git.run(layout, [...WRITE_CONFIG, 'reset', '--quiet', '--hard', '--no-recurse-submodules', base], {
-          maxBytes: 1024 * 1024,
-          env: { ...WRITE_ENV, ...filterOverrides(drivers) },
-          timeoutMs: CHECKOUT_TIMEOUT_MS,
-        })
-      } catch {
-        throw failed('检出文件')
-      }
-      await realDirectories(path)
-      const copied = await this.include(git, source, path)
-      const unfiltered = drivers.length ? await this.unfiltered(git, layout, drivers) : 0
-      return {
+      return await this.checkoutInto({
+        git,
+        source,
+        common,
+        sourceDrivers,
         path,
         branch,
         base,
-        copied,
-        ...(unfiltered === undefined ? {} : { unfiltered }),
-        ...(existing ? { existingBranch: true as const } : {}),
+        ...(existing ? { existing } : {}),
+        requestId,
+        ...(meta?.workspaceId ? { workspaceId: meta.workspaceId } : {}),
+        ...(meta?.folderId ? { folderId: meta.folderId } : {}),
+      })
+    } catch (error) {
+      await rmdir(bucket).catch(() => {})
+      throw error
+    }
+  }
+
+  /** Finds a bundle already created for `requestId` under `<root>/bundles/<projectBucket>/`, for idempotent retries. */
+  private async earlierBundle(
+    projectBucket: string,
+    folders: readonly ProjectFolder[],
+    requestId: string,
+    preflight: Awaited<ReturnType<Worktrees['preflightProject']>>['items'],
+  ): Promise<WorktreeBundle | undefined> {
+    const request = sha256Hex(requestId)
+    for (const root of this.roots()) {
+      const projDir = join(root, BUNDLES_DIR, projectBucket)
+      let bundleIds: string[]
+      try {
+        await realDirectories(projDir)
+        bundleIds = await readdir(projDir)
+      } catch {
+        continue
+      }
+      for (const bundleId of bundleIds) {
+        if (!WORKTREE_NAME.test(bundleId)) continue
+        const bundleDir = join(projDir, bundleId)
+        let slots: string[]
+        try {
+          await realDirectories(bundleDir)
+          slots = await readdir(bundleDir)
+        } catch {
+          continue
+        }
+        const entriesByFolder = new Map<string, WorktreeBundleEntry>()
+        for (const slot of slots) {
+          if (!SLOT_NAME.test(slot)) continue
+          const slotPath = join(bundleDir, slot)
+          const found = await this.marked(slotPath)
+          if (!found || found.marker.request !== request || !found.marker.folderId) continue
+          const head = 'branch' in found.layout.head && BRANCH_NAME.test(found.layout.head.branch) ? found.layout.head.branch : undefined
+          const orig = folders.find(f => f.id === found.marker.folderId)
+          entriesByFolder.set(found.marker.folderId, {
+            path: slotPath,
+            branch: head ?? `latch/${bundleId}`,
+            base: found.marker.base ?? '',
+            copied: 0,
+            bundleId,
+            folderId: found.marker.folderId,
+            folderName: orig ? basename(orig.path) : slot,
+            sourcePath: orig?.path ?? slotPath,
+            ...(found.marker.existingBranch ? { existingBranch: true as const } : {}),
+          })
+        }
+        const readyItems = preflight.filter(item => item.status === 'ready')
+        if (readyItems.length && readyItems.every(item => entriesByFolder.has(item.folderId))) {
+          const entries = readyItems.map(item => entriesByFolder.get(item.folderId)!)
+          const mappedFolders = this.mapBundleFolders(folders, preflight, entriesByFolder)
+          return { bundleId, primaryPath: mappedFolders[0]!.path, folders: mappedFolders, entries }
+        }
+      }
+    }
+    return undefined
+  }
+
+  private mapBundleFolders(
+    folders: readonly ProjectFolder[],
+    preflight: Awaited<ReturnType<Worktrees['preflightProject']>>['items'],
+    entriesByFolder: ReadonlyMap<string, WorktreeBundleEntry>,
+  ): ProjectFolder[] {
+    return folders.map(folder => {
+      const info = preflight.find(item => item.folderId === folder.id)
+      const direct = entriesByFolder.get(folder.id)
+      if (direct) return { id: folder.id, path: direct.path }
+      if (info?.status === 'shared-repo' && info.sharedWith) {
+        const parent = entriesByFolder.get(info.sharedWith)
+        if (parent) {
+          return { id: folder.id, path: info.relativePath ? join(parent.path, info.relativePath) : parent.path }
+        }
+      }
+      return { id: folder.id, path: folder.path }
+    })
+  }
+
+  private async makeBundle(
+    workspaceId: string,
+    folders: readonly ProjectFolder[],
+    requestId: string,
+    start: Exclude<WorktreeStart, { from: 'reuse' }>,
+  ): Promise<WorktreeBundle> {
+    const { items } = await this.preflightProject(folders)
+    const ready = items.filter(item => item.status === 'ready' && item.prepared)
+    if (!ready.length) {
+      const blocked = items.find(item => item.status === 'blocked')
+      if (blocked?.reason) throw refuse('worktree-project-blocked', blocked.reason)
+      throw refuse('worktree-not-repository', '这个项目里没有可用的 Git 仓库文件夹，没有新建工作树。')
+    }
+    const blocked = items.find(item => item.status === 'blocked')
+    if (blocked) {
+      throw refuse(
+        'worktree-project-blocked',
+        `项目中的「${escapeSecurityText(blocked.name)}」无法创建工作树：${blocked.reason ?? '仓库状态不符合要求'}`,
+      )
+    }
+
+    const projectBucket = projectBucketName(workspaceId, folders[0]!.path)
+    const earlier = await this.earlierBundle(projectBucket, folders, requestId, items)
+    if (earlier) return earlier
+
+    // Resolve start points across every ready repo BEFORE touching disk.
+    const resolved = new Map<string, { commit: string; existing?: string }>()
+    for (let index = 0; index < ready.length; index += 1) {
+      const item = ready[index]!
+      const prep = item.prepared!
+      // For `head` (the common multi-repo case), each repo starts from its own HEAD on the shared `latch/<bundleId>` branch.
+      // For `pr` / `commit` / `branch`, apply to primary repo (and other repos when matching ref exists; otherwise fail clearly for explicit branch/commit).
+      const targetStart: Exclude<WorktreeStart, { from: 'reuse' }> = start.from === 'pr' && index > 0 ? { from: 'head' } : start
+      resolved.set(item.folderId, await this.resolve(prep.git, prep.source, targetStart, prep.base))
+    }
+
+    const root = ready[0]!.prepared!.root
+    await this.ensureRoot(root, at => {
+      for (const item of ready) item.prepared!.placed(at)
+    })
+    const bundlesRoot = join(root, BUNDLES_DIR)
+    try {
+      await mkdir(bundlesRoot, { mode: 0o700 })
+    } catch (error) {
+      if (codeOf(error) !== 'EEXIST') throw failed('新建工作树文件夹')
+    }
+    await realDirectories(bundlesRoot)
+
+    const projDir = join(bundlesRoot, projectBucket)
+    try {
+      await mkdir(projDir, { mode: 0o700 })
+    } catch (error) {
+      if (codeOf(error) !== 'EEXIST') throw failed('新建工作树文件夹')
+    }
+    await realDirectories(projDir)
+
+    let bundleId: string | undefined
+    let bundleDir: string | undefined
+    for (let attempt = 0; attempt < ATTEMPTS && !bundleId; attempt++) {
+      const candidate = sessionFolderName(
+        new Date((this.options.clock ?? Date.now)()),
+        this.options.suffix?.() ?? randomBytes(2).toString('hex'),
+      )
+      if (!WORKTREE_NAME.test(candidate)) throw failed('命名')
+      let collision = false
+      for (const item of ready) {
+        if (await item.prepared!.git.commit(item.prepared!.source, `refs/heads/latch/${candidate}`)) {
+          collision = true
+          break
+        }
+      }
+      if (collision) continue
+      try {
+        await mkdir(join(projDir, candidate), { mode: 0o755 })
+      } catch (error) {
+        if (codeOf(error) === 'EEXIST') continue
+        throw failed('新建工作树文件夹')
+      }
+      bundleId = candidate
+      bundleDir = join(projDir, candidate)
+    }
+    if (!bundleId || !bundleDir) {
+      await rmdir(projDir).catch(() => {})
+      throw failed('工作树名称连续重复')
+    }
+
+    // Create each repo slot in deterministic order; roll back all prior slots atomically on any failure.
+    const takenSlots = new Set<string>()
+    const created: WorktreeBundleEntry[] = []
+    const entriesByFolder = new Map<string, WorktreeBundleEntry>()
+    try {
+      for (const item of ready) {
+        const prep = item.prepared!
+        const startPoint = resolved.get(item.folderId)!
+        const slotName = slotNameFor(item.sourcePath, takenSlots)
+        const slotPath = join(bundleDir, slotName)
+        try {
+          await mkdir(slotPath, { mode: 0o755 })
+        } catch {
+          throw failed(`新建 ${item.name} 工作树目录`)
+        }
+        const branch = startPoint.existing ?? `latch/${bundleId}`
+        const made = await this.checkoutInto({
+          git: prep.git,
+          source: prep.source,
+          common: prep.common,
+          sourceDrivers: prep.drivers,
+          path: slotPath,
+          branch,
+          base: startPoint.commit,
+          ...(startPoint.existing ? { existing: startPoint.existing } : {}),
+          requestId,
+          bundleId,
+          workspaceId,
+          folderId: item.folderId,
+        })
+        const entry: WorktreeBundleEntry = {
+          ...made,
+          bundleId,
+          folderId: item.folderId,
+          folderName: item.name,
+          sourcePath: item.sourcePath,
+        }
+        created.push(entry)
+        entriesByFolder.set(item.folderId, entry)
       }
     } catch (error) {
-      const incomplete = await rollback()
-      throw incomplete ?? error
+      // Atomic reverse rollback of every already-created repository worktree in this bundle.
+      for (let i = created.length - 1; i >= 0; i -= 1) {
+        await this.discard(created[i]!, requestId).catch(() => {})
+      }
+      await rmdir(bundleDir).catch(() => {})
+      await rmdir(projDir).catch(() => {})
+      throw error
+    }
+
+    const mappedFolders = this.mapBundleFolders(folders, items, entriesByFolder)
+    return {
+      bundleId,
+      primaryPath: mappedFolders[0]!.path,
+      folders: mappedFolders,
+      entries: created,
+    }
+  }
+
+  private async reuseBundle(
+    workspaceId: string,
+    folders: readonly ProjectFolder[],
+    bundleId: string,
+    requestId: string,
+    held: ((sessionId: string | undefined, secret: boolean) => Promise<string | undefined>) | undefined,
+  ): Promise<WorktreeBundle> {
+    const unknown = () => refuse('worktree-reuse-unknown', '找不到这个项目里由 Latch 新建、标记有效的这个工作树组，没有开始会话。')
+    if (!WORKTREE_NAME.test(bundleId)) throw unknown()
+    const { items } = await this.preflightProject(folders)
+    const ready = items.filter(item => item.status === 'ready' && item.prepared)
+    if (!ready.length) throw refuse('worktree-not-repository', '这个项目里没有可用的 Git 仓库文件夹，没有开始会话。')
+    const listed = (await this.listProject(folders)).filter(entry => entry.bundleId === bundleId || entry.name === bundleId)
+    if (!listed.length) throw unknown()
+
+    const request = sha256Hex(requestId)
+    const checked: Array<{ entry: MarkedWorktree; found: NonNullable<Awaited<ReturnType<Worktrees['marked']>>> }> = []
+    for (const entry of listed) {
+      const found = await this.marked(entry.path)
+      if (!found) throw unknown()
+      if (found.marker.request !== request) {
+        if (this.unbound.has(entry.path) || this.removing.has(entry.path))
+          throw refuse('worktree-reuse-busy', '这个工作树组正被另一次开始或移除使用，没有开始会话。')
+        const reason = await held?.(found.marker.sessionId, found.marker.private === true)
+        if (reason) throw refuse('worktree-reuse-held', reason)
+      }
+      checked.push({ entry, found })
+    }
+
+    const entries: WorktreeBundleEntry[] = []
+    const entriesByFolder = new Map<string, WorktreeBundleEntry>()
+    for (const { entry, found } of checked) {
+      if (found.marker.request !== request) {
+        const marker = {
+          ...found.marker,
+          version: 2 as const,
+          request,
+          ...(found.marker.private ? { private: true as const } : {}),
+        }
+        delete marker.sessionId
+        await writeFileAtomic(join(found.layout.gitdir, MARKER_FILE), `${JSON.stringify(marker)}\n`).catch(() => {
+          throw failed('写入标记')
+        })
+      }
+      const head = 'branch' in found.layout.head && BRANCH_NAME.test(found.layout.head.branch) ? found.layout.head.branch : undefined
+      const folderId = entry.folderId ?? found.marker.folderId ?? ready[0]!.folderId
+      const orig = folders.find(f => f.id === folderId)
+      const built: WorktreeBundleEntry = {
+        path: entry.path,
+        branch: head ?? `latch/${bundleId}`,
+        base: found.marker.base ?? '',
+        copied: 0,
+        reused: true,
+        bundleId,
+        folderId,
+        folderName: orig ? basename(orig.path) : (entry.folderName ?? basename(entry.path)),
+        sourcePath: orig?.path ?? entry.path,
+        ...(found.marker.existingBranch ? { existingBranch: true as const } : {}),
+      }
+      entries.push(built)
+      entriesByFolder.set(folderId, built)
+    }
+    const mappedFolders = this.mapBundleFolders(folders, items, entriesByFolder)
+    return {
+      bundleId,
+      primaryPath: mappedFolders[0]!.path,
+      folders: mappedFolders,
+      entries,
+      reused: true,
     }
   }
 
@@ -1435,14 +2402,14 @@ export class Worktrees {
    * `.worktreeinclude` at the source's top level, in gitignore syntax: the source's files it matches that Git also
    * ignores (`.env` and the like) are copied to the same paths. An existing file is kept; links are never followed.
    */
-  private async include(git: GitReader, source: GitLayout, path: string): Promise<number> {
+  private async include(git: GitReader, source: GitLayout, path: string): Promise<{ copied: number; copiedFiles: Record<string, string> }> {
     const file = join(source.root, INCLUDE_FILE)
     try {
       const info = await lstat(file)
       if (!info.isFile()) throw refuse('worktree-include', '.worktreeinclude 不是普通文件，没有新建工作树。请把它换成普通文件或删除它。')
       if (info.size > INCLUDE_FILE_LIMIT) throw refuse('worktree-include', '.worktreeinclude 超过 64 KB，没有新建工作树。')
     } catch (error) {
-      if (codeOf(error) === 'ENOENT') return 0
+      if (codeOf(error) === 'ENOENT') return { copied: 0, copiedFiles: {} }
       throw error
     }
     let listed: string[]
@@ -1454,7 +2421,7 @@ export class Worktrees {
       })
       const candidates = matched.toString('utf8').split('\0').filter(Boolean)
       if (candidates.length > INCLUDE_LIMIT) throw new GitError('output-limit')
-      if (!candidates.length) return 0
+      if (!candidates.length) return { copied: 0, copiedFiles: {} }
       const ignored = await git.run(source, [...WRITE_CONFIG, 'check-ignore', '-z', '--stdin'], {
         input: `${candidates.join('\0')}\0`,
         maxBytes: 16 * 1024 * 1024,
@@ -1468,38 +2435,45 @@ export class Worktrees {
       throw failed('读取 .worktreeinclude')
     }
     let copied = 0
+    const copiedFiles: Record<string, string> = {}
     for (const name of listed) {
       const parts = name.split('/')
       if (isAbsolute(name) || parts.some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git')) continue
-      if (await this.copy(source.root, path, parts)) copied++
+      const digest = await this.copy(source.root, path, parts)
+      if (digest !== undefined) {
+        copied++
+        if (Object.keys(copiedFiles).length < INCLUDE_RECORD_LIMIT && name.length <= 512) {
+          copiedFiles[name] = digest
+        }
+      }
     }
-    return copied
+    return { copied, copiedFiles }
   }
 
-  /** One file, without following a link on either side; false when it is not a plain file or already exists there. */
-  private async copy(from: string, to: string, parts: readonly string[]): Promise<boolean> {
+  /** One file, without following a link on either side; returns its SHA-256 when copied, or undefined when skipped. */
+  private async copy(from: string, to: string, parts: readonly string[]): Promise<string | undefined> {
     for (let depth = 1; depth < parts.length; depth++) {
       const info = await lstat(join(from, ...parts.slice(0, depth))).catch(() => undefined)
-      if (!info?.isDirectory()) return false
+      if (!info?.isDirectory()) return undefined
       const target = join(to, ...parts.slice(0, depth))
       const existing = await lstat(target).catch(() => undefined)
-      if (existing && !existing.isDirectory()) return false
+      if (existing && !existing.isDirectory()) return undefined
       if (!existing)
         await mkdir(target, { mode: 0o755 }).catch(error => {
           if (codeOf(error) !== 'EEXIST') throw failed(`复制 .worktreeinclude 列出的 ${parts.join('/')}`)
         })
-      if ((await lstat(target)).isSymbolicLink()) return false
+      if ((await lstat(target)).isSymbolicLink()) return undefined
     }
     let input
     try {
       input = await open(join(from, ...parts), constants.O_RDONLY | constants.O_NOFOLLOW)
     } catch (error) {
-      if (codeOf(error) === 'ELOOP' || codeOf(error) === 'ENOENT') return false
+      if (codeOf(error) === 'ELOOP' || codeOf(error) === 'ENOENT') return undefined
       throw failed(`复制 .worktreeinclude 列出的 ${parts.join('/')}`)
     }
     try {
       const info = await input.stat()
-      if (!info.isFile()) return false
+      if (!info.isFile()) return undefined
       let output
       try {
         output = await open(
@@ -1508,18 +2482,22 @@ export class Worktrees {
           info.mode & 0o777,
         )
       } catch (error) {
-        if (codeOf(error) === 'EEXIST') return false
+        if (codeOf(error) === 'EEXIST') return undefined
         throw failed(`复制 .worktreeinclude 列出的 ${parts.join('/')}`)
       }
+      const hash = createHash('sha256')
       try {
         const buffer = Buffer.allocUnsafe(64 * 1024)
-        for (let read; (read = (await input.read(buffer, 0, buffer.length, null)).bytesRead);) await output.write(buffer, 0, read)
+        for (let read; (read = (await input.read(buffer, 0, buffer.length, null)).bytesRead);) {
+          hash.update(buffer.subarray(0, read))
+          await output.write(buffer, 0, read)
+        }
       } catch {
         throw failed(`复制 .worktreeinclude 列出的 ${parts.join('/')}`)
       } finally {
         await output.close()
       }
-      return true
+      return hash.digest('hex')
     } finally {
       await input.close()
     }

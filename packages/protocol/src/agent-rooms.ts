@@ -1,5 +1,5 @@
 import type { AttachmentRef } from './attachments.ts'
-import type { ModelRef } from './settings.ts'
+import type { ModelRef, WorktreeCleanupTier, WorktreeInventory } from './settings.ts'
 
 /** Bounds enforced by Host schemas and displayed/guarded by clients for Agent Chat Rooms. */
 export const AGENT_ROOM_LIMITS = {
@@ -258,4 +258,39 @@ export interface AgentRoomControl {
   action: 'pause' | 'resume' | 'stop' | 'continue-limit' | 'retry'
   agentId?: string
   messageId?: string
+}
+
+/** One member repository worktree inside an Agent Room (`GET /agent-rooms/:id/worktrees`). */
+export interface AgentRoomWorktreeSlot {
+  sessionId: string
+  agentId: string
+  agentName: string
+  folderId: string
+  folderName: string
+  name: string
+  branch?: string
+  tier: WorktreeCleanupTier
+  files: number
+  ignored: number
+  unpushed?: number
+  ahead?: number
+  ownBranch: boolean
+  merged?: { into: 'default'; ref: string } | { into: 'start' }
+  digest: string
+  busy?: WorktreeInventory['busy']
+}
+
+/** Summary of all active worktrees held by members of an Agent Room, for room deletion and cleanup UI. */
+export interface AgentRoomWorktreesSummary {
+  roomId: string
+  slots: AgentRoomWorktreeSlot[]
+  summary: {
+    total: number
+    pristine: number
+    mergedClean: number
+    committedUnmerged: number
+    dirty: number
+    blocked: number
+    busy: number
+  }
 }

@@ -1,5 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react'
-import { Button, Checkbox, InlineNotice, Modal, ModalHeader, TextField } from '@latch-code/ui'
+import { FolderGit2 } from 'lucide-react'
+import { Button, FolderGlyph, Icon, InlineNotice, Modal, ModalHeader, TextField } from '@latch-code/ui'
+import { projectGitFolderCount } from '../../composerChoice.ts'
 import { errorMessage } from '../../core/api.ts'
 import { useComputers } from '../../core/computers.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
@@ -23,7 +25,7 @@ export function AgentRoomCreateDialog({
   const [selected, setSelected] = useState<string[]>(() => agents.slice(0, Math.min(2, agents.length)).map(a => a.id))
   const [title, setTitle] = useState('')
   const [workspaceId, setWorkspaceId] = useState('')
-  const [worktree, setWorktree] = useState(true)
+  const [worktree, setWorktree] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
@@ -33,6 +35,11 @@ export function AgentRoomCreateDialog({
     () => (workspaceId && workspaces.some(w => w.id === workspaceId) ? workspaceId : ''),
     [workspaceId, workspaces],
   )
+  const selectedWorkspace = useMemo(() => workspaces.find(w => w.id === effectiveWorkspaceId), [workspaces, effectiveWorkspaceId])
+  const gitFolderCount = useMemo(() => projectGitFolderCount(selectedWorkspace), [selectedWorkspace])
+  const totalFolderCount = selectedWorkspace?.folders?.length ?? (selectedWorkspace ? 1 : 0)
+  const nonGitFolderCount = Math.max(0, totalFolderCount - gitFolderCount)
+  const canUseWorktree = gitFolderCount > 0
 
   const toggleAgent = (id: string) => {
     setSelected(current => {
@@ -56,7 +63,7 @@ export function AgentRoomCreateDialog({
     try {
       const created = await createAgentRoom({
         title: title.trim() || autoTitle,
-        ...(effectiveWorkspaceId ? { workspaceId: effectiveWorkspaceId, worktree } : {}),
+        ...(effectiveWorkspaceId ? { workspaceId: effectiveWorkspaceId, worktree: canUseWorktree && worktree } : {}),
         memberIds: effectiveSelected,
         autoRelay: true,
         relayLimit: AGENT_ROOM_LIMITS.relayLimitDefault,
@@ -129,24 +136,64 @@ export function AgentRoomCreateDialog({
                 id="agent-room-project"
                 className="ui-input"
                 value={effectiveWorkspaceId}
-                onChange={e => setWorkspaceId(e.target.value)}>
+                onChange={e => {
+                  const nextId = e.target.value
+                  setWorkspaceId(nextId)
+                  const nextWs = workspaces.find(w => w.id === nextId)
+                  if (!projectGitFolderCount(nextWs)) setWorktree(false)
+                }}>
                 <option value="">{ROOM_COPY.noProject}</option>
-                {workspaces.map(w => (
-                  <option key={w.id} value={w.id}>
-                    {w.name}
-                  </option>
-                ))}
+                {workspaces.map(w => {
+                  const count = projectGitFolderCount(w)
+                  return (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                      {count > 1 ? ` · ${ROOM_COPY.roomWorktreesCount(count)}` : ''}
+                    </option>
+                  )
+                })}
               </select>
             </div>
           )}
 
           {effectiveWorkspaceId && (
-            <Checkbox
-              label={ROOM_COPY.worktree}
-              description={ROOM_COPY.worktreeHint}
-              checked={worktree}
-              onChange={e => setWorktree(e.target.checked)}
-            />
+            <div className="ui-field">
+              <span className="ui-field-label">{ROOM_COPY.worktreeModeLabel}</span>
+              <div className="worktree-mode-cards" role="radiogroup" aria-label={ROOM_COPY.worktreeModeLabel}>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!worktree || !canUseWorktree}
+                  className="worktree-mode-card"
+                  onClick={() => setWorktree(false)}>
+                  <span className="worktree-mode-card-head">
+                    <Icon icon={FolderGlyph} size={14} />
+                    <strong>{ROOM_COPY.worktreeModeShared}</strong>
+                  </span>
+                  <span className="worktree-mode-card-desc">{ROOM_COPY.worktreeModeSharedHint}</span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={worktree && canUseWorktree}
+                  disabled={!canUseWorktree}
+                  className="worktree-mode-card"
+                  onClick={() => setWorktree(true)}>
+                  <span className="worktree-mode-card-head">
+                    <Icon icon={FolderGit2} size={14} />
+                    <strong>{ROOM_COPY.worktreeModeIsolated}</strong>
+                    {gitFolderCount > 1 && <span className="worktree-mode-badge">{ROOM_COPY.roomWorktreesCount(gitFolderCount)}</span>}
+                  </span>
+                  <span className="worktree-mode-card-desc">
+                    {!canUseWorktree
+                      ? ROOM_COPY.worktreeModeUnavailable
+                      : gitFolderCount > 1
+                        ? ROOM_COPY.worktreeModeIsolatedMulti(gitFolderCount, nonGitFolderCount)
+                        : ROOM_COPY.worktreeModeIsolatedSingle}
+                  </span>
+                </button>
+              </div>
+            </div>
           )}
 
           {error && <InlineNotice tone="error">{error}</InlineNotice>}

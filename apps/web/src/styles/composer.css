@@ -1980,6 +1980,350 @@ button.prompt-chip {
   font-family: var(--mono);
   font-size: var(--fs-caption);
 }
+.worktree-tier-row {
+  margin-bottom: var(--sp-4);
+}
+.worktree-loading-skeleton {
+  display: grid;
+  gap: var(--sp-8);
+}
+
+/* Multi-repo preflight preview inside the FolderControl dropdown */
+.worktree-bundle-preview {
+  display: grid;
+  gap: 5px;
+  padding: 8px 10px;
+  margin: 4px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.worktree-bundle-preview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.worktree-bundle-preview-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-weight: 500;
+}
+.worktree-bundle-preview-meta {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+.worktree-bundle-preview-row[data-status='blocked'] .worktree-bundle-preview-meta {
+  color: var(--red);
+}
+
+/* Compact multi-repo count pill in the session top bar */
+.topbar-crumb-repos {
+  flex-shrink: 0;
+  margin-left: var(--sp-6);
+  padding: 0 var(--sp-6);
+  border-radius: var(--r-full);
+  background: var(--tag);
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Room creation & settings workspace isolation cards */
+.worktree-mode-cards {
+  display: grid;
+  gap: var(--sp-8);
+}
+.worktree-mode-card {
+  display: grid;
+  gap: var(--sp-4);
+  width: 100%;
+  padding: var(--sp-12) var(--sp-16);
+  text-align: left;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  color: var(--ink);
+  cursor: pointer;
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    border-color var(--m-micro) var(--e-micro),
+    box-shadow var(--m-micro) var(--e-micro);
+}
+.worktree-mode-card:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--card);
+}
+.worktree-mode-card[aria-checked='true'] {
+  border-color: var(--accent);
+  background: var(--card);
+  box-shadow:
+    0 0 0 1px var(--accent),
+    var(--sh-1);
+}
+.worktree-mode-card:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.worktree-mode-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  font-weight: 500;
+}
+.worktree-mode-card-desc {
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--muted);
+}
+.worktree-mode-badge {
+  margin-left: auto;
+  padding: var(--sp-2) var(--sp-6);
+  border-radius: var(--r-full);
+  background: var(--tag);
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-weight: 500;
+}
+
+/* Multi-repo bundle release & delete choice UI */
+.worktree-bundle-release {
+  display: grid;
+  gap: var(--sp-12);
+}
+.worktree-bundle-summary {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.worktree-bundle-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-6);
+}
+.worktree-bundle-list {
+  display: grid;
+  gap: var(--sp-10);
+  max-height: 340px;
+  overflow-y: auto;
+  padding: var(--sp-2);
+}
+.worktree-bundle-card {
+  display: grid;
+  gap: var(--sp-8);
+  padding: var(--sp-12) var(--sp-16);
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--sunken);
+  transition:
+    border-color var(--m-micro) var(--e-micro),
+    background-color var(--m-micro) var(--e-micro),
+    box-shadow var(--m-micro) var(--e-micro);
+}
+.worktree-bundle-card[data-selected] {
+  border-color: var(--line-strong);
+  background: var(--card);
+  box-shadow: var(--sh-1);
+}
+.worktree-bundle-card[data-removed],
+.worktree-bundle-card[data-blocked] {
+  opacity: 0.45;
+}
+.worktree-bundle-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+}
+.worktree-bundle-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  font-weight: 500;
+  color: var(--ink);
+}
+.worktree-bundle-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+  padding-left: var(--sp-24);
+  font-size: var(--fs-caption);
+  color: var(--muted);
+}
+.worktree-bundle-branch {
+  font-family: var(--mono);
+  color: var(--ink-2);
+}
+.worktree-bundle-card-options {
+  display: grid;
+  gap: var(--sp-6);
+  padding-top: var(--sp-8);
+  padding-left: var(--sp-24);
+  border-top: 1px solid var(--line);
+}
+.worktree-bundle-branch-note {
+  font-size: var(--fs-caption);
+  color: var(--muted);
+}
+
+/* Delete dialog worktree disposition radio cards */
+.worktree-delete-section {
+  display: grid;
+  gap: var(--sp-10);
+  margin-top: var(--sp-10);
+  padding-top: var(--sp-12);
+  border-top: 1px solid var(--line);
+}
+.worktree-delete-heading {
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.worktree-choice-group {
+  display: grid;
+  gap: var(--sp-8);
+}
+.worktree-choice-card {
+  display: grid;
+  gap: var(--sp-4);
+  width: 100%;
+  padding: var(--sp-12) var(--sp-16);
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: var(--r-12);
+  background: var(--sunken);
+  color: var(--ink);
+  cursor: pointer;
+  transition:
+    border-color var(--m-micro) var(--e-micro),
+    background-color var(--m-micro) var(--e-micro),
+    box-shadow var(--m-micro) var(--e-micro);
+}
+.worktree-choice-card:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--card);
+}
+.worktree-choice-card[aria-checked='true'] {
+  border-color: var(--accent);
+  background: var(--card);
+  box-shadow:
+    0 0 0 1px var(--accent),
+    var(--sh-1);
+}
+.worktree-choice-card strong {
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  font-weight: 500;
+}
+.worktree-choice-card span {
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  color: var(--muted);
+}
+
+/* Project worktree governance bar */
+.worktree-gov-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  padding: var(--sp-10) var(--sp-16);
+  border-bottom: 1px solid var(--line);
+}
+.worktree-gov-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+}
+.worktree-gov-desc {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+}
+
+/* Multi-repo delivery switcher bar */
+.delivery-repo-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  padding: var(--sp-8) var(--sp-12);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  scrollbar-width: none;
+}
+.delivery-repo-bar::-webkit-scrollbar {
+  display: none;
+}
+.delivery-repo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  flex-shrink: 0;
+  padding: var(--sp-4) var(--sp-12);
+  border: 1px solid var(--line);
+  border-radius: var(--r-full);
+  background: var(--sunken);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    border-color var(--m-micro) var(--e-micro),
+    color var(--m-micro) var(--e-micro);
+}
+.delivery-repo-pill:hover {
+  border-color: var(--line-strong);
+  background: var(--card);
+  color: var(--ink);
+}
+.delivery-repo-pill[aria-selected='true'] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--canvas);
+}
+.delivery-repo-dirty {
+  padding: 0 var(--sp-6);
+  border-radius: var(--r-full);
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+}
+.delivery-repo-pill[aria-selected='true'] .delivery-repo-dirty {
+  background: color-mix(in srgb, currentColor 22%, transparent);
+  color: var(--canvas);
+}
+.delivery-pr-release-banner {
+  margin: var(--sp-8) var(--sp-12) 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .worktree-mode-card,
+  .worktree-bundle-card,
+  .worktree-choice-card,
+  .delivery-repo-pill {
+    transition: none;
+  }
+}
+:root[data-motion='reduce'] :is(.worktree-mode-card, .worktree-bundle-card, .worktree-choice-card, .delivery-repo-pill) {
+  transition: none;
+}
 /*
  * The vitals line under an open session's input: one quiet row of small glyphs and tabular figures in the secondary
  * ink, its height reserved even while nothing is reported, so the input above never moves when the first number comes.
