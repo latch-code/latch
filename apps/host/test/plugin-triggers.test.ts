@@ -720,11 +720,15 @@ test('recovers the exact accepted original and continued inputs when their sourc
   await writeFile(file, JSON.stringify(journal), { mode: 0o600 })
   const restarted = await setup(true, original.host)
   const reader = await restarted.host.enroll({ listener: 'unix', dataScope: 'all' })
-  const { replies } = await reader.json<{ replies: PluginReplyView[] }>(`tasks/${id}/source-replies`)
-  expect(replies.map(reply => [reply.message, reply.status])).toEqual([
-    ['second DRAFT', 'draft'],
-    ['first private acknowledgement', 'available'],
-  ])
+  // Post-start reply draft reconciliation runs asynchronously after Host startup.
+  await expect
+    .poll(async () =>
+      (await reader.json<{ replies: PluginReplyView[] }>(`tasks/${id}/source-replies`)).replies.map(reply => [reply.message, reply.status]),
+    )
+    .toEqual([
+      ['second DRAFT', 'draft'],
+      ['first private acknowledgement', 'available'],
+    ])
   expect(restarted.sent).toEqual([])
 }, 30_000)
 
