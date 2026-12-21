@@ -896,6 +896,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                       kind={shell.preferences.backdropStyle}
                       ambient
                       level={level}
+                      paused={coveredHome || route.entry !== 'sessions'}
                       running={connection === 'connected' ? counts.running : 0}
                     />
                   )}

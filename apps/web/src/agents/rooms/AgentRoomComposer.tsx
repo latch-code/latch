@@ -3,6 +3,7 @@ import { AtSign, CornerUpLeft, FileText, Hash, Square } from 'lucide-react'
 import type {
   AgentRoomDetail,
   AgentRoomFileRef,
+  AgentRoomMember,
   AgentRoomMessage,
   AttachmentRef,
   AttachmentSelection,
@@ -11,7 +12,7 @@ import type {
   FileContext,
   TaskSummary,
 } from '@latch-code/protocol'
-import { Button, CloseGlyph, ICON_STROKE, Icon, IconButton, SendGlyph, Spinner, Swap, Tooltip } from '@latch-code/ui'
+import { Button, CloseGlyph, ICON_STROKE, Icon, IconButton, InlineNotice, SendGlyph, Spinner, Swap, Tooltip } from '@latch-code/ui'
 import { AttachmentButton, AttachmentDrafts, dropAttachments, pasteAttachments } from '../../composer/AttachmentDrafts.tsx'
 import {
   CancelDictationButton,
@@ -22,7 +23,8 @@ import {
 } from '../../composer/ComposerDictation.tsx'
 import { PromptEditor, type PromptInput } from '../../composer/PromptEditor.tsx'
 import type { PromptCatalogue } from '../../composer/prompt-tokens.ts'
-import { errorMessage, newRequestId } from '../../core/api.ts'
+import { errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
+import type { SendKey } from '../../preferences.ts'
 import { shellComputers } from '../../core/shell.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { mentionMarker } from '../../fileMentions.ts'
@@ -30,11 +32,9 @@ import { useAttachments } from '../../hooks/useAttachments.ts'
 import { useMentionFileSearch } from '../../hooks/useMentionFileSearch.ts'
 import { useDelayedFlag } from '../../hooks/useSteady.ts'
 import { peekLocalAttachmentRefs } from '../../preview/mediaCache.ts'
-import type { ShellState } from '../../shell/useShellLayout.tsx'
 import { AgentAvatar } from '../AgentAvatar.tsx'
 import { RoomRemoteBadge } from './RoomRichCards.tsx'
 import {
-  activeSpeakersOf,
   computerBadgeOf,
   detectMentionTrigger,
   filterMentionAgents,
@@ -73,15 +73,31 @@ function sessionToneOf(task: TaskSummary): { tone: 'waiting' | 'running' | 'fail
   return { tone: 'idle', label: ROOM_COPY.sessionStatusIdle }
 }
 
+interface PendingUnknownRoomSend {
+  requestId: string
+  text: string
+  sessionRefs: string[]
+  fileRefs: AgentRoomFileRef[]
+  attachmentIds: string[]
+  optimisticAttachments: AttachmentRef[]
+  replyToId?: string
+  at: string
+}
+
 /**
- * Isolated Agent Chat Room composer owning `draft`, `sessionRefs`, `fileRefs`, and `@` / `#` autocomplete state
- * so typing never re-renders the room timeline or breaks `React.memo` on message rows.
+ * Isolated Agent Chat Room composer owning `draft`, `sessionRefs`, `fileRefs`, `@` / `#` autocomplete, and
+ * write-idempotent unknown-outcome retry state — completely decoupled from streaming room text updates.
  */
 export const AgentRoomComposer = memo(function AgentRoomComposer({
   composerRef,
-  shell,
+  deviceId,
+  tasks,
+  sendKey,
+  connectionReported,
   roomId,
-  detail,
+  roomWorkspaceId,
+  members,
+  activeSpeakerCount,
   allRoomAgents,
   memberIds,
   workspaceNameById,
@@ -91,17 +107,26 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   defaultResponderName,
   canWrite,
   backdropClear = false,
+  optimisticStatus,
   replyTarget,
   replyBanner,
   onClearReply,
   onOptimisticMessage,
   onDetailUpdated,
   onStopAll,
+  onRefresh,
+  onReloadRoom,
+  onToast,
 }: {
   composerRef: Ref<AgentRoomComposerHandle>
-  shell: ShellState
+  deviceId: string
+  tasks: readonly TaskSummary[]
+  sendKey: SendKey
+  connectionReported: boolean
   roomId: string
-  detail: AgentRoomDetail
+  roomWorkspaceId: string | undefined
+  members: readonly AgentRoomMember[]
+  activeSpeakerCount: number
   allRoomAgents: readonly CustomAgentSummary[]
   memberIds: ReadonlySet<string>
   workspaceNameById: ReadonlyMap<string, string>
@@ -111,22 +136,24 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
   defaultResponderName: string | undefined
   canWrite: boolean
   backdropClear?: boolean
+  optimisticStatus: AgentRoomMessage['status'] | undefined
   replyTarget: AgentRoomMessage | null
   replyBanner: RoomReplyBanner | undefined
   onClearReply: () => void
   onOptimisticMessage: (msg: AgentRoomMessage | null) => void
   onDetailUpdated: (room: AgentRoomDetail) => void
   onStopAll: () => void
+  onRefresh: () => void
+  onReloadRoom: () => void
+  onToast: (toast: { text: string; tone: 'ok' | 'error' }) => void
 }) {
-  const { snapshot } = shell
   const computersBridge = shellComputers()
-  const room = detail.room
-  const activeSpeakers = activeSpeakersOf(room)
 
   const [draft, setDraft] = useState('')
   const [sessionRefs, setSessionRefs] = useState<Array<{ id: string; title: string }>>([])
   const [fileRefs, setFileRefs] = useState<AgentRoomFileRef[]>([])
   const [sending, setSending] = useState(false)
+  const [pendingUnknown, setPendingUnknown] = useState<PendingUnknownRoomSend | null>(null)
   const sendingRef = useRef(false)
   // Optimistic user bubble is already visible at 0ms; wait 450ms before swapping the send button to a spinner so normal local/cold-start POSTs never strobe.
   const showSpinner = useDelayedFlag(sending, 450)
@@ -142,10 +169,10 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
 
   const attachmentTarget = useMemo(() => {
     const defaultLocal =
-      defaultResponder && !defaultResponder.workComputer ? detail.members.find(m => m.agentId === defaultResponder.id) : undefined
+      defaultResponder && !defaultResponder.workComputer ? members.find(m => m.agentId === defaultResponder.id) : undefined
     const chosenMember =
       defaultLocal
-      ?? detail.members.find(m => {
+      ?? members.find(m => {
         const info = allRoomAgents.find(a => a.id === m.agentId)
         return Boolean(info && !info.workComputer)
       })
@@ -157,16 +184,28 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       sessionId: chosenMember?.sessionId,
       hasLocalMember: Boolean(chosenMember),
     }
-  }, [defaultResponder, detail.members, allRoomAgents, fileSearchHarnessId])
+  }, [defaultResponder, members, allRoomAgents, fileSearchHarnessId])
 
   const attachments = useAttachments({
     enabled: canWrite && attachmentTarget.hasLocalMember,
     selection: attachmentTarget.selection,
     ...(attachmentTarget.sessionId ? { sessionId: attachmentTarget.sessionId } : {}),
     trayKey: `room:${roomId}`,
-    locked: sending,
-    connectionReported: shell.connection === 'offline' || shell.connection === 'reconnecting',
+    locked: sending || pendingUnknown !== null,
+    connectionReported,
   })
+
+  // Auto-reconcile an uncertain write the instant Host confirms the matching `requestId` in `detail.messages`.
+  useEffect(() => {
+    if (!pendingUnknown || optimisticStatus !== undefined) return
+    if (pendingUnknown.attachmentIds.length) attachments.clear()
+    setPendingUnknown(null)
+  }, [pendingUnknown, optimisticStatus, attachments])
+
+  // Clear stale unknown-outcome state if switching to a different room.
+  useEffect(() => {
+    setPendingUnknown(null)
+  }, [roomId])
 
   const dictationScope = `room:${roomId}`
   const showDictation = canWrite
@@ -242,28 +281,28 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
 
   const fileSearchContext = useMemo<FileContext | undefined>(
     () =>
-      room.workspaceId && mentionTrigger?.kind === 'agent'
-        ? { kind: 'workspace', workspaceId: room.workspaceId, harnessId: fileSearchHarnessId }
+      roomWorkspaceId && mentionTrigger?.kind === 'agent'
+        ? { kind: 'workspace', workspaceId: roomWorkspaceId, harnessId: fileSearchHarnessId }
         : undefined,
-    [room.workspaceId, mentionTrigger?.kind, fileSearchHarnessId],
+    [roomWorkspaceId, mentionTrigger?.kind, fileSearchHarnessId],
   )
   const fileSearch = useMentionFileSearch(fileSearchContext, mentionTrigger?.kind === 'agent' ? mentionTrigger.query : '')
 
   const suggestEntries = useMemo<SuggestEntry[]>(() => {
     if (!mentionTrigger) return []
     if (mentionTrigger.kind === 'session') {
-      return filterMentionSessions(mentionTrigger.query, snapshot.tasks, room.workspaceId).map(task => ({ kind: 'session', task }))
+      return filterMentionSessions(mentionTrigger.query, tasks, roomWorkspaceId).map(task => ({ kind: 'session', task }))
     }
     const agentItems: SuggestEntry[] = filterMentionAgents(mentionTrigger.query, allRoomAgents, memberIds).map(item => ({
       kind: 'agent',
       agent: item.agent,
       inRoom: item.inRoom,
     }))
-    const fileItems: SuggestEntry[] = room.workspaceId
+    const fileItems: SuggestEntry[] = roomWorkspaceId
       ? fileSearch.files.slice(0, 6).map(f => ({ kind: 'file', ref: { root: f.root, path: f.path }, name: f.name }))
       : []
     return [...agentItems, ...fileItems]
-  }, [mentionTrigger, allRoomAgents, memberIds, snapshot.tasks, room.workspaceId, fileSearch.files])
+  }, [mentionTrigger, allRoomAgents, memberIds, tasks, roomWorkspaceId, fileSearch.files])
 
   const mentionCount = suggestEntries.length
   const showSuggestPopover = Boolean(mentionTrigger && (mentionCount > 0 || mentionTrigger.kind === 'session'))
@@ -391,17 +430,19 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     const refs = savedSessionRefs.map(r => r.id)
     const activeFiles = fileRefs.filter(ref => clean.includes(mentionMarker(ref)))
     const replyToId = replyTarget?.id
+    const sentAt = new Date().toISOString()
     sendingRef.current = true
     setSending(true)
+    setPendingUnknown(null)
     setDraft('')
     setSessionRefs([])
     setFileRefs([])
     onClearReply()
     setMentionTrigger(null)
-    onOptimisticMessage({
+    const optimisticBase: AgentRoomMessage = {
       id: `pending_${requestId}`,
-      at: new Date().toISOString(),
-      author: { kind: 'person', deviceId: snapshot.device.id },
+      at: sentAt,
+      author: { kind: 'person', deviceId },
       letter: 'chat',
       text: clean,
       ...(refs.length ? { sessionRefs: refs } : {}),
@@ -410,9 +451,10 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       ...(replyToId ? { replyToId } : {}),
       status: 'sending',
       requestId,
-    })
+    }
+    onOptimisticMessage(optimisticBase)
     try {
-      const result = await postAgentRoomMessage(room.id, {
+      const result = await postAgentRoomMessage(roomId, {
         requestId,
         text: clean,
         ...(refs.length ? { sessionRefs: refs } : {}),
@@ -425,24 +467,108 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       onOptimisticMessage(null)
       if (result.remoteDispatches?.length && computersBridge?.dispatchRoomTurns) {
         const dispatchRes = await computersBridge.dispatchRoomTurns(
-          room.id,
+          roomId,
           result.remoteDispatches.map(entry => entry.messageId),
         )
         if (!dispatchRes.ok && dispatchRes.error !== 'cancelled' && dispatchRes.message) {
-          shell.setToast({ text: dispatchRes.message, tone: 'error' })
+          onToast({ text: dispatchRes.message, tone: 'error' })
         }
       }
-      void shell.refresh()
+      onRefresh()
     } catch (cause) {
-      onOptimisticMessage(null)
-      setDraft(clean)
-      setSessionRefs(savedSessionRefs)
-      setFileRefs(activeFiles)
-      shell.setToast({ text: errorMessage(cause), tone: 'error' })
+      if (isUncertain(cause)) {
+        // AGENTS.md invariant: keep unknown-outcome writes with their original `requestId` so retries are idempotent
+        // and never duplicate text back into the composer when Host may already have accepted the turn.
+        setPendingUnknown({
+          requestId,
+          text: clean,
+          sessionRefs: refs,
+          fileRefs: activeFiles,
+          attachmentIds,
+          optimisticAttachments,
+          ...(replyToId ? { replyToId } : {}),
+          at: sentAt,
+        })
+        onOptimisticMessage({ ...optimisticBase, status: 'unknown' })
+      } else {
+        onOptimisticMessage(null)
+        setDraft(clean)
+        setSessionRefs(savedSessionRefs)
+        setFileRefs(activeFiles)
+        onToast({ text: errorMessage(cause), tone: 'error' })
+      }
     } finally {
       sendingRef.current = false
       setSending(false)
     }
+  }
+
+  const retryPendingUnknown = async () => {
+    if (!pendingUnknown || sendingRef.current || !canWrite) return
+    const payload = pendingUnknown
+    sendingRef.current = true
+    setSending(true)
+    const optimisticBase: AgentRoomMessage = {
+      id: `pending_${payload.requestId}`,
+      at: payload.at,
+      author: { kind: 'person', deviceId },
+      letter: 'chat',
+      text: payload.text,
+      ...(payload.sessionRefs.length ? { sessionRefs: payload.sessionRefs } : {}),
+      ...(payload.fileRefs.length ? { fileRefs: payload.fileRefs } : {}),
+      ...(payload.optimisticAttachments.length ? { attachments: payload.optimisticAttachments } : {}),
+      ...(payload.replyToId ? { replyToId: payload.replyToId } : {}),
+      status: 'sending',
+      requestId: payload.requestId,
+    }
+    onOptimisticMessage(optimisticBase)
+    try {
+      const result = await postAgentRoomMessage(roomId, {
+        requestId: payload.requestId,
+        text: payload.text,
+        ...(payload.sessionRefs.length ? { sessionRefs: payload.sessionRefs } : {}),
+        ...(payload.fileRefs.length ? { fileRefs: payload.fileRefs } : {}),
+        ...(payload.attachmentIds.length ? { attachmentIds: payload.attachmentIds } : {}),
+        ...(payload.replyToId ? { replyToId: payload.replyToId } : {}),
+      })
+      if (payload.attachmentIds.length) attachments.clear()
+      setPendingUnknown(null)
+      onDetailUpdated(result.room)
+      onOptimisticMessage(null)
+      if (result.remoteDispatches?.length && computersBridge?.dispatchRoomTurns) {
+        const dispatchRes = await computersBridge.dispatchRoomTurns(
+          roomId,
+          result.remoteDispatches.map(entry => entry.messageId),
+        )
+        if (!dispatchRes.ok && dispatchRes.error !== 'cancelled' && dispatchRes.message) {
+          onToast({ text: dispatchRes.message, tone: 'error' })
+        }
+      }
+      onRefresh()
+    } catch (cause) {
+      if (isUncertain(cause)) {
+        onOptimisticMessage({ ...optimisticBase, status: 'unknown' })
+      } else {
+        setPendingUnknown(null)
+        onOptimisticMessage(null)
+        setDraft(payload.text)
+        setFileRefs(payload.fileRefs)
+        onToast({ text: errorMessage(cause), tone: 'error' })
+      }
+    } finally {
+      sendingRef.current = false
+      setSending(false)
+    }
+  }
+
+  const discardPendingUnknown = () => {
+    setPendingUnknown(null)
+    onOptimisticMessage(null)
+  }
+
+  const syncPendingUnknown = () => {
+    onRefresh()
+    onReloadRoom()
   }
 
   const onComposerKeyDown = (event: globalThis.KeyboardEvent): boolean => {
@@ -471,7 +597,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         }
       }
     }
-    const sendOnEnter = shell.preferences.sendKey === 'mod-enter' ? (event.metaKey || event.ctrlKey) && !event.altKey : !event.shiftKey
+    const sendOnEnter = sendKey === 'mod-enter' ? (event.metaKey || event.ctrlKey) && !event.altKey : !event.shiftKey
     if (event.key === 'Enter' && sendOnEnter) {
       event.preventDefault()
       void submitMessage()
@@ -480,13 +606,14 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
     return false
   }
 
-  const placeholderText = activeSpeakers.length
-    ? ROOM_COPY.composerInterrupt
-    : detail.members.length === 0
-      ? ROOM_COPY.composerNoMembers
-      : defaultResponderName
-        ? ROOM_COPY.composerTo(defaultResponderName)
-        : ROOM_COPY.composerPlaceholder
+  const placeholderText =
+    activeSpeakerCount > 0
+      ? ROOM_COPY.composerInterrupt
+      : members.length === 0
+        ? ROOM_COPY.composerNoMembers
+        : defaultResponderName
+          ? ROOM_COPY.composerTo(defaultResponderName)
+          : ROOM_COPY.composerPlaceholder
 
   return (
     <footer className="agent-room-composer-wrap" data-backdrop-clear={backdropClear ? '' : undefined}>
@@ -584,8 +711,29 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
           </div>
         )}
 
+        {pendingUnknown && (
+          <InlineNotice
+            tone="warn"
+            title={ROOM_COPY.unknownSendTitle}
+            action={
+              <div className="agent-room-unknown-actions">
+                <Button size="xs" variant="outline" disabled={sending} onClick={syncPendingUnknown}>
+                  {ROOM_COPY.unknownSendSync}
+                </Button>
+                <Button size="xs" variant="primary" disabled={!canWrite || sending} onClick={() => void retryPendingUnknown()}>
+                  {ROOM_COPY.unknownSendRetry}
+                </Button>
+                <Button size="xs" variant="ghost" disabled={sending} onClick={discardPendingUnknown}>
+                  {ROOM_COPY.unknownSendDiscard}
+                </Button>
+              </div>
+            }>
+            {ROOM_COPY.unknownSendHint}
+          </InlineNotice>
+        )}
+
         <form
-          className={`composer agent-room-composer${activeSpeakers.length > 0 ? ' is-running' : ''}`}
+          className={`composer agent-room-composer${activeSpeakerCount > 0 ? ' is-running' : ''}`}
           onDragOver={event => {
             if ([...event.dataTransfer.types].includes('Files')) event.preventDefault()
           }}
@@ -703,9 +851,9 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
             </div>
 
             <div className="composer-end">
-              {!dictating && activeSpeakers.length > 0 && (
+              {!dictating && activeSpeakerCount > 0 && (
                 <Button size="xs" variant="ghost" icon={Square} disabled={!canWrite} onClick={onStopAll}>
-                  {activeSpeakers.length > 1 ? ROOM_COPY.stopAll : ROOM_COPY.stop}
+                  {activeSpeakerCount > 1 ? ROOM_COPY.stopAll : ROOM_COPY.stop}
                 </Button>
               )}
               {dictating && <CancelDictationButton dictation={dictation} />}
@@ -720,11 +868,11 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
                       {ROOM_COPY.cancel}
                     </Button>
                   ) : (
-                    <Tooltip side="bottom" content={activeSpeakers.length > 0 ? ROOM_COPY.interruptSend : ROOM_COPY.send}>
+                    <Tooltip side="bottom" content={activeSpeakerCount > 0 ? ROOM_COPY.interruptSend : ROOM_COPY.send}>
                       <button
                         type="submit"
                         className="send-button"
-                        aria-label={activeSpeakers.length > 0 ? ROOM_COPY.interruptSend : ROOM_COPY.send}
+                        aria-label={activeSpeakerCount > 0 ? ROOM_COPY.interruptSend : ROOM_COPY.send}
                         aria-disabled={!sendable || undefined}
                         aria-busy={sending || undefined}
                         onClick={event => {

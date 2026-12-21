@@ -816,6 +816,7 @@ export function ConversationView({
           className="workbench-backdrop"
           kind={backdropKind}
           level={backdrop}
+          paused={shell.route.entry !== 'sessions' || shell.route.start === true}
           running={(active || starting?.state === 'sending') && frozenAt === undefined ? 1 : 0}
         />
       )}

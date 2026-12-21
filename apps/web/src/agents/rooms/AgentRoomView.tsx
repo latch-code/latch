@@ -47,6 +47,7 @@ import {
   Switch,
   TrashGlyph,
   useLayerClose,
+  useStreamingLayer,
 } from '@latch-code/ui'
 import { projectGitFolderCount } from '../../composerChoice.ts'
 import { errorMessage } from '../../core/api.ts'
@@ -63,6 +64,7 @@ import { FilePreview } from '../../preview/FilePreview.tsx'
 import { useHeightTransition } from '../../hooks/useHeightTransition.ts'
 import { discardAttachmentTray } from '../../hooks/useAttachments.ts'
 import { observeSize } from '../../hooks/sharedResize.ts'
+import { useStableCallback } from '../../hooks/useStableCallback.ts'
 import { useDelayedFlag, useSteady } from '../../hooks/useSteady.ts'
 import { ReplyViewport } from '../../MessageContent.tsx'
 import { backdropLevel } from '../../preferences.ts'
@@ -480,6 +482,7 @@ interface QuotedPreview {
 
 interface MessageRowProps {
   roomId: string
+  active: boolean
   message: AgentRoomMessage
   authorName: string
   avatar: CustomAgentSummary['avatar'] | 'unknown'
@@ -596,6 +599,7 @@ function sameRoomMessage(a: AgentRoomMessage, b: AgentRoomMessage): boolean {
 function areAgentRoomMessageRowPropsEqual(a: MessageRowProps, b: MessageRowProps): boolean {
   return (
     a.roomId === b.roomId
+    && a.active === b.active
     && sameRoomMessage(a.message, b.message)
     && a.authorName === b.authorName
     && sameAvatar(a.avatar, b.avatar)
@@ -846,6 +850,11 @@ const RoomPersonMessage = memo(
             {ROOM_COPY.sendingHint}
           </div>
         )}
+        {message.status === 'unknown' && (
+          <div className="agent-room-sending-note" data-tone="warn" role="status">
+            {ROOM_COPY.sendingUnknownHint}
+          </div>
+        )}
         <div className="message-meta agent-room-person-meta">
           <time dateTime={message.at}>{shortClock(message.at)}</time>
           {message.text && <CopyButton text={message.text} label={ROOM_COPY.copy} size="xs" />}
@@ -884,6 +893,7 @@ const RoomPersonMessage = memo(
 
 const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   roomId,
+  active,
   message,
   authorName,
   avatar,
@@ -916,7 +926,10 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   onRetry,
   onStopMember,
 }: MessageRowProps) {
-  const running = message.author.kind === 'agent' && message.status === 'running'
+  const running = message.author.kind === 'agent' && !message.remote && (message.status === 'running' || message.status === 'sending')
+  const agentBubbleRef = useRef<HTMLDivElement>(null)
+  // Mark streaming room bubbles in the shared streaming layer so Backdrop and decorative pulses pause cleanly during generation.
+  useStreamingLayer(agentBubbleRef, active && running && Boolean(message.text))
   const wasRunningRef = useRef(running)
   const [justSettled, setJustSettled] = useState(false)
   useEffect(() => {
@@ -988,20 +1001,14 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   const quietTrace = !running && !retryable && !hasSteps && !isLatestAgent && !sideTask?.worktree?.branch
   const rawLiveStatus = running ? (message.liveActivity ?? ROOM_COPY.speaking(authorName)) : ''
   const steadyLiveStatus = useSteady(rawLiveStatus, rawLiveStatus, 650)
-
-  const liveStatusNode = running ? (
-    <div className="agent-room-live-status" role="status">
-      <span className="agent-room-pulse-dot" aria-hidden="true" />
-      <span className="ui-shimmer">{steadyLiveStatus || ROOM_COPY.speaking(authorName)}</span>
-    </div>
-  ) : null
+  const liveStatusText = running ? steadyLiveStatus || ROOM_COPY.speaking(authorName) : undefined
 
   const renderedReply = (
     <RoomAgentText
       text={message.text}
       agents={agents}
       streaming={running}
-      liveStatus={liveStatusNode}
+      liveStatusText={liveStatusText}
       sessionLabels={sessionLabels}
       onMentionClick={canWrite ? onMentionClick : undefined}
       onSessionClick={onOpenSession}
@@ -1034,6 +1041,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
 
       <div className="agent-room-agent-body">
         <div
+          ref={agentBubbleRef}
           className="agent-room-agent-bubble"
           data-surface={surfaceKind}
           data-streaming={running ? 'true' : undefined}
@@ -1185,7 +1193,11 @@ export function AgentRoomView({
   const { snapshot, catalog, phone, connection } = shell
   const connected = connection === 'connected'
   const canWrite = shell.access.scopes.has('run') && connected
-  const { detail, loading, loadingOlder, error, missing, setDetail, reload, loadOlder } = useAgentRoomDetail(snapshot, roomId, connected)
+  const { detail, loading, loadingOlder, error, syncError, dismissSyncError, missing, setDetail, reload, loadOlder } = useAgentRoomDetail(
+    snapshot,
+    roomId,
+    connected,
+  )
   const snapshotRoom = useMemo(() => snapshot.agentRooms?.find(r => r.id === roomId), [snapshot.agentRooms, roomId])
   useRoomOpenedMark(
     snapshotRoom ?? detail?.room,
@@ -1221,6 +1233,7 @@ export function AgentRoomView({
   const touchHeldRef = useRef(false)
   const writtenTopRef = useRef<number | null>(null)
   const smoothJumpUntilRef = useRef(0)
+  const followRafRef = useRef(0)
   const [away, setAway] = useState(false)
   const [anchoredMessage, setAnchoredMessage] = useState<{ id: string; seq: number } | null>(null)
   const anchorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -1275,6 +1288,31 @@ export function AgentRoomView({
     el.scrollTop = bounded
     writtenTopRef.current = el.scrollTop
   }, [])
+
+  /** Coalesces streaming scroll-follow writes to at most one rAF per frame, avoiding forced synchronous layout in commit. */
+  const scheduleFollowBottom = useCallback(() => {
+    if (!followBottomRef.current || followRafRef.current) return
+    const run = () => {
+      followRafRef.current = 0
+      const el = scrollRef.current
+      if (!el || !followBottomRef.current || el.clientHeight <= 0) return
+      writeRoomScrollTop(el, el.scrollHeight)
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      followRafRef.current = requestAnimationFrame(run)
+    } else {
+      run()
+    }
+  }, [writeRoomScrollTop])
+
+  useEffect(() => {
+    return () => {
+      if (followRafRef.current && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(followRafRef.current)
+        followRafRef.current = 0
+      }
+    }
+  }, [roomId])
 
   const handleLoadOlder = useCallback(async () => {
     const el = scrollRef.current
@@ -1338,20 +1376,17 @@ export function AgentRoomView({
     [writeRoomScrollTop],
   )
 
-  const handleJumpToMessage = useCallback(
-    (targetId: string) => {
-      if (!targetId) return
-      pendingAnchorRef.current = null
-      if (scrollAndHighlightMessage(targetId)) return
-      if (detail?.hasOlder) {
-        pendingAnchorRef.current = { id: targetId, attempts: 1 }
-        void handleLoadOlder()
-        return
-      }
-      shell.setToast({ text: ROOM_COPY.quotedUnavailable, tone: 'ok' })
-    },
-    [detail?.hasOlder, handleLoadOlder, scrollAndHighlightMessage, shell],
-  )
+  const handleJumpToMessage = useStableCallback((targetId: string) => {
+    if (!targetId) return
+    pendingAnchorRef.current = null
+    if (scrollAndHighlightMessage(targetId)) return
+    if (detail?.hasOlder) {
+      pendingAnchorRef.current = { id: targetId, attempts: 1 }
+      void handleLoadOlder()
+      return
+    }
+    shell.setToast({ text: ROOM_COPY.quotedUnavailable, tone: 'ok' })
+  })
 
   useEffect(() => {
     const pending = pendingAnchorRef.current
@@ -1380,10 +1415,13 @@ export function AgentRoomView({
     }
   }, [roomId])
 
-  // Frame-0 bottom positioning on room entry, prepend anchor preservation on loadOlder, and follow-pinning on new messages.
+  const hasDetail = detail !== undefined
+  const detailMatchesRoom = detail?.room.id === roomId
+
+  // Pre-paint anchoring ONLY for structural events: room entry/reactivation, loadOlder prepend, and immediate user send.
   useLayoutEffect(() => {
     const el = scrollRef.current
-    if (!el || !detail || detail.room.id !== roomId) return
+    if (!el || !detailMatchesRoom) return
 
     const anchor = prependAnchorRef.current
     if (anchor && firstMessageId && firstMessageId !== anchor.firstId) {
@@ -1410,16 +1448,16 @@ export function AgentRoomView({
       followBottomRef.current = true
       setAway(false)
       writeRoomScrollTop(el, el.scrollHeight)
-      return
     }
+  }, [roomId, detailMatchesRoom, firstMessageId, optimisticMsg, active, writeRoomScrollTop])
 
-    if (followBottomRef.current) {
-      writeRoomScrollTop(el, el.scrollHeight)
-    }
-  }, [scrollStamp, roomId, detail, firstMessageId, optimisticMsg, active, writeRoomScrollTop])
+  // Ongoing streaming / message-append follow-pinning runs in a coalesced rAF instead of forcing synchronous layout per tick.
+  useEffect(() => {
+    if (!detailMatchesRoom || !followBottomRef.current) return
+    scheduleFollowBottom()
+  }, [scrollStamp, detailMatchesRoom, scheduleFollowBottom])
 
-  const hasDetail = detail !== undefined
-  // Keep bottom instantaneously pinned across late-loading images, attachment cards, composer resizes, and active transitions.
+  // Keep bottom pinned across late-loading images, attachment cards, and composer resizes via rAF-coalesced ResizeObserver.
   useEffect(() => {
     const scroller = scrollRef.current
     const stream = streamRef.current
@@ -1427,12 +1465,56 @@ export function AgentRoomView({
     const observer = new ResizeObserver(() => {
       if (scrollRef.current !== scroller || !followBottomRef.current) return
       if (scroller.clientHeight <= 0) return
-      writeRoomScrollTop(scroller, scroller.scrollHeight)
+      scheduleFollowBottom()
     })
     observer.observe(scroller)
     observer.observe(stream, { box: 'border-box' })
     return () => observer.disconnect()
-  }, [roomId, hasDetail, writeRoomScrollTop])
+  }, [roomId, hasDetail, scheduleFollowBottom])
+
+  // Track visible/nearby rows (`data-drawn`) and stamp real measured height onto far-offscreen settled rows so
+  // `content-visibility: auto` skips offscreen paint without causing 140px scrollbar/height jumps.
+  useEffect(() => {
+    const scroller = scrollRef.current
+    const stream = streamRef.current
+    if (!scroller || !stream || typeof IntersectionObserver === 'undefined') return
+    const observed = new WeakSet<Element>()
+    const io = new IntersectionObserver(
+      entries => {
+        for (const entry of entries) {
+          const el = entry.target as HTMLElement
+          if (entry.isIntersecting) {
+            el.setAttribute('data-drawn', '')
+          } else if (el.hasAttribute('data-settled')) {
+            const measured = Math.round(entry.boundingClientRect.height)
+            if (measured > 0) el.style.containIntrinsicBlockSize = `auto ${measured}px`
+            el.removeAttribute('data-drawn')
+          }
+        }
+      },
+      { root: scroller, rootMargin: '600px 0px' },
+    )
+    const registerAll = () => {
+      for (const node of stream.querySelectorAll<HTMLElement>('[data-room-message-id]')) {
+        if (!observed.has(node)) {
+          observed.add(node)
+          io.observe(node)
+        }
+      }
+    }
+    registerAll()
+    const mo =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            registerAll()
+          })
+        : null
+    mo?.observe(stream, { childList: true })
+    return () => {
+      mo?.disconnect()
+      io.disconnect()
+    }
+  }, [roomId, hasDetail])
 
   useEffect(() => {
     const releasePointer = () => {
@@ -1730,7 +1812,7 @@ export function AgentRoomView({
     }
   }
 
-  const runControl = useCallback(
+  const runControl = useStableCallback(
     async (action: 'pause' | 'resume' | 'stop' | 'continue-limit' | 'retry', options?: { agentId?: string; messageId?: string }) => {
       if (!detail || !canWrite) return
       try {
@@ -1741,92 +1823,81 @@ export function AgentRoomView({
         shell.setToast({ text: errorMessage(cause), tone: 'error' })
       }
     },
-    [detail, canWrite, setDetail, shell],
   )
 
-  const handleHandoff = useCallback(
-    async (agentId: string, harnessId: string) => {
-      if (!detail || !canWrite) return
-      try {
-        const updated = await handoffAgentRoomMember(detail.room.id, agentId, { harnessId })
-        setDetail(updated)
-        shell.setToast({ text: ROOM_COPY.handoffDone, tone: 'ok' })
-        void shell.refresh()
-      } catch (cause) {
-        shell.setToast({ text: errorMessage(cause), tone: 'error' })
-      }
-    },
-    [detail, canWrite, setDetail, shell],
-  )
+  const handleHandoff = useStableCallback(async (agentId: string, harnessId: string) => {
+    if (!detail || !canWrite) return
+    try {
+      const updated = await handoffAgentRoomMember(detail.room.id, agentId, { harnessId })
+      setDetail(updated)
+      shell.setToast({ text: ROOM_COPY.handoffDone, tone: 'ok' })
+      void shell.refresh()
+    } catch (cause) {
+      shell.setToast({ text: errorMessage(cause), tone: 'error' })
+    }
+  })
 
-  const handleSetMode = useCallback(
-    async (agentId: string, harnessId: string, mode: string) => {
-      if (!detail || !canWrite) return
-      try {
-        const updated = await handoffAgentRoomMember(detail.room.id, agentId, { harnessId, mode })
-        setDetail(updated)
-        shell.setToast({ text: ROOM_COPY.permissionUpdated, tone: 'ok' })
-        void shell.refresh()
-      } catch (cause) {
-        shell.setToast({ text: errorMessage(cause), tone: 'error' })
-      }
-    },
-    [detail, canWrite, setDetail, shell],
-  )
+  const handleSetMode = useStableCallback(async (agentId: string, harnessId: string, mode: string) => {
+    if (!detail || !canWrite) return
+    try {
+      const updated = await handoffAgentRoomMember(detail.room.id, agentId, { harnessId, mode })
+      setDetail(updated)
+      shell.setToast({ text: ROOM_COPY.permissionUpdated, tone: 'ok' })
+      void shell.refresh()
+    } catch (cause) {
+      shell.setToast({ text: errorMessage(cause), tone: 'error' })
+    }
+  })
 
-  const handleInspectSide = useCallback((sessionId: string) => {
+  const handleInspectSide = useStableCallback((sessionId: string) => {
     setDrawerTab('structured')
     setDrawerSessionId(sessionId)
-  }, [])
+  })
 
-  const handleOpenDiff = useCallback((sessionId: string) => {
+  const handleOpenDiff = useStableCallback((sessionId: string) => {
     setDrawerTab('changes')
     setDrawerSessionId(sessionId)
-  }, [])
+  })
 
-  const handleSynthesize = useCallback((names: string[]) => {
+  const handleSynthesize = useStableCallback((names: string[]) => {
     composerRef.current?.setDraftText(ROOM_COPY.dispatchSynthesizeDraft(names.join('、')))
-  }, [])
+  })
 
-  const handleOpenRemoteAgent = useCallback(
-    (hostId: string, remoteAgentId: string, ownerId: string) => {
-      void computersBridge?.openWorkAgent?.(hostId, remoteAgentId, ownerId).then(res => {
-        if (res && !res.ok && res.message) shell.setToast({ text: res.message, tone: 'error' })
-      })
-    },
-    [computersBridge, shell],
-  )
+  const handleOpenRemoteAgent = useStableCallback((hostId: string, remoteAgentId: string, ownerId: string) => {
+    void computersBridge?.openWorkAgent?.(hostId, remoteAgentId, ownerId).then(res => {
+      if (res && !res.ok && res.message) shell.setToast({ text: res.message, tone: 'error' })
+    })
+  })
 
-  const handleOpenSession = useCallback(
-    (sessionId: string) => {
-      shell.choose(sessionId)
-    },
-    [shell],
-  )
+  const handleOpenSession = useStableCallback((sessionId: string) => {
+    shell.choose(sessionId)
+  })
 
-  const handleReply = useCallback((message: AgentRoomMessage) => {
+  const handleReply = useStableCallback((message: AgentRoomMessage) => {
     setReplyTarget(message)
     composerRef.current?.focus()
-  }, [])
+  })
 
-  const handleStopAll = useCallback(() => {
+  const handleStopAll = useStableCallback(() => {
     void runControl('stop')
-  }, [runControl])
+  })
 
-  const handleRetry = useCallback(
-    (message: AgentRoomMessage) => {
-      if (message.author.kind !== 'agent') return
-      void runControl('retry', { agentId: message.author.agentId, messageId: message.id })
-    },
-    [runControl],
-  )
+  const handleRetry = useStableCallback((message: AgentRoomMessage) => {
+    if (message.author.kind !== 'agent') return
+    void runControl('retry', { agentId: message.author.agentId, messageId: message.id })
+  })
 
-  const handleStopMember = useCallback(
-    (agentId: string) => {
-      void runControl('stop', { agentId })
-    },
-    [runControl],
-  )
+  const handleStopMember = useStableCallback((agentId: string) => {
+    void runControl('stop', { agentId })
+  })
+
+  const handleRefreshRoom = useStableCallback(() => {
+    void shell.refresh()
+  })
+
+  const handleToast = useStableCallback((toast: { text: string; tone: 'ok' | 'error' }) => {
+    shell.setToast(toast)
+  })
 
   if (missing) {
     return (
@@ -2082,23 +2153,45 @@ export function AgentRoomView({
       <div className="agent-room-main">
         {!inTitlebar && <header className="agent-room-header">{headerContent}</header>}
 
+        {syncError && (
+          <div className="agent-room-sync-banner">
+            <InlineNotice
+              tone="warn"
+              title={ROOM_COPY.syncFailed}
+              action={
+                <div className="agent-room-unknown-actions">
+                  <Button size="xs" variant="outline" onClick={reload}>
+                    {ROOM_COPY.retry}
+                  </Button>
+                  <IconButton size="xs" icon={CloseGlyph} label={ROOM_COPY.closePanel} onClick={dismissSyncError} />
+                </div>
+              }>
+              {syncError}
+            </InlineNotice>
+          </div>
+        )}
+
         <div className={showBackdrop ? 'agent-room-body ui-backdrop-host' : 'agent-room-body'}>
           {showBackdrop && (
             <Backdrop
               className="workbench-backdrop"
               kind={shell.preferences.backdropStyle}
               level={backdrop}
-              running={activeSpeakers.length > 0 ? 1 : 0}
+              paused={!active}
+              running={active && activeSpeakers.length > 0 ? 1 : 0}
             />
           )}
-          <div className="agent-room-timeline-shell">
+          <div className="agent-room-timeline-shell" data-has-backdrop={showBackdrop ? '' : undefined}>
+            <div className="sr-only" aria-live="polite" aria-atomic="true">
+              {activeSpeakers.length > 0 ? speakerSubtitle : ''}
+            </div>
             {showBackdrop && <span className="transcript-backdrop-clear" data-backdrop-clear="" aria-hidden="true" />}
             <ReplyViewport.Provider value={scrollRef}>
               <div
                 ref={scrollRef}
                 className="agent-room-timeline"
                 role="log"
-                aria-live="polite"
+                aria-live="off"
                 data-backdrop-scroll={showBackdrop ? '' : undefined}
                 onScroll={handleTimelineScroll}
                 onWheel={handleTimelineWheel}
@@ -2163,10 +2256,10 @@ export function AgentRoomView({
                             canWrite={canWrite}
                             onInspectSide={handleInspectSide}
                             onOpenDiff={handleOpenDiff}
-                            onStopAll={() => void runControl('stop')}
+                            onStopAll={handleStopAll}
                             onStopMember={handleStopMember}
                             onSynthesize={handleSynthesize}
-                            onRefreshRoom={() => void shell.refresh()}
+                            onRefreshRoom={handleRefreshRoom}
                           />
                         )
                       }
@@ -2193,51 +2286,50 @@ export function AgentRoomView({
                       const surfaceKind = surfaceKindByMsgId.get(msg.id) ?? 'compact'
                       const timeDivider = timeDividerByMsgId.get(msg.id)
                       const isAnchored = anchoredMessage?.id === msg.id
-                      const isSettledRow = idx < settledCutoff && msg.status !== 'running' && !isAnchored
-                      const rowNode = (
-                        <AgentRoomMessageRow
-                          key={roomMessageKey(msg)}
-                          roomId={currentRoom.id}
-                          message={msg}
-                          authorName={authorName}
-                          avatar={agentInfo?.avatar ?? 'unknown'}
-                          agents={allRoomAgents}
-                          replyPreview={quoted}
-                          anchored={isAnchored}
-                          {...(isAnchored ? { anchorSeq: anchoredMessage.seq } : {})}
-                          grouped={grouped}
-                          surfaceKind={surfaceKind}
-                          settled={isSettledRow}
-                          engineOverriddenLabel={overridden}
-                          currentHarnessId={currentHarnessId}
-                          canHandoff={isLiveLocalMember}
-                          canRetry={isLiveLocalMember}
-                          remoteBadge={remoteBadge}
-                          sideTask={sideTask}
-                          referencedSessions={referencedSessions}
-                          isLatestAgent={idx === latestAgentIdx}
-                          coarse={shell.coarse}
-                          readyHarnesses={readyHarnesses}
-                          canWrite={canWrite}
-                          onInspectSide={handleInspectSide}
-                          onOpenDiff={handleOpenDiff}
-                          onOpenSession={handleOpenSession}
-                          onOpenAttachment={handleOpenAttachment}
-                          onJumpToMessage={handleJumpToMessage}
-                          onHandoff={handleHandoff}
-                          onMentionClick={insertStarterMention}
-                          onReply={handleReply}
-                          onRetry={handleRetry}
-                          onStopMember={handleStopMember}
-                        />
-                      )
-                      if (!timeDivider) return rowNode
+                      const isSettledRow = idx < settledCutoff && msg.status !== 'running' && msg.status !== 'sending' && !isAnchored
+                      const msgKey = roomMessageKey(msg)
                       return (
-                        <Fragment key={`t:${roomMessageKey(msg)}`}>
-                          <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
-                            <span>{timeDivider}</span>
-                          </div>
-                          {rowNode}
+                        <Fragment key={msgKey}>
+                          {timeDivider && (
+                            <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
+                              <span>{timeDivider}</span>
+                            </div>
+                          )}
+                          <AgentRoomMessageRow
+                            roomId={currentRoom.id}
+                            active={active}
+                            message={msg}
+                            authorName={authorName}
+                            avatar={agentInfo?.avatar ?? 'unknown'}
+                            agents={allRoomAgents}
+                            replyPreview={quoted}
+                            anchored={isAnchored}
+                            {...(isAnchored ? { anchorSeq: anchoredMessage.seq } : {})}
+                            grouped={grouped}
+                            surfaceKind={surfaceKind}
+                            settled={isSettledRow}
+                            engineOverriddenLabel={overridden}
+                            currentHarnessId={currentHarnessId}
+                            canHandoff={isLiveLocalMember}
+                            canRetry={isLiveLocalMember}
+                            remoteBadge={remoteBadge}
+                            sideTask={sideTask}
+                            referencedSessions={referencedSessions}
+                            isLatestAgent={idx === latestAgentIdx}
+                            coarse={shell.coarse}
+                            readyHarnesses={readyHarnesses}
+                            canWrite={canWrite}
+                            onInspectSide={handleInspectSide}
+                            onOpenDiff={handleOpenDiff}
+                            onOpenSession={handleOpenSession}
+                            onOpenAttachment={handleOpenAttachment}
+                            onJumpToMessage={handleJumpToMessage}
+                            onHandoff={handleHandoff}
+                            onMentionClick={insertStarterMention}
+                            onReply={handleReply}
+                            onRetry={handleRetry}
+                            onStopMember={handleStopMember}
+                          />
                         </Fragment>
                       )
                     })
@@ -2272,9 +2364,14 @@ export function AgentRoomView({
 
           <AgentRoomComposer
             composerRef={composerRef}
-            shell={shell}
+            deviceId={snapshot.device.id}
+            tasks={snapshot.tasks}
+            sendKey={shell.preferences.sendKey}
+            connectionReported={connection === 'offline' || connection === 'reconnecting'}
             roomId={roomId}
-            detail={detail}
+            roomWorkspaceId={currentRoom.workspaceId}
+            members={detail.members}
+            activeSpeakerCount={activeSpeakers.length}
             allRoomAgents={allRoomAgents}
             memberIds={memberIds}
             workspaceNameById={workspaceNameById}
@@ -2284,12 +2381,16 @@ export function AgentRoomView({
             defaultResponderName={defaultResponder?.name}
             canWrite={canWrite}
             backdropClear={showBackdrop}
+            optimisticStatus={optimisticMsg?.status}
             replyTarget={replyTarget}
             replyBanner={replyBanner}
             onClearReply={handleClearReply}
             onOptimisticMessage={setOptimisticMsg}
             onDetailUpdated={setDetail}
             onStopAll={handleStopAll}
+            onRefresh={handleRefreshRoom}
+            onReloadRoom={reload}
+            onToast={handleToast}
           />
         </div>
       </div>

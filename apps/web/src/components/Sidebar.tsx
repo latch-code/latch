@@ -741,6 +741,14 @@ const SessionGroupView = memo(function SessionGroupView({
  * an Agent; 我的 Agent lists your Agents and their recent delegations. 「项目」 heads the projects with a + that adds one (on
  * this Mac). At the foot, shared: one row of icons (`NavFoot`). A shelf folds with its chevron; what ended up there stays one click away.
  */
+/** Freezes an inactive keep-alive sidebar space pane so Code and 我的 Agent never re-render each other while hidden. */
+const FrozenSidebarPane = memo(
+  function FrozenSidebarPane({ children }: { active: boolean; children: ReactNode }) {
+    return <>{children}</>
+  },
+  (_prev, next) => !next.active,
+)
+
 export function Sidebar({
   snapshot,
   archiveBatch,
@@ -875,12 +883,12 @@ export function Sidebar({
       />
       {agents && (
         <div className="sidebar-space-pane" hidden={!inAgents} aria-hidden={!inAgents || undefined}>
-          {(inAgents || seenAgents) && agents.list}
+          {(inAgents || seenAgents) && <FrozenSidebarPane active={inAgents}>{agents.list}</FrozenSidebarPane>}
         </div>
       )}
       <div className="sidebar-space-pane" hidden={inAgents} aria-hidden={inAgents || undefined}>
         {(!inAgents || seenCode) && (
-          <>
+          <FrozenSidebarPane active={!inAgents}>
             {archiveBatch}
             <CodeList
               projectTree={projectTree}
@@ -916,7 +924,7 @@ export function Sidebar({
               onManageComputers={onManageComputers}
             />
             {archiveUndo}
-          </>
+          </FrozenSidebarPane>
         )}
       </div>
       <NavFoot

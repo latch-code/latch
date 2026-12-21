@@ -132,6 +132,9 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   flex: 1;
   min-width: 0;
 }
+.titlebar-page[hidden] {
+  display: none;
+}
 .titlebar-page-title {
   overflow: hidden;
   text-overflow: ellipsis;

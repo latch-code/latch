@@ -17,6 +17,7 @@ import {
 } from '@latch-code/ui'
 import { api, errorMessage } from '../../core/api.ts'
 import { hostNow } from '../../core/hostClock.ts'
+import { onAnyAgentRoomLive } from '../../core/roomEvents.ts'
 import { storageGet, storageSet } from '../../preferences.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { RemoveWorktreeDialog, batchRemovalWords, removalWords } from '../../components/RemoveWorktreeDialog.tsx'
@@ -71,31 +72,45 @@ function RoomChangesTab({
     setLoadingFileKey(null)
   }, [sessionId])
 
+  const hasListRef = useRef(false)
+  hasListRef.current = list !== undefined
+
   useEffect(() => {
     if (!connected) return
-    let cancelled = false
-    setLoading(true)
-    const base = `tasks/${encodeURIComponent(sessionId)}/changes`
-    void api<ChangeList>(`${base}?scope=uncommitted`)
-      .then(async res => {
-        if (!res.files.length && res.notGit?.length) {
-          return api<ChangeList>(`${base}?scope=session`).catch(() => res)
-        }
-        return res
-      })
-      .then(res => {
-        if (cancelled) return
-        setList(res)
-        setError('')
-        setLoading(false)
-      })
-      .catch(cause => {
-        if (cancelled) return
-        setError(errorMessage(cause))
-        setLoading(false)
-      })
+    const controller = new AbortController()
+    const run = () => {
+      setLoading(prev => (hasListRef.current ? prev : true))
+      const base = `tasks/${encodeURIComponent(sessionId)}/changes`
+      void api<ChangeList>(`${base}?scope=uncommitted`, { signal: controller.signal })
+        .then(async res => {
+          if (!res.files.length && res.notGit?.length) {
+            return api<ChangeList>(`${base}?scope=session`, { signal: controller.signal }).catch(() => res)
+          }
+          return res
+        })
+        .then(res => {
+          if (controller.signal.aborted) return
+          setList(res)
+          setError('')
+          setLoading(false)
+        })
+        .catch(cause => {
+          if (controller.signal.aborted || (cause instanceof Error && cause.name === 'AbortError')) return
+          setError(errorMessage(cause))
+          setLoading(false)
+        })
+    }
+    // Load immediately on initial open; debounce subsequent diff refreshes while the agent actively writes files.
+    if (!hasListRef.current) {
+      run()
+      return () => {
+        controller.abort()
+      }
+    }
+    const timer = window.setTimeout(run, 500)
     return () => {
-      cancelled = true
+      window.clearTimeout(timer)
+      controller.abort()
     }
   }, [sessionId, syncStamp, connected])
 
@@ -395,32 +410,73 @@ export function AgentRoomDrawer({
     if (!hasWorkspace && viewMode === 'changes') setViewMode('structured')
   }, [hasWorkspace, viewMode])
 
+  const [liveTick, setLiveTick] = useState(0)
+  const sideEtagRef = useRef<{ sessionId: string; etag?: string }>({ sessionId: '' })
+
   useEffect(() => {
     setSideDetail(undefined)
     setSideError('')
     setLoadingSide(false)
+    sideEtagRef.current = { sessionId: activeSid ?? '' }
   }, [activeSid])
+
+  // Refresh the open drawer when `agent-room.live` reports tool-step progress on the inspected session (debounced 400ms).
+  useEffect(() => {
+    if (!activeSid || isCodeSession || shell.connection !== 'connected') return
+    let lastCount = -1
+    let timer: number | undefined
+    const unsub = onAnyAgentRoomLive(event => {
+      if (event.roomId !== room.id) return
+      const match = event.messages.find(m => m.sideSessionId === activeSid)
+      if (!match) return
+      const count = match.toolCount ?? 0
+      if (count !== lastCount) {
+        lastCount = count
+        if (timer === undefined) {
+          timer = window.setTimeout(() => {
+            timer = undefined
+            setLiveTick(t => t + 1)
+          }, 400)
+        }
+      }
+    })
+    return () => {
+      unsub()
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [activeSid, isCodeSession, room.id, shell.connection])
 
   useEffect(() => {
     if (!activeSid || shell.connection !== 'connected' || viewMode === 'changes') return
-    let cancelled = false
+    const controller = new AbortController()
     setLoadingSide(prev => (sideDetail?.summary.id === activeSid ? prev : true))
-    void api<TaskDetail>(`tasks/${encodeURIComponent(activeSid)}`)
+    const ifNoneMatch = sideEtagRef.current.sessionId === activeSid ? sideEtagRef.current.etag : undefined
+    let status = 200
+    let etag: string | undefined
+    void api<TaskDetail | undefined>(`tasks/${encodeURIComponent(activeSid)}?history=tail`, {
+      signal: controller.signal,
+      ...(ifNoneMatch ? { ifNoneMatch, allowNotModified: true } : {}),
+      onMeta: meta => {
+        status = meta.status
+        etag = meta.headers.get('etag') ?? undefined
+      },
+    })
       .then(data => {
-        if (cancelled) return
-        setSideDetail(data)
+        if (controller.signal.aborted) return
+        if (etag) sideEtagRef.current = { sessionId: activeSid, etag }
+        if (status !== 304 && data) setSideDetail(data)
         setSideError('')
         setLoadingSide(false)
       })
       .catch(cause => {
-        if (cancelled) return
+        if (controller.signal.aborted || (cause instanceof Error && cause.name === 'AbortError')) return
         setSideError(errorMessage(cause))
         setLoadingSide(false)
       })
     return () => {
-      cancelled = true
+      controller.abort()
     }
-  }, [activeSid, syncStamp, shell.connection, viewMode])
+  }, [activeSid, syncStamp, liveTick, shell.connection, viewMode])
 
   const submitSteer = async (event: FormEvent) => {
     event.preventDefault()

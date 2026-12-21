@@ -134,6 +134,30 @@ export interface AgentRoomMessage {
   durationMs?: number
 }
 
+/** In-memory live progress overlay for one active message in an Agent Room (`agent-room.live` SSE). */
+export interface AgentRoomLiveMessageOverlay {
+  id: string
+  status?: AgentRoomMessageStatus
+  text?: string
+  liveActivity?: string
+  toolCount?: number
+  sideSessionId?: string
+}
+
+/**
+ * Ephemeral SSE `agent-room.live`: pushed ONLY to authenticated `dataScope: 'all'` web/desktop streams while local
+ * room member(s) start up, stream tokens, or execute tools — avoiding global `refresh` and `/snapshot` storms.
+ */
+export interface AgentRoomLiveEvent {
+  type: 'agent-room.live'
+  instanceId: string
+  roomId: string
+  revision: number
+  liveRevision: number
+  activeSpeakers: AgentRoomActiveSpeaker[]
+  messages: AgentRoomLiveMessageOverlay[]
+}
+
 export interface AgentRoomAttention {
   kind: 'approval' | 'question' | 'limit' | 'failed'
   count: number

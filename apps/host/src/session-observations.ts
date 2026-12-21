@@ -104,8 +104,18 @@ export class SessionObservations {
       && ordinaryPhase(activity)
       && ordinaryPhase(previous.activity)
     // Hidden Host-managed backing sessions (`roomOf` / `reviewOf`) do not appear in session lists; room streaming
-    // delivers its own live tool activity via `roomLive`, so phase-only flips must not force full snapshot reloads.
-    const hiddenPhaseOnly = Boolean(phaseOnly && (summary.roomOf !== undefined || summary.reviewOf !== undefined))
+    // delivers its own live text/tool activity via `agent-room.live` (web) and `roomLive` (native), so non-attention
+    // running phase flips must not force full snapshot reloads.
+    const isRoomSilentPhase = (phase: RunLive['activity'] | undefined) =>
+      phase === 'starting' || phase === 'model' || phase === 'command' || phase === 'tool'
+    const hiddenPhaseOnly = Boolean(
+      previous
+      && !substantive
+      && summary.status === 'running'
+      && live
+      && ((summary.roomOf !== undefined && isRoomSilentPhase(activity) && isRoomSilentPhase(previous.activity))
+        || (phaseOnly && summary.reviewOf !== undefined)),
+    )
     const summaryChanged = !hiddenPhaseOnly && (substantive || activityChanged || previous?.threshold !== threshold)
     const attentionChanged = summaryChanged && !phaseOnly
     const activityUpdate =

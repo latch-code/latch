@@ -180,13 +180,52 @@ function codeGroup({ task, handoff, team }: AgentCodeSession, asking: Set<string
   return team || isLive(task) ? 'running' : 'settled'
 }
 
-// Every published snapshot has its own identity, even when it shares tasks with a snapshot read under other permissions.
-const indexes = new WeakMap<Snapshot, ReturnType<typeof buildIndex>>()
+// Keyed by the structural-shared `tasks` slice plus the exact dependent slices and permission scope, so a new
+// top-level `shareSnapshot` wrapper (e.g. revision/room/notice changes) reuses the cached index in O(1) without
+// sharing across different permission scopes.
+interface CachedAgentIndex {
+  approvals: Snapshot['approvals']
+  handoffs: Snapshot['handoffs']
+  teams: Snapshot['teams']
+  automations: Snapshot['automations']
+  sourceReplyAttention: Snapshot['sourceReplyAttention']
+  dataScope: string | undefined
+  scopesKey: string | undefined
+  index: ReturnType<typeof buildIndex>
+}
+
+const bySnapshot = new WeakMap<Snapshot, ReturnType<typeof buildIndex>>()
+const byTasks = new WeakMap<readonly TaskSummary[], CachedAgentIndex>()
 export function agentIndex(snapshot: Snapshot) {
-  let index = indexes.get(snapshot)
-  if (!index) {
-    index = buildIndex(snapshot)
-    indexes.set(snapshot, index)
+  const exact = bySnapshot.get(snapshot)
+  if (exact) return exact
+  const dataScope = snapshot.device?.dataScope
+  const scopesKey = snapshot.device?.scopes ? snapshot.device.scopes.join(',') : undefined
+  const cached = byTasks.get(snapshot.tasks)
+  if (
+    cached
+    && cached.approvals === snapshot.approvals
+    && cached.handoffs === snapshot.handoffs
+    && cached.teams === snapshot.teams
+    && cached.automations === snapshot.automations
+    && cached.sourceReplyAttention === snapshot.sourceReplyAttention
+    && cached.dataScope === dataScope
+    && cached.scopesKey === scopesKey
+  ) {
+    bySnapshot.set(snapshot, cached.index)
+    return cached.index
   }
+  const index = buildIndex(snapshot)
+  bySnapshot.set(snapshot, index)
+  byTasks.set(snapshot.tasks, {
+    approvals: snapshot.approvals,
+    handoffs: snapshot.handoffs,
+    teams: snapshot.teams,
+    automations: snapshot.automations,
+    sourceReplyAttention: snapshot.sourceReplyAttention,
+    dataScope,
+    scopesKey,
+    index,
+  })
   return index
 }

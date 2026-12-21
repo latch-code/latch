@@ -227,6 +227,7 @@ import {
   RISK_REASON_TEXT,
   type AgentPresetSettings,
   type AgentRecord,
+  type AgentRoomLiveEvent,
   type HarnessOfferInfo,
   type HarnessOfferRef,
   type HarnessOffersResponse,
@@ -5865,6 +5866,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         questionsOf: id => questions.view(id),
         notifyChanged: () => refreshPrivate(),
         notifyRoomLive: (roomId, liveRevision) => notifyRoomLive(roomId, liveRevision),
+        emitRoomLive: update => sendRoomLive(update),
         auditFailed,
       },
       automations: {
@@ -17245,6 +17247,22 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
 
+    /**
+     * Ephemeral Agent Room live streaming/progress frame: pushed only to non-native `dataScope: 'all'` streams
+     * while private definitions are readable, without bumping `listGeneration` or triggering `/snapshot` fetches.
+     */
+    function sendRoomLive(update: Omit<AgentRoomLiveEvent, 'type' | 'instanceId'>): void {
+      if (customAgents.hasPending()) return
+      const payload: AgentRoomLiveEvent = { type: 'agent-room.live', instanceId, ...update }
+      const frame = `event: agent-room.live\ndata: ${JSON.stringify(payload)}\n\n`
+      for (const [res, stream] of streams) {
+        if (!streamAllowed(stream)) continue
+        if (devices.get(stream.deviceId)?.dataScope !== 'all') continue
+        if (stream.nativeOpening) continue
+        write(res, stream, 'agent-room.live', frame)
+      }
+    }
+
     /** Announces the stop on every stream and ends them all, giving the last frames a moment to leave. */
     async function endStreams(event: HostStateEvent): Promise<void> {
       const open = [...streams.keys()]
@@ -17364,7 +17382,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             })
             privateHints.add(event)
             for (const [res, stream] of streams) {
-              if (stream.sessionId === undefined) send(res, event)
+              // Web/desktop streams consume rich `agent-room.live` frames directly without waking snapshot sync;
+              // native streams (and nativeReplay) consume the lightweight `tasks-invalidated` `roomLive` hint.
+              if (stream.sessionId === undefined && stream.nativeOpening !== undefined) send(res, event)
             }
           }
         }

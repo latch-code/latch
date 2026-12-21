@@ -1912,4 +1912,149 @@ describe('Host Agent Chat Rooms integration', () => {
     const settledFlip = observations.observe({ ...baseTask, status: 'idle', live: undefined }, [], facts, 3)
     expect(settledFlip.summaryChanged).toBe(true)
   })
+
+  it(
+    'returns HTTP 201 immediately with starting placeholders, streams scoped agent-room.live frames without leaking to narrow devices, and retires orphan sessions on mid-startup stop',
+    SLOW,
+    async () => {
+      const host = await startTestHost({ demo: false })
+      hosts.push(host)
+      const owner = await host.enroll({ listener: 'unix' })
+      const narrow = await host.enroll({ listener: 'loopback-tcp', scopes: ['view', 'run'], dataScope: 'work' })
+
+      const replyQueue = join(host.root, 'live-sse-replies.json')
+      await writeFile(replyQueue, JSON.stringify(['第一段实时流式结论：已完成核查。', '慢启动取消测试不会被采用。']))
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'room-live-acp',
+              name: 'Room Live ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: replyQueue },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      const slowState = join(host.root, 'slow-stop-state.json')
+      await writeFile(slowState, JSON.stringify({ sessions: [{ id: 'seed-session', cwd: host.root }] }))
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'room-slow-acp',
+              name: 'Room Slow ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_STATE: slowState, FAKE_ACP_SLOW_SETUP: '600' },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      const mkAgent = async (name: string, harnessId: string) => {
+        const res = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+          method: 'POST',
+          body: { requestId: randomUUID(), name, description: name, harnessId, mode: 'agent', instructions: name, skills: [] },
+        })
+        return res.id ?? res.agent!.id
+      }
+      const fastAgentId = await mkAgent('实时流助手', 'room-live-acp')
+      const slowAgentId = await mkAgent('慢启动助手', 'room-slow-acp')
+
+      const roomRes = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+        method: 'POST',
+        body: { requestId: randomUUID(), title: '实时流与安全隔离房', memberIds: [fastAgentId, slowAgentId] },
+      })
+      const roomId = roomRes.room.room.id
+
+      const controllers: AbortController[] = []
+      const openSse = async (device: typeof owner) => {
+        const controller = new AbortController()
+        controllers.push(controller)
+        const response = await device.request('events?activity=1', { signal: controller.signal })
+        expect(response.status).toBe(200)
+        const reader = response.body!.getReader()
+        const state = { text: '' }
+        const decoder = new TextDecoder()
+        void (async () => {
+          try {
+            for (;;) {
+              const { value, done } = await reader.read()
+              if (done) return
+              state.text += decoder.decode(value, { stream: true })
+            }
+          } catch {
+            // Aborted when test closes streams.
+          }
+        })()
+        return state
+      }
+
+      const ownerStream = await openSse(owner)
+      const narrowStream = await openSse(narrow)
+      try {
+        // 1. Non-blocking POST returns HTTP 201 immediately with `'sending'` placeholder & `activeSpeakers` already present.
+        const postStart = Date.now()
+        const postRes = await owner.request(`agent-rooms/${roomId}/messages`, {
+          method: 'POST',
+          body: { requestId: randomUUID(), text: '@实时流助手 请实时回复' },
+        })
+        const postMs = Date.now() - postStart
+        expect(postRes.status).toBe(201)
+        expect(postMs).toBeLessThan(2_000)
+        const posted = (await postRes.json()) as { room: AgentRoomDetail }
+        const agentPlaceholder = posted.room.messages.find(m => m.author.kind === 'agent' && m.author.agentId === fastAgentId)
+        expect(agentPlaceholder).toBeDefined()
+        expect(['sending', 'running']).toContain(agentPlaceholder!.status)
+        expect(posted.room.room.activeSpeakers?.some(s => s.agentId === fastAgentId)).toBe(true)
+
+        // Wait for the turn to settle and verify owner received `agent-room.live` frames while narrow device received NONE.
+        const settled = await waitFor<AgentRoomDetail>(async () => {
+          const d = await owner.json<AgentRoomDetail>(`agent-rooms/${roomId}`)
+          return d.messages.some(m => m.author.kind === 'agent' && m.status === 'completed' && m.text.includes('第一段实时流式结论'))
+            ? d
+            : undefined
+        })
+        expect(settled.messages.some(m => m.text.includes('第一段实时流式结论'))).toBe(true)
+        await expect.poll(() => ownerStream.text, { timeout: 5_000 }).toContain('event: agent-room.live')
+        expect(ownerStream.text).toContain(`"roomId":"${roomId}"`)
+        expect(narrowStream.text).not.toContain('agent-room.live')
+        expect(narrowStream.text).not.toContain(roomId)
+        expect(narrowStream.text).not.toContain('第一段实时流式结论')
+
+        // 2. Slow-setup target: POST still returns well under 600ms, and immediate Stop cancels startup & retires orphan session.
+        const slowStart = Date.now()
+        const slowPost = await owner.request(`agent-rooms/${roomId}/messages`, {
+          method: 'POST',
+          body: { requestId: randomUUID(), text: '@慢启动助手 启动测试' },
+        })
+        const slowPostMs = Date.now() - slowStart
+        expect(slowPost.status).toBe(201)
+        expect(slowPostMs).toBeLessThan(450)
+        const slowPosted = (await slowPost.json()) as { room: AgentRoomDetail }
+        const slowMsg = slowPosted.room.messages.find(m => m.author.kind === 'agent' && m.author.agentId === slowAgentId)
+        expect(slowMsg?.status).toBe('sending')
+
+        const stopRes = await owner.request(`agent-rooms/${roomId}/control`, {
+          method: 'POST',
+          body: { requestId: randomUUID(), action: 'stop', agentId: slowAgentId },
+        })
+        expect(stopRes.status).toBe(200)
+        const afterStop = (await stopRes.json()) as AgentRoomDetail
+        expect(afterStop.messages.find(m => m.id === slowMsg!.id)?.status).toBe('cancelled')
+
+        // Wait past the 600ms slow setup and verify no orphan running session lingered for the cancelled member.
+        await new Promise(resolve => setTimeout(resolve, 900))
+        const snapAfterSlow = await owner.json<AppSnapshot>('snapshot')
+        expect(snapAfterSlow.tasks.some(t => t.roomOf?.roomId === roomId && t.roomOf?.agentId === slowAgentId)).toBe(false)
+      } finally {
+        for (const c of controllers) c.abort()
+      }
+    },
+  )
 })

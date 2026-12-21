@@ -3,8 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type {
   AgentRoomDetail,
+  AgentRoomLiveEvent,
   AgentRoomMessage,
   AgentRoomSummary,
+  AppSnapshot,
   Approval,
   CustomAgentSummary,
   HarnessInfo,
@@ -12,6 +14,7 @@ import type {
 } from '@latch-code/protocol'
 import {
   activeRoomMemberMode,
+  applyRoomLiveEvent,
   computerBadgeOf,
   defaultRoomResponder,
   detectMentionTrigger,
@@ -43,6 +46,8 @@ import {
   takeRoomSessionRef,
 } from '../src/agents/rooms/roomsModel.ts'
 import { bindAgentDataAuthority } from '../src/agents/useAgentData.ts'
+import { agentIndex } from '../src/agents/agentIndex.ts'
+import { onAgentRoomLive, publishAgentRoomLive } from '../src/core/roomEvents.ts'
 import { RoomAgentText, RoomPersonText } from '../src/agents/rooms/RoomMessageText.tsx'
 import { buildNotificationCenter } from '../src/core/notificationCenter.ts'
 import { projectGitFolderCount, worktreeProject } from '../src/composerChoice.ts'
@@ -981,5 +986,132 @@ describe('agent rooms web model', () => {
     expect(shouldShowRoomTimeDivider(new Date(2026, 11, 21, 23, 58, 0).getTime(), nextDay)).toBe(true)
     expect(formatRoomTimeDivider(t0, t0)).toMatch(/10:00/u)
     expect(formatRoomTimeDivider(new Date(2026, 11, 20, 9, 15, 0).getTime(), t0)).toMatch(/09:15/u)
+  })
+
+  it('applies scoped agent-room.live SSE frames monotonically with structural sharing and guards against stale snapshot rollbacks', () => {
+    const settledMsg: AgentRoomMessage = {
+      id: 'rmsg_settled_1',
+      at: '2026-12-21T10:00:00.000Z',
+      author: { kind: 'person', deviceId: 'dev_1' },
+      text: '@小满 帮我评审',
+    }
+    const startingMsg: AgentRoomMessage = {
+      id: 'rmsg_live_1',
+      at: '2026-12-21T10:00:01.000Z',
+      author: { kind: 'agent', agentId: 'agt_1', agentName: '小满', harnessId: 'standard', sessionId: '' },
+      text: '',
+      status: 'sending',
+      liveActivity: '正在准备工作树…',
+    }
+    const base: AgentRoomDetail = {
+      room: makeRoom({ id: 'rm_live', revision: 4, liveRevision: 1 }),
+      members: [{ agentId: 'agt_1', addedAt: '2026-12-21T09:00:00.000Z' }],
+      messages: [settledMsg, startingMsg],
+    }
+
+    const liveEvent: AgentRoomLiveEvent = {
+      type: 'agent-room.live',
+      instanceId: 'inst_1',
+      roomId: 'rm_live',
+      revision: 4,
+      liveRevision: 2,
+      activeSpeakers: [
+        {
+          agentId: 'agt_1',
+          sessionId: 'ses_live_1',
+          messageId: 'rmsg_live_1',
+          startedAt: '2026-12-21T10:00:01.000Z',
+          activity: '正在执行 read_file',
+          toolCount: 2,
+        },
+      ],
+      messages: [
+        {
+          id: 'rmsg_live_1',
+          status: 'running',
+          text: '正在核对评测流程…',
+          liveActivity: '正在执行 read_file',
+          toolCount: 2,
+          sideSessionId: 'ses_live_1',
+        },
+      ],
+    }
+
+    const updated = applyRoomLiveEvent(base, liveEvent)!
+    expect(updated.room.liveRevision).toBe(2)
+    expect(updated.messages[0]).toBe(settledMsg)
+    expect(updated.messages[1]).toMatchObject({
+      status: 'running',
+      text: '正在核对评测流程…',
+      liveActivity: '正在执行 read_file',
+      toolCount: 2,
+      sideSessionId: 'ses_live_1',
+    })
+    expect(updated.members[0]?.sessionId).toBe('ses_live_1')
+
+    // Subsequent text-only tick preserves `members` array reference identity and untouched messages.
+    const tick2 = applyRoomLiveEvent(updated, {
+      ...liveEvent,
+      liveRevision: 3,
+      messages: [{ ...liveEvent.messages[0]!, text: '正在核对评测流程与边界…' }],
+    })!
+    expect(tick2.messages[0]).toBe(settledMsg)
+    expect(tick2.members).toBe(updated.members)
+
+    // Out-of-order stale frame is rejected without rolling back liveRevision or text.
+    expect(applyRoomLiveEvent(tick2, liveEvent)).toBe(tick2)
+
+    // Reconciling against an older snapshot summary (same revision, smaller liveRevision) must not roll back SSE live state.
+    const staleSummary = makeRoom({ id: 'rm_live', revision: 4, liveRevision: 1, memberIds: ['agt_1'] })
+    const reconciled = reconcileRoomDetailWithSnapshot(tick2, staleSummary, undefined)!
+    expect(reconciled.room.liveRevision).toBe(3)
+    expect(reconciled.room.activeSpeakers).toHaveLength(1)
+
+    // Full mergeRoomDelta preserves `members` array reference when member fields are unchanged.
+    const mergedSameMembers = mergeRoomDelta(tick2, {
+      room: makeRoom({ id: 'rm_live', revision: 5, liveRevision: 4 }),
+      members: [{ agentId: 'agt_1', addedAt: '2026-12-21T09:00:00.000Z', sessionId: 'ses_live_1' }],
+      delta: true,
+      messages: [],
+    })
+    expect(mergedSameMembers.members).toBe(tick2.members)
+
+    // Room SSE event bus fans out strictly to matching roomId + instanceId and ignores malformed or foreign payloads.
+    const received: AgentRoomLiveEvent[] = []
+    const unsub = onAgentRoomLive('rm_live', e => received.push(e))
+    publishAgentRoomLive(JSON.stringify(liveEvent), 'inst_1')
+    publishAgentRoomLive(JSON.stringify(liveEvent), 'inst_other')
+    publishAgentRoomLive(JSON.stringify({ ...liveEvent, roomId: 'rm_other' }), 'inst_1')
+    publishAgentRoomLive('not-json', 'inst_1')
+    unsub()
+    expect(received).toHaveLength(1)
+    expect(received[0]?.liveRevision).toBe(2)
+  })
+
+  it('caches agentIndex across shareSnapshot wrappers with identical slices while isolating distinct permission scopes', () => {
+    const tasks: TaskSummary[] = [
+      {
+        id: 'task_idx_1',
+        title: 'Index Test',
+        status: 'idle',
+        harnessId: 'standard',
+        updatedAt: '2026-12-21T10:00:00.000Z',
+      } as TaskSummary,
+    ]
+    const baseSnap = {
+      tasks,
+      approvals: [] as Approval[],
+      device: { id: 'dev_1', dataScope: 'all', scopes: ['view', 'run'] } as AppSnapshot['device'],
+    }
+    const idx1 = agentIndex(baseSnap)
+    const idx2 = agentIndex({ ...baseSnap })
+    expect(idx2).toBe(idx1)
+
+    // Changing dataScope or scopes must never reuse a cached index from another scope.
+    const narrowIdx = agentIndex({
+      ...baseSnap,
+      device: { id: 'dev_1', dataScope: 'work', scopes: ['view'] } as AppSnapshot['device'],
+    })
+    expect(narrowIdx).not.toBe(idx1)
   })
 })

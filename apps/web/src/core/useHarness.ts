@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { publishAppData, publishAppUpdated } from './appEvents.ts'
+import { publishAgentRoomLive } from './roomEvents.ts'
 import {
   GENERAL_AGENT_ID,
   type AppSnapshot,
@@ -1348,6 +1349,7 @@ export function useHarness(startAtHome = false) {
           } else if (message.event === 'refresh' || message.event === 'tasks-invalidated') invalidate(message.data)
           else if (message.event === 'host-state') hostState(message.data)
           else if (message.event === 'app.data') publishAppData(message.data, guard.current.instanceId ?? undefined)
+          else if (message.event === 'agent-room.live') publishAgentRoomLive(message.data, guard.current.instanceId ?? undefined)
           // A plugin's pages changed: the snapshot names the new revision and bundle, and open frames rebuild from it.
           else if (message.event === 'app.updated' && publishAppUpdated(message.data, guard.current.instanceId ?? undefined))
             void synchronize('all')

@@ -203,29 +203,32 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
         </>
       ) : (
         <>
-          {(!sessions || route.start) && (
-            <header ref={setTitleSlot} className="topbar titlebar-page">
-              {shell.marketplace && !shell.marketplaceBackInPage && (
-                <IconButton label={SHELL_COPY.back} icon={ChevronLeftGlyph} onClick={shell.dismissMarketplace} />
-              )}
-              {startContext && (!embedded || project) && (
-                <div className="work-landing-context">
-                  {!embedded && (
-                    <span>
-                      <Icon icon={LaptopGlyph} size={12} />
-                      {computerName(snapshot.hostName)}
-                    </span>
-                  )}
-                  {project && (
-                    <span>
-                      <Icon icon={FolderGlyph} size={12} />
-                      <VisibleText text={project.name} />
-                    </span>
-                  )}
-                </div>
-              )}
-            </header>
-          )}
+          {/* Keep `.titlebar-page` mounted across session <-> agent switches so `titleSlot` is already populated on Frame 0 (zero 52px header portal jump). */}
+          <header ref={setTitleSlot} className="topbar titlebar-page" hidden={sessions && !route.start}>
+            {(!sessions || route.start) && (
+              <>
+                {shell.marketplace && !shell.marketplaceBackInPage && (
+                  <IconButton label={SHELL_COPY.back} icon={ChevronLeftGlyph} onClick={shell.dismissMarketplace} />
+                )}
+                {startContext && (!embedded || project) && (
+                  <div className="work-landing-context">
+                    {!embedded && (
+                      <span>
+                        <Icon icon={LaptopGlyph} size={12} />
+                        {computerName(snapshot.hostName)}
+                      </span>
+                    )}
+                    {project && (
+                      <span>
+                        <Icon icon={FolderGlyph} size={12} />
+                        <VisibleText text={project.name} />
+                      </span>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </header>
           {/* Shut, the sidebar's foot stands here: 设置, 额度与用量 and 检查更新, left of an open right panel. */}
           {((sidebarColumn && sidebarCollapsed) || embedded) && (
             <div className="titlebar-foot">

@@ -92,14 +92,15 @@ Provider.stream             Standard Runtime             Host                   
 | `refresh` | 设备、配置等整体变化（含 Harness 版本检测结果），流刚打开，或本轮有会话读取失败 | 同步 snapshot 与选中的 detail |
 | `host-state` | Host 即将不再应答（`stopping`、`sleeping`）或电脑醒来（`awake`） | 见 [Host 宣布的停止与睡眠](#host-宣布的停止与睡眠) |
 | `app.data`、`app.updated` | 插件页面的文档或已应用页面变了 | 见 [APP-PAGES.md](./APP-PAGES.md#存储) 与[桥](./APP-PAGES.md#桥) |
+| `agent-room.live` | 聊天室本机成员启动、流式生成正文或更新工具进度（按房间节流合并，仅发非原生 `dataScope: 'all'` 流） | 按 `roomId` 原地叠加到已打开房间的内存状态，不触发 `/snapshot` 与房间 HTTP 重拉；回合结算或审批变化仍走结构化同步 |
 
 网页以 `activity=1` 订阅。普通 Code 会话的阶段变化可以带 `activityUpdate`；涉及私有数据、待办或团队等汇总视图时沿用完整列表同步。网页收到阶段更新时，只在连接已同步、完整快照的版本至少为 `baseRevision`、列表里仍是同一次运行时应用。行只接收列表可见的运行状态、更新时间和用量。正在重读快照、缺少对应行或基线过旧时，按普通列表提示同步。更新一行沿用原快照的版本，同批其他会话的提示仍会处理。原生重放保留普通列表提示。
 
-群聊成员流式回应时，Host 以 260 ms 节流发送私有 `tasks-invalidated`（附带 `roomLive: { roomId, liveRevision }`），不推进 `listGeneration` 与快照版本，仅投递给 `dataScope: 'all'` 且未绑定单会话的列表事件流（同时屏蔽 `roomOf`/`reviewOf` 支线会话仅阶段切换的列表失效）；端侧据此仅对当前打开的房间拉取 `?after=` 增量，不再触发全量快照重拉。回合进入审批、完成或失败等终态时跳过节流立即结算并触发常规刷新。
+群聊成员流式回应时，Host 一面向非原生 `dataScope: 'all'` 连接按房间 75 ms 合并推送 `agent-room.live`（客户端原地叠加流式正文与工具进度，零 HTTP 轮询与零快照重拉），一面向原生连接（及 `nativeReplay`）以 260 ms 节流发送私有 `tasks-invalidated`（附带 `roomLive: { roomId, liveRevision }`），不推进 `listGeneration` 与快照版本（同时屏蔽 `roomOf`/`reviewOf` 支线会话仅阶段切换的列表失效），原生端据此仅对当前打开的房间拉取 `?after=` 增量。回合进入审批、完成或失败等终态时跳过节流立即结算并触发常规刷新。
 
 摘要里的看板组（`board`）随会话元数据、记号与 Host 的交付事实变化，也经 `tasks-invalidated` 与 `task-state` 送达，事件种类不变。
 
-**私有会话不泄露动静。** 私有会话（Agent、通用、接入、定时与 `agentPrivate`）的 `task-state` 与 `tasks-invalidated` 不发给数据范围不是 `all` 的设备，连不带 ID 的提示也不发；原生重放同样按读者略过。`app.data` 只发给能读那个作用域的连接。
+**私有会话不泄露动静。** 私有会话（Agent、通用、接入、定时与 `agentPrivate`）的 `task-state` 与 `tasks-invalidated` 不发给数据范围不是 `all` 的设备，连不带 ID 的提示也不发；原生重放同样按读者略过。`app.data` 只发给能读那个作用域的连接；`agent-room.live` 仅发给非原生且 `dataScope: 'all'` 的连接，并在私有定义待确认期间静默。房间支线会话（`roomOf`）运行中仅切换模型/工具/命令时抑制冗余 `tasks-invalidated`，由 `agent-room.live` 推送实时进度。
 
 **版本与顺序。**
 
@@ -108,7 +109,7 @@ Provider.stream             Standard Runtime             Host                   
 - 每条连接记住 `lastSentRevision` 并丢弃更旧的待发事件，所以慢 Bridge 的旧一轮不会在新订阅之后倒序到达；同 revision 的不同事件照发。
 - `task-state` 与它的 `detail.sync` 带 `{ instanceId, revision, hostTime }`，快照也带 `hostTime`。`GET` 单个会话的 detail 不带 `hostTime`，所以两台设备同时读到的 detail 完全相同。
 - 完整会话快照还带 `tasksAsOf`，取 Host 开始读会话列表时的时间。项目阅读标记用这个时间，比较更新时间时含起点。读取期间发生的更新仍有机会在标记后看到。列表不全或离线时不能更新标记。
-- `host-state`、`app.data`、`app.updated` 不参与 revision 顺序，不带 SSE `id`。
+- `host-state`、`app.data`、`app.updated`、`agent-room.live` 不参与 revision 顺序，不带 SSE `id`。
 
 **`host-state`。** 形状为 `{ type, instanceId, state: 'stopping' | 'sleeping' | 'awake', reason?: 'restart' | 'update' | 'sleep' | 'shutdown', retryAfter?: 秒, at }`；`stopping` 与 `sleeping` 必带 `reason` 与 `retryAfter`。Host 关闭时先向每条仍被接受的流写出 `stopping` 再结束它们，最多等 0.5 秒让最后一帧发出；`awake` 之后另发一次 `refresh`。谁报告、各原因的默认 `retryAfter` 见 [ARCHITECTURE.md](./ARCHITECTURE.md#host-的生命周期)。
 

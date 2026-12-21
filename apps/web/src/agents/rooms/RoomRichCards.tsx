@@ -106,25 +106,7 @@ const REMOTE_TONES = {
   interrupted: 'warn',
 } as const
 
-/**
- * Multi-Agent / Multi-Machine Orchestration Card rendered inline when one message fans out to multiple Agents
- * or targets one or more remote/SSH work computers.
- */
-export const RoomDispatchCard = memo(function RoomDispatchCard({
-  roomId,
-  messages,
-  agents,
-  computers,
-  taskById,
-  bridge,
-  canWrite,
-  onInspectSide,
-  onOpenDiff,
-  onStopAll,
-  onStopMember,
-  onSynthesize,
-  onRefreshRoom,
-}: {
+interface RoomDispatchCardProps {
   roomId: string
   messages: ReadonlyArray<{ message: AgentRoomMessage; index: number }>
   agents: readonly CustomAgentSummary[]
@@ -138,263 +120,337 @@ export const RoomDispatchCard = memo(function RoomDispatchCard({
   onStopMember: (agentId: string) => void
   onSynthesize: (names: string[]) => void
   onRefreshRoom: () => void
-}) {
-  const [busyId, setBusyId] = useState<string | null>(null)
-  const [rowError, setRowError] = useState<Record<string, { rev: number; text: string }>>({})
+}
 
-  const agentById = new Map(agents.map(a => [a.id, a]))
-  const hostSet = new Set<string>()
-  let runningCount = 0
-  let approvalCount = 0
-  let doneCount = 0
-  const completedNames: string[] = []
+function sameDispatchMessages(
+  a: ReadonlyArray<{ message: AgentRoomMessage; index: number }>,
+  b: ReadonlyArray<{ message: AgentRoomMessage; index: number }>,
+  taskByIdA: ReadonlyMap<string, TaskSummary>,
+  taskByIdB: ReadonlyMap<string, TaskSummary>,
+): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]!.message
+    const right = b[i]!.message
+    if (
+      left.id !== right.id
+      || left.status !== right.status
+      || left.toolCount !== right.toolCount
+      || left.liveActivity !== right.liveActivity
+      || left.sideSessionId !== right.sideSessionId
+      || left.durationMs !== right.durationMs
+      || left.delivery?.files !== right.delivery?.files
+      || left.delivery?.add !== right.delivery?.add
+      || left.delivery?.del !== right.delivery?.del
+      || left.remote?.status !== right.remote?.status
+      || left.remote?.revision !== right.remote?.revision
+      || left.remote?.sessionId !== right.remote?.sessionId
+      || left.remote?.deviceId !== right.remote?.deviceId
+    ) {
+      return false
+    }
+    const sid = right.sideSessionId
+    if (sid) {
+      const ta = taskByIdA.get(sid)
+      const tb = taskByIdB.get(sid)
+      if (ta?.status !== tb?.status) return false
+    }
+  }
+  return true
+}
 
-  for (const { message } of messages) {
-    if (message.remote) {
-      hostSet.add(message.remote.hostId)
-      if (message.remote.status === 'running') runningCount += 1
-      else if (message.remote.status === 'waiting-approval') approvalCount += 1
-      else if (message.remote.status === 'completed') {
-        doneCount += 1
-        if (message.author.kind === 'agent') {
-          completedNames.push(agentById.get(message.author.agentId)?.name ?? message.author.agentName ?? 'Agent')
+/**
+ * Multi-Agent / Multi-Machine Orchestration Card rendered inline when one message fans out to multiple Agents
+ * or targets one or more remote/SSH work computers.
+ */
+export const RoomDispatchCard = memo(
+  function RoomDispatchCard({
+    roomId,
+    messages,
+    agents,
+    computers,
+    taskById,
+    bridge,
+    canWrite,
+    onInspectSide,
+    onOpenDiff,
+    onStopAll,
+    onStopMember,
+    onSynthesize,
+    onRefreshRoom,
+  }: RoomDispatchCardProps) {
+    const [busyId, setBusyId] = useState<string | null>(null)
+    const [rowError, setRowError] = useState<Record<string, { rev: number; text: string }>>({})
+
+    const agentById = new Map(agents.map(a => [a.id, a]))
+    const hostSet = new Set<string>()
+    let runningCount = 0
+    let approvalCount = 0
+    let doneCount = 0
+    const completedNames: string[] = []
+
+    for (const { message } of messages) {
+      if (message.remote) {
+        hostSet.add(message.remote.hostId)
+        if (message.remote.status === 'running') runningCount += 1
+        else if (message.remote.status === 'waiting-approval') approvalCount += 1
+        else if (message.remote.status === 'completed') {
+          doneCount += 1
+          if (message.author.kind === 'agent') {
+            completedNames.push(agentById.get(message.author.agentId)?.name ?? message.author.agentName ?? 'Agent')
+          }
         }
-      }
-    } else {
-      hostSet.add('local')
-      const sideTask = message.sideSessionId ? taskById.get(message.sideSessionId) : undefined
-      if (sideTask?.status === 'waiting-approval' || message.status === 'waiting-approval') approvalCount += 1
-      else if (message.status === 'running' || message.status === 'sending') runningCount += 1
-      else if (message.status === 'completed') {
-        doneCount += 1
-        if (message.author.kind === 'agent') {
-          completedNames.push(agentById.get(message.author.agentId)?.name ?? message.author.agentName ?? 'Agent')
+      } else {
+        hostSet.add('local')
+        const sideTask = message.sideSessionId ? taskById.get(message.sideSessionId) : undefined
+        if (sideTask?.status === 'waiting-approval' || message.status === 'waiting-approval') approvalCount += 1
+        else if (message.status === 'running' || message.status === 'sending') runningCount += 1
+        else if (message.status === 'completed') {
+          doneCount += 1
+          if (message.author.kind === 'agent') {
+            completedNames.push(agentById.get(message.author.agentId)?.name ?? message.author.agentName ?? 'Agent')
+          }
         }
       }
     }
-  }
 
-  const allDone = doneCount === messages.length && messages.length > 0
-  const hasRemote = messages.some(item => Boolean(item.message.remote))
-  const hasLocalRunning = messages.some(
-    item => !item.message.remote && (item.message.status === 'running' || item.message.status === 'sending'),
-  )
+    const allDone = doneCount === messages.length && messages.length > 0
+    const hasRemote = messages.some(item => Boolean(item.message.remote))
+    const hasLocalRunning = messages.some(
+      item => !item.message.remote && (item.message.status === 'running' || item.message.status === 'sending'),
+    )
 
-  const invokeRemote = async (action: 'dispatch' | 'retry' | 'refresh' | 'open', message: AgentRoomMessage) => {
-    if (!message.remote || busyId) return
-    setBusyId(message.id)
-    setRowError(prev => {
-      const next = { ...prev }
-      delete next[message.id]
-      return next
-    })
-    try {
-      const res =
-        action === 'dispatch'
-          ? await bridge?.dispatchRoomTurns?.(roomId, [message.id])
-          : action === 'retry'
-            ? await bridge?.retryRoomTurn?.(roomId, message.id)
-            : action === 'refresh'
-              ? await bridge?.refreshRoomTurn?.(roomId, message.id)
-              : await bridge?.openRoomTurn?.(roomId, message.id)
-      if (res && !res.ok && res.error !== 'cancelled') {
+    const invokeRemote = async (action: 'dispatch' | 'retry' | 'refresh' | 'open', message: AgentRoomMessage) => {
+      if (!message.remote || busyId) return
+      setBusyId(message.id)
+      setRowError(prev => {
+        const next = { ...prev }
+        delete next[message.id]
+        return next
+      })
+      try {
+        const res =
+          action === 'dispatch'
+            ? await bridge?.dispatchRoomTurns?.(roomId, [message.id])
+            : action === 'retry'
+              ? await bridge?.retryRoomTurn?.(roomId, message.id)
+              : action === 'refresh'
+                ? await bridge?.refreshRoomTurn?.(roomId, message.id)
+                : await bridge?.openRoomTurn?.(roomId, message.id)
+        if (res && !res.ok && res.error !== 'cancelled') {
+          setRowError(prev => ({
+            ...prev,
+            [message.id]: { rev: message.remote!.revision, text: res.message || describeFailure(0, res.error) },
+          }))
+        }
+      } catch {
         setRowError(prev => ({
           ...prev,
-          [message.id]: { rev: message.remote!.revision, text: res.message || describeFailure(0, res.error) },
+          [message.id]: { rev: message.remote!.revision, text: describeFailure(0, 'work-computer-unavailable') },
         }))
+      } finally {
+        onRefreshRoom()
+        setBusyId(null)
       }
-    } catch {
-      setRowError(prev => ({
-        ...prev,
-        [message.id]: { rev: message.remote!.revision, text: describeFailure(0, 'work-computer-unavailable') },
-      }))
-    } finally {
-      onRefreshRoom()
-      setBusyId(null)
     }
-  }
 
-  return (
-    <section
-      className="agent-room-dispatch-card"
-      data-multi-host={hostSet.size > 1 ? 'true' : undefined}
-      aria-label={ROOM_COPY.dispatchTitle(messages.length)}>
-      <header className="agent-room-dispatch-head">
-        <div className="agent-room-dispatch-title-wrap">
-          <span className="agent-room-dispatch-title">{ROOM_COPY.dispatchTitle(messages.length)}</span>
-          {hostSet.size > 1 && <span className="agent-room-dispatch-hosts">{ROOM_COPY.dispatchMultiHost(hostSet.size)}</span>}
-          <span
-            className="agent-room-dispatch-summary"
-            data-tone={approvalCount > 0 ? 'warn' : runningCount > 0 ? 'running' : allDone ? 'done' : 'neutral'}>
-            {approvalCount > 0
-              ? ROOM_COPY.dispatchApprovalSummary(approvalCount)
-              : runningCount > 0
-                ? ROOM_COPY.dispatchRunningSummary(runningCount, doneCount)
-                : allDone
-                  ? ROOM_COPY.dispatchDoneSummary
-                  : `${doneCount}/${messages.length}`}
-          </span>
-        </div>
+    return (
+      <section
+        className="agent-room-dispatch-card"
+        data-multi-host={hostSet.size > 1 ? 'true' : undefined}
+        aria-label={ROOM_COPY.dispatchTitle(messages.length)}>
+        <header className="agent-room-dispatch-head">
+          <div className="agent-room-dispatch-title-wrap">
+            <span className="agent-room-dispatch-title">{ROOM_COPY.dispatchTitle(messages.length)}</span>
+            {hostSet.size > 1 && <span className="agent-room-dispatch-hosts">{ROOM_COPY.dispatchMultiHost(hostSet.size)}</span>}
+            <span
+              className="agent-room-dispatch-summary"
+              data-tone={approvalCount > 0 ? 'warn' : runningCount > 0 ? 'running' : allDone ? 'done' : 'neutral'}>
+              {approvalCount > 0
+                ? ROOM_COPY.dispatchApprovalSummary(approvalCount)
+                : runningCount > 0
+                  ? ROOM_COPY.dispatchRunningSummary(runningCount, doneCount)
+                  : allDone
+                    ? ROOM_COPY.dispatchDoneSummary
+                    : `${doneCount}/${messages.length}`}
+            </span>
+          </div>
 
-        <div className="agent-room-dispatch-head-actions">
-          {hasLocalRunning && canWrite && (
-            <Button size="xs" variant="ghost" icon={Square} onClick={onStopAll}>
-              {ROOM_COPY.stopAll}
-            </Button>
-          )}
-          {doneCount >= 2 && runningCount === 0 && canWrite && (
-            <Button size="xs" variant="outline" icon={Sparkles} onClick={() => onSynthesize(completedNames)}>
-              {ROOM_COPY.dispatchSynthesize}
-            </Button>
-          )}
-        </div>
-      </header>
+          <div className="agent-room-dispatch-head-actions">
+            {hasLocalRunning && canWrite && (
+              <Button size="xs" variant="ghost" icon={Square} onClick={onStopAll}>
+                {ROOM_COPY.stopAll}
+              </Button>
+            )}
+            {doneCount >= 2 && runningCount === 0 && canWrite && (
+              <Button size="xs" variant="outline" icon={Sparkles} onClick={() => onSynthesize(completedNames)}>
+                {ROOM_COPY.dispatchSynthesize}
+              </Button>
+            )}
+          </div>
+        </header>
 
-      <ul className="agent-room-dispatch-rows">
-        {messages.map(({ message }) => {
-          const author = message.author
-          if (author.kind !== 'agent') return null
-          const agent = agentById.get(author.agentId)
-          const name = agent?.name ?? author.agentName ?? 'Agent'
-          const remote = message.remote
-          const badge = remote ? computerBadgeOf(remote.hostId, computers) : undefined
-          const computer = remote ? computers?.find(c => !c.local && c.hostId === remote.hostId) : undefined
-          const sideTask = !remote && message.sideSessionId ? taskById.get(message.sideSessionId) : undefined
-          const localRunning = !remote && (message.status === 'running' || message.status === 'sending')
-          const localWaiting = !remote && (sideTask?.status === 'waiting-approval' || message.status === 'waiting-approval')
-          const duration = formatDurationCompact(message.durationMs)
-          const remoteBusy = busyId === message.id
-          const err = remote && rowError[message.id]?.rev === remote.revision ? rowError[message.id]?.text : undefined
-          const remoteCanRefresh =
-            remote
-            && Boolean(remote.deviceId)
-            && ['running', 'waiting-approval', 'unknown'].includes(remote.status)
-            && Boolean(bridge?.refreshRoomTurn)
-          const remoteCanSend =
-            remote
-            && !remote.sessionId
-            && ['prepared', 'offline', 'unknown'].includes(remote.status)
-            && Boolean(bridge?.dispatchRoomTurns || bridge?.retryRoomTurn)
-          const remoteCanOpen = Boolean(remote?.sessionId && computer && bridge?.openRoomTurn)
-          const remoteOpenLabel =
-            remote?.status === 'waiting-approval'
-              ? ROOM_COPY.remoteOpenApproval
-              : remote?.status === 'completed'
-                ? ROOM_COPY.remoteOpenResult
-                : ROOM_COPY.remoteOpenTurn
+        <ul className="agent-room-dispatch-rows">
+          {messages.map(({ message }) => {
+            const author = message.author
+            if (author.kind !== 'agent') return null
+            const agent = agentById.get(author.agentId)
+            const name = agent?.name ?? author.agentName ?? 'Agent'
+            const remote = message.remote
+            const badge = remote ? computerBadgeOf(remote.hostId, computers) : undefined
+            const computer = remote ? computers?.find(c => !c.local && c.hostId === remote.hostId) : undefined
+            const sideTask = !remote && message.sideSessionId ? taskById.get(message.sideSessionId) : undefined
+            const localRunning = !remote && (message.status === 'running' || message.status === 'sending')
+            const localWaiting = !remote && (sideTask?.status === 'waiting-approval' || message.status === 'waiting-approval')
+            const duration = formatDurationCompact(message.durationMs)
+            const remoteBusy = busyId === message.id
+            const err = remote && rowError[message.id]?.rev === remote.revision ? rowError[message.id]?.text : undefined
+            const remoteCanRefresh =
+              remote
+              && Boolean(remote.deviceId)
+              && ['running', 'waiting-approval', 'unknown'].includes(remote.status)
+              && Boolean(bridge?.refreshRoomTurn)
+            const remoteCanSend =
+              remote
+              && !remote.sessionId
+              && ['prepared', 'offline', 'unknown'].includes(remote.status)
+              && Boolean(bridge?.dispatchRoomTurns || bridge?.retryRoomTurn)
+            const remoteCanOpen = Boolean(remote?.sessionId && computer && bridge?.openRoomTurn)
+            const remoteOpenLabel =
+              remote?.status === 'waiting-approval'
+                ? ROOM_COPY.remoteOpenApproval
+                : remote?.status === 'completed'
+                  ? ROOM_COPY.remoteOpenResult
+                  : ROOM_COPY.remoteOpenTurn
 
-          return (
-            <li
-              key={message.id}
-              className="agent-room-dispatch-row"
-              data-remote={remote ? 'true' : undefined}
-              data-waiting={localWaiting || remote?.status === 'waiting-approval' ? 'true' : undefined}>
-              <div className="agent-room-dispatch-member">
-                <AgentAvatar
-                  avatar={agent?.avatar ?? 'unknown'}
-                  size={20}
-                  state={localRunning || remote?.status === 'running' ? 'running' : message.status === 'failed' ? 'failed' : 'idle'}
-                />
-                <span className="agent-room-dispatch-name">
-                  <VisibleText text={name} />
-                </span>
-                {badge ? (
-                  <RoomRemoteBadge badge={badge} />
-                ) : (
-                  <span className="agent-room-machine-pill" data-local="true">
-                    <Icon icon={Laptop} size={12} />
-                    <span>{ROOM_COPY.thisComputer}</span>
+            return (
+              <li
+                key={message.id}
+                className="agent-room-dispatch-row"
+                data-remote={remote ? 'true' : undefined}
+                data-waiting={localWaiting || remote?.status === 'waiting-approval' ? 'true' : undefined}>
+                <div className="agent-room-dispatch-member">
+                  <AgentAvatar
+                    avatar={agent?.avatar ?? 'unknown'}
+                    size={20}
+                    state={localRunning || remote?.status === 'running' ? 'running' : message.status === 'failed' ? 'failed' : 'idle'}
+                  />
+                  <span className="agent-room-dispatch-name">
+                    <VisibleText text={name} />
                   </span>
-                )}
-              </div>
+                  {badge ? (
+                    <RoomRemoteBadge badge={badge} />
+                  ) : (
+                    <span className="agent-room-machine-pill" data-local="true">
+                      <Icon icon={Laptop} size={12} />
+                      <span>{ROOM_COPY.thisComputer}</span>
+                    </span>
+                  )}
+                </div>
 
-              <div className="agent-room-dispatch-status">
-                {remote ? (
-                  <StatusWord tone={REMOTE_TONES[remote.status]}>{remoteStatusLabel(remote.status, Boolean(remote.sessionId))}</StatusWord>
-                ) : localWaiting ? (
-                  <StatusWord tone="waiting">{ROOM_COPY.remoteWaitingApproval}</StatusWord>
-                ) : localRunning ? (
-                  <StatusWord tone="running">
-                    {message.toolCount ? ROOM_COPY.stepsCount(message.toolCount) : (message.liveActivity ?? ROOM_COPY.remoteRunning)}
-                  </StatusWord>
-                ) : message.status === 'completed' ? (
-                  <StatusWord tone="done">{ROOM_COPY.remoteCompleted}</StatusWord>
-                ) : message.status === 'failed' ? (
-                  <StatusWord tone="failed">{ROOM_COPY.remoteFailed}</StatusWord>
-                ) : (
-                  <StatusWord tone="neutral">{ROOM_COPY.remoteCancelled}</StatusWord>
-                )}
+                <div className="agent-room-dispatch-status">
+                  {remote ? (
+                    <StatusWord tone={REMOTE_TONES[remote.status]}>
+                      {remoteStatusLabel(remote.status, Boolean(remote.sessionId))}
+                    </StatusWord>
+                  ) : localWaiting ? (
+                    <StatusWord tone="waiting">{ROOM_COPY.remoteWaitingApproval}</StatusWord>
+                  ) : localRunning ? (
+                    <StatusWord tone="running">
+                      {message.toolCount ? ROOM_COPY.stepsCount(message.toolCount) : (message.liveActivity ?? ROOM_COPY.remoteRunning)}
+                    </StatusWord>
+                  ) : message.status === 'completed' ? (
+                    <StatusWord tone="done">{ROOM_COPY.remoteCompleted}</StatusWord>
+                  ) : message.status === 'failed' ? (
+                    <StatusWord tone="failed">{ROOM_COPY.remoteFailed}</StatusWord>
+                  ) : (
+                    <StatusWord tone="neutral">{ROOM_COPY.remoteCancelled}</StatusWord>
+                  )}
 
-                {!remote && message.delivery && message.delivery.files > 0 && (
-                  <button
-                    type="button"
-                    className="agent-room-dispatch-diff-pill"
-                    onClick={() => message.sideSessionId && onOpenDiff(message.sideSessionId)}>
-                    <span>{message.delivery.files}f</span>
-                    <span className="agent-room-diff-stat-add">+{message.delivery.add}</span>
-                    <span className="agent-room-diff-stat-del">-{message.delivery.del}</span>
-                  </button>
-                )}
-                {duration && <span className="agent-room-duration-pill">{duration}</span>}
-                {err && <StatusWord tone="failed">{err}</StatusWord>}
-              </div>
+                  {!remote && message.delivery && message.delivery.files > 0 && (
+                    <button
+                      type="button"
+                      className="agent-room-dispatch-diff-pill"
+                      onClick={() => message.sideSessionId && onOpenDiff(message.sideSessionId)}>
+                      <span>{message.delivery.files}f</span>
+                      <span className="agent-room-diff-stat-add">+{message.delivery.add}</span>
+                      <span className="agent-room-diff-stat-del">-{message.delivery.del}</span>
+                    </button>
+                  )}
+                  {duration && <span className="agent-room-duration-pill">{duration}</span>}
+                  {err && <StatusWord tone="failed">{err}</StatusWord>}
+                </div>
 
-              <div className="agent-room-dispatch-actions">
-                {!remote ? (
-                  <>
-                    {message.sideSessionId && sideTask && (
-                      <button type="button" className="agent-room-subtle-link" onClick={() => onInspectSide(message.sideSessionId!)}>
-                        {ROOM_COPY.viewProcess}
-                      </button>
-                    )}
-                    {localRunning && canWrite && (
-                      <button type="button" className="agent-room-subtle-link" onClick={() => onStopMember(author.agentId)}>
-                        {ROOM_COPY.stop}
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    {remoteCanOpen && computer && (
-                      <Button
-                        size="xs"
-                        variant={remote.status === 'waiting-approval' ? 'primary' : 'ghost'}
-                        disabled={remoteBusy}
-                        onClick={() => void invokeRemote('open', message)}>
-                        {remoteOpenLabel(escapeSecurityText(computer.name))}
-                      </Button>
-                    )}
-                    {remoteCanSend && (
-                      <Button
-                        size="xs"
-                        variant={remote.status === 'prepared' ? 'primary' : 'ghost'}
-                        icon={remote.status === 'prepared' ? Send : RotateCcw}
-                        disabled={remoteBusy}
-                        loading={remoteBusy}
-                        onClick={() => void invokeRemote(remote.status === 'prepared' ? 'dispatch' : 'retry', message)}>
-                        {remote.status === 'prepared' ? ROOM_COPY.remoteSendNow : ROOM_COPY.retry}
-                      </Button>
-                    )}
-                    {remoteCanRefresh && (
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        icon={RefreshCw}
-                        disabled={remoteBusy}
-                        onClick={() => void invokeRemote('refresh', message)}>
-                        {ROOM_COPY.remoteRefresh}
-                      </Button>
-                    )}
-                    {!bridge?.dispatchRoomTurns && hasRemote && !remoteCanOpen && (
-                      <span className="agent-room-dispatch-hint">{ROOM_COPY.remoteDesktopOnly}</span>
-                    )}
-                  </>
-                )}
-              </div>
-            </li>
-          )
-        })}
-      </ul>
-    </section>
-  )
-})
+                <div className="agent-room-dispatch-actions">
+                  {!remote ? (
+                    <>
+                      {message.sideSessionId && (
+                        <button type="button" className="agent-room-subtle-link" onClick={() => onInspectSide(message.sideSessionId!)}>
+                          {ROOM_COPY.viewProcess}
+                        </button>
+                      )}
+                      {localRunning && canWrite && (
+                        <button type="button" className="agent-room-subtle-link" onClick={() => onStopMember(author.agentId)}>
+                          {ROOM_COPY.stop}
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {remoteCanOpen && computer && (
+                        <Button
+                          size="xs"
+                          variant={remote.status === 'waiting-approval' ? 'primary' : 'ghost'}
+                          disabled={remoteBusy}
+                          onClick={() => void invokeRemote('open', message)}>
+                          {remoteOpenLabel(escapeSecurityText(computer.name))}
+                        </Button>
+                      )}
+                      {remoteCanSend && (
+                        <Button
+                          size="xs"
+                          variant={remote.status === 'prepared' ? 'primary' : 'ghost'}
+                          icon={remote.status === 'prepared' ? Send : RotateCcw}
+                          disabled={remoteBusy}
+                          loading={remoteBusy}
+                          onClick={() => void invokeRemote(remote.status === 'prepared' ? 'dispatch' : 'retry', message)}>
+                          {remote.status === 'prepared' ? ROOM_COPY.remoteSendNow : ROOM_COPY.retry}
+                        </Button>
+                      )}
+                      {remoteCanRefresh && (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          icon={RefreshCw}
+                          disabled={remoteBusy}
+                          onClick={() => void invokeRemote('refresh', message)}>
+                          {ROOM_COPY.remoteRefresh}
+                        </Button>
+                      )}
+                      {!bridge?.dispatchRoomTurns && hasRemote && !remoteCanOpen && (
+                        <span className="agent-room-dispatch-hint">{ROOM_COPY.remoteDesktopOnly}</span>
+                      )}
+                    </>
+                  )}
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      </section>
+    )
+  },
+  (a, b) =>
+    a.roomId === b.roomId
+    && a.agents === b.agents
+    && a.computers === b.computers
+    && a.bridge === b.bridge
+    && a.canWrite === b.canWrite
+    && a.onInspectSide === b.onInspectSide
+    && a.onOpenDiff === b.onOpenDiff
+    && a.onStopAll === b.onStopAll
+    && a.onStopMember === b.onStopMember
+    && a.onSynthesize === b.onSynthesize
+    && a.onRefreshRoom === b.onRefreshRoom
+    && sameDispatchMessages(a.messages, b.messages, a.taskById, b.taskById),
+)

@@ -315,6 +315,19 @@
   min-height: 0;
   overflow: hidden;
 }
+.agent-room-sync-banner {
+  padding: var(--sp-8) var(--sp-16) 0;
+  max-width: calc(var(--content-width) + var(--sp-32));
+  width: 100%;
+  margin: 0 auto;
+  flex-shrink: 0;
+}
+.agent-room-unknown-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  flex-wrap: wrap;
+}
 .agent-room-timeline-shell {
   position: relative;
   display: flex;
@@ -323,9 +336,28 @@
   min-width: 0;
   min-height: 0;
 }
-.agent-room-timeline-shell:has(> .jump-latest) > .agent-room-timeline {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 56px), transparent calc(100% - 20px));
-  mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 56px), transparent calc(100% - 20px));
+/* Lightweight 18px composited edge scrims on solid canvas avoid full-viewport alpha mask compositing on scroll/stream. */
+.agent-room-timeline-shell:not([data-has-backdrop])::before,
+.agent-room-timeline-shell:not([data-has-backdrop])::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 18px;
+  pointer-events: none;
+  z-index: 2;
+}
+.agent-room-timeline-shell:not([data-has-backdrop])::before {
+  top: 0;
+  background: linear-gradient(to bottom, var(--canvas), transparent);
+}
+.agent-room-timeline-shell:not([data-has-backdrop])::after {
+  bottom: 0;
+  background: linear-gradient(to top, var(--canvas), transparent);
+}
+.agent-room-timeline-shell[data-has-backdrop] > .agent-room-timeline {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
 }
 
 /* ---- Single quiet 52px top bar (unified with Single Personal Agent .topbar-frame) ---- */
@@ -505,8 +537,6 @@
   overflow-x: hidden;
   overscroll-behavior: contain;
   padding: var(--sp-16) var(--gutter) var(--sp-32);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
 }
 .agent-room-stream {
   display: flex;
@@ -630,10 +660,14 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Offscreen layout & paint skipping for settled historical rows (kept visible for tail, live & anchor targets). */
+/* Offscreen layout & paint skipping for settled historical rows; visible/nearby rows stay drawn (`data-drawn`) so
+ * tall Markdown replies never collapse or jitter while scrolling. */
 .agent-room-msg[data-settled] {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 140px;
+}
+.agent-room-msg[data-settled][data-drawn] {
+  content-visibility: visible;
 }
 @media print {
   .agent-room-msg[data-settled] {
@@ -660,6 +694,9 @@
   color: var(--muted);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
+}
+.agent-room-sending-note[data-tone='warn'] {
+  color: var(--amber);
 }
 .agent-room-person-text {
   margin: 0;
@@ -748,12 +785,12 @@
 .agent-room-agent-bubble[data-surface='compact'] {
   width: fit-content;
   max-width: min(84%, 100%);
-  padding: var(--sp-10) var(--sp-12);
+  padding: var(--sp-12) var(--sp-14);
 }
 .agent-room-agent-bubble[data-surface='rich'] {
   width: 100%;
   max-width: 100%;
-  padding: var(--sp-12) var(--sp-16);
+  padding: var(--sp-12) var(--sp-14);
 }
 .agent-room-agent-bubble[data-grouped='true'] {
   border-radius: var(--r-8) var(--r-16) var(--r-16) var(--r-16);

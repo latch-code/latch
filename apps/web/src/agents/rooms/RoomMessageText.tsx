@@ -234,6 +234,7 @@ export const RoomAgentText = memo(function RoomAgentText({
   agents,
   streaming = false,
   liveStatus,
+  liveStatusText,
   sessionLabels,
   onMentionClick,
   onSessionClick,
@@ -242,6 +243,7 @@ export const RoomAgentText = memo(function RoomAgentText({
   agents: readonly CustomAgentSummary[]
   streaming?: boolean
   liveStatus?: ReactNode
+  liveStatusText?: string
   sessionLabels?: ReadonlyMap<string, string>
   onMentionClick?: (agentName: string) => void
   onSessionClick?: (sessionId: string) => void
@@ -267,7 +269,13 @@ export const RoomAgentText = memo(function RoomAgentText({
   return (
     <>
       {body}
-      {liveStatus}
+      {liveStatus
+        ?? (liveStatusText ? (
+          <div className="agent-room-live-status" role="status">
+            <span className="agent-room-pulse-dot" aria-hidden="true" />
+            <span className="ui-shimmer">{liveStatusText}</span>
+          </div>
+        ) : null)}
     </>
   )
 })

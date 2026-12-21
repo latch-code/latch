@@ -9,6 +9,7 @@ import {
 import { Button, ChevronRightGlyph, Icon, InlineNotice } from '@latch-code/ui'
 import { runningHarness } from '../composerChoice.ts'
 import { api, ApiError, errorMessage, isUncertain, newRequestId } from '../core/api.ts'
+import { sameData } from '../conversation.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { SpeakerLine } from '../components/MessageRow.tsx'
@@ -294,7 +295,7 @@ export function useAgentMentions(
   useEffect(() => {
     if (!source || !online) return undefined
     const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout>
+    let timer: ReturnType<typeof setTimeout> | undefined
     const load = async () => {
       try {
         const { signal } = controller
@@ -358,27 +359,62 @@ export function useAgentMentions(
           const older = next && prior ? prior.rows.filter(item => !unsettled(item) && (extended || item.id === restored)) : []
           // A burst larger than the first page can leave a gap. Keep a cursor into it until the pages overlap again.
           const contiguous = extended && prior?.rows.some(item => item.id === next)
+          const nextRows = older.length ? mergeMentions(older, mentions) : mentions
+          const nextBefore = contiguous ? prior?.before : next
+          const nextPageError = prior?.pageError
+          if (
+            previous
+            && previous.window === window
+            && !previous.error
+            && previous.before === nextBefore
+            && previous.restored === restored
+            && previous.extended === extended
+            && previous.pageError === nextPageError
+            && sameData(previous.rows, nextRows)
+          ) {
+            return previous
+          }
           return {
             window,
-            rows: older.length ? mergeMentions(older, mentions) : mentions,
-            before: contiguous ? prior?.before : next,
+            rows: nextRows,
+            before: nextBefore,
             restored,
             extended,
-            pageError: prior?.pageError,
+            pageError: nextPageError,
           }
         })
       } catch (cause) {
         if (controller.signal.aborted) return
         const denied = cause instanceof ApiError && [401, 403, 404].includes(cause.status)
-        setRead(previous => ({
-          ...(!denied && previous?.window === window ? previous : { window, rows: [] }),
-          error: errorMessage(cause),
-        }))
+        const nextError = errorMessage(cause)
+        setRead(previous => {
+          if (!denied && previous?.window === window && previous.error === nextError) return previous
+          return {
+            ...(!denied && previous?.window === window ? previous : { window, rows: [] }),
+            error: nextError,
+          }
+        })
       }
-      timer = setTimeout(() => void load(), active || atWork ? 2000 : 15000)
+      if (!controller.signal.aborted && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
+        timer = setTimeout(() => void load(), active || atWork ? 2000 : 15000)
+      }
     }
-    void load()
+    const onVisibility = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'hidden') {
+        clearTimeout(timer)
+        timer = undefined
+        return
+      }
+      if (!controller.signal.aborted && timer === undefined) {
+        void load()
+      }
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+      void load()
+    }
     return () => {
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
       clearTimeout(timer)
       controller.abort()
     }

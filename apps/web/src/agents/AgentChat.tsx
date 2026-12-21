@@ -207,12 +207,13 @@ export function AgentChat({ shell, owner, onBack }: { shell: ShellState; owner: 
   const waiting = 'value' in waitingRead && waitingRead.value ? waitingRead.value.results : []
   const refreshShell = shell.refresh
   const writes = useAgentWrites(useCallback(() => void refreshShell(), [refreshShell]))
-  // The overview shortcut asked for the input: it takes the keys once it is drawn.
+  // The overview shortcut asked for the input: it takes the keys once this Agent's view mounts.
   useEffect(() => {
-    requestAnimationFrame(() => {
+    const id = requestAnimationFrame(() => {
       takeDelegateFocus()
     })
-  })
+    return () => cancelAnimationFrame(id)
+  }, [owner])
   const frame = !locked && !missing && <TopicFrame shell={shell} owner={owner} current={null} />
   const draftState = useState(() => shell.firstChatDrafts.read(owner, !locked))
   const [draft] = draftState

@@ -2184,12 +2184,12 @@ button.summary-file:hover {
 .agent-dm-bubble[data-surface='compact'] {
   width: fit-content;
   max-width: min(84%, 100%);
-  padding: var(--sp-10) var(--sp-12);
+  padding: var(--sp-12) var(--sp-14);
 }
 .agent-dm-bubble[data-surface='rich'] {
   width: 100%;
   max-width: 100%;
-  padding: var(--sp-12) var(--sp-16);
+  padding: var(--sp-12) var(--sp-14);
 }
 @media (hover: hover) {
   .agent-dm-bubble:not([data-streaming='true']):hover {
