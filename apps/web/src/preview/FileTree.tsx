@@ -245,6 +245,9 @@ export const FileTree = memo(function FileTree({
       const controller = new AbortController()
       controllers.current.set(key, controller)
       setBranches(previous => {
+        const existing = previous[key]
+        // Revalidating an already-listed branch stays silent in place instead of inserting a loading row above its children.
+        if (existing?.listing && !existing.error && !existing.loading && Object.keys(previous).length < CACHE_LIMIT) return previous
         const next = { ...previous }
         for (const cached of Object.keys(next)) {
           if (Object.keys(next).length < CACHE_LIMIT) break
@@ -253,7 +256,7 @@ export const FileTree = memo(function FileTree({
             loadedBranches.current.delete(cached)
           }
         }
-        next[key] = { ...next[key], loading: true, error: '', shown: next[key]?.shown ?? PAGE_SIZE }
+        next[key] = { ...next[key], loading: !next[key]?.listing, error: '', shown: next[key]?.shown ?? PAGE_SIZE }
         return next
       })
       const preceding = readTail.current
@@ -352,21 +355,21 @@ export const FileTree = memo(function FileTree({
         const first = result.roots[0]
         if (first) {
           const available = new Set(result.roots.map(root => root.id))
-          const preferred = reset ? priorExpanded : [...openBranches.current]
+          const preferred = reset && !warm ? priorExpanded : [...openBranches.current]
           const opened = (preferred.length ? preferred : [branchKey(first.id, '')]).flatMap(key => {
             const location = treeLocation(key)
             return location && available.has(location.root) ? [location] : []
           })
           if (!opened.length) opened.push({ root: first.id, path: '' })
           setExpanded(new Set(opened.map(location => branchKey(location.root, location.path))))
-          setBranches(previous =>
-            Object.fromEntries(
-              Object.entries(previous).filter(([key]) => {
-                const location = treeLocation(key)
-                return location && available.has(location.root)
-              }),
-            ),
-          )
+          setBranches(previous => {
+            const entries = Object.entries(previous)
+            const kept = entries.filter(([key]) => {
+              const location = treeLocation(key)
+              return location && available.has(location.root)
+            })
+            return kept.length === entries.length ? previous : Object.fromEntries(kept)
+          })
           for (const location of opened) void load(location.root, location.path)
         }
       })
@@ -760,10 +763,10 @@ export const FileTree = memo(function FileTree({
                     </div>
                   )}
                 </div>
-                {folder && isExpanded && branch?.loading && (
-                  <p className="file-tree-message">
+                {folder && isExpanded && branch?.loading && !branch.listing && (
+                  <div className="file-tree-message">
                     <Loading label={COPY.reading(row.name)} />
-                  </p>
+                  </div>
                 )}
                 {folder && isExpanded && branch?.error && (
                   <InlineNotice
