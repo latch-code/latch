@@ -73,8 +73,8 @@ it('renders reply citations only outside fenced code in a sent message', () => {
   const html = renderToStaticMarkup(createElement(UserText, { text }))
   expect(html).toContain('<pre class="user-code"><code>```\n' + marker + '\n&gt; 示例文字</code></pre>')
   expect(html.match(/class="user-reply-quote"/gu)).toHaveLength(2)
-  expect(html).toContain('class="user-reply-quote">引用前文</span>')
-  expect(html).toContain('class="user-reply-quote">引用后文\n```</span>')
+  expect(html).toContain('<span class="user-reply-quote-text">引用前文</span>')
+  expect(html).toContain('<span class="user-reply-quote-text">引用后文\n```</span>')
 })
 
 it('keeps file chips, reply citations and ordinary code alongside multiple terminal excerpts', () => {
@@ -93,16 +93,22 @@ it('keeps file chips, reply citations and ordinary code alongside multiple termi
   expect(html.match(/<figure /gu)).toHaveLength(2)
   expect(html.match(/class="file-chip prompt-chip"/gu)).toHaveLength(1)
   expect(html).toContain('Error: @web:report.txt')
-  expect(html).toContain('class="user-reply-quote">原句')
+  expect(html).toContain('<span class="user-reply-quote-text">原句</span>')
   expect(html).toContain('<pre class="user-code"><code>code sample</code></pre>')
   expect(html).toContain('class="hidden-char"')
   expect(html).not.toContain('\u202E')
   expect(html).not.toContain(fence)
 })
 
-it('retains original blank lines around a reply quote when the message has no terminal excerpt', () => {
+it('absorbs structural framing breaks around a reply quote while retaining outer and extra blank lines', () => {
   const text = '\n前文\n\n[引用回复 session/message@0]\n> 原句\n\n后文\n'
-  expect(renderToStaticMarkup(createElement(UserText, { text }))).toBe('\n前文\n\n<span class="user-reply-quote">原句</span>\n\n后文\n')
+  expect(renderToStaticMarkup(createElement(UserText, { text }))).toBe(
+    '\n前文<span class="user-reply-quote" data-preceded="" data-followed=""><span class="user-reply-quote-text">原句</span></span>后文\n',
+  )
+  const extra = '前文\n\n\n[引用回复 session/message@0]\n> 原句\n\n\n后文'
+  expect(renderToStaticMarkup(createElement(UserText, { text: extra }))).toBe(
+    '前文\n<span class="user-reply-quote" data-preceded="" data-followed=""><span class="user-reply-quote-text">原句</span></span>\n后文',
+  )
   expect(renderToStaticMarkup(createElement(UserText, { text: 'before\n```ts\nlet i = 0\n```\nafter' }))).toBe(
     'before<pre class="user-code"><code>let i = 0</code></pre>after',
   )

@@ -1,23 +1,77 @@
-import { createContext, Fragment, useContext, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useContext, useMemo, type ReactNode } from 'react'
 import { Text } from '@codemirror/state'
+import { CornerUpLeft } from 'lucide-react'
 import { DispatchDraftCard } from '../composer/DispatchDraftCard.tsx'
 import { mayHaveDispatch, type DispatchBlock } from '../composer/dispatchDraft.ts'
 import { readReferenceExcerpts } from '../composer/referenceExcerpts.ts'
 import { isFileMention, type FileMention } from '@latch-code/protocol'
-import { Icon, TerminalGlyph } from '@latch-code/ui'
+import { Icon, TerminalGlyph, Tooltip } from '@latch-code/ui'
 import { terminalExcerpts, type TerminalExcerpt } from '../composer/terminalExcerpt.ts'
 import { fencedParts } from '../conversation/fencedParts.ts'
 import { QUOTE_COPY, ReplyQuoteSource } from '../conversation/ReplyQuoteControl.tsx'
-import { replyQuotes } from '../conversation/replyQuote.ts'
+import { replyQuotes, type ReplyQuote } from '../conversation/replyQuote.ts'
+import { useLocale } from '../core/i18n.ts'
 import { mentionRange } from '../fileMentions.ts'
 import { webLinks } from '../webLinks.ts'
 import { promptChips, type PromptCatalogue } from '../composer/prompt-tokens.ts'
 import { PromptChipView } from '../composer/PromptChip.tsx'
 import { FileChip } from './FileChip.tsx'
-import { VisibleText } from './VisibleText.tsx'
+import { escapeHiddenCharacters, VisibleText } from './VisibleText.tsx'
 
 /** The session's skills, commands and team members, so a sent message draws its tokens as the input drew them. */
 export const SentCatalogue = createContext<PromptCatalogue>({})
+
+const stripLeadingBreak = (value: string) => value.replace(/^\n\n?/u, '')
+const stripTrailingBreak = (value: string) => value.replace(/\n\n?$/u, '')
+
+function quotePreviewLabel(text: string): string {
+  const flat = escapeHiddenCharacters(text).replace(/\s+/gu, ' ').trim()
+  return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat
+}
+
+const ReplyQuoteBlock = memo(function ReplyQuoteBlock({
+  quote,
+  preceded,
+  followed,
+}: {
+  quote: ReplyQuote
+  preceded: boolean
+  followed: boolean
+}) {
+  useLocale()
+  const source = useContext(ReplyQuoteSource)
+  const interactive = source?.id === quote.sessionId
+  const spacing = {
+    'data-preceded': preceded ? '' : undefined,
+    'data-followed': followed ? '' : undefined,
+  }
+  if (!interactive) {
+    return (
+      <span className="user-reply-quote" {...spacing}>
+        <span className="user-reply-quote-text">
+          <VisibleText text={quote.text} />
+        </span>
+      </span>
+    )
+  }
+  return (
+    <Tooltip content={QUOTE_COPY.source} describe={false}>
+      <button
+        type="button"
+        className="user-reply-quote"
+        {...spacing}
+        aria-label={QUOTE_COPY.sourceFor(quotePreviewLabel(quote.text))}
+        onClick={() => source.open(quote)}>
+        <span className="user-reply-quote-text">
+          <VisibleText text={quote.text} />
+        </span>
+        <span className="user-reply-quote-jump" aria-hidden="true">
+          <Icon icon={CornerUpLeft} size={12} />
+        </span>
+      </button>
+    </Tooltip>
+  )
+})
 
 function TerminalExcerptView({ excerpt }: { excerpt: TerminalExcerpt }) {
   return (
@@ -52,20 +106,24 @@ function TerminalExcerptView({ excerpt }: { excerpt: TerminalExcerpt }) {
 }
 
 /** Terminal output is literal, even when the shell prints something that looks like an actionable reference. */
-export function UserText({ text, refs }: { text: string; refs?: readonly FileMention[] }) {
-  const dispatches = mayHaveDispatch(text) ? readReferenceExcerpts(Text.of(text.split('\n'))).dispatches : []
-  const terminal = terminalExcerpts(text)
-  const excerpts = dispatches.length ? [...terminal, ...dispatches].sort((a, b) => a.from - b.from) : terminal
-  if (!excerpts.length) return <TextWithQuotes text={text} refs={refs} />
-  const parts: Array<string | TerminalExcerpt | DispatchBlock> = []
-  let cursor = 0
-  for (const excerpt of excerpts) {
-    if (excerpt.from < cursor) continue
-    if (cursor < excerpt.from) parts.push(text.slice(cursor, excerpt.from))
-    parts.push(excerpt)
-    cursor = excerpt.to
-  }
-  if (cursor < text.length) parts.push(text.slice(cursor))
+export const UserText = memo(function UserText({ text, refs }: { text: string; refs?: readonly FileMention[] }) {
+  const parts = useMemo(() => {
+    const dispatches = mayHaveDispatch(text) ? readReferenceExcerpts(Text.of(text.split('\n'))).dispatches : []
+    const terminal = terminalExcerpts(text)
+    const excerpts = dispatches.length ? [...terminal, ...dispatches].sort((a, b) => a.from - b.from) : terminal
+    if (!excerpts.length) return null
+    const items: Array<string | TerminalExcerpt | DispatchBlock> = []
+    let cursor = 0
+    for (const excerpt of excerpts) {
+      if (excerpt.from < cursor) continue
+      if (cursor < excerpt.from) items.push(text.slice(cursor, excerpt.from))
+      items.push(excerpt)
+      cursor = excerpt.to
+    }
+    if (cursor < text.length) items.push(text.slice(cursor))
+    return items
+  }, [text])
+  if (!parts) return <TextWithQuotes text={text} refs={refs} />
   const selected = refs?.slice(0, 32).filter(isFileMention) ?? []
   const unplaced = selected.filter(ref => !parts.some(part => typeof part === 'string' && mentionRange(part, ref)))
   return (
@@ -76,38 +134,63 @@ export function UserText({ text, refs }: { text: string; refs?: readonly FileMen
         // The block already provides the line break at each of its edges.
         const before = index > 0 ? part.replace(/^\n/u, '') : part
         const words = index < parts.length - 1 ? before.replace(/\n$/u, '') : before
-        return <TextWithQuotes key={index} text={words} refs={selected.filter(ref => mentionRange(part, ref))} />
+        return (
+          <TextWithQuotes
+            key={index}
+            text={words}
+            refs={selected.filter(ref => mentionRange(part, ref))}
+            preceded={index > 0}
+            followed={index < parts.length - 1 || unplaced.length > 0}
+          />
+        )
       })}
       {unplaced.length > 0 && <MentionedText text="" refs={unplaced} />}
     </>
   )
-}
+})
 
-function TextWithQuotes({ text, refs }: { text: string; refs?: readonly FileMention[] }) {
-  const source = useContext(ReplyQuoteSource)
-  const quotes = replyQuotes(text)
+function TextWithQuotes({
+  text,
+  refs,
+  preceded = false,
+  followed = false,
+}: {
+  text: string
+  refs?: readonly FileMention[]
+  preceded?: boolean
+  followed?: boolean
+}) {
+  const quotes = useMemo(() => replyQuotes(text), [text])
   if (!quotes.length) return <UserTextParts text={text} refs={refs} />
+  // Each quote block provides its own vertical margin in place of the structural framing breaks around it.
+  const segments: string[] = []
   let previous = 0
+  for (let i = 0; i < quotes.length; i++) {
+    const { from, to } = quotes[i]!
+    const raw = text.slice(previous, from)
+    segments.push(stripTrailingBreak(i > 0 ? stripLeadingBreak(raw) : raw))
+    previous = to
+  }
+  const tail = stripLeadingBreak(text.slice(previous))
+  const selected = refs?.slice(0, 32).filter(isFileMention) ?? []
+  const allTextSegments = [...segments, tail]
+  const unplaced = selected.filter(ref => !allTextSegments.some(part => mentionRange(part, ref)))
   return (
     <>
-      {quotes.map(({ from, to, quote }) => {
-        const before = text.slice(previous, from)
-        previous = to
+      {quotes.map(({ from, quote }, index) => {
+        const before = segments[index]!
+        const nextText = index + 1 < quotes.length ? segments[index + 1]! : tail
+        const hasBefore = index === 0 ? preceded || before.length > 0 : before.length > 0
+        const hasAfter = index + 1 < quotes.length || nextText.length > 0 || unplaced.length > 0 || followed
         return (
           <Fragment key={from}>
-            {before && <UserTextParts text={before} refs={refs} />}
-            <span className="user-reply-quote">
-              <VisibleText text={quote.text} />
-              {source?.id === quote.sessionId && (
-                <button type="button" onClick={() => source.open(quote)}>
-                  {QUOTE_COPY.source}
-                </button>
-              )}
-            </span>
+            {before && <UserTextParts text={before} refs={selected.filter(ref => mentionRange(before, ref))} />}
+            <ReplyQuoteBlock quote={quote} preceded={hasBefore} followed={hasAfter} />
           </Fragment>
         )
       })}
-      <UserTextParts text={text.slice(previous)} refs={refs} />
+      {tail && <UserTextParts text={tail} refs={selected.filter(ref => mentionRange(tail, ref))} />}
+      {unplaced.length > 0 && <MentionedText text="" refs={unplaced} />}
     </>
   )
 }
@@ -115,7 +198,7 @@ function TextWithQuotes({ text, refs }: { text: string; refs?: readonly FileMent
 /** A person's message: its fenced blocks as code, the rest with its chips. */
 function UserTextParts({ text, refs }: { text: string; refs?: readonly FileMention[] }) {
   const catalogue = useContext(SentCatalogue)
-  const parts = fencedParts(text)
+  const parts = useMemo(() => fencedParts(text), [text])
   if (!parts.some(part => part.kind === 'code')) return <MentionedText text={text} refs={refs} catalogue={catalogue} />
   // A command is only the message's first word: text after a block starts a part, not the message.
   const later = { ...catalogue, commands: undefined, actions: undefined }

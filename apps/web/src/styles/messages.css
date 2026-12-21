@@ -2521,20 +2521,139 @@ button.summary-file:hover {
 
 .reply-quote-action {
   position: fixed;
+  top: 0;
+  left: 0;
   z-index: var(--z-float);
+  border-radius: var(--r-6);
+  box-shadow: var(--sh-pop);
+}
+.reply-quote-action[data-offscreen] {
+  visibility: hidden;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .reply-quote-action > .ui-button {
+    animation: reply-quote-enter var(--m-enter) var(--e-enter);
+  }
+}
+@keyframes reply-quote-enter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--rise));
+  }
 }
 
 .user-reply-quote {
-  display: grid;
-  gap: var(--sp-4);
-  border-inline-start: 2px solid var(--line);
-  padding-inline-start: var(--sp-8);
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: var(--sp-6) var(--sp-10) var(--sp-6) var(--sp-16);
+  border: 0;
+  border-radius: var(--r-8);
+  background: var(--hover);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption-para);
+  text-align: start;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  transition:
+    background-color var(--m-micro) var(--e-micro),
+    color var(--m-micro) var(--e-micro);
+}
+.user-reply-quote[data-preceded] {
+  margin-block-start: var(--sp-6);
+}
+.user-reply-quote[data-followed] {
+  margin-block-end: var(--sp-6);
+}
+.user-reply-quote::before {
+  content: '';
+  position: absolute;
+  inset-block: var(--sp-6);
+  inset-inline-start: var(--sp-8);
+  width: 2px;
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  transition: background-color var(--m-micro) var(--e-micro);
+}
+button.user-reply-quote {
+  appearance: none;
+  cursor: pointer;
+}
+.user-reply-quote-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+button.user-reply-quote > .user-reply-quote-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.user-reply-quote-jump {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: var(--lh-caption-para);
+  color: var(--faint);
+  transition:
+    color var(--m-micro) var(--e-micro),
+    transform var(--m-micro) var(--e-micro);
+}
+@media (hover: hover) {
+  button.user-reply-quote:hover {
+    background: var(--press);
+    color: var(--ink);
+  }
+  button.user-reply-quote:hover::before {
+    background: var(--ink-2);
+  }
+  button.user-reply-quote:hover > .user-reply-quote-jump {
+    color: var(--ink-2);
+    transform: translate(-1px, -1px);
+  }
+}
+button.user-reply-quote:active {
+  background: var(--press);
+  color: var(--ink);
+}
+button.user-reply-quote:active::before {
+  background: var(--ink);
+}
+button.user-reply-quote:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+button.user-reply-quote:focus-visible::before {
+  background: var(--ink-2);
+}
+button.user-reply-quote:focus-visible > .user-reply-quote-jump {
+  color: var(--ink-2);
+}
+@media (pointer: coarse) {
+  button.user-reply-quote {
+    min-height: var(--touch);
+    align-items: center;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button.user-reply-quote:hover > .user-reply-quote-jump {
+    transform: none;
+  }
+}
+:where(:root[data-motion='reduce']) button.user-reply-quote:hover > .user-reply-quote-jump {
+  transform: none;
 }
 
-.user-reply-quote button {
-  width: fit-content;
-  color: var(--ink-2);
-  text-decoration: underline;
+::highlight(latch-quote-target) {
+  background-color: color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
 /* The phone attachment menu can still be modal when the picker opens. Once it closes, the picker owns the scrim. */

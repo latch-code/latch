@@ -3263,8 +3263,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       />
     ) : undefined
   const archiveUndo = archivedLast ? <ArchiveUndo key={archivedLast.id} onUndo={undoArchive} onExpire={forgetArchive} /> : undefined
-  const findReveal = useStableCallback((messageId: string, offset?: number) => {
-    revealRow(messageId, offset)
+  const findReveal = useStableCallback((messageId: string, offset?: number, hold?: boolean) => {
+    requestTranscriptRow(messageId)
+    revealRow(messageId, offset, hold)
   })
   // Where the session runs: its harness (a Host without a catalog runs the built-in one) and its project's folder.
   // A session whose Harness was removed names none rather than the default one; one that moved accounts names the one

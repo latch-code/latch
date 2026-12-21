@@ -7,6 +7,7 @@ interface TextPart {
 
 /** A line of at least three backticks opens a fence. Only a line of at least as many backticks closes it. */
 export function fencedParts(text: string): TextPart[] {
+  if (!text.includes('```')) return [{ kind: 'text', text, from: 0 }]
   const lines = text.split('\n')
   let offset = 0
   const starts = lines.map(line => {

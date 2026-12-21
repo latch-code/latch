@@ -351,19 +351,39 @@ struct UserBubble: View {
                                         }
                                     }
                                 case .reply(let quote):
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        ForEach(Array(PhoneConversation.plainTextChunks(PhoneConversation.visible(quote.text)).enumerated()), id: \.offset) { part in
-                                            ConversationText(text: part.element)
-                                        }
-                                        if quote.session == window.session {
-                                            Button { original = quote } label: {
-                                                Label("查看引用原文", systemImage: "quote.bubble").font(.subheadline)
-                                                    .foregroundStyle(PhoneTheme.ink2).frame(minHeight: 44).contentShape(Rectangle())
-                                            }.buttonStyle(.plain)
+                                    let visibleQuote = PhoneConversation.visible(quote.text)
+                                    let interactive = quote.session == window.session
+                                    let strip = HStack(alignment: .top, spacing: 8) {
+                                        RoundedRectangle(cornerRadius: 1)
+                                            .fill(PhoneTheme.lineStrong)
+                                            .frame(width: 2)
+                                        Text(verbatim: visibleQuote)
+                                            .font(.caption)
+                                            .foregroundStyle(PhoneTheme.ink2)
+                                            .lineLimit(interactive ? 3 : nil)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                        if interactive {
+                                            Image(systemName: "arrow.uturn.up")
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(PhoneTheme.faint)
+                                                .padding(.top, 2)
+                                                .accessibilityHidden(true)
                                         }
                                     }
-                                    .padding(.leading, 10)
-                                    .overlay(alignment: .leading) { Rectangle().fill(PhoneTheme.lineStrong).frame(width: 2) }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .frame(maxWidth: .infinity, minHeight: interactive ? 44 : nil, alignment: .leading)
+                                    .background(PhoneTheme.canvas.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .contentShape(Rectangle())
+                                    if interactive {
+                                        Button { original = quote } label: { strip }
+                                            .buttonStyle(.plain)
+                                            .accessibilityLabel("查看引用原文：\(visibleQuote)")
+                                            .accessibilityHint("轻点查看引用的原段")
+                                    } else {
+                                        strip
+                                    }
                                 }
                             }
                         }

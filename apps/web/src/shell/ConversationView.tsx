@@ -58,7 +58,7 @@ import { MemberLine } from '../teams/MemberLine.tsx'
 import { MemberTile, TeamPageContext, type TeamPage } from '../teams/TeamGraph.tsx'
 import { leadTeamOf, memberChoices } from '../teams/rounds.ts'
 import { ReplyQuoteControl, ReplyQuoteSource } from '../conversation/ReplyQuoteControl.tsx'
-import { revealQuote, writeReplyQuote } from '../conversation/replyQuote.ts'
+import { clearQuoteHighlight, revealQuote, writeReplyQuote, type ReplyQuote } from '../conversation/replyQuote.ts'
 import { SentCatalogue } from '../components/MentionedText.tsx'
 import { RoundPageContext, type RoundPage } from '../teams/RoundControls.tsx'
 import { placeTeams } from '../teams/placeTeams.tsx'
@@ -720,16 +720,36 @@ export function ConversationView({
       shell.showHome()
     },
   })
+  useEffect(() => clearQuoteHighlight, [current?.summary.id])
   const replyQuoteSource = useMemo(
     () =>
       current
         ? {
             id: current.summary.id,
-            open: (quote: Parameters<typeof revealQuote>[0]) => revealQuote(quote, reading.reveal),
+            open: (quote: ReplyQuote) => revealQuote(quote, findReveal, reading.containerRef.current),
           }
         : undefined,
-    [current?.summary.id, reading.reveal],
+    [current?.summary.id, findReveal, reading.containerRef],
   )
+  const handleInsertReplyQuote = useStableCallback((quote: ReplyQuote) => {
+    if (
+      !current
+      || quote.sessionId !== current.summary.id
+      || !current.messages.some(row => row.id === quote.messageId && row.role === 'assistant')
+    )
+      return
+    const append = (previous: string) => {
+      const gap = !previous || previous.endsWith('\n\n') ? '' : previous.endsWith('\n') ? '\n' : '\n\n'
+      return previous + gap + writeReplyQuote(quote) + '\n\n'
+    }
+    const input = composerRef.current
+    if (input && !input.disabled) {
+      const value = append(input.value)
+      input.edit(value, { start: value.length, end: value.length })
+    } else submission.setDraft(append)
+    document.getSelection()?.removeAllRanges()
+    input?.focus()
+  })
   const changesEnabled = catalog?.features?.changes === true && readsProjectFiles(snapshot.device.dataScope)
   const changesUndo: 'read-only' | 'open' = current && !sessionReadOnly(current.summary) && access.scopes.has('run') ? 'open' : 'read-only'
   const changesOffline = connection === 'reconnecting' || connection === 'offline'
@@ -852,28 +872,7 @@ export function ConversationView({
           {!starting && selectedId && !sideQuestionPage && <ExternalConversationHeader shell={shell} sessionId={selectedId} />}
           <div className="transcript-shell" data-preparing={preparingHistory || undefined} inert={sideQuestionPage || undefined}>
             {!starting && visible && current && access.scopes.has('run') && !current.summary.archived && !submission.pending && (
-              <ReplyQuoteControl
-                key={current.summary.id}
-                sessionId={current.summary.id}
-                insert={quote => {
-                  if (
-                    quote.sessionId !== current.summary.id
-                    || !current.messages.some(row => row.id === quote.messageId && row.role === 'assistant')
-                  )
-                    return
-                  const append = (previous: string) => {
-                    const gap = !previous || previous.endsWith('\n\n') ? '' : previous.endsWith('\n') ? '\n' : '\n\n'
-                    return previous + gap + writeReplyQuote(quote) + '\n\n'
-                  }
-                  const input = composerRef.current
-                  if (input && !input.disabled) {
-                    const value = append(input.value)
-                    input.edit(value, { start: value.length, end: value.length })
-                  } else submission.setDraft(append)
-                  document.getSelection()?.removeAllRanges()
-                  input?.focus()
-                }}
-              />
+              <ReplyQuoteControl key={current.summary.id} sessionId={current.summary.id} insert={handleInsertReplyQuote} />
             )}
             {showBackdrop && <span className="transcript-backdrop-clear" data-backdrop-clear="" aria-hidden="true" />}
             {!starting && findOpen && current && (

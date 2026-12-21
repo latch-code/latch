@@ -434,8 +434,12 @@ it.each([
     await expect.poll(() => input.locator('.prompt-chip[data-kind=quote]').count()).toBe(1)
     await input.press('Meta+Enter')
     const sent = page.locator('.message-user').last()
-    const sourceLink = sent.getByRole('button', { name: '查看引用原文', exact: true })
+    const sourceLink = sent.locator('button.user-reply-quote')
     await sourceLink.waitFor()
+    expect(await sourceLink.innerText()).toBe(passage)
+    expect(await sourceLink.getAttribute('aria-label')).toContain('查看引用原文')
+    expect(await sent.locator('.user-bubble').innerText()).not.toContain('查看引用原文')
+    expect(await sent.locator('[role="tooltip"]').filter({ hasText: '查看引用原文' }).isVisible()).toBe(false)
     expect((await owner.json<TaskDetail>(`tasks/${target}`)).messages).toContainEqual(
       expect.objectContaining({ role: 'user', text: message }),
     )
@@ -453,6 +457,14 @@ it.each([
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
     expect(await selected()).toBe(passage)
     expect(await action.isVisible()).toBe(false)
+    if (width === 1440) {
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe(colorScheme)
+        await sent.screenshot({ path: `${shots}/quote-sent-${colorScheme}-${width}.png`, animations: 'disabled' })
+      }
+      await page.emulateMedia({ colorScheme: 'light' })
+    }
     if (width === 390) {
       await openPicker()
       await picker.getByRole('button', { name: '已授权引用' }).click()
