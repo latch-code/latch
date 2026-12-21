@@ -580,7 +580,7 @@ struct LocalTextEditor: UIViewRepresentable {
             view.displaySources(document, offsets: offsets)
             let count = document.display.utf16.count, start = min(selection?.location ?? count, count)
             let caret = offsets.displayRange(for: NSRange(location: start, length: min(selection?.length ?? 0, count - start)))
-            if view.selectedRange != caret { view.selectedRange = caret }
+            if view.markedTextRange == nil, view.selectedRange != caret { view.selectedRange = caret }
             return offsets
         }
         func textViewDidChangeSelection(_ textView: UITextView) { readSelection(textView) }
@@ -771,21 +771,54 @@ final class LocalPromptView: LocalTextView {
         set { super.accessibilityValue = newValue }
     }
     private var shownChips: [PromptMentionChip] = []
+    private var lastRenderedChips: [PromptMentionChip] = []
     private var chipWidth: CGFloat = 0
     private var chipStyle: UIUserInterfaceStyle = .unspecified
     private var chipFont: UIFont?
 
+    /**
+     * Protects an actively typed `@token` around the caret from collapsing into a shorter prefix-colliding chip
+     * (e.g. typing `@Alice` when `@Al` exists), matching Web `PromptEditor.tsx`'s `typingToken` guard.
+     */
+    private static func activeTypingMentionRange(in source: String, caret: Int) -> NSRange? {
+        let body = source as NSString
+        guard caret > 0, caret <= body.length else { return nil }
+        var start = caret
+        while start > 0 {
+            let unit = body.character(at: start - 1)
+            if phonePromptWhitespace(unit) { break }
+            start -= 1
+            if unit == 64 || unit == 0xFF20 {
+                var end = caret
+                while end < body.length, !phonePromptWhitespace(body.character(at: end)) { end += 1 }
+                return NSRange(location: start, length: end - start)
+            }
+        }
+        return nil
+    }
+
     func displayDraft(_ source: String, chips: [PromptMentionChip], document: PromptMentionDocument,
                       changed: Bool, completing: Bool, sourceMatches: [PromptMentionDocument.Match]? = nil) -> PhoneMentionOffsets {
         if markedTextRange != nil, !changed { return document.offsets }
-        let matches = sourceMatches ?? PromptMentionDocument.matches(chips, in: source)
+        let oldSelection = selectedRange.location == NSNotFound ? NSRange(location: 0, length: 0) : selectedRange
+        let sourceCaret = changed ? source.utf16.count : document.offsets.sourceRange(for: oldSelection).location
+        var matches = sourceMatches ?? PromptMentionDocument.matches(chips, in: source)
+        if isFirstResponder, !completing, !changed, oldSelection.length == 0,
+           let typing = Self.activeTypingMentionRange(in: source, caret: sourceCaret) {
+            matches = matches.filter { match in
+                // Keep already-materialized chips, but never eagerly collapse a fresh token the caret is still extending.
+                let alreadyChip = document.offsets.ranges.contains { NSIntersectionRange($0, match.range).length > 0 }
+                return alreadyChip || NSIntersectionRange(match.range, typing).length == 0
+            }
+        }
         let offsets = PhoneMentionOffsets(markers: matches.map(\.range), in: source)
         let font = font ?? .preferredFont(forTextStyle: .body)
         let width = max(36, bounds.width - textContainerInset.left - textContainerInset.right)
         let style = traitCollection.userInterfaceStyle
         let visuals = matches.map(\.chip)
-        let appearanceChanged = !matches.isEmpty && (width != chipWidth || style != chipStyle || font != chipFont)
+        let appearanceChanged = !matches.isEmpty && (abs(width - chipWidth) > 0.5 || style != chipStyle || font != chipFont)
         let projectionChanged = offsets != document.offsets
+        lastRenderedChips = chips
         guard changed || projectionChanged || appearanceChanged || visuals != shownChips else { return offsets }
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.label]
         let rich = NSMutableAttributedString(string: source, attributes: attributes)
@@ -798,9 +831,11 @@ final class LocalPromptView: LocalTextView {
             }
             rich.replaceCharacters(in: span, with: piece)
         }
-        let oldSelection = selectedRange.location == NSNotFound ? NSRange(location: 0, length: 0) : selectedRange
         let caret = changed ? NSRange(location: source.utf16.count, length: 0) : document.offsets.sourceRange(for: oldSelection)
         shownChips = visuals; hasMentionChips = !matches.isEmpty; chipWidth = width; chipStyle = style; chipFont = font
+        if changed, markedTextRange != nil {
+            unmarkText()
+        }
         if !usesReferenceHistory, isFirstResponder, completing || (!changed && projectionChanged),
            let all = textRange(from: beginningOfDocument, to: endOfDocument) {
             // Use a native edit for an accepted completion so Undo restores the text the person was typing.
@@ -811,6 +846,34 @@ final class LocalPromptView: LocalTextView {
         selectedRange = offsets.displayRange(for: caret)
         typingAttributes = attributes
         return offsets
+    }
+
+    /** Re-renders existing mention pill attachments when layout width, Dynamic Type, or Dark Mode changes. */
+    private func redrawMentionChipsIfNeeded() {
+        guard hasMentionChips, !marking, markedTextRange == nil, !shownChips.isEmpty else { return }
+        let currentFont = font ?? .preferredFont(forTextStyle: .body)
+        let width = max(36, bounds.width - textContainerInset.left - textContainerInset.right)
+        let style = traitCollection.userInterfaceStyle
+        guard abs(width - chipWidth) > 0.5 || style != chipStyle || currentFont != chipFont else { return }
+        marking = true; defer { marking = false }
+        let savedSelection = selectedRange
+        let plain = textStorage.string as NSString
+        var chipByMarker: [String: PromptMentionChip] = [:]
+        for chip in shownChips { chipByMarker[chip.marker] = chip }
+        for chip in lastRenderedChips where chipByMarker[chip.marker] == nil { chipByMarker[chip.marker] = chip }
+        textStorage.beginEditing()
+        textStorage.enumerateAttribute(PromptMentionDocument.marker, in: NSRange(location: 0, length: textStorage.length)) { value, range, _ in
+            guard let marker = value as? String, let chip = chipByMarker[marker] else { return }
+            for idx in range.location..<NSMaxRange(range) where plain.character(at: idx) == 0xFFFC {
+                let attachment = chip.attachment(font: currentFont, traits: traitCollection, maxWidth: width)
+                textStorage.addAttribute(.attachment, value: attachment, range: NSRange(location: idx, length: 1))
+            }
+        }
+        textStorage.endEditing()
+        chipWidth = width; chipStyle = style; chipFont = currentFont
+        if selectedRange != savedSelection, NSMaxRange(savedSelection) <= textStorage.length {
+            selectedRange = savedSelection
+        }
     }
 
     private var sourceOffsets = PhoneMentionOffsets(ranges: [])
@@ -896,6 +959,7 @@ final class LocalPromptView: LocalTextView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard readyForLayout else { return }
+        redrawMentionChipsIfNeeded()
         drawReferences(force: true)
         layoutTerminalButtons()
         guard let commandHint, markedTextRange == nil, let range = selectedTextRange, range.isEmpty else { hintLabel?.isHidden = true; return }

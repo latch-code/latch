@@ -357,6 +357,7 @@ struct ConversationView: View {
         let fileScope = PhoneFileScope(model.detail["summary"])
         return ConversationReader(session: id, contentEpoch: model.privateSnapshot.epoch,
             offersTurnIndex: canFind && turns.lazy.compactMap(\.user).dropFirst().first != nil, finding: $finding,
+            startAtLatest: frame != nil,
             submittedPrompt: upload?.requestId ?? (submission?.newTurn == true ? submission?.requestId : nil), prepends: model.earlierPrepends,
             turnIds: { if #available(iOS 18, *) { [] } else { turns.map(\.id) } }(),
             tailTurnId: turns.last?.id,

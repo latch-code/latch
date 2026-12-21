@@ -7,6 +7,7 @@ import { defineCopy } from '../core/i18n.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { DISPATCH_LEVELS, LEVEL_COPY, type DispatchLevel } from './dispatchLevels.ts'
 import { TermText } from './Term.tsx'
+import { currentAgentDataAuthority, registerAgentDataCache } from './useAgentData.ts'
 
 const COPY = defineCopy(
   {
@@ -48,28 +49,45 @@ const COPY = defineCopy(
 /** The hint explains 工作树 where it first names it; a field's label stays plain words. */
 const HINT_TERMS = ['worktree'] as const
 
+const dispatchCatalogCache = new Map<string, DispatchCatalog>()
+registerAgentDataCache(() => {
+  dispatchCatalogCache.clear()
+})
+
 /** A permission change can narrow the options even while the Agent settings stay open. */
 export function useDispatchOptions(enabled: boolean, { device, scopes }: DeviceAccess) {
   const [attempt, setAttempt] = useState(0)
-  const key = enabled ? JSON.stringify([attempt, device?.id, device?.dataScope, [...scopes].toSorted()]) : undefined
-  const [read, setRead] = useState<{ key: string; catalog: DispatchCatalog | null }>()
+  const authority = currentAgentDataAuthority()
+  const scopeKey = enabled ? JSON.stringify([authority, device?.id, device?.dataScope, [...scopes].toSorted()]) : undefined
+  const key = scopeKey ? `${attempt}:${scopeKey}` : undefined
+  const cached = scopeKey ? dispatchCatalogCache.get(scopeKey) : undefined
+  const [read, setRead] = useState<{ key: string; catalog: DispatchCatalog | null } | undefined>(() =>
+    key && cached ? { key, catalog: cached } : undefined,
+  )
   useEffect(() => {
-    if (!key) {
+    if (!key || !scopeKey) {
       setRead(undefined)
       return undefined
+    }
+    const hit = dispatchCatalogCache.get(scopeKey)
+    if (hit && attempt === 0) {
+      setRead(prev => (prev?.key === key && prev.catalog === hit ? prev : { key, catalog: hit }))
     }
     const controller = new AbortController()
     void api<DispatchCatalog>('agent-dispatch/options', { signal: controller.signal }).then(
       catalog => {
-        if (!controller.signal.aborted) setRead({ key, catalog })
+        if (controller.signal.aborted) return
+        if (currentAgentDataAuthority()) dispatchCatalogCache.set(scopeKey, catalog)
+        setRead({ key, catalog })
       },
       () => {
         if (!controller.signal.aborted) setRead({ key, catalog: null })
       },
     )
     return () => controller.abort()
-  }, [key])
-  return { catalog: read && read.key === key ? read.catalog : undefined, retry: () => setAttempt(value => value + 1) }
+  }, [key, scopeKey, attempt])
+  const resolved = read && read.key === key ? read.catalog : cached
+  return { catalog: resolved, retry: () => setAttempt(value => value + 1) }
 }
 
 export function dispatchPreferenceProblem(catalog: DispatchCatalog | null | undefined, preferences: DispatchPreferences | undefined) {

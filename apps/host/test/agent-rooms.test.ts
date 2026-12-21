@@ -1480,4 +1480,54 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(afterDeleteResolve.files.every(f => f.status === 'missing')).toBe(true)
     },
   )
+
+  it('returns an ETag on room detail GET and honors If-None-Match with 304 until room revision changes', SLOW, async () => {
+    const host = await startTestHost({ demo: false })
+    hosts.push(host)
+    const owner = await host.enroll({ listener: 'unix' })
+    const agentRes = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '校验助手',
+        description: 'ETag 测试',
+        harnessId: 'standard',
+        mode: 'agent',
+        instructions: '你是校验助手',
+        skills: [],
+      },
+    })
+    const agentId = agentRes.id ?? agentRes.agent!.id
+    const created = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title: 'ETag 校验房', memberIds: [agentId] },
+    })
+    const roomId = created.room.room.id
+
+    const first = await owner.request(`agent-rooms/${roomId}?limit=30`)
+    expect(first.status).toBe(200)
+    const etag = first.headers.get('etag')
+    expect(etag).toMatch(/^"rm-[0-9a-f]{24}"$/u)
+
+    const cached = await owner.request(`agent-rooms/${roomId}?limit=30`, {
+      headers: { 'if-none-match': etag! },
+    })
+    expect(cached.status).toBe(304)
+    expect(await cached.text()).toBe('')
+
+    // Mutating the room (rename) rotates the ETag and serves 200 again.
+    const renamed = await owner.request(`agent-rooms/${roomId}`, {
+      method: 'PATCH',
+      body: { requestId: randomUUID(), baseRevision: created.room.room.revision, title: 'ETag 校验房 2' },
+    })
+    expect(renamed.status).toBe(200)
+
+    const fresh = await owner.request(`agent-rooms/${roomId}?limit=30`, {
+      headers: { 'if-none-match': etag! },
+    })
+    expect(fresh.status).toBe(200)
+    const nextEtag = fresh.headers.get('etag')
+    expect(nextEtag).toMatch(/^"rm-[0-9a-f]{24}"$/u)
+    expect(nextEtag).not.toBe(etag)
+  })
 })

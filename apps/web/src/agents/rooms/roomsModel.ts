@@ -101,6 +101,8 @@ export const ROOM_COPY = defineCopy(
     sendingHint: '正在发送…',
     processTitle: (name: string) => `${name} · 执行过程`,
     closePanel: '关闭',
+    openSidePanel: '群聊侧边面板',
+    closeSidePanel: '收起侧边面板',
     viewStructured: '步骤',
     viewChanges: '改动',
     viewLogs: '日志',
@@ -239,6 +241,8 @@ export const ROOM_COPY = defineCopy(
     sendingHint: 'Sending…',
     processTitle: (name: string) => `${name} · Activity`,
     closePanel: 'Close',
+    openSidePanel: 'Room side panel',
+    closeSidePanel: 'Close side panel',
     viewStructured: 'Steps',
     viewChanges: 'Changes',
     viewLogs: 'Logs',
@@ -1042,8 +1046,10 @@ export async function renameAgentRoom(roomId: string, baseRevision: number, titl
   }
 }
 
-export function deleteAgentRoom(roomId: string): Promise<{ deleted: true }> {
-  return api<{ deleted: true }>(`agent-rooms/${encodeURIComponent(roomId)}`, { method: 'DELETE' })
+export async function deleteAgentRoom(roomId: string): Promise<{ deleted: true }> {
+  const res = await api<{ deleted: true }>(`agent-rooms/${encodeURIComponent(roomId)}`, { method: 'DELETE' })
+  evictCachedRoom(roomId)
+  return res
 }
 
 export function postAgentRoomMessage(
@@ -1125,8 +1131,101 @@ export function lastSettledMessageId(messages: readonly AgentRoomMessage[]): str
  * Fetches full room detail once on open, then switches to incremental `?after=<lastSettledId>` delta updates
  * driven strictly by SSE snapshot `revision` / `liveRevision` changes — zero background polling.
  */
+const ROOM_CACHE_LIMIT = 8
+const ROOM_INITIAL_LIMIT = 40
+
+interface CachedRoomEntry {
+  detail: AgentRoomDetail
+  syncKey: string
+}
+
+let cachedRoomScope = ''
+const roomDetailCache = new Map<string, CachedRoomEntry>()
+const roomPrefetchInFlight = new Map<string, Promise<void>>()
+
+export function roomSyncKeyOf(roomId: string, summary: AgentRoomSummary | undefined): string {
+  if (!summary) return roomId
+  const speakersStamp = activeSpeakersOf(summary)
+    .map(s => `${s.sessionId}:${s.activity ?? ''}:${s.toolCount ?? 0}`)
+    .join(',')
+  return `${summary.id}:${summary.revision}:${summary.liveRevision ?? 0}:${speakersStamp}:${summary.attention?.kind ?? ''}:${summary.attention?.count ?? 0}`
+}
+
+function resolveRoomCacheScope(deviceId?: string): string {
+  const origin = typeof location !== 'undefined' ? location.origin : ''
+  return `${origin}|${deviceId ?? ''}`
+}
+
+function ensureRoomCacheScope(scope: string): void {
+  if (cachedRoomScope !== scope) {
+    cachedRoomScope = scope
+    roomDetailCache.clear()
+    roomPrefetchInFlight.clear()
+  }
+}
+
+export function readCachedRoom(deviceId: string | undefined, roomId: string | undefined): CachedRoomEntry | undefined {
+  if (!roomId) return undefined
+  ensureRoomCacheScope(resolveRoomCacheScope(deviceId))
+  const hit = roomDetailCache.get(roomId)
+  if (!hit) return undefined
+  // Touch LRU order.
+  roomDetailCache.delete(roomId)
+  roomDetailCache.set(roomId, hit)
+  return hit
+}
+
+function writeCachedRoom(deviceId: string | undefined, detail: AgentRoomDetail, syncKey: string): void {
+  ensureRoomCacheScope(resolveRoomCacheScope(deviceId))
+  const id = detail.room.id
+  roomDetailCache.delete(id)
+  roomDetailCache.set(id, { detail, syncKey })
+  while (roomDetailCache.size > ROOM_CACHE_LIMIT) {
+    const oldest = roomDetailCache.keys().next().value
+    if (oldest !== undefined) roomDetailCache.delete(oldest)
+  }
+}
+
+export function evictCachedRoom(roomId?: string): void {
+  if (!roomId) {
+    roomDetailCache.clear()
+    roomPrefetchInFlight.clear()
+    return
+  }
+  roomDetailCache.delete(roomId)
+  roomPrefetchInFlight.delete(roomId)
+}
+
+/** Hover/focus prefetch so entering a Group Chat Room renders on Frame 0 at the latest message with zero skeleton flash. */
+export function prefetchAgentRoom(deviceId: string | undefined, roomId: string, summary: AgentRoomSummary | undefined): void {
+  if (!roomId) return
+  const scope = resolveRoomCacheScope(deviceId)
+  ensureRoomCacheScope(scope)
+  const wantedKey = roomSyncKeyOf(roomId, summary)
+  const existing = roomDetailCache.get(roomId)
+  if (existing && summary && existing.syncKey === wantedKey) return
+  if (roomPrefetchInFlight.has(roomId)) return
+  const after = existing ? lastSettledMessageId(existing.detail.messages) : undefined
+  const task = fetchAgentRoom(roomId, after ? { after } : { limit: ROOM_INITIAL_LIMIT })
+    .then(data => {
+      if (cachedRoomScope !== scope) return
+      const latest = roomDetailCache.get(roomId)?.detail
+      const merged = mergeRoomDelta(latest, data)
+      writeCachedRoom(deviceId, merged, wantedKey)
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (roomPrefetchInFlight.get(roomId) === task) roomPrefetchInFlight.delete(roomId)
+    })
+  roomPrefetchInFlight.set(roomId, task)
+}
+
+/**
+ * Fetches initial room window (`?limit=40`) with bounded LRU caching, then switches to incremental `?after=<lastSettledId>`
+ * delta updates driven strictly by SSE snapshot `revision` / `liveRevision` changes — zero background polling.
+ */
 export function useAgentRoomDetail(
-  snapshot: Pick<AppSnapshot, 'agentRooms'>,
+  snapshot: Pick<AppSnapshot, 'agentRooms'> & { device?: Pick<AppSnapshot['device'], 'id'> },
   roomId: string | undefined,
   online: boolean,
 ): {
@@ -1139,31 +1238,35 @@ export function useAgentRoomDetail(
   reload: () => void
   loadOlder: () => Promise<void>
 } {
+  const deviceId = snapshot.device?.id
   const summary = useMemo(() => (roomId ? snapshot.agentRooms?.find(room => room.id === roomId) : undefined), [snapshot.agentRooms, roomId])
-  const speakersStamp = activeSpeakersOf(summary)
-    .map(s => `${s.sessionId}:${s.activity ?? ''}:${s.toolCount ?? 0}`)
-    .join(',')
-  const syncKey = summary
-    ? `${summary.id}:${summary.revision}:${summary.liveRevision ?? 0}:${speakersStamp}:${summary.attention?.kind ?? ''}:${summary.attention?.count ?? 0}`
-    : (roomId ?? '')
-  const [detail, setDetailState] = useState<AgentRoomDetail | undefined>(undefined)
+  const syncKey = useMemo(() => (roomId ? roomSyncKeyOf(roomId, summary) : ''), [roomId, summary])
+  const [detail, setDetailState] = useState<AgentRoomDetail | undefined>(() => readCachedRoom(deviceId, roomId)?.detail)
   const [loading, setLoading] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const [nonce, setNonce] = useState(0)
   const seqRef = useRef(0)
-  const detailRef = useRef<AgentRoomDetail | undefined>(undefined)
+  const detailRef = useRef<AgentRoomDetail | undefined>(detail)
   detailRef.current = detail
 
-  const setDetail = useCallback((next: AgentRoomDetail) => {
-    setDetailState(prev => mergeRoomDelta(prev, next))
-    setError(undefined)
-  }, [])
+  const setDetail = useCallback(
+    (next: AgentRoomDetail) => {
+      setDetailState(prev => {
+        const merged = mergeRoomDelta(prev, next)
+        writeCachedRoom(deviceId, merged, roomSyncKeyOf(merged.room.id, summary ?? merged.room))
+        return merged
+      })
+      setError(undefined)
+    },
+    [deviceId, summary],
+  )
 
   const reload = useCallback(() => {
     detailRef.current = undefined
+    if (roomId) evictCachedRoom(roomId)
     setNonce(n => n + 1)
-  }, [])
+  }, [roomId])
 
   const loadOlder = useCallback(async () => {
     const current = detailRef.current
@@ -1177,32 +1280,50 @@ export function useAgentRoomDetail(
         if (!prev || prev.room.id !== roomId) return prev
         const existingIds = new Set(prev.messages.map(m => m.id))
         const prepended = older.messages.filter(m => !existingIds.has(m.id))
-        return {
+        const next: AgentRoomDetail = {
           ...prev,
           room: older.room,
           members: older.members,
           messages: [...prepended, ...prev.messages],
           ...(older.hasOlder ? { hasOlder: true as const } : { hasOlder: undefined }),
         }
+        writeCachedRoom(deviceId, next, syncKey)
+        return next
       })
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
       setLoadingOlder(false)
     }
-  }, [roomId, loadingOlder])
+  }, [roomId, loadingOlder, deviceId, syncKey])
 
   useEffect(() => {
-    if (!roomId || !online) return
+    if (!roomId) return
+    const cached = readCachedRoom(deviceId, roomId)
+    if (cached && detailRef.current?.room.id !== roomId) {
+      detailRef.current = cached.detail
+      setDetailState(cached.detail)
+      setError(undefined)
+    }
+    if (!online) return
+    // Zero-RTT warm open: when cached detail already matches the Host snapshot's exact revision & live state, skip fetch.
+    if (nonce === 0 && cached && summary && cached.syncKey === syncKey) {
+      setLoading(false)
+      return
+    }
     const seq = ++seqRef.current
-    const current = detailRef.current
-    const sameRoom = current?.room.id === roomId
-    const after = sameRoom ? lastSettledMessageId(current.messages) : undefined
-    setLoading(prev => (sameRoom ? prev : true))
-    void fetchAgentRoom(roomId, after ? { after } : undefined)
+    const current = detailRef.current?.room.id === roomId ? detailRef.current : cached?.detail
+    const after = current ? lastSettledMessageId(current.messages) : undefined
+    setLoading(prev => (current ? prev : true))
+    void fetchAgentRoom(roomId, after ? { after } : { limit: ROOM_INITIAL_LIMIT })
       .then(data => {
         if (seq !== seqRef.current) return
-        setDetailState(prev => mergeRoomDelta(prev, data))
+        setDetailState(prev => {
+          const base = prev?.room.id === roomId ? prev : cached?.detail
+          const merged = mergeRoomDelta(base, data)
+          writeCachedRoom(deviceId, merged, syncKey)
+          return merged
+        })
         setError(undefined)
         setLoading(false)
       })
@@ -1211,9 +1332,9 @@ export function useAgentRoomDetail(
         setError(errorMessage(cause))
         setLoading(false)
       })
-  }, [roomId, syncKey, online, nonce])
+  }, [roomId, syncKey, online, nonce, deviceId, summary])
 
-  const matched = detail?.room.id === roomId ? detail : undefined
+  const matched = detail?.room.id === roomId ? detail : readCachedRoom(deviceId, roomId)?.detail
   return { summary, detail: matched, loading: loading && !matched, loadingOlder, error, setDetail, reload, loadOlder }
 }
 

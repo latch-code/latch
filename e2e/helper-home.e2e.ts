@@ -286,6 +286,10 @@ it('keeps one profile, unsaved defaults, focus and an unknown write across deskt
     await chooseInEntry(page, form, 'Large', 'High')
     await form.locator('button.chip-permission').click()
     await pick(page, 'plan').click()
+    // Discrete model/permission picks auto-save immediately without disturbing the unsaved text draft.
+    await expect
+      .poll(async () => (await owner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === agent.id)?.engineOptions)
+      .toEqual({ model: 'large', effort: 'high', mode: 'plan' })
     const textarea = await panel.getByLabel('指令', { exact: true }).elementHandle()
     await panel.getByLabel('指令', { exact: true }).focus()
     for (const width of [390, 768, 1440]) {
@@ -331,9 +335,9 @@ it('keeps one profile, unsaved defaults, focus and an unknown write across deskt
     const saved = (await owner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === agent.id)!
     expect(saved).toMatchObject({
       name: '尚未保存',
-      revision: agent.revision + 1,
       engineOptions: { model: 'large', effort: 'high', mode: 'plan' },
     })
+    expect(saved.revision).toBeGreaterThan(agent.revision)
     await panel.getByRole('button', { name: '尚未保存', exact: true }).click()
     await panel.getByRole('tab', { name: '记忆', exact: true }).click()
     for (const width of [390, 1440]) {
@@ -424,7 +428,6 @@ it.each([false, true])('saves native defaults and retains the same home; permiss
     const defaults = panel.getByRole('form', { name: '守家 的设置', exact: true })
     await defaults.locator('button.model-picker').click()
     await pick(page, 'Large').click()
-    await panel.getByRole('button', { name: '保存', exact: true }).click()
     await expect
       .poll(
         async () => (await owner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === agent.id)?.engineOptions?.model,
@@ -445,7 +448,6 @@ it.each([false, true])('saves native defaults and retains the same home; permiss
       await chooseInEntry(page, defaults, 'High')
       await defaults.locator('button.chip-permission').click()
       await pick(page, 'plan').click()
-      await panel.getByRole('button', { name: '保存', exact: true }).click()
       await expect
         .poll(async () => (await owner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === agent.id)?.engineOptions)
         .toEqual({ model: 'large', effort: 'high', mode: 'plan' })

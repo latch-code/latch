@@ -19,6 +19,7 @@ interface PinnedTileProps {
   frozen: boolean
   canWrite: boolean
   onOpen: (item: UnifiedChatItem) => void
+  onPrefetch?: (item: UnifiedChatItem) => void
   onUnpin: (item: UnifiedChatItem) => void
   onRenameRoom?: (item: UnifiedChatItem) => void
   onDeleteRoom?: (item: UnifiedChatItem) => void
@@ -51,6 +52,7 @@ function samePinnedTileProps(prev: PinnedTileProps, next: PinnedTileProps): bool
     && prev.item.row?.unavailable === next.item.row?.unavailable
     && sameAvatar(prev.item.row, next.item.row)
     && prev.onOpen === next.onOpen
+    && prev.onPrefetch === next.onPrefetch
     && prev.onUnpin === next.onUnpin
     && prev.onRenameRoom === next.onRenameRoom
     && prev.onDeleteRoom === next.onDeleteRoom
@@ -63,6 +65,7 @@ const PinnedTile = memo(function PinnedTile({
   frozen,
   canWrite,
   onOpen,
+  onPrefetch,
   onUnpin,
   onRenameRoom,
   onDeleteRoom,
@@ -93,7 +96,9 @@ const PinnedTile = memo(function PinnedTile({
         className="unified-pin-btn"
         data-current={active ? '' : undefined}
         title={item.title}
-        onClick={() => onOpen(item)}>
+        onClick={() => onOpen(item)}
+        onMouseEnter={() => onPrefetch?.(item)}
+        onFocus={() => onPrefetch?.(item)}>
         <span className="unified-pin-avatar-wrap">
           {item.kind === 'room' ? (
             <RoomAvatarCollage avatars={item.memberAvatars ?? []} signature={item.memberSignature ?? ''} size={36} />
@@ -160,6 +165,7 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
   folded: controlledFolded,
   onToggleFold,
   onOpen,
+  onPrefetch,
   onUnpin,
   onRenameRoom,
   onDeleteRoom,
@@ -171,6 +177,7 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
   folded?: boolean
   onToggleFold?: () => void
   onOpen: (item: UnifiedChatItem) => void
+  onPrefetch?: (item: UnifiedChatItem) => void
   onUnpin: (item: UnifiedChatItem) => void
   onRenameRoom?: (item: UnifiedChatItem) => void
   onDeleteRoom?: (item: UnifiedChatItem) => void
@@ -210,6 +217,7 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
               frozen={frozen}
               canWrite={canWrite}
               onOpen={onOpen}
+              onPrefetch={onPrefetch}
               onUnpin={onUnpin}
               onRenameRoom={onRenameRoom}
               onDeleteRoom={onDeleteRoom}

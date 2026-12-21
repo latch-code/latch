@@ -9,6 +9,11 @@ import UIKit
  * Web and mail links open when pressed and a project path previews; pictures load only from the project, never the web.
  * A completed Mermaid fence can be viewed as a diagram. Formulas retain their source.
  */
+extension EnvironmentValues {
+    /** Optional inline mention pills (`@Agent`, `@用户`, `@#session`) rendered inside Markdown prose runs. */
+    @Entry var markdownMentionChips: [PromptMentionChip] = []
+}
+
 struct MarkdownView: View {
     let text: String
     var streaming = false
@@ -29,6 +34,7 @@ struct MarkdownView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @Environment(\.sizeCategory) private var sizeCategory
+    @Environment(\.markdownMentionChips) private var mentionChips
     /** A long reply's last parse, made off the main thread; while it streams, the one before stays shown. */
     @State private var parsed: MarkdownCache.Parse?
     var body: some View {
@@ -84,7 +90,8 @@ struct MarkdownView: View {
         }
     }
     private var inlineStyle: MarkdownStyle.Links {
-        .init(active: !inert, opensFiles: open != nil, knownFiles: streaming ? [] : knownFiles, dark: colorScheme == .dark, allowsFile: allowsFile)
+        .init(active: !inert, opensFiles: open != nil, knownFiles: streaming ? [] : knownFiles, dark: colorScheme == .dark,
+            allowsFile: allowsFile, mentionChips: inert ? [] : mentionChips)
     }
     private var scaled: CGFloat { _ = sizeCategory; return UIFontMetrics(forTextStyle: .body).scaledValue(for: size) }
     private func follow(_ target: PhoneRichText.LinkTarget) {
@@ -597,9 +604,10 @@ enum MarkdownStyle {
         let knownFiles: Set<Data>
         let dark: Bool
         var allowsFile: ((String) -> Bool)? = nil
+        var mentionChips: [PromptMentionChip] = []
         static func == (a: Self, b: Self) -> Bool {
             a.active == b.active && a.opensFiles == b.opensFiles && a.knownFiles == b.knownFiles && a.dark == b.dark
-                && (a.allowsFile == nil) == (b.allowsFile == nil)
+                && (a.allowsFile == nil) == (b.allowsFile == nil) && a.mentionChips == b.mentionChips
         }
     }
     @MainActor private final class ProseCacheEntry: NSObject {
@@ -658,6 +666,7 @@ enum MarkdownStyle {
             var filesXor = 0
             for name in linksStyle.knownFiles { filesXor ^= name.hashValue }
             hasher.combine(filesXor)
+            hasher.combine(linksStyle.mentionChips)
             return "tbl:\(table.rows.count):\(hasher.finalize())" as NSString
         }()
         if let cacheKey, let hit = tableCache.object(forKey: cacheKey),
@@ -722,6 +731,7 @@ enum MarkdownStyle {
             var filesXor = 0
             for name in linksStyle.knownFiles { filesXor ^= name.hashValue }
             hasher.combine(filesXor)
+            hasher.combine(linksStyle.mentionChips)
             hasher.combine(ink.hash)
             return "\(lines.count):\(hasher.finalize())" as NSString
         }()
@@ -874,12 +884,50 @@ enum MarkdownStyle {
                 result.append(pad)
                 appendCode(words, attributes: attributes, to: result)
                 result.append(pad)
+            } else if target == nil, !style.mentionChips.isEmpty, words.contains("@") || words.contains("＠") {
+                appendMentions(words, chips: style.mentionChips, font: font, dark: style.dark, attributes: attributes, to: result)
             } else {
                 result.append(NSAttributedString(string: words, attributes: attributes))
             }
             previousTarget = actionable ? target : nil
         }
         return (result, links)
+    }
+
+    /** Renders recognized `@Agent`, `@用户`, and `@#session` tokens inside Markdown prose as native rounded `PromptMentionChip` pills. */
+    @MainActor private static func appendMentions(
+        _ words: String,
+        chips: [PromptMentionChip],
+        font: UIFont,
+        dark: Bool,
+        attributes: [NSAttributedString.Key: Any],
+        to result: NSMutableAttributedString
+    ) {
+        let matches = PromptMentionDocument.matches(chips, in: words)
+        guard !matches.isEmpty else {
+            result.append(NSAttributedString(string: words, attributes: attributes))
+            return
+        }
+        let ns = words as NSString
+        let traits = UITraitCollection(traitsFrom: [
+            UITraitCollection(userInterfaceStyle: dark ? .dark : .light),
+            UITraitCollection(displayScale: UIScreen.main.scale),
+        ])
+        var cursor = 0
+        for match in matches {
+            if match.range.location > cursor {
+                let plain = ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                result.append(NSAttributedString(string: plain, attributes: attributes))
+            }
+            let attachment = match.chip.attachment(font: font, traits: traits, maxWidth: 260)
+            let token = NSMutableAttributedString(attachment: attachment)
+            token.addAttribute(.font, value: font, range: NSRange(location: 0, length: token.length))
+            result.append(token)
+            cursor = NSMaxRange(match.range)
+        }
+        if cursor < ns.length {
+            result.append(NSAttributedString(string: ns.substring(from: cursor), attributes: attributes))
+        }
     }
     private static let longIdentifier = try! NSRegularExpression(pattern: #"\S{20,}"#)
     /** TextKit otherwise sends an entire identifier to the next line and can strand just its leading pad. */

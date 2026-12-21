@@ -1,6 +1,6 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type {
   AgentRoomDetail,
   AgentRoomMessage,
@@ -15,6 +15,7 @@ import {
   computerBadgeOf,
   defaultRoomResponder,
   detectMentionTrigger,
+  evictCachedRoom,
   extractReferencedSessionIds,
   filterMentionAgents,
   filterMentionSessions,
@@ -23,11 +24,14 @@ import {
   lastSettledMessageId,
   mergeOptimisticRoomMessages,
   mergeRoomDelta,
+  prefetchAgentRoom,
   queueRoomSessionRef,
+  readCachedRoom,
   roomAgentsOf,
   roomInboxItems,
   roomMemberPermissionOptions,
   roomMessageKey,
+  roomSyncKeyOf,
   splitRoomMentions,
   subscribeRoomSessionRef,
   takeRoomSessionRef,
@@ -694,5 +698,50 @@ describe('agent rooms web model', () => {
     expect(merged.messages).toHaveLength(2)
     expect(merged.messages[0]).toBe(earlier)
     expect(merged.messages[1]).toBe(confirmed)
+  })
+
+  it('caches prefetched room details per device, skips duplicate fetches at matching syncKey, and isolates across devices', async () => {
+    evictCachedRoom()
+    const room = makeRoom({ id: 'rm_cache_test', revision: 4, liveRevision: 2 })
+    const detail: AgentRoomDetail = {
+      room,
+      members: [],
+      messages: [
+        {
+          id: 'rmsg_cached_1',
+          at: '2026-12-21T03:00:00.000Z',
+          author: { kind: 'person', deviceId: 'dev_a' },
+          letter: 'chat',
+          text: '最新一条消息',
+        },
+      ],
+    }
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(detail), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    const origFetch = globalThis.fetch
+    globalThis.fetch = fetchMock as typeof fetch
+    try {
+      prefetchAgentRoom('dev_a', room.id, room)
+      await vi.waitFor(() => {
+        expect(readCachedRoom('dev_a', room.id)?.detail.messages[0]?.id).toBe('rmsg_cached_1')
+      })
+      expect(readCachedRoom('dev_a', room.id)?.syncKey).toBe(roomSyncKeyOf(room.id, room))
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+
+      // Calling prefetch again with the exact same revision/liveRevision performs 0 network requests.
+      prefetchAgentRoom('dev_a', room.id, room)
+      await Promise.resolve()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+
+      // Switching device scope immediately clears the previous device's cached room messages.
+      expect(readCachedRoom('dev_b', room.id)).toBeUndefined()
+    } finally {
+      globalThis.fetch = origFetch
+      evictCachedRoom()
+    }
   })
 })

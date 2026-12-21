@@ -134,11 +134,23 @@ it('unified 设置 contains the computer and per-Agent switches, reads back chan
     await computer.getByText('Latch 应用运行时有效').waitFor()
     await page.screenshot({ path: `${OUT}/kept-awake-1440.png` })
 
-    // 通知 › 完成 off: stored on the Host, which the desktop app reads before it notifies.
+    // 通知 › 完成 off, followed immediately by 失败 off and GitHub toggle without clicking 保存:
+    // switches stay responsive (no global mutual-exclusion lock) and chain revisions with zero snap-back.
     const completion = notifications.getByRole('switch', { name: '完成', exact: true })
+    const failure = notifications.getByRole('switch', { name: '失败', exact: true })
+    const githubSwitch = profile.getByRole('switch', { name: 'GitHub', exact: true })
     expect(await completion.getAttribute('aria-checked')).toBe('true')
+    expect(await failure.getAttribute('aria-checked')).toBe('true')
     await completion.click()
+    await failure.click()
+    await githubSwitch.click()
+    await expect.poll(async () => (await agentNow()).notifications).toEqual({ completed: false, failed: false, waiting: true })
+    await expect.poll(async () => (await agentNow()).canUseGitHub).toBe(true)
+    // Flip 失败 and GitHub right back to restore the expected state for subsequent checks.
+    await failure.click()
+    await githubSwitch.click()
     await expect.poll(async () => (await agentNow()).notifications).toEqual({ completed: false, failed: true, waiting: true })
+    await expect.poll(async () => Boolean((await agentNow()).canUseGitHub)).toBe(false)
 
     // The Mac sleeps past the time: the scheduler records the missed time, the wake report gives its cause.
     expect((await report({ state: 'sleeping' })).status).toBe(200)

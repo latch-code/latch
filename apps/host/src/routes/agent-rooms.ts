@@ -1238,14 +1238,20 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           const rawAfter = params.get('after')
           const before = rawBefore && MSG_ID_RE.test(rawBefore) ? rawBefore : undefined
           const after = rawAfter && MSG_ID_RE.test(rawAfter) ? rawAfter : undefined
-          json(
-            res,
-            projectRoomDetail(room, liveOf(room, tasks, approvals), {
-              limit,
-              ...(before ? { before } : {}),
-              ...(after ? { after } : {}),
-            }),
-          )
+          const live = liveOf(room, tasks, approvals)
+          const payload = projectRoomDetail(room, live, {
+            limit,
+            ...(before ? { before } : {}),
+            ...(after ? { after } : {}),
+          })
+          const etag = `"rm-${sha256Hex(canonicalJson({ r: room.revision, l: live.liveRevision, limit, before: before ?? '', after: after ?? '', sp: live.activeSpeakers, at: live.attention })).slice(0, 24)}"`
+          if (req.headers['if-none-match'] === etag) {
+            res.writeHead(304, { etag, 'cache-control': 'private, no-store' })
+            res.end()
+            return true
+          }
+          res.setHeader('etag', etag)
+          json(res, payload)
           return true
         }
 

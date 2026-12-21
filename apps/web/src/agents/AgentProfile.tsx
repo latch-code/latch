@@ -5,10 +5,14 @@ import {
   GENERAL_AGENT_ID,
   LADDER_MODE,
   ownChoice,
+  type AgentComputer,
   type AutomationSummary,
   type CustomAgent,
+  type CustomAgentDetail,
   type CustomAgentList,
   type CustomAgentPatch,
+  type HarnessInfo,
+  type HostCatalog,
   type TaskDetail,
 } from '@latch-code/protocol'
 import {
@@ -44,10 +48,13 @@ import { agentActivity, dutyLine, findAgent, scheduleWords } from './model.ts'
 import { Availability, LockedAgents } from './parts.tsx'
 import { SchedulesTab } from './Schedules.tsx'
 import { scheduleBlock, whenWords } from './scheduleModel.ts'
-import { useAgentComputer, useAgentDetail, useAgentHome, useAgentList, useProposals } from './useAgentData.ts'
+import { useAgentComputer, useAgentDetail, useAgentHome, useAgentList, useProposals, type AgentRead } from './useAgentData.ts'
 import { AgentWorkComputerField, AgentWorkDestination } from './AgentWorkComputer.tsx'
 import { ComputerSection, NotificationSection } from './Computer.tsx'
+import { notificationsPatch } from './computer.ts'
 import { McpSection } from './McpSection.tsx'
+import { useAgentSettingsQueue, type SettingsPatch } from './agentSettingsQueue.ts'
+import type { SkillChatSource } from './PersonalSkills.tsx'
 import { builtinHarness } from '../composerChoice.ts'
 import { effectWords } from './proposals.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -201,11 +208,22 @@ export function AgentProfile({
     && !shell.current.summary.archived
       ? { key: JSON.stringify([snapshot.instanceId, snapshot.device.id, owner, chat.sessionId]), messages: shell.current.messages }
       : undefined
-  const { read: listRead, reload: reloadList } = useAgentList(snapshot)
+  const viewOf = (wanted: ProfileSection | undefined): View =>
+    wanted === 'settings' || wanted === 'dispatch' || wanted === 'consult' ? 'settings' : wanted === 'schedules' ? 'schedules' : 'main'
+  const [view, setView] = useState<View>(() => viewOf(section))
+  const [tab, setTab] = useState<ProfileTab>('memory')
+  const [logOpen, setLogOpen] = useState(false)
+  const [runtimeOpen, setRuntimeOpen] = useState(false)
+  const tabsId = useId()
+  const body = useRef<HTMLDivElement>(null)
+  const { read: listRead, reload: reloadList } = useAgentList(snapshot, view === 'settings')
   const detail = useAgentDetail(snapshot, owner)
-  const home = useAgentHome(snapshot, owner)
-  const { read: proposalRead, reload: reloadProposals } = useProposals(snapshot, owner)
-  const { read: computerRead, reload: reloadComputer } = useAgentComputer(snapshot, owner)
+  const home = useAgentHome(snapshot, owner, view === 'main' && tab === 'library')
+  const { read: proposalRead, reload: reloadProposals } = useProposals(snapshot, view === 'main' && tab === 'memory' ? owner : null)
+  const { read: computerRead, reload: reloadComputer } = useAgentComputer(
+    snapshot,
+    view === 'settings' || view === 'schedules' ? owner : null,
+  )
   const refreshShell = shell.refresh
   const settle = useCallback(() => {
     reloadList()
@@ -226,14 +244,6 @@ export function AgentProfile({
       void refreshShell()
     }, [reloadComputer, refreshShell]),
   )
-  const viewOf = (wanted: ProfileSection | undefined): View =>
-    wanted === 'settings' || wanted === 'dispatch' || wanted === 'consult' ? 'settings' : wanted === 'schedules' ? 'schedules' : 'main'
-  const [view, setView] = useState<View>(() => viewOf(section))
-  const [tab, setTab] = useState<ProfileTab>('memory')
-  const [logOpen, setLogOpen] = useState(false)
-  const [runtimeOpen, setRuntimeOpen] = useState(false)
-  const tabsId = useId()
-  const body = useRef<HTMLDivElement>(null)
   useEffect(() => {
     setView(viewOf(section))
     if (section === 'memory') setTab('memory')
@@ -270,7 +280,6 @@ export function AgentProfile({
 
   const syncSavedToIdleChat = useCallback(
     async (saved: CustomAgent, patch?: Partial<CustomAgentPatch>) => {
-      settle()
       if (!patch || !canRun || offline || chat?.state !== 'ready') return
       const chatTask = snapshot.tasks.find(item => item.id === chat.sessionId)
       if (!chatTask || chatTask.archived || isActive(chatTask.status)) return
@@ -523,93 +532,50 @@ export function AgentProfile({
           </>
         )}
         {!locked && view === 'settings' && !value && detail.read.state === 'loading' && <Loading label={COPY.loading} />}
-        {!locked && view === 'settings' && summary?.workComputer && <InlineNotice>{COPY.sourceSettings}</InlineNotice>}
         {!locked && view === 'settings' && value && catalog && (
-          <AgentForm
+          <AgentSettingsView
+            key={value.detail.agent.id}
+            shell={shell}
             catalog={catalog}
-            access={access}
+            owner={owner}
+            general={general}
             agent={value.detail.agent}
-            chatSource={currentChat}
-            projectless={general}
+            harness={harness}
             plugins={plugins}
+            chatSource={currentChat}
+            computerRead={computerRead}
+            schedulesOn={schedulesOn}
+            canRun={canRun}
+            offline={offline}
+            unreachable={unreachable}
+            phone={phone}
             writes={writes}
-            disabled={held}
-            onSaved={(saved, patch) => syncSavedToIdleChat(saved, patch)}
+            scheduleWrites={scheduleWrites}
+            showRuntimeExpanded={showRuntimeExpanded}
+            hasMissedRuns={hasMissedRuns}
+            missedRunsCount={missedRunsCount}
+            onRuntimeOpenChange={setRuntimeOpen}
+            onAdopt={(saved, patch) => {
+              detail.adopt(saved)
+              if ('keepAwakeForSchedules' in patch || 'workComputer' in patch) reloadComputer()
+            }}
+            onAdoptDetail={detail.adoptDetail}
+            onDrained={(latestSaved, accumulatedPatch) => {
+              void syncSavedToIdleChat(latestSaved, accumulatedPatch)
+              void refreshShell()
+            }}
+            onReload={() => {
+              writes.clear()
+              detail.reload()
+              reloadComputer()
+              void refreshShell()
+            }}
             onOptionsRead={settle}
             onDeleted={notice => {
               onClose()
               shell.openMyAgent()
               if (notice) shell.setToast({ text: notice, tone: 'error' })
             }}
-            onReload={() => {
-              writes.clear()
-              settle()
-            }}
-            {...(shell.owner ? { onManageProviders: shell.manageProviders } : {})}
-            afterSkills={
-              summary && catalog?.features?.mcp === true ? (
-                <McpSection
-                  agentId={owner}
-                  assignable={!general}
-                  harness={harness}
-                  builtin={harness !== undefined && harness.id === builtinHarness(catalog ?? undefined)?.id}
-                  access={access}
-                  disabled={held}
-                />
-              ) : undefined
-            }
-            afterAdvanced={
-              <div className="helper-fold agent-runtime-fold">
-                <FoldHeader
-                  open={showRuntimeExpanded}
-                  onOpenChange={setRuntimeOpen}
-                  meta={
-                    !showRuntimeExpanded && hasMissedRuns ? (
-                      <span className="agent-fold-warn" aria-hidden="true">
-                        {COPY.missedCount(missedRunsCount)}
-                      </span>
-                    ) : undefined
-                  }>
-                  {COPY.runtimeFold}
-                </FoldHeader>
-                <Collapse open={showRuntimeExpanded} onReveal={() => setRuntimeOpen(true)}>
-                  <div className="helper-more-stack">
-                    {summary && catalog?.features?.agentWorkComputer && access.local && canRun && (
-                      <>
-                        <AgentWorkComputerField
-                          target={summary.workComputer}
-                          disabled={held || offline || writes.saving || writes.held}
-                          onManage={() => shell.openSettings('computers')}
-                          onChange={async next => {
-                            await writes.run('work-computer', `custom-agents/${encodeURIComponent(owner)}`, 'PATCH', {
-                              baseRevision: summary.revision,
-                              workComputer: next ?? null,
-                            })
-                          }}
-                        />
-                        <WriteNotice state={writeFor(writes.state, 'work-computer')} onRetry={() => void writes.retry()} />
-                      </>
-                    )}
-                    {phone && summary?.workComputer && <AgentWorkDestination owner={owner} target={summary.workComputer} />}
-                    <ComputerSection
-                      hostName={snapshot.hostName}
-                      read={computerRead}
-                      reachable={connection === 'connected'}
-                      sleeping={shell.harness.hostNotice?.state === 'sleeping'}
-                      agent={summary}
-                      schedulesOn={schedulesOn}
-                      canRun={canRun}
-                      disabled={held}
-                      runBlock={scheduleBlock({ offline, unreachable, canRun, agent: summary, trigger: 'manual' })}
-                      writes={writes}
-                      scheduleWrites={scheduleWrites}
-                    />
-                    {summary && <NotificationSection agent={summary} canRun={canRun} disabled={held} writes={writes} />}
-                    {!general && <AgentExport agent={value.detail.agent} offline={offline} unreachable={unreachable} />}
-                  </div>
-                </Collapse>
-              </div>
-            }
           />
         )}
         {!locked && view === 'schedules' && schedulesOn && (
@@ -630,6 +596,167 @@ export function AgentProfile({
         )}
       </div>
     </section>
+  )
+}
+
+/** Unified Agent settings body sharing one optimistic revision-chained PATCH queue across all controls. */
+function AgentSettingsView({
+  shell,
+  catalog,
+  owner,
+  general,
+  agent,
+  harness,
+  plugins,
+  chatSource,
+  computerRead,
+  schedulesOn,
+  canRun,
+  offline,
+  unreachable,
+  phone,
+  writes,
+  scheduleWrites,
+  showRuntimeExpanded,
+  hasMissedRuns,
+  missedRunsCount,
+  onRuntimeOpenChange,
+  onAdopt,
+  onAdoptDetail,
+  onDrained,
+  onReload,
+  onOptionsRead,
+  onDeleted,
+}: {
+  shell: ShellState
+  catalog: HostCatalog
+  owner: string
+  general: boolean
+  agent: CustomAgentDetail['agent']
+  harness: HarnessInfo | undefined
+  plugins: CustomAgentList['plugins']
+  chatSource: SkillChatSource | undefined
+  computerRead: AgentRead<AgentComputer>
+  schedulesOn: boolean
+  canRun: boolean
+  offline: boolean
+  unreachable: string | undefined
+  phone: boolean
+  writes: AgentWrites
+  scheduleWrites: AgentWrites
+  showRuntimeExpanded: boolean
+  hasMissedRuns: boolean
+  missedRunsCount: number
+  onRuntimeOpenChange: (open: boolean) => void
+  onAdopt: (saved: CustomAgent, patch: SettingsPatch) => void
+  onAdoptDetail: (detail: CustomAgentDetail) => void
+  onDrained: (latestSaved: CustomAgent, accumulatedPatch: SettingsPatch) => void
+  onReload: () => void
+  onOptionsRead: () => void
+  onDeleted: (notice?: string) => void
+}) {
+  const { snapshot, connection, access } = shell
+  const readOnly = offline || !canRun || writes.held
+  const settingsQueue = useAgentSettingsQueue({
+    agent,
+    disabled: readOnly,
+    onAdopt,
+    onAdoptDetail,
+    onDrained,
+    onConflictReload: onReload,
+  })
+  const effective = settingsQueue.effectiveAgent
+  const controlDisabled = readOnly || settingsQueue.held
+  return (
+    <>
+      {effective.workComputer && <InlineNotice>{COPY.sourceSettings}</InlineNotice>}
+      <AgentForm
+        catalog={catalog}
+        access={access}
+        settingsQueue={settingsQueue}
+        chatSource={chatSource}
+        projectless={general}
+        plugins={plugins}
+        writes={writes}
+        disabled={readOnly}
+        onOptionsRead={onOptionsRead}
+        onDeleted={onDeleted}
+        onReload={() => {
+          settingsQueue.reset()
+          onReload()
+        }}
+        {...(shell.owner ? { onManageProviders: shell.manageProviders } : {})}
+        afterSkills={
+          catalog.features?.mcp === true ? (
+            <McpSection
+              agentId={owner}
+              assignable={!general}
+              harness={harness}
+              builtin={harness !== undefined && harness.id === builtinHarness(catalog)?.id}
+              access={access}
+              disabled={offline || writes.held || settingsQueue.held}
+            />
+          ) : undefined
+        }
+        afterAdvanced={
+          <div className="helper-fold agent-runtime-fold">
+            <FoldHeader
+              open={showRuntimeExpanded}
+              onOpenChange={onRuntimeOpenChange}
+              meta={
+                !showRuntimeExpanded && hasMissedRuns ? (
+                  <span className="agent-fold-warn" aria-hidden="true">
+                    {COPY.missedCount(missedRunsCount)}
+                  </span>
+                ) : undefined
+              }>
+              {COPY.runtimeFold}
+            </FoldHeader>
+            <Collapse open={showRuntimeExpanded} onReveal={() => onRuntimeOpenChange(true)}>
+              <div className="helper-more-stack">
+                {catalog.features?.agentWorkComputer && access.local && canRun && (
+                  <AgentWorkComputerField
+                    target={effective.workComputer}
+                    disabled={controlDisabled}
+                    onManage={() => shell.openSettings('computers')}
+                    onChange={async next => {
+                      await settingsQueue.enqueue({ workComputer: next ?? null })
+                    }}
+                  />
+                )}
+                {phone && effective.workComputer && <AgentWorkDestination owner={owner} target={effective.workComputer} />}
+                <ComputerSection
+                  hostName={snapshot.hostName}
+                  read={computerRead}
+                  reachable={connection === 'connected'}
+                  sleeping={shell.harness.hostNotice?.state === 'sleeping'}
+                  agent={effective}
+                  schedulesOn={schedulesOn}
+                  canRun={canRun}
+                  disabled={offline || writes.held || settingsQueue.held}
+                  runBlock={scheduleBlock({ offline, unreachable, canRun, agent: effective, trigger: 'manual' })}
+                  scheduleWrites={scheduleWrites}
+                  onKeepAwakeChange={on => {
+                    void settingsQueue.enqueue({ keepAwakeForSchedules: on })
+                  }}
+                />
+                <NotificationSection
+                  agent={effective}
+                  canRun={canRun}
+                  disabled={offline || writes.held || settingsQueue.held}
+                  onToggleNotification={(kind, on) => {
+                    void settingsQueue.enqueue({
+                      notifications: notificationsPatch(effective.notifications, kind, on),
+                    })
+                  }}
+                />
+                {!general && <AgentExport agent={effective} offline={offline} unreachable={unreachable} />}
+              </div>
+            </Collapse>
+          </div>
+        }
+      />
+    </>
   )
 }
 

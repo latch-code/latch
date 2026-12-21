@@ -317,6 +317,7 @@ private struct HeldNavigationRoute {
             inboxDerivedCache = nil
             agentsDashboardCache = nil
             agentRoomsSummaryCache = nil
+            unifiedChatsCache = nil
             roomSnapshotIndexCache = nil
             appsDashboardCache = nil
             larkConversationsCache = nil
@@ -327,6 +328,7 @@ private struct HeldNavigationRoute {
     }
     var agentsDashboardCache: (windowOpen: Bool, connected: Bool, controls: Set<String>, value: PhoneAgentsDashboard)?
     var agentRoomsSummaryCache: [PhoneRoomSummary]?
+    var unifiedChatsCache: (windowOpen: Bool, connected: Bool, controls: Set<String>, optimisticPins: [String: String?], value: (pinned: [PhoneUnifiedChatItem], feed: [PhoneUnifiedChatItem]))?
     var roomSnapshotIndexCache: PhoneRoomSnapshotIndex?
     var agentRoomCache: [String: (host: UUID, window: UUID, detail: PhoneRoomDetail)] = [:]
     var agentRoomCacheOrder: [String] = []
@@ -512,6 +514,10 @@ private struct HeldNavigationRoute {
     private static let maxSessionBodies = 12
     private var sessionMemoryObserverInstalled = false
     private var inboxPrefetchTask: Task<Void, Never>?
+    private var inboxPrefetchCurrentId: String?
+    private var inboxPrefetchTargets: [String] = []
+    private var roomPrefetchTask: Task<Void, Never>?
+    private var roomPrefetchTargets: [String] = []
     struct EarlierPage: Equatable {
         let reader: UUID
         let before: Int
@@ -564,9 +570,20 @@ private struct HeldNavigationRoute {
         sessionBodyOrder.append(session)
         return entry.detail
     }
-    func cancelInboxPrefetch() {
-        inboxPrefetchTask?.cancel()
-        inboxPrefetchTask = nil
+    func cancelInboxPrefetch(except keepSessionId: String? = nil) {
+        if let keepSessionId, inboxPrefetchCurrentId == keepSessionId {
+            // Preserve the active HTTP/2 prefetch stream so `Workspace.fetchReaderDetail(joinPrefetch: true)` joins it
+            // instead of aborting a 90%-complete download; the loop exits on the next iteration because `openingSessionId != nil`.
+            inboxPrefetchTargets = []
+        } else {
+            inboxPrefetchTask?.cancel()
+            inboxPrefetchTask = nil
+            inboxPrefetchCurrentId = nil
+            inboxPrefetchTargets = []
+        }
+        roomPrefetchTask?.cancel()
+        roomPrefetchTask = nil
+        roomPrefetchTargets = []
     }
     private func clearPrefetchedEarlier() {
         earlierPrefetch?.task.cancel()
@@ -603,9 +620,20 @@ private struct HeldNavigationRoute {
         }
         guard !targets.isEmpty else { return }
         let batch = Array(targets.prefix(4))
+        // Avoid cancelling and restarting an already-running prefetch loop when the candidate batch is unchanged.
+        if inboxPrefetchTask != nil, inboxPrefetchTargets == batch { return }
         inboxPrefetchTask?.cancel()
+        inboxPrefetchCurrentId = nil
+        inboxPrefetchTargets = batch
         inboxPrefetchTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            defer {
+                if let self {
+                    self.inboxPrefetchCurrentId = nil
+                    self.inboxPrefetchTargets = []
+                    self.inboxPrefetchTask = nil
+                }
+            }
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
             for id in batch {
                 guard let self, !Task.isCancelled, self.generation == current,
                       self.connected, self.transportReady, self.projectListConfirmed,
@@ -617,11 +645,14 @@ private struct HeldNavigationRoute {
                       let stamp = self.inboxPrefetchStamp(for: id) else { return }
                 if self.cachedSessionBody(id) != nil, self.prefetchedSummaryStamps[id] == stamp { continue }
                 await BackgroundStreamGate.shared.acquire()
+                self.inboxPrefetchCurrentId = id
                 let prefetched: NativeJSON?
                 do {
                     prefetched = try await workspace.prefetchDetail(id)
+                    if self.inboxPrefetchCurrentId == id { self.inboxPrefetchCurrentId = nil }
                     await BackgroundStreamGate.shared.release()
                 } catch {
+                    if self.inboxPrefetchCurrentId == id { self.inboxPrefetchCurrentId = nil }
                     await BackgroundStreamGate.shared.release()
                     if Task.isCancelled { return }
                     continue
@@ -634,6 +665,43 @@ private struct HeldNavigationRoute {
                     self.conversationPrefetcher.warmMessagesLocalOnly(
                         prefetched["messages"].array, session: id, tailLimit: 3, model: self)
                 }
+            }
+        }
+    }
+
+    /** Speculatively warms top visible/pinned Agent Chat Rooms into memory + MarkdownCache under `BackgroundStreamGate`. */
+    func scheduleRoomPrefetch(roomIds: [String]) {
+        guard offersAgentRooms, connected, transportReady, projectListConfirmed, hasContentWindow,
+              let lease = bodyLease, lease.valid,
+              !hold.holding, !verifying, !busy, !restoringTransport, !resumingHold,
+              openingSessionId == nil, selectedRoomId == nil, pending.isEmpty else { return }
+        let current = generation
+        let targets = roomIds.filter { id in
+            guard PhoneAgentRooms.validRoomId(id), let summary = agentRoomSummary(id) else { return false }
+            if let cached = cachedAgentRoom(id), cached.room.syncStamp == summary.syncStamp { return false }
+            return true
+        }
+        guard !targets.isEmpty else { return }
+        let batch = Array(targets.prefix(2))
+        if roomPrefetchTask != nil, roomPrefetchTargets == batch { return }
+        roomPrefetchTask?.cancel()
+        roomPrefetchTargets = batch
+        roomPrefetchTask = Task { [weak self] in
+            defer {
+                if let self {
+                    self.roomPrefetchTargets = []
+                    self.roomPrefetchTask = nil
+                }
+            }
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            for roomId in batch {
+                guard let self, !Task.isCancelled, self.generation == current,
+                      self.offersAgentRooms, self.connected, self.transportReady, self.hasContentWindow,
+                      self.bodyLease?.sameWindow(as: lease) == true, lease.valid,
+                      self.selectedRoomId == nil, self.openingSessionId == nil else { return }
+                await BackgroundStreamGate.shared.acquire()
+                _ = await self.loadAgentRoom(roomId, incremental: self.cachedAgentRoom(roomId) != nil)
+                await BackgroundStreamGate.shared.release()
             }
         }
     }
@@ -2550,7 +2618,7 @@ private struct HeldNavigationRoute {
                                currentRev >= eventRev,
                                snapshot["tasksComplete"].bool,
                                projectListConfirmed,
-                               (!hasContentWindow || privateSnapshot.confirmed) {
+                               (!hasContentWindow || privateSnapshot.confirmed || openingAgentsFor == current) {
                                 noteHeard()
                                 if pendingEvent == nil, refreshTask == nil {
                                     try? await workspace.acknowledge(event, from: stream, sessionId: nil, appliedRevision: currentRev)
@@ -3576,6 +3644,7 @@ private struct HeldNavigationRoute {
         agentInitialMode = nil
         agentsDashboardCache = nil
         agentRoomsSummaryCache = nil
+        unifiedChatsCache = nil
         roomSnapshotIndexCache = nil
         agentRoomCache.removeAll()
         agentRoomCacheOrder.removeAll()

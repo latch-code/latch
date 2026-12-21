@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { GITHUB_LABEL_MAX, type AgentWakeOn, type GitHubWakeStatus } from '@latch-code/protocol'
-import { Button, Hint, StatusWord, SwitchRow, TextField } from '@latch-code/ui'
+import { Button, Collapse, Hint, StatusWord, SwitchRow, TextField } from '@latch-code/ui'
 import { api } from '../core/api.ts'
+import { currentAgentDataAuthority, registerAgentDataCache } from './useAgentData.ts'
 import {
   WAKE_COPY as COPY,
   toggleWake,
@@ -13,24 +14,40 @@ import {
   type WakeEvent,
 } from './wakes.ts'
 
-/** How looking is going, read while an event is on: when the section shows and when the person comes back to the page. */
+let cachedWakeStatus: { authority: string; value: GitHubWakeStatus } | undefined
+registerAgentDataCache(() => {
+  cachedWakeStatus = undefined
+})
+
+/** How looking is going, read while an event is on: hydrates from cache and revalidates in background. */
 function useWakeStatus(on: boolean): GitHubWakeStatus | undefined {
-  const [status, setStatus] = useState<GitHubWakeStatus>()
-  const load = useCallback(async () => {
+  const authority = currentAgentDataAuthority()
+  const [status, setStatus] = useState<GitHubWakeStatus | undefined>(() =>
+    authority && cachedWakeStatus?.authority === authority ? cachedWakeStatus.value : undefined,
+  )
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      setStatus(await api<GitHubWakeStatus>('github/wakes'))
+      const next = await api<GitHubWakeStatus>('github/wakes', { signal })
+      if (signal?.aborted) return
+      const currentAuthority = currentAgentDataAuthority()
+      if (currentAuthority) cachedWakeStatus = { authority: currentAuthority, value: next }
+      setStatus(next)
     } catch {
-      setStatus(undefined)
+      if (!signal?.aborted) setStatus(undefined)
     }
   }, [])
   useEffect(() => {
     if (!on) return
-    void load()
+    const controller = new AbortController()
+    void load(controller.signal)
     const again = () => {
       if (document.visibilityState === 'visible') void load()
     }
     document.addEventListener('visibilitychange', again)
-    return () => document.removeEventListener('visibilitychange', again)
+    return () => {
+      controller.abort()
+      document.removeEventListener('visibilitychange', again)
+    }
   }, [on, load])
   return on ? status : undefined
 }
@@ -44,12 +61,15 @@ export function WakeSetting({
   draft,
   disabled,
   onChange,
+  onLabelChange,
   onTurnOnGitHub,
 }: {
   agentId: string
   draft: WakeDraft
   disabled: boolean
   onChange(wakeOn: AgentWakeOn | undefined): void
+  /** Separate text-editing handler so toggling switches saves immediately while typing a custom label waits for 保存. */
+  onLabelChange?: (label: string) => void
   onTurnOnGitHub(): void
 }) {
   const readiness = wakeReadiness(draft)
@@ -86,23 +106,28 @@ export function WakeSetting({
         {row('ciFailed', COPY.ci, COPY.ciHint)}
         <div className="agent-wakes-issue">
           {row('issueLabel', COPY.issue, COPY.issueHint)}
-          {wakeOn?.issueLabel !== undefined && (
-            <TextField
-              label={COPY.label}
-              value={wakeOn.issueLabel}
-              disabled={disabled}
-              spellCheck={false}
-              autoCapitalize="off"
-              autoComplete="off"
-              maxLength={GITHUB_LABEL_MAX}
-              {...(problem ? { error: problem } : {})}
-              onKeyDown={event => {
-                // Inside the Agent's form: Enter in this field does not save the form.
-                if (event.key === 'Enter') event.preventDefault()
-              }}
-              onChange={event => onChange(withWakeLabel(draft.wakeOn, event.target.value))}
-            />
-          )}
+          <Collapse open={wakeOn?.issueLabel !== undefined} lazy>
+            <div className="agent-wakes-issue-field">
+              <TextField
+                label={COPY.label}
+                value={wakeOn?.issueLabel ?? ''}
+                disabled={disabled}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoComplete="off"
+                maxLength={GITHUB_LABEL_MAX}
+                {...(problem ? { error: problem } : {})}
+                onKeyDown={event => {
+                  // Inside the Agent's form: Enter in this field does not save the form.
+                  if (event.key === 'Enter') event.preventDefault()
+                }}
+                onChange={event => {
+                  if (onLabelChange) onLabelChange(event.target.value)
+                  else onChange(withWakeLabel(draft.wakeOn, event.target.value))
+                }}
+              />
+            </div>
+          </Collapse>
         </div>
       </div>
       {line && (

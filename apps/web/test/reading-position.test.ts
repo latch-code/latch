@@ -583,3 +583,27 @@ it('pages nowhere before the detail is ready, and upwards only where there is so
   f.controller.page(-1, f.viewport)
   expect(f.controller.isFollowing).toBe(true)
 })
+
+it('holds show(sessionId) while container height is 0 and jumps to latest once visible, even after reading history', () => {
+  const f = fixture()
+  f.controller.sync('agent-chat', true, f.viewport)
+  f.controller.scroll(f.viewport)
+  // User scrolls up to earlier history in the Agent chat.
+  f.controller.input(-1, f.viewport)
+  f.userScroll(200)
+  expect(f.controller.isFollowing).toBe(false)
+  expect(f.geometry.top).toBe(200)
+
+  // Chat pane is hidden (height = 0) while visiting a room, then user re-enters the Agent chat.
+  f.geometry.height = 0
+  f.controller.show('agent-chat', undefined, f.viewport)
+  // Request must remain pending rather than writing top = 0 while hidden.
+  expect(f.controller.isFollowing).toBe(false)
+
+  // Once the chat pane becomes visible with real height, ResizeObserver layout settles immediately at the latest message.
+  f.geometry.height = 200
+  f.geometry.extent = 1200
+  f.controller.layout(f.viewport)
+  expect(f.controller.isFollowing).toBe(true)
+  expect(f.geometry.top).toBe(1000)
+})

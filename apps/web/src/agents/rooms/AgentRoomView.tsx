@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type WheelEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowRightLeft, CornerUpLeft, GitBranch, Pause, Play, RotateCcw, Square } from 'lucide-react'
 import {
@@ -28,6 +28,7 @@ import {
   InlineNotice,
   Modal,
   MoreGlyph,
+  PanelRightGlyph,
   Popover,
   Skeleton,
   TrashGlyph,
@@ -40,6 +41,7 @@ import { shellComputers } from '../../core/shell.ts'
 import { FileSession, type FileSessionInfo } from '../../components/FileChip.tsx'
 import { FileReferences } from '../../components/FileReferences.tsx'
 import { MessageAttachments } from '../../components/MessageAttachments.tsx'
+import { JumpLatest } from '../../components/JumpLatest.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { FileOpenContext } from '../../preview/fileContext.ts'
 import { FilePreview } from '../../preview/FilePreview.tsx'
@@ -881,7 +883,17 @@ export function AgentRoomView({
   const [optimisticMsg, setOptimisticMsg] = useState<AgentRoomMessage | null>(null)
 
   const scrollRef = useRef<HTMLDivElement>(null)
+  const streamRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<AgentRoomComposerHandle>(null)
+  const pinnedRoomRef = useRef<string | null>(null)
+  const prevActiveRef = useRef(active)
+  const followBottomRef = useRef(true)
+  const prependAnchorRef = useRef<{ firstId: string; height: number; top: number } | null>(null)
+  const readerIntentUntilRef = useRef(0)
+  const pointerHeldRef = useRef(false)
+  const touchHeldRef = useRef(false)
+  const writtenTopRef = useRef<number | null>(null)
+  const [away, setAway] = useState(false)
 
   const allRoomAgents = useMemo(() => roomAgentsOf(snapshot), [snapshot])
   const agentById = useMemo(() => new Map(allRoomAgents.map(a => [a.id, a])), [allRoomAgents])
@@ -915,19 +927,159 @@ export function AgentRoomView({
     }
   }, [detail, optimisticMsg])
 
+  const firstMessageId = detail?.messages[0]?.id ?? ''
   const lastMessage = detail?.messages.at(-1)
-  const scrollStamp = `${roomId}:${detail?.messages.length ?? 0}:${optimisticMsg?.id ?? ''}:${lastMessage?.text.length ?? 0}:${lastMessage?.attachments?.length ?? 0}`
-  const prevRoomRef = useRef(roomId)
+  const messageCount = (detail?.messages.length ?? 0) + (optimisticMsg ? 1 : 0)
+  const scrollStamp = `${roomId}:${firstMessageId}:${detail?.messages.length ?? 0}:${optimisticMsg?.id ?? ''}:${lastMessage?.text.length ?? 0}:${lastMessage?.attachments?.length ?? 0}`
+
+  const writeRoomScrollTop = useCallback((el: HTMLDivElement, top: number) => {
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight)
+    const bounded = Math.max(0, Math.min(top, maxTop))
+    if (Math.abs(el.scrollTop - bounded) < 0.75) return
+    el.scrollTop = bounded
+    writtenTopRef.current = el.scrollTop
+  }, [])
+
+  const handleLoadOlder = useCallback(async () => {
+    const el = scrollRef.current
+    const firstId = detail?.messages[0]?.id
+    if (el && firstId) {
+      prependAnchorRef.current = { firstId, height: el.scrollHeight, top: el.scrollTop }
+    }
+    await loadOlder()
+  }, [detail, loadOlder])
+
+  const jumpToLatest = useCallback(() => {
+    const el = scrollRef.current
+    followBottomRef.current = true
+    readerIntentUntilRef.current = 0
+    pointerHeldRef.current = false
+    touchHeldRef.current = false
+    setAway(false)
+    if (el) writeRoomScrollTop(el, el.scrollHeight)
+  }, [writeRoomScrollTop])
+
+  // Frame-0 bottom positioning on room entry, prepend anchor preservation on loadOlder, and follow-pinning on new messages.
   useLayoutEffect(() => {
     const el = scrollRef.current
-    if (!el) return
-    const switchedRoom = prevRoomRef.current !== roomId
-    prevRoomRef.current = roomId
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140
-    if (switchedRoom || nearBottom || optimisticMsg) {
-      el.scrollTop = el.scrollHeight
+    if (!el || !detail || detail.room.id !== roomId) return
+
+    const anchor = prependAnchorRef.current
+    if (anchor && firstMessageId && firstMessageId !== anchor.firstId) {
+      prependAnchorRef.current = null
+      const delta = el.scrollHeight - anchor.height
+      if (delta > 0) writeRoomScrollTop(el, anchor.top + delta)
+      return
     }
-  }, [scrollStamp, roomId, optimisticMsg])
+
+    const reactivated = !prevActiveRef.current && active
+    prevActiveRef.current = active
+    const enteringRoom = pinnedRoomRef.current !== roomId || reactivated
+    if (enteringRoom) {
+      if (el.clientHeight <= 0 && !active) return
+      pinnedRoomRef.current = roomId
+      followBottomRef.current = true
+      readerIntentUntilRef.current = 0
+      setAway(false)
+      writeRoomScrollTop(el, el.scrollHeight)
+      return
+    }
+
+    if (optimisticMsg) {
+      followBottomRef.current = true
+      setAway(false)
+      writeRoomScrollTop(el, el.scrollHeight)
+      return
+    }
+
+    if (followBottomRef.current) {
+      writeRoomScrollTop(el, el.scrollHeight)
+    }
+  }, [scrollStamp, roomId, detail, firstMessageId, optimisticMsg, active, writeRoomScrollTop])
+
+  const hasDetail = detail !== undefined
+  // Keep bottom instantaneously pinned across late-loading images, attachment cards, composer resizes, and active transitions.
+  useEffect(() => {
+    const scroller = scrollRef.current
+    const stream = streamRef.current
+    if (!scroller || !stream || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (scrollRef.current !== scroller || !followBottomRef.current) return
+      if (scroller.clientHeight <= 0) return
+      writeRoomScrollTop(scroller, scroller.scrollHeight)
+    })
+    observer.observe(scroller)
+    observer.observe(stream, { box: 'border-box' })
+    return () => observer.disconnect()
+  }, [roomId, hasDetail, writeRoomScrollTop])
+
+  useEffect(() => {
+    const releasePointer = () => {
+      if (!pointerHeldRef.current) return
+      pointerHeldRef.current = false
+      readerIntentUntilRef.current = performance.now() + 120
+    }
+    const releaseTouch = () => {
+      if (!touchHeldRef.current) return
+      touchHeldRef.current = false
+      readerIntentUntilRef.current = performance.now() + 900
+    }
+    window.addEventListener('pointerup', releasePointer)
+    window.addEventListener('pointercancel', releasePointer)
+    window.addEventListener('touchend', releaseTouch)
+    window.addEventListener('touchcancel', releaseTouch)
+    return () => {
+      window.removeEventListener('pointerup', releasePointer)
+      window.removeEventListener('pointercancel', releasePointer)
+      window.removeEventListener('touchend', releaseTouch)
+      window.removeEventListener('touchcancel', releaseTouch)
+    }
+  }, [])
+
+  const handleTimelineScroll = useCallback(() => {
+    const el = scrollRef.current
+    if (!el || pinnedRoomRef.current !== roomId) return
+    if (writtenTopRef.current !== null && Math.abs(el.scrollTop - writtenTopRef.current) < 1) {
+      writtenTopRef.current = null
+      return
+    }
+    writtenTopRef.current = null
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+    const readerActive = pointerHeldRef.current || touchHeldRef.current || performance.now() < readerIntentUntilRef.current
+    if (distance <= 24) {
+      if (!followBottomRef.current) {
+        followBottomRef.current = true
+        setAway(false)
+      }
+    } else if (readerActive && distance > 64) {
+      if (followBottomRef.current) {
+        followBottomRef.current = false
+        setAway(true)
+      }
+    }
+  }, [roomId])
+
+  const handleTimelineWheel = useCallback((event: WheelEvent<HTMLDivElement>) => {
+    if (event.deltaY === 0 || event.ctrlKey) return
+    readerIntentUntilRef.current = performance.now() + 700
+    const el = scrollRef.current
+    if (event.deltaY < 0 && el && el.scrollHeight - el.clientHeight > 1) {
+      followBottomRef.current = false
+      if (el.scrollHeight - el.scrollTop - el.clientHeight > 64) setAway(true)
+    }
+  }, [])
+
+  const handleTimelinePointerDown = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || event.pointerType === 'touch') return
+    const el = event.currentTarget
+    const rect = el.getBoundingClientRect()
+    const onScrollbar = event.clientX >= rect.left + el.clientLeft + el.clientWidth
+    if (event.target === el || onScrollbar) pointerHeldRef.current = true
+  }, [])
+
+  const handleTimelineTouchStart = useCallback(() => {
+    touchHeldRef.current = true
+  }, [])
 
   const attentionTasks = useMemo(() => {
     if (!detail) return []
@@ -1217,6 +1369,17 @@ export function AgentRoomView({
   const activeSpeakers = activeSpeakersOf(currentRoom)
   const speakingIds = new Set(activeSpeakers.map(s => s.agentId))
   const drawerOpen = drawerSessionId !== undefined
+  let defaultDrawerSessionId: string | undefined
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const sid = messages[i]?.sideSessionId
+    if (sid) {
+      defaultDrawerSessionId = sid
+      break
+    }
+  }
+  if (!defaultDrawerSessionId) {
+    defaultDrawerSessionId = detail.members.find(member => Boolean(member.sessionId))?.sessionId
+  }
   const backdrop = backdropLevel(shell.preferences, phone)
   const showBackdrop = backdrop !== 'off'
   const inTitlebar = Boolean(active && !phone && !shell.drawerMode && !shell.sidebarCollapsed && shell.titleSlot)
@@ -1374,6 +1537,23 @@ export function AgentRoomView({
             onRequestDelete={() => setConfirmDelete(true)}
           />
         </Popover>
+
+        {(defaultDrawerSessionId || drawerOpen) && (
+          <IconButton
+            size="sm"
+            icon={PanelRightGlyph}
+            label={drawerOpen ? ROOM_COPY.closeSidePanel : ROOM_COPY.openSidePanel}
+            pressed={drawerOpen}
+            onClick={() => {
+              if (drawerOpen) {
+                setDrawerSessionId(undefined)
+              } else if (defaultDrawerSessionId) {
+                setDrawerTab('structured')
+                setDrawerSessionId(defaultDrawerSessionId)
+              }
+            }}
+          />
+        )}
       </div>
     </>
   )
@@ -1401,11 +1581,15 @@ export function AgentRoomView({
                 className="agent-room-timeline"
                 role="log"
                 aria-live="polite"
-                data-backdrop-scroll={showBackdrop ? '' : undefined}>
-                <div className="agent-room-stream" data-empty={messages.length === 0 ? 'true' : undefined}>
+                data-backdrop-scroll={showBackdrop ? '' : undefined}
+                onScroll={handleTimelineScroll}
+                onWheel={handleTimelineWheel}
+                onPointerDown={handleTimelinePointerDown}
+                onTouchStart={handleTimelineTouchStart}>
+                <div ref={streamRef} className="agent-room-stream" data-empty={messages.length === 0 ? 'true' : undefined}>
                   {detail.hasOlder && (
                     <div className="agent-room-older-wrap">
-                      <Button size="xs" variant="ghost" disabled={loadingOlder} onClick={() => void loadOlder()}>
+                      <Button size="xs" variant="ghost" disabled={loadingOlder} onClick={() => void handleLoadOlder()}>
                         {loadingOlder ? ROOM_COPY.loadingOlder : ROOM_COPY.loadOlder}
                       </Button>
                     </div>
@@ -1524,6 +1708,12 @@ export function AgentRoomView({
                 </div>
               </div>
             </ReplyViewport.Provider>
+            <JumpLatest
+              key={`room-latest:${currentRoom.id}`}
+              show={away && messages.length > 0}
+              blocks={messageCount}
+              onJump={jumpToLatest}
+            />
           </div>
 
           <AgentRoomComposer

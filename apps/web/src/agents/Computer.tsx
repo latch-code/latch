@@ -65,6 +65,7 @@ export function ComputerSection({
   runBlock,
   writes,
   scheduleWrites,
+  onKeepAwakeChange,
 }: {
   hostName: string
   read: AgentRead<AgentComputer>
@@ -77,8 +78,10 @@ export function ComputerSection({
   disabled: boolean
   /** Why 立即运行 cannot be pressed now. */
   runBlock: string | undefined
-  writes: AgentWrites
+  writes?: AgentWrites
   scheduleWrites: AgentWrites
+  /** Unified optimistic settings queue handler; falls back to `writes` when absent. */
+  onKeepAwakeChange?: (on: boolean) => void
 }) {
   const value = 'value' in read ? read.value : undefined
   const keepAwakeOn = agent?.keepAwakeForSchedules === true
@@ -89,10 +92,10 @@ export function ComputerSection({
     missed: value?.missed ?? [],
     keepAwakeOn,
   })
-  const locked = disabled || writes.saving || writes.held
+  const locked = disabled || (!onKeepAwakeChange && writes ? writes.saving || writes.held : false)
   const runLocked = disabled || scheduleWrites.saving || scheduleWrites.held
   const heading = agent?.workComputer ? COPY.original : COPY.computer
-  const keepAwakeState = agent ? writeFor(writes.state, `keep-awake:${agent.id}`) : null
+  const keepAwakeState = !onKeepAwakeChange && agent && writes ? writeFor(writes.state, `keep-awake:${agent.id}`) : null
   return (
     <div className="agent-profile-section agent-computer" aria-label={heading} role="group">
       <h3>{heading}</h3>
@@ -170,14 +173,18 @@ export function ComputerSection({
               checked={keepAwakeOn}
               disabled={!canRun || locked}
               onCheckedChange={on => {
-                void writes.run(`keep-awake:${agent.id}`, `custom-agents/${encodeURIComponent(agent.id)}`, 'PATCH', {
+                if (onKeepAwakeChange) {
+                  onKeepAwakeChange(on)
+                  return
+                }
+                void writes?.run(`keep-awake:${agent.id}`, `custom-agents/${encodeURIComponent(agent.id)}`, 'PATCH', {
                   keepAwakeForSchedules: on,
                   baseRevision: agent.revision,
                 })
               }}
             />
           </div>
-          <WriteNotice state={keepAwakeState} onRetry={() => void writes.retry()} />
+          {writes && <WriteNotice state={keepAwakeState} onRetry={() => void writes.retry()} />}
         </>
       )}
     </div>
@@ -190,15 +197,18 @@ export function NotificationSection({
   canRun,
   disabled,
   writes,
+  onToggleNotification,
 }: {
   agent: CustomAgentSummary
   canRun: boolean
   disabled: boolean
-  writes: AgentWrites
+  writes?: AgentWrites
+  /** Unified optimistic settings queue handler; falls back to `writes` when absent. */
+  onToggleNotification?: (kind: keyof AgentNotifications, on: boolean) => void
 }) {
   const current: AgentNotifications = agent.notifications ?? ALL_NOTIFICATIONS
-  const locked = disabled || writes.saving || writes.held
-  const state = writeFor(writes.state, `notifications:${agent.id}`)
+  const locked = disabled || (!onToggleNotification && writes ? writes.saving || writes.held : false)
+  const state = !onToggleNotification && writes ? writeFor(writes.state, `notifications:${agent.id}`) : null
   return (
     <div className="agent-profile-section" aria-label={COPY.notifications} role="group">
       <header className="agent-profile-heading">
@@ -213,7 +223,11 @@ export function NotificationSection({
             checked={current[kind]}
             disabled={!canRun || locked}
             onCheckedChange={on => {
-              void writes.run(`notifications:${agent.id}`, `custom-agents/${encodeURIComponent(agent.id)}`, 'PATCH', {
+              if (onToggleNotification) {
+                onToggleNotification(kind, on)
+                return
+              }
+              void writes?.run(`notifications:${agent.id}`, `custom-agents/${encodeURIComponent(agent.id)}`, 'PATCH', {
                 notifications: notificationsPatch(agent.notifications, kind, on),
                 baseRevision: agent.revision,
               })
@@ -221,7 +235,7 @@ export function NotificationSection({
           />
         ))}
       </div>
-      <WriteNotice state={state} onRetry={() => void writes.retry()} />
+      {writes && <WriteNotice state={state} onRetry={() => void writes.retry()} />}
     </div>
   )
 }

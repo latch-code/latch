@@ -274,16 +274,19 @@ it('shows a desktop Agent-initiated consultation in place and returns to the sam
     }
     await expandConsent.click()
     await receive.click()
-    await profile.getByRole('button', { name: '保存', exact: true }).click()
     await expect
       .poll(
         async () =>
           (await owner.json<CustomAgentList>('custom-agents')).agents.find(agent => agent.id === source.id)?.canConsultLocalAgents,
       )
       .toBe(true)
-    expect(
-      (await owner.json<CustomAgentList>('custom-agents')).agents.find(agent => agent.id === source.id)?.useOwnPermissionsForConsultations,
-    ).toBe(true)
+    await expect
+      .poll(
+        async () =>
+          (await owner.json<CustomAgentList>('custom-agents')).agents.find(agent => agent.id === source.id)
+            ?.useOwnPermissionsForConsultations,
+      )
+      .toBe(true)
     expect(
       (await owner.json<CustomAgentList>('custom-agents')).agents.find(agent => agent.id === target.id)?.useOwnPermissionsForConsultations,
     ).toBeUndefined()
@@ -473,7 +476,6 @@ it('turns GitHub on in 资料 › 设置 with what gh on this Mac says, and keep
         await shoot(page, `github-settings-${width}-${scheme}`)
       }
     await profile.getByRole('button', { name: '移除 github.example.test/octo-org/example', exact: true }).click()
-    await profile.getByRole('button', { name: '保存', exact: true }).click()
     await expect
       .poll(async () => {
         const saved = (await owner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === agent.id)
@@ -1380,10 +1382,10 @@ it('creates a helper in one step with default capabilities, talks to it as a per
     await modelChoice(page, 'fixture-two').click()
     await defaults.getByRole('button', { name: '权限：先问你', exact: true }).click()
     await page.getByRole('radio', { name: '只看不改', exact: true }).filter({ visible: true }).click()
-    await panel.getByRole('button', { name: '保存', exact: true }).click()
     await expect
       .poll(async () => (await owner.json<CustomAgentList>('custom-agents')).agents.find(agent => agent.id === morning.id)?.model)
       .toEqual({ providerId: 'helper-fixture', model: 'fixture-two' })
+    await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${first!.id}`)).permission?.expectedMode).toBe('plan')
     expect((await owner.json<CustomAgentList>('custom-agents')).agents.find(agent => agent.id === morning.id)).toMatchObject({
       canDispatchCode: true,
       canConsultAgents: true,

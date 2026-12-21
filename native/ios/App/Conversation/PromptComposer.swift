@@ -467,7 +467,8 @@ struct PromptComposer: View {
         }
     }
     private func field(_ frame: RenderFrame) -> some View {
-        DictationInputSurface(dictation: dictation, focused: $focused) {
+        let expanded = person && (focused || !frame.draft.display.isEmpty)
+        return DictationInputSurface(dictation: dictation, focused: $focused, expandedLayout: expanded) {
             inputMenu(frame).disabled(!model.connected || model.offline)
         } editor: {
             editor(frame)

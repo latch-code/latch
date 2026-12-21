@@ -1447,13 +1447,13 @@ it('shows in-message loading and keeps the personal Agent composer rock-steady t
       const composer = document.querySelector<HTMLElement>('.agent-chat-composer .composer')!
       const modelChip = composer.querySelector<HTMLElement>('.model-picker')
       const viewSwitch = document.querySelector<HTMLElement>('.titlebar-lead .shell-view-switch')!
-      const leadSidebarToggle = document.querySelectorAll('.titlebar-lead button[aria-label="收起侧栏"]').length
-      const paneToggleEl = document.querySelector<HTMLElement>('.workbench-pane-controls button[aria-label="收起侧栏"]')
-      const paneRect = paneToggleEl?.getBoundingClientRect()
-      const paneClickable = Boolean(
-        paneToggleEl
-        && paneRect
-        && document.elementFromPoint(paneRect.x + paneRect.width / 2, paneRect.y + paneRect.height / 2)?.closest('button') === paneToggleEl,
+      const leadToggleEl = document.querySelector<HTMLElement>('.titlebar-lead button[aria-label="收起侧栏"]')
+      const paneSidebarToggle = document.querySelectorAll('.workbench-pane-controls button[aria-label="收起侧栏"]').length
+      const leadRect = leadToggleEl?.getBoundingClientRect()
+      const leadClickable = Boolean(
+        leadToggleEl
+        && leadRect
+        && document.elementFromPoint(leadRect.x + leadRect.width / 2, leadRect.y + leadRect.height / 2)?.closest('button') === leadToggleEl,
       )
       return {
         bubbleTop: Math.round(bubble.getBoundingClientRect().top),
@@ -1462,9 +1462,9 @@ it('shows in-message loading and keeps the personal Agent composer rock-steady t
         controls: composer.querySelectorAll('.composer-control').length,
         modelText: modelChip?.textContent?.trim() ?? '',
         viewSwitchLeft: Math.round(viewSwitch.getBoundingClientRect().left),
-        leadSidebarToggle,
-        paneSidebarToggle: paneToggleEl ? 1 : 0,
-        paneClickable,
+        leadSidebarToggle: leadToggleEl ? 1 : 0,
+        paneSidebarToggle,
+        leadClickable,
       }
     })
     expect(inFlight.bubbleTop).toBeLessThan(160)
@@ -1472,9 +1472,9 @@ it('shows in-message loading and keeps the personal Agent composer rock-steady t
     expect(inFlight.peerBtn).toBe(1)
     expect(inFlight.controls).toBeGreaterThanOrEqual(2)
     expect(inFlight.modelText).toContain('fixture')
-    expect(inFlight.leadSidebarToggle).toBe(0)
-    expect(inFlight.paneSidebarToggle).toBe(1)
-    expect(inFlight.paneClickable).toBe(true)
+    expect(inFlight.leadSidebarToggle).toBe(1)
+    expect(inFlight.paneSidebarToggle).toBe(0)
+    expect(inFlight.leadClickable).toBe(true)
     await page.screenshot({ path: `${OUT}/agent-first-send-in-flight-dark.png`, animations: 'disabled' })
 
     // Stage 2: POST /tasks settles -> ConversationView opens while GET /tasks/:id is still in flight.
@@ -1524,8 +1524,8 @@ it('shows in-message loading and keeps the personal Agent composer rock-steady t
     expect(Math.abs(handoff.actionsMidY - handoff.viewsMidY)).toBeLessThanOrEqual(3)
     expect(Math.abs(handoff.tabsMidY - handoff.viewsMidY)).toBeLessThanOrEqual(3)
     expect(handoff.modelText).toBe(inFlight.modelText)
-    expect(handoff.leadSidebarToggle).toBe(0)
-    expect(handoff.paneSidebarToggle).toBe(1)
+    expect(handoff.leadSidebarToggle).toBe(1)
+    expect(handoff.paneSidebarToggle).toBe(0)
     expect(handoff.viewSwitchLeft).toBe(inFlight.viewSwitchLeft)
 
     // Stage 3: GET /tasks/:id completes and the real reply arrives.

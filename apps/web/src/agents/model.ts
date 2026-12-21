@@ -406,6 +406,7 @@ const DRAFT_FIELDS = [
   'githubRepos',
   'wakeOn',
   'skills',
+  'ownSkills',
   'tools',
   'reach',
 ] as const

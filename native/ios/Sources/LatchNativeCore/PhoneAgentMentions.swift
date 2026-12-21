@@ -18,7 +18,8 @@ public enum PhoneAgentMentions {
     public static func options(_ snapshot: NativeJSON, owner: String, query: String) -> [PhoneAgentEntry] {
         guard supports(snapshot, owner: owner) else { return [] }
         return PhoneAgents.entries(snapshot).filter {
-            $0.id != owner && $0.destination == .local && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query))
+            $0.id != owner && $0.destination == .local
+                && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.duty.localizedCaseInsensitiveContains(query))
         }
     }
     /** A token ends at the caret. Email addresses and marked or selected text stay ordinary text. */
@@ -30,8 +31,9 @@ public enum PhoneAgentMentions {
             let before = prefix[prefix.index(before: at)]
             if before.isASCII && (before.isLetter || before.isNumber || "._%+-@".contains(before)) { return nil }
         }
-        let query = String(prefix[prefix.index(after: at)...])
-        guard query.utf16.count <= 80, !query.contains(where: { $0.isWhitespace || $0.isPunctuation }) else { return nil }
+        let rawQuery = String(prefix[prefix.index(after: at)...])
+        guard rawQuery.utf16.count <= 80, !rawQuery.contains(where: { ($0.isWhitespace && $0 != "\u{2006}") || $0.isPunctuation }) else { return nil }
+        let query = rawQuery.replacingOccurrences(of: "\u{2006}", with: "")
         let range = NSRange(at..<caret, in: text)
         guard !PhoneInputReferences.materialRanges(in: text).contains(where: { NSLocationInRange(range.location, $0) }) else { return nil }
         return (range, query)

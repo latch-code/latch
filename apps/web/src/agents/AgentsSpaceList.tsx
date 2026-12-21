@@ -47,7 +47,15 @@ import { reachesHost } from './connection.ts'
 import { listedAgents, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { AgentRoomCreateDialog } from './rooms/AgentRoomCreateDialog.tsx'
-import { deleteAgentRoom, renameAgentRoom, ROOM_COPY, roomAgentsOf, roomInboxItems, roomsEnabled } from './rooms/roomsModel.ts'
+import {
+  deleteAgentRoom,
+  prefetchAgentRoom,
+  renameAgentRoom,
+  ROOM_COPY,
+  roomAgentsOf,
+  roomInboxItems,
+  roomsEnabled,
+} from './rooms/roomsModel.ts'
 import { rosterRows, waitingTopic, type RosterRow, type RosterState } from './roster.ts'
 import { whenWords } from './scheduleModel.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -491,6 +499,7 @@ interface UnifiedRoomRowProps {
   timeText: string
   forceRenameSignal: number
   onOpen: (roomId: string) => void
+  onPrefetch?: (room: AgentRoomSummary) => void
   onTogglePin: (item: UnifiedChatItem) => void
   onRename: (room: AgentRoomSummary, title: string) => Promise<void>
   onRequestDelete: (room: AgentRoomSummary) => void
@@ -529,6 +538,7 @@ const UnifiedRoomRow = memo(function UnifiedRoomRow({
   timeText,
   forceRenameSignal,
   onOpen,
+  onPrefetch,
   onTogglePin,
   onRename,
   onRequestDelete,
@@ -594,6 +604,8 @@ const UnifiedRoomRow = memo(function UnifiedRoomRow({
           data-current={current ? '' : undefined}
           data-page={page ? '' : undefined}
           onClick={() => onOpen(room.id)}
+          onMouseEnter={() => onPrefetch?.(room)}
+          onFocus={() => onPrefetch?.(room)}
           onDoubleClick={() => {
             if (canWrite) setEditing(true)
           }}
@@ -788,6 +800,20 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const handleOpenRoom = useStableCallback((roomId: string) => {
     shell.openAgentRoom(roomId)
   })
+  const handlePrefetchRoom = useStableCallback((room: AgentRoomSummary) => {
+    if (offline) return
+    prefetchAgentRoom(snapshot.device.id, room.id, room)
+  })
+  const handlePrefetchItem = useStableCallback((item: UnifiedChatItem) => {
+    if (offline) return
+    if (item.kind === 'room' && item.room) {
+      prefetchAgentRoom(snapshot.device.id, item.id, item.room)
+    } else if (item.kind === 'agent' && item.row) {
+      const chat = personalChat(snapshot, item.row.id)
+      const sid = item.row.gone || item.row.confirming ? item.row.topics[0]?.id : chat?.state === 'ready' ? chat.sessionId : undefined
+      if (sid) shell.prefetchSession(sid)
+    }
+  })
   const handleTogglePin = useStableCallback((item: UnifiedChatItem) => {
     void togglePin(item)
   })
@@ -867,6 +893,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
           folded={pinsFolded}
           onToggleFold={togglePinsFolded}
           onOpen={handleOpenItem}
+          onPrefetch={handlePrefetchItem}
           onUnpin={handleTogglePin}
           onRenameRoom={handleTriggerRenameFromPin}
           onDeleteRoom={handleRequestDeleteRoomItem}
@@ -952,6 +979,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                       timeText={timeText}
                       forceRenameSignal={renameTrigger.roomId === item.id ? renameTrigger.seq : 0}
                       onOpen={handleOpenRoom}
+                      onPrefetch={handlePrefetchRoom}
                       onTogglePin={handleTogglePin}
                       onRename={handleRenameRoom}
                       onRequestDelete={handleRequestDeleteRoom}

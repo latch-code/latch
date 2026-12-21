@@ -50,41 +50,26 @@ private struct AgentModeSwitchButton: View {
         let isHome = viewMode == .home
         let showAmberBadge = !isHome && needsYouCount > 0
         Button(action: toggle) {
-            if compact {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: isHome ? "bubble.left" : "rectangle.grid.1x2")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(PhoneTheme.ink)
-                        .frame(width: 34, height: 34)
-                    if showAmberBadge {
-                        Circle()
-                            .fill(PhoneTheme.amberIcon)
-                            .frame(width: 7, height: 7)
-                            .offset(x: -3, y: 4)
-                    }
+            HStack(spacing: compact ? 4 : 5) {
+                Image(systemName: isHome ? "bubble.left" : "rectangle.grid.1x2")
+                    .font(.caption.weight(.semibold))
+                Text(isHome ? "对话" : "主页")
+                    .font((compact ? Font.caption : Font.footnote).weight(.semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+                if showAmberBadge {
+                    Text(needsYouCount, format: .number)
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                        .foregroundStyle(PhoneTheme.amber)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(PhoneTheme.amber.opacity(0.16), in: Capsule())
                 }
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-            } else {
-                HStack(spacing: 5) {
-                    Image(systemName: isHome ? "bubble.left" : "rectangle.grid.1x2")
-                        .font(.caption.weight(.semibold))
-                    Text(isHome ? "对话" : "主页")
-                        .font(.footnote.weight(.semibold))
-                    if showAmberBadge {
-                        Text(needsYouCount, format: .number)
-                            .font(.caption2.weight(.bold).monospacedDigit())
-                            .foregroundStyle(PhoneTheme.amber)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(PhoneTheme.amber.opacity(0.16), in: Capsule())
-                    }
-                }
-                .foregroundStyle(PhoneTheme.ink)
-                .padding(.horizontal, 10)
-                .frame(minHeight: 34)
-                .contentShape(Rectangle())
             }
+            .foregroundStyle(PhoneTheme.ink)
+            .padding(.horizontal, compact ? 8 : 10)
+            .frame(minHeight: 34)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(isHome ? "切到对话" : (showAmberBadge ? "切到主页，\(needsYouCount) 项需要处理" : "切到主页"))
@@ -98,15 +83,18 @@ private struct AgentFrameTitle: View {
     let compact: Bool
     var body: some View {
         let entry = frame.entry
+        let topicActivity = model.connected ? PhoneHelperSpeech.activity(topic) : nil
+        let statusWords = model.connected ? (topicActivity ?? (topic == .null ? entry.face.words : nil)) : nil
+        let statusFace: PhoneAgentFace = topicActivity != nil ? .running : entry.face
         Button(action: frame.openProfile) {
-            HStack(spacing: compact ? 5 : 8) {
-                AgentFace(avatar: entry.avatar, size: compact ? 22 : 28, face: entry.face)
+            HStack(spacing: compact ? 6 : 8) {
+                AgentFace(avatar: entry.avatar, size: compact ? 26 : 30, face: statusFace)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
                         Text(PhoneConversation.visible(entry.name))
                             .font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink).lineLimit(1).layoutPriority(1)
-                        if let words = model.connected ? PhoneHelperSpeech.activity(topic) ?? entry.face.words : nil {
-                            FaceWord(face: entry.face, words: words).lineLimit(1)
+                        if let statusWords {
+                            FaceWord(face: statusFace, words: statusWords).lineLimit(1)
                         }
                     }
                     if frame.viewMode == .home {
@@ -122,7 +110,7 @@ private struct AgentFrameTitle: View {
             }
         }
         .buttonStyle(AgentProfileButtonStyle(horizontalPadding: compact ? 4 : 10))
-        .cappedWidth(compact ? 168 : 360)
+        .cappedWidth(compact ? 204 : 360)
         .accessibilityLabel("\(PhoneConversation.visible(entry.name))的资料与设置")
     }
 }
@@ -179,6 +167,7 @@ struct AgentChat: View {
     @State private var requestedProfilePart: AgentProfileSheet.Part?
     @State private var viewMode: AgentViewMode = .chat
     @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var tasks: [NativeJSON] { model.snapshot["tasks"].array }
     private var dashboard: PhoneAgentsDashboard { model.agentsDashboard() }
     private var workbenchSlice: PhoneAgentWorkbenchSlice? { dashboard.workbenches[id] }
@@ -234,21 +223,28 @@ struct AgentChat: View {
                 VStack(spacing: 0) {
                     if let entry, model.agentAccess == .ready, entry.destination != .local {
                         AgentWorkComputer(entry: entry)
-                            .padding(.horizontal, 16).padding(.vertical, 8)
+                            .padding(.horizontal, 16).padding(.vertical, 7)
+                            .background(PhoneTheme.canvas)
+                            .overlay(alignment: .bottom) { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
                     } else if let entry, model.agentAccess == .ready {
                         let detail = shown != nil && model.detail["summary"]["id"].string == shown ? model.detail : .null
                         let harness = model.engineInfo(detail["summary"]["harnessId"].string ?? entry.harnessId)
                         if harness["level"].string == "L3" {
                             HelperPermissionLine(name: entry.name, note: PhoneHelperSpeech.permission(detail, harness: harness))
-                                .padding(.horizontal, 16).padding(.vertical, 6)
+                                .padding(.horizontal, 16).padding(.vertical, 5)
+                                .background(PhoneTheme.canvas)
+                                .overlay(alignment: .bottom) { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
                         } else if PhoneAgentChat.isCurrent(model.snapshot, task: detail["summary"]) {
                             let controls = PhoneSessionConfig.controls(detail, harness: harness).filter { $0.kind == .permission }
                             if !controls.isEmpty {
                                 HStack {
-                                    ConfigChips(controls: controls, chip: { AnyView($0.font(PhoneTheme.caption).frame(minHeight: 44).contentShape(Rectangle())) })
+                                    ConfigChips(controls: controls, chip: { AnyView($0.font(PhoneTheme.caption).frame(minHeight: 38).contentShape(Rectangle())) })
                                         .disabled(!model.canRun)
                                     Spacer(minLength: 0)
-                                }.padding(.horizontal, 16)
+                                }
+                                .padding(.horizontal, 16)
+                                .background(PhoneTheme.canvas)
+                                .overlay(alignment: .bottom) { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
                             }
                         }
                     }
@@ -256,6 +252,7 @@ struct AgentChat: View {
                        let slice = workbenchSlice,
                        slice.personalSessionId != shown {
                         nonPrimaryTopicBar(currentId: shown, slice: slice)
+                            .overlay(alignment: .bottom) { Rectangle().fill(PhoneTheme.line).frame(height: 0.5) }
                     }
                 }
             }
@@ -443,7 +440,9 @@ struct AgentChat: View {
             needsYouCount: needsCount,
             toggleViewMode: {
                 PhoneKeyboard.dismiss()
-                viewMode = viewMode == .chat ? .home : .chat
+                withAnimation(PhoneMotion.fading(.enter, reduce: reduceMotion)) {
+                    viewMode = viewMode == .chat ? .home : .chat
+                }
             },
             openProfile: { requestedProfilePart = nil; profile = true },
             openTopic: { reach($0) }
@@ -845,9 +844,19 @@ private struct NewTopicView: View {
         }
         .disabled(sending || !mine.isEmpty)
     }
+    private var imagePasteHandler: (@MainActor ([NSItemProvider]) async -> Void)? {
+        guard model.canRun, model.hasContentWindow, readyChat == nil, mine.isEmpty else { return nil }
+        let key = attachKey, selection = attachSelection, currentHarness = harness
+        let host = model.generation, reading = model.contentGeneration, window = model.privateSnapshot.epoch
+        return { providers in
+            guard model.generation == host, model.contentGeneration == reading, model.privateSnapshot.accepts(window) else { return }
+            model.pasteAttachments(providers, key: key, selection: selection, harness: currentHarness)
+        }
+    }
     private var field: some View {
         let placeholder = PhoneAgentChat.placeholder(frame.entry.name)
-        return DictationInputSurface(dictation: dictation, focused: $focused) {
+        let expanded = focused || !prompt.isEmpty || model.hasAttachments(attachKey)
+        return DictationInputSurface(dictation: dictation, focused: $focused, expandedLayout: expanded) {
             ComposerMenu(key: attachKey, harness: harness, selection: attachSelection, source: $attachSource) {
                 if supportsAutoTeam {
                     AutoTeamComposerAction(available: autoTeamSpecialists, canSend: canSendWithAutoTeam,
@@ -866,7 +875,8 @@ private struct NewTopicView: View {
             DictationEditor(state: dictation, empty: prompt.isEmpty, placeholder: placeholder) {
                 LocalTextEditor(text: model.firstMessageEditor($prompt, key: attachKey), placeholder: placeholder, maximumLines: slashMenu == nil && !mentions.isOpen ? 6 : 3, focused: $focused,
                     selection: $slash.selection, composing: $slash.composing, selectionRequest: $slash.selectionRequest,
-                    mentionMarkers: mentions.markers, commandKeys: slashKeys, onCommand: slashKey, suffixHint: slash.hint(prompt, commands: [], enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending))
+                    mentionMarkers: mentions.markers, commandKeys: slashKeys, onCommand: slashKey, suffixHint: slash.hint(prompt, commands: [], enabled: slashContext.bodyOpen && slashContext.canRun && !slashContext.pending),
+                    onPasteImages: imagePasteHandler)
             }
         } microphone: {
             if slashContext.bodyOpen && model.canRun {
@@ -1027,8 +1037,22 @@ private struct HelperPermissionLine: View {
     let name: String
     let note: PhoneHelperPermission?
     var body: some View {
-        HStack(spacing: 5) {
-            Text(note?.words ?? "Latch 不隔离" + name).font(.system(size: 12)).foregroundStyle(note?.warning == true ? PhoneTheme.amber : PhoneTheme.muted)
+        let warn = note?.warning == true
+        HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                if warn {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(PhoneTheme.amberIcon)
+                        .accessibilityHidden(true)
+                }
+                Text(note?.words ?? "Latch 不隔离" + name)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(warn ? PhoneTheme.amber : PhoneTheme.muted)
+            }
+            .padding(.horizontal, warn ? 8 : 0)
+            .padding(.vertical, warn ? 3 : 0)
+            .background(warn ? PhoneTheme.amber.opacity(0.11) : Color.clear, in: Capsule())
             HintButton(label: "做事前与本机能力", text: (note?.words == "权限没确认" ? "Latch 说不准它动手前会不会问你。" : note?.words == "不先问你" ? "它动手前不问你。" : "") + "它能读写本机文件、运行命令，Latch 不隔离它。")
             Spacer(minLength: 0)
         }

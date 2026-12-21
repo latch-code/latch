@@ -25,7 +25,9 @@ struct AgentRoomView: View {
     @State private var refreshForceFull = false
     @State private var refreshTask: Task<Void, Never>?
     @State private var nearBottom = true
+    @State private var composerFocused = false
     @State private var scrollToBottomTick = 0
+    @State private var pendingPrependAnchorId: String?
     @State private var optimisticBubble: OptimisticRoomBubble?
     @State private var replyTo: PhoneRoomMessage?
     @State private var composerInsertion: ComposerInsertion?
@@ -171,10 +173,11 @@ struct AgentRoomView: View {
 
     var body: some View {
         let index = model.roomSnapshotIndex()
-        let activeRoom = detail?.room ?? summary
+        let activeDetail = detail ?? model.cachedAgentRoom(roomId)
+        let activeRoom = activeDetail?.room ?? summary
         let localActiveSpeakers = (activeRoom?.activeSpeakers ?? []).filter { $0.remoteHostId == nil }
-        let memberAvatars = resolveMemberAvatars(detail, index: index)
-        let projectName = resolveProjectName(detail, index: index)
+        let memberAvatars = resolveMemberAvatars(activeDetail, index: index)
+        let projectName = resolveProjectName(activeDetail, index: index)
 
         Group {
             switch model.agentAccess {
@@ -189,11 +192,11 @@ struct AgentRoomView: View {
             case .hidden where !model.connected:
                 AgentsAway()
             default:
-                if let detail {
-                    roomTimeline(detail, index: index)
+                if let activeDetail {
+                    roomTimeline(activeDetail, index: index)
                         .conversationDock(followsKeyboard: true) {
                             VStack(spacing: 0) {
-                                let approvals = localApprovalTasks(detail: detail, index: index)
+                                let approvals = localApprovalTasks(detail: activeDetail, index: index)
                                 if !approvals.isEmpty {
                                     approvalStrip(approvals)
                                         .frame(maxWidth: 760)
@@ -201,9 +204,10 @@ struct AgentRoomView: View {
                                 }
                                 AgentRoomComposerView(
                                     roomId: roomId,
-                                    detail: detail,
+                                    detail: activeDetail,
                                     index: index,
                                     canWrite: canWrite,
+                                    focused: $composerFocused,
                                     replyTo: $replyTo,
                                     insertion: $composerInsertion,
                                     externalError: $actionError,
@@ -223,7 +227,7 @@ struct AgentRoomView: View {
                             }
                             .background(PhoneTheme.canvas)
                         }
-                } else if loading {
+                } else if loading || (loadError == nil && !roomMissing) {
                     PhoneLoadingSkeleton(
                         style: .conversation,
                         label: "正在加载聊天室…",
@@ -270,12 +274,12 @@ struct AgentRoomView: View {
                         RoomFrameTitle(
                             room: activeRoom,
                             memberAvatars: memberAvatars,
-                            memberCount: detail?.members.count ?? activeRoom.memberIds.count,
+                            memberCount: activeDetail?.members.count ?? activeRoom.memberIds.count,
                             projectName: projectName,
                             agentById: index.agentById,
                             connected: model.connected,
                             compact: width == .compact,
-                            openMembers: { if detail != nil { membersSheet = true } }
+                            openMembers: { if activeDetail != nil { membersSheet = true } }
                         )
                     }.sharedBackgroundVisibility(.hidden)
                 } else {
@@ -283,12 +287,12 @@ struct AgentRoomView: View {
                         RoomFrameTitle(
                             room: activeRoom,
                             memberAvatars: memberAvatars,
-                            memberCount: detail?.members.count ?? activeRoom.memberIds.count,
+                            memberCount: activeDetail?.members.count ?? activeRoom.memberIds.count,
                             projectName: projectName,
                             agentById: index.agentById,
                             connected: model.connected,
                             compact: width == .compact,
-                            openMembers: { if detail != nil { membersSheet = true } }
+                            openMembers: { if activeDetail != nil { membersSheet = true } }
                         )
                     }
                 }
@@ -299,20 +303,20 @@ struct AgentRoomView: View {
                         .font(.subheadline.weight(.medium))
                 }
             }
-            if let detail, model.agentAccess == .ready {
+            if let activeDetail, model.agentAccess == .ready {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button {
                             membersSheet = true
                         } label: {
-                            Label("管理成员（\(detail.members.count)）", systemImage: "person.2")
+                            Label("管理成员（\(activeDetail.members.count)）", systemImage: "person.2")
                         }
 
                         Button {
-                            let nextPinned = detail.room.pinnedAt == nil
+                            let nextPinned = activeDetail.room.pinnedAt == nil
                             Task {
                                 do {
-                                    try await model.setRoomPinned(roomId: roomId, baseRevision: detail.room.revision, pinned: nextPinned)
+                                    try await model.setRoomPinned(roomId: roomId, baseRevision: activeDetail.room.revision, pinned: nextPinned)
                                     if let cached = model.cachedAgentRoom(roomId) {
                                         self.detail = cached
                                         refreshTimelineCache(cached)
@@ -322,12 +326,12 @@ struct AgentRoomView: View {
                                 }
                             }
                         } label: {
-                            Label(detail.room.pinnedAt != nil ? "取消置顶" : "置顶", systemImage: detail.room.pinnedAt != nil ? "pin.slash" : "pin")
+                            Label(activeDetail.room.pinnedAt != nil ? "取消置顶" : "置顶", systemImage: activeDetail.room.pinnedAt != nil ? "pin.slash" : "pin")
                         }
                         .disabled(!canWrite)
 
                         Button {
-                            renameDraft = detail.room.title
+                            renameDraft = activeDetail.room.title
                             renamingRoom = true
                         } label: {
                             Label("重命名", systemImage: "pencil")
@@ -335,9 +339,9 @@ struct AgentRoomView: View {
                         .disabled(!canWrite)
 
                         Button {
-                            Task { await runControl(detail.room.autoRelay ? "pause" : "resume") }
+                            Task { await runControl(activeDetail.room.autoRelay ? "pause" : "resume") }
                         } label: {
-                            Label(detail.room.autoRelay ? "暂停自动回应" : "恢复自动回应", systemImage: detail.room.autoRelay ? "pause.circle" : "play.circle")
+                            Label(activeDetail.room.autoRelay ? "暂停自动回应" : "恢复自动回应", systemImage: activeDetail.room.autoRelay ? "pause.circle" : "play.circle")
                         }
                         .disabled(!canWrite)
 
@@ -357,11 +361,11 @@ struct AgentRoomView: View {
         }
         .onChange(of: syncKey, initial: true) { _, _ in
             consumePendingRoomSessionRef()
-            requestRefresh(incremental: detail != nil)
+            requestRefresh(incremental: detail != nil || model.cachedAgentRoom(roomId) != nil)
         }
         .onChange(of: model.agentAccess) { _, access in
             if access == .ready {
-                requestRefresh(incremental: detail != nil)
+                requestRefresh(incremental: detail != nil || model.cachedAgentRoom(roomId) != nil)
             } else {
                 refreshTask?.cancel()
                 refreshTask = nil
@@ -399,13 +403,13 @@ struct AgentRoomView: View {
             }
         }
         .sheet(isPresented: $membersSheet) {
-            if let detail {
+            if let sheetDetail = detail ?? model.cachedAgentRoom(roomId) {
                 AgentRoomMembersSheet(
-                    detail: detail,
+                    detail: sheetDetail,
                     allAgents: index.allAgents,
                     canWrite: canWrite,
                     onToggleMember: { agentId, inRoom in
-                        await toggleMember(detail: detail, agentId: agentId, inRoom: inRoom)
+                        await toggleMember(detail: sheetDetail, agentId: agentId, inRoom: inRoom)
                     },
                     onOpenSession: { sid in
                         membersSheet = false
@@ -474,31 +478,33 @@ struct AgentRoomView: View {
         let messageById = derived.byId
         let streamingPulse = "\(detail.messages.last?.id ?? "")|\(detail.messages.last?.text.count ?? 0)"
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    if detail.hasOlder {
-                        HStack {
-                            Spacer()
-                            Button {
-                                Task { await loadOlder() }
-                            } label: {
-                                if loadingOlder { ProgressView().controlSize(.small) }
-                                else {
-                                    Text("加载更早消息")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(PhoneTheme.muted)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .frame(minHeight: 36)
-                                        .contentShape(Rectangle())
+            GeometryReader { bounds in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        if detail.hasOlder {
+                            HStack {
+                                Spacer()
+                                Button {
+                                    pendingPrependAnchorId = blocks.first?.id
+                                    Task { await loadOlder() }
+                                } label: {
+                                    if loadingOlder { ProgressView().controlSize(.small) }
+                                    else {
+                                        Text("加载更早消息")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(PhoneTheme.muted)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .frame(minHeight: 36)
+                                            .contentShape(Rectangle())
+                                    }
                                 }
+                                .buttonStyle(.plain)
+                                .disabled(loadingOlder)
+                                Spacer()
                             }
-                            .buttonStyle(.plain)
-                            .disabled(loadingOlder)
-                            Spacer()
+                            .padding(.top, 4)
                         }
-                        .padding(.top, 4)
-                    }
 
                     if blocks.isEmpty && optimisticBubble == nil {
                         emptyState(detail, index: index)
@@ -573,8 +579,9 @@ struct AgentRoomView: View {
                                 }
                                 let canInspectSideSession = msg.sideSessionId.map { !$0.isEmpty && index.taskById[$0] != nil } ?? false
                                 let rowFileScope = canInspectSideSession
-                                    ? msg.sideSessionId.flatMap { ReplyFileScope.forSession(model, session: $0) }
+                                    ? msg.sideSessionId.flatMap { ReplyFileScope.forKnownSession(model, session: $0) }
                                     : nil
+                                let isLatest = msg.id == detail.messages.last?.id
                                 EquatableView(
                                     content: AgentRoomMessageRowView(
                                         message: msg,
@@ -583,8 +590,10 @@ struct AgentRoomView: View {
                                         replyPreview: replySnippet,
                                         referencedSessions: referencedSessions,
                                         mentionAgents: index.mentionAgents,
-                                        agentHueById: index.agentHueById,
+                                        agentById: index.agentById,
+                                        roomMentionChips: index.roomMentionChips,
                                         fileScope: rowFileScope,
+                                        isLatest: isLatest,
                                         canInspectSideSession: canInspectSideSession,
                                         canWrite: canWrite,
                                         onInspect: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 0, isCodeSession: false) },
@@ -620,7 +629,7 @@ struct AgentRoomView: View {
                                     RoomPersonBodyView(
                                         text: pending.text,
                                         mentionAgents: index.mentionAgents,
-                                        agentHueById: index.agentHueById,
+                                        agentById: index.agentById,
                                         sessionTitles: [:]
                                     )
                                 } else if pending.attachmentCount > 0 {
@@ -662,19 +671,25 @@ struct AgentRoomView: View {
                     Color.clear.frame(height: 1).id("room-bottom")
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 14)
+                .padding(.top, 20)
+                .padding(.bottom, 14)
                 .frame(maxWidth: 760, alignment: .leading)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: bounds.size.height, alignment: .top)
+                }
+                .defaultScrollAnchor(nearBottom ? .bottom : nil)
+                .modifier(RoomBottomProximityObserver(nearBottom: $nearBottom))
             }
-            .modifier(RoomBottomProximityObserver(nearBottom: $nearBottom))
             .overlay(alignment: .bottomTrailing) {
                 if !nearBottom && !blocks.isEmpty {
                     Button {
                         nearBottom = true
+                        let lastBlockId = blocks.last?.id
                         if reduceMotion {
+                            if let lastBlockId { proxy.scrollTo(lastBlockId, anchor: .bottom) }
                             proxy.scrollTo("room-bottom", anchor: .bottom)
                         } else {
                             withAnimation(.easeOut(duration: 0.2)) {
+                                if let lastBlockId { proxy.scrollTo(lastBlockId, anchor: .bottom) }
                                 proxy.scrollTo("room-bottom", anchor: .bottom)
                             }
                         }
@@ -691,31 +706,67 @@ struct AgentRoomView: View {
                         .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.10), radius: 6, y: 2)
                     }
                     .buttonStyle(.plain)
+                    .background(KeyboardDismissExclusion())
                     .padding(.trailing, 16)
                     .padding(.bottom, 10)
                     .transition(.opacity)
                 }
             }
+            .onChange(of: blocks.first?.id) { _, _ in
+                guard let anchorId = pendingPrependAnchorId else { return }
+                pendingPrependAnchorId = nil
+                proxy.scrollTo(anchorId, anchor: .top)
+            }
             .onChange(of: detail.messages.last?.id, initial: true) { old, _ in
                 guard old == nil || nearBottom else { return }
+                let lastBlockId = blocks.last?.id
                 if old == nil || reduceMotion {
+                    if let lastBlockId { proxy.scrollTo(lastBlockId, anchor: .bottom) }
                     proxy.scrollTo("room-bottom", anchor: .bottom)
                 } else {
                     withAnimation(.easeOut(duration: 0.2)) {
+                        if let lastBlockId { proxy.scrollTo(lastBlockId, anchor: .bottom) }
                         proxy.scrollTo("room-bottom", anchor: .bottom)
                     }
                 }
             }
             .onChange(of: streamingPulse) { _, _ in
+                if #available(iOS 18, *) {
+                    guard nearBottom else { return }
+                    proxy.scrollTo("room-bottom", anchor: .bottom)
+                }
+            }
+            .onChange(of: composerFocused) { _, isFocused in
+                guard isFocused && nearBottom else { return }
+                Task {
+                    try? await Task.sleep(for: .milliseconds(240))
+                    guard nearBottom else { return }
+                    if reduceMotion {
+                        proxy.scrollTo("room-bottom", anchor: .bottom)
+                    } else {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("room-bottom", anchor: .bottom)
+                        }
+                    }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 guard nearBottom else { return }
-                proxy.scrollTo("room-bottom", anchor: .bottom)
+                Task {
+                    try? await Task.sleep(for: .milliseconds(120))
+                    guard nearBottom else { return }
+                    proxy.scrollTo("room-bottom", anchor: .bottom)
+                }
             }
             .onChange(of: scrollToBottomTick) { _, _ in
                 nearBottom = true
+                let lastBlockId = blocks.last?.id
                 if reduceMotion {
+                    if let lastBlockId { proxy.scrollTo(lastBlockId, anchor: .bottom) }
                     proxy.scrollTo("room-bottom", anchor: .bottom)
                 } else {
                     withAnimation(.easeOut(duration: 0.2)) {
+                        if let lastBlockId { proxy.scrollTo(lastBlockId, anchor: .bottom) }
                         proxy.scrollTo("room-bottom", anchor: .bottom)
                     }
                 }
@@ -848,15 +899,17 @@ struct AgentRoomView: View {
     }
 }
 
-/** Tracks whether the room timeline ScrollView is within 96 pt of the bottom without stealing scroll inertia. */
+/** Tracks whether the room timeline ScrollView is within 120 pt of the bottom without stealing scroll inertia. */
 private struct RoomBottomProximityObserver: ViewModifier {
     @Binding var nearBottom: Bool
 
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
             content.onScrollGeometryChange(for: Bool.self) { geo in
+                let scrollable = geo.contentSize.height + geo.contentInsets.top + geo.contentInsets.bottom - geo.containerSize.height
+                if scrollable <= 24 { return true }
                 let maxOffset = max(0, geo.contentSize.height - geo.containerSize.height + geo.contentInsets.bottom)
-                return geo.contentOffset.y >= maxOffset - 96
+                return geo.contentOffset.y >= maxOffset - 120
             } action: { _, isNear in
                 if nearBottom != isNear { nearBottom = isNear }
             }
@@ -894,8 +947,8 @@ private struct RoomFrameTitle: View {
 
     var body: some View {
         Button(action: openMembers) {
-            HStack(spacing: compact ? 6 : 8) {
-                RoomAvatarCollageView(avatars: memberAvatars, size: compact ? 24 : 28)
+            HStack(spacing: compact ? 7 : 9) {
+                RoomAvatarCollageView(avatars: memberAvatars, size: compact ? 28 : 32)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
                         Text(PhoneConversation.visible(room.title))
@@ -908,11 +961,17 @@ private struct RoomFrameTitle: View {
                                 Text("已暂停")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(PhoneTheme.amber)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(PhoneTheme.amber.opacity(0.14), in: Capsule())
                                     .lineLimit(1)
                             } else if !room.activeSpeakers.isEmpty {
                                 Text("回应中")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(PhoneTheme.accent)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(PhoneTheme.accent.opacity(0.12), in: Capsule())
                                     .lineLimit(1)
                             }
                         }
@@ -933,7 +992,7 @@ private struct RoomFrameTitle: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .cappedWidth(compact ? 210 : 380)
+        .cappedWidth(compact ? 228 : 380)
         .accessibilityLabel("\(PhoneConversation.visible(room.title))，\(memberCount) 位成员")
     }
 }
@@ -951,6 +1010,7 @@ private struct AgentRoomComposerView: View {
     let detail: PhoneRoomDetail
     let index: PhoneRoomSnapshotIndex
     let canWrite: Bool
+    @Binding var focused: Bool
     @Binding var replyTo: PhoneRoomMessage?
     @Binding var insertion: AgentRoomView.ComposerInsertion?
     @Binding var externalError: String?
@@ -966,10 +1026,11 @@ private struct AgentRoomComposerView: View {
     @State private var pendingSendRequestId: String?
     @State private var openedHost: UUID?
     @State private var openedWindow: UUID?
-    @State private var focused = false
     @State private var editorSelection = NSRange(location: 0, length: 0)
     @State private var editorComposing = false
     @State private var editorSelectionRequest: EditorSelectionRequest?
+    @State private var dismissedQueryRange: NSRange?
+    @State private var highlightedIndex = 0
     @State private var attachSource: AttachSource?
     @StateObject private var dictation = LocalDictation()
 
@@ -1004,6 +1065,18 @@ private struct AgentRoomComposerView: View {
         return ("standard", nil, false)
     }
 
+    private func resolveDefaultResponderName() -> String? {
+        for msg in detail.messages.reversed() {
+            if case let .agent(aid, name, _, _) = msg.author {
+                return index.agentById[aid]?.name ?? name
+            }
+        }
+        if let first = detail.members.first {
+            return index.agentById[first.agentId]?.name
+        }
+        return nil
+    }
+
     private func makeImagePasteHandler(hasLocal: Bool, selection: NativeJSON?, harness: NativeJSON) -> (@MainActor ([NSItemProvider]) async -> Void)? {
         guard canWrite, hasLocal else { return nil }
         let key = attachKey
@@ -1014,26 +1087,50 @@ private struct AgentRoomComposerView: View {
         }
     }
 
-    private func triggerMention(hit: (atIndex: String.Index, query: String)?) {
-        if let hit, hit.query.isEmpty {
-            draft = String(draft[..<hit.atIndex]).trimmingCharacters(in: .whitespaces)
-        } else if draft.isEmpty || draft.last?.isWhitespace == true {
-            draft += "@"
-        } else {
-            draft += " @"
+    private func replaceRange(_ range: NSRange, with replacement: String) {
+        let ns = draft as NSString
+        guard range.location >= 0, NSMaxRange(range) <= ns.length else { return }
+        let updated = ns.replacingCharacters(in: range, with: replacement)
+        let nextCaret = NSRange(location: range.location + (replacement as NSString).length, length: 0)
+        draft = updated
+        editorSelection = nextCaret
+        editorSelectionRequest = EditorSelectionRequest(text: updated, range: nextCaret)
+        dismissedQueryRange = nil
+        highlightedIndex = 0
+    }
+
+    private func insertAtCaret(_ symbol: String, existingHit: (range: NSRange, query: String)?) {
+        if let hit = existingHit, hit.query.isEmpty {
+            replaceRange(hit.range, with: "")
+            focused = true
+            return
         }
+        let ns = draft as NSString
+        let loc = min(max(0, editorSelection.location), ns.length)
+        let sel = NSRange(location: loc, length: min(editorSelection.length, ns.length - loc))
+        let needsLeadingSpace: Bool = {
+            guard loc > 0, let prevRange = Range(NSRange(location: loc - 1, length: 1), in: draft) else { return false }
+            let ch = draft[prevRange].first
+            return ch.map { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") } ?? false
+        }()
+        replaceRange(sel, with: (needsLeadingSpace ? " " : "") + symbol)
         focused = true
     }
 
-    private func triggerSession(hit: (startIndex: String.Index, query: String)?) {
-        if let hit, hit.query.isEmpty {
-            draft = String(draft[..<hit.startIndex]).trimmingCharacters(in: .whitespaces)
-        } else if draft.isEmpty || draft.last?.isWhitespace == true {
-            draft += "#"
-        } else {
-            draft += " #"
+    private func selectMention(_ entry: PhoneAgentEntry, replacing range: NSRange) {
+        replaceRange(range, with: "@\(entry.name) ")
+        if !reduceMotion { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+    }
+
+    private func selectSession(_ task: NativeJSON, replacing range: NSRange) {
+        let sid = task["id"].string ?? ""
+        let rawTitle = task["title"].string ?? sid
+        let label = String(rawTitle.replacingOccurrences(of: "\\s+", with: "-", options: .regularExpression).prefix(24))
+        if !sessionRefs.contains(where: { $0.id == sid }) {
+            sessionRefs.append((id: sid, title: label))
         }
-        focused = true
+        replaceRange(range, with: "@#\(label) ")
+        if !reduceMotion { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
     }
 
     var body: some View {
@@ -1042,14 +1139,21 @@ private struct AgentRoomComposerView: View {
         let resolvedSelection: NativeJSON? = attachTarget.hasLocal
             ? PhoneAttachments.selection(harnessId: attachTarget.harnessId, workspaceId: detail.room.workspaceId, model: attachTarget.model)
             : nil
-        let sessionHit = PhoneAgentRooms.trailingSessionQuery(in: draft)
-        let mentionHit = sessionHit == nil ? PhoneAgentRooms.trailingMentionQuery(in: draft) : nil
+        let queryAllowed = focused && !editorComposing && !dictation.isActive
+        let rawSessionHit = queryAllowed ? PhoneAgentRooms.sessionQuery(in: draft, selection: editorSelection) : nil
+        let sessionHit = rawSessionHit.flatMap { $0.range == dismissedQueryRange ? nil : $0 }
+        let rawMentionHit = (queryAllowed && sessionHit == nil) ? PhoneAgentRooms.mentionQuery(in: draft, selection: editorSelection) : nil
+        let mentionHit = rawMentionHit.flatMap { $0.range == dismissedQueryRange ? nil : $0 }
         let memberSet = Set(detail.members.map(\.agentId))
         let suggestions: [PhoneAgentEntry] = {
             guard let hit = mentionHit else { return [] }
             let q = hit.query.lowercased()
             return index.allAgents
-                .filter { q.isEmpty || $0.name.lowercased().contains(q) }
+                .filter {
+                    q.isEmpty
+                        || $0.name.lowercased().contains(q)
+                        || $0.duty.lowercased().contains(q)
+                }
                 .sorted { lhs, rhs in
                     let lm = memberSet.contains(lhs.id), rm = memberSet.contains(rhs.id)
                     if lm != rm { return lm }
@@ -1066,6 +1170,12 @@ private struct AgentRoomComposerView: View {
                 preferWorkspaceId: detail.room.workspaceId
             )
         }()
+        let composerMentionMarkers: [PromptMentionChip] = {
+            if sessionRefs.isEmpty { return index.roomMentionChips }
+            return index.roomMentionChips + sessionRefs.map {
+                PromptMentionChip(marker: "@#\($0.title)", name: $0.title, icon: .session)
+            }
+        }()
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasDraft = !trimmed.isEmpty
         let hasAttachments = model.hasAttachments(attachKey)
@@ -1079,7 +1189,28 @@ private struct AgentRoomComposerView: View {
             && (!hasAttachments || model.canBeginAttachmentSend(attachKey))
         let localActiveSpeakers = detail.room.activeSpeakers.filter { $0.remoteHostId == nil }
         let showsStop = !hasContent && !localActiveSpeakers.isEmpty && canWrite && dictation.phase == .idle
-        let placeholder = "发消息，@ 成员，# 代码会话…"
+        let showsRunningStrip = hasContent && !localActiveSpeakers.isEmpty && canWrite && dictation.phase == .idle
+        let expandedComposer = focused || !draft.isEmpty || hasAttachments || !sessionRefs.isEmpty
+        let placeholder: String = {
+            if let responder = resolveDefaultResponderName(), !responder.isEmpty {
+                return "发给 \(PhoneConversation.visible(responder))，@ 成员或 # 会话…"
+            }
+            return "发消息，@ 成员或 # 引用代码会话…"
+        }()
+        let activePickerCount = sessionHit != nil ? sessionSuggestions.count : (mentionHit != nil ? suggestions.count : 0)
+        let hasActivePicker = sessionHit != nil || (mentionHit != nil && !suggestions.isEmpty)
+        let commandKeys: [String] = {
+            var keys: [String] = []
+            if hasActivePicker {
+                keys.append(UIKeyCommand.inputEscape)
+                if activePickerCount > 0 {
+                    keys += [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "\r", "\t"]
+                }
+            } else if canSend {
+                keys.append("submit")
+            }
+            return keys
+        }()
 
         VStack(spacing: 8) {
             if let actionError = externalError {
@@ -1094,143 +1225,39 @@ private struct AgentRoomComposerView: View {
                 .padding(.horizontal, 16)
             }
 
-            if !dictation.isActive, let hit = sessionHit {
-                if sessionSuggestions.isEmpty {
-                    HStack(spacing: 6) {
-                        Image(systemName: "number").font(.caption2).foregroundStyle(PhoneTheme.muted)
-                        Text(hit.query.isEmpty ? "暂无可引用的代码会话" : "没有匹配「\(hit.query)」的代码会话")
-                            .font(.caption)
-                            .foregroundStyle(PhoneTheme.muted)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 4)
-                } else {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(sessionSuggestions.indices, id: \.self) { idx in
-                                let task = sessionSuggestions[idx]
-                                let sid = task["id"].string ?? ""
-                                let rawTitle = task["title"].string ?? sid
-                                let wsId = task["workspaceId"].string
-                                let projectName = wsId.flatMap { index.workspaceNameById[$0] }
-                                let branch = task["worktree"]["branch"].string
-                                let status = task["status"].string ?? "idle"
-                                let dotColor: Color = (status == "waiting-approval" || (task["pendingQuestions"].integer ?? 0) > 0)
-                                    ? PhoneTheme.amber
-                                    : status == "running" ? PhoneTheme.accent
-                                    : status == "failed" ? PhoneTheme.red : PhoneTheme.muted
-                                Button {
-                                    let label = String(rawTitle.replacingOccurrences(of: "\\s+", with: "-", options: .regularExpression).prefix(24))
-                                    draft = String(draft[..<hit.startIndex]) + "@#\(label) "
-                                    if !sessionRefs.contains(where: { $0.id == sid }) {
-                                        sessionRefs.append((id: sid, title: label))
-                                    }
-                                    if !reduceMotion { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Circle().fill(dotColor).frame(width: 7, height: 7)
-                                        Text(PhoneConversation.visible(rawTitle))
-                                            .font(.footnote.weight(.medium))
-                                            .foregroundStyle(PhoneTheme.ink)
-                                            .lineLimit(1)
-                                        if let projectName, !projectName.isEmpty {
-                                            Text(PhoneConversation.visible(projectName))
-                                                .font(.caption2)
-                                                .foregroundStyle(PhoneTheme.muted)
-                                                .lineLimit(1)
-                                        }
-                                        if let branch, !branch.isEmpty {
-                                            Text(PhoneConversation.visible(branch))
-                                                .font(.caption2.monospaced())
-                                                .foregroundStyle(PhoneTheme.ink2)
-                                                .lineLimit(1)
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 1)
-                                                .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                        }
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(PhoneTheme.raised, in: Capsule())
-                                    .overlay(Capsule().stroke(PhoneTheme.line))
-                                }
-                                .buttonStyle(.plain)
-                            }
+            if showsRunningStrip {
+                let speakerNames = localActiveSpeakers.prefix(2).map { sp in
+                    PhoneConversation.visible(index.agentById[sp.agentId]?.name ?? "Agent")
+                }.joined(separator: "、")
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.mini).tint(PhoneTheme.accent).accessibilityHidden(true)
+                    Text("\(speakerNames) 正在回应…")
+                        .font(.caption)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Button {
+                        onStopAll()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "stop.fill").font(.system(size: 9, weight: .bold))
+                            Text("停止").font(.caption.weight(.semibold))
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
+                        .foregroundStyle(PhoneTheme.ink)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(PhoneTheme.bubble, in: Capsule())
                     }
+                    .buttonStyle(.plain)
+                    .disabled(sending)
                 }
+                .padding(.horizontal, 16)
             }
 
-            if !sessionRefs.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(sessionRefs, id: \.id) { ref in
-                            HStack(spacing: 5) {
-                                Image(systemName: "number").font(.caption2.weight(.semibold)).foregroundStyle(PhoneTheme.accent)
-                                Text(PhoneConversation.visible(ref.title))
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(PhoneTheme.ink)
-                                    .lineLimit(1)
-                                Button {
-                                    sessionRefs.removeAll { $0.id == ref.id }
-                                    draft = draft
-                                        .replacingOccurrences(of: "@#\(ref.title) ", with: "")
-                                        .replacingOccurrences(of: "@#\(ref.title)", with: "")
-                                    if !reduceMotion { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(PhoneTheme.muted)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("移除引用")
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(PhoneTheme.accent.opacity(0.10), in: Capsule())
-                            .overlay(Capsule().stroke(PhoneTheme.accent.opacity(0.28)))
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                }
-            }
-
-            if !dictation.isActive, !suggestions.isEmpty, let hit = mentionHit {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(suggestions, id: \.id) { entry in
-                            let inRoom = memberSet.contains(entry.id)
-                            let hue = PhoneTheme.agentHue(entry.avatar.hue)
-                            let plate = PhoneTheme.agentPlate(entry.avatar.hue)
-                            Button {
-                                draft = String(draft[..<hit.atIndex]) + "@\(entry.name) "
-                                if !reduceMotion { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    AgentFace(avatar: entry.avatar, size: 18, still: true)
-                                    Text(PhoneConversation.visible(entry.name))
-                                        .font(.footnote.weight(.medium))
-                                        .foregroundStyle(inRoom ? hue : PhoneTheme.ink)
-                                    if case let .remote(hostId, _) = entry.destination {
-                                        Text(model.roomRemoteComputerInfo(hostId: hostId).name)
-                                            .font(.caption2)
-                                            .foregroundStyle(PhoneTheme.muted)
-                                    }
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(inRoom ? plate : PhoneTheme.raised, in: Capsule())
-                                .overlay(Capsule().stroke(inRoom ? hue.opacity(0.28) : PhoneTheme.line))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                }
+            if let hit = sessionHit {
+                roomSessionPopover(hit: hit, items: sessionSuggestions)
+            } else if let hit = mentionHit, !suggestions.isEmpty {
+                roomMentionPopover(hit: hit, items: suggestions, memberSet: memberSet)
             }
 
             if let replyTo {
@@ -1242,14 +1269,14 @@ private struct AgentRoomComposerView: View {
                     }
                 }()
                 let refExcerpt = !replyTo.text.isEmpty
-                    ? replyTo.text
+                    ? PhoneAgentRooms.plainQuotePreview(replyTo.text)
                     : replyTo.attachments.count == 1
                         ? "[附件] \(replyTo.attachments[0].name)"
                         : replyTo.attachments.isEmpty ? "" : "[\(replyTo.attachments.count) 个附件]"
                 HStack(spacing: 8) {
                     RoundedRectangle(cornerRadius: 1.5)
                         .fill(PhoneTheme.accent)
-                        .frame(width: 3, height: 24)
+                        .frame(width: 2.5, height: 26)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("回复 \(PhoneConversation.visible(refName))")
                             .font(.caption2.weight(.semibold))
@@ -1264,12 +1291,15 @@ private struct AgentRoomComposerView: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.subheadline)
                             .foregroundStyle(PhoneTheme.muted)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("取消引用")
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
+                .padding(.leading, 12)
+                .padding(.trailing, 6)
+                .padding(.vertical, 5)
                 .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line))
                 .padding(.horizontal, 12)
@@ -1277,33 +1307,82 @@ private struct AgentRoomComposerView: View {
 
             AttachmentRows(key: attachKey, selection: resolvedSelection)
 
-            DictationInputSurface(dictation: dictation, focused: $focused) {
-                ComposerMenu(
-                    key: attachTarget.hasLocal ? attachKey : nil,
-                    harness: resolvedHarness,
-                    selection: resolvedSelection,
-                    source: $attachSource
-                ) {
-                    Section {
-                        Button("提及成员 (@)", systemImage: "at") { triggerMention(hit: mentionHit) }
-                        Button("引用代码会话 (#)", systemImage: "number") { triggerSession(hit: sessionHit) }
+            DictationInputSurface(dictation: dictation, focused: $focused, expandedLayout: expandedComposer) {
+                HStack(spacing: 0) {
+                    ComposerMenu(
+                        key: attachTarget.hasLocal ? attachKey : nil,
+                        harness: resolvedHarness,
+                        selection: resolvedSelection,
+                        source: $attachSource
+                    ) {
+                        Section {
+                            Button("提及成员 (@)", systemImage: "at") { insertAtCaret("@", existingHit: mentionHit) }
+                            Button("引用代码会话 (#)", systemImage: "number") { insertAtCaret("#", existingHit: sessionHit) }
+                        }
+                        DictationLanguageMenu()
                     }
-                    DictationLanguageMenu()
+                    .disabled(!canWrite || sending)
+
+                    if expandedComposer {
+                        Button {
+                            insertAtCaret("@", existingHit: mentionHit)
+                        } label: {
+                            Image(systemName: "at")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(mentionHit != nil ? PhoneTheme.accent : PhoneTheme.ink2)
+                                .frame(width: 38, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canWrite || sending)
+                        .accessibilityLabel("提及成员")
+
+                        Button {
+                            insertAtCaret("#", existingHit: sessionHit)
+                        } label: {
+                            Image(systemName: "number")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(sessionHit != nil ? PhoneTheme.accent : PhoneTheme.ink2)
+                                .frame(width: 38, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canWrite || sending)
+                        .accessibilityLabel("引用代码会话")
+                    }
                 }
-                .disabled(!canWrite || sending)
             } editor: {
                 DictationEditor(state: dictation, empty: draft.isEmpty, placeholder: placeholder) {
                     LocalTextEditor(
                         text: $draft,
                         placeholder: placeholder,
-                        maximumLines: 6,
+                        maximumLines: hasActivePicker ? 3 : 6,
                         focused: $focused,
                         selection: $editorSelection,
                         composing: $editorComposing,
                         selectionRequest: $editorSelectionRequest,
-                        commandKeys: canSend ? ["submit"] : [],
+                        mentionMarkers: composerMentionMarkers,
+                        commandKeys: commandKeys,
                         onCommand: { key in
-                            if key == "submit" && canSend {
+                            if hasActivePicker {
+                                if key == UIKeyCommand.inputEscape {
+                                    dismissedQueryRange = sessionHit?.range ?? mentionHit?.range
+                                    return
+                                }
+                                guard activePickerCount > 0 else { return }
+                                let clamped = min(max(0, highlightedIndex), activePickerCount - 1)
+                                if key == UIKeyCommand.inputUpArrow {
+                                    highlightedIndex = max(0, clamped - 1)
+                                } else if key == UIKeyCommand.inputDownArrow {
+                                    highlightedIndex = min(activePickerCount - 1, clamped + 1)
+                                } else if key == "\r" || key == "\t" {
+                                    if let hit = sessionHit, sessionSuggestions.indices.contains(clamped) {
+                                        selectSession(sessionSuggestions[clamped], replacing: hit.range)
+                                    } else if let hit = mentionHit, suggestions.indices.contains(clamped) {
+                                        selectMention(suggestions[clamped], replacing: hit.range)
+                                    }
+                                }
+                            } else if key == "submit" && canSend {
                                 if !reduceMotion { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
                                 Task { await sendMessage() }
                             }
@@ -1373,8 +1452,13 @@ private struct AgentRoomComposerView: View {
                 draft = held
             }
         }
-        .onChange(of: draft) { _, _ in
+        .onChange(of: draft) { _, next in
             if !sending { pendingSendRequestId = nil }
+            dismissedQueryRange = nil
+            highlightedIndex = 0
+            if !sessionRefs.isEmpty {
+                sessionRefs.removeAll { !next.contains("@#\($0.title)") }
+            }
         }
         .onChange(of: replyTo?.id) { _, next in
             if next != nil { focused = true }
@@ -1398,20 +1482,217 @@ private struct AgentRoomComposerView: View {
             guard let next else { return }
             switch next.kind {
             case let .prefixText(token):
-                if !draft.hasPrefix(token) { draft = token + draft }
+                if !draft.hasPrefix(token) {
+                    let updated = token + draft
+                    draft = updated
+                    let caret = NSRange(location: (updated as NSString).length, length: 0)
+                    editorSelection = caret
+                    editorSelectionRequest = EditorSelectionRequest(text: updated, range: caret)
+                }
             case let .replaceDraft(text):
                 draft = text
+                let caret = NSRange(location: (text as NSString).length, length: 0)
+                editorSelection = caret
+                editorSelectionRequest = EditorSelectionRequest(text: text, range: caret)
             case let .attachSession(id, title):
                 let labelStr = String(title.replacingOccurrences(of: "\\s+", with: "-", options: .regularExpression).prefix(24))
                 if !sessionRefs.contains(where: { $0.id == id }) {
                     sessionRefs.append((id: id, title: labelStr))
                 }
                 let token = "@#\(labelStr) "
-                if !draft.contains(token) { draft = token + draft }
+                if !draft.contains(token) {
+                    let updated = token + draft
+                    draft = updated
+                    let caret = NSRange(location: (updated as NSString).length, length: 0)
+                    editorSelection = caret
+                    editorSelectionRequest = EditorSelectionRequest(text: updated, range: caret)
+                }
             }
             focused = true
             insertion = nil
         }
+    }
+
+    /** Clean elevated vertical popover for `@` member completion (matches `AgentMentions` & PC ergonomics). */
+    private func roomMentionPopover(hit: (range: NSRange, query: String), items: [PhoneAgentEntry], memberSet: Set<String>) -> some View {
+        let activeIdx = min(max(0, highlightedIndex), max(0, items.count - 1))
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("提及成员")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(PhoneTheme.muted)
+                Spacer()
+                Button { dismissedQueryRange = hit.range } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(PhoneTheme.muted)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭成员建议")
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 6)
+            .padding(.top, 4)
+
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, entry in
+                            let inRoom = memberSet.contains(entry.id)
+                            let hue = PhoneTheme.agentHue(entry.avatar.hue)
+                            let plate = PhoneTheme.agentPlate(entry.avatar.hue)
+                            Button {
+                                selectMention(entry, replacing: hit.range)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    AgentFace(avatar: entry.avatar, size: 30, still: true)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 6) {
+                                            Text(PhoneConversation.visible(entry.name))
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(PhoneTheme.ink)
+                                                .lineLimit(1)
+                                            if case let .remote(hostId, _) = entry.destination {
+                                                Text(PhoneConversation.visible(model.roomRemoteComputerInfo(hostId: hostId).name))
+                                                    .font(.caption2)
+                                                    .foregroundStyle(PhoneTheme.muted)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        if !entry.duty.isEmpty {
+                                            Text(PhoneConversation.visible(entry.duty))
+                                                .font(.caption)
+                                                .foregroundStyle(PhoneTheme.muted)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer(minLength: 6)
+                                    Text(inRoom ? "已在房内" : "提及后加入")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(inRoom ? hue : PhoneTheme.muted)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(inRoom ? plate : PhoneTheme.sunken, in: Capsule())
+                                }
+                                .padding(.horizontal, 12)
+                                .frame(height: 48)
+                                .contentShape(Rectangle())
+                                .background(idx == activeIdx ? PhoneTheme.bubble : Color.clear)
+                            }
+                            .buttonStyle(.plain)
+                            .id(idx)
+                        }
+                    }
+                }
+                .onChange(of: highlightedIndex) { _, next in reader.scrollTo(next) }
+            }
+            .frame(height: min(192, CGFloat(items.count) * 48))
+        }
+        .padding(.bottom, 4)
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75).allowsHitTesting(false))
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.08), radius: 10, y: 3)
+        .padding(.horizontal, 12)
+    }
+
+    /** Clean elevated vertical popover for `#` Code session completion. */
+    private func roomSessionPopover(hit: (range: NSRange, query: String), items: [NativeJSON]) -> some View {
+        let activeIdx = min(max(0, highlightedIndex), max(0, items.count - 1))
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("引用代码会话")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(PhoneTheme.muted)
+                Spacer()
+                Button { dismissedQueryRange = hit.range } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(PhoneTheme.muted)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭代码会话建议")
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 6)
+            .padding(.top, 4)
+
+            if items.isEmpty {
+                Text(hit.query.isEmpty ? "暂无可引用的代码会话" : "没有匹配「\(hit.query)」的代码会话")
+                    .font(.subheadline)
+                    .foregroundStyle(PhoneTheme.muted)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+            } else {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(items.indices, id: \.self) { idx in
+                                let task = items[idx]
+                                let sid = task["id"].string ?? ""
+                                let rawTitle = task["title"].string ?? sid
+                                let wsId = task["workspaceId"].string
+                                let projectName = wsId.flatMap { index.workspaceNameById[$0] }
+                                let branch = task["worktree"]["branch"].string
+                                let status = task["status"].string ?? "idle"
+                                let waiting = status == "waiting-approval" || (task["pendingQuestions"].integer ?? 0) > 0
+                                let dotColor: Color = waiting ? PhoneTheme.amber : status == "running" ? PhoneTheme.accent : status == "failed" ? PhoneTheme.red : PhoneTheme.muted
+                                Button {
+                                    selectSession(task, replacing: hit.range)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Circle().fill(dotColor).frame(width: 8, height: 8)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(PhoneConversation.visible(rawTitle))
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(PhoneTheme.ink)
+                                                .lineLimit(1)
+                                            HStack(spacing: 6) {
+                                                if let projectName, !projectName.isEmpty {
+                                                    Text(PhoneConversation.visible(projectName))
+                                                        .font(.caption)
+                                                        .foregroundStyle(PhoneTheme.muted)
+                                                        .lineLimit(1)
+                                                }
+                                                if let branch, !branch.isEmpty {
+                                                    Text(PhoneConversation.visible(branch))
+                                                        .font(.caption2.monospaced())
+                                                        .foregroundStyle(PhoneTheme.ink2)
+                                                        .lineLimit(1)
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 1)
+                                                        .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                                }
+                                            }
+                                        }
+                                        Spacer(minLength: 6)
+                                        Text(waiting ? "等你处理" : PhoneAgentRooms.statusWords(status))
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(dotColor)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .frame(height: 50)
+                                    .contentShape(Rectangle())
+                                    .background(idx == activeIdx ? PhoneTheme.bubble : Color.clear)
+                                }
+                                .buttonStyle(.plain)
+                                .id(idx)
+                            }
+                        }
+                    }
+                    .onChange(of: highlightedIndex) { _, next in reader.scrollTo(next) }
+                }
+                .frame(height: min(200, CGFloat(items.count) * 50))
+            }
+        }
+        .padding(.bottom, 4)
+        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75).allowsHitTesting(false))
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.08), radius: 10, y: 3)
+        .padding(.horizontal, 12)
     }
 
     private func sendMessage() async {
@@ -1527,29 +1808,26 @@ private struct FlowChipsView: View {
     let onTap: (String) -> Void
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(members) { m in
-                    if let entry = agentById[m.agentId] {
-                        let hue = PhoneTheme.agentHue(entry.avatar.hue)
-                        let plate = PhoneTheme.agentPlate(entry.avatar.hue)
-                        Button { onTap(entry.name) } label: {
-                            HStack(spacing: 6) {
-                                AgentFace(avatar: entry.avatar, size: 18, still: true)
-                                Text("@\(PhoneConversation.visible(entry.name))")
-                                    .font(.footnote.weight(.medium))
-                                    .foregroundStyle(hue)
-                            }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 7)
-                            .background(plate, in: Capsule())
-                            .overlay(Capsule().stroke(hue.opacity(0.28)))
+        FlowChips(spacing: 8) {
+            ForEach(members) { m in
+                if let entry = agentById[m.agentId] {
+                    let hue = PhoneTheme.agentHue(entry.avatar.hue)
+                    let plate = PhoneTheme.agentPlate(entry.avatar.hue)
+                    Button { onTap(entry.name) } label: {
+                        HStack(spacing: 6) {
+                            AgentFace(avatar: entry.avatar, size: 18, still: true)
+                            Text(PhoneConversation.visible(entry.name))
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(hue)
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(plate, in: Capsule())
+                        .overlay(Capsule().stroke(hue.opacity(0.28), lineWidth: 0.75))
                     }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 4)
         }
     }
 }
@@ -1577,8 +1855,10 @@ private struct AgentRoomMessageRowView: View, Equatable {
     let replyPreview: PhoneRoomReplyPreview?
     let referencedSessions: [PhoneRoomSessionCardData]
     let mentionAgents: [(id: String, name: String)]
-    let agentHueById: [String: String]
+    let agentById: [String: PhoneAgentEntry]
+    let roomMentionChips: [PromptMentionChip]
     let fileScope: ReplyFileScope?
+    let isLatest: Bool
     let canInspectSideSession: Bool
     let canWrite: Bool
     let onInspect: (String) -> Void
@@ -1591,8 +1871,10 @@ private struct AgentRoomMessageRowView: View, Equatable {
     let onRetry: () -> Void
     let onStop: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copied = false
     @State private var copyTask: Task<Void, Never>?
+    @State private var actionsRevealed = false
 
     private var sessionTitlesById: [String: String] {
         referencedSessions.isEmpty ? [:] : Dictionary(referencedSessions.map { ($0.id, $0.title) }, uniquingKeysWith: { _, latest in latest })
@@ -1606,16 +1888,21 @@ private struct AgentRoomMessageRowView: View, Equatable {
             && lhs.remoteLabel == rhs.remoteLabel
             && lhs.replyPreview == rhs.replyPreview
             && lhs.referencedSessions == rhs.referencedSessions
-            && lhs.mentionAgents.count == rhs.mentionAgents.count
-            && zip(lhs.mentionAgents, rhs.mentionAgents).allSatisfy { $0.id == $1.id && $0.name == $1.name }
-            && lhs.agentHueById == rhs.agentHueById
+            && lhs.roomMentionChips == rhs.roomMentionChips
             && lhs.fileScope == rhs.fileScope
+            && lhs.isLatest == rhs.isLatest
             && lhs.canInspectSideSession == rhs.canInspectSideSession
             && lhs.canWrite == rhs.canWrite
     }
 
     private var formattedTime: String? {
         PhoneTime.parse(.string(message.at)).map { PhoneTime.message($0) }
+    }
+
+    private var formattedMetaLine: String? {
+        let dur = PhoneAgentRooms.formatDuration(message.durationMs)
+        let parts = [formattedTime, dur].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     var body: some View {
@@ -1648,7 +1935,7 @@ private struct AgentRoomMessageRowView: View, Equatable {
                             RoomPersonBodyView(
                                 text: message.text,
                                 mentionAgents: mentionAgents,
-                                agentHueById: agentHueById,
+                                agentById: agentById,
                                 sessionTitles: sessionTitlesById
                             )
                         }
@@ -1699,12 +1986,15 @@ private struct AgentRoomMessageRowView: View, Equatable {
             let failed = message.status == "failed"
             let retryable = failed || message.status == "cancelled" || message.status == "unknown"
             let hasBody = !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    AgentFace(avatar: agent?.avatar ?? PhoneAgentAvatar.unknown, size: 24, face: running ? .running : failed ? .failed : .idle, still: !running)
+            let showFullActions = running || retryable || isLatest || actionsRevealed
+            let showStepBadge = canInspectSideSession && (message.toolCount > 0 || running)
+            VStack(alignment: .leading, spacing: 7) {
+                let header = HStack(spacing: 8) {
+                    AgentFace(avatar: agent?.avatar ?? PhoneAgentAvatar.unknown, size: 22, face: running ? .running : failed ? .failed : .idle, still: !running)
                     Text(PhoneConversation.visible(displayName))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(PhoneTheme.ink)
+                        .lineLimit(1)
                     if let remoteLabel {
                         Label(remoteLabel, systemImage: "desktopcomputer")
                             .font(.caption2)
@@ -1713,12 +2003,27 @@ private struct AgentRoomMessageRowView: View, Equatable {
                             .padding(.vertical, 2)
                             .background(PhoneTheme.sunken, in: Capsule())
                     }
-                    Spacer()
-                    if let dur = PhoneAgentRooms.formatDuration(message.durationMs) {
-                        Text(dur).font(.caption2.monospacedDigit()).foregroundStyle(PhoneTheme.faint)
-                    } else if let time = formattedTime {
-                        Text(time).font(.caption2.monospacedDigit()).foregroundStyle(PhoneTheme.faint)
+                    Spacer(minLength: 6)
+                    if let meta = formattedMetaLine {
+                        Text(meta)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(PhoneTheme.faint)
+                            .fixedSize()
                     }
+                }
+
+                if !isLatest && !running && !retryable {
+                    Button {
+                        withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
+                            actionsRevealed.toggle()
+                        }
+                    } label: {
+                        header.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(actionsRevealed ? "收起消息操作" : "显示消息操作")
+                } else {
+                    header
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -1728,11 +2033,12 @@ private struct AgentRoomMessageRowView: View, Equatable {
 
                     if running && !hasBody {
                         HStack(spacing: 6) {
-                            ProgressView().controlSize(.mini)
+                            ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
                             Text(PhoneConversation.visible(message.liveActivity ?? "\(displayName) 正在回应…"))
                                 .font(.caption)
                                 .foregroundStyle(PhoneTheme.muted)
                         }
+                        .padding(.vertical, 2)
                     } else if failed && !hasBody {
                         Text(PhoneConversation.visible(message.error ?? "本轮回应失败"))
                             .font(.subheadline)
@@ -1750,12 +2056,14 @@ private struct AgentRoomMessageRowView: View, Equatable {
                                 open: { ref, root in onOpenFile(ref, root, sid) }
                             )
                             .environment(\.replyFileScope, fileScope)
+                            .environment(\.markdownMentionChips, roomMentionChips)
                         } else {
                             MarkdownView(text: displayMarkdown, streaming: running, paced: true, equatableScope: message.id)
+                                .environment(\.markdownMentionChips, roomMentionChips)
                         }
                         if running {
                             HStack(spacing: 6) {
-                                ProgressView().controlSize(.mini)
+                                ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
                                 Text(PhoneConversation.visible(message.liveActivity ?? "正在回应…"))
                                     .font(.caption)
                                     .foregroundStyle(PhoneTheme.muted)
@@ -1779,81 +2087,88 @@ private struct AgentRoomMessageRowView: View, Equatable {
                         )
                     }
 
-                    HStack(spacing: 14) {
-                        if canInspectSideSession, let sid = message.sideSessionId, !sid.isEmpty {
-                            Button {
-                                onInspect(sid)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "list.bullet.rectangle")
-                                    Text(message.toolCount > 0 ? "已执行 \(message.toolCount) 步" : "查看过程")
-                                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
-                                }
-                                .font(.caption)
-                                .foregroundStyle(PhoneTheme.muted)
-                                .frame(minHeight: 32)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        if !running && hasBody {
-                            Button {
-                                LocalClipboard.copy(message.text)
-                                copied = true
-                                copyTask?.cancel()
-                                copyTask = Task {
-                                    try? await Task.sleep(for: .seconds(1.6))
-                                    if !Task.isCancelled { copied = false }
-                                }
-                            } label: {
-                                Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc")
-                                    .font(.caption)
-                                    .foregroundStyle(copied ? PhoneTheme.green : PhoneTheme.muted)
-                                    .frame(minHeight: 32)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        if running && canWrite {
-                            Button {
-                                onStop()
-                            } label: {
-                                Text("停止")
+                    if showStepBadge || showFullActions {
+                        HStack(spacing: 12) {
+                            if canInspectSideSession, let sid = message.sideSessionId, !sid.isEmpty, (showStepBadge || showFullActions) {
+                                Button {
+                                    onInspect(sid)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "list.bullet.rectangle")
+                                            .font(.system(size: 11, weight: .medium))
+                                        Text(message.toolCount > 0 ? "已执行 \(message.toolCount) 步" : "查看过程")
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 9, weight: .semibold))
+                                    }
                                     .font(.caption.weight(.medium))
-                                    .foregroundStyle(PhoneTheme.muted)
-                                    .frame(minHeight: 32)
-                                    .contentShape(Rectangle())
+                                    .foregroundStyle(PhoneTheme.ink2)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(PhoneTheme.sunken, in: Capsule())
+                                    .overlay(Capsule().stroke(PhoneTheme.line, lineWidth: 0.5))
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
-                        }
-                        if retryable && canWrite {
-                            Button {
-                                onRetry()
-                            } label: {
-                                Text("重试")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(PhoneTheme.accent)
-                                    .frame(minHeight: 32)
-                                    .contentShape(Rectangle())
+                            if showFullActions {
+                                if !running && hasBody {
+                                    Button {
+                                        LocalClipboard.copy(message.text)
+                                        copied = true
+                                        copyTask?.cancel()
+                                        copyTask = Task {
+                                            try? await Task.sleep(for: .seconds(1.6))
+                                            if !Task.isCancelled { copied = false }
+                                        }
+                                    } label: {
+                                        Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc")
+                                            .font(.caption)
+                                            .foregroundStyle(copied ? PhoneTheme.green : PhoneTheme.muted)
+                                            .frame(minHeight: 30)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                if !running && canWrite {
+                                    Button {
+                                        onReply()
+                                    } label: {
+                                        Label("引用", systemImage: "arrowshape.turn.up.left")
+                                            .font(.caption)
+                                            .foregroundStyle(PhoneTheme.muted)
+                                            .frame(minHeight: 30)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                if running && canWrite {
+                                    Button {
+                                        onStop()
+                                    } label: {
+                                        Text("停止")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(PhoneTheme.muted)
+                                            .frame(minHeight: 30)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                if retryable && canWrite {
+                                    Button {
+                                        onRetry()
+                                    } label: {
+                                        Label("重试", systemImage: "arrow.clockwise")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(PhoneTheme.accent)
+                                            .frame(minHeight: 30)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
-                            .buttonStyle(.plain)
                         }
-                        if !running && canWrite {
-                            Button {
-                                onReply()
-                            } label: {
-                                Text("引用")
-                                    .font(.caption)
-                                    .foregroundStyle(PhoneTheme.muted)
-                                    .frame(minHeight: 32)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
+                        .padding(.top, 1)
                     }
-                    .padding(.top, 2)
                 }
-                .padding(.leading, 32)
             }
             .onDisappear { copyTask?.cancel() }
             .contextMenu {
@@ -1963,35 +2278,42 @@ private struct AgentRoomSessionRefCardsView: View {
     }
 }
 
-/** Compact quote strip shown inside a room message when replying to an earlier turn. */
+/** Compact quote strip shown inside a room message when replying to an earlier turn (with clean Markdown stripping). */
 private struct RoomReplyQuoteStrip: View {
     let preview: PhoneRoomReplyPreview
 
     var body: some View {
-        HStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: 1)
+        let cleanText = PhoneAgentRooms.plainQuotePreview(preview.text)
+        HStack(spacing: 7) {
+            RoundedRectangle(cornerRadius: 1.5)
                 .fill(PhoneTheme.lineStrong)
-                .frame(width: 2)
-            VStack(alignment: .leading, spacing: 1) {
+                .frame(width: 2.5)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(PhoneConversation.visible(preview.author))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(PhoneTheme.ink2)
-                Text(PhoneConversation.visible(preview.text))
+                Text(PhoneConversation.visible(cleanText))
                     .font(.caption)
                     .foregroundStyle(PhoneTheme.muted)
                     .lineLimit(2)
             }
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PhoneTheme.canvas.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .fixedSize(horizontal: false, vertical: true)
     }
 }
 
-/** Person bubble renderer aligned with Code sessions: agent-hue tinted `@mentions`, `#session` chips, tappable URLs, fenced code blocks, and long-text fold. */
+/** Person bubble renderer with unified Retina rounded `PromptMentionChip` pills, tappable URLs, fenced code blocks, and long-text fold. */
 private struct RoomPersonBodyView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.sizeCategory) private var sizeCategory
     let text: String
     let mentionAgents: [(id: String, name: String)]
-    let agentHueById: [String: String]
+    let agentById: [String: PhoneAgentEntry]
     let sessionTitles: [String: String]
 
     @State private var expanded = false
@@ -2000,7 +2322,6 @@ private struct RoomPersonBodyView: View {
 
     private static func foldedText(_ raw: String) -> String {
         var prefix = String(raw.prefix(foldLimit))
-        // Keep fenced code blocks balanced if the fold cut happens inside one.
         let fenceCount = prefix.components(separatedBy: "```").count - 1
         if fenceCount % 2 == 1 {
             if let lastFence = prefix.range(of: "```", options: .backwards) {
@@ -2015,16 +2336,33 @@ private struct RoomPersonBodyView: View {
         return prefix + "…"
     }
 
+    private var bodyUIFont: UIFont {
+        _ = sizeCategory
+        return UIFont.systemFont(ofSize: UIFontMetrics(forTextStyle: .body).scaledValue(for: 16))
+    }
+
+    private var chipTraits: UITraitCollection {
+        UITraitCollection(traitsFrom: [
+            UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light),
+            UITraitCollection(displayScale: displayScale),
+        ])
+    }
+
     var body: some View {
         let isLong = text.count > Self.foldLimit
         let shownText = isLong && !expanded ? Self.foldedText(text) : text
-        let blocks = PhoneAgentRooms.parsePersonBlocks(shownText, agents: mentionAgents, sessionTitles: sessionTitles)
+        let blocks = PhoneAgentRooms.parsePersonBlocks(
+            shownText,
+            agents: mentionAgents,
+            sessionTitles: sessionTitles,
+            preSortedAgents: true
+        )
 
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case let .prose(segments):
-                    Text(attributedProse(segments))
+                    inlineProseText(segments)
                         .font(PhoneTheme.body)
                         .foregroundStyle(PhoneTheme.ink)
                         .fixedSize(horizontal: false, vertical: true)
@@ -2067,42 +2405,35 @@ private struct RoomPersonBodyView: View {
         }
     }
 
-    private func attributedProse(_ segments: [PhoneRoomInlineSegment]) -> AttributedString {
-        var result = AttributedString()
+    private func inlineProseText(_ segments: [PhoneRoomInlineSegment]) -> Text {
+        let font = bodyUIFont
+        let traits = chipTraits
+        var out = Text("")
         for segment in segments {
             switch segment {
             case let .text(raw):
-                result.append(AttributedString(PhoneConversation.visible(raw)))
+                out = out + Text(PhoneConversation.visible(raw))
             case let .mention(name, agentId):
-                let hueName = agentHueById[agentId] ?? "neutral"
-                let tint = PhoneTheme.agentHue(hueName)
-                var pill = AttributedString("\u{2009}@\(PhoneConversation.visible(name))\u{2009}")
-                pill.foregroundColor = tint
-                pill.backgroundColor = tint.opacity(colorScheme == .dark ? 0.24 : 0.14)
-                pill.font = PhoneTheme.body.weight(.medium)
-                result.append(pill)
+                let entry = agentById[agentId]
+                let avatar = entry?.avatar ?? .unknown
+                let hue = entry?.avatar.hue ?? "neutral"
+                let chip = PromptMentionChip(marker: "@\(name)", name: name, icon: .agent(avatar, hue))
+                out = out + chip.inlineText(font: font, traits: traits, maxWidth: 230)
             case let .user(label):
-                let userInk = Color(PhoneTheme.contentPathInk)
-                var pill = AttributedString("\u{2009}@\(PhoneConversation.visible(label))\u{2009}")
-                pill.foregroundColor = userInk
-                pill.backgroundColor = userInk.opacity(0.12)
-                pill.font = PhoneTheme.body.weight(.medium)
-                result.append(pill)
+                let chip = PromptMentionChip(marker: "@\(label)", name: label, icon: .user)
+                out = out + chip.inlineText(font: font, traits: traits, maxWidth: 160)
             case let .session(label, _):
-                var chip = AttributedString("\u{2009}# \(PhoneConversation.visible(label))\u{2009}")
-                chip.foregroundColor = Color(PhoneTheme.contentPathInk)
-                chip.backgroundColor = Color(PhoneTheme.contentChipWash)
-                chip.font = PhoneTheme.body.weight(.medium)
-                result.append(chip)
+                let chip = PromptMentionChip(marker: "@#\(label)", name: label, icon: .session)
+                out = out + chip.inlineText(font: font, traits: traits, maxWidth: 230)
             case let .link(label, url):
                 var link = AttributedString(PhoneConversation.visible(label))
                 link.link = url
                 link.foregroundColor = PhoneTheme.accent
                 link.underlineStyle = .single
-                result.append(link)
+                out = out + Text(link)
             }
         }
-        return result
+        return out
     }
 }
 
@@ -2254,7 +2585,7 @@ private struct AgentRoomDispatchCardView: View, Equatable {
                                     } else if msg.status == "completed" {
                                         Text("已完成").font(.caption2).foregroundStyle(PhoneTheme.green)
                                     } else {
-                                        Text(PhoneConversation.visible(msg.status ?? "")).font(.caption2).foregroundStyle(PhoneTheme.muted)
+                                        Text(PhoneAgentRooms.statusWords(msg.status)).font(.caption2).foregroundStyle(PhoneTheme.muted)
                                     }
                                     if let d = msg.delivery, d.files > 0, let sid = inspectableSid {
                                         Button {
@@ -2456,6 +2787,8 @@ private struct AgentRoomDrawerSheet: View {
     let onOpenFullSession: () -> Void
 
     @State private var tab = 0
+    @State private var sessionDetail: NativeJSON?
+    @State private var loadingDetail = false
     @State private var changes: NativeJSON?
     @State private var loadingChanges = false
     @State private var expandedFile: String?
@@ -2469,7 +2802,7 @@ private struct AgentRoomDrawerSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("视图", selection: $tab) {
-                    Text(isCodeSession ? "会话概览" : "概览与纠偏").tag(0)
+                    Text(isCodeSession ? "会话概览" : "执行过程").tag(0)
                     Text("代码改动").tag(1)
                 }
                 .pickerStyle(.segmented)
@@ -2493,6 +2826,12 @@ private struct AgentRoomDrawerSheet: View {
                 }
             }
             .onAppear { tab = initialTab }
+            .task(id: sessionId) {
+                guard sessionDetail == nil else { return }
+                loadingDetail = true
+                sessionDetail = await model.readRoomSessionDetail(sessionId)
+                loadingDetail = false
+            }
             .task(id: tab) {
                 if tab == 1 && changes == nil {
                     loadingChanges = true
@@ -2508,16 +2847,55 @@ private struct AgentRoomDrawerSheet: View {
         let task = index.taskById[sessionId]
         let proj = task?["workspaceId"].string.flatMap { index.workspaceNameById[$0] }
         let branch = task?["worktree"]["branch"].string ?? task?["branch"].string
+        let toolSteps: [NativeJSON] = (sessionDetail?["messages"].array ?? []).filter { $0["role"].string == "tool" }
         return List {
             if let task {
                 Section("会话状态") {
                     LabeledContent("标题", value: PhoneConversation.visible(task["title"].string ?? "未命名"))
-                    LabeledContent("状态", value: task["status"].string ?? "idle")
+                    LabeledContent("状态", value: PhoneAgentRooms.statusWords(task["status"].string))
                     if let proj, !proj.isEmpty {
                         LabeledContent("项目", value: PhoneConversation.visible(proj))
                     }
                     if let branch, !branch.isEmpty {
                         LabeledContent("分支", value: PhoneConversation.visible(branch))
+                    }
+                }
+            }
+            Section(toolSteps.isEmpty ? "执行步骤" : "执行步骤（\(toolSteps.count)）") {
+                if loadingDetail && toolSteps.isEmpty {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在读取执行步骤…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                    }
+                } else if toolSteps.isEmpty {
+                    Text("本轮未调用工具。")
+                        .font(PhoneTheme.caption)
+                        .foregroundStyle(PhoneTheme.muted)
+                } else {
+                    ForEach(Array(toolSteps.suffix(40).enumerated()), id: \.offset) { _, step in
+                        let label = PhoneConversation.toolLabel(step)
+                        let state = step["state"].string ?? "done"
+                        let failed = state == "failed" || state == "error"
+                        let running = state == "running"
+                        HStack(spacing: 8) {
+                            Image(systemName: failed ? "xmark.circle.fill" : running ? "arrow.triangle.2.circlepath" : "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(failed ? PhoneTheme.red : running ? PhoneTheme.accent : PhoneTheme.green)
+                                .frame(width: 16)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(PhoneConversation.visible(label.verb ?? label.object))
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(PhoneTheme.ink)
+                                    .lineLimit(1)
+                                if label.verb != nil, !label.object.isEmpty {
+                                    Text(PhoneConversation.visible(label.object))
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(PhoneTheme.muted)
+                                        .lineLimit(2)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
                     }
                 }
             }

@@ -24,6 +24,10 @@ struct AgentMentionVisit: Hashable {
             let seeded = items.compactMap { PhoneAgentConsultation($0, owner: owner) }
             if !seeded.isEmpty { rows = seeded }
         }
+        // Yield briefly while the primary conversation body is in flight so Relay bandwidth stays dedicated to first paint.
+        if model.openingSessionId != nil {
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+        }
         repeat {
             let read = await model.readAgentPart(path)
             guard !Task.isCancelled, model.privateSnapshot.accepts(window), model.generation == host, model.agentAccess == .ready,
@@ -279,14 +283,44 @@ struct AgentMentionField<Content: View>: View {
                 }.font(.caption).foregroundStyle(PhoneTheme.amber).padding(.horizontal, 16)
             }
             if let target, available {
-                HStack(spacing: 7) {
-                    AgentFace(avatar: target.avatar, size: 22, still: true)
-                    Text("发给 " + PhoneConversation.visible(target.name)).font(.subheadline.weight(.medium))
+                let hue = PhoneTheme.agentHue(target.avatar.hue)
+                let plate = PhoneTheme.agentPlate(target.avatar.hue)
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        AgentFace(avatar: target.avatar, size: 18, still: true)
+                        Text("发给 " + PhoneConversation.visible(target.name))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(hue)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(plate, in: Capsule())
+                    .overlay(Capsule().stroke(hue.opacity(0.28), lineWidth: 0.75))
+
+                    Text("协作提问")
+                        .font(.caption2)
+                        .foregroundStyle(PhoneTheme.muted)
+
+                    Spacer(minLength: 4)
+
                     Button {
                         text = message; self.target = nil; failure = nil; focused = true
-                    } label: { PhoneActionLabel("移除接收者", systemImage: "xmark.circle", iconOnly: true) }
-                        .buttonStyle(PhonePressStyle()).foregroundStyle(PhoneTheme.muted).disabled(sending || held != nil)
-                }.padding(.horizontal, 16)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("取消")
+                            Image(systemName: "xmark.circle.fill")
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(PhoneTheme.muted)
+                        .frame(minHeight: 32)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PhonePressStyle())
+                    .disabled(sending || held != nil)
+                    .accessibilityLabel("移除接收者")
+                }
+                .padding(.horizontal, 14)
                 if let failure { Text(failure).font(.caption).foregroundStyle(PhoneTheme.red).padding(.horizontal, 16) }
                 let body = message.trimmingCharacters(in: .whitespacesAndNewlines)
                 if body.utf16.count > PhoneAgentMentions.textLimit {
@@ -295,10 +329,10 @@ struct AgentMentionField<Content: View>: View {
                 let canSend = body.utf16.count <= PhoneAgentMentions.textLimit && !hasMaterial && model.transportReady && !model.busy && model.pending.isEmpty && !sending && !editor.composing
                     && !body.isEmpty
                 ConversationInputBar(focused: $addressedFocus) {
-                    Image(systemName: "at").foregroundStyle(PhoneTheme.muted).frame(width: 36, height: 44).accessibilityHidden(true)
+                    Image(systemName: "at").foregroundStyle(hue).frame(width: 36, height: 44).accessibilityHidden(true)
                 } editor: {
-                    let hint = "请" + PhoneConversation.visible(target.name) + "协作…"
-                    LocalTextEditor(text: $message, placeholder: hint, focused: $addressedFocus, composing: $editor.composing,
+                    let hint = "请 " + PhoneConversation.visible(target.name) + " 协作…"
+                    LocalTextEditor(text: $message, placeholder: hint, maximumLines: 6, focused: $addressedFocus, composing: $editor.composing,
                         commandKeys: canSend ? ["submit"] : [], onCommand: { if $0 == "submit" && canSend { send(to: target) } })
                         .overlay(alignment: .topLeading) { if message.isEmpty { PromptHint(text: hint) } }
                         .disabled(sending || held != nil)

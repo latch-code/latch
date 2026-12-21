@@ -83,6 +83,29 @@ extension PhoneModel {
         return built
     }
 
+    /** Snapshot-memoized unified IM feed (pinned + sorted feed) so background `AgentList` renders never re-sort on unrelated model mutations. */
+    func unifiedAgentChats(optimisticPins: [String: String?]) -> (pinned: [PhoneUnifiedChatItem], feed: [PhoneUnifiedChatItem]) {
+        let windowOpen = hasContentWindow && privateSnapshot.confirmed
+        let controls = controlsInFlight
+        if let hit = unifiedChatsCache,
+           hit.windowOpen == windowOpen,
+           hit.connected == connected,
+           hit.controls == controls,
+           hit.optimisticPins == optimisticPins {
+            return hit.value
+        }
+        let dashboard = agentsDashboard()
+        let rooms = offersAgentRooms ? agentRooms() : []
+        let built = PhoneAgentsDashboard.unifiedChats(
+            rows: dashboard.rows,
+            rooms: rooms,
+            connected: connected,
+            optimisticPins: optimisticPins
+        )
+        unifiedChatsCache = (windowOpen, connected, controls, optimisticPins, built)
+        return built
+    }
+
     /** Memoized Lark inbox projection scoped to the active content window and snapshot revision. */
     func larkConversations(from response: NativeJSON) -> [PhoneSourceReply.Conversation] {
         guard hasContentWindow, privateSnapshot.confirmed else { return [] }
@@ -110,7 +133,6 @@ extension PhoneModel {
         mode: AgentViewMode = .chat,
         profilePart: AgentProfileSheet.Part? = nil
     ) {
-        cancelInboxPrefetch()
         let resolvedTopic: String? = {
             if let topic, PhoneAgentChat.home(snapshot["tasks"].array, session: topic, owner: owner) == .agents {
                 return topic
@@ -120,6 +142,7 @@ extension PhoneModel {
             }
             return PhoneAgentChat.session(snapshot, owner: owner)
         }()
+        cancelInboxPrefetch(except: resolvedTopic)
 
         if let targetId = resolvedTopic,
            canHydrateSelectedBody,
@@ -163,8 +186,7 @@ extension PhoneModel {
         let key = "\(generation.uuidString)|\(privateSnapshot.epoch.uuidString)|\(owner)|\(sessionId)"
         guard warmedAgentSessions.insert(key).inserted else { return }
         Task {
-            guard let lease = await workspace.lease(), lease.valid else { return }
-            _ = try? await workspace.freeAction(path: "/link/api/custom-agents/\(owner)/warm", fields: [:])
+            await workspace.warmAgent(owner)
         }
     }
 
@@ -349,9 +371,11 @@ extension PhoneModel {
         guard current == generation, privateSnapshot.accepts(content) else { return nil }
         return PhoneAgentWrites.checkWords(write, proposals: proposals)
     }
-    /** An owner's proposals, read again when the snapshot says they changed; nothing outside a window. */
+    /** An owner's proposals, read again when the snapshot says they changed; skips zero-pending network calls on cold open. */
     func loadProposals(_ owner: String) async {
         guard PhoneAgents.validId(owner), agentAccess == .ready else { proposals.drop(owner); return }
+        let pendingCount = snapshot["agentProposals"][owner]["pending"].integer ?? 0
+        if pendingCount == 0, (proposals[owner] ?? []).isEmpty { return }
         // Only this owner's latest read is adopted; a lock or a closed window drops the token with the lists.
         let token = proposals.begin(owner)
         if case let .ready(value) = await readAgentPart("/link/api/custom-agents/" + owner + "/proposals") {

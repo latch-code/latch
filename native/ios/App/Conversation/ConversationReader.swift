@@ -31,6 +31,8 @@ struct ConversationReader<Content: View>: View {
     let contentEpoch: UUID
     let offersTurnIndex: Bool
     @Binding var finding: ConversationFindMode?
+    /** When true (Personal Agent chat), always enter directly at the latest message instead of restoring an older reading anchor. */
+    var startAtLatest: Bool = false
     var submittedPrompt: String? = nil
     /** Changes each time earlier messages join above; what is on screen then keeps its place. */
     var prepends = 0
@@ -58,7 +60,7 @@ struct ConversationReader<Content: View>: View {
         let fillPage = needsHistory && model.sessionId == session ? model.earlierPage : nil
         Group {
             if #available(iOS 18, *) {
-                ModernConversationReader(session: session, offersTurnIndex: offersTurnIndex, submittedPrompt: submittedPrompt,
+                ModernConversationReader(session: session, offersTurnIndex: offersTurnIndex, startAtLatest: startAtLatest, submittedPrompt: submittedPrompt,
                     prepends: prepends, tailTurnId: tailTurnId, turnIndexOf: turnIndexOf, messageCount: messageCount, prefetchEarlier: prefetchEarlier, nearStart: nearStart,
                     needsHistory: $needsHistory, selectedTurn: $selectedTurn, openIndex: openIndex, content: { content })
             } else {
@@ -191,6 +193,7 @@ struct ConversationReader<Content: View>: View {
 private struct ModernConversationReader<Content: View>: View {
     let session: String
     let offersTurnIndex: Bool
+    let startAtLatest: Bool
     let submittedPrompt: String?
     let prepends: Int
     let tailTurnId: String?
@@ -209,12 +212,13 @@ private struct ModernConversationReader<Content: View>: View {
     @State private var stabilizer = ConversationScrollStabilizer()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @MainActor init(session: String, offersTurnIndex: Bool, submittedPrompt: String?, prepends: Int, tailTurnId: String?,
+    @MainActor init(session: String, offersTurnIndex: Bool, startAtLatest: Bool = false, submittedPrompt: String?, prepends: Int, tailTurnId: String?,
                     turnIndexOf: ((String) -> Int?)?, messageCount: Int,
                     prefetchEarlier: (() -> Void)?, nearStart: (() -> Void)?, needsHistory: Binding<Bool>, selectedTurn: Binding<String?>,
                     openIndex: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
         self.session = session
         self.offersTurnIndex = offersTurnIndex
+        self.startAtLatest = startAtLatest
         self.submittedPrompt = submittedPrompt
         self.prepends = prepends
         self.tailTurnId = tailTurnId
@@ -249,7 +253,7 @@ private struct ModernConversationReader<Content: View>: View {
             .onAppear {
                 keptPrepends = prepends
                 movement.memoryGeneration = ConversationScrollMemory.shared.generation
-                let saved = ConversationScrollMemory.shared.restore(session: session, turnIndexOf: turnIndexOf)
+                let saved = startAtLatest ? nil : ConversationScrollMemory.shared.restore(session: session, turnIndexOf: turnIndexOf)
                 scrollActivity.away = saved != nil
                 scrollActivity.showsReturnPill = saved != nil
                 stabilizer.tailTurnId = tailTurnId
@@ -275,7 +279,7 @@ private struct ModernConversationReader<Content: View>: View {
             }
             .onDisappear {
                 scrollActivity.scrolling = false
-                if movement.memoryGeneration == ConversationScrollMemory.shared.generation {
+                if !startAtLatest, movement.memoryGeneration == ConversationScrollMemory.shared.generation {
                     ConversationScrollMemory.shared.save(session: session, anchor: stabilizer.currentSavedAnchor())
                 }
                 stabilizer.teardown()

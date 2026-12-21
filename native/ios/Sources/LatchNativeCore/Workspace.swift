@@ -1934,6 +1934,18 @@ public actor NativeWorkspace {
         try lease.requireValid()
         return (try? NativeJSON.decode(response.body)) ?? .null
     }
+    /** Best-effort background warm-up of an Agent's process when opening its personal chat (`POST /link/api/custom-agents/<owner>/warm`). */
+    public func warmAgent(_ owner: String) async {
+        guard LinkBytes.matches(owner, "(general|agt_[a-f0-9-]{36})"),
+              let (connection, current) = try? transport() else { return }
+        _ = try? await connection.request(
+            .post,
+            path: "/link/api/custom-agents/\(owner)/warm",
+            body: Data("{}".utf8),
+            timeoutSeconds: 8
+        )
+        _ = current
+    }
     /** The Host's full-text search. Its hits are content: read inside a window, returned, never stored. */
     public func search(_ query: String) async throws -> NativeJSON {
         guard let q = PhoneSearch.query(query) else { throw NativeFailure.invalidRecord }

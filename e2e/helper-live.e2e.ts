@@ -244,7 +244,6 @@ for (const variant of variants)
             .getByRole('group', { name: /临时模型服务/u })
             .getByRole('menuitemradio', { name: 'gpt-5.5', exact: true })
             .click()
-          await panel.getByRole('button', { name: '保存', exact: true }).click()
           await expect
             .poll(async () => (await owner.json<CustomAgentList>('custom-agents')).agents.find(item => item.id === agent.id)?.model)
             .toMatchObject({ providerId: provider.provider.id, model: 'gpt-5.5' })

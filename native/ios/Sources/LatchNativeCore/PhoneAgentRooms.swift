@@ -535,38 +535,97 @@ public enum PhoneAgentRooms {
 
     /** Detects a trailing `@query` token at the end of the mobile composer draft for instant member suggestions. */
     public static func trailingMentionQuery(in text: String) -> (atIndex: String.Index, query: String)? {
-        guard let atIdx = text.lastIndex(of: "@") else { return nil }
-        if atIdx > text.startIndex {
-            let prev = text[text.index(before: atIdx)]
-            if prev.isLetter || prev.isNumber || prev == "." || prev == "_" || prev == "+" || prev == "-" { return nil }
+        guard let hit = mentionQuery(in: text, selection: NSRange(location: text.utf16.count, length: 0)),
+              let swiftRange = Range(hit.range, in: text) else { return nil }
+        return (swiftRange.lowerBound, hit.query)
+    }
+
+    /** Caret-aware `@query` (supports ASCII `@` & full-width `＠`, mid-sentence carets, and CJK neighbors like `请@`). */
+    public static func mentionQuery(in text: String, selection: NSRange) -> (range: NSRange, query: String)? {
+        let ns = text as NSString
+        let end = selection.location
+        guard selection.length == 0, end > 0, end <= ns.length,
+              let prefixRange = Range(NSRange(location: 0, length: end), in: text) else { return nil }
+        let prefix = text[prefixRange]
+        guard let atIdx = prefix.lastIndex(where: { $0 == "@" || $0 == "＠" }) else { return nil }
+        if atIdx > prefix.startIndex {
+            let prev = prefix[prefix.index(before: atIdx)]
+            if prev.isASCII && (prev.isLetter || prev.isNumber || prev == "." || prev == "_" || prev == "+" || prev == "-") { return nil }
         }
-        let after = text[text.index(after: atIdx)...]
-        if after.hasPrefix("#") || after.contains(where: \.isWhitespace) || after.count > 32 { return nil }
-        return (atIdx, String(after))
+        let after = prefix[prefix.index(after: atIdx)...]
+        if after.hasPrefix("#") || after.hasPrefix("＃") || after.count > 32 { return nil }
+        // Ignore U+2006 (iOS Chinese Pinyin syllable separator) while blocking real whitespace.
+        if after.contains(where: { $0.isWhitespace && $0 != "\u{2006}" }) { return nil }
+        let cleaned = after.replacingOccurrences(of: "\u{2006}", with: "")
+        return (NSRange(atIdx..<prefix.endIndex, in: text), cleaned)
     }
 
     /** Detects a trailing `#query` or `@#query` token at the end of the mobile composer draft for Code session linking. */
     public static func trailingSessionQuery(in text: String) -> (startIndex: String.Index, query: String)? {
-        guard let hashIdx = text.lastIndex(of: "#") else { return nil }
-        let after = text[text.index(after: hashIdx)...]
-        if after.contains(where: \.isWhitespace) || after.count > 40 { return nil }
-        if hashIdx > text.startIndex {
-            let prevIdx = text.index(before: hashIdx)
-            let prev = text[prevIdx]
-            if prev == "@" {
-                if prevIdx > text.startIndex {
-                    let beforeAt = text[text.index(before: prevIdx)]
+        guard let hit = sessionQuery(in: text, selection: NSRange(location: text.utf16.count, length: 0)),
+              let swiftRange = Range(hit.range, in: text) else { return nil }
+        return (swiftRange.lowerBound, hit.query)
+    }
+
+    /** Caret-aware `#query` or `@#query` (supports ASCII `#` & full-width `＃`, mid-sentence carets, and CJK neighbors). */
+    public static func sessionQuery(in text: String, selection: NSRange) -> (range: NSRange, query: String)? {
+        let ns = text as NSString
+        let end = selection.location
+        guard selection.length == 0, end > 0, end <= ns.length,
+              let prefixRange = Range(NSRange(location: 0, length: end), in: text) else { return nil }
+        let prefix = text[prefixRange]
+        guard let hashIdx = prefix.lastIndex(where: { $0 == "#" || $0 == "＃" }) else { return nil }
+        let after = prefix[prefix.index(after: hashIdx)...]
+        if after.count > 40 || after.contains(where: { $0.isWhitespace && $0 != "\u{2006}" }) { return nil }
+        let cleaned = after.replacingOccurrences(of: "\u{2006}", with: "")
+        if hashIdx > prefix.startIndex {
+            let prevIdx = prefix.index(before: hashIdx)
+            let prev = prefix[prevIdx]
+            if prev == "@" || prev == "＠" {
+                if prevIdx > prefix.startIndex {
+                    let beforeAt = prefix[prefix.index(before: prevIdx)]
                     if beforeAt.isASCII && (beforeAt.isLetter || beforeAt.isNumber || beforeAt == "." || beforeAt == "_" || beforeAt == "-") {
                         return nil
                     }
                 }
-                return (prevIdx, String(after))
+                return (NSRange(prevIdx..<prefix.endIndex, in: text), cleaned)
             }
-            if !(prev.isWhitespace || prev == "(" || prev == "（" || prev == "[" || prev == "【" || prev == "{") {
+            if prev.isASCII && (prev.isLetter || prev.isNumber || prev == "." || prev == "_" || prev == "/" || prev == "-") {
                 return nil
             }
         }
-        return (hashIdx, String(after))
+        return (NSRange(hashIdx..<prefix.endIndex, in: text), cleaned)
+    }
+
+    /** Translates raw room/session status strings to clean Chinese labels so English status codes never leak into UI. */
+    public static func statusWords(_ raw: String?) -> String {
+        switch raw {
+        case "running": "运行中"
+        case "sending": "发送中"
+        case "waiting-approval": "等你审批"
+        case "completed": "已完成"
+        case "failed": "执行失败"
+        case "cancelled": "已取消"
+        case "interrupted": "已中断"
+        case "unknown": "状态未知"
+        case "idle": "空闲"
+        default: raw.map { $0.isEmpty ? "空闲" : $0 } ?? "空闲"
+        }
+    }
+
+    /** Strips raw Markdown syntax (`**`, `` ` ``, headings, links) for clean single/two-line reply quote previews. */
+    public static func plainQuotePreview(_ raw: String) -> String {
+        var text = raw.replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+        text = text.replacingOccurrences(of: #"\[([^\]]+)\]\([^\)]+\)"#, with: "$1", options: .regularExpression)
+        text = text.replacingOccurrences(of: "```", with: "")
+        text = text.replacingOccurrences(of: "**", with: "")
+        text = text.replacingOccurrences(of: "__", with: "")
+        text = text.replacingOccurrences(of: "`", with: "")
+        text = text.replacingOccurrences(of: "~~", with: "")
+        text = text.replacingOccurrences(of: #"^\s*(?:#{1,6}|>)\s+"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /** Filters and ranks eligible Code sessions for `#` autocomplete (attention -> running -> room project -> recent). */
@@ -714,8 +773,12 @@ public enum PhoneAgentRooms {
     public static func parsePersonBlocks(
         _ text: String,
         agents: [(id: String, name: String)],
-        sessionTitles: [String: String] = [:]
+        sessionTitles: [String: String] = [:],
+        preSortedAgents: Bool = false
     ) -> [PhoneRoomMessageBlock] {
+        let sortedAgents = preSortedAgents
+            ? agents
+            : agents.filter { !$0.name.isEmpty }.sorted { $0.name.count > $1.name.count }
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var blocks: [PhoneRoomMessageBlock] = []
         var proseLines: [String] = []
@@ -728,7 +791,7 @@ public enum PhoneAgentRooms {
             let joined = proseLines.joined(separator: "\n")
             proseLines.removeAll(keepingCapacity: true)
             if !joined.isEmpty {
-                blocks.append(.prose(tokenizePersonInline(joined, agents: agents, sessionTitles: sessionTitles)))
+                blocks.append(.prose(tokenizePersonInline(joined, agents: sortedAgents, sessionTitles: sessionTitles, preSortedAgents: true)))
             }
         }
 
@@ -765,12 +828,13 @@ public enum PhoneAgentRooms {
     public static func tokenizePersonInline(
         _ text: String,
         agents: [(id: String, name: String)],
-        sessionTitles: [String: String] = [:]
+        sessionTitles: [String: String] = [:],
+        preSortedAgents: Bool = false
     ) -> [PhoneRoomInlineSegment] {
         guard !text.isEmpty else { return [] }
-        let sortedAgents = agents
-            .filter { !$0.name.isEmpty }
-            .sorted { $0.name.count > $1.name.count }
+        let sortedAgents = preSortedAgents
+            ? agents
+            : agents.filter { !$0.name.isEmpty }.sorted { $0.name.count > $1.name.count }
 
         let trailingPunct: Set<Character> = [".", ",", "!", "?", ";", ":", ")", "]", "}"]
         let stopURLChars: Set<Character> = ["<", ">", "\"", "'", "`"]

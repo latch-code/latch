@@ -29,14 +29,14 @@ public struct PhoneFileMentionToken: Equatable, Sendable {
             start -= 1
             let unit = body.character(at: start)
             if phonePromptWhitespace(unit) { return nil }
-            if unit == 64 {
+            if unit == 64 || unit == 0xFF20 {
                 if PhoneInputReferences.materialRanges(in: text).contains(where: { NSLocationInRange(start, $0) }) { return nil }
                 let query = body.substring(with: NSRange(location: start + 1, length: end - start - 1))
                 if start > 0, !phonePromptWhitespace(body.character(at: start - 1)) {
                     var prefix = start
                     while prefix > 0, !phonePromptWhitespace(body.character(at: prefix - 1)) {
                         prefix -= 1
-                        if body.character(at: prefix) == 64 { return nil }
+                        if body.character(at: prefix) == 64 || body.character(at: prefix) == 0xFF20 { return nil }
                     }
                     // Opening a draft or pasting an email should not open suggestions. A person already
                     // narrowing a menu can type a full dotted filename, such as 111@eden.proxy.ts.
@@ -81,17 +81,36 @@ public struct PhoneFileMentionToken: Equatable, Sendable {
         !ranges(marker: marker(root: root, path: path), in: text, excluding: PhoneInputReferences.materialRanges(in: text)).isEmpty
     }
 
-    public static func ranges(marker: String, in text: String, excluding materials: [NSRange] = []) -> [NSRange] {
+    public static func ranges(marker: String, in text: String, excluding materials: [NSRange] = [], flexibleBoundaries: Bool = false) -> [NSRange] {
         guard !marker.isEmpty else { return [] }
         let body = text as NSString
+        let endsASCII = marker.last?.isASCII == true
         var ranges = [NSRange]()
         var start = 0
         while start < body.length {
             let match = body.range(of: marker, options: .literal, range: NSRange(location: start, length: body.length - start))
             guard match.location != NSNotFound else { break }
             let end = NSMaxRange(match)
-            if (match.location == 0 || phonePromptWhitespace(body.character(at: match.location - 1))),
-               (end == body.length || phonePromptWhitespace(body.character(at: end))),
+            let beforeOk: Bool
+            let afterOk: Bool
+            if flexibleBoundaries {
+                if match.location == 0 {
+                    beforeOk = true
+                } else {
+                    let prev = body.character(at: match.location - 1)
+                    beforeOk = !(prev < 128 && ((prev >= 48 && prev <= 57) || (prev >= 65 && prev <= 90) || (prev >= 97 && prev <= 122) || prev == 46 || prev == 95 || prev == 43 || prev == 45))
+                }
+                if end == body.length || !endsASCII {
+                    afterOk = true
+                } else {
+                    let next = body.character(at: end)
+                    afterOk = !(next < 128 && ((next >= 48 && next <= 57) || (next >= 65 && next <= 90) || (next >= 97 && next <= 122) || next == 95 || next == 45))
+                }
+            } else {
+                beforeOk = match.location == 0 || phonePromptWhitespace(body.character(at: match.location - 1))
+                afterOk = end == body.length || phonePromptWhitespace(body.character(at: end))
+            }
+            if beforeOk, afterOk,
                !materials.contains(where: { NSIntersectionRange($0, match).length > 0 }) { ranges.append(match) }
             start = match.location + 1
         }

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { HarnessInfo, McpServerView, McpServersResponse } from '@latch-code/protocol'
-import { Hint, InlineNotice, Switch } from '@latch-code/ui'
+import { Hint, InlineNotice, Loading, Switch } from '@latch-code/ui'
 import { api, inlineError, newRequestId } from '../core/api.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { McpStatusWord } from '../settings/McpSettings.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { currentAgentDataAuthority, registerAgentDataCache } from './useAgentData.ts'
 
 const COPY = defineCopy(
   {
@@ -15,6 +16,7 @@ const COPY = defineCopy(
     piDetail: 'pi 的 RPC 模式不接收 MCP 服务器。',
     settings: '在设置 › MCP 里添加',
     settingsDetail: '这个 Agent 的会话每次启动时拿到这里列出的服务器。挂上或取下只改服务器的「用在」。',
+    loading: '正在读取 MCP 服务器',
     empty: '没有 MCP 服务器',
     all: '所有会话',
     useFor: (name: string) => `${name} 用在这个 Agent`,
@@ -28,6 +30,7 @@ const COPY = defineCopy(
     settings: 'Add in Settings › MCP',
     settingsDetail:
       'This Agent’s sessions receive these servers when they start. Adding or removing a server changes where that server is used.',
+    loading: 'Loading MCP servers',
     empty: 'No MCP servers',
     all: 'All sessions',
     useFor: (name: string) => `Use ${name} for this Agent`,
@@ -44,6 +47,11 @@ export function harnessNote(harness: HarnessInfo | undefined, builtin: boolean):
   if (!harness || harness.skills === 'server') return undefined
   return builtin ? COPY.builtInRemote : COPY.unsupported
 }
+
+let cachedMcpServers: { authority: string; value: McpServersResponse } | undefined
+registerAgentDataCache(() => {
+  cachedMcpServers = undefined
+})
 
 /**
  * 「MCP」 of an Agent's profile: the servers its sessions get, each with its state; 所有会话 ones say so. The desktop app
@@ -66,40 +74,139 @@ export function McpSection({
   /** False for a kept 通用: a server's scope names only `agt_` IDs, so it receives the servers scoped to every session. */
   assignable?: boolean
 }) {
-  const [data, setData] = useState<McpServersResponse | null>(null)
+  const authority = currentAgentDataAuthority()
+  const [data, setData] = useState<McpServersResponse | null>(() =>
+    authority && cachedMcpServers?.authority === authority ? cachedMcpServers.value : null,
+  )
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState<string | null>(null)
-  const canRead = access.scopes.has('view')
-  const canAttach = assignable && access.local && access.admin
-  const load = useCallback(async () => {
-    try {
-      setData(await api<McpServersResponse>('mcp/servers'))
-    } catch (cause) {
-      setError(inlineError(cause))
+  /** Per-server optimistic toggle intent so switches respond on Frame 0 without disabling siblings. */
+  const [optimistic, setOptimistic] = useState<ReadonlyMap<string, boolean>>(() => new Map())
+  const serversRef = useRef<Map<string, McpServerView>>(new Map())
+  const queueRef = useRef<Map<string, { wanted: boolean; running: boolean }>>(new Map())
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
     }
   }, [])
   useEffect(() => {
-    if (canRead) void load()
-  }, [canRead, load])
-  if (!canRead || data === null) return null
-  const used = agentServers(data.servers, agentId)
-  const others = canAttach ? data.servers.filter(server => !used.includes(server)) : []
-  const note = harnessNote(harness, builtin)
-  const attach = async (server: McpServerView, on: boolean) => {
-    setBusy(server.id)
-    setError('')
+    if (!data) return
+    const next = new Map<string, McpServerView>()
+    for (const server of data.servers) next.set(server.id, server)
+    serversRef.current = next
+  }, [data])
+
+  const canRead = access.scopes.has('view')
+  const canAttach = assignable && access.local && access.admin
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const agents = on ? [...server.scope.agents, agentId] : server.scope.agents.filter(id => id !== agentId)
-      await api(`mcp/servers/${encodeURIComponent(server.id)}`, {
-        method: 'PATCH',
-        body: { requestId: newRequestId(), baseRevision: server.revision, scope: { ...server.scope, agents } },
-      })
-      await load()
+      const response = await api<McpServersResponse>('mcp/servers', { signal })
+      if (signal?.aborted || !mountedRef.current) return
+      const currentAuthority = currentAgentDataAuthority()
+      if (currentAuthority) cachedMcpServers = { authority: currentAuthority, value: response }
+      setData(response)
     } catch (cause) {
-      setError(inlineError(cause))
-    } finally {
-      setBusy(null)
+      if (!signal?.aborted && mountedRef.current) setError(inlineError(cause))
     }
+  }, [])
+  useEffect(() => {
+    if (!canRead) return
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
+  }, [canRead, load])
+
+  const drainServer = useCallback(
+    async (serverId: string) => {
+      const slot = queueRef.current.get(serverId)
+      if (!slot || slot.running) return
+      slot.running = true
+      while (mountedRef.current) {
+        const target = slot.wanted
+        const latest = serversRef.current.get(serverId)
+        if (!latest) break
+        const currentlyOn = latest.scope.agents.includes(agentId)
+        if (currentlyOn === target) break
+        try {
+          const agents = target ? [...latest.scope.agents, agentId] : latest.scope.agents.filter(id => id !== agentId)
+          const reply = await api<{ server?: McpServerView }>(`mcp/servers/${encodeURIComponent(serverId)}`, {
+            method: 'PATCH',
+            body: { requestId: newRequestId(), baseRevision: latest.revision, scope: { ...latest.scope, agents } },
+          })
+          if (!mountedRef.current) return
+          if (reply.server) {
+            const updated = reply.server
+            serversRef.current.set(serverId, updated)
+            setData(previous => {
+              if (!previous) return previous
+              const next: McpServersResponse = {
+                ...previous,
+                servers: previous.servers.map(item => (item.id === serverId ? updated : item)),
+              }
+              const currentAuthority = currentAgentDataAuthority()
+              if (currentAuthority) cachedMcpServers = { authority: currentAuthority, value: next }
+              return next
+            })
+          } else {
+            await load()
+          }
+        } catch (cause) {
+          if (mountedRef.current) setError(inlineError(cause))
+          break
+        }
+      }
+      slot.running = false
+      queueRef.current.delete(serverId)
+      if (mountedRef.current) {
+        setOptimistic(previous => {
+          if (!previous.has(serverId)) return previous
+          const next = new Map(previous)
+          next.delete(serverId)
+          return next
+        })
+      }
+    },
+    [agentId, load],
+  )
+
+  if (!canRead) return null
+  const note = harnessNote(harness, builtin)
+  if (data === null) {
+    return (
+      <div className="agent-profile-section agent-mcp" aria-label="MCP" role="group">
+        <header className="agent-profile-heading">
+          <h3>MCP</h3>
+          {note ? (
+            <Hint label={note}>{builtin ? COPY.builtInDetail : COPY.piDetail}</Hint>
+          ) : (
+            <Hint label={COPY.settings}>{COPY.settingsDetail}</Hint>
+          )}
+        </header>
+        <div className="agent-mcp-card">
+          <div className="agent-mcp-empty">
+            <Loading label={COPY.loading} />
+          </div>
+        </div>
+        {error && <InlineNotice tone="error">{error}</InlineNotice>}
+      </div>
+    )
+  }
+
+  const effectiveChosen = (server: McpServerView) =>
+    optimistic.has(server.id) ? optimistic.get(server.id)! : server.scope.agents.includes(agentId)
+  // Keep list ordering stable while toggling so rows never jump from top to bottom mid-click.
+  const ordered = canAttach ? data.servers : agentServers(data.servers, agentId)
+  const attach = (server: McpServerView, on: boolean) => {
+    setError('')
+    setOptimistic(previous => new Map(previous).set(server.id, on))
+    const existing = queueRef.current.get(server.id)
+    if (existing) {
+      existing.wanted = on
+    } else {
+      queueRef.current.set(server.id, { wanted: on, running: false })
+    }
+    void drainServer(server.id)
   }
   return (
     <div className="agent-profile-section agent-mcp" aria-label="MCP" role="group">
@@ -112,24 +219,23 @@ export function McpSection({
         )}
       </header>
       <div className="agent-mcp-card">
-        {used.length === 0 && others.length === 0 ? (
+        {ordered.length === 0 ? (
           <p className="agent-mcp-empty">{COPY.empty}</p>
         ) : (
           <ul className="agent-mcp-list">
-            {[...used, ...others].map(server => {
-              const chosen = server.scope.agents.includes(agentId)
+            {ordered.map(server => {
+              const chosen = effectiveChosen(server)
+              const active = server.scope.all || chosen
               return (
-                <li key={server.id} data-mcp-server={server.name} data-dim={!used.includes(server) || !server.enabled ? '' : undefined}>
+                <li key={server.id} data-mcp-server={server.name} data-dim={!active || !server.enabled ? '' : undefined}>
                   <span className="agent-mcp-name">{server.name}</span>
                   {server.scope.all ? <span className="agent-mcp-tag">{COPY.all}</span> : <McpStatusWord server={server} />}
                   {canAttach && !server.scope.all && (
                     <Switch
                       label={COPY.useFor(server.name)}
                       checked={chosen}
-                      disabled={disabled || busy !== null}
-                      onCheckedChange={on => {
-                        void attach(server, on)
-                      }}
+                      disabled={disabled}
+                      onCheckedChange={on => attach(server, on)}
                     />
                   )}
                 </li>

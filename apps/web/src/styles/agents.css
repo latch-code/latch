@@ -634,12 +634,16 @@ button.agent-memory-topic:hover {
 .agent-switch-item:has(> .ui-button) {
   padding-bottom: var(--sp-10);
 }
+.agent-dispatch-item > .agent-dispatch-collapse {
+  justify-self: stretch;
+  min-width: 0;
+}
 .agent-dispatch-settings {
   display: grid;
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-10);
-  padding-block: var(--sp-12);
+  padding-bottom: var(--sp-12);
 }
 /* 放手程度: the three levels in a recessed well inside the capability card, with details behind the caption hint. */
 .agent-dispatch-level {
@@ -710,10 +714,18 @@ button.agent-memory-topic:hover {
   }
 }
 .agent-switch-card > .agent-github {
-  padding-bottom: var(--sp-12);
-}
-.agent-switch-card > .agent-github:not(:has(.agent-github-repos, .agent-github-command, .ui-button)) {
   padding-bottom: 0;
+}
+.agent-github-collapse {
+  justify-self: stretch;
+  min-width: 0;
+}
+.agent-github-body {
+  display: grid;
+  justify-items: start;
+  gap: var(--sp-10);
+  min-width: 0;
+  padding-block: var(--sp-4) var(--sp-12);
 }
 /* 「什么时候叫醒它」: switches inside the card, with any unavailability reason or state warning beside it. */
 .agent-wakes {
@@ -736,7 +748,7 @@ button.agent-memory-topic:hover {
   display: grid;
   min-width: 0;
 }
-.agent-wakes-issue > .ui-field {
+.agent-wakes-issue-field {
   max-width: 360px;
   padding-bottom: var(--sp-12);
 }
@@ -797,15 +809,52 @@ button.agent-memory-topic:hover {
   display: flex;
   align-items: center;
   gap: var(--sp-8);
+  min-height: 32px;
 }
 .agent-form-spacer {
   flex: 1;
+}
+.agent-autosave-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  white-space: nowrap;
+  transition: color var(--m-micro) var(--e-micro);
+}
+.agent-autosave-status[data-state='saved'] {
+  color: var(--ink-2);
+}
+.agent-autosave-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-full);
+  background: var(--accent);
+  animation: agent-autosave-pulse 1.1s ease-in-out infinite;
+}
+@keyframes agent-autosave-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-autosave-dot {
+    animation: none;
+    opacity: 0.8;
+  }
 }
 /* GitHub: the switch, what gh needs on this Mac, then the repositories read without asking. */
 .agent-github {
   display: grid;
   justify-items: start;
-  gap: var(--sp-10);
   min-width: 0;
 }
 .agent-github > .ui-switch-row {

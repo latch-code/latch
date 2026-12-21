@@ -13,6 +13,7 @@ struct PhoneRoomSnapshotIndex {
     let agentById: [String: PhoneAgentEntry]
     let mentionAgents: [(id: String, name: String)]
     let agentHueById: [String: String]
+    let roomMentionChips: [PromptMentionChip]
     let taskById: [String: NativeJSON]
     let validTaskIds: Set<String>
     let workspaceNameById: [String: String]
@@ -35,9 +36,24 @@ extension PhoneModel {
         agentHueById.reserveCapacity(agents.count)
         for entry in agents {
             agentById[entry.id] = entry
-            mentionAgents.append((id: entry.id, name: entry.name))
+            if !entry.name.isEmpty { mentionAgents.append((id: entry.id, name: entry.name)) }
             agentHueById[entry.id] = entry.avatar.hue
         }
+        // Pre-sort longest name first once per snapshot so message renderers skip O(A log A) sorting per bubble.
+        mentionAgents.sort { $0.name.count > $1.name.count }
+        var roomMentionChips: [PromptMentionChip] = []
+        roomMentionChips.reserveCapacity(mentionAgents.count + 2)
+        for item in mentionAgents {
+            if let entry = agentById[item.id] {
+                roomMentionChips.append(PromptMentionChip(
+                    marker: "@\(item.name)",
+                    name: item.name,
+                    icon: .agent(entry.avatar, entry.avatar.hue)
+                ))
+            }
+        }
+        roomMentionChips.append(PromptMentionChip(marker: "@用户", name: "用户", icon: .user))
+        roomMentionChips.append(PromptMentionChip(marker: "@user", name: "user", icon: .user))
         let rawTasks = snapshot["tasks"].array
         var taskById: [String: NativeJSON] = [:]
         taskById.reserveCapacity(rawTasks.count)
@@ -69,6 +85,7 @@ extension PhoneModel {
             agentById: agentById,
             mentionAgents: mentionAgents,
             agentHueById: agentHueById,
+            roomMentionChips: roomMentionChips,
             taskById: taskById,
             validTaskIds: Set(taskById.keys),
             workspaceNameById: workspaceNameById,
@@ -152,15 +169,43 @@ extension PhoneModel {
         )
     }
 
-    /** Loads initial room page (`?limit=60`) or O(k) incremental delta (`?after=<lastSettledId>`) inside the content window. */
+    /** Pre-warms `MarkdownCache` off the main thread for the latest room replies so scroll-to-bottom stays 120Hz. */
+    private func prewarmRoomMarkdown(_ detail: PhoneRoomDetail) {
+        let texts: [String] = detail.messages.suffix(14).compactMap { msg in
+            guard case .agent = msg.author, msg.status != "running", !msg.text.isEmpty else { return nil }
+            return msg.text
+        }
+        guard !texts.isEmpty else { return }
+        let uncached = texts.filter { MarkdownCache.cached($0) == nil }
+        guard !uncached.isEmpty else { return }
+        let current = generation, window = privateSnapshot.epoch
+        Task { [weak self] in
+            let parsed = await Task.detached(priority: .utility) { () -> [(String, [PhoneRichBlock]?)] in
+                uncached.map { text in
+                    (text, PhoneRichText.blocks(text))
+                }
+            }.value
+            guard let self, self.generation == current, self.privateSnapshot.accepts(window), self.hasContentWindow else { return }
+            for (text, blocks) in parsed {
+                MarkdownCache.store(MarkdownCache.Parse(text: text, blocks: blocks))
+            }
+        }
+    }
+
+    /** Loads initial room page (`?limit=30`) or O(k) incremental delta (`?after=<lastSettledId>`) inside the content window. */
     func loadAgentRoom(_ roomId: String, incremental: Bool = true) async -> Result<PhoneRoomDetail, Error> {
         guard let workspace, connected else { return .failure(NativeFailure.unavailable) }
         let current = generation, content = privateSnapshot.epoch
+        let beforeExisting = incremental ? cachedAgentRoom(roomId) : nil
+        // Zero-RTT warm open: when cached detail already matches the Host snapshot's exact `syncStamp`, skip network I/O.
+        if let beforeExisting, let summary = agentRoomSummary(roomId), beforeExisting.room.syncStamp == summary.syncStamp {
+            prewarmRoomMarkdown(beforeExisting)
+            return .success(beforeExisting)
+        }
         let seq = (Self.roomLoadSeq[roomId] ?? 0) &+ 1
         Self.roomLoadSeq[roomId] = seq
-        let beforeExisting = incremental ? cachedAgentRoom(roomId) : nil
         let after = beforeExisting.flatMap { PhoneAgentRooms.lastSettledMessageId($0.messages) }
-        guard let path = PhoneAgentRooms.detailPath(roomId: roomId, limit: after == nil ? 60 : nil, after: after) else {
+        guard let path = PhoneAgentRooms.detailPath(roomId: roomId, limit: after == nil ? 30 : nil, after: after) else {
             return .failure(NativeFailure.invalidRecord)
         }
         guard let lease = await workspace.lease(), lease.valid else { return .failure(NativeFailure.expired) }
@@ -181,6 +226,7 @@ extension PhoneModel {
                 ? PhoneAgentRooms.mergeDelta(previous: latestExisting, incoming: parsed)
                 : mergeRoomPreservingOlder(roomId, incoming: parsed)
             storeAgentRoom(merged)
+            prewarmRoomMarkdown(merged)
             if merged.room.attention?.kind == .failed {
                 let attendKey = "\(roomId):\(merged.room.attention?.messageId ?? ""):\(merged.room.revision)"
                 if Self.attendingRoomKeys.insert(attendKey).inserted {
@@ -195,6 +241,15 @@ extension PhoneModel {
             if PhoneAgents.readFailure(error) == .offline { wentAway(error) }
             return .failure(error)
         }
+    }
+
+    /** Reads a room member's backing session detail inside the content window so `AgentRoomDrawerSheet` shows real tool steps. */
+    func readRoomSessionDetail(_ sessionId: String) async -> NativeJSON? {
+        guard LinkBytes.matches(sessionId, "[A-Za-z0-9_-]{1,160}") else { return nil }
+        if case let .ready(json) = await readAgentPart("/link/api/tasks/\(sessionId)") {
+            return json
+        }
+        return nil
     }
 
     /** Marks viewed failed room turns opened on Host so `等你处理` clears across devices. */

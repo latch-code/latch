@@ -65,7 +65,13 @@
   font-weight: 600;
 }
 .titlebar-lead {
+  position: relative;
+  z-index: 3;
   padding-right: var(--sp-12);
+}
+.titlebar:not([data-shut]) .titlebar-lead:has(> .ui-icon-button) {
+  gap: var(--sp-6);
+  padding-right: var(--sp-8);
 }
 .titlebar[data-shut] .titlebar-lead {
   background: var(--canvas);

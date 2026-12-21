@@ -32,7 +32,8 @@ import UIKit
                 if next == plain.length { trailing = hadTrailing && !copying }
                 else {
                     let unit = plain.character(at: next)
-                    trailing = unit == 32 || !phonePromptWhitespace(unit) || hadTrailing
+                    let cjkPunct = Self.isCJKClosingOrPunctuation(unit)
+                    trailing = unit == 32 || (!phonePromptWhitespace(unit) && !cjkPunct) || (hadTrailing && !cjkPunct)
                 }
                 let spelling = (leading ? " " : "") + marker + (trailing ? " " : "")
                 result += spelling
@@ -49,12 +50,22 @@ import UIKit
         let chip: PromptMentionChip
     }
 
+    private static func isCJKClosingOrPunctuation(_ unit: UInt16) -> Bool {
+        // Common Chinese/CJK punctuation that should hug a preceding mention chip without forcing an ASCII space.
+        [0x3001, 0x3002, 0xFF0C, 0xFF01, 0xFF1F, 0xFF1A, 0xFF1B, 0xFF09, 0x300B, 0x3011, 0x300D, 0x300F].contains(unit)
+    }
+
     static func matches(_ chips: [PromptMentionChip], in text: String) -> [Match] {
-        guard !chips.isEmpty, text.contains("@") else { return [] }
+        guard !chips.isEmpty, (text.contains("@") || text.contains("＠")) else { return [] }
         var candidates: [Match] = []
         let materials = PhoneInputReferences.materialRanges(in: text)
         for chip in chips {
-            for range in PhoneFileMentionToken.ranges(marker: chip.marker, in: text, excluding: materials) {
+            for range in PhoneFileMentionToken.ranges(
+                marker: chip.marker,
+                in: text,
+                excluding: materials,
+                flexibleBoundaries: chip.usesFlexibleBoundaries
+            ) {
                 candidates.append(Match(range: range, chip: chip))
             }
         }

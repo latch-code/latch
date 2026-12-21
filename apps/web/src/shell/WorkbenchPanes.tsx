@@ -24,11 +24,13 @@ const COPY = defineCopy(
 
 export function workbenchPanes(shell: ShellState) {
   // 看板 has no session list, panel or terminal of its own. An embedded remote stage has no sidebar of its own.
-  // Keep the sidebar toggle permanently anchored in `WorkbenchPanes` across every desktop view that owns the sidebar
-  // (sessions, 我的 Agent rooms/empty chats/overview, apps, marketplace) so it never teleports between `.titlebar-lead`
-  // and `.titlebar-views` when switching between empty Agents, rooms, and active chats.
+  // In Code space, keep the IDE 3-pane cluster [left, terminal, right] together in `WorkbenchPanes`.
+  // In 我的 Agent space, anchor the left-sidebar toggle directly on the LEFT inside `.titlebar-lead` above the sidebar
+  // it controls so it never sits stranded on the far-right edge (where it reads like a right drawer toggle in Group
+  // Chat rooms and empty Agent views) and never teleports across empty chats, active chats, rooms, or overview.
   const code = shell.route.entry === 'sessions' && !shell.board
-  const left = !shell.board && shell.sidebarColumn && !shell.embeddedStage
+  const inAgents = shell.space === 'agents'
+  const left = !shell.board && shell.sidebarColumn && !shell.embeddedStage && !inAgents
   const right = code && !shell.phone && (shell.route.start ? shell.homeInspector : Boolean(shell.summary || shell.canBrowseFiles))
   return { left, terminal: shell.canTerminal, right }
 }

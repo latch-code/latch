@@ -570,12 +570,26 @@ struct GridPath: Shape {
     }
 }
 
-/** The state word beside a face: 运行中 in ink, 等你处理 in amber, 失败 in red. */
+/** The state badge beside a face: running in accent pill, waiting in amber pill, failed in red pill. */
 struct FaceWord: View {
     let face: PhoneAgentFace
     let words: String
     var body: some View {
-        Text(words).font(.caption.weight(.medium))
-            .foregroundStyle(face == .waiting ? PhoneTheme.amber : face == .failed ? PhoneTheme.red : PhoneTheme.muted)
+        let tint: Color = face == .waiting ? PhoneTheme.amber : face == .failed ? PhoneTheme.red : face == .running ? PhoneTheme.accent : PhoneTheme.muted
+        let tinted = face == .waiting || face == .failed || face == .running
+        HStack(spacing: 4) {
+            if face == .running {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 5, height: 5)
+                    .accessibilityHidden(true)
+            }
+            Text(words)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(tint)
+        }
+        .padding(.horizontal, tinted ? 6 : 0)
+        .padding(.vertical, tinted ? 2 : 0)
+        .background(tinted ? tint.opacity(0.12) : Color.clear, in: Capsule())
     }
 }

@@ -10,6 +10,7 @@ import {
   Button,
   ButtonLink,
   CloseGlyph,
+  Collapse,
   CopyButton,
   ExternalGlyph,
   Hint,
@@ -21,6 +22,7 @@ import {
 } from '@latch-code/ui'
 import { api } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
+import { currentAgentDataAuthority, registerAgentDataCache } from './useAgentData.ts'
 
 const COPY = defineCopy(
   {
@@ -63,25 +65,41 @@ const COPY = defineCopy(
   },
 )
 
-/** `gh` on this Mac as the Host last read it; read again each time the switch is shown on. */
+let cachedGitHubStatus: { authority: string; value: GitHubCliStatus } | undefined
+registerAgentDataCache(() => {
+  cachedGitHubStatus = undefined
+})
+
+/** `gh` on this Mac as the Host last read it; hydrates from the current authority cache to avoid flicker and revalidates in background. */
 function useGitHubStatus(on: boolean): GitHubCliStatus | undefined {
-  const [status, setStatus] = useState<GitHubCliStatus>()
-  const load = useCallback(async (refresh: boolean) => {
+  const authority = currentAgentDataAuthority()
+  const [status, setStatus] = useState<GitHubCliStatus | undefined>(() =>
+    authority && cachedGitHubStatus?.authority === authority ? cachedGitHubStatus.value : undefined,
+  )
+  const load = useCallback(async (refresh: boolean, signal?: AbortSignal) => {
     try {
-      setStatus(await api<GitHubCliStatus>(`github/status${refresh ? '?refresh=1' : ''}`))
+      const next = await api<GitHubCliStatus>(`github/status${refresh ? '?refresh=1' : ''}`, { signal })
+      if (signal?.aborted) return
+      const currentAuthority = currentAgentDataAuthority()
+      if (currentAuthority) cachedGitHubStatus = { authority: currentAuthority, value: next }
+      setStatus(next)
     } catch {
-      setStatus(undefined)
+      if (!signal?.aborted) setStatus(undefined)
     }
   }, [])
   useEffect(() => {
     if (!on) return
-    void load(true)
+    const controller = new AbortController()
+    void load(true, controller.signal)
     // Coming back from the terminal where the person installed or logged in: read it again.
     const again = () => {
       if (document.visibilityState === 'visible') void load(true)
     }
     document.addEventListener('visibilitychange', again)
-    return () => document.removeEventListener('visibilitychange', again)
+    return () => {
+      controller.abort()
+      document.removeEventListener('visibilitychange', again)
+    }
   }, [on, load])
   return status
 }
@@ -131,64 +149,66 @@ export function GitHubSetting({
         disabled={disabled}
         onCheckedChange={onChange}
       />
-      {on && status?.gh === 'missing' && (
-        <ButtonLink variant="ghost" size="xs" href={GITHUB_CLI_INSTALL_URL} target="_blank" rel="noopener noreferrer">
-          {COPY.install}
-          <Icon icon={ExternalGlyph} size={12} />
-        </ButtonLink>
-      )}
-      {on && status?.gh === 'logged-out' && (
-        <span className="agent-github-command">
-          <code>{GITHUB_CLI_LOGIN_COMMAND}</code>
-          <CopyButton text={GITHUB_CLI_LOGIN_COMMAND} label={COPY.copyLogin} size="xs" />
-        </span>
-      )}
-      {on && (
-        <div className="agent-github-repos">
-          {/* Inside the Agent's form: Enter adds the repository instead of saving the form. */}
-          <div className="agent-github-add">
-            <TextField
-              label={COPY.repos}
-              placeholder={COPY.repoPrompt}
-              value={typed}
-              disabled={disabled || full}
-              spellCheck={false}
-              autoCapitalize="off"
-              autoComplete="off"
-              maxLength={400}
-              {...(problem ? { error: problem } : full ? { hint: COPY.full } : {})}
-              onKeyDown={event => {
-                if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
-                event.preventDefault()
-                add()
-              }}
-              onChange={event => {
-                setTyped(event.target.value)
-                if (problem) setProblem('')
-              }}
-            />
-            <Button type="button" size="md" disabled={disabled || full || !typed.trim()} onClick={add}>
-              {COPY.add}
-            </Button>
-          </div>
-          {repos.length > 0 && (
-            <ul className="agent-github-list" aria-label={COPY.repos}>
-              {repos.map(repo => (
-                <li key={repo} className="agent-github-repo">
-                  <span>{repo}</span>
-                  <IconButton
-                    icon={CloseGlyph}
-                    size="xs"
-                    label={COPY.remove(repo)}
-                    disabled={disabled}
-                    onClick={() => onReposChange(repos.filter(item => item !== repo))}
-                  />
-                </li>
-              ))}
-            </ul>
+      <Collapse open={on} lazy className="agent-github-collapse">
+        <div className="agent-github-body">
+          {status?.gh === 'missing' && (
+            <ButtonLink variant="ghost" size="xs" href={GITHUB_CLI_INSTALL_URL} target="_blank" rel="noopener noreferrer">
+              {COPY.install}
+              <Icon icon={ExternalGlyph} size={12} />
+            </ButtonLink>
           )}
+          {status?.gh === 'logged-out' && (
+            <span className="agent-github-command">
+              <code>{GITHUB_CLI_LOGIN_COMMAND}</code>
+              <CopyButton text={GITHUB_CLI_LOGIN_COMMAND} label={COPY.copyLogin} size="xs" />
+            </span>
+          )}
+          <div className="agent-github-repos">
+            {/* Inside the Agent's form: Enter adds the repository instead of saving the form. */}
+            <div className="agent-github-add">
+              <TextField
+                label={COPY.repos}
+                placeholder={COPY.repoPrompt}
+                value={typed}
+                disabled={disabled || full}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoComplete="off"
+                maxLength={400}
+                {...(problem ? { error: problem } : full ? { hint: COPY.full } : {})}
+                onKeyDown={event => {
+                  if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+                  event.preventDefault()
+                  add()
+                }}
+                onChange={event => {
+                  setTyped(event.target.value)
+                  if (problem) setProblem('')
+                }}
+              />
+              <Button type="button" size="md" disabled={disabled || full || !typed.trim()} onClick={add}>
+                {COPY.add}
+              </Button>
+            </div>
+            {repos.length > 0 && (
+              <ul className="agent-github-list" aria-label={COPY.repos}>
+                {repos.map(repo => (
+                  <li key={repo} className="agent-github-repo">
+                    <span>{repo}</span>
+                    <IconButton
+                      icon={CloseGlyph}
+                      size="xs"
+                      label={COPY.remove(repo)}
+                      disabled={disabled}
+                      onClick={() => onReposChange(repos.filter(item => item !== repo))}
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
-      )}
+      </Collapse>
     </div>
   )
 }

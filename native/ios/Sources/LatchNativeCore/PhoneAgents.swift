@@ -191,7 +191,7 @@ public enum PhoneAgentAccess: String, Equatable, Sendable {
  * grey where it is unknown. An Agent with a picture (`kind: "image"`) keeps its face or dot-matrix icon beside it, and
  * this App draws that fallback until it shows pictures.
  */
-public struct PhoneAgentAvatar: Equatable, Sendable {
+public struct PhoneAgentAvatar: Hashable, Sendable {
     public static let brackets = ["round", "curly", "square", "angle"]
     public static let eyeKinds = ["dot", "arc", "oval", "sleepy"]
     public static let hues = [

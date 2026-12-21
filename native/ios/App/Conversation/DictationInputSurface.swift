@@ -8,6 +8,8 @@ struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action:
     @ObservedObject var dictation: LocalDictation
     @Binding var focused: Bool
     var inSheet = false
+    /// When true (e.g. focused or multi-line composer on mobile), expands cleanly to a 2-row card with 100%-wide editor above the toolbar.
+    var expandedLayout = false
     @ViewBuilder let menu: () -> Menu
     @ViewBuilder let editor: () -> Editor
     @ViewBuilder let microphone: () -> Microphone
@@ -19,9 +21,11 @@ struct DictationInputSurface<Menu: View, Editor: View, Microphone: View, Action:
 
     var body: some View {
         let active = dictation.isActive
+        let twoRow = !active && !inSheet && expandedLayout
         let showsDismissButton = focused && !active
-        let shape = RoundedRectangle(cornerRadius: active ? 18 : inSheet ? 16 : 26, style: .continuous)
-        return DictationInputLayout(active: active, inSheet: inSheet, showsDismissButton: showsDismissButton) {
+        let cornerRadius: CGFloat = active ? 18 : inSheet ? 16 : twoRow ? 22 : 26
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return DictationInputLayout(active: active, inSheet: inSheet, twoRow: twoRow, showsDismissButton: showsDismissButton) {
             ZStack { if !active { menu() } }.transaction { if !active { $0.animation = nil } }
             ZStack {
                 editor()
@@ -91,10 +95,12 @@ private struct DictationInputLayout: Layout {
         let width: CGFloat
         let active: Bool
         let inSheet: Bool
+        let twoRow: Bool
         let showsDismissButton: Bool
     }
     let active: Bool
     let inSheet: Bool
+    let twoRow: Bool
     let showsDismissButton: Bool
 
     func makeCache(subviews: Subviews) -> Cache { Cache() }
@@ -105,7 +111,7 @@ private struct DictationInputLayout: Layout {
         let width = proposal.width ?? 320
         let positions = resolvedPositions(width: width, subviews: subviews, cache: &cache)
         let height = positions.map(\.maxY).max() ?? 0
-        return CGSize(width: width, height: height + (active ? 7 : inSheet ? 8 : 4))
+        return CGSize(width: width, height: height + (active ? 7 : inSheet ? 8 : twoRow ? 6 : 4))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
@@ -117,7 +123,7 @@ private struct DictationInputLayout: Layout {
     }
 
     private func resolvedPositions(width: CGFloat, subviews: Subviews, cache: inout Cache) -> [CGRect] {
-        let key = Key(width: width, active: active, inSheet: inSheet, showsDismissButton: showsDismissButton)
+        let key = Key(width: width, active: active, inSheet: inSheet, twoRow: twoRow, showsDismissButton: showsDismissButton)
         if cache.key == key { return cache.frames }
         let computed = positions(width: width, subviews: subviews)
         cache.key = key
@@ -159,6 +165,20 @@ private struct DictationInputLayout: Layout {
                 place(.editor, x: 14, y: 14, size: CGSize(width: inner, height: editor.height))
                 place(.menu, x: 10, y: footer, size: menu)
                 place(.microphone, x: width - 10 - mic.width, y: footer, size: mic)
+            } else if twoRow {
+                // Full-width top text area (~342pt on 390pt iPhone) with crisp bottom toolbar row.
+                let padX: CGFloat = 14
+                let topY: CGFloat = 12
+                let inner = max(0, width - 2 * padX)
+                let editor = size(.editor, width: inner)
+                let editorH = max(24, editor.height)
+                let rowHeight = max(44, menu.height, mic.height, action.height)
+                let footerY = topY + editorH + 4
+                let micX = width - 6 - action.width - (action.width > 0 ? 2 : 0) - mic.width
+                place(.editor, x: padX, y: topY, size: CGSize(width: inner, height: editorH))
+                place(.menu, x: 6, y: footerY + (rowHeight - menu.height) / 2, size: menu)
+                place(.microphone, x: micX, y: footerY + (rowHeight - mic.height) / 2, size: mic)
+                place(.action, x: width - 6 - action.width, y: footerY + (rowHeight - action.height) / 2, size: action)
             } else {
                 let controls = [menu, mic, action]
                 let spacing = CGFloat(controls.filter { $0.width > 0 }.count) * 4

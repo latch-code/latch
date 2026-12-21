@@ -16,8 +16,7 @@ struct AgentsTabView: View {
                     if PhoneAgentRooms.validRoomId(next) {
                         model.selectAgentRoom(next)
                     } else {
-                        let waitingTopic = model.agentsDashboard().rows.first(where: { $0.id == next })?.waitingSessionId
-                        model.selectAgent(next, topic: waitingTopic)
+                        model.selectAgent(next)
                     }
                 } else {
                     selectionCoordinator.reset()
@@ -52,8 +51,8 @@ struct AgentsTabView: View {
             } else if let id = model.agentPath.first {
                 NavigationStack { AgentChat(id: id) }.id([model.generation.uuidString, id])
             }
-            // Only a list with Agents in it asks for a choice; a list showing its own state leaves the detail empty.
-            else if model.agentAccess == .ready && !model.agentsDashboard().rows.isEmpty {
+            // Only a list with Agents in it asks for a choice on iPad/regular widths; compact never renders empty detail.
+            else if width != .compact && model.agentAccess == .ready && !model.agentsDashboard().rows.isEmpty {
                 PhoneStateView(title: "选择 Agent", symbol: "person.crop.circle").background(PhoneTheme.canvas)
             } else {
                 PhoneTheme.canvas.ignoresSafeArea()
@@ -208,12 +207,9 @@ private struct AgentList: View {
                 || ($0.lastMessage?.preview.lowercased().contains(needle) ?? false)
         }
         let optimisticPinStamps: [String: String?] = optimisticPins.mapValues(\.stamp)
-        let unifiedAll = PhoneAgentsDashboard.unifiedChats(
-            rows: allRows,
-            rooms: allRooms,
-            connected: model.connected,
-            optimisticPins: optimisticPinStamps
-        )
+        let unifiedAll = access == .ready
+            ? model.unifiedAgentChats(optimisticPins: optimisticPinStamps)
+            : (pinned: [], feed: [])
         let unifiedFiltered = needle.isEmpty
             ? unifiedAll
             : PhoneAgentsDashboard.unifiedChats(
@@ -222,6 +218,7 @@ private struct AgentList: View {
                 connected: model.connected,
                 optimisticPins: optimisticPinStamps
             )
+        let taskById = access == .ready ? model.roomSnapshotIndex().taskById : [:]
         let serverPinDigest: [String: Bool] = {
             guard !optimisticPins.isEmpty else { return [:] }
             var map: [String: Bool] = [:]
@@ -259,10 +256,21 @@ private struct AgentList: View {
             var seen = Set<String>()
             var ids: [String] = []
             for item in attentionTopics where seen.insert(item.id).inserted { ids.append(item.id) }
-            for topic in larkTopics.prefix(4) where seen.insert(topic.id).inserted { ids.append(topic.id) }
-            for row in rows {
-                if let sid = row.prefetchSessionId, seen.insert(sid).inserted { ids.append(sid) }
+            for item in pinnedItems {
+                if let sid = item.row?.prefetchSessionId, seen.insert(sid).inserted { ids.append(sid) }
             }
+            for item in feedItems {
+                if let sid = item.row?.prefetchSessionId, seen.insert(sid).inserted { ids.append(sid) }
+            }
+            for topic in larkTopics.prefix(4) where seen.insert(topic.id).inserted { ids.append(topic.id) }
+            return ids
+        }()
+        let roomPrefetchOrder: [String] = {
+            guard access == .ready && model.offersAgentRooms else { return [] }
+            var seen = Set<String>()
+            var ids: [String] = []
+            for item in pinnedItems where item.kind == .room && seen.insert(item.rawId).inserted { ids.append(item.rawId) }
+            for item in feedItems where item.kind == .room && seen.insert(item.rawId).inserted { ids.append(item.rawId) }
             return ids
         }()
         let prefetchTrigger = "\(model.selectedHost?.id ?? "")|\(model.hasContentWindow)|\(model.projectListConfirmed)|\(model.sessionId == nil)|\(model.snapshot["revision"].integer ?? 0)"
@@ -304,7 +312,7 @@ private struct AgentList: View {
                 createdHelperBanner(allRows: allRows)
 
                 if !pinnedItems.isEmpty {
-                    unifiedPinnedSection(items: pinnedItems)
+                    unifiedPinnedSection(items: pinnedItems, taskById: taskById)
                 }
 
                 if attentionTotal > 0 {
@@ -335,6 +343,7 @@ private struct AgentList: View {
                 unifiedChatsSection(
                     allRows: allRows,
                     feedItems: feedItems,
+                    taskById: taskById,
                     bare: bare,
                     larkEmpty: larkTopics.isEmpty,
                     hasUpperOrLowerSections: hasUpperOrLowerSections,
@@ -406,9 +415,19 @@ private struct AgentList: View {
                     PhoneNotificationBellButton()
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("新建 Agent", systemImage: "plus") { creating = true }
-                        .labelStyle(.iconOnly)
+                    if model.offersAgentRooms && !allRows.isEmpty {
+                        Menu {
+                            Button("新建 Agent", systemImage: "person.crop.circle.badge.plus") { creating = true }
+                            Button("新建聊天室", systemImage: "bubble.left.and.bubble.right") { creatingRoom = true }
+                        } label: {
+                            Label("新建", systemImage: "plus").labelStyle(.iconOnly)
+                        }
                         .disabled(!model.canRun)
+                    } else {
+                        Button("新建 Agent", systemImage: "plus") { creating = true }
+                            .labelStyle(.iconOnly)
+                            .disabled(!model.canRun)
+                    }
                 }
             }
         }
@@ -531,6 +550,9 @@ private struct AgentList: View {
         .onChange(of: prefetchTrigger, initial: true) { _, _ in
             guard access == .ready else { return }
             model.scheduleInboxPrefetch(candidates: visibleTracker.orderedCandidates(from: prefetchOrder))
+            if !roomPrefetchOrder.isEmpty {
+                model.scheduleRoomPrefetch(roomIds: roomPrefetchOrder)
+            }
         }
         .task(id: [String(readsInbox), model.generation.uuidString, model.privateSnapshot.epoch.uuidString,
                    model.snapshot["sourceReplyRevision"].string ?? ""] + inboxKeys) {
@@ -790,11 +812,16 @@ private struct AgentList: View {
         UserDefaults.standard.set(next, forKey: PhoneModel.agentPinsCollapsedKey(hostId))
     }
 
-    private func unifiedPinnedSection(items: [PhoneUnifiedChatItem]) -> some View {
-        let collapsedLimit = 8
+    private func isItemUnread(_ item: PhoneUnifiedChatItem, taskById: [String: NativeJSON]) -> Bool {
+        guard item.kind == .agent, let sid = item.row?.prefetchSessionId, let task = taskById[sid] else { return false }
+        return model.unread(task)
+    }
+
+    private func unifiedPinnedSection(items: [PhoneUnifiedChatItem], taskById: [String: NativeJSON]) -> some View {
+        let colCount = horizontalWidth == .regular ? 5 : 4
+        let collapsedLimit = colCount
         let overflow = items.count > collapsedLimit
         let shown = pinsExpanded || !overflow ? items : Array(items.prefix(collapsedLimit))
-        let colCount = horizontalWidth == .regular ? 5 : 4
         let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: colCount)
         let collapsedSummary = pinsCollapsed
             ? PhoneAgentsDashboard.pinnedFoldSummary(items: items, connected: model.connected)
@@ -822,10 +849,15 @@ private struct AgentList: View {
                             Button {
                                 selectionCoordinator.noteSelectionActivated()
                                 if item.kind == .room { model.selectAgentRoom(item.rawId) }
-                                else { model.selectAgent(item.rawId, topic: item.row?.waitingSessionId) }
+                                else { model.selectAgent(item.rawId) }
                             } label: {
-                                UnifiedPinnedTileView(item: item, active: active, connected: model.connected)
-                                    .equatable()
+                                UnifiedPinnedTileView(
+                                    item: item,
+                                    active: active,
+                                    connected: model.connected,
+                                    unread: isItemUnread(item, taskById: taskById)
+                                )
+                                .equatable()
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
@@ -888,6 +920,7 @@ private struct AgentList: View {
     @ViewBuilder private func unifiedChatsSection(
         allRows: [PhoneAgentOverviewRow],
         feedItems: [PhoneUnifiedChatItem],
+        taskById: [String: NativeJSON],
         bare: Bool,
         larkEmpty: Bool,
         hasUpperOrLowerSections: Bool,
@@ -925,6 +958,7 @@ private struct AgentList: View {
                         item: item,
                         index: index,
                         items: feedItems,
+                        taskById: taskById,
                         hostNow: hostNow,
                         prefetchOrder: prefetchOrder
                     )
@@ -937,6 +971,7 @@ private struct AgentList: View {
         item: PhoneUnifiedChatItem,
         index: Int,
         items: [PhoneUnifiedChatItem],
+        taskById: [String: NativeJSON],
         hostNow: Date,
         prefetchOrder: [String]
     ) -> some View {
@@ -945,6 +980,7 @@ private struct AgentList: View {
         let hideSeparator = index == items.count - 1 || ((isSelected || nextSelected) && !selectionCoordinator.isClearingCompactSelection)
         let formattedTime = PhoneAgentsDashboard.formatImTime(item.activityDate, now: hostNow)
         let remoteName = item.row.flatMap { resolveRemoteComputerName($0.entry.destination) }
+        let unread = isItemUnread(item, taskById: taskById)
         let canPin = model.canRun && model.connected && (item.kind == .room || (item.row.map { !$0.gone && $0.entry.revision > 0 } ?? false))
 
         Group {
@@ -957,7 +993,8 @@ private struct AgentList: View {
                         item: item,
                         formattedTime: formattedTime,
                         remoteComputerName: nil,
-                        connected: model.connected
+                        connected: model.connected,
+                        unread: false
                     )
                     .equatable()
                 }
@@ -967,14 +1004,15 @@ private struct AgentList: View {
                     item: item,
                     formattedTime: formattedTime,
                     remoteComputerName: remoteName,
-                    connected: model.connected
+                    connected: model.connected,
+                    unread: unread
                 )
                 .equatable()
             }
         }
         .tag(item.rawId)
         .tint(PhoneTheme.ink)
-        .listRowInsets(EdgeInsets(top: 10, leading: 18, bottom: 10, trailing: 18))
+        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
         .listRowBackground(
             PhoneListRowBackground(
                 rowIdentity: item.rawId,
@@ -1412,7 +1450,8 @@ struct RoomAvatarCollageView: View, @MainActor Equatable {
         let shown = Array(avatars.prefix(4))
         let count = shown.count
         let corner = size * 0.30
-        let cellSize: CGFloat = count <= 1 ? floor(size * 0.62) : floor((size - 8) / 2)
+        let inset: CGFloat = size <= 32 ? 4 : 6
+        let cellSize: CGFloat = count <= 1 ? floor(size * 0.66) : floor((size - inset) / 2)
         ZStack {
             RoundedRectangle(cornerRadius: corner, style: .continuous)
                 .fill(PhoneTheme.sunken)
@@ -1457,14 +1496,15 @@ struct RoomAvatarCollageView: View, @MainActor Equatable {
     }
 }
 
-/** One tile in the Unified Pinned Grid (1:1 Agent or 2x2 Room collage + status dot + 1-line label). */
+/** One tile in the Unified Pinned Grid (1:1 Agent or 2x2 Room collage + status/unread dot + 1-line label). */
 private struct UnifiedPinnedTileView: View, @MainActor Equatable {
     let item: PhoneUnifiedChatItem
     let active: Bool
     let connected: Bool
+    let unread: Bool
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.item == rhs.item && lhs.active == rhs.active && lhs.connected == rhs.connected
+        lhs.item == rhs.item && lhs.active == rhs.active && lhs.connected == rhs.connected && lhs.unread == rhs.unread
     }
 
     private var dotColor: Color? {
@@ -1473,7 +1513,7 @@ private struct UnifiedPinnedTileView: View, @MainActor Equatable {
         case .waiting: return PhoneTheme.amber
         case .failed: return PhoneTheme.red
         case .running: return PhoneTheme.accent
-        case .idle, .resting: return nil
+        case .idle, .resting: return unread ? PhoneTheme.accent : nil
         }
     }
 
@@ -1522,12 +1562,14 @@ private struct UnifiedIMRowView: View, @MainActor Equatable {
     let formattedTime: String?
     let remoteComputerName: String?
     let connected: Bool
+    let unread: Bool
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.item == rhs.item
             && lhs.formattedTime == rhs.formattedTime
             && lhs.remoteComputerName == rhs.remoteComputerName
             && lhs.connected == rhs.connected
+            && lhs.unread == rhs.unread
     }
 
     private var previewColor: Color {
@@ -1596,6 +1638,12 @@ private struct UnifiedIMRowView: View, @MainActor Equatable {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 0)
+                    if unread {
+                        Circle()
+                            .fill(PhoneTheme.accent)
+                            .frame(width: 7, height: 7)
+                            .accessibilityLabel("有未读消息")
+                    }
                     if let row = item.row, row.activeDelegatedCount > 0 {
                         Text("代码 \(row.activeDelegatedCount)")
                             .font(.caption2.weight(.medium))
@@ -1772,14 +1820,14 @@ extension View {
     }
 
     func agentSectionHeaderRow() -> some View {
-        listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 4, trailing: 20))
+        listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 4, trailing: 16))
             .listRowSeparator(.hidden)
             .listRowBackground(PhoneTheme.canvas)
     }
 
     func agentSectionRow() -> some View {
         tint(PhoneTheme.ink)
-            .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 20))
+            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
             .listRowSeparator(.hidden)
             .listRowBackground(PhoneTheme.canvas)
     }
@@ -1790,7 +1838,7 @@ extension View {
         showSeparator: Bool
     ) -> some View {
         tint(PhoneTheme.ink)
-            .listRowInsets(EdgeInsets(top: 9, leading: 20, bottom: 9, trailing: 20))
+            .listRowInsets(EdgeInsets(top: 9, leading: 16, bottom: 9, trailing: 16))
             .listRowBackground(
                 PhoneListRowBackground(
                     rowIdentity: identity,
@@ -1993,6 +2041,7 @@ struct ScheduleRow: View {
 
 struct AutomationRuns: View {
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.dismiss) private var dismiss
     let id: String
     let name: String
     /** A run's session is a topic of the Agent: it opens in the conversation. */
@@ -2007,7 +2056,12 @@ struct AutomationRuns: View {
                     if value["runs"].array.isEmpty { Text("还没有运行").foregroundStyle(PhoneTheme.muted) }
                     ForEach(Array(value["runs"].array.prefix(50).enumerated()), id: \.offset) { _, run in
                         let session = run["sessionId"].string.flatMap { id in model.snapshot["tasks"].array.contains { $0["id"].string == id } ? id : nil }
-                        Button { if let session { openTopic(session) } } label: {
+                        Button {
+                            if let session {
+                                dismiss()
+                                openTopic(session)
+                            }
+                        } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(PhoneTime.parse(run["at"]).map { PhoneTime.message($0, now: model.hostNow()) } ?? "").font(PhoneTheme.row).foregroundStyle(PhoneTheme.ink)

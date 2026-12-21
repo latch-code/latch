@@ -258,23 +258,27 @@ it(
       await page.screenshot({ path: join(OUT, 'desktop-dark-attachment-sent.png') })
 
       // Governance assertions: ZERO spurious notifications on the Bell badge, ZERO leaked room sessions in Code sidebar,
-      // and the sidebar toggle stays permanently anchored in WorkbenchPanes (never teleporting to .titlebar-lead).
+      // and in 我的 Agent the left-sidebar toggle sits on the LEFT inside `.titlebar-lead` (never stranded on the far right),
+      // while the right-side toggle genuinely opens the room's right process/diff drawer.
       await expect.poll(() => page.locator('[data-testid="notification-center-trigger"] .ui-count').count(), { timeout: 5_000 }).toBe(0)
       const roomTitlebar = await page.evaluate(() => ({
         leadToggle: document.querySelectorAll('.titlebar-lead button[aria-label="收起侧栏"]').length,
         paneToggle: document.querySelectorAll('.workbench-pane-controls button[aria-label="收起侧栏"]').length,
-        switchLeft: Math.round(document.querySelector<HTMLElement>('.titlebar-lead .shell-view-switch')!.getBoundingClientRect().left),
       }))
-      expect(roomTitlebar.leadToggle).toBe(0)
-      expect(roomTitlebar.paneToggle).toBe(1)
+      expect(roomTitlebar).toEqual({ leadToggle: 1, paneToggle: 0 })
+      const roomRightPanel = page.getByRole('button', { name: '群聊侧边面板', exact: true })
+      await roomRightPanel.waitFor({ state: 'visible', timeout: 5_000 })
+      await roomRightPanel.click()
+      await page.locator('.agent-room-drawer').waitFor({ state: 'visible', timeout: 5_000 })
+      await page.getByRole('button', { name: '收起侧边面板', exact: true }).click()
+      await page.locator('.agent-room-drawer').waitFor({ state: 'hidden', timeout: 5_000 })
       await page.getByRole('radio', { name: 'Code', exact: true }).first().click()
       await page.waitForTimeout(200)
       const codeTitlebar = await page.evaluate(() => ({
         leadToggle: document.querySelectorAll('.titlebar-lead button[aria-label="收起侧栏"]').length,
         paneToggle: document.querySelectorAll('.workbench-pane-controls button[aria-label="收起侧栏"]').length,
-        switchLeft: Math.round(document.querySelector<HTMLElement>('.titlebar-lead .shell-view-switch')!.getBoundingClientRect().left),
       }))
-      expect(codeTitlebar).toEqual(roomTitlebar)
+      expect(codeTitlebar).toEqual({ leadToggle: 0, paneToggle: 1 })
       expect(await page.locator('aside').filter({ hasText: '桌面端联调 ·' }).count()).toBe(0)
       expect(await page.locator('.titlebar .agent-room-titlebar-inner').count()).toBe(0)
       await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()

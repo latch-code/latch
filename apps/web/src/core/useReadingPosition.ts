@@ -141,6 +141,10 @@ export class ReadingPositionController {
   layout(viewport: ReadingViewport, prepending = false): void {
     const position = this.position
     if (!this.ready || !position) return
+    if (this.request && this.request.sessionId === this.sessionId && viewport.measure().height > 0) {
+      this.settleRequest(viewport)
+      return
+    }
     if (position.mode === 'read' && this.readerActive && !prepending) {
       // Do not counteract a drag, touch fling, or wheel sequence during layout.
       // Keep the last accepted scroll measurement until its native event arrives;
@@ -378,6 +382,8 @@ export class ReadingPositionController {
   private settleRequest(viewport: ReadingViewport | null): void {
     const request = this.request
     if (!request || request.sessionId !== this.sessionId || !this.ready || !viewport) return
+    // Wait until a hidden container (e.g. returning from AgentsPage) has laid out real viewport height before jumping.
+    if (viewport.measure().height <= 0) return
     this.request = null
     if (request.messageId && viewport.positionFor({ messageId: request.messageId, offset: REVEAL_MARGIN }) !== null)
       this.reveal(request.messageId, viewport)

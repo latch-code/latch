@@ -197,6 +197,9 @@ struct AgentWorkbenchView: View {
             }
         }
         .background(PhoneTheme.canvas)
+        .refreshable {
+            await model.refreshInbox()
+        }
         .sheet(item: $replyTarget) { SourceReplySheet(target: $0) }
         .task(id: [owner, model.generation.uuidString, model.privateSnapshot.epoch.uuidString,
                    model.snapshot["sourceReplyRevision"].string ?? ""]

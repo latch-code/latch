@@ -1430,6 +1430,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     if (owner && opening.section) setProfile(previous => ({ owner, section: opening.section, nonce: (previous?.nonce ?? 0) + 1 }))
     if (opening.kind === 'topic' && (target?.tab || delegation.pendingFor(opening.owner) === null)) {
       if (opening.sessionId !== selectedId) choose(opening.sessionId)
+      // Entering a Personal Agent chat always lands at the latest message on Frame 0 (like real IM).
+      reading.show(opening.sessionId)
       setRoute({ entry: 'sessions' })
       return
     }

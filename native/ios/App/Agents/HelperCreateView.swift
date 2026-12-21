@@ -8,12 +8,16 @@ struct HelperCreateSheet: View {
         case config = 2
     }
 
+    private enum FocusField { case name }
+
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
     let created: (String) -> Void
+    @FocusState private var focusedField: FocusField?
     @State private var draft = PhoneHelperDraft(harnessId: "")
     @State private var step: Step = .basic
     @State private var harnessQuery = ""
+    @State private var harnessesExpanded = false
     @State private var write: NativePendingWrite?
     @State private var outcome: PhoneAgentWrite?
     @State private var completedId: String?
@@ -184,7 +188,9 @@ struct HelperCreateSheet: View {
                         TextField("给它一个名字", text: $draft.name)
                             .font(PhoneTheme.body)
                             .foregroundStyle(PhoneTheme.ink)
-                            .submitLabel(.next)
+                            .focused($focusedField, equals: .name)
+                            .submitLabel(.done)
+                            .onSubmit { focusedField = nil }
                     }
                     if draft.name.utf16.count > 80 { limit("名字最多 80 字") }
                 }
@@ -293,9 +299,20 @@ struct HelperCreateSheet: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else {
-                let bounded = filteredReady.count > 4
-                let list = LazyVStack(spacing: 8) {
-                    ForEach(filteredReady) { candidate in
+                let searching = !harnessQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let limitCount = 4
+                let overflow = !searching && filteredReady.count > limitCount
+                let shownCandidates: [PhoneHelperCandidate] = {
+                    guard overflow && !harnessesExpanded else { return filteredReady }
+                    var slice = Array(filteredReady.prefix(limitCount))
+                    if let chosen = filteredReady.first(where: { $0.id == draft.harnessId }),
+                       !slice.contains(where: { $0.id == chosen.id }) {
+                        slice[slice.count - 1] = chosen
+                    }
+                    return slice
+                }()
+                VStack(spacing: 8) {
+                    ForEach(shownCandidates) { candidate in
                         let isSelected = draft.harnessId == candidate.id
                         Button {
                             choose(candidate.id)
@@ -306,17 +323,25 @@ struct HelperCreateSheet: View {
                         .disabled(locked)
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
-                }
-                .padding(8)
-
-                Group {
-                    if bounded {
-                        ScrollView { list }
-                            .frame(maxHeight: 284)
-                    } else {
-                        list
+                    if overflow {
+                        Button {
+                            harnessesExpanded.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(harnessesExpanded ? "收起列表" : "展开其余 \(filteredReady.count - shownCandidates.count) 个 Harness")
+                                Image(systemName: harnessesExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(PhoneTheme.ink2)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
+                .padding(8)
                 .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(PhoneTheme.line))
             }

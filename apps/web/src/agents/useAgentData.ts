@@ -5,6 +5,7 @@ import type {
   LarkConversationPreview,
   AgentHome,
   AppSnapshot,
+  CustomAgent,
   CustomAgentDetail,
   CustomAgentList,
   MemoryProposalList,
@@ -32,12 +33,40 @@ export type AgentRead<T> =
 const AGENT_READ_CACHE_LIMIT = 64
 let agentDataAuthority: string | null = null
 const agentReadCache = new Map<string, { version: string; value: unknown }>()
+const authorityClearListeners = new Set<() => void>()
+
+/** Registers a module-level cache to clear synchronously whenever the Host/device/scope authority changes. */
+export function registerAgentDataCache(clear: () => void): void {
+  authorityClearListeners.add(clear)
+}
+
+/** Current Host/device/scope cache authority, or null when disconnected / locked. */
+export function currentAgentDataAuthority(): string | null {
+  return agentDataAuthority
+}
 
 /** Purges all cached My Agent reads synchronously on Host/device/scope change or sign-out. */
 export function bindAgentDataAuthority(authority: string | null): void {
   if (agentDataAuthority === authority) return
   agentDataAuthority = authority
   agentReadCache.clear()
+  for (const clear of authorityClearListeners) clear()
+}
+
+/** Merges a freshly saved CustomAgent record into an existing CustomAgentDetail without dropping summary metrics. */
+export function mergeSavedAgent(previous: CustomAgentDetail, saved: CustomAgent): CustomAgentDetail {
+  const { memoryCount, sessionCount, available, unavailableReason, canAutomate, generalFacts } = previous.agent
+  const nextAgent: CustomAgentDetail['agent'] = {
+    ...saved,
+    skillCount: saved.skills.length + (saved.ownSkills?.length ?? 0),
+    memoryCount,
+    sessionCount,
+    available,
+    ...(unavailableReason !== undefined ? { unavailableReason } : {}),
+    canAutomate,
+    ...(generalFacts !== undefined ? { generalFacts } : {}),
+  }
+  return { ...previous, agent: nextAgent }
 }
 
 function readCachedAgent<T>(path: string | null): { version: string; value: T } | undefined {
@@ -65,13 +94,21 @@ function writeCachedAgent(path: string, version: string, value: unknown): void {
  * full data scope is locked without asking: the Host would refuse. Cached reads under the same authority draw on Frame 0
  * when switching between Agents and skip redundant network calls when `version` is unchanged.
  */
-function useAgentRead<T>(snapshot: Pick<AppSnapshot, 'device'>, path: string | null, version: string, cache = true) {
+function useAgentRead<T>(
+  snapshot: Pick<AppSnapshot, 'device'>,
+  path: string | null,
+  version: string,
+  cache = true,
+  shouldAdopt?: (previous: T | undefined, next: T) => boolean,
+) {
   const locked = !readsAgents(snapshot)
   const cached = !locked && cache ? readCachedAgent<T>(path) : undefined
   const [read, setRead] = useState<AgentRead<T>>(() =>
     locked ? { state: 'locked' } : cached ? { state: 'ready', value: cached.value } : { state: 'loading' },
   )
   const shown = useRef<T | undefined>(cached?.value)
+  const adoptGuard = useRef(shouldAdopt)
+  adoptGuard.current = shouldAdopt
   const [attempt, setAttempt] = useState(0)
   const reloadToken = useRef(0)
   useEffect(() => {
@@ -94,6 +131,7 @@ function useAgentRead<T>(snapshot: Pick<AppSnapshot, 'device'>, path: string | n
     api<T>(path, { signal: controller.signal })
       .then(value => {
         if (controller.signal.aborted) return
+        if (adoptGuard.current && !adoptGuard.current(shown.current, value)) return
         if (cache) writeCachedAgent(path, version, value)
         shown.current = value
         setRead({ state: 'ready', value })
@@ -124,7 +162,21 @@ function useAgentRead<T>(snapshot: Pick<AppSnapshot, 'device'>, path: string | n
   const reload = useCallback(() => {
     setAttempt(value => value + 1)
   }, [])
-  return { read, reload }
+  const update = useCallback(
+    (transform: (previous: T) => T) => {
+      if (locked || path === null) return
+      setRead(previous => {
+        if (!('value' in previous) || !previous.value) return previous
+        const next = transform(previous.value)
+        if (next === previous.value) return previous
+        shown.current = next
+        if (cache) writeCachedAgent(path, version, next)
+        return { state: 'ready', value: next }
+      })
+    },
+    [locked, path, version, cache],
+  )
+  return { read, reload, update }
 }
 
 /** What the snapshot says of the Agents, so the list is read again when any of them changes. */
@@ -224,7 +276,7 @@ function useReplyRead<T extends ReplyList | ReplyDetail>(
       return () => window.clearTimeout(timer)
     }
   }, [connected, path, sending, deadline, reload, result.read])
-  return result
+  return { read: result.read, reload: result.reload }
 }
 
 export function useSourceReplies(snapshot: SourceReplySnapshot, sessionId: string | null, version: string, connected: boolean) {
@@ -233,12 +285,13 @@ export function useSourceReplies(snapshot: SourceReplySnapshot, sessionId: strin
 
 /** A visible transcript turn only re-reads when its own delivery or body changes. */
 export function useTranscriptSourceReply(device: AppSnapshot['device'], row: PluginReplySummary, visible: boolean) {
-  return useAgentRead<ReplyDetail>(
+  const { read, reload } = useAgentRead<ReplyDetail>(
     { device },
     visible && device.scopes.includes('view') ? sourceReplyPath(row) : null,
     `${row.status}:${row.revision}`,
     false,
   )
+  return { read, reload }
 }
 
 export function useSourceReply(
@@ -290,28 +343,62 @@ export function useAgentList(
   return useAgentRead<CustomAgentList>(snapshot, enabled ? 'custom-agents' : null, enabled ? agentsVersion(snapshot) : '')
 }
 
-export function useAgentHome(snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'generalAgent' | 'tasks'>, owner: string) {
+export function useAgentHome(
+  snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'generalAgent' | 'tasks'>,
+  owner: string,
+  enabled = true,
+) {
   const assigned = findAgent(snapshot, owner)?.home
   const topics = snapshot.tasks.filter(task => topicOwner(task) === owner)
   const result = useAgentRead<AgentHome>(
     snapshot,
-    `custom-agents/${encodeURIComponent(owner)}/home`,
-    `${snapshot.device.id}:${assigned ?? ''}:${topics.map(topic => topic.id).join(',')}`,
+    enabled ? `custom-agents/${encodeURIComponent(owner)}/home` : null,
+    enabled ? `${snapshot.device.id}:${assigned ?? ''}:${topics.map(topic => topic.id).join(',')}` : '',
   )
-  const value = readsAgents(snapshot) && 'value' in result.read ? result.read.value : undefined
+  const value = enabled && readsAgents(snapshot) && 'value' in result.read ? result.read.value : undefined
   return { ...result, value: value?.owner === owner ? value : undefined }
 }
 
 /** An Agent's detail. A kept 通用's answer carries the same `agent` record as any other (and `general` for older pages). */
 export type AgentDetailValue = { kind: 'custom'; detail: CustomAgentDetail }
 
+/** Version key scoped strictly to one Agent's detail so edits on unrelated Agents never refetch this panel. */
+export function agentDetailVersion(snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>, id: string | null): string {
+  const present = snapshot.customAgents === undefined ? 'absent' : 'present'
+  if (id === null || id === 'new') return present
+  const found = findAgent(snapshot, id)
+  if (!found) return `missing|${present}`
+  return `${found.id}:${found.revision}:${found.memoryCount}:${found.sessionCount}:${found.available}:${found.canAutomate}|${present}`
+}
+
 export function useAgentDetail(
   snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'generalAgent' | 'tasks' | 'agentProposals'>,
   id: string | null,
 ) {
   const path = id === null || id === 'new' ? null : `custom-agents/${encodeURIComponent(id)}`
-  const { read, reload } = useAgentRead<CustomAgentDetail>(snapshot, path, agentsVersion(snapshot))
+  const { read, reload, update } = useAgentRead<CustomAgentDetail>(
+    snapshot,
+    path,
+    agentDetailVersion(snapshot, id),
+    true,
+    // Ignore stale in-flight GETs that resolve with an older revision than what was already adopted by a PATCH.
+    (previous, next) => !previous || previous.agent.id !== next.agent.id || next.agent.revision >= previous.agent.revision,
+  )
+  const adopt = useCallback(
+    (saved: CustomAgent) => {
+      update(previous =>
+        previous.agent.id === saved.id && saved.revision >= previous.agent.revision ? mergeSavedAgent(previous, saved) : previous,
+      )
+    },
+    [update],
+  )
+  const adoptDetail = useCallback(
+    (next: CustomAgentDetail) => {
+      update(previous => (previous.agent.id === next.agent.id && next.agent.revision >= previous.agent.revision ? next : previous))
+    },
+    [update],
+  )
   const value: AgentDetailValue | undefined = 'value' in read && read.value ? { kind: 'custom', detail: read.value } : undefined
   // A detail read for another Agent than the one shown now is not shown.
-  return { read, value: value?.detail.agent.id === id ? value : undefined, reload }
+  return { read, value: value?.detail.agent.id === id ? value : undefined, reload, adopt, adoptDetail }
 }

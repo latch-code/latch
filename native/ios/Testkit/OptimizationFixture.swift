@@ -1000,6 +1000,32 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         let upperUrlHit = segs.contains { if case let .link(label, url) = $0 { return label == "HTTPS://EXAMPLE.COM/PR/1" && url.scheme?.lowercased() == "https" }; return false }
         return cjkAsciiHit && hyphenRejected && upperUrlHit
     }()
+    let cjkMentionHit = PhoneAgentRooms.mentionQuery(in: "请@专业", selection: NSRange(location: 4, length: 0))
+    let fullWidthMentionHit = PhoneAgentRooms.mentionQuery(in: "请＠专业", selection: NSRange(location: 4, length: 0))
+    let midSentenceMentionHit = PhoneAgentRooms.mentionQuery(in: "请 @专 帮我看下", selection: NSRange(location: 4, length: 0))
+    let pinyinMentionHit = PhoneAgentRooms.mentionQuery(in: "@zhuan\u{2006}ye", selection: NSRange(location: 9, length: 0))
+    let emailMentionRejected = PhoneAgentRooms.mentionQuery(in: "dev@example", selection: NSRange(location: 11, length: 0)) == nil
+    let midSessionHit = PhoneAgentRooms.sessionQuery(in: "看看 #auth 的改动", selection: NSRange(location: 8, length: 0))
+    let fullWidthSessionHit = PhoneAgentRooms.sessionQuery(in: "看看 ＃auth", selection: NSRange(location: 8, length: 0))
+    let quoteCleanOk = PhoneAgentRooms.plainQuotePreview("**专业 Reviewer** 看 `main.ts` 和 [PR #1](https://example.com)") == "专业 Reviewer 看 main.ts 和 PR #1"
+    let statusWordsOk = PhoneAgentRooms.statusWords("running") == "运行中"
+        && PhoneAgentRooms.statusWords("waiting-approval") == "等你审批"
+        && PhoneAgentRooms.statusWords("completed") == "已完成"
+    let fullWidthFileTokenOk = PhoneFileMentionToken.active(in: "请＠专", selection: NSRange(location: 3, length: 0))?.query == "专"
+    let flexibleRangesOk = PhoneFileMentionToken.ranges(marker: "@专业 Reviewer", in: "请@专业 Reviewer，谢谢", flexibleBoundaries: true).count == 1
+    let agentMentionPinyinOk = PhoneAgentMentions.token("请＠zhuan\u{2006}ye", selection: NSRange(location: 10, length: 0))?.query == "zhuanye"
+    let composerQueriesOk = cjkMentionHit?.query == "专业"
+        && fullWidthMentionHit?.query == "专业"
+        && midSentenceMentionHit?.query == "专"
+        && pinyinMentionHit?.query == "zhuanye"
+        && emailMentionRejected
+        && midSessionHit?.query == "auth"
+        && fullWidthSessionHit?.query == "auth"
+        && quoteCleanOk
+        && statusWordsOk
+        && fullWidthFileTokenOk
+        && flexibleRangesOk
+        && agentMentionPinyinOk
     let agentOverhaulOk = matrixAltEyesOk
         && tabBadgeRoomsOk
         && generalFaceOk
@@ -1008,6 +1034,7 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         && orphanOpenOk
         && unknownSettledOk
         && mentionParityOk
+        && composerQueriesOk
 
     return [
         "rfcParity": rfcParity,

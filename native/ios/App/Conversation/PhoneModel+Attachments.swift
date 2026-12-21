@@ -99,6 +99,13 @@ extension PhoneModel {
         let selected = (try? selection.encoded()).flatMap { String(data: $0, encoding: .utf8) } ?? ""
         let wanted = selected + "|" + PhoneAttachments.revision(harness)
         var state = attachState(key)
+        if let cached = attachCapsCache[wanted], !asked {
+            state.caps = cached
+            state.revision = wanted
+            state.failed = false
+            if attachStates[key] != state { attachStates[key] = state }
+            return
+        }
         if state.caps == nil, let cached = attachCapsCache[wanted] {
             state.caps = cached
         }

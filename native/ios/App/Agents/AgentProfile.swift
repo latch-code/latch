@@ -17,6 +17,7 @@ struct AgentProfileSheet: View {
     /** The memory being written, held here with the sheet's navigation so a reread of the section never drops it. */
     @State private var editing: MemoryDraft?
     @StateObject private var files = SessionFilePreview()
+    @StateObject private var settingsQueue = AgentRunSettingsQueue()
     @State private var detent = PresentationDetent.medium
     @State private var editingAvatar = false
     private var general: Bool { id == PhoneAgents.generalId }
@@ -86,6 +87,7 @@ struct AgentProfileSheet: View {
             }
         }
         .onAppear {
+            settingsQueue.bind(owner: id)
             if let initialPart {
                 part = initialPart
                 if initialPart == .runSettings || initialPart == .memory { detent = .large }
@@ -130,6 +132,32 @@ struct AgentProfileSheet: View {
         }
     }
     @ViewBuilder private func runSettings(_ entry: PhoneAgentEntry) -> some View {
+        if settingsQueue.syncing || settingsQueue.justSaved {
+            HStack(spacing: 6) {
+                if settingsQueue.syncing {
+                    ProgressView().controlSize(.mini)
+                    Text("正在保存…")
+                } else {
+                    Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
+                    Text("已自动保存")
+                }
+            }
+            .font(PhoneTheme.caption)
+            .foregroundStyle(settingsQueue.justSaved ? PhoneTheme.ink2 : PhoneTheme.muted)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        if let outcome = settingsQueue.heldWrite != nil ? .unknown : settingsQueue.failure {
+            WriteNotice(
+                state: outcome,
+                retry: settingsQueue.heldWrite.map { _ in { settingsQueue.retryHeld(owner: id, model: model, onSettled: reload) } },
+                reload: {
+                    settingsQueue.clearFailure()
+                    reload()
+                },
+                held: settingsQueue.heldWrite,
+                settled: reload
+            )
+        }
         if entry.destination != .local { section("工作电脑") { AgentWorkComputer(entry: entry) } }
         if entry.destination == .local, model.snapshot["catalog"]["features"]["agentMentions"].bool {
             detailed { value in
@@ -139,11 +167,16 @@ struct AgentProfileSheet: View {
                 ConsultationPermission(owner: id, agent: agent, supported: supported,
                                        textOnly: general || engine["textOnlyConsultations"].bool, external: engine["level"].string == "L3",
                                        showsCodeDispatch: PhoneAutoTeam.supportedHost(model.snapshot),
-                                       supportsAutoTeam: general || (entry.harnessId == "standard" && agent["mode"].string == "agent"), saved: reload)
+                                       supportsAutoTeam: general || (entry.harnessId == "standard" && agent["mode"].string == "agent"),
+                                       settingsQueue: settingsQueue, saved: reload)
             }
         }
-        section(entry.destination == .local ? "电脑" : "原电脑上的定时") { ComputerSection(id: id, agent: general ? .null : summary) }
-        if !general, summary != .null { section("通知") { NotificationSection(agent: summary) } }
+        section(entry.destination == .local ? "电脑" : "原电脑上的定时") {
+            ComputerSection(id: id, agent: general ? .null : summary, settingsQueue: settingsQueue, onSettled: reload)
+        }
+        if !general, summary != .null {
+            section("通知") { NotificationSection(agent: summary, settingsQueue: settingsQueue, onSettled: reload) }
+        }
         section("工作位置") { Text(entry.place ?? "不带项目").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.ink2).lineLimit(1) }
         if !general {
             section("技能与工具") {
@@ -601,16 +634,16 @@ private struct ConsultationPermission: View {
     let external: Bool
     let showsCodeDispatch: Bool
     let supportsAutoTeam: Bool
+    @ObservedObject var settingsQueue: AgentRunSettingsQueue
     let saved: () -> Void
-    @State private var state: PhoneAgentWrite?
-    @State private var saving = false
-    private var on: Bool { agent["canConsultAgents"].bool }
-    private var held: NativePendingWrite? {
-        model.pending.first { item in
-            guard item.method == "PATCH", item.path == "/link/api/custom-agents/" + owner,
-                  let fields = try? NativeJSON.decode(item.body).object else { return false }
-            return fields["canConsultAgents"] != nil || fields["useOwnPermissionsForConsultations"] != nil || fields["canDispatchCode"] != nil || fields["canReadProjectSessionsExternally"] != nil
-        }
+    private var on: Bool { settingsQueue.bool("canConsultAgents", fallback: agent["canConsultAgents"].bool) }
+    private var localOn: Bool { settingsQueue.bool("canConsultLocalAgents", fallback: agent["canConsultLocalAgents"].bool) }
+    private var ownPermissionsOn: Bool {
+        settingsQueue.bool("useOwnPermissionsForConsultations", fallback: agent["useOwnPermissionsForConsultations"].bool)
+    }
+    private var dispatchCodeOn: Bool { settingsQueue.bool("canDispatchCode", fallback: agent["canDispatchCode"].bool) }
+    private var externalReadOn: Bool {
+        settingsQueue.bool("canReadProjectSessionsExternally", fallback: agent["canReadProjectSessionsExternally"].bool)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -626,13 +659,13 @@ private struct ConsultationPermission: View {
                     Button("允许联系其他本机 Agent") { setPermission(true) }.buttonStyle(PhoneActionStyle(.secondary)).disabled(locked)
                 }
             }
-            Toggle("允许按自身权限接单", isOn: Binding(get: { agent["useOwnPermissionsForConsultations"].bool },
+            Toggle("允许按自身权限接单", isOn: Binding(get: { ownPermissionsOn },
                                              set: { write(["useOwnPermissionsForConsultations": .bool($0)]) }))
                 .font(.body.weight(.medium)).disabled(locked)
             Text(receiveDetail)
                 .font(.caption).foregroundStyle(PhoneTheme.muted)
-            if showsCodeDispatch && (supported || agent["canDispatchCode"].bool) {
-                Toggle("允许派出代码会话", isOn: Binding(get: { agent["canDispatchCode"].bool },
+            if showsCodeDispatch && (supported || dispatchCodeOn) {
+                Toggle("允许派出代码会话", isOn: Binding(get: { dispatchCodeOn },
                                              set: { write(["canDispatchCode": .bool($0)]) }))
                     .font(.body.weight(.medium)).disabled(locked)
                 Text("你直接发消息时，Agent 可以在已保存项目中派发代码任务，会增加模型用量。" +
@@ -641,15 +674,12 @@ private struct ConsultationPermission: View {
                      (supportsAutoTeam ? "发送时可单独授权本轮自动组队。" : ""))
                     .font(.caption).foregroundStyle(PhoneTheme.muted)
             }
-            if supported || agent["canReadProjectSessionsExternally"].bool {
-                Toggle("允许外部消息查询项目会话", isOn: Binding(get: { agent["canReadProjectSessionsExternally"].bool },
+            if supported || externalReadOn {
+                Toggle("允许外部消息查询项目会话", isOn: Binding(get: { externalReadOn },
                                                    set: { write(["canReadProjectSessionsExternally": .bool($0)]) }))
                     .font(.body.weight(.medium)).disabled(locked)
                 Text("开启后，从飞书等外部消息触发这位 Agent 时，可只读查询已保存项目下的代码会话状态、分支与简短摘要；不含源码全文与密钥。")
                     .font(.caption).foregroundStyle(PhoneTheme.muted)
-            }
-            if let outcome = held == nil ? state : .unknown {
-                WriteNotice(state: outcome, retry: held.map { write in { submit(write) } }, reload: saved, held: held, settled: saved)
             }
         }
     }
@@ -658,9 +688,9 @@ private struct ConsultationPermission: View {
         return external ? "这个 Harness 以你的电脑账户运行。默认只回复文字，开启后可使用聊天中允许的工具。"
                         : "默认只回复文字。开启后，这位 Agent 接到委托时可以使用自己聊天中的工具和权限。"
     }
-    private var legacy: Bool { on && !agent["canConsultLocalAgents"].bool }
+    private var legacy: Bool { on && !localOn }
     private var locked: Bool {
-        !model.canRun || !model.transportReady || model.busy || saving || !model.pending.isEmpty || agent["revision"].integer == nil
+        !model.canRun || !model.transportReady || !model.pending.isEmpty || settingsQueue.heldWrite != nil || agent["revision"].integer == nil
     }
     private func setPermission(_ enabled: Bool) {
         guard !enabled || supported else { return }
@@ -669,21 +699,7 @@ private struct ConsultationPermission: View {
         write(fields)
     }
     private func write(_ fields: [String: NativeJSON]) {
-        guard !locked, let revision = agent["revision"].integer else { return }
-        var body = fields
-        body["baseRevision"] = .number(Double(revision))
-        guard let request = try? NativePendingWrite(method: .patch, path: "/link/api/custom-agents/" + owner, fields: body) else { return }
-        submit(request)
-    }
-    private func submit(_ request: NativePendingWrite) {
-        guard !saving else { return }
-        let host = model.generation, window = model.privateSnapshot.epoch
-        saving = true
-        Task {
-            let result = await model.writeAgent(request)
-            guard model.generation == host, model.privateSnapshot.accepts(window) else { return }
-            saving = false; state = result
-            if result == .done { saved() }
-        }
+        guard !locked else { return }
+        settingsQueue.enqueue(owner: owner, fields: fields, model: model, onSettled: saved)
     }
 }

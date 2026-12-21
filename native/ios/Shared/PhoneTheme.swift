@@ -116,6 +116,10 @@ enum PhoneTheme {
         let pair = agentHues[hue] ?? agentHues["neutral"]!
         return dynamic(pair.light, pair.dark)
     }
+    static func uiAgentHue(_ hue: String) -> UIColor {
+        let pair = agentHues[hue] ?? agentHues["neutral"]!
+        return uiDynamic(pair.light, pair.dark)
+    }
     private static func mixHex(_ top: UInt32, _ base: UInt32, weight: Double) -> UInt32 {
         [16, 8, 0].reduce(UInt32(0)) { result, shift in
             let t = Double(top >> UInt32(shift) & 255), b = Double(base >> UInt32(shift) & 255)

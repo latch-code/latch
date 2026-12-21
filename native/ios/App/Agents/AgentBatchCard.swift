@@ -39,6 +39,11 @@ extension AgentMentionSession {
                 batchPage = AgentBatchPage(window: window, rows: seeded)
             }
         }
+        // Yield briefly while the critical session body is loading so auxiliary batch reads never steal Relay cells.
+        if model.openingSessionId != nil {
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard !Task.isCancelled, model.generation == host, empty.visible(model, owner: owner, session: session) else { return }
+        }
         repeat {
             let response = await model.readAgentPart(path)
             guard !Task.isCancelled, model.generation == host, empty.visible(model, owner: owner, session: session) else { return }
