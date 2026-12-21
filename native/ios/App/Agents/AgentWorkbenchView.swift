@@ -130,7 +130,9 @@ struct AgentWorkbenchView: View {
     @State private var replyTarget: PhoneSourceReply.Target?
     @State private var acceptingAllMemories = false
     @State private var showAllReturned = false
-    @State private var larkInbox: NativeJSON?
+    @Environment(\.larkInbox) private var larkInbox
+    @Environment(\.retryLarkInbox) private var retryLarkInbox
+    @State private var showAllLark = false
 
     private var dashboard: PhoneAgentsDashboard { model.agentsDashboard() }
     private var slice: PhoneAgentWorkbenchSlice? { dashboard.workbenches[owner] }
@@ -141,19 +143,14 @@ struct AgentWorkbenchView: View {
     private var memoryProposals: [PhoneProposal] {
         pendingProposals.filter { $0.schedule == nil }
     }
-    private var incomingLark: [PhoneSourceReply.Conversation] {
-        guard model.agentAccess == .ready, model.connected, model.hasContentWindow,
-              model.snapshot["catalog"]["features"]["larkConversations"].bool else { return [] }
-        let raw = larkInbox ?? model.cachedAgentPart("/link/api/lark-conversations")
-        guard let raw else { return [] }
-        return model.larkConversations(from: raw).filter { $0.owner == owner }
-    }
-
     var body: some View {
+        let incomingLark = larkInbox.filter { $0.latest.owner == owner }
+        let retryLark = retryLarkInbox
         ScrollView {
             if let slice {
                 VStack(alignment: .leading, spacing: 20) {
                     heroCard(slice)
+                    if let retryLark { LarkInboxFailure(retry: retryLark) }
                     if !incomingLark.isEmpty {
                         larkSection(incomingLark)
                     }
@@ -166,14 +163,14 @@ struct AgentWorkbenchView: View {
                     if !slice.waitingReturn.isEmpty {
                         waitingReturnSection(slice)
                     }
-                    if !hasAnyWork(slice) && incomingLark.isEmpty {
+                    if !hasAnyWork(slice) && incomingLark.isEmpty && retryLark == nil {
                         emptyStepSection(slice)
                     }
                     if model.snapshot["catalog"]["features"]["automations"].bool && !slice.schedules.isEmpty {
                         schedulesSection(slice)
                     }
                     if !slice.otherTopics.isEmpty {
-                        let incomingIds = Set(incomingLark.map(\.id))
+                        let incomingIds = Set(incomingLark.flatMap { $0.topics.map(\.id) })
                         let remaining = slice.otherTopics.filter { !incomingIds.contains($0.id) }
                         if !remaining.isEmpty {
                             otherTopicsSection(remaining)
@@ -199,29 +196,12 @@ struct AgentWorkbenchView: View {
         .background(PhoneTheme.canvas)
         .refreshable {
             await model.refreshInbox()
+            if let retryLark { await retryLark() }
         }
         .sheet(item: $replyTarget) { SourceReplySheet(target: $0) }
-        .task(id: [owner, model.generation.uuidString, model.privateSnapshot.epoch.uuidString,
-                   model.snapshot["sourceReplyRevision"].string ?? ""]
-                   + model.snapshot["pluginTopics"].array.flatMap { [$0["sessionId"].string ?? "", $0["receivedAt"].string ?? ""] }) {
-            guard model.agentAccess == .ready, model.connected, model.hasContentWindow,
-                  model.snapshot["catalog"]["features"]["larkConversations"].bool,
-                  !model.snapshot["pluginTopics"].array.isEmpty else {
-                larkInbox = nil
-                return
-            }
-            let host = model.generation, window = model.privateSnapshot.epoch
-            if larkInbox == nil, let cached = model.cachedAgentPart("/link/api/lark-conversations") {
-                larkInbox = cached
-            }
-            if case let .ready(fresh) = await model.readAgentPart("/link/api/lark-conversations"),
-               !Task.isCancelled, host == model.generation, model.privateSnapshot.accepts(window) {
-                larkInbox = fresh
-            }
-        }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
             replyTarget = nil
-            larkInbox = nil
+            showAllLark = false
             showAllReturned = false
         }
     }
@@ -445,18 +425,23 @@ struct AgentWorkbenchView: View {
         }
     }
 
-    private func larkSection(_ topics: [PhoneSourceReply.Conversation]) -> some View {
+    private func larkSection(_ topics: [PhoneSourceReply.ConversationGroup]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             AgentsSectionHeader(title: "飞书对话", count: topics.count, symbol: "message")
             VStack(spacing: 8) {
-                ForEach(topics.prefix(5)) { topic in
+                ForEach(topics.prefix(showAllLark ? topics.count : 5)) { group in
+                    let topic = group.latest
+                    let target = model.larkDestination(group)
                     workbenchCardButton {
                         guard model.hasContentWindow, model.agentAccess == .ready,
-                              PhoneSourceReply.visibleSession(model.snapshot, session: topic.id) else { return }
-                        switchToChat(topic.id)
+                              PhoneSourceReply.visibleSession(model.snapshot, session: target.id) else { return }
+                        switchToChat(target.id)
                     } content: {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
+                                if model.unreadLarkTopic(target) {
+                                    Circle().fill(PhoneTheme.ink).frame(width: 6, height: 6).accessibilityLabel("有未读消息")
+                                }
                                 Text(verbatim: PhoneConversation.visible(topic.title))
                                     .font(PhoneTheme.row)
                                     .foregroundStyle(PhoneTheme.ink)
@@ -474,18 +459,20 @@ struct AgentWorkbenchView: View {
                                 if let kind = topic.kindWords, kind != topic.title {
                                     Text(kind)
                                 }
-                                if topic.status != .available && topic.status != .sent {
-                                    ToneWord(
-                                        word: topic.status.words,
-                                        tone: topic.status == .draft || topic.status == .unknown ? .warn
-                                            : topic.status == .unavailable ? .failed : .neutral
-                                    )
-                                }
+                                LarkGroupStatus(group: group)
                             }
                             .font(PhoneTheme.caption)
                             .foregroundStyle(PhoneTheme.muted)
                         }
                     }
+                }
+                if topics.count > 5 {
+                    Button(showAllLark ? "收起" : "查看其余 \(topics.count - 5) 个对话") {
+                        showAllLark.toggle()
+                    }
+                    .font(PhoneTheme.caption.weight(.medium))
+                    .foregroundStyle(PhoneTheme.ink2)
+                    .frame(minHeight: 44)
                 }
             }
         }
@@ -836,24 +823,33 @@ struct AgentTopicsSheet: View {
     let openTopic: (String, String) -> Void
     @State private var query = ""
 
+    @Environment(\.larkInbox) private var larkInbox
+    @Environment(\.retryLarkInbox) private var retryLarkInbox
     private var dashboard: PhoneAgentsDashboard { model.agentsDashboard() }
-    private var groups: [PhoneAgentTopicGroup] {
+
+    private func groups(sources: [String: PhoneSourceReply.ConversationGroup]) -> [PhoneAgentTopicGroup] {
         let base = showArchived ? dashboard.archivedTopicGroups : dashboard.openTopicGroups
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmed.isEmpty else { return base }
+        let childIds = Set(larkInbox.flatMap { $0.topics.dropFirst().map(\.id) })
         return base.compactMap { group in
-            let agentMatches = group.name.lowercased().contains(trimmed)
-            let filtered = agentMatches
-                ? group.topics
-                : group.topics.filter {
-                    $0.title.lowercased().contains(trimmed) || $0.kind.words.lowercased().contains(trimmed)
-                }
+            let whole = trimmed.isEmpty || group.name.lowercased().contains(trimmed)
+            let filtered = group.topics.filter { topic in
+                if !showArchived && childIds.contains(topic.id) { return false }
+                return whole || topic.title.lowercased().contains(trimmed) || topic.kind.words.lowercased().contains(trimmed)
+                    || sources[topic.id]?.matchingTopic(trimmed) != nil
+            }
             guard !filtered.isEmpty else { return nil }
             return PhoneAgentTopicGroup(id: group.id, name: group.name, avatar: group.avatar, gone: group.gone, topics: filtered)
         }
     }
 
     var body: some View {
+        let sources = Dictionary(uniqueKeysWithValues: larkInbox.map { ($0.latest.id, $0) })
+        let groups = groups(sources: sources)
+        let groupedCount = larkInbox.reduce(0) { $0 + $1.topics.count - 1 }
+        let openCount = max(0, dashboard.openTopicCount - groupedCount)
+        let retryLark = showArchived ? nil : retryLarkInbox
+        let byId = Dictionary(uniqueKeysWithValues: dashboard.openTopicGroups.flatMap { $0.topics.map { ($0.id, $0) } })
         NavigationStack {
             List {
                 if dashboard.openTopicCount + dashboard.archivedTopicCount >= 4 || !query.isEmpty {
@@ -866,13 +862,14 @@ struct AgentTopicsSheet: View {
                 }
                 if dashboard.archivedTopicCount > 0 || showArchived {
                     Picker("聊天范围", selection: $showArchived) {
-                        Text("当前（\(dashboard.openTopicCount)）").tag(false)
+                        Text("当前（\(openCount)）").tag(false)
                         Text("已归档（\(dashboard.archivedTopicCount)）").tag(true)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .plainAgentRow()
                 }
+                if let retryLark { LarkInboxFailure(retry: retryLark).plainAgentRow() }
                 if groups.isEmpty {
                     PhoneStateView(
                         title: !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -901,57 +898,35 @@ struct AgentTopicsSheet: View {
                             .accessibilityAddTraits(.isHeader)
 
                             ForEach(Array(group.topics.enumerated()), id: \.element.id) { index, topic in
-                                Button {
-                                    openTopic(topic.owner, topic.id)
-                                    dismiss()
-                                } label: {
-                                    PhoneNavigationLabel {
-                                        HStack(spacing: 10) {
-                                            VStack(alignment: .leading, spacing: 3) {
-                                                HStack(spacing: 6) {
-                                                    if model.unread(topic.task) {
-                                                        Circle().fill(PhoneTheme.ink2).frame(width: 6, height: 6)
-                                                            .accessibilityHidden(true)
-                                                    }
-                                                    Text(PhoneConversation.visible(topic.title))
-                                                        .font(PhoneTheme.row)
-                                                        .foregroundStyle(PhoneTheme.ink)
-                                                        .lineLimit(1)
+                                Group {
+                                    if let source = sources[topic.id], source.topics.count > 1 {
+                                        DisclosureGroup {
+                                            ForEach(source.topics) { row in
+                                                if let item = byId[row.id] {
+                                                    topicButton(item, title: row.preview, kind: row.kindWords)
                                                 }
+                                            }
+                                        } label: {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(verbatim: PhoneConversation.visible(source.latest.title)).font(PhoneTheme.row)
                                                 HStack(spacing: 6) {
-                                                    Text(topic.kind.words)
-                                                    if let at = topic.updatedAt {
-                                                        Text("·").accessibilityHidden(true)
-                                                        Text(PhoneTime.relative(at, now: model.hostNow()))
-                                                            .monospacedDigit()
-                                                    }
+                                                    Text(source.latest.kindWords ?? "飞书")
+                                                    LarkGroupStatus(group: source)
                                                 }
-                                                .font(PhoneTheme.caption)
-                                                .foregroundStyle(PhoneTheme.muted)
+                                                .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                                             }
-                                            Spacer(minLength: 6)
-                                            if let words = topic.statusWords {
-                                                ToneWord(word: words, tone: topic.tone)
-                                            }
+                                            .frame(minHeight: 44)
                                         }
-                                        .padding(.vertical, 4)
+                                        .tint(PhoneTheme.ink)
+                                    } else {
+                                        topicButton(topic, title: sources[topic.id]?.latest.title, kind: sources[topic.id]?.latest.kindWords)
                                     }
                                 }
-                                .buttonStyle(.plain)
                                 .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
                                 .listRowBackground(PhoneTheme.canvas)
                                 .listRowSeparator(.hidden, edges: .top)
                                 .listRowSeparator(index == group.topics.count - 1 ? .hidden : .visible, edges: .bottom)
                                 .listRowSeparatorTint(PhoneTheme.line)
-                                .contextMenu {
-                                    Button(model.unread(topic.task) ? "标为已读" : "标为未读",
-                                           systemImage: model.unread(topic.task) ? "checkmark.circle" : "app.badge") {
-                                        model.toggleSeen(topic.id)
-                                    }
-                                    if !PhoneSessionMenu.sections(topic.task, canRun: model.canRun).isEmpty {
-                                        SessionMenuButtons(task: topic.task)
-                                    }
-                                }
                             }
                         }
                     }
@@ -962,7 +937,10 @@ struct AgentTopicsSheet: View {
             .scrollContentBackground(.hidden)
             .background(PhoneTheme.canvas)
             .scrollDismissesKeyboard(.interactively)
-            .refreshable { await model.refreshInbox() }
+            .refreshable {
+                await model.refreshInbox()
+                if let retryLark { await retryLark() }
+            }
             .navigationTitle("全部聊天")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -976,6 +954,55 @@ struct AgentTopicsSheet: View {
         .presentationCornerRadius(28)
         .onChange(of: model.verifiedUntil == nil) { _, closed in if closed { query = ""; dismiss() } }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in query = ""; dismiss() }
+    }
+
+    private func topicButton(_ topic: PhoneAgentTopicItem, title: String?, kind: String?) -> some View {
+        Button {
+            openTopic(topic.owner, topic.id)
+            dismiss()
+        } label: {
+            PhoneNavigationLabel {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            if model.unread(topic.task) {
+                                Circle().fill(PhoneTheme.ink2).frame(width: 6, height: 6)
+                                    .accessibilityHidden(true)
+                            }
+                            Text(PhoneConversation.visible(title ?? topic.title))
+                                .font(PhoneTheme.row)
+                                .foregroundStyle(PhoneTheme.ink)
+                                .lineLimit(1)
+                        }
+                        HStack(spacing: 6) {
+                            Text(kind ?? topic.kind.words)
+                            if let at = topic.updatedAt {
+                                Text("·").accessibilityHidden(true)
+                                Text(PhoneTime.relative(at, now: model.hostNow()))
+                                    .monospacedDigit()
+                            }
+                        }
+                        .font(PhoneTheme.caption)
+                        .foregroundStyle(PhoneTheme.muted)
+                    }
+                    Spacer(minLength: 6)
+                    if let words = topic.statusWords {
+                        ToneWord(word: words, tone: topic.tone)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button(model.unread(topic.task) ? "标为已读" : "标为未读",
+                   systemImage: model.unread(topic.task) ? "checkmark.circle" : "app.badge") {
+                model.toggleSeen(topic.id)
+            }
+            if !PhoneSessionMenu.sections(topic.task, canRun: model.canRun).isEmpty {
+                SessionMenuButtons(task: topic.task)
+            }
+        }
     }
 }
 

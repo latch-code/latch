@@ -164,7 +164,7 @@ struct LarkIncomingBubble: View {
     let message: NativeJSON
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 4) {
+        VStack(alignment: .leading, spacing: 4) {
             if let reply = read.reply {
                 Text(verbatim: PhoneConversation.visible(reply.chatByline)).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                 ConversationText(text: PhoneConversation.visible(reply.chatBody ?? reply.message))
@@ -180,8 +180,8 @@ struct LarkIncomingBubble: View {
                 Text("正在读取飞书来信…").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
             }
         }
-        .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in width * 0.86 }
-        .frame(maxWidth: .infinity, alignment: .trailing)
+        .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in width * 0.86 }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

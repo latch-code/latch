@@ -1,11 +1,13 @@
 import '../styles/lazy/settings.css'
 import '../styles/lazy/agents.css'
+import '../styles/lazy/external-messages.css'
 import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Store } from 'lucide-react'
 
 import type { AgentWorkComputer } from '@latch-code/protocol'
 import { Button, ICON_STROKE, IconButton, InlineNotice, ChevronLeftGlyph, HistoryGlyph, PlusGlyph, OfflineGlyph } from '@latch-code/ui'
+import { snapshotAuthority } from '../core/useHarness.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { useRowPrefetch } from '../hooks/useRowPrefetch.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -239,7 +241,19 @@ export const AgentsPage = memo(
             }
             aria-hidden={(phone && !pushed) || undefined}
             inert={(phone && !pushed) || undefined}>
-            {roomId && (!phone || pushed) && <AgentRoomView key={roomId} shell={shell} roomId={roomId} active={active} onBack={back} />}
+            {roomId
+              && (!phone || pushed)
+              && (!locked && shell.access.scopes.has('view') ? (
+                <AgentRoomView
+                  key={JSON.stringify([snapshotAuthority(snapshot), roomId])}
+                  shell={shell}
+                  roomId={roomId}
+                  active={active}
+                  onBack={back}
+                />
+              ) : (
+                <LockedAgents />
+              ))}
             {chat
               && (!phone || pushed)
               && (target?.tab === 'home' ? (

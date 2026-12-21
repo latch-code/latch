@@ -1082,6 +1082,10 @@ import UIKit
             let docAgent = #"{"id":"\#(docs)","name":"文档助手","harnessId":"standard","mode":"agent","available":true,"canAutomate":true,"canSearchWeb":true,"skillCount":1,"memoryCount":2,"sessionCount":1,"revision":1,"avatar":{"kind":"face","bracket":"curly","eyes":"dot","hue":"pine"}}"#
             let recAgent = #"{"id":"\#(daily)","name":"Latch 推荐官","description":"负责整体梳理总结 Latch 的更新和发布","harnessId":"standard","mode":"agent","available":true,"canAutomate":true,"canDispatchCode":true,"canUseGitHub":true,"skillCount":2,"memoryCount":3,"sessionCount":1,"revision":1,"avatar":{"kind":"face","bracket":"round","eyes":"dot","hue":"slate"}}"#
             let larkTask = json(#"{"id":"ses_lark_1","title":"飞书 / Lark (latch-demo-bot· 私聊) · 你好呀","harnessId":"standard","mode":"agent","status":"idle","updatedAt":"{{-180}}","agent":{"customAgentId":"\#(docs)"}}"#)
+            let earlierLark = patched(larkTask) {
+                $0["id"] = .string("ses_lark_2")
+                $0["updatedAt"] = .string(stamp.string(from: Date().addingTimeInterval(-1800)))
+            }
             let recTask = json(#"{"id":"ses_rec_1","title":"梳理本周版本发布亮点","harnessId":"standard","mode":"agent","status":"idle","updatedAt":"{{-2400}}","agent":{"customAgentId":"\#(daily)"}}"#)
             model.snapshot = patched(model.snapshot) { root in
                 var catalog = root["catalog"]!.object, features = catalog["features"]!.object
@@ -1090,13 +1094,14 @@ import UIKit
                 catalog["features"] = .object(features)
                 root["catalog"] = .object(catalog)
                 root["customAgents"] = .array([json(docAgent), json(recAgent)])
-                root["tasks"] = .array([larkTask, recTask])
+                root["tasks"] = .array([larkTask, earlierLark, recTask])
                 root["agentChats"] = .object([
                     docs: .object(["state": .string("empty")]),
                     daily: .object(["state": .string("ready"), "sessionId": .string("ses_rec_1")])
                 ])
                 root["pluginTopics"] = .array([
-                    .object(["sessionId": .string("ses_lark_1"), "receivedAt": .string(stamp.string(from: Date().addingTimeInterval(-180)))])
+                    .object(["sessionId": .string("ses_lark_1"), "receivedAt": .string(stamp.string(from: Date().addingTimeInterval(-180)))]),
+                    .object(["sessionId": .string("ses_lark_2"), "receivedAt": .string(stamp.string(from: Date().addingTimeInterval(-1800)))])
                 ])
                 root["agentProposals"] = .object([
                     daily: .object(["pending": .number(2), "at": .string(stamp.string(from: Date().addingTimeInterval(-300)))])
@@ -1136,6 +1141,13 @@ import UIKit
                 }
             }
             if name == "agent-lark-markdown" {
+                model.snapshot = patched(model.snapshot) { root in
+                    root["catalog"] = patched(root["catalog"]!) { catalog in
+                        catalog["features"] = patched(catalog["features"]!) { $0["larkConversations"] = .bool(true) }
+                    }
+                    root["pluginTopics"] = .array([.object(["sessionId": .string("reply-topic"),
+                        "receivedAt": .string(stamp.string(from: Date().addingTimeInterval(-180)))])])
+                }
                 model.agentPath = [review]; model.agentTopicToOpen = "reply-topic"
             }
         case "agent-delegated", "agent-delegated-chat", "agent-delegated-open":
@@ -1586,8 +1598,17 @@ import UIKit
             return .ready(json(#"{"diagnostics":[]}"#))
         }
         if path == "/link/api/lark-conversations", (scene == "agents-lark-inbox" || scene == "agent-home") {
+            let chat = String(repeating: "c", count: 64)
             return .ready(json(#"""
-            {"conversations":[{"sessionId":"ses_lark_1","kind":"private","title":"飞书 / Lark (latch-demo-bot· 私聊) · 你好呀","sender":"张三","preview":"目前在飞书这边还是没法直接查看 Latch 项目的代码、会话与本地工作树，可回到工作台继续处理。","outgoing":true,"status":"sent"}]}
+            {"conversations":[
+                {"sessionId":"ses_lark_1","conversationId":"\#(chat)","kind":"private","title":"张三","preview":"这周的变更已经整理好，明天一起过一遍。","outgoing":true,"status":"sent"},
+                {"sessionId":"ses_lark_2","conversationId":"\#(chat)","kind":"private","title":"张三","preview":"能帮忙核对上周的发布清单吗？","outgoing":false,"status":"available"}
+            ]}
+            """#))
+        }
+        if path == "/link/api/lark-conversations", scene == "agent-lark-markdown" {
+            return .ready(json(#"""
+            {"conversations":[{"sessionId":"reply-topic","kind":"group","title":"编辑组交接","preview":"交接已确认。","outgoing":true,"status":"sent"}]}
             """#))
         }
         if path.hasSuffix("/batches") {

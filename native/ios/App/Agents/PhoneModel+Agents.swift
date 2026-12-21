@@ -46,6 +46,7 @@ extension PhoneModel {
     /** Switches to Code and opens an App-originated session with synchronous Frame-0 cache hydration. */
     func openAppOriginSession(_ targetId: String) {
         guard PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: targetId) else { return }
+        if let row = snapshot["tasks"].array.first(where: { $0["id"].string == targetId }), openRoomMember(row) { return }
         cancelInboxPrefetch()
         if workItemsShown { workItemsShown = false }
         if canHydrateSelectedBody, sessionId != targetId {
@@ -107,7 +108,7 @@ extension PhoneModel {
     }
 
     /** Memoized Lark inbox projection scoped to the active content window and snapshot revision. */
-    func larkConversations(from response: NativeJSON) -> [PhoneSourceReply.Conversation] {
+    func larkConversations(from response: NativeJSON) -> [PhoneSourceReply.ConversationGroup] {
         guard hasContentWindow, privateSnapshot.confirmed else { return [] }
         let window = privateSnapshot.epoch
         let replyRev = snapshot["sourceReplyRevision"].string ?? ""
@@ -118,7 +119,7 @@ extension PhoneModel {
            hit.raw == response {
             return hit.value
         }
-        let built = PhoneSourceReply.conversations(response, snapshot: snapshot)
+        let built = PhoneSourceReply.groupedConversations(response, snapshot: snapshot)
         larkConversationsCache = (window, snapshotVersion, replyRev, response, built)
         return built
     }

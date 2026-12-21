@@ -370,6 +370,7 @@ struct QuestionDrawer: View {
     /** Who asks: the session's Harness, by the name the list shows. */
     let asker: String
     var work: PhoneWorkDecisionContext? = nil
+    var room: PhoneDecisionContext? = nil
     /** About three lines of the prompt at any text size before it scrolls. */
     @ScaledMetric(relativeTo: .caption) private var promptLimit: CGFloat = 60
     @State private var page = 0
@@ -378,7 +379,7 @@ struct QuestionDrawer: View {
     @State private var writing = false
     private var questionId: String? { question["id"].string }
     private var items: [NativeJSON] { question["questions"].array }
-    private var mayEditAnswers: Bool { work == nil || model.canRun }
+    private var mayEditAnswers: Bool { (work == nil && room == nil) || model.canRun }
     private var awaitingThisAnswer: Bool {
         guard let questionId else { return false }
         return model.writesAwaitingConfirmation.contains { PhonePending.questionAnswerTarget($0)?.questionId == questionId }
@@ -386,7 +387,7 @@ struct QuestionDrawer: View {
     var body: some View {
         if question["dispatch"] != .null {
             DrawerCard {
-                AgentDispatchDrawer(question: question, sessionId: sessionId, work: work).id(question["id"].string)
+                AgentDispatchDrawer(question: question, sessionId: sessionId, work: work, room: room).id(question["id"].string)
             }
             .preference(key: VisibleQuestionSession.self, value: sessionId)
         } else { ordinary }
@@ -504,7 +505,7 @@ struct QuestionDrawer: View {
             if let text = other[id], !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { fields["other"] = .string(text) }
             return .object(fields)
         }
-        Task { await model.mutate(.post, path: "/link/api/tasks/\(sessionId)/questions/\(id)/answer", fields: ["answers": .array(answers)], context: work?.decision(in: model)) }
+        Task { await model.mutate(.post, path: "/link/api/tasks/\(sessionId)/questions/\(id)/answer", fields: ["answers": .array(answers)], context: room ?? work?.decision(in: model)) }
     }
 }
 

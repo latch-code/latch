@@ -1,9 +1,11 @@
 import type { AgentAvatar as AgentAvatarValue, TaskSummary } from '@latch-code/protocol'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   AlertGlyph,
   Button,
   ChevronRightGlyph,
+  Dialog,
+  TextAreaField,
   FileGlyph,
   FolderGlyph,
   Icon,
@@ -16,6 +18,7 @@ import {
 import { ApprovalDrawer } from '../composer/ApprovalDrawer.tsx'
 import { meaningfulQuestionPrompt, QuestionDrawer, useQuestionDrawer } from '../composer/QuestionDrawer.tsx'
 import { escapeHiddenCharacters, hasHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
+import { findAgent } from '../agents/model.ts'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { harnessName, runningHarness } from '../composerChoice.ts'
@@ -35,6 +38,11 @@ import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
   {
+    other: '填写其他答案',
+    answer: '你的答案',
+    submitAnswer: '提交答案',
+    next: '下一题',
+    cancel: '取消',
     excerpt: '拟写内容 · 摘录',
     proposed: '拟写内容',
     fullContent: '完整内容见原请求',
@@ -70,6 +78,11 @@ const COPY = defineCopy(
     viewTopic: '查看聊天',
   },
   {
+    other: 'Write another answer',
+    answer: 'Your answer',
+    submitAnswer: 'Submit answer',
+    next: 'Next question',
+    cancel: 'Cancel',
     excerpt: 'Proposed content · excerpt',
     proposed: 'Proposed content',
     fullContent: 'See the original request for the full content',
@@ -162,7 +175,7 @@ export function WorkbenchDecision({
   onOpenSession,
   featured = false,
   navigation,
-  person,
+  person: providedPerson,
   origin,
 }: {
   task: TaskSummary
@@ -181,6 +194,9 @@ export function WorkbenchDecision({
   featured?: boolean
   navigation?: ReactNode
 }) {
+  const inRoom = !!task.roomOf && shell.route.entry === 'agents' && shell.route.roomId === task.roomOf.roomId
+  const person = providedPerson ?? (inRoom && task.roomOf ? findAgent(shell.snapshot, task.roomOf.agentId) : undefined)
+  const visit = inRoom && shell.route.roomDecision?.sessionId === task.id ? shell.route.roomDecision : undefined
   const enabled = shell.connection === 'connected' && shell.access.scopes.has('view')
   const scope = `${shell.snapshot.device.id}:${shell.snapshot.device.dataScope}:${shell.snapshot.device.scopes.join(',')}`
   const read = useWorkbenchSession(task, scope, enabled)
@@ -200,6 +216,23 @@ export function WorkbenchDecision({
   })
   const status = workStatus(task, { connected: enabled, now: hostNow() })
   const [index, setIndex] = useState<number>()
+  // Offscreen decisions start reading only after they intersect the room viewport.
+  useEffect(() => {
+    if (!visit) return
+    const frame = requestAnimationFrame(() => {
+      const element = read.element.current
+      if (!element || element.closest('[inert]')) return
+      element.scrollIntoView({ block: 'nearest' })
+      element.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [visit, read.element])
+  const destination = visit?.approvalId ? detail?.approvals.findIndex(item => item.id === visit.approvalId) : undefined
+  useEffect(() => {
+    if (visit) setIndex(destination !== undefined && destination >= 0 ? destination : undefined)
+  }, [visit, destination])
+  const [writing, setWriting] = useState<{ id: string; step: number; text: string }>()
+  const editing = inRoom && asked && writing?.id === asked.question.id && writing.step === asked.draft.step ? writing : undefined
   const unknownIndex = detail?.approvals.findIndex(item => shell.statuses.get(item.id)?.uncertain) ?? -1
   const position = index ?? Math.max(0, unknownIndex)
   const approval = detail?.approvals[Math.min(position, detail.approvals.length - 1)]
@@ -359,7 +392,7 @@ export function WorkbenchDecision({
       {/* An approval's title already names the helper (「小满 想改 …」): the source line does not say it again. */}
       {!(person && approval) && source}
       {origin}
-      {!(resultVerb && !approval && !asked) && (
+      {!inRoom && !(resultVerb && !approval && !asked) && (
         <Button
           variant="ghost"
           size="xs"
@@ -371,7 +404,7 @@ export function WorkbenchDecision({
           </span>
         </Button>
       )}
-      {harness && !person && (
+      {harness && !person && !inRoom && (
         <span className="work-decision-harness">
           <HarnessTile harness={harness} size={14} />
           {harnessName(harness)}
@@ -388,6 +421,7 @@ export function WorkbenchDecision({
       ref={read.element}
       className="work-decision"
       data-work-session={task.id}
+      tabIndex={visit ? -1 : undefined}
       data-expanded={expanded ? '' : undefined}
       data-kind={approval ? 'approval' : asked ? 'question' : status.tone}>
       {!expanded && asked && !approvalUnknown ? (
@@ -446,7 +480,7 @@ export function WorkbenchDecision({
         <ApprovalDrawer
           presentation="workbench"
           builtin={detail.summary.harnessId === 'standard'}
-          emphasis={emphasis}
+          emphasis={emphasis || !!visit}
           context={context}
           {...(person ? { requester: person.name } : {})}
           approvals={detail.approvals}
@@ -471,7 +505,12 @@ export function WorkbenchDecision({
           asker={asker}
           canAnswer={canAnswer}
           disabledReason={!enabled ? COPY.answerOffline : COPY.readOnly}
-          onOther={openSession}
+          onOther={
+            inRoom
+              ? () =>
+                  setWriting({ id: asked.question.id, step: asked.draft.step, text: asked.draft.answers[asked.draft.step]?.other ?? '' })
+              : openSession
+          }
         />
       ) : (
         <div className="work-decision-result">
@@ -526,17 +565,59 @@ export function WorkbenchDecision({
               />
             </p>
           )}
-          <div className="work-decision-result-actions">
-            <Button size="sm" variant="outline" onClick={openSession}>
-              {task.runEnd?.unknownResultCount ? COPY.checkOutcome : person ? COPY.viewTopic : COPY.viewSession}
-            </Button>
-            {retryable && (
-              <Button size="sm" variant="outline" onClick={() => shell.retryFromWorkbench(detail)}>
-                {COPY.retry}
+          {!inRoom && (
+            <div className="work-decision-result-actions">
+              <Button size="sm" variant="outline" onClick={openSession}>
+                {task.runEnd?.unknownResultCount ? COPY.checkOutcome : person ? COPY.viewTopic : COPY.viewSession}
               </Button>
-            )}
-          </div>
+              {retryable && (
+                <Button size="sm" variant="outline" onClick={() => shell.retryFromWorkbench(detail)}>
+                  {COPY.retry}
+                </Button>
+              )}
+            </div>
+          )}
         </div>
+      )}
+      {inRoom && shell.actionError?.sessionId === task.id && (
+        <InlineNotice tone="error" secure onClose={() => shell.clearAction(task.id)}>
+          {shell.actionError.text}
+        </InlineNotice>
+      )}
+      {editing && asked && canAnswer && !asked.locked && (
+        <Dialog
+          open
+          secure
+          size="md"
+          title={COPY.other}
+          onClose={() => setWriting(undefined)}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setWriting(undefined)}>
+                {COPY.cancel}
+              </Button>
+              <Button
+                variant="primary"
+                disabled={!editing.text.trim()}
+                onClick={() => {
+                  asked.answerOther(editing.text.trim())
+                  setWriting(undefined)
+                }}>
+                {editing.step + 1 < asked.question.questions.length ? COPY.next : COPY.submitAnswer}
+              </Button>
+            </>
+          }>
+          <p>
+            <VisibleText text={asked.question.questions[editing.step]!.label} />
+          </p>
+          <TextAreaField
+            label={COPY.answer}
+            rows={4}
+            value={editing.text}
+            maxLength={2000}
+            onChange={event => setWriting({ ...editing, text: event.target.value })}
+          />
+        </Dialog>
       )}
     </article>
   )

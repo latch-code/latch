@@ -25,6 +25,7 @@ import {
   FolderGlyph,
   HistoryGlyph,
   MessageGlyph,
+  LockGlyph,
   ShieldAlertGlyph,
   TerminalGlyph,
   CopyButton,
@@ -132,6 +133,7 @@ import { defineCopy } from '../core/i18n.ts'
 const COMPOSER_COPY = defineCopy(
   {
     service: (harness: string) => `${harness} 用的模型服务`,
+    privateChat: '私下聊',
     rebuild: '第一条消息会把重建的对话文字一起发给',
     fork: (title: string) => `从「${title}」分叉`,
     moved: (title: string) => `接着「${title}」聊`,
@@ -166,6 +168,7 @@ const COMPOSER_COPY = defineCopy(
   },
   {
     service: (harness: string) => `Model service used by ${harness}`,
+    privateChat: 'Private chat',
     rebuild: 'The first message sends the reconstructed conversation to',
     fork: (title: string) => `Fork from “${title}”`,
     moved: (title: string) => `Continue “${title}”`,
@@ -1334,6 +1337,7 @@ export function SessionComposer({
     && !shell.snapshot.teams?.some(team => team.leadSessionId === current.summary.id && teamOpen(team))
     && !shell.agentMentions.targetId
     && !shell.agentMentions.attempt
+  const externalOwner = selectedId && historyHint ? shell.external?.bySession.get(selectedId)?.agentId : undefined
   const composer = (
     <>
       {references.picker}
@@ -1354,6 +1358,18 @@ export function SessionComposer({
               onClose={noteMode.end}
               returnFocus={() => composerRef.current?.focus({ preventScroll: true })}
             />
+          ) : historyHint && externalOwner && gate.kind === 'read-only' && !gate.reason && !editing && !submission.pending ? (
+            <div className="external-chat-footer">
+              <span role="note" data-lock="">
+                <Icon icon={LockGlyph} size={14} />
+                {historyHint}
+              </span>
+              {findAgent(shell.snapshot, externalOwner) && (
+                <Button variant="outline" size="sm" icon={MessageGlyph} onClick={() => shell.openMyAgent({ id: externalOwner })}>
+                  {COMPOSER_COPY.privateChat}
+                </Button>
+              )}
+            </div>
           ) : (
             editing && (
               <QueueEditForm

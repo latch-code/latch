@@ -201,6 +201,67 @@ it('projects the latest visible Lark turn and its confirmed reply without exposi
   expect(store.conversations(latest, visible)).toEqual([])
 })
 
+it('groups only identified Lark peers and chats of the same Agent, bot and installation, independently of thread or sender names', async () => {
+  const { store, dataDir } = await open()
+  const group = {
+    ...source,
+    conversation: { kind: 'group-mention' as const, key: 'c'.repeat(64) },
+    chat: { kind: 'group' as const, title: '编辑讨论', sender: '编辑甲', body: '请核对。' },
+    target: { app: 'app-a', bot: 'bot-a', chat: 'chat-a', message: 'message-a' },
+  }
+  const latest = new Map<string, string>()
+  const receive = async (id: string, changes: Partial<Parameters<PluginReplies['bind']>[0]> = {}) => {
+    const input = binding({ source: group, triggerHash: sha256Hex(id), ...changes })
+    await store.bind(input)
+    await store.attach(input.turnRequestId, id)
+    latest.set(id, input.triggerHash)
+  }
+  await receive('group')
+  await receive('topic', {
+    source: {
+      ...group,
+      target: { ...group.target, message: 'message-b', thread: 'true' },
+      chat: { ...group.chat, title: '已改名', sender: '编辑乙' },
+    },
+  })
+  await receive('other-agent', { agentId: 'other' })
+  await receive('other-install', { ownerKey: 'another' })
+  for (const field of ['app', 'bot', 'chat']) {
+    await receive('other-' + field, { source: { ...group, target: { ...group.target, [field]: 'other' } } })
+  }
+  for (const key of ['c', 'd']) {
+    await receive('private-' + key, {
+      source: { ...group, conversation: { kind: 'private', key: key.repeat(64) }, chat: { ...group.chat, kind: 'private' } },
+    })
+  }
+  await receive('legacy', { source: { ...source, chat: group.chat, target: group.target } })
+  await receive('incomplete', { source: { ...group, target: { app: 'only-app' } } })
+  await receive('unconfirmed', { source: { ...group, chat: { ...group.chat, kind: 'private' } } })
+  const previews = store.conversations(latest, () => true)
+  const byId = new Map(previews.map(row => [row.sessionId, row.conversationId]))
+  const key = byId.get('group')
+  expect(key).toMatch(/^[a-f0-9]{64}$/u)
+  expect(byId.get('topic')).toBe(key)
+  for (const id of ['legacy', 'incomplete', 'unconfirmed']) expect(byId.get(id)).toBeUndefined()
+  expect(new Set(previews.map(row => row.conversationId).filter(Boolean)).size).toBe(8)
+  expect(JSON.stringify(previews)).not.toMatch(/app-a|bot-a|chat-a|message-a|installed|cccccccccccc/u)
+  expect((await open(dataDir)).store.conversations(latest, () => true)).toEqual(previews)
+})
+
+it('keeps an uncertain delivery visible behind a newer message without exposing the earlier body', async () => {
+  const { store } = await open()
+  const row = await attached(store)
+  const draft = await store.saveDraft({ ...mutation(row), text: 'Earlier delivery' }, noop)
+  await store.decide(
+    { ...mutation(draft), decision: 'allow' },
+    effects(async () => ({ status: 'unknown' })),
+  )
+  const next = binding({ triggerHash: 'b'.repeat(64), source: { ...source, message: 'Newest message' } })
+  await attached(store, next)
+  const rows = store.conversations(new Map([[session, next.triggerHash]]), () => true)
+  expect(rows).toEqual([{ sessionId: session, preview: 'Newest message', outgoing: false, status: 'available', unknownCount: 1 }])
+})
+
 it('records the format with a confirmed receipt and retains literal display for older senders', async () => {
   const { store, dataDir } = await open()
   const cases: { result: PluginReplyResult; status: PluginReplyView['status']; format?: 'text' | 'markdown' }[] = [

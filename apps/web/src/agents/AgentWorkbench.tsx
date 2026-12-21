@@ -44,7 +44,7 @@ import { snapshotAuthority } from '../core/useHarness.ts'
 import { AgentSessions } from './AgentSessions.tsx'
 import { DelegatedAttention } from './DelegatedAttention.tsx'
 import { AgentTeams } from './AgentTeams.tsx'
-import { ExternalMessages, externalTopics } from './ExternalMessages.tsx'
+import { ExternalMessages } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
 import { SourceReplyDialog, type SourceReplyTarget } from './SourceReplies.tsx'
 import { BatchApprovalAction } from './BatchApprovalAction.tsx'
@@ -362,16 +362,11 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   const confirming = snapshot.customAgents === undefined
   const missing = !confirming && agent === undefined
   const name = agent?.name ?? ''
-  const incoming = useMemo(
-    () => externalTopics(snapshot.tasks, snapshot.pluginTopics, owner),
-    [snapshot.pluginTopics, snapshot.tasks, owner],
-  )
   const data = useMemo(() => agentWorkbenchData(snapshot, owner, shell.stopping), [snapshot, owner, shell.stopping])
   const work = useMemo(() => agentWork(snapshot, owner), [snapshot, owner])
   const view = shell.route.myAgent?.work ?? 'overview'
   const overview = view === 'overview'
-  const incomingIds = new Set(incoming.map(({ task }) => task.id))
-  const otherTopics = data.otherTopics.filter(task => !incomingIds.has(task.id))
+  const otherTopics = data.otherTopics.filter(task => !shell.external?.bySession.has(task.id))
   const { read: proposalRead, reload: reloadProposals } = useProposals(snapshot, !overview || locked || missing ? null : owner)
   // 「谁能找它」: asked for only while the snapshot says this Agent holds an outside request for its owner.
   const reach = useReachRequests(snapshot, !overview || locked || missing ? null : owner)
@@ -574,7 +569,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                     )}
                   </>
                 )}
-                {overview && <ExternalMessages key={owner} shell={shell} topics={incoming} />}
+                {overview && <ExternalMessages key={owner} shell={shell} owner={owner} />}
 
                 {overview
                   && (data.attentionSessions.length > 0

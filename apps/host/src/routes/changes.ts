@@ -15,6 +15,7 @@ import {
   type Message,
   type OutputsCleanupResult,
   type RewindPreview,
+  type TaskDetail,
   readsProjectFiles,
 } from '@latch-code/protocol'
 import { canonicalJson, sha256Hex } from '@latch-code/core/node-kit'
@@ -367,8 +368,40 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
     json(res, body)
   }
 
-  async function outputContext(session: ChangesSession) {
-    const [detail, changes] = await Promise.all([hub.detail(session.id), engine()])
+  /** Room readers don't subscribe to the backing transcript, whose file observation ends after the reply. */
+  async function roomOutputDetail(id: string, res: ServerResponse, authorize: () => void): Promise<TaskDetail> {
+    let wake!: () => void
+    let stopped = false
+    const stop = () => {
+      stopped = true
+      wake()
+    }
+    const unsubscribe = hub.subscribe(changed => {
+      if (changed === id) wake()
+    })
+    const timer = setTimeout(stop, 4000)
+    res.once('close', stop)
+    try {
+      while (!stopped) {
+        // Arm before reading so a settlement during the read cannot be missed.
+        const changed = new Promise<void>(resolve => {
+          wake = resolve
+        })
+        authorize()
+        const detail = await hub.detail(id)
+        if (ACTIVE_STATUSES.has(detail.summary.status) || !detail.messages.some(message => message.outputsPending)) return detail
+        await changed
+      }
+      throw new AppError(409, 'change-unavailable', '生成文件还在核对，请稍后重试。')
+    } finally {
+      clearTimeout(timer)
+      res.off('close', stop)
+      unsubscribe()
+    }
+  }
+
+  async function outputContext(session: ChangesSession, settled?: TaskDetail) {
+    const [detail, changes] = await Promise.all([settled ?? hub.detail(session.id), engine()])
     return {
       sessionId: session.id,
       folders: session.folders,
@@ -446,11 +479,21 @@ export function createChangeRoutes(context: RouteContext): ChangeRoutes {
         sub = outputsMatch[2]
       if (method === 'GET' && sub === undefined) {
         requireScope(caller, 'view')
-        assertFilesVisible(caller, 'view')
+        const room = hub.roomOf(sessionId)
+        const wasPrivate = !!room || hub.agentPrivate(sessionId)
+        const authorize = () => {
+          assertFilesVisible(caller, 'view')
+          if ((wasPrivate || hub.agentPrivate(sessionId)) && devices.get(caller.device.id)?.dataScope !== 'all')
+            throw new AppError(403, 'agent-scope-required', '设备的数据范围已改变，请重新同步。')
+          if (room && hub.roomOf(sessionId)?.roomId !== room.roomId) throw new AppError(404, 'task-not-found', '找不到这个会话。')
+        }
+        authorize()
         limits.files.take(caller.device.id)
+        const settled = room ? await roomOutputDetail(sessionId, res, authorize) : undefined
         const { session } = await sessionOf(sessionId)
-        const body = await listSessionOutputs(await outputContext(session))
-        assertFilesVisible(caller, 'view')
+        authorize()
+        const body = await listSessionOutputs(await outputContext(session, settled))
+        authorize()
         json(res, body)
         return true
       }

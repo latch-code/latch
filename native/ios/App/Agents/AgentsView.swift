@@ -58,6 +58,7 @@ struct AgentsTabView: View {
                 PhoneTheme.canvas.ignoresSafeArea()
             }
         }
+        .modifier(LarkInboxReader())
         .onChange(of: width) { _, _ in selectionCoordinator.reset() }
         .onChange(of: column) { old, next in
             if width == .compact && old == .detail && next == .sidebar {
@@ -161,11 +162,16 @@ private struct AgentList: View {
     @State private var topicsSheet: AgentTopicsSheetMode?
     @State private var schedulesSheet = false
     @State private var runningExpanded = false
-    @State private var larkInbox: (host: UUID, window: UUID, response: NativeJSON)?
+    @Environment(\.larkInbox) private var allLarkTopics
+    @Environment(\.retryLarkInbox) private var retryLarkInbox
     @State private var visibleTracker = AgentVisibleTracker()
     @State private var navConnectingShown = false
     @State private var slowConnectingShown = false
 
+    private var externalSelection: String? {
+        guard let sessionId = model.sessionId, let owner = model.agentPath.first else { return nil }
+        return allLarkTopics.first { $0.latest.owner == owner && $0.topics.contains { $0.id == sessionId } }?.id
+    }
     private var filtering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var connecting: Bool { !model.connected && !model.offline && !model.restoringTransport && !model.retryingFromOffline && model.hostNotice == nil && model.selectedHost != nil }
 
@@ -181,25 +187,8 @@ private struct AgentList: View {
                 || (row.latestTopicTitle?.lowercased().contains(needle) ?? false)
                 || row.capabilities.contains { $0.lowercased().contains(needle) }
         }
-        let readsInbox = access == .ready && model.tab == .agents && model.connected && model.hasContentWindow
-            && model.snapshot["catalog"]["features"]["larkConversations"].bool && !model.snapshot["pluginTopics"].array.isEmpty
-        let inboxKeys = readsInbox ? model.snapshot["pluginTopics"].array.flatMap { [$0["sessionId"].string ?? "", $0["receivedAt"].string ?? ""] } : []
-
-        let shownLarkInbox: NativeJSON? = {
-            if let larkInbox, larkInbox.host == model.generation, larkInbox.window == model.privateSnapshot.epoch {
-                return larkInbox.response
-            }
-            return model.cachedAgentPart("/link/api/lark-conversations")
-        }()
-        let allLarkTopics: [PhoneSourceReply.Conversation] = {
-            guard readsInbox, let shownLarkInbox else { return [] }
-            return model.larkConversations(from: shownLarkInbox)
-        }()
-        let larkTopics = needle.isEmpty ? allLarkTopics : allLarkTopics.filter {
-            $0.title.lowercased().contains(needle)
-                || $0.preview.lowercased().contains(needle)
-                || $0.ownerName.lowercased().contains(needle)
-        }
+        let larkTopics = needle.isEmpty ? allLarkTopics : allLarkTopics.filter { $0.matchingTopic(needle) != nil }
+        let retryLark = retryLarkInbox
 
         let allRooms = access == .ready && model.offersAgentRooms ? model.agentRooms() : []
         let rooms = needle.isEmpty ? allRooms : allRooms.filter {
@@ -249,7 +238,7 @@ private struct AgentList: View {
         let hasUpperOrLowerSections = !pinnedItems.isEmpty || attentionTotal > 0 || !larkTopics.isEmpty || runningTotal > 0 || offersTopics || offersSchedules
 
         // A list with nothing in it draws its state in the middle of the page, not as a row under the title.
-        let bare = access != .ready || (!filtering && allRows.isEmpty && allRooms.isEmpty && attentionTotal == 0 && allLarkTopics.isEmpty && model.createdHelper == nil)
+        let bare = access != .ready || (!filtering && allRows.isEmpty && allRooms.isEmpty && attentionTotal == 0 && allLarkTopics.isEmpty && retryLark == nil && model.createdHelper == nil)
 
         let prefetchOrder: [String] = {
             guard access == .ready else { return [] }
@@ -262,7 +251,10 @@ private struct AgentList: View {
             for item in feedItems {
                 if let sid = item.row?.prefetchSessionId, seen.insert(sid).inserted { ids.append(sid) }
             }
-            for topic in larkTopics.prefix(4) where seen.insert(topic.id).inserted { ids.append(topic.id) }
+            for group in larkTopics.prefix(4) {
+                let target = model.larkDestination(group, query: needle)
+                if seen.insert(target.id).inserted { ids.append(target.id) }
+            }
             return ids
         }()
         let roomPrefetchOrder: [String] = {
@@ -295,7 +287,11 @@ private struct AgentList: View {
             return surface.dockCard
         }()
 
-        List(selection: $selection) {
+        let activeExternal = externalSelection
+        let listSelection = Binding<String?>(get: { activeExternal == nil ? selection : nil }, set: { value in
+            if activeExternal == nil || value != nil { selection = value }
+        })
+        List(selection: listSelection) {
             switch access {
             case .loading, .locked, .confirming, .closed, .hidden:
                 EmptyView()
@@ -351,9 +347,14 @@ private struct AgentList: View {
                     prefetchOrder: prefetchOrder
                 )
 
+                if let retryLark {
+                    LarkInboxFailure(retry: retryLark).agentSectionRow()
+                }
                 if !larkTopics.isEmpty {
                     LarkConversationList(
-                        topics: larkTopics,
+                        groups: larkTopics,
+                        query: needle,
+                        selected: activeExternal,
                         now: hostNow,
                         coordinator: selectionCoordinator,
                         onOpen: { topic in
@@ -489,7 +490,7 @@ private struct AgentList: View {
             if closed { query = ""; topicsSheet = nil; schedulesSheet = false }
         }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in
-            creating = false; query = ""; reply = nil; topicsSheet = nil; schedulesSheet = false; larkInbox = nil
+            creating = false; query = ""; reply = nil; topicsSheet = nil; schedulesSheet = false
             renamingRoom = nil; deletingRoom = nil; optimisticPins = [:]
         }
         .onChange(of: serverPinDigest) { _, digest in
@@ -548,20 +549,10 @@ private struct AgentList: View {
                 model.scheduleRoomPrefetch(roomIds: roomPrefetchOrder)
             }
         }
-        .task(id: [String(readsInbox), model.generation.uuidString, model.privateSnapshot.epoch.uuidString,
-                   model.snapshot["sourceReplyRevision"].string ?? ""] + inboxKeys) {
-            guard readsInbox else { larkInbox = nil; return }
-            let generation = model.generation, window = model.privateSnapshot.epoch
-            if larkInbox == nil, let cached = model.cachedAgentPart("/link/api/lark-conversations") {
-                larkInbox = (generation, window, cached)
-            }
-            let next = await model.readAgentPart("/link/api/lark-conversations")
-            guard !Task.isCancelled, generation == model.generation, model.privateSnapshot.accepts(window) else { return }
-            if case let .ready(value) = next { larkInbox = (generation, window, value) } else if larkInbox == nil { larkInbox = nil }
-        }
         .refreshable {
             if model.agentAccess == .closed && model.connected { await model.openAgents() }
             else { await model.refreshInbox() }
+            if let retryLark { await retryLark() }
         }
     }
 
@@ -807,7 +798,7 @@ private struct AgentList: View {
     }
 
     private func isItemUnread(_ item: PhoneUnifiedChatItem, taskById: [String: NativeJSON]) -> Bool {
-        guard item.kind == .agent, let sid = item.row?.prefetchSessionId, let task = taskById[sid] else { return false }
+        guard item.kind == .agent, let sid = item.row?.personalSessionId, let task = taskById[sid] else { return false }
         return model.unread(task)
     }
 
@@ -839,7 +830,7 @@ private struct AgentList: View {
                 VStack(spacing: 8) {
                     LazyVGrid(columns: columns, spacing: 10) {
                         ForEach(shown) { item in
-                            let active = selection == item.rawId
+                            let active = selection == item.rawId && externalSelection == nil
                             Button {
                                 selectionCoordinator.noteSelectionActivated()
                                 if item.kind == .room { model.selectAgentRoom(item.rawId) }
@@ -969,8 +960,8 @@ private struct AgentList: View {
         hostNow: Date,
         prefetchOrder: [String]
     ) -> some View {
-        let isSelected = item.rawId == selection
-        let nextSelected = index + 1 < items.count && items[index + 1].rawId == selection
+        let isSelected = item.rawId == selection && externalSelection == nil
+        let nextSelected = index + 1 < items.count && items[index + 1].rawId == selection && externalSelection == nil
         let hideSeparator = index == items.count - 1 || ((isSelected || nextSelected) && !selectionCoordinator.isClearingCompactSelection)
         let formattedTime = PhoneAgentsDashboard.formatImTime(item.activityDate, now: hostNow)
         let remoteName = item.row.flatMap { resolveRemoteComputerName($0.entry.destination) }
@@ -1657,7 +1648,10 @@ private struct UnifiedIMRowView: View, @MainActor Equatable {
 
 /** Previews are fetched only while the private Agent list is open, aligned on the 20pt roster grid with tactile press feedback. */
 private struct LarkConversationList: View {
-    let topics: [PhoneSourceReply.Conversation]
+    @EnvironmentObject private var model: PhoneModel
+    let groups: [PhoneSourceReply.ConversationGroup]
+    let query: String
+    let selected: String?
     let now: Date
     let coordinator: PhoneCompactListSelectionCoordinator
     let onOpen: (PhoneSourceReply.Conversation) -> Void
@@ -1665,17 +1659,21 @@ private struct LarkConversationList: View {
     @State private var expanded = false
 
     var body: some View {
-        if !topics.isEmpty {
+        if !groups.isEmpty {
             Section {
-                AgentsSectionHeader(title: "飞书对话", count: topics.count, symbol: "message")
+                AgentsSectionHeader(title: "飞书对话", count: groups.count, symbol: "message")
                     .agentSectionHeaderRow()
-                let shown = expanded ? topics : Array(topics.prefix(5))
-                let hasExpandButton = topics.count > 5
-                ForEach(Array(shown.enumerated()), id: \.element.id) { index, topic in
+                let shown = expanded ? groups : Array(groups.prefix(5))
+                let hasExpandButton = groups.count > 5
+                ForEach(Array(shown.enumerated()), id: \.element.id) { index, group in
+                    let target = model.larkDestination(group, query: query)
+                    let topic = query.isEmpty ? group.latest : target
                     Button {
-                        onOpen(topic)
+                        onOpen(target)
                     } label: {
                         LarkConversationRowView(
+                            group: group,
+                            unread: model.unreadLarkTopic(target),
                             topic: topic,
                             relativeReceivedTime: PhoneTime.relative(topic.received, now: now)
                         )
@@ -1684,14 +1682,19 @@ private struct LarkConversationList: View {
                     .buttonStyle(.plain)
                     .agentCardRow(
                         coordinator: coordinator,
-                        identity: "lark:\(topic.id)",
+                        identity: "lark:\(group.id)",
+                        selected: selected == group.id,
                         showSeparator: index < shown.count - 1 || hasExpandButton
                     )
-                    .onAppear { onVisibleChange(topic.id, true) }
-                    .onDisappear { onVisibleChange(topic.id, false) }
+                    .onAppear { onVisibleChange(target.id, true) }
+                    .onDisappear { onVisibleChange(target.id, false) }
+                    .onChange(of: target.id) { old, new in
+                        onVisibleChange(old, false)
+                        onVisibleChange(new, true)
+                    }
                 }
                 if hasExpandButton {
-                    Button(expanded ? "收起" : "查看其余 \(topics.count - 5) 个对话") {
+                    Button(expanded ? "收起" : "查看其余 \(groups.count - 5) 个对话") {
                         expanded.toggle()
                     }
                     .font(.footnote.weight(.medium))
@@ -1704,11 +1707,15 @@ private struct LarkConversationList: View {
 }
 
 private struct LarkConversationRowView: View, @MainActor Equatable {
+    let group: PhoneSourceReply.ConversationGroup
+    let unread: Bool
     let topic: PhoneSourceReply.Conversation
     let relativeReceivedTime: String
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.topic == rhs.topic && lhs.relativeReceivedTime == rhs.relativeReceivedTime
+        lhs.topic == rhs.topic && lhs.unread == rhs.unread && lhs.relativeReceivedTime == rhs.relativeReceivedTime
+            && lhs.group.topics.count == rhs.group.topics.count && lhs.group.draftCount == rhs.group.draftCount
+            && lhs.group.unknownCount == rhs.group.unknownCount
     }
 
     var body: some View {
@@ -1718,6 +1725,9 @@ private struct LarkConversationRowView: View, @MainActor Equatable {
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if unread {
+                            Circle().fill(PhoneTheme.ink).frame(width: 6, height: 6).accessibilityLabel("有未读消息")
+                        }
                         Text(verbatim: PhoneConversation.visible(topic.title))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(PhoneTheme.ink)
@@ -1740,14 +1750,7 @@ private struct LarkConversationRowView: View, @MainActor Equatable {
                         }
                         Text(verbatim: PhoneConversation.visible(topic.ownerName))
                             .lineLimit(1)
-                        if topic.status != .available && topic.status != .sent {
-                            Text("·").accessibilityHidden(true)
-                            ToneWord(
-                                word: topic.status.words,
-                                tone: topic.status == .draft || topic.status == .unknown ? .warn
-                                    : topic.status == .unavailable ? .failed : .neutral
-                            )
-                        }
+                        LarkGroupStatus(group: group)
                     }
                     .font(PhoneTheme.caption)
                     .foregroundStyle(PhoneTheme.faint)
@@ -1829,6 +1832,7 @@ extension View {
     func agentCardRow(
         coordinator: PhoneCompactListSelectionCoordinator,
         identity: AnyHashable,
+        selected: Bool = false,
         showSeparator: Bool
     ) -> some View {
         tint(PhoneTheme.ink)
@@ -1836,7 +1840,7 @@ extension View {
             .listRowBackground(
                 PhoneListRowBackground(
                     rowIdentity: identity,
-                    isSelected: false,
+                    isSelected: selected,
                     coordinator: coordinator,
                     insets: UIEdgeInsets(top: 2.5, left: 8, bottom: 2.5, right: 8),
                     cornerRadius: 14

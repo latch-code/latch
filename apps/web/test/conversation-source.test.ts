@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import type { LarkConversationPreview } from '@latch-code/protocol'
+import type { LarkConversationPreview, TaskSummary } from '@latch-code/protocol'
 import { decidedLine, deciderControl, sourceChip, sourceChipLabel } from '../src/agents/conversationSource.ts'
+import { externalTopics, groupExternalTopics } from '../src/agents/ExternalMessages.tsx'
 import { setLocale } from '../src/core/i18n.ts'
 
 afterEach(() => setLocale('zh-CN'))
@@ -116,5 +117,68 @@ describe('the control that lets one person answer in their conversation', () => 
       revision: 0,
       action: 'grant',
     })
+  })
+})
+
+describe('external conversation navigation', () => {
+  function topic(id: string, owner = 'a'): TaskSummary {
+    return { id, status: 'idle', title: '同名', agent: { customAgentId: owner }, harnessId: 'standard', updatedAt: '' }
+  }
+
+  it('groups by the Host display key and recipient, preserves pending replies and keeps the latest inbound first', () => {
+    const tasks = [
+      topic('old'),
+      topic('new'),
+      topic('sibling', 'b'),
+      topic('legacy'),
+      topic('receive-only'),
+      { ...topic('archived'), archived: true },
+    ]
+    const rows = externalTopics(
+      tasks,
+      tasks.map(({ id }, index) => ({ sessionId: id, receivedAt: String(index) })),
+    )
+    const groups = groupExternalTopics(
+      rows,
+      [
+        preview({
+          sessionId: 'old',
+          kind: 'group',
+          conversationId: 'shared',
+          sender: 'Alice',
+          title: '旧群名',
+          status: 'unknown',
+          unknownCount: 2,
+        }),
+        preview({
+          sessionId: 'new',
+          kind: 'group',
+          conversationId: 'shared',
+          sender: 'Bob',
+          title: '新群名',
+          status: 'sent',
+          outgoing: true,
+        }),
+        preview({ sessionId: 'sibling', kind: 'group', conversationId: 'shared', title: '新群名' }),
+        preview({ sessionId: 'legacy', kind: 'group', title: '新群名' }),
+      ],
+      ['draft1', 'draft2'].map(id => ({ id, revision: 1, agentId: 'a', sessionId: 'old', turnRequestId: id })),
+    )
+    expect(groups.map(item => item.topics.map(value => value.task.id))).toEqual([['receive-only'], ['legacy'], ['sibling'], ['new', 'old']])
+    expect(groups.at(-1)).toMatchObject({ title: '新群名', kind: 'group', draftCount: 2, unknownCount: 2 })
+    expect(groups.at(-1)?.topics[0]).toMatchObject({ draftCount: 0, unknownCount: 0 })
+    expect(groups[2]?.key).not.toBe(groups[3]?.key)
+    expect(groups[0]?.title).toBe('同名')
+  })
+
+  it('uses a peer name only for direct conversations, never for a group, and keeps unidentified peers separate', () => {
+    const rows = externalTopics(
+      [topic('p1'), topic('p2'), topic('group')],
+      ['p1', 'p2', 'group'].map((sessionId, i) => ({ sessionId, receivedAt: String(i) })),
+    )
+    const previews = rows.map(({ task }) =>
+      preview({ sessionId: task.id, sender: '周敏', kind: task.id === 'group' ? 'group' : 'private' }),
+    )
+    expect(groupExternalTopics(rows, previews).map(item => item.title)).toEqual(['同名', '周敏', '周敏'])
   })
 })

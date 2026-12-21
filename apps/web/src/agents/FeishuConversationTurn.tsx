@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { parsePluginReplyFence, type AppSnapshot, type Message, type PluginReplySummary, type PluginReplyView } from '@latch-code/protocol'
-import { Button, ChevronRightGlyph, StatusWord } from '@latch-code/ui'
+import { Button, ChevronRightGlyph, Skeleton, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { decidedLine } from './conversationSource.ts'
@@ -58,6 +58,7 @@ const COPY = defineCopy(
 )
 
 interface FeishuTurn {
+  pending?: boolean
   incoming?: string | undefined
   byline: ReactNode
   original: boolean
@@ -111,24 +112,60 @@ export function FeishuIncoming({ source, message, children }: { source: FeishuTu
   )
 }
 
-export function FeishuInternalAnswer({ children }: { children: ReactNode }) {
+/** While a topic's reply index is unavailable, keep approval cards live without displaying transport envelopes. */
+export function AwaitingSourceTurn({ children }: { children: ReactNode }) {
   return (
-    <details className="source-chat-local">
-      <summary>{COPY.internal}</summary>
+    <FeishuTurnContext.Provider
+      value={{ pending: true, byline: <Skeleton width="42%" />, original: false, markdown: false, delivery: null }}>
       {children}
+    </FeishuTurnContext.Provider>
+  )
+}
+
+export function FeishuInternalAnswer({ children }: { children: ReactNode }) {
+  const [expanded, setExpanded] = useState(false)
+  if (useFeishuTurn()?.pending) return null
+  return (
+    <details className="source-chat-local" onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary>{COPY.internal}</summary>
+      {expanded && children}
     </details>
   )
+}
+
+// Prefetching near the viewport is not evidence that the reader saw this message.
+function observeIncoming(incoming: Element | null | undefined, onVisible: () => void) {
+  if (!incoming || typeof IntersectionObserver !== 'function') return
+  const observer = new IntersectionObserver(entries => {
+    if (entries.some(entry => entry.isIntersecting) && !incoming.closest('[inert]')) {
+      observer.disconnect()
+      onVisible()
+    }
+  })
+  observer.observe(incoming)
+  return () => observer.disconnect()
+}
+
+/** A receive-only turn has no reply record. Watch its mounted user row, never the preceding receipt. */
+export function ObserveSourceInput({ messageId, onVisible }: { messageId: string; onVisible: () => void }) {
+  useEffect(() => {
+    const row = document.querySelector('.transcript .message-user[data-message-id="' + CSS.escape(messageId) + '"]')
+    return observeIncoming(row, onVisible)
+  }, [messageId, onVisible])
+  return null
 }
 
 /** Only mounted turns fetch private message bodies. The topic index stays bounded even with long edited replies. */
 export function FeishuConversationTurn({
   device,
   row,
+  onVisible,
   open,
   children,
 }: {
   device: AppSnapshot['device']
   row: PluginReplySummary
+  onVisible?: (() => void) | undefined
   open(): void
   children?: ReactNode
 }) {
@@ -160,6 +197,9 @@ export function FeishuConversationTurn({
   const body = chat?.body ?? reply?.message
   // Once a newer revision is known, an earlier body must never appear beside its delivery confirmation.
   const current = reply && reply.revision >= row.revision ? reply : undefined
+  useEffect(() => {
+    if (current && read.state === 'ready' && onVisible) return observeIncoming(label.current?.parentElement, onVisible)
+  }, [current, read.state, onVisible])
   const status = current && current.revision > row.revision ? current.status : row.status
   const tone =
     status === 'sent'
@@ -187,20 +227,20 @@ export function FeishuConversationTurn({
           : undefined
   const byline = (
     <div ref={label} className="source-chat-byline">
+      {chat?.sender && (
+        <strong>
+          <VisibleText text={chat.sender} />
+        </strong>
+      )}
       <span>{channel}</span>
-      {chat?.title && (
+      {chat?.title && chat.title !== chat.sender && (
         <span>
           <VisibleText text={chat.title} />
         </span>
       )}
-      {chat?.sender && chat.sender !== chat.title && (
-        <span>
-          <VisibleText text={chat.sender} />
-        </span>
-      )}
       {reply && (!chat || chat.truncated) && <span>{COPY.preview}</span>}
       {!reply && read.state === 'loading' && <span role="status">{COPY.loading}</span>}
-      {read.state === 'failed' && (
+      {(read.state === 'failed' || read.state === 'missing') && (
         <Button size="xs" variant="ghost" onClick={reload}>
           {COPY.reload}
         </Button>
@@ -236,7 +276,8 @@ export function FeishuConversationTurn({
       value={{
         incoming: body,
         byline,
-        original: reply ? !chat || !!chat.truncated : read.state !== 'loading',
+        pending: read.state !== 'ready' && read.state !== 'failed',
+        original: read.state === 'failed' || (!!current && (!chat || !!chat.truncated)),
         outgoing: current?.text,
         markdown: status === 'sent' && current?.status === 'sent' && !!current.receipt && current.format === 'markdown',
         delivery,

@@ -1,13 +1,13 @@
 # @latch-code/e2e
 
-Vitest 驱动浏览器、Electron 与原生。临时 Host，隔离剪贴板。
+Vitest，临时 Host，隔离剪贴板。
 
 | 路径 | 职责 |
 | --- | --- |
 | `*.e2e.ts` | 登记、接管、流式、审批、审查、插件、项目、布局、搜索、文件预览、@/ 分类、拖入与引用。 `desktop*.e2e.ts`（`LATCH_ELECTRON_E2E=1`，仅 macOS） |
 | `helpers/host.ts`、`helpers/browser.ts` | `startTestHost`（经 `@latch-code/host` 绑定 testkit 的夹具，与 `apps/host/test/helpers/host.ts`、`apps/desktop/test/helpers/host.ts` 一致）；`enrollBrowser`、`connected` 与 `browserLaunchOptions` |
 | `helpers/layout.ts`、`helpers/motion.ts`、`helpers/visual.ts`、`helpers/security.ts` | 可达与溢出、按 Host ID 打开会话、手机栈、关闭设置；按令牌读出的过渡与动画；视觉截图的视口、固定时钟与冻结的动作（`stillMotion`）、截图、索引与逐像素比较；向页面注入样式并核对安全界面不变 |
-| `vitest.config.ts` | 文件依次运行，用例与钩子超时 120 秒 |
+| `vitest.config.ts` | 文件依次运行，用例/钩子 120 秒 |
 
 `desktop-native.e2e.ts` 检查 Mac 手机配置、系统确认接线、三宽浅深色和样式覆盖；只截无邀请的设置，生成的二维码不截图。
 `workbench-keyboard.e2e.ts` 验证矮窗输入、审批菜单、键盘和焦点；`shell.e2e.ts` 验起始页、看板与旧顶栏迁移。
@@ -23,7 +23,7 @@ Vitest 驱动浏览器、Electron 与原生。临时 Host，隔离剪贴板。
 
 `native-swift-relay.e2e.ts` 用真实双Go与Swift检查单流、旧能力兼容、首块前后取消与App换代，及移除手机后控制连接仍在；每块复核权限
 
-`stream-delta` 验增量修复，`streaming-render` 验折叠定位，`open-history` 验重读，`screenshot-group` 验图组。
+群文件与飞书测请求数。`stream-delta` 验增量修复，`streaming-render` 验折叠定位，`open-history` 验重读，`screenshot-group` 验图组。
 
 `helper-home.e2e.ts`：假 ACP，家/默认项/人工任务，三宽深浅、权限失败与平板定时片；跨断点同表单/焦点/未知请求。
 

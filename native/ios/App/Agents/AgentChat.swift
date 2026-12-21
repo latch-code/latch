@@ -8,6 +8,7 @@ struct AgentFrame {
     let mentions: AgentMentionSession
     let batches: AgentBatchPage
     let entry: PhoneAgentEntry
+    var larkTopic: PhoneSourceReply.Conversation? = nil
     var viewMode: AgentViewMode = .chat
     var needsYouCount: Int = 0
     var toggleViewMode: (() -> Void)? = nil
@@ -83,6 +84,7 @@ private struct AgentFrameTitle: View {
     let compact: Bool
     var body: some View {
         let entry = frame.entry
+        let source = frame.viewMode == .chat ? frame.larkTopic : nil
         let topicActivity = model.connected ? PhoneHelperSpeech.activity(topic) : nil
         let statusWords = model.connected ? (topicActivity ?? (topic == .null ? entry.face.words : nil)) : nil
         let statusFace: PhoneAgentFace = topicActivity != nil ? .running : entry.face
@@ -91,7 +93,7 @@ private struct AgentFrameTitle: View {
                 AgentFace(avatar: entry.avatar, size: compact ? 26 : 30, face: statusFace)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
-                        Text(PhoneConversation.visible(entry.name))
+                        Text(PhoneConversation.visible(source?.title ?? entry.name))
                             .font(.subheadline.weight(.semibold)).foregroundStyle(PhoneTheme.ink).lineLimit(1).layoutPriority(1)
                         if let statusWords {
                             FaceWord(face: statusFace, words: statusWords).lineLimit(1)
@@ -99,6 +101,9 @@ private struct AgentFrameTitle: View {
                     }
                     if frame.viewMode == .home {
                         Text("主页")
+                            .font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                    } else if let source {
+                        Text(verbatim: (source.kindWords ?? "飞书") + " · " + PhoneConversation.visible(entry.name))
                             .font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
                     } else if let title = topic["title"].string, !title.isEmpty {
                         Text(PhoneConversation.visible(title))
@@ -111,7 +116,8 @@ private struct AgentFrameTitle: View {
         }
         .buttonStyle(AgentProfileButtonStyle(horizontalPadding: compact ? 4 : 10))
         .cappedWidth(compact ? 204 : 360)
-        .accessibilityLabel("\(PhoneConversation.visible(entry.name))的资料与设置")
+        .accessibilityLabel((source.map { PhoneConversation.visible($0.title) + "，" + ($0.kindWords ?? "飞书") + "，" } ?? "")
+            + PhoneConversation.visible(entry.name) + "的资料与设置")
     }
 }
 
@@ -168,6 +174,11 @@ struct AgentChat: View {
     @State private var viewMode: AgentViewMode = .chat
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.larkInbox) private var larkInbox
+    private var larkGroup: PhoneSourceReply.ConversationGroup? {
+        guard let shown else { return nil }
+        return larkInbox.first { $0.latest.owner == id && $0.topics.contains { $0.id == shown } }
+    }
     private var tasks: [NativeJSON] { model.snapshot["tasks"].array }
     private var dashboard: PhoneAgentsDashboard { model.agentsDashboard() }
     private var workbenchSlice: PhoneAgentWorkbenchSlice? { dashboard.workbenches[id] }
@@ -358,12 +369,36 @@ struct AgentChat: View {
     }
     @ViewBuilder private func nonPrimaryTopicBar(currentId: String, slice: PhoneAgentWorkbenchSlice) -> some View {
         let currentItem = slice.openTopics.first { $0.id == currentId }
+        let group = larkGroup
         HStack(spacing: 8) {
-            Text(currentItem?.kind.words ?? "历史话题")
-                .font(PhoneTheme.caption.weight(.medium))
-                .foregroundStyle(PhoneTheme.muted)
+            if let group, group.topics.count > 1 {
+                Menu {
+                    ForEach(group.topics) { topic in
+                        Button {
+                            guard PhoneSourceReply.visibleSession(model.snapshot, session: topic.id) else { return }
+                            reach(topic.id)
+                        } label: {
+                            let label = PhoneConversation.visible(String(topic.preview.prefix(48))) + " · " + PhoneTime.relative(topic.received, now: model.hostNow())
+                            if topic.id == currentId { Label(label, systemImage: "checkmark") }
+                            else if model.unreadLarkTopic(topic) { Label("未读 · " + label, systemImage: "circle.fill") }
+                            else { Text(verbatim: label) }
+                            if topic.draftCount > 0 { Text("\(topic.draftCount) 条待审") }
+                            if topic.unknownCount > 0 { Text("\(topic.unknownCount) 条送达待核对") }
+                        }
+                    }
+                } label: {
+                    Label("切换话题（\(group.topics.count)）", systemImage: "text.bubble")
+                        .font(PhoneTheme.caption.weight(.medium))
+                        .foregroundStyle(PhoneTheme.ink2)
+                        .frame(minHeight: 44)
+                }
+            } else {
+                Text(group == nil ? (currentItem?.kind.words ?? "历史话题") : "飞书对话")
+                    .font(PhoneTheme.caption.weight(.medium))
+                    .foregroundStyle(PhoneTheme.muted)
+            }
             Spacer(minLength: 6)
-            if slice.openTopics.count > 1 {
+            if group == nil && slice.openTopics.count > 1 {
                 Menu {
                     if let personal = slice.personalSessionId {
                         Button {
@@ -442,6 +477,7 @@ struct AgentChat: View {
             mentions: mentions,
             batches: mentions.batchPage,
             entry: entry,
+            larkTopic: larkGroup?.topics.first { $0.id == shown },
             viewMode: viewMode,
             needsYouCount: needsCount,
             toggleViewMode: {

@@ -1,8 +1,8 @@
 # Document previews
 
-Edit and preview rules the Host keeps are in ARCHITECTURE「改动与文件编辑」.
+Host rules are in ARCHITECTURE「改动与文件编辑」.
 
-The UI in this directory is browser code. `office-frame.ts` is a separate IIFE entry point that runs only in an opaque `sandbox="allow-scripts"` frame. `zip.ts` and `xlsx.ts` parse Office data only there; do not import them into the main app. `csv.worker.ts` parses CSV in a dedicated worker. `PdfPreview.tsx` uses the PDF core API and its dedicated worker, never the viewer or annotation-layer DOM. `highlight.worker.ts` returns bounded text/role tokens. `diagram-frame.ts` is a separate Mermaid IIFE with the same opaque frame boundary.
+Browser UI. Room previews are read-only and ignore edit drafts. `office-frame.ts` is a separate IIFE entry point that runs only in an opaque `sandbox="allow-scripts"` frame. `zip.ts` and `xlsx.ts` parse Office data only there; do not import them into the main app. `csv.worker.ts` parses CSV in a dedicated worker. `PdfPreview.tsx` uses the PDF core API and its dedicated worker, never the viewer or annotation-layer DOM. `highlight.worker.ts` returns bounded text/role tokens. `diagram-frame.ts` is a separate Mermaid IIFE with the same opaque frame boundary.
 
 - The parent sends one authorized file's bytes, kind, nonce and bounded display options. Secrets, approvals, snapshots, paths, arbitrary URLs and credentials never enter the frame. The parent owns authentication, the frame URL/CSP, source/origin/nonce checks, timeout and frame destruction.
 - Window messages only establish one MessageChannel. Both sides validate finite commands and events (`types.ts`); spreadsheet pages contain at most 1,000 rows, 200 columns and one million characters. Never return document objects, prototypes or raw exception messages.

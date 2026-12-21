@@ -59,7 +59,7 @@ import { FileReferences } from '../../components/FileReferences.tsx'
 import { MessageAttachments } from '../../components/MessageAttachments.tsx'
 import { JumpLatest } from '../../components/JumpLatest.tsx'
 import { VisibleText } from '../../components/VisibleText.tsx'
-import { FileOpenContext } from '../../preview/fileContext.ts'
+import { FileOpenContext, FolderOpenContext } from '../../preview/fileContext.ts'
 import { FilePreview } from '../../preview/FilePreview.tsx'
 import { useHeightTransition } from '../../hooks/useHeightTransition.ts'
 import { discardAttachmentTray } from '../../hooks/useAttachments.ts'
@@ -75,7 +75,7 @@ import { RoomAvatarCollage } from '../RoomAvatarCollage.tsx'
 import { findAgent } from '../model.ts'
 import { AgentRoomComposer, type AgentRoomComposerHandle } from './AgentRoomComposer.tsx'
 import { AgentRoomDeleteDialog } from './AgentRoomDeleteDialog.tsx'
-import { AgentRoomDrawer } from './AgentRoomDrawer.tsx'
+import { AgentRoomDrawer, type RoomDrawerMode } from './AgentRoomDrawer.tsx'
 import { RoomAgentText, RoomPersonText, RoomSystemText } from './RoomMessageText.tsx'
 import '../../styles/lazy/agent-rooms.css'
 import { useRoomBlockWindow } from './useRoomBlockWindow.ts'
@@ -91,6 +91,7 @@ import {
   groupRoomTimeline,
   handoffAgentRoomMember,
   isGroupedRoomContinuation,
+  isRoomCodeReference,
   mergeOptimisticRoomMessages,
   patchAgentRoom,
   plainRoomQuoteExcerpt,
@@ -1138,9 +1139,13 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
           <div className="message-text agent-room-agent-content">
             {fileSession ? (
               <FileSession.Provider value={fileSession}>
-                <FileReferences sessionId={fileSession.id} active={running}>
-                  {renderedReply}
-                </FileReferences>
+                <FolderOpenContext.Provider value={undefined}>
+                  <FileOpenContext.Provider value={onOpenAttachment}>
+                    <FileReferences sessionId={fileSession.id} active={running}>
+                      {renderedReply}
+                    </FileReferences>
+                  </FileOpenContext.Provider>
+                </FolderOpenContext.Provider>
               </FileSession.Provider>
             ) : (
               renderedReply
@@ -1154,7 +1159,6 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
             sessionId={hasSideSession ? message.sideSessionId : undefined}
             durationMs={message.durationMs}
             onOpenDiff={onOpenDiff}
-            onOpenSession={onOpenSession}
           />
         )}
 
@@ -1224,11 +1228,6 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
                   />
                 </Popover>
               )}
-              {hasSideSession && (
-                <button type="button" className="agent-room-subtle-link" onClick={() => onOpenSession(message.sideSessionId!)}>
-                  {ROOM_COPY.openSession}
-                </button>
-              )}
             </span>
           </footer>
         )}
@@ -1269,7 +1268,11 @@ export function AgentRoomView({
   )
 
   const [drawerSessionId, setDrawerSessionId] = useState<string | undefined>(undefined)
-  const [drawerTab, setDrawerTab] = useState<'structured' | 'changes' | 'logs'>('structured')
+  const [drawerTab, setDrawerTab] = useState<RoomDrawerMode>()
+  const closeDrawer = useCallback(() => {
+    setDrawerTab(undefined)
+    setDrawerSessionId(undefined)
+  }, [])
   const [confirmDelete, setConfirmDelete] = useState(false)
   const computersView = useComputers()
   const computersBridge = shellComputers()
@@ -1296,7 +1299,7 @@ export function AgentRoomView({
   const [anchoredMessage, setAnchoredMessage] = useState<{ id: string; seq: number } | null>(null)
   const anchorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const anchorSeqRef = useRef(0)
-  const pendingAnchorRef = useRef<{ id: string; attempts: number } | null>(null)
+  const pendingAnchorRef = useRef<string | null>(null)
 
   const allRoomAgents = useMemo(
     () => roomAgentsOf({ customAgents: snapshot.customAgents, generalAgent: snapshot.generalAgent }),
@@ -1372,13 +1375,13 @@ export function AgentRoomView({
     }
   }, [roomId])
 
-  const handleLoadOlder = useStableCallback(async () => {
+  const handleLoadOlder = useStableCallback(async (limit?: number) => {
     const el = scrollRef.current
     const firstId = detail?.messages[0]?.id
     if (el && firstId) {
       prependAnchorRef.current = { firstId, height: el.scrollHeight, top: el.scrollTop }
     }
-    await loadOlder()
+    await loadOlder(limit)
   })
 
   const jumpToLatest = useCallback(() => {
@@ -1401,6 +1404,8 @@ export function AgentRoomView({
       const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(targetId) : targetId.replace(/"/gu, '\\"')
       const targetEl = stream.querySelector<HTMLElement>(`[data-room-message-id="${escaped}"]`)
       if (!targetEl) return false
+      targetEl.tabIndex = -1
+      targetEl.focus({ preventScroll: true })
       followBottomRef.current = false
       readerIntentUntilRef.current = performance.now() + 2000
       const scrollerRect = scroller.getBoundingClientRect()
@@ -1442,8 +1447,9 @@ export function AgentRoomView({
     ensureMessageBlockMountedRef.current(targetId)
     if (scrollAndHighlightMessage(targetId)) return
     if (detail?.hasOlder) {
-      pendingAnchorRef.current = { id: targetId, attempts: 1 }
-      void handleLoadOlder()
+      // A file or quote may be older than several normal pages. Fetch the remaining bounded gap in one request.
+      pendingAnchorRef.current = targetId
+      void handleLoadOlder(AGENT_ROOM_LIMITS.messages)
       return
     }
     shell.setToast({ text: ROOM_COPY.quotedUnavailable, tone: 'ok' })
@@ -1451,20 +1457,23 @@ export function AgentRoomView({
 
   useEffect(() => {
     const pending = pendingAnchorRef.current
-    if (!pending || !detail || detail.room.id !== roomId) return
-    ensureMessageBlockMountedRef.current(pending.id)
-    if (scrollAndHighlightMessage(pending.id)) {
+    if (!pending || !detail || detail.room.id !== roomId || loadingOlder) return
+    // Mount a newly paged-in block outside React's commit, before measuring and focusing its message.
+    const frame = requestAnimationFrame(() => {
+      if (pendingAnchorRef.current !== pending) return
       pendingAnchorRef.current = null
-      return
-    }
-    if (detail.hasOlder && pending.attempts < 5) {
-      pendingAnchorRef.current = { id: pending.id, attempts: pending.attempts + 1 }
-      void handleLoadOlder()
-      return
-    }
-    pendingAnchorRef.current = null
-    shell.setToast({ text: ROOM_COPY.quotedUnavailable, tone: 'ok' })
-  }, [detail, roomId, scrollAndHighlightMessage, handleLoadOlder, shell])
+      ensureMessageBlockMountedRef.current(pending)
+      if (!scrollAndHighlightMessage(pending)) shell.setToast({ text: ROOM_COPY.quotedUnavailable, tone: 'ok' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [detail, roomId, loadingOlder, scrollAndHighlightMessage, shell.setToast])
+
+  const handleLocateFile = useStableCallback((messageId: string) => {
+    if (phone || shell.drawerMode) {
+      closeDrawer()
+      requestAnimationFrame(() => handleJumpToMessage(messageId))
+    } else handleJumpToMessage(messageId)
+  })
 
   useEffect(() => {
     pendingAnchorRef.current = null
@@ -1743,7 +1752,7 @@ export function AgentRoomView({
         const items: Array<{ task: TaskSummary; projectName?: string }> = []
         for (const sid of rawRefIds) {
           const refTask = taskById.get(sid)
-          if (!refTask) continue
+          if (!isRoomCodeReference(refTask)) continue
           const proj = refTask.workspaceId ? workspaceNameById.get(refTask.workspaceId) : undefined
           items.push({ task: refTask, ...(proj ? { projectName: proj } : {}) })
         }
@@ -1842,10 +1851,14 @@ export function AgentRoomView({
 
   const [previewAttachment, setPreviewAttachment] = useState<FileOpenTarget | null>(null)
   const handleOpenAttachment = useStableCallback((target: ContextFileOpenTarget) => {
-    if ('sessionId' in target && target.attachmentId) {
-      setPreviewAttachment(target)
-    }
+    if ('sessionId' in target) setPreviewAttachment(target)
   })
+  const decision = shell.route.entry === 'agents' ? shell.route.roomDecision : undefined
+  useLayoutEffect(() => {
+    if (!decision) return
+    closeDrawer()
+    setPreviewAttachment(null)
+  }, [decision, closeDrawer])
 
   const insertStarterMention = useStableCallback((agentName: string) => {
     composerRef.current?.insertStarterMention(agentName)
@@ -1976,7 +1989,7 @@ export function AgentRoomView({
   })
 
   const handleOpenSession = useStableCallback((sessionId: string) => {
-    shell.choose(sessionId)
+    if (isRoomCodeReference(taskById.get(sessionId))) shell.choose(sessionId)
   })
 
   const handleReply = useStableCallback((message: AgentRoomMessage) => {
@@ -2062,18 +2075,20 @@ export function AgentRoomView({
   const settledCutoff = Math.max(0, messages.length - 4)
   const activeSpeakers = activeSpeakersOf(currentRoom)
   const speakingIds = new Set(activeSpeakers.map(s => s.agentId))
-  const drawerOpen = drawerSessionId !== undefined
-  let defaultDrawerSessionId: string | undefined
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const sid = messages[i]?.sideSessionId
-    if (sid) {
-      defaultDrawerSessionId = sid
-      break
-    }
-  }
-  if (!defaultDrawerSessionId) {
-    defaultDrawerSessionId = detail.members.find(member => Boolean(member.sessionId))?.sessionId
-  }
+  const drawerOpen = active && drawerTab !== undefined
+  const panel = drawerOpen && (
+    <AgentRoomDrawer
+      shell={shell}
+      detail={detail}
+      selectedSessionId={drawerSessionId}
+      viewMode={drawerTab}
+      setViewMode={setDrawerTab}
+      onSelectSession={setDrawerSessionId}
+      onPreview={handleOpenAttachment}
+      onLocate={handleLocateFile}
+      onClose={closeDrawer}
+    />
+  )
   const backdrop = backdropLevel(shell.preferences, phone)
   const showBackdrop = backdrop !== 'off'
   const inTitlebar = Boolean(active && !phone && !shell.drawerMode && !shell.sidebarCollapsed && shell.titleSlot)
@@ -2233,22 +2248,13 @@ export function AgentRoomView({
           />
         </Popover>
 
-        {(defaultDrawerSessionId || drawerOpen) && (
-          <IconButton
-            size="sm"
-            icon={PanelRightGlyph}
-            label={drawerOpen ? ROOM_COPY.closeSidePanel : ROOM_COPY.openSidePanel}
-            pressed={drawerOpen}
-            onClick={() => {
-              if (drawerOpen) {
-                setDrawerSessionId(undefined)
-              } else if (defaultDrawerSessionId) {
-                setDrawerTab('structured')
-                setDrawerSessionId(defaultDrawerSessionId)
-              }
-            }}
-          />
-        )}
+        <IconButton
+          size="sm"
+          icon={PanelRightGlyph}
+          label={drawerOpen ? ROOM_COPY.closeSidePanel : ROOM_COPY.openSidePanel}
+          pressed={drawerOpen}
+          onClick={() => (drawerOpen ? closeDrawer() : setDrawerTab('files'))}
+        />
       </div>
     </>
   )
@@ -2498,7 +2504,9 @@ export function AgentRoomView({
                   )}
 
                   {attentionTasks.map(task => (
-                    <WorkbenchDecision key={task.id} task={task} shell={shell} />
+                    <div key={task.id} data-room-decision={task.id}>
+                      <WorkbenchDecision task={task} shell={shell} />
+                    </div>
                   ))}
                 </div>
               </div>
@@ -2544,18 +2552,16 @@ export function AgentRoomView({
         </div>
       </div>
 
-      {drawerOpen && (
-        <AgentRoomDrawer
-          shell={shell}
-          detail={detail}
-          selectedSessionId={drawerSessionId}
-          initialTab={drawerTab}
-          onSelectSession={setDrawerSessionId}
-          onClose={() => setDrawerSessionId(undefined)}
-        />
-      )}
+      {panel
+        && (phone || shell.drawerMode ? (
+          <Modal label={ROOM_COPY.sidePanel} variant="page" className="agent-room-drawer-overlay" onClose={closeDrawer}>
+            {panel}
+          </Modal>
+        ) : (
+          panel
+        ))}
 
-      {previewAttachment && (
+      {active && previewAttachment && (
         <Modal
           label={previewAttachment.reference}
           variant="page"
@@ -2568,12 +2574,19 @@ export function AgentRoomView({
             <IconButton icon={CloseGlyph} label={ROOM_COPY.closePanel} onClick={() => setPreviewAttachment(null)} />
           </div>
           <div className="agent-room-attachment-modal-body">
-            <FilePreview
-              tab={{ id: `room-att:${previewAttachment.attachmentId ?? previewAttachment.reference}`, target: previewAttachment }}
-              local={shell.access.local}
-              deviceId={snapshot.device.id}
-              onResolved={() => {}}
-            />
+            <FolderOpenContext.Provider value={undefined}>
+              <FileOpenContext.Provider value={previewAttachment.attachmentId ? undefined : handleOpenAttachment}>
+                <FilePreview
+                  key={JSON.stringify(previewAttachment)}
+                  tab={{ id: 'room-preview', target: previewAttachment }}
+                  readOnly
+                  rootLabel={ROOM_COPY.roomFiles}
+                  local={shell.access.local}
+                  deviceId={snapshot.device.id}
+                  onResolved={() => {}}
+                />
+              </FileOpenContext.Provider>
+            </FolderOpenContext.Provider>
           </div>
         </Modal>
       )}

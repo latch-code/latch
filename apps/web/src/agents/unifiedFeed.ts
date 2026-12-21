@@ -585,8 +585,13 @@ export function useUnifiedPins(
 }
 
 /** Per-host seen-timestamp store so unread dots vanish the instant the user views that Agent or Room. */
-export function useUnifiedSeen(hostId: string | undefined, activeKey: string | undefined, activeReplyAt: string | undefined) {
-  const storageKey = hostId ? `latch.agent-im-seen.${hostId}` : undefined
+export function useUnifiedSeen(
+  hostId: string | undefined,
+  activeKey: string | undefined,
+  activeReplyAt: string | null | undefined,
+  domain: 'agent-im' | 'external' = 'agent-im',
+) {
+  const storageKey = hostId ? `latch.${domain}-seen.${hostId}` : undefined
   const [state, setState] = useState<{ baseline: string; seen: Record<string, string> }>(() => {
     const nowIso = new Date().toISOString()
     if (!storageKey || typeof window === 'undefined') return { baseline: nowIso, seen: {} }
@@ -633,13 +638,13 @@ export function useUnifiedSeen(hostId: string | undefined, activeKey: string | u
     }
   }, [storageKey])
 
-  // Clear unread immediately whenever an item is currently open and has a newer `lastReplyAt`.
+  // A manual unread mark (null) must sort before all arrivals, including those before the first-visit baseline.
   useEffect(() => {
-    if (!activeKey || !activeReplyAt) return
+    if (!activeKey || activeReplyAt === undefined) return
     setState(prev => {
       const current = prev.seen[activeKey]
-      if (current && current >= activeReplyAt) return prev
-      const next = { ...prev, seen: { ...prev.seen, [activeKey]: activeReplyAt } }
+      if (activeReplyAt !== null && current && current >= activeReplyAt) return prev
+      const next = { ...prev, seen: { ...prev.seen, [activeKey]: activeReplyAt ?? '' } }
       if (storageKey) {
         try {
           window.localStorage.setItem(storageKey, JSON.stringify(next))

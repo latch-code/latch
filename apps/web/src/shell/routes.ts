@@ -44,6 +44,8 @@ export interface ShellRoute {
   schedules?: boolean
   /** 我的 Agent: an open Agent Chat Room (`rm_...`). */
   roomId?: string
+  /** One visit to an approval or question, never persisted with the room. */
+  roomDecision?: { sessionId: string; approvalId?: string }
   /** 应用: the plugin page that is open (`apps/<pluginId>/<appId>`); absent, the list. */
   app?: AppTarget
 }

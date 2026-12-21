@@ -391,7 +391,13 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
     if (place === 'room' && entry.roomId) {
       shell.markNotificationRead(entry.eventId)
       shell.dismissApprovalToast(entry.eventId)
-      shell.openAgentRoom(entry.roomId)
+      const approvalId = entry.kind === 'approval' || entry.kind === 'plan-approval' ? entry.targetId : undefined
+      shell.openAgentRoom(
+        entry.roomId,
+        entry.sessionId && entry.category === 'decision'
+          ? { sessionId: entry.sessionId, ...(approvalId ? { approvalId } : {}) }
+          : undefined,
+      )
       return
     }
     if (place === 'session') {

@@ -10,6 +10,7 @@ import {
   type AgentRoomCreate,
   type AgentRoomDetail,
   type AgentRoomFileRef,
+  type AgentRoomFiles,
   type AgentRoomHandoff,
   type AgentRoomLiveEvent,
   type AgentRoomMember,
@@ -103,8 +104,11 @@ export const ROOM_COPY = defineCopy(
     switchHarness: '换 Harness',
     switchPermission: '权限',
     permissionUpdated: '已调整成员权限',
-    openSession: '打开会话',
-    openFullSession: '完整会话',
+    openSession: '在 Code 打开',
+    files: '文件',
+    roomFiles: '群文件',
+    sidePanel: '群侧边面板',
+    viewMode: '视图模式',
     handoffTitle: (name: string) => `为 ${name} 更换 Harness`,
     handoffNote: '保留当前聊天上下文，下一轮用新的 Harness 继续。',
     addMember: '管理成员',
@@ -274,8 +278,11 @@ export const ROOM_COPY = defineCopy(
     switchHarness: 'Switch Harness',
     switchPermission: 'Permissions',
     permissionUpdated: 'Member permissions updated',
-    openSession: 'Open session',
-    openFullSession: 'Full session',
+    openSession: 'Open in Code',
+    files: 'Files',
+    roomFiles: 'Room files',
+    sidePanel: 'Room panel',
+    viewMode: 'View mode',
     handoffTitle: (name: string) => `Switch Harness for ${name}`,
     handoffNote: 'Keeps room context and continues with the new Harness.',
     addMember: 'Members',
@@ -811,6 +818,31 @@ export function applyRoomLiveEvent(previous: AgentRoomDetail | undefined, event:
   }
 }
 
+/** Pages never split a message. Keep the contiguous, still-visible history across a new first page or an older page. */
+export function mergeRoomFiles(previous: AgentRoomFiles | undefined, page: AgentRoomFiles, older: boolean): AgentRoomFiles {
+  const ids = page.attachmentMessageIds
+  if (!previous || !ids) return page
+  const byMessage = new Map<string, AgentRoomFiles['attachments']>()
+  const incoming = new Set(page.attachments.map(row => row.messageId))
+  for (const row of [...page.attachments, ...previous.attachments.filter(row => !incoming.has(row.messageId))]) {
+    const group = byMessage.get(row.messageId)
+    if (group) group.push(row)
+    else byMessage.set(row.messageId, [row])
+  }
+  const attachments: AgentRoomFiles['attachments'] = []
+  const merged: AgentRoomFiles = { attachments, attachmentMessageIds: ids, sources: page.sources }
+  for (const id of ids) {
+    const group = byMessage.get(id)
+    if (group) attachments.push(...group)
+    // An older page may arrive before the notification of a newer message. The queued head refresh fills it in.
+    else if (attachments.length) {
+      merged.nextBefore = attachments.at(-1)!.messageId
+      break
+    } else if (!older) return page
+  }
+  return merged
+}
+
 /**
  * Merges either an incremental `?after=<id>` delta OR a full room detail response (e.g. from `POST /messages`)
  * into the existing detail, enforcing revision monotonicity so late out-of-order responses never roll back state,
@@ -987,21 +1019,24 @@ function sessionMentionPriority(task: TaskSummary, preferWorkspaceId?: string): 
   return sameProject * 10 + 3
 }
 
+export function isRoomCodeReference(task: TaskSummary | undefined): task is TaskSummary {
+  return (
+    !!task
+    && !task.reviewOf
+    && !task.roomOf
+    && !task.personal
+    && !task.agent
+    && !task.agentPrivate
+    && !task.generalChat
+    && !task.automationId
+    && !task.pluginCreation
+  )
+}
+
 export function filterMentionSessions(query: string, tasks: readonly TaskSummary[], preferWorkspaceId?: string): TaskSummary[] {
   const needle = query.trim().toLowerCase()
   return tasks
-    .filter(
-      t =>
-        !t.archived
-        && !t.reviewOf
-        && !t.roomOf
-        && !t.personal
-        && !t.agent
-        && !t.agentPrivate
-        && !t.generalChat
-        && !t.automationId
-        && !t.pluginCreation,
-    )
+    .filter(t => !t.archived && isRoomCodeReference(t))
     .filter(
       t =>
         !needle
@@ -1057,7 +1092,7 @@ export function extractReferencedSessionIds(
   const seen = new Set<string>()
   const out: string[] = []
   const push = (id: string) => {
-    if (seen.has(id) || !taskById.has(id)) return
+    if (seen.has(id) || !isRoomCodeReference(taskById.get(id))) return
     seen.add(id)
     out.push(id)
   }
@@ -1702,7 +1737,7 @@ export function useAgentRoomDetail(
   dismissSyncError: () => void
   setDetail: (next: AgentRoomDetail) => void
   reload: () => void
-  loadOlder: () => Promise<void>
+  loadOlder: (limit?: number) => Promise<void>
 } {
   const deviceId = snapshot.device?.id
   const summary = useMemo(() => (roomId ? snapshot.agentRooms?.find(room => room.id === roomId) : undefined), [snapshot.agentRooms, roomId])
@@ -1756,36 +1791,40 @@ export function useAgentRoomDetail(
     setNonce(n => n + 1)
   }, [roomId])
 
-  const loadOlder = useCallback(async () => {
-    const current = detailRef.current
-    if (!roomId || !current || current.room.id !== roomId || !current.hasOlder || loadingOlder) return
-    const firstId = current.messages[0]?.id
-    if (!firstId) return
-    setLoadingOlder(true)
-    try {
-      const older = await fetchAgentRoom(roomId, { before: firstId, limit: 60 })
-      setDetailState(prev => {
-        if (!prev || prev.room.id !== roomId) return prev
-        const existingIds = new Set(prev.messages.map(m => m.id))
-        const prepended = older.messages.filter(m => !existingIds.has(m.id))
-        const next: AgentRoomDetail = {
-          ...prev,
-          room: older.room.revision >= prev.room.revision ? older.room : prev.room,
-          members: older.room.revision >= prev.room.revision ? older.members : prev.members,
-          messages: [...prepended, ...prev.messages],
-          ...(older.hasOlder ? { hasOlder: true as const } : { hasOlder: undefined }),
-        }
-        writeCachedRoom(deviceId, next, roomSyncKeyOf(next.room.id, next.room))
-        return next
-      })
-      setSyncError(undefined)
-    } catch (cause) {
-      // Never unmount an already-loaded room on a failed `loadOlder()` page fetch; surface a quiet inline notice instead.
-      setSyncError(errorMessage(cause))
-    } finally {
-      setLoadingOlder(false)
-    }
-  }, [roomId, loadingOlder, deviceId])
+  const loadOlder = useCallback(
+    async (limit = 60) => {
+      const current = detailRef.current
+      if (!roomId || !current || current.room.id !== roomId || !current.hasOlder || loadingOlder) return
+      const firstId = current.messages[0]?.id
+      if (!firstId) return
+      setLoadingOlder(true)
+      try {
+        const authority = resolveRoomCacheScope(deviceId)
+        const older = await fetchAgentRoom(roomId, { before: firstId, limit })
+        setDetailState(prev => {
+          if (authority !== resolveRoomCacheScope(deviceId) || !prev || prev.room.id !== roomId) return prev
+          const existingIds = new Set(prev.messages.map(m => m.id))
+          const prepended = older.messages.filter(m => !existingIds.has(m.id))
+          const next: AgentRoomDetail = {
+            ...prev,
+            room: older.room.revision >= prev.room.revision ? older.room : prev.room,
+            members: older.room.revision >= prev.room.revision ? older.members : prev.members,
+            messages: [...prepended, ...prev.messages],
+            ...(older.hasOlder ? { hasOlder: true as const } : { hasOlder: undefined }),
+          }
+          writeCachedRoom(deviceId, next, roomSyncKeyOf(next.room.id, next.room))
+          return next
+        })
+        setSyncError(undefined)
+      } catch (cause) {
+        // Never unmount an already-loaded room on a failed `loadOlder()` page fetch; surface a quiet inline notice instead.
+        setSyncError(errorMessage(cause))
+      } finally {
+        setLoadingOlder(false)
+      }
+    },
+    [roomId, loadingOlder, deviceId],
+  )
 
   // Direct zero-HTTP subscription to `agent-room.live` SSE frames, coalesced to at most 1 React state update per frame.
   useEffect(() => {

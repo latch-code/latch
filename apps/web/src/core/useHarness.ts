@@ -213,6 +213,7 @@ export function useHarness(startAtHome = false) {
     setHistoryLoad({ sessionId, loading: false, failed: false })
   }, [])
   const restoredDevice = useRef<string | null>(null)
+  const [restoredRoomId, setRestoredRoomId] = useState<string>()
   const skipInitialSelection = useRef(startAtHome)
   const alive = useRef(true)
   const running = useRef<Promise<boolean> | null>(null)
@@ -548,7 +549,12 @@ export function useHarness(startAtHome = false) {
               skipInitialSelection.current = false
               if (skip) storeSelection(null)
               const restored = skip ? null : readStorage('sessionStorage', `latch.selected.${location.origin}.${next.device.id}`)
-              const initial = restored !== null && next.tasks.some(task => task.id === restored) ? restored : null
+              const saved = restored ? next.tasks.find(task => task.id === restored) : undefined
+              // Older clients could select a member's private backing session. Never fetch it as a conversation.
+              const initial = saved && !saved.roomOf ? saved.id : null
+              const roomId = saved?.roomOf?.roomId
+              setRestoredRoomId(roomId && next.agentRooms?.some(room => room.id === roomId && !room.archived) ? roomId : undefined)
+              if (roomId) storeSelection(null)
               guard.current.select(initial)
               setSelectedId(initial)
               publishDetail(null)
@@ -991,6 +997,7 @@ export function useHarness(startAtHome = false) {
   )
   const select = useCallback(
     (id: string | null, initialDetail?: TaskDetail): void => {
+      setRestoredRoomId(undefined)
       // Reuse an in-flight read-ahead for the exact session being opened (e.g. from pointerdown/hover) instead of
       // aborting and starting a duplicate request; cancel any read-ahead targeting another session.
       const pendingAhead = ahead.current
@@ -1503,6 +1510,7 @@ export function useHarness(startAtHome = false) {
 
   return {
     startAtHome,
+    restoredRoomId,
     snapshot,
     detail: detailView.detail,
     /** The open session's newest text, ahead of `detail` while a reply streams; only the transcript reads it. */

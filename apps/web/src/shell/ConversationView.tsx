@@ -44,6 +44,7 @@ import { TargetHandoffDock } from '../handoffs/TargetHandoff.tsx'
 import { BatchCards, BatchProvider, BatchReadError } from '../agents/AgentBatches.tsx'
 import { batchPlacement } from '../agents/agentBatches.ts'
 import { AgentMentionHistory, EarlierMentions } from '../agents/AgentMentions.tsx'
+import { ExternalConversationHeader } from '../agents/ExternalMessages.tsx'
 import { isPersonalChat, topicOwner } from '../agents/chat.ts'
 import { ProjectQuestion } from '../agents/ProjectWork.tsx'
 import { projectQueryAvailable } from '../agents/projectWork.ts'
@@ -848,6 +849,7 @@ export function ConversationView({
       )}
       {starting || selectedId !== null ? (
         <div className="conversation">
+          {!starting && selectedId && !sideQuestionPage && <ExternalConversationHeader shell={shell} sessionId={selectedId} />}
           <div className="transcript-shell" data-preparing={preparingHistory || undefined} inert={sideQuestionPage || undefined}>
             {!starting && visible && current && access.scopes.has('run') && !current.summary.archived && !submission.pending && (
               <ReplyQuoteControl

@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type {
   AgentRoomDetail,
+  AgentRoomFiles,
   AgentRoomLiveEvent,
   AgentRoomMessage,
   AgentRoomSummary,
@@ -29,6 +30,7 @@ import {
   lastSettledMessageId,
   mergeOptimisticRoomMessages,
   mergeRoomDelta,
+  mergeRoomFiles,
   plainRoomQuoteExcerpt,
   prefetchAgentRoom,
   queueRoomSessionRef,
@@ -69,6 +71,29 @@ const makeRoom = (overrides: Partial<AgentRoomSummary>): AgentRoomSummary => ({
 })
 
 describe('agent rooms web model', () => {
+  it('keeps expanded file pages through member updates, dropping trimmed messages and stopping at gaps', () => {
+    const page = (ids: string, included: string): AgentRoomFiles => ({
+      sources: [],
+      attachmentMessageIds: [...ids],
+      attachments: [...included].map((messageId, i) => ({
+        messageId,
+        at: '2026-12-18T00:00:00.000Z',
+        attachment: { id: messageId + i, name: 'note.txt', kind: 'text', mime: 'text/plain', size: 1, sha256: 'a'.repeat(64) },
+      })),
+    })
+    const ids = (index: AgentRoomFiles) => index.attachments.map(row => row.messageId).join('')
+    const head = page('dcba', 'ddc')
+    const expanded = mergeRoomFiles(head, page('edcba', 'ba'), true)
+    expect(ids(expanded)).toBe('ddcba')
+    const refreshed = mergeRoomFiles(expanded, page('edcb', 'edd'), false)
+    expect(ids(refreshed)).toBe('eddcb')
+    expect(refreshed.nextBefore).toBeUndefined()
+    const gap = mergeRoomFiles(refreshed, page('hgfedcb', 'hg'), false)
+    expect(ids(gap)).toBe('hg')
+    expect(gap.nextBefore).toBe('g')
+    expect(ids(mergeRoomFiles(gap, page('hgfedcb', 'fe'), true))).toBe('hgfe')
+  })
+
   it('orders unified room inbox by urgency (approval > question > limit > failed) and skips archived rooms', () => {
     const items = roomInboxItems({
       agentRooms: [
@@ -640,6 +665,7 @@ describe('agent rooms web model', () => {
       'same_running',
     ])
 
+    expect(extractReferencedSessionIds('[code-session:room_hidden] @#personal_hidden', map, ['room_hidden'])).toEqual([])
     const labels = new Map([['same_running', 'Auth Fix']])
     const resolvedSegs = splitRoomMentions('已核查 [code-session:same_running] 的改动', [], [], labels)
     expect(resolvedSegs).toEqual([

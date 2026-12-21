@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   AgentRoomDetail,
+  AgentRoomFiles,
   AgentRoomMessage,
   AgentRoomSummary,
   AppSnapshot,
@@ -1476,8 +1477,46 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(taskA2.messages.some(m => m.role === 'user' && m.attachments?.some(a => a.name === 'spec.txt'))).toBe(true)
       expect(taskB2.messages.some(m => m.role === 'user' && m.attachments?.some(a => a.name === 'spec.txt'))).toBe(true)
 
-      // 4. Deleting the room cleans up room-bound attachments cleanly.
+      const indexPath = `agent-rooms/${roomId}/files`
+      expect((await restricted.request(indexPath)).status).toBe(403)
+      const index = await peerViewer.json<AgentRoomFiles>(indexPath)
+      expect(index.attachments.map(row => row.attachment.id)).toEqual([noteRef.id, imgRef.id])
+      expect(index.attachments.at(-1)?.messageId).toBe(post1.message.id)
+      expect(index.sources.map(item => item.sessionId).sort()).toEqual([sidA2, sidB2].sort())
+      for (const [task, sid] of [
+        [taskA2, sidA2],
+        [taskB2, sidB2],
+      ] as const) {
+        const turnId = task.messages.findLast(m => m.role === 'user')?.turnId
+        expect(turnId).toBeTruthy()
+        const message = settled2.messages.findLast(m => m.sideSessionId === sid)!
+        expect(index.sources.find(item => item.sessionId === sid)?.turns[0]).toEqual({ turnId, messageId: message.id, at: message.at })
+      }
+      expect(JSON.stringify(index)).not.toContain('请核对这份说明文档')
+
+      // 4. A scope downgrade during the read must also hide generated files. 'files' still grants ordinary file access.
+      const readDetail = HarnessHub.prototype.detail
+      let downgraded = false
+      const lookup = vi.spyOn(HarnessHub.prototype, 'detail').mockImplementation(async function (this: HarnessHub, id: string) {
+        const detail = await readDetail.call(this, id)
+        if (id === sidA2 && !downgraded) {
+          downgraded = true
+          const response = await owner.confirmed(`devices/${peerViewer.id}`, { method: 'PATCH', body: { dataScope: 'files' } })
+          expect(response.status).toBe(200)
+        }
+        return detail
+      })
+      try {
+        expect((await peerViewer.request(`tasks/${sidA2}/outputs`)).status).toBe(403)
+        expect(downgraded).toBe(true)
+        expect((await peerViewer.request(indexPath)).status).toBe(403)
+      } finally {
+        lookup.mockRestore()
+      }
+
+      // 5. Deleting the room cleans up room-bound attachments cleanly.
       expect((await owner.request(`agent-rooms/${roomId}`, { method: 'DELETE' })).status).toBe(200)
+      expect((await owner.request(indexPath)).status).toBe(404)
       const afterDeleteResolve = await owner.json<{ files: Array<{ id: string; status: string }> }>('attachments/resolve', {
         method: 'POST',
         body: { ids: [imgRef.id, noteRef.id] },
@@ -1485,6 +1524,61 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(afterDeleteResolve.files.every(f => f.status === 'missing')).toBe(true)
     },
   )
+
+  it('pages old room attachments by message without opening any Harness session', async () => {
+    const id = newRoomId()
+    const rows = Array.from({ length: 68 }, (_, i) => ({
+      id: newRoomMessageId(),
+      author: { kind: 'person' as const, deviceId: 'dev_test' },
+      text: 'private room message',
+      attachments: [
+        {
+          id: String(i).padStart(22, '0'),
+          name: `file-${i}.txt`,
+          kind: 'text' as const,
+          mime: 'text/plain' as const,
+          size: 4,
+          sha256: 'b'.repeat(64),
+        },
+      ],
+    }))
+    const host = await startTestHost({
+      seed: async ({ dataDir }) => {
+        const store = await AgentRoomStore.open(dataDir)
+        await store.create({
+          id,
+          title: '附件历史',
+          memberIds: ['general'],
+          receipt: { deviceId: 'dev_test', requestId: 'req-create-1', payloadHash: 'a'.repeat(64) },
+        })
+        await store.update(id, (record, at) => ({ ...record, messages: rows.map(m => ({ ...m, at })) }))
+        await store.flush()
+      },
+    })
+    hosts.push(host)
+    const viewer = await host.enroll({ listener: 'unix' })
+    const base = `agent-rooms/${id}/files`
+    const read = vi.spyOn(HarnessHub.prototype, 'detail')
+    try {
+      const first = await viewer.json<AgentRoomFiles>(base)
+      expect(first.attachments).toHaveLength(64)
+      expect(first.nextBefore).toBe(rows[4]!.id)
+      expect(first.attachmentMessageIds).toEqual(rows.map(message => message.id).reverse())
+      const older = await viewer.json<AgentRoomFiles>(`${base}?before=${first.nextBefore}`)
+      expect(older.nextBefore).toBeUndefined()
+      expect(older.attachmentMessageIds).toEqual(first.attachmentMessageIds)
+      expect(older.attachments.map(item => item.messageId)).toEqual(
+        rows
+          .slice(0, 4)
+          .reverse()
+          .map(m => m.id),
+      )
+      expect((await viewer.request(`${base}?before=${newRoomMessageId()}`)).status).toBe(409)
+      expect(read).not.toHaveBeenCalled()
+    } finally {
+      read.mockRestore()
+    }
+  })
 
   it('returns an ETag on room detail GET and honors If-None-Match with 304 until room revision changes', SLOW, async () => {
     const host = await startTestHost({ demo: false })

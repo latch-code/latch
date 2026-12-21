@@ -59,6 +59,42 @@ public struct PhoneSourceReply: Identifiable, Equatable, Sendable {
         public let preview: String
         public let status: Status
         public let received: Date
+        public let conversationId: String?
+        public let draftCount: Int
+        public let unknownCount: Int
+    }
+
+    /** Presentation only. Selecting a topic keeps the original session, target and reply authorization. */
+    public struct ConversationGroup: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let latest: Conversation
+        public let topics: [Conversation]
+        public let draftCount: Int
+        public let unknownCount: Int
+        public func matchingTopic(_ query: String) -> Conversation? {
+            if query.isEmpty { return latest }
+            return topics.first {
+                $0.title.localizedCaseInsensitiveContains(query) || $0.preview.localizedCaseInsensitiveContains(query)
+                    || $0.ownerName.localizedCaseInsensitiveContains(query)
+            }
+        }
+    }
+
+    public static func groupedConversations(_ response: NativeJSON, snapshot: NativeJSON) -> [ConversationGroup] {
+        let rows = conversations(response, snapshot: snapshot)
+        var order: [String] = []
+        var buckets: [String: [Conversation]] = [:]
+        for row in rows {
+            let key = row.conversationId.map { row.owner + ":chat:" + $0 } ?? "session:" + row.id
+            if buckets[key] == nil { order.append(key) }
+            buckets[key, default: []].append(row)
+        }
+        return order.compactMap { key in
+            guard let topics = buckets[key], let latest = topics.first else { return nil }
+            return ConversationGroup(id: key, latest: latest, topics: topics,
+                draftCount: topics.reduce(0) { $0 + $1.draftCount },
+                unknownCount: topics.reduce(0) { $0 + $1.unknownCount })
+        }
     }
 
     public static func conversations(_ response: NativeJSON, snapshot: NativeJSON) -> [Conversation] {
@@ -78,11 +114,21 @@ public struct PhoneSourceReply: Identifiable, Equatable, Sendable {
         if general != .null {
             agentsById[PhoneAgents.generalId] = (general["name"].string ?? "通用", PhoneAgentAvatar.parse(general["avatar"]))
         }
+        var drafts: [String: Int] = [:]
+        var seenTargets = Set<String>()
+        for row in snapshot["sourceReplyAttention"].array {
+            guard let target = Target(row), let task = tasks[target.session],
+                  let owner = row["agentId"].string, PhoneAgentChat.owner(task) == owner,
+                  seenTargets.insert(target.id).inserted else { continue }
+            drafts[target.session, default: 0] += 1
+        }
         var conversations: [Conversation] = []
+        var seen = Set<String>()
         for row in response["conversations"].array {
             guard let id = row["sessionId"].string, let task = tasks[id], let received = arrivals[id],
                   let owner = PhoneAgentChat.owner(task), let preview = row["preview"].string,
-                  let rawStatus = row["status"].string, let status = Status(rawValue: rawStatus) else { continue }
+                  let rawStatus = row["status"].string, let status = Status(rawValue: rawStatus),
+                  seen.insert(id).inserted else { continue }
             let kind = row["kind"].string, sender = row["sender"].string
             let kindWords = kind == "private" ? "飞书私聊" : kind == "group" ? "飞书群" : nil
             let title = row["title"].string ?? (kind == "private" ? sender : nil) ?? task["title"].string ?? "飞书对话"
@@ -97,7 +143,10 @@ public struct PhoneSourceReply: Identifiable, Equatable, Sendable {
                 title: title,
                 preview: author.map { $0 + " · " + preview } ?? preview,
                 status: status,
-                received: received
+                received: received,
+                conversationId: row["conversationId"].string.flatMap { LinkBytes.matches($0, "[a-f0-9]{64}") ? $0 : nil },
+                draftCount: drafts[id] ?? (status == .draft ? 1 : 0),
+                unknownCount: max(status == .unknown ? 1 : 0, Int(min(row["unknownCount"].integer ?? 0, 512)))
             ))
         }
         return conversations.sorted { $0.received == $1.received ? $0.id < $1.id : $0.received > $1.received }

@@ -197,7 +197,8 @@ export function TopicFrame({
     () => (canReadProfile ? agentNeedsYouCount(snapshot, owner, shell.stopping) : 0),
     [canReadProfile, snapshot, owner, shell.stopping],
   )
-  const showWorkTabs = canReadProfile && !phone && !found?.workComputer
+  const external = current !== null && viewMode === 'chat' && shell.external?.bySession.has(current)
+  const showWorkTabs = canReadProfile && !phone && !found?.workComputer && !external
   const codeCount = useMemo(() => (showWorkTabs ? agentWork(snapshot, owner).code.length : 0), [showWorkTabs, snapshot, owner])
   const activeTab: 'chat' | 'overview' | 'code' | 'collaboration' =
     viewMode === 'chat'
@@ -227,12 +228,17 @@ export function TopicFrame({
           permission
         )
       }
-      topic={title}
+      topic={external ? undefined : title}
       phone={phone}
       profileOpen={shell.profileShown !== null}
       onProfile={canReadProfile ? () => shell.toggleProfile(owner) : undefined}
       actions={
         <>
+          {external && canReadProfile && !phone && (
+            <Button variant="ghost" size="sm" icon={OverviewGlyph} onClick={() => shell.openMyAgent({ id: owner, tab: 'home' })}>
+              {COPY.homeTab}
+            </Button>
+          )}
           {showWorkTabs && (
             <SegmentedControl<'chat' | 'overview' | 'code' | 'collaboration'>
               className="agent-view-switch"
@@ -261,7 +267,7 @@ export function TopicFrame({
               }}
             />
           )}
-          {canReadProfile && !phone && found?.workComputer && (
+          {canReadProfile && !phone && !external && found?.workComputer && (
             <SegmentedControl<'chat' | 'home'>
               className="agent-view-switch"
               label={COPY.viewSwitch}

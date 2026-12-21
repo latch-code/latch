@@ -10,6 +10,7 @@ import {
   type AgentRoomDeliverySummary,
   type AgentRoomDetail,
   type AgentRoomFileRef,
+  type AgentRoomFiles,
   type AgentRoomLiveEvent,
   type AgentRoomLiveMessageOverlay,
   type AgentRoomMessage,
@@ -182,6 +183,7 @@ export interface AgentRoomRoutes extends RouteModule {
 const ROOMS_ROOT = '/link/api/agent-rooms'
 const ROOMS_REMOTE_TURNS = '/link/api/agent-rooms/remote-turns'
 const ROOM_PATH = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})$/u
+const ROOM_FILES = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/files$/u
 const ROOM_MESSAGES = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/messages$/u
 const ROOM_MESSAGE_REMOTE = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/messages\/(rmsg_[A-Za-z0-9_-]{16,32})\/remote$/u
 const ROOM_CONTROL = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/control$/u
@@ -190,6 +192,7 @@ const ROOM_STEER = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/steer$/u
 const ROOM_WORKTREES = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/worktrees$/u
 const ROOM_HANDOFF = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/members\/(general|agt_[a-f0-9-]{36})\/handoff$/u
 
+const ROOM_ATTACHMENTS_PAGE = 64
 const BODY_LIMIT = 64 * KIB
 const REMOTE_REPORT_LIMIT = 4 * KIB
 const REMOTE_TEXT_MAX = 4_000
@@ -905,6 +908,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       const mentions = cleaned ? parseRoomMentions(cleaned, roomCandidates) : []
       const letter = cleaned ? classifyRoomLetter(cleaned, mentions) : 'status'
       const msgStatus: AgentRoomMessage['status'] = outcome === 'completed' ? 'completed' : outcome === 'cancelled' ? 'cancelled' : 'failed'
+      // Steering and queued turns can share this session. Only the exact room submission anchors generated files.
+      const requestId = derivedUuid(['agent-room-turn', run.roomId, run.messageId])
+      const turnId = detail.messages.findLast(m => m.role === 'user' && m.requestId === requestId)?.turnId
       const elapsedMs = now() - Date.parse(run.startedAt)
       const durationMs = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? Math.min(86_400_000, Math.round(elapsedMs)) : undefined
       const delivery =
@@ -930,6 +936,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
             msg.id === run.messageId
               ? {
                   ...msg,
+                  ...(turnId && msg.author.kind === 'agent' ? { author: { ...msg.author, runId: turnId } } : {}),
                   status: msgStatus,
                   letter,
                   text: cleaned || (msgStatus === 'completed' ? '（本轮已完成，无文字输出）' : `（本轮未完成：${msgStatus}）`),
@@ -1707,6 +1714,62 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         })
         deps.notifyChanged()
         json(res, { room: projectRoomDetail(created, liveOf(created)) }, 201)
+        return true
+      }
+
+      const filesMatch = ROOM_FILES.exec(pathname)
+      if (filesMatch && method === 'GET') {
+        context.requireScope(caller, 'view')
+        deps.agentAccess(caller, false)
+        const room = store.get(filesMatch[1]!)
+        if (!room || room.archived) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
+        const before = new URL(req.url ?? '/', 'http://latch.invalid').searchParams.get('before')
+        const end = before === null ? room.messages.length : room.messages.findIndex(m => m.id === before)
+        if (end < 0) throw new AppError(409, 'room-conflict', '群文件列表已更新，请重新读取。')
+        // No Harness reads or filesystem work here. Never project the copies delivered to individual members.
+        const result: AgentRoomFiles = { attachments: [], sources: [] }
+        for (let i = end - 1; i >= 0; i--) {
+          const msg = room.messages[i]!
+          if (msg.author.kind !== 'person' || !msg.attachments?.length) continue
+          if (result.attachments.length + msg.attachments.length > ROOM_ATTACHMENTS_PAGE) {
+            result.nextBefore = result.attachments.at(-1)!.messageId
+            break
+          }
+          for (const attachment of msg.attachments) result.attachments.push({ messageId: msg.id, at: msg.at, attachment })
+        }
+
+        // Clients can retain older pages without reading every attachment again or keeping rows the Host trimmed.
+        if (before !== null || result.nextBefore) {
+          result.attachmentMessageIds = room.messages
+            .filter(m => m.author.kind === 'person' && m.attachments?.length)
+            .map(m => m.id)
+            .reverse()
+        }
+
+        const bySession = new Map<string, AgentRoomFiles['sources'][number]>()
+        const addSource = (sessionId: string, agentId: string, name?: string) => {
+          const existing = bySession.get(sessionId)
+          if (existing) return existing
+          if (store.membershipOf(sessionId)?.roomId !== room.id || hub.sessionRecord(sessionId)?.archived !== false) return undefined
+          const source: AgentRoomFiles['sources'][number] = {
+            sessionId,
+            agentId,
+            agentName: name ?? deps.findAgent(agentId)?.name ?? 'Agent',
+            turns: [],
+          }
+          bySession.set(sessionId, source)
+          return source
+        }
+        for (let i = room.messages.length - 1; i >= 0; i--) {
+          const { author, sideSessionId, remote, id, at } = room.messages[i]!
+          if (remote || author.kind !== 'agent' || !sideSessionId || author.sessionId !== sideSessionId) continue
+          const source = addSource(sideSessionId, author.agentId, author.agentName)
+          if (source && author.runId) source.turns.push({ turnId: author.runId, messageId: id, at })
+        }
+        // A quiet member's last message may already have fallen out of the room's bounded history.
+        for (const member of room.members) if (member.sessionId) addSource(member.sessionId, member.agentId)
+        result.sources = [...bySession.values()]
+        json(res, result)
         return true
       }
 

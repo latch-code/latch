@@ -73,7 +73,7 @@ it('shows a receive-only external conversation on the Agents overview as soon as
   }
 })
 
-it('opens a Lark inbox preview into the original exchange and shows the edited text actually delivered', async () => {
+it('groups Lark topics by chat, opens the original exchange, and keeps edited deliveries separate from pending replies', async () => {
   let bridge: PluginAgentBridge | undefined
   const draft = '已经记下本次交接。'
   const answer = [
@@ -128,6 +128,31 @@ it('opens a Lark inbox preview into the original exchange and shows the edited t
       method: 'POST',
       body: { requestId: randomUUID(), name: '值班助手', harnessId: 'standard', mode: 'agent', skills: [] },
     })
+    const binding = {
+      account: '测试机器人',
+      destination: '已绑定群聊',
+      conversation: { kind: 'group-mention' as const, key: 'c'.repeat(64) },
+    }
+    const target = { app: 'fixture-app', bot: 'fixture-bot', chat: 'fixture-chat' }
+    const previous = await bridge!.trigger({
+      agentId: agent.id,
+      requestId: 'inbox-receive-previous',
+      threadKey: 'shift:roster',
+      title: '下周排班',
+      prompt: '请安排下周的值班。',
+      reply: {
+        ...binding,
+        chat: { kind: 'group', title: '编辑组', sender: '小周', body: '请安排下周的值班。' },
+        message: '请安排下周的值班。',
+        target: { ...target, message: 'fixture-previous', thread: 'true' },
+      },
+    })
+    await expect
+      .poll(
+        async () =>
+          (await owner.json<{ replies: PluginReplySummary[] }>(`tasks/${previous.sessionId}/source-replies?summary=1`)).replies[0]?.status,
+      )
+      .toBe('draft')
     const { sessionId } = await bridge!.trigger({
       agentId: agent.id,
       requestId: 'inbox-receive-001',
@@ -136,10 +161,9 @@ it('opens a Lark inbox preview into the original exchange and shows the edited t
       prompt: '夹具路由字段，勿展示。\n' + incoming,
       reply: {
         chat: { kind: 'group', title: '编辑组', sender: '值班编辑', body: incoming },
-        account: '测试机器人',
-        destination: '已绑定群聊',
+        ...binding,
         message: incoming,
-        target: { original: 'fixture-original' },
+        target: { ...target, message: 'fixture-original' },
       },
     })
     const base = 'tasks/' + sessionId + '/source-replies'
@@ -162,6 +186,10 @@ it('opens a Lark inbox preview into the original exchange and shows the edited t
     await stillMotion(context)
     const page = await context.newPage()
     page.setDefaultTimeout(10_000)
+    let inboxReads = 0
+    page.on('request', request => {
+      if (new URL(request.url()).pathname === '/link/api/lark-conversations') inboxReads++
+    })
     await enrollBrowser(page, host, { name: '对话查看' })
     const device = host.host.security.devices.list().find(item => item.name === '对话查看')!
     await owner.confirmedJson('devices/' + device.id, { method: 'PATCH', body: { dataScope: 'all' } })
@@ -170,19 +198,75 @@ it('opens a Lark inbox preview into the original exchange and shows the edited t
     await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
     const topic = page.getByRole('region', { name: '飞书对话', exact: true }).getByRole('button', { name: /编辑组/u })
     await topic.getByText(/^回复 · 交接已确认/u).waitFor()
+    expect(await topic.count()).toBe(1)
+    await topic.getByText('2 个话题', { exact: true }).waitFor()
+    await topic.getByText('待审', { exact: true }).waitFor()
+    expect(inboxReads).toBe(1)
     const shots = 'test-results/plugin-topics'
     await mkdir(shots, { recursive: true })
     await page.emulateMedia({ colorScheme: 'dark' })
     await reachable(topic)
     await page.screenshot({ path: shots + '/lark-inbox--desktop--dark.png', animations: 'disabled' })
+    const switcher = page.locator('.agent-source-toggle').filter({ visible: true }).first()
+    await switcher.click()
+    const side = page.locator('.agent-source-row').filter({ hasText: '编辑组', visible: true })
+    await side.click()
+    await page.locator('.agent-source-row[aria-current="page"]').filter({ hasText: '编辑组', visible: true }).waitFor()
+    const source = page.getByRole('region', { name: '飞书群', exact: true })
+    await source.getByText('编辑组', { exact: true }).waitFor()
+    const picker = source.getByRole('button', { name: /切换话题/u })
+    await picker.click()
+    await page.getByRole('menuitemradio', { name: /下周排班/u }).click()
+    await page.locator('.source-chat-incoming').getByText('请安排下周的值班。', { exact: true }).waitFor()
+    await page.locator('.source-chat-delivery').getByRole('button', { name: '审阅回复' }).waitFor()
+    expect(sent).toEqual([answer])
+    expect(inboxReads).toBe(1)
+    await page.getByRole('button', { name: '主页', exact: true }).filter({ visible: true }).first().click()
+    await topic.getByText('2 个话题', { exact: true }).waitFor()
+    expect(inboxReads).toBe(1)
+    // Reopen with the first topic unread. An inaccessible source body cannot count as having read it.
+    const seenKey = await page.evaluate(() => Object.keys(localStorage).find(key => key.startsWith('latch.external-seen.')))
+    expect(seenKey).toBeTruthy()
+    await page.evaluate(
+      ({ key, other }) =>
+        localStorage.setItem(key, JSON.stringify({ baseline: '2000-01-01T00:00:00.000Z', seen: { [other]: '2100-01-01T00:00:00.000Z' } })),
+      { key: seenKey!, other: previous.sessionId },
+    )
+    await page.reload()
+    await connected(page)
+    await page.getByRole('button', { name: '主页', exact: true }).filter({ visible: true }).first().click()
+    await topic.getByText('2 个话题', { exact: true }).waitFor()
     const failSummary = (url: URL) => url.pathname === '/link/api/' + base && url.search === '?summary=1'
     await page.route(failSummary, route =>
       route.fulfill({ status: 503, contentType: 'application/json', json: { error: { code: 'fixture-busy', message: '稍后重试。' } } }),
     )
     await topic.click()
     await page.getByText('暂时无法读取发送状态。', { exact: true }).waitFor()
+    expect(
+      await page
+        .getByLabel('会话记录', { exact: true })
+        .getByText(/夹具路由字段|latch-reply|fixture-original/u)
+        .filter({ visible: true })
+        .count(),
+    ).toBe(0)
+    const unread = page.locator('.agent-source-row[aria-current="page"]').getByLabel('未读')
+    await unread.waitFor()
     await page.unroute(failSummary)
+    const failBody = (url: URL) => url.pathname === '/link/api/' + path
+    await page.route(failBody, route =>
+      route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        json: { error: { code: 'fixture-missing', message: '消息已更新。' } },
+      }),
+    )
     await page.getByRole('button', { name: '重新读取', exact: true }).click()
+    const retry = page.getByRole('button', { name: '重新读取来信', exact: true })
+    await retry.waitFor()
+    expect(await unread.isVisible()).toBe(true)
+    expect(await page.locator('.source-chat-original, .source-chat-local').count()).toBe(0)
+    await page.unroute(failBody)
+    await retry.click()
     await page.getByText('在飞书的原对话中继续聊天', { exact: true }).waitFor()
     const transcript = page.getByLabel('会话记录', { exact: true })
     const delivery = transcript.locator('.source-chat-delivery')
@@ -192,6 +276,7 @@ it('opens a Lark inbox preview into the original exchange and shows the edited t
     expect(await outgoing.locator('ol > li strong').allTextContents()).toEqual(['编辑组', '值班组'])
     expect(await outgoing.locator('pre code').innerText()).toContain('交接时间 = 09:00')
     await delivery.getByText('已发送到飞书', { exact: true }).waitFor()
+    await unread.waitFor({ state: 'hidden' })
     expect(
       await transcript
         .getByText(/夹具路由字段|latch-reply|fixture-original/u)
@@ -216,6 +301,12 @@ it('opens a Lark inbox preview into the original exchange and shows the edited t
     expect(await detail.locator('.source-reply-content p').textContent()).toBe(answer)
     await detail.getByText('发送账号与回执', { exact: true }).click()
     await detail.getByText(/fixture-confirmed/u).waitFor()
+    await page.keyboard.press('Escape')
+    await detail.waitFor({ state: 'hidden' })
+    await page.getByRole('button', { name: '私下聊', exact: true }).click()
+    await page.locator('.agent-chat-composer').getByRole('textbox').waitFor()
+    expect(await page.locator('.external-conversation:visible').count()).toBe(0)
+    expect(sent).toEqual([answer])
   } finally {
     await browser.close()
     await host.close()

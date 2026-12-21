@@ -5642,4 +5642,47 @@
   .unified-im-item[data-renaming] .unified-im-more {
     display: none;
   }
+
+  .agent-live.agent-source {
+    margin: 0 var(--sp-4) var(--sp-4) var(--sp-20);
+    padding: 0 0 0 var(--sp-4);
+    border-block-start: none;
+    border-inline-start: 1px solid var(--line);
+  }
+
+  .agent-source .agent-source-toggle,
+  .agent-source .agent-source-row {
+    min-height: max(30px, var(--touch));
+  }
+
+  .agent-source .agent-source-row {
+    gap: var(--sp-8);
+    padding-inline-start: var(--sp-12);
+    color: var(--muted);
+  }
+
+  .agent-source-row[aria-current] {
+    background: var(--hover);
+    font-weight: 600;
+  }
+
+  .agent-source-row .agent-live-title {
+    flex: 1;
+    text-overflow: ellipsis;
+  }
+
+  .agent-source .agent-live-wait {
+    flex-shrink: 0;
+    white-space: nowrap;
+    font-size: var(--fs-caption);
+  }
+
+  .agent-source .agent-live-wait + .unified-im-unread {
+    margin-inline-start: 0;
+  }
+
+  .agent-topic-children {
+    margin-inline-start: var(--sp-20);
+    border-inline-start: 1px solid var(--line);
+  }
 }

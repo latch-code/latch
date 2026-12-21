@@ -229,6 +229,16 @@ function larkConversation(binding: Conversation): string | undefined {
   return digest(['lark-chat', binding.ownerKey, target.app, target.bot, target.chat])
 }
 
+/** Group only confirmed platform identities. The private conversation key also binds the verified peer. */
+function inboxConversationId(binding: Conversation): string | undefined {
+  const scope = larkConversation(binding)
+  const { conversation, chat } = binding.source
+  if (!scope || !conversation) return undefined
+  const direct = conversation.kind === 'private'
+  if (chat && (chat.kind === 'private') !== direct) return undefined
+  return digest(['lark-inbox', scope, binding.agentId, conversation.kind, direct ? conversation.key : null])
+}
+
 function conversationKey(binding: Conversation, sessionId: string | undefined): string | undefined {
   const { source, settingsRevision } = binding
   if (!sessionId || !source.conversation || !settingsRevision) return undefined
@@ -618,6 +628,12 @@ export class PluginReplies {
     return this.journal.read(state => {
       const seen = new Set<string>()
       const previews: LarkConversationPreview[] = []
+      const unknown = new Map<string, number>()
+      for (const row of state.rows) {
+        if (row.sessionId && row.pluginId === 'lark' && this.status(row) === 'unknown') {
+          unknown.set(row.sessionId, (unknown.get(row.sessionId) ?? 0) + 1)
+        }
+      }
       for (let i = state.rows.length - 1; i >= 0; i--) {
         const row = state.rows[i]!
         const sessionId = row.sessionId
@@ -638,8 +654,12 @@ export class PluginReplies {
           .replace(/\s+/gu, ' ')
           .trim()
         const preview = body.length > 100 ? body.slice(0, 99).replace(/\p{Surrogate}$/u, '') + '…' : body
+        const conversationId = inboxConversationId(row)
+        const unknownCount = unknown.get(sessionId)
         previews.push({
           sessionId,
+          ...(conversationId ? { conversationId } : {}),
+          ...(unknownCount ? { unknownCount } : {}),
           ...(kind ? { kind } : {}),
           ...(chat?.title ? { title: displayText(chat.title) } : {}),
           ...(chat?.sender ? { sender: displayText(chat.sender) } : {}),

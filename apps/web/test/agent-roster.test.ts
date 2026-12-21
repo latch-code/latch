@@ -12,6 +12,8 @@ import {
   type HostCatalog,
   type TaskSummary,
 } from '@latch-code/protocol'
+import { externalTopics, groupExternalTopics } from '../src/agents/ExternalMessages.tsx'
+import { conversationRows, indexConversations } from '../src/agents/externalNavigation.ts'
 import { AgentsSpaceList, currentAgent, faceState, RosterMark } from '../src/agents/AgentsSpaceList.tsx'
 import { delegatedAttention } from '../src/agents/DelegatedAttention.tsx'
 import { AgentsHome, agentsHomeData } from '../src/agents/AgentsHome.tsx'
@@ -388,6 +390,49 @@ describe('what the rows draw', () => {
       ...extra,
     }) as unknown as ShellState
   const list = (extra: Partial<ShellState> = {}) => renderToStaticMarkup(createElement(AgentsSpaceList, { shell: shell(extra) }))
+
+  it('keeps the Agent chat separate and steps over one conversation without losing the opened topic', () => {
+    const base = shell()
+    const pluginTopics = [
+      { sessionId: 'm1', receivedAt: at(8) },
+      { sessionId: 'm2', receivedAt: at(9) },
+    ]
+    const snapshot = { ...base.snapshot, pluginTopics }
+    const index = indexConversations(
+      groupExternalTopics(
+        externalTopics(tasks, pluginTopics),
+        pluginTopics.map(({ sessionId }) => ({
+          sessionId,
+          conversationId: 'room',
+          kind: 'group',
+          title: '编辑组',
+          preview: '消息',
+          outgoing: false,
+          status: 'sent',
+        })),
+      ),
+    )
+    expect(currentAgent({ ...base, snapshot })).toBeUndefined()
+    expect(index.byOwner.get('man')).toHaveLength(1)
+    expect(index.bySession.get('m1')).toBe(index.bySession.get('m2'))
+    expect(conversationRows(tasks, index.bySession, null).map(t => t.id)).toEqual(['m2', 'z1'])
+    expect(conversationRows(tasks, index.bySession, 'm1').map(t => t.id)).toEqual(['m1', 'z1'])
+    const external = {
+      ...index,
+      markVisible: undefined,
+      seen: { baseline: at(0), seen: { m1: at(8) } },
+      conversations: [],
+      loading: false,
+      failed: false,
+      reload: () => {},
+    }
+    const open = list({ snapshot, external })
+    expect(open).toContain('编辑组')
+    expect(open).toContain('aria-label="未读"')
+    expect(open).not.toMatch(/data-agent-id="man"[^>]*aria-current/u)
+    const locked = list({ snapshot: { ...snapshot, device: { ...snapshot.device, dataScope: 'work' } }, external })
+    expect(locked).not.toContain('编辑组')
+  })
 
   it('selects one Agent row, and leaves its history out of the roster', () => {
     const html = list()

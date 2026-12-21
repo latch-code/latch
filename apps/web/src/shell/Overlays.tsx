@@ -526,7 +526,8 @@ export function Overlays({ shell }: { shell: ShellState }) {
                   markNotificationRead(approval.toast.eventId)
                   const { sessionId, approvalId } = approval.toast
                   const roomId = approvalTask?.roomOf?.roomId
-                  if (roomId && shell.entries.includes('agents')) shell.openAgentRoom(roomId)
+                  if (roomId && shell.entries.includes('agents'))
+                    shell.openAgentRoom(roomId, { sessionId, ...(approvalId ? { approvalId } : {}) })
                   else if (approvalId) shell.openApproval(sessionId, approvalId)
                   else choose(sessionId)
                   dismissApprovalToast(approval.toast.eventId)

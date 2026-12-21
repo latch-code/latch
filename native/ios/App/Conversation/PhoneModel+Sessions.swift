@@ -79,6 +79,7 @@ extension PhoneModel {
      * opened; declining it is not an error: the conversation offers the one way back, and nothing else nags.
      */
     func openSession(_ id: String, resuming retained: BodyLease? = nil, fromInbox: Bool = false) async {
+        if let row = snapshot["tasks"].array.first(where: { $0["id"].string == id }), openRoomMember(row) { return }
         cancelInboxPrefetch(except: id)
         guard let workspace else { sessionId = id; detail = .null; return }
         let current = generation

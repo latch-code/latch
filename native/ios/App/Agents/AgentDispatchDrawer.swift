@@ -7,10 +7,12 @@ struct AgentDispatchDrawer: View {
     let question: NativeJSON
     let sessionId: String
     let work: PhoneWorkDecisionContext?
+    var room: PhoneDecisionContext? = nil
     @State private var reviewing = false
     @State private var submitting = false
     private var current: Bool {
-        model.hasContentWindow && model.privateSnapshot.confirmed && !model.detailCached &&
+        if let room { return room.isCurrent() && question["state"].string == "pending" }
+        return model.hasContentWindow && model.privateSnapshot.confirmed && !model.detailCached &&
         model.detail["summary"]["id"].string == sessionId && question["state"].string == "pending" &&
         model.detail["questions"].array.contains(question)
     }
@@ -58,7 +60,7 @@ struct AgentDispatchDrawer: View {
     private func decide(_ fields: [String: NativeJSON]) {
         guard blocker == nil, !model.busy, !submitting, let id = question["id"].string else { return }
         let window = model.privateSnapshot.epoch, host = model.generation, reading = model.contentGeneration
-        let source = work?.decision(in: model)
+        let source = room ?? work?.decision(in: model)
         let context = PhoneDecisionContext(sessionId: sessionId, runId: source?.runId) {
             model.generation == host && model.privateSnapshot.accepts(window) && model.contentGeneration == reading &&
             source?.isCurrent() != false && current

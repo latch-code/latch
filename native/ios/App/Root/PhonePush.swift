@@ -678,6 +678,7 @@ import UserNotifications
                 message = "这条提醒对应的会话已处理或这台设备无法查看。"; return
             }
             model.showWorkItems(false); model.reviewTarget = nil
+            if model.openRoomMember(row, focus: (target, hint.intent)) { return }
             if PhoneSpaces.split(model.snapshot), let owner = PhoneAgentChat.owner(row) {
                 model.tab = .agents; model.selectedRoomId = nil; model.agentPath = [owner]; model.agentTopicToOpen = target.session
             } else { model.tab = .code }

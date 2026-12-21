@@ -1138,9 +1138,61 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         "connectionModeOk": connectionModeOk,
         "badgeAndNotificationsOk": badgeAndNotificationsOk,
         "agentsDashboardOk": agentsDashboardOk,
+        "larkGroupsOk": groupedInboxFixture(owner: agentDocId, other: agentRecId),
+        "roomFilesOk": roomFilesFixture(room: roomId, message: m1Id, reply: m3Id, agent: agentDocId),
         "appsDashboardOk": appsDashboardOk,
         "agentRoomsOk": agentRoomsOk,
         "homeSurfaceOk": homeSurfaceOk,
         "agentOverhaulOk": agentOverhaulOk,
     ]
+}
+
+private func groupedInboxFixture(owner: String, other: String) -> Bool {
+    let ids = ["latest", "old", "other", "legacy-a", "legacy-b", "archived"]
+    let identity = String(repeating: "d", count: 64)
+    let tasks = ids.map { id in
+        NativeJSON.object(["id": .string(id), "archived": .bool(id == "archived"),
+            "agent": .object(["customAgentId": .string(id == "other" ? other : owner)])])
+    }
+    let topics = ids.enumerated().map { index, id in
+        NativeJSON.object(["sessionId": .string(id), "receivedAt": .string("2026-12-18T10:0\(6 - index):00Z")])
+    }
+    let drafts = (0..<2).map { _ in
+        NativeJSON.object(["id": .string(UUID().uuidString), "turnRequestId": .string(UUID().uuidString),
+            "sessionId": .string("old"), "agentId": .string(owner)])
+    }
+    let snapshot = NativeJSON.object(["tasks": .array(tasks), "pluginTopics": .array(topics), "sourceReplyAttention": .array(drafts)])
+    let rows = ids.reversed().map { id in
+        NativeJSON.object(["sessionId": .string(id), "title": .string("编辑组"), "kind": .string("group"),
+            "preview": .string(id == "old" ? "上周排班" : "交接时间"), "status": .string("sent"),
+            "unknownCount": .number(id == "old" ? 1 : 0),
+            "conversationId": .string(id.hasPrefix("legacy") ? "bad-id" : identity)])
+    }
+    let groups = PhoneSourceReply.groupedConversations(.object(["conversations": .array(rows + rows)]), snapshot: snapshot)
+    guard let first = groups.first, groups.map({ $0.latest.id }) == ["latest", "other", "legacy-a", "legacy-b"] else { return false }
+    return first.topics.map(\.id) == ["latest", "old"] && first.draftCount == 2 && first.unknownCount == 1
+        && first.matchingTopic("排班")?.id == "old" && first.matchingTopic("未命中") == nil
+}
+
+private func roomFilesFixture(room: String, message: String, reply: String, agent: String) -> Bool {
+    let attachment = NativeJSON.object(["messageId": .string(message), "attachment": .object([
+        "id": .string(String(repeating: "m", count: 22)), "name": .string("联调清单.txt"), "size": .number(7),
+        "sha256": .string(String(repeating: "a", count: 64)), "kind": .string("text")])])
+    let source = NativeJSON.object(["sessionId": .string("member"), "agentId": .string(agent),
+        "turns": .array([.object(["turnId": .string("run"), "messageId": .string(reply)])])])
+    guard let page = PhoneRoomFiles(.object(["attachments": .array([attachment, attachment]),
+        "sources": .array([source, source]), "nextBefore": .string(message)])),
+        let path = PhoneRoomFiles.path(room: room, before: page.nextBefore),
+        let first = page.sources.first else { return false }
+    let files = ["note.md", "note.md", "../secret", "old.pdf"].map { name in
+        NativeJSON.object(["root": .string("default"), "path": .string(name), "exists": .bool(name != "old.pdf"),
+            "turnId": .string(name == "old.pdf" ? "other" : "run")])
+    }
+    guard let outputs = first.outputs(.object(["files": .array(files)])) else { return false }
+    return page.attachments.map(\.chip.name) == ["联调清单.txt"] && page.sources.count == 1
+        && path == "/link/api/agent-rooms/\(room)/files?before=\(message)"
+        && NativeWorkspace.readable(path) && !NativeWorkspace.readable(path + "&after=" + message)
+        && PhoneRoomFiles.path(room: room, before: "../bad") == nil && first.path == "/link/api/tasks/member/outputs"
+        && outputs.map(\.path) == ["note.md", "old.pdf"] && outputs.first?.messageId == reply
+        && outputs.last?.messageId == nil && outputs.last?.exists == false
 }

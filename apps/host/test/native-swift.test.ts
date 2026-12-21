@@ -13710,6 +13710,8 @@ S4 -->|是\n继续| End["保留\\n"]`
       connectionModeOk: true,
       badgeAndNotificationsOk: true,
       agentsDashboardOk: true,
+      larkGroupsOk: true,
+      roomFilesOk: true,
       appsDashboardOk: true,
       agentRoomsOk: true,
       homeSurfaceOk: true,

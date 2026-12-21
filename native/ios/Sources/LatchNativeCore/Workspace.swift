@@ -835,6 +835,8 @@ public actor NativeWorkspace {
         return (query == "summary=1" && LinkBytes.matches(base, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/source-replies"))
             || LinkBytes.matches(base, "/link/api/tasks/[A-Za-z0-9_-]{1,160}/changes(/file)?") || base == "/link/api/handoffs"
             || base == "/link/api/history/sources"
+            || (LinkBytes.matches(base, "/link/api/agent-rooms/rm_[A-Za-z0-9_-]{22}/files")
+                && LinkBytes.matches(query, "before=rmsg_[A-Za-z0-9_-]{16,32}"))
             || (LinkBytes.matches(base, "/link/api/agent-rooms/rm_[A-Za-z0-9_-]{22}")
                 && query.split(separator: "&", omittingEmptySubsequences: false).allSatisfy { part in
                     LinkBytes.matches(String(part), "(limit=[0-9]{1,3}|before=rmsg_[A-Za-z0-9_-]{16,32}|after=rmsg_[A-Za-z0-9_-]{16,32})")

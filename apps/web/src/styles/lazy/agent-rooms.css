@@ -1422,6 +1422,94 @@
     font-size: var(--fs-caption);
     line-height: var(--lh-caption-para);
   }
+
+  /* The room owns the list. Only opening a file asks for an authorized preview. */
+  .agent-room-files {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1;
+  }
+  .agent-room-files-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--sp-8);
+    padding: var(--sp-8) var(--sp-12);
+    font-size: var(--fs-caption);
+    border-bottom: 1px solid var(--line);
+  }
+  .agent-room-files-body {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--sp-8);
+  }
+  .agent-room-files-list {
+    padding: 0;
+    margin: 0;
+    list-style: none;
+  }
+  .agent-room-files-list > li {
+    display: flex;
+    align-items: center;
+    padding-inline-end: var(--sp-4);
+    border-radius: var(--r-8);
+  }
+  .agent-room-file,
+  .agent-room-step-file {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-10);
+    background: none;
+    border: none;
+    border-radius: var(--r-8);
+    padding: var(--sp-10) var(--sp-8);
+    text-align: start;
+    min-width: 0;
+    flex: 1;
+    cursor: pointer;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+    color: var(--ink);
+  }
+  .agent-room-file:disabled {
+    cursor: default;
+    color: var(--muted);
+  }
+  .agent-room-file-text {
+    min-width: 0;
+    display: grid;
+    gap: var(--sp-4);
+  }
+  .agent-room-file-text > span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .agent-room-file-meta {
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    color: var(--muted);
+  }
+  .agent-room-step-file {
+    background: var(--sunken);
+    color: var(--ink);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    padding: var(--sp-6) var(--sp-8);
+    margin-top: var(--sp-4);
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  @media (hover: hover) {
+    .agent-room-files-list > li:hover,
+    .agent-room-step-file:hover {
+      background: var(--hover);
+    }
+  }
   .agent-room-side-pane {
     display: flex;
     flex-direction: column;
@@ -2401,20 +2489,31 @@
     }
   }
 
+  /* Keep the covered chat inert on narrow screens and return focus when the drawer closes. */
+  .agent-room-drawer-overlay.ui-modal-page {
+    width: min(420px, 100vw);
+    margin-inline: auto 0;
+  }
+  .agent-room-drawer-overlay .agent-room-drawer {
+    width: 100%;
+    height: 100%;
+    border: 0;
+  }
+  @media (max-width: 767.98px) {
+    .agent-room-drawer-overlay.ui-modal-page,
+    .agent-room-attachment-modal.ui-modal-page {
+      width: 100vw;
+      height: 100dvh;
+    }
+    .agent-room-attachment-modal > .ui-modal-surface {
+      border-radius: 0;
+      border: none;
+    }
+  }
   /* ---- Responsive adjustments ---- */
   @media (max-width: 960px) {
     .agent-room-shell {
       position: relative;
-    }
-    .agent-room-drawer {
-      position: absolute;
-      top: 0;
-      right: 0;
-      bottom: 0;
-      width: min(var(--room-drawer-width, 360px), 100%);
-      max-width: 100%;
-      z-index: 4;
-      box-shadow: var(--sh-lift);
     }
     .agent-room-header {
       padding: 0 var(--sp-16);

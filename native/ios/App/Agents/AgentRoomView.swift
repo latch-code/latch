@@ -47,6 +47,8 @@ struct AgentRoomView: View {
     @State private var composerInsertion: ComposerInsertion?
     @State private var actionError: String?
     @State private var membersSheet = false
+    @State private var filesSheet = false
+    @State private var decisionTarget: RoomDecisionTarget?
     @State private var drawerTarget: DrawerTarget?
     @State private var confirmDelete = false
     @State private var renamingRoom = false
@@ -170,7 +172,7 @@ struct AgentRoomView: View {
             let refIds = PhoneAgentRooms.extractReferencedSessionIds(
                 in: msg.text,
                 explicit: msg.sessionRefs,
-                validIds: index.validTaskIds
+                validIds: index.codeReferenceIds
             )
             let referencedSessions: [PhoneRoomSessionCardData] = refIds.compactMap { sid in
                 guard let task = index.taskById[sid] else { return nil }
@@ -479,6 +481,12 @@ struct AgentRoomView: View {
             }
             if let activeDetail, model.agentAccess == .ready {
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button { filesSheet = true } label: {
+                        Label("群文件", systemImage: "folder").labelStyle(.iconOnly)
+                    }
+                    .accessibilityIdentifier("agent-room.files")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button {
                             membersSheet = true
@@ -578,6 +586,8 @@ struct AgentRoomView: View {
                 detail = nil
                 cachedBlocks = nil
                 membersSheet = false
+                filesSheet = false
+                decisionTarget = nil
                 drawerTarget = nil
             }
         }
@@ -603,8 +613,22 @@ struct AgentRoomView: View {
                 cachedBlocks = nil
                 optimisticBubble = nil
                 membersSheet = false
+                filesSheet = false
+                decisionTarget = nil
                 drawerTarget = nil
             }
+        }
+        .onChange(of: model.decisionFocus?.target, initial: true) { _, _ in
+            guard let focus = model.decisionFocus, !focus.target.isSettlement, model.selectedRoomId == roomId,
+                  index.taskById[focus.target.session]?["roomOf"]["roomId"].string == roomId else { return }
+            model.decisionFocus = nil
+            decisionTarget = RoomDecisionTarget(sessionId: focus.target.session, push: focus.target, intent: focus.intent)
+        }
+        .sheet(item: $decisionTarget) { target in
+            RoomDecisionSheet(roomId: roomId, target: target)
+        }
+        .sheet(isPresented: $filesSheet) {
+            AgentRoomFilesSheet(roomId: roomId, locate: locateFileMessage)
         }
         .sheet(isPresented: $membersSheet) {
             if let sheetDetail = detail ?? model.cachedAgentRoom(roomId) {
@@ -1005,14 +1029,16 @@ struct AgentRoomView: View {
             ForEach(tasks.indices, id: \.self) { idx in
                 let task = tasks[idx]
                 let sid = task["id"].string ?? ""
-                let title = PhoneConversation.visible(task["title"].string ?? "等待你的确认")
+                let name = task["roomOf"]["agentId"].string.flatMap { model.roomSnapshotIndex().agentById[$0]?.name }
+                let title = PhoneConversation.visible(name ?? "成员") + ((task["pendingQuestions"].integer ?? 0) > 0 ? " 等你回答" : " 等你审批")
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(PhoneTheme.amberIcon).accessibilityHidden(true)
                     Text(title).font(.footnote.weight(.medium)).foregroundStyle(PhoneTheme.ink).lineLimit(1)
                     Spacer()
                     Button("去处理") {
-                        model.openAppOriginSession(sid)
+                        decisionTarget = RoomDecisionTarget(sessionId: sid)
                     }
+                    .accessibilityLabel("去处理，" + title)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(PhoneTheme.amber)
                     .frame(minWidth: 44, minHeight: 44)
@@ -1058,6 +1084,29 @@ struct AgentRoomView: View {
                 }
             }
         }
+    }
+
+    private func locateFileMessage(_ messageId: String) async -> Bool {
+        let host = model.generation, window = model.privateSnapshot.epoch
+        var previous: String?
+        // Native pages can be clipped for size. A progress check bounds the walk even with short pages.
+        for _ in 0...400 {
+            guard !Task.isCancelled, filesSheet, model.generation == host, model.privateSnapshot.accepts(window),
+                  model.selectedRoomId == roomId, let current = model.cachedAgentRoom(roomId) ?? detail else { return false }
+            if current.messages.contains(where: { $0.id == messageId }) {
+                detail = current
+                refreshTimelineCache(current)
+                nearBottom = false
+                pendingPrependAnchorId = nil
+                jumpToMessageId = messageId
+                jumpToMessageTick &+= 1
+                return true
+            }
+            guard current.hasOlder, let first = current.messages.first?.id, previous != first else { return false }
+            previous = first
+            guard case .success = await model.loadOlderRoomMessages(roomId) else { return false }
+        }
+        return false
     }
 
     private func loadOlder() async {
@@ -2644,7 +2693,7 @@ private struct AgentRoomSessionRefCardsView: View {
                             onOpenSession(item.id)
                         } label: {
                             HStack(spacing: 3) {
-                                Text("打开会话")
+                                Text("在 Code 打开")
                                 Image(systemName: "chevron.right").scaledFont(9, weight: .semibold).accessibilityHidden(true)
                             }
                             .font(.caption.weight(.semibold))
@@ -3235,8 +3284,10 @@ private struct AgentRoomDrawerSheet: View {
             .navigationTitle(isCodeSession ? "代码会话" : "执行过程")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("完整会话", action: onOpenFullSession)
+                if isCodeSession {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("在 Code 打开", action: onOpenFullSession)
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { dismiss() }

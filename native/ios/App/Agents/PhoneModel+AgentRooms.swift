@@ -16,6 +16,7 @@ struct PhoneRoomSnapshotIndex {
     let roomMentionChips: [PromptMentionChip]
     let taskById: [String: NativeJSON]
     let validTaskIds: Set<String>
+    let codeReferenceIds: Set<String>
     let workspaceNameById: [String: String]
     let approvalSessionIds: Set<String>
     let eligibleCodeTasks: [NativeJSON]
@@ -57,12 +58,12 @@ extension PhoneModel {
         let rawTasks = snapshot["tasks"].array
         var taskById: [String: NativeJSON] = [:]
         taskById.reserveCapacity(rawTasks.count)
+        var codeReferenceIds = Set<String>()
         var eligible: [NativeJSON] = []
         for task in rawTasks {
-            guard let id = task["id"].string, !id.isEmpty else { continue }
-            if taskById[id] == nil { taskById[id] = task }
-            if !task["archived"].bool
-                && task["reviewOf"] == .null
+            guard let id = task["id"].string, !id.isEmpty, taskById[id] == nil else { continue }
+            taskById[id] = task
+            if task["reviewOf"] == .null
                 && task["roomOf"] == .null
                 && task["personal"] == .null
                 && task["agent"] == .null
@@ -70,7 +71,9 @@ extension PhoneModel {
                 && !task["generalChat"].bool
                 && task["automationId"].string == nil
                 && task["pluginCreation"] == .null {
-                eligible.append(task)
+                // Archiving removes a Code session from suggestions, but existing references still open it.
+                codeReferenceIds.insert(id)
+                if !task["archived"].bool { eligible.append(task) }
             }
         }
         var workspaceNameById: [String: String] = [:]
@@ -88,6 +91,7 @@ extension PhoneModel {
             roomMentionChips: roomMentionChips,
             taskById: taskById,
             validTaskIds: Set(taskById.keys),
+            codeReferenceIds: codeReferenceIds,
             workspaceNameById: workspaceNameById,
             approvalSessionIds: approvalSessionIds,
             eligibleCodeTasks: eligible
@@ -111,6 +115,21 @@ extension PhoneModel {
 
     func agentRoomSummary(_ roomId: String) -> PhoneRoomSummary? {
         agentRooms().first { $0.id == roomId }
+    }
+
+    /** Consume every backing-session link, including stale ones, before a generic transcript can mount. */
+    func openRoomMember(_ task: NativeJSON, focus: (PhonePushTarget, PhonePushHint.Intent)? = nil) -> Bool {
+        guard task["roomOf"] != .null else { return false }
+        guard let roomId = task["roomOf"]["roomId"].string, agentRoomSummary(roomId) != nil,
+              hasContentWindow, !task["archived"].bool else {
+            notify("聊天室已不可用，请在「我的 Agent」查看。")
+            return true
+        }
+        selectAgentRoom(roomId)
+        if let focus, !focus.0.isSettlement, focus.0.session == task["id"].string {
+            decisionFocus = focus
+        }
+        return true
     }
 
     func selectAgentRoom(_ roomId: String?) {
@@ -181,12 +200,12 @@ extension PhoneModel {
             let refIds = PhoneAgentRooms.extractReferencedSessionIds(
                 in: msg.text,
                 explicit: msg.sessionRefs,
-                validIds: index.validTaskIds
+                validIds: index.codeReferenceIds
             )
             if refIds.isEmpty { return msg.text }
             var titles: [String: String] = [:]
             for sid in refIds {
-                if let title = index.taskById[sid]?["title"].string { titles[sid] = title }
+                titles[sid] = index.taskById[sid]?["title"].string ?? sid
             }
             return titles.isEmpty ? msg.text : PhoneAgentRooms.formatAgentSessionRefs(msg.text, titlesById: titles)
         }

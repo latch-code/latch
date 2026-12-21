@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { registerAuthorityHandler } from '../core/authorityRegistry.ts'
 import type {
   AgentComputer,
@@ -112,6 +112,9 @@ function useAgentRead<T>(
   cache = true,
   shouldAdopt?: (previous: T | undefined, next: T) => boolean,
 ) {
+  const authority = agentDataAuthority
+  const readScope = useRef({ authority, path })
+  const completed = useRef<string | undefined>(undefined)
   const locked = !readsAgents(snapshot)
   const cached = !locked && cache ? readCachedAgent<T>(path) : undefined
   const [read, setRead] = useState<AgentRead<T>>(() =>
@@ -128,6 +131,7 @@ function useAgentRead<T>(
   const [attempt, setAttempt] = useState(0)
   const reloadToken = useRef(0)
   useEffect(() => {
+    readScope.current = { authority, path }
     if (locked) {
       shown.current = undefined
       setRead({ state: 'locked' })
@@ -152,14 +156,15 @@ function useAgentRead<T>(
     let retry: ReturnType<typeof setTimeout> | undefined
     api<T>(path, { signal: controller.signal })
       .then(value => {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || authority !== agentDataAuthority) return
         if (adoptGuard.current && !adoptGuard.current(shown.current, value)) return
+        completed.current = version
         if (cache) writeCachedAgent(path, version, value)
         shown.current = value
         setRead({ state: 'ready', value })
       })
       .catch((error: unknown) => {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || authority !== agentDataAuthority) return
         if (lockedRead(error)) {
           agentReadCache.clear()
           shown.current = undefined
@@ -180,13 +185,13 @@ function useAgentRead<T>(
       controller.abort()
       clearTimeout(retry)
     }
-  }, [locked, path, version, attempt, cache])
+  }, [locked, path, version, attempt, cache, authority])
   const reload = useCallback(() => {
     setAttempt(value => value + 1)
   }, [])
   const update = useCallback(
     (transform: (previous: T) => T) => {
-      if (locked || path === null) return
+      if (locked || path === null || authority !== agentDataAuthority) return
       setRead(previous => {
         if (!('value' in previous) || !previous.value) return previous
         const next = transform(previous.value)
@@ -196,9 +201,23 @@ function useAgentRead<T>(
         return { state: 'ready', value: next }
       })
     },
-    [locked, path, version, cache],
+    [locked, path, version, cache, authority],
   )
-  return { read, reload, update }
+  // A mounted shell can survive a Host restart or a change in the device's scopes.
+  const current = readScope.current.authority === authority && readScope.current.path === path
+  const visible: AgentRead<T> = locked
+    ? { state: 'locked' }
+    : current
+      ? read
+      : cached
+        ? { state: 'ready', value: cached.value }
+        : { state: 'loading' }
+  return {
+    read: visible,
+    reload,
+    update,
+    fresh: current && visible.state === 'ready' && (cache ? cached?.version : completed.current) === version,
+  }
 }
 
 /** What the snapshot says of the Agents, so the list is read again when any of them changes. */
@@ -250,20 +269,38 @@ export function useReachRequests(snapshot: Pick<AppSnapshot, 'device' | 'agentRe
   return { requests: value?.requests ?? [], dropped: value?.dropped ?? 0, reload }
 }
 
-/** Private previews belong only to the currently connected Host; cached strictly in memory per authority (purged on switch/lock) so revisiting Overview never flickers. */
+type Inbox = { conversations: LarkConversationPreview[] }
+const noPreviews: LarkConversationPreview[] = []
+
+/** The sidebar, workbench and visible source chips share one private inbox read per version. */
 export function useLarkConversations(snapshot: AppSnapshot, active: boolean) {
   const enabled =
-    active && snapshot.catalog?.features?.larkConversations === true && readsAgents(snapshot) && snapshot.device.scopes.includes('view')
-  const version = snapshot.pluginTopics?.map(row => `${row.sessionId}:${row.receivedAt}`).join('|') ?? ''
-  const result = useAgentRead<{ conversations: LarkConversationPreview[] }>(
+    active
+    && !!snapshot.pluginTopics?.length
+    && snapshot.catalog?.features?.larkConversations === true
+    && readsAgents(snapshot)
+    && snapshot.device.scopes.includes('view')
+  // A reordered task list does not change which messages the Host may show.
+  const topics = useMemo(
+    () =>
+      enabled
+        ? snapshot
+            .pluginTopics!.map(row => `${row.sessionId}:${row.receivedAt}`)
+            .sort()
+            .join('|')
+        : '',
+    [enabled, snapshot.pluginTopics],
+  )
+  const { read, reload } = useAgentRead<Inbox>(
     snapshot,
     enabled ? 'lark-conversations' : null,
-    `${version}|${snapshot.sourceReplyRevision ?? ''}`,
-    true,
+    `${topics}|${snapshot.sourceReplyRevision ?? ''}`,
   )
   return {
-    conversations: enabled && result.read.state === 'ready' ? result.read.value.conversations : [],
-    loading: enabled && result.read.state === 'loading',
+    conversations: enabled && read.state === 'ready' ? read.value.conversations : noPreviews,
+    loading: enabled && read.state === 'loading',
+    failed: enabled && read.state === 'failed',
+    reload,
   }
 }
 
@@ -310,7 +347,7 @@ function useReplyRead<T extends ReplyList | ReplyDetail>(
       return () => window.clearTimeout(timer)
     }
   }, [connected, path, sending, deadline, reload, result.read])
-  return { read: result.read, reload: result.reload }
+  return { read: result.read, reload: result.reload, fresh: result.fresh }
 }
 
 export function useSourceReplies(snapshot: SourceReplySnapshot, sessionId: string | null, version: string, connected: boolean) {

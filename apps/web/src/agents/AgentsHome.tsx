@@ -36,7 +36,7 @@ import { UnaskedWord } from './UnaskedMark.tsx'
 import { BatchApprovalAction } from './BatchApprovalAction.tsx'
 import { AgentAvatar, AgentsGlyph } from './AgentAvatar.tsx'
 import { BotWords } from './BotWords.tsx'
-import { ExternalMessages, externalTopics } from './ExternalMessages.tsx'
+import { ExternalMessages } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
 import { AgentsSpaceList, shellRoster } from './AgentsSpaceList.tsx'
 import { agentIndex } from './agentIndex.ts'
@@ -327,7 +327,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
     () => agentsHomeData({ snapshot, stopping: shell.stopping }),
     [snapshot, shell.stopping],
   )
-  const incoming = useMemo(() => externalTopics(snapshot.tasks, snapshot.pluginTopics), [snapshot.pluginTopics, snapshot.tasks])
+  const incoming = shell.external?.groups ?? []
   const frozen = useLastConfirmed(shell.connection, snapshot)
   const locked = !readsAgents(snapshot)
   const locale = useLocale()
@@ -813,7 +813,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                     <BotWords />
                   </>
                 ))}
-        <ExternalMessages shell={shell} topics={incoming} showOwner />
+        <ExternalMessages shell={shell} showOwner />
         {upcoming.length > 0 && (
           <section aria-label={COPY.nextRun}>
             <header className="work-overview-group-heading">

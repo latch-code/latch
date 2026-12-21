@@ -1,5 +1,5 @@
 import { memo, useState } from 'react'
-import { ExternalLink, FileDiff, GitBranch, Laptop, RefreshCw, RotateCcw, Send, Sparkles, Square, Terminal } from 'lucide-react'
+import { FileDiff, GitBranch, Laptop, RefreshCw, RotateCcw, Send, Sparkles, Square, Terminal } from 'lucide-react'
 import {
   escapeSecurityText,
   type AgentRoomDeliverySummary,
@@ -34,13 +34,11 @@ export const RoomDeliveryCard = memo(function RoomDeliveryCard({
   sessionId,
   durationMs,
   onOpenDiff,
-  onOpenSession,
 }: {
   delivery: AgentRoomDeliverySummary
   sessionId?: string
   durationMs?: number
   onOpenDiff?: (sessionId: string) => void
-  onOpenSession?: (sessionId: string) => void
 }) {
   const duration = formatDurationCompact(durationMs)
   const paths = delivery.paths ?? []
@@ -67,12 +65,6 @@ export const RoomDeliveryCard = memo(function RoomDeliveryCard({
             <button type="button" className="agent-room-delivery-btn" onClick={() => onOpenDiff(sessionId)}>
               <span>{ROOM_COPY.viewDiff}</span>
               <Icon icon={ChevronRightGlyph} size={12} />
-            </button>
-          )}
-          {sessionId && onOpenSession && (
-            <button type="button" className="agent-room-subtle-link" onClick={() => onOpenSession(sessionId)}>
-              <Icon icon={ExternalLink} size={12} />
-              <span>{ROOM_COPY.openSession}</span>
             </button>
           )}
         </div>

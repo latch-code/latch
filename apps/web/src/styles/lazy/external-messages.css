@@ -1,0 +1,106 @@
+@layer app.feature {
+  /* Match the transcript's reading column even when the sidebar or inspector is open. */
+  .external-conversation {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-10);
+    width: 100%;
+    max-width: calc(var(--content-width) + 2 * var(--gutter));
+    margin-inline: auto;
+    padding: var(--sp-10) var(--gutter);
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+  .external-conversation-label {
+    display: grid;
+    flex: 1;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .external-conversation-label > * {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .external-conversation-label > strong {
+    color: var(--ink);
+    font-size: var(--fs-ui);
+    font-weight: 600;
+    line-height: var(--lh-ui);
+  }
+  .external-topics {
+    max-width: 42%;
+  }
+  .external-topic-detail {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-6);
+  }
+  .external-pending {
+    display: grid;
+    justify-items: end;
+    gap: var(--sp-2);
+  }
+  .agents-external-section .agent-inbox-row-meta {
+    max-width: 100%;
+  }
+  .agents-external-section .agent-inbox-row-meta > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  @media (max-width: 640px) {
+    .agents-external-section .agent-inbox-row-head {
+      flex-direction: column;
+      gap: var(--sp-2);
+    }
+    .agents-external-section .agent-inbox-row-head > .agent-wb-row-title {
+      max-width: 100%;
+    }
+  }
+
+  /* Incoming external messages cannot use the owner's right-aligned bubble. */
+  .source-chat-incoming .source-chat-byline {
+    justify-content: flex-start;
+  }
+  .source-chat-byline > strong {
+    color: var(--ink);
+    font-weight: 500;
+  }
+  .source-chat-incoming .message-user {
+    align-items: flex-start;
+  }
+  .source-chat-incoming .user-bubble {
+    border-radius: var(--r-4) var(--r-16) var(--r-16);
+  }
+  .source-chat-incoming .message-meta {
+    right: auto;
+    inset-inline-start: 0;
+  }
+  .source-chat-incoming .source-chat-original {
+    text-align: start;
+  }
+  .source-chat-incoming .source-chat-original summary {
+    margin-inline-start: 0;
+  }
+
+  .external-chat-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-8);
+    padding-block: var(--sp-10);
+    border-block-start: 1px solid var(--line);
+  }
+
+  .external-chat-footer > [role='note'] {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-6);
+    font-size: var(--fs-ui);
+    color: var(--ink-2);
+  }
+}

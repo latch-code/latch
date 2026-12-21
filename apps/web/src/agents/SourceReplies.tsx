@@ -12,7 +12,13 @@ import { readsAgents } from './model.ts'
 import { sourceReplyPath, useSourceReplies, useSourceReply } from './useAgentData.ts'
 import { useAgentWrites } from './useAgentWrites.ts'
 import { InlineConfirm } from '../components/InlineConfirm.tsx'
-import { FeishuConversationTurn, feishuReviewCopy, feishuDraftText } from './FeishuConversationTurn.tsx'
+import {
+  AwaitingSourceTurn,
+  FeishuConversationTurn,
+  ObserveSourceInput,
+  feishuReviewCopy,
+  feishuDraftText,
+} from './FeishuConversationTurn.tsx'
 import { WriteNotice } from './AgentForm.tsx'
 import { decidedLine, deciderControl } from './conversationSource.ts'
 
@@ -171,8 +177,15 @@ function statusTone(status: PluginReplyView['status']) {
   return 'neutral'
 }
 
+const pendingSourceTurn = (_turn: Turn, node: ReactNode) => <AwaitingSourceTurn>{node}</AwaitingSourceTurn>
+
 /** A record belongs only to its original turn, including when the history read is a partial window. */
-export function useTopicSourceReplies(shell: SourceShell, detail: TaskDetail | null, turns: readonly Turn[], visible: boolean) {
+export function useTopicSourceReplies(
+  shell: SourceShell & Pick<ShellState, 'external'>,
+  detail: TaskDetail | null,
+  turns: readonly Turn[],
+  visible: boolean,
+) {
   const { snapshot, catalog, connection } = shell
   const sessionId =
     visible
@@ -185,18 +198,22 @@ export function useTopicSourceReplies(shell: SourceShell, detail: TaskDetail | n
     && !isPersonalChat(snapshot, detail.summary)
       ? detail.summary.id
       : null
-  const version = `${connection}:${detail?.summary.status}:${turns.at(-1)?.key ?? ''}`
-  const { read, reload } = useSourceReplies(snapshot, sessionId, version, connection === 'connected')
+  const arrival = snapshot.pluginTopics?.find(item => item.sessionId === sessionId)?.receivedAt
+  const version = `${arrival ?? ''}:${connection}:${detail?.summary.status}:${turns.at(-1)?.key ?? ''}`
+  const { read, reload, fresh } = useSourceReplies(snapshot, sessionId, version, connection === 'connected')
   const [target, setTarget] = useState<SourceReplyTarget | null>(null)
   useEffect(() => setTarget(null), [sessionId, snapshot.device.id])
   const rows = 'value' in read ? read.value?.replies : undefined
   const { device, instanceId } = snapshot
+  const acknowledge = arrival && fresh && sessionId && rows ? shell.external.markVisible : undefined
+  const latest = acknowledge ? turns.findLast(turn => turn.user && !turn.user.imported && !turn.user.steered)?.user?.id : undefined
+  const hasLark = rows?.some(row => row.sessionId === sessionId && row.pluginId === 'lark')
   const wrapTurn = useMemo(() => {
     if (!sessionId || !rows) return undefined
     const byRequest = new Map(
       rows.filter(row => row.sessionId === sessionId && row.pluginId === 'lark').map(row => [row.turnRequestId, row]),
     )
-    if (!byRequest.size) return undefined
+    if (!byRequest.size && !latest) return undefined
     return (turn: Turn, node: ReactNode) => {
       const row = turn.user?.requestId && !turn.user.imported && !turn.user.steered ? byRequest.get(turn.user.requestId) : undefined
       return row ? (
@@ -204,14 +221,20 @@ export function useTopicSourceReplies(shell: SourceShell, detail: TaskDetail | n
           key={`${instanceId}:${device.id}:${row.id}`}
           device={device}
           row={row}
+          onVisible={latest === turn.user?.id ? acknowledge : undefined}
           open={() => setTarget({ sessionId, id: row.id })}>
           {node}
         </FeishuConversationTurn>
+      ) : latest && latest === turn.user?.id && acknowledge ? (
+        <>
+          {node}
+          <ObserveSourceInput messageId={latest} onVisible={acknowledge} />
+        </>
       ) : (
         node
       )
     }
-  }, [sessionId, rows, device, instanceId])
+  }, [sessionId, rows, device, instanceId, latest, acknowledge])
   const cards = useMemo(() => {
     if (!sessionId || !rows?.length) return undefined
     const byTurn = new Map(turns.flatMap(turn => (turn.user?.requestId ? [[turn.user.requestId, turn] as const] : [])))
@@ -243,12 +266,14 @@ export function useTopicSourceReplies(shell: SourceShell, detail: TaskDetail | n
   const replies = found ? turns.find(turn => turn.user?.requestId === found.turnRequestId)?.replies : undefined
   const knownSource =
     !!sessionId && (snapshot.pluginTopics?.some(row => row.sessionId === sessionId) || rows?.some(row => row.sessionId === sessionId))
+  // Archived topics are absent from the inbox. Wait for their own index before showing any transport input.
+  const pending = !fresh && (knownSource || (!!sessionId && detail?.summary.archived))
   return {
     cards,
-    wrapTurn,
-    historyHint: wrapTurn ? COPY.continueInLark : knownSource ? COPY.continueAtSource : undefined,
+    wrapTurn: pending ? pendingSourceTurn : wrapTurn,
+    historyHint: hasLark ? COPY.continueInLark : knownSource ? COPY.continueAtSource : undefined,
     statusNotice:
-      knownSource && read.state === 'failed' ? (
+      pending && (read.state === 'failed' || read.state === 'missing') ? (
         <InlineNotice
           tone="warn"
           action={

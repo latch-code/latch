@@ -161,6 +161,13 @@ describe('Feishu messages in an agent conversation', () => {
     expect(failed).toContain('重新读取来信')
     expect(failed).toContain('查看原始输入')
     expect(failed).not.toContain('class="source-chat-outgoing"')
+    expect(failed).not.toMatch(/Full internal event envelope|latch-reply/u)
+  })
+
+  it('only offers retry when the bound source is missing, without presenting the transport message or draft', () => {
+    const missing = transcript(source, { state: 'missing' })
+    expect(missing).toContain('重新读取来信')
+    expect(missing).not.toMatch(/查看原始输入|Agent 工作记录|Full internal event envelope|latch-reply/u)
   })
 
   it('never labels stale or mismatched bodies as delivered', () => {

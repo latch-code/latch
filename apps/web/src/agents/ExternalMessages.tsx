@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { AppSnapshot, LarkConversationPreview, TaskSummary } from '@latch-code/protocol'
-import { Button, ChevronRightGlyph, Count, Icon, MessageGlyph, StatusWord } from '@latch-code/ui'
-import { VisibleText } from '../components/VisibleText.tsx'
-import { defineCopy } from '../core/i18n.ts'
+import { Button, ChevronRightGlyph, Count, Icon, MessageGlyph, StatusWord, ValuePicker } from '@latch-code/ui'
+import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
+import { defineCopy, plural, useLocale } from '../core/i18n.ts'
 import { useMinuteClock } from '../core/hostClock.ts'
 import { relativeTime } from '../format.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
@@ -11,7 +11,6 @@ import { AgentAvatar } from './AgentAvatar.tsx'
 import { findAgent, listedAgents } from './model.ts'
 import { OVERVIEW_ROWS } from './roster.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
-import { useLarkConversations } from './useAgentData.ts'
 
 const COPY = defineCopy(
   {
@@ -26,6 +25,13 @@ const COPY = defineCopy(
     unavailable: '未发送',
     rejected: '已拒绝',
     expired: '已过期',
+    draftCount: (count: number) => plural(count, { other: '{n} 条待审' }),
+    unknownCount: (count: number) => plural(count, { other: '{n} 条待核对' }),
+    topics: (count: number) => plural(count, { other: '{n} 个话题' }),
+    switchTopic: '切换话题',
+    unread: '未读',
+    receivedBy: (name: string) => `由 ${name} 接待`,
+    retry: '重新读取对话',
   },
   {
     heading: 'External messages',
@@ -39,6 +45,13 @@ const COPY = defineCopy(
     unavailable: 'Not sent',
     rejected: 'Rejected',
     expired: 'Expired',
+    draftCount: (count: number) => plural(count, { one: '{n} needs review', other: '{n} need review' }),
+    unknownCount: (count: number) => plural(count, { one: '{n} to check', other: '{n} to check' }),
+    topics: (count: number) => plural(count, { one: '{n} topic', other: '{n} topics' }),
+    switchTopic: 'Switch topic',
+    unread: 'Unread',
+    receivedBy: (name: string) => `Handled by ${name}`,
+    retry: 'Reload conversations',
   },
 )
 
@@ -55,49 +68,81 @@ export function externalTopics(tasks: TaskSummary[], topics: AppSnapshot['plugin
     .toSorted((a, b) => b.receivedAt.localeCompare(a.receivedAt) || a.task.id.localeCompare(b.task.id))
 }
 
-/** Open the original conversation; multiple incoming turns in that conversation share a row. */
-type Props = { shell: ShellState; topics: ReturnType<typeof externalTopics>; showOwner?: boolean }
-
-export function ExternalMessages(props: Props) {
-  const { shell, topics } = props
-  if (!topics.length) return null
-  return (
-    <ConversationList
-      key={JSON.stringify([
-        shell.snapshot.instanceId,
-        shell.snapshot.device.id,
-        shell.snapshot.device.dataScope,
-        shell.snapshot.device.scopes.includes('view'),
-        shell.connection,
-      ])}
-      {...props}
-    />
-  )
+type Topics = ReturnType<typeof externalTopics>
+type Counts = { draftCount: number; unknownCount: number }
+type InboxTopic = Topics[number] & Counts & { preview?: LarkConversationPreview }
+type Conversation = Counts & {
+  key: string
+  agentId: string
+  title: string
+  kind?: LarkConversationPreview['kind']
+  topics: InboxTopic[]
 }
 
-function ConversationList({ shell, topics, showOwner = false }: Props) {
+/** Keep each original topic as the unit of work. Titles, sender names and preview text are never identity. */
+export function groupExternalTopics(
+  topics: Topics,
+  previews: readonly LarkConversationPreview[],
+  attention?: AppSnapshot['sourceReplyAttention'],
+) {
+  const byId = new Map(previews.map(item => [item.sessionId, item]))
+  const drafts = new Map<string, number>()
+  for (const row of attention ?? []) drafts.set(row.sessionId, (drafts.get(row.sessionId) ?? 0) + 1)
+  const groups = new Map<string, Conversation>()
+  for (const topic of topics) {
+    const { task, agentId } = topic
+    const preview = byId.get(task.id)
+    const kind = preview?.kind
+    const key = preview?.conversationId ? `lark:${agentId}:${preview.conversationId}` : `topic:${task.id}`
+    let group = groups.get(key)
+    const name = preview?.title?.trim() || (kind === 'private' ? preview?.sender?.trim() : undefined)
+    if (!group) {
+      group = { key, agentId, kind, title: name || task.title || AGENT_SPACE_COPY.untitled, topics: [], draftCount: 0, unknownCount: 0 }
+      groups.set(key, group)
+    }
+    const draftCount = drafts.get(task.id) ?? (preview?.status === 'draft' ? 1 : 0)
+    const unknownCount = preview?.unknownCount ?? (preview?.status === 'unknown' ? 1 : 0)
+    group.draftCount += draftCount
+    group.unknownCount += unknownCount
+    group.topics.push({ ...topic, draftCount, unknownCount, ...(preview ? { preview } : {}) })
+  }
+  return Array.from(groups.values())
+}
+
+function channel(kind: LarkConversationPreview['kind']) {
+  return kind === 'private' ? COPY.privateChat : kind === 'group' ? COPY.group : undefined
+}
+
+export function ExternalMessages({ shell, owner: agentId, showOwner = false }: { shell: ShellState; owner?: string; showOwner?: boolean }) {
   const now = useMinuteClock()
   const [expanded, setExpanded] = useState(false)
-  const { conversations: previews, loading } = useLarkConversations(shell.snapshot, shell.connection === 'connected')
-  const byId = new Map(previews.map(item => [item.sessionId, item]))
-  const heading = !loading && topics.every(({ task }) => byId.has(task.id)) ? COPY.lark : COPY.heading
+  const inbox = shell.external
+  const groups = agentId ? inbox?.byOwner.get(agentId) : inbox?.groups
+  if (!groups?.length) return null
+  const { loading, failed, reload } = inbox
+  const heading = !loading && groups.every(group => group.topics[0]?.preview) ? COPY.lark : COPY.heading
   const agents = listedAgents(shell.snapshot)
   return (
     <section className="agents-external-section" aria-label={heading}>
       <header className="work-overview-group-heading">
         <Icon icon={MessageGlyph} size={16} />
         <h3>{heading}</h3>
-        <Count value={topics.length} />
+        <Count value={groups.length} />
+        {failed && (
+          <Button size="xs" variant="ghost" onClick={reload}>
+            {COPY.retry}
+          </Button>
+        )}
       </header>
       <ul className="work-overview-list agent-inbox-list" data-loading={loading ? '' : undefined}>
-        {(expanded ? topics : topics.slice(0, OVERVIEW_ROWS)).map(({ task, receivedAt, agentId }) => {
-          const row = byId.get(task.id)
+        {(expanded ? groups : groups.slice(0, OVERVIEW_ROWS)).map(group => {
+          const { agentId, title } = group
+          const { task, receivedAt, preview: row } = group.topics[0]!
           const owner = showOwner ? findAgent(shell.snapshot, agentId) : undefined
-          const kind = row?.kind === 'private' ? COPY.privateChat : row?.kind === 'group' ? COPY.group : undefined
-          const title = row?.title ?? (row?.kind === 'private' ? row.sender : undefined) ?? task.title ?? kind
+          const kind = channel(group.kind)
           const by = row?.outgoing ? COPY.reply : row?.kind === 'group' ? row.sender : undefined
           return (
-            <li key={task.id}>
+            <li key={group.key}>
               <button
                 type="button"
                 className="agent-wb-row agent-wb-row-main agent-inbox-row"
@@ -107,38 +152,115 @@ function ConversationList({ shell, topics, showOwner = false }: Props) {
                 <span className="agent-wb-row-text">
                   <span className="agent-inbox-row-head">
                     <span className="agent-wb-row-title">
-                      <VisibleText text={title || AGENT_SPACE_COPY.untitled} />
+                      <VisibleText text={title} />
                     </span>
                     <span className="agent-wb-row-meta agent-inbox-row-meta">
                       {kind && kind !== title && <span>{kind}</span>}
-                      {showOwner && <span>{ownerName(agents, agentId)}</span>}
+                      {showOwner && (
+                        <span>
+                          <VisibleText text={ownerName(agents, agentId)} />
+                        </span>
+                      )}
+                      {group.topics.length > 1 && <span>{COPY.topics(group.topics.length)}</span>}
                       <time dateTime={receivedAt}>{relativeTime(receivedAt, new Date(now))}</time>
                     </span>
                   </span>
-                  {(row || loading || previews.length > 0) && (
+                  {(row || loading) && (
                     <span className="agent-inbox-preview" data-empty={!row ? '' : undefined}>
                       {row ? <VisibleText text={by ? `${by} · ${row.preview}` : row.preview} /> : '\u00A0'}
                     </span>
                   )}
                 </span>
-                {row && <InboxStatus status={row.status} />}
+                <InboxStatus counts={group} status={row?.status} />
                 <Icon icon={ChevronRightGlyph} size={14} />
               </button>
             </li>
           )
         })}
       </ul>
-      {topics.length > OVERVIEW_ROWS && (
+      {groups.length > OVERVIEW_ROWS && (
         <Button variant="ghost" className="work-overview-more" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-          {expanded ? AGENT_SPACE_COPY.collapse : AGENT_SPACE_COPY.more(topics.length - OVERVIEW_ROWS)}
+          {expanded ? AGENT_SPACE_COPY.collapse : AGENT_SPACE_COPY.more(groups.length - OVERVIEW_ROWS)}
         </Button>
       )}
     </section>
   )
 }
 
-function InboxStatus({ status }: { status: LarkConversationPreview['status'] }) {
-  if (status === 'available' || status === 'sent') return null
-  const tone = status === 'draft' || status === 'unknown' ? 'warn' : status === 'unavailable' ? 'failed' : 'neutral'
-  return <StatusWord tone={tone}>{COPY[status]}</StatusWord>
+function InboxStatus({ counts, status }: { counts: Counts; status: LarkConversationPreview['status'] | undefined }) {
+  const { draftCount, unknownCount } = counts
+  if (draftCount || unknownCount)
+    return (
+      <span className="external-pending">
+        {draftCount > 0 && <StatusWord tone="warn">{draftCount === 1 ? COPY.draft : COPY.draftCount(draftCount)}</StatusWord>}
+        {unknownCount > 0 && <StatusWord tone="warn">{unknownCount === 1 ? COPY.unknown : COPY.unknownCount(unknownCount)}</StatusWord>}
+      </span>
+    )
+  if (!status || status === 'available' || status === 'sent') return null
+  return <StatusWord tone={status === 'unavailable' ? 'failed' : 'neutral'}>{COPY[status]}</StatusWord>
+}
+
+/** Route chips and deep links land on the selected topic, even when the newest topic in the inbox differs. */
+export function ExternalConversationHeader({ shell, sessionId }: { shell: ShellState; sessionId: string }) {
+  const { snapshot, external } = shell
+  const group = external?.bySession.get(sessionId)
+  if (!group || !snapshot.device.scopes.includes('view') || snapshot.device.dataScope !== 'all') return null
+  const { failed, reload } = external
+  const kind = channel(group.kind) ?? (group.topics[0]?.preview ? COPY.lark : COPY.heading)
+  const owner = ownerName(listedAgents(snapshot), group.agentId)
+  return (
+    <section className="external-conversation" aria-label={kind}>
+      <Icon icon={MessageGlyph} size={16} />
+      <div className="external-conversation-label">
+        <strong>
+          <VisibleText text={group.title} />
+        </strong>
+        <span>
+          <VisibleText text={`${kind} · ${COPY.receivedBy(owner)}`} />
+        </span>
+      </div>
+      {failed && (
+        <Button size="xs" variant="ghost" onClick={reload}>
+          {COPY.retry}
+        </Button>
+      )}
+      {group.topics.length > 1 && <TopicPicker shell={shell} group={group} sessionId={sessionId} />}
+    </section>
+  )
+}
+
+function TopicPicker({ shell, group, sessionId }: { shell: ShellState; group: Conversation; sessionId: string }) {
+  const { seen, baseline } = shell.external.seen
+  const locale = useLocale()
+  const minute = Math.floor(useMinuteClock() / 60_000)
+  const options = useMemo(
+    () =>
+      group.topics.map(topic => ({
+        value: topic.task.id,
+        label: escapeHiddenCharacters(topic.task.title || topic.preview?.preview || AGENT_SPACE_COPY.untitled),
+        description: (
+          <span className="external-topic-detail">
+            {topic.task.id !== sessionId && topic.receivedAt > (seen[topic.task.id] ?? baseline) && <strong>{COPY.unread}</strong>}
+            <span>{relativeTime(topic.receivedAt, new Date(minute * 60_000))}</span>
+            <InboxStatus counts={topic} status={topic.preview?.status} />
+          </span>
+        ),
+      })),
+    [group.topics, minute, locale, baseline, seen, sessionId],
+  )
+  const active = options.find(option => option.value === sessionId)
+  return (
+    <ValuePicker
+      label={COPY.switchTopic}
+      value={sessionId}
+      valueText={[COPY.topics(group.topics.length), active?.label].filter(Boolean).join(' · ')}
+      className="external-topics"
+      align="end"
+      width="md"
+      searchable={group.topics.length > 8}
+      lazy
+      options={options}
+      onValueChange={id => shell.choose(id)}
+    />
+  )
 }

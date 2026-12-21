@@ -3,10 +3,12 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import type { AgentRoomDetail, AttachmentRef, CustomAgent } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, type TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow } from './helpers/layout.ts'
+import { stillMotion, VISUAL_VIEWPORTS } from './helpers/visual.ts'
+import { noHorizontalOverflow, reachable } from './helpers/layout.ts'
 
 const OUT = 'test-results/agent-rooms'
 const SLOW = { timeout: 30_000 }
@@ -324,6 +326,8 @@ it(
       await roomRightPanel.waitFor({ state: 'visible', timeout: 5_000 })
       await roomRightPanel.click()
       await drawer.waitFor({ state: 'visible', timeout: 5_000 })
+      await drawer.getByRole('button', { name: /^room-sample.png/u }).waitFor({ state: 'visible', timeout: 5000 })
+      expect(await drawer.getByText('完整会话', { exact: true }).count()).toBe(0)
       // Verify the right drawer can be dragged wider via its ResizeHandle, persists across reopen, and resets on double-click.
       const handle = drawer.getByRole('separator', { name: '调整右侧面板宽度', exact: true })
       await handle.waitFor({ state: 'visible', timeout: 5_000 })
@@ -640,3 +644,271 @@ it(
     }
   },
 )
+
+it('browses attachments and generated files without opening the member session or preloading its transcript', async () => {
+  let workspace = ''
+  const model = { providerId: 'files-agent', model: 'fixture' }
+  const host = await startTestHost({
+    demo: false,
+    providerId: model.providerId,
+    plugins: [
+      {
+        id: model.providerId,
+        name: 'Fixture',
+        version: '1',
+        description: '',
+        activate(ctx) {
+          ctx.registerProvider({
+            id: model.providerId,
+            name: 'Fixture',
+            model: model.model,
+            async *stream() {
+              await writeFile(join(workspace, 'review.html'), '<!doctype html><title>Review</title><h1>Review complete</h1>')
+              yield { type: 'text', text: '已核对联调清单，详见 `review.html`。' }
+              yield { type: 'finish', reason: 'stop' }
+            },
+          })
+        },
+      },
+    ],
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    await mkdir(OUT, { recursive: true })
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '文档助手',
+        harnessId: 'standard',
+        mode: 'agent',
+        skills: [],
+        model,
+      },
+    })
+    workspace = join(host.workspaceRoot, 'helpers', agent.id)
+    const { room } = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        title: '文件联调',
+        memberIds: [agent.id],
+      },
+    })
+    const base = `agent-rooms/${room.room.id}`
+    const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    await stillMotion(context)
+    const page = await context.newPage()
+    page.setDefaultTimeout(7_000)
+    await fullScopeBrowser(page, host, owner, 'Room files')
+    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await page
+      .locator('aside')
+      .getByRole('button', { name: /文件联调/u })
+      .first()
+      .click()
+    const open = page.getByRole('button', { name: '展开侧边面板', exact: true })
+    const panel = page.locator('.agent-room-drawer')
+    // Even an empty room with no backing session has a file drawer.
+    await open.click()
+    await panel.getByText('群里还没有人发送附件。').waitFor()
+    await panel.getByRole('button', { name: '关闭', exact: true }).click()
+
+    const text = '本周联调检查项：重试、断线恢复和重复消息。'
+    const bytes = Buffer.from(text)
+    const { attachment } = await owner.json<{ attachment: AttachmentRef }>('attachments', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/octet-stream',
+        'x-latch-attachment': Buffer.from(
+          JSON.stringify({
+            requestId: randomUUID(),
+            name: '联调清单.txt',
+            size: bytes.length,
+            selection: { harnessId: 'standard', model },
+          }),
+        ).toString('base64url'),
+      },
+      rawBody: bytes,
+    })
+    await owner.json(`${base}/messages`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), targetAgentId: agent.id, text: '请核对联调清单。', attachmentIds: [attachment.id] },
+    })
+    const reply = page.locator('.agent-room-msg-agent[data-status="completed"]')
+    await reply.getByText('查看过程', { exact: true }).waitFor()
+    expect(await reply.getByRole('button', { name: '打开会话' }).count()).toBe(0)
+    const detail = await owner.json<AgentRoomDetail>(base)
+    const sessionId = detail.members[0]!.sessionId!
+    const memberPath = `/link/api/tasks/${sessionId}`
+    const filePath = `/link/api/${base}/files`
+    const reads: string[] = []
+    page.on('request', req => {
+      const path = new URL(req.url()).pathname
+      if (path === memberPath || path === filePath || path === memberPath + '/outputs') reads.push(path)
+    })
+    await open.click()
+    const file = panel.getByRole('button', { name: /^联调清单.txt/u })
+    await file.waitFor()
+    expect(reads).toEqual([filePath])
+    const preview = page.getByRole('dialog', { name: '联调清单.txt', exact: true })
+    await file.click()
+    await preview.getByText(text).first().waitFor()
+    await page.keyboard.press('Escape')
+    await preview.waitFor({ state: 'hidden' })
+    await expect.poll(() => file.evaluate(el => document.activeElement === el)).toBe(true)
+    await panel.getByRole('button', { name: '定位「联调清单.txt」的原消息' }).click()
+    await page.locator('.agent-room-msg-person[data-anchored]').waitFor()
+    expect(reads).toEqual([filePath])
+    await panel.getByRole('radio', { name: 'Agent 生成文件' }).click()
+    const generated = panel.getByRole('button', { name: /^review.html/u })
+    await generated.waitFor()
+    await page.screenshot({ path: join(OUT, 'room-generated--desktop.png'), animations: 'disabled' })
+    expect(reads).toEqual([filePath, memberPath + '/outputs'])
+    await generated.click()
+    const report = page.getByRole('dialog', { name: 'review.html', exact: true })
+    await report.waitFor()
+    await page.keyboard.press('Escape')
+    await report.waitFor({ state: 'hidden' })
+    await panel.getByRole('button', { name: '定位「review.html」的原消息' }).click()
+    await page.locator('.agent-room-msg-agent[data-anchored]').waitFor()
+    await reply.getByRole('button', { name: '预览文件：review.html', exact: true }).click()
+    await report.waitFor()
+    await page.keyboard.press('Escape')
+    await report.waitFor({ state: 'hidden' })
+    await panel.getByRole('radio', { name: '群附件' }).click()
+    expect(await page.getByRole('heading', { name: '文件联调', exact: true }).isVisible()).toBe(true)
+    expect(reads.filter(path => path === memberPath)).toHaveLength(0)
+
+    for (const { name, width, height } of [...VISUAL_VIEWPORTS].reverse()) {
+      await page.setViewportSize({ width, height })
+      await file.waitFor()
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme })
+        await page.evaluate(scheme => document.documentElement.setAttribute('data-theme', scheme), theme)
+        await reachable(file)
+        await noHorizontalOverflow(page)
+        await page.screenshot({ path: join(OUT, `room-files--${name}--${theme}.png`), animations: 'disabled' })
+      }
+    }
+    await file.click()
+    await preview.getByText(text).first().waitFor()
+    await page.keyboard.press('Escape')
+    await preview.waitFor({ state: 'hidden' })
+    await panel.getByRole('button', { name: '定位「联调清单.txt」的原消息' }).click()
+    await panel.waitFor({ state: 'hidden' })
+    await page.locator('.agent-room-msg-person[data-anchored]').waitFor()
+    expect(reads.filter(path => path === memberPath)).toHaveLength(0)
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})
+
+it('keeps a custom answer and keyboard approval in the room, including a legacy restored member selection', SLOW, async () => {
+  const model = { providerId: 'room-requests', model: 'fixture' }
+  const answers: string[] = []
+  const host = await startTestHost({
+    demo: false,
+    providerId: model.providerId,
+    plugins: [
+      {
+        id: model.providerId,
+        name: 'Requests',
+        version: '1',
+        description: '',
+        activate(ctx) {
+          ctx.registerTool({
+            name: 'room_check',
+            description: 'Fixture check',
+            requiresApproval: true,
+            parameters: { type: 'object', properties: {}, additionalProperties: false },
+            async execute() {
+              return { text: 'ok' }
+            },
+          })
+          ctx.registerProvider({
+            id: model.providerId,
+            name: 'Requests',
+            model: model.model,
+            async *stream({ messages }) {
+              const last = messages.at(-1)
+              if (last?.role === 'tool') {
+                answers.push(last.content)
+                yield { type: 'tool-call', call: { id: randomUUID(), name: 'room_check', arguments: {} } }
+              } else {
+                yield {
+                  type: 'tool-call',
+                  call: {
+                    id: randomUUID(),
+                    name: 'ask_user',
+                    arguments: {
+                      prompt: '选择开发语言',
+                      questions: [{ id: 'lang', label: '使用哪种语言？', options: [{ id: 'ts', label: 'TypeScript' }] }],
+                    },
+                  },
+                }
+              }
+              yield { type: 'finish', reason: 'tool-calls' }
+            },
+          })
+        },
+      },
+    ],
+  })
+  const browser = await chromium.launch(browserLaunchOptions())
+  try {
+    const owner = await host.enroll({ listener: 'unix' })
+    const agent = await owner.json<CustomAgent>('custom-agents', {
+      method: 'POST',
+      body: { requestId: randomUUID(), name: '研发助手', harnessId: 'standard', mode: 'agent', skills: [], model },
+    })
+    const { room } = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title: '研发讨论', memberIds: [agent.id] },
+    })
+    const base = 'agent-rooms/' + room.room.id
+    const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1280, height: 840 }, reducedMotion: 'reduce' })
+    page.setDefaultTimeout(7000)
+    await fullScopeBrowser(page, host, owner, 'Room decisions')
+    await owner.json(base + '/messages', {
+      method: 'POST',
+      body: { requestId: randomUUID(), targetAgentId: agent.id, text: '选定语言后执行检查' },
+    })
+    const roomState = () => owner.json<AgentRoomDetail>(base)
+    await expect.poll(async () => (await roomState()).members[0]?.sessionId).toBeTruthy()
+    const sessionId = (await roomState()).members[0]!.sessionId!
+    const deviceId = host.host.security.devices.list().find(d => d.name === 'Room decisions')!.id
+    await page.evaluate(
+      ({ deviceId, sessionId }) => sessionStorage.setItem('latch.selected.' + location.origin + '.' + deviceId, sessionId),
+      { deviceId, sessionId },
+    )
+    await page.reload()
+    await connected(page)
+    const heading = page.getByRole('heading', { name: '研发讨论', exact: true })
+    await heading.waitFor()
+    const card = page.locator('.agent-room-timeline .work-decision')
+    await card.locator('.question-card').waitFor()
+    await expect.poll(() => card.locator('.question-card').getAttribute('data-arming')).toBeNull()
+    await card.getByRole('button', { name: '其他…' }).click()
+    const dialog = page.getByRole('dialog', { name: '填写其他答案' })
+    await dialog.getByRole('textbox').fill('Swift')
+    await dialog.getByRole('button', { name: '提交答案' }).click()
+    // The provider requests the next approval only after receiving the submitted answer.
+    await card.locator('[data-approval-id]').waitFor()
+    expect(answers[0]).toContain('Swift')
+    await page.getByRole('radio', { name: 'Code', exact: true }).first().click()
+    await heading.waitFor({ state: 'hidden' })
+    await page.keyboard.press('Alt+Shift+KeyA')
+    await heading.waitFor()
+    await card.locator('[data-approval-id]').waitFor()
+    await expect.poll(() => card.evaluate(node => node.contains(document.activeElement))).toBe(true)
+    expect(await card.locator('.work-decision-session').count()).toBe(0)
+    expect(await page.locator('.workspace .transcript:visible').count()).toBe(0)
+    await noHorizontalOverflow(page)
+  } finally {
+    await browser.close()
+    await host.close()
+  }
+})

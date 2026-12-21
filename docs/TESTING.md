@@ -156,6 +156,8 @@ exit "$check_rc"
 
 ## 按改动选择回归
 
+群文件、原地预览和审批回群用 `e2e/agent-rooms.e2e.ts`。检查打开群文件不预读成员记录，切换生成文件后才读取来源。飞书对话用 `e2e/plugin-topics.e2e.ts` 检查收件箱请求数、同群多话题、待审和发送回执，`e2e/source-replies.e2e.ts` 检查送达未知时只查询原发送。
+
 附件上传与交付用 `apps/host/test/attachment-uploads.test.ts` 检查分片、重启续传、磁盘余量和校验，用 `e2e/attachments.e2e.ts` 检查大录屏丢回执后只补传缺片、原样交付动图和消息不预取，用 `e2e/desktop-attachments.e2e.ts` 比对原件、Agent 副本与下载文件的摘要。手机端在 `native-swift.test.ts`、`native-android.test.ts` 核对大附件占位。
 
 验证分两档，规则都在 `scripts/verify-plan.ts`：

@@ -85,6 +85,7 @@ import {
 import { backRoute, initialRoute, keepSwitchFocus, readHomeShown, useSpaces, writeHomeShown } from './spaces.ts'
 import { visibleEntries, type AgentPageTarget, type AppTarget, type MyAgentTarget, type ShellEntry, type ShellRoute } from './routes.ts'
 import { useAgentRemoval, useDelegation } from '../agents/useAgentWrites.ts'
+import { conversationRows, useExternalNavigation } from '../agents/externalNavigation.ts'
 import { evictAgentData } from '../agents/useAgentData.ts'
 import { useAgentMentions } from '../agents/AgentMentions.tsx'
 import { useAgentBatches } from '../agents/agentBatches.ts'
@@ -174,6 +175,7 @@ import { canEditPluginPackages } from '../settings/pluginAssets.ts'
 
 const COPY = defineCopy(
   {
+    roomUnavailable: '聊天室已不可用，请刷新列表。',
     missingFolder: '找不到所选项目的文件夹',
     openFolderFailed: '没有打开文件夹。请在设置 › 项目中重试。',
     dialogBusy: '另一个系统对话框还没结束。',
@@ -196,6 +198,7 @@ const COPY = defineCopy(
     handoffEnded: 'Handoff ended',
     endingUnknown: 'Ending the handoff is unconfirmed. Click again to retry the same request.',
     endHandoff: 'End handoff',
+    roomUnavailable: 'The chat room is unavailable. Refresh the list.',
     backToSessions: 'Back to sessions',
     backToAgent: (name: string) => `Back to ${name}`,
     originalTurnUnavailable: 'The original turn is unavailable',
@@ -375,6 +378,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }, [marketAvailable])
   const [storedRoute, updateRoute] = useState<ShellRoute>(() => {
     if (harness.startAtHome) return { entry: 'sessions', start: true }
+    if (harness.restoredRoomId && snapshot.agentRooms?.some(room => room.id === harness.restoredRoomId && !room.archived))
+      return { entry: 'agents', roomId: harness.restoredRoomId }
     return initialRoute(
       snapshot.device.id,
       snapshot.catalog?.features?.customAgents === true,
@@ -486,6 +491,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       const place = routeRef.current
       return place.entry === 'sessions' && place.start === true
     },
+    onRoomSelect: (roomId, decision) => openAgentRoom(roomId, decision),
+    onMarkUnread: id => markExternalUnread(id),
     onBeforeSelect: id => {
       setMentionVisit(undefined)
       setProjectBrowserOpen(false)
@@ -1322,6 +1329,13 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       drawer.setOpen(false)
     },
   })
+  const { external, markExternalUnread } = useExternalNavigation(
+    snapshot,
+    space === 'agents' && connection === 'connected',
+    appFocused && sessionInFront && !harness.cachedDetail && !harness.retainedDetail && connection === 'connected'
+      ? current?.summary.id
+      : undefined,
+  )
   const goSpace = useStableCallback((target: 'code' | 'agents') => {
     returnToLocalStage()
     const refocus = keepSwitchFocus(document.activeElement)
@@ -1418,7 +1432,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
    * archived ones.
    */
   const steppedRows = () => {
-    if (entries.includes('agents') && space === 'agents' && agentsFilter !== 'archived') return rosterTopics(rosterRows(snapshot))
+    if (entries.includes('agents') && space === 'agents' && agentsFilter !== 'archived')
+      return conversationRows(rosterTopics(rosterRows(snapshot)), external.bySession, selectedId)
     return listedSessions(snapshot.tasks, catalog?.workspaces, {
       filter,
       search: phone ? search : '',
@@ -1838,10 +1853,20 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setRoute({ entry: 'agents', schedules: true })
   }
   /** 协作房间: an open Agent Chat Room inside 我的 Agent. */
-  const openAgentRoom = (roomId: string) => {
-    leaveBoard()
+  const openAgentRoom = (roomId: string, roomDecision?: ShellRoute['roomDecision']) => {
+    returnToLocalStage()
+    closeSettings()
     drawer.setOpen(false)
-    setRoute({ entry: 'agents', roomId })
+    setInfoPage(false)
+    if (
+      (roomDecision && !snapshot.agentRooms?.some(room => room.id === roomId && !room.archived))
+      || !readsAgents(snapshot)
+      || !access.scopes.has('view')
+    ) {
+      setToast({ text: COPY.roomUnavailable, tone: 'error' })
+      return
+    }
+    setRoute({ entry: 'agents', roomId, ...(roomDecision ? { roomDecision } : {}) })
   }
   /** 应用, at a page or at the list. */
   const openApp = useStableCallback((target?: AppTarget) => {
@@ -3543,6 +3568,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
 
   return {
     ...session,
+    external,
     folding,
     route,
     setRoute,

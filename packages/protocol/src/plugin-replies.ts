@@ -109,6 +109,10 @@ export type PluginReplySummary = Pick<
 /** A private inbox row, read on demand. Message previews never travel in a general snapshot. */
 export interface LarkConversationPreview {
   sessionId: string
+  /** Opaque display group within the receiving Agent. Never a delivery target or an authorization. */
+  conversationId?: string
+  /** Includes uncertain deliveries from earlier turns of this topic. Omitted when none. */
+  unknownCount?: number
   kind?: PluginChatMessage['kind']
   title?: string
   sender?: string

@@ -161,7 +161,12 @@ export function FilePreview({
   onQuote,
   browsable = false,
   running = false,
+  readOnly = false,
+  rootLabel,
 }: {
+  /** Transient previews have no persistent tab to retain an editor or its drafts. */
+  readOnly?: boolean
+  rootLabel?: string
   /** A turn runs in the session: editing waits for it. */
   running?: boolean
   /** This device may list the session's folders. */
@@ -199,7 +204,8 @@ export function FilePreview({
   /** The whole file uses more than one line ending, which the Host refuses: said here before anyone tries. */
   const [mixedEol, setMixedEol] = useState(false)
   /** Open editor: the version it started from stays fixed while the preview follows the file; kept per tab. */
-  const editSession = contextOf(tab.target).kind === 'session' ? (contextOf(tab.target) as { sessionId: string }).sessionId : undefined
+  const editSession =
+    !readOnly && contextOf(tab.target).kind === 'session' ? (contextOf(tab.target) as { sessionId: string }).sessionId : undefined
   const tabKey = draftKey(tab.file?.root ?? tab.target.rootId, tab.file?.path ?? tab.target.reference)
   const [editing, setEditingState] = useState(() => (editSession ? editDraft(editSession, tabKey) : undefined))
   const editKey = editing ? draftKey(editing.file.root, editing.file.path) : tabKey
@@ -421,9 +427,9 @@ export function FilePreview({
         setError('')
         setUpdatingText(false)
         setEditBase(undefined)
-        const mixed = !!file.actions.edit && mixedLineEndings(head)
+        const mixed = !readOnly && !!file.actions.edit && mixedLineEndings(head)
         setMixedEol(mixed)
-        const editable = file.actions.edit && !file.truncated && !mixed ? decodeEditable(head) : undefined
+        const editable = !readOnly && file.actions.edit && !file.truncated && !mixed ? decodeEditable(head) : undefined
         if (editable !== undefined)
           void editHash(head).then(hash => {
             if (!controller.signal.aborted && hash) setEditBase({ text: editable, hash })
@@ -443,6 +449,7 @@ export function FilePreview({
     file?.handle,
     file?.kind,
     file?.actions.preview,
+    readOnly,
     largeAttachment,
     pagedText,
     part,
@@ -564,11 +571,18 @@ export function FilePreview({
             }
           : null
   const canToggleSource = !!file && !file.secret && (viewer.source !== null || ['markdown', 'svg'].includes(file.kind))
-  const canEdit = context.kind === 'session' && !!file?.actions.edit && !file.secret && !file.truncated && !!editBase && !updatingText
+  const canEdit =
+    !readOnly && context.kind === 'session' && !!file?.actions.edit && !file.secret && !file.truncated && !!editBase && !updatingText
   // The Host says why a text file is not editable here: shown as the disabled button's name, nothing more.
   const editRefusal =
-    context.kind === 'session' && file ? (!file.actions.edit ? file.refused?.edit : mixedEol ? 'file-mixed-eol' : undefined) : undefined
-  if (editing && context.kind === 'session')
+    !readOnly && context.kind === 'session' && file
+      ? !file.actions.edit
+        ? file.refused?.edit
+        : mixedEol
+          ? 'file-mixed-eol'
+          : undefined
+      : undefined
+  if (!readOnly && editing && context.kind === 'session')
     return (
       <FileEditor
         sessionId={context.sessionId}
@@ -623,7 +637,7 @@ export function FilePreview({
         <FileBreadcrumb
           context={context}
           {...(file && file.folder === undefined ? { root: file.root } : {})}
-          rootName={base ? basename(base) : COPY.sessionFolder}
+          rootName={base ? basename(base) : (rootLabel ?? COPY.sessionFolder)}
           path={file?.path ?? written?.name ?? reference}
           name={file?.name ?? written?.name ?? reference}
           folder={file ? file.folder : written?.folder}

@@ -230,6 +230,21 @@ export interface AgentRoomDetail {
   delta?: true
 }
 
+/** Private file index. Attachment handles are resolved against the room, outputs against their originating member. */
+export interface AgentRoomFiles {
+  attachments: { messageId: string; at: string; attachment: AttachmentRef }[]
+  /** On paged results only, all retained attachment-bearing messages, newest first. */
+  attachmentMessageIds?: string[]
+  /** Last included room message, for the next page of older attachments. */
+  nextBefore?: string
+  sources: {
+    sessionId: string
+    agentId: string
+    agentName: string
+    turns: { turnId: string; messageId: string; at: string }[]
+  }[]
+}
+
 export interface AgentRoomCreate {
   requestId: string
   title: string

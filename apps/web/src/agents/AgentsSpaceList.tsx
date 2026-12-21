@@ -1,4 +1,5 @@
 import '../styles/lazy/agents.css'
+import '../styles/lazy/external-messages.css'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMinuteClock } from '../core/hostClock.ts'
 import { Laptop, Pin, PinOff, Users } from 'lucide-react'
@@ -38,6 +39,8 @@ import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
 import { discardAttachmentTray } from '../hooks/useAttachments.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
+import { AgentExternalRows } from './AgentExternalRows.tsx'
+import type { ExternalGroup } from './externalNavigation.ts'
 import { AgentActiveTasks } from './AgentActiveTasks.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { AgentDeleteDialog } from './AgentDeleteDialog.tsx'
@@ -123,6 +126,7 @@ export function currentAgent(shell: Pick<ShellState, 'route' | 'snapshot' | 'sel
   const { route, snapshot, selectedId } = shell
   if (route.entry === 'agents') return route.myAgent && route.myAgent.id !== 'new' ? route.myAgent.id : undefined
   if (route.entry !== 'sessions' || route.start) return undefined
+  if (snapshot.pluginTopics?.some(topic => topic.sessionId === selectedId)) return undefined
   return topicOwner(snapshot.tasks.find(task => task.id === selectedId))
 }
 
@@ -287,6 +291,10 @@ interface UnifiedAgentRowProps {
   continuing?: TaskSummary | undefined
   rowActionNode?: ReactNode
   activeTasksNode?: ReactNode
+  sources?: ExternalGroup[] | undefined
+  sourceId?: string | undefined
+  seen?: ReturnType<typeof useUnifiedSeen> | undefined
+  onOpenTopic: (id: string) => void
   onOpenAgent: (row: RosterRow, continuing?: TaskSummary) => void
   onOpenHome: (agentId: string) => void
   onOpenSettings: (agentId: string) => void
@@ -315,6 +323,9 @@ function sameAgentRowProps(prev: UnifiedAgentRowProps, next: UnifiedAgentRowProp
     && prev.continuing?.title === next.continuing?.title
     && prev.rowActionNode === next.rowActionNode
     && prev.activeTasksNode === next.activeTasksNode
+    && prev.sources === next.sources
+    && prev.sourceId === next.sourceId
+    && prev.seen === next.seen
     && prev.item.key === next.item.key
     && prev.item.pinnedAt === next.item.pinnedAt
     && prev.item.revision === next.item.revision
@@ -353,6 +364,10 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
   continuing,
   rowActionNode,
   activeTasksNode,
+  sources,
+  sourceId,
+  seen,
+  onOpenTopic,
   onOpenAgent,
   onOpenHome,
   onOpenSettings,
@@ -490,6 +505,7 @@ const UnifiedAgentRow = memo(function UnifiedAgentRow({
           )}
         />
       )}
+      {sources && seen && <AgentExternalRows groups={sources} selectedId={sourceId} seen={seen} onOpen={onOpenTopic} />}
       {activeTasksNode}
     </li>
   )
@@ -749,6 +765,8 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const removingGone = Boolean(removal && listedAgents(snapshot)?.every(agent => agent.id !== removal.id) === true)
 
   const activeAgentId = page ? undefined : currentAgent(shell)
+  const sourceId = !page && route.entry === 'sessions' && !route.start ? shell.selectedId : null
+  const sourceOwner = sourceId ? shell.external?.bySession.get(sourceId)?.agentId : undefined
   const activeRoomId = route.entry === 'agents' ? route.roomId : undefined
   const activeKey = activeRoomId ? `room:${activeRoomId}` : activeAgentId ? `agent:${activeAgentId}` : undefined
 
@@ -770,8 +788,10 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const [pinOrder, savePinOrder] = useUnifiedPinOrder(snapshot.host?.hostId)
 
   // Single O(A + R) pass: O(1) active reply timestamp drives `useUnifiedSeen`, then `buildUnifiedChats` runs ONCE.
-  const activeReplyAt = useMemo(() => activeChatReplyAt(snapshot, rooms, activeKey), [snapshot.agentChats, rooms, activeKey])
-  const seenState = useUnifiedSeen(snapshot.host?.hostId, activeKey, activeReplyAt)
+  const fixed = activeAgentId ? snapshot.agentChats?.[activeAgentId] : undefined
+  const readingKey = activeRoomId || (sourceId && fixed?.state === 'ready' && fixed.sessionId === sourceId) ? activeKey : undefined
+  const activeReplyAt = useMemo(() => activeChatReplyAt(snapshot, rooms, readingKey), [snapshot.agentChats, rooms, readingKey])
+  const seenState = useUnifiedSeen(snapshot.host?.hostId, readingKey, activeReplyAt)
   const { pinned, feed } = useMemo(
     () =>
       buildUnifiedChats({
@@ -782,10 +802,10 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
         optimisticPins,
         seenMap: seenState.seen,
         seenBaseline: seenState.baseline,
-        activeKey,
+        activeKey: readingKey,
         pinOrder,
       }),
-    [snapshot, rows, rooms, frozen, optimisticPins, seenState.seen, seenState.baseline, activeKey, pinOrder],
+    [snapshot, rows, rooms, frozen, optimisticPins, seenState.seen, seenState.baseline, readingKey, pinOrder],
   )
 
   // If a `resume` task is explicitly promoted (phone home), bring its owner row to the top of the feed.
@@ -797,6 +817,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
     return hit ? [hit, ...feed.filter(item => item !== hit)] : feed
   }, [feed, resume])
 
+  const handleOpenTopic = useStableCallback((id: string) => shell.choose(id))
   const handleOpenItem = useStableCallback((item: UnifiedChatItem) => {
     if (item.kind === 'room') shell.openAgentRoom(item.id)
     else if (item.row) openRow(shell, item.row)
@@ -941,6 +962,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                   if (item.kind === 'agent') {
                     const row = item.row!
                     const selected = activeAgentId === item.id
+                    const sources = !page && !locked ? shell.external?.byOwner.get(row.id) : undefined
                     const showLiveTasks = selected && !row.gone && !row.confirming && !row.workComputer && !shell.phone && !page
                     const continuing = resume && topicOwner(resume) === item.id ? resume : undefined
                     const active = agentActiveCode(snapshot, row.id)
@@ -964,6 +986,10 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                         nextRunAt={nextAt}
                         nextRunText={nextText}
                         prefetchTaskId={prefetchTaskId}
+                        sources={sources}
+                        seen={sources ? shell.external.seen : undefined}
+                        sourceId={sourceOwner === row.id ? (sourceId ?? undefined) : undefined}
+                        onOpenTopic={handleOpenTopic}
                         activeDelegatedCount={active.length}
                         activeDelegatedWarn={active[0]?.group === 'attention'}
                         continuing={continuing}

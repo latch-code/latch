@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { ExternalLink, FileDiff, FolderGit2, GitBranch, Hash, Terminal } from 'lucide-react'
-import type { AgentRoomDetail, ChangedFile, ChangeList, FileChangeDetail, TaskDetail } from '@latch-code/protocol'
+import type { AgentRoomDetail, ChangedFile, ChangeList, FileChangeDetail, FileOpenTarget, TaskDetail } from '@latch-code/protocol'
 import {
   Button,
   ChevronDownGlyph,
@@ -25,8 +25,9 @@ import { workStatus } from '../../sessions.ts'
 import type { ShellState } from '../../shell/useShellLayout.tsx'
 import { AgentAvatar } from '../AgentAvatar.tsx'
 import { findAgent } from '../model.ts'
+import { RoomFiles } from './RoomFiles.tsx'
 import { RoomPersonText } from './RoomMessageText.tsx'
-import { localAgentsOf, ROOM_COPY, roomHarnessLabel, steerAgentRoomSession } from './roomsModel.ts'
+import { isRoomCodeReference, localAgentsOf, ROOM_COPY, roomHarnessLabel, steerAgentRoomSession } from './roomsModel.ts'
 
 /** Extracts the latest triggering speaker and message from a full or incremental Host room turn prompt. */
 function parseRoomPromptTrigger(rawText: string): { speaker: string; body: string } | undefined {
@@ -234,22 +235,27 @@ function computeRoomDrawerMax(containerWidth: number): number {
   )
 }
 
-/**
- * Quiet contextual activity timeline & diff drawer for a single room member's backing session.
- * Stays hidden by default and loads session detail / diffs strictly on demand when opened.
- */
+export type RoomDrawerMode = 'files' | 'structured' | 'changes' | 'logs'
+
+/** A room-wide file index, with member activity and changes fetched only when selected. */
 export function AgentRoomDrawer({
   shell,
   detail,
   selectedSessionId,
-  initialTab,
+  viewMode,
+  setViewMode,
+  onPreview,
+  onLocate,
   onSelectSession,
   onClose,
 }: {
   shell: ShellState
   detail: AgentRoomDetail
   selectedSessionId: string | undefined
-  initialTab?: 'structured' | 'changes' | 'logs'
+  viewMode: RoomDrawerMode
+  setViewMode: (mode: RoomDrawerMode) => void
+  onPreview: (target: FileOpenTarget) => void
+  onLocate: (messageId: string) => void
   onSelectSession: (sessionId: string) => void
   onClose: () => void
 }) {
@@ -260,7 +266,8 @@ export function AgentRoomDrawer({
   const dragRafRef = useRef(0)
   const [storedWidth, setStoredWidth] = useState<number | undefined>(() => readRoomDrawerWidth())
   const [shellWidth, setShellWidth] = useState<number>(() => (typeof window === 'undefined' ? 1200 : window.innerWidth))
-  const [viewMode, setViewMode] = useState<'structured' | 'changes' | 'logs'>(initialTab ?? 'structured')
+  const filesOpen = viewMode === 'files'
+  const showSteps = viewMode === 'structured' || viewMode === 'logs'
 
   useEffect(
     () => () => {
@@ -324,10 +331,7 @@ export function AgentRoomDrawer({
     storageSet(ROOM_DRAWER_WIDTH_KEY, null)
   }
 
-  useEffect(() => {
-    if (initialTab) setViewMode(initialTab)
-  }, [initialTab, selectedSessionId])
-  const [sideDetail, setSideDetail] = useState<TaskDetail | undefined>(undefined)
+  const [loaded, setSideDetail] = useState<TaskDetail | undefined>(undefined)
   const [loadingSide, setLoadingSide] = useState(false)
   const [sideError, setSideError] = useState('')
   const [steerText, setSteerText] = useState('')
@@ -370,12 +374,13 @@ export function AgentRoomDrawer({
 
   const matchedBound = selectedSessionId ? boundSessions.find(s => s.sessionId === selectedSessionId) : undefined
   const externalCodeTask = useMemo(
-    () => (!matchedBound && selectedSessionId ? snapshot.tasks.find(t => t.id === selectedSessionId) : undefined),
+    () => (!matchedBound && selectedSessionId ? snapshot.tasks.find(t => t.id === selectedSessionId && isRoomCodeReference(t)) : undefined),
     [matchedBound, selectedSessionId, snapshot.tasks],
   )
   const isCodeSession = Boolean(externalCodeTask)
-  const activeEntry = isCodeSession ? undefined : (matchedBound ?? boundSessions[0])
+  const activeEntry = selectedSessionId ? matchedBound : boundSessions[0]
   const activeSid = isCodeSession ? externalCodeTask!.id : activeEntry?.sessionId
+  const sideDetail = loaded?.summary.id === activeSid ? loaded : undefined
   const activeAgent = activeEntry ? findAgent(snapshot, activeEntry.agentId) : undefined
   const activeHue = activeAgent?.avatar.hue ?? 'neutral'
   const activeTask = useMemo(
@@ -401,14 +406,16 @@ export function AgentRoomDrawer({
     && shell.connection === 'connected'
     && shell.access.device?.dataScope !== 'work'
   const statusInfo = activeTask ? workStatus(activeTask, { connected: true, now: hostNow() }) : undefined
-  const hasWorkspace = isCodeSession
-    ? Boolean(activeTask?.workspaceId || activeTask?.cwd)
-    : Boolean(room.workspaceId || (activeTask?.workspaceId && activeTask.workspaceId !== 'default'))
+  const hasWorkspace =
+    catalog?.features?.changes === true
+    && !!activeTask
+    && activeTask.mode !== 'chat'
+    && Boolean(room.workspaceId || activeTask.workspaceId || activeTask.cwd || activeTask.folders?.length)
   const syncStamp = activeTask ? `${activeTask.id}:${activeTask.updatedAt}:${activeTask.status}` : (activeSid ?? '')
 
   useEffect(() => {
     if (!hasWorkspace && viewMode === 'changes') setViewMode('structured')
-  }, [hasWorkspace, viewMode])
+  }, [hasWorkspace, viewMode, setViewMode])
 
   const [liveTick, setLiveTick] = useState(0)
   const sideEtagRef = useRef<{ sessionId: string; etag?: string }>({ sessionId: '' })
@@ -417,12 +424,13 @@ export function AgentRoomDrawer({
     setSideDetail(undefined)
     setSideError('')
     setLoadingSide(false)
+    setSteerText('')
     sideEtagRef.current = { sessionId: activeSid ?? '' }
   }, [activeSid])
 
   // Refresh the open drawer when `agent-room.live` reports tool-step progress on the inspected session (debounced 400ms).
   useEffect(() => {
-    if (!activeSid || isCodeSession || shell.connection !== 'connected') return
+    if (filesOpen || !activeSid || isCodeSession || shell.connection !== 'connected') return
     let lastCount = -1
     let timer: number | undefined
     const unsub = onAnyAgentRoomLive(event => {
@@ -444,10 +452,10 @@ export function AgentRoomDrawer({
       unsub()
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [activeSid, isCodeSession, room.id, shell.connection])
+  }, [filesOpen, activeSid, isCodeSession, room.id, shell.connection])
 
   useEffect(() => {
-    if (!activeSid || shell.connection !== 'connected' || viewMode === 'changes') return
+    if (!activeSid || !showSteps || shell.connection !== 'connected') return
     const controller = new AbortController()
     setLoadingSide(prev => (sideDetail?.summary.id === activeSid ? prev : true))
     const ifNoneMatch = sideEtagRef.current.sessionId === activeSid ? sideEtagRef.current.etag : undefined
@@ -476,7 +484,7 @@ export function AgentRoomDrawer({
     return () => {
       controller.abort()
     }
-  }, [activeSid, syncStamp, liveTick, shell.connection, viewMode])
+  }, [activeSid, syncStamp, liveTick, shell.connection, showSteps])
 
   const submitSteer = async (event: FormEvent) => {
     event.preventDefault()
@@ -496,29 +504,29 @@ export function AgentRoomDrawer({
   }
 
   const canWrite = shell.access.scopes.has('run') && shell.connection === 'connected'
-  const modeOptions = hasWorkspace
-    ? [
-        { value: 'structured' as const, label: ROOM_COPY.viewStructured },
-        { value: 'changes' as const, label: ROOM_COPY.viewChanges },
-        { value: 'logs' as const, label: ROOM_COPY.viewLogs },
-      ]
-    : [
-        { value: 'structured' as const, label: ROOM_COPY.viewStructured },
-        { value: 'logs' as const, label: ROOM_COPY.viewLogs },
-      ]
+  const modeOptions = [
+    ...(!isCodeSession ? [{ value: 'files' as const, label: ROOM_COPY.files }] : []),
+    { value: 'structured' as const, label: ROOM_COPY.viewStructured },
+    ...(hasWorkspace ? [{ value: 'changes' as const, label: ROOM_COPY.viewChanges }] : []),
+    { value: 'logs' as const, label: ROOM_COPY.viewLogs },
+  ]
 
-  const drawerTitle = isCodeSession
-    ? activeTask?.title || activeTask?.id || ROOM_COPY.codeSessionBadge
-    : activeEntry
-      ? activeEntry.agentName
-      : ROOM_COPY.viewProcess
-  const drawerSub = isCodeSession
-    ? [statusInfo?.words, activeProjectName, activeTask ? roomHarnessLabel(catalog, activeTask.harnessId) : undefined]
-        .filter(Boolean)
-        .join(' · ')
-    : activeEntry
-      ? `${statusInfo ? `${statusInfo.words} · ` : ''}${activeEntry.harnessLabel}`
-      : ''
+  const drawerTitle = filesOpen
+    ? ROOM_COPY.roomFiles
+    : isCodeSession
+      ? activeTask?.title || activeTask?.id || ROOM_COPY.codeSessionBadge
+      : activeEntry
+        ? activeEntry.agentName
+        : ROOM_COPY.viewProcess
+  const drawerSub = filesOpen
+    ? ''
+    : isCodeSession
+      ? [statusInfo?.words, activeProjectName, activeTask ? roomHarnessLabel(catalog, activeTask.harnessId) : undefined]
+          .filter(Boolean)
+          .join(' · ')
+      : activeEntry
+        ? `${statusInfo ? `${statusInfo.words} · ` : ''}${activeEntry.harnessLabel}`
+        : ''
 
   return (
     <aside
@@ -526,8 +534,16 @@ export function AgentRoomDrawer({
       className="agent-room-drawer"
       data-hue={activeHue}
       style={!phone ? ({ '--room-drawer-width': `${liveDrawerWidth}px` } as CSSProperties) : undefined}
-      aria-label={isCodeSession ? drawerTitle : activeEntry ? ROOM_COPY.processTitle(activeEntry.agentName) : ROOM_COPY.viewProcess}>
-      {!phone && (
+      onKeyDown={event => {
+        if (event.key === 'Escape' && !event.defaultPrevented && !phone && !shell.drawerMode) {
+          event.stopPropagation()
+          onClose()
+        }
+      }}
+      aria-label={
+        filesOpen || isCodeSession ? drawerTitle : activeEntry ? ROOM_COPY.processTitle(activeEntry.agentName) : ROOM_COPY.viewProcess
+      }>
+      {!phone && !shell.drawerMode && (
         <ResizeHandle
           className="agent-room-drawer-resize"
           label={ROOM_COPY.drawerWidth}
@@ -542,7 +558,7 @@ export function AgentRoomDrawer({
       )}
       <header className="agent-room-drawer-head">
         <div className="agent-room-drawer-title">
-          {isCodeSession ? (
+          {filesOpen ? null : isCodeSession ? (
             <span className="agent-room-drawer-code-icon" aria-hidden="true">
               <Icon icon={Hash} size={14} />
             </span>
@@ -557,17 +573,28 @@ export function AgentRoomDrawer({
           </div>
         </div>
         <div className="agent-room-drawer-head-actions">
-          <SegmentedControl label="视图模式" size="xs" value={viewMode} options={modeOptions} onValueChange={setViewMode} />
+          {(activeSid || !filesOpen) && (
+            <SegmentedControl label={ROOM_COPY.viewMode} size="xs" value={viewMode} options={modeOptions} onValueChange={setViewMode} />
+          )}
           <IconButton size="xs" icon={CloseGlyph} label={ROOM_COPY.closePanel} onClick={onClose} />
         </div>
       </header>
 
       <div className="agent-room-drawer-body">
-        {!activeSid ? (
+        {filesOpen ? (
+          <RoomFiles
+            roomId={room.id}
+            revision={room.revision}
+            connected={shell.connection === 'connected'}
+            canReadOutputs={catalog?.features?.changes === true}
+            onPreview={onPreview}
+            onLocate={onLocate}
+          />
+        ) : !activeSid ? (
           <p className="agent-room-drawer-empty">{ROOM_COPY.noProcess}</p>
         ) : (
           <div className="agent-room-side-pane">
-            {((!isCodeSession && boundSessions.length > 1) || activeTask) && (
+            {(boundSessions.length > 1 || activeBranch || canManageWorktrees || isCodeSession) && (
               <div className="agent-room-side-bar">
                 <div className="agent-room-side-picker">
                   {!isCodeSession
@@ -607,14 +634,14 @@ export function AgentRoomDrawer({
                       {ROOM_COPY.manageWorktrees}
                     </Button>
                   )}
-                  {activeTask && (
+                  {isCodeSession && activeTask && (
                     <Button
                       variant="ghost"
                       size="xs"
                       icon={ExternalLink}
                       className="agent-room-side-open"
                       onClick={() => shell.choose(activeTask.id)}>
-                      {ROOM_COPY.openFullSession}
+                      {ROOM_COPY.openSession}
                     </Button>
                   )}
                 </div>
@@ -623,6 +650,7 @@ export function AgentRoomDrawer({
 
             {viewMode === 'changes' && activeSid ? (
               <RoomChangesTab
+                key={activeSid}
                 sessionId={activeSid}
                 syncStamp={syncStamp}
                 connected={shell.connection === 'connected'}
@@ -646,7 +674,9 @@ export function AgentRoomDrawer({
                       const toolLabel = msg.toolName ?? msg.tool?.kind ?? 'Tool'
                       const rawText = msg.text || msg.tool?.output || msg.tool?.input || '…'
                       const trigger = msg.role === 'user' ? parseRoomPromptTrigger(rawText) : undefined
-                      const bodyText = (trigger ? trigger.body : rawText).slice(0, 480)
+                      const bodyText = (
+                        trigger && msg.attachments?.length ? trigger.body.replace(/\s*\[附件: [^\n]*\]$/u, '') : (trigger?.body ?? rawText)
+                      ).slice(0, 480)
                       const kind =
                         msg.role === 'tool'
                           ? 'tool'
@@ -682,7 +712,18 @@ export function AgentRoomDrawer({
                               </pre>
                             ) : (
                               <div className="agent-room-side-step-text">
-                                <RoomPersonText text={bodyText} agents={allLocalAgents} />
+                                {bodyText && <RoomPersonText text={bodyText} agents={allLocalAgents} />}
+                                {msg.attachments?.map(attachment => (
+                                  <button
+                                    type="button"
+                                    className="agent-room-step-file"
+                                    key={attachment.id}
+                                    onClick={() =>
+                                      onPreview({ sessionId: activeSid, attachmentId: attachment.id, reference: attachment.name })
+                                    }>
+                                    <VisibleText text={attachment.name} />
+                                  </button>
+                                ))}
                               </div>
                             )}
                           </div>
@@ -695,11 +736,12 @@ export function AgentRoomDrawer({
                     {(sideDetail?.messages ?? []).slice(-24).map(msg => {
                       const toolLabel = msg.toolName ?? msg.tool?.kind ?? 'Tool'
                       const rawText = msg.text || msg.tool?.output || msg.tool?.input || '…'
+                      const trigger = msg.role === 'user' ? parseRoomPromptTrigger(rawText) : undefined
                       return (
                         <div key={msg.id} className="agent-room-side-log-row" data-role={msg.role}>
                           <code className="agent-room-side-log-line">
                             [{msg.role}
-                            {msg.role === 'tool' ? `:${toolLabel}` : ''}] {rawText.replace(/\s+/gu, ' ').slice(0, 220)}
+                            {msg.role === 'tool' ? `:${toolLabel}` : ''}] {(trigger?.body ?? rawText).replace(/\s+/gu, ' ').slice(0, 220)}
                           </code>
                         </div>
                       )

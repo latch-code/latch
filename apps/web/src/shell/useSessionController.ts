@@ -375,6 +375,8 @@ export function useSessionController({
   board,
   atStart,
   onBeforeSelect,
+  onRoomSelect,
+  onMarkUnread,
   onForegroundSent,
 }: {
   harness: Harness
@@ -387,6 +389,8 @@ export function useSessionController({
   atStart: () => boolean
   /** Runs as the selection changes, for what the shell keeps per open session. */
   onBeforeSelect: (id: string | null) => void
+  onRoomSelect: (roomId: string, decision: { sessionId: string; approvalId?: string }) => void
+  onMarkUnread: (sessionId: string) => void
   /** A message went out from this page and its session is now the open one. */
   onForegroundSent: () => void
 }) {
@@ -1448,7 +1452,20 @@ export function useSessionController({
     teamRequest?: true
   } | null>(null)
   const consumedRetry = useRef<typeof queuedRetry>(null)
+  const roomBySession = useMemo(() => {
+    const byId = new Map<string, string>()
+    for (const task of snapshot.tasks) if (task.roomOf) byId.set(task.id, task.roomOf.roomId)
+    return byId
+  }, [snapshot.tasks])
+  // A member session identifies the execution, never a second place to type into the room.
+  const openMember = (sessionId: string, approvalId?: string) => {
+    const roomId = roomBySession.get(sessionId)
+    if (!roomId) return false
+    onRoomSelect(roomId, { sessionId, ...(approvalId ? { approvalId } : {}) })
+    return true
+  }
   const choose = useStableCallback((id: string | null, afterSelect?: () => void, intent?: SessionSelectionIntent): void => {
+    if (id && openMember(id)) return
     const destinationTarget = targetKeyFor(id, false)
     const sourceTarget = intent?.consumeDraft ? targetKeyFor(intent.consumeDraft.inputId, false) : null
     if (
@@ -1555,8 +1572,7 @@ export function useSessionController({
       .filter(approval => !reviewIds.has(approval.sessionId))
       .toSorted((a, b) => a.requestedAt.localeCompare(b.requestedAt))[0]
     if (oldest) {
-      choose(oldest.sessionId)
-      reading.show(oldest.sessionId, toolRowId(oldest))
+      openApproval(oldest.sessionId, oldest.id)
       return
     }
     const awaiting = snapshot.tasks
@@ -1738,10 +1754,6 @@ export function useSessionController({
     () => new Set(snapshot.tasks.filter(task => task.reviewOf !== undefined).map(task => task.id)),
     [snapshot.tasks],
   )
-  const roomSessionIds = useMemo(
-    () => new Set(snapshot.tasks.filter(task => task.roomOf !== undefined).map(task => task.id)),
-    [snapshot.tasks],
-  )
   useEffect(() => {
     const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
     if (snapshot.notifications) {
@@ -1759,7 +1771,7 @@ export function useSessionController({
       )
       const candidates = step.fresh.filter(item => {
         if (!item.sessionId || item.sessionId === visibleSessionId || reviewSessionIds.has(item.sessionId)) return false
-        if (roomSessionIds.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) return false
+        if (roomBySession.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) return false
         if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
         return true
       })
@@ -1795,7 +1807,7 @@ export function useSessionController({
     snapshot.teams,
     visibleSessionId,
     reviewSessionIds,
-    roomSessionIds,
+    roomBySession,
   ])
   // Opened by any way, or decided anywhere: retract resolved/opened items from the floating queue immediately.
   const activeFeedIds = useMemo(
@@ -1818,7 +1830,7 @@ export function useSessionController({
       if (!previous.length) return previous
       const next = previous.filter(item => {
         if (item.sessionId === visibleSessionId || reviewSessionIds.has(item.sessionId)) return false
-        if (roomSessionIds.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) return false
+        if (roomBySession.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) return false
         if (!snapshot.tasks.some(task => task.id === item.sessionId && !task.archived && !task.reviewOf)) return false
         if (item.approvalId !== undefined && !snapshot.approvals.some(approval => approval.id === item.approvalId)) return false
         if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
@@ -1834,12 +1846,16 @@ export function useSessionController({
       })
       return next.length === previous.length ? previous : next
     })
-  }, [visibleSessionId, snapshot.tasks, snapshot.teams, snapshot.approvals, activeFeedIds, openedFeedIds, reviewSessionIds, roomSessionIds])
+  }, [visibleSessionId, snapshot.tasks, snapshot.teams, snapshot.approvals, activeFeedIds, openedFeedIds, reviewSessionIds, roomBySession])
   const approvalCursor = useRef<string | null>(null)
   const [approvalFocus, setApprovalFocus] = useState<string | null>(null)
   const [approvalTarget, setApprovalTarget] = useState<{ sessionId: string; approvalId: string }>()
   const openApproval = useStableCallback((sessionId: string, approvalId: string, afterSelect?: () => void) => {
     const target = snapshot.approvals.find(approval => approval.id === approvalId && approval.sessionId === sessionId)
+    if (openMember(sessionId, target?.id)) {
+      if (target) approvalCursor.current = target.id
+      return
+    }
     choose(sessionId, () => {
       afterSelect?.()
       if (!target) return
@@ -1857,20 +1873,19 @@ export function useSessionController({
     const currentIndex = ordered.findIndex(item => item.id === approvalCursor.current)
     const target = ordered[(currentIndex + 1) % ordered.length]!
     approvalCursor.current = target.id
-    setApprovalFocus(target.id)
-    choose(target.sessionId)
-    reading.show(target.sessionId, toolRowId(target))
+    openApproval(target.sessionId, target.id)
   })
   /**
    * A notification names a session: `arriving` goes there at once. Then it reaches the oldest request there, marked as
    * 下一个 marks it, and says true when nothing is left to do: reached, or the person has gone elsewhere since.
    */
   const openNotified = useStableCallback((id: string, arriving: boolean) => {
-    if (arriving) choose(id)
-    else if (selectedId !== id) return true
+    if (!arriving && selectedId !== id) return true
     const target = snapshot.approvals
       .filter(item => item.sessionId === id)
       .toSorted((a, b) => a.requestedAt.localeCompare(b.requestedAt))[0]
+    if (arriving && openMember(id, target?.id)) return true
+    if (arriving) choose(id)
     if (!target) return false
     approvalCursor.current = target.id
     setApprovalFocus(target.id)
@@ -2356,6 +2371,7 @@ export function useSessionController({
       {
         unread: () => {
           setSeen(previous => markUnread(previous, task.id))
+          onMarkUnread(task.id)
         },
         copy: () => {
           void copyTask(task)

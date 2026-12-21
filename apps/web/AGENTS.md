@@ -5,18 +5,18 @@
 | 路径 | 职责 |
 | --- | --- |
 | `src/core/` | API、流同步、阅读位置、身份权限、确认、桌面桥 |
-| `src/shell/` | 路由、侧栏、成员与子 Agent |
-| `src/agents/` | 聊天、派发与协作 |
+| `src/shell/` | 路由、侧栏、成员/子 Agent |
+| `src/agents/` | 群内预览/审批，飞书按对话展示，派发与协作 |
 | `src/{handoffs,conversation}/` | 交接与会话审查 |
 | `src/markdown/` | 流式 Markdown |
 | `src/` | `main.tsx` → `App.tsx` → `shell/AppShell.tsx` |
 | `index.html`、`public/`、`vite.config.ts` | 入口与恢复页 |
-| `test/` | `@latch-code/web` 单测 |
+| `test/` | 单测 |
 
-禁 Node。Host、core、testkit 仅测试。
+禁 Node。Host/core/testkit 限测试。
 
 - `src/core/` 仅导入本目录、`react`、`@latch-code/protocol`，禁布局组件。
-- 按段收起，留插话，异常单列保留展开。子 Agent 分批显示。失败命令单行。执行才动。滚动限 `useReadingPosition`，锚 `data-message-id`。刻度独滚，与待办用 `reveal`。换 Harness 分段读历史，撤权即清。
+- 按段收起留插话，异常单列展开。子 Agent 分批显示。失败命令单行。执行才动。滚动限 `useReadingPosition`，锚 `data-message-id`。刻度独滚，与待办用 `reveal`。换 Harness 分段读历史，撤权即清。
 - 预览限授权句柄，媒体原地看，项目不借会话。树懒加载。不透明框与可信插件分开。`src/preview/AGENTS.md`。
 - 插件面板随会话清理，可信代码无隔离，`compose` 只追加草稿。创造草稿独立于目录，重试保留模式。
 - 市场随插件启停，iOS 不挂；查源暂存限本机完整管理设备；安装审阅绑两版，成功留原窗，未知写绑 Host、设备。

@@ -15,9 +15,9 @@
 - 接入按存储和 ID 串行，重建后原会话只读。
 - 授权与执行先审计，失败即拒；撤销、拒绝、取消、删除与收紧照常（删 Agent 家除外），带 `x-latch-audit: failed`。detail 只含 ID、哈希、枚举、布尔、计数。
 - 拒绝附言审计前后复核 `run` 与私有权。
-- 出站经注入 `fetch`，限预置、已确认或固定地址（插件 SSH 除外）。密钥绑源及路径，更新前与锁内复核；搜页/重定向拒含凭据。撤权换机弃在途结果。
+- 出站经注入 `fetch`，限预置、已确认或固定地址（插件 SSH 除外）。密钥绑源及路径，更新前、锁内复核；搜页/重定向拒含凭据。撤权换机弃在途结果。
 - Standard 经 `classifyStandardCall` 分级；`requiresApproval` 不降级，未列工具默认 R2，插件工具仅经 `pluginToolTrust` 放宽并标外部（`test/risk.test.ts`）。
-- 插件目录只用 `@latch-code/sdk`、`@latch-code/protocol`、本目录与同类共用文件，不导 Host 或他插件；仅 `standard` 用 `@latch-code/core`。
+- 插件只用 `@latch-code/sdk`、`@latch-code/protocol`、本目录与同类共用文件，禁 Host 及他插件；仅 `standard` 用 `@latch-code/core`。
 - 引用绑 ID/内容，首轮前绑定。输出勾选，旧端 128。逐批核权，目录合并同步。
 - 数据面板前后核读权。
 - `latchCodeRoot()` 固定；启动目录自动避开它，显式可选，写入仍 R2。
@@ -29,7 +29,7 @@
 - 本机 MCP [提示](../../docs/MCP.md#提示)先审计存来源再转发；远程拒。禁打包测试代码，组件自检。私有框架只取帧，转屏停 idb 输入。
 - `work` 隐藏差异，重放先判限，核权再合并。扩展报告限普通来源 `admin`。投影保参数/回执/终态。
 - `src/paths.ts`、`host-state.ts`、`env.ts` 只用可擦除语法（`tsconfig.strip.json`，Vite、Vitest 直读）。
-- [附件](../../docs/ARCHITECTURE.md#附件)逐块核权，下载绑设备，排队绑上传者，本机看图。已入队按修订派发，核权免旧窗。
+- [附件](../../docs/ARCHITECTURE.md#附件)逐块核权，下载绑设备，排队绑上传者，本机看图。群只列原件。已入队按修订派发，核权免旧窗。
 - 树/搜索限 files/all，Mac 限 `latch-files`。快照跳过构建缓存。索引无权，逐页核权。外部引用满查原文。预览绑 Harness/根身份/版本，晚回复核设备/正文窗口。
 - 创作绑 Host 目录。查源、暂存限本机 `admin`、`all`，Git 暂存绑提交。市场随插件启停。[外观](../../docs/CUSTOMIZATION.md#host)写入需基版与回执，替换前复核权限。
 - 插件连接随原生入口启用。`cli-admin` 限 `host.sock` 匿名，扩权写活跃 L3 拒 409；`headless` 按墓碑自动绑 `PATH` 预设。停机留待办成员，按原消息判历史变化。

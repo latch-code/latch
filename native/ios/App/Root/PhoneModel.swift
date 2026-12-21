@@ -330,7 +330,7 @@ struct PhoneWindowKey: Equatable {
     /** Monotonic per-room live streaming revisions delivered directly over SSE `roomLive` without full snapshot reloads. */
     @Published var roomLiveRevisions: [String: Int] = [:]
     var appsDashboardCache: (connected: Bool, controls: Set<String>, value: PhoneAppsDashboard)?
-    var larkConversationsCache: (window: UUID, snapshotVersion: UInt64, replyRevision: String, raw: NativeJSON, value: [PhoneSourceReply.Conversation])?
+    var larkConversationsCache: (window: UUID, snapshotVersion: UInt64, replyRevision: String, raw: NativeJSON, value: [PhoneSourceReply.ConversationGroup])?
     var warmedAgentSessions = Set<String>()
     var canHydrateSelectedBody: Bool { storageAvailable && !hold.holding }
     var boardSnapshotCache: (privateAllowed: Bool, windowOpen: Bool, value: PhoneBoardSnapshot)?
@@ -4303,6 +4303,7 @@ struct PhoneWindowKey: Equatable {
         }
         resumeAfterListing = nil
         showWorkItems(false); reviewTarget = nil
+        if openRoomMember(row) { return }
         if PhoneSpaces.split(snapshot), let owner = PhoneAgentChat.owner(row) {
             tab = .agents; selectedRoomId = nil; agentPath = [owner]; agentTopicToOpen = target
         } else {
@@ -4329,6 +4330,7 @@ struct PhoneWindowKey: Equatable {
               attention.sessions.contains(target), let row = snapshot["tasks"].array.first(where: { $0["id"].string == target }) else { return }
         resumeAfterListing = nil
         showWorkItems(false); reviewTarget = nil
+        if openRoomMember(row) { return }
         if PhoneSpaces.split(snapshot), let owner = PhoneAgentChat.owner(row) {
             tab = .agents; selectedRoomId = nil; agentPath = [owner]; agentTopicToOpen = target
         } else {
