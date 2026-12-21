@@ -523,7 +523,7 @@ export const SubagentGroup = memo(function SubagentGroup({ messages, frozen }: {
   const { visible, earlier, hold } = useRecentRows(messages, whole, message => pending.has(message.id) || needsAttention(message))
   const said = TEAM_ORDER.filter(status => counts.has(status))
   return (
-    <div className="subagent-group" data-open={open ? '' : undefined}>
+    <div className="subagent-group" data-open={open ? '' : undefined} data-step-start={messages[0]?.id} data-step-end={messages.at(-1)?.id}>
       <button
         type="button"
         className="process-row subagent-group-head"

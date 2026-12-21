@@ -1,4 +1,4 @@
-import { useMemo, useState, type ComponentProps } from 'react'
+import { useMemo, useRef, useState, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { TaskDetail } from '@latch-code/protocol'
 import { FindBar } from '../src/components/FindBar.tsx'
@@ -11,6 +11,13 @@ import { useWindowedReading } from '../src/hooks/useWindowedReading.ts'
 import { announceChangesWrite } from '../src/conversation/useTurnChanges.ts'
 import { useTranscriptProjection } from '../src/conversation/useTranscriptProjection.ts'
 import '../src/styles/index.css'
+
+interface HarnessMarkState {
+  surfaceAway?: boolean
+  hidden?: boolean
+  disconnected?: boolean
+  restarted?: boolean
+}
 
 declare global {
   interface Window {
@@ -26,12 +33,12 @@ declare global {
     openFind: () => void
     revealMessage: (id: string) => void
     setMarkPresent: (present: boolean) => void
+    setMarkState: (state: HarnessMarkState) => void
+    advanceMarkClock: (ms: number) => void
     getReadingMessageId: () => string | null
   }
 }
-const noApprovals = new Map<string, string>()
 const none: never[] = []
-const onDecide = () => {}
 let historyReads = 0
 
 /** The real transcript, reading position and find bar in the page's own layout, with no Host behind them. */
@@ -39,7 +46,8 @@ function Harness() {
   const [detail, setDetail] = useState<TaskDetail | null>(null)
   const [options, setOptions] = useState<Partial<Omit<ComponentProps<typeof Transcript>, 'detail' | 'projection'>>>({})
   const [find, setFind] = useState(false)
-  const [markPresent, setMarkPresent] = useState(true)
+  const [markState, setMarkState] = useState<HarnessMarkState>({})
+  const clockRef = useRef(1_000)
   const projection = useTranscriptProjection(detail)
   const reading = useWindowedReading(
     useReadingPosition({
@@ -53,8 +61,13 @@ function Harness() {
   const newMark = useNewContentMark(reading, {
     sessionId: detail?.summary.id ?? null,
     ids: messageIds,
-    present: detail !== null && markPresent,
+    ready: detail !== null,
+    surfaceAway: markState.surfaceAway === true,
+    hiddenOverride: markState.hidden === true,
+    disconnected: markState.disconnected === true,
+    restarted: markState.restarted === true,
     sending: '',
+    now: () => clockRef.current,
   })
   window.showDetail = next => {
     setDetail(JSON.parse(JSON.stringify(next)) as TaskDetail)
@@ -90,7 +103,13 @@ function Harness() {
     setFind(true)
   }
   window.revealMessage = reading.reveal
-  window.setMarkPresent = setMarkPresent
+  window.setMarkPresent = present => {
+    setMarkState(present ? {} : { surfaceAway: true })
+  }
+  window.setMarkState = setMarkState
+  window.advanceMarkClock = ms => {
+    clockRef.current += ms
+  }
   window.getReadingMessageId = reading.getReadingMessageId
   return (
     <div className="transcript-shell" style={{ height: '100dvh' }}>
@@ -117,13 +136,6 @@ function Harness() {
       )}
       <div className="transcript" ref={reading.containerRef} {...reading.handlers} tabIndex={0} aria-label="会话记录">
         <div className="transcript-content" ref={reading.contentRef}>
-          {newMark && (
-            <div className="new-mark-layer" aria-hidden="true">
-              <div className="new-mark" style={{ top: newMark.top }}>
-                <span>新</span>
-              </div>
-            </div>
-          )}
           {detail && (
             <Transcript
               detail={detail}
@@ -132,6 +144,7 @@ function Harness() {
               getReadingMessageId={reading.getReadingMessageId}
               findOpen={find}
               onReveal={reading.reveal}
+              newMarkMessageId={newMark}
               approvals={detail.approvals ?? none}
               harnessName="夹具"
               active={detail.summary.status === 'running' || detail.summary.status === 'waiting-approval'}

@@ -2187,17 +2187,163 @@ describe('streaming render', () => {
     expect(collapseFrames.every(frame => frame.overflowY === 'auto')).toBe(true)
   })
 
-  it('keeps the 新 divider and scroll extent anchored to visible disclosures when new steps fold into a closed StepsRow', async () => {
+  it('shows the in-flow 新内容 divider only after qualifying absences that overflow one viewport, without overlap or delayed ambushes', async () => {
     await open(1005, 560)
     await page.emulateMedia({ reducedMotion: 'reduce' })
+    const now = new Date().toISOString()
     const preamble: Message[] = Array.from({ length: 6 }, (_, index) => [
       { id: `pre-u-${index}`, role: 'user' as const, text: `前置问题 ${index}\n\n${'内容 '.repeat(24)}` },
       { id: `pre-a-${index}`, role: 'assistant' as const, text: `前置回答 ${index}\n\n${'说明 '.repeat(28)}` },
     ]).flat()
-    const baseUser: Message = { id: 'u-latest', role: 'user', text: '帮我分析这 12 个模块' }
+    const baseUser: Message = { id: 'u-latest', role: 'user', text: '帮我分析这 25 个模块并启动子 Agent' }
     await show(detail([...preamble, baseUser], { running: false }))
 
-    // Leave the page while following, then receive interleaved thinking and 12 tool steps folded inside a closed StepsRow.
+    // 1. Leave while following and receive 25 folded steps (> DEFER_WORK_STEPS = 24, so StepsRow is lazy-unmounted).
+    // Because the collapsed row fits easily within one viewport, no divider appears and the reader stays in follow.
+    await page.evaluate(() => window.setMarkPresent(false))
+    const lazySteps: Message[] = Array.from({ length: 25 }, (_, index) => ({
+      id: `lazy-tool-${index}`,
+      role: 'tool' as const,
+      state: 'completed' as const,
+      toolName: index < 19 ? 'read_file' : 'run_command',
+      text: `line ${index}`,
+      tool:
+        index < 19
+          ? { kind: 'read' as const, input: JSON.stringify({ Path: `/repo/mod-${index}.ts` }), output: `line ${index}` }
+          : { kind: 'execute' as const, command: `echo step-${index}`, output: `line ${index}` },
+    }))
+    await show(detail([...preamble, baseUser, ...lazySteps], { running: true }))
+    await page.evaluate(() => window.setMarkPresent(true))
+
+    const mark = page.locator('.new-mark')
+    expect(await mark.count()).toBe(0)
+    expect(await page.locator('.jump-latest').count()).toBe(0)
+
+    // 2. While the user stays present watching the session, 4 running subagents spawn: zero delayed ambush!
+    const subagents: Message[] = Array.from({ length: 4 }, (_, index) => ({
+      id: `sub-${index}`,
+      role: 'tool' as const,
+      state: 'running' as const,
+      toolName: 'invoke_subagent',
+      text: '',
+      createdAt: now,
+      startedAt: now,
+      subagent: {
+        title: index === 0 ? 'Shell Home Evaluators UI Reviewer' : `Module Reviewer ${index}`,
+        role: 'research',
+        status: 'running' as const,
+        steps: [],
+        stats: { startedAt: now, steps: 36 },
+        lastText: '读取 ui.css:4000',
+      },
+    }))
+    await show(detail([...preamble, baseUser, ...lazySteps, ...subagents], { running: true }))
+    expect(await mark.count()).toBe(0)
+    expect(await page.locator('.jump-latest').count()).toBe(0)
+
+    // 3. Brief tab hide (< 10s) with > 1 viewport of new content does not interrupt follow mode.
+    const longReply = (id: string, prefix: string): Message => ({
+      id,
+      role: 'assistant',
+      text: Array.from({ length: 32 }, (_, i) => `${prefix} 段落 ${i}：详细说明架构设计、验证结果与后续建议。`).join('\n\n'),
+    })
+    await page.evaluate(() => window.setMarkState({ hidden: true }))
+    await page.evaluate(() => window.advanceMarkClock(3_000))
+    const briefReply = longReply('brief-reply', '短切期间')
+    await show(detail([...preamble, baseUser, ...lazySteps, ...subagents, briefReply], { running: false }))
+    await page.evaluate(() => window.setMarkState({}))
+    expect(await mark.count()).toBe(0)
+    expect(await page.locator('.jump-latest').count()).toBe(0)
+
+    // 4. Long tab hide (>= 10s) with > 1 viewport of new content DOES show the in-flow divider and lands cleanly on it.
+    const nextUser: Message = { id: 'u-overflow', role: 'user', text: '继续审查子 Agent 并总结' }
+    await show(
+      detail(
+        [...preamble, baseUser, ...lazySteps, ...subagents, briefReply, nextUser, ...lazySteps.map(m => ({ ...m, id: `r2-${m.id}` }))],
+        { running: true },
+      ),
+    )
+    await page.evaluate(() => window.setMarkState({ hidden: true }))
+    await page.evaluate(() => window.advanceMarkClock(12_000))
+    const r2Subagents = subagents.map(m => ({ ...m, id: `r2-${m.id}` }))
+    const r2Reply = longReply('r2-reply', '长时间离开后')
+    await show(
+      detail(
+        [
+          ...preamble,
+          baseUser,
+          ...lazySteps,
+          ...subagents,
+          briefReply,
+          nextUser,
+          ...lazySteps.map(m => ({ ...m, id: `r2-${m.id}` })),
+          ...r2Subagents,
+          r2Reply,
+        ],
+        { running: false },
+      ),
+    )
+    await page.evaluate(() => window.setMarkState({}))
+    await mark.waitFor({ state: 'visible' })
+
+    const groupMetrics = await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>('.transcript')!
+      const content = document.querySelector<HTMLElement>('.transcript-content')!
+      const divider = document.querySelector<HTMLElement>('.new-mark')!
+      const lastTurn = content.querySelectorAll<HTMLElement>('.turn')
+      const turn = lastTurn[lastTurn.length - 1]!
+      const stepsToggle = turn.querySelector<HTMLElement>('.steps-row > .process-row')!
+      const group = turn.querySelector<HTMLElement>('.subagent-group')!
+      const groupHead = group.querySelector<HTMLElement>('.subagent-group-head')!
+      const chevron = groupHead.querySelector<HTMLElement>('.process-chevron')!
+      const dividerRect = divider.getBoundingClientRect()
+      const stepsRect = stepsToggle.getBoundingClientRect()
+      const headRect = groupHead.getBoundingClientRect()
+      const chevronRect = chevron.getBoundingClientRect()
+      const scrollerRect = scroller.getBoundingClientRect()
+      return {
+        position: getComputedStyle(divider).position,
+        insideSubagentRows: divider.closest('.subagent-group-rows') !== null,
+        beforeGroup: divider.nextElementSibling === group,
+        scrollHeight: scroller.scrollHeight,
+        contentHeight: Math.round(content.getBoundingClientRect().height),
+        viewportOffset: Math.round(dividerRect.top - scrollerRect.top),
+        gapAboveSteps: Math.round(dividerRect.top - stepsRect.bottom),
+        gapBelowToHead: Math.round(headRect.top - dividerRect.bottom),
+        gapBelowToChevron: Math.round(chevronRect.top - dividerRect.bottom),
+      }
+    })
+    expect(groupMetrics.position).not.toBe('absolute')
+    expect(groupMetrics.insideSubagentRows).toBe(false)
+    expect(groupMetrics.beforeGroup).toBe(true)
+    expect(groupMetrics.scrollHeight).toBeLessThanOrEqual(groupMetrics.contentHeight + 2)
+    expect(groupMetrics.viewportOffset).toBeGreaterThanOrEqual(16)
+    expect(groupMetrics.viewportOffset).toBeLessThanOrEqual(36)
+    expect(groupMetrics.gapAboveSteps).toBeGreaterThanOrEqual(4)
+    expect(groupMetrics.gapBelowToHead).toBeGreaterThanOrEqual(4)
+    expect(groupMetrics.gapBelowToChevron).toBeGreaterThanOrEqual(4)
+
+    // 5. Clicking 回到最新 returns to follow and immediately dismisses 新内容.
+    await page.locator('.jump-latest').click()
+    await expect.poll(() => mark.count()).toBe(0)
+    await expect.poll(() => page.locator('.jump-latest').count()).toBe(0)
+
+    // 6. Returning from an in-app surface switch when new steps start with an unmounted ThinkingRow + closed StepsRow
+    // + >1 viewport answer places 新内容 cleanly above the reply, and scrolling past it in read mode dismisses it.
+    const foldUser: Message = { id: 'u-fold', role: 'user', text: '再分析 12 个模块并给出长报告' }
+    const baseTail = [
+      ...preamble,
+      baseUser,
+      ...lazySteps,
+      ...subagents,
+      briefReply,
+      nextUser,
+      ...lazySteps.map(m => ({ ...m, id: `r2-${m.id}` })),
+      ...r2Subagents,
+      r2Reply,
+      foldUser,
+    ]
+    await show(detail(baseTail, { running: false }))
     await page.evaluate(() => window.setMarkPresent(false))
     const foldedSteps: Message[] = Array.from({ length: 12 }, (_, index) => [
       { id: `think-${index}`, role: 'assistant' as const, text: '', reasoning: `分析步骤 ${index}`, reasoningMs: 1200 },
@@ -2207,75 +2353,35 @@ describe('streaming render', () => {
         state: 'completed' as const,
         toolName: 'read_file',
         text: `line ${index}`,
-        tool: { kind: 'read' as const, input: JSON.stringify({ Path: `/repo/mod-${index}.ts` }), output: `line ${index}` },
+        tool: { kind: 'read' as const, input: JSON.stringify({ Path: `/repo/fold-${index}.ts` }), output: `line ${index}` },
       },
     ]).flat()
-    await show(detail([...preamble, baseUser, ...foldedSteps], { running: true }))
+    const trailingAnswer = longReply('final-answer', '最终结论')
+    await show(detail([...baseTail, ...foldedSteps, trailingAnswer], { running: false }))
     await page.evaluate(() => window.setMarkPresent(true))
-
-    const mark = page.locator('.new-mark')
     await mark.waitFor({ state: 'visible' })
 
-    const closedMetrics = await page.evaluate(() => {
-      const scroller = document.querySelector<HTMLElement>('.transcript')!
-      const content = document.querySelector<HTMLElement>('.transcript-content')!
-      const divider = document.querySelector<HTMLElement>('.new-mark')!
-      const toggle = document.querySelector<HTMLElement>('.steps-row > .process-row')!
-      const contentRect = content.getBoundingClientRect()
-      const toggleRect = toggle.getBoundingClientRect()
-      const paddingTop = parseFloat(getComputedStyle(content).paddingTop) || 0
-      return {
-        scrollHeight: scroller.scrollHeight,
-        contentHeight: Math.round(contentRect.height),
-        markTop: parseFloat(divider.style.top),
-        expectedToggleTop: Math.round((toggleRect.top - contentRect.top - paddingTop) * 10) / 10,
-        expanded: toggle.getAttribute('aria-expanded'),
-      }
-    })
-    expect(closedMetrics.expanded).toBe('false')
-    expect(closedMetrics.scrollHeight).toBeLessThanOrEqual(closedMetrics.contentHeight + 2)
-    expect(Math.abs(closedMetrics.markTop - closedMetrics.expectedToggleTop)).toBeLessThan(2)
+    // Opening and closing the closed StepsRow never inflates scrollHeight.
+    const foldTurn = page.locator('[data-turn="u-fold"]')
+    await foldTurn.locator('.steps-row > .process-row').click()
+    await expect.poll(() => foldTurn.locator('.steps-row > .process-row').getAttribute('aria-expanded')).toBe('true')
+    await foldTurn.locator('.steps-row > .process-row').click()
+    await expect.poll(() => foldTurn.locator('.steps-row > .process-row').getAttribute('aria-expanded')).toBe('false')
+    expect(
+      await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>('.transcript')!
+        const content = document.querySelector<HTMLElement>('.transcript-content')!
+        return scroller.scrollHeight - Math.round(content.getBoundingClientRect().height)
+      }),
+    ).toBeLessThanOrEqual(2)
 
-    // Opening the disclosure moves the divider to the actual first mounted step inside it; closing snaps it back cleanly.
-    await page.locator('.steps-row > .process-row').click()
-    await expect.poll(() => page.locator('.steps-row > .process-row').getAttribute('aria-expanded')).toBe('true')
-    await expect
-      .poll(() =>
-        page.evaluate(() => {
-          const content = document.querySelector<HTMLElement>('.transcript-content')!
-          const divider = document.querySelector<HTMLElement>('.new-mark')!
-          const firstTool = document.querySelector<HTMLElement>('[data-message-id="tool-0"]')!
-          const paddingTop = parseFloat(getComputedStyle(content).paddingTop) || 0
-          return Math.abs(
-            parseFloat(divider.style.top) - (firstTool.getBoundingClientRect().top - content.getBoundingClientRect().top - paddingTop),
-          )
-        }),
-      )
-      .toBeLessThan(2)
-
-    await page.locator('.steps-row > .process-row').click()
-    await expect.poll(() => page.locator('.steps-row > .process-row').getAttribute('aria-expanded')).toBe('false')
-    await expect
-      .poll(() =>
-        page.evaluate(() => {
-          const scroller = document.querySelector<HTMLElement>('.transcript')!
-          const content = document.querySelector<HTMLElement>('.transcript-content')!
-          return scroller.scrollHeight - Math.round(content.getBoundingClientRect().height)
-        }),
-      )
-      .toBeLessThanOrEqual(2)
-
-    // Scrolling past the closed disclosure dismisses 新 even though the marked messageId was an unmounted ThinkingRow (`think-0`).
-    const trailingAnswer: Message = {
-      id: 'final-answer',
-      role: 'assistant',
-      text: Array.from({ length: 40 }, (_, i) => `总结段落 ${i}：详细说明分析结果与验证步骤。`).join('\n\n'),
-    }
-    await show(detail([...preamble, baseUser, ...foldedSteps, trailingAnswer], { running: false }))
+    // Scrolling past the divider (still in read mode, not at bottom) dismisses 新内容 with zero visible jump.
     await page.evaluate(() => {
       const scroller = document.querySelector<HTMLElement>('.transcript')!
-      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: 2000, bubbles: true }))
-      scroller.scrollTop = scroller.scrollHeight
+      const divider = document.querySelector<HTMLElement>('.new-mark')!
+      const delta = divider.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top + 120
+      scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: 200, bubbles: true }))
+      scroller.scrollTop += delta
       scroller.dispatchEvent(new Event('scroll'))
     })
     await expect.poll(() => mark.count()).toBe(0)
@@ -2283,7 +2389,7 @@ describe('streaming render', () => {
     // Scrolling near the closed StepsRow never anchors reading position onto a folded tool inside it.
     await page.evaluate(() => {
       const scroller = document.querySelector<HTMLElement>('.transcript')!
-      const toggle = document.querySelector<HTMLElement>('.steps-row > .process-row')!
+      const toggle = document.querySelector<HTMLElement>('[data-turn="u-fold"] .steps-row > .process-row')!
       const top = scroller.scrollTop + toggle.getBoundingClientRect().top - scroller.getBoundingClientRect().top
       scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, bubbles: true }))
       scroller.scrollTop = Math.max(0, top - 10)

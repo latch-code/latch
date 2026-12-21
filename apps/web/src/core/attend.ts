@@ -68,7 +68,7 @@ export function attend(sessionId: string, input: BoardAttendInput): Promise<{ su
 }
 
 /** Tracks whether both the browser tab and (on desktop) the current workspace are actively visible. */
-function useSurfaceVisibility() {
+export function useSurfaceVisibility() {
   const computers = shellComputers()
   const guarded = computers?.isWorkspaceActive !== undefined || computers?.subscribeWorkspaceActive !== undefined
   const selected = useRef(!guarded)

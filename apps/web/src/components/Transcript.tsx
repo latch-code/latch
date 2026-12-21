@@ -125,6 +125,7 @@ const COPY = defineCopy(
     sourceSession: '返回来源会话',
     restSteps: (count: number) => `显示其余 ${formatNumber(count)} 步`,
     hideRestSteps: (count: number) => `收起其余 ${formatNumber(count)} 步`,
+    newContent: '新内容',
   },
   {
     forkBegin: 'Forked from “',
@@ -138,6 +139,7 @@ const COPY = defineCopy(
     sourceSession: 'Back to source session',
     restSteps: (count: number) => plural(count, { one: 'Show {n} more step', other: 'Show {n} more steps' }),
     hideRestSteps: (count: number) => plural(count, { one: 'Hide {n} extra step', other: 'Hide {n} extra steps' }),
+    newContent: 'New',
   },
 )
 
@@ -309,7 +311,9 @@ const StepsRow = memo(function StepsRow({ items, context, view, onDisclosure, cl
   return (
     <div
       className={`reads-row steps-row${thought ? ' thinking' : ''}${thought && thinking ? ' is-live' : ''}`}
-      data-open={open ? '' : undefined}>
+      data-open={open ? '' : undefined}
+      data-step-start={items[0]?.message.id}
+      data-step-end={items.at(-1)?.message.id}>
       <button
         type="button"
         className={thought ? 'process-row thinking-toggle' : 'process-row'}
@@ -439,6 +443,15 @@ function workSections(items: readonly WorkItem[], previous?: WorkSections, focus
   return { items, views, nextKey }
 }
 
+function NewContentDivider({ messageId, inWork = false }: { messageId: string; inWork?: boolean }) {
+  useLocale()
+  return (
+    <div className={inWork ? 'new-mark is-block' : 'new-mark'} data-new-mark={messageId} role="separator" aria-label={COPY.newContent}>
+      <span>{COPY.newContent}</span>
+    </div>
+  )
+}
+
 interface WorkBlockProps {
   block: WorkBlock
   context: RowContext
@@ -447,9 +460,19 @@ interface WorkBlockProps {
   between?: boolean | undefined
   retryId?: string | undefined
   onRetry?: (() => void) | undefined
+  newMark?: { messageId: string; rowIndex: number } | undefined
 }
 
-const WorkBlockView = memo(function WorkBlockView({ block, context, clock, clockStep, between, retryId, onRetry }: WorkBlockProps) {
+const WorkBlockView = memo(function WorkBlockView({
+  block,
+  context,
+  clock,
+  clockStep,
+  between,
+  retryId,
+  onRetry,
+  newMark,
+}: WorkBlockProps) {
   const [focusedId, setFocusedId] = useState<string>()
   const [seenSections, setSections] = useState(() => workSections(block.items))
   const sections = seenSections.items === block.items ? seenSections : workSections(block.items, seenSections, focusedId)
@@ -473,15 +496,17 @@ const WorkBlockView = memo(function WorkBlockView({ block, context, clock, clock
         onBlur={event => {
           if (!event.currentTarget.contains(event.relatedTarget)) setFocusedId(undefined)
         }}>
-        {gatheredWork(block.items, context.approvals).map(item => {
+        {gatheredWork(block.items, context.approvals).map((item, rowIndex) => {
+          const divider = newMark && newMark.rowIndex === rowIndex ? <NewContentDivider messageId={newMark.messageId} inWork /> : null
+          let row: ReactNode
           if (item.kind === 'team')
-            return <SubagentGroup key={`team:${item.messages[0]!.id}`} messages={item.messages} frozen={context.frozen} />
-          if (item.kind === 'screenshots')
-            return <ScreenshotGroup key={`screenshots:${item.messages[0]!.id}`} messages={item.messages} frozen={context.frozen} />
-          if (item.kind === 'steps') {
+            row = <SubagentGroup key={`team:${item.messages[0]!.id}`} messages={item.messages} frozen={context.frozen} />
+          else if (item.kind === 'screenshots')
+            row = <ScreenshotGroup key={`screenshots:${item.messages[0]!.id}`} messages={item.messages} frozen={context.frozen} />
+          else if (item.kind === 'steps') {
             const view = sections.views.get(sectionHead(item))!
             const ownsClock = item.items[0] === clockStep
-            return (
+            row = (
               <StepsRow
                 key={view.key}
                 items={item.items}
@@ -492,9 +517,17 @@ const WorkBlockView = memo(function WorkBlockView({ block, context, clock, clock
                 between={ownsClock && between === true}
               />
             )
+          } else {
+            row = (
+              <WorkRow key={workItemKey(item)} item={item} context={context} onRetry={item.message.id === retryId ? onRetry : undefined} />
+            )
           }
+          if (!divider) return row
           return (
-            <WorkRow key={workItemKey(item)} item={item} context={context} onRetry={item.message.id === retryId ? onRetry : undefined} />
+            <Fragment key={`mark:${rowIndex}`}>
+              {divider}
+              {row}
+            </Fragment>
           )
         })}
       </div>
@@ -564,6 +597,63 @@ interface TurnViewProps {
   onChangesError?: (error: unknown) => void
   /** Keep this tool row from the context contributor visible, including plan-update calls. */
   contextToolMessageId?: string
+  /** First message ID that arrived while the reader was away, when this turn owns the in-flow divider. */
+  newMarkId?: string
+}
+
+type TurnNewMarkPlacement =
+  | { kind: 'turn' }
+  | { kind: 'reply' }
+  | { kind: 'before-block'; blockIndex: number }
+  | { kind: 'inside-work'; blockIndex: number; rowIndex: number }
+  | { kind: 'after-blocks' }
+
+function workRowMessageIds(row: ReturnType<typeof gatheredWork>[number]): readonly string[] {
+  if (row.kind === 'team' || row.kind === 'screenshots') return row.messages.map(message => message.id)
+  if (row.kind === 'steps') return row.items.map(step => step.message.id)
+  return [row.message.id]
+}
+
+function resolveTurnNewMark(
+  turn: Turn,
+  blocks: readonly TurnBlock[],
+  approvals: readonly Approval[],
+  newMarkId: string,
+): TurnNewMarkPlacement {
+  if (turn.user?.id === newMarkId) return { kind: 'turn' }
+  const replyOrder = new Map<string, number>()
+  for (let index = 0; index < turn.replies.length; index++) replyOrder.set(turn.replies[index]!.id, index)
+  const markIndex = replyOrder.get(newMarkId)
+  if (markIndex === undefined) return { kind: 'reply' }
+  for (let blockIndex = 0; blockIndex < blocks.length; blockIndex++) {
+    const block = blocks[blockIndex]!
+    if (block.kind !== 'work') {
+      const index = replyOrder.get(block.message.id)
+      if (index !== undefined && index >= markIndex) {
+        return blockIndex === 0 && turn.user ? { kind: 'reply' } : { kind: 'before-block', blockIndex }
+      }
+      continue
+    }
+    const rows = gatheredWork(block.items, approvals)
+    for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+      const rowIds = workRowMessageIds(rows[rowIndex]!)
+      let minIndex = Infinity
+      let maxIndex = -1
+      for (const id of rowIds) {
+        const index = replyOrder.get(id)
+        if (index === undefined) continue
+        if (index < minIndex) minIndex = index
+        if (index > maxIndex) maxIndex = index
+      }
+      if (maxIndex < markIndex) continue
+      if (blockIndex === 0 && rowIndex === 0) {
+        return minIndex >= markIndex && turn.user ? { kind: 'reply' } : { kind: 'before-block', blockIndex: 0 }
+      }
+      if (rowIndex === 0) return { kind: 'before-block', blockIndex }
+      return { kind: 'inside-work', blockIndex, rowIndex }
+    }
+  }
+  return blocks.length === 0 && turn.user ? { kind: 'reply' } : { kind: 'after-blocks' }
 }
 
 function sameShallowObject(a: object | undefined, b: object | undefined): boolean {
@@ -610,9 +700,14 @@ function sameStepsProps(left: StepsRowProps, right: StepsRowProps): boolean {
 }
 
 function sameWorkBlockProps(left: WorkBlockProps, right: WorkBlockProps): boolean {
-  const { context: leftContext, clock: leftClock, ...leftProps } = left
-  const { context: rightContext, clock: rightClock, ...rightProps } = right
-  return sameShallowObject(leftProps, rightProps) && sameClock(leftClock, rightClock) && sameRowContext(leftContext, rightContext)
+  const { context: leftContext, clock: leftClock, newMark: leftMark, ...leftProps } = left
+  const { context: rightContext, clock: rightClock, newMark: rightMark, ...rightProps } = right
+  return (
+    sameShallowObject(leftProps, rightProps)
+    && sameClock(leftClock, rightClock)
+    && sameShallowObject(leftMark, rightMark)
+    && sameRowContext(leftContext, rightContext)
+  )
 }
 
 /**
@@ -844,6 +939,7 @@ const TurnView = memo(function TurnView({
   changesEnabled,
   onChangesError,
   contextToolMessageId,
+  newMarkId,
 }: TurnViewProps) {
   const locale = useLocale()
   const slot = useContext(TurnSlotContext)
@@ -975,6 +1071,10 @@ const TurnView = memo(function TurnView({
     />
   )
   const showOutcome = outcome !== undefined && outcome !== 'completed' && !runEnd && !(outcome === 'failed' && speaksFailure)
+  const newMarkPlacement = useMemo(
+    () => (newMarkId ? resolveTurnNewMark(turn, blocks, rowContext.approvals, newMarkId) : undefined),
+    [newMarkId, turn, blocks, rowContext.approvals],
+  )
   return (
     <div
       ref={slotRef}
@@ -982,6 +1082,7 @@ const TurnView = memo(function TurnView({
       data-turn={turn.key}
       data-settled={latest ? undefined : ''}
       data-has-insert={hasInsert ? '' : undefined}>
+      {newMarkId && newMarkPlacement?.kind === 'turn' && <NewContentDivider messageId={newMarkId} />}
       {turn.user?.freshContext && <TimelineDivider icon={Eraser} text={COPY.cleared} />}
       {switched && !speaker && <TimelineDivider text={switched} />}
       {turn.user && teamReturn ? (
@@ -995,6 +1096,7 @@ const TurnView = memo(function TurnView({
       )}
       {source && !hasReply && source.delivery}
       {turn.user && <CodeSideAnswers match={anchor => anchor.kind === 'session' && anchor.messageId === turn.user?.id} />}
+      {newMarkId && newMarkPlacement?.kind === 'reply' && <NewContentDivider messageId={newMarkId} />}
       {hasReply && (
         <div
           className="turn-reply"
@@ -1025,11 +1127,16 @@ const TurnView = memo(function TurnView({
           )}
           {/* The turn's pictures share one viewer, stepping from one to the next. */}
           <PictureGroup>
-            {blocks.map(block => {
+            {blocks.map((block, blockIndex) => {
+              const beforeBlock =
+                newMarkId && newMarkPlacement?.kind === 'before-block' && newMarkPlacement.blockIndex === blockIndex ? (
+                  <NewContentDivider messageId={newMarkId} />
+                ) : null
+              let node: ReactNode
               if (block.kind === 'prose') {
                 const streaming = block.message.id === rowContext.streamingId
                 const delivered = block.message.id === presented?.id
-                if (delivered && !block.message.attachments?.length) return null
+                if (delivered && !block.message.attachments?.length) return beforeBlock
                 const prose = (
                   <ReplyViewport.Provider key={block.message.id} value={replyViewport}>
                     <TurnPictured.Provider value={pictured}>
@@ -1043,47 +1150,69 @@ const TurnView = memo(function TurnView({
                     </TurnPictured.Provider>
                   </ReplyViewport.Provider>
                 )
-                return source && block.message.role === 'assistant' ? (
-                  <FeishuInternalAnswer key={block.message.id}>{prose}</FeishuInternalAnswer>
-                ) : (
-                  prose
-                )
-              }
-              if (block.kind === 'picture')
-                return <GeneratedImage key={block.message.id} message={block.message} frozen={rowContext.frozen} />
-              if (block.kind === 'note') {
-                if (block.message.role === 'tool')
-                  return <QuestionRow key={block.message.id} message={block.message} context={rowContext} />
-                // The run's end line says the same and offers the same 重试; the note is the record once a later turn replaces it.
-                if (runEnd && (block.message.state === 'failed' || block.message.interrupted)) return null
-                // After a reseed the turn goes on with its 「账号改为 …」 line: the step is offered only while nothing followed.
-                const action = failureStep(block.message, onFailureStep, onContinue, latest && turn.replies.at(-1)?.id === block.message.id)
-                return (
-                  <MessageRow
-                    key={block.message.id}
-                    message={block.message}
-                    coarse={rowContext.coarse}
-                    {...(speaker ? { voice: speaker.name } : {})}
-                    {...(onRetry && action?.kind !== 'none' && action?.kind !== 'reseed' ? { onRetry } : {})}
-                    {...(action && action.kind !== 'none' ? { action } : {})}
+                node =
+                  source && block.message.role === 'assistant' ? (
+                    <FeishuInternalAnswer key={block.message.id}>{prose}</FeishuInternalAnswer>
+                  ) : (
+                    prose
+                  )
+              } else if (block.kind === 'picture') {
+                node = <GeneratedImage key={block.message.id} message={block.message} frozen={rowContext.frozen} />
+              } else if (block.kind === 'note') {
+                if (block.message.role === 'tool') {
+                  node = <QuestionRow key={block.message.id} message={block.message} context={rowContext} />
+                } else if (runEnd && (block.message.state === 'failed' || block.message.interrupted)) {
+                  // The run's end line says the same and offers the same 重试; the note is the record once a later turn replaces it.
+                  return beforeBlock
+                } else {
+                  // After a reseed the turn goes on with its 「账号改为 …」 line: the step is offered only while nothing followed.
+                  const action = failureStep(
+                    block.message,
+                    onFailureStep,
+                    onContinue,
+                    latest && turn.replies.at(-1)?.id === block.message.id,
+                  )
+                  node = (
+                    <MessageRow
+                      key={block.message.id}
+                      message={block.message}
+                      coarse={rowContext.coarse}
+                      {...(speaker ? { voice: speaker.name } : {})}
+                      {...(onRetry && action?.kind !== 'none' && action?.kind !== 'reseed' ? { onRetry } : {})}
+                      {...(action && action.kind !== 'none' ? { action } : {})}
+                    />
+                  )
+                }
+              } else {
+                const ownsClock = block.key === clockPlace?.blockKey
+                const workMark =
+                  newMarkId && newMarkPlacement?.kind === 'inside-work' && newMarkPlacement.blockIndex === blockIndex
+                    ? { messageId: newMarkId, rowIndex: newMarkPlacement.rowIndex }
+                    : undefined
+                node = (
+                  <WorkBlockView
+                    key={block.key}
+                    block={block}
+                    context={rowContext}
+                    clock={ownsClock ? live : undefined}
+                    clockStep={ownsClock ? clockPlace?.step : undefined}
+                    between={ownsClock && between}
+                    retryId={lastFailed}
+                    onRetry={runEnd ? undefined : onRetry}
+                    {...(workMark ? { newMark: workMark } : {})}
                   />
                 )
               }
-              const ownsClock = block.key === clockPlace?.blockKey
+              if (!beforeBlock) return node
               return (
-                <WorkBlockView
-                  key={block.key}
-                  block={block}
-                  context={rowContext}
-                  clock={ownsClock ? live : undefined}
-                  clockStep={ownsClock ? clockPlace?.step : undefined}
-                  between={ownsClock && between}
-                  retryId={lastFailed}
-                  onRetry={runEnd ? undefined : onRetry}
-                />
+                <Fragment key={`mark:${block.kind === 'work' ? block.key : block.message.id}`}>
+                  {beforeBlock}
+                  {node}
+                </Fragment>
               )
             })}
           </PictureGroup>
+          {newMarkId && newMarkPlacement?.kind === 'after-blocks' && <NewContentDivider messageId={newMarkId} />}
           {sourceMessages && onRevealSource && (
             <ChatHistorySources
               replies={committed.replies}
@@ -1297,6 +1426,8 @@ interface TranscriptProps {
   findOpen?: boolean | undefined
   /** A message ID currently being revealed so its enclosing deferred disclosure mounts immediately. */
   revealMessageId?: string | undefined
+  /** First message ID that arrived while the reader was away, rendered as an in-flow 新内容 divider. */
+  newMarkMessageId?: string | null | undefined
 }
 
 export const Transcript = memo(function Transcript({
@@ -1502,6 +1633,17 @@ export const Transcript = memo(function Transcript({
     () => (props.retained ? new Set<string>() : props.refreshingHistory ? new Set(detail.messages.map(message => message.id)) : null),
     [props.retained, props.refreshingHistory, detail.messages],
   )
+  const newMarkMessageId = props.newMarkMessageId ?? null
+  // Locate the single turn owning `newMarkMessageId`, scanning backwards so tail updates stay O(1) without touching history.
+  const newMarkTurnKey = useMemo(() => {
+    if (newMarkMessageId === null) return undefined
+    const turns = tail ? [...projection.history, tail] : projection.turns
+    for (let index = turns.length - 1; index >= 0; index--) {
+      const turn = turns[index]!
+      if (turn.user?.id === newMarkMessageId || turn.replies.some(message => message.id === newMarkMessageId)) return turn.key
+    }
+    return undefined
+  }, [newMarkMessageId, projection.history, projection.turns, tail])
   const renderTurn = (turn: Turn, latest: boolean) => {
     const verified = !confirmed || confirmed.has(turn.key)
     const committed = latest && committedTail ? committedTail : turn
@@ -1606,6 +1748,7 @@ export const Transcript = memo(function Transcript({
         onChangesError={changesError}
         {...(includesContextTool && contextToolMessageId ? { contextToolMessageId } : {})}
         {...(verified && onHandoff && !trailingLive ? { onHandoff: handoff } : {})}
+        {...(newMarkMessageId !== null && turn.key === newMarkTurnKey ? { newMarkId: newMarkMessageId } : {})}
       />
     )
     return (
@@ -1617,6 +1760,7 @@ export const Transcript = memo(function Transcript({
   }
   const historyInputs = {
     ...props,
+    newMarkMessageId: newMarkTurnKey !== undefined && newMarkTurnKey !== tail?.key ? newMarkMessageId : null,
     locale,
     detail: historyDetail(detail),
     fallbackStart: undefined,

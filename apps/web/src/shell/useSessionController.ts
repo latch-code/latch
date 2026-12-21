@@ -120,7 +120,6 @@ import {
   projectOf,
 } from '../sessions.ts'
 import { useNewContentMark, useReadingPosition } from '../core/useReadingPosition.ts'
-import { useGrace } from '../core/grace.ts'
 import { useWindowedReading } from '../hooks/useWindowedReading.ts'
 import { currentShell, shellFolders } from '../core/shell.ts'
 import { useEarlierDraft } from '../composer/useEarlierDraft.ts'
@@ -666,20 +665,17 @@ export function useSessionController({
     }),
     current,
   )
-  // 新: where what came while the reader was away begins. Present only with the live record of this instance on screen; a
-  // reconnect short enough that the page never showed it is not being away.
+  // 新内容: where what came while the reader was away begins, shown only when returning from a real absence with more
+  // than one viewport of new output.
   const messageIds = useMemo(() => current?.messages.map(message => message.id) ?? [], [current?.messages])
-  const connectionAway = useGrace(harness.connection === 'reconnecting' || harness.connection === 'offline')
   const newMark = useNewContentMark(reading, {
     sessionId: selectedId,
     ids: messageIds,
-    present:
-      !connectionAway
-      && harness.connection !== 'connecting'
-      && !cachedDetail
-      && !retainedDetail
-      && current?.summary.id === selectedId
-      && !startingFromHome,
+    ready:
+      harness.connection !== 'connecting' && !cachedDetail && !retainedDetail && current?.summary.id === selectedId && !startingFromHome,
+    surfaceAway: !inFront,
+    disconnected: harness.connection === 'reconnecting' || harness.connection === 'offline',
+    restarted: retainedDetail,
     sending: submission.sendingMessage?.submission.requestId ?? '',
   })
   /**

@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, MouseEvent, PointerEvent, TouchEvent, WheelEvent } from 'react'
+import { useSurfaceVisibility } from './attend.ts'
 
 type Mode = 'follow' | 'read'
 export interface ReadingAnchor {
   messageId: string
   offset: number
+  /** Anchored to the in-flow `[data-new-mark]` divider rather than the row underneath it. */
+  mark?: boolean
 }
 export interface DisclosurePin {
   position(): number | null
@@ -392,12 +395,12 @@ export class ReadingPositionController {
 
   /**
    * Brings a row to the top margin of the viewport, e.g. an approval the reader asked to see. `offset` places its top
-   * elsewhere, above the viewport for a place inside a tall row.
+   * elsewhere, above the viewport for a place inside a tall row. `mark` lands on the in-flow `[data-new-mark]` divider.
    */
-  reveal(messageId: string, viewport: ReadingViewport | null, offset: number = REVEAL_MARGIN, hold = false): void {
+  reveal(messageId: string, viewport: ReadingViewport | null, offset: number = REVEAL_MARGIN, hold = false, mark = false): void {
     const position = this.position
     if (!position) return
-    const anchor = { messageId, offset }
+    const anchor: ReadingAnchor = mark ? { messageId, offset, mark: true } : { messageId, offset }
     this.clearInput()
     if (this.ready && viewport) {
       const target = viewport.positionFor(anchor)
@@ -467,30 +470,74 @@ function isAfterLastTurnSlot(content: HTMLElement, ids: readonly string[], targe
   return false
 }
 
-/**
- * Resolves a marked message ID to the first on-screen element at or after it. Rows folded inside a closed `<Collapse>`
- * map to their visible disclosure toggle; rows whose turn is still windowed out behind a `.turn-slot` wait for that
- * turn to mount instead of jumping ahead to a later turn.
- */
-function resolveMarkTarget(
-  content: HTMLElement,
-  ids: readonly string[],
-  target: string,
-): { messageId: string; element: HTMLElement } | null {
-  const direct = content.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(target)}"]`)
-  if (direct) {
-    const element = visibleMessageTarget(direct)
-    if (element) return { messageId: target, element }
-  }
-  if (!isAfterLastTurnSlot(content, ids, target)) return null
-  for (let index = ids.indexOf(target); index >= 0 && index < ids.length; index++) {
-    const messageId = ids[index]!
-    const raw = content.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`)
-    if (!raw) continue
-    const element = visibleMessageTarget(raw)
-    if (element) return { messageId, element }
+function resolveStepContainer(content: HTMLElement, ids: readonly string[], targetIndex: number): HTMLElement | null {
+  if (targetIndex < 0) return null
+  for (const group of content.querySelectorAll<HTMLElement>('[data-step-start][data-step-end]')) {
+    const start = ids.indexOf(group.dataset.stepStart!)
+    const end = ids.indexOf(group.dataset.stepEnd!)
+    if (start >= 0 && end >= start && targetIndex >= start && targetIndex <= end && group.getClientRects().length > 0) return group
   }
   return null
+}
+
+function visibleStructuralElement(content: HTMLElement, ids: readonly string[], index: number): HTMLElement | null {
+  const messageId = ids[index]
+  if (messageId === undefined) return null
+  const direct = content.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`)
+  if (direct) {
+    const subagentGroup = direct.closest<HTMLElement>('.subagent-group')
+    if (subagentGroup && subagentGroup.getClientRects().length > 0) return subagentGroup
+    const visible = visibleMessageTarget(direct)
+    if (visible) return visible
+  }
+  return resolveStepContainer(content, ids, index)
+}
+
+/**
+ * Resolves a candidate message ID to the top-level structural element where the in-flow divider will sit, or
+ * `'windowed'` when the message belongs to an earlier turn still behind a `.turn-slot`.
+ */
+function resolveStructuralTarget(content: HTMLElement, ids: readonly string[], target: string): HTMLElement | 'windowed' | null {
+  const targetIndex = ids.indexOf(target)
+  if (targetIndex < 0) return null
+  const exact = visibleStructuralElement(content, ids, targetIndex)
+  if (exact) {
+    // When the first new row starts an assistant reply directly after a user bubble, the divider sits above `.turn-reply`.
+    const previousId = targetIndex > 0 ? ids[targetIndex - 1] : undefined
+    if (previousId !== undefined) {
+      const previous = content.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(previousId)}"]`)
+      if (previous?.classList.contains('message-user')) {
+        const reply = exact.closest<HTMLElement>('.turn-reply')
+        if (reply && reply.getClientRects().length > 0) return reply
+      }
+    }
+    return exact
+  }
+  if (!isAfterLastTurnSlot(content, ids, target)) return 'windowed'
+  for (let index = targetIndex + 1; index < ids.length; index++) {
+    const hit = visibleStructuralElement(content, ids, index)
+    if (hit) return hit
+  }
+  return null
+}
+
+/** Top fade clearance of `.transcript` (layout.css mask-image: 16px). */
+const OVERFLOW_CLEARANCE = 16
+
+/**
+ * True only when scrolling to the bottom would push the start of the new content above (or into) the top fade of the
+ * viewport, so landing at the divider actually saves the reader from missing the beginning.
+ */
+function overflowsViewport(container: HTMLElement, content: HTMLElement, ids: readonly string[], target: string): boolean {
+  if (container.clientHeight <= 0) return false
+  const resolved = resolveStructuralTarget(content, ids, target)
+  if (resolved === null) return false
+  if (resolved === 'windowed') return true
+  const containerRect = container.getBoundingClientRect()
+  const elementRect = resolved.getBoundingClientRect()
+  const targetContentTop = container.scrollTop + elementRect.top - containerRect.top - container.clientTop
+  const scrollBottom = Math.max(0, container.scrollHeight - container.clientHeight)
+  return targetContentTop - scrollBottom < OVERFLOW_CLEARANCE
 }
 
 function disclosureCollapse(toggle: HTMLElement): Element | null {
@@ -603,8 +650,14 @@ export function useReadingPosition({
         const container = containerRef.current
         const content = contentRef.current
         if (!container || !content) return null
-        const raw = content.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(anchor.messageId)}"]`)
-        const message = raw ? visibleMessageTarget(raw) : null
+        const divider = anchor.mark ? content.querySelector<HTMLElement>(`[data-new-mark="${CSS.escape(anchor.messageId)}"]`) : null
+        let message: HTMLElement | null = null
+        if (divider && divider.getClientRects().length > 0) {
+          message = divider
+        } else {
+          const raw = content.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(anchor.messageId)}"]`)
+          message = raw ? visibleMessageTarget(raw) : null
+        }
         if (!message) return null
         draw(message, message.getBoundingClientRect().top - anchor.offset + container.clientHeight)
         return (
@@ -789,8 +842,8 @@ export function useReadingPosition({
     [controller, viewport],
   )
   const reveal = useCallback(
-    (messageId: string, offset?: number, hold?: boolean) => {
-      controller.reveal(messageId, viewport, offset, hold)
+    (messageId: string, offset?: number, hold?: boolean, mark?: boolean) => {
+      controller.reveal(messageId, viewport, offset, hold, mark)
     },
     [controller, viewport],
   )
@@ -822,53 +875,140 @@ export function useReadingPosition({
   }
 }
 
-/** Space kept above the 新 divider when the reader lands at it. */
-const MARK_MARGIN = 48
+/** Space kept above the in-flow 新内容 divider when the reader lands at it. */
+const MARK_MARGIN = 24
+/** Minimum tab/window hide duration before returning counts as a long absence. */
+export const HIDDEN_AWAY_MS = 10_000
+/** Minimum disconnect duration before returning counts as a reconnect absence. */
+export const RECONNECT_AWAY_MS = 1_000
+
+export interface MarkPresence {
+  /** The live confirmed detail for `sessionId` is mounted and ready to show. */
+  ready: boolean
+  /** Covered by another in-app view (看板 / 我的 Agent / 设置 / 新会话 / 信息页). */
+  surfaceAway?: boolean
+  /** Tab/window hidden or another desktop computer workspace is active. */
+  hidden?: boolean
+  /** Host connection is reconnecting or offline. */
+  disconnected?: boolean
+  /** Host process restarted and the previous instance's transcript is retained. */
+  restarted?: boolean
+}
+
+export interface NewContentCandidate {
+  messageId: string
+  /** True when the reader was following before returning and should land at the divider. */
+  land: boolean
+}
+
+interface AwayState {
+  immediate: boolean
+  reconnectSince: number | null
+  hiddenSince: number | null
+}
 
 /**
- * Where what arrived while the reader was away begins, per session and in memory only. The end counts as seen while the
- * reader is present (the page visible, connected and showing the session's live record) and following it. Coming back
- * (shown again, reconnected, or the session opened again) marks the first row after the last one seen, decided once from
- * the rows held then: the page reports itself connected only once the reconnect's record is in. A reader who was
- * following lands at the mark, any other keeps their place.
+ * Where what arrived while the reader was away begins, per session and in memory only. Returning qualifies only after
+ * switching sessions, switching in-app surfaces, a Host restart, a disconnect lasting at least `RECONNECT_AWAY_MS`, or
+ * hiding the page/workspace for at least `HIDDEN_AWAY_MS`. The caller gates acceptance on whether the new content
+ * actually overflows the viewport so brief updates stay quietly in follow mode.
  */
 export class NewContentMark {
   private readonly seen = new Map<string, string>()
   private sessionId: string | null = null
   private present = false
-  /** The first row that came while the reader was away, while it is marked. */
+  private away: AwayState | null = null
+  /** The first row that came while the reader was away, once accepted. */
   messageId: string | null = null
 
-  /** Takes what the reader has now; returns the row to land at, once, when one who was following came back to new rows. */
-  update(sessionId: string | null, ids: readonly string[], present: boolean, following: boolean): string | null {
+  constructor(
+    private readonly now: () => number = () => Date.now(),
+    private readonly options: { hiddenAwayMs?: number; reconnectAwayMs?: number } = {},
+  ) {}
+
+  private get hiddenAwayMs(): number {
+    return this.options.hiddenAwayMs ?? HIDDEN_AWAY_MS
+  }
+
+  private get reconnectAwayMs(): number {
+    return this.options.reconnectAwayMs ?? RECONNECT_AWAY_MS
+  }
+
+  private qualifies(away: AwayState, now: number): boolean {
+    return (
+      away.immediate
+      || (away.reconnectSince !== null && now - away.reconnectSince >= this.reconnectAwayMs)
+      || (away.hiddenSince !== null && now - away.hiddenSince >= this.hiddenAwayMs)
+    )
+  }
+
+  private recordAway(presence: MarkPresence, now: number): void {
+    const state = (this.away ??= { immediate: false, reconnectSince: null, hiddenSince: null })
+    if (presence.surfaceAway || presence.restarted) state.immediate = true
+    if (presence.disconnected) state.reconnectSince ??= now
+    else if (state.reconnectSince !== null) {
+      if (now - state.reconnectSince >= this.reconnectAwayMs) state.immediate = true
+      state.reconnectSince = null
+    }
+    if (presence.hidden) state.hiddenSince ??= now
+    else if (state.hiddenSince !== null) {
+      if (now - state.hiddenSince >= this.hiddenAwayMs) state.immediate = true
+      state.hiddenSince = null
+    }
+  }
+
+  /**
+   * Advances presence and returns a candidate once when returning from a qualifying absence with new rows.
+   * Call `accept` if the candidate overflows the viewport, or `reject` otherwise so `seen` advances cleanly.
+   */
+  update(sessionId: string | null, ids: readonly string[], presence: MarkPresence, following: boolean): NewContentCandidate | null {
+    const now = this.now()
     if (sessionId !== this.sessionId) {
       this.sessionId = sessionId
       this.present = false
+      this.away = sessionId !== null && this.seen.has(sessionId) ? { immediate: true, reconnectSince: null, hiddenSince: null } : null
       this.clear()
     }
     if (sessionId === null) return null
-    const back = present && !this.present
-    this.present = present
+    const present = presence.ready && !presence.surfaceAway && !presence.hidden && !presence.disconnected && !presence.restarted
+    if (!present) {
+      this.present = false
+      if (this.seen.has(sessionId)) this.recordAway(presence, now)
+      return null
+    }
+    const back = !this.present
+    this.present = true
+    const away = this.away
+    this.away = null
     const seen = this.seen.get(sessionId)
-    let land: string | null = null
-    if (back && seen !== undefined) {
+    if (this.messageId !== null && !ids.includes(this.messageId)) this.clear()
+    if (this.messageId === null && back && away !== null && this.qualifies(away, now) && seen !== undefined) {
       // The row last seen is gone (the record was read anew without it): nothing tells what is new.
       const index = ids.indexOf(seen)
-      if (index >= 0 && index < ids.length - 1) {
-        this.messageId = ids[index + 1]!
-        if (following) land = this.messageId
-      }
+      if (index >= 0 && index < ids.length - 1) return { messageId: ids[index + 1]!, land: following }
     }
-    if (present && following && ids.length > 0) {
-      this.seen.delete(sessionId)
-      this.seen.set(sessionId, ids.at(-1)!)
-      if (this.seen.size > 100) this.seen.delete(this.seen.keys().next().value!)
-    }
-    return land
+    if (following && ids.length > 0 && this.messageId === null) this.advanceSeen(sessionId, ids)
+    return null
   }
 
-  clear(): void {
+  accept(messageId: string, ids: readonly string[]): void {
+    this.messageId = messageId
+    if (this.sessionId !== null && ids.length > 0) this.advanceSeen(this.sessionId, ids)
+  }
+
+  reject(ids: readonly string[], following: boolean): void {
+    if (this.sessionId !== null && following && ids.length > 0 && this.messageId === null) this.advanceSeen(this.sessionId, ids)
+  }
+
+  clear(ids?: readonly string[], following = false): void {
     this.messageId = null
+    if (this.sessionId !== null && following && ids && ids.length > 0) this.advanceSeen(this.sessionId, ids)
+  }
+
+  private advanceSeen(sessionId: string, ids: readonly string[]): void {
+    this.seen.delete(sessionId)
+    this.seen.set(sessionId, ids.at(-1)!)
+    if (this.seen.size > 100) this.seen.delete(this.seen.keys().next().value!)
   }
 }
 
@@ -878,83 +1018,169 @@ interface MarkReading {
   isFollowing: boolean
   /** Whether the reader follows the latest now, as the controller knows it (the state can be a render behind). */
   following(): boolean
-  reveal(messageId: string, offset?: number, hold?: boolean): void
+  holdAnchor(trimming: boolean): string | null
+  reveal(messageId: string, offset?: number, hold?: boolean, mark?: boolean): void
 }
 
 /**
- * The 新 divider of the open session (`NewContentMark`): the row it sits above and its top from the start of the
- * transcript's content box (inside its padding). It goes when the reader sends (`sending` changes to a request) or
- * scrolls past it.
+ * The in-flow 新内容 divider's target message ID (`NewContentMark`): shown only when returning from a qualifying
+ * absence with more than one viewport of new content. Dismisses when sending, returning to follow (reaching bottom or
+ * clicking 回到最新), or scrolling the divider above the top of the viewport.
  */
 export function useNewContentMark(
   reading: MarkReading,
-  { sessionId, ids, present, sending }: { sessionId: string | null; ids: readonly string[]; present: boolean; sending: string },
-): { messageId: string; top: number } | null {
+  {
+    sessionId,
+    ids,
+    ready,
+    surfaceAway = false,
+    disconnected = false,
+    restarted = false,
+    hiddenOverride,
+    sending,
+    now,
+  }: {
+    sessionId: string | null
+    ids: readonly string[]
+    ready: boolean
+    surfaceAway?: boolean
+    disconnected?: boolean
+    restarted?: boolean
+    /** Optional test override for page/workspace visibility. */
+    hiddenOverride?: boolean | undefined
+    sending: string
+    /** Optional test clock. */
+    now?: (() => number) | undefined
+  },
+): string | null {
+  const { workspace, pageVisible } = useSurfaceVisibility()
+  const hidden = hiddenOverride ?? (!pageVisible || !workspace.active)
   const markRef = useRef<NewContentMark | null>(null)
-  markRef.current ??= new NewContentMark()
+  markRef.current ??= new NewContentMark(now)
   const mark = markRef.current
-  const [visible, setVisible] = useState(() => typeof document === 'undefined' || document.visibilityState === 'visible')
-  const [shown, setShown] = useState<{ messageId: string; top: number } | null>(null)
-  const { containerRef, contentRef, isFollowing, following, reveal } = reading
-  useEffect(() => {
-    const changed = () => setVisible(document.visibilityState === 'visible')
-    document.addEventListener('visibilitychange', changed)
-    return () => document.removeEventListener('visibilitychange', changed)
-  }, [])
+  const [shownId, setShownId] = useState<string | null>(null)
+  const pendingLand = useRef<string | null>(null)
+  const wasFollowing = useRef(reading.isFollowing)
+  const { containerRef, contentRef, isFollowing, following, holdAnchor, reveal } = reading
   const lastSending = useRef(sending)
+
   useLayoutEffect(() => {
     if (sending !== lastSending.current) {
       lastSending.current = sending
-      if (sending !== '') mark.clear()
-    }
-    const land = mark.update(sessionId, ids, present && visible, following())
-    if (land !== null) {
-      const content = contentRef.current
-      const resolved = content ? resolveMarkTarget(content, ids, land) : null
-      reveal(resolved?.messageId ?? land, MARK_MARGIN, true)
-    }
-    const place = () => {
-      const content = contentRef.current
-      const target = mark.messageId
-      if (!content || target === null) return setShown(null)
-      const resolved = resolveMarkTarget(content, ids, target)
-      if (!resolved) return setShown(null)
-      const contentRect = content.getBoundingClientRect()
-      const paddingTop = parseFloat(getComputedStyle(content).paddingTop) || 0
-      let rawTop = resolved.element.getBoundingClientRect().top - contentRect.top - paddingTop
-      // While an enclosing Collapse is mid-transition (`0fr -> 1fr`, before `data-settled`), its inner row can still
-      // report a coordinate below the clipped collapse bottom; clamp to the visible box so `.new-mark` never inflates
-      // `.transcript.scrollHeight`.
-      const opening = resolved.element.closest<HTMLElement>('.ui-collapse[data-state="open"]:not([data-settled])')
-      if (opening) {
-        const openingBottom = opening.getBoundingClientRect().bottom - contentRect.top - paddingTop
-        if (rawTop > openingBottom) rawTop = openingBottom
+      if (sending !== '') {
+        pendingLand.current = null
+        mark.clear(ids, following())
+        setShownId(null)
       }
-      const maxTop = Math.max(0, contentRect.height - paddingTop)
-      const top = Number.isFinite(rawTop) ? Math.max(0, Math.min(rawTop, maxTop)) : 0
-      setShown(previous => (previous?.messageId === target && Math.abs(previous.top - top) < 0.5 ? previous : { messageId: target, top }))
     }
-    place()
-    const content = contentRef.current
+    const returnedToFollow = !wasFollowing.current && isFollowing
+    wasFollowing.current = isFollowing
+    if (returnedToFollow && pendingLand.current === null && mark.messageId !== null) {
+      mark.clear(ids, true)
+      setShownId(null)
+    }
     const container = containerRef.current
-    if (mark.messageId === null || !content || !container) return
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place)
-    observer?.observe(content)
-    // Scrolled past: the divider has gone above the top of the view.
-    const scrolled = () => {
-      const target = mark.messageId
-      const resolved = target === null ? null : resolveMarkTarget(content, ids, target)
-      if (!resolved) return
-      if (resolved.element.getBoundingClientRect().bottom < container.getBoundingClientRect().top + container.clientTop) {
-        mark.clear()
-        setShown(null)
+    const content = contentRef.current
+    const laidOut = container !== null && content !== null && container.clientHeight > 0
+    const candidate = mark.update(sessionId, ids, { ready: ready && laidOut, surfaceAway, hidden, disconnected, restarted }, following())
+    if (candidate !== null && container && content) {
+      if (overflowsViewport(container, content, ids, candidate.messageId)) {
+        mark.accept(candidate.messageId, ids)
+        pendingLand.current = candidate.land ? candidate.messageId : null
+        setShownId(candidate.messageId)
+      } else {
+        mark.reject(ids, following())
       }
+    } else if (mark.messageId !== shownId) {
+      if (mark.messageId === null) pendingLand.current = null
+      setShownId(mark.messageId)
     }
-    container.addEventListener('scroll', scrolled, { passive: true })
+  }, [
+    mark,
+    sessionId,
+    ids,
+    ready,
+    surfaceAway,
+    hidden,
+    disconnected,
+    restarted,
+    isFollowing,
+    following,
+    sending,
+    containerRef,
+    contentRef,
+    shownId,
+  ])
+
+  // Land synchronously before paint once the in-flow divider has committed to the DOM.
+  useLayoutEffect(() => {
+    const land = pendingLand.current
+    if (land === null || land !== shownId) return
+    pendingLand.current = null
+    reveal(land, MARK_MARGIN, true, true)
+  }, [shownId, reveal])
+
+  // Dismiss with zero per-scroll work once the in-flow divider passes above the top of the viewport.
+  useEffect(() => {
+    if (shownId === null) return
+    const container = containerRef.current
+    const content = contentRef.current
+    if (!container || !content) return
+    let intersection: IntersectionObserver | null = null
+    let mutation: MutationObserver | null = null
+    let scrollCleanup: (() => void) | null = null
+    const dismissIfAbove = (bottom: number, height: number, rootTop: number, rootHeight: number) => {
+      if (pendingLand.current !== null || height <= 0 || rootHeight <= 0 || bottom >= rootTop) return
+      if (mark.messageId !== shownId) return
+      // Hold the visible anchor across unmounting the in-flow divider above the viewport so scroll never jumps.
+      holdAnchor(false)
+      mark.clear()
+      setShownId(null)
+    }
+    const attach = (element: HTMLElement) => {
+      if (typeof IntersectionObserver !== 'undefined') {
+        intersection = new IntersectionObserver(
+          entries => {
+            const entry = entries.at(-1)
+            if (!entry || entry.isIntersecting) return
+            const rootTop = entry.rootBounds?.top ?? container.getBoundingClientRect().top + container.clientTop
+            const rootHeight = entry.rootBounds?.height ?? container.clientHeight
+            dismissIfAbove(entry.boundingClientRect.bottom, entry.boundingClientRect.height, rootTop, rootHeight)
+          },
+          { root: container, threshold: 0 },
+        )
+        intersection.observe(element)
+        return
+      }
+      const onScroll = () => {
+        if (!element.isConnected) return
+        const rect = element.getBoundingClientRect()
+        const root = container.getBoundingClientRect()
+        dismissIfAbove(rect.bottom, rect.height, root.top + container.clientTop, container.clientHeight)
+      }
+      container.addEventListener('scroll', onScroll, { passive: true })
+      scrollCleanup = () => container.removeEventListener('scroll', onScroll)
+    }
+    const find = () => content.querySelector<HTMLElement>(`[data-new-mark="${CSS.escape(shownId)}"]`)
+    const initial = find()
+    if (initial) {
+      attach(initial)
+    } else if (typeof MutationObserver !== 'undefined') {
+      mutation = new MutationObserver(() => {
+        const element = find()
+        if (!element) return
+        mutation?.disconnect()
+        mutation = null
+        attach(element)
+      })
+      mutation.observe(content, { childList: true, subtree: true })
+    }
     return () => {
-      observer?.disconnect()
-      container.removeEventListener('scroll', scrolled)
+      mutation?.disconnect()
+      intersection?.disconnect()
+      scrollCleanup?.()
     }
-  }, [mark, sessionId, ids, present, visible, isFollowing, following, sending, reveal, containerRef, contentRef])
-  return shown
+  }, [shownId, mark, containerRef, contentRef, holdAnchor])
+
+  return shownId
 }

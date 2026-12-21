@@ -430,28 +430,57 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
-/* 新: above the first row that came while the reader was away. Drawn over the transcript, never moving it. */
-.new-mark-layer {
-  position: relative;
-  flex: none;
-  height: 0;
-  pointer-events: none;
-}
+/* 新内容: in-flow landmark above what arrived while the reader was away (shown only when new content overflows the viewport). */
 .new-mark {
-  position: absolute;
-  inset-inline: 0;
   display: flex;
   align-items: center;
-  gap: var(--sp-8);
-  transform: translateY(calc(-50% - var(--sp-8)));
-  color: var(--muted);
+  gap: var(--sp-10);
+  color: var(--ink-2);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
+  user-select: none;
 }
-.new-mark::before {
+.new-mark::before,
+.new-mark::after {
   content: '';
   flex: 1;
-  border-top: 1px solid var(--line);
+  min-width: var(--sp-16);
+  height: 1px;
+}
+.new-mark::before {
+  background: linear-gradient(to right, transparent, var(--line-strong));
+}
+.new-mark::after {
+  background: linear-gradient(to left, transparent, var(--line-strong));
+}
+.new-mark > span {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--sp-10);
+  border-radius: var(--r-full);
+  background: var(--band);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-weight: 500;
+  white-space: nowrap;
+}
+/* Contextual rhythm so the divider breathes cleanly at turn, reply, block, and work-row boundaries. */
+.turn > .new-mark:first-child {
+  margin-bottom: var(--sp-16);
+}
+.message-user + .new-mark,
+.turn > .new-mark:not(:first-child) {
+  margin-top: var(--sp-20);
+  margin-bottom: 0;
+}
+.new-mark + .turn-reply {
+  margin-top: var(--sp-16);
+}
+.turn-reply > .new-mark {
+  margin-top: var(--sp-16);
+  margin-bottom: var(--sp-4);
+}
+.work-rows > .new-mark {
+  margin: var(--sp-10) 0 var(--sp-10) calc(var(--sp-12) * -1);
 }
 /* Where the session itself changed between two turns: a hairline across the column with the words in the middle. */
 .timeline-divider {

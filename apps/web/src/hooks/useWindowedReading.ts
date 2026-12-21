@@ -5,19 +5,23 @@ import { holdsMessage, loadHistoryUntil } from '../core/sessionHistory.ts'
 
 interface Reading {
   contentRef: RefObject<HTMLDivElement | null>
-  reveal: (messageId: string, offset?: number, hold?: boolean) => void
+  reveal: (messageId: string, offset?: number, hold?: boolean, mark?: boolean) => void
   show: (sessionId: string, messageId?: string) => void
 }
 
 type Held = Pick<TaskDetail, 'summary' | 'messages' | 'history'>
 
-const present = (content: RefObject<HTMLDivElement | null>, messageId: string) =>
-  content.current?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`) != null
+const present = (content: RefObject<HTMLDivElement | null>, messageId: string, mark = false) =>
+  content.current?.querySelector(
+    mark
+      ? `[data-new-mark="${CSS.escape(messageId)}"], [data-message-id="${CSS.escape(messageId)}"]`
+      : `[data-message-id="${CSS.escape(messageId)}"]`,
+  ) != null
 
 /** Runs `then` once React has drawn the turn just asked for: its update is flushed before the next microtask. */
-function afterMount(content: RefObject<HTMLDivElement | null>, messageId: string, then: () => void): void {
+function afterMount(content: RefObject<HTMLDivElement | null>, messageId: string, then: () => void, mark = false): void {
   queueMicrotask(() => {
-    if (present(content, messageId) || typeof requestAnimationFrame === 'undefined') then()
+    if (present(content, messageId, mark) || typeof requestAnimationFrame === 'undefined') then()
     else requestAnimationFrame(then)
   })
 }
@@ -54,12 +58,13 @@ export function useWindowedReading<T extends Reading>(reading: T, detail?: Held 
     [contentRef],
   )
   const reveal = useCallback(
-    (messageId: string, offset?: number, hold?: boolean) => {
-      if (present(contentRef, messageId)) revealNow(messageId, offset, hold)
-      else if (requestTranscriptRow(messageId)) afterMount(contentRef, messageId, () => revealNow(messageId, offset, hold))
+    (messageId: string, offset?: number, hold?: boolean, mark?: boolean) => {
+      const invoke = () => (mark === undefined ? revealNow(messageId, offset, hold) : revealNow(messageId, offset, hold, mark))
+      if (present(contentRef, messageId, mark)) invoke()
+      else if (requestTranscriptRow(messageId)) afterMount(contentRef, messageId, invoke, mark)
       else {
         const sessionId = held.current?.summary.id
-        if (!sessionId || !older(sessionId, messageId, () => revealNow(messageId, offset, hold))) revealNow(messageId, offset, hold)
+        if (!sessionId || !older(sessionId, messageId, invoke)) invoke()
       }
     },
     [contentRef, revealNow, older],

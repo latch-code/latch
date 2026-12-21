@@ -91,7 +91,6 @@ const COPY = defineCopy(
       '新工作树里这些文件的 filter（例如 Git LFS）没有运行，留成了 Git 里存的样子；要用 Git LFS 文件时，在终端里运行 git lfs pull。',
     homeUnavailable: '工作文件夹不可用',
     retryRead: '重试',
-    newSince: '新',
   },
   {
     openRebuilt: (title: string) => `Open “${title}”`,
@@ -100,7 +99,6 @@ const COPY = defineCopy(
       'Git filters such as Git LFS were skipped for these files in the new worktree. The files contain the data stored in Git. To get the Git LFS files, run git lfs pull in the terminal.',
     homeUnavailable: 'Work folder unavailable',
     retryRead: 'Retry',
-    newSince: 'New',
   },
 )
 
@@ -912,13 +910,6 @@ export function ConversationView({
                 ref={reading.contentRef}
                 inert={preparingHistory || undefined}
                 data-retained={shell.retainedDetail ? '' : undefined}>
-                {shell.newMark && current?.summary.id === selectedId && (
-                  <div className="new-mark-layer" aria-hidden="true">
-                    <div className="new-mark" style={{ top: shell.newMark.top }}>
-                      <span>{COPY.newSince}</span>
-                    </div>
-                  </div>
-                )}
                 {starting ? (
                   <SendingMessage view={starting} showUnknown={false} />
                 ) : current === null ? (
@@ -1003,6 +994,7 @@ export function ConversationView({
                                         contextToolMessageId={shell.contextToolMessageId}
                                         findOpen={findOpen}
                                         revealMessageId={shell.revealMessageId}
+                                        newMarkMessageId={current.summary.id === selectedId ? shell.newMark : null}
                                         {...(handing ? { onHandoff: handOff } : {})}
                                         {...(stableOwnTeams ? { teams: stableOwnTeams } : {})}
                                         {...(transcriptPlaced ? { placed: transcriptPlaced } : {})}
