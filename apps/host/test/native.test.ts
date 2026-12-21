@@ -3179,16 +3179,20 @@ describe('native Host entry with existing authorization', () => {
     const host = await startTestHost({ demo: true, native: { host: '127.0.0.1', port: 0 }, seed })
     cleanup.push(() => host.close())
     const { client, deviceId, verification } = await pair(host)
-    const original = HarnessHub.prototype.listTasksProven
-    vi.spyOn(HarnessHub.prototype, 'listTasksProven').mockImplementationOnce(async function (this: HarnessHub, scope) {
-      const listing = await original.call(this, scope)
-      await verifyDevice(host, client, deviceId, verification.privateKey)
-      return listing
+    // Enrollment can trigger a background task listing. Only the snapshot awaits the Host view alongside its listing.
+    const available = host.presence.availability.bind(host.presence)
+    let verifiedUntil: string | undefined
+    vi.spyOn(host.presence, 'availability').mockImplementationOnce(async () => {
+      verifiedUntil = (await verifyDevice(host, client, deviceId, verification.privateKey)).verifiedUntil
+      return available()
     })
     const locked = body<AppSnapshot>(await client.request('GET', '/link/api/snapshot'))
+    expect(verifiedUntil).toBeDefined()
+    expect(locked.device.native?.bodyVerifiedUntil).toBeUndefined()
     expect(locked.generalAgent).toBeUndefined()
     expect(locked.agentChats).toBeUndefined()
     const unlocked = body<AppSnapshot>(await client.request('GET', '/link/api/snapshot'))
+    expect(unlocked.device.native?.bodyVerifiedUntil).toBe(verifiedUntil)
     expect(unlocked.generalAgent?.id).toBe('general')
   })
   it('renews a reading window in place near its end, keeping its token, its app opening and other connections', async () => {
