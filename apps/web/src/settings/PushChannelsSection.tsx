@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 import { Bell, Pencil, Plus, Send, Smartphone, Trash2, Webhook } from 'lucide-react'
 import type { PushChannelEvents, PushChannelKind, PushChannelView, PushStatusResponse } from '@latch-code/protocol'
 import { Button, Dialog, IconButton, InlineNotice, SegmentedControl, StatusWord, Switch, SwitchRow, TextField } from '@latch-code/ui'
@@ -11,12 +11,12 @@ const COPY = defineCopy(
     sectionTitle: '低功耗推送',
     sectionMeta: '本机生效',
     sectionCaption:
-      '手机锁屏或离开 App 超过 30 秒后，中继通道会自动休眠省电；完成、异常与审批提醒通过下方低功耗推送即时送达，无需保持后台长连接。',
+      '手机锁屏或离开 App 超过 30 秒后，中继通道会自动休眠省电；完成、异常与审批提醒通过上述低功耗推送通道即时送达，无需保持后台长连接。',
     apnsTitle: 'Apple 原生锁屏推送 (APNs)',
     apnsReadyDirect: (count: number) => (count > 0 ? `已就绪 · 已登记 ${count} 台设备` : '已就绪 · 等待手机在 App 内开启'),
     apnsReadyBridge: (count: number) =>
       count > 0 ? `已就绪（中继推送桥）· 已登记 ${count} 台设备` : '已就绪（中继推送桥）· 等待手机在 App 内开启',
-    apnsNotConfigured: '未配置 Apple 推送证书；可直接使用下方 Bark / ntfy / Webhook 零门槛接收手机提醒。',
+    apnsNotConfigured: '未配置 Apple 推送证书；可添加 Bark / ntfy / Webhook 零门槛接收手机提醒。',
     apnsUnusable: 'Apple 推送配置存在异常，请查看这台 Mac 的 host.log。',
     statusReady: '已就绪',
     statusOff: '未配置',
@@ -58,6 +58,7 @@ const COPY = defineCopy(
     webhookTokenPlaceholder: '以 Authorization: Bearer 发送',
     webhookTokenKeepPlaceholder: '留空则保留已保存的令牌',
     eventsHeading: '触发提醒的事件',
+    privacyHeading: '隐私与网络',
     eventApproval: '待审批与方案确认',
     eventQuestion: 'Agent 提问与阻塞',
     eventCompleted: '会话完成与汇总',
@@ -81,12 +82,12 @@ const COPY = defineCopy(
     sectionTitle: 'Low-power push',
     sectionMeta: 'This Mac',
     sectionCaption:
-      'When your phone leaves the app for over 30 s, the relay tunnel sleeps to save battery and completion, failure, and approval alerts arrive via low-power push.',
+      'When your phone leaves the app for over 30 s, the relay tunnel sleeps to save battery and completion, failure, and approval alerts arrive via the low-power push channels above.',
     apnsTitle: 'Apple native lock-screen push (APNs)',
     apnsReadyDirect: (count: number) => (count > 0 ? `Ready · ${count} subscribed device(s)` : 'Ready · turn on in the iOS app'),
     apnsReadyBridge: (count: number) =>
       count > 0 ? `Ready (relay bridge) · ${count} subscribed device(s)` : 'Ready (relay bridge) · turn on in the iOS app',
-    apnsNotConfigured: 'Apple push is not configured. Use Bark, ntfy, or a custom webhook below without an Apple Developer account.',
+    apnsNotConfigured: 'Apple push is not configured. Add Bark, ntfy, or a custom webhook without an Apple Developer account.',
     apnsUnusable: 'Apple push configuration is unusable. Check host.log on this Mac.',
     statusReady: 'Ready',
     statusOff: 'Not configured',
@@ -128,6 +129,7 @@ const COPY = defineCopy(
     webhookTokenPlaceholder: 'Sent as Authorization: Bearer',
     webhookTokenKeepPlaceholder: 'Leave blank to keep saved token',
     eventsHeading: 'Events to push',
+    privacyHeading: 'Privacy & network',
     eventApproval: 'Approvals & plan reviews',
     eventQuestion: 'Agent questions & blockers',
     eventCompleted: 'Session completions & summaries',
@@ -224,6 +226,7 @@ function channelIcon(kind: PushChannelKind) {
  */
 export function PushChannelsSection({ enabled }: { enabled: boolean }) {
   useLocale()
+  const formId = useId()
   const [status, setStatus] = useState<PushStatusResponse | null>(null)
   const [error, setError] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -426,10 +429,13 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
         />
         {channels.length === 0 ? (
           <SettingsRow
+            className="push-channel-empty-row"
+            leading={<IconTile icon={Bell} />}
             title={COPY.noChannels}
+            record
             description={COPY.noChannelsHint}
             trailing={
-              <Button size="sm" variant="primary" icon={Plus} onClick={openCreate}>
+              <Button size="sm" icon={Plus} onClick={openCreate}>
                 {COPY.addChannel}
               </Button>
             }
@@ -495,7 +501,7 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
                 </div>
               )
             })}
-            <div className="notification-tools">
+            <div className="push-channel-footer">
               <Button size="sm" icon={Plus} onClick={openCreate}>
                 {COPY.addChannel}
               </Button>
@@ -506,49 +512,62 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
       {error && <InlineNotice tone="error">{error}</InlineNotice>}
       <Dialog
         open={dialogOpen}
-        size="md"
+        size="lg"
         title={form.editingId ? COPY.editChannel : COPY.addChannel}
         onClose={() => {
           if (!saving) setDialogOpen(false)
         }}
         footer={
           <>
-            <Button disabled={saving} onClick={() => setDialogOpen(false)}>
+            <Button size="md" disabled={saving} onClick={() => setDialogOpen(false)}>
               {COPY.cancel}
             </Button>
-            <Button variant="primary" loading={saving} disabled={!canSubmit || saving} onClick={() => void submitForm()}>
+            <Button size="md" variant="primary" type="submit" form={formId} loading={saving} disabled={!canSubmit || saving}>
               {saving ? COPY.saving : COPY.save}
             </Button>
           </>
         }>
-        <div className="push-channel-form">
+        <form
+          id={formId}
+          className="push-channel-form"
+          onSubmit={event => {
+            event.preventDefault()
+            if (canSubmit && !saving) void submitForm()
+          }}>
           {!form.editingId && (
-            <SegmentedControl<PushChannelKind>
-              label={COPY.kind}
-              value={form.kind}
-              options={[
-                { value: 'bark', label: COPY.kindLabels.bark },
-                { value: 'ntfy', label: COPY.kindLabels.ntfy },
-                { value: 'webhook', label: COPY.kindLabels.webhook },
-              ]}
-              onValueChange={nextKind => {
-                setForm(current => ({
-                  ...emptyForm(nextKind),
-                  name: current.name,
-                  events: current.events,
-                  includeTitle: current.includeTitle,
-                  allowPrivate: current.allowPrivate,
-                }))
-                setFormError('')
-              }}
-            />
+            <div className="push-channel-kind-field">
+              <span className="push-channel-kind-label">{COPY.kind}</span>
+              <SegmentedControl<PushChannelKind>
+                label={COPY.kind}
+                size="md"
+                value={form.kind}
+                options={[
+                  { value: 'bark', label: COPY.kindLabels.bark },
+                  { value: 'ntfy', label: COPY.kindLabels.ntfy },
+                  { value: 'webhook', label: COPY.kindLabels.webhook },
+                ]}
+                onValueChange={nextKind => {
+                  setForm(current => ({
+                    ...emptyForm(nextKind),
+                    name: current.name,
+                    events: current.events,
+                    includeTitle: current.includeTitle,
+                    allowPrivate: current.allowPrivate,
+                  }))
+                  setFormError('')
+                }}
+              />
+            </div>
           )}
           <TextField
             label={COPY.name}
             placeholder={COPY.namePlaceholder}
             value={form.name}
             disabled={saving}
-            onChange={event => setForm(current => ({ ...current, name: event.currentTarget.value }))}
+            onChange={event => {
+              const name = event.currentTarget.value
+              setForm(current => ({ ...current, name }))
+            }}
           />
           {form.kind === 'bark' && (
             <>
@@ -557,7 +576,10 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
                 placeholder={COPY.barkServerPlaceholder}
                 value={form.serverUrl}
                 disabled={saving}
-                onChange={event => setForm(current => ({ ...current, serverUrl: event.currentTarget.value }))}
+                onChange={event => {
+                  const serverUrl = event.currentTarget.value
+                  setForm(current => ({ ...current, serverUrl }))
+                }}
               />
               <TextField
                 label={COPY.barkKey}
@@ -565,20 +587,29 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
                 placeholder={form.editingId ? COPY.barkKeyKeepPlaceholder : COPY.barkKeyPlaceholder}
                 value={form.deviceKey}
                 disabled={saving}
-                onChange={event => setForm(current => ({ ...current, deviceKey: event.currentTarget.value }))}
+                onChange={event => {
+                  const deviceKey = event.currentTarget.value
+                  setForm(current => ({ ...current, deviceKey }))
+                }}
               />
               <div className="push-channel-grid">
                 <TextField
                   label={COPY.barkGroup}
                   value={form.group}
                   disabled={saving}
-                  onChange={event => setForm(current => ({ ...current, group: event.currentTarget.value }))}
+                  onChange={event => {
+                    const group = event.currentTarget.value
+                    setForm(current => ({ ...current, group }))
+                  }}
                 />
                 <TextField
                   label={COPY.barkSound}
                   value={form.sound}
                   disabled={saving}
-                  onChange={event => setForm(current => ({ ...current, sound: event.currentTarget.value }))}
+                  onChange={event => {
+                    const sound = event.currentTarget.value
+                    setForm(current => ({ ...current, sound }))
+                  }}
                 />
               </div>
             </>
@@ -590,14 +621,20 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
                 placeholder={COPY.ntfyServerPlaceholder}
                 value={form.serverUrl}
                 disabled={saving}
-                onChange={event => setForm(current => ({ ...current, serverUrl: event.currentTarget.value }))}
+                onChange={event => {
+                  const serverUrl = event.currentTarget.value
+                  setForm(current => ({ ...current, serverUrl }))
+                }}
               />
               <TextField
                 label={COPY.ntfyTopic}
                 placeholder={COPY.ntfyTopicPlaceholder}
                 value={form.topic}
                 disabled={saving}
-                onChange={event => setForm(current => ({ ...current, topic: event.currentTarget.value }))}
+                onChange={event => {
+                  const topic = event.currentTarget.value
+                  setForm(current => ({ ...current, topic }))
+                }}
               />
               <TextField
                 label={COPY.ntfyToken}
@@ -605,7 +642,10 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
                 placeholder={form.editingId ? COPY.ntfyTokenKeepPlaceholder : COPY.ntfyTokenPlaceholder}
                 value={form.token}
                 disabled={saving}
-                onChange={event => setForm(current => ({ ...current, token: event.currentTarget.value }))}
+                onChange={event => {
+                  const token = event.currentTarget.value
+                  setForm(current => ({ ...current, token }))
+                }}
               />
             </>
           )}
@@ -616,7 +656,10 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
                 placeholder={COPY.webhookUrlPlaceholder}
                 value={form.url}
                 disabled={saving}
-                onChange={event => setForm(current => ({ ...current, url: event.currentTarget.value }))}
+                onChange={event => {
+                  const url = event.currentTarget.value
+                  setForm(current => ({ ...current, url }))
+                }}
               />
               <TextField
                 label={COPY.webhookToken}
@@ -624,12 +667,14 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
                 placeholder={form.editingId ? COPY.webhookTokenKeepPlaceholder : COPY.webhookTokenPlaceholder}
                 value={form.token}
                 disabled={saving}
-                onChange={event => setForm(current => ({ ...current, token: event.currentTarget.value }))}
+                onChange={event => {
+                  const token = event.currentTarget.value
+                  setForm(current => ({ ...current, token }))
+                }}
               />
             </>
           )}
-          <div className="push-channel-switches">
-            <span className="push-channel-subheading">{COPY.eventsHeading}</span>
+          <SettingsGroup title={COPY.eventsHeading}>
             <SwitchRow
               className="settings-row"
               title={COPY.eventApproval}
@@ -658,6 +703,8 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
               disabled={saving}
               onCheckedChange={failed => setForm(current => ({ ...current, events: { ...current.events, failed } }))}
             />
+          </SettingsGroup>
+          <SettingsGroup title={COPY.privacyHeading}>
             <SwitchRow
               className="settings-row"
               title={COPY.includeTitle}
@@ -674,9 +721,9 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
               disabled={saving}
               onCheckedChange={allowPrivate => setForm(current => ({ ...current, allowPrivate }))}
             />
-          </div>
+          </SettingsGroup>
           {formError && <InlineNotice tone="error">{formError}</InlineNotice>}
-        </div>
+        </form>
       </Dialog>
     </>
   )

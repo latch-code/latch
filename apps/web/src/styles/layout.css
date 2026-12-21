@@ -76,8 +76,12 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
 .app-shell[data-resizing] .titlebar-lead {
   transition: none;
 }
-.titlebar-lead .ui-icon-button[aria-expanded='true']:not(:hover) {
-  background: transparent;
+/* The open sidebar is already visible right beneath its toggle: keep the button bare at rest (highlight on hover/press only). */
+.titlebar-lead .ui-icon-button[aria-controls='session-navigation'][aria-expanded='true']:not(:hover, :active) {
+  color: var(--muted);
+}
+.titlebar-lead .ui-icon-button[aria-controls='session-navigation'][aria-expanded='true']:not(:hover, :active)::before {
+  background-color: transparent;
 }
 .titlebar-wordmark {
   margin-left: var(--sp-8);

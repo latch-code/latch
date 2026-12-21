@@ -3434,9 +3434,16 @@
 .push-channel-row {
   position: relative;
 }
-.settings-card > :is(.settings-row, .push-channel-row) + .push-channel-row,
+.settings-card > :is(.settings-row, .push-channel-row) + :is(.push-channel-row, .push-channel-footer),
 .settings-card > .push-channel-row + .settings-row {
   border-top: 1px solid var(--line);
+}
+.push-channel-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+  padding: var(--sp-10) 0;
 }
 .push-channel-meta {
   display: flex;
@@ -3453,26 +3460,71 @@
   gap: var(--sp-6);
 }
 .push-channel-feedback {
-  padding: 0 var(--sp-12) var(--sp-8) var(--sp-48);
+  padding: 0 0 var(--sp-10) 44px;
 }
 .push-channel-form {
   display: grid;
-  gap: var(--sp-12);
+  gap: var(--sp-16);
+}
+.push-channel-kind-field {
+  display: grid;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+.push-channel-kind-label {
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  font-weight: 500;
+}
+.push-channel-kind-field > .ui-segmented {
+  width: 100%;
+  grid-auto-columns: minmax(0, 1fr);
 }
 .push-channel-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--sp-8);
+  gap: var(--sp-12);
 }
-.push-channel-switches {
-  display: grid;
-  border: 1px solid var(--line);
-  border-radius: var(--r-8);
-  overflow: hidden;
+.push-channel-form > .settings-group {
+  margin-top: 0;
+  gap: var(--sp-6);
 }
-.push-channel-subheading {
-  padding: var(--sp-8) var(--sp-12) var(--sp-4);
+.push-channel-form .settings-group-head {
+  min-height: 20px;
+  margin-bottom: 0;
+  padding-inline-start: 0;
+}
+.push-channel-form .settings-group-head h3 {
+  color: var(--ink-2);
   font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
   font-weight: 500;
-  color: var(--muted);
+}
+.push-channel-form .settings-card > .ui-switch-row {
+  min-height: 44px;
+  padding-block: var(--sp-10);
+}
+@media (max-width: 959.98px) {
+  .push-channel-row > .settings-row {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .push-channel-row .settings-row-end {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: var(--sp-4);
+  }
+}
+@media (max-width: 599px) {
+  .push-channel-empty-row {
+    flex-wrap: wrap;
+  }
+  .push-channel-empty-row > .settings-row-end {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .push-channel-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
