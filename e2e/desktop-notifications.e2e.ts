@@ -18,6 +18,7 @@ interface Gate {
 }
 interface NotificationRow {
   title: string
+  subtitle?: string
   body: string
 }
 interface MainFixture {
@@ -135,7 +136,7 @@ const Module = require('node:module'), { EventEmitter } = require('node:events')
 const originalLoad = Module._load, electron = require('electron')
 const fixture = globalThis.notificationFixture = { shown: [], items: [], pending: new Set(), controller: undefined }
 class FixtureNotification extends EventEmitter {
-  constructor(options) { super(); this.options = { title: options.title, body: options.body }; fixture.items.push(this) }
+  constructor(options) { super(); this.options = { title: options.title, ...(options.subtitle ? { subtitle: options.subtitle } : {}), body: options.body }; fixture.items.push(this) }
   static isSupported() { return true }
   show() { fixture.shown.push(this.options) }
 }
@@ -373,6 +374,27 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       expect(await rows(app)).toHaveLength(4)
       expect((await rows(app)).filter(row => row.body === '一个会话已完成。')).toHaveLength(1)
       expect(JSON.stringify(await rows(app))).not.toContain('Private')
+
+      // Enabling session titles & previews shows the session name, status subtitle, and latest sanitized reply body.
+      expect(
+        await page.evaluate(async () => {
+          const shell = Reflect.get(globalThis, 'latchShell') as {
+            notifications: { set(input: { completion: boolean; approval: boolean; title: boolean }): Promise<unknown> }
+          }
+          return shell.notifications.set({ completion: true, approval: true, title: true })
+        }),
+      ).toMatchObject({ supported: true, completion: true, approval: true, title: true })
+      const preview = await fixture.begin(host, 'preview')
+      await poll(app)
+      preview.release()
+      await settled(host, preview.sessionId, 'idle')
+      await poll(app)
+      await vi.waitFor(async () => expect(await rows(app)).toHaveLength(5))
+      expect((await rows(app))[4]).toMatchObject({
+        title: 'Private notification fixture preview',
+        body: 'Private fixture answer; never notification text.',
+      })
+      expect((await rows(app))[4]?.subtitle).toContain('已完成')
     } finally {
       vi.restoreAllMocks()
       try {

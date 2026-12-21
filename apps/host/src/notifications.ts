@@ -31,6 +31,8 @@ const ABNORMAL_END_REASONS = new Set<RunEnd['reason']>(['process-exited', 'login
 export interface PendingQuestionSummary {
   id: string
   state: string
+  prompt?: string
+  questions?: ReadonlyArray<{ label?: string }>
 }
 
 export interface PrFollowNoticeInput {
@@ -334,6 +336,7 @@ export class HostNotificationHub {
       for (const question of pendingQuestions) {
         const eventId = `qst:${question.id}`
         if (silenced(task, task.automationId, 'decision')) continue
+        const rawPrompt = question.prompt?.trim() || question.questions?.find(entry => entry.label?.trim())?.label
         upsertStateful(eventId, this.baselineQuestions, () => ({
           kind: 'question',
           at: now,
@@ -344,6 +347,7 @@ export class HostNotificationHub {
           targetId: question.id,
           ...(pendingQuestions.length > 0 ? { questionCount: pendingQuestions.length } : {}),
           ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+          ...excerptOf(rawPrompt),
           ...contextOf(task, task.automationId),
           private: input.isPrivateSession(task),
           requiredScope: 'run',
@@ -759,7 +763,13 @@ export class HostNotificationHub {
   }
 
   /** Projects the notification feed for one caller, hiding private items from narrower data scopes and windowless native reads. */
-  viewFor(options: { dataScope: DataScope; nativeWithoutWindow?: boolean; attentionOnly?: boolean }): HostNotificationsView {
+  viewFor(options: {
+    dataScope: DataScope
+    nativeWithoutWindow?: boolean
+    attentionOnly?: boolean
+    /** Set only for this Mac's local authenticated desktop shell (`host.sock`) so native banners can render latest reply excerpts. */
+    allowAttentionExcerpt?: boolean
+  }): HostNotificationsView {
     const privateItem = (item: StoredNotification): boolean =>
       item.private || (item.sessionId !== undefined && this.isPrivateNow(item.sessionId))
     const canSee = (item: StoredNotification): boolean => {
@@ -778,7 +788,7 @@ export class HostNotificationHub {
       if (activeIds.length >= MAX_ACTIVE_ITEMS) break
     }
 
-    const stripBody = options.nativeWithoutWindow === true || options.attentionOnly === true
+    const stripBody = options.nativeWithoutWindow === true || (options.attentionOnly === true && options.allowAttentionExcerpt !== true)
     const items = this.history
       .filter(canSee)
       .slice(-MAX_RETAINED_ITEMS)

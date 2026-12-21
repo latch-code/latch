@@ -16983,7 +16983,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             excerptIds.map(async sessionId => {
               try {
                 const detail = await harnessHub.detail(sessionId)
-                const reply = detail.messages.findLast(message => message.role === 'assistant' && message.text.trim().length > 0)
+                // Only inspect messages from the current settled turn so a failed or tool-only turn never recycles an
+                // older turn's reply text onto the new notification banner.
+                const lastUserIndex = detail.messages.findLastIndex(message => message.role === 'user')
+                const currentTurn = lastUserIndex >= 0 ? detail.messages.slice(lastUserIndex + 1) : detail.messages
+                const reply = currentTurn.findLast(message => message.role === 'assistant' && message.text.trim().length > 0)
                 if (reply) replyExcerpts.set(sessionId, reply.text)
               } catch {
                 /* Unreadable session omits its reply excerpt without delaying notifications. */
@@ -22861,6 +22865,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           dataScope: scope,
           nativeWithoutWindow: !hasBodyWindow(),
           attentionOnly,
+          allowAttentionExcerpt: attentionOnly && isLocalListener(caller.connection.listener) && hasBodyWindow(),
         })
         traffic.response(
           'snapshot',

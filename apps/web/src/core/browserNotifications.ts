@@ -1,5 +1,6 @@
 import {
   advanceNotificationFeed,
+  cleanNotificationExcerpt,
   cleanNotificationTitle,
   isStatefulNotificationKind,
   notificationEnabledFor,
@@ -39,6 +40,24 @@ const COPY = defineCopy(
     remoteFailed: '工作电脑上的委托执行失败。',
     untitled: '未命名会话',
     test: '这是一条测试通知。',
+    statusApproval: '待审批',
+    statusApprovalElevated: '高风险审批',
+    statusPlanApproval: '方案待确认',
+    statusQuestion: 'Agent 提问',
+    statusQuestions: (count: number) => `${count} 个待回答`,
+    statusProposalReady: '分工待确认',
+    statusStuck: '会话遇阻',
+    statusCompleted: '已完成',
+    statusTeamReady: '团队已汇总',
+    statusScheduleResult: '定时任务已完成',
+    statusPrFeedback: 'PR 新反馈',
+    statusFailed: '执行失败',
+    statusLoginRequired: '需要重新登录',
+    statusProcessExited: '进程异常退出',
+    statusTurnEnded: '回合意外中断',
+    statusUnknownOutcome: '结果待核对',
+    statusUnknownOutcomeCount: (count: number) => `${count} 条结果待核对`,
+    statusSchedulePaused: '定时任务已暂停',
   },
   {
     approval: 'A request needs your attention.',
@@ -64,6 +83,24 @@ const COPY = defineCopy(
     remoteFailed: 'A delegation on the work computer failed.',
     untitled: 'Untitled session',
     test: 'This is a test notification.',
+    statusApproval: 'Approval needed',
+    statusApprovalElevated: 'High-risk approval',
+    statusPlanApproval: 'Plan ready',
+    statusQuestion: 'Question',
+    statusQuestions: (count: number) => `${count} questions`,
+    statusProposalReady: 'Proposal ready',
+    statusStuck: 'Blocked',
+    statusCompleted: 'Finished',
+    statusTeamReady: 'Team ready',
+    statusScheduleResult: 'Scheduled run finished',
+    statusPrFeedback: 'PR feedback',
+    statusFailed: 'Failed',
+    statusLoginRequired: 'Sign in required',
+    statusProcessExited: 'Process exited',
+    statusTurnEnded: 'Turn interrupted',
+    statusUnknownOutcome: 'Unverified actions',
+    statusUnknownOutcomeCount: (count: number) => `${count} unverified`,
+    statusSchedulePaused: 'Schedule paused',
   },
 )
 
@@ -98,15 +135,58 @@ const BURST_WINDOW_MS = 2_000
 /** A delegation followed on a work computer (`rwa:`, `rwd:`, `rwf:` from the Host) has no session here. */
 const REMOTE_WORK_EVENT = /^rw[adf]:/u
 
+function statusTagFor(item: Pick<HostNotificationItem, 'kind' | 'risk' | 'endReason' | 'questionCount' | 'unknownCount'>): string {
+  switch (item.kind) {
+    case 'approval':
+      return item.risk === 'elevated' ? COPY.statusApprovalElevated : COPY.statusApproval
+    case 'plan-approval':
+      return COPY.statusPlanApproval
+    case 'question':
+      return item.questionCount && item.questionCount > 1 ? COPY.statusQuestions(item.questionCount) : COPY.statusQuestion
+    case 'proposal-ready':
+      return COPY.statusProposalReady
+    case 'stuck':
+      return COPY.statusStuck
+    case 'team-ready':
+      return COPY.statusTeamReady
+    case 'schedule-result':
+      return COPY.statusScheduleResult
+    case 'pr-feedback':
+      return COPY.statusPrFeedback
+    case 'unknown-outcome':
+      return item.unknownCount && item.unknownCount > 0 ? COPY.statusUnknownOutcomeCount(item.unknownCount) : COPY.statusUnknownOutcome
+    case 'failed':
+      if (item.endReason === 'login-required') return COPY.statusLoginRequired
+      if (item.endReason === 'process-exited') return COPY.statusProcessExited
+      if (item.endReason === 'turn-ended') return COPY.statusTurnEnded
+      return COPY.statusFailed
+    case 'schedule-paused':
+      return COPY.statusSchedulePaused
+    default:
+      return COPY.statusCompleted
+  }
+}
+
 function bodyFor(
   item: Pick<
     HostNotificationItem,
-    'eventId' | 'sessionId' | 'kind' | 'risk' | 'endReason' | 'unknownCount' | 'questionCount' | 'projectName' | 'agentName'
+    'eventId' | 'sessionId' | 'kind' | 'risk' | 'endReason' | 'unknownCount' | 'questionCount' | 'projectName' | 'agentName' | 'excerpt'
   >,
   includeContext: boolean,
+  includeExcerpt = false,
 ): string {
+  const isRemoteDelegation = REMOTE_WORK_EVENT.test(item.eventId) && !item.sessionId
+  const excerpt = includeExcerpt && !isRemoteDelegation ? cleanNotificationExcerpt(item.excerpt, 120) : ''
+  if (excerpt) {
+    const headerParts: string[] = [statusTagFor(item)]
+    const project = cleanNotificationTitle(item.projectName, 60)
+    const agent = cleanNotificationTitle(item.agentName, 60)
+    if (project) headerParts.push(project)
+    if (agent && agent !== project) headerParts.push(agent)
+    return `${headerParts.join(' · ')}\n${excerpt}`
+  }
   let base: string
-  if (REMOTE_WORK_EVENT.test(item.eventId) && !item.sessionId)
+  if (isRemoteDelegation)
     base = item.kind === 'approval' ? COPY.remoteApproval : item.kind === 'failed' ? COPY.remoteFailed : COPY.remoteCompleted
   else
     switch (item.kind) {
@@ -235,6 +315,7 @@ function defaultEnv(): BrowserNotificationEnv {
 export function createBrowserNotifications(storageKey: string, env: BrowserNotificationEnv = defaultEnv()) {
   let state = parseStored(env.read(storageKey))
   let watermark: number | undefined
+  let instanceId: string | undefined
   const activeHandles = new Map<string, { sessionId?: string; stateful: boolean; close: () => void }>()
   const burst = new Map<string, number>()
   const stateListeners = new Set<(view: BrowserNotificationView) => void>()
@@ -389,11 +470,17 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
     },
     observe(
       snapshot: Pick<AppSnapshot, 'notifications'> & {
+        instanceId?: string
         tasks?: readonly Pick<TaskSummary, 'id' | 'status' | 'archived'>[]
         teams?: readonly Pick<TeamSummary, 'leadSessionId' | 'state'>[]
       },
       context: { appFocused: boolean; visibleSessionId?: string | null },
     ): void {
+      const nextInstance = typeof snapshot.instanceId === 'string' && snapshot.instanceId ? snapshot.instanceId : undefined
+      if (nextInstance !== undefined && instanceId !== undefined && nextInstance !== instanceId) {
+        watermark = undefined
+      }
+      if (nextInstance !== undefined) instanceId = nextInstance
       const step = advanceNotificationFeed(watermark, snapshot.notifications)
       watermark = step.watermark
       const liveIds = new Set(
@@ -407,7 +494,8 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
       if (step.activeIds) {
         retractWhere(
           (id, entry) =>
-            ((entry.stateful || /^(?:rdy|prf|rwd):/u.test(id)) && !step.activeIds!.has(id))
+            step.openedIds?.has(id) === true
+            || ((entry.stateful || /^(?:rdy|prf|rwd):/u.test(id)) && !step.activeIds!.has(id))
             || (!entry.stateful && entry.sessionId !== undefined && (liveIds.has(entry.sessionId) || openLeadIds.has(entry.sessionId))),
         )
       } else if (liveIds.size > 0 || openLeadIds.size > 0) {
@@ -467,7 +555,8 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
           title,
           // With titles off the body still names the project, as the desktop banner does; a private session's names
           // nothing. Only an explicit `private: false` counts as public, since an older Host sends no marker.
-          body: bodyFor(item, state.preferences.title || item.private === false),
+          // Latest reply/question excerpt is shown only when `title` (session title & preview) is explicitly enabled.
+          body: bodyFor(item, state.preferences.title || item.private === false, state.preferences.title),
           silent: !state.preferences.sound,
           onClick: () => {
             if (validSession) for (const listener of openListeners) listener(validSession, validApproval)

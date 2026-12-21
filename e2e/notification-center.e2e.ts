@@ -115,9 +115,19 @@ describe('Notification Center and floating session reminders', () => {
     doneGate.resolve()
     await expect.poll(async () => (await enrolled.json<TaskDetail>(`tasks/${doneTask.sessionId}`)).summary.status).toBe('idle')
 
+    const settleAnimations = () =>
+      page.evaluate(async () => {
+        const finite = document.getAnimations().filter(item => item.effect?.getComputedTiming().iterations !== Infinity)
+        await Promise.allSettled(finite.map(item => item.finished))
+        await new Promise(requestAnimationFrame)
+      })
+
     const doneToast = page.locator('.toast').filter({ hasText: '另一个会话已完成' })
     await doneToast.waitFor()
     await expect.poll(() => doneToast.textContent()).toContain('修复接口超时')
+    await expect.poll(() => doneToast.textContent()).toContain('任务已完成，所有检查通过。')
+    await settleAnimations()
+    await page.screenshot({ path: `${OUTPUT}/desktop-light-done-toast.png` })
 
     // 2. Background session fails -> floating problem toast shows with failure tone and session title.
     const failGate = createDeferred()
@@ -156,12 +166,6 @@ describe('Notification Center and floating session reminders', () => {
     const aprToast = page.locator('.toast').filter({ hasText: '另一个会话等你处理' })
     await aprToast.waitFor()
     await expect.poll(() => aprToast.textContent()).toContain('执行迁移脚本')
-    const settleAnimations = () =>
-      page.evaluate(async () => {
-        const finite = document.getAnimations().filter(item => item.effect?.getComputedTiming().iterations !== Infinity)
-        await Promise.allSettled(finite.map(item => item.finished))
-        await new Promise(requestAnimationFrame)
-      })
     await settleAnimations()
     await page.screenshot({ path: `${OUTPUT}/desktop-light-toast.png` })
 
@@ -234,7 +238,7 @@ describe('Notification Center and floating session reminders', () => {
     await page.getByText('会话完成时通知', { exact: true }).waitFor()
     await page.getByText('会话异常或失败时通知', { exact: true }).waitFor()
     await page.getByText('提醒提示音', { exact: true }).waitFor()
-    const titleToggle = page.getByText('系统通知中显示会话标题', { exact: true })
+    const titleToggle = page.getByText('系统通知中显示会话标题与消息预览', { exact: true })
     await titleToggle.waitFor()
     await titleToggle.scrollIntoViewIfNeeded()
     await settleAnimations()

@@ -138,8 +138,8 @@ export interface HostNotificationItem {
   /** Number of pending questions when notifying on `question`. */
   questionCount?: number
   /**
-   * Sanitized, secret-redacted one-line latest assistant reply excerpt (at most 120 code points); omitted on
-   * windowless native reads and attention-only cross-computer snapshots.
+   * Sanitized, secret-redacted one-line latest assistant reply or question excerpt (at most 120 code points); omitted
+   * on windowless native reads and remote cross-computer attention-only snapshots.
    */
   excerpt?: string
   /** True when any device already marked this settled run opened (`POST /tasks/:id/attend`), clearing unread badges cross-device. */
@@ -165,18 +165,27 @@ export function cleanNotificationTitle(value: unknown, limit = 80): string {
 }
 
 /**
- * Strips Markdown code fences, links and heading markers from an assistant reply and collapses it into one clean
- * visible line of at most `limit` code points without control or bidi characters.
+ * Strips Markdown code fences (closed or truncated), tables, HTML tags, links, emphasis and heading/list markers from
+ * an assistant reply or question prompt and collapses it into one clean visible line of at most `limit` code points
+ * without control or bidi characters.
  */
 export function cleanNotificationExcerpt(value: unknown, limit = 120): string {
   if (typeof value !== 'string') return ''
   const plain = value
     .replace(/```[\s\S]*?```/gu, ' ')
+    .replace(/```[\s\S]*$/u, ' ')
+    .replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/gmu, ' ')
+    .replace(/^\s*(?:[-*_]\s*){3,}$/gmu, ' ')
     .replace(/`([^`\n]+)`/gu, '$1')
     .replace(/!\[([^\]]*)\]\([^)]*\)/gu, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/gu, '$1')
-    .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+\.)\s+/gmu, '')
-    .replace(/\*\*([^*]+)\*\*/gu, '$1')
+    .replace(/<\/?[a-zA-Z][^>\n]*>/gu, ' ')
+    .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?/gmu, '')
+    .replace(/\*\*([^*\n]+)\*\*/gu, '$1')
+    .replace(/__([^_\n]+)__/gu, '$1')
+    .replace(/~~([^~\n]+)~~/gu, '$1')
+    .replace(/(^|[\s([（【「“'"])\*([^*\n]+)\*(?=$|[\s)\]）】」”'".,!?;:，。！？；：])/gmu, '$1$2')
+    .replace(/\s*\|\s*/gu, ' ')
     .replace(/[\r\n\t]+/gu, ' ')
     .replace(INVISIBLE_TITLE_CHARS, '')
     .replace(/\s{2,}/gu, ' ')
@@ -192,10 +201,12 @@ export function cleanNotificationExcerpt(value: unknown, limit = 120): string {
 
 export interface NotificationFeedStep {
   watermark: number | undefined
-  /** Newly arrived items since `previousWatermark` that have not already been retracted before observation. */
+  /** Newly arrived items since `previousWatermark` that have not already been retracted or opened before observation. */
   fresh: HostNotificationItem[]
   /** Currently active `eventId`s when the Host provided a valid feed; undefined otherwise. */
   activeIds: ReadonlySet<string> | undefined
+  /** `eventId`s already marked opened cross-device (`item.opened === true`) when the Host provided a valid feed. */
+  openedIds: ReadonlySet<string> | undefined
 }
 
 /**
@@ -214,12 +225,20 @@ export function advanceNotificationFeed(
     || !Array.isArray(view.activeIds)
     || !Array.isArray(view.items)
   ) {
-    return { watermark: previousWatermark, fresh: [], activeIds: undefined }
+    return { watermark: previousWatermark, fresh: [], activeIds: undefined, openedIds: undefined }
   }
   const activeIds = new Set(view.activeIds.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 320))
+  const openedIds = new Set(
+    view.items
+      .filter(
+        (item): item is HostNotificationItem =>
+          Boolean(item) && typeof item === 'object' && item.opened === true && typeof item.eventId === 'string',
+      )
+      .map(item => item.eventId),
+  )
   // If the Host restarted with a fresh sequence lower than our watermark, treat this snapshot as the new baseline.
   if (previousWatermark === undefined || view.sequence < previousWatermark) {
-    return { watermark: view.sequence, fresh: [], activeIds }
+    return { watermark: view.sequence, fresh: [], activeIds, openedIds }
   }
   const fresh: HostNotificationItem[] = []
   for (const item of view.items) {
@@ -227,11 +246,13 @@ export function advanceNotificationFeed(
     if (typeof item.eventId !== 'string' || !NOTIFICATION_KINDS.includes(item.kind)) continue
     // Stateful items and modern active-tracked ready items (`rdy:`, `prf:`, `rwd:`) that were already resolved or
     // superseded (e.g. session resumed running) before this client read the snapshot must not flash a stale popup.
+    // Settled items already marked opened cross-device (`item.opened === true`) must not pop up either.
     // Older Hosts emitted legacy `cmp:` ready items with `active: false`.
     if (!item.active && (isStatefulNotificationKind(item.kind) || /^(?:rdy|prf|rwd):/u.test(item.eventId))) continue
+    if (item.opened === true) continue
     fresh.push(item)
   }
-  return { watermark: Math.max(previousWatermark, view.sequence), fresh, activeIds }
+  return { watermark: Math.max(previousWatermark, view.sequence), fresh, activeIds, openedIds }
 }
 
 export type AttentionPresentation = 'none' | 'in-app' | 'system'

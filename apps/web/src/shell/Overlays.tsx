@@ -297,6 +297,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
     approval.toast?.projectName,
   ].filter(Boolean)
   const toastSubtitle = toastSubParts.join(' · ')
+  const toastExcerpt = approval.toast?.excerpt
   const toastGlyph = approval.toast?.category === 'problem' ? CircleAlert : approval.toast?.category === 'ready' ? CheckCircle2 : Hand
   const extraQueued = Math.max(0, attentionQueueCount - 1)
   const deletionListed = snapshot.tasks.some(task => task.id === deleting?.id)
@@ -498,6 +499,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
             <span className="attention-toast-text">
               <span className="attention-toast-headline">{toastWords}</span>
               {toastSubtitle && <span className="attention-toast-sub">{toastSubtitle}</span>}
+              {toastExcerpt && <span className="attention-toast-excerpt">{toastExcerpt}</span>}
             </span>
             <span className="attention-toast-actions">
               {extraQueued > 0 && (

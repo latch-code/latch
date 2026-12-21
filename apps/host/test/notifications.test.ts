@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   advanceNotificationFeed,
+  cleanNotificationExcerpt,
   decideNotificationPresentation,
   type Approval,
   type AutomationSummary,
@@ -801,5 +802,47 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     expect(after.activeIds).toContain('rdy:sess-ready:run-r1')
     expect(after.items[0]?.opened).toBe(true)
     expect(hub.settlementItems()[0]?.opened).toBe(true)
+    const feedStep = advanceNotificationFeed(0, after)
+    expect(feedStep.fresh).toEqual([])
+    expect(feedStep.openedIds?.has('rdy:sess-ready:run-r1')).toBe(true)
+  })
+
+  it('cleans rich Markdown excerpts, attaches question prompts, and allows excerpts only on local attention snapshots', () => {
+    const rich = [
+      '### 总结',
+      '| 文件 | 状态 |',
+      '| --- | --- |',
+      '| [icon.svg](file:///Users/alice/latch/icon.svg) | **完成** |',
+      '- [x] 修复 *样式* 与 ~~旧文案~~ <span>标签</span>',
+      '```ts',
+      'const truncatedWithoutClosingFence = true',
+    ].join('\n')
+    const cleaned = cleanNotificationExcerpt(rich, 120)
+    expect(cleaned).toContain('总结')
+    expect(cleaned).toContain('icon.svg')
+    expect(cleaned).toContain('完成')
+    expect(cleaned).toContain('修复 样式 与 旧文案 标签')
+    expect(cleaned).not.toContain('file:///Users')
+    expect(cleaned).not.toContain('truncatedWithoutClosingFence')
+    expect(cleaned).not.toContain('| --- |')
+    expect(cleaned).not.toContain('<span>')
+
+    const hub = new HostNotificationHub(() => false)
+    const running = makeTask({ id: 'sess-q', title: 'Latch Icon Repository Location', status: 'running', runId: 'run-q1' })
+    hub.reconcile(makeInput({ tasks: [running] }))
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [{ ...running, status: 'waiting-approval' }],
+          questions: id => (id === 'sess-q' ? [{ id: 'q-1', state: 'pending', prompt: '是否把 **icon.png** 同步推送到 `main`？' }] : []),
+        }),
+      ),
+    ).toBe(true)
+    const remoteAttention = hub.viewFor({ dataScope: 'all', attentionOnly: true })
+    expect(remoteAttention.items[0]?.excerpt).toBeUndefined()
+    const localAttention = hub.viewFor({ dataScope: 'all', attentionOnly: true, allowAttentionExcerpt: true })
+    expect(localAttention.items[0]?.excerpt).toBe('是否把 icon.png 同步推送到 main？')
+    const windowless = hub.viewFor({ dataScope: 'all', nativeWithoutWindow: true, attentionOnly: true, allowAttentionExcerpt: true })
+    expect(windowless.items[0]?.excerpt).toBeUndefined()
   })
 })

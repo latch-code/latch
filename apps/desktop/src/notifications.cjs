@@ -34,6 +34,24 @@ const COPY = defineCopy(
     actionInspect: '去查看',
     actionView: '查看结果',
     dismissAction: '忽略',
+    statusApproval: '待审批',
+    statusApprovalElevated: '高风险审批',
+    statusPlanApproval: '方案待确认',
+    statusQuestion: 'Agent 提问',
+    statusQuestions: count => `${count} 个待回答`,
+    statusProposalReady: '分工待确认',
+    statusStuck: '会话遇阻',
+    statusCompleted: '已完成',
+    statusTeamReady: '团队已汇总',
+    statusScheduleResult: '定时任务已完成',
+    statusPrFeedback: 'PR 新反馈',
+    statusFailed: '执行失败',
+    statusLoginRequired: '需要重新登录',
+    statusProcessExited: '进程异常退出',
+    statusTurnEnded: '回合意外中断',
+    statusUnknownOutcome: '结果待核对',
+    statusUnknownOutcomeCount: count => `${count} 条结果待核对`,
+    statusSchedulePaused: '定时任务已暂停',
     batchSummary: parts => `${parts.join(' · ')}，点击查看。`,
     batchDecisions: count => `${count} 个待处理`,
     batchProblems: count => `${count} 个异常`,
@@ -68,6 +86,24 @@ const COPY = defineCopy(
     actionInspect: 'Inspect',
     actionView: 'View',
     dismissAction: 'Dismiss',
+    statusApproval: 'Approval needed',
+    statusApprovalElevated: 'High-risk approval',
+    statusPlanApproval: 'Plan ready',
+    statusQuestion: 'Question',
+    statusQuestions: count => `${count} questions`,
+    statusProposalReady: 'Proposal ready',
+    statusStuck: 'Blocked',
+    statusCompleted: 'Finished',
+    statusTeamReady: 'Team ready',
+    statusScheduleResult: 'Scheduled run finished',
+    statusPrFeedback: 'PR feedback',
+    statusFailed: 'Failed',
+    statusLoginRequired: 'Sign in required',
+    statusProcessExited: 'Process exited',
+    statusTurnEnded: 'Turn interrupted',
+    statusUnknownOutcome: 'Unverified actions',
+    statusUnknownOutcomeCount: count => `${count} unverified`,
+    statusSchedulePaused: 'Schedule paused',
     batchSummary: parts => `${parts.join(' · ')}. Click to view.`,
     batchDecisions: count => `${count} waiting`,
     batchProblems: count => `${count} issues`,
@@ -195,6 +231,7 @@ async function writePreferences(directory, value) {
 }
 const ATTENTION_LIMIT = 50
 const TITLE_LIMIT = 80
+const EXCERPT_LIMIT = 120
 const RUNNING_LIMIT = 100_000
 /** A session ID as the preload accepts it; anything else from a Host is not listed. */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u
@@ -210,6 +247,22 @@ const stamp = value => {
 /** A title as other computers' rows and notifications show it: one visible line of at most `limit` code points. */
 function attentionTitle(value, limit = TITLE_LIMIT) {
   return [...String(typeof value === 'string' ? value : '').replace(INVISIBLE, '')].slice(0, limit).join('').trim()
+}
+/** A sanitized one-line latest message excerpt for desktop banners (at most `limit` code points). */
+function attentionExcerpt(value, limit = EXCERPT_LIMIT) {
+  if (typeof value !== 'string') return ''
+  const cleaned = value
+    .replace(/[\r\n\t]+/gu, ' ')
+    .replace(INVISIBLE, '')
+    .replace(/\s{2,}/gu, ' ')
+    .trim()
+  if (!cleaned) return ''
+  const chars = [...cleaned]
+  if (chars.length <= limit) return cleaned
+  return `${chars
+    .slice(0, Math.max(1, limit - 1))
+    .join('')
+    .trimEnd()}…`
 }
 /**
  * What 等你处理 lists, as items: sessions with a request or a question (`approval`, `question`), a request Latch did not
@@ -431,8 +484,48 @@ function feedBody(item) {
   }
 }
 
-function feedSubtitle(item) {
+function feedStatusLabel(item) {
+  switch (item.kind) {
+    case 'approval':
+      return item.risk === 'elevated' ? COPY.statusApprovalElevated : COPY.statusApproval
+    case 'plan-approval':
+      return COPY.statusPlanApproval
+    case 'question':
+      return Number.isSafeInteger(item.questionCount) && item.questionCount > 1
+        ? COPY.statusQuestions(item.questionCount)
+        : COPY.statusQuestion
+    case 'proposal-ready':
+      return COPY.statusProposalReady
+    case 'stuck':
+      return COPY.statusStuck
+    case 'team-ready':
+      return COPY.statusTeamReady
+    case 'schedule-result':
+      return COPY.statusScheduleResult
+    case 'pr-feedback':
+      return COPY.statusPrFeedback
+    case 'unknown-outcome':
+      return Number.isSafeInteger(item.unknownCount) && item.unknownCount > 0
+        ? COPY.statusUnknownOutcomeCount(item.unknownCount)
+        : COPY.statusUnknownOutcome
+    case 'failed':
+      if (item.endReason === 'login-required') return COPY.statusLoginRequired
+      if (item.endReason === 'process-exited') return COPY.statusProcessExited
+      if (item.endReason === 'turn-ended') return COPY.statusTurnEnded
+      return COPY.statusFailed
+    case 'schedule-paused':
+      return COPY.statusSchedulePaused
+    default:
+      return COPY.statusCompleted
+  }
+}
+
+function feedSubtitle(item, includeStatus = false) {
   const parts = []
+  if (includeStatus) {
+    const status = feedStatusLabel(item)
+    if (status) parts.push(status)
+  }
   const project = attentionTitle(item.projectName, 60)
   const agent = attentionTitle(item.agentName, 60)
   if (project) parts.push(project)
@@ -466,8 +559,9 @@ function createNotifications(options) {
     writes = Promise.resolve()
   /** The previous snapshot of each legacy source: `local`, or a remote computer's hostId. */
   const previous = new Map()
-  /** Per-source `HostNotificationsView` sequence watermark when the Host supplies `snapshot.notifications`. */
+  /** Per-source `HostNotificationsView` sequence watermark and Host `instanceId` when the Host supplies `snapshot.notifications`. */
   const watermarks = new Map()
+  const instanceIds = new Map()
   /** Open OS notification handles by `${sourceKey}\0${eventId}`, retracted when the Host resolves or removes them or the session is opened. */
   const activeHandles = new Map()
   const last = new Map(),
@@ -526,11 +620,20 @@ function createNotifications(options) {
     }
   }
   const ACTIVE_TRACKED_READY = /^(?:rdy|prf|rwd):/u
-  const retractMissing = (sourceKey, keepIds, executingIds) => {
+  const retractMissing = (sourceKey, keepIds, executingIds, openedIds) => {
     const prefix = `${sourceKey}\u0000`
     for (const [key, entry] of activeHandles) {
       if (!key.startsWith(prefix)) continue
       const eventId = key.slice(prefix.length)
+      if (openedIds?.has(eventId)) {
+        activeHandles.delete(key)
+        try {
+          entry.handle.close()
+        } catch {
+          /* Closing an already-dismissed OS notification is a no-op. */
+        }
+        continue
+      }
       const staleForExecuting =
         executingIds !== undefined
         && entry.sessionId !== undefined
@@ -589,7 +692,8 @@ function createNotifications(options) {
     // With titles off the banner still says which project it is about, so five running sessions are told apart; a
     // private session's names nothing beyond Latch. Only an item the Host marked `private: false` counts as public: an
     // older Host sends no marker, even on a private session's item.
-    const subtitle = state.preferences.title || meta.public === true ? meta.subtitle : undefined
+    const rawSubtitle = state.preferences.title || meta.public === true ? meta.subtitle : undefined
+    const subtitle = rawSubtitle && rawSubtitle !== title ? rawSubtitle : undefined
     const validSession = typeof sessionId === 'string' && SESSION_ID.test(sessionId) ? sessionId : undefined
     const validTarget = typeof meta.targetId === 'string' && SESSION_ID.test(meta.targetId) ? meta.targetId : undefined
     const workItem = !validSession && typeof meta.itemId === 'string' && WORK_ITEM_ID.test(meta.itemId) ? meta.itemId : undefined
@@ -660,9 +764,18 @@ function createNotifications(options) {
         .map(team => team.leadSessionId),
     )
     const executingIds = new Set([...liveTaskIds, ...openTeamLeads])
-    retractMissing(source.key, activeIds, executingIds)
+    const openedIds = new Set(
+      feed.items
+        .filter(item => item && typeof item === 'object' && item.opened === true && typeof item.eventId === 'string')
+        .map(item => item.eventId),
+    )
+    retractMissing(source.key, activeIds, executingIds, openedIds)
+    const nextInstanceId = typeof snapshot.instanceId === 'string' && snapshot.instanceId ? snapshot.instanceId : undefined
+    const prevInstanceId = instanceIds.get(source.key)
+    const instanceChanged = nextInstanceId !== undefined && prevInstanceId !== undefined && nextInstanceId !== prevInstanceId
+    if (nextInstanceId !== undefined) instanceIds.set(source.key, nextInstanceId)
     const prevWatermark = watermarks.get(source.key)
-    if (prevWatermark === undefined || feed.sequence < prevWatermark) {
+    if (prevWatermark === undefined || instanceChanged || feed.sequence < prevWatermark) {
       watermarks.set(source.key, feed.sequence)
       return
     }
@@ -679,6 +792,7 @@ function createNotifications(options) {
         || !FEED_CATEGORIES.has(item.category)
       )
         continue
+      if (item.opened === true) continue
       if (typeof item.sessionId === 'string') {
         if (reviewTaskIds.has(item.sessionId)) continue
         if (roomTaskIds.has(item.sessionId) && (item.category !== 'decision' || item.kind === 'stuck')) continue
@@ -739,10 +853,16 @@ function createNotifications(options) {
       last.set(burstKey, now())
       const targetId = item.kind === 'approval' || item.kind === 'plan-approval' ? item.targetId : undefined
       const workItem = remoteWorkItemOf(item)
-      showFormatted(source, item.sessionTitle, feedBody(item), item.sessionId, item.eventId, {
+      const isRemoteDelegation = REMOTE_WORK_EVENT.test(item.eventId) && !item.sessionId
+      // Show the sanitized latest reply / question excerpt as the banner body ONLY when session titles/previews are
+      // explicitly enabled (`title: true`); pair it with a crisp status tag in the subtitle so what happened stays clear.
+      const excerpt = state.preferences.title && !isRemoteDelegation ? attentionExcerpt(item.excerpt) : ''
+      const body = excerpt || feedBody(item)
+      const subtitle = feedSubtitle(item, Boolean(excerpt))
+      showFormatted(source, item.sessionTitle, body, item.sessionId, item.eventId, {
         stateful,
         category: item.category,
-        subtitle: feedSubtitle(item),
+        subtitle,
         public: item.private === false,
         targetId,
         ...(workItem ? { itemId: workItem, readId: item.eventId } : {}),
@@ -929,6 +1049,7 @@ function createNotifications(options) {
       const key = `h-${hostId}`
       previous.delete(key)
       watermarks.delete(key)
+      instanceIds.delete(key)
       for (const [id, entry] of activeHandles) {
         if (!id.startsWith(`${key}\u0000`)) continue
         activeHandles.delete(id)
@@ -1139,7 +1260,12 @@ function unreadIds(value) {
 function activeReadyIds(snapshot) {
   const feed = snapshot?.notifications
   if (!validFeed(feed)) return []
-  return feed.activeIds.filter(id => typeof id === 'string' && id.length <= EVENT_ID_LIMIT && TRACKED_READY.test(id))
+  const openedIds = new Set(
+    feed.items
+      .filter(item => item && typeof item === 'object' && item.opened === true && typeof item.eventId === 'string')
+      .map(item => item.eventId),
+  )
+  return feed.activeIds.filter(id => typeof id === 'string' && id.length <= EVENT_ID_LIMIT && TRACKED_READY.test(id) && !openedIds.has(id))
 }
 
 /**

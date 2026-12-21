@@ -309,6 +309,7 @@ export interface AttentionToast {
   unknownCount?: number
   questionCount?: number
   risk?: 'elevated'
+  excerpt?: string
 }
 
 const CATEGORY_RANK: Record<NotificationCategory, number> = {
@@ -334,6 +335,7 @@ function toAttentionToast(item: HostNotificationItem): AttentionToast | undefine
     ...(item.unknownCount !== undefined ? { unknownCount: item.unknownCount } : {}),
     ...(item.questionCount !== undefined ? { questionCount: item.questionCount } : {}),
     ...(item.risk ? { risk: item.risk } : {}),
+    ...(item.excerpt ? { excerpt: item.excerpt } : {}),
   }
 }
 
@@ -1710,6 +1712,7 @@ export function useSessionController({
   })
   const previousApprovals = useRef(new Set(snapshot.approvals.map(item => item.id)))
   const feedWatermark = useRef<number | undefined>(snapshot.notifications?.sequence)
+  const feedInstanceId = useRef<string | undefined>(snapshot.instanceId)
   const [attentionQueue, setAttentionQueue] = useState<AttentionToast[]>([])
   const approvalToast = attentionQueue[0] ?? null
   const setApprovalToast = useStableCallback((next: AttentionToast | null) => {
@@ -1730,6 +1733,10 @@ export function useSessionController({
   useEffect(() => {
     const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
     if (snapshot.notifications) {
+      if (snapshot.instanceId && feedInstanceId.current && snapshot.instanceId !== feedInstanceId.current) {
+        feedWatermark.current = undefined
+      }
+      if (snapshot.instanceId) feedInstanceId.current = snapshot.instanceId
       const step = advanceNotificationFeed(feedWatermark.current, snapshot.notifications)
       feedWatermark.current = step.watermark
       previousApprovals.current = new Set(snapshot.approvals.map(item => item.id))
@@ -1768,10 +1775,26 @@ export function useSessionController({
         return [fallbackToast, ...filtered].slice(0, MAX_ATTENTION_QUEUE)
       })
     }
-  }, [snapshot.notifications, snapshot.approvals, snapshot.tasks, snapshot.teams, visibleSessionId, reviewSessionIds, roomSessionIds])
+  }, [
+    snapshot.instanceId,
+    snapshot.notifications,
+    snapshot.approvals,
+    snapshot.tasks,
+    snapshot.teams,
+    visibleSessionId,
+    reviewSessionIds,
+    roomSessionIds,
+  ])
   // Opened by any way, or decided anywhere: retract resolved/opened items from the floating queue immediately.
   const activeFeedIds = useMemo(
     () => (snapshot.notifications ? new Set(snapshot.notifications.activeIds) : undefined),
+    [snapshot.notifications],
+  )
+  const openedFeedIds = useMemo(
+    () =>
+      snapshot.notifications
+        ? new Set(snapshot.notifications.items.filter(item => item.opened === true).map(item => item.eventId))
+        : undefined,
     [snapshot.notifications],
   )
   useEffect(() => {
@@ -1787,6 +1810,7 @@ export function useSessionController({
         if (!snapshot.tasks.some(task => task.id === item.sessionId && !task.archived && !task.reviewOf)) return false
         if (item.approvalId !== undefined && !snapshot.approvals.some(approval => approval.id === item.approvalId)) return false
         if (item.category !== 'decision' && (liveIds.has(item.sessionId) || openLeadIds.has(item.sessionId))) return false
+        if (openedFeedIds?.has(item.eventId)) return false
         if (
           activeFeedIds !== undefined
           && (isStatefulNotificationKind(item.kind) || /^(?:rdy|prf|rwd):/u.test(item.eventId))
@@ -1798,7 +1822,7 @@ export function useSessionController({
       })
       return next.length === previous.length ? previous : next
     })
-  }, [visibleSessionId, snapshot.tasks, snapshot.teams, snapshot.approvals, activeFeedIds, reviewSessionIds, roomSessionIds])
+  }, [visibleSessionId, snapshot.tasks, snapshot.teams, snapshot.approvals, activeFeedIds, openedFeedIds, reviewSessionIds, roomSessionIds])
   const approvalCursor = useRef<string | null>(null)
   const [approvalFocus, setApprovalFocus] = useState<string | null>(null)
   const [approvalTarget, setApprovalTarget] = useState<{ sessionId: string; approvalId: string }>()

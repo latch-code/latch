@@ -1,9 +1,13 @@
+import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AppSnapshot } from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
+import { startTestHost } from './helpers/host.ts'
 const require = createRequire(import.meta.url)
 const {
   activeReadyIds,
@@ -1560,5 +1564,204 @@ describe('what waits, from Host snapshots', () => {
     controller.clearLocal()
     expect(badge).toHaveBeenLastCalledWith(0)
     expect(onLocalOffline).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows session name, status + project/agent subtitle, and latest reply excerpt when titles are on, withholds excerpts when off, and honors cross-device opened and instanceId restart', async () => {
+    const shown: Array<{ title: unknown; subtitle?: unknown; body: unknown }> = []
+    const closed: string[] = []
+    let instanceId = 'host-1'
+    let feed = { sequence: 0, activeIds: [] as string[], items: [] as Array<Record<string, unknown>> }
+    const controller = createNotifications({
+      snapshot: async () => ({ instanceId, tasks: [], approvals: [], notifications: feed }),
+      focused: () => false,
+      supported: () => true,
+      show: (payload: Record<string, unknown>) => {
+        shown.push({ title: payload.title, subtitle: payload.subtitle, body: payload.body })
+        return { close: () => closed.push(String(payload.body)) }
+      },
+      open: vi.fn(),
+    })
+    cleanup.push(() => controller.close())
+    await controller.set({ completion: true, failure: true, approval: true, title: true, sound: true })
+    await controller.poll()
+
+    // 1. With title ON and excerpt present: Title = session name, Subtitle = 已完成 · project · agent, Body = latest message!
+    feed = {
+      sequence: 1,
+      activeIds: ['rdy:s-icon:r1'],
+      items: [
+        {
+          seq: 1,
+          eventId: 'rdy:s-icon:r1',
+          category: 'ready',
+          kind: 'completed',
+          at: '2026-12-21T12:40:00.000Z',
+          active: true,
+          private: false,
+          sessionId: 's-icon',
+          sessionTitle: 'Latch Icon Repository Location',
+          projectName: 'latch',
+          agentName: 'Antigravity',
+          excerpt: '图标源位于 packages/ui/assets 与 apps/desktop/build，已整理完整路径清单。',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(shown).toHaveLength(1)
+    expect(shown[0]).toEqual({
+      title: 'Latch Icon Repository Location',
+      subtitle: '已完成 · latch · Antigravity',
+      body: '图标源位于 packages/ui/assets 与 apps/desktop/build，已整理完整路径清单。',
+    })
+    expect(activeReadyIds({ notifications: feed })).toEqual(['rdy:s-icon:r1'])
+
+    // 2. Opening the session on iPhone (`opened: true`) retracts the macOS banner AND clears Dock/Tray activeReadyIds!
+    feed = {
+      sequence: 2,
+      activeIds: ['rdy:s-icon:r1'],
+      items: [{ ...feed.items[0], opened: true }],
+    }
+    await controller.poll()
+    expect(closed).toEqual(['图标源位于 packages/ui/assets 与 apps/desktop/build，已整理完整路径清单。'])
+    expect(activeReadyIds({ notifications: feed })).toEqual([])
+
+    // 3. With title OFF (privacy default), excerpt is strictly withheld even on a public session.
+    await controller.set({ completion: true, failure: true, approval: true, title: false, sound: true })
+    feed = {
+      sequence: 3,
+      activeIds: ['rdy:s-priv-check:r1'],
+      items: [
+        ...feed.items,
+        {
+          seq: 3,
+          eventId: 'rdy:s-priv-check:r1',
+          category: 'ready',
+          kind: 'completed',
+          at: '2026-12-21T12:41:00.000Z',
+          active: true,
+          private: false,
+          sessionId: 's-priv-check',
+          sessionTitle: 'Sensitive Title',
+          projectName: 'latch',
+          agentName: 'Codex',
+          excerpt: '这段最新回复在隐藏标题时绝不能出现在横幅里。',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(shown).toHaveLength(2)
+    expect(shown[1]).toEqual({
+      title: 'Latch',
+      subtitle: 'latch · Codex',
+      body: '一个会话已完成。',
+    })
+
+    // 4. Host restart (`instanceId` changes) re-baselines cleanly even when sequence jumps above the previous watermark.
+    await controller.set({ completion: true, failure: true, approval: true, title: true, sound: true })
+    instanceId = 'host-2'
+    feed = {
+      sequence: 4,
+      activeIds: ['rdy:s-old-seed:r1'],
+      items: [
+        {
+          seq: 4,
+          eventId: 'rdy:s-old-seed:r1',
+          category: 'ready',
+          kind: 'completed',
+          at: '2026-12-21T12:42:00.000Z',
+          active: true,
+          private: false,
+          sessionId: 's-old-seed',
+          sessionTitle: 'Pre-existing after restart',
+        },
+      ],
+    }
+    await controller.poll()
+    expect(shown).toHaveLength(2)
+  })
+
+  it('delivers current-turn excerpts only over local host.sock attention snapshots and renders real desktop banners', async () => {
+    const plugin: HarnessPlugin = {
+      id: 'notif-excerpt-real',
+      name: 'Notification Excerpt Fixture',
+      version: '1',
+      description: 'Isolated real-Host notification excerpt fixture.',
+      activate(context) {
+        context.registerProvider({
+          id: 'notif-excerpt-real',
+          name: 'Notification Excerpt Fixture',
+          model: 'fixture',
+          async *stream({ messages }) {
+            const prompt = messages.findLast(message => message.role === 'user')?.content ?? ''
+            if (prompt.includes('FAIL_TURN_2')) throw new Error('Second turn failed without reply')
+            yield {
+              type: 'text',
+              text: '### 完成\n已定位 `packages/ui/assets` 图标目录，共 **4** 个导出尺寸。',
+            }
+            yield { type: 'finish', reason: 'stop' }
+          },
+        })
+      },
+    }
+    const testHost = await startTestHost({ plugins: [plugin] })
+    cleanup.push(() => testHost.close())
+    const owner = await testHost.enroll({ listener: 'unix', scopes: ['view', 'run'], dataScope: 'all' })
+    const remote = await testHost.enroll({ listener: 'loopback-tcp', scopes: ['view'], dataScope: 'all' })
+
+    const shown: Array<{ title: unknown; subtitle?: unknown; body: unknown }> = []
+    const controller = createNotifications({
+      snapshot: () => owner.json<AppSnapshot>('snapshot?part=attention'),
+      focused: () => false,
+      supported: () => true,
+      show: (payload: Record<string, unknown>) => {
+        shown.push({ title: payload.title, subtitle: payload.subtitle, body: payload.body })
+        return { close: vi.fn() }
+      },
+      open: vi.fn(),
+    })
+    cleanup.push(() => controller.close())
+    await controller.set({ completion: true, failure: true, approval: true, title: true, sound: true })
+    // Seed baseline snapshot over host.sock.
+    await controller.poll()
+
+    // Turn 1 finishes with Markdown reply: host.sock receives cleaned excerpt, loopback attention strips it.
+    const created = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: {
+        prompt: 'Latch Icon Repository Location',
+        requestId: randomUUID(),
+        mode: 'chat',
+        model: { providerId: 'notif-excerpt-real', model: 'fixture' },
+      },
+    })
+    await vi.waitFor(async () => expect((await testHost.host.bridge.detail(created.sessionId)).summary.status).toBe('idle'))
+    const localAttention = await owner.json<AppSnapshot>('snapshot?part=attention')
+    const remoteAttention = await remote.json<AppSnapshot>('snapshot?part=attention')
+    const localItem = localAttention.notifications?.items.find(item => item.sessionId === created.sessionId)
+    const remoteItem = remoteAttention.notifications?.items.find(item => item.sessionId === created.sessionId)
+    expect(localItem?.excerpt).toBe('完成 已定位 packages/ui/assets 图标目录，共 4 个导出尺寸。')
+    expect(remoteItem?.excerpt).toBeUndefined()
+
+    await controller.poll()
+    expect(shown).toHaveLength(1)
+    expect(shown[0]).toEqual({
+      title: 'Latch Icon Repository Location',
+      subtitle: '已完成 · Latch 内置',
+      body: '完成 已定位 packages/ui/assets 图标目录，共 4 个导出尺寸。',
+    })
+
+    // Turn 2 fails without assistant output: Host must NOT recycle Turn 1's reply excerpt onto the failure banner!
+    await owner.json(`tasks/${encodeURIComponent(created.sessionId)}/prompt`, {
+      method: 'POST',
+      body: { prompt: 'FAIL_TURN_2', requestId: randomUUID() },
+    })
+    await vi.waitFor(async () => expect((await testHost.host.bridge.detail(created.sessionId)).summary.status).toBe('failed'))
+    await controller.poll()
+    expect(shown).toHaveLength(2)
+    expect(shown[1]).toEqual({
+      title: 'Latch Icon Repository Location',
+      subtitle: 'Latch 内置',
+      body: '一个会话失败了。',
+    })
   })
 })

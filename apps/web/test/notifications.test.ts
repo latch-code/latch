@@ -838,4 +838,103 @@ describe('notification center model', () => {
     expect(summary.badgeCount).toBe(2)
     expect(summary.unreadCount).toBe(0)
   })
+
+  it('shows latest reply excerpt in browser notifications when titles are enabled, withholds it when off, and retracts when opened cross-device', async () => {
+    const harness = createHarness('granted')
+    const controller = createBrowserNotifications('latch.test.excerpt', harness.env)
+    await controller.set({ approval: true, completion: true, failure: true, title: true, sound: true })
+    controller.observe({ instanceId: 'h1', notifications: { sequence: 1, activeIds: [], items: [] } }, { appFocused: false })
+
+    controller.observe(
+      {
+        instanceId: 'h1',
+        notifications: {
+          sequence: 2,
+          activeIds: ['rdy:s1:r1'],
+          items: [
+            {
+              seq: 2,
+              eventId: 'rdy:s1:r1',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-21T12:40:00.000Z',
+              active: true,
+              private: false,
+              sessionId: 's1',
+              sessionTitle: 'Latch Icon Repository Location',
+              projectName: 'latch',
+              agentName: 'Antigravity',
+              excerpt: '图标源位于 packages/ui/assets，已整理完毕。',
+            },
+          ],
+        },
+      },
+      { appFocused: false },
+    )
+    expect(harness.shown).toHaveLength(1)
+    expect(harness.shown[0]).toMatchObject({
+      title: 'Latch Icon Repository Location',
+      body: '已完成 · latch · Antigravity\n图标源位于 packages/ui/assets，已整理完毕。',
+      closed: false,
+    })
+
+    // Marking read on another device (`opened: true`) closes the open browser notification immediately.
+    controller.observe(
+      {
+        instanceId: 'h1',
+        notifications: {
+          sequence: 3,
+          activeIds: ['rdy:s1:r1'],
+          items: [
+            {
+              seq: 2,
+              eventId: 'rdy:s1:r1',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-21T12:40:00.000Z',
+              active: true,
+              opened: true,
+              private: false,
+              sessionId: 's1',
+              sessionTitle: 'Latch Icon Repository Location',
+            },
+          ],
+        },
+      },
+      { appFocused: false },
+    )
+    expect(harness.shown[0]!.closed).toBe(true)
+
+    // With title OFF, excerpt is withheld strictly.
+    await controller.set({ approval: true, completion: true, failure: true, title: false, sound: true })
+    controller.observe(
+      {
+        instanceId: 'h1',
+        notifications: {
+          sequence: 4,
+          activeIds: ['rdy:s2:r1'],
+          items: [
+            {
+              seq: 4,
+              eventId: 'rdy:s2:r1',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-21T12:41:00.000Z',
+              active: true,
+              private: false,
+              sessionId: 's2',
+              sessionTitle: 'Secret',
+              projectName: 'latch',
+              excerpt: '不应展示的最新回复。',
+            },
+          ],
+        },
+      },
+      { appFocused: false },
+    )
+    expect(harness.shown[1]).toMatchObject({
+      title: 'Latch',
+      body: 'latch — 一个会话已完成。',
+    })
+  })
 })
