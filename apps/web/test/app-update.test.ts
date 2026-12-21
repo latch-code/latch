@@ -25,7 +25,7 @@ const view = (overrides: Partial<UpdateView>): UpdateView => ({
   ...overrides,
 })
 
-it('runs the action of the state it shows, and only 设置 leaves for Settings', () => {
+it('runs the action of the state it shows, and only 关于 leaves for Settings', () => {
   const calls: string[] = []
   const actions = {
     check: () => calls.push('check'),
@@ -54,6 +54,6 @@ it('runs the action of the state it shows, and only 设置 leaves for Settings',
   // A file that failed verification is not fetched again as it was: the feed is read again first.
   press(view({ state: 'failed', failure: { stage: 'verify', code: 'digest' } }), '重试')
   press(view({ state: 'failed', failure: { stage: 'install', code: 'unexpected' } }), '重试')
-  press(view({ state: 'available' }), '设置')
+  press(view({ state: 'available' }), '关于')
   expect(calls).toEqual(['download', 'install:now', 'install:at-quit', 'cancel', 'download', 'check', 'install:now', 'settings'])
 })

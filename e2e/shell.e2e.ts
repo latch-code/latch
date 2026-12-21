@@ -552,7 +552,7 @@ describe('the shell', () => {
     await page.emulateMedia({ colorScheme: 'light' })
     await page.screenshot({ path: `${CONNECTION_SHOTS}/app-update-plugins-1440-light.png`, animations: 'disabled' })
 
-    // A failed download keeps the release and offers the retry; 设置 is the one way to Settings › 关于.
+    // A failed download keeps the release and offers the retry.
     await push({ state: 'failed', installAtQuit: false, failure: { stage: 'download', code: 'network' } })
     await dialog.getByText('下载中断，当前版本照常可用', { exact: true }).waitFor()
     await dialog.getByRole('button', { name: '重试', exact: true }).click()
@@ -587,7 +587,8 @@ describe('the shell', () => {
     await dialog.getByText('0.2.0 已下载', { exact: true }).waitFor()
     await page.screenshot({ path: `${CONNECTION_SHOTS}/app-update-ready-820-light.png`, animations: 'disabled' })
     await noHorizontalOverflow(page)
-    await dialog.getByRole('button', { name: '设置', exact: true }).click()
+    // 关于 is the one way from here to Settings › 关于.
+    await dialog.getByRole('button', { name: '关于', exact: true }).click()
     await page.locator('.settings-page').waitFor()
     await page.context().close()
   })

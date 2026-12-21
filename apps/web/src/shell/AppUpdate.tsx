@@ -8,18 +8,19 @@ import { formatSize } from '../format.ts'
 const COPY = defineCopy(
   {
     available: (version: string) => `Latch ${version} 可更新`,
-    more: '设置',
+    about: '关于',
   },
   {
     available: (version: string) => `Latch ${version} available`,
-    more: 'Settings',
+    about: 'About',
   },
 )
 
 /**
  * The desktop app's own update inside 检查更新: where it stands, the one action that moves it on, what the install will
  * change and the release's notes. Its actions leave the layer open, so the download and the next step show in place;
- * Settings › 关于 keeps the automatic download switch and the list of sessions an install waits for.
+ * Settings › 关于 keeps the automatic download switch and the list of sessions an install waits for, behind 「关于」
+ * (the Harness section below has its own 「设置」).
  */
 export function AppUpdate({
   view,
@@ -140,7 +141,7 @@ export function AppUpdate({
                   close()
                   openAbout()
                 }}>
-                {COPY.more}
+                {COPY.about}
               </button>
             )}
           </div>
