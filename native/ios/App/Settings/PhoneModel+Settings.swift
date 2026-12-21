@@ -42,6 +42,6 @@ extension PhoneModel {
             "mode \(mode)",
             "pairing \(draft != nil)",
             "contentWindow \(verifiedUntil != nil)",
-        ].joined(separator: "\n")
+        ].joined(separator: "\n") + timeline.lines().map { "\ntimeline " + $0 }.joined()
     }
 }

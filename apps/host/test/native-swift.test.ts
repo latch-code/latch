@@ -78,7 +78,7 @@ const withGeneral = () => seedLegacyAgents({ general: { instructions: '先说结
 /** 通用 as a Host that kept one describes it in the snapshot; a Host without one sends nothing. */
 const generalSummary = { id: 'general', name: '通用', harnessId: 'standard', mode: 'agent', available: true }
 /** Every request the Hosts' native listeners received, by the device that sent it, as the Host saw it. */
-const nativeSeen = vi.hoisted(() => [] as Array<{ deviceId: string; method: string; path: string }>)
+const nativeSeen = vi.hoisted(() => [] as Array<{ deviceId: string; method: string; path: string; at?: number }>)
 const nativeDetailChecks = vi.hoisted(() => [] as Array<{ path: string; hadIfNoneMatch: boolean; status: number }>)
 /** `METHOD path` of requests the native listener answers 503 once without passing on: a write the Host never saw. */
 const nativeDrop = vi.hoisted(() => new Set<string>())
@@ -125,7 +125,7 @@ vi.mock('../src/native.ts', async importOriginal => {
       actual.startNativeHost({
         ...options,
         async handler(req, res, opening) {
-          nativeSeen.push({ deviceId: opening.deviceId, method: req.method ?? '', path: req.url ?? '' })
+          nativeSeen.push({ deviceId: opening.deviceId, method: req.method ?? '', path: req.url ?? '', at: Date.now() })
           if ((req.method ?? '') === 'GET' && (req.url ?? '').startsWith('/link/api/tasks/')) {
             const hadIfNoneMatch = typeof req.headers['if-none-match'] === 'string' && req.headers['if-none-match'].length > 0
             const writeHead = res.writeHead.bind(res)
@@ -5379,8 +5379,8 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       winners: true,
       filter: true,
       ring: true,
-      holdWithdrawsAtOnce: true,
-      holdExpires: true,
+      holdKeepsContent: true,
+      holdParksConnection: true,
       holdLockTearsDown: true,
       holdResumes: true,
       drafts: {
@@ -5505,6 +5505,153 @@ describe.skipIf(process.platform !== 'darwin')('Swift native core interoperabili
       await host.close()
     }
   }, 90_000)
+  it('measures returning to a conversation from the background on loopback and behind a 150 ms round trip', async () => {
+    const model = { providerId: 'return-fixture', model: 'fixture' }
+    const host = await startTestHost({
+      native: { host: '127.0.0.1', port: 0 },
+      demo: false,
+      plugins: [
+        {
+          id: model.providerId,
+          name: 'Return fixture',
+          version: '1',
+          description: '',
+          activate(context) {
+            context.registerProvider({
+              id: model.providerId,
+              name: 'Return fixture',
+              model: model.model,
+              async *stream() {
+                yield { type: 'text', text: '回到前台 '.repeat(400) }
+                yield { type: 'finish', reason: 'stop' }
+              },
+            })
+          },
+        },
+      ],
+    })
+    // Holds every chunk 75 ms each way, in order: a 150 ms round trip for the handshake and every request, as a relay adds.
+    const nativePort = host.host.nativePort!
+    const slow = createServer(client => {
+      const upstream = connect(nativePort, '127.0.0.1')
+      const relay = (to: typeof client) => {
+        let due = 0
+        return (chunk: Buffer) => {
+          due = Math.max(Date.now() + 75, due)
+          setTimeout(() => to.destroyed || to.write(chunk), due - Date.now())
+        }
+      }
+      client.on('data', relay(upstream))
+      upstream.on('data', relay(client))
+      const end = () => setTimeout(() => (client.destroy(), upstream.destroy()), 80)
+      client.on('error', end).on('close', end)
+      upstream.on('error', end).on('close', end)
+    })
+    await new Promise<void>(resolve => slow.listen(0, '127.0.0.1', resolve))
+    const flows = (process.env.LATCH_RETURN_FLOWS ?? 'legacy,kept').split(',')
+    try {
+      const { sessionId } = await host.host.bridge.createTask({ requestId: randomUUID(), prompt: 'return', mode: 'chat', model })
+      await vi.waitFor(async () => expect((await host.host.bridge.detail(sessionId)).summary.status).toBe('idle'))
+      const owner = await host.enroll({ listener: 'unix' })
+      const rows: Record<string, unknown> = {}
+      for (const [path, measurePort] of [
+        ['loopback', nativePort],
+        ['rtt150', (slow.address() as { port: number }).port],
+      ] as const) {
+        const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+        const result = (await invoke(
+          { operation: 'nativeReturn', flows, session: sessionId, payload: invitation.payload, port: nativePort, measurePort },
+          150_000,
+        )) as Record<string, unknown> & { deviceId: string }
+        for (const flow of flows) {
+          const scenarios = result[flow] as Record<string, { phases: Record<string, number>; spans: Array<{ from: number; to: number }> }>
+          for (const [scenario, value] of Object.entries(scenarios)) {
+            // Requests this device sent inside the measured spans, per run.
+            const requests = value.spans.map(
+              span => nativeSeen.filter(row => row.deviceId === result.deviceId && row.at! >= span.from && row.at! <= span.to).length,
+            )
+            rows[`${path}/${flow}/${scenario}`] = { ...value.phases, requests: Math.max(...requests) }
+            expect(value.phases.bodyLive ?? value.phases.streamLive).toBeGreaterThan(0)
+          }
+        }
+      }
+      const output = join(root, 'test-results/native-return')
+      await mkdir(output, { recursive: true })
+      await writeFile(join(output, `${flows.join('-')}.json`), JSON.stringify(rows, null, 2))
+      if (flows.includes('kept')) {
+        // A kept connection that stops answering: the replacement wins past the probe and takes the same window.
+        const markers = await mkdtemp(join(tmpdir(), 'latch-swift-return-'))
+        const silentMarker = join(markers, 'silent')
+        const silent = createServer(client => {
+          const upstream = connect(nativePort, '127.0.0.1')
+          const open = () => !existsSync(silentMarker)
+          client.on('data', (chunk: Buffer) => open() && upstream.write(chunk))
+          upstream.on('data', (chunk: Buffer) => open() && client.write(chunk))
+          const end = () => (client.destroy(), upstream.destroy())
+          client.on('error', end).on('close', end)
+          upstream.on('error', end).on('close', end)
+        })
+        await new Promise<void>(resolve => silent.listen(0, '127.0.0.1', resolve))
+        try {
+          const { invitation } = await owner.json<{ invitation: { payload: string } }>('native/pairings', { method: 'POST', body: {} })
+          const raced = await invoke(
+            {
+              operation: 'nativeReturnRace',
+              payload: invitation.payload,
+              port: nativePort,
+              session: sessionId,
+              silentPort: (silent.address() as { port: number }).port,
+              silentMarker,
+            },
+            60_000,
+          )
+          const { afterExpiry, ...rest } = raced as Record<string, unknown> & { afterExpiry: { from: number; to: number } }
+          expect(rest).toEqual({
+            replaced: true,
+            replacements: 1,
+            afterProbe: true,
+            sameWindow: true,
+            stillBound: true,
+            keptWasDirect: true,
+            streamResumed: true,
+            expiredGone: true,
+            readerRefused: true,
+            closedGone: true,
+          })
+          // The dial after an expiry reads the list but resumes no window.
+          const dialled = nativeSeen.filter(row => row.at! >= afterExpiry.from && row.at! <= afterExpiry.to).map(row => row.path)
+          expect(dialled.some(path => path.startsWith('/link/api/snapshot'))).toBe(true)
+          expect(dialled.filter(path => path.startsWith('/link/api/native/verification'))).toEqual([])
+        } finally {
+          await new Promise(resolve => silent.close(resolve))
+          await rm(markers, { recursive: true, force: true })
+        }
+      }
+    } finally {
+      await new Promise(resolve => slow.close(resolve))
+      await host.close()
+    }
+  }, 600_000)
+  it('keeps a return to the window: retention, Face ID, the probe race, the new mark and connection failures', async () => {
+    expect(await invoke({ operation: 'nativeReturnRules' }, 30_000)).toEqual({
+      retention: true,
+      faceIDNoAutoReopen: true,
+      race: {
+        quickKept: true,
+        refusedWithdraws: true,
+        silentReplaced: true,
+        deadReplacedAtOnce: true,
+        neitherFails: true,
+        lateProbeStillWins: true,
+      },
+      newMark: true,
+      newMarkPlacement: true,
+      failures: true,
+      diagnostics: true,
+      updatingDelayMs: 500,
+      probeMs: 300,
+    })
+  })
   it('retains an unanswered Swift helper creation when a successful HTTP response lacks its identity', async () => {
     const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
     const key = 'POST /link/api/custom-agents'
@@ -7518,6 +7665,15 @@ S4 -->|是\n继续| End["保留\\n"]`
         ],
         untilMs: 1000,
       },
+      // A catch-up longer than a screenful (a return, a replay) shows at once rather than spilling fast.
+      {
+        arrivals: [
+          [0, 10],
+          [1000, 2510],
+          [1100, 2530],
+        ],
+        untilMs: 1600,
+      },
     ]
     const reveal = [
       '第一段，**粗体** 与 `code`，还有 [链接](https://a.example/x)。\n\n## 二级标题\n\n- 一\n- 二 ~~删去~~\n\n后文。',
@@ -7541,7 +7697,8 @@ S4 -->|是\n继续| End["保留\\n"]`
         expect(shown![0] - time, `scenario ${index} arrival at ${time}`).toBeLessThanOrEqual(250 + frame)
       }
     }
-    const [even, burst, cancelled, closing, replaced] = runs as [Sample[], Sample[], Sample[], Sample[], Sample[]]
+    const [even, burst, cancelled, closing, replaced, catchUp] = runs as [Sample[], Sample[], Sample[], Sample[], Sample[], Sample[]]
+    expect(catchUp.find(([at]) => at >= 1000)?.[1]).toBe(2510)
     // Growing text never shows less than the frame before.
     for (const samples of [even, burst, cancelled])
       for (let index = 1; index < samples.length; index++) expect(samples[index]![1]).toBeGreaterThanOrEqual(samples[index - 1]![1])

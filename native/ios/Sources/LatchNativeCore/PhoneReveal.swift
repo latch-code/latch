@@ -9,6 +9,8 @@ import Foundation
  */
 public struct PhoneRevealPacer: Equatable, Sendable {
     public static let shortest = 0.12, longest = 0.18, maxLag = 0.25
+    /** A backlog longer than this (a return, a catch-up replay) is shown at once: pacing it would only spill it fast. */
+    public static let catchUp = 1500
 
     struct Arrival: Equatable, Sendable { let at: Double; let total: Int }
 
@@ -33,6 +35,7 @@ public struct PhoneRevealPacer: Equatable, Sendable {
         let total = max(0, total)
         guard started, continuing else { reset(total, at: now); return }
         advance(to: now)
+        if total - shown > Self.catchUp { reset(total, at: now); return }
         if total <= target {
             // Markdown that closes (`**word` becoming bold) draws fewer characters: never show more than there is.
             target = total; shown = min(shown, total)

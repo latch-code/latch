@@ -457,9 +457,11 @@ struct ConversationView: View {
                     }
                 }
                 if turns.isEmpty { footer }
+                let awayTurn = model.awayDividerTurn(session: id, turns: turns)
                 ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                     // One lazy child per turn, regardless of the number of cards attached to it.
                     VStack(alignment: .leading, spacing: 20) {
+                        if turn.id == awayTurn { ConversationAwayDivider() }
                         let isLast = index == turns.count - 1
                         let live = turn.id == liveTurn?.id
                         let latest = isLast && !sendingTurn && (!running || live)
@@ -615,6 +617,11 @@ struct ConversationView: View {
         VStack(spacing: 8) {
             VStack(spacing: 8) {
                 ControlPendingBar()
+                if let notice = model.hostNotice {
+                    ConversationHostNotice(notice: notice)
+                } else if model.returnUpdating {
+                    ConversationUpdatingMark().transition(.opacity)
+                }
                 if model.showsReconnectingBanner {
                     ConversationReconnectingBanner()
                         .transition(PhoneMotion.rise(reduce: reduceMotion))

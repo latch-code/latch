@@ -439,9 +439,26 @@ public actor NativeWorkspace {
     public func recheckWindow() async throws -> Bool {
         let (connection, current) = try transport()
         // Fail fast (6 s vs 15 s) if carrier NAT silently dropped the held socket while backgrounded.
-        let kept = try await verification.restore(on: connection, timeoutSeconds: 6)
+        let prepared = try await verification.prepareRestore(on: connection, timeoutSeconds: 6)
+        // A replacement that won the return race owns the window now: a late answer here must not bind it back.
         guard epoch == current else { throw NativeFailure.unavailable }
+        let kept = try await verification.installPrepared(prepare: prepared, on: connection) != nil
+        guard epoch == current else {
+            if let installed = self.connection { await verification.rebind(to: installed) }
+            throw NativeFailure.unavailable
+        }
         return kept
+    }
+    /**
+     * Long in the background: only the connection goes. The window, bodies, cursors and the installed epoch stay, so the
+     * return dials at once and its qualify resumes the same window on the new connection.
+     */
+    public func dropConnection() async {
+        // Only the connection held now: a late call never closes one a return has since installed.
+        guard let held = connection, let transport = installedTransport else { return }
+        await cancelFileTransfer()
+        guard connection === held, installedTransport === transport else { return }
+        await held.close()
     }
     /** Returns when the installed connection has closed, or at once without one. */
     public func transportEnded() async {

@@ -93,6 +93,15 @@ do {
     case "nativeRenewal":
         stage = "renewal"
         result = try await runNativeRenewal(input)
+    case "nativeReturn":
+        stage = "return"
+        result = try await runNativeReturn(input)
+    case "nativeReturnRules":
+        stage = "return-rules"
+        result = try await runNativeReturnRules()
+    case "nativeReturnRace":
+        stage = "return-race"
+        result = try await runNativeReturnRace(input)
     case "http2StreamOpening": result = try http2StreamOpeningFixture()
     case "linkMatches": result = try linkMatchesFixture(data)
     case "listStorage": result = try await listStorageFixture()

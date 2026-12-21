@@ -192,7 +192,7 @@ struct PhoneQuestionReminders: ViewModifier {
 
     private func reconcile() {
         let computerId = model.selectedHost?.id
-        let privateConfirmed = model.hasContentWindow && model.privateSnapshot.confirmed
+        let privateConfirmed = model.notifiesPrivate
         var summary = ledger.summary(computer: computerId, snapshot: model.snapshot, privateConfirmed: privateConfirmed)
         if phase == .active, model.hasLiveSnapshot, let visible = activeVisibleSession {
             let newlyRead = ledger.markSessionRead(visible, in: summary)
@@ -257,20 +257,20 @@ struct PhoneQuestionReminders: ViewModifier {
             .onChange(of: model.hasContentWindow) { _, _ in reconcile() }
             .onChange(of: push.hint) { _, _ in publishBanner() }
             .onChange(of: push.authorizationStatus) { _, _ in
-                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
+                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.notifiesPrivate)
                 syncIconBadge(summary)
             }
             .onChange(of: colorScheme) { _, _ in publishBanner() }
             .onChange(of: otherComputerUrgentCount) { _, _ in
-                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
+                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.notifiesPrivate)
                 syncIconBadge(summary)
             }
             .onChange(of: push.badgeMode) { _, _ in
-                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
+                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.notifiesPrivate)
                 syncIconBadge(summary)
             }
             .onChange(of: ledger.revision) { _, _ in
-                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
+                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.notifiesPrivate)
                 syncIconBadge(summary)
             }
             .onChange(of: phase) { _, _ in reconcile() }

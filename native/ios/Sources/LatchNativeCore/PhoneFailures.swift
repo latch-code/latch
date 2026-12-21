@@ -26,6 +26,17 @@ public enum PhoneFailures {
         }
     }
 
+    /**
+     * A failure on the way to the computer (connecting, rereading the list, reopening a body after a return) never stops
+     * the person: only revocation, another identity, unavailable storage and an unknown result still need a decision.
+     */
+    public static func shownOnConnection(_ failure: Error, retryable: Bool) -> PhoneFailureShown {
+        switch failure as? NativeFailure {
+        case .revoked?, .identityMismatch?, .storageUnavailable?, .resultUnknown?: .alert
+        default: .notice(retry: retryable)
+        }
+    }
+
     public static func words(_ failure: Error) -> String {
         (failure as? NativeFailure)?.errorDescription ?? "暂时无法完成，请稍后重试。"
     }

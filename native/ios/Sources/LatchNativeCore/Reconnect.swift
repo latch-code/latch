@@ -9,6 +9,10 @@ import Network
 public final class NativeConnectionTimeline: @unchecked Sendable {
     public enum Phase: String, Sendable, CaseIterable {
         case foreground, storeReady, firstBrowse, candidates, connect, connectFailed, qualify, install, verification, firstEvent
+        /** The list, the conversation's body on screen, and the body confirmed by the Host after a return. */
+        case listVisible, bodyVisible, bodyLive
+        /** The kept window's recheck answered; a replacement dial began beside an unanswered recheck. */
+        case recheck, replacement
     }
     public struct Entry: Sendable, Equatable {
         public let round: UInt32
@@ -42,6 +46,13 @@ public final class NativeConnectionTimeline: @unchecked Sendable {
         if fresh { record(phase, path: path) }
     }
     public func entries() -> [Entry] { lock.lock(); defer { lock.unlock() }; return ring }
+    /** The last rounds as text for diagnostics: `round phase[:path] ms`, nothing else. */
+    public func lines(rounds: Int = 3) -> [String] {
+        let all = entries(), last = all.last?.round ?? 0
+        return all.filter { last &- $0.round < UInt32(max(1, rounds)) }.map { entry in
+            "\(entry.round) \(entry.phase.rawValue)\(entry.path.map { ":" + $0.rawValue } ?? "") \(entry.ms)ms"
+        }
+    }
 }
 
 /** A selection can open once the Host lists it. Only a short background hold requires the previous lease. */
@@ -541,44 +552,55 @@ public struct NativeNetworkChangeFilter: Sendable {
 }
 
 /**
- * A short background keeps the connection, workspace and in-memory window token for at most `limit`. Content is withdrawn
- * on entry; the end comes once, by return, release or expiry, and `finish` (the background task) runs exactly once.
+ * The App's stay in the background. Content and the in-memory window stay (`PhoneReturnRetention`); the connection stays
+ * for at most `limit`. Then, or when the connection dies first, `park` drops only the connection and `finish` (the
+ * background task) runs, each exactly once. The stay ends once: by return, or by release for lock, revocation or a switch.
  */
 @MainActor public final class NativeBackgroundHold {
-    public static let limit: Duration = .seconds(30)
+    public nonisolated static let limit: Duration = .seconds(30)
+    public enum Return: Equatable, Sendable { case none, kept, parked }
     private let limit: Duration
     private var timer: Task<Void, Never>?
     private var finish: (@MainActor () -> Void)?
-    private var expire: (@MainActor () -> Void)?
+    private var park: (@MainActor () -> Void)?
+    private var staying = false
     public init(limit: Duration = NativeBackgroundHold.limit) { self.limit = min(limit, Self.limit) }
-    public var holding: Bool { finish != nil }
-    public func enter(withdraw: () -> Void, finish: @escaping @MainActor () -> Void, expire: @escaping @MainActor () -> Void) {
+    /** In the background with content kept, whether or not the connection still is. */
+    public var holding: Bool { staying }
+    /** The connection was dropped; the window and the body were not. */
+    public private(set) var parked = false
+    public func enter(prepare: () -> Void, finish: @escaping @MainActor () -> Void, park: @escaping @MainActor () -> Void) {
         release()
-        withdraw()
-        self.finish = finish; self.expire = expire
+        prepare()
+        staying = true; parked = false
+        self.finish = finish; self.park = park
         let limit = limit
         timer = Task { [weak self] in
             do { try await Task.sleep(for: limit) } catch { return }
             self?.expired()
         }
     }
-    /** Back in the foreground: true when the connection was still held. The window is the Host's to recheck. */
-    public func resume() -> Bool {
-        guard holding else { return false }
-        end(); return true
+    /** Back in the foreground: whether the connection was still held. The window is the Host's to recheck either way. */
+    public func resume() -> Return {
+        guard staying else { return .none }
+        let kept = !parked
+        end(); return kept ? .kept : .parked
     }
-    /** Lock, revocation, a computer switch or a network change: the caller tears down itself. */
+    /** Lock, revocation, a computer switch or sign-out: the caller tears down itself. */
     public func release() { end() }
-    /** Ends the hold and runs the teardown, as when the time runs out. */
+    /** The time ran out or the held connection died: only the connection goes, and the background task ends. */
     public func expired() {
-        guard holding else { return }
-        let teardown = expire
-        end(); teardown?()
+        guard staying, !parked else { return }
+        parked = true
+        timer?.cancel(); timer = nil
+        let drop = park, done = finish
+        park = nil; finish = nil
+        drop?(); done?()
     }
     private func end() {
         timer?.cancel(); timer = nil
         let done = finish
-        finish = nil; expire = nil
+        finish = nil; park = nil; staying = false; parked = false
         done?()
     }
 }

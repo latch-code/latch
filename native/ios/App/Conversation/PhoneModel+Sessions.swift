@@ -279,6 +279,7 @@ extension PhoneModel {
         attachments: [String] = [], fileRefs: [PhoneFileMatches.Hit] = [], target: String?? = nil, draftOwner: UUID? = nil,
         autoTeam: Bool = false, autoTeamAgents: [String] = [], autoTeamEdits: Bool = false) async -> Bool {
         let queue = followUp == .queue, steer = followUp == .steer
+        awayFirstNew = nil
         guard transportReady else {
             notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
                 action: steer ? "引导本轮" : queue ? "加入队列" : "发送消息",

@@ -291,18 +291,6 @@ struct PhoneWindowKey: Equatable {
     }
 }
 
-private struct HeldNavigationRoute {
-    let tab: PhoneTab
-    let sessionId: String?
-    let agentPath: [String]
-    let selectedRoomId: String?
-    let appPath: [String]
-    let workItemsShown: Bool
-    let workItemId: String?
-    let boardSessionId: String?
-    let workPath: [PhoneWorkDestination]
-}
-
 @MainActor final class PhoneModel: ObservableObject {
     @Published var hosts: [RegisteredHost] = []
     var forgettingComputers: Set<String> = []
@@ -706,6 +694,7 @@ private struct HeldNavigationRoute {
         }
     }
     func applyCachedDetail(_ cached: NativeJSON) {
+        timeline.recordOnce(.bodyVisible)
         preservingCachedFlag = true
         if !detailCached { detailCached = true }
         detail = cached
@@ -797,6 +786,7 @@ private struct HeldNavigationRoute {
     /** True while a calm reconnecting banner should stay visible across Inbox, Work, Agents and Conversation. */
     var showsReconnectingBanner: Bool {
         restoringTransport && (reconnectingNoticeVisible || retryInitiated) && !offline && hostNotice == nil && selectedHost != nil
+            && !returnUpdating
     }
     /** True while returning from a <=30 s background hold and rechecking the window over Relay. */
     @Published private(set) var resumingHold = false
@@ -1100,8 +1090,18 @@ private struct HeldNavigationRoute {
     private(set) var hostClockOffset: TimeInterval = 0
     /** Where to come back to after the App returns from the background: within this process only. */
     private var resumeSession: String?
-    /** Opaque navigation identifiers preserved only across a valid <=30 s background hold. */
-    private var heldRoute: HeldNavigationRoute?
+    /** The quiet 「更新中」 of a return, raised only when nothing confirmed within `PhoneReturnPresentation.updatingDelay`. */
+    @Published private(set) var returnUpdating = false
+    /** In the background the kept window still counts nothing private toward alerts or the badge, as before it was kept. */
+    var notifiesPrivate: Bool { hasContentWindow && privateSnapshot.confirmed && !hold.holding }
+    /** When the App left the foreground with content kept, on the clock that counts sleep. */
+    private var backgroundedAt: ContinuousClock.Instant?
+    /** A return's probe and replacement decide; a failure seen beside them does not start a second recovery. */
+    private var returnRacing = false
+    private var returnPresentation: Task<Void, Never>?
+    /** What the open conversation showed when the App left the foreground, and the first message that came after it. */
+    var awayMark: PhoneAwayMark?
+    @Published var awayFirstNew: (session: String, message: String)?
     private var pendingLoadedLease: BodyLease?
     var usageWarmupLease: BodyLease?
     /** A session was open when the App locked and reopens by itself: its outline stands in while the store opens. */
@@ -1258,7 +1258,10 @@ private struct HeldNavigationRoute {
         else { lock() }
     }
     func open() async {
-        if hold.holding { await returnFromHold(); return }
+        if hold.holding {
+            if UIApplication.shared.applicationState != .background { await returnFromHold() }
+            return
+        }
         guard store == nil, storageAvailable else { return }
         timeline.begin()
         let current = generation
@@ -1331,9 +1334,10 @@ private struct HeldNavigationRoute {
         if let host = defaultHost { await connect(host) }
     }
     /**
-     * Going to the background withdraws content and previews at once. With the Mac connected and the data unlocked, the
-     * connection, workspace and in-memory window token stay for at most 30 s, passively: no dial, stream or poll. Lock,
-     * revocation, a dead connection, a network change, a computer switch or the time running out tear everything down.
+     * Going to the background draws the privacy cover only (`PhoneReturnRetention`). With the Mac connected and the data
+     * unlocked, the body, earlier pages, caches and the in-memory window token stay; the connection stays for at most 30 s,
+     * passively: no dial or poll. Then only the connection goes. Lock, revocation, a computer switch or sign-out tear
+     * everything down; the window's own timer withdraws the body when it runs out, connection or not.
      */
     func enterBackground() {
         notices.clear()
@@ -1341,35 +1345,27 @@ private struct HeldNavigationRoute {
         networkGeneration = UUID(); directHints.removeAll()
         guard workspace != nil, transportReady, store != nil, pairing == nil, draft == nil, !protectedDataLocked,
               UIApplication.shared.isProtectedDataAvailable else { lock(); return }
-        hold.enter(withdraw: { withdrawForHold() }, finish: { [weak self] in
+        if let bodyLease, PhoneReturnRetention.onBackground(protectedData: true, windowValid: bodyLease.valid) == .withdraw {
+            closeBodyWindow(bodyLease, current: generation)
+        }
+        backgroundedAt = .now
+        hold.enter(prepare: { prepareForHold() }, finish: { [weak self] in
             guard let self, self.holdTask != .invalid else { return }
             UIApplication.shared.endBackgroundTask(self.holdTask); self.holdTask = .invalid
-        }, expire: { [weak self] in self?.lock() })
+        }, park: { [weak self] in self?.parkConnection() })
         holdTask = UIApplication.shared.beginBackgroundTask(withName: "latch-hold") { [weak self] in
             MainActor.assumeIsolated { self?.hold.expired() }
         }
         if holdTask == .invalid { hold.expired() }
     }
-    private func withdrawForHold() {
+    private func prepareForHold() {
         // The process may not come back from the background: unsent text goes to the vault while the window is open.
         archiveDrafts(to: workspace)
         rememberInterruptedUploads()
         withdrawCachedSelection()
         questionAttention = nil; agentTopicToOpen = nil
-        let activeWorkSession = workPath.contains(where: { $0.openedSession == sessionId }) || boardSessionId == sessionId
-        if let sessionId, !activeWorkSession { resumeSession = sessionId }
-        heldRoute = HeldNavigationRoute(
-            tab: tab,
-            sessionId: activeWorkSession ? nil : sessionId,
-            agentPath: agentPath,
-            selectedRoomId: selectedRoomId,
-            appPath: appPath,
-            workItemsShown: workItemsShown,
-            workItemId: workItemId,
-            boardSessionId: boardSessionId,
-            workPath: workPath
-        )
-        // Keep only already-Host-uploaded ready refs (no staged disk files, no thumbnails) bound to this lease.
+        awayMark = sessionId.flatMap { PhoneAwayMark(session: $0, detail: detail) }
+        // Staged picks are files on disk: keep only already-Host-uploaded ready refs (no thumbnails) bound to this lease.
         if let lease = bodyLease, lease.valid {
             var kept: [String: PhoneAttachTray] = [:]
             for (key, tray) in attachTrays {
@@ -1380,8 +1376,8 @@ private struct HeldNavigationRoute {
         } else {
             heldReadyAttachments = nil
         }
-        eventTask?.cancel(); eventTask = nil
-        refreshTask?.cancel(); expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; initialListTask?.cancel(); cancelReconnect()
+        eventTask?.cancel(); eventTask = nil; bodyRead?.cancelPending()
+        refreshTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; initialListTask?.cancel(); cancelReconnect()
         // The process may not come back from the background: flush dirty session bodies and stream cursors now.
         if let workspace {
             Task {
@@ -1392,15 +1388,24 @@ private struct HeldNavigationRoute {
         }
         proximityTask?.cancel(); proximityTask = nil; cancelUpgrade()
         streamGeneration = UUID(); stopWatching(forget: false)
-        cancelPreview(); clearPrivateContent(); verifiedUntil = nil
-        agentPath = []; selectedRoomId = nil; appPath = []; resetWorkItems(); proposals.clear(); agentResults.clear()
-        PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); windowCache.clear(); MarkdownCache.clear(); MarkdownStyle.clearCache()
+        // Decrypted previews and staged attachments are files on disk: they never outlast the foreground.
+        cancelPreview(); PreviewFiles.clear(); clearAttachments()
         // When APNs is not active for this computer (or when a companion Live Activity is running), keep a lightweight
         // list-only watch during the 30s hold (0 dummy cells via standby, 0 private content) so completion/approval/
         // failure events fire a local fallback alert and flip the Live Activity to its 45s finish summary card.
         if let workspace, let transport = installedTransport, transport.valid {
             startHoldStatusEvents(workspace: workspace, transport: transport, current: generation)
         }
+    }
+    /**
+     * Thirty seconds in the background, or the held connection died: only the connection goes, never the window. With
+     * Face ID on, the window and the body go with it (`PhoneReturnRetention.locksAfterAway`).
+     */
+    private func parkConnection() {
+        eventTask?.cancel(); eventTask = nil; streamGeneration = UUID()
+        transportWatch?.cancel(); transportWatch = nil
+        guard !protectedDataLocked, UIApplication.shared.isProtectedDataAvailable, !PhoneFaceID.isOn else { lock(); return }
+        if let workspace { Task { await workspace.dropConnection() } }
     }
     private func startHoldStatusEvents(workspace: NativeWorkspace, transport: NativeTransportEpoch, current: UUID) {
         let streamId = streamGeneration
@@ -1418,6 +1423,7 @@ private struct HeldNavigationRoute {
                         let checkpoint = try await workspace.listCheckpoint()
                         guard !Task.isCancelled, self.generation == current, self.streamGeneration == streamId,
                               self.hold.holding, self.installedTransport === transport, transport.valid else { return }
+                        // Alerts in the background see what they saw before the window was kept: no private rows.
                         self.adoptSnapshot(checkpoint, windowOpen: false)
                         if let applied = self.snapshot["revision"].integer {
                             try? await workspace.acknowledge(event, from: stream, sessionId: nil, appliedRevision: applied)
@@ -1437,84 +1443,131 @@ private struct HeldNavigationRoute {
                     }
                 }
             } catch {
-                // Background hold is best-effort; if the socket drops, lock() cleans up when the hold expires.
+                // Background hold is best-effort; if the socket drops, the hold parks the connection.
             }
         }
     }
-    /** Back within the hold: the Host rechecks the window on the kept connection, which never extends it. */
+    /**
+     * Before the privacy cover lifts, in the same main-thread turn: a device that is locked shows nothing, and a window
+     * that ran out while the process was suspended takes its body down before the first frame draws.
+     */
+    func prepareForeground() {
+        guard hold.holding else { return }
+        guard !protectedDataLocked, UIApplication.shared.isProtectedDataAvailable else { lock(); return }
+        // A suspended process runs no timer: the time away is read from the clock, which counts sleep.
+        if let since = backgroundedAt, PhoneReturnRetention.locksAfterAway(faceID: PhoneFaceID.isOn, away: since.duration(to: .now)) {
+            lock(); return
+        }
+        if let bodyLease,
+           PhoneReturnRetention.onReturn(protectedData: true, windowValid: bodyLease.valid) == .withdraw {
+            closeBodyWindow(bodyLease, current: generation)
+        }
+    }
+    /**
+     * Back in the foreground: what was on screen still is. The Host rechecks the window on the kept connection, which
+     * never extends it; unanswered after 300 ms, a replacement dials beside it. Without a kept connection one dials at once
+     * and its qualify resumes the still-valid window. A refused recheck withdraws at once.
+     */
     private func returnFromHold() async {
-        guard hold.resume() else { return }
+        prepareForeground()
+        let resumed = hold.resume()
+        guard resumed != .none else { return }
         eventTask?.cancel(); eventTask = nil; streamGeneration = UUID()
-        guard let workspace, let host = selectedHost, let transport = installedTransport, transport.valid, storageAvailable else { lock(); await open(); return }
-        await workspace.setPaddingStandby(false)
-        resumingHold = true
-        defer { resumingHold = false }
         timeline.begin()
-        let current = generation, selected = contentGeneration, resume = resumeSession
-        let route = heldRoute
-        let stashedAttachments = heldReadyAttachments
+        noteReturnVisible()
+        guard let workspace, let host = selectedHost, storageAvailable else { lock(); await open(); return }
+        await workspace.setPaddingStandby(false)
+        let current = generation
+        beginReturnPresentation(current)
+        // Ready attachments come back with the window they were bound to; a refused window takes them down with it.
+        if let stashed = heldReadyAttachments, let lease = bodyLease, lease.valid, lease.sameWindow(as: stashed.lease) {
+            for (key, tray) in stashed.trays where attachTrays[key] == nil { attachTrays[key] = tray }
+        }
         heldReadyAttachments = nil
-        heldRoute = nil
-        resumeSession = nil
+        noteInterruptedUploads()
         watchOthers()
-        do {
-            let kept = try await workspace.recheckWindow()
-            guard generation == current, installedTransport === transport, storageAvailable else { return }
-            timeline.record(.verification)
+        guard resumed == .kept, let transport = installedTransport, transportReady else {
+            // The connection went at 30 s: dial at once; adoptTransport binds the resumed window and reopens the streams.
+            if let transport = installedTransport, transportReady { recoverTransport(on: transport) } else { retryConnection() }
+            return
+        }
+        // The kept reader's stream (resumed from its applied cursor) and the list go out beside the recheck; a failure on
+        // the kept connection waits for the race instead of dialling a second time.
+        let reading = sessionId != nil && hasContentWindow && bodyLease?.valid == true
+        returnRacing = true
+        if reading { startEvents() }
+        let listing = Task { @MainActor [weak self] in await self?.refresh(includeSelectedBody: false) ?? false }
+        let outcome = await NativeReturnRace.run(
+            recheck: { try await workspace.recheckWindow() },
+            replace: { [weak self] in
+                guard let self, self.generation == current else { throw CancellationError() }
+                try await self.dialRound(host, workspace: workspace, current: current, recovering: true)
+            },
+            replacing: { [weak self] in self?.timeline.record(.replacement) })
+        returnRacing = false
+        guard generation == current, storageAvailable else { listing.cancel(); return }
+        switch outcome {
+        case .replaced:
+            // adoptTransport took over: it bound the resumed window, adopted the checkpoint and reopened the streams.
+            listing.cancel()
+            settleReturnPresentation()
+            await bookRefresher?.connectionChanged()
+            guard generation == current else { return }
+            await refreshControlPending()
+            return
+        case .failed:
+            listing.cancel()
+            if let proof = await workspace.verifiedRevocation() { await retire(host, proof: proof); return }
+            if installedTransport === transport { recoverTransport(on: transport) }
+            return
+        case let .kept(kept):
+            timeline.record(.recheck)
+            guard installedTransport === transport, transport.valid else { listing.cancel(); return }
             let lease = kept ? await workspace.lease() : nil
             guard generation == current, installedTransport === transport, transport.valid, storageAvailable, !hold.holding else { return }
-            if let lease {
-                try? bindBodyLease(lease, current: current)
-                if let stashedAttachments, lease.sameWindow(as: stashedAttachments.lease) {
-                    for (key, tray) in stashedAttachments.trays where attachTrays[key] == nil { attachTrays[key] = tray }
-                }
-                noteInterruptedUploads()
-                if let route, tab == route.tab {
-                    if !route.agentPath.isEmpty { agentPath = route.agentPath }
-                    if let room = route.selectedRoomId { selectedRoomId = room }
-                    if !route.appPath.isEmpty { appPath = route.appPath }
-                    if route.workItemsShown, offersWorkItems {
-                        workItemsShown = true
-                        workItemId = route.workItemId
-                        boardSessionId = route.boardSessionId
-                        workPath = route.workPath
-                    }
-                }
-                let hydrateId = route?.boardSessionId ?? route?.workPath.reversed().compactMap(\.openedSession).first ?? resume
-                if let hydrateId, (sessionId == hydrateId || route?.boardSessionId == hydrateId), detail == .null,
-                   let cached = try? await workspace.cachedDetail(hydrateId),
-                   generation == current, installedTransport === transport, lease.valid, !hold.holding {
-                    if sessionId != hydrateId { sessionId = hydrateId }
-                    cacheSessionBody(cached, for: hydrateId)
-                    applyCachedDetail(cached)
-                }
+            if let lease, (try? bindBodyLease(lease, current: current)) != nil {
+                // Same window: nothing on screen changes, and the renewal timer starts again.
+            } else if let bodyLease {
+                // The Host no longer holds the window: withdraw now (Face ID off reopens through the usual entry).
+                closeBodyWindow(bodyLease, current: current)
             }
-            let resumingConversation = kept && resume != nil && sessionId == resume && contentGeneration == selected
-            if resumingConversation { resumeAfterListing = visibleSessionIntent() }
-            // Refresh the list first before opening the list-only SSE stream so the stream's initial `refresh` at the
-            // same revision is acknowledged in place instead of triggering a duplicate `GET /link/api/snapshot`.
-            _ = await refresh(includeSelectedBody: false)
+            settleReturnPresentation()
+            // With no body open the list went first, so the list stream's opening `refresh` is acknowledged in place.
+            let listed = await listing.value
             guard generation == current, storageAvailable, !hold.holding, connected else { return }
-            if kept, let boardSession = boardSessionId, workItemsShown, PhoneSessions.mayReadBody(snapshot: snapshot, sessionId: boardSession) {
-                Task { await openSession(boardSession, resuming: lease) }
-            } else if !resumingConversation {
-                startEvents(listOnly: false)
-            } else if eventTask == nil, openingSessionId == nil {
-                // A partial list can leave the retained selection waiting. Keep watching for the missing row.
+            if !listed {
+                // Something on the kept connection failed while the race decided: read again, and reopen the streams.
+                guard await refresh(includeSelectedBody: false) else { return }
+                startEvents()
+            } else if !reading || bodyLease == nil {
                 startEvents()
             }
-            if !kept, PhoneUnlock.reopensAtExpiry(faceID: PhoneFaceID.isOn),
-               (sessionId != nil || tab == .agents || workItemsShown) {
+            if bodyLease == nil, PhoneReturnRetention.reopensAfterExpiry(faceID: PhoneFaceID.isOn, foreground: true),
+               (sessionId != nil || tab == .agents || workItemsShown), !reopeningContent {
                 reopeningContent = true
                 await reopenContent(current)
             }
             recoverInitialList()
             tryUpgrade()
-        } catch {
-            guard generation == current, installedTransport === transport, storageAvailable else { return }
-            if let proof = await workspace.verifiedRevocation() { await retire(host, proof: proof); return }
-            recoverTransport(on: transport)
         }
+    }
+    /** A body still on screen at the return is visible at once; the round's later phases measure from here. */
+    private func noteReturnVisible() {
+        if snapshot != .null { timeline.recordOnce(.listVisible) }
+        if let sessionId, detail["summary"]["id"].string == sessionId, hasContentWindow { timeline.recordOnce(.bodyVisible) }
+    }
+    /** Nothing is said for the first 500 ms; a return confirmed by then never flashes a banner. */
+    private func beginReturnPresentation(_ current: UUID) {
+        returnPresentation?.cancel()
+        returnPresentation = Task { [weak self] in
+            do { try await Task.sleep(for: PhoneReturnPresentation.updatingDelay) } catch { return }
+            guard let self, self.generation == current, !Task.isCancelled else { return }
+            self.returnUpdating = true
+        }
+    }
+    func settleReturnPresentation() {
+        returnPresentation?.cancel(); returnPresentation = nil
+        if returnUpdating { returnUpdating = false }
     }
     func openNewSession(choice: PhoneStartChoice? = nil, prompt: String? = nil) {
         PhoneKeyboard.dismiss()
@@ -1578,8 +1631,8 @@ private struct HeldNavigationRoute {
         rememberInterruptedUploads()
         if !hosts.isEmpty { reopening = true }
         heldReadyAttachments = nil
-        heldRoute = nil
         pendingLoadedLease = nil
+        awayMark = nil; awayFirstNew = nil; settleReturnPresentation()
         usageWarmupLease = nil
         deferredPostOpenWork = false
         withdrawCachedSelection()
@@ -1642,7 +1695,7 @@ private struct HeldNavigationRoute {
         let savingDrafts = archiveDrafts(to: previous)
         if !sameHost { interruptedUploads = [:]; ConversationScrollMemory.shared.clear() }
         storageOpening.close { await savingDrafts?.value; await self.closeConnection(previous, hostId: previousHost) }
-        workspace = nil; installedTransport = nil; activePathKind = nil; heldRoute = nil; pendingLoadedLease = nil; usageWarmupLease = nil; deferredPostOpenWork = false
+        workspace = nil; installedTransport = nil; activePathKind = nil; pendingLoadedLease = nil; usageWarmupLease = nil; deferredPostOpenWork = false
         clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview(); sessionId = nil; newSessionDraft = nil; agentPath = []; selectedRoomId = nil; appPath = []; controlPending = .null; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; verifiedUntil = nil; connected = false; offline = false; retryingFromOffline = false
         // Preserve already-hydrated cached list for the same host (cold start / reconnect) unless offline cache is blocked.
         if !sameHost || offlineCacheBlocked.contains(host.id) {
@@ -1721,7 +1774,7 @@ private struct HeldNavigationRoute {
             guard generation == current, storageAvailable, !(connected && installedTransport?.valid == true) else { return }
             retryInitiated = false; retryingFromOffline = false
             connected = false; offline = true; status = "不在线"
-            if !Self.outOfReach(error) { report(error, retry: { @MainActor [weak self] in self?.retryConnection() }) }
+            if !Self.outOfReach(error) { report(error, retry: { @MainActor [weak self] in self?.retryConnection() }, connection: true) }
             startReconnect()
         }
     }
@@ -1738,6 +1791,7 @@ private struct HeldNavigationRoute {
                 verifiedUntil = nil; expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil
             }
             installedTransport = path.epoch
+            settleReturnPresentation()
             if let selectedHost { offlineCacheBlocked.remove(selectedHost.id) }
             adoptSnapshot(path.checkpoint, windowOpen: bodyLease?.valid == true)
             connected = true; status = "已连接"
@@ -2054,7 +2108,9 @@ private struct HeldNavigationRoute {
 #if LATCH_SCREENS
         PhoneLive.connectionCheckpoint(.windowClosed, leaseValid: lease.valid, connected: connected)
 #endif
-        let willReopen = PhoneUnlock.reopensAtExpiry(faceID: PhoneFaceID.isOn)
+        // In the background nothing signs: the return reopens it (Face ID off) or offers 查看 (Face ID on).
+        let foreground = !hold.holding && UIApplication.shared.applicationState != .background
+        let willReopen = PhoneReturnRetention.reopensAfterExpiry(faceID: PhoneFaceID.isOn, foreground: foreground)
             && (lastReopen.map { $0.duration(to: .now) >= .seconds(60) } ?? true)
             && (sessionId != nil || tab == .agents || workItemsShown)
         if willReopen { reopeningContent = true }
@@ -2062,11 +2118,13 @@ private struct HeldNavigationRoute {
         eventTask?.cancel(); streamSessionId = nil
         if willReopen {
             Task { await reopenContent(current) }
-        } else if PhoneUnlock.reopensAtExpiry(faceID: PhoneFaceID.isOn) {
+        } else if PhoneReturnRetention.reopensAfterExpiry(faceID: PhoneFaceID.isOn, foreground: foreground) {
             startEvents()
             reopeningContent = true
             Task { await reopenContent(current) }
         } else {
+            // Nothing reopens it now: the expired token and the bodies read under it leave memory too.
+            if let workspace { Task { await workspace.invalidateContentWindow(lease) } }
             startEvents()
         }
     }
@@ -2090,7 +2148,7 @@ private struct HeldNavigationRoute {
                 openSession: { await self.openSession($0) })
         } catch {
             guard stillReading(), !(error is CancellationError) else { return }
-            if !wentAway(error) { report(error) }
+            if !wentAway(error) { report(error, retry: { @MainActor [weak self] in await self?.reopenContent(current) }, connection: true) }
         }
     }
     /** Selection changes withdraw App candidates immediately; the old handles can only close their own Core reader. */
@@ -2152,10 +2210,14 @@ private struct HeldNavigationRoute {
                 // Adopting changed scopes takes content down synchronously, before the body's assignment.
                 guard self.bodyIsCurrent(context) else { return false }
             }
-            if let detail = value.detail { self.showPublishedDetail(detail, session: context.session) }
+            if let detail = value.detail {
+                self.showPublishedDetail(detail, session: context.session)
+                self.noteAwayCatchUp(detail, session: context.session)
+            }
             return true
         }) else { return false }
         try await context.workspace.applied(receipt)
+        timeline.recordOnce(.bodyLive)
         return bodyIsCurrent(context)
     }
     private var lastVolatileSummaryProjectionAt: ContinuousClock.Instant?
@@ -2194,6 +2256,7 @@ private struct HeldNavigationRoute {
 
     /** What an accepted body publication changes: the detail, the list row it projects, attention and the Host's clock. */
     private func showPublishedDetail(_ detail: NativeJSON, session: String) {
+        timeline.recordOnce(.bodyVisible)
         // Pure streaming text/reasoning delta: update only the leaf `@Observable` overlay so the full
         // conversation tree, PromptComposer, AgentChat, and settled TurnViews do 0 body evaluations.
         if !detailCached, self.detail["summary"]["id"].string == session,
@@ -2473,7 +2536,10 @@ private struct HeldNavigationRoute {
         }
     }
     @discardableResult func refresh(includeSelectedBody: Bool = true) async -> Bool {
-        guard let workspace, !restoringTransport else { return false }
+        // In the background the kept window opens nothing new; the return rechecks it first. A wake (a push) that finds
+        // the data locked takes everything down then, without waiting for the return.
+        if hold.holding, protectedDataLocked || !UIApplication.shared.isProtectedDataAvailable { lock(); return false }
+        guard let workspace, !restoringTransport, !hold.holding else { return false }
         let current = generation, selected = sessionId, transport = installedTransport
         func sameConnection() -> Bool { generation == current && !restoringTransport && installedTransport === transport && transport?.valid != false }
         var reading = privateSnapshot.epoch
@@ -2517,7 +2583,7 @@ private struct HeldNavigationRoute {
             if wentAway(error) {
                 if let transport { recoverTransport(on: transport) }
             } else {
-                report(error, retry: { @MainActor [weak self] in _ = await self?.refresh() })
+                report(error, retry: { @MainActor [weak self] in _ = await self?.refresh() }, connection: true)
                 if selected == sessionId, detail == .null, verifiedUntil != nil { detailFailed = selected }
             }
             return false
@@ -2720,9 +2786,11 @@ private struct HeldNavigationRoute {
                     guard !Task.isCancelled, bodyIsCurrent(context), streamGeneration == streamId else { return }
                     let result = try await context.workspace.receiveForDisplay(event, from: source, for: context.reading)
                     guard !Task.isCancelled, bodyIsCurrent(context), streamGeneration == streamId else { return }
-                    timeline.recordOnce(.firstEvent)
+                    timeline.recordOnce(.firstEvent); timeline.recordOnce(.bodyLive)
                     if event.type == "heartbeat" || openedAt.duration(to: .now) >= .seconds(15) { eventRetryAttempt = 0 }
                     if event.type == "heartbeat" { noteHeard() }
+                    // The replay after the applied cursor is over: what arrives from here on is not 「新」 since leaving.
+                    if event.type == "heartbeat" || event.type == "resumed", context.publication == nil, context.update == nil { awayMark = nil }
                     switch result.event {
                     case let .update(update): queueBody(update, context: context)
                     case let .notice(notice):
@@ -2795,7 +2863,7 @@ private struct HeldNavigationRoute {
                     guard let applied else { return }
                     try await workspace.acknowledge(event, from: source, sessionId: selected, appliedRevision: applied)
                 }
-            } catch { if !(error is CancellationError), current == generation { report(error) } }
+            } catch { if !(error is CancellationError), current == generation { report(error, retry: { @MainActor [weak self] in _ = await self?.refresh() }, connection: true) } }
         }
     }
     func refreshInbox() async {
@@ -2803,7 +2871,7 @@ private struct HeldNavigationRoute {
         else if restoringTransport || offline { retryConnection() }
     }
     private func recoverTransport(on transport: NativeTransportEpoch) {
-        guard installedTransport === transport, transportReady, storageAvailable, !hold.holding,
+        guard installedTransport === transport, transportReady, storageAvailable, !hold.holding, !returnRacing,
               let interruption = reconnectPresentation.begin() else { return }
         reconnectingNoticeVisible = false
         eventTask?.cancel(); streamSessionId = nil; refreshTask?.cancel(); initialListTask?.cancel()
@@ -2815,6 +2883,7 @@ private struct HeldNavigationRoute {
                 do { try await Task.sleep(until: noticeAt, clock: .continuous) } catch { return }
                 guard let self, self.generation == current, self.installedTransport === transport else { return }
                 if self.reconnectPresentation.shouldShowReconnecting(for: interruption) {
+                    self.settleReturnPresentation()
                     self.reconnectingNoticeVisible = true
                 }
             }
@@ -2831,6 +2900,7 @@ private struct HeldNavigationRoute {
     }
     private func publishOffline() {
         guard !offline else { return }
+        settleReturnPresentation()
         offlineTask?.cancel(); offlineTask = nil
         reconnectingNoticeVisible = false
         retryInitiated = false
@@ -3027,7 +3097,8 @@ private struct HeldNavigationRoute {
 #if LATCH_SCREENS
             PhoneLive.connectionCheckpoint(.networkChanged, leaseValid: self.bodyLease?.valid == true, connected: self.connected)
 #endif
-            if self.hold.holding { self.lock(); return }
+            // A new network ends only the held connection; the window and the body stay, and the return dials.
+            if self.hold.holding { self.hold.expired(); return }
             let primaryUnchanged = previousSignature.map { $0.samePrimaryRoute(as: signature) } ?? false
             if primaryUnchanged && path.status == .satisfied {
                 await self.paths.forgetFailures()
@@ -3147,7 +3218,7 @@ private struct HeldNavigationRoute {
 #if LATCH_SCREENS
         if generation == current { PhoneLive.connectionCheckpoint(.bookFailed, leaseValid: bodyLease?.valid == true, connected: connected) }
 #endif
-        if generation == current, !wentAway(failure) { report(failure) }
+        if generation == current, !wentAway(failure) { report(failure, retry: { @MainActor [weak self] in self?.retryConnection() }, connection: true) }
     }
     private func startDiscovery(_ host: RegisteredHost, mode: NativeConnectionMode? = nil, book: NativeAddressBook? = nil) throws {
         guard (mode ?? effectiveConnectionMode(for: host)) != .relayOnly else {
@@ -3515,7 +3586,7 @@ private struct HeldNavigationRoute {
             generation = UUID(); cancelReconnect(); initialListTask?.cancel(); eventTask?.cancel(); expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; refreshTask?.cancel()
             resetBookRefresh(); proximityTask?.cancel(); proximityTask = nil
             hold.release(); transportWatch?.cancel(); transportWatch = nil; cancelUpgrade()
-            heldRoute = nil; pendingLoadedLease = nil; usageWarmupLease = nil
+            pendingLoadedLease = nil; usageWarmupLease = nil
             if let held = preopenedHostVault, held.hostId == host.id {
                 preopenedHostVault = nil
                 Task { await held.vault.lock() }
@@ -3574,7 +3645,7 @@ private struct HeldNavigationRoute {
      * other is a passing notice (`PhoneFailures.shown`). `retry` asks again: only a read or a request that sets a value,
      * never a write whose result is unknown. `blocking` keeps an alert for an action that grants or removes access.
      */
-    func report(_ failure: Error, retry: (@MainActor () async -> Void)? = nil, blocking: Bool = false) {
+    func report(_ failure: Error, retry: (@MainActor () async -> Void)? = nil, blocking: Bool = false, connection: Bool = false) {
         guard !(failure is CancellationError) else { return }
         if (failure as? NativeFailure) == .expired {
             // The conversation offers the way back in; a closed window is not an error to report.
@@ -3583,7 +3654,8 @@ private struct HeldNavigationRoute {
             return
         } else if (failure as? NativeFailure) == .forbidden || (failure as? NativeFailure) == .contextChanged { clearPrivateContent() }
         let words = PhoneFailures.words(failure)
-        switch blocking ? .alert : PhoneFailures.shown(failure, retryable: retry != nil) {
+        switch blocking ? .alert : connection ? PhoneFailures.shownOnConnection(failure, retryable: retry != nil)
+            : PhoneFailures.shown(failure, retryable: retry != nil) {
         case .alert: error = words
         case let .notice(again): notify(words, retry: again ? retry : nil)
         }
@@ -3678,6 +3750,7 @@ private struct HeldNavigationRoute {
         deferredSummarySession = nil
         lastVolatileSummaryProjectionAt = nil
         detail = .null; detailFailed = nil; pending = []; pendingLoadedLease = nil; usageWarmupLease = nil; contentGeneration = UUID(); PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); windowCache.clear(); MarkdownCache.clear(); MarkdownStyle.clearCache()
+        awayMark = nil; awayFirstNew = nil
         // Reading positions are offsets by session, not content: they stay for this computer, so a session reopens where it was read.
         contentSearch = PhoneContentSearch(); forkDraft = nil; draftInserts = [:]; editPaths = [:]
         // Diffs, notes and handoffs are content: they go with the window, and the review page with them.
@@ -3722,6 +3795,7 @@ private struct HeldNavigationRoute {
             windowOpen: windowOpen && !withdraw) else { return false }
         if adopting.confirmed != privateSnapshot.confirmed { privateSnapshot = adopting }
         let previousSources = workItemsShown ? snapshot["tasks"].array : []
+        timeline.recordOnce(.listVisible)
         let next = PhoneSessions.projectingCurrentSummary(snapshot: projected, detail: detail, sessionId: sessionId, cached: detailCached)
         // A reading that moved only the Host's clock keeps the list, its caches and every view drawn from it.
         if !PhoneSessions.sameListing(next, snapshot) { snapshot = next }

@@ -269,28 +269,30 @@ private func fixtureFailure(_ name: String) -> FixtureStage { FixtureStage(name:
     let entries = ring.entries()
     guard entries.count == NativeConnectionTimeline.capacity, entries.last?.phase == .firstBrowse,
           entries.filter({ $0.phase == .firstBrowse }).count == 1, entries.allSatisfy({ $0.round == 1 }) else { throw fixtureFailure("ring") }
-    // The hold: content goes on entry, the end comes once, and lock or expiry tears down.
+    // The stay: content is kept on entry; at the limit only the connection goes, once; return reports whether it was kept.
     var log: [String] = []
     let hold = NativeBackgroundHold(limit: .milliseconds(200))
-    hold.enter(withdraw: { log.append("withdraw") }, finish: { log.append("finish") }, expire: { log.append("teardown") })
-    guard log == ["withdraw"], hold.holding else { throw fixtureFailure("hold-enter") }
+    hold.enter(prepare: { log.append("prepare") }, finish: { log.append("finish") }, park: { log.append("park") })
+    guard log == ["prepare"], hold.holding, !hold.parked else { throw fixtureFailure("hold-enter") }
     try await Task.sleep(for: .milliseconds(100))
-    guard log == ["withdraw"] else { throw fixtureFailure("hold-early") }
+    guard log == ["prepare"] else { throw fixtureFailure("hold-early") }
     try await Task.sleep(for: .milliseconds(250))
-    guard log == ["withdraw", "finish", "teardown"], !hold.holding, !hold.resume() else { throw fixtureFailure("hold-expiry") }
+    hold.expired()
+    guard log == ["prepare", "park", "finish"], hold.holding, hold.parked else { throw fixtureFailure("hold-expiry") }
+    guard hold.resume() == .parked, !hold.holding, hold.resume() == .none else { throw fixtureFailure("hold-parked-return") }
     log = []
-    hold.enter(withdraw: { log.append("withdraw") }, finish: { log.append("finish") }, expire: { log.append("teardown") })
+    hold.enter(prepare: { log.append("prepare") }, finish: { log.append("finish") }, park: { log.append("park") })
     hold.release(); hold.expired(); hold.release()
     try await Task.sleep(for: .milliseconds(300))
-    guard log == ["withdraw", "finish"] else { throw fixtureFailure("hold-lock") }
+    guard log == ["prepare", "finish"], !hold.holding else { throw fixtureFailure("hold-lock") }
     log = []
-    hold.enter(withdraw: { log.append("withdraw") }, finish: { log.append("finish") }, expire: { log.append("teardown") })
+    hold.enter(prepare: { log.append("prepare") }, finish: { log.append("finish") }, park: { log.append("park") })
     let resumed = hold.resume(), again = hold.resume()
     try await Task.sleep(for: .milliseconds(300))
-    guard resumed, !again, log == ["withdraw", "finish"] else { throw fixtureFailure("hold-resume") }
+    guard resumed == .kept, again == .none, log == ["prepare", "finish"] else { throw fixtureFailure("hold-resume") }
     guard NativeBackgroundHold.limit == .seconds(30) else { throw fixtureFailure("hold-limit") }
-    return ["initialListRecovers": true, "backoff": true, "relayDelay": true, "winners": true, "filter": true, "ring": true, "holdWithdrawsAtOnce": true,
-        "holdExpires": true, "holdLockTearsDown": true, "holdResumes": true, "drafts": try reconnectDraftRules(), "presentation": try reconnectPresentationRules(), "liveness": try livenessRules()]
+    return ["initialListRecovers": true, "backoff": true, "relayDelay": true, "winners": true, "filter": true, "ring": true, "holdKeepsContent": true,
+        "holdParksConnection": true, "holdLockTearsDown": true, "holdResumes": true, "drafts": try reconnectDraftRules(), "presentation": try reconnectPresentationRules(), "liveness": try livenessRules()]
 }
 
 /** Recreating a composer's field only reads the live session's draft; it never commits the locked field's empty display. */

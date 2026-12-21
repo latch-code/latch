@@ -237,6 +237,11 @@ public actor NativeVerification {
         }
         return PreparedWindowRestore(opening: current, version: expected, state: .none)
     }
+    /** The installed connection after a recheck lost to a replacement: the held window belongs to it. */
+    func rebind(to connection: NativeHTTPConnection) {
+        guard let window, window.lease.valid, windowConnection != nil else { return }
+        windowConnection = ObjectIdentifier(connection)
+    }
     func installPrepared(prepare: PreparedWindowRestore, on connection: NativeHTTPConnection) throws -> BodyLease? {
         guard opening == prepare.opening, version == prepare.version else { throw NativeFailure.expired }
         switch prepare.state {

@@ -12,7 +12,7 @@ import UserNotifications
     var body: some Scene {
         WindowGroup {
             PhoneRootView().modifier(PhoneContentScope()).environmentObject(model).tint(.blue)
-                .task { await model.open() }
+                .task { delegate.beforeUncover = { [weak model] in model?.prepareForeground() }; await model.open() }
                 .onChange(of: phase) { _, next in
                     if next == .background { model.enterBackground() }
                     if next == .active { Task { await model.open() } }
@@ -45,7 +45,10 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
             return window
         }
     }
+    /** Runs before the cover lifts: a lock or an expiry while suspended takes the body down before it is seen. */
+    var beforeUncover: (@MainActor () -> Void)?
     func applicationDidBecomeActive(_ application: UIApplication) {
+        beforeUncover?()
         for window in privacy { window.isHidden = true }; privacy.removeAll()
     }
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
