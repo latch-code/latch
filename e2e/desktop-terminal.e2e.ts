@@ -362,7 +362,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await expect.poll(async () => Number(await resizer.getAttribute('aria-valuenow'))).toBe(height + 8)
       const savedHeight = Number(await resizer.getAttribute('aria-valuenow'))
       await screen.locator('.xterm').evaluate(element => element.setAttribute('data-test-mounted', 'retained'))
-      await panes.getByRole('button', { name: '收起侧栏', exact: true }).click()
+      await page.getByRole('button', { name: '收起侧栏', exact: true }).click()
       await expect.poll(() => page.locator('.app-shell').getAttribute('data-sidebar')).toBe('collapsed')
       await rightPanel.getByRole('region', { name: '项目文件', exact: true }).waitFor()
       // The dock has no close button of its own: its toggle shuts it.
@@ -381,7 +381,7 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await switchView(page, 'chat')
       await screen.locator('.xterm[data-test-mounted="retained"]').waitFor()
       await capture(page, 'independent-panes-1440')
-      await panes.getByRole('button', { name: '展开侧栏', exact: true }).click()
+      await page.getByRole('button', { name: '展开侧栏', exact: true }).click()
       await rightToggle.click()
       await rightPanel.waitFor({ state: 'hidden' })
       await panel.waitFor()

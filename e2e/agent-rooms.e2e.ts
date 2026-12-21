@@ -278,7 +278,7 @@ it(
         leadToggle: document.querySelectorAll('.titlebar-lead button[aria-label="收起侧栏"]').length,
         paneToggle: document.querySelectorAll('.workbench-pane-controls button[aria-label="收起侧栏"]').length,
       }))
-      expect(codeTitlebar).toEqual({ leadToggle: 0, paneToggle: 1 })
+      expect(codeTitlebar).toEqual({ leadToggle: 1, paneToggle: 0 })
       expect(await page.locator('aside').filter({ hasText: '桌面端联调 ·' }).count()).toBe(0)
       expect(await page.locator('.titlebar .agent-room-titlebar-inner').count()).toBe(0)
       await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()

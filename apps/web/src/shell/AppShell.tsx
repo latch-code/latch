@@ -538,7 +538,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                 '--inspector-width': columnOpen && placement?.kind === 'column' && !shell.marketplace ? `${inspectorWidth}px` : '0px',
                 '--inspector-open-width': `${inspectorWidth}px`,
                 '--dock-height': shell.terminalOpen && !shell.marketplace ? `${shell.dockHeight}px` : '0px',
-                '--workbench-pane-count': Number(panes.left) + Number(panes.terminal) + Number(panes.right),
+                '--workbench-pane-count': Number(panes.terminal) + Number(panes.right),
               }}>
               {!phone && <TitleBar shell={shell} draftSummary={draftSummary} boardWaiting={counts.attention} />}
               {viewport === 'tablet' && !shell.embeddedStage && <TabletRail shell={shell} boardWaiting={counts.attention} />}

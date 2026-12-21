@@ -26,7 +26,7 @@ import { UsageEntry } from '../usage/UsageEntry.tsx'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
 import { NotificationCenter } from './NotificationCenter.tsx'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
-import { WorkbenchPanes, workbenchPanes } from './WorkbenchPanes.tsx'
+import { WorkbenchPanes } from './WorkbenchPanes.tsx'
 import { WorkbenchComputer } from './WorkbenchNav.tsx'
 import { ViewSwitch } from './ViewSwitch.tsx'
 import type { ShellState } from './useShellLayout.tsx'
@@ -122,31 +122,31 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
         )}
         {!board
           && !embedded
-          && (sidebarColumn
-            ? !workbenchPanes(shell).left && (
-                <IconButton
-                  ref={sidebarToggle}
-                  label={sidebarCollapsed ? SHELL_COPY.expandSidebar : SHELL_COPY.collapseSidebar}
-                  icon={PanelLeftGlyph}
-                  shortcut={shortcutKeys('sidebar', desktop !== null) ?? undefined}
-                  aria-controls="session-navigation"
-                  aria-expanded={!sidebarCollapsed}
-                  onClick={() => {
-                    setSidebarShut(!sidebarCollapsed)
-                  }}
-                />
-              )
-            : sessions && (
-                <IconButton
-                  label={SHELL_COPY.openSessions}
-                  icon={PanelLeftGlyph}
-                  aria-controls="session-navigation"
-                  aria-expanded={drawer.open}
-                  onClick={() => {
-                    drawer.show()
-                  }}
-                />
-              ))}
+          && (sidebarColumn ? (
+            <IconButton
+              ref={sidebarToggle}
+              label={sidebarCollapsed ? SHELL_COPY.expandSidebar : SHELL_COPY.collapseSidebar}
+              icon={PanelLeftGlyph}
+              shortcut={shortcutKeys('sidebar', desktop !== null) ?? undefined}
+              aria-controls="session-navigation"
+              aria-expanded={!sidebarCollapsed}
+              onClick={() => {
+                setSidebarShut(!sidebarCollapsed)
+              }}
+            />
+          ) : (
+            sessions && (
+              <IconButton
+                label={SHELL_COPY.openSessions}
+                icon={PanelLeftGlyph}
+                aria-controls="session-navigation"
+                aria-expanded={drawer.open}
+                onClick={() => {
+                  drawer.show()
+                }}
+              />
+            )
+          ))}
         {shut && (
           <>
             {placed && <SpaceButtons {...spaces} />}
