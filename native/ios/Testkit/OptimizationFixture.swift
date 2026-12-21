@@ -1026,6 +1026,52 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         && fullWidthFileTokenOk
         && flexibleRangesOk
         && agentMentionPinyinOk
+    let surfaceCompactOk = !PhoneAgentRooms.isRichSurface("")
+        && !PhoneAgentRooms.isRichSurface("好的，马上开始处理！")
+        && !PhoneAgentRooms.isRichSurface("一\n二\n三")
+    let surfaceRichOk = PhoneAgentRooms.isRichSurface("一\n二\n三\n四")
+        && PhoneAgentRooms.isRichSurface("### 结论\n摘要")
+        && PhoneAgentRooms.isRichSurface("```swift\nlet ok = true\n```")
+        && PhoneAgentRooms.isRichSurface("| A | B |\n| --- | --- |\n| 1 | 2 |")
+        && PhoneAgentRooms.isRichSurface(String(repeating: "a", count: 180))
+    let grpMsg1 = PhoneAgentRooms.parseMessage(.object([
+        "id": .string("rmsg_1111111111111111"),
+        "at": .string("2026-12-21T10:00:00.000Z"),
+        "author": .object(["kind": .string("agent"), "agentId": .string("a1"), "harnessId": .string("standard")]),
+        "text": .string("第一句"),
+        "status": .string("completed"),
+    ]))!
+    let grpMsg2 = PhoneAgentRooms.parseMessage(.object([
+        "id": .string("rmsg_2222222222222222"),
+        "at": .string("2026-12-21T10:02:30.000Z"),
+        "author": .object(["kind": .string("agent"), "agentId": .string("a1"), "harnessId": .string("standard")]),
+        "text": .string("第二句"),
+        "status": .string("completed"),
+    ]))!
+    let grpMsgQuote = PhoneAgentRooms.parseMessage(.object([
+        "id": .string("rmsg_3333333333333333"),
+        "at": .string("2026-12-21T10:03:00.000Z"),
+        "author": .object(["kind": .string("agent"), "agentId": .string("a1"), "harnessId": .string("standard")]),
+        "text": .string("引用"),
+        "replyToId": .string("rmsg_1111111111111111"),
+        "status": .string("completed"),
+    ]))!
+    let grpMsgLate = PhoneAgentRooms.parseMessage(.object([
+        "id": .string("rmsg_4444444444444444"),
+        "at": .string("2026-12-21T10:18:00.000Z"),
+        "author": .object(["kind": .string("agent"), "agentId": .string("a1"), "harnessId": .string("standard")]),
+        "text": .string("稍后"),
+        "status": .string("completed"),
+    ]))!
+    let surfaceAndGroupingOk = surfaceCompactOk
+        && surfaceRichOk
+        && PhoneAgentRooms.isGroupedContinuation(previous: grpMsg1, current: grpMsg2)
+        && !PhoneAgentRooms.isGroupedContinuation(previous: grpMsg1, current: grpMsgQuote)
+        && !PhoneAgentRooms.isGroupedContinuation(previous: grpMsg1, current: grpMsgLate)
+        && !PhoneAgentRooms.shouldShowTimeDivider(previousAt: grpMsg1.at, currentAt: grpMsg2.at)
+        && PhoneAgentRooms.shouldShowTimeDivider(previousAt: grpMsg1.at, currentAt: grpMsgLate.at)
+        && PhoneAgentRooms.formatTimeDivider(grpMsgLate.at) != nil
+
     let agentOverhaulOk = matrixAltEyesOk
         && tabBadgeRoomsOk
         && generalFaceOk
@@ -1035,6 +1081,7 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         && unknownSettledOk
         && mentionParityOk
         && composerQueriesOk
+        && surfaceAndGroupingOk
 
     return [
         "rfcParity": rfcParity,

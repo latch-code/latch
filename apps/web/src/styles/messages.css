@@ -2061,9 +2061,181 @@ button.summary-file:hover {
   gap: var(--sp-8);
 }
 
-/* A helper's turn opens with its 16px face and its name, as the person knows it; nothing of the Harness or the model. */
+/* A helper's turn opens with its 20px face and its name, as the person knows it; nothing of the Harness or the model. */
+.assistant-meta-person {
+  height: 20px;
+}
 .assistant-meta-person > .agent-avatar {
   flex-shrink: 0;
+}
+.agent-dm-head-pulse {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-full);
+  background: var(--agent-bubble-hue, var(--agent-ink));
+  flex-shrink: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .agent-dm-head-pulse {
+    animation: agent-dm-pulse 1.5s ease-in-out infinite;
+  }
+}
+@keyframes agent-dm-pulse {
+  0% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+/* Quiet IM time divider in 1:1 Personal Agent DM (>= 15 min or new calendar day). */
+.im-time-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: var(--sp-16);
+  user-select: none;
+}
+.im-time-divider > span {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--sp-2) var(--sp-10);
+  border-radius: var(--r-full);
+  background: var(--band);
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 1:1 Personal Agent DM: Variant D Adaptive Soft Bubble (Code Session turns never set data-personal and stay frameless). */
+.turn-reply[data-personal] {
+  --agent-bubble-hue: var(--agent-ink);
+}
+.turn-reply[data-personal][data-hue='neutral'] {
+  --agent-bubble-hue: var(--agent-neutral);
+}
+.turn-reply[data-personal][data-hue='slate'] {
+  --agent-bubble-hue: var(--agent-slate);
+}
+.turn-reply[data-personal][data-hue='pine'] {
+  --agent-bubble-hue: var(--agent-pine);
+}
+.turn-reply[data-personal][data-hue='plum'] {
+  --agent-bubble-hue: var(--agent-plum);
+}
+.turn-reply[data-personal][data-hue='wisteria'] {
+  --agent-bubble-hue: var(--agent-wisteria);
+}
+.turn-reply[data-personal][data-hue='cocoa'] {
+  --agent-bubble-hue: var(--agent-cocoa);
+}
+.turn-reply[data-personal][data-hue='sand'] {
+  --agent-bubble-hue: var(--agent-sand);
+}
+.turn-reply[data-personal][data-hue='moss'] {
+  --agent-bubble-hue: var(--agent-moss);
+}
+.turn-reply[data-personal][data-hue='mist'] {
+  --agent-bubble-hue: var(--agent-mist);
+}
+.turn-reply[data-personal][data-hue='cobalt'] {
+  --agent-bubble-hue: var(--agent-cobalt);
+}
+.turn-reply[data-personal][data-hue='teal'] {
+  --agent-bubble-hue: var(--agent-teal);
+}
+.turn-reply[data-personal][data-hue='rose'] {
+  --agent-bubble-hue: var(--agent-rose);
+}
+.turn-reply[data-personal][data-hue='coral'] {
+  --agent-bubble-hue: var(--agent-coral);
+}
+.message-user + .turn-reply[data-personal] {
+  margin-top: var(--sp-24);
+}
+.turn-reply[data-personal] > .assistant-meta-person + * {
+  margin-top: var(--sp-8);
+}
+.turn-reply[data-personal] > .message-assistant {
+  align-items: flex-start;
+}
+.turn-reply[data-personal] > .message-assistant > .message-attachments {
+  align-self: stretch;
+}
+.agent-dm-bubble {
+  --surface: var(--raised);
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--r-4) var(--r-16) var(--r-16) var(--r-16);
+  background: var(--raised);
+  box-shadow: var(--sh-1);
+  transition:
+    border-color var(--m-micro) var(--e-micro),
+    box-shadow var(--m-micro) var(--e-micro);
+}
+.agent-dm-bubble[data-surface='compact'] {
+  width: fit-content;
+  max-width: min(84%, 100%);
+  padding: var(--sp-10) var(--sp-12);
+}
+.agent-dm-bubble[data-surface='rich'] {
+  width: 100%;
+  max-width: 100%;
+  padding: var(--sp-12) var(--sp-16);
+}
+@media (hover: hover) {
+  .agent-dm-bubble:not([data-streaming='true']):hover {
+    border-color: var(--line-strong);
+  }
+}
+.agent-dm-bubble[data-streaming='true'] {
+  border-color: color-mix(in srgb, var(--agent-bubble-hue, var(--agent-ink)) 34%, var(--line));
+  background: color-mix(in srgb, var(--agent-bubble-hue, var(--agent-ink)) 3.5%, var(--raised));
+}
+.agent-dm-bubble[data-settled-flash='true'] {
+  animation: agent-dm-settle-sheen var(--m-settle) var(--e-settle) both;
+}
+@keyframes agent-dm-settle-sheen {
+  0% {
+    border-color: color-mix(in srgb, var(--agent-bubble-hue, var(--agent-ink)) 48%, var(--line));
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--agent-bubble-hue, var(--agent-ink)) 22%, transparent),
+      var(--sh-1);
+  }
+  100% {
+    border-color: var(--line);
+    box-shadow: var(--sh-1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-dm-bubble[data-settled-flash='true'] {
+    animation: none;
+  }
+}
+:root[data-motion='reduce'] .agent-dm-bubble[data-settled-flash='true'] {
+  animation: none;
+}
+.agent-dm-bubble .message-content > :first-child {
+  margin-top: 0;
+}
+.agent-dm-bubble .message-content > :last-child {
+  margin-bottom: 0;
+}
+@media (max-width: 767.98px) {
+  .agent-dm-bubble[data-surface='compact'] {
+    max-width: 92%;
+  }
+  .agent-dm-bubble[data-surface='rich'] {
+    padding: var(--sp-10) var(--sp-12);
+  }
 }
 
 /* The live turn before its words: a small grey turning ring, 「思考中」 and the run's clock, where the reply will start. */

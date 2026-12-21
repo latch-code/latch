@@ -1,6 +1,6 @@
 import { UserText } from './MentionedText.tsx'
 import { MessageAttachments } from './MessageAttachments.tsx'
-import { createContext, Fragment, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { GitFork, RotateCcw } from 'lucide-react'
 import { splitChangeNote, type HarnessInfo, type Message } from '@latch-code/protocol'
 import { MessageContent, ReasoningContent } from '../MessageContent.tsx'
@@ -17,6 +17,7 @@ import { MarkTile } from './BrandTile.tsx'
 import { AgentAvatar } from '../agents/AgentAvatar.tsx'
 import { isolationBrief } from '../agents/helpers.ts'
 import { THOUGHT_WORDS } from '../agents/personWords.ts'
+import { roomAgentSurfaceKind } from '../agents/rooms/roomsModel.ts'
 import type { AgentAvatar as AgentAvatarValue } from '@latch-code/protocol'
 import { VisibleText } from './VisibleText.tsx'
 import { MESSAGE_COPY as COPY } from './messageRow.copy.ts'
@@ -203,14 +204,15 @@ export interface Speaker {
 }
 
 /** A helper's turn opens with its face and name, and nothing of the Harness or the model that ran it. */
-export function SpeakerLine({ speaker, demo = false }: { speaker: Speaker; demo?: boolean }) {
+export function SpeakerLine({ speaker, demo = false, live = false }: { speaker: Speaker; demo?: boolean; live?: boolean }) {
   useLocale()
   return (
     <div className="assistant-meta assistant-meta-person">
-      <AgentAvatar avatar={speaker.avatar} size={16} />
+      <AgentAvatar avatar={speaker.avatar} size={20} state={live ? 'running' : 'idle'} />
       <span className="assistant-meta-name">
         <VisibleText text={speaker.name} />
       </span>
+      {live && <span className="agent-dm-head-pulse" aria-hidden="true" />}
       {/* The demo model is never passed off as the helper's own answer. */}
       {demo && <span className="assistant-meta-model">{COPY.demo}</span>}
     </div>
@@ -534,23 +536,45 @@ function AssistantMessage({
   streaming,
   frozen,
   observeStream,
+  personalBubble = false,
 }: {
   message: Message
   streaming: boolean
   frozen: boolean
   observeStream: boolean
+  personalBubble?: boolean
 }) {
-  const text = usePacedText(message.text, streaming && !frozen)
+  const isStreaming = streaming && !frozen
+  const text = usePacedText(message.text, isStreaming)
   const stream = useRef<HTMLDivElement>(null)
-  useStreamingLayer(stream, observeStream && streaming && !frozen && !!message.text)
+  useStreamingLayer(stream, observeStream && isStreaming && !!message.text)
+  const wasStreamingRef = useRef(isStreaming)
+  const [justSettled, setJustSettled] = useState(false)
+  useEffect(() => {
+    const prev = wasStreamingRef.current
+    wasStreamingRef.current = isStreaming
+    if (personalBubble && prev && !isStreaming && message.text.length > 0) {
+      setJustSettled(true)
+      const timer = setTimeout(() => setJustSettled(false), 460)
+      return () => clearTimeout(timer)
+    }
+    if (isStreaming) setJustSettled(false)
+    return undefined
+  }, [personalBubble, isStreaming, message.text.length])
+  const surfaceKind = personalBubble && message.text ? roomAgentSurfaceKind(message.text) : undefined
   return (
     <article
-      className={`message message-assistant ${streaming && !frozen ? 'is-live' : ''}`}
+      className={`message message-assistant ${isStreaming ? 'is-live' : ''}`}
       data-message-id={message.id}
       aria-label={streaming ? COPY.live : undefined}>
       <MessageAttachments attachments={message.attachments} output inline />
       {message.text && (
-        <div ref={stream} className="message-text">
+        <div
+          ref={stream}
+          className={personalBubble ? 'message-text agent-dm-bubble' : 'message-text'}
+          data-surface={surfaceKind}
+          data-streaming={personalBubble && isStreaming ? 'true' : undefined}
+          data-settled-flash={personalBubble && justSettled ? 'true' : undefined}>
           <MessageContent text={text} streaming={streaming} />
         </div>
       )}
@@ -580,6 +604,7 @@ export const MessageRow = memo(
     onRetry,
     action,
     onHandoff,
+    personalBubble = false,
   }: {
     message: Message
     /** The private source binding supplies text in the sender’s own words. Offsets in the local prompt do not apply. */
@@ -608,6 +633,8 @@ export const MessageRow = memo(
     action?: { label: string; run: () => void }
     /** 交给代码任务… with this message chosen. */
     onHandoff?: (messageIds: string[]) => void
+    /** Renders 1:1 Personal Agent prose in an Adaptive Soft Bubble (Code Session stays frameless). */
+    personalBubble?: boolean
   }) {
     useLocale()
     if (message.role === 'user')
@@ -626,7 +653,15 @@ export const MessageRow = memo(
         />
       )
     if (message.role === 'system') return <SystemNote message={message} onRetry={onRetry} voice={voice} {...(action ? { action } : {})} />
-    return <AssistantMessage message={message} streaming={streaming} frozen={frozen} observeStream={observeStream} />
+    return (
+      <AssistantMessage
+        message={message}
+        streaming={streaming}
+        frozen={frozen}
+        observeStream={observeStream}
+        personalBubble={personalBubble}
+      />
+    )
   },
   (a, b) =>
     a.sourceText === b.sourceText
@@ -644,6 +679,7 @@ export const MessageRow = memo(
     && a.action?.label === b.action?.label
     && a.action?.run === b.action?.run
     && a.onHandoff === b.onHandoff
+    && a.personalBubble === b.personalBubble
     && a.message.id === b.message.id
     && a.message.interrupted === b.message.interrupted
     && a.message.errorCode === b.message.errorCode

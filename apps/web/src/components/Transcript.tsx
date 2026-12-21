@@ -15,6 +15,7 @@ import {
 } from '@latch-code/protocol'
 import { FeishuIncoming, FeishuInternalAnswer, feishuAnswerAnchor, useFeishuTurn } from '../agents/FeishuConversationTurn.tsx'
 import { THOUGHT_WORDS } from '../agents/personWords.ts'
+import { formatRoomTimeDivider, shouldShowRoomTimeDivider } from '../agents/rooms/roomsModel.ts'
 import { FileOpenContext } from '../preview/fileContext.ts'
 import { clearPlainFileMedia } from '../preview/mediaCache.ts'
 import { prewarmSessionMedia } from '../preview/prewarmMedia.ts'
@@ -570,6 +571,8 @@ interface TurnViewProps {
   userArrivedSettled?: boolean
   /** The model or thinking changed from the turn before: what changed, as `from → to`. */
   switched?: string
+  /** Quiet IM time divider above a 1:1 Personal Agent turn when >= 15 min or a new day passed. */
+  timeDivider?: string
   status?: StatusLineProps
   /** How far the prompt has got, while the agent has not answered. */
   delivery?: string
@@ -924,6 +927,7 @@ const TurnView = memo(function TurnView({
   plan,
   context: rowContext,
   switched,
+  timeDivider,
   retry,
   reportedContext,
   onForkFrom,
@@ -995,6 +999,7 @@ const TurnView = memo(function TurnView({
   const planVisible = Boolean(plan?.length)
   const planActivity = useMemo(() => planStepActivity(committed, planActive && planVisible), [committed, planActive, planVisible, locale])
   const personal = speaker !== undefined
+  const speakerHue = speaker ? (speaker.avatar === 'unknown' ? 'neutral' : speaker.avatar.hue) : undefined
   const hasProjectSources = useMemo(() => personal && committed.replies.some(isProjectSessionResult), [personal, committed])
   // The reply's author line and first block fade in when the page saw them appear, not after a load or a switch.
   const replyBefore = useLivePrevious(hasReply)
@@ -1083,6 +1088,11 @@ const TurnView = memo(function TurnView({
       data-settled={latest ? undefined : ''}
       data-has-insert={hasInsert ? '' : undefined}>
       {newMarkId && newMarkPlacement?.kind === 'turn' && <NewContentDivider messageId={newMarkId} />}
+      {timeDivider && (
+        <div className="im-time-divider" role="separator" aria-label={timeDivider}>
+          <span>{timeDivider}</span>
+        </div>
+      )}
       {turn.user?.freshContext && <TimelineDivider icon={Eraser} text={COPY.cleared} />}
       {switched && !speaker && <TimelineDivider text={switched} />}
       {turn.user && teamReturn ? (
@@ -1100,6 +1110,8 @@ const TurnView = memo(function TurnView({
       {hasReply && (
         <div
           className="turn-reply"
+          data-personal={personal ? '' : undefined}
+          data-hue={speakerHue}
           data-arrived={replyArrived ? '' : undefined}
           data-shown={tapped ? '' : undefined}
           onClick={
@@ -1113,7 +1125,7 @@ const TurnView = memo(function TurnView({
               : undefined
           }>
           {speaker ? (
-            <SpeakerLine speaker={speaker} demo={engine !== undefined} />
+            <SpeakerLine speaker={speaker} demo={engine !== undefined} live={trailingLive && !rowContext.frozen} />
           ) : (
             <AuthorLine
               name={harnessName}
@@ -1146,6 +1158,7 @@ const TurnView = memo(function TurnView({
                         observeStream={rowContext.observeStream === true}
                         frozen={rowContext.frozen}
                         coarse={rowContext.coarse}
+                        personalBubble={personal && !source}
                       />
                     </TurnPictured.Provider>
                   </ReplyViewport.Provider>
@@ -1644,8 +1657,17 @@ export const Transcript = memo(function Transcript({
     }
     return undefined
   }, [newMarkMessageId, projection.history, projection.turns, tail])
-  const renderTurn = (turn: Turn, latest: boolean) => {
+  const turnAnchorMs = (item: Turn | undefined): number | undefined => {
+    if (!item) return undefined
+    const times = turnTimes(item)
+    return times.startedAt ?? parseTime(item.replies[0]?.createdAt) ?? times.sentAt
+  }
+  const renderTurn = (turn: Turn, latest: boolean, previousTurn?: Turn) => {
     const verified = !confirmed || confirmed.has(turn.key)
+    const prevAt = speaker ? turnAnchorMs(previousTurn) : undefined
+    const curAt = speaker ? turnAnchorMs(turn) : undefined
+    const timeDivider =
+      speaker && curAt !== undefined && shouldShowRoomTimeDivider(prevAt, curAt) ? formatRoomTimeDivider(curAt) : undefined
     const committed = latest && committedTail ? committedTail : turn
     const synthetic = latest && committed !== turn
     // A resumed run is announced before its prompt is recorded. Its predecessor keeps its settled reply and footer.
@@ -1729,6 +1751,7 @@ export const Transcript = memo(function Transcript({
         arrived={latest && previousLast !== undefined && previousLast !== lastKey}
         userArrivedSettled={Boolean(turn.user?.requestId && wasSendingBubblePainted(turn.user.requestId))}
         {...(switches.has(turn.key) ? { switched: switches.get(turn.key)! } : {})}
+        {...(timeDivider ? { timeDivider } : {})}
         {...(trailingLive ? { status: statusProps } : {})}
         {...(delivery ? { delivery } : {})}
         {...(latest ? { summary: detail.summary } : {})}
@@ -1806,7 +1829,8 @@ export const Transcript = memo(function Transcript({
     const { elements, built, grouping } = current
     const row = (index: number) => {
       const turn = projection.history[index]!
-      if (windowing.mounted(index)) return (elements[index] ??= renderTurn(turn, false))
+      const prev = index > 0 ? projection.history[index - 1] : undefined
+      if (windowing.mounted(index)) return (elements[index] ??= renderTurn(turn, false, prev))
       const insert = inserts?.get(turn.key)
       return (
         <Fragment key={turn.key}>
@@ -1831,7 +1855,10 @@ export const Transcript = memo(function Transcript({
   }
   const { groups, remainder, grouping } = current
   const rows = tail
-    ? [...groups, <TurnGroup key={grouping.starts.at(-1)?.id ?? 0} rows={[...remainder, renderTurn(tail, true)]} />]
+    ? [
+        ...groups,
+        <TurnGroup key={grouping.starts.at(-1)?.id ?? 0} rows={[...remainder, renderTurn(tail, true, projection.history.at(-1))]} />,
+      ]
     : groups
 
   return (

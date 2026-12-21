@@ -19,6 +19,9 @@ struct AgentRoomView: View {
         let referencedSessions: [PhoneRoomSessionCardData]
         let canInspectSideSession: Bool
         let fileScope: ReplyFileScope?
+        let isRichSurface: Bool
+        let isGrouped: Bool
+        let timeDivider: String?
     }
 
     @State private var detail: PhoneRoomDetail?
@@ -96,9 +99,39 @@ struct AgentRoomView: View {
         return out
     }
 
-    private func buildDerivedRows(messages: [PhoneRoomMessage], byId: [String: PhoneRoomMessage], index: PhoneRoomSnapshotIndex) -> [String: RoomDerivedRow] {
+    private func buildDerivedRows(
+        blocks: [PhoneRoomTimelineBlock],
+        messages: [PhoneRoomMessage],
+        byId: [String: PhoneRoomMessage],
+        index: PhoneRoomSnapshotIndex
+    ) -> [String: RoomDerivedRow] {
         var rows: [String: RoomDerivedRow] = [:]
         rows.reserveCapacity(messages.count)
+        var groupedById: [String: Bool] = [:]
+        var dividerById: [String: String] = [:]
+        var prevBlockMsg: PhoneRoomMessage?
+        let now = Date()
+        for block in blocks {
+            switch block {
+            case .dispatch:
+                prevBlockMsg = nil
+            case let .message(msg):
+                if case .system = msg.author {
+                    prevBlockMsg = nil
+                    continue
+                }
+                let showDivider = PhoneAgentRooms.shouldShowTimeDivider(previousAt: prevBlockMsg?.at, currentAt: msg.at)
+                if showDivider {
+                    if let label = PhoneAgentRooms.formatTimeDivider(msg.at, now: now) {
+                        dividerById[msg.id] = label
+                    }
+                    groupedById[msg.id] = false
+                } else {
+                    groupedById[msg.id] = PhoneAgentRooms.isGroupedContinuation(previous: prevBlockMsg, current: msg)
+                }
+                prevBlockMsg = msg
+            }
+        }
         for msg in messages {
             let replySnippet: PhoneRoomReplyPreview? = msg.replyToId.flatMap { rid in
                 guard let ref = byId[rid] else { return nil }
@@ -137,11 +170,20 @@ struct AgentRoomView: View {
             let rowFileScope = canInspectSideSession
                 ? msg.sideSessionId.flatMap { ReplyFileScope.forKnownSession(model, session: $0) }
                 : nil
+            let isRichSurface: Bool
+            if case .agent = msg.author {
+                isRichSurface = PhoneAgentRooms.isRichSurface(msg.text)
+            } else {
+                isRichSurface = false
+            }
             rows[msg.id] = RoomDerivedRow(
                 replyPreview: replySnippet,
                 referencedSessions: referencedSessions,
                 canInspectSideSession: canInspectSideSession,
-                fileScope: rowFileScope
+                fileScope: rowFileScope,
+                isRichSurface: isRichSurface,
+                isGrouped: groupedById[msg.id] ?? false,
+                timeDivider: dividerById[msg.id]
             )
         }
         return rows
@@ -154,7 +196,7 @@ struct AgentRoomView: View {
         }
         let blocks = PhoneAgentRooms.groupTimeline(detail.messages)
         let byId = Dictionary(detail.messages.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let rows = buildDerivedRows(messages: detail.messages, byId: byId, index: index)
+        let rows = buildDerivedRows(blocks: blocks, messages: detail.messages, byId: byId, index: index)
         return (blocks, byId, rows)
     }
 
@@ -164,7 +206,7 @@ struct AgentRoomView: View {
         if cachedBlocks?.signature == sig { return }
         let blocks = PhoneAgentRooms.groupTimeline(detail.messages)
         let byId = Dictionary(detail.messages.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let rows = buildDerivedRows(messages: detail.messages, byId: byId, index: model.roomSnapshotIndex())
+        let rows = buildDerivedRows(blocks: blocks, messages: detail.messages, byId: byId, index: model.roomSnapshotIndex())
         cachedBlocks = (signature: sig, blocks: blocks, byId: byId, rows: rows)
     }
 
@@ -663,44 +705,63 @@ struct AgentRoomView: View {
                             case let .message(msg):
                                 let row = rows[msg.id]
                                 let isLatest = msg.id == detail.messages.last?.id
-                                EquatableView(
-                                    content: AgentRoomMessageRowView(
-                                        message: msg,
-                                        agent: msg.agentId.flatMap { index.agentById[$0] },
-                                        remoteLabel: msg.remote.map { model.roomRemoteComputerInfo(hostId: $0.hostId).name },
-                                        replyPreview: row?.replyPreview,
-                                        referencedSessions: row?.referencedSessions ?? [],
-                                        mentionAgents: index.mentionAgents,
-                                        agentById: index.agentById,
-                                        roomMentionChips: index.roomMentionChips,
-                                        fileScope: row?.fileScope,
-                                        isLatest: isLatest,
-                                        isAnchored: anchoredMessageId == msg.id,
-                                        canInspectSideSession: row?.canInspectSideSession ?? false,
-                                        canWrite: canWrite,
-                                        onInspect: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 0, isCodeSession: false) },
-                                        onOpenDiff: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 1, isCodeSession: false) },
-                                        onOpenCodeDiff: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 1, isCodeSession: true) },
-                                        onOpenSession: { sid in model.openAppOriginSession(sid) },
-                                        onOpenFile: { ref, root, sid in files.open(model, reference: ref, root: root, session: sid) },
-                                        onOpenAttachment: { chip in files.open(model, reference: chip.id, root: PreviewFiles.attachmentRoot, session: roomId) },
-                                        onJumpToMessage: { targetId in
-                                            jumpToMessageId = targetId
-                                            jumpToMessageTick &+= 1
-                                        },
-                                        onReply: { replyTo = msg },
-                                        onRetry: {
-                                            if case let .agent(aid, _, _, _) = msg.author {
-                                                Task { await runControl("retry", agentId: aid, messageId: msg.id) }
-                                            }
-                                        },
-                                        onStop: {
-                                            if case let .agent(aid, _, _, _) = msg.author {
-                                                Task { await runControl("stop", agentId: aid) }
-                                            }
+                                VStack(alignment: .leading, spacing: 10) {
+                                    if let divider = row?.timeDivider {
+                                        HStack {
+                                            Spacer()
+                                            Text(divider)
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle(PhoneTheme.muted)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 3)
+                                                .background(PhoneTheme.sunken.opacity(0.75), in: Capsule())
+                                            Spacer()
                                         }
+                                        .padding(.top, 2)
+                                        .accessibilityLabel("时间分隔 \(divider)")
+                                    }
+                                    EquatableView(
+                                        content: AgentRoomMessageRowView(
+                                            message: msg,
+                                            agent: msg.agentId.flatMap { index.agentById[$0] },
+                                            remoteLabel: msg.remote.map { model.roomRemoteComputerInfo(hostId: $0.hostId).name },
+                                            replyPreview: row?.replyPreview,
+                                            referencedSessions: row?.referencedSessions ?? [],
+                                            mentionAgents: index.mentionAgents,
+                                            agentById: index.agentById,
+                                            roomMentionChips: index.roomMentionChips,
+                                            fileScope: row?.fileScope,
+                                            isRichSurface: row?.isRichSurface ?? false,
+                                            isGrouped: row?.isGrouped ?? false,
+                                            isLatest: isLatest,
+                                            isAnchored: anchoredMessageId == msg.id,
+                                            canInspectSideSession: row?.canInspectSideSession ?? false,
+                                            canWrite: canWrite,
+                                            onInspect: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 0, isCodeSession: false) },
+                                            onOpenDiff: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 1, isCodeSession: false) },
+                                            onOpenCodeDiff: { sid in drawerTarget = DrawerTarget(sessionId: sid, initialTab: 1, isCodeSession: true) },
+                                            onOpenSession: { sid in model.openAppOriginSession(sid) },
+                                            onOpenFile: { ref, root, sid in files.open(model, reference: ref, root: root, session: sid) },
+                                            onOpenAttachment: { chip in files.open(model, reference: chip.id, root: PreviewFiles.attachmentRoot, session: roomId) },
+                                            onJumpToMessage: { targetId in
+                                                jumpToMessageId = targetId
+                                                jumpToMessageTick &+= 1
+                                            },
+                                            onReply: { replyTo = msg },
+                                            onRetry: {
+                                                if case let .agent(aid, _, _, _) = msg.author {
+                                                    Task { await runControl("retry", agentId: aid, messageId: msg.id) }
+                                                }
+                                            },
+                                            onStop: {
+                                                if case let .agent(aid, _, _, _) = msg.author {
+                                                    Task { await runControl("stop", agentId: aid) }
+                                                }
+                                            }
+                                        )
                                     )
-                                )
+                                }
+                                .padding(.top, (row?.isGrouped ?? false) ? -9 : 0)
                             }
                         }
                     }
@@ -2023,6 +2084,8 @@ private struct AgentRoomMessageRowView: View, Equatable {
     let agentById: [String: PhoneAgentEntry]
     let roomMentionChips: [PromptMentionChip]
     let fileScope: ReplyFileScope?
+    let isRichSurface: Bool
+    let isGrouped: Bool
     let isLatest: Bool
     let isAnchored: Bool
     let canInspectSideSession: Bool
@@ -2038,6 +2101,7 @@ private struct AgentRoomMessageRowView: View, Equatable {
     let onRetry: () -> Void
     let onStop: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copied = false
     @State private var copyTask: Task<Void, Never>?
@@ -2057,6 +2121,8 @@ private struct AgentRoomMessageRowView: View, Equatable {
             && lhs.referencedSessions == rhs.referencedSessions
             && lhs.roomMentionChips == rhs.roomMentionChips
             && lhs.fileScope == rhs.fileScope
+            && lhs.isRichSurface == rhs.isRichSurface
+            && lhs.isGrouped == rhs.isGrouped
             && lhs.isLatest == rhs.isLatest
             && lhs.isAnchored == rhs.isAnchored
             && lhs.canInspectSideSession == rhs.canInspectSideSession
@@ -2119,10 +2185,25 @@ private struct AgentRoomMessageRowView: View, Equatable {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
-                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .background(
+                        PhoneTheme.bubble,
+                        in: UnevenRoundedRectangle(
+                            topLeadingRadius: 16,
+                            bottomLeadingRadius: 16,
+                            bottomTrailingRadius: 5,
+                            topTrailingRadius: isGrouped ? 10 : 16,
+                            style: .continuous
+                        )
+                    )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .stroke(isAnchored ? PhoneTheme.accent.opacity(0.55) : Color.clear, lineWidth: 2)
+                        UnevenRoundedRectangle(
+                            topLeadingRadius: 16,
+                            bottomLeadingRadius: 16,
+                            bottomTrailingRadius: 5,
+                            topTrailingRadius: isGrouped ? 10 : 16,
+                            style: .continuous
+                        )
+                        .stroke(isAnchored ? PhoneTheme.accent.opacity(0.6) : Color.clear, lineWidth: 2)
                     )
                     .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in width * 0.86 }
                     .contextMenu {
@@ -2162,89 +2243,145 @@ private struct AgentRoomMessageRowView: View, Equatable {
             let hasBody = !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let showFullActions = running || retryable || isLatest || actionsRevealed
             let showStepBadge = canInspectSideSession && (message.toolCount > 0 || running)
-            VStack(alignment: .leading, spacing: 7) {
-                let header = HStack(spacing: 8) {
-                    AgentFace(avatar: agent?.avatar ?? PhoneAgentAvatar.unknown, size: 22, face: running ? .running : failed ? .failed : .idle, still: !running)
-                    Text(PhoneConversation.visible(displayName))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(PhoneTheme.ink)
-                        .lineLimit(1)
-                    if let remoteLabel {
-                        Label(remoteLabel, systemImage: "desktopcomputer")
-                            .font(.caption2)
-                            .foregroundStyle(PhoneTheme.muted)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(PhoneTheme.sunken, in: Capsule())
-                    }
-                    Spacer(minLength: 6)
-                    if let meta = formattedMetaLine {
-                        Text(meta)
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(PhoneTheme.faint)
-                            .fixedSize()
-                    }
-                }
+            let agentHue = PhoneTheme.agentHue(agent?.avatar.hue ?? "neutral")
+            let bubbleShape = UnevenRoundedRectangle(
+                topLeadingRadius: isGrouped ? 10 : 5,
+                bottomLeadingRadius: 16,
+                bottomTrailingRadius: 16,
+                topTrailingRadius: 16,
+                style: .continuous
+            )
+            let bubbleBorderColor: Color = isAnchored
+                ? PhoneTheme.accent.opacity(0.65)
+                : running
+                    ? agentHue.opacity(0.38)
+                    : failed
+                        ? PhoneTheme.red.opacity(0.38)
+                        : PhoneTheme.line
+            let bubbleBorderWidth: CGFloat = isAnchored ? 2 : (running || failed ? 1 : 0.75)
 
-                if !isLatest && !running && !retryable {
-                    Button {
-                        withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
-                            actionsRevealed.toggle()
+            VStack(alignment: .leading, spacing: 6) {
+                if !isGrouped {
+                    let header = HStack(spacing: 8) {
+                        AgentFace(avatar: agent?.avatar ?? PhoneAgentAvatar.unknown, size: 22, face: running ? .running : failed ? .failed : .idle, still: !running)
+                        Text(PhoneConversation.visible(displayName))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(PhoneTheme.ink)
+                            .lineLimit(1)
+                        if running && hasBody {
+                            Circle()
+                                .fill(agentHue)
+                                .frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
                         }
-                    } label: {
-                        header.contentShape(Rectangle())
+                        if let remoteLabel {
+                            Label(remoteLabel, systemImage: "desktopcomputer")
+                                .font(.caption2)
+                                .foregroundStyle(PhoneTheme.muted)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(PhoneTheme.sunken, in: Capsule())
+                        }
+                        Spacer(minLength: 6)
+                        if let meta = formattedMetaLine {
+                            Text(meta)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(PhoneTheme.faint)
+                                .fixedSize()
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityHint(actionsRevealed ? "收起消息操作" : "显示消息操作")
-                } else {
-                    header
+
+                    if !isLatest && !running && !retryable {
+                        Button {
+                            withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) {
+                                actionsRevealed.toggle()
+                            }
+                        } label: {
+                            header.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(actionsRevealed ? "收起消息操作" : "显示消息操作")
+                    } else {
+                        header
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    if let replyPreview {
-                        RoomReplyQuoteStrip(preview: replyPreview) {
-                            onJumpToMessage(replyPreview.id)
+                    let bubbleContent = VStack(alignment: .leading, spacing: 8) {
+                        if let replyPreview {
+                            RoomReplyQuoteStrip(preview: replyPreview) {
+                                onJumpToMessage(replyPreview.id)
+                            }
                         }
-                    }
 
-                    if running && !hasBody {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
-                            Text(PhoneConversation.visible(message.liveActivity ?? "\(displayName) 正在回应…"))
-                                .font(.caption)
-                                .foregroundStyle(PhoneTheme.muted)
-                        }
-                        .padding(.vertical, 2)
-                    } else if failed && !hasBody {
-                        Text(PhoneConversation.visible(message.error ?? "本轮回应失败"))
-                            .font(.subheadline)
-                            .foregroundStyle(PhoneTheme.red)
-                    } else {
-                        let displayMarkdown = sessionTitlesById.isEmpty
-                            ? message.text
-                            : PhoneAgentRooms.formatAgentSessionRefs(message.text, titlesById: sessionTitlesById)
-                        if let sid = message.sideSessionId, !sid.isEmpty, let fileScope {
-                            ReplyMarkdown(
-                                session: sid,
-                                initialText: displayMarkdown,
-                                streaming: running,
-                                liveMessageId: nil,
-                                open: { ref, root in onOpenFile(ref, root, sid) }
-                            )
-                            .environment(\.replyFileScope, fileScope)
-                            .environment(\.markdownMentionChips, roomMentionChips)
-                        } else {
-                            MarkdownView(text: displayMarkdown, streaming: running, paced: true, equatableScope: message.id)
-                                .environment(\.markdownMentionChips, roomMentionChips)
-                        }
-                        if running {
+                        if running && !hasBody {
                             HStack(spacing: 6) {
-                                ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
-                                Text(PhoneConversation.visible(message.liveActivity ?? "正在回应…"))
+                                ProgressView().controlSize(.mini).tint(agentHue)
+                                Text(PhoneConversation.visible(message.liveActivity ?? "\(displayName) 正在回应…"))
                                     .font(.caption)
                                     .foregroundStyle(PhoneTheme.muted)
                             }
+                            .padding(.vertical, 2)
+                        } else if failed && !hasBody {
+                            Text(PhoneConversation.visible(message.error ?? "本轮回应失败"))
+                                .font(.subheadline)
+                                .foregroundStyle(PhoneTheme.red)
+                        } else {
+                            let displayMarkdown = sessionTitlesById.isEmpty
+                                ? message.text
+                                : PhoneAgentRooms.formatAgentSessionRefs(message.text, titlesById: sessionTitlesById)
+                            if let sid = message.sideSessionId, !sid.isEmpty, let fileScope {
+                                ReplyMarkdown(
+                                    session: sid,
+                                    initialText: displayMarkdown,
+                                    streaming: running,
+                                    liveMessageId: nil,
+                                    open: { ref, root in onOpenFile(ref, root, sid) }
+                                )
+                                .environment(\.replyFileScope, fileScope)
+                                .environment(\.markdownMentionChips, roomMentionChips)
+                                .environment(\.markdownHugsContent, !isRichSurface)
+                            } else {
+                                MarkdownView(text: displayMarkdown, streaming: running, paced: true, equatableScope: message.id)
+                                    .environment(\.markdownMentionChips, roomMentionChips)
+                                    .environment(\.markdownHugsContent, !isRichSurface)
+                            }
+                            if running {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini).tint(agentHue)
+                                    Text(PhoneConversation.visible(message.liveActivity ?? "正在回应…"))
+                                        .font(.caption)
+                                        .foregroundStyle(PhoneTheme.muted)
+                                }
+                            }
                         }
+                    }
+                    .padding(.horizontal, isRichSurface ? 14 : 12)
+                    .padding(.vertical, isRichSurface ? 12 : 10)
+                    .frame(maxWidth: isRichSurface ? .infinity : nil, alignment: .leading)
+                    .background {
+                        ZStack {
+                            bubbleShape.fill(PhoneTheme.raised)
+                            if running {
+                                bubbleShape.fill(agentHue.opacity(0.045))
+                            } else if failed {
+                                bubbleShape.fill(PhoneTheme.red.opacity(0.06))
+                            }
+                        }
+                    }
+                    .overlay(
+                        bubbleShape
+                            .stroke(bubbleBorderColor, lineWidth: bubbleBorderWidth)
+                    )
+                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.18 : 0.04), radius: 2, y: 1)
+                    .animation(PhoneMotion.fading(.enter, reduce: reduceMotion), value: running)
+                    .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: isAnchored)
+
+                    if isRichSurface {
+                        bubbleContent
+                    } else {
+                        bubbleContent
+                            .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in width * 0.88 }
                     }
 
                     if let delivery = message.delivery, delivery.files > 0 {
@@ -2265,6 +2402,12 @@ private struct AgentRoomMessageRowView: View, Equatable {
 
                     if showStepBadge || showFullActions {
                         HStack(spacing: 4) {
+                            if isGrouped, let meta = formattedMetaLine {
+                                Text(meta)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(PhoneTheme.faint)
+                                    .padding(.trailing, 4)
+                            }
                             if canInspectSideSession, let sid = message.sideSessionId, !sid.isEmpty, (showStepBadge || showFullActions) {
                                 Button {
                                     onInspect(sid)
@@ -2353,12 +2496,6 @@ private struct AgentRoomMessageRowView: View, Equatable {
                     }
                 }
             }
-            .padding(.horizontal, isAnchored ? 8 : 0)
-            .padding(.vertical, isAnchored ? 6 : 0)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isAnchored ? PhoneTheme.accent.opacity(0.12) : Color.clear)
-            )
             .onDisappear { copyTask?.cancel() }
             .contextMenu {
                 if hasBody {

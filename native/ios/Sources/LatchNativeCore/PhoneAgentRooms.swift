@@ -524,6 +524,84 @@ public enum PhoneAgentRooms {
         return blocks
     }
 
+    /**
+     * Classifies a Chatroom Agent reply as a compact IM soft bubble (`false`) or a full-width rich surface (`true`).
+     * Strictly monotonic as text streams so a reply never oscillates width mid-generation.
+     */
+    public static func isRichSurface(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return false }
+        if trimmed.count >= 180 { return true }
+        if trimmed.contains("```") { return true }
+        if trimmed.range(of: #"(?:^|\n)#{1,4}\s"#, options: .regularExpression) != nil { return true }
+        if trimmed.range(of: #"(?:^|\n)\|[^\n]*\|\s*\n\|[\s:|-]+\|"#, options: .regularExpression) != nil { return true }
+        if trimmed.contains("\n\n") && trimmed.count >= 110 { return true }
+        var nonEmptyLines = 0
+        for line in trimmed.split(separator: "\n", omittingEmptySubsequences: false) {
+            if !line.trimmingCharacters(in: .whitespaces).isEmpty {
+                nonEmptyLines += 1
+                if nonEmptyLines >= 4 { return true }
+            }
+        }
+        return false
+    }
+
+    /** True when `current` immediately continues `previous` from the same speaker within 5 min without a quote break. */
+    public static func isGroupedContinuation(previous: PhoneRoomMessage?, current: PhoneRoomMessage) -> Bool {
+        guard let previous else { return false }
+        if current.replyToId != nil { return false }
+        if previous.status == "failed" || (previous.delivery?.files ?? 0) > 0 { return false }
+        switch (previous.author, current.author) {
+        case (.person, .person):
+            break
+        case let (.agent(prevId, _, prevHarness, _), .agent(curId, _, curHarness, _)):
+            if prevId != curId || prevHarness != curHarness { return false }
+            if previous.remote?.hostId != current.remote?.hostId { return false }
+        default:
+            return false
+        }
+        guard let prevDate = PhoneTime.parse(.string(previous.at)), let curDate = PhoneTime.parse(.string(current.at)) else { return false }
+        let delta = curDate.timeIntervalSince(prevDate)
+        return delta >= 0 && delta < 300 && Calendar.current.isDate(prevDate, inSameDayAs: curDate)
+    }
+
+    /** True when a quiet IM time separator should appear between `previousAt` and `currentAt` (>= 15 min or new day). */
+    public static func shouldShowTimeDivider(previousAt: String?, currentAt: String) -> Bool {
+        guard let previousAt, let prevDate = PhoneTime.parse(.string(previousAt)), let curDate = PhoneTime.parse(.string(currentAt)) else {
+            return false
+        }
+        return shouldShowTimeDivider(previousDate: prevDate, currentDate: curDate)
+    }
+
+    /** Date overload for 1:1 Personal Agent turns without re-parsing ISO strings. */
+    public static func shouldShowTimeDivider(previousDate: Date?, currentDate: Date) -> Bool {
+        guard let previousDate else { return false }
+        if !Calendar.current.isDate(previousDate, inSameDayAs: currentDate) { return true }
+        return currentDate.timeIntervalSince(previousDate) >= 900
+    }
+
+    /** Formats an IM-style quiet time divider (`HH:mm`, `昨天 HH:mm`, or `M月d日 HH:mm`) with zero DateFormatter churn. */
+    public static func formatTimeDivider(_ iso: String, now: Date = Date()) -> String? {
+        guard let date = PhoneTime.parse(.string(iso)) else { return nil }
+        return formatTimeDivider(date: date, now: now)
+    }
+
+    /** Date overload formatting an IM-style quiet time divider without DateFormatter allocation. */
+    public static func formatTimeDivider(date: Date, now: Date = Date()) -> String {
+        let cal = Calendar.current
+        let parts = cal.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        let clock = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+        if cal.isDate(date, inSameDayAs: now) { return clock }
+        if let yesterday = cal.date(byAdding: .day, value: -1, to: now), cal.isDate(date, inSameDayAs: yesterday) {
+            return "昨天 \(clock)"
+        }
+        let nowYear = cal.component(.year, from: now)
+        if parts.year == nowYear {
+            return "\(parts.month ?? 1)月\(parts.day ?? 1)日 \(clock)"
+        }
+        return "\(parts.year ?? nowYear)年\(parts.month ?? 1)月\(parts.day ?? 1)日 \(clock)"
+    }
+
     public static func formatDuration(_ ms: Int?) -> String? {
         guard let ms, ms >= 1_000 else { return nil }
         let sec = Int((Double(ms) / 1_000.0).rounded())

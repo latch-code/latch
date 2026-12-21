@@ -465,6 +465,14 @@ struct ConversationView: View {
                 }
                 if turns.isEmpty { footer }
                 let awayTurn = model.awayDividerTurn(session: id, turns: turns)
+                let turnAnchorDate: (PhoneTurn) -> Date? = { item in
+                    if let user = item.user, let date = PhoneTime.parse(user["createdAt"]) { return date }
+                    if let first = item.replies.first {
+                        return PhoneTime.parse(first["createdAt"]) ?? PhoneTime.parse(first["completedAt"])
+                    }
+                    return nil
+                }
+                let dividerNow = Date()
                 ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
                     // One lazy child per turn, regardless of the number of cards attached to it.
                     VStack(alignment: .leading, spacing: 20) {
@@ -473,8 +481,15 @@ struct ConversationView: View {
                         let live = turn.id == liveTurn?.id
                         let latest = isLast && !sendingTurn && (!running || live)
                         let reseedNote = latest ? PhoneSessionAccounts.reseedNote(turn, latest: true, detail: model.detail, harnesses: harnesses) : nil
+                        let timeDivider: String? = {
+                            guard frame != nil, index > 0, let curDate = turnAnchorDate(turn) else { return nil }
+                            let prevDate = turnAnchorDate(turns[index - 1])
+                            guard PhoneAgentRooms.shouldShowTimeDivider(previousDate: prevDate, currentDate: curDate) else { return nil }
+                            return PhoneAgentRooms.formatTimeDivider(date: curDate, now: dividerNow)
+                        }()
                         TurnView(session: id, turn: turn, latest: latest, status: latest ? status : nil, running: live, frozen: !model.connected,
                             delivery: live ? PhoneConversation.delivery(model.detail, turn: turn) : nil, switched: switches[turn.id],
+                            timeDivider: timeDivider,
                             mark: mark, engine: engineName, helper: frame?.entry, fileScope: fileScope,
                             teamCard: turn.user.flatMap { PhoneTeamReturn.card($0, teams: teams) },
                             plan: hasContent && !turn.plan.isEmpty ? turn.plan : (isLast ? sessionPlan : []),

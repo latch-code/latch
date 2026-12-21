@@ -1083,6 +1083,89 @@ export function groupRoomTimeline(messages: readonly AgentRoomMessage[]): RoomTi
   return blocks
 }
 
+export type RoomAgentSurfaceKind = 'compact' | 'rich'
+
+const ROOM_GROUP_WINDOW_MS = 5 * 60_000
+const ROOM_TIME_DIVIDER_GAP_MS = 15 * 60_000
+
+/**
+ * Classifies a Chatroom Agent reply as a compact IM soft bubble or a full-width rich surface.
+ * Strictly monotonic as text streams so a reply never oscillates width mid-generation.
+ */
+export function roomAgentSurfaceKind(text: string): RoomAgentSurfaceKind {
+  const trimmed = text.trim()
+  if (!trimmed) return 'compact'
+  if (trimmed.length >= 180) return 'rich'
+  if (trimmed.includes('```')) return 'rich'
+  if (/(?:^|\n)#{1,4}\s/u.test(trimmed)) return 'rich'
+  if (/(?:^|\n)\|[^\n]*\|\s*\n\|[\s:|-]+\|/u.test(trimmed)) return 'rich'
+  if (trimmed.includes('\n\n') && trimmed.length >= 110) return 'rich'
+  let nonEmptyLines = 0
+  for (const line of trimmed.split('\n')) {
+    if (line.trim().length > 0) {
+      nonEmptyLines += 1
+      if (nonEmptyLines >= 4) return 'rich'
+    }
+  }
+  return 'compact'
+}
+
+function sameLocalCalendarDay(a: Date, b: Date): boolean {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
+}
+
+/** True when `current` immediately continues `prev` from the same speaker within 5 min without a quote break. */
+export function isGroupedRoomContinuation(prev: AgentRoomMessage | undefined, current: AgentRoomMessage): boolean {
+  if (!prev || prev.author.kind === 'system' || current.author.kind === 'system') return false
+  if (prev.author.kind !== current.author.kind) return false
+  if (current.replyToId) return false
+  if (prev.status === 'failed' || (prev.delivery?.files ?? 0) > 0) return false
+  if (prev.author.kind === 'agent' && current.author.kind === 'agent') {
+    if (prev.author.agentId !== current.author.agentId) return false
+    if (prev.author.harnessId !== current.author.harnessId) return false
+    if ((prev.remote?.hostId ?? '') !== (current.remote?.hostId ?? '')) return false
+  }
+  const prevDate = new Date(prev.at)
+  const curDate = new Date(current.at)
+  const prevMs = prevDate.getTime()
+  const curMs = curDate.getTime()
+  if (Number.isNaN(prevMs) || Number.isNaN(curMs)) return false
+  const delta = curMs - prevMs
+  return delta >= 0 && delta < ROOM_GROUP_WINDOW_MS && sameLocalCalendarDay(prevDate, curDate)
+}
+
+/** True when a quiet IM time separator should appear between `prevAt` and `currentAt` (>= 15 min or new day). */
+export function shouldShowRoomTimeDivider(prevAt: string | number | undefined, currentAt: string | number): boolean {
+  if (prevAt === undefined) return false
+  const prevDate = new Date(prevAt)
+  const curDate = new Date(currentAt)
+  const prevMs = prevDate.getTime()
+  const curMs = curDate.getTime()
+  if (Number.isNaN(prevMs) || Number.isNaN(curMs)) return false
+  if (!sameLocalCalendarDay(prevDate, curDate)) return true
+  return curMs - prevMs >= ROOM_TIME_DIVIDER_GAP_MS
+}
+
+/** Formats an IM-style quiet time separator (HH:MM today, 昨天 HH:MM, or M月D日 HH:MM). */
+export function formatRoomTimeDivider(at: string | number, nowMs = Date.now()): string {
+  const date = new Date(at)
+  if (Number.isNaN(date.getTime())) return ''
+  const now = new Date(nowMs)
+  const clock = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  if (sameLocalCalendarDay(date, now)) return clock
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+  const zh = typeof document === 'undefined' || document.documentElement.lang !== 'en'
+  if (sameLocalCalendarDay(date, yesterday)) return zh ? `昨天 ${clock}` : `Yesterday ${clock}`
+  if (date.getFullYear() === now.getFullYear()) {
+    return zh
+      ? `${date.getMonth() + 1}月${date.getDate()}日 ${clock}`
+      : `${date.toLocaleDateString('en', { month: 'short', day: 'numeric' })} ${clock}`
+  }
+  return zh
+    ? `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${clock}`
+    : `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ${clock}`
+}
+
 export function formatDurationCompact(ms: number | undefined): string | undefined {
   if (ms === undefined || !Number.isFinite(ms) || ms < 1_000) return undefined
   const seconds = Math.round(ms / 1_000)

@@ -36,15 +36,15 @@ it(
           '架构方案已整理好，@老周 请复核并发与错误边界。',
           '收到，已补全空值边界检查。',
           '小满并行汇报：前端流式渲染与增量同步已就绪。',
-          '收到直插补充：已优先补齐重试日志字段。',
-          '小满已收到你上传的截图附件并核对完成。',
+          '单聊收到！我会优先检查流式渲染和气泡自适应布局。',
+          '### 单聊优化摘要\n\n已完成自适应软气泡与流式零跳变改造：\n\n```ts\nexport const surface = "rich"\n```\n\n代码会话仍保持无边框文档流。',
         ]),
       )
       const reviewerReplies = join(host.root, 'e2e-reviewer.json')
       await writeFile(
         reviewerReplies,
         JSON.stringify([
-          '已审查完成：逻辑清晰，建议补充一处重试日志，@小满 确认后即可交付。',
+          '### 评审结论\n\n已审查完成：逻辑清晰，建议补充一处重试日志，@小满 确认后即可交付。\n\n```ts\nlogger.warn("retry", { attempt })\n```',
           '老周并行汇报：边界单测与并发锁定已全部通过。',
           '收到直插纠偏：已补充重试日志字段。',
           '老周已收到你上传的截图附件并核对完成。',
@@ -161,6 +161,23 @@ it(
         .poll(() => page.locator('.agent-room-msg-agent .agent-room-mention-chip').count(), { timeout: 5_000 })
         .toBeGreaterThanOrEqual(2)
 
+      // Verify Variant D Adaptive Soft Bubbles: short chat reply renders compact (< full width),
+      // structured Markdown + code fence reply renders rich (full stream reading width).
+      const bubbleMetrics = await page.evaluate(() => {
+        const stream = document.querySelector<HTMLElement>('.agent-room-stream')
+        const compact = document.querySelector<HTMLElement>('.agent-room-agent-bubble[data-surface="compact"]')
+        const rich = document.querySelector<HTMLElement>('.agent-room-agent-bubble[data-surface="rich"]')
+        if (!stream || !compact || !rich) return null
+        return {
+          streamWidth: Math.round(stream.getBoundingClientRect().width),
+          compactWidth: Math.round(compact.getBoundingClientRect().width),
+          richWidth: Math.round(rich.getBoundingClientRect().width),
+        }
+      })
+      expect(bubbleMetrics).not.toBeNull()
+      expect(bubbleMetrics!.compactWidth).toBeLessThan(bubbleMetrics!.streamWidth * 0.88)
+      expect(bubbleMetrics!.richWidth).toBeGreaterThanOrEqual(bubbleMetrics!.streamWidth - 4)
+
       // Capture calm pure-chat view (primary everyday state, drawer closed) in light theme!
       await noHorizontalOverflow(page)
       await page.screenshot({ path: join(OUT, 'desktop-light-chat.png') })
@@ -186,8 +203,12 @@ it(
       await expect.poll(() => dispatchCard.locator('.agent-room-dispatch-row').count(), { timeout: 5_000 }).toBe(2)
       await dispatchCard.getByRole('button', { name: '汇总交接' }).waitFor({ state: 'visible', timeout: 5_000 })
 
-      // Open contextual activity timeline via quiet `查看过程` link, toggle Steps/Logs, and send private follow-up!
-      await page.getByRole('button', { name: '查看过程' }).last().click({ timeout: 5_000 })
+      // Open contextual activity timeline via quiet `查看过程` link on 老周's parallel turn, toggle Steps/Logs, and send private follow-up!
+      await page
+        .locator('.agent-room-msg-agent')
+        .filter({ hasText: '老周并行汇报' })
+        .getByRole('button', { name: '查看过程' })
+        .click({ timeout: 5_000 })
       const drawer = page.locator('.agent-room-drawer')
       await drawer.waitFor({ state: 'visible', timeout: 5_000 })
       await drawer.locator('.agent-room-side-step').first().waitFor({ state: 'visible', timeout: 5_000 })
@@ -383,10 +404,59 @@ it(
       await page.getByRole('button', { name: '展开侧栏', exact: true }).click()
       await expect.poll(() => page.locator('.titlebar .agent-room-titlebar-inner').count(), { timeout: 5_000 }).toBe(1)
 
-      // Switch to a Single Personal Agent and confirm pixel-level header parity with Group Chat Room.
+      // Switch to a Single Personal Agent and confirm pixel-level header parity + Variant D 1:1 DM Soft Bubble.
       await page.locator('aside button[data-agent-id]').filter({ hasText: '小满' }).first().click({ timeout: 5_000 })
       await page.locator('.topbar-frame .agent-frame-who').first().waitFor({ state: 'visible', timeout: 5_000 })
       await page.screenshot({ path: join(OUT, 'desktop-dark-single-agent.png') })
+      const dmInput = page.locator('.agent-chat-composer [role="textbox"]').first()
+      await dmInput.waitFor({ state: 'visible', timeout: 5_000 })
+      await dmInput.click()
+      await page.keyboard.type('帮我核对下单聊自适应气泡效果')
+      await page.locator('.agent-chat-composer').getByRole('button', { name: '发送' }).click({ timeout: 5_000 })
+      await page.locator('.turn-reply[data-personal] .agent-dm-bubble').first().waitFor({ state: 'visible', timeout: 10_000 })
+      await expect
+        .poll(async () => (await page.locator('.turn-reply[data-personal] .agent-dm-bubble').first().textContent()) ?? '', {
+          timeout: 10_000,
+        })
+        .toContain('单聊收到')
+      const dmSurface = await page.locator('.turn-reply[data-personal] .agent-dm-bubble').first().getAttribute('data-surface')
+      expect(dmSurface).toBe('compact')
+      // Send a second 1:1 DM turn returning rich Markdown + fenced code and verify full-width rich soft bubble.
+      const followInput = page.locator('.composer [role="textbox"]').first()
+      await followInput.waitFor({ state: 'visible', timeout: 5_000 })
+      await followInput.click()
+      await page.keyboard.type('把单聊气泡改造的完整代码示例也发我看看')
+      await page.locator('.composer').getByRole('button', { name: '发送' }).click({ timeout: 5_000 })
+      await expect
+        .poll(() => page.locator('.turn-reply[data-personal] .agent-dm-bubble[data-surface="rich"]').count(), { timeout: 10_000 })
+        .toBe(1)
+      const dmMetrics = await page.evaluate(() => {
+        const turn = document.querySelector<HTMLElement>('.turn-reply[data-personal]')
+        const compact = document.querySelector<HTMLElement>('.turn-reply[data-personal] .agent-dm-bubble[data-surface="compact"]')
+        const rich = document.querySelector<HTMLElement>('.turn-reply[data-personal] .agent-dm-bubble[data-surface="rich"]')
+        if (!turn || !compact || !rich) return null
+        return {
+          colWidth: Math.round(turn.getBoundingClientRect().width),
+          compactWidth: Math.round(compact.getBoundingClientRect().width),
+          richWidth: Math.round(rich.getBoundingClientRect().width),
+        }
+      })
+      expect(dmMetrics).not.toBeNull()
+      expect(dmMetrics!.compactWidth).toBeLessThan(dmMetrics!.colWidth * 0.88)
+      expect(dmMetrics!.richWidth).toBeGreaterThanOrEqual(dmMetrics!.colWidth - 4)
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: join(OUT, 'desktop-dark-dm-bubble.png') })
+      await page.evaluate(async () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        const finite = document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity)
+        await Promise.all(finite.map(a => a.finished.catch(() => undefined)))
+      })
+      await page.screenshot({ path: join(OUT, 'desktop-light-dm-bubble.png') })
+      await page.evaluate(async () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        const finite = document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity)
+        await Promise.all(finite.map(a => a.finished.catch(() => undefined)))
+      })
       const agentHeaderMetrics = await page.evaluate(() => {
         const bar = document.querySelector<HTMLElement>('.topbar-frame')!
         const avatar = bar.querySelector<HTMLElement>('.agent-frame-who .agent-avatar')!

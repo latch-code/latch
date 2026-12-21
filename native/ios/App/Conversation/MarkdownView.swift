@@ -12,6 +12,8 @@ import UIKit
 extension EnvironmentValues {
     /** Optional inline mention pills (`@Agent`, `@用户`, `@#session`) rendered inside Markdown prose runs. */
     @Entry var markdownMentionChips: [PromptMentionChip] = []
+    /** When true (compact IM soft bubbles), prose hugs intrinsic text width instead of stretching to infinity. */
+    @Entry var markdownHugsContent: Bool = false
 }
 
 struct MarkdownView: View {
@@ -35,6 +37,7 @@ struct MarkdownView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.sizeCategory) private var sizeCategory
     @Environment(\.markdownMentionChips) private var mentionChips
+    @Environment(\.markdownHugsContent) private var hugsContent
     /** A long reply's last parse, made off the main thread; while it streams, the one before stays shown. */
     @State private var parsed: MarkdownCache.Parse?
     var body: some View {
@@ -78,7 +81,7 @@ struct MarkdownView: View {
             RevealedMarkdown(text: parse.text, blocks: blocks, settled: parse.settled, pacing: paced && streaming, streaming: streaming,
                 size: scaled, style: inlineStyle,
                 ink: ink, inert: inert, open: open, allowsFile: allowsFile,
-                equatableScope: allowsFile == nil && cacheParsedText ? equatableScope : nil, follow: follow)
+                equatableScope: allowsFile == nil && cacheParsedText ? equatableScope : nil, hugsContent: hugsContent, follow: follow)
         } else if parse != nil {
             VStack(alignment: .leading, spacing: 6) {
                 if text.utf8.count <= PhoneRichText.limit { Text("结构过深，按纯文本显示").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
@@ -121,6 +124,7 @@ private struct RevealedMarkdown: View {
     let open: ((String, String?) -> Void)?
     let allowsFile: ((String) -> Bool)?
     let equatableScope: String?
+    let hugsContent: Bool
     let follow: (PhoneRichText.LinkTarget) -> Void
     @State private var clock = RevealClock()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -155,7 +159,7 @@ private struct RevealedMarkdown: View {
             ForEach(pieces) { piece in
                 quoted(piece.quote) {
                     MarkdownPieceView(piece: piece, last: piece.id == pieces.last?.id, streaming: streaming, size: size, style: style,
-                        ink: ink, inert: inert, open: open, allowsFile: allowsFile, equatableScope: equatableScope, follow: follow).equatable()
+                        ink: ink, inert: inert, open: open, allowsFile: allowsFile, equatableScope: equatableScope, hugsContent: hugsContent, follow: follow).equatable()
                 }
                     .padding(.leading, CGFloat(piece.depth) * MarkdownStyle.indent(size))
             }
@@ -272,12 +276,13 @@ private struct MarkdownPieceView: View, Equatable {
     let open: ((String, String?) -> Void)?
     let allowsFile: ((String) -> Bool)?
     let equatableScope: String?
+    let hugsContent: Bool
     let follow: (PhoneRichText.LinkTarget) -> Void
     nonisolated static func == (a: Self, b: Self) -> Bool {
         let samePresentation = a.streaming == b.streaming || (!a.last && !b.last)
         let reusable = (a.streaming && b.streaming) || (a.equatableScope != nil && a.equatableScope == b.equatableScope && samePresentation)
         return reusable && a.piece == b.piece && a.last == b.last && a.size == b.size && a.style == b.style
-            && a.ink.isEqual(b.ink) && a.inert == b.inert
+            && a.ink.isEqual(b.ink) && a.inert == b.inert && a.hugsContent == b.hugsContent
     }
     var body: some View {
         // The piece still arriving is new every frame: it stays out of the caches that keep settled text drawn.
@@ -300,10 +305,15 @@ private struct MarkdownPieceView: View, Equatable {
                 let _ = RenderProbe.spent("prose.live", since: probeStart)
                 #endif
                 VStack(alignment: .leading, spacing: gap) {
-                    ConversationText(rich: prefixRich, links: prefixLinks, onLink: follow, cachesSize: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    ConversationText(rich: tailRich, links: tailLinks, onLink: follow, cachesSize: false)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if hugsContent {
+                        ConversationText(rich: prefixRich, links: prefixLinks, onLink: follow, cachesSize: true)
+                        ConversationText(rich: tailRich, links: tailLinks, onLink: follow, cachesSize: false)
+                    } else {
+                        ConversationText(rich: prefixRich, links: prefixLinks, onLink: follow, cachesSize: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        ConversationText(rich: tailRich, links: tailLinks, onLink: follow, cachesSize: false)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             } else {
                 #if LATCH_SCREENS
@@ -313,7 +323,11 @@ private struct MarkdownPieceView: View, Equatable {
                 #if LATCH_SCREENS
                 let _ = RenderProbe.spent(streaming ? "prose.live" : "prose.settled", since: probeStart)
                 #endif
-                ConversationText(rich: rich, links: links, onLink: follow, cachesSize: settled).frame(maxWidth: .infinity, alignment: .leading)
+                if hugsContent {
+                    ConversationText(rich: rich, links: links, onLink: follow, cachesSize: settled)
+                } else {
+                    ConversationText(rich: rich, links: links, onLink: follow, cachesSize: settled).frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         case let .code(language, code, open):
             if language?.lowercased() == "mermaid", !open, !inert {

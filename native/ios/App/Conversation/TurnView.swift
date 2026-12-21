@@ -17,6 +17,7 @@ struct TurnView: View, Equatable {
     @Environment(\.larkReplyTurns) private var larkReplyTurns
     @Environment(\.codeSideQuestions) private var side
     @Environment(\.scrollStabilizer) private var scrollStabilizer
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let session: String
     let turn: PhoneTurn
@@ -28,6 +29,8 @@ struct TurnView: View, Equatable {
     let delivery: String?
     /** The model or thinking changed from the turn before, as `from → to`. */
     let switched: String?
+    /** Quiet IM time divider above a 1:1 Personal Agent turn when >= 15 min or a new day passed. */
+    var timeDivider: String? = nil
     let mark: String?
     let engine: String
     var helper: PhoneAgentEntry? = nil
@@ -58,7 +61,7 @@ struct TurnView: View, Equatable {
     @State private var workDisclosure = WorkDisclosureBox()
     nonisolated static func == (a: TurnView, b: TurnView) -> Bool {
         a.session == b.session && a.turn == b.turn && a.latest == b.latest && a.status == b.status && a.running == b.running && a.frozen == b.frozen && a.delivery == b.delivery
-            && a.switched == b.switched && a.mark == b.mark && a.engine == b.engine && a.fileScope == b.fileScope
+            && a.switched == b.switched && a.timeDivider == b.timeDivider && a.mark == b.mark && a.engine == b.engine && a.fileScope == b.fileScope
             && a.endSaid == b.endSaid && a.actions == b.actions && a.actionsDisabled == b.actionsDisabled && a.retryBlocked == b.retryBlocked && a.canHandOffBase == b.canHandOffBase && a.canCopyTranscript == b.canCopyTranscript && a.helper == b.helper && a.teamCard == b.teamCard
             && PhoneConversation.samePlan(a.plan, b.plan) && a.canCite == b.canCite && a.reseedNote == b.reseedNote && a.reseedBlocked == b.reseedBlocked
     }
@@ -76,7 +79,21 @@ struct TurnView: View, Equatable {
             if case let .prose(message) = block { return message["id"].string }
             return nil
         }.last
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: helper != nil ? 10 : 12) {
+            if let timeDivider {
+                HStack {
+                    Spacer()
+                    Text(timeDivider)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(PhoneTheme.muted)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 3)
+                        .background(PhoneTheme.sunken.opacity(0.75), in: Capsule())
+                    Spacer()
+                }
+                .padding(.top, 2)
+                .accessibilityLabel("时间分隔 \(timeDivider)")
+            }
             if let words = PhoneConversation.divider(turn) { TimelineDivider(words: words, symbol: "eraser") }
             if let switched { TimelineDivider(words: switched, symbol: nil) }
             if let words = PhoneConversation.origin(turn) {
@@ -86,13 +103,13 @@ struct TurnView: View, Equatable {
                 if let teamCard { TeamResultsView(message: user, card: teamCard) }
                 else if external != nil { LarkIncomingBubble(message: user) }
                 else {
-                    UserBubble(message: user, delivery: delivery, open: open)
+                    UserBubble(message: user, delivery: delivery, personal: helper != nil, open: open)
                         .environment(\.codeSideTextSelection, messageSelection(user))
                 }
                 messageCards(user)
             }
             if !turn.replies.isEmpty || running || delivered != nil || !plan.isEmpty {
-                let author = AuthorLine(mark: mark, engine: engine, model: PhoneConversation.turnModel(turn), helper: helper)
+                let author = AuthorLine(mark: mark, engine: engine, model: PhoneConversation.turnModel(turn), helper: helper, running: running && !frozen)
                 if !latest && !actions.isEmpty {
                     Button { withAnimation(PhoneMotion.moving(.micro, reduce: reduceMotion)) { tapped.toggle() } } label: {
                         author.frame(minHeight: 44).contentShape(Rectangle())
@@ -140,11 +157,54 @@ struct TurnView: View, Equatable {
                                 DeliveredLarkReply(target: delivered, original: message["text"].string).id(delivered)
                             } else if let text = message["text"].string, !text.isEmpty {
                                 // Keep one SwiftUI identity across the final publication, including the code cards' folds.
-                                ReplyMarkdown(session: session, initialText: text, streaming: running,
-                                    liveMessageId: running && message["state"].string == "streaming" ? message["id"].string : nil, open: open)
-                                    .environment(\.replyCitation, citation(for: message))
-                                    .environment(\.codeSideTextSelection, messageSelection(message))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                let liveReplyId = running && message["state"].string == "streaming" ? message["id"].string : nil
+                                if let helper {
+                                    let isRich = PhoneAgentRooms.isRichSurface(text)
+                                    let isStreamingProse = liveReplyId != nil && !frozen
+                                    let agentHue = PhoneTheme.agentHue(helper.avatar.hue)
+                                    let bubbleShape = UnevenRoundedRectangle(
+                                        topLeadingRadius: 5,
+                                        bottomLeadingRadius: 16,
+                                        bottomTrailingRadius: 16,
+                                        topTrailingRadius: 16,
+                                        style: .continuous
+                                    )
+                                    let bubble = ReplyMarkdown(session: session, initialText: text, streaming: running,
+                                        liveMessageId: liveReplyId, open: open)
+                                        .environment(\.replyCitation, citation(for: message))
+                                        .environment(\.codeSideTextSelection, messageSelection(message))
+                                        .environment(\.markdownHugsContent, !isRich)
+                                        .padding(.horizontal, isRich ? 14 : 12)
+                                        .padding(.vertical, isRich ? 12 : 10)
+                                        .frame(maxWidth: isRich ? .infinity : nil, alignment: .leading)
+                                        .background {
+                                            ZStack {
+                                                bubbleShape.fill(PhoneTheme.raised)
+                                                if isStreamingProse {
+                                                    bubbleShape.fill(agentHue.opacity(0.045))
+                                                }
+                                            }
+                                        }
+                                        .overlay(
+                                            bubbleShape.stroke(
+                                                isStreamingProse ? agentHue.opacity(0.38) : PhoneTheme.line,
+                                                lineWidth: isStreamingProse ? 1 : 0.75
+                                            )
+                                        )
+                                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.18 : 0.04), radius: 2, y: 1)
+                                        .animation(PhoneMotion.fading(.enter, reduce: reduceMotion), value: isStreamingProse)
+                                    if isRich {
+                                        bubble
+                                    } else {
+                                        bubble.containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in width * 0.88 }
+                                    }
+                                } else {
+                                    ReplyMarkdown(session: session, initialText: text, streaming: running,
+                                        liveMessageId: liveReplyId, open: open)
+                                        .environment(\.replyCitation, citation(for: message))
+                                        .environment(\.codeSideTextSelection, messageSelection(message))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
                             }
                             messageCards(message)
                             ReplyAttachments(message: message, open: open)
@@ -232,6 +292,7 @@ struct UserBubble: View {
     @State private var original: PhoneReplyQuote?
     let message: NativeJSON
     let delivery: String?
+    var personal: Bool = false
     var open: ((String, String?) -> Void)? = nil
     /** A text rebuild's first message: the rebuilt conversation shown only when asked for. */
     @State private var unfolded = false
@@ -330,7 +391,16 @@ struct UserBubble: View {
                         VStack(alignment: .leading, spacing: 6) { ForEach(chips) { chip in SentAttachmentChip(chip: chip) { open?(chip.id, PreviewFiles.attachmentRoot) } } }
                     }
                 }.padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 18))
+                    .background(
+                        PhoneTheme.bubble,
+                        in: UnevenRoundedRectangle(
+                            topLeadingRadius: personal ? 16 : 18,
+                            bottomLeadingRadius: personal ? 16 : 18,
+                            bottomTrailingRadius: personal ? 5 : 18,
+                            topTrailingRadius: personal ? 16 : 18,
+                            style: .continuous
+                        )
+                    )
                     .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in width * 0.86 }
             }
             let time = PhoneTime.parse(message["createdAt"]).map { PhoneTime.message($0) }
@@ -440,12 +510,22 @@ private struct AuthorLine: View {
     let engine: String
     let model: String?
     let helper: PhoneAgentEntry?
+    var running: Bool = false
     @ScaledMetric(relativeTo: .subheadline) private var markSize: CGFloat = 16
     var body: some View {
         HStack(spacing: 8) {
-            if let helper { AgentFace(avatar: helper.avatar, size: markSize) }
-            else { EngineTile(mark: mark, size: markSize) }
+            if let helper {
+                AgentFace(avatar: helper.avatar, size: max(markSize, 20), face: running ? .running : .idle, still: !running)
+            } else {
+                EngineTile(mark: mark, size: markSize)
+            }
             Text(helper?.name ?? engine).scaledFont(14, weight: .medium).foregroundStyle(PhoneTheme.ink)
+            if let helper, running {
+                Circle()
+                    .fill(PhoneTheme.agentHue(helper.avatar.hue))
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+            }
             if helper == nil, let model { Text(model).font(.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1) }
         }
     }

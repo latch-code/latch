@@ -610,9 +610,48 @@
   gap: var(--sp-2);
 }
 
+/* Quiet IM time divider between clusters separated by >= 15 min or a calendar day boundary */
+.agent-room-time-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-2) 0;
+  user-select: none;
+}
+.agent-room-time-divider > span {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--sp-2) var(--sp-10);
+  border-radius: var(--r-full);
+  background: var(--band);
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Offscreen layout & paint skipping for settled historical rows (kept visible for tail, live & anchor targets). */
+.agent-room-msg[data-settled] {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 140px;
+}
+@media print {
+  .agent-room-msg[data-settled] {
+    content-visibility: visible;
+  }
+}
+
+/* Tighter intra-group cadence when the same speaker sends consecutive messages within 5 min. */
+.agent-room-msg[data-grouped='true'] {
+  margin-top: calc(-1 * var(--sp-16));
+}
+
 /* Person message: reuses Code session's .message-user / .user-bubble / .message-meta rhythm */
 .agent-room-msg-person {
   margin-bottom: var(--sp-4);
+}
+.agent-room-msg-person[data-grouped='true'] .agent-room-person-bubble {
+  border-radius: var(--r-16) var(--r-8) var(--r-4) var(--r-16);
 }
 .agent-room-sending-note {
   display: flex;
@@ -643,7 +682,7 @@
   gap: var(--sp-2);
 }
 
-/* Agent message: clean SpeakerLine-aligned author header + flush prose + whisper-quiet footer */
+/* Agent message: Variant D Adaptive Soft Bubble — compact IM bubble for chat, full-width reading surface for rich Markdown */
 .agent-room-msg-agent {
   display: flex;
   flex-direction: column;
@@ -655,6 +694,14 @@
   align-items: center;
   gap: var(--sp-8);
   user-select: none;
+}
+.agent-room-head-pulse {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-full);
+  background: var(--room-agent-hue);
+  flex-shrink: 0;
 }
 .agent-room-agent-name {
   color: var(--ink);
@@ -671,17 +718,96 @@
   color: var(--muted);
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
+  font-variant-numeric: tabular-nums;
 }
 .agent-room-agent-body {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-4);
+  align-items: flex-start;
+  gap: var(--sp-6);
   min-width: 0;
 }
+.agent-room-agent-body > :is(.agent-room-delivery-card, .agent-room-trace-row) {
+  align-self: stretch;
+}
+.agent-room-agent-bubble {
+  --surface: var(--raised);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--r-4) var(--r-16) var(--r-16) var(--r-16);
+  background: var(--raised);
+  box-shadow: var(--sh-1);
+  transition:
+    border-color var(--m-micro) var(--e-micro),
+    box-shadow var(--m-micro) var(--e-micro);
+}
+.agent-room-agent-bubble[data-surface='compact'] {
+  width: fit-content;
+  max-width: min(84%, 100%);
+  padding: var(--sp-10) var(--sp-12);
+}
+.agent-room-agent-bubble[data-surface='rich'] {
+  width: 100%;
+  max-width: 100%;
+  padding: var(--sp-12) var(--sp-16);
+}
+.agent-room-agent-bubble[data-grouped='true'] {
+  border-radius: var(--r-8) var(--r-16) var(--r-16) var(--r-16);
+}
+@media (hover: hover) {
+  .agent-room-agent-bubble:not([data-streaming='true']):not([data-failed='true']):hover {
+    border-color: var(--line-strong);
+  }
+}
+.agent-room-agent-bubble[data-streaming='true'] {
+  border-color: color-mix(in srgb, var(--room-agent-hue) 34%, var(--line));
+  background: color-mix(in srgb, var(--room-agent-hue) 3.5%, var(--raised));
+}
+.agent-room-agent-bubble[data-failed='true'] {
+  border-color: var(--red-line);
+  background: color-mix(in srgb, var(--red-soft) 50%, var(--raised));
+}
+.agent-room-agent-bubble[data-settled-flash='true'] {
+  animation: agent-room-settle-sheen var(--m-settle) var(--e-settle) both;
+}
+@keyframes agent-room-settle-sheen {
+  0% {
+    border-color: color-mix(in srgb, var(--room-agent-hue) 48%, var(--line));
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--room-agent-hue) 22%, transparent),
+      var(--sh-1);
+  }
+  100% {
+    border-color: var(--line);
+    box-shadow: var(--sh-1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-room-agent-bubble[data-settled-flash='true'] {
+    animation: none;
+  }
+}
+:root[data-motion='reduce'] .agent-room-agent-bubble[data-settled-flash='true'] {
+  animation: none;
+}
 .agent-room-agent-content {
+  min-width: 0;
   color: var(--ink);
   font-size: var(--fs-prose);
   line-height: var(--lh-prose);
+}
+.agent-room-agent-bubble .message-content > :first-child {
+  margin-top: 0;
+}
+.agent-room-agent-bubble .message-content > :last-child {
+  margin-bottom: 0;
+}
+.agent-room-agent-bubble .agent-room-quote-inline {
+  background: var(--sunken);
 }
 .agent-room-pulse-dot {
   display: inline-block;
@@ -692,7 +818,8 @@
   flex-shrink: 0;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .agent-room-pulse-dot {
+  .agent-room-pulse-dot,
+  .agent-room-head-pulse {
     animation: agent-room-pulse 1.5s ease-in-out infinite;
   }
 }
@@ -1513,9 +1640,8 @@ button.agent-room-quote-inline:focus-visible {
   white-space: nowrap;
   min-width: 0;
 }
-/* Brief highlight pulse when jumping to an anchored original message from a quoted reply. */
-.agent-room-msg-agent[data-anchored] {
-  border-radius: var(--r-12);
+/* Brief 0px-jump highlight ring directly on the bubble when jumping to an anchored original message. */
+.agent-room-msg-agent[data-anchored] .agent-room-agent-bubble {
   animation: room-message-anchor 1.6s var(--e-enter) both;
 }
 .agent-room-msg-person[data-anchored] .agent-room-person-bubble {
@@ -1523,16 +1649,20 @@ button.agent-room-quote-inline:focus-visible {
 }
 @keyframes room-message-anchor {
   0% {
-    background-color: color-mix(in srgb, var(--room-agent-hue, var(--accent)) 16%, transparent);
-    box-shadow: 0 0 0 6px color-mix(in srgb, var(--room-agent-hue, var(--accent)) 14%, transparent);
+    border-color: color-mix(in srgb, var(--room-agent-hue, var(--accent)) 60%, var(--line));
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--room-agent-hue, var(--accent)) 44%, transparent),
+      var(--sh-1);
   }
-  35% {
-    background-color: color-mix(in srgb, var(--room-agent-hue, var(--accent)) 12%, transparent);
-    box-shadow: 0 0 0 6px color-mix(in srgb, var(--room-agent-hue, var(--accent)) 10%, transparent);
+  40% {
+    border-color: color-mix(in srgb, var(--room-agent-hue, var(--accent)) 42%, var(--line));
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--room-agent-hue, var(--accent)) 28%, transparent),
+      var(--sh-1);
   }
   100% {
-    background-color: transparent;
-    box-shadow: 0 0 0 6px transparent;
+    border-color: var(--line);
+    box-shadow: var(--sh-1);
   }
 }
 @keyframes room-bubble-anchor {
@@ -1547,20 +1677,24 @@ button.agent-room-quote-inline:focus-visible {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .agent-room-msg-agent[data-anchored] {
+  .agent-room-msg-agent[data-anchored] .agent-room-agent-bubble {
     animation: none;
-    background-color: color-mix(in srgb, var(--room-agent-hue, var(--accent)) 12%, transparent);
-    box-shadow: 0 0 0 6px color-mix(in srgb, var(--room-agent-hue, var(--accent)) 10%, transparent);
+    border-color: color-mix(in srgb, var(--room-agent-hue, var(--accent)) 50%, var(--line));
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--room-agent-hue, var(--accent)) 36%, transparent),
+      var(--sh-1);
   }
   .agent-room-msg-person[data-anchored] .agent-room-person-bubble {
     animation: none;
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 42%, transparent);
   }
 }
-:root[data-motion='reduce'] .agent-room-msg-agent[data-anchored] {
+:root[data-motion='reduce'] .agent-room-msg-agent[data-anchored] .agent-room-agent-bubble {
   animation: none;
-  background-color: color-mix(in srgb, var(--room-agent-hue, var(--accent)) 12%, transparent);
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--room-agent-hue, var(--accent)) 10%, transparent);
+  border-color: color-mix(in srgb, var(--room-agent-hue, var(--accent)) 50%, var(--line));
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--room-agent-hue, var(--accent)) 36%, transparent),
+    var(--sh-1);
 }
 :root[data-motion='reduce'] .agent-room-msg-person[data-anchored] .agent-room-person-bubble {
   animation: none;
@@ -2264,5 +2398,11 @@ button.agent-room-quote-inline:focus-visible {
   }
   .agent-room-avatar-overlap > :nth-child(n + 3) {
     display: none;
+  }
+  .agent-room-agent-bubble[data-surface='compact'] {
+    max-width: 92%;
+  }
+  .agent-room-agent-bubble[data-surface='rich'] {
+    padding: var(--sp-10) var(--sp-12);
   }
 }

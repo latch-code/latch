@@ -19,8 +19,10 @@ import {
   extractReferencedSessionIds,
   filterMentionAgents,
   filterMentionSessions,
+  formatRoomTimeDivider,
   groupRoomTimeline,
   insertMentionToken,
+  isGroupedRoomContinuation,
   lastSettledMessageId,
   mergeOptimisticRoomMessages,
   mergeRoomDelta,
@@ -30,10 +32,12 @@ import {
   readCachedRoom,
   reconcileRoomDetailWithSnapshot,
   roomAgentsOf,
+  roomAgentSurfaceKind,
   roomInboxItems,
   roomMemberPermissionOptions,
   roomMessageKey,
   roomSyncKeyOf,
+  shouldShowRoomTimeDivider,
   splitRoomMentions,
   subscribeRoomSessionRef,
   takeRoomSessionRef,
@@ -920,5 +924,62 @@ describe('agent rooms web model', () => {
     expect(worktreeTierBadge('merged-clean').tone).toBe('ok')
     expect(worktreeTierBadge('blocked').tone).toBe('err')
     expect(batchRemovalWords({ removedCount: 2, keptCount: 0, branchesDeleted: 2, results: [] })).toContain('2')
+  })
+
+  it('classifies Variant D adaptive soft bubbles monotonically and computes IM grouping & time dividers', () => {
+    expect(roomAgentSurfaceKind('')).toBe('compact')
+    expect(roomAgentSurfaceKind('好的，马上开始处理！')).toBe('compact')
+    expect(roomAgentSurfaceKind('第一行\n第二行\n第三行')).toBe('compact')
+    expect(roomAgentSurfaceKind('第一行\n第二行\n第三行\n第四行')).toBe('rich')
+    expect(roomAgentSurfaceKind('### 评审结论\n简短摘要')).toBe('rich')
+    expect(roomAgentSurfaceKind('代码示例：\n```ts\nconst ok = true\n```')).toBe('rich')
+    expect(roomAgentSurfaceKind('| A | B |\n| --- | --- |\n| 1 | 2 |')).toBe('rich')
+    expect(roomAgentSurfaceKind('a'.repeat(180))).toBe('rich')
+
+    // Monotonicity across streaming prefixes: once a reply promotes to rich, it never flips back to compact.
+    const full = '好的，先看核心改动：\n\n```ts\nexport const ratio = 0.84\n```\n\n全部验证已通过。'
+    let seenRich = false
+    for (let i = 1; i <= full.length; i += 1) {
+      const kind = roomAgentSurfaceKind(full.slice(0, i))
+      if (seenRich) expect(kind).toBe('rich')
+      if (kind === 'rich') seenRich = true
+    }
+    expect(seenRich).toBe(true)
+
+    const mkMsg = (overrides: Partial<AgentRoomMessage>): AgentRoomMessage => ({
+      id: 'rmsg_a',
+      at: '2026-12-21T10:00:00.000Z',
+      author: { kind: 'agent', agentId: 'agt_1', harnessId: 'standard' },
+      text: '收到',
+      status: 'completed',
+      ...overrides,
+    })
+    const m1 = mkMsg({ id: 'rmsg_1', at: '2026-12-21T10:00:00.000Z' })
+    const m2 = mkMsg({ id: 'rmsg_2', at: '2026-12-21T10:03:00.000Z' })
+    const mQuote = mkMsg({ id: 'rmsg_3', at: '2026-12-21T10:03:30.000Z', replyToId: 'rmsg_1' })
+    const mOtherEngine = mkMsg({
+      id: 'rmsg_4',
+      at: '2026-12-21T10:03:30.000Z',
+      author: { kind: 'agent', agentId: 'agt_1', harnessId: 'other' },
+    })
+    const mLate = mkMsg({ id: 'rmsg_5', at: '2026-12-21T10:06:00.000Z' })
+    const mFailed = mkMsg({ id: 'rmsg_6', at: '2026-12-21T10:00:00.000Z', status: 'failed' })
+    const mDelivered = mkMsg({ id: 'rmsg_7', at: '2026-12-21T10:00:00.000Z', delivery: { files: 1, add: 2, del: 0 } })
+
+    expect(isGroupedRoomContinuation(m1, m2)).toBe(true)
+    expect(isGroupedRoomContinuation(m1, mQuote)).toBe(false)
+    expect(isGroupedRoomContinuation(m1, mOtherEngine)).toBe(false)
+    expect(isGroupedRoomContinuation(m1, mLate)).toBe(false)
+    expect(isGroupedRoomContinuation(mFailed, m2)).toBe(false)
+    expect(isGroupedRoomContinuation(mDelivered, m2)).toBe(false)
+
+    // Quiet IM time dividers support both ISO strings (Agent Room) and numeric ms (1:1 Agent DM).
+    const t0 = new Date(2026, 11, 21, 10, 0, 0).getTime()
+    expect(shouldShowRoomTimeDivider(t0, t0 + 10 * 60_000)).toBe(false)
+    expect(shouldShowRoomTimeDivider(t0, t0 + 15 * 60_000)).toBe(true)
+    const nextDay = new Date(2026, 11, 22, 0, 2, 0).getTime()
+    expect(shouldShowRoomTimeDivider(new Date(2026, 11, 21, 23, 58, 0).getTime(), nextDay)).toBe(true)
+    expect(formatRoomTimeDivider(t0, t0)).toMatch(/10:00/u)
+    expect(formatRoomTimeDivider(new Date(2026, 11, 20, 9, 15, 0).getTime(), t0)).toMatch(/09:15/u)
   })
 })

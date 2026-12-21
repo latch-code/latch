@@ -1,4 +1,15 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type WheelEvent } from 'react'
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent,
+  type WheelEvent,
+} from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowRightLeft, CornerUpLeft, FolderGit2, GitBranch, Pause, Play, RotateCcw, Square } from 'lucide-react'
 import {
@@ -72,8 +83,10 @@ import {
   controlAgentRoom,
   defaultRoomResponder,
   extractReferencedSessionIds,
+  formatRoomTimeDivider,
   groupRoomTimeline,
   handoffAgentRoomMember,
+  isGroupedRoomContinuation,
   mergeOptimisticRoomMessages,
   patchAgentRoom,
   plainRoomQuoteExcerpt,
@@ -81,11 +94,14 @@ import {
   renameAgentRoom,
   ROOM_COPY,
   roomAgentsOf,
+  roomAgentSurfaceKind,
   roomHarnessLabel,
   roomMemberPermissionOptions,
   roomMessageKey,
+  shouldShowRoomTimeDivider,
   useAgentRoomDetail,
   useRemoteRoomRefresh,
+  type RoomAgentSurfaceKind,
   type RoomComputerBadge,
 } from './roomsModel.ts'
 
@@ -471,6 +487,9 @@ interface MessageRowProps {
   replyPreview: QuotedPreview | undefined
   anchored: boolean
   anchorSeq?: number
+  grouped: boolean
+  surfaceKind: RoomAgentSurfaceKind
+  settled: boolean
   engineOverriddenLabel: string | undefined
   currentHarnessId: string
   canHandoff: boolean
@@ -492,6 +511,123 @@ interface MessageRowProps {
   onReply: (message: AgentRoomMessage) => void
   onRetry: (message: AgentRoomMessage) => void
   onStopMember: (agentId: string) => void
+}
+
+function sameQuotedPreview(a: QuotedPreview | undefined, b: QuotedPreview | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.messageId === b.messageId && a.speaker === b.speaker && a.text === b.text && a.hue === b.hue
+}
+
+function sameRemoteBadge(a: RoomComputerBadge | undefined, b: RoomComputerBadge | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.hostId === b.hostId && a.label === b.label && a.ssh === b.ssh && a.online === b.online && a.paired === b.paired && a.state === b.state
+  )
+}
+
+function sameReferencedSessions(
+  a: readonly { task: TaskSummary; projectName?: string }[] | undefined,
+  b: readonly { task: TaskSummary; projectName?: string }[] | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]!
+    const right = b[i]!
+    if (
+      left.projectName !== right.projectName
+      || left.task.id !== right.task.id
+      || left.task.title !== right.task.title
+      || left.task.status !== right.task.status
+      || left.task.pendingQuestions !== right.task.pendingQuestions
+      || left.task.worktree?.branch !== right.task.worktree?.branch
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function sameSideTask(a: TaskSummary | undefined, b: TaskSummary | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.id === b.id
+    && a.cwd === b.cwd
+    && a.status === b.status
+    && a.worktree?.branch === b.worktree?.branch
+    && a.folders?.length === b.folders?.length
+  )
+}
+
+function sameAvatar(a: CustomAgentSummary['avatar'] | 'unknown', b: CustomAgentSummary['avatar'] | 'unknown'): boolean {
+  if (a === b) return true
+  if (a === 'unknown' || b === 'unknown' || a.kind !== b.kind || a.hue !== b.hue) return false
+  if (a.kind === 'matrix' && b.kind === 'matrix') return a.icon === b.icon && a.tone === b.tone
+  if (a.kind === 'image' && b.kind === 'image') return a.image === b.image
+  if (a.kind === 'face' && b.kind === 'face') return a.bracket === b.bracket && a.eyes === b.eyes
+  return false
+}
+
+function sameRoomMessage(a: AgentRoomMessage, b: AgentRoomMessage): boolean {
+  if (a === b) return true
+  return (
+    a.id === b.id
+    && a.status === b.status
+    && a.text === b.text
+    && a.at === b.at
+    && a.replyToId === b.replyToId
+    && a.sideSessionId === b.sideSessionId
+    && a.toolCount === b.toolCount
+    && a.liveActivity === b.liveActivity
+    && a.durationMs === b.durationMs
+    && a.delivery?.files === b.delivery?.files
+    && a.delivery?.add === b.delivery?.add
+    && a.delivery?.del === b.delivery?.del
+    && a.attachments?.length === b.attachments?.length
+    && a.fileRefs?.length === b.fileRefs?.length
+    && a.remote?.hostId === b.remote?.hostId
+    && a.remote?.status === b.remote?.status
+  )
+}
+
+function areAgentRoomMessageRowPropsEqual(a: MessageRowProps, b: MessageRowProps): boolean {
+  return (
+    a.roomId === b.roomId
+    && sameRoomMessage(a.message, b.message)
+    && a.authorName === b.authorName
+    && sameAvatar(a.avatar, b.avatar)
+    && a.agents === b.agents
+    && sameQuotedPreview(a.replyPreview, b.replyPreview)
+    && a.anchored === b.anchored
+    && a.anchorSeq === b.anchorSeq
+    && a.grouped === b.grouped
+    && a.surfaceKind === b.surfaceKind
+    && a.settled === b.settled
+    && a.engineOverriddenLabel === b.engineOverriddenLabel
+    && a.currentHarnessId === b.currentHarnessId
+    && a.canHandoff === b.canHandoff
+    && a.canRetry === b.canRetry
+    && sameRemoteBadge(a.remoteBadge, b.remoteBadge)
+    && sameSideTask(a.sideTask, b.sideTask)
+    && sameReferencedSessions(a.referencedSessions, b.referencedSessions)
+    && a.isLatestAgent === b.isLatestAgent
+    && a.coarse === b.coarse
+    && a.readyHarnesses === b.readyHarnesses
+    && a.canWrite === b.canWrite
+    && a.onInspectSide === b.onInspectSide
+    && a.onOpenDiff === b.onOpenDiff
+    && a.onOpenSession === b.onOpenSession
+    && a.onOpenAttachment === b.onOpenAttachment
+    && a.onJumpToMessage === b.onJumpToMessage
+    && a.onHandoff === b.onHandoff
+    && a.onMentionClick === b.onMentionClick
+    && a.onReply === b.onReply
+    && a.onRetry === b.onRetry
+    && a.onStopMember === b.onStopMember
+  )
 }
 
 function sessionToneOf(task: TaskSummary): { tone: 'waiting' | 'running' | 'failed' | 'idle'; label: string } {
@@ -561,29 +697,15 @@ const RoomSessionRefCards = memo(function RoomSessionRefCards({
 /** Same height threshold as Code session's UserMessage: taller bubbles clamp behind a fade with 「显示全部」. */
 const BUBBLE_CLAMP = 176
 
-const RoomPersonMessage = memo(function RoomPersonMessage({
-  roomId,
-  message,
-  agents,
-  replyPreview,
-  anchored,
-  anchorSeq,
-  referencedSessions,
-  canWrite,
-  coarse,
-  onMentionClick,
-  onReply,
-  onOpenDiff,
-  onOpenSession,
-  onOpenAttachment,
-  onJumpToMessage,
-}: {
+interface RoomPersonMessageProps {
   roomId: string
   message: AgentRoomMessage
   agents: readonly CustomAgentSummary[]
   replyPreview: QuotedPreview | undefined
   anchored: boolean
   anchorSeq?: number
+  grouped: boolean
+  settled: boolean
   referencedSessions: readonly { task: TaskSummary; projectName?: string }[] | undefined
   canWrite: boolean
   coarse: boolean
@@ -593,130 +715,172 @@ const RoomPersonMessage = memo(function RoomPersonMessage({
   onOpenSession: (sessionId: string) => void
   onOpenAttachment: (target: ContextFileOpenTarget) => void
   onJumpToMessage: (messageId: string) => void
-}) {
-  const bubbleRef = useRef<HTMLDivElement>(null)
-  const prepareBubble = useHeightTransition(bubbleRef)
-  const [shown, setShown] = useState(false)
-  const [tall, setTall] = useState(false)
-  const [whole, setWhole] = useState(false)
-  const slowSending = useDelayedFlag(message.status === 'sending', 500)
-  const sessionLabels = useMemo(
-    () => (referencedSessions?.length ? new Map(referencedSessions.map(s => [s.task.id, s.task.title ?? s.task.id])) : undefined),
-    [referencedSessions],
-  )
-  const roomFileSession = useMemo<FileSessionInfo>(() => ({ id: roomId }), [roomId])
-  const hasBubbleBody = Boolean(message.text || replyPreview)
-  const alwaysFits = message.text.length <= 24 && !message.text.includes('\n') && !replyPreview
-  useLayoutEffect(() => {
-    const element = bubbleRef.current
-    if (!element || alwaysFits) return
-    setTall(element.scrollHeight > BUBBLE_CLAMP + 1)
-    return observeSize(element, entry => {
-      if (entry.contentRect.height > 0) setTall(entry.contentRect.height >= BUBBLE_CLAMP && element.scrollHeight > BUBBLE_CLAMP + 1)
-    })
-  }, [alwaysFits, message.text, replyPreview])
-  return (
-    <article
-      className="message message-user agent-room-msg agent-room-msg-person"
-      data-room-message-id={message.id}
-      data-anchored={anchored ? String(anchorSeq ?? 1) : undefined}
-      data-status={message.status}
-      data-shown={shown ? '' : undefined}
-      onClick={
-        coarse
-          ? event => {
-              if (!(event.target instanceof Element && event.target.closest('button, a, time, [role="button"]'))) setShown(!shown)
-            }
-          : undefined
-      }>
-      {message.attachments && message.attachments.length > 0 && (
-        <FileSession.Provider value={roomFileSession}>
-          <FileOpenContext.Provider value={onOpenAttachment}>
-            <MessageAttachments attachments={message.attachments} />
-          </FileOpenContext.Provider>
-        </FileSession.Provider>
-      )}
-      {hasBubbleBody && (
-        <div className="user-bubble agent-room-person-bubble" data-clamped={!alwaysFits && tall && !whole ? '' : undefined}>
-          <div className="user-bubble-text" ref={bubbleRef}>
-            {replyPreview
-              && (replyPreview.messageId ? (
-                <button
-                  type="button"
-                  className="agent-room-quote-inline"
-                  data-hue={replyPreview.hue}
-                  aria-label={`${ROOM_COPY.jumpToQuoted}：${replyPreview.speaker} ${replyPreview.text}`}
-                  title={ROOM_COPY.jumpToQuoted}
-                  onClick={event => {
-                    event.stopPropagation()
-                    onJumpToMessage(replyPreview.messageId!)
-                  }}>
-                  <span className="agent-room-quote-speaker">
-                    <VisibleText text={replyPreview.speaker} />
-                  </span>
-                  <span className="agent-room-quote-excerpt">
-                    <VisibleText text={replyPreview.text} />
-                  </span>
-                </button>
-              ) : (
-                <div className="agent-room-quote-inline" data-hue={replyPreview.hue}>
-                  <span className="agent-room-quote-speaker">
-                    <VisibleText text={replyPreview.speaker} />
-                  </span>
-                  <span className="agent-room-quote-excerpt">
-                    <VisibleText text={replyPreview.text} />
-                  </span>
-                </div>
-              ))}
-            {message.text && (
-              <RoomPersonText
-                text={message.text}
-                agents={agents}
-                fileRefs={message.fileRefs}
-                sessionLabels={sessionLabels}
-                onMentionClick={canWrite ? onMentionClick : undefined}
-                onSessionClick={onOpenSession}
-              />
+}
+
+const RoomPersonMessage = memo(
+  function RoomPersonMessage({
+    roomId,
+    message,
+    agents,
+    replyPreview,
+    anchored,
+    anchorSeq,
+    grouped,
+    settled,
+    referencedSessions,
+    canWrite,
+    coarse,
+    onMentionClick,
+    onReply,
+    onOpenDiff,
+    onOpenSession,
+    onOpenAttachment,
+    onJumpToMessage,
+  }: RoomPersonMessageProps) {
+    const bubbleRef = useRef<HTMLDivElement>(null)
+    const prepareBubble = useHeightTransition(bubbleRef)
+    const [shown, setShown] = useState(false)
+    const [tall, setTall] = useState(false)
+    const [whole, setWhole] = useState(false)
+    const slowSending = useDelayedFlag(message.status === 'sending', 500)
+    const sessionLabels = useMemo(
+      () => (referencedSessions?.length ? new Map(referencedSessions.map(s => [s.task.id, s.task.title ?? s.task.id])) : undefined),
+      [referencedSessions],
+    )
+    const roomFileSession = useMemo<FileSessionInfo>(() => ({ id: roomId }), [roomId])
+    const hasBubbleBody = Boolean(message.text || replyPreview)
+    const alwaysFits = message.text.length <= 24 && !message.text.includes('\n') && !replyPreview
+    useLayoutEffect(() => {
+      const element = bubbleRef.current
+      if (!element || alwaysFits) return
+      setTall(element.scrollHeight > BUBBLE_CLAMP + 1)
+      return observeSize(element, entry => {
+        if (entry.contentRect.height > 0) setTall(entry.contentRect.height >= BUBBLE_CLAMP && element.scrollHeight > BUBBLE_CLAMP + 1)
+      })
+    }, [alwaysFits, message.text, replyPreview])
+    return (
+      <article
+        className="message message-user agent-room-msg agent-room-msg-person"
+        data-room-message-id={message.id}
+        data-anchored={anchored ? String(anchorSeq ?? 1) : undefined}
+        data-grouped={grouped ? 'true' : undefined}
+        data-settled={settled ? '' : undefined}
+        data-status={message.status}
+        data-shown={shown ? '' : undefined}
+        onClick={
+          coarse
+            ? event => {
+                if (!(event.target instanceof Element && event.target.closest('button, a, time, [role="button"]'))) setShown(!shown)
+              }
+            : undefined
+        }>
+        {message.attachments && message.attachments.length > 0 && (
+          <FileSession.Provider value={roomFileSession}>
+            <FileOpenContext.Provider value={onOpenAttachment}>
+              <MessageAttachments attachments={message.attachments} />
+            </FileOpenContext.Provider>
+          </FileSession.Provider>
+        )}
+        {hasBubbleBody && (
+          <div className="user-bubble agent-room-person-bubble" data-clamped={!alwaysFits && tall && !whole ? '' : undefined}>
+            <div className="user-bubble-text" ref={bubbleRef}>
+              {replyPreview
+                && (replyPreview.messageId ? (
+                  <button
+                    type="button"
+                    className="agent-room-quote-inline"
+                    data-hue={replyPreview.hue}
+                    aria-label={`${ROOM_COPY.jumpToQuoted}：${replyPreview.speaker} ${replyPreview.text}`}
+                    title={ROOM_COPY.jumpToQuoted}
+                    onClick={event => {
+                      event.stopPropagation()
+                      onJumpToMessage(replyPreview.messageId!)
+                    }}>
+                    <span className="agent-room-quote-speaker">
+                      <VisibleText text={replyPreview.speaker} />
+                    </span>
+                    <span className="agent-room-quote-excerpt">
+                      <VisibleText text={replyPreview.text} />
+                    </span>
+                  </button>
+                ) : (
+                  <div className="agent-room-quote-inline" data-hue={replyPreview.hue}>
+                    <span className="agent-room-quote-speaker">
+                      <VisibleText text={replyPreview.speaker} />
+                    </span>
+                    <span className="agent-room-quote-excerpt">
+                      <VisibleText text={replyPreview.text} />
+                    </span>
+                  </div>
+                ))}
+              {message.text && (
+                <RoomPersonText
+                  text={message.text}
+                  agents={agents}
+                  fileRefs={message.fileRefs}
+                  sessionLabels={sessionLabels}
+                  onMentionClick={canWrite ? onMentionClick : undefined}
+                  onSessionClick={onOpenSession}
+                />
+              )}
+            </div>
+            {!alwaysFits && tall && (
+              <button
+                type="button"
+                className="user-bubble-more"
+                aria-expanded={whole}
+                onClick={() => {
+                  prepareBubble(!whole)
+                  setWhole(!whole)
+                }}>
+                {whole ? ROOM_COPY.showLess : ROOM_COPY.showAll}
+              </button>
             )}
           </div>
-          {!alwaysFits && tall && (
-            <button
-              type="button"
-              className="user-bubble-more"
-              aria-expanded={whole}
-              onClick={() => {
-                prepareBubble(!whole)
-                setWhole(!whole)
-              }}>
-              {whole ? ROOM_COPY.showLess : ROOM_COPY.showAll}
-            </button>
+        )}
+        {referencedSessions && referencedSessions.length > 0 && (
+          <RoomSessionRefCards sessions={referencedSessions} align="end" onOpenDiff={onOpenDiff} onOpenSession={onOpenSession} />
+        )}
+        {slowSending && (
+          <div className="agent-room-sending-note" role="status">
+            {ROOM_COPY.sendingHint}
+          </div>
+        )}
+        <div className="message-meta agent-room-person-meta">
+          <time dateTime={message.at}>{shortClock(message.at)}</time>
+          {message.text && <CopyButton text={message.text} label={ROOM_COPY.copy} size="xs" />}
+          {canWrite && message.status !== 'sending' && (
+            <IconButton
+              icon={CornerUpLeft}
+              size="xs"
+              label={ROOM_COPY.replyAction}
+              tooltip={ROOM_COPY.replyAction}
+              onClick={() => onReply(message)}
+            />
           )}
         </div>
-      )}
-      {referencedSessions && referencedSessions.length > 0 && (
-        <RoomSessionRefCards sessions={referencedSessions} align="end" onOpenDiff={onOpenDiff} onOpenSession={onOpenSession} />
-      )}
-      {slowSending && (
-        <div className="agent-room-sending-note" role="status">
-          {ROOM_COPY.sendingHint}
-        </div>
-      )}
-      <div className="message-meta agent-room-person-meta">
-        <time dateTime={message.at}>{shortClock(message.at)}</time>
-        {message.text && <CopyButton text={message.text} label={ROOM_COPY.copy} size="xs" />}
-        {canWrite && message.status !== 'sending' && (
-          <IconButton
-            icon={CornerUpLeft}
-            size="xs"
-            label={ROOM_COPY.replyAction}
-            tooltip={ROOM_COPY.replyAction}
-            onClick={() => onReply(message)}
-          />
-        )}
-      </div>
-    </article>
-  )
-})
+      </article>
+    )
+  },
+  (a, b) =>
+    a.roomId === b.roomId
+    && sameRoomMessage(a.message, b.message)
+    && a.agents === b.agents
+    && sameQuotedPreview(a.replyPreview, b.replyPreview)
+    && a.anchored === b.anchored
+    && a.anchorSeq === b.anchorSeq
+    && a.grouped === b.grouped
+    && a.settled === b.settled
+    && sameReferencedSessions(a.referencedSessions, b.referencedSessions)
+    && a.canWrite === b.canWrite
+    && a.coarse === b.coarse
+    && a.onMentionClick === b.onMentionClick
+    && a.onReply === b.onReply
+    && a.onOpenDiff === b.onOpenDiff
+    && a.onOpenSession === b.onOpenSession
+    && a.onOpenAttachment === b.onOpenAttachment
+    && a.onJumpToMessage === b.onJumpToMessage,
+)
 
 const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   roomId,
@@ -727,6 +891,9 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   replyPreview,
   anchored,
   anchorSeq,
+  grouped,
+  surfaceKind,
+  settled,
   engineOverriddenLabel,
   currentHarnessId,
   canHandoff,
@@ -749,6 +916,20 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   onRetry,
   onStopMember,
 }: MessageRowProps) {
+  const running = message.author.kind === 'agent' && message.status === 'running'
+  const wasRunningRef = useRef(running)
+  const [justSettled, setJustSettled] = useState(false)
+  useEffect(() => {
+    const prev = wasRunningRef.current
+    wasRunningRef.current = running
+    if (prev && !running && message.author.kind === 'agent' && message.status !== 'failed') {
+      setJustSettled(true)
+      const timer = setTimeout(() => setJustSettled(false), 460)
+      return () => clearTimeout(timer)
+    }
+    if (running) setJustSettled(false)
+    return undefined
+  }, [running, message.author.kind, message.status])
   const sessionLabels = useMemo(
     () => (referencedSessions?.length ? new Map(referencedSessions.map(s => [s.task.id, s.task.title ?? s.task.id])) : undefined),
     [referencedSessions],
@@ -783,6 +964,8 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
         replyPreview={replyPreview}
         anchored={anchored}
         {...(anchorSeq !== undefined ? { anchorSeq } : {})}
+        grouped={grouped}
+        settled={settled}
         referencedSessions={referencedSessions}
         canWrite={canWrite}
         coarse={coarse}
@@ -797,7 +980,6 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   }
 
   const author = message.author
-  const running = message.status === 'running'
   const failed = message.status === 'failed'
   const retryable = failed || message.status === 'cancelled' || message.status === 'unknown'
   const hue = avatar === 'unknown' ? 'neutral' : avatar.hue
@@ -831,31 +1013,73 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
       className={`message message-assistant agent-room-msg agent-room-msg-agent${running ? ' is-live' : ''}`}
       data-room-message-id={message.id}
       data-anchored={anchored ? String(anchorSeq ?? 1) : undefined}
+      data-grouped={grouped ? 'true' : undefined}
+      data-settled={settled ? '' : undefined}
       data-status={message.status}
       data-hue={hue}>
-      <header className="agent-room-agent-head">
-        <AgentAvatar avatar={avatar} size={20} state={running ? 'running' : failed ? 'failed' : 'idle'} />
-        <strong className="agent-room-agent-name">
-          <VisibleText text={authorName} />
-        </strong>
-        {remoteBadge && <RoomRemoteBadge badge={remoteBadge} />}
-        {engineOverriddenLabel && <span className="agent-room-engine-subtle">{engineOverriddenLabel}</span>}
-        <time className="agent-room-time" dateTime={message.at}>
-          {shortClock(message.at)}
-        </time>
-      </header>
+      {!grouped && (
+        <header className="agent-room-agent-head">
+          <AgentAvatar avatar={avatar} size={20} state={running ? 'running' : failed ? 'failed' : 'idle'} />
+          <strong className="agent-room-agent-name">
+            <VisibleText text={authorName} />
+          </strong>
+          {running && message.text.trim().length > 0 && <span className="agent-room-head-pulse" aria-hidden="true" />}
+          {remoteBadge && <RoomRemoteBadge badge={remoteBadge} />}
+          {engineOverriddenLabel && <span className="agent-room-engine-subtle">{engineOverriddenLabel}</span>}
+          <time className="agent-room-time" dateTime={message.at}>
+            {shortClock(message.at)}
+          </time>
+        </header>
+      )}
 
       <div className="agent-room-agent-body">
-        <div className="message-text agent-room-agent-content">
-          {fileSession ? (
-            <FileSession.Provider value={fileSession}>
-              <FileReferences sessionId={fileSession.id} active={running}>
-                {renderedReply}
-              </FileReferences>
-            </FileSession.Provider>
-          ) : (
-            renderedReply
-          )}
+        <div
+          className="agent-room-agent-bubble"
+          data-surface={surfaceKind}
+          data-streaming={running ? 'true' : undefined}
+          data-settled-flash={justSettled ? 'true' : undefined}
+          data-grouped={grouped ? 'true' : undefined}
+          data-failed={failed ? 'true' : undefined}>
+          {replyPreview
+            && (replyPreview.messageId ? (
+              <button
+                type="button"
+                className="agent-room-quote-inline"
+                data-hue={replyPreview.hue}
+                aria-label={`${ROOM_COPY.jumpToQuoted}：${replyPreview.speaker} ${replyPreview.text}`}
+                title={ROOM_COPY.jumpToQuoted}
+                onClick={event => {
+                  event.stopPropagation()
+                  onJumpToMessage(replyPreview.messageId!)
+                }}>
+                <span className="agent-room-quote-speaker">
+                  <VisibleText text={replyPreview.speaker} />
+                </span>
+                <span className="agent-room-quote-excerpt">
+                  <VisibleText text={replyPreview.text} />
+                </span>
+              </button>
+            ) : (
+              <div className="agent-room-quote-inline" data-hue={replyPreview.hue}>
+                <span className="agent-room-quote-speaker">
+                  <VisibleText text={replyPreview.speaker} />
+                </span>
+                <span className="agent-room-quote-excerpt">
+                  <VisibleText text={replyPreview.text} />
+                </span>
+              </div>
+            ))}
+          <div className="message-text agent-room-agent-content">
+            {fileSession ? (
+              <FileSession.Provider value={fileSession}>
+                <FileReferences sessionId={fileSession.id} active={running}>
+                  {renderedReply}
+                </FileReferences>
+              </FileSession.Provider>
+            ) : (
+              renderedReply
+            )}
+          </div>
         </div>
 
         {message.delivery && message.delivery.files > 0 && (
@@ -874,6 +1098,11 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
 
         {(hasSideSession || (retryable && canRetry) || running || Boolean(message.text)) && (
           <footer className="agent-room-trace-row" data-quiet={quietTrace ? 'true' : undefined}>
+            {grouped && (
+              <time className="agent-room-time" dateTime={message.at}>
+                {shortClock(message.at)}
+              </time>
+            )}
             {hasSideSession && (
               <button type="button" className="agent-room-trace-btn" onClick={() => onInspectSide(message.sideSessionId!)}>
                 {sideTask?.worktree?.branch && (
@@ -940,7 +1169,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
       </div>
     </article>
   )
-})
+}, areAgentRoomMessageRowPropsEqual)
 
 export function AgentRoomView({
   shell,
@@ -998,7 +1227,10 @@ export function AgentRoomView({
   const anchorSeqRef = useRef(0)
   const pendingAnchorRef = useRef<{ id: string; attempts: number } | null>(null)
 
-  const allRoomAgents = useMemo(() => roomAgentsOf(snapshot), [snapshot])
+  const allRoomAgents = useMemo(
+    () => roomAgentsOf({ customAgents: snapshot.customAgents, generalAgent: snapshot.generalAgent }),
+    [snapshot.customAgents, snapshot.generalAgent],
+  )
   const agentById = useMemo(() => new Map(allRoomAgents.map(a => [a.id, a])), [allRoomAgents])
   const workspaces = useMemo(() => (catalog?.workspaces ?? []).filter(w => w.id !== 'default'), [catalog?.workspaces])
   const workspaceNameById = useMemo(() => new Map((catalog?.workspaces ?? []).map(w => [w.id, w.name])), [catalog?.workspaces])
@@ -1300,6 +1532,7 @@ export function AgentRoomView({
         break
       }
     }
+    const agentSlice = { customAgents: snapshot.customAgents, generalAgent: snapshot.generalAgent }
     const replyTextOf = (msg: AgentRoomMessage): string => {
       if (msg.text.trim()) return plainRoomQuoteExcerpt(msg.text, 120)
       if (msg.attachments?.length) {
@@ -1311,7 +1544,7 @@ export function AgentRoomView({
       if (!msg) return undefined
       if (msg.author.kind === 'person') return { messageId: msg.id, speaker: '你', text: replyTextOf(msg) }
       if (msg.author.kind === 'agent') {
-        const info = agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId)
+        const info = agentById.get(msg.author.agentId) ?? findAgent(agentSlice, msg.author.agentId)
         return { messageId: msg.id, speaker: info?.name ?? msg.author.agentName ?? 'Agent', text: replyTextOf(msg), hue: info?.avatar.hue }
       }
       return undefined
@@ -1319,6 +1552,28 @@ export function AgentRoomView({
     const replyPreviewByMsgId = new Map<string, QuotedPreview>()
     const remoteBadgeByMsgId = new Map<string, RoomComputerBadge>()
     const referencedSessionsByMsgId = new Map<string, Array<{ task: TaskSummary; projectName?: string }>>()
+    const surfaceKindByMsgId = new Map<string, RoomAgentSurfaceKind>()
+    const groupedByMsgId = new Map<string, boolean>()
+    const timeDividerByMsgId = new Map<string, string>()
+
+    let prevBlockMsg: AgentRoomMessage | undefined
+    for (const block of timelineBlocks) {
+      if (block.kind === 'dispatch') {
+        prevBlockMsg = undefined
+        continue
+      }
+      const msg = block.message
+      const showDivider = msg.author.kind !== 'system' && shouldShowRoomTimeDivider(prevBlockMsg?.at, msg.at)
+      if (showDivider) {
+        const label = formatRoomTimeDivider(msg.at)
+        if (label) timeDividerByMsgId.set(msg.id, label)
+        groupedByMsgId.set(msg.id, false)
+      } else {
+        groupedByMsgId.set(msg.id, isGroupedRoomContinuation(prevBlockMsg, msg))
+      }
+      prevBlockMsg = msg.author.kind === 'system' ? undefined : msg
+    }
+
     for (const msg of messages) {
       if (msg.replyToId) {
         const q = previewOf(messageById.get(msg.replyToId))
@@ -1333,7 +1588,8 @@ export function AgentRoomView({
         }
       }
       if (msg.author.kind === 'agent') {
-        const info = agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId)
+        surfaceKindByMsgId.set(msg.id, roomAgentSurfaceKind(msg.text))
+        const info = agentById.get(msg.author.agentId) ?? findAgent(agentSlice, msg.author.agentId)
         const hostId = msg.remote?.hostId ?? info?.workComputer?.hostId
         if (hostId) {
           const badge = computerBadgeOf(hostId, computersView?.computers)
@@ -1352,8 +1608,27 @@ export function AgentRoomView({
         if (items.length) referencedSessionsByMsgId.set(msg.id, items)
       }
     }
-    return { messages, timelineBlocks, latestAgentIdx, replyPreviewByMsgId, remoteBadgeByMsgId, referencedSessionsByMsgId }
-  }, [detail, optimisticMsg, agentById, snapshot, computersView?.computers, taskById, workspaceNameById])
+    return {
+      messages,
+      timelineBlocks,
+      latestAgentIdx,
+      replyPreviewByMsgId,
+      remoteBadgeByMsgId,
+      referencedSessionsByMsgId,
+      surfaceKindByMsgId,
+      groupedByMsgId,
+      timeDividerByMsgId,
+    }
+  }, [
+    detail,
+    optimisticMsg,
+    agentById,
+    snapshot.customAgents,
+    snapshot.generalAgent,
+    computersView?.computers,
+    taskById,
+    workspaceNameById,
+  ])
 
   const replyBanner = useMemo<QuotedPreview | undefined>(() => {
     if (!replyTarget) return undefined
@@ -1596,7 +1871,18 @@ export function AgentRoomView({
   }
 
   const currentRoom = detail.room
-  const { messages, timelineBlocks, latestAgentIdx, replyPreviewByMsgId, remoteBadgeByMsgId, referencedSessionsByMsgId } = timelineDerived
+  const {
+    messages,
+    timelineBlocks,
+    latestAgentIdx,
+    replyPreviewByMsgId,
+    remoteBadgeByMsgId,
+    referencedSessionsByMsgId,
+    surfaceKindByMsgId,
+    groupedByMsgId,
+    timeDividerByMsgId,
+  } = timelineDerived
+  const settledCutoff = Math.max(0, messages.length - 4)
   const activeSpeakers = activeSpeakersOf(currentRoom)
   const speakingIds = new Set(activeSpeakers.map(s => s.agentId))
   const drawerOpen = drawerSessionId !== undefined
@@ -1903,7 +2189,12 @@ export function AgentRoomView({
                       const sideTask = msg.sideSessionId ? taskById.get(msg.sideSessionId) : undefined
                       const quoted = replyPreviewByMsgId.get(msg.id)
                       const referencedSessions = referencedSessionsByMsgId.get(msg.id)
-                      return (
+                      const grouped = groupedByMsgId.get(msg.id) === true
+                      const surfaceKind = surfaceKindByMsgId.get(msg.id) ?? 'compact'
+                      const timeDivider = timeDividerByMsgId.get(msg.id)
+                      const isAnchored = anchoredMessage?.id === msg.id
+                      const isSettledRow = idx < settledCutoff && msg.status !== 'running' && !isAnchored
+                      const rowNode = (
                         <AgentRoomMessageRow
                           key={roomMessageKey(msg)}
                           roomId={currentRoom.id}
@@ -1912,8 +2203,11 @@ export function AgentRoomView({
                           avatar={agentInfo?.avatar ?? 'unknown'}
                           agents={allRoomAgents}
                           replyPreview={quoted}
-                          anchored={anchoredMessage?.id === msg.id}
-                          {...(anchoredMessage?.id === msg.id ? { anchorSeq: anchoredMessage.seq } : {})}
+                          anchored={isAnchored}
+                          {...(isAnchored ? { anchorSeq: anchoredMessage.seq } : {})}
+                          grouped={grouped}
+                          surfaceKind={surfaceKind}
+                          settled={isSettledRow}
                           engineOverriddenLabel={overridden}
                           currentHarnessId={currentHarnessId}
                           canHandoff={isLiveLocalMember}
@@ -1936,6 +2230,15 @@ export function AgentRoomView({
                           onRetry={handleRetry}
                           onStopMember={handleStopMember}
                         />
+                      )
+                      if (!timeDivider) return rowNode
+                      return (
+                        <Fragment key={`t:${roomMessageKey(msg)}`}>
+                          <div className="agent-room-time-divider" role="separator" aria-label={timeDivider}>
+                            <span>{timeDivider}</span>
+                          </div>
+                          {rowNode}
+                        </Fragment>
                       )
                     })
                   )}
