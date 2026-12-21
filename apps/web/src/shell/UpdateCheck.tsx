@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'r
 import type { AppSnapshot } from '@latch-code/protocol'
 import {
   Button,
+  ButtonLink,
   CopyButton,
   Hint,
   Icon,
@@ -26,6 +27,9 @@ import {
   type HarnessUpdateItem,
 } from '../core/build.ts'
 import { useShellUpdates } from '../core/shellUpdates.ts'
+import { UPDATE_COPY, releasePage, type UpdateActions } from '../core/appUpdate.ts'
+import type { UpdateView } from '../core/shell.ts'
+import { AppUpdate } from './AppUpdate.tsx'
 import { MarkTile } from '../components/BrandTile.tsx'
 import { fillRefusal } from '../panel/terminal/fill.ts'
 import { DetachedPlace } from '../panel/terminal/fills.ts'
@@ -235,7 +239,8 @@ function UpdateCheck({
   )
   const updates = useShellUpdates()
   const view = updates.view
-  const app = view && view.state !== 'unsupported' ? { state: view.state, version: view.release?.version } : null
+  const app =
+    view && view.state !== 'unsupported' ? { state: view.state, version: view.release?.version, failed: view.failure?.stage } : null
   useEffect(() => {
     const canAskHarnesses = Boolean(editableHarnesses && refresh && hostId && !readHarnessHosts.has(hostId))
     if (!readOnce) {
@@ -258,7 +263,7 @@ function UpdateCheck({
       label={COPY.check}
       side="auto"
       align="end"
-      size={harnesses.length > 0 ? 'md' : 'sm'}
+      size={harnesses.length > 0 || status.kind === 'app' ? 'md' : 'sm'}
       onOpenChange={open => {
         // While an update is running, keep its rows and 「查看输出」 reachable instead of probing binaries mid-upgrade.
         if (open && !commandRuns.anyRunning())
@@ -280,6 +285,7 @@ function UpdateCheck({
       )}>
       <UpdateCheckBody
         status={status}
+        appUpdate={view && app ? { view, actions: updates } : undefined}
         computer={computer}
         headless={headless}
         canRemoteRestart={canRemoteRestart}
@@ -473,6 +479,7 @@ function HarnessUpdateRow({
 /** What was found, for Latch itself and any actionable external Harnesses. */
 export function UpdateCheckBody({
   status,
+  appUpdate,
   computer,
   headless = false,
   canRemoteRestart = false,
@@ -485,6 +492,8 @@ export function UpdateCheckBody({
   openAgent,
 }: {
   status: BuildStatus
+  /** The desktop app's updater, where this is the Latch app of a signed release: its release is moved on right here. */
+  appUpdate?: { view: UpdateView; actions: Pick<UpdateActions, 'check' | 'download' | 'install' | 'cancelWaiting'> } | undefined
   computer: string
   headless?: boolean | undefined
   canRemoteRestart?: boolean | undefined
@@ -525,13 +534,24 @@ export function UpdateCheckBody({
       'button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex="-1"])',
     )
     ;(control ?? popover).focus({ preventScroll: true })
-  }, [layerOpen, status.kind, harnesses.length])
-  const row = (title: string, meta?: string, action?: { label: string; run: () => void }, withRef = true) => (
+  }, [layerOpen, status.kind, harnesses.length, appUpdate?.view.state])
+  const row = (
+    title: string,
+    meta?: string,
+    action?: { label: string; run: () => void },
+    withRef = true,
+    link?: { label: string; href: string },
+  ) => (
     <div ref={withRef ? bodyRef : undefined} className="update-check-body" role="status">
       <span className="update-check-text">
         <span className="update-check-title">{title}</span>
         {meta && <span className="update-check-meta">{meta}</span>}
       </span>
+      {link && (
+        <ButtonLink size="xs" variant="ghost" href={link.href} target="_blank" rel="noreferrer">
+          {link.label}
+        </ButtonLink>
+      )}
       {action && (
         <Button
           size="xs"
@@ -555,7 +575,14 @@ export function UpdateCheckBody({
           </div>
         )
       case 'current':
-        return row(COPY.current, COPY.build(shortBuild(status.build)), undefined, !stacked)
+        // The version this app runs was a release: what it changed is one click away, on its public page.
+        return row(
+          COPY.current,
+          COPY.build(shortBuild(status.build)),
+          undefined,
+          !stacked,
+          appUpdate ? { label: UPDATE_COPY.changelog, href: releasePage(appUpdate.view.appVersion) } : undefined,
+        )
       case 'dev':
         return row(COPY.development, COPY.noBuild, undefined, !stacked)
       case 'failed':
@@ -573,6 +600,10 @@ export function UpdateCheckBody({
           !stacked,
         )
       case 'app':
+        if (appUpdate)
+          return (
+            <AppUpdate view={appUpdate.view} actions={appUpdate.actions} openAbout={openAbout} rootRef={stacked ? undefined : bodyRef} />
+          )
         return row(
           status.version ? COPY.updateVersion(status.version) : COPY.update,
           undefined,

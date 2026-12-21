@@ -14,6 +14,7 @@ import {
   type HarnessUpdateItem,
 } from '../src/core/build.ts'
 import { UpdateCheckBody } from '../src/shell/UpdateCheck.tsx'
+import type { UpdateView } from '../src/core/shell.ts'
 import { DETACHED, DetachedPlace } from '../src/panel/terminal/fills.ts'
 import { commandRuns } from '../src/panel/terminal/runs.ts'
 
@@ -26,9 +27,30 @@ const older = '20261115T080000Z-123456'
 const newer = '20261116T120000Z-fedcba'
 const status = (input: Partial<Parameters<typeof buildStatus>[0]>) =>
   buildStatus({ page, host: page, served: page, checking: false, ...input })
+const release: NonNullable<UpdateView['release']> = {
+  version: '0.2.0',
+  publishedAt: '2026-11-12T00:00:00.000Z',
+  notes: { 'zh-CN': '更快的启动。', en: 'Faster start.' },
+  size: 52 * 1024 * 1024,
+  plan: 'host',
+  incompatiblePlugins: [],
+}
+const appView = (overrides: Partial<UpdateView>): UpdateView => ({
+  state: 'idle',
+  appVersion: '0.1.0',
+  autoDownload: false,
+  installAtQuit: false,
+  heldPlugins: [],
+  ...overrides,
+})
+const update = (overrides: Partial<UpdateView>) => ({
+  view: appView(overrides),
+  actions: { check() {}, download() {}, install() {}, cancelWaiting() {} },
+})
 const body = (
   value: BuildStatus,
   extra: {
+    appUpdate?: ReturnType<typeof update>
     harnesses?: readonly HarnessUpdateItem[]
     restart?: () => void
     openAbout?: () => void
@@ -116,16 +138,68 @@ describe('检查更新', () => {
     expect(browser).toContain('重启 Latch 后才能用新功能')
   })
 
-  it('hands a release of the desktop app to Settings › 关于, before anything about builds', () => {
+  it('puts a release of the desktop app before anything about builds, and keeps it while a download or install failed', () => {
     for (const state of ['available', 'downloading', 'ready', 'waiting', 'installing'] as const) {
       const value = status({ host: older, app: { state, version: '0.2.0' } })
       expect(value).toEqual({ kind: 'app', version: '0.2.0' })
       expect(buildStatusWords(value)).toEqual({ tooltip: 'Latch 0.2.0 可更新', dot: true })
     }
-    expect(body({ kind: 'app', version: '0.2.0' }, { openAbout: () => {} })).toMatch(/0\.2\.0 可更新.*查看<\/button>/u)
+    for (const failed of ['download', 'verify', 'install', 'gate'] as const)
+      expect(status({ app: { state: 'failed', version: '0.2.0', failed } }).kind).toBe('app')
     // Nothing on its way: the builds decide.
     expect(status({ app: { state: 'up-to-date' } }).kind).toBe('current')
-    expect(status({ app: { state: 'failed' } }).kind).toBe('current')
+    expect(status({ app: { state: 'failed', failed: 'check' } }).kind).toBe('current')
+    expect(status({ app: { state: 'failed', version: '0.2.0', failed: 'check' } }).kind).toBe('current')
+  })
+
+  it("moves the desktop app's release on inside the layer, with its notes, instead of sending the person to Settings", () => {
+    const app = { kind: 'app', version: '0.2.0' } as const
+    const available = body(app, { appUpdate: update({ state: 'available', release }), openAbout: () => {} })
+    expect(available).toMatch(/Latch 0\.2\.0 可更新.*52 MB.*下载<\/button>/u)
+    expect(available).not.toContain('查看</button>')
+    expect(available).toMatch(/aria-label="更新日志".*更快的启动。/u)
+    // What an install changes is said before the button that starts it.
+    expect(available).toContain('包含 Latch 服务的更新')
+    expect(body(app, { appUpdate: update({ state: 'available', release: { ...release, plan: 'app' } }) })).not.toContain(
+      '包含 Latch 服务的更新',
+    )
+    const turnsOff = body(app, {
+      appUpdate: update({ state: 'ready', release: { ...release, incompatiblePlugins: [{ id: 'daily', name: '日报' }] } }),
+    })
+    expect(turnsOff).toContain('这些插件与新版本不兼容，安装后会停用，资产保留：日报')
+
+    const downloading = body(app, {
+      appUpdate: update({ state: 'downloading', release, progress: { received: 26 * 1024 * 1024, total: 52 * 1024 * 1024 } }),
+    })
+    expect(downloading).toMatch(/正在下载 0\.2\.0.*26 MB \/ 52 MB/u)
+    expect(downloading).toContain('role="meter"')
+    expect(downloading).not.toContain('下载</button>')
+
+    const ready = body(app, { appUpdate: update({ state: 'ready', release }) })
+    expect(ready).toMatch(/0\.2\.0 已下载.*下次退出时安装<\/button>.*重启并安装<\/button>/u)
+    const atQuit = body(app, { appUpdate: update({ state: 'ready', release, installAtQuit: true }) })
+    expect(atQuit).toContain('将在下次退出 Latch 时安装')
+    expect(atQuit).not.toContain('下次退出时安装</button>')
+
+    const waiting = body(app, {
+      appUpdate: update({
+        state: 'waiting',
+        release,
+        waiting: { count: 2, running: 1, waiting: 1, unknown: 0, queued: 0, terminals: 0, services: 0 },
+      }),
+    })
+    expect(waiting).toMatch(/等 2 项结束.*运行中 1 · 等你处理 1.*取消<\/button>/u)
+
+    const failed = body(app, { appUpdate: update({ state: 'failed', release, failure: { stage: 'download', code: 'network' } }) })
+    expect(failed).toMatch(/下载中断，当前版本照常可用.*重试<\/button>/u)
+  })
+
+  it("links the running version's release from 已是最新, only where the app is a release", () => {
+    const current = { kind: 'current', build: page } as const
+    const release = body(current, { appUpdate: update({ state: 'up-to-date', appVersion: '0.1.1' }) })
+    expect(release).toMatch(/href="https:\/\/github\.com\/latch-code\/latch\/releases\/tag\/v0\.1\.1"[^>]*>更新日志<\/a>/u)
+    // A browser or a source run has no release of its own to point at.
+    expect(body(current)).not.toContain('更新日志')
   })
 
   it('compares nothing in a page without a build, and says when the served build could not be read', () => {

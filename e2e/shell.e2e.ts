@@ -452,6 +452,146 @@ describe('the shell', () => {
     }
   })
 
+  it("downloads and installs the desktop app's update inside 检查更新, with its notes, without opening Settings", async () => {
+    const page = await open(1440, 900, '应用更新桌面')
+    // The desktop app's update bridge, stood in for: main's updater is covered by desktop-update.e2e.ts.
+    await page.evaluate(() => {
+      const mb = 1024 * 1024
+      let view: Record<string, unknown> = {
+        state: 'available',
+        appVersion: '0.1.0',
+        autoDownload: false,
+        installAtQuit: false,
+        heldPlugins: [],
+        release: {
+          version: '0.2.0',
+          publishedAt: '2026-12-21T00:00:00.000Z',
+          notes: {
+            'zh-CN': '· 插件页面可以在更新后继续使用。\n· 在「检查更新」里直接下载并安装。\n· 修复通知里的若干问题。',
+            en: '· Plugin pages keep working after an update.',
+          },
+          size: 52 * mb,
+          plan: 'host',
+          incompatiblePlugins: [],
+        },
+      }
+      const listeners = new Set<(next: unknown) => void>()
+      const push = (next: Record<string, unknown>, drop: string[] = []) => {
+        view = { ...view, ...next }
+        for (const key of drop) delete view[key]
+        for (const listener of listeners) listener(view)
+        return view
+      }
+      const waiting = { count: 2, running: 1, waiting: 1, unknown: 0, queued: 0, terminals: 0, services: 0 }
+      Object.assign(window, {
+        pushUpdate: push,
+        latchShell: {
+          kind: 'electron',
+          updates: {
+            get: async () => view,
+            check: async () => view,
+            download: async () => push({ state: 'downloading', progress: { received: 26 * mb, total: 52 * mb } }),
+            install: async (when: string) => (when === 'at-quit' ? push({ installAtQuit: true }) : push({ state: 'waiting', waiting })),
+            cancelWaiting: async () => push({ state: 'ready' }),
+            setAutoDownload: async () => view,
+            onChange: (callback: (next: unknown) => void) => {
+              listeners.add(callback)
+              return () => listeners.delete(callback)
+            },
+            onShow: () => () => {},
+          },
+        },
+      })
+    })
+    const push = (next: Record<string, unknown>, drop: string[] = []) =>
+      page.evaluate(
+        ([value, keys]) => (window as unknown as { pushUpdate(value: unknown, keys: unknown): unknown }).pushUpdate(value, keys),
+        [next, drop] as const,
+      )
+    const trigger = page.getByRole('navigation', { name: '主导航', exact: true }).getByRole('button', { name: '检查更新', exact: true })
+    await trigger.click()
+    const dialog = page.getByRole('dialog', { name: '检查更新', exact: true })
+    await dialog.getByText('Latch 0.2.0 可更新', { exact: true }).waitFor()
+    await trigger.locator('.icon-dot').waitFor()
+    const notes = dialog.getByRole('region', { name: '更新日志', exact: true })
+    await notes.getByText('在「检查更新」里直接下载并安装。').waitFor()
+    await dialog.getByText('包含 Latch 服务的更新', { exact: true }).waitFor()
+    await mkdir(CONNECTION_SHOTS, { recursive: true })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.screenshot({ path: `${CONNECTION_SHOTS}/app-update-available-1440-light.png`, animations: 'disabled' })
+
+    // Each step happens where it was pressed: the layer stays, and Settings does not open.
+    await dialog.getByRole('button', { name: '下载', exact: true }).click()
+    await dialog.getByText('正在下载 0.2.0', { exact: true }).waitFor()
+    await dialog.getByRole('meter', { name: '正在下载 0.2.0', exact: true }).waitFor()
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.screenshot({ path: `${CONNECTION_SHOTS}/app-update-downloading-1440-dark.png`, animations: 'disabled' })
+    await push({ state: 'ready' })
+    await dialog.getByText('0.2.0 已下载', { exact: true }).waitFor()
+    await page.screenshot({ path: `${CONNECTION_SHOTS}/app-update-ready-1440-dark.png`, animations: 'disabled' })
+    await dialog.getByRole('button', { name: '重启并安装', exact: true }).click()
+    await dialog.getByText('等 2 项结束', { exact: true }).waitFor()
+    await dialog.getByRole('button', { name: '取消', exact: true }).click()
+    await dialog.getByRole('button', { name: '下次退出时安装', exact: true }).click()
+    await dialog.getByText('将在下次退出 Latch 时安装', { exact: true }).waitFor()
+    expect(await page.locator('.settings-page').count()).toBe(0)
+    await noHorizontalOverflow(page)
+
+    // What an install would turn off is said beside the button that starts it.
+    await push({
+      release: {
+        version: '0.2.0',
+        publishedAt: '2026-12-21T00:00:00.000Z',
+        notes: { 'zh-CN': '· 修复通知里的若干问题。', en: '· Fixes.' },
+        size: 52 * 1024 * 1024,
+        plan: 'host',
+        incompatiblePlugins: [{ id: 'daily', name: '日报' }],
+      },
+    })
+    await dialog.getByText('这些插件与新版本不兼容，安装后会停用，资产保留：日报', { exact: true }).waitFor()
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.screenshot({ path: `${CONNECTION_SHOTS}/app-update-plugins-1440-light.png`, animations: 'disabled' })
+
+    // A failed download keeps the release and offers the retry; 设置 is the one way to Settings › 关于.
+    await push({ state: 'failed', installAtQuit: false, failure: { stage: 'download', code: 'network' } })
+    await dialog.getByText('下载中断，当前版本照常可用', { exact: true }).waitFor()
+    await dialog.getByRole('button', { name: '重试', exact: true }).click()
+    await dialog.getByText('正在下载 0.2.0', { exact: true }).waitFor()
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+
+    // Nothing newer: what the running version changed is one click away, on its release's own page.
+    const held = { id: 'daily', name: '日报' }
+    const release = {
+      version: '0.2.0',
+      publishedAt: '2026-12-21T00:00:00.000Z',
+      notes: { 'zh-CN': '· 修复通知里的若干问题。', en: '· Fixes.' },
+      size: 52 * 1024 * 1024,
+      plan: 'host',
+      incompatiblePlugins: [held],
+    }
+    await push({ state: 'up-to-date' }, ['release', 'progress', 'failure'])
+    await trigger.click()
+    await dialog.getByText('已是最新', { exact: true }).waitFor()
+    expect(await dialog.getByRole('link', { name: '更新日志', exact: true }).getAttribute('href')).toBe(
+      'https://github.com/latch-code/latch/releases/tag/v0.1.0',
+    )
+    await page.screenshot({ path: `${CONNECTION_SHOTS}/app-update-current-1440-light.png`, animations: 'disabled' })
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+
+    // A narrower window.
+    await page.setViewportSize({ width: 820, height: 1180 })
+    await push({ state: 'ready', release })
+    await page.getByRole('navigation', { name: '工作台导航', exact: true }).getByRole('button', { name: '检查更新', exact: true }).click()
+    await dialog.getByText('0.2.0 已下载', { exact: true }).waitFor()
+    await page.screenshot({ path: `${CONNECTION_SHOTS}/app-update-ready-820-light.png`, animations: 'disabled' })
+    await noHorizontalOverflow(page)
+    await dialog.getByRole('button', { name: '设置', exact: true }).click()
+    await page.locator('.settings-page').waitFor()
+    await page.context().close()
+  })
+
   it('slides the session list over on tablets, with 设置 at its foot', async () => {
     const page = await open(768, 1024, '壳层平板')
     const connection = page.getByRole('group', { name: '连接状态', exact: true })

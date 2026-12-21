@@ -124,7 +124,7 @@ export function shortBuild(id: string): string {
 }
 
 /**
- * What 检查更新 found. `app`: the desktop app's own updater has a release (Settings › 关于 moves it on); `page`: the Host
+ * What 检查更新 found. `app`: the desktop app's own updater has a release (moved on where it is shown); `page`: the Host
  * serves a newer page than this one (reload); `host`: this page is newer than the Host (restart Latch); `dev`: a page
  * without a build ID, nothing to compare; `failed`: the served build could not be read.
  */
@@ -206,6 +206,21 @@ export function harnessUpdateItems(harnesses: readonly HarnessInfo[] | undefined
 const APP_RELEASE: ReadonlySet<UpdateState> = new Set(['available', 'downloading', 'ready', 'waiting', 'installing'])
 
 /**
+ * The desktop updater as 检查更新 reads it. A release whose download or install failed is still that release, with the
+ * retry beside it; a check that failed found nothing, and the builds decide.
+ */
+export interface AppUpdateStatus {
+  state: UpdateState
+  version?: string | undefined
+  failed?: 'check' | 'download' | 'verify' | 'install' | 'gate' | undefined
+}
+
+function appHasRelease(app: AppUpdateStatus): boolean {
+  if (APP_RELEASE.has(app.state)) return true
+  return app.state === 'failed' && app.version !== undefined && app.failed !== undefined && app.failed !== 'check'
+}
+
+/**
  * One answer from the three builds and the desktop updater. `served` is undefined before the first read, null when it
  * failed. A newer page wins over an older Host: after the reload the page itself says the Host is older.
  */
@@ -215,11 +230,11 @@ export function buildStatus(input: {
   served: string | null | undefined
   checking: boolean
   harnessChecking?: boolean | undefined
-  app?: { state: UpdateState; version?: string | undefined } | null | undefined
+  app?: AppUpdateStatus | null | undefined
 }): BuildStatus {
   const { page, host, served, app } = input
   if (input.checking || input.harnessChecking || app?.state === 'checking') return { kind: 'checking' }
-  if (app && APP_RELEASE.has(app.state)) return { kind: 'app', version: app.version }
+  if (app && appHasRelease(app)) return { kind: 'app', version: app.version }
   if (!page) return { kind: 'dev' }
   if ((served && served > page) || (host && host > page)) return { kind: 'page' }
   if (hostIsOlder(host, page)) return { kind: 'host' }
