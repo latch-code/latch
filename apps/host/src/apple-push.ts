@@ -8,12 +8,14 @@ import { AppError } from '@latch-code/sdk'
 import { AGENT_PRESETS } from '@latch-code/protocol'
 import { createEgressFetch, type FetchLike } from './egress.ts'
 
+const topicSchema = z.string().regex(/^[A-Za-z0-9.-]{3,128}$/u)
 const directConfigSchema = z.strictObject({
   mode: z.literal('direct').optional(),
   environment: z.enum(['sandbox', 'production']),
   teamId: z.string().regex(/^[A-Z0-9]{10}$/u),
   keyId: z.string().regex(/^[A-Z0-9]{10}$/u),
   privateKey: z.string().min(1).max(4096),
+  topic: topicSchema.optional(),
 })
 const bridgeUrlSchema = z
   .string()
@@ -38,6 +40,7 @@ const bridgeConfigSchema = z
     url: bridgeUrlSchema,
     token: z.string().min(32).max(512),
     environment: z.enum(['sandbox', 'production']).optional(),
+    topic: topicSchema.optional(),
     allowPrivate: z.boolean().optional(),
   })
   .refine(value => value.allowPrivate === true || value.url.startsWith('https://'))
@@ -112,7 +115,7 @@ export type AppleSend = ((message: AppleMessage, signal: AbortSignal) => Promise
 export interface AppleMessage {
   token: string
   attention: 'approval' | 'question' | 'completed' | 'failed'
-  kind: 'alert' | 'start' | 'end'
+  kind: 'alert' | 'start' | 'end' | 'badge'
   route: string
   ticket: string
   detail?: AlertDetail
@@ -120,6 +123,7 @@ export interface AppleMessage {
   badge?: number
   approvalPreview?: ApprovalPreview
   approvalSession?: string
+  alertSession?: string
 }
 
 export async function readPushFile(path: string): Promise<Buffer | undefined> {
@@ -202,6 +206,11 @@ function alertCategory(attention: AppleMessage['attention']): string {
 
 /** Public approval previews have a closed wire vocabulary. Session and decision identifiers stay on the Host. */
 export function applePayload(message: AppleMessage, timestamp: number) {
+  if (message.kind === 'badge') {
+    const safeBadge =
+      typeof message.badge === 'number' && Number.isInteger(message.badge) && message.badge >= 0 && message.badge <= 999 ? message.badge : 0
+    return { aps: { badge: safeBadge } }
+  }
   const safeDetail = message.detail ? alertDetail.safeParse(message.detail).data : undefined
   const safeAgentId = message.agent ? approvalAgent.safeParse(message.agent).data : undefined
   const safeAgentName = safeAgentId ? presetDisplayName.get(safeAgentId) : undefined
@@ -214,6 +223,7 @@ export function applePayload(message: AppleMessage, timestamp: number) {
       typeof message.badge === 'number' && Number.isInteger(message.badge) && message.badge >= 0 && message.badge <= 999
         ? message.badge
         : undefined
+    const sealedAlert = message.alertSession ? sealedApprovalSession.safeParse(message.alertSession).data : undefined
     const relevanceScore = message.attention === 'completed' ? 0.65 : message.attention === 'failed' ? 0.85 : 1
     return {
       aps: {
@@ -224,9 +234,11 @@ export function applePayload(message: AppleMessage, timestamp: number) {
         'relevance-score': relevanceScore,
         category: alertCategory(message.attention),
         ...(safeBadge !== undefined ? { badge: safeBadge } : {}),
+        ...(sealedAlert ? { 'mutable-content': 1 } : {}),
       },
       route: message.route,
       ticket: message.ticket,
+      ...(sealedAlert ? { alertSession: sealedAlert } : {}),
     }
   }
   if (message.kind === 'end') return { aps: { timestamp, event: 'end', 'content-state': {}, 'dismissal-date': timestamp } }
@@ -253,7 +265,7 @@ const encoded = (value: object) => Buffer.from(JSON.stringify(value)).toString('
  * interactive approvals and questions wait 1 h, and Live Activity endings expire quickly (5 m).
  */
 export function appleExpiration(message: Pick<AppleMessage, 'kind' | 'attention'>, timestamp: number): number {
-  if (message.kind === 'end') return timestamp + 300
+  if (message.kind === 'end' || message.kind === 'badge') return timestamp + 300
   if (message.kind === 'alert' && (message.attention === 'completed' || message.attention === 'failed')) return timestamp + 86_400
   return timestamp + 3_600
 }
@@ -294,7 +306,14 @@ export async function appleSender(
         timer.unref()
         const nowSec = Math.floor(Date.now() / 1000)
         const ttlSeconds = Math.max(60, Math.min(86_400, appleExpiration(message, nowSec) - nowSec))
-        const bridgeKind = message.kind === 'end' ? 'live-activity-end' : message.kind === 'start' ? 'live-activity-start' : 'alert'
+        const bridgeKind =
+          message.kind === 'end'
+            ? 'live-activity-end'
+            : message.kind === 'start'
+              ? 'live-activity-start'
+              : message.kind === 'badge'
+                ? 'badge-sync'
+                : 'alert'
         try {
           const response = await sendFetch(target.href, {
             method: 'POST',
@@ -303,20 +322,39 @@ export async function appleSender(
               authorization: `Bearer ${config.token}`,
               'content-type': 'application/json',
             },
-            body: JSON.stringify({
-              deviceToken: message.token,
-              kind: bridgeKind,
-              ...(bridgeKind !== 'live-activity-end' ? { attention: message.attention } : {}),
-              route: message.route,
-              ticket: message.ticket,
-              ttlSeconds,
-              ...(config.environment ? { environment: config.environment } : {}),
-              ...(bridgeKind !== 'live-activity-end' && message.detail ? { detail: message.detail } : {}),
-              ...(bridgeKind !== 'live-activity-end' && message.agent ? { agent: message.agent } : {}),
-              ...(bridgeKind === 'alert' && message.badge !== undefined ? { badge: message.badge } : {}),
-              ...(bridgeKind === 'live-activity-start' && message.approvalPreview ? { approvalPreview: message.approvalPreview } : {}),
-              ...(bridgeKind === 'live-activity-start' && message.approvalSession ? { approvalSession: message.approvalSession } : {}),
-            }),
+            body: JSON.stringify(
+              bridgeKind === 'badge-sync'
+                ? {
+                    deviceToken: message.token,
+                    kind: bridgeKind,
+                    route: message.route,
+                    badge: message.badge ?? 0,
+                    ttlSeconds,
+                    collapseId: `badge:${message.route}`,
+                    ...(config.topic ? { topic: config.topic } : {}),
+                    ...(config.environment ? { environment: config.environment } : {}),
+                  }
+                : {
+                    deviceToken: message.token,
+                    kind: bridgeKind,
+                    ...(bridgeKind !== 'live-activity-end' ? { attention: message.attention } : {}),
+                    route: message.route,
+                    ticket: message.ticket,
+                    ttlSeconds,
+                    ...(config.topic ? { topic: config.topic } : {}),
+                    ...(config.environment ? { environment: config.environment } : {}),
+                    ...(bridgeKind !== 'live-activity-end' && message.detail ? { detail: message.detail } : {}),
+                    ...(bridgeKind !== 'live-activity-end' && message.agent ? { agent: message.agent } : {}),
+                    ...(bridgeKind === 'alert' && message.badge !== undefined ? { badge: message.badge } : {}),
+                    ...(bridgeKind === 'alert' && message.alertSession ? { alertSession: message.alertSession } : {}),
+                    ...(bridgeKind === 'live-activity-start' && message.approvalPreview
+                      ? { approvalPreview: message.approvalPreview }
+                      : {}),
+                    ...(bridgeKind === 'live-activity-start' && message.approvalSession
+                      ? { approvalSession: message.approvalSession }
+                      : {}),
+                  },
+            ),
             signal: AbortSignal.any([signal, timeout.signal]),
           })
           if (response.status !== 200) {
@@ -429,17 +467,18 @@ export async function appleSender(
         signal.addEventListener('abort', abort, { once: true })
         session.once('error', onSessionError)
         session.once('close', onSessionClose)
-        const live = message.kind !== 'alert'
+        const live = message.kind === 'start' || message.kind === 'end'
+        const baseTopic = config.topic ?? 'codes.latch.ios'
         try {
           request = session.request({
             ':method': 'POST',
             ':path': '/3/device/' + message.token,
             authorization: 'bearer ' + bearer,
-            'apns-topic': 'codes.latch.ios' + (live ? '.push-type.liveactivity' : ''),
+            'apns-topic': baseTopic + (live ? '.push-type.liveactivity' : ''),
             'apns-push-type': live ? 'liveactivity' : 'alert',
-            'apns-priority': '10',
+            'apns-priority': message.kind === 'badge' || message.kind === 'end' ? '5' : '10',
             'apns-expiration': String(appleExpiration(message, timestamp)),
-            'apns-collapse-id': message.ticket,
+            'apns-collapse-id': message.kind === 'badge' ? `badge:${message.route}` : message.ticket,
           })
         } catch {
           finish('retry', true)

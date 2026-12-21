@@ -345,10 +345,10 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
         } else if (form.kind === 'ntfy') {
           patch.serverUrl = form.serverUrl.trim()
           patch.topic = form.topic.trim()
-          if (form.token.trim()) patch.token = form.token.trim()
+          if (form.token.trim()) patch.authToken = form.token.trim()
         } else {
           if (form.url.trim()) patch.url = form.url.trim()
-          if (form.token.trim()) patch.token = form.token.trim()
+          if (form.token.trim()) patch.bearerToken = form.token.trim()
         }
         await api(`native/push-channels/${form.editingId}`, { method: 'PUT', body: patch })
       } else {
@@ -368,13 +368,13 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
                   ...base,
                   serverUrl: form.serverUrl.trim() || 'https://ntfy.sh',
                   topic: form.topic.trim(),
-                  ...(form.token.trim() ? { token: form.token.trim() } : {}),
+                  ...(form.token.trim() ? { authToken: form.token.trim() } : {}),
                 }
               : {
                   kind: 'webhook',
                   ...base,
                   url: form.url.trim(),
-                  ...(form.token.trim() ? { token: form.token.trim() } : {}),
+                  ...(form.token.trim() ? { bearerToken: form.token.trim() } : {}),
                 }
         await api('native/push-channels', { method: 'POST', body: payload })
       }

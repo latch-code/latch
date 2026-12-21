@@ -262,3 +262,40 @@ it('exposes Host HTTP routes for push channels, push status, and live padding-mo
   })
   expect(removed.channels).toEqual([])
 })
+
+it('resets push-channel settlement watermark when Host instanceId changes even above the old watermark and skips already-opened items', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'latch-test-push-channels-restart-'))
+  cleanup.push(() => rm(dir, { recursive: true, force: true }))
+  const delivered: Array<Record<string, unknown>> = []
+  const fakeFetch = vi.fn(async (_input: string, init?: RequestInit) => {
+    delivered.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+    return new Response(JSON.stringify({ code: 200 }), { status: 200 })
+  })
+  let instanceId = 'inst-a'
+  let seq = 1
+  let settlements: SettlementPush[] = []
+  const dispatcher = await PushChannelDispatcher.open(dir, {
+    pending: async () => [],
+    settlements: () => ({ instanceId, sequence: seq, items: settlements }),
+    settledApproval: () => false,
+    fetch: fakeFetch,
+  })
+  cleanup.push(() => dispatcher.close())
+  await dispatcher.create({ kind: 'bark', name: 'Phone', deviceKey: 'bark_restart_key_1234' })
+
+  // Deliver seq 2 on inst-a.
+  seq = 2
+  settlements = [{ seq: 2, eventId: 'rdy:s1:r1', sessionId: 's1', kind: 'completed', active: true, private: false, scope: 'view' }]
+  await dispatcher.flush()
+  expect(delivered).toHaveLength(1)
+
+  // Host restarts (`inst-b`) with a burst reaching seq 3 (> old watermark 2): seq 1 must still deliver, while `opened: true` seq 2 skips!
+  instanceId = 'inst-b'
+  seq = 3
+  settlements = [
+    { seq: 1, eventId: 'rdy:s2:r1', sessionId: 's2', kind: 'completed', active: true, private: false, scope: 'view' },
+    { seq: 2, eventId: 'rdy:s3:r1', sessionId: 's3', kind: 'completed', active: true, opened: true, private: false, scope: 'view' },
+  ]
+  await dispatcher.flush()
+  expect(delivered).toHaveLength(2)
+})

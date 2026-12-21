@@ -42,6 +42,7 @@ func phoneComputersFixture(_ input: [String: Any]) throws -> [String: Any] {
         throw NativeFailure.invalidRecord
     }
     try checkForegroundFeed()
+    try checkNotificationFormattingAndInbox()
     // Offline by cause: no network here first; with a relay nothing narrower is claimed.
     func reason(down: Bool = false, local: Bool = true, nearby: Bool = true, relay: Bool = false) -> String? {
         PhoneComputers.offlineReason(networkDown: down, onLocalNetwork: local, seenNearby: nearby, hasRelay: relay, device: "iPhone")
@@ -223,6 +224,132 @@ private func checkForegroundFeed() throws {
     guard keptReady == readyBanner else { throw NativeFailure.invalidRecord }
     // Opening `s-two` dismisses the banner immediately.
     guard feed.observe(computer: "mac", snapshot: snap(seq: 4, activeIds: [], items: []), visibleSession: "s-two", currentBanner: keptReady) == nil else {
+        throw NativeFailure.invalidRecord
+    }
+
+    // Reconnect to same Host instanceId preserves watermark and surfaces missed completions, while skipping `opened` and `readIds`.
+    func instSnap(instance: String, seq: Int, activeIds: [String], items: [NativeJSON]) -> NativeJSON {
+        .object([
+            "instanceId": .string(instance),
+            "device": .object(["status": .string("active"), "scopes": .array([.string("view"), .string("run")])]),
+            "tasksComplete": .bool(true),
+            "tasks": .array([
+                .object(["id": .string("s-pub"), "title": .string("重构推送模块"), "status": .string("idle"), "archived": .bool(false)]),
+                .object(["id": .string("s-priv"), "title": .string("私密指令"), "agentPrivate": .bool(true), "status": .string("idle"), "archived": .bool(false)]),
+                .object(["id": .string("s-open"), "title": .string("已读会话"), "status": .string("idle"), "archived": .bool(false)]),
+            ]),
+            "notifications": .object([
+                "sequence": .number(Double(seq)),
+                "activeIds": .array(activeIds.map(NativeJSON.string)),
+                "items": .array(items),
+            ]),
+        ])
+    }
+    var resilient = PhoneForegroundFeed()
+    _ = resilient.observeQueue(computer: "mac", snapshot: instSnap(instance: "inst-1", seq: 2, activeIds: [], items: []), visibleSession: nil, currentQueue: [])
+    let pubDone = NativeJSON.object([
+        "seq": .number(3), "eventId": .string("rdy:s-pub:r1"), "category": .string("ready"),
+        "kind": .string("completed"), "active": .bool(true), "sessionId": .string("s-pub"),
+        "sessionTitle": .string("重构推送模块"), "projectName": .string("latch"), "agentName": .string("Codex"), "private": .bool(false),
+    ])
+    let privDone = NativeJSON.object([
+        "seq": .number(4), "eventId": .string("rdy:s-priv:r1"), "category": .string("ready"),
+        "kind": .string("completed"), "active": .bool(true), "sessionId": .string("s-priv"),
+        "sessionTitle": .string("私密指令"), "projectName": .string("secret"), "agentName": .string("Agent"), "private": .bool(true),
+    ])
+    let openedDone = NativeJSON.object([
+        "seq": .number(5), "eventId": .string("rdy:s-open:r1"), "category": .string("ready"),
+        "kind": .string("completed"), "active": .bool(true), "opened": .bool(true), "sessionId": .string("s-open"),
+        "sessionTitle": .string("已读会话"), "private": .bool(false),
+    ])
+    let bgSnap = instSnap(instance: "inst-1", seq: 5, activeIds: ["rdy:s-pub:r1", "rdy:s-priv:r1", "rdy:s-open:r1"], items: [pubDone, privDone, openedDone])
+    let bgAlerts = resilient.observeBackground(computer: "mac", snapshot: bgSnap)
+    guard bgAlerts.count == 2,
+          let pubAlert = bgAlerts.first(where: { $0.session == "s-pub" }),
+          pubAlert.sessionTitle == "重构推送模块", pubAlert.projectName == "latch", pubAlert.isPrivate == false,
+          let privAlert = bgAlerts.first(where: { $0.session == "s-priv" }),
+          privAlert.sessionTitle == nil, privAlert.projectName == nil, privAlert.agentName == nil, privAlert.isPrivate == true else {
+        throw NativeFailure.invalidRecord
+    }
+    // Same checkpoint re-evaluated in background never duplicates local alerts.
+    guard resilient.observeBackground(computer: "mac", snapshot: bgSnap).isEmpty else {
+        throw NativeFailure.invalidRecord
+    }
+    // Host restart with a new instanceId resets watermark cleanly without replaying old history.
+    guard resilient.observeQueue(computer: "mac", snapshot: instSnap(instance: "inst-2", seq: 1, activeIds: ["rdy:s-pub:r1"], items: [pubDone]), visibleSession: nil, currentQueue: []).isEmpty else {
+        throw NativeFailure.invalidRecord
+    }
+}
+
+private func checkNotificationFormattingAndInbox() throws {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = .autoupdatingCurrent
+    let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 11, minute: 30, second: 0))!
+    let tenSecAgo = now.addingTimeInterval(-10)
+    let elevenMinAgo = now.addingTimeInterval(-(10 * 60 + 57))
+    let twoHoursAgo = cal.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 9, minute: 5, second: 0))!
+    let yesterday = cal.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 19, minute: 42, second: 0))!
+    let earlier = cal.date(from: DateComponents(year: 2026, month: 11, day: 3, hour: 8, minute: 15, second: 0))!
+    guard PhoneTime.notificationStamp(tenSecAgo, now: now) == "刚刚",
+          PhoneTime.notificationStamp(elevenMinAgo, now: now) == "10 分钟前",
+          PhoneTime.notificationStamp(twoHoursAgo, now: now) == "09:05",
+          PhoneTime.notificationStamp(yesterday, now: now) == "昨天 19:42",
+          PhoneTime.notificationStamp(earlier, now: now) == "11月3日" else {
+        throw NativeFailure.invalidRecord
+    }
+
+    func inboxSnap(opened: Bool) -> NativeJSON {
+        .object([
+            "tasks": .array([
+                .object(["id": .string("ses-done"), "title": .string("修复通知中心"), "status": .string("idle"), "archived": .bool(false),
+                         "board": .object(["group": .string("done"), "settle": .string("r1")])]),
+                .object(["id": .string("ses-priv"), "title": .string("私密会话"), "agentPrivate": .bool(true), "status": .string("idle"), "archived": .bool(false),
+                         "board": .object(["group": .string("done"), "settle": .string("r2")])]),
+            ]),
+            "notifications": .object([
+                "sequence": .number(2),
+                "activeIds": .array([.string("rdy:ses-done:r1"), .string("rdy:ses-priv:r2")]),
+                "items": .array([
+                    .object([
+                        "seq": .number(1), "eventId": .string("rdy:ses-done:r1"), "category": .string("ready"),
+                        "kind": .string("completed"), "active": .bool(true), "opened": .bool(opened), "private": .bool(false),
+                        "sessionId": .string("ses-done"), "sessionTitle": .string("修复通知中心"),
+                        "excerpt": .string("已完成 3 处修复\u{202E}并通过回归测试。"),
+                        "at": .string(PhoneTime.format(elevenMinAgo)),
+                    ]),
+                    .object([
+                        "seq": .number(2), "eventId": .string("rdy:ses-priv:r2"), "category": .string("ready"),
+                        "kind": .string("completed"), "active": .bool(true), "opened": .bool(true), "private": .bool(true),
+                        "sessionId": .string("ses-priv"), "sessionTitle": .string("私密会话"),
+                        "excerpt": .string("不该展示的摘要"),
+                        "at": .string(PhoneTime.format(elevenMinAgo)),
+                    ]),
+                ]),
+            ]),
+        ])
+    }
+    let unreadSnap = inboxSnap(opened: false)
+    let readSnap = inboxSnap(opened: true)
+    let unreadSummary = PhoneNotificationInbox.build(snapshot: unreadSnap, readIds: [], dismissedIds: [])
+    let unlockedSummary = PhoneNotificationInbox.build(snapshot: unreadSnap, readIds: [], dismissedIds: [], privateConfirmed: true)
+    let readSummary = PhoneNotificationInbox.build(snapshot: readSnap, readIds: [], dismissedIds: [])
+    guard unreadSummary.entries.count == 2,
+          let doneEntry = unreadSummary.entries.first(where: { $0.id == "rdy:ses-done:r1" }),
+          let privEntry = unreadSummary.entries.first(where: { $0.id == "rdy:ses-priv:r2" }),
+          let unlockedPrivEntry = unlockedSummary.entries.first(where: { $0.id == "rdy:ses-priv:r2" }),
+          doneEntry.unread == true,
+          doneEntry.settle == "r1",
+          doneEntry.excerpt == "已完成 3 处修复\\u{202E}并通过回归测试。",
+          privEntry.isPrivate == true,
+          privEntry.excerpt == nil,
+          unlockedPrivEntry.excerpt == "不该展示的摘要",
+          unreadSummary.readyUnreadCount == 1,
+          unreadSummary.badgeCount == 1,
+          readSummary.entries.count == 2,
+          readSummary.entries.first(where: { $0.id == "rdy:ses-done:r1" })?.unread == false,
+          readSummary.readyUnreadCount == 0,
+          readSummary.badgeCount == 0,
+          PhoneNotificationInbox.cacheSignature(snapshot: unreadSnap) != PhoneNotificationInbox.cacheSignature(snapshot: readSnap) else {
         throw NativeFailure.invalidRecord
     }
 }

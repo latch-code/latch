@@ -768,4 +768,38 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     ).toBe(true)
     expect(hub.viewFor({ dataScope: 'all' }).activeIds).not.toContain('err:sess-mute:run-m1')
   })
+
+  it('propagates cross-device opened state on ready settlements without dropping them from notification history', () => {
+    const hub = new HostNotificationHub(() => false)
+    const running = makeTask({ id: 'sess-ready', title: 'Fix iOS notifications', status: 'running', runId: 'run-r1', workspaceId: 'ws-1' })
+    hub.reconcile(makeInput({ tasks: [running], workspaces: [{ id: 'ws-1', name: 'latch' }] }))
+
+    const settled: TaskSummary = {
+      ...running,
+      status: 'idle',
+      runOutcome: 'completed',
+      board: { group: 'done', settle: 'run-r1' },
+    }
+    expect(hub.reconcile(makeInput({ tasks: [settled], workspaces: [{ id: 'ws-1', name: 'latch' }] }))).toBe(true)
+    const before = hub.viewFor({ dataScope: 'all' })
+    expect(before.activeIds).toContain('rdy:sess-ready:run-r1')
+    expect(before.items[0]?.opened).toBeUndefined()
+    expect(hub.settlementItems()[0]).toMatchObject({ eventId: 'rdy:sess-ready:run-r1', projectName: 'latch' })
+    expect(hub.settlementItems()[0]?.opened).toBeUndefined()
+
+    // Marking the completed settlement opened (`POST /tasks/:id/attend`) keeps it active for history while marking `opened: true`.
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [settled],
+          workspaces: [{ id: 'ws-1', name: 'latch' }],
+          isAttendedOpened: (id, settle) => id === 'sess-ready' && settle === 'run-r1',
+        }),
+      ),
+    ).toBe(true)
+    const after = hub.viewFor({ dataScope: 'all' })
+    expect(after.activeIds).toContain('rdy:sess-ready:run-r1')
+    expect(after.items[0]?.opened).toBe(true)
+    expect(hub.settlementItems()[0]?.opened).toBe(true)
+  })
 })

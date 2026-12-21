@@ -164,6 +164,7 @@ const storedConfigSchema = z.strictObject({
 const storedStateSchema = z.strictObject({
   version: z.literal(1),
   settlementWatermark: z.int().nonnegative().optional(),
+  settlementInstanceId: z.string().min(1).max(128).optional(),
   deliveredSettlementIds: z.array(z.string().min(1).max(320)).max(MAX_DELIVERED_IDS).optional(),
 })
 
@@ -178,7 +179,7 @@ interface ChannelRuntimeStatus {
 
 export interface PushChannelDispatcherOptions {
   pending(): Promise<PendingPush[] | PartialPending>
-  settlements(): { sequence: number; items: SettlementPush[] }
+  settlements(): { instanceId?: string; sequence: number; items: SettlementPush[] }
   settledApproval(id: string): boolean
   privateNow?(sessionId: string): boolean
   sessionTitle?(sessionId: string): string | undefined
@@ -448,7 +449,9 @@ export class PushChannelDispatcher {
     this.channels = next
     // Seed settlement watermark before the first enabled channel starts pushing so old history does not replay.
     if (this.state.settlementWatermark === undefined) {
-      this.state.settlementWatermark = this.options.settlements().sequence
+      const currentFeed = this.options.settlements()
+      this.state.settlementWatermark = currentFeed.sequence
+      if (currentFeed.instanceId) this.state.settlementInstanceId = currentFeed.instanceId
       await this.persistState().catch(() => {})
     }
     this.schedule()
@@ -724,10 +727,18 @@ export class PushChannelDispatcher {
       let stateDirty = false
       if (this.state.settlementWatermark === undefined) {
         this.state.settlementWatermark = feed.sequence
+        if (feed.instanceId) this.state.settlementInstanceId = feed.instanceId
         stateDirty = true
       } else {
-        // Host restart resets `HostNotificationHub.seq` to 0: reset watermark to 0 and deduplicate via persisted eventIds!
-        if (feed.sequence < this.state.settlementWatermark) {
+        // Host restart resets `HostNotificationHub.seq` to 0: track `instanceId` as well as `sequence < watermark`!
+        const instanceChanged = Boolean(
+          feed.instanceId && this.state.settlementInstanceId && feed.instanceId !== this.state.settlementInstanceId,
+        )
+        if (feed.instanceId && this.state.settlementInstanceId !== feed.instanceId) {
+          this.state.settlementInstanceId = feed.instanceId
+          stateDirty = true
+        }
+        if (instanceChanged || feed.sequence < this.state.settlementWatermark) {
           this.state.settlementWatermark = 0
           stateDirty = true
         }
@@ -737,7 +748,7 @@ export class PushChannelDispatcher {
           if (item.seq <= watermark) continue
           watermark = item.seq
           stateDirty = true
-          if (item.active === false || delivered.has(item.eventId)) continue
+          if (item.active === false || item.opened === true || delivered.has(item.eventId)) continue
           const isPriv = item.private || this.options.privateNow?.(item.sessionId) === true
           const safeDetail = isPriv ? undefined : item.detail
           const safeAgent = isPriv ? undefined : item.agent

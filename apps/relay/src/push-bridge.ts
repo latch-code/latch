@@ -111,6 +111,17 @@ const pushRequestSchema = z.discriminatedUnion('kind', [
     detail: detailSchema.optional(),
     agent: agentSchema.optional(),
     badge: z.number().int().min(0).max(999).optional(),
+    alertSession: sealedSessionSchema.optional(),
+    collapseId: collapseSchema,
+    ttlSeconds: z.number().int().min(60).max(86_400).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('badge-sync'),
+    deviceToken: deviceTokenSchema,
+    topic: topicSchema,
+    environment: z.enum(['production', 'sandbox']).optional(),
+    route: z.uuid(),
+    badge: z.number().int().min(0).max(999),
     collapseId: collapseSchema,
     ttlSeconds: z.number().int().min(60).max(86_400).optional(),
   }),
@@ -390,12 +401,20 @@ export class RelayPushBridge {
     const nowSec = Math.floor(now / 1000)
     const environment = parsed.environment ?? this.defaultEnvironment
     const baseTopic = parsed.topic ?? this.defaultTopic
-    const isLiveActivity = parsed.kind !== 'alert'
+    const isLiveActivity = parsed.kind === 'live-activity-start' || parsed.kind === 'live-activity-end'
     const topic = isLiveActivity && !baseTopic.endsWith('.push-type.liveactivity') ? `${baseTopic}.push-type.liveactivity` : baseTopic
-    const ttl = parsed.ttlSeconds ?? (parsed.kind === 'live-activity-end' ? 300 : DEFAULT_TTL_SECONDS[parsed.attention])
+    const ttl =
+      parsed.ttlSeconds
+      ?? (parsed.kind === 'live-activity-end' || parsed.kind === 'badge-sync' ? 300 : DEFAULT_TTL_SECONDS[parsed.attention])
 
     let payload: Record<string, unknown>
-    if (parsed.kind === 'live-activity-end') {
+    if (parsed.kind === 'badge-sync') {
+      payload = {
+        aps: {
+          badge: parsed.badge,
+        },
+      }
+    } else if (parsed.kind === 'live-activity-end') {
       payload = {
         aps: {
           timestamp: nowSec,
@@ -437,14 +456,17 @@ export class RelayPushBridge {
             'relevance-score': relevanceScore,
             category: alertCategory(parsed.attention),
             ...(parsed.badge !== undefined ? { badge: parsed.badge } : {}),
+            ...(parsed.alertSession ? { 'mutable-content': 1 } : {}),
           },
           route: parsed.route,
           ticket: parsed.ticket,
+          ...(parsed.alertSession ? { alertSession: parsed.alertSession } : {}),
         }
       }
     }
 
     const origin = environment === 'sandbox' ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com'
+    const collapseId = parsed.collapseId ?? (parsed.kind === 'badge-sync' ? `badge:${parsed.route}` : undefined)
     try {
       const response = await this.sendHttp2({
         origin,
@@ -453,9 +475,9 @@ export class RelayPushBridge {
           authorization: `bearer ${this.jwt(now)}`,
           'apns-topic': topic,
           'apns-push-type': isLiveActivity ? 'liveactivity' : 'alert',
-          'apns-priority': parsed.kind === 'live-activity-end' ? '5' : '10',
+          'apns-priority': parsed.kind === 'live-activity-end' || parsed.kind === 'badge-sync' ? '5' : '10',
           'apns-expiration': String(nowSec + ttl),
-          ...(parsed.collapseId ? { 'apns-collapse-id': parsed.collapseId } : {}),
+          ...(collapseId ? { 'apns-collapse-id': collapseId } : {}),
           'content-type': 'application/json',
         },
         body: JSON.stringify(payload),

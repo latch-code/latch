@@ -168,8 +168,14 @@ extension PhoneModel {
             startEvents()
             let summary = detail["summary"]
             let status = summary["status"].string
-            let failed = status == "failed" || (status == "idle" && summary["runOutcome"].string == "failed")
-            if failed, summary["board"]["group"].string == "attention", let settle = summary["board"]["settle"].string, !settle.isEmpty {
+            let runOutcome = summary["runOutcome"].string
+            let failed = status == "failed" || (status == "idle" && runOutcome == "failed")
+            let abnormalReasons: Set<String> = ["process-exited", "login-required", "turn-ended"]
+            let abnormalInterrupted = (status == "interrupted" || (status == "idle" && runOutcome == "interrupted"))
+                && summary["runEnd"]["reason"].string.map { abnormalReasons.contains($0) } == true
+            let completed = status == "idle" && (runOutcome == nil || runOutcome == "completed")
+            if (failed || abnormalInterrupted || completed),
+               let settle = summary["board"]["settle"].string, !settle.isEmpty {
                 Task { await workspace.attendOpened(sessionId: id, settle: settle) }
             }
         } catch {
@@ -687,9 +693,46 @@ extension PhoneModel {
         await decision(allows: allows, path: Self.approvalPath(id), fields: ["decision": .string(allows ? "allow" : "reject"), "optionId": .string(option)], context: context)
     }
     /**
-     * Syncs `POST /tasks/:id/attend { opened: true }` to the Host when acknowledging or dismissing failed/abnormally-interrupted
-     * notifications in the iOS Notification Center so badges clear consistently across iPhone, Mac Dock and Tray.
+     * Syncs `POST /tasks/:id/attend { opened: true }` to the Host when acknowledging or dismissing settled notifications
+     * (completed, failed, or abnormally interrupted) so badges clear consistently across iPhone, Mac Dock, Web and APNs.
      */
+    func attendNotifications(entries: [PhoneNotificationEntry]) {
+        guard connected, hasContentWindow, let workspace, !entries.isEmpty else { return }
+        let abnormalReasons: Set<String> = ["process-exited", "login-required", "turn-ended"]
+        var tasksById: [String: NativeJSON] = [:]
+        for task in snapshot["tasks"].array {
+            if let id = task["id"].string { tasksById[id] = task }
+        }
+        var seen = Set<String>()
+        var targets: [(String, String)] = []
+        for entry in entries where !entry.isActionRequired {
+            let id = entry.sessionId
+            guard let task = tasksById[id] else { continue }
+            guard !task["archived"].bool, task["reviewOf"] == .null, task["roomOf"] == .null,
+                  task["teamOf"] == .null, task["personal"] == .null else { continue }
+            let status = task["status"].string ?? ""
+            guard status != "running" && status != "waiting-approval" else { continue }
+            guard let settle = task["board"]["settle"].string, !settle.isEmpty else { continue }
+            if let entrySettle = entry.settle, entrySettle != settle { continue }
+            let runOutcome = task["runOutcome"].string
+            let isFailed = (status == "failed" || (status == "idle" && runOutcome == "failed"))
+                && task["board"]["group"].string == "attention"
+            let isAbnormalInterrupted = (status == "interrupted" || (status == "idle" && runOutcome == "interrupted"))
+                && task["runEnd"]["reason"].string.map { abnormalReasons.contains($0) } == true
+            let isCompleted = status == "idle" && (runOutcome == nil || runOutcome == "completed")
+            if (isFailed || isAbnormalInterrupted || isCompleted), seen.insert("\(id)\n\(settle)").inserted {
+                targets.append((id, settle))
+            }
+        }
+        guard !targets.isEmpty else { return }
+        Task {
+            for (id, settle) in targets {
+                await workspace.attendOpened(sessionId: id, settle: settle)
+            }
+        }
+    }
+
+    /** Backwards-compatible helper for acknowledging failed notifications by session ID. */
     func attendFailedNotifications(sessionIds: [String]) {
         guard connected, hasContentWindow, let workspace, !sessionIds.isEmpty else { return }
         let wanted = Set(sessionIds)

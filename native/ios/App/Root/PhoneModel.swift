@@ -1129,6 +1129,7 @@ private struct HeldNavigationRoute {
         return value
     }
     func hostNow() -> Date { Date().addingTimeInterval(hostClockOffset) }
+    func hostNow(at date: Date) -> Date { date.addingTimeInterval(hostClockOffset) }
     /** A prompt or queue action still awaiting its first reply. Only the window-scoped pending store holds its body. */
     @Published var submittingRequestId: String?
     var writesAwaitingConfirmation: [NativePendingWrite] {
@@ -1394,9 +1395,10 @@ private struct HeldNavigationRoute {
         cancelPreview(); clearPrivateContent(); verifiedUntil = nil
         agentPath = []; selectedRoomId = nil; appPath = []; resetWorkItems(); proposals.clear(); agentResults.clear()
         PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); windowCache.clear(); MarkdownCache.clear(); MarkdownStyle.clearCache()
-        // When APNs is not active for this computer, keep a lightweight list-only SSE stream during the 30s hold (0
-        // dummy cells via standby, 0 private content) so completion/approval/failure events can fire a local alert.
-        if let workspace, let transport = installedTransport, transport.valid, !PhonePush.shared.confirmed(selectedHost) {
+        // When APNs is not active for this computer (or when a companion Live Activity is running), keep a lightweight
+        // list-only watch during the 30s hold (0 dummy cells via standby, 0 private content) so completion/approval/
+        // failure events fire a local fallback alert and flip the Live Activity to its 45s finish summary card.
+        if let workspace, let transport = installedTransport, transport.valid {
             startHoldStatusEvents(workspace: workspace, transport: transport, current: generation)
         }
     }
@@ -1405,20 +1407,33 @@ private struct HeldNavigationRoute {
         eventTask = Task { [weak self] in
             guard let self else { return }
             do {
-                guard let streamLease = await workspace.lease(), streamLease.valid else { return }
-                let stream = try await workspace.events(sessionId: nil, expectedLease: streamLease)
-                defer { Task { await stream.cancel() } }
-                for try await event in stream.events {
-                    guard !Task.isCancelled, self.generation == current, self.streamGeneration == streamId,
-                          self.hold.holding, self.installedTransport === transport, transport.valid else { return }
-                    guard try await workspace.accepts(event, from: stream, sessionId: nil) else { continue }
-                    if event.type == "heartbeat" || event.type == "resumed" { continue }
-                    let checkpoint = try await workspace.listCheckpoint()
-                    guard !Task.isCancelled, self.generation == current, self.streamGeneration == streamId,
-                          self.hold.holding, self.installedTransport === transport, transport.valid else { return }
-                    self.adoptSnapshot(checkpoint, windowOpen: false)
-                    if let applied = self.snapshot["revision"].integer {
-                        try? await workspace.acknowledge(event, from: stream, sessionId: nil, appliedRevision: applied)
+                if let streamLease = await workspace.lease(), streamLease.valid {
+                    let stream = try await workspace.events(sessionId: nil, expectedLease: streamLease)
+                    defer { Task { await stream.cancel() } }
+                    for try await event in stream.events {
+                        guard !Task.isCancelled, self.generation == current, self.streamGeneration == streamId,
+                              self.hold.holding, self.installedTransport === transport, transport.valid else { return }
+                        guard try await workspace.accepts(event, from: stream, sessionId: nil) else { continue }
+                        if event.type == "heartbeat" || event.type == "resumed" { continue }
+                        let checkpoint = try await workspace.listCheckpoint()
+                        guard !Task.isCancelled, self.generation == current, self.streamGeneration == streamId,
+                              self.hold.holding, self.installedTransport === transport, transport.valid else { return }
+                        self.adoptSnapshot(checkpoint, windowOpen: false)
+                        if let applied = self.snapshot["revision"].integer {
+                            try? await workspace.acknowledge(event, from: stream, sessionId: nil, appliedRevision: applied)
+                        }
+                    }
+                } else {
+                    // No body window was open (e.g. Face ID on and left from session list): fall back to at most two
+                    // lightweight metadata checkpoints during the 30s hold (0 private content, 0 dummy padding).
+                    for _ in 0..<2 {
+                        try await Task.sleep(for: .seconds(10))
+                        guard !Task.isCancelled, self.generation == current, self.streamGeneration == streamId,
+                              self.hold.holding, self.installedTransport === transport, transport.valid else { return }
+                        let checkpoint = try await workspace.listCheckpoint()
+                        guard !Task.isCancelled, self.generation == current, self.streamGeneration == streamId,
+                              self.hold.holding, self.installedTransport === transport, transport.valid else { return }
+                        self.adoptSnapshot(checkpoint, windowOpen: false)
                     }
                 }
             } catch {
@@ -3676,6 +3691,13 @@ private struct HeldNavigationRoute {
         #endif
         return installedTransport.map { listPublication.hasDisplayed(on: $0) } == true
     }
+    /** True once a live authenticated snapshot (never an offline cache) has been displayed on the active transport. */
+    var hasLiveSnapshot: Bool {
+        #if LATCH_SCREENS
+        if staged { return connected }
+        #endif
+        return connected && (installedTransport.map { listPublication.hasDisplayed(on: $0) } == true)
+    }
 
     @discardableResult private func adoptSnapshot(_ checkpoint: NativeListCheckpoint, captured: UUID? = nil, windowOpen: Bool) -> Bool {
         guard captured.map(privateSnapshot.accepts) ?? true else { return false }
@@ -3705,10 +3727,30 @@ private struct HeldNavigationRoute {
         if !PhoneSessions.sameListing(next, snapshot) { snapshot = next }
         reconcileWorkSources(previousSources)
         if live {
-            updateQuestionAttention()
-            refreshReviewShortcuts()
-            if resumeAfterListing != nil { Task { await restoreListedSession() } }
-            mentionPushAfterPairing(value)
+            if hold.holding {
+                // Drive local grace alerts, Home Screen badge and companion Live Activity finish cards directly in the
+                // data layer while backgrounded (SwiftUI view updates are suspended in `.background`).
+                PhoneNotificationCoordinator.shared.handleBackgroundSnapshot(
+                    host: selectedHost,
+                    snapshot: snapshot,
+                    otherComputerUrgentCount: otherComputerGroups.reduce(0) { $0 + $1.items.count }
+                )
+                if let hostId = selectedHost?.id {
+                    QuestionLiveActivity.shared.reconcileBackground(
+                        computer: hostId,
+                        snapshot: snapshot,
+                        hostClockOffset: hostClockOffset,
+                        onSettled: { [weak self] computer, session in
+                            self?.noteSettledSession(computer: computer, session: session)
+                        }
+                    )
+                }
+            } else {
+                updateQuestionAttention()
+                refreshReviewShortcuts()
+                if resumeAfterListing != nil { Task { await restoreListedSession() } }
+                mentionPushAfterPairing(value)
+            }
         }
         if let hostTime = PhoneTime.parse(value["hostTime"]) {
             // A cached list is old by definition: it says when it was true, not what the Host's clock reads now.

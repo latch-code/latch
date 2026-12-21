@@ -1149,3 +1149,218 @@ it('reuses one persistent HTTP/2 session across multiple pushes, uses tiered 24h
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+it('seals non-private alert titles for NSE, resets restart watermarks on instanceId change even above old watermark, syncs badge drops silently, and supports custom apns topic', async () => {
+  const key = randomBytes(32)
+  const delivered: AppleMessage[] = []
+  let instanceId = 'host-inst-1'
+  let seq = 2
+  const pending: PendingPush[] = []
+  let settlements: SettlementPush[] = []
+  const push = new NativePush(
+    {
+      pending: async () => pending,
+      active: () => ({ private: true, scopes: ['view', 'run', 'approve:standard'] }),
+      settledApproval: () => false,
+      settlements: () => ({ instanceId, sequence: seq, items: settlements }),
+    },
+    async message => {
+      delivered.push(message)
+      return 'accepted'
+    },
+    randomBytes(32),
+    {},
+    async () => {},
+  )
+  instances.push(push)
+  const route = randomUUID()
+  const token = randomBytes(32).toString('hex')
+  await push.change(
+    'phone',
+    { route, token, previewKey: key.toString('base64'), completions: true, failures: true, badgeMode: 'all' },
+    () => {},
+  )
+
+  // 1. Public completion carries AES-GCM sealed alertSession + mutable-content: 1; private completion stays strictly generic.
+  seq = 3
+  settlements = [
+    {
+      seq: 3,
+      eventId: 'rdy:pub-1:r1',
+      sessionId: 'pub-1',
+      kind: 'completed',
+      active: true,
+      private: false,
+      scope: 'view',
+      agent: 'codex',
+      sessionTitle: '修复 iOS 通知中心读秒 sk-' + 'x'.repeat(24),
+      projectName: 'latch',
+    },
+    {
+      seq: 4,
+      eventId: 'rdy:priv-1:r1',
+      sessionId: 'priv-1',
+      kind: 'completed',
+      active: true,
+      private: true,
+      scope: 'view',
+      agent: 'codex',
+      sessionTitle: '私有 Agent 指令',
+      projectName: 'secret-proj',
+    },
+  ]
+  seq = 4
+  await push.flush()
+  await push.flush()
+  expect(delivered).toHaveLength(2)
+
+  const pubPayload = applePayload(delivered[0]!, 100) as Record<string, unknown>
+  expect(pubPayload.aps).toMatchObject({ 'mutable-content': 1, badge: 1 })
+  expect(pubPayload.alertSession).toBeTypeOf('string')
+  expect(JSON.stringify(pubPayload)).not.toContain('修复 iOS 通知中心读秒')
+  expect(JSON.stringify(pubPayload)).not.toContain('sk-xxxx')
+  const bytes = Buffer.from(pubPayload.alertSession as string, 'base64')
+  const decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12))
+  decipher.setAAD(Buffer.from(`latch-ios-alert-session:v1\n${route}\n${delivered[0]!.ticket}`))
+  decipher.setAuthTag(bytes.subarray(-16))
+  expect(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(12, -16)), decipher.final()]).toString('utf8'))).toEqual({
+    title: '修复 iOS 通知中心读秒 [redacted]',
+    project: 'latch',
+  })
+
+  const privPayload = applePayload(delivered[1]!, 100)
+  expect(privPayload.aps).not.toHaveProperty('mutable-content')
+  expect(privPayload).not.toHaveProperty('alertSession')
+  expect(privPayload.aps).toMatchObject({ badge: 2 })
+
+  // 2. Opening both sessions on Mac (`opened: true`) triggers ONE silent badge-sync push (`aps: { badge: 0 }`) and stops.
+  settlements[0]!.opened = true
+  settlements[1]!.opened = true
+  await push.flush()
+  await push.flush()
+  expect(delivered).toHaveLength(3)
+  expect(delivered[2]).toMatchObject({ kind: 'badge', badge: 0 })
+  expect(applePayload(delivered[2]!, 100)).toEqual({ aps: { badge: 0 } })
+
+  // 3. Host restart (`instanceId` changes) with a burst reaching `seq = 5` (>= old watermark 4!) still delivers seq 1..5!
+  instanceId = 'host-inst-2'
+  seq = 5
+  settlements = [
+    { seq: 1, eventId: 'rdy:after-restart:r1', sessionId: 'after-1', kind: 'completed', active: true, private: false, scope: 'view' },
+  ]
+  await push.flush()
+  expect(delivered).toHaveLength(4)
+  expect(delivered[3]).toMatchObject({ kind: 'alert', attention: 'completed', badge: 1 })
+
+  // 4. Custom `topic` in apns.json overrides hardcoded `codes.latch.ios` for direct APNs and silent badge pushes.
+  const dir = await mkdtemp(join(tmpdir(), 'latch-test-custom-topic-'))
+  const server = createServer()
+  try {
+    const keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    const identity = join(dir, 'identity')
+    await mkdir(identity, { mode: 0o700 })
+    await writeFile(
+      join(identity, 'apns.json'),
+      JSON.stringify({
+        environment: 'sandbox',
+        teamId: 'ABCDEFGHIJ',
+        keyId: '1234567890',
+        topic: 'com.custom.latch.ios',
+        privateKey: keys.privateKey.export({ format: 'pem', type: 'pkcs8' }),
+      }),
+      { mode: 0o600 },
+    )
+    const headersSeen: IncomingHttpHeaders[] = []
+    server.on('stream', (stream, headers) => {
+      headersSeen.push(headers)
+      stream.resume()
+      stream.on('end', () => {
+        stream.respond({ ':status': 200 })
+        stream.end()
+      })
+    })
+    await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('test listener unavailable')
+    const send = await appleSender(dir, () => connect('http://127.0.0.1:' + address.port))
+    expect(
+      await send!(
+        { kind: 'badge', attention: 'completed', token, route, ticket: randomBytes(16).toString('hex'), badge: 0 },
+        new AbortController().signal,
+      ),
+    ).toBe('accepted')
+    send?.close?.()
+    expect(headersSeen[0]).toMatchObject({
+      'apns-topic': 'com.custom.latch.ios',
+      'apns-push-type': 'alert',
+      'apns-priority': '5',
+      'apns-collapse-id': `badge:${route}`,
+    })
+  } finally {
+    await new Promise<void>(done => server.close(() => done()))
+    await rm(dir, { recursive: true, force: true })
+  }
+
+  // 5. Mid-flight settlement with sealed alertSession is aborted immediately by `sweep()` if the session turns private.
+  let flippedPrivate = false
+  let abortedMidFlight = false
+  let markFlightStarted!: () => void
+  const flightStarted = new Promise<void>(resolve => {
+    markFlightStarted = resolve
+  })
+  let sweepSeq = 0
+  let sweepItems: SettlementPush[] = []
+  const sweepPush = new NativePush(
+    {
+      active: () => ({ scopes: ['view', 'run'], private: false }),
+      pending: async () => [],
+      settledApproval: () => false,
+      privateNow: id => id === 'ses-turn-priv' && flippedPrivate,
+      settlements: () => ({ instanceId: 'inst-sweep', sequence: sweepSeq, items: sweepItems }),
+    },
+    async (_message, signal) => {
+      markFlightStarted()
+      await new Promise<void>(resolve => {
+        signal.addEventListener('abort', () => {
+          abortedMidFlight = true
+          resolve()
+        })
+      })
+      return 'retry'
+    },
+    randomBytes(32),
+    {},
+    async () => {},
+  )
+  instances.push(sweepPush)
+  await sweepPush.change(
+    'dev_sweep',
+    {
+      token,
+      route,
+      previewKey: key.toString('base64'),
+      completions: true,
+      badgeMode: 'all',
+    },
+    () => {},
+  )
+  sweepSeq = 1
+  sweepItems = [
+    {
+      seq: 1,
+      eventId: 'rdy:ses-turn-priv:r1',
+      sessionId: 'ses-turn-priv',
+      kind: 'completed',
+      active: true,
+      private: false,
+      scope: 'view',
+      sessionTitle: '后来变私密的会话',
+    },
+  ]
+  const flushing = sweepPush.flush()
+  await flightStarted
+  flippedPrivate = true
+  sweepPush.sweep()
+  await flushing
+  expect(abortedMidFlight).toBe(true)
+})

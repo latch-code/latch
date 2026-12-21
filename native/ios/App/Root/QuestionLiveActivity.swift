@@ -3,7 +3,8 @@ import LatchNativeCore
 import SwiftUI
 
 /** A single public companion indicator; matching sessions and decisions stay in the app. */
-@MainActor private final class QuestionLiveActivity: ObservableObject {
+@MainActor final class QuestionLiveActivity: ObservableObject {
+    static let shared = QuestionLiveActivity()
     typealias Live = Activity<LatchQuestionAttributes>
     private var requestedKey: String?
     private var ending = Set<String>()
@@ -95,6 +96,33 @@ import SwiftUI
                 requestedKey = targetKey
             }
         }
+    }
+
+    /**
+     * Transitions an active companion Live Activity to its 45-second terminal summary card ("已完成 / 执行失败")
+     * when a running session settles during the 30s background hold, without waiting for the App to return to foreground.
+     */
+    func reconcileBackground(
+        computer: String,
+        snapshot: NativeJSON,
+        hostClockOffset: TimeInterval,
+        onSettled: ((String, String) -> Void)? = nil
+    ) {
+        let enabled = (UserDefaults.standard.object(forKey: PhoneQuestionReminders.enabledKey) as? Bool) ?? true
+        guard enabled, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let activities = Live.activities.filter { $0.attributes.route == nil && !ending.contains($0.id) }
+        let hasRemotePushActivity = Live.activities.contains { $0.attributes.route != nil && !ending.contains($0.id) }
+        guard !hasRemotePushActivity, !activities.isEmpty else { return }
+        let liveAttention = PhoneQuestionAttention(computer: computer, snapshot: snapshot, hostClockOffset: hostClockOffset)
+        reconcile(
+            liveAttention,
+            snapshot: snapshot,
+            detailPlan: nil,
+            enabled: true,
+            allowUpdate: true,
+            allowEnd: true,
+            onSettled: onSettled
+        )
     }
 
     private func buildState(
@@ -198,7 +226,7 @@ struct QuestionLiveActivityObserver: ViewModifier {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.scenePhase) private var phase
     @AppStorage(PhoneQuestionReminders.enabledKey) private var enabled = true
-    @StateObject private var activity = QuestionLiveActivity()
+    @ObservedObject private var activity = QuestionLiveActivity.shared
 
     private var singleRunningPlan: PhonePlanProgress? {
         guard let attention = model.questionAttention,

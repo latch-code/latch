@@ -17058,6 +17058,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       const items: PendingPush[] = []
       let agents: ReturnType<typeof config.settings>['agents'] | undefined
+      let workspaceNames: Map<string, string> | undefined
       for (const task of tasks) {
         if (task.archived || !ACTIVE_STATUSES.has(task.status)) continue
         const customOwnerId = task.agent?.customAgentId ?? (task.automationId ? automationOwners.get(task.automationId) : undefined)
@@ -17065,6 +17066,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const owner = { sessionId: task.id, private: privateSession(task) || harnessHub.agentPrivate(task.id) }
         const agent = !owner.private && (agents ??= config.settings().agents).find(record => record.id === task.harnessId)
         const preset = agent && agent.enabled && agent.confirmedCommand && runsPresetCommand(agent) ? agent.presetId : undefined
+        const projectName =
+          !owner.private && task.workspaceId && task.workspaceId !== 'default'
+            ? (workspaceNames ??= new Map(config.settings().workspaces.map(ws => [ws.id, ws.name]))).get(task.workspaceId)
+            : undefined
         for (const a of approvals) {
           if (a.sessionId !== task.id) continue
           const presentation = owner.private
@@ -17083,14 +17088,27 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             kind: 'approval',
             scope: a.advisory ? 'run' : a.risk === 'R2' ? 'approve:elevated' : 'approve:standard',
             ...(detail ? { detail } : {}),
+            ...(projectName ? { projectName } : {}),
             approvalPreview: presentation?.preview,
-            ...(presentation ? { sessionPreview: { title: task.title, fileName: presentation.fileName } } : {}),
+            ...(presentation
+              ? { sessionPreview: { title: task.title, fileName: presentation.fileName } }
+              : !owner.private && task.title
+                ? { sessionPreview: { title: task.title } }
+                : {}),
           })
         }
         for (const q of questions.view(task.id))
           if (q.state === 'pending') {
             const safePreset = !owner.private && preset ? approvalAgent.safeParse(preset).data : undefined
-            items.push({ ...owner, id: q.id, kind: 'question', scope: 'run', ...(safePreset ? { agent: safePreset } : {}) })
+            items.push({
+              ...owner,
+              id: q.id,
+              kind: 'question',
+              scope: 'run',
+              ...(safePreset ? { agent: safePreset } : {}),
+              ...(projectName ? { projectName } : {}),
+              ...(!owner.private && task.title ? { sessionPreview: { title: task.title } } : {}),
+            })
           }
       }
       if (complete) return items
@@ -17099,6 +17117,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const pushSettlements = () => {
       let agents: ReturnType<typeof config.settings>['agents'] | undefined
       return {
+        instanceId,
         sequence: notifications.currentSequence(),
         items: notifications.settlementItems().flatMap(item => {
           if (!item.sessionId) return []
@@ -17137,8 +17156,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               private: isPriv,
               scope: item.requiredScope,
               active: item.active,
+              ...(item.opened ? { opened: true } : {}),
               ...(detail ? { detail } : {}),
               ...(safePreset ? { agent: safePreset } : {}),
+              ...(!isPriv && item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
+              ...(!isPriv && item.projectName ? { projectName: item.projectName } : {}),
             },
           ]
         }),

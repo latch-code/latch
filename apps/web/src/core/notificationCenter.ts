@@ -370,7 +370,10 @@ export function buildNotificationCenter(
         ? active
         : item.category === 'problem'
           ? active && !readSet.has(item.eventId)
-          : (readyTracked ? active : true) && !readSet.has(item.eventId) && (task === undefined || options.isSessionUnread(task))
+          : (readyTracked ? active : true)
+            && !item.opened
+            && !readSet.has(item.eventId)
+            && (task === undefined || options.isSessionUnread(task))
     byEventId.set(item.eventId, {
       eventId: item.eventId,
       category: item.category,

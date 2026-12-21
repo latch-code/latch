@@ -262,6 +262,19 @@ public enum PhoneTime {
         let day = "\(parts.month ?? 0)月\(parts.day ?? 0)日 \(clock(date))"
         return parts.year == calendar().component(.year, from: now) ? day : "\(parts.year ?? 0)年\(day)"
     }
+    /** Static, past-tense timestamp for Notification Center rows: 刚刚, 10 分钟前, 11:07, 昨天 14:32, 12月18日, 2025/12/18. */
+    public static func notificationStamp(_ date: Date, now: Date = Date()) -> String {
+        let elapsed = now.timeIntervalSince(date)
+        if elapsed < 45 { return "刚刚" }
+        if elapsed < 3600 { return "\(max(1, Int(elapsed / 60))) 分钟前" }
+        let count = days(from: date, to: now)
+        if count <= 0 { return clock(date) }
+        if count == 1 { return "昨天 \(clock(date))" }
+        let parts = calendar().dateComponents([.year, .month, .day], from: date)
+        let year = calendar().component(.year, from: now)
+        let day = "\(parts.month ?? 0)月\(parts.day ?? 0)日"
+        return parts.year == year ? day : "\(parts.year ?? 0)/\(parts.month ?? 0)/\(parts.day ?? 0)"
+    }
     /** The one running clock: 0:47, 12:03, 1:02:03. */
     public static func runClock(seconds: TimeInterval) -> String {
         let total = max(0, Int(seconds)), minutes = total / 60

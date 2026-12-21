@@ -4,7 +4,7 @@ import SwiftUI
 /** Per-computer local read/dismiss ledger for the iOS Notification Center (bounded, write-on-mutation only). */
 @MainActor final class PhoneNotificationLedger: ObservableObject {
     static let shared = PhoneNotificationLedger()
-    private static let maxStoredIds = 120
+    private static let maxStoredIds = 256
     private static let readKeyPrefix = "LatchNotifRead."
     private static let dismissKeyPrefix = "LatchNotifDismiss."
 
@@ -16,6 +16,16 @@ import SwiftUI
     private var dismissedIds: [String] = []
     private var readSet = Set<String>()
     private var dismissedSet = Set<String>()
+
+    func currentReadSet(for computer: String?) -> Set<String> {
+        load(computer: computer)
+        return readSet
+    }
+
+    func currentDismissedSet(for computer: String?) -> Set<String> {
+        load(computer: computer)
+        return dismissedSet
+    }
 
     // Memoized inbox summary so rapid streaming frames never rebuild the notification list.
     private var cachedKey: String?
@@ -45,7 +55,12 @@ import SwiftUI
         let sig = PhoneNotificationInbox.cacheSignature(snapshot: snapshot)
         let key = "\(id):\(sig):\(privateConfirmed ? 1 : 0):\(revision)"
         if cachedKey == key { return cachedSummary }
-        let next = PhoneNotificationInbox.build(snapshot: snapshot, readIds: readSet, dismissedIds: dismissedSet)
+        let next = PhoneNotificationInbox.build(
+            snapshot: snapshot,
+            readIds: readSet,
+            dismissedIds: dismissedSet,
+            privateConfirmed: privateConfirmed
+        )
         cachedKey = key
         cachedSummary = next
         return next
@@ -72,9 +87,10 @@ import SwiftUI
     }
 
     @discardableResult
-    func markSessionRead(_ sessionId: String, in summary: PhoneNotificationSummary) -> Bool {
-        let ids = summary.entries.filter { $0.sessionId == sessionId && !$0.isActionRequired && $0.unread }.map(\.id)
-        return ids.isEmpty ? false : markRead(ids)
+    func markSessionRead(_ sessionId: String, in summary: PhoneNotificationSummary) -> [PhoneNotificationEntry] {
+        let matching = summary.entries.filter { $0.sessionId == sessionId && !$0.isActionRequired && $0.unread }
+        guard !matching.isEmpty else { return [] }
+        return markRead(matching.map(\.id)) ? matching : []
     }
 
     func markAllRead(in summary: PhoneNotificationSummary) {
@@ -224,6 +240,7 @@ struct PhoneNotificationCenterSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @State private var filter: PhoneNotificationFilter = .all
+    @State private var actionHaptic = 0
 
     private var summary: PhoneNotificationSummary {
         ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
@@ -262,44 +279,55 @@ struct PhoneNotificationCenterSheet: View {
                         description: Text(emptyDescription)
                     )
                 } else {
-                    List {
-                        if filter == .all {
-                            let decisions = summary.entries.filter { $0.category == .decision }
-                            let problems = summary.entries.filter { $0.category == .problem }
-                            let ready = summary.entries.filter { $0.category == .ready }
-                            if !decisions.isEmpty {
-                                Section {
-                                    notificationRows(decisions)
-                                } header: {
-                                    sectionHeader("需要你处理", count: decisions.count, tint: PhoneTheme.amberIcon)
+                    // Refresh static past-tense timestamps at most once a minute while open; zero per-second redraws.
+                    TimelineView(.periodic(from: .now, by: 60)) { timeline in
+                        let hostNow = model.hostNow(at: timeline.date)
+                        List {
+                            if filter == .all {
+                                let decisions = summary.entries.filter { $0.category == .decision }
+                                let problems = summary.entries.filter { $0.category == .problem }
+                                let ready = summary.entries.filter { $0.category == .ready }
+                                if !decisions.isEmpty {
+                                    Section {
+                                        notificationRows(decisions, hostNow: hostNow)
+                                    } header: {
+                                        sectionHeader("需要你处理", detail: "\(decisions.count)", tint: PhoneTheme.amberIcon)
+                                    }
                                 }
-                            }
-                            if !problems.isEmpty {
-                                Section {
-                                    notificationRows(problems)
-                                } header: {
-                                    sectionHeader("异常与待核对", count: problems.count, tint: PhoneTheme.red)
+                                if !problems.isEmpty {
+                                    Section {
+                                        notificationRows(problems, hostNow: hostNow)
+                                    } header: {
+                                        let problemDetail = summary.problemCount > 0 && summary.problemCount < problems.count
+                                            ? "\(problems.count) · \(summary.problemCount) 未读"
+                                            : "\(problems.count)"
+                                        sectionHeader("异常与待核对", detail: problemDetail, tint: PhoneTheme.red)
+                                    }
                                 }
-                            }
-                            if !ready.isEmpty {
-                                Section {
-                                    notificationRows(ready)
-                                } header: {
-                                    sectionHeader("已完成", count: ready.count, tint: PhoneTheme.muted)
+                                if !ready.isEmpty {
+                                    Section {
+                                        notificationRows(ready, hostNow: hostNow)
+                                    } header: {
+                                        let readyDetail = summary.readyUnreadCount > 0 && summary.readyUnreadCount < ready.count
+                                            ? "\(ready.count) · \(summary.readyUnreadCount) 未读"
+                                            : "\(ready.count)"
+                                        sectionHeader("已完成", detail: readyDetail, tint: PhoneTheme.muted)
+                                    }
                                 }
-                            }
-                        } else {
-                            Section {
-                                notificationRows(filtered)
+                            } else {
+                                Section {
+                                    notificationRows(filtered, hostNow: hostNow)
+                                }
                             }
                         }
+                        .listStyle(.insetGrouped)
                     }
-                    .listStyle(.insetGrouped)
                 }
             }
             .background(PhoneTheme.canvas)
             .navigationTitle("通知")
             .navigationBarTitleDisplayMode(.inline)
+            .sensoryFeedback(.impact(weight: .light), trigger: actionHaptic)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
@@ -307,17 +335,17 @@ struct PhoneNotificationCenterSheet: View {
                 if summary.unreadCount > 0 {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("全部已读") {
-                            let failedSessionIds = summary.entries
-                                .filter { !$0.isActionRequired && $0.kind == "failed" }
-                                .map(\.sessionId)
+                            let toAttend = summary.entries.filter { !$0.isActionRequired && $0.unread }
                             ledger.markAllRead(in: summary)
-                            model.attendFailedNotifications(sessionIds: failedSessionIds)
+                            model.attendNotifications(entries: toAttend)
+                            actionHaptic &+= 1
                         }
                     }
                 } else if hasClearableRead {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("清空已读") {
                             ledger.dismissAllRead(in: summary)
+                            actionHaptic &+= 1
                         }
                     }
                 }
@@ -327,17 +355,16 @@ struct PhoneNotificationCenterSheet: View {
     }
 
     @ViewBuilder
-    private func notificationRows(_ entries: [PhoneNotificationEntry]) -> some View {
+    private func notificationRows(_ entries: [PhoneNotificationEntry], hostNow: Date) -> some View {
         ForEach(entries) { entry in
-            row(entry)
+            row(entry, hostNow: hostNow)
                 .swipeActions(edge: .trailing, allowsFullSwipe: !entry.isActionRequired) {
                     if !entry.isActionRequired {
                         Button("忽略", role: .destructive) {
                             ledger.dismiss(entry.id)
                             PhonePush.shared.retractDelivered(forSession: entry.sessionId, computer: model.selectedHost?.id)
-                            if entry.kind == "failed" {
-                                model.attendFailedNotifications(sessionIds: [entry.sessionId])
-                            }
+                            model.attendNotifications(entries: [entry])
+                            actionHaptic &+= 1
                         }
                         .tint(PhoneTheme.redSolid)
                     }
@@ -347,9 +374,8 @@ struct PhoneNotificationCenterSheet: View {
                         Button("已读") {
                             ledger.markRead([entry.id])
                             PhonePush.shared.retractDelivered(forSession: entry.sessionId, computer: model.selectedHost?.id)
-                            if entry.kind == "failed" {
-                                model.attendFailedNotifications(sessionIds: [entry.sessionId])
-                            }
+                            model.attendNotifications(entries: [entry])
+                            actionHaptic &+= 1
                         }
                         .tint(PhoneTheme.accent)
                     }
@@ -357,12 +383,12 @@ struct PhoneNotificationCenterSheet: View {
         }
     }
 
-    private func sectionHeader(_ title: String, count: Int, tint: Color) -> some View {
+    private func sectionHeader(_ title: String, detail: String, tint: Color) -> some View {
         HStack(spacing: 5) {
             Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(tint)
-            Text("\(count)")
+            Text(detail)
                 .font(.caption2.weight(.semibold).monospacedDigit())
                 .foregroundStyle(PhoneTheme.muted)
         }
@@ -396,16 +422,20 @@ struct PhoneNotificationCenterSheet: View {
         }
     }
 
-    private func row(_ entry: PhoneNotificationEntry) -> some View {
+    private func row(_ entry: PhoneNotificationEntry, hostNow: Date) -> some View {
         let tint = iconColor(entry)
         let hidePrivate = entry.isPrivate && !model.hasContentWindow
         let shownTitle = hidePrivate ? "私有会话" : (entry.sessionTitle ?? "未命名会话")
         let meta = hidePrivate ? "" : [entry.projectName, entry.agentName].compactMap { $0 }.joined(separator: " · ")
+        let shownExcerpt = hidePrivate ? nil : entry.excerpt
         let isElevated = entry.risk == "elevated"
         return Button {
             ledger.markRead([entry.id])
             let computer = model.selectedHost?.id
             PhonePush.shared.retractDelivered(forSession: entry.sessionId, computer: computer)
+            if !entry.isActionRequired {
+                model.attendNotifications(entries: [entry])
+            }
             dismiss()
             if let computer {
                 Task { await model.openNotifiedSession(computer: computer, session: entry.sessionId) }
@@ -435,7 +465,7 @@ struct PhoneNotificationCenterSheet: View {
                                 .accessibilityHidden(true)
                         }
                         if let at = entry.at {
-                            Text(at, style: .relative)
+                            Text(PhoneTime.notificationStamp(at, now: hostNow))
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(PhoneTheme.muted)
                                 .lineLimit(1)
@@ -456,6 +486,13 @@ struct PhoneNotificationCenterSheet: View {
                                 .background(PhoneTheme.red.opacity(colorScheme == .dark ? 0.20 : 0.12), in: Capsule())
                                 .fixedSize()
                         }
+                    }
+
+                    if let shownExcerpt, !shownExcerpt.isEmpty {
+                        Text(shownExcerpt)
+                            .font(.caption2)
+                            .foregroundStyle(PhoneTheme.ink2)
+                            .lineLimit(2)
                     }
 
                     if !meta.isEmpty {

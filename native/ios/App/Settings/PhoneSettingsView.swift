@@ -120,10 +120,36 @@ struct PhoneSettingsView: View {
                             .buttonStyle(.borderless)
                         }
                         .padding(.vertical, 2)
+                    } else if push.authorizationStatus == .notDetermined {
+                        HStack(spacing: 10) {
+                            Image(systemName: "bell.badge.fill")
+                                .foregroundStyle(PhoneTheme.accent)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("尚未开启系统通知权限")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(PhoneTheme.ink)
+                                Text("允许后主屏幕图标角标与后台完成提醒才会生效。")
+                                    .font(.caption)
+                                    .foregroundStyle(PhoneTheme.muted)
+                            }
+                            Spacer(minLength: 4)
+                            Button("开启权限") {
+                                Task { _ = await push.ensureLocalAuthorization() }
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(PhoneTheme.accent)
+                            .buttonStyle(.borderless)
+                        }
+                        .padding(.vertical, 2)
                     }
                     Toggle("这台电脑的锁屏提醒", isOn: Binding(get: { pushOn }, set: { next in
                         Task { await push.toggle(next, model: model) }
                     })).disabled(push.changing || !model.connected || !pushOffered && !pushOn)
+                    let enabledChannels = Int(model.snapshot["host"]["native"]["pushChannels"]["enabledCount"].integer ?? 0)
+                    if enabledChannels > 0 {
+                        LabeledContent("低功耗推送通道", value: "电脑已启用 \(enabledChannels) 个")
+                    }
                     if hostKnown, let reason = pushOffer.reason(model.currentComputerName) {
                         Text(reason).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                     }
@@ -133,16 +159,6 @@ struct PhoneSettingsView: View {
                             .disabled(push.changing || !model.connected)
                     }
                     if pushOn {
-                        if pushRouted {
-                            Toggle("会话完成时提醒", isOn: Binding(get: { push.completions }, set: { next in
-                                push.setCompletions(next)
-                                Task { await push.sync(model) }
-                            })).tint(PhoneTheme.accent).disabled(push.changing || !model.connected)
-                            Toggle("会话异常或失败时提醒", isOn: Binding(get: { push.failures }, set: { next in
-                                push.setFailures(next)
-                                Task { await push.sync(model) }
-                            })).tint(PhoneTheme.accent).disabled(push.changing || !model.connected)
-                        }
                         if push.route(model.selectedHost) != nil && !push.confirmed(model.selectedHost) {
                             Button("等待电脑确认 · 重试登记") { Task { await push.toggle(true, model: model) } }
                         }
@@ -170,18 +186,32 @@ struct PhoneSettingsView: View {
                             }
                         }
                     }
+                    Toggle("会话完成时提醒", isOn: Binding(get: { push.completions }, set: { next in
+                        push.setCompletions(next)
+                        if next { Task { _ = await push.ensureLocalAuthorization() } }
+                        if pushRouted { Task { await push.sync(model) } }
+                    })).tint(PhoneTheme.accent).disabled(push.changing)
+                    Toggle("会话异常或失败时提醒", isOn: Binding(get: { push.failures }, set: { next in
+                        push.setFailures(next)
+                        if next { Task { _ = await push.ensureLocalAuthorization() } }
+                        if pushRouted { Task { await push.sync(model) } }
+                    })).tint(PhoneTheme.accent).disabled(push.changing)
                     Picker("图标角标", selection: Binding(
                         get: { push.badgeMode },
                         set: { next in
                             push.setBadgeMode(next)
-                            Task { await push.sync(model) }
+                            if next != .off { Task { _ = await push.ensureLocalAuthorization() } }
+                            if pushRouted { Task { await push.sync(model) } }
                         }
                     )) {
                         ForEach(PhoneBadgeMode.allCases) { mode in
                             Text(mode.label).tag(mode)
                         }
                     }
-                    Toggle("前台会话提醒", isOn: $questionReminders).tint(PhoneTheme.accent)
+                    Toggle("前台会话提醒", isOn: Binding(get: { questionReminders }, set: { next in
+                        questionReminders = next
+                        if next { Task { _ = await push.ensureLocalAuthorization() } }
+                    })).tint(PhoneTheme.accent)
                     Toggle("其他电脑等你处理时通知", isOn: Binding(get: { notifyOthers }, set: { next in
                         changingNotices = true; noticesRefused = false
                         Task {

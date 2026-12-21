@@ -10,17 +10,96 @@ struct VisibleQuestionSession: PreferenceKey {
     }
 }
 
+/**
+ * Data-layer notification coordinator decoupled from SwiftUI view evaluation so 30s background grace alerts and
+ * Home Screen icon badge updates fire reliably even when UIKit/SwiftUI suspends view rendering in `.background`,
+ * and reconnects to the same Host instance seamlessly surface sessions that finished while disconnected.
+ */
+@MainActor final class PhoneNotificationCoordinator: ObservableObject {
+    static let shared = PhoneNotificationCoordinator()
+    private var feed = PhoneForegroundFeed()
+    @Published private(set) var bannerQueue: [PhoneForegroundFeed.Banner] = []
+
+    func reset() {
+        feed.reset()
+        if !bannerQueue.isEmpty { bannerQueue = [] }
+    }
+
+    func dismissBanner(_ eventId: String) {
+        if bannerQueue.contains(where: { $0.eventId == eventId }) {
+            bannerQueue.removeAll { $0.eventId == eventId }
+        }
+    }
+
+    func dismissBanners(forSession sessionId: String) {
+        if bannerQueue.contains(where: { $0.session == sessionId }) {
+            bannerQueue.removeAll { $0.session == sessionId }
+        }
+    }
+
+    func clearBanners() {
+        if !bannerQueue.isEmpty { bannerQueue = [] }
+    }
+
+    func observeForeground(
+        computer: String?,
+        snapshot: NativeJSON,
+        visibleSession: String?,
+        readIds: Set<String>,
+        dismissedIds: Set<String>
+    ) -> [PhoneForegroundFeed.Banner] {
+        let nextQueue = feed.observeQueue(
+            computer: computer,
+            snapshot: snapshot,
+            visibleSession: visibleSession,
+            currentQueue: bannerQueue,
+            readIds: readIds,
+            dismissedIds: dismissedIds
+        )
+        if nextQueue != bannerQueue { bannerQueue = nextQueue }
+        return bannerQueue
+    }
+
+    /** Called directly by `PhoneModel.displaySnapshot` during the 30s background hold (independent of SwiftUI updates). */
+    func handleBackgroundSnapshot(
+        host: RegisteredHost?,
+        snapshot: NativeJSON,
+        otherComputerUrgentCount: Int
+    ) {
+        guard let host else { return }
+        let enabled = (UserDefaults.standard.object(forKey: PhoneQuestionReminders.enabledKey) as? Bool) ?? true
+        let ledger = PhoneNotificationLedger.shared
+        let push = PhonePush.shared
+        let summary = ledger.summary(computer: host.id, snapshot: snapshot, privateConfirmed: false)
+        let badge = PhoneBadgePolicy.iconBadge(
+            mode: push.badgeMode,
+            summary: summary,
+            otherComputerUrgentCount: otherComputerUrgentCount
+        )
+        push.syncBadge(count: badge)
+        guard enabled, !push.confirmed(host) else { return }
+        let backgroundFresh = feed.observeBackground(
+            computer: host.id,
+            snapshot: snapshot,
+            readIds: ledger.currentReadSet(for: host.id),
+            dismissedIds: ledger.currentDismissedSet(for: host.id)
+        )
+        for item in backgroundFresh {
+            push.postLocalGraceAlert(for: item, badgeCount: badge)
+        }
+    }
+}
+
 struct PhoneQuestionReminders: ViewModifier {
     static let enabledKey = "LatchQuestionReminders"
     @EnvironmentObject private var model: PhoneModel
     @ObservedObject private var ledger = PhoneNotificationLedger.shared
     @ObservedObject private var push = PhonePush.shared
+    @ObservedObject private var coordinator = PhoneNotificationCoordinator.shared
     @Environment(\.scenePhase) private var phase
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(Self.enabledKey) private var enabled = true
     @State private var drawerSession: String?
-    @State private var feed = PhoneForegroundFeed()
-    @State private var bannerQueue: [PhoneForegroundFeed.Banner] = []
     @State private var hapticEvent: HapticEvent?
 
     private struct HapticEvent: Equatable {
@@ -50,18 +129,21 @@ struct PhoneQuestionReminders: ViewModifier {
     }
 
     private func dismissBanner(_ eventId: String) {
-        if bannerQueue.contains(where: { $0.eventId == eventId }) {
-            bannerQueue.removeAll { $0.eventId == eventId }
-        }
+        coordinator.dismissBanner(eventId)
         publishBanner()
     }
 
     private func clearBanners() {
-        if !bannerQueue.isEmpty { bannerQueue = [] }
+        coordinator.clearBanners()
         model.notices.setReminder(nil)
     }
 
     private func syncIconBadge(_ summary: PhoneNotificationSummary) {
+        // Never overwrite the Home Screen badge or retract APNs notices from an offline cache, disconnected state, or staged screenshot scene.
+        #if LATCH_SCREENS
+        if model.staged { return }
+        #endif
+        guard model.hasLiveSnapshot else { return }
         let badge = iconBadgeCount(for: summary)
         push.syncBadge(count: badge)
         if phase == .active {
@@ -71,13 +153,13 @@ struct PhoneQuestionReminders: ViewModifier {
 
     private func publishBanner() {
         guard enabled, phase == .active, push.hint == nil,
-              let head = bannerQueue.first, head.session != activeVisibleSession else {
+              let head = coordinator.bannerQueue.first, head.session != activeVisibleSession else {
             model.notices.setReminder(nil)
             return
         }
         let words = copy(for: head)
         let isElevated = head.risk == "elevated"
-        let remaining = max(0, bannerQueue.count - 1)
+        let remaining = max(0, coordinator.bannerQueue.count - 1)
         let eventId = head.eventId
         let computer = head.computer
         let session = head.session
@@ -110,47 +192,51 @@ struct PhoneQuestionReminders: ViewModifier {
 
     private func reconcile() {
         let computerId = model.selectedHost?.id
-        var summary = ledger.summary(computer: computerId, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
-        if phase == .active, let visible = activeVisibleSession {
-            if ledger.markSessionRead(visible, in: summary) {
-                summary = ledger.summary(computer: computerId, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
+        let privateConfirmed = model.hasContentWindow && model.privateSnapshot.confirmed
+        var summary = ledger.summary(computer: computerId, snapshot: model.snapshot, privateConfirmed: privateConfirmed)
+        if phase == .active, model.hasLiveSnapshot, let visible = activeVisibleSession {
+            let newlyRead = ledger.markSessionRead(visible, in: summary)
+            if !newlyRead.isEmpty {
+                model.attendNotifications(entries: newlyRead)
+                summary = ledger.summary(computer: computerId, snapshot: model.snapshot, privateConfirmed: privateConfirmed)
             }
             push.retractDelivered(forSession: visible, computer: computerId)
         }
         syncIconBadge(summary)
-        guard model.connected else {
+        guard model.hasLiveSnapshot else {
             clearBanners()
-            feed.reset()
+            // Preserve the feed's `(computer, instanceId, watermark)` across temporary disconnects / 30s holds so
+            // sessions that finished while away cleanly pop an arrival banner once reconnected.
             return
         }
-        // During the app's existing 30s background connection window, post a local fallback alert if APNs is not active.
+        if phase == .active {
+            #if LATCH_SCREENS
+            let stagedScene = model.staged
+            #else
+            let stagedScene = false
+            #endif
+            if !stagedScene {
+                push.promptForLocalNotificationsIfNeeded(wantsLocalAlerts: enabled)
+            }
+        }
         if phase != .active {
             clearBanners()
-            if enabled, !push.confirmed(model.selectedHost) {
-                let backgroundFresh = feed.observeBackground(computer: computerId, snapshot: model.snapshot)
-                let badge = iconBadgeCount(for: summary)
-                for item in backgroundFresh {
-                    push.postLocalGraceAlert(for: item, badgeCount: badge)
-                }
-            }
             return
         }
         guard enabled else {
             clearBanners()
             return
         }
-        let previousHead = bannerQueue.first?.eventId
-        let nextQueue = feed.observeQueue(
+        let previousHead = coordinator.bannerQueue.first?.eventId
+        let nextQueue = coordinator.observeForeground(
             computer: computerId,
             snapshot: model.snapshot,
             visibleSession: activeVisibleSession,
-            currentQueue: bannerQueue
+            readIds: ledger.currentReadSet(for: computerId),
+            dismissedIds: ledger.currentDismissedSet(for: computerId)
         )
-        if nextQueue != bannerQueue {
-            bannerQueue = nextQueue
-            if let head = nextQueue.first, head.eventId != previousHead {
-                hapticEvent = HapticEvent(id: head.eventId, kind: head.kind)
-            }
+        if let head = nextQueue.first, head.eventId != previousHead {
+            hapticEvent = HapticEvent(id: head.eventId, kind: head.kind)
         }
         publishBanner()
     }
@@ -159,18 +245,21 @@ struct PhoneQuestionReminders: ViewModifier {
         content
             .onPreferenceChange(VisibleQuestionSession.self) { next in
                 if drawerSession != next { drawerSession = next }
-                if let next, bannerQueue.contains(where: { $0.session == next }) {
-                    bannerQueue.removeAll { $0.session == next }
-                }
+                if let next { coordinator.dismissBanners(forSession: next) }
                 publishBanner()
             }
             .onChange(of: model.lastConfirmed, initial: true) { _, _ in reconcile() }
             .onChange(of: model.snapshotVersion) { _, _ in reconcile() }
+            .onChange(of: model.connected) { _, _ in reconcile() }
             .onChange(of: model.questionAttention) { _, _ in reconcile() }
             .onChange(of: model.sessionId) { _, _ in reconcile() }
             .onChange(of: model.tab) { _, _ in reconcile() }
             .onChange(of: model.hasContentWindow) { _, _ in reconcile() }
             .onChange(of: push.hint) { _, _ in publishBanner() }
+            .onChange(of: push.authorizationStatus) { _, _ in
+                let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
+                syncIconBadge(summary)
+            }
             .onChange(of: colorScheme) { _, _ in publishBanner() }
             .onChange(of: otherComputerUrgentCount) { _, _ in
                 let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)

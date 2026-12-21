@@ -10,6 +10,11 @@ enum ApprovalSessionPreview {
         let fileName: String?
     }
 
+    struct AlertDetails: Codable {
+        let title: String
+        let project: String?
+    }
+
     private static let companionAccount = "local-companion"
     private static let companionContext = Data("latch-ios-companion-session:v1".utf8)
 
@@ -83,6 +88,20 @@ enum ApprovalSessionPreview {
               let box = try? AES.GCM.SealedBox(combined: bytes), let key = key(route: route) else { return nil }
         let context = Data("latch-ios-approval-session:v1\n\(route)\n\(ticket)".utf8)
         return decrypt(box, key: key, context: context)
+    }
+
+    /** Opens an encrypted non-private alert title + optional project payload bound to one route and ticket. */
+    static func openAlert(_ sealed: String?, route: String, ticket: String) -> AlertDetails? {
+        guard UUID(uuidString: route) != nil, ticket.count == 32,
+              ticket.allSatisfy({ "0123456789abcdef".contains($0) }),
+              let sealed, sealed.utf8.count <= 2_048, let bytes = Data(base64Encoded: sealed),
+              let box = try? AES.GCM.SealedBox(combined: bytes), let key = key(route: route) else { return nil }
+        let context = Data("latch-ios-alert-session:v1\n\(route)\n\(ticket)".utf8)
+        guard let plaintext = try? AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: context),
+              let details = try? JSONDecoder().decode(AlertDetails.self, from: plaintext),
+              safe(details.title, limit: 96) else { return nil }
+        let project = details.project.flatMap { safe($0, limit: 60) ? $0 : nil }
+        return AlertDetails(title: details.title, project: project)
     }
 
     /** Seals a non-private single-session title for the local companion Live Activity; never leaves the device in plaintext. */

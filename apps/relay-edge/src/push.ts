@@ -10,7 +10,7 @@ const COLLAPSE_RE = /^[A-Za-z0-9._:-]{1,64}$/u
 const SEALED_SESSION_RE = /^[A-Za-z0-9+/=]{40,768}$/u
 
 export type EdgePushAttention = 'approval' | 'question' | 'completed' | 'failed'
-export type EdgePushKind = 'alert' | 'live-activity-start' | 'live-activity-end'
+export type EdgePushKind = 'alert' | 'live-activity-start' | 'live-activity-end' | 'badge-sync'
 
 const ALLOWED_DETAILS = new Set([
   'elevated',
@@ -98,6 +98,7 @@ export interface EdgePushRequest {
   ttlSeconds?: number
   approvalPreview?: Record<string, unknown>
   approvalSession?: string
+  alertSession?: string
 }
 
 const DEFAULT_TTL_SECONDS: Record<EdgePushAttention, number> = {
@@ -331,10 +332,12 @@ function parsePushBody(raw: unknown): EdgePushRequest | undefined {
     'ttlSeconds',
     'approvalPreview',
     'approvalSession',
+    'alertSession',
   ])
   for (const key of Object.keys(obj)) if (!allowedKeys.has(key)) return undefined
   if (typeof obj.deviceToken !== 'string' || !DEVICE_TOKEN_RE.test(obj.deviceToken)) return undefined
-  if (obj.kind !== 'alert' && obj.kind !== 'live-activity-start' && obj.kind !== 'live-activity-end') return undefined
+  if (obj.kind !== 'alert' && obj.kind !== 'live-activity-start' && obj.kind !== 'live-activity-end' && obj.kind !== 'badge-sync')
+    return undefined
   if (obj.topic !== undefined && (typeof obj.topic !== 'string' || !TOPIC_RE.test(obj.topic))) return undefined
   if (obj.environment !== undefined && obj.environment !== 'production' && obj.environment !== 'sandbox') return undefined
   if (obj.collapseId !== undefined && (typeof obj.collapseId !== 'string' || !COLLAPSE_RE.test(obj.collapseId))) return undefined
@@ -343,6 +346,21 @@ function parsePushBody(raw: unknown): EdgePushRequest | undefined {
     && (typeof obj.ttlSeconds !== 'number' || !Number.isInteger(obj.ttlSeconds) || obj.ttlSeconds < 60 || obj.ttlSeconds > 86_400)
   )
     return undefined
+  if (obj.kind === 'badge-sync') {
+    if (
+      obj.attention !== undefined
+      || obj.ticket !== undefined
+      || obj.detail !== undefined
+      || obj.agent !== undefined
+      || obj.approvalPreview !== undefined
+      || obj.approvalSession !== undefined
+      || obj.alertSession !== undefined
+    )
+      return undefined
+    if (typeof obj.route !== 'string' || !UUID_RE.test(obj.route)) return undefined
+    if (typeof obj.badge !== 'number' || !Number.isInteger(obj.badge) || obj.badge < 0 || obj.badge > 999) return undefined
+    return obj as unknown as EdgePushRequest
+  }
   if (obj.kind === 'live-activity-end') {
     if (
       obj.attention !== undefined
@@ -351,6 +369,7 @@ function parsePushBody(raw: unknown): EdgePushRequest | undefined {
       || obj.badge !== undefined
       || obj.approvalPreview !== undefined
       || obj.approvalSession !== undefined
+      || obj.alertSession !== undefined
     )
       return undefined
     if (obj.ticket !== undefined && (typeof obj.ticket !== 'string' || !TICKET_RE.test(obj.ticket))) return undefined
@@ -367,8 +386,10 @@ function parsePushBody(raw: unknown): EdgePushRequest | undefined {
     if (obj.approvalPreview !== undefined || obj.approvalSession !== undefined) return undefined
     if (obj.badge !== undefined && (typeof obj.badge !== 'number' || !Number.isInteger(obj.badge) || obj.badge < 0 || obj.badge > 999))
       return undefined
+    if (obj.alertSession !== undefined && (typeof obj.alertSession !== 'string' || !SEALED_SESSION_RE.test(obj.alertSession)))
+      return undefined
   } else {
-    if (obj.badge !== undefined) return undefined
+    if (obj.badge !== undefined || obj.alertSession !== undefined) return undefined
     if (obj.approvalPreview !== undefined && !parseApprovalPreview(obj.approvalPreview)) return undefined
     if (obj.approvalSession !== undefined && (typeof obj.approvalSession !== 'string' || !SEALED_SESSION_RE.test(obj.approvalSession)))
       return undefined
@@ -451,16 +472,24 @@ export async function handleEdgePush(platform: EdgePlatform, request: EdgeReques
 
   const environment = parsed.environment ?? (env.APNS_ENVIRONMENT === 'sandbox' ? 'sandbox' : 'production')
   const baseTopic = (parsed.topic ?? env.APNS_TOPIC ?? 'codes.latch.ios').trim()
-  const isLiveActivity = parsed.kind !== 'alert'
+  const isLiveActivity = parsed.kind === 'live-activity-start' || parsed.kind === 'live-activity-end'
   const topic = isLiveActivity && !baseTopic.endsWith('.push-type.liveactivity') ? `${baseTopic}.push-type.liveactivity` : baseTopic
   const nowSec = Math.floor(platform.now() / 1000)
-  const ttl = parsed.ttlSeconds ?? (parsed.kind === 'live-activity-end' ? 300 : DEFAULT_TTL_SECONDS[parsed.attention!])
+  const ttl =
+    parsed.ttlSeconds
+    ?? (parsed.kind === 'live-activity-end' || parsed.kind === 'badge-sync' ? 300 : DEFAULT_TTL_SECONDS[parsed.attention!])
   const expiration = String(nowSec + ttl)
 
   let apnsPayload: Record<string, unknown>
   const pushType: 'alert' | 'liveactivity' = isLiveActivity ? 'liveactivity' : 'alert'
-  const priority: '5' | '10' = parsed.kind === 'live-activity-end' ? '5' : '10'
-  if (parsed.kind === 'live-activity-end') {
+  const priority: '5' | '10' = parsed.kind === 'live-activity-end' || parsed.kind === 'badge-sync' ? '5' : '10'
+  if (parsed.kind === 'badge-sync') {
+    apnsPayload = {
+      aps: {
+        badge: parsed.badge!,
+      },
+    }
+  } else if (parsed.kind === 'live-activity-end') {
     apnsPayload = {
       aps: {
         timestamp: nowSec,
@@ -503,9 +532,11 @@ export async function handleEdgePush(platform: EdgePlatform, request: EdgeReques
           'relevance-score': relevanceScore,
           category: alertCategory(attention),
           ...(parsed.badge !== undefined ? { badge: parsed.badge } : {}),
+          ...(parsed.alertSession ? { 'mutable-content': 1 } : {}),
         },
         route: parsed.route!,
         ticket: parsed.ticket!,
+        ...(parsed.alertSession ? { alertSession: parsed.alertSession } : {}),
       }
     }
   }
@@ -518,6 +549,7 @@ export async function handleEdgePush(platform: EdgePlatform, request: EdgeReques
   }
 
   const origin = environment === 'sandbox' ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com'
+  const collapseId = parsed.collapseId ?? (parsed.kind === 'badge-sync' ? `badge:${parsed.route!}` : undefined)
   try {
     const response = await platform.fetch(`${origin}/3/device/${parsed.deviceToken}`, {
       method: 'POST',
@@ -527,7 +559,7 @@ export async function handleEdgePush(platform: EdgePlatform, request: EdgeReques
         'apns-push-type': pushType,
         'apns-priority': priority,
         'apns-expiration': expiration,
-        ...(parsed.collapseId ? { 'apns-collapse-id': parsed.collapseId } : {}),
+        ...(collapseId ? { 'apns-collapse-id': collapseId } : {}),
         'content-type': 'application/json',
       },
       body: JSON.stringify(apnsPayload),

@@ -34,6 +34,20 @@ export function problemOpenedSettle(task: Pick<TaskSummary, 'status' | 'runOutco
   return undefined
 }
 
+/**
+ * Settlement eligible for `POST /tasks/:id/attend { opened: true }` when acknowledging any settled notification
+ * (failed, abnormally interrupted, or completed) so cross-device Notification Center & APNs icon badges stay in sync.
+ */
+export function settledOpenedSettle(task: Pick<TaskSummary, 'status' | 'runOutcome' | 'runEnd' | 'board'>): string | undefined {
+  const problem = problemOpenedSettle(task)
+  if (problem !== undefined) return problem
+  if (live(task) || task.board?.settle === undefined) return undefined
+  if (task.status === 'idle' && (task.runOutcome === undefined || task.runOutcome === 'completed')) {
+    return task.board.settle
+  }
+  return undefined
+}
+
 /** The Host holds the session in 等你处理 for results nobody can vouch for: 已核对 can name this settlement. */
 export function checkSettle(task: Pick<TaskSummary, 'status' | 'board'>): string | undefined {
   return !live(task) && task.board?.reason === 'unknown' ? task.board.settle : undefined

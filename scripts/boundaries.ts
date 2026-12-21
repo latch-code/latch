@@ -400,7 +400,7 @@ export function checkScreensOnly(files: ReadonlyArray<{ path: string; text: stri
         continue
       }
       if (/^(?:\/\/|\/\*|\*)/u.test(line)) continue
-      const product = /^native\/ios\/(?:App|Shared|QuestionWidget|Sources)\//u.test(path)
+      const product = /^native\/ios\/(?:App|Shared|QuestionWidget|NotificationService|Sources)\//u.test(path)
       const named = SCREENS_ONLY.test(line),
         software =
           product
@@ -487,7 +487,7 @@ function checkScreensProject(text: string): string[] {
 /** The Swift files of the iOS App, its widget extension, the code they share and the core, for `checkScreensOnly`. */
 export async function readIosSources(root: string): Promise<{ files: Array<{ path: string; text: string }>; project: string }> {
   const files: Array<{ path: string; text: string }> = []
-  for (const top of ['App', 'Screens', 'Shared', 'QuestionWidget', 'Sources', 'Testkit']) {
+  for (const top of ['App', 'Screens', 'Shared', 'QuestionWidget', 'NotificationService', 'Sources', 'Testkit']) {
     const base = posix.join('native/ios', top)
     let entries: string[] = []
     try {

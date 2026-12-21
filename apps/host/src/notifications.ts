@@ -587,8 +587,17 @@ export class HostNotificationHub {
       const trackedReadyEventId = activeReadySettle ? readyNotificationId(task.id, activeReadySettle) : undefined
       const readyAutomation = task.automationId ? automationsById.get(task.automationId) : undefined
       const readyAllowed = (readyAutomation === undefined || readyAutomation.notify === true) && !silenced(task, task.automationId, 'ready')
-      if (!hasPendingContinuation && readyAllowed && trackedReadyEventId && this.byEventId.get(trackedReadyEventId)?.active) {
+      const readyAttendedOpened = activeReadySettle !== undefined && input.isAttendedOpened?.(task.id, activeReadySettle) === true
+      const trackedReady = trackedReadyEventId ? this.byEventId.get(trackedReadyEventId) : undefined
+      if (!hasPendingContinuation && readyAllowed && trackedReadyEventId && trackedReady?.active) {
         stillActive.add(trackedReadyEventId)
+        if (readyAttendedOpened && !trackedReady.opened) {
+          trackedReady.opened = true
+          changed = true
+        } else if (!readyAttendedOpened && trackedReady.opened) {
+          delete trackedReady.opened
+          changed = true
+        }
       }
       const problemAllowed = !silenced(task, task.automationId, 'problem')
       const unknownEventId = settle ? `unk:${task.id}:${settle}` : undefined
@@ -701,6 +710,7 @@ export class HostNotificationHub {
                 kind,
                 at: task.updatedAt || now,
                 active: true,
+                ...(attendedOpened ? { opened: true as const } : {}),
                 sessionId: task.id,
                 ...(task.itemId ? { itemId: task.itemId } : {}),
                 ...(task.automationId ? { automationId: task.automationId } : {}),
@@ -792,11 +802,13 @@ export class HostNotificationHub {
     kind: NotificationKind
     at: string
     active: boolean
+    opened?: true
     sessionId?: string
     automationId?: string
     private: boolean
     requiredScope: DeviceScope
     sessionTitle?: string
+    projectName?: string
     endReason?: RunEnd['reason']
   }> {
     return this.history
@@ -808,11 +820,13 @@ export class HostNotificationHub {
         kind: item.kind,
         at: item.at,
         active: item.active,
+        ...(item.opened ? { opened: true as const } : {}),
         ...(item.sessionId ? { sessionId: item.sessionId } : {}),
         ...(item.automationId ? { automationId: item.automationId } : {}),
         private: item.private || (item.sessionId !== undefined && this.isPrivateNow(item.sessionId)),
         requiredScope: item.requiredScope,
         ...(item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
+        ...(item.projectName ? { projectName: item.projectName } : {}),
         ...(item.endReason ? { endReason: item.endReason } : {}),
       }))
   }
@@ -920,6 +934,7 @@ function toPublicItem(item: StoredNotification, nativeWithoutWindow = false, isP
     ...(!nativeWithoutWindow && item.projectName ? { projectName: item.projectName } : {}),
     ...(!nativeWithoutWindow && item.agentName ? { agentName: item.agentName } : {}),
     ...(!nativeWithoutWindow && !stripBody && item.excerpt ? { excerpt: item.excerpt } : {}),
+    ...(item.opened ? { opened: true as const } : {}),
     // Always explicit: a client treats a missing marker (an older Host) as private.
     private: isPrivate,
     ...(item.endReason ? { endReason: item.endReason } : {}),

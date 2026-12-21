@@ -23,7 +23,7 @@ import {
   type NotificationCenterEntry,
   type NotificationLedgerState,
 } from '../core/notificationCenter.ts'
-import { attend, openedSettle, problemOpenedSettle } from '../core/attend.ts'
+import { attend, openedSettle, problemOpenedSettle, settledOpenedSettle } from '../core/attend.ts'
 import { snapshotAuthority, type useHarness } from '../core/useHarness.ts'
 import { forgetSessionMedia } from '../preview/mediaCache.ts'
 import { forgetTurnChanges } from '../conversation/useTurnChanges.ts'
@@ -1564,11 +1564,11 @@ export function useSessionController({
    * notifications, so Dock, Tray, Window Title and other devices clear in lockstep with the Notification Center.
    * Never marks `unknown-outcome` checked (that requires explicit user confirmation with `run` scope and audit).
    */
-  const attendProblemTasks = useStableCallback((tasksToAttend: readonly TaskSummary[], shouldRefresh: boolean) => {
+  const attendSettledTasks = useStableCallback((tasksToAttend: readonly TaskSummary[], shouldRefresh: boolean, includeReady: boolean) => {
     if (!canAttendOpened || !tasksToAttend.length) return
     const requests: Promise<boolean>[] = []
     for (const task of tasksToAttend) {
-      const settle = problemOpenedSettle(task)
+      const settle = includeReady ? settledOpenedSettle(task) : problemOpenedSettle(task)
       if (!settle) continue
       const key = `${task.id}\n${settle}`
       if (attendedProblemSent.current.has(key)) continue
@@ -1587,6 +1587,9 @@ export function useSessionController({
       if (results.some(Boolean)) void refresh()
     })
   })
+  const attendProblemTasks = useStableCallback((tasksToAttend: readonly TaskSummary[], shouldRefresh: boolean) => {
+    attendSettledTasks(tasksToAttend, shouldRefresh, false)
+  })
   // Heal any previously-dismissed or locally-read failed session whose Host board/notification state is still open,
   // so upgrading clients immediately drop stale Dock/Tray/Title counts without requiring the user to hunt down the session.
   useEffect(() => {
@@ -1599,7 +1602,8 @@ export function useSessionController({
       if (task.archived || task.reviewOf || task.roomOf || task.teamOf || task.personal) continue
       const failedSettle = openedSettle(task)
       if (failedSettle && clearedIds.has(`err:${task.id}:${failedSettle}`)) {
-        stale.push(task)
+        // When this failed session is actively visible in front, `ConversationView`'s `useOpenedMark` already attends it.
+        if (!(task.id === visibleSessionId && pageVisible)) stale.push(task)
         continue
       }
       const interruptSettle = problemOpenedSettle(task)
@@ -1608,7 +1612,7 @@ export function useSessionController({
       }
     }
     if (stale.length) attendProblemTasks(stale, false)
-  }, [canAttendOpened, snapshot.tasks, snapshot.notifications, notificationLedger, attendProblemTasks])
+  }, [canAttendOpened, snapshot.tasks, snapshot.notifications, notificationLedger, attendProblemTasks, visibleSessionId, pageVisible])
   // Auto-mark ready/failed notifications read when the user actively views that session in front (never action-required items).
   useEffect(() => {
     if (!visibleSessionId || !pageVisible) return
@@ -1623,7 +1627,9 @@ export function useSessionController({
     })
     if (matched.some(entry => entry.kind === 'failed')) {
       const task = snapshot.tasks.find(item => item.id === visibleSessionId)
-      if (task) attendProblemTasks([task], false)
+      // Failed runs in 等你处理 are already marked opened by `ConversationView`'s `useOpenedMark`;
+      // only abnormal interruptions without an `openedSettle` need a fallback `/attend` from here.
+      if (task && !openedSettle(task)) attendProblemTasks([task], false)
     }
   }, [visibleSessionId, pageVisible, notificationCenter.entries, snapshot.tasks, updateNotificationLedger, attendProblemTasks])
   const syncAcknowledgedEntry = useStableCallback((entry: NotificationCenterEntry | undefined) => {
@@ -1633,6 +1639,7 @@ export function useSessionController({
     if (entry.kind === 'failed') attendProblemTasks([task], true)
     else if (entry.category === 'ready' && task.status === 'idle') {
       setSeen(previous => markSeen(previous, task.id, task.updatedAt))
+      attendSettledTasks([task], true, true)
     }
   })
   const markNotificationRead = useStableCallback((eventId: string) => {
@@ -1662,17 +1669,19 @@ export function useSessionController({
         readIds: addLedgerIds(previous.readIds, ids),
       }))
     }
-    const failedIds = new Set(clearable.filter(entry => entry.kind === 'failed' && entry.sessionId).map(entry => entry.sessionId!))
-    const failedTasks = snapshot.tasks.filter(
+    const settledIds = new Set(
+      clearable.filter(entry => (entry.kind === 'failed' || entry.category === 'ready') && entry.sessionId).map(entry => entry.sessionId!),
+    )
+    const settledTasks = snapshot.tasks.filter(
       task =>
         !task.archived
         && !task.reviewOf
         && !task.roomOf
         && !task.teamOf
         && !task.personal
-        && (failedIds.has(task.id) || (task.board?.group === 'attention' && task.board.reason === 'failed')),
+        && (settledIds.has(task.id) || (task.board?.group === 'attention' && task.board.reason === 'failed')),
     )
-    if (failedTasks.length) attendProblemTasks(failedTasks, true)
+    if (settledTasks.length) attendSettledTasks(settledTasks, true, true)
     setSeen(previous => {
       let next = previous
       for (const task of snapshot.tasks) {

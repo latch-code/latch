@@ -36,6 +36,7 @@ import UserNotifications
     static let completionsKey = "LatchBackgroundAttentionCompletions"
     static let failuresKey = "LatchBackgroundAttentionFailures"
     static let badgeModeKey = "LatchAppIconBadgeMode"
+    private static let localNotifPromptedKey = "LatchLocalNotifPrompted"
     @Published private(set) var completions: Bool = (UserDefaults.standard.object(forKey: PhonePush.completionsKey) as? Bool) ?? true
     @Published private(set) var failures: Bool = {
         if let saved = UserDefaults.standard.object(forKey: PhonePush.failuresKey) as? Bool { return saved }
@@ -44,6 +45,7 @@ import UserNotifications
     @Published private(set) var badgeMode: PhoneBadgeMode = UserDefaults.standard.string(forKey: PhonePush.badgeModeKey)
         .flatMap(PhoneBadgeMode.init(rawValue:)) ?? .allUnread
     @Published private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
+    private var requestingLocalAuth = false
     /** Memoized last SpringBoard icon badge so unchanged snapshots trigger zero XPC calls. */
     private var lastAppliedBadge: Int?
     /** Memoized delivered-notification retraction key so we never poll `getDeliveredNotifications()` redundantly. */
@@ -90,17 +92,54 @@ import UserNotifications
         if next == .off { syncBadge(count: 0) }
         changed()
     }
+    var isAuthorizedForUserNotifications: Bool {
+        switch authorizationStatus {
+        case .authorized, .provisional, .ephemeral: true
+        default: false
+        }
+    }
     func refreshAuthorizationStatus() {
         Task {
             let settings = await UNUserNotificationCenter.current().notificationSettings()
+            let wasAuthorized = isAuthorizedForUserNotifications
             if authorizationStatus != settings.authorizationStatus {
                 authorizationStatus = settings.authorizationStatus
             }
+            // If permission was just granted, clear memoization so the next live sync immediately writes the badge.
+            if !wasAuthorized && isAuthorizedForUserNotifications {
+                lastAppliedBadge = nil
+            }
         }
     }
-    /** Updates the iOS home-screen icon badge only when the bounded count actually changes. */
+    /** Requests iOS alert/sound/badge authorization if not yet determined, enabling icon badges and 30s local grace alerts even without APNs. */
+    @discardableResult
+    func ensureLocalAuthorization() async -> Bool {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        if authorizationStatus != settings.authorizationStatus {
+            authorizationStatus = settings.authorizationStatus
+        }
+        if isAuthorizedForUserNotifications { return true }
+        guard settings.authorizationStatus == .notDetermined, !requestingLocalAuth else { return false }
+        requestingLocalAuth = true
+        defer { requestingLocalAuth = false }
+        UserDefaults.standard.set(true, forKey: Self.localNotifPromptedKey)
+        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+        let updated = await UNUserNotificationCenter.current().notificationSettings()
+        authorizationStatus = updated.authorizationStatus
+        if isAuthorizedForUserNotifications { lastAppliedBadge = nil }
+        return granted || isAuthorizedForUserNotifications
+    }
+    /** Prompts once after the first paired computer connects so badges and local grace alerts work out of the box. */
+    func promptForLocalNotificationsIfNeeded(wantsLocalAlerts: Bool) {
+        guard badgeMode != .off || wantsLocalAlerts else { return }
+        guard !UserDefaults.standard.bool(forKey: Self.localNotifPromptedKey) else { return }
+        guard authorizationStatus == .notDetermined, !requestingLocalAuth else { return }
+        Task { await ensureLocalAuthorization() }
+    }
+    /** Updates the iOS home-screen icon badge only when authorized and the bounded count actually changes. */
     func syncBadge(count: Int) {
         let clamped = max(0, min(count, 999))
+        guard isAuthorizedForUserNotifications else { return }
         guard lastAppliedBadge != clamped else { return }
         lastAppliedBadge = clamped
         Task {
@@ -150,43 +189,51 @@ import UserNotifications
     }
     /**
      * Local fallback alert during the app's existing 30s background connection window when APNs is not active
-     * for this computer. Uses closed-vocabulary text only so Lock Screen privacy invariants stay intact.
+     * for this computer. Private sessions strictly use generic closed-vocabulary copy; non-private sessions include
+     * sanitized titles protected on the locked screen via each category's `hiddenPreviewsBodyPlaceholder`.
      */
     func postLocalGraceAlert(for banner: PhoneForegroundFeed.Banner, badgeCount: Int = 0) {
         if banner.kind == .completed && !completions { return }
         if banner.kind == .failed && !failures { return }
         let content = UNMutableNotificationContent()
-        content.title = "Latch"
         content.sound = .default
         if badgeCount > 0 {
             content.badge = NSNumber(value: min(badgeCount, 999))
         }
         let group: String
+        let statusTitle: String
+        let genericBody: String
+        let agent = banner.isPrivate ? nil : banner.agentName
         switch banner.kind {
         case .approval:
             group = "decision"
             content.categoryIdentifier = Self.approvalCategory
             content.relevanceScore = 1.0
             if banner.risk == "elevated" {
-                content.subtitle = "高风险审批"
-                content.body = "有一个高风险审批等你确认，解锁后查看。"
+                statusTitle = "高风险审批"
+                genericBody = "有一个高风险审批等你确认，解锁后查看。"
             } else if banner.feedKind == "plan-approval" {
-                content.subtitle = "方案待确认"
-                content.body = "实现方案已就绪，解锁后确认。"
+                statusTitle = "方案待确认"
+                genericBody = "实现方案已就绪，解锁后确认。"
             } else if banner.feedKind == "proposal-ready" {
-                content.subtitle = "分工待确认"
-                content.body = "团队分工草案待确认，解锁后查看。"
+                statusTitle = "分工待确认"
+                genericBody = "团队分工草案待确认，解锁后查看。"
             } else {
-                content.subtitle = "待审批"
-                content.body = "有审批等你处理，解锁后查看。"
+                statusTitle = agent.map { "\($0) · 待审批" } ?? "待审批"
+                genericBody = "有审批等你处理，解锁后查看。"
             }
             content.interruptionLevel = .timeSensitive
         case .question:
             group = "decision"
             content.categoryIdentifier = Self.questionCategory
             content.relevanceScore = 1.0
-            content.subtitle = banner.feedKind == "stuck" ? "会话遇阻" : "Agent 提问"
-            content.body = banner.feedKind == "stuck" ? "一个会话遇到阻塞，点按处理。" : "Agent 有问题等你回答。"
+            if banner.feedKind == "stuck" {
+                statusTitle = "会话遇阻"
+                genericBody = "一个会话遇到阻塞，点按处理。"
+            } else {
+                statusTitle = agent.map { "\($0) · 提问" } ?? "Agent 提问"
+                genericBody = "Agent 有问题等你回答。"
+            }
             content.interruptionLevel = .timeSensitive
         case .failed:
             group = "problem"
@@ -194,24 +241,24 @@ import UserNotifications
             content.relevanceScore = 0.85
             switch banner.endReason {
             case "login-required":
-                content.subtitle = "需要重新登录"
-                content.body = "一个会话需要重新登录才能继续。"
+                statusTitle = "需要重新登录"
+                genericBody = "一个会话需要重新登录才能继续。"
             case "process-exited":
-                content.subtitle = "进程异常退出"
-                content.body = "Agent 进程意外退出，点按查看。"
+                statusTitle = "进程异常退出"
+                genericBody = "Agent 进程意外退出，点按查看。"
             case "turn-ended":
-                content.subtitle = "回合意外中断"
-                content.body = "一个会话回合意外中断，点按查看。"
+                statusTitle = "回合意外中断"
+                genericBody = "一个会话回合意外中断，点按查看。"
             default:
                 if banner.feedKind == "unknown-outcome" {
-                    content.subtitle = "结果待核对"
-                    content.body = "一个会话有结果未知待核对。"
+                    statusTitle = "结果待核对"
+                    genericBody = "一个会话有结果未知待核对。"
                 } else if banner.feedKind == "schedule-paused" {
-                    content.subtitle = "定时任务已暂停"
-                    content.body = "定时任务已暂停，点按检查。"
+                    statusTitle = "定时任务已暂停"
+                    genericBody = "定时任务已暂停，点按检查。"
                 } else {
-                    content.subtitle = "执行异常"
-                    content.body = "一个会话执行失败，点按查看。"
+                    statusTitle = agent.map { "\($0) · 执行异常" } ?? "执行异常"
+                    genericBody = "一个会话执行失败，点按查看。"
                 }
             }
             content.interruptionLevel = .timeSensitive
@@ -221,19 +268,30 @@ import UserNotifications
             content.relevanceScore = 0.65
             switch banner.feedKind {
             case "schedule-result":
-                content.subtitle = "定时任务已完成"
-                content.body = "定时任务已完成，点按查看结果。"
+                statusTitle = "定时任务已完成"
+                genericBody = "定时任务已完成，点按查看结果。"
             case "team-ready":
-                content.subtitle = "团队已完成汇总"
-                content.body = "团队本轮已完成汇总，点按查看。"
+                statusTitle = "团队已完成汇总"
+                genericBody = "团队本轮已完成汇总，点按查看。"
             case "pr-feedback":
-                content.subtitle = "PR 有新反馈"
-                content.body = "PR 有新反馈，点按查看。"
+                statusTitle = "PR 有新反馈"
+                genericBody = "PR 有新反馈，点按查看。"
             default:
-                content.subtitle = "会话已完成"
-                content.body = "一个会话已完成，点按查看结果。"
+                statusTitle = agent.map { "\($0) · 已完成" } ?? "会话已完成"
+                genericBody = "一个会话已完成，点按查看结果。"
             }
             content.interruptionLevel = .active
+        }
+        if !banner.isPrivate, let sessionTitle = banner.sessionTitle, !sessionTitle.isEmpty {
+            content.title = statusTitle
+            if let project = banner.projectName, !project.isEmpty {
+                content.subtitle = project
+            }
+            content.body = sessionTitle
+        } else {
+            content.title = "Latch"
+            content.subtitle = statusTitle
+            content.body = genericBody
         }
         content.threadIdentifier = "latch.local.\(group)"
         content.userInfo = ["localComputer": banner.computer, "localSession": banner.session]
@@ -268,10 +326,34 @@ import UserNotifications
         let viewResultAction = UNNotificationAction(identifier: Self.openAction, title: "查看结果", options: [.foreground, .authenticationRequired])
         let inspectAction = UNNotificationAction(identifier: Self.openAction, title: "立即查看", options: [.foreground, .authenticationRequired])
         UNUserNotificationCenter.current().setNotificationCategories([
-            UNNotificationCategory(identifier: Self.approvalCategory, actions: approvalActions, intentIdentifiers: [], options: []),
-            UNNotificationCategory(identifier: Self.questionCategory, actions: [answerAction], intentIdentifiers: [], options: []),
-            UNNotificationCategory(identifier: Self.readyCategory, actions: [viewResultAction], intentIdentifiers: [], options: []),
-            UNNotificationCategory(identifier: Self.problemCategory, actions: [inspectAction], intentIdentifiers: [], options: []),
+            UNNotificationCategory(
+                identifier: Self.approvalCategory,
+                actions: approvalActions,
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "有审批等你处理，解锁后查看。",
+                options: []
+            ),
+            UNNotificationCategory(
+                identifier: Self.questionCategory,
+                actions: [answerAction],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Agent 有问题等你回答，解锁后查看。",
+                options: []
+            ),
+            UNNotificationCategory(
+                identifier: Self.readyCategory,
+                actions: [viewResultAction],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "一个会话已完成，解锁后查看。",
+                options: []
+            ),
+            UNNotificationCategory(
+                identifier: Self.problemCategory,
+                actions: [inspectAction],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "一个会话需要你查看，解锁后查看。",
+                options: []
+            ),
         ])
         refreshAuthorizationStatus()
         guard !routes.isEmpty else { return }
@@ -338,6 +420,7 @@ import UserNotifications
         remember(nil, for: host)
         acknowledged.removeValue(forKey: host.id)
         acknowledgedToken.removeValue(forKey: host.id)
+        PhoneNotificationCoordinator.shared.reset()
         if hint?.route == old { hint = nil }
         for activity in Live.activities where activity.attributes.route == old {
             let activityId = activity.id
@@ -412,7 +495,9 @@ import UserNotifications
               model.snapshot["host"]["native"]["attentionPush"].bool else { return }
         updating = true; defer { updating = false }
         let device = LinkBytes.hex(token), liveStart = ActivityAuthorizationInfo().areActivitiesEnabled ? start.map(LinkBytes.hex) : nil
-        let wantsPreview = liveStart != nil && model.snapshot["host"]["native"]["attentionPreview"].bool
+        // Register the per-route preview key whenever the Host supports sealed previews — used by both Live Activities
+        // and the Notification Service Extension for encrypted Lock Screen alert titles even if Live Activities are off.
+        let wantsPreview = model.snapshot["host"]["native"]["attentionPreview"].bool
         // Only a key that was read is remembered: one not readable yet is tried again, and registers once it is.
         var previewKey: Data?
         if wantsPreview, previewSignatures[route] == nil {

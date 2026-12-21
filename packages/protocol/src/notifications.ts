@@ -142,6 +142,8 @@ export interface HostNotificationItem {
    * windowless native reads and attention-only cross-computer snapshots.
    */
   excerpt?: string
+  /** True when any device already marked this settled run opened (`POST /tasks/:id/attend`), clearing unread badges cross-device. */
+  opened?: true
 }
 
 /** Bounded notification feed included in an authenticated `AppSnapshot`. */

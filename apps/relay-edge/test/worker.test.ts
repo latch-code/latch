@@ -247,6 +247,46 @@ describe('edge Worker front', () => {
     expect(outbound[2]!.headers['apns-topic']).toBe('codes.latch.ios.push-type.liveactivity')
     expect(outbound[2]!.headers['apns-priority']).toBe('5')
     expect(JSON.parse(outbound[2]!.body).aps).toMatchObject({ event: 'end', 'content-state': {} })
+
+    // Sealed alertSession passes through with mutable-content: 1, and badge-sync uses apns-push-type: alert + priority 5.
+    const sealedAlertPayload = new TextEncoder().encode(
+      JSON.stringify({
+        deviceToken: 'a'.repeat(64),
+        kind: 'alert',
+        attention: 'completed',
+        ticket: 'ticket_1234567890abcdef',
+        route: '11111111-2222-4333-8444-555555555555',
+        badge: 1,
+        alertSession: 'B'.repeat(64),
+      }),
+    )
+    const sealedRes = (await worker.fetch(
+      request(url, 'POST', { authorization: `Bearer ${PUSH_TOKEN}`, 'content-type': 'application/json' }, sealedAlertPayload),
+      env,
+    )) as FakeResponse
+    expect(sealedRes.status).toBe(200)
+    expect(JSON.parse(outbound[3]!.body)).toMatchObject({
+      aps: { 'mutable-content': 1, badge: 1 },
+      alertSession: 'B'.repeat(64),
+    })
+
+    const badgeSyncPayload = new TextEncoder().encode(
+      JSON.stringify({
+        deviceToken: 'a'.repeat(64),
+        kind: 'badge-sync',
+        route: '11111111-2222-4333-8444-555555555555',
+        badge: 0,
+      }),
+    )
+    const badgeRes = (await worker.fetch(
+      request(url, 'POST', { authorization: `Bearer ${PUSH_TOKEN}`, 'content-type': 'application/json' }, badgeSyncPayload),
+      env,
+    )) as FakeResponse
+    expect(badgeRes.status).toBe(200)
+    expect(outbound[4]!.headers['apns-push-type']).toBe('alert')
+    expect(outbound[4]!.headers['apns-priority']).toBe('5')
+    expect(outbound[4]!.headers['apns-collapse-id']).toBe('badge:11111111-2222-4333-8444-555555555555')
+    expect(JSON.parse(outbound[4]!.body)).toEqual({ aps: { badge: 0 } })
   })
 })
 

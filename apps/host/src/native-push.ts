@@ -61,6 +61,8 @@ const saved = enable.extend({
   settledTickets: z.array(settledTicketRecord).max(16).optional(),
   deliveredSettlementIds: z.array(z.string().min(1).max(320)).max(64).optional(),
   settlementWatermark: z.int().nonnegative().optional(),
+  settlementInstanceId: z.string().min(1).max(128).optional(),
+  lastPushedBadge: z.int().min(0).max(999).optional(),
 })
 const records = z.record(z.string().min(1).max(256), saved)
 type Subscription = z.infer<typeof saved>
@@ -74,6 +76,7 @@ export interface PendingPush {
   scope: DeviceScope
   detail?: AlertDetail
   agent?: ApprovalPreview['approvalAgent']
+  projectName?: string
   approvalPreview?: ApprovalPreview
   sessionPreview?: { title: string; fileName?: string | undefined }
 }
@@ -85,8 +88,11 @@ export interface SettlementPush {
   private: boolean
   scope: DeviceScope
   active?: boolean
+  opened?: boolean
   detail?: AlertDetail
   agent?: ApprovalPreview['approvalAgent']
+  sessionTitle?: string
+  projectName?: string
 }
 export interface ResolvedPushTarget {
   sessionId: string
@@ -107,7 +113,7 @@ interface PushOptions {
    * its session (`PartialPending`).
    */
   pending(): Promise<PendingPush[] | PartialPending>
-  settlements?(): { sequence: number; items: SettlementPush[] }
+  settlements?(): { instanceId?: string; sequence: number; items: SettlementPush[] }
 }
 /**
  * `present`: the sessions the list has. `held`, when the sessions a Harness could not read are all it leaves out: those
@@ -179,6 +185,35 @@ function sealSessionPreview(
   cipher.setAAD(Buffer.from(`latch-ios-approval-session:v1\n${route}\n${ticket}`))
   const sealed = Buffer.concat([cipher.update(JSON.stringify({ title, fileName })), cipher.final()])
   return Buffer.concat([nonce, sealed, cipher.getAuthTag()]).toString('base64')
+}
+
+/**
+ * Seals a non-private session title (and optional project label) for on-device decryption by the iOS Notification
+ * Service Extension. Bound with domain-separated AAD to one route and ticket; never called for private sessions.
+ */
+function sealAlertSession(
+  key: string,
+  route: string,
+  ticket: string,
+  preview: { title: string; project?: string | undefined },
+): string | undefined {
+  const title = Array.from(escapeSecurityText(redactKnownSecrets(preview.title)))
+    .slice(0, 96)
+    .join('')
+    .trim()
+  if (!title) return undefined
+  const project = preview.project
+    ? Array.from(escapeSecurityText(redactKnownSecrets(preview.project)))
+        .slice(0, 60)
+        .join('')
+        .trim() || undefined
+    : undefined
+  const nonce = randomBytes(12)
+  const cipher = createCipheriv('aes-256-gcm', Buffer.from(key, 'base64'), nonce)
+  cipher.setAAD(Buffer.from(`latch-ios-alert-session:v1\n${route}\n${ticket}`))
+  const sealed = Buffer.concat([cipher.update(JSON.stringify(project ? { title, project } : { title })), cipher.final()])
+  const encoded = Buffer.concat([nonce, sealed, cipher.getAuthTag()]).toString('base64')
+  return encoded.length <= 768 ? encoded : undefined
 }
 const outsideSandbox = '允许后，这条命令在沙箱之外运行'
 const stdinGrant = '允许后，Codex 向这个正在运行的命令写入内容'
@@ -326,7 +361,10 @@ export class NativePush {
   private again = false
   private closed = false
   private readonly changing = new Set<string>()
-  private readonly sending = new Map<string, { abort: AbortController; item?: PendingPush; publicPreview: boolean }>()
+  private readonly sending = new Map<
+    string,
+    { abort: AbortController; item?: PendingPush; settlement?: SettlementPush; publicPreview: boolean }
+  >()
   private readonly delayedUntil = new Map<string, number>()
   private soon = false
   private failed = 0
@@ -445,7 +483,7 @@ export class NativePush {
     const activeCompletedEventIds = feed ? new Set<string>() : undefined
     if (feed) {
       for (const item of feed.items) {
-        if (item.active === false || !this.visibleSettlement(deviceId, item)) continue
+        if (item.active === false || item.opened === true || !this.visibleSettlement(deviceId, item)) continue
         if (item.kind === 'failed') problems += 1
         else if (item.kind === 'completed') activeCompletedEventIds!.add(item.eventId)
       }
@@ -497,17 +535,21 @@ export class NativePush {
       if (old && (!same || old.previewKey !== input.previewKey)) this.sending.get(deviceId)?.abort.abort()
       const preservedSlots = same && old ? this.getSlots(old) : {}
       const wantsAnySettlement = Boolean(input.completions || input.failures)
+      const currentFeed = wantsAnySettlement ? this.options.settlements?.() : undefined
       const initialWatermark =
         same && old?.settlementWatermark !== undefined
           ? old.settlementWatermark
           : wantsAnySettlement
-            ? (this.options.settlements?.().sequence ?? 0)
+            ? (currentFeed?.sequence ?? 0)
             : undefined
+      const initialInstanceId = same && old?.settlementInstanceId !== undefined ? old.settlementInstanceId : currentFeed?.instanceId
       const next: Subscription = {
         ...input,
         ...(same && old?.settledTickets?.length ? { settledTickets: old.settledTickets } : {}),
         ...(same && old?.deliveredSettlementIds?.length ? { deliveredSettlementIds: old.deliveredSettlementIds } : {}),
         ...(initialWatermark !== undefined ? { settlementWatermark: initialWatermark } : {}),
+        ...(initialInstanceId ? { settlementInstanceId: initialInstanceId } : {}),
+        ...(same && old?.lastPushedBadge !== undefined ? { lastPushedBadge: old.lastPushedBadge } : {}),
       }
       this.setSlots(next, preservedSlots)
       this.entries[deviceId] = next
@@ -650,12 +692,17 @@ export class NativePush {
       scope: 'view',
     }
   }
-  /** Withdraws an in-flight send whose phone or decision is no longer eligible, without planning another pass. */
+  /** Withdraws an in-flight send whose phone, decision, or settlement is no longer eligible, without planning another pass. */
   sweep() {
     for (const [id, flight] of this.sending) {
+      const settlementInvalid =
+        flight.settlement !== undefined
+        && (!this.visibleSettlement(id, flight.settlement)
+          || (flight.publicPreview && (flight.settlement.private || this.options.privateNow?.(flight.settlement.sessionId) === true)))
       if (
         !this.options.active(id)
         || (flight.item && (!this.visible(id, [flight.item]).length || (flight.publicPreview && this.isPrivate(flight.item))))
+        || settlementInvalid
       )
         flight.abort.abort()
     }
@@ -745,23 +792,36 @@ export class NativePush {
         }
 
         // 2. Start / alert the next unpushed decision (`approval` or `question`) up to MAX_ACTIVE_SLOTS concurrent tickets.
+        const currentFeed = this.options.settlements?.()
         const candidate =
           Object.keys(slots).length < MAX_ACTIVE_SLOTS ? visible.find(item => !(this.ticket(id, sub.route, item) in slots)) : undefined
         if (candidate) {
           const ticket = this.ticket(id, sub.route, candidate)
           const token = sub.start || sub.token
           const kind = sub.start ? 'start' : 'alert'
-          const publicApproval = kind === 'start' && candidate.kind === 'approval' && !this.isPrivate(candidate) ? candidate : undefined
+          const isPriv = this.isPrivate(candidate)
+          const publicApproval = kind === 'start' && candidate.kind === 'approval' && !isPriv ? candidate : undefined
           const preview = publicApproval?.approvalPreview
           const session =
             sub.previewKey && publicApproval?.sessionPreview
               ? sealSessionPreview(sub.previewKey, sub.route, ticket, publicApproval.sessionPreview)
               : undefined
-          const safeDetail = !this.isPrivate(candidate) ? candidate.detail : undefined
-          const safeAgent = !this.isPrivate(candidate) ? (candidate.agent ?? candidate.approvalPreview?.approvalAgent) : undefined
-          const badge = kind === 'alert' ? this.badgeCount(id, sub, visible.length, this.options.settlements?.()) : undefined
+          const alertSession =
+            kind === 'alert' && !isPriv && sub.previewKey && candidate.sessionPreview?.title
+              ? sealAlertSession(sub.previewKey, sub.route, ticket, {
+                  title: candidate.sessionPreview.title,
+                  project: candidate.projectName,
+                })
+              : undefined
+          const safeDetail = !isPriv ? candidate.detail : undefined
+          const safeAgent = !isPriv ? (candidate.agent ?? candidate.approvalPreview?.approvalAgent) : undefined
+          const badge = kind === 'alert' ? this.badgeCount(id, sub, visible.length, currentFeed) : undefined
           const abort = new AbortController()
-          this.sending.set(id, { abort, item: candidate, publicPreview: !!(preview || session || safeDetail || safeAgent) })
+          this.sending.set(id, {
+            abort,
+            item: candidate,
+            publicPreview: !!(preview || session || alertSession || safeDetail || safeAgent),
+          })
           try {
             const outcome = await this.send(
               {
@@ -775,6 +835,7 @@ export class NativePush {
                 ...(badge !== undefined ? { badge } : {}),
                 approvalPreview: preview,
                 approvalSession: session,
+                ...(alertSession ? { alertSession } : {}),
               },
               abort.signal,
             )
@@ -787,6 +848,7 @@ export class NativePush {
             if (outcome === 'accepted') {
               slots[ticket] = { session: this.sessionTag(id, sub.route, candidate.sessionId) }
               this.setSlots(sub, slots)
+              if (badge !== undefined) sub.lastPushedBadge = badge
             } else if (sub.start) {
               delete sub.start
               this.setSlots(sub, slots)
@@ -803,8 +865,8 @@ export class NativePush {
 
         // 3. Deliver edge-triggered `Session Ready` and failure APNs alerts when the phone opted into `completions` or `failures`.
         const wantsAnySettlement = Boolean(sub.completions || sub.failures)
-        if (wantsAnySettlement && this.options.settlements) {
-          const feed = this.options.settlements()
+        if (wantsAnySettlement && currentFeed) {
+          const feed = currentFeed
           const now = Date.now()
           if (sub.settledTickets?.some(entry => now - entry.at > SETTLED_TICKET_TTL_MS)) {
             sub.settledTickets = sub.settledTickets.filter(entry => now - entry.at <= SETTLED_TICKET_TTL_MS)
@@ -812,13 +874,19 @@ export class NativePush {
           }
           if (sub.settlementWatermark === undefined) {
             sub.settlementWatermark = feed.sequence
+            if (feed.instanceId) sub.settlementInstanceId = feed.instanceId
             this.setSlots(sub, slots)
             await this.persist()
             continue
           }
-          // Host restart resets `HostNotificationHub.seq` to 0: reset watermark to 0 (not `feed.sequence`) so the first
-          // completions after a restart are never silently swallowed, while deduplicating against persisted event IDs.
-          if (feed.sequence < sub.settlementWatermark) {
+          // Host restart resets `HostNotificationHub.seq` to 0: track `instanceId` as well as `sequence < watermark` so
+          // a burst of completions right after a restart can never exceed the old watermark and get silently skipped.
+          const instanceChanged = Boolean(feed.instanceId && sub.settlementInstanceId && feed.instanceId !== sub.settlementInstanceId)
+          if (feed.instanceId && sub.settlementInstanceId !== feed.instanceId) {
+            sub.settlementInstanceId = feed.instanceId
+            dirty = true
+          }
+          if (instanceChanged || feed.sequence < sub.settlementWatermark) {
             sub.settlementWatermark = 0
             dirty = true
           }
@@ -832,6 +900,7 @@ export class NativePush {
             if (item.seq <= watermark) continue
             if (
               item.active !== false
+              && item.opened !== true
               && !deliveredIds.has(item.eventId)
               && this.wantsSettlement(sub, item.kind)
               && this.visibleSettlement(id, item)
@@ -851,6 +920,13 @@ export class NativePush {
             const isPriv = nextSettlement.private || this.options.privateNow?.(nextSettlement.sessionId) === true
             const safeDetail = !isPriv ? nextSettlement.detail : undefined
             const safeAgent = !isPriv && nextSettlement.agent ? approvalAgent.safeParse(nextSettlement.agent).data : undefined
+            const alertSession =
+              !isPriv && sub.previewKey && nextSettlement.sessionTitle
+                ? sealAlertSession(sub.previewKey, sub.route, ticket, {
+                    title: nextSettlement.sessionTitle,
+                    project: nextSettlement.projectName,
+                  })
+                : undefined
             const badge = this.badgeCount(
               id,
               sub,
@@ -859,7 +935,11 @@ export class NativePush {
               nextSettlement.kind === 'completed' ? nextSettlement.sessionId : undefined,
             )
             const abort = new AbortController()
-            this.sending.set(id, { abort, publicPreview: Boolean(safeDetail || safeAgent) })
+            this.sending.set(id, {
+              abort,
+              settlement: nextSettlement,
+              publicPreview: Boolean(safeDetail || safeAgent || alertSession),
+            })
             try {
               const outcome = await this.send(
                 {
@@ -871,6 +951,7 @@ export class NativePush {
                   ...(safeDetail ? { detail: safeDetail } : {}),
                   ...(safeAgent ? { agent: safeAgent } : {}),
                   badge,
+                  ...(alertSession ? { alertSession } : {}),
                 },
                 abort.signal,
               )
@@ -882,6 +963,7 @@ export class NativePush {
               }
               if (outcome === 'accepted') {
                 sub.settlementWatermark = nextSettlement.seq
+                sub.lastPushedBadge = badge
                 sub.deliveredSettlementIds = [
                   ...(sub.deliveredSettlementIds ?? []).filter(entry => entry !== nextSettlement.eventId),
                   nextSettlement.eventId,
@@ -910,6 +992,51 @@ export class NativePush {
           if (sub.settlementWatermark !== watermark) {
             sub.settlementWatermark = watermark
             dirty = true
+          }
+        }
+
+        // 4. Silent cross-device badge sync: when all facts are complete and a previously pushed icon badge drops
+        // (e.g. an approval was decided or a session was opened on Mac, or badgeMode turned off), sync the lower badge.
+        if (!partial && sub.lastPushedBadge !== undefined) {
+          const currentBadge = this.badgeCount(id, sub, visible.length, currentFeed)
+          if (currentBadge < sub.lastPushedBadge) {
+            const ticket = this.ticket(id, sub.route, {
+              sessionId: 'badge-sync',
+              kind: 'completed',
+              id: `badge:${currentBadge}`,
+            })
+            const abort = new AbortController()
+            this.sending.set(id, { abort, publicPreview: false })
+            try {
+              const outcome = await this.send(
+                {
+                  kind: 'badge',
+                  token: sub.token,
+                  route: sub.route,
+                  ticket,
+                  attention: 'completed',
+                  badge: currentBadge,
+                },
+                abort.signal,
+              )
+              if (abort.signal.aborted || this.entries[id] !== sub) continue
+              this.noteDelivery(outcome)
+              if (outcome === 'retry') {
+                this.delayedUntil.set(id, Date.now() + 30_000)
+                continue
+              }
+              if (outcome === 'accepted') {
+                sub.lastPushedBadge = currentBadge
+                this.setSlots(sub, slots)
+              } else {
+                delete this.entries[id]
+              }
+              await this.persist()
+              this.again = true
+            } finally {
+              this.sending.delete(id)
+            }
+            continue
           }
         }
 
