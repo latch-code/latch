@@ -1,8 +1,9 @@
-import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { generateKeyPairSync } from 'node:crypto'
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { NativeLinkInfo, PushChannelView, PushStatusResponse } from '@latch-code/protocol'
+import type { AppSnapshot, NativeLinkInfo, PushChannelView, PushStatusResponse } from '@latch-code/protocol'
 import { PushChannelDispatcher } from '../src/push-channels.ts'
 import type { PendingPush, SettlementPush } from '../src/native-push.ts'
 import { startTestHost } from './helpers/host.ts'
@@ -13,6 +14,110 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).toReversed()) await close()
 })
 
+it('saves and removes the Apple push key from this Mac only, never returns it, and applies it without a restart', async () => {
+  const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 } })
+  cleanup.push(() => host.close())
+  const desktop = await host.enroll({ listener: 'unix' })
+  const browser = await host.enroll()
+  const privateKey = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+  const body = { environment: 'sandbox', teamId: 'TEAM123456', keyId: 'KEY1234567', privateKey }
+
+  expect((await browser.request('native/push/apns', { method: 'PUT', body })).status).toBe(403)
+  const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+  expect((await desktop.request('native/push/apns', { method: 'PUT', body: { ...body, privateKey: rsa } })).status).toBe(400)
+  expect((await desktop.request('native/push/apns', { method: 'PUT', body: { ...body, extra: 1 } })).status).toBe(400)
+
+  expect(await desktop.json('native/push/apns', { method: 'PUT', body })).toEqual({ saved: true, state: 'ready' })
+  const path = join(host.dataDir, 'identity', 'apns.json')
+  expect((await stat(path)).mode & 0o077).toBe(0)
+  const status = await desktop.json<PushStatusResponse>('native/push/status')
+  expect(status.health.apns).toMatchObject({
+    state: 'ready',
+    mode: 'direct',
+    file: { mode: 'direct', environment: 'sandbox', teamId: 'TEAM123456', keyId: 'KEY1234567' },
+  })
+  expect(JSON.stringify(status)).not.toContain('PRIVATE KEY')
+  const snapshot = await desktop.json<AppSnapshot>('snapshot')
+  expect(snapshot.host.native).toMatchObject({ attentionPushState: 'ready', attentionPush: true, attentionPushVia: 'direct' })
+  expect((await browser.request('native/push/status')).status).toBe(403)
+
+  expect(await desktop.json('native/push/apns', { method: 'DELETE' })).toEqual({ saved: true })
+  expect((await desktop.json<PushStatusResponse>('native/push/status')).health.apns).toMatchObject({ state: 'not-configured' })
+  const audit = (await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8'))
+    .split('\n')
+    .filter(line => line.includes('native.push.apns.changed'))
+  expect(audit).toHaveLength(2)
+  expect(audit.join('\n')).not.toContain('PRIVATE KEY')
+  expect(audit.join('\n')).not.toContain('TEAM123456')
+})
+it('counts a channel delivery only after the service accepts it, retries a passing failure twice, then gives up', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const dir = await mkdtemp(join(tmpdir(), 'latch-test-push-retry-'))
+  cleanup.push(() => rm(dir, { recursive: true, force: true }))
+  cleanup.push(async () => {
+    vi.useRealTimers()
+  })
+  const answers: number[] = []
+  let calls = 0
+  const fakeFetch = vi.fn(async () => {
+    calls++
+    return new Response('{}', { status: answers.shift() ?? 200 })
+  })
+  let seq = 0
+  const items: SettlementPush[] = []
+  const dispatcher = await PushChannelDispatcher.open(dir, {
+    pending: async () => [],
+    settlements: () => ({ sequence: seq, items }),
+    settledApproval: () => false,
+    fetch: fakeFetch,
+  })
+  cleanup.push(() => dispatcher.close())
+  const created = await dispatcher.create({
+    kind: 'ntfy',
+    name: 'ntfy',
+    serverUrl: 'https://ntfy.example',
+    topic: 'latch-retry',
+    events: { approval: false, question: false, completed: true, failed: true },
+  })
+
+  // 503, then 200: sent on the second attempt, 2 s later.
+  answers.push(503)
+  seq = 1
+  items.push({ seq: 1, eventId: 'cmp:a:r1', sessionId: 'a', kind: 'completed', private: false, scope: 'view' })
+  await dispatcher.flush()
+  expect(calls).toBe(1)
+  expect(dispatcher.list()[0]).toMatchObject({ lastStatus: 'error', lastError: 'http-503' })
+  // A flush during the wait does not send it a second time.
+  await dispatcher.flush()
+  expect(calls).toBe(1)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(calls).toBe(2)
+  expect(dispatcher.list()[0]).toMatchObject({ lastStatus: 'ok' })
+
+  // Three failures in all: given up and shown on the channel; a 4xx other than 429 is not tried again.
+  answers.push(500, 502, 429)
+  seq = 2
+  items.push({ seq: 2, eventId: 'fld:b:r1', sessionId: 'b', kind: 'failed', private: false, scope: 'view', detail: 'host-stopped' })
+  await dispatcher.flush()
+  await vi.advanceTimersByTimeAsync(12_000)
+  expect(calls).toBe(5)
+  expect(dispatcher.list()[0]).toMatchObject({ lastStatus: 'error', lastError: 'http-429' })
+  await vi.advanceTimersByTimeAsync(60_000)
+  await dispatcher.flush()
+  expect(calls).toBe(5)
+
+  answers.push(401)
+  seq = 3
+  items.push({ seq: 3, eventId: 'cmp:c:r1', sessionId: 'c', kind: 'completed', private: false, scope: 'view' })
+  await dispatcher.flush()
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(calls).toBe(6)
+
+  // A test is one attempt.
+  answers.push(503)
+  expect(await dispatcher.sendTest(created.channel.id)).toEqual({ ok: false, statusCode: 503, error: 'http-503' })
+  expect(calls).toBe(7)
+})
 it('dispatches Bark, ntfy, and custom webhook alerts, redacts secrets, protects private sessions, and deduplicates across restarts', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'latch-test-push-channels-'))
   cleanup.push(() => rm(dir, { recursive: true, force: true }))

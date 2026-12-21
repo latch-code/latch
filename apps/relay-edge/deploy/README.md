@@ -34,3 +34,16 @@ pnpm latch relay setup cloudflare --name home         # 部署并验收，写出
 - 再次运行部署命令会换新的密钥、令牌与节点标识，旧文件失效；只把新文件交给仍要用的人。
 - 每次部署都会让经过节点的连接断开一次。Latch 不设花费上限，在 Cloudflare 为账户设账单提醒。Free 计划上，知道地址的陌生人每秒约 1.2 次升级请求就能用完当天的请求额度。
 - `deploy/wrangler.jsonc` 与 `work.wrangler.jsonc` 是部署命令所用配置的参考，`pnpm build:relay-edge` 把它们与 Worker 一起放进 `dist/relay-edge/`。
+
+## 锁屏推送桥
+
+让没有 Apple 密钥的 Mac 经这个中继发锁屏提醒。在已 `wrangler login` 的终端运行，密钥经标准输入写进 Workers secret：
+
+```sh
+cd ~/.latch/relays/<名称>/deploy
+wrangler secret put APNS_KEY_PEM -c wrangler.jsonc < /path/to/AuthKey_<KEYID>.p8
+printf %s '<Key ID>' | wrangler secret put APNS_KEY_ID -c wrangler.jsonc
+printf %s '<Team ID>' | wrangler secret put APNS_TEAM_ID -c wrangler.jsonc
+```
+
+不要设 `PUSH_TOKEN`：不设时推送桥认由这个中继的注册令牌派生的 Bearer，持有中继文件的 Host 自动发现并使用它。可选 `APNS_ENVIRONMENT`（`sandbox`）。Secret 在重新部署后保留，`wrangler delete` 后要重写。机制与界限见 [docs/RELAY.md](../../../docs/RELAY.md#锁屏推送桥)。

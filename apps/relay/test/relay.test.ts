@@ -1,12 +1,13 @@
-import { mkdtemp, rm, readdir, readFile } from 'node:fs/promises'
+import { mkdtemp, rm, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { connect as tlsConnect } from 'node:tls'
 import { request as httpsRequest } from 'node:https'
-import { createHash, generateKeyPairSync, createPublicKey, sign } from 'node:crypto'
+import { createHash, createHmac, generateKeyPairSync, createPublicKey, randomBytes, sign } from 'node:crypto'
 import { once } from 'node:events'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { loadRelayConfig } from '../src/config.ts'
 import {
   attachMac,
   equal,
@@ -709,6 +710,43 @@ it('rejects actual outer TLS session resumption in the Node validation adapter',
   expect(second.resumed).toBe(false)
 })
 
+it('derives the push bridge bearer from the registration token unless a bridge token file is set', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'latch-relay-bridge-'))
+  cleanup.push(() => rm(directory, { recursive: true, force: true }))
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const registration = randomBytes(32)
+  const file = (name: string) => join(directory, name)
+  await writeFile(file('apns.p8'), privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 })
+  await writeFile(file('registration.token'), registration, { mode: 0o600 })
+  await writeFile(file('bridge.token'), `${'t'.repeat(48)}\n`, { mode: 0o600 })
+  const certificate = createTransportCertificate(Date.now(), 3_600_000, 'localhost')
+  await writeFile(file('certificate.pem'), certificate.cert, { mode: 0o600 })
+  await writeFile(file('key.pem'), certificate.key, { mode: 0o600 })
+  const write = (pushBridge: Record<string, unknown>) =>
+    writeFile(
+      file('relay.json'),
+      JSON.stringify({
+        version: 1,
+        host: '127.0.0.1',
+        port: 0,
+        adminPort: 0,
+        relayId: 'a'.repeat(32),
+        certificateFile: file('certificate.pem'),
+        keyFile: file('key.pem'),
+        registrationTokenFile: file('registration.token'),
+        pushBridge: { apnsKeyFile: file('apns.p8'), keyId: 'KEY1234567', teamId: 'TEAM123456', ...pushBridge },
+      }),
+      { mode: 0o600 },
+    )
+  await write({})
+  // The token a Host registers with never doubles as a bearer: both ends derive one from it.
+  const derived = (await loadRelayConfig(file('relay.json'))).pushBridge?.authToken
+  expect(derived).toBe(createHmac('sha256', registration).update('latch-relay-push-bridge-v1').digest('hex'))
+  expect(derived).not.toBe(registration.toString('hex'))
+  await write({ tokenFile: file('bridge.token') })
+  expect((await loadRelayConfig(file('relay.json'))).pushBridge?.authToken).toBe('t'.repeat(48))
+})
+
 it('serves optional authenticated zero-knowledge APNs push bridge (/v1/push) on self-hosted relay', async () => {
   const certificate = createTransportCertificate(Date.now(), 3_600_000, 'localhost')
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
@@ -814,4 +852,46 @@ it('serves optional authenticated zero-knowledge APNs push bridge (/v1/push) on 
   expect(endOk.status).toBe(200)
   expect(delivered[2]!.headers['apns-priority']).toBe('5')
   expect(JSON.parse(delivered[2]!.body).aps).toMatchObject({ event: 'end', 'content-state': {} })
+  // Withdrawing alerts handled elsewhere is a background push: no text, the base topic, priority 5, no collapse id.
+  const dismissOk = await postPush(authToken, {
+    kind: 'dismiss',
+    deviceToken: 'b'.repeat(64),
+    environment: 'sandbox',
+    route: '11111111-2222-4333-8444-555555555555',
+    tickets: ['a'.repeat(32), 'b'.repeat(32)],
+    badge: 0,
+  })
+  expect(dismissOk.status).toBe(200)
+  expect(delivered[3]!.origin).toBe('https://api.sandbox.push.apple.com')
+  expect(delivered[3]!.headers).toMatchObject({ 'apns-push-type': 'background', 'apns-priority': '5', 'apns-topic': 'codes.latch.ios' })
+  expect(delivered[3]!.headers['apns-collapse-id']).toBeUndefined()
+  expect(JSON.parse(delivered[3]!.body)).toEqual({
+    aps: { 'content-available': 1 },
+    route: '11111111-2222-4333-8444-555555555555',
+    dismiss: ['a'.repeat(32), 'b'.repeat(32)],
+    badgeCount: 0,
+  })
+  // Text, a ticket or more than 16 tickets make it invalid; the Host's probe body is invalid too.
+  for (const body of [
+    { kind: 'dismiss', deviceToken: 'b'.repeat(64), route: '11111111-2222-4333-8444-555555555555', tickets: [] },
+    {
+      kind: 'dismiss',
+      deviceToken: 'b'.repeat(64),
+      route: '11111111-2222-4333-8444-555555555555',
+      tickets: Array(17).fill('a'.repeat(32)),
+    },
+    {
+      kind: 'dismiss',
+      deviceToken: 'b'.repeat(64),
+      route: '11111111-2222-4333-8444-555555555555',
+      tickets: ['a'.repeat(32)],
+      attention: 'completed',
+    },
+    {},
+  ])
+    expect((await postPush(authToken, body)).status).toBe(400)
+
+  const stopped = await postPush(authToken, { ...validBody, attention: 'failed', detail: 'host-stopped' })
+  expect(stopped.status).toBe(200)
+  expect(JSON.parse(delivered[4]!.body).aps.alert).toMatchObject({ subtitle: '被 Latch 重启打断' })
 })

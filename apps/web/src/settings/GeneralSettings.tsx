@@ -309,7 +309,10 @@ export function GeneralSettings({ snapshot, admin, onChanged }: { snapshot: AppS
         )}
       </SettingsGroup>
       <NotificationSettings deviceId={snapshot.device.id} />
-      <PushChannelsSection enabled={admin && deviceAccess(snapshot, currentShell()).local} />
+      <PushChannelsSection
+        enabled={admin && deviceAccess(snapshot, currentShell()).local}
+        appleKey={admin && snapshot.device.listener === 'unix' && deviceAccess(snapshot, currentShell()).scopes.has('secrets')}
+      />
       <ThisMac hostName={snapshot.hostName} local={deviceAccess(snapshot, currentShell()).local} />
       {admin && snapshot.catalog?.features?.promptTemplates && <PromptTemplatesSettings snapshot={snapshot} onChanged={onChanged} />}
     </>

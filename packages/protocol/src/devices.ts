@@ -90,7 +90,12 @@ export interface PushChannelView {
 export interface PushHealthSummary {
   apns: {
     state: 'ready' | 'not-configured' | 'unusable'
+    /** While ready: how pushes leave this Host. */
     mode?: 'direct' | 'relay-bridge'
+    /** The relay bridge was found on one of the person's own relays rather than named in identity/apns.json. */
+    automatic?: true
+    /** identity/apns.json without its key; only for this Mac's own settings. */
+    file?: { mode: 'direct'; environment: 'production' | 'sandbox'; teamId: string; keyId: string } | { mode: 'relay-bridge' }
     subscribedDevices: number
     deviceSubscribed?: boolean
     lastSentAt?: string

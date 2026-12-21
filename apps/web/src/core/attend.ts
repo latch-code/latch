@@ -5,7 +5,7 @@ import { shellComputers } from './shell.ts'
 
 const live = (task: Pick<TaskSummary, 'status'>) => task.status === 'running' || task.status === 'waiting-approval'
 
-const ABNORMAL_END_REASONS = new Set(['process-exited', 'login-required', 'turn-ended'])
+const ABNORMAL_END_REASONS = new Set(['process-exited', 'login-required', 'turn-ended', 'host-stopped'])
 
 /**
  * The settlement to mark opened when this session is shown: its run failed and the Host still holds it in 等你处理.
@@ -21,7 +21,7 @@ export function openedSettle(task: Pick<TaskSummary, 'status' | 'runOutcome' | '
 /**
  * Settlement eligible for `POST /tasks/:id/attend { opened: true }` when acknowledging a problem notification:
  * either a failed run held in 等你处理 (`openedSettle`), or an abnormal interruption (`process-exited` / `login-required`
- * / `turn-ended`) carrying a `board.settle` so its active Host `err:` notification clears across all devices.
+ * / `turn-ended` / `host-stopped`) carrying a `board.settle` so its active Host `err:` notification clears across all devices.
  */
 export function problemOpenedSettle(task: Pick<TaskSummary, 'status' | 'runOutcome' | 'runEnd' | 'board'>): string | undefined {
   const failedSettle = openedSettle(task)

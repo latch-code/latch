@@ -46,6 +46,7 @@ const detailSchema = z.enum([
   'schedule-result',
   'team-ready',
   'pr-feedback',
+  'host-stopped',
 ])
 
 const approvalPreviewSchema = z.strictObject({
@@ -140,6 +141,17 @@ const pushRequestSchema = z.discriminatedUnion('kind', [
     approvalPreview: approvalPreviewSchema.optional(),
     approvalSession: sealedSessionSchema.optional(),
   }),
+  // A background push that withdraws alerts handled elsewhere: no text, only opaque tickets and the badge count.
+  z.strictObject({
+    kind: z.literal('dismiss'),
+    deviceToken: deviceTokenSchema,
+    topic: topicSchema,
+    environment: z.enum(['production', 'sandbox']).optional(),
+    route: z.uuid(),
+    tickets: z.array(ticketSchema).min(1).max(16),
+    badge: z.number().int().min(0).max(999).optional(),
+    ttlSeconds: z.number().int().min(60).max(86_400).optional(),
+  }),
   z.strictObject({
     kind: z.literal('live-activity-end'),
     deviceToken: deviceTokenSchema,
@@ -176,6 +188,7 @@ function closedAlertBody(attention: PushAttention, detail: string | undefined): 
   if (detail === 'turn-ended') return '一个会话回合意外中断，点按查看。'
   if (detail === 'unknown-outcome') return '一个会话有结果未知待核对。'
   if (detail === 'schedule-paused') return '定时任务已暂停，点按检查。'
+  if (detail === 'host-stopped') return 'Latch 重启打断了一个会话，点按查看。'
   return '一个会话需要你查看。'
 }
 
@@ -202,6 +215,7 @@ function closedAlertSubtitle(attention: PushAttention, detail: string | undefine
   if (detail === 'turn-ended') return '回合意外中断'
   if (detail === 'unknown-outcome') return '结果待核对'
   if (detail === 'schedule-paused') return '定时任务已暂停'
+  if (detail === 'host-stopped') return '被 Latch 重启打断'
   return agentName ? `${agentName} · 执行异常` : '执行异常'
 }
 
@@ -402,13 +416,30 @@ export class RelayPushBridge {
     const environment = parsed.environment ?? this.defaultEnvironment
     const baseTopic = parsed.topic ?? this.defaultTopic
     const isLiveActivity = parsed.kind === 'live-activity-start' || parsed.kind === 'live-activity-end'
-    const topic = isLiveActivity && !baseTopic.endsWith('.push-type.liveactivity') ? `${baseTopic}.push-type.liveactivity` : baseTopic
+    const isBackground = parsed.kind === 'dismiss'
+    const topic = isLiveActivity
+      ? baseTopic.endsWith('.push-type.liveactivity')
+        ? baseTopic
+        : `${baseTopic}.push-type.liveactivity`
+      : baseTopic.replace(/\.push-type\.liveactivity$/u, '')
     const ttl =
       parsed.ttlSeconds
-      ?? (parsed.kind === 'live-activity-end' || parsed.kind === 'badge-sync' ? 300 : DEFAULT_TTL_SECONDS[parsed.attention])
+      ?? (parsed.kind === 'live-activity-end' || parsed.kind === 'badge-sync'
+        ? 300
+        : parsed.kind === 'dismiss'
+          ? 3_600
+          : DEFAULT_TTL_SECONDS[parsed.attention])
 
     let payload: Record<string, unknown>
-    if (parsed.kind === 'badge-sync') {
+    if (parsed.kind === 'dismiss') {
+      // Apple accepts a background push only when `aps` holds `content-available` alone; the badge travels beside it.
+      payload = {
+        aps: { 'content-available': 1 },
+        route: parsed.route,
+        dismiss: parsed.tickets,
+        ...(parsed.badge !== undefined ? { badgeCount: parsed.badge } : {}),
+      }
+    } else if (parsed.kind === 'badge-sync') {
       payload = {
         aps: {
           badge: parsed.badge,
@@ -466,7 +497,8 @@ export class RelayPushBridge {
     }
 
     const origin = environment === 'sandbox' ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com'
-    const collapseId = parsed.collapseId ?? (parsed.kind === 'badge-sync' ? `badge:${parsed.route}` : undefined)
+    const collapseId =
+      parsed.kind === 'dismiss' ? undefined : (parsed.collapseId ?? (parsed.kind === 'badge-sync' ? `badge:${parsed.route}` : undefined))
     try {
       const response = await this.sendHttp2({
         origin,
@@ -474,8 +506,8 @@ export class RelayPushBridge {
         headers: {
           authorization: `bearer ${this.jwt(now)}`,
           'apns-topic': topic,
-          'apns-push-type': isLiveActivity ? 'liveactivity' : 'alert',
-          'apns-priority': parsed.kind === 'live-activity-end' || parsed.kind === 'badge-sync' ? '5' : '10',
+          'apns-push-type': isLiveActivity ? 'liveactivity' : isBackground ? 'background' : 'alert',
+          'apns-priority': parsed.kind === 'live-activity-end' || parsed.kind === 'badge-sync' || isBackground ? '5' : '10',
           'apns-expiration': String(nowSec + ttl),
           ...(collapseId ? { 'apns-collapse-id': collapseId } : {}),
           'content-type': 'application/json',

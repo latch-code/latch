@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useId, useState } from 'react'
-import { Bell, Pencil, Plus, Send, Smartphone, Trash2, Webhook } from 'lucide-react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { Bell, FileKey, KeyRound, Pencil, Plus, Send, Smartphone, Trash2, Webhook } from 'lucide-react'
 import type { PushChannelEvents, PushChannelKind, PushChannelView, PushStatusResponse } from '@latch-code/protocol'
 import { Button, Dialog, IconButton, InlineNotice, SegmentedControl, StatusWord, Switch, SwitchRow, TextField } from '@latch-code/ui'
 import { api, inlineError } from '../core/api.ts'
@@ -8,23 +8,38 @@ import { IconTile, SettingsGroup, SettingsRow } from './common.tsx'
 
 const COPY = defineCopy(
   {
-    sectionTitle: '低功耗推送',
+    sectionTitle: '手机推送',
     sectionMeta: '本机生效',
     sectionCaption:
-      '手机锁屏或离开 App 超过 30 秒后，中继通道会自动休眠省电；完成、异常与审批提醒通过上述低功耗推送通道即时送达，无需保持后台长连接。',
-    apnsTitle: 'Apple 原生锁屏推送 (APNs)',
-    apnsReadyDirect: (count: number) => (count > 0 ? `已就绪 · 已登记 ${count} 台设备` : '已就绪 · 等待手机在 App 内开启'),
-    apnsReadyBridge: (count: number) =>
-      count > 0 ? `已就绪（中继推送桥）· 已登记 ${count} 台设备` : '已就绪（中继推送桥）· 等待手机在 App 内开启',
-    apnsNotConfigured: '未配置 Apple 推送证书；可添加 Bark / ntfy / Webhook 零门槛接收手机提醒。',
-    apnsUnusable: 'Apple 推送配置存在异常，请查看这台 Mac 的 host.log。',
+      '手机锁屏或离开 App 超过 30 秒后，中继通道会自动休眠省电；完成、异常与审批提醒通过上述推送通道即时送达，无需保持后台长连接。',
+    apnsTitle: 'Apple 锁屏推送',
+    apnsViaDirect: '本机密钥',
+    apnsViaBridge: '经中继',
+    apnsViaAutomatic: '经你的中继',
+    apnsPhones: (count: number) => (count > 0 ? `${count} 台手机` : '手机未开启'),
+    apnsNotConfigured: '未配置 Apple 推送密钥；可添加 Bark / ntfy / Webhook 零门槛接收手机提醒。',
+    apnsUnusable: '配置无法使用 · 见 host.log',
+    environmentLabels: { production: '正式', sandbox: '开发' } as Record<'production' | 'sandbox', string>,
+    appleKey: 'Apple 密钥',
+    appleKeyTitle: 'Apple 推送密钥',
+    teamId: 'Team ID',
+    keyId: 'Key ID',
+    environment: '环境',
+    keyFile: '.p8 密钥',
+    chooseKey: '选择 .p8 文件',
+    keyChosen: (name: string) => `已选 ${name}`,
+    keyKept: '已保存 · 重新选择才会替换',
+    keyNotP8: '不是 .p8 密钥文件',
+    removeKey: '移除密钥',
+    testPhones: '测试',
+    testPhonesSent: (count: number) => `已发往 ${count} 台手机`,
     statusReady: '已就绪',
     statusOff: '未配置',
     statusWarn: '配置异常',
     lastDelivered: (time: string) => `最近送达：${time}`,
     lastFailed: (reason: string) => `最近失败：${reason}`,
-    noChannels: '尚未添加通用低功耗推送通道',
-    noChannelsHint: '推荐 Bark（iOS 免费极速直推）或 ntfy，配置后即使没有 Apple 开发者账号也能及时收到任务完成、失败与审批提醒。',
+    noChannels: 'Bark · ntfy · Webhook',
+    noChannelsHint: '经你自己的推送服务送达，失败重试 3 次。',
     addChannel: '添加推送通道',
     editChannel: '编辑推送通道',
     test: '测试',
@@ -76,26 +91,41 @@ const COPY = defineCopy(
     cancel: '取消',
     save: '保存',
     saving: '保存中…',
-    loadFailed: '无法读取低功耗推送状态。',
+    loadFailed: '无法读取手机推送状态。',
   },
   {
-    sectionTitle: 'Low-power push',
+    sectionTitle: 'Phone push',
     sectionMeta: 'This Mac',
     sectionCaption:
-      'When your phone leaves the app for over 30 s, the relay tunnel sleeps to save battery and completion, failure, and approval alerts arrive via the low-power push channels above.',
-    apnsTitle: 'Apple native lock-screen push (APNs)',
-    apnsReadyDirect: (count: number) => (count > 0 ? `Ready · ${count} subscribed device(s)` : 'Ready · turn on in the iOS app'),
-    apnsReadyBridge: (count: number) =>
-      count > 0 ? `Ready (relay bridge) · ${count} subscribed device(s)` : 'Ready (relay bridge) · turn on in the iOS app',
-    apnsNotConfigured: 'Apple push is not configured. Add Bark, ntfy, or a custom webhook without an Apple Developer account.',
-    apnsUnusable: 'Apple push configuration is unusable. Check host.log on this Mac.',
+      'When your phone leaves the app for over 30 s, the relay tunnel sleeps to save battery and completion, failure, and approval alerts arrive via the push channels above.',
+    apnsTitle: 'Apple lock-screen push',
+    apnsViaDirect: 'Key on this Mac',
+    apnsViaBridge: 'Via relay',
+    apnsViaAutomatic: 'Via your relay',
+    apnsPhones: (count: number) => (count > 0 ? `${count} phone(s)` : 'No phone turned it on'),
+    apnsNotConfigured: 'No Apple push key. Add Bark, ntfy, or a custom webhook without an Apple Developer account.',
+    apnsUnusable: "Setup can't be used · see host.log",
+    environmentLabels: { production: 'Production', sandbox: 'Development' } as Record<'production' | 'sandbox', string>,
+    appleKey: 'Apple key',
+    appleKeyTitle: 'Apple push key',
+    teamId: 'Team ID',
+    keyId: 'Key ID',
+    environment: 'Environment',
+    keyFile: '.p8 key',
+    chooseKey: 'Choose .p8 file',
+    keyChosen: (name: string) => `Chosen: ${name}`,
+    keyKept: 'Saved · choose a file to replace it',
+    keyNotP8: 'Not a .p8 key file',
+    removeKey: 'Remove key',
+    testPhones: 'Test',
+    testPhonesSent: (count: number) => `Sent to ${count} phone(s)`,
     statusReady: 'Ready',
     statusOff: 'Not configured',
     statusWarn: 'Unusable',
     lastDelivered: (time: string) => `Last delivered: ${time}`,
     lastFailed: (reason: string) => `Last error: ${reason}`,
-    noChannels: 'No universal low-power push channels yet',
-    noChannelsHint: 'Add Bark (iOS) or ntfy to receive completion, failure, and approval alerts without an Apple Developer account.',
+    noChannels: 'Bark · ntfy · Webhook',
+    noChannelsHint: 'Through your own push service; a failed delivery is tried 3 times.',
     addChannel: 'Add push channel',
     editChannel: 'Edit push channel',
     test: 'Test',
@@ -147,7 +177,7 @@ const COPY = defineCopy(
     cancel: 'Cancel',
     save: 'Save',
     saving: 'Saving…',
-    loadFailed: 'Could not load mobile push status.',
+    loadFailed: 'Could not load phone push status.',
   },
 )
 
@@ -220,11 +250,13 @@ function channelIcon(kind: PushChannelKind) {
   return kind === 'bark' ? Smartphone : Bell
 }
 
+type AppleKeyForm = { teamId: string; keyId: string; environment: 'production' | 'sandbox'; privateKey: string; fileName: string }
+
 /**
- * Local Mac admin controls for zero-barrier low-power mobile push channels (Bark / ntfy / Custom Webhook)
- * and live APNs health visibility.
+ * Phone push on this Mac: Apple lock-screen push (its state, and its key, entered only in the Mac app) and the person's
+ * own Bark / ntfy / webhook channels.
  */
-export function PushChannelsSection({ enabled }: { enabled: boolean }) {
+export function PushChannelsSection({ enabled, appleKey = false }: { enabled: boolean; appleKey?: boolean }) {
   useLocale()
   const formId = useId()
   const [status, setStatus] = useState<PushStatusResponse | null>(null)
@@ -235,6 +267,12 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
   const [form, setForm] = useState<ChannelFormState>(() => emptyForm('bark'))
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
+  const [keyOpen, setKeyOpen] = useState(false)
+  const [keyForm, setKeyForm] = useState<AppleKeyForm>({ teamId: '', keyId: '', environment: 'production', privateKey: '', fileName: '' })
+  const [keyBusy, setKeyBusy] = useState(false)
+  const [keyError, setKeyError] = useState('')
+  const [phoneTest, setPhoneTest] = useState<{ busy: boolean; ok?: boolean; message?: string }>({ busy: false })
+  const keyInput = useRef<HTMLInputElement>(null)
 
   const load = useCallback(async () => {
     if (!enabled) return
@@ -391,14 +429,99 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
   }
 
   const apnsDescription = () => {
-    if (!apns) return COPY.apnsNotConfigured
+    if (!apns || apns.state === 'not-configured') return COPY.apnsNotConfigured
     if (apns.state === 'unusable') return COPY.apnsUnusable
-    if (apns.state === 'not-configured') return COPY.apnsNotConfigured
-    const base = apns.mode === 'relay-bridge' ? COPY.apnsReadyBridge(apns.subscribedDevices) : COPY.apnsReadyDirect(apns.subscribedDevices)
+    const via = apns.mode === 'relay-bridge' ? (apns.automatic ? COPY.apnsViaAutomatic : COPY.apnsViaBridge) : COPY.apnsViaDirect
+    const environment = apns.file?.mode === 'direct' ? COPY.environmentLabels[apns.file.environment] : undefined
+    const base = [via, environment, COPY.apnsPhones(apns.subscribedDevices)].filter(Boolean).join(' · ')
     if (apns.lastError) return `${base} · ${COPY.lastFailed(apns.lastError)}`
     if (apns.lastSentAt) return `${base} · ${COPY.lastDelivered(formatTime(apns.lastSentAt))}`
     return base
   }
+
+  const savedKey = apns?.file?.mode === 'direct' ? apns.file : undefined
+
+  const openKey = () => {
+    setKeyForm({
+      teamId: savedKey?.teamId ?? '',
+      keyId: savedKey?.keyId ?? '',
+      environment: savedKey?.environment ?? 'production',
+      privateKey: '',
+      fileName: '',
+    })
+    setKeyError('')
+    setKeyOpen(true)
+  }
+
+  const chooseKey = async (file: File | undefined) => {
+    if (!file) return
+    // A .p8 is a few hundred bytes of PEM; anything large is not one.
+    const text = file.size <= 4096 ? await file.text() : ''
+    if (!text.includes('PRIVATE KEY')) {
+      setKeyError(COPY.keyNotP8)
+      return
+    }
+    setKeyForm(current => ({ ...current, privateKey: text, fileName: file.name }))
+    setKeyError('')
+  }
+
+  const saveKey = async () => {
+    setKeyBusy(true)
+    setKeyError('')
+    try {
+      await api('native/push/apns', {
+        method: 'PUT',
+        body: {
+          teamId: keyForm.teamId.trim().toUpperCase(),
+          keyId: keyForm.keyId.trim().toUpperCase(),
+          environment: keyForm.environment,
+          privateKey: keyForm.privateKey,
+        },
+      })
+      setKeyForm(current => ({ ...current, privateKey: '', fileName: '' }))
+      setKeyOpen(false)
+      await load()
+    } catch (cause) {
+      setKeyError(inlineError(cause))
+    } finally {
+      setKeyBusy(false)
+    }
+  }
+
+  const removeKey = async () => {
+    setKeyBusy(true)
+    setKeyError('')
+    try {
+      await api('native/push/apns', { method: 'DELETE' })
+      setKeyOpen(false)
+      await load()
+    } catch (cause) {
+      setKeyError(inlineError(cause))
+    } finally {
+      setKeyBusy(false)
+    }
+  }
+
+  const testPhones = async () => {
+    setPhoneTest({ busy: true })
+    try {
+      const result = await api<{ ok: boolean; delivery: string; devices?: number }>('native/push/test', {
+        method: 'POST',
+        body: { target: 'apns' },
+      })
+      setPhoneTest({
+        busy: false,
+        ok: result.ok,
+        message: result.ok ? COPY.testPhonesSent(result.devices ?? 1) : COPY.testFailed(result.delivery),
+      })
+      await load()
+    } catch (cause) {
+      setPhoneTest({ busy: false, ok: false, message: COPY.testFailed(inlineError(cause)) })
+    }
+  }
+
+  const keyComplete =
+    /^[A-Za-z0-9]{10}$/u.test(keyForm.teamId.trim()) && /^[A-Za-z0-9]{10}$/u.test(keyForm.keyId.trim()) && keyForm.privateKey.length > 0
 
   const canSubmit =
     form.name.trim().length > 0
@@ -416,17 +539,36 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
         meta={COPY.sectionMeta}
         caption={COPY.sectionCaption}
         captionIcon="info">
-        <SettingsRow
-          leading={<IconTile icon={Smartphone} />}
-          title={COPY.apnsTitle}
-          record
-          description={apnsDescription()}
-          trailing={
-            <StatusWord tone={apns?.state === 'ready' ? 'done' : apns?.state === 'unusable' ? 'warn' : 'neutral'}>
-              {apns?.state === 'ready' ? COPY.statusReady : apns?.state === 'unusable' ? COPY.statusWarn : COPY.statusOff}
-            </StatusWord>
-          }
-        />
+        <div className="push-channel-row" data-testid="push-apns-row">
+          <SettingsRow
+            leading={<IconTile icon={Smartphone} />}
+            title={COPY.apnsTitle}
+            record
+            description={apnsDescription()}
+            trailing={
+              <span className="push-channel-actions">
+                <StatusWord tone={apns?.state === 'ready' ? 'done' : apns?.state === 'unusable' ? 'warn' : 'neutral'}>
+                  {apns?.state === 'ready' ? COPY.statusReady : apns?.state === 'unusable' ? COPY.statusWarn : COPY.statusOff}
+                </StatusWord>
+                {apns?.state === 'ready' && apns.subscribedDevices > 0 && (
+                  <Button size="xs" icon={Send} loading={phoneTest.busy} disabled={phoneTest.busy} onClick={() => void testPhones()}>
+                    {phoneTest.busy ? COPY.testing : COPY.testPhones}
+                  </Button>
+                )}
+                {appleKey && (
+                  <Button size="xs" icon={KeyRound} onClick={openKey}>
+                    {COPY.appleKey}
+                  </Button>
+                )}
+              </span>
+            }
+          />
+          {!phoneTest.busy && phoneTest.message && (
+            <div className="push-channel-feedback">
+              <StatusWord tone={phoneTest.ok ? 'done' : 'warn'}>{phoneTest.message}</StatusWord>
+            </div>
+          )}
+        </div>
         {channels.length === 0 ? (
           <SettingsRow
             className="push-channel-empty-row"
@@ -510,6 +652,93 @@ export function PushChannelsSection({ enabled }: { enabled: boolean }) {
         )}
       </SettingsGroup>
       {error && <InlineNotice tone="error">{error}</InlineNotice>}
+      <Dialog
+        open={keyOpen}
+        size="md"
+        title={COPY.appleKeyTitle}
+        onClose={() => {
+          if (!keyBusy) setKeyOpen(false)
+        }}
+        footer={
+          <>
+            {savedKey && (
+              <Button size="md" variant="danger" icon={Trash2} disabled={keyBusy} onClick={() => void removeKey()}>
+                {COPY.removeKey}
+              </Button>
+            )}
+            <Button size="md" disabled={keyBusy} onClick={() => setKeyOpen(false)}>
+              {COPY.cancel}
+            </Button>
+            <Button size="md" variant="primary" loading={keyBusy} disabled={!keyComplete || keyBusy} onClick={() => void saveKey()}>
+              {keyBusy ? COPY.saving : COPY.save}
+            </Button>
+          </>
+        }>
+        <div className="push-channel-form" data-testid="apple-key-form">
+          <div className="push-channel-grid">
+            <TextField
+              label={COPY.teamId}
+              value={keyForm.teamId}
+              maxLength={10}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={keyBusy}
+              onChange={event => {
+                const teamId = event.currentTarget.value
+                setKeyForm(current => ({ ...current, teamId }))
+              }}
+            />
+            <TextField
+              label={COPY.keyId}
+              value={keyForm.keyId}
+              maxLength={10}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={keyBusy}
+              onChange={event => {
+                const keyId = event.currentTarget.value
+                setKeyForm(current => ({ ...current, keyId }))
+              }}
+            />
+          </div>
+          <div className="push-channel-kind-field">
+            <span className="push-channel-kind-label">{COPY.environment}</span>
+            <SegmentedControl<'production' | 'sandbox'>
+              label={COPY.environment}
+              size="md"
+              value={keyForm.environment}
+              options={[
+                { value: 'production', label: COPY.environmentLabels.production },
+                { value: 'sandbox', label: COPY.environmentLabels.sandbox },
+              ]}
+              onValueChange={environment => setKeyForm(current => ({ ...current, environment }))}
+            />
+          </div>
+          <SettingsRow
+            leading={<IconTile icon={FileKey} />}
+            title={COPY.keyFile}
+            description={keyForm.fileName ? COPY.keyChosen(keyForm.fileName) : savedKey ? COPY.keyKept : undefined}
+            trailing={
+              <Button size="sm" disabled={keyBusy} onClick={() => keyInput.current?.click()}>
+                {COPY.chooseKey}
+              </Button>
+            }
+          />
+          <input
+            ref={keyInput}
+            type="file"
+            accept=".p8"
+            hidden
+            data-testid="apple-key-file"
+            onChange={event => {
+              const chosen = event.currentTarget.files?.[0]
+              event.currentTarget.value = ''
+              void chooseKey(chosen)
+            }}
+          />
+          {keyError && <InlineNotice tone="error">{keyError}</InlineNotice>}
+        </div>
+      </Dialog>
       <Dialog
         open={dialogOpen}
         size="lg"

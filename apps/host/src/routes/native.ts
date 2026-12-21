@@ -44,7 +44,16 @@ import type { HostAddressBooks } from '../relay/address-book.ts'
 import { HostRelayController } from '../relay/controller.ts'
 import type { HostRelayDirectory } from '../relay/directory.ts'
 import { OFFICIAL_RELAYS, type OfficialRelay } from '../relay/official.ts'
-import { relayKeyHash, relayNodeFields, relayProfileInput, relayUsable, type RelayProfiles } from '../relay/profiles.ts'
+import {
+  profileFingerprint,
+  relayKeyHash,
+  relayNodeFields,
+  relayProfileInput,
+  relayUsable,
+  secretBytes,
+  type RelayProfiles,
+} from '../relay/profiles.ts'
+import type { RelayPushTarget } from '../relay-push.ts'
 import { listRelayFiles, relayFileByName, relayFileIdentity } from '../relay/relay-files.ts'
 import type { TerminalService } from '../terminal/service.ts'
 import { signatureSchema } from './devices.ts'
@@ -170,6 +179,10 @@ export interface NativeRoutes extends RouteModule {
   nearestRelayRegion(): string | undefined
   /** Current relay traffic-shaping mode (`adaptive` low-power default or `strict` constant cover). */
   paddingMode(): NativePaddingMode
+  /** The person's own relays that may carry lock-screen pushes: usable, with a registration key; connected ones first. */
+  relayPushTargets(): RelayPushTarget[]
+  /** The relay controller's outbound policy for a relay origin. */
+  relayEgress(url: URL): Promise<{ address: string; addresses: readonly string[]; permitted(): boolean }>
   /** Starts the native entry, plugin transports, relay controller, network watcher and settings. */
   start(host: NativeStart): Promise<void>
   /** Stops them, closing the relay directory between the plugin transports and the relay controller. */
@@ -204,6 +217,10 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
   let nativeHost: Awaited<ReturnType<typeof startNativeHost>> | undefined
   let nativePluginTransports: NativePluginTransports | undefined
   let relayController: HostRelayController | undefined
+  const relayEgress = createRelayEgress({
+    allow: () => [...policy.get().hostEgressAllow, ...egressExtra],
+    ...(options.egressLookup ? { lookup: options.egressLookup } : {}),
+  })
   let nativeSettings: NativeSettings | undefined
   const nativeRequests = new WeakMap<IncomingMessage, NativeOpening>()
   /** The window deadline each connection's write guard last saw, to tell an expired window from a replaced one. */
@@ -1076,10 +1093,7 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
       devices,
       audit,
       dataDir,
-      resolve: createRelayEgress({
-        allow: () => [...policy.get().hostEgressAllow, ...egressExtra],
-        ...(options.egressLookup ? { lookup: options.egressLookup } : {}),
-      }),
+      resolve: relayEgress,
       directory: relayDirectory,
       resolvePublic: (url, address) =>
         createRelayEgress({
@@ -1163,6 +1177,28 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
     },
     nearestRelayRegion: () => relayController?.nearestRegion(),
     paddingMode: () => relayProfiles.snapshot().paddingMode ?? 'adaptive',
+    relayPushTargets() {
+      const status = new Map((relayController?.status() ?? []).map(item => [item.relayId, item.status]))
+      // Every usable relay with a key, the ones whose control connection is up first: a connection that drops for a
+      // moment does not take the bridge away, and the probe itself tells whether the relay answers.
+      const rank = (profile: { builtIn?: boolean; relayId: string }) =>
+        (status.get(profile.relayId) === 'connected' ? 0 : 2) + (profile.builtIn ? 1 : 0)
+      const profiles = relayProfiles.snapshot().profiles.toSorted((a, b) => rank(a) - rank(b))
+      return profiles.flatMap(profile =>
+        profile.registrationKey && relayUsable(profile) && !profile.disabled
+          ? [
+              {
+                relayId: profile.relayId,
+                fingerprint: profileFingerprint(profile),
+                urls: [profile.url, ...(profile.extraUrls ?? [])],
+                ...(profile.spkiHash ? { spki: Buffer.from(profile.spkiHash, 'hex') } : {}),
+                token: secretBytes(profile.registrationKey),
+              },
+            ]
+          : [],
+      )
+    },
+    relayEgress: url => relayEgress(url),
     start,
     async close() {
       await nativeNetwork?.close()

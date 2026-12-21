@@ -116,9 +116,9 @@ const PUSH_COPY = defineCopy(
     offDetail: '在手机 Latch 的 设置 › 通知 里打开「这台电脑的锁屏提醒」。',
     notConfigured: '未配置',
     notConfiguredDetail: (computer: string) =>
-      `${computer} 还没有 Apple 推送凭据，手机只在打开 Latch 时收到提醒。在 Latch 服务数据目录的 identity/apns.json 配置后重启 Latch。`,
+      `${computer} 没有 Apple 推送密钥，也没有带推送桥的中继，发不了 Apple 锁屏推送。在这台 Mac 的 设置 › 通用 › 手机推送 添加 Bark / ntfy / Webhook，或填写 Apple 密钥。`,
     unusable: '配置无法使用',
-    unusableDetail: '请核对 identity/apns.json 的内容和权限，host.log 里写了原因。改好后重启 Latch。',
+    unusableDetail: '请核对 identity/apns.json 的内容和权限，host.log 里写了原因；在 设置 › 通用 › 手机推送 重新保存或移除密钥。',
   },
   {
     title: 'Lock-screen alerts',
@@ -127,9 +127,10 @@ const PUSH_COPY = defineCopy(
     offDetail: 'Turn on lock-screen alerts for this computer in Settings › Notifications in Latch on the phone.',
     notConfigured: 'Not set up',
     notConfiguredDetail: (computer: string) =>
-      `${computer} has no Apple push credentials, so the phone is alerted only while Latch is open. Add identity/apns.json in the Latch service's data folder, then restart Latch.`,
+      `${computer} has no Apple push key and no relay with a push bridge, so it can't send Apple lock-screen push. In Settings › General › Phone push on this Mac, add Bark, ntfy or a webhook, or add the Apple key.`,
     unusable: "Setup can't be used",
-    unusableDetail: 'Check the contents and permissions of identity/apns.json; host.log says why. Then restart Latch.',
+    unusableDetail:
+      'Check the contents and permissions of identity/apns.json; host.log says why. Save or remove the key again in Settings › General › Phone push.',
   },
 )
 

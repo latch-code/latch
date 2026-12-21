@@ -10,7 +10,8 @@ const COLLAPSE_RE = /^[A-Za-z0-9._:-]{1,64}$/u
 const SEALED_SESSION_RE = /^[A-Za-z0-9+/=]{40,768}$/u
 
 export type EdgePushAttention = 'approval' | 'question' | 'completed' | 'failed'
-export type EdgePushKind = 'alert' | 'live-activity-start' | 'live-activity-end' | 'badge-sync'
+export type EdgePushKind = 'alert' | 'live-activity-start' | 'live-activity-end' | 'badge-sync' | 'dismiss'
+const MAX_DISMISS_TICKETS = 16
 
 const ALLOWED_DETAILS = new Set([
   'elevated',
@@ -25,6 +26,7 @@ const ALLOWED_DETAILS = new Set([
   'schedule-result',
   'team-ready',
   'pr-feedback',
+  'host-stopped',
 ])
 
 const AGENT_NAMES: Readonly<Record<string, string>> = {
@@ -99,6 +101,7 @@ export interface EdgePushRequest {
   approvalPreview?: Record<string, unknown>
   approvalSession?: string
   alertSession?: string
+  tickets?: string[]
 }
 
 const DEFAULT_TTL_SECONDS: Record<EdgePushAttention, number> = {
@@ -248,6 +251,7 @@ function closedAlertBody(attention: EdgePushAttention, detail: string | undefine
   if (detail === 'turn-ended') return '一个会话回合意外中断，点按查看。'
   if (detail === 'unknown-outcome') return '一个会话有结果未知待核对。'
   if (detail === 'schedule-paused') return '定时任务已暂停，点按检查。'
+  if (detail === 'host-stopped') return 'Latch 重启打断了一个会话，点按查看。'
   return '一个会话需要你查看。'
 }
 
@@ -274,6 +278,7 @@ function closedAlertSubtitle(attention: EdgePushAttention, detail: string | unde
   if (detail === 'turn-ended') return '回合意外中断'
   if (detail === 'unknown-outcome') return '结果待核对'
   if (detail === 'schedule-paused') return '定时任务已暂停'
+  if (detail === 'host-stopped') return '被 Latch 重启打断'
   return agentName ? `${agentName} · 执行异常` : '执行异常'
 }
 
@@ -333,11 +338,19 @@ function parsePushBody(raw: unknown): EdgePushRequest | undefined {
     'approvalPreview',
     'approvalSession',
     'alertSession',
+    'tickets',
   ])
   for (const key of Object.keys(obj)) if (!allowedKeys.has(key)) return undefined
   if (typeof obj.deviceToken !== 'string' || !DEVICE_TOKEN_RE.test(obj.deviceToken)) return undefined
-  if (obj.kind !== 'alert' && obj.kind !== 'live-activity-start' && obj.kind !== 'live-activity-end' && obj.kind !== 'badge-sync')
+  if (
+    obj.kind !== 'alert'
+    && obj.kind !== 'live-activity-start'
+    && obj.kind !== 'live-activity-end'
+    && obj.kind !== 'badge-sync'
+    && obj.kind !== 'dismiss'
+  )
     return undefined
+  if (obj.kind !== 'dismiss' && obj.tickets !== undefined) return undefined
   if (obj.topic !== undefined && (typeof obj.topic !== 'string' || !TOPIC_RE.test(obj.topic))) return undefined
   if (obj.environment !== undefined && obj.environment !== 'production' && obj.environment !== 'sandbox') return undefined
   if (obj.collapseId !== undefined && (typeof obj.collapseId !== 'string' || !COLLAPSE_RE.test(obj.collapseId))) return undefined
@@ -346,6 +359,31 @@ function parsePushBody(raw: unknown): EdgePushRequest | undefined {
     && (typeof obj.ttlSeconds !== 'number' || !Number.isInteger(obj.ttlSeconds) || obj.ttlSeconds < 60 || obj.ttlSeconds > 86_400)
   )
     return undefined
+  if (obj.kind === 'dismiss') {
+    // A background push that withdraws alerts handled elsewhere: no text, only opaque tickets and the badge count.
+    if (
+      obj.attention !== undefined
+      || obj.ticket !== undefined
+      || obj.detail !== undefined
+      || obj.agent !== undefined
+      || obj.collapseId !== undefined
+      || obj.approvalPreview !== undefined
+      || obj.approvalSession !== undefined
+      || obj.alertSession !== undefined
+    )
+      return undefined
+    if (typeof obj.route !== 'string' || !UUID_RE.test(obj.route)) return undefined
+    if (
+      !Array.isArray(obj.tickets)
+      || obj.tickets.length < 1
+      || obj.tickets.length > MAX_DISMISS_TICKETS
+      || !obj.tickets.every(ticket => typeof ticket === 'string' && TICKET_RE.test(ticket))
+    )
+      return undefined
+    if (obj.badge !== undefined && (typeof obj.badge !== 'number' || !Number.isInteger(obj.badge) || obj.badge < 0 || obj.badge > 999))
+      return undefined
+    return obj as unknown as EdgePushRequest
+  }
   if (obj.kind === 'badge-sync') {
     if (
       obj.attention !== undefined
@@ -423,15 +461,35 @@ async function apnsJwt(platform: EdgePlatform, keyPem: string, keyId: string, te
   return token
 }
 
-export function pushBridgeAuthToken(env: EdgeEnv): string | undefined {
+const BRIDGE_BEARER_LABEL = 'latch-relay-push-bridge-v1'
+const registrationTokenBytes = (env: EdgeEnv): Uint8Array | undefined => {
+  const text = env.REGISTRATION_TOKEN?.trim()
+  if (!text || !/^[a-f0-9]{64}$/iu.test(text)) return undefined
+  return Uint8Array.from(text.match(/../gu)!, pair => Number.parseInt(pair, 16))
+}
+
+/**
+ * The bearer `/v1/push` accepts: `PUSH_TOKEN` when set; otherwise HMAC-SHA256 of a fixed label under the registration
+ * token, lowercase hex. A Host derives the same value, so the registration token itself never travels in a request.
+ */
+export async function pushBridgeAuthToken(platform: EdgePlatform, env: EdgeEnv): Promise<string | undefined> {
   if (env.PUSH_TOKEN && env.PUSH_TOKEN.length >= 32) return env.PUSH_TOKEN
-  if (env.REGISTRATION_TOKEN && /^[a-f0-9]{64}$/iu.test(env.REGISTRATION_TOKEN.trim())) return env.REGISTRATION_TOKEN.trim()
-  return undefined
+  const token = registrationTokenBytes(env)
+  if (!token) return undefined
+  const key = await platform.subtle.importKey('raw', token, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const mac = new Uint8Array(
+    await platform.subtle.sign(
+      'HMAC',
+      key,
+      Uint8Array.from(BRIDGE_BEARER_LABEL, char => char.charCodeAt(0)),
+    ),
+  )
+  return Array.from(mac, byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
 export function pushBridgeConfigured(env: EdgeEnv): boolean {
   return Boolean(
-    pushBridgeAuthToken(env)
+    ((env.PUSH_TOKEN && env.PUSH_TOKEN.length >= 32) || registrationTokenBytes(env))
     && env.APNS_KEY_PEM
     && env.APNS_KEY_ID
     && /^[A-Za-z0-9]{10}$/u.test(env.APNS_KEY_ID.trim())
@@ -473,17 +531,34 @@ export async function handleEdgePush(platform: EdgePlatform, request: EdgeReques
   const environment = parsed.environment ?? (env.APNS_ENVIRONMENT === 'sandbox' ? 'sandbox' : 'production')
   const baseTopic = (parsed.topic ?? env.APNS_TOPIC ?? 'codes.latch.ios').trim()
   const isLiveActivity = parsed.kind === 'live-activity-start' || parsed.kind === 'live-activity-end'
-  const topic = isLiveActivity && !baseTopic.endsWith('.push-type.liveactivity') ? `${baseTopic}.push-type.liveactivity` : baseTopic
+  const isBackground = parsed.kind === 'dismiss'
+  const topic = isLiveActivity
+    ? baseTopic.endsWith('.push-type.liveactivity')
+      ? baseTopic
+      : `${baseTopic}.push-type.liveactivity`
+    : baseTopic.replace(/\.push-type\.liveactivity$/u, '')
   const nowSec = Math.floor(platform.now() / 1000)
   const ttl =
     parsed.ttlSeconds
-    ?? (parsed.kind === 'live-activity-end' || parsed.kind === 'badge-sync' ? 300 : DEFAULT_TTL_SECONDS[parsed.attention!])
+    ?? (parsed.kind === 'live-activity-end' || parsed.kind === 'badge-sync'
+      ? 300
+      : parsed.kind === 'dismiss'
+        ? 3_600
+        : DEFAULT_TTL_SECONDS[parsed.attention!])
   const expiration = String(nowSec + ttl)
 
   let apnsPayload: Record<string, unknown>
-  const pushType: 'alert' | 'liveactivity' = isLiveActivity ? 'liveactivity' : 'alert'
-  const priority: '5' | '10' = parsed.kind === 'live-activity-end' || parsed.kind === 'badge-sync' ? '5' : '10'
-  if (parsed.kind === 'badge-sync') {
+  const pushType: 'alert' | 'liveactivity' | 'background' = isLiveActivity ? 'liveactivity' : isBackground ? 'background' : 'alert'
+  const priority: '5' | '10' = parsed.kind === 'live-activity-end' || parsed.kind === 'badge-sync' || isBackground ? '5' : '10'
+  if (parsed.kind === 'dismiss') {
+    // Apple accepts a background push only when `aps` holds `content-available` alone; the badge travels beside it.
+    apnsPayload = {
+      aps: { 'content-available': 1 },
+      route: parsed.route!,
+      dismiss: parsed.tickets!,
+      ...(parsed.badge !== undefined ? { badgeCount: parsed.badge } : {}),
+    }
+  } else if (parsed.kind === 'badge-sync') {
     apnsPayload = {
       aps: {
         badge: parsed.badge!,

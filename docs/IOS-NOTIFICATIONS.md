@@ -4,7 +4,10 @@ sources:
   - apps/host/src/apple-push.ts
   - apps/host/src/native-push.ts
   - apps/host/src/push-channels.ts
+  - apps/host/src/push-transport.ts
+  - apps/host/src/relay-push.ts
   - apps/host/src/notifications.ts
+  - apps/host/src/interrupted-notices.ts
   - native/ios/App/Conversation/Drawers.swift
   - native/ios/App/Inbox/PhoneNotificationCenterView.swift
   - native/ios/App/Inbox/PhoneQuestionReminders.swift
@@ -17,17 +20,24 @@ sources:
 ---
 # iPhone 锁屏提醒与灵动岛
 
-已配对的 iPhone 可以订阅这台 Host 的待审批、待回答提醒，以及会话完成或异常结束的提醒。手机与 Host 不需要同时打开 Latch 的会话页；手机离开 App 超过 30 秒后中继隧道自动断开省电，所有状态完成与决策提醒均由低功耗推送平面即时送达。Host 支持三种低功耗推送路径：
-1. **Apple 原生 APNs 直连**（复用持久 HTTP/2 连接池，按事件类型设置分层 `apns-expiration`：完成/失败 24 小时、审批/提问/活动启动 1 小时、活动结束 5 分钟）；
-2. **中继内置零知识推送桥（`mode: "relay-bridge"`）**，在 `identity/apns.json` 中指向运营者自己的 Workers 或 Linux 中继 `POST /v1/push` 端点，中继不持有业务明文与设备状态，仅转发封闭词表与密文负载；
-3. **通用零门槛低功耗推送通道（Bark / ntfy / Custom Webhook）**，无需 Apple 开发者账号即可在 Mac「设置 › 通用 › 手机低功耗推送」直接配置、测试并接收任务完成、异常与审批提醒。
+已配对的 iPhone 可以订阅这台 Host 的待审批、待回答提醒，以及会话完成或异常结束的提醒。手机离开 App 超过 30 秒后中继隧道断开省电，之后的提醒只靠推送。Host 每次发送时按下面的顺序选一条路发给 Apple：
+
+1. **`identity/apns.json`**：这台 Mac 自己的 Apple 密钥（直连 Apple，持久 HTTP/2 连接，正式与开发环境各一条），或文件里写明的中继推送桥（`mode: "relay-bridge"`）。文件存在但不能用时状态为 `unusable`，不会改走第 2 条。
+2. **你自己的中继上的推送桥**：没有 `identity/apns.json` 时，Host 对已添加、可用、带注册密钥的中继逐个发空请求 `POST /v1/push` 探测（控制连接在线的优先）。推送桥先核对令牌：答 400 说明有桥，答 404 说明没有。令牌是该中继 `lrt1.` 注册密钥的 32 字节按小写十六进制写出，Linux 与 Workers 中继的推送桥默认都认它（各自另设 `tokenFile` 或 `PUSH_TOKEN` 时不认，探测得 404）。连接走中继控制连接同一套出站策略：自建节点先核对固定的证书公钥与名称再写入请求，Workers 节点按系统信任库。结果按中继记住：有桥 6 小时、无桥 1 小时、连不上 2 分钟后再探，中继列表变了立即重探；真实推送答 404 时记为无桥并改用下一个。
+3. 都没有时状态为 `not-configured`，Host 发不了 Apple 推送；手机的锁屏提醒只能走 Bark、ntfy 或 Webhook 通道。
+
+另有 Bark、ntfy 与 Webhook 通道（「设置 › 通用 › 手机推送」），经你自己的推送服务送达，与 Apple 推送互不依赖。
+
+Apple 的过期时间按类别：完成与异常 24 小时，审批、提问与实时活动启动 1 小时，实时活动结束 5 分钟，撤回 1 小时。Apple 不保证抵达时间，也不保证送达。
 
 ## 配置
 
-1. **通用低功耗推送通道（零门槛推荐）**：在 Mac 的「设置 › 通用 › 手机低功耗推送」添加 Bark（iOS 免费极速直推）、ntfy 或自定义 Webhook，可分别勾选审批、提问、完成、异常事件并一键「测试」。凭据与通道配置以 `0600` 权限保存在 `identity/push-channels.json`（不进入日志与数据导出），出站请求经 `createEgressFetch` 做 SSRF 防护（云元数据地址始终禁止，仅显式勾选「允许内网地址」时放行局域网/Tailscale），私有会话永不包含会话标题。
-2. **Apple 原生 APNs（直连或中继桥）**：在 Apple Developer 账号下为 App ID `codes.latch.ios` 启用 Push Notifications 与 Time Sensitive Notifications，用相同团队的描述文件给 App、实时活动扩展及通知服务扩展（`LatchNotificationService`）签名安装。在 Host 数据目录的 `identity` 子目录创建私有文件 `apns.json`（`0600`）。直连模式填写 `environment`、`teamId`、`keyId`、`privateKey`（自签不同 Bundle ID 时可填可选 `topic` 覆盖默认的 `codes.latch.ios`）；中继桥模式填写 `{"mode":"relay-bridge","url":"https://relay.example.com","token":"<桥令牌>","environment":"production"}`（同样支持可选 `topic`）。该文件在 Host 启动时读取。
-3. 在手机的「设置 → 通知」打开「这台电脑的锁屏提醒」，已登记后可在设置页点击「发送测试通知」端到端验证推送链路。这一行总在：Host 报告没有配置推送（`HostView.native.attentionPushState` 为 `not-configured`）或配置不能用（`unusable`，原因在那台电脑的 `host.log`）时，开关停用，下面一行写明 App 在后台时收不到这台电脑的提醒；电脑已启用通用低功耗推送通道时，设置页同时标明已启用通道数；旧 Host 只报告 `attentionPush`。电脑的「设置 › 设备」也在这台手机的设备页写出锁屏提醒是否已开启（`Device.native.lockScreenPush`，手机在这台 Host 有订阅时为真）。若系统通知权限尚未申请（`.notDetermined`）或已被拒（`.denied`），设置顶部直接给出「开启权限」或「去开启」入口，首次连上电脑时若开启了角标或提醒也会引导申请一次系统权限，确保无 APNs 时图标角标与 30 秒后台兜底正常生效。独立开关「会话完成时提醒」与「会话异常或失败时提醒」（默认开启，向后兼容旧版单开关）同时控制 APNs 与 30 秒后台兜底；在「图标角标」选择本机与 APNs 同步的角标统计模式（`全部未读`［默认，含待处理、异常、未读已完成及其他在线电脑待处理项］、`仅待处理与异常`、`关闭`）。确认目标电脑后，App 在已验证的原生连接里登记 Apple 令牌与本机预览密钥（即使关闭实时活动也登记预览密钥，用于通知服务扩展解封锁屏标题）；之后 iOS 轮换 APNs 令牌时可通过免正文窗口的窄接口 `POST /link/api/native/attention-token`（仅在 `route` 匹配已登记设备时更新令牌）自动续期，避免长时间未打开 Face ID 导致令牌失效。Host 重启后按 `instanceId` 与序号双轨重置水位并结合持久化去重窗口（`deliveredSettlementIds`），即使重启后短时间连续完成多个会话也绝不漏推、旧事件绝不重推。可以分别为每台电脑开关；关闭时需连上对应 Host 得到确认。手机被 Host 撤销后也会停止投递。某个「我的 Agent」在运行设置中关闭了对应类别的通知，或定时任务关闭了完成提醒时，Host 同样不会向手机推送该条提醒。
-4. 可在 iOS 设置控制 Latch 通知和实时活动。iOS 17.2 及以上支持 Apple 远程启动实时活动。关闭实时活动或设备还没有活动令牌时，使用普通通知；会话完成与异常提醒始终走普通锁屏通知（采用封闭词表结构化 `title` + `subtitle`［非私有会话附已校验预设 Agent 名，如 `Codex · 已完成`］、`body`、按电脑与类别划分的 `thread-id`、`interruption-level`［决策/异常为 `time-sensitive` 并声明 Time Sensitive 权限，完成为 `active`］、`relevance-score`［决策 1.0 / 异常 0.85 / 完成 0.65］、对应操作分类 `category`［含锁屏隐藏预览占位文案 `hiddenPreviewsBodyPlaceholder`］以及遵循 `badgeMode` 的 `badge` 计数；非私有会话附经本机预览密钥 AES-GCM 加密的 `alertSession` 与 `mutable-content: 1`，由 `LatchNotificationService` 在设备端解封展示真实会话标题与项目名，私有会话仅发通用文案且不含 Agent 名与密文）。当待处理决策在 Mac 上处理完毕、或会话在任一端被打开/标为已读（`POST /link/api/tasks/:id/attend`）使角标计数下降时，Host 通过 `apns-push-type: alert`（无弹窗无提示音、`apns-priority: 5`、`apns-collapse-id: badge:<route>`）发送静默角标同步推送，及时更新或清零手机主屏幕图标角标。灵动岛的呈现取决于设备及系统设置。未开启 APNs 时，App 退后台进入 30 秒连接暂留期后，自适应填充立即转入零空包 `standby` 待机，同时在数据层维持轻量列表流（未开正文窗口时最多执行两次轻量元数据检查）；该窗口内结算的会话直接在数据层触发带结构化标题与角标的本机兜底提醒，并同步把本地配套实时活动切换为 45 秒「已完成 / 执行失败」收尾卡片，打开对应会话后自动撤回。
+1. **Apple 密钥（这台 Mac）**：在 Apple Developer 账号下为 App ID `codes.latch.ios` 启用 Push Notifications 与 Time Sensitive Notifications，建一把 APNs 密钥（`.p8`），用相同团队的描述文件给 App、实时活动扩展及通知服务扩展（`LatchNotificationService`）签名安装。在这台 Mac 的桌面端「设置 › 通用 › 手机推送 › Apple 密钥」填 Team ID、Key ID、环境（正式或开发），选择 `.p8` 文件后保存。只有经 `host.sock` 连接、有 `admin` 与 `secrets` 权限的桌面端能保存或移除（`PUT`、`DELETE /link/api/native/push/apns`）；Host 先写审计 `native.push.apns.changed`（只记动作与环境），再写入 `identity/apns.json`（`0600`），立即生效，不用重启。Host 只核对它是 P-256 私钥，不联系 Apple；保存后用「测试」确认。密钥不返回任何设备；`GET /link/api/native/push/status` 只对这台 Mac 的桌面端给出 Team ID、Key ID 与环境。也可手写该文件（见下例；自签不同 Bundle ID 时可加 `topic` 覆盖默认的 `codes.latch.ios`），Host 在启动时以及设置保存或移除时读取。
+2. **中继推送桥**：没有 Apple 密钥时，在自己的中继上启用推送桥（见 [RELAY](RELAY.md#锁屏推送桥)），Host 自动发现，Mac 上不用配置。Apple 密钥只在中继上。也可在 `identity/apns.json` 写 `{"mode":"relay-bridge","url":"https://relay.example.com","token":"<桥令牌>","environment":"production"}` 指定一个推送桥（同样支持可选 `topic`）。
+3. **Bark、ntfy、Webhook**：在「设置 › 通用 › 手机推送」添加，可分别勾选审批、提问、完成、异常并「测试」。凭据以 `0600` 保存在 `identity/push-channels.json`，出站请求经 `createEgressFetch` 做地址检查（云元数据地址始终禁止，勾选「允许内网地址」才放行局域网与 Tailscale），私有会话不带标题。服务答 2xx 才算送达；网络错误、超时、429 或 5xx 在 2 秒、10 秒后各重试一次，共 3 次，之后放弃，通道行写出最后的错误；其他 4xx 与出站被拒不重试。「测试」只试一次。送达记录（`identity/push-channels-state.json`）在送达或放弃后才写入，Host 中途停止时这条在重启后再发。
+4. 在手机的「设置 → 通知」打开「这台电脑的锁屏提醒」，已登记后可在设置页点击「发送测试通知」端到端验证推送链路。这一行总在：Host 报告没有配置推送（`HostView.native.attentionPushState` 为 `not-configured`）或配置不能用（`unusable`，原因在那台电脑的 `host.log`）时，开关停用，下面一行写明 App 在后台时收不到这台电脑的提醒；Host 也拒绝新订阅（409 `push-unavailable`）。状态随配置与中继探测变化，不用重启；就绪时快照另有 `attentionPushVia`（`direct` 或 `relay-bridge`）、`attentionEnvironment` 与 `attentionWithdraw`；没有路径时已有订阅保留，路径恢复后继续发送；电脑已启用通用低功耗推送通道时，设置页同时标明已启用通道数；旧 Host 只报告 `attentionPush`。电脑的「设置 › 设备」也在这台手机的设备页写出锁屏提醒是否已开启（`Device.native.lockScreenPush`，手机在这台 Host 有订阅时为真）。若系统通知权限尚未申请（`.notDetermined`）或已被拒（`.denied`），设置顶部直接给出「开启权限」或「去开启」入口，首次连上电脑时若开启了角标或提醒也会引导申请一次系统权限，确保无 APNs 时图标角标与 30 秒后台兜底正常生效。独立开关「会话完成时提醒」与「会话异常或失败时提醒」（默认开启，向后兼容旧版单开关）同时控制 APNs 与 30 秒后台兜底；在「图标角标」选择本机与 APNs 同步的角标统计模式（`全部未读`［默认，含待处理、异常、未读已完成及其他在线电脑待处理项］、`仅待处理与异常`、`关闭`）。确认目标电脑后，App 在已验证的原生连接里登记 Apple 令牌与本机预览密钥（即使关闭实时活动也登记预览密钥，用于通知服务扩展解封锁屏标题）；之后 iOS 轮换 APNs 令牌时可通过免正文窗口的窄接口 `POST /link/api/native/attention-token`（仅在 `route` 匹配已登记设备时更新令牌）自动续期，避免长时间未打开 Face ID 导致令牌失效。Host 重启后按 `instanceId` 与序号双轨重置水位并结合持久化去重窗口（`deliveredSettlementIds`），即使重启后短时间连续完成多个会话也绝不漏推、旧事件绝不重推。可以分别为每台电脑开关；关闭时需连上对应 Host 得到确认。手机被 Host 撤销后也会停止投递。某个「我的 Agent」在运行设置中关闭了对应类别的通知，或定时任务关闭了完成提醒时，Host 同样不会向手机推送该条提醒。
+5. **环境**：广告 `attentionEnvironment` 的 Host 接受订阅与令牌续期里的 `environment`（`production` 或 `sandbox`），之后发给这台手机都用它（直连按它选 Apple 地址，推送桥请求里带上它）。手机没说时，Host 先用当前路径的默认环境（`apns.json` 的 `environment`，推送桥为正式），Apple 答令牌无效时换另一个环境再试一次，仍无效才删除订阅；试通的环境记入登记表。
+6. 可在 iOS 设置控制 Latch 通知和实时活动。iOS 17.2 及以上支持 Apple 远程启动实时活动。关闭实时活动或设备还没有活动令牌时，使用普通通知；会话完成与异常提醒始终走普通锁屏通知（采用封闭词表结构化 `title` + `subtitle`［非私有会话附已校验预设 Agent 名，如 `Codex · 已完成`］、`body`、按电脑与类别划分的 `thread-id`、`interruption-level`［决策/异常为 `time-sensitive` 并声明 Time Sensitive 权限，完成为 `active`］、`relevance-score`［决策 1.0 / 异常 0.85 / 完成 0.65］、对应操作分类 `category`［含锁屏隐藏预览占位文案 `hiddenPreviewsBodyPlaceholder`］以及遵循 `badgeMode` 的 `badge` 计数；非私有会话附经本机预览密钥 AES-GCM 加密的 `alertSession` 与 `mutable-content: 1`，由 `LatchNotificationService` 在设备端解封展示真实会话标题与项目名，私有会话仅发通用文案且不含 Agent 名与密文）。当待处理决策在 Mac 上处理完毕、或会话在任一端被打开/标为已读（`POST /link/api/tasks/:id/attend`）使角标计数下降时，Host 通过 `apns-push-type: alert`（无弹窗无提示音、`apns-priority: 5`、`apns-collapse-id: badge:<route>`）发送静默角标同步推送，及时更新或清零手机主屏幕图标角标。订阅里带 `withdraw` 的手机另收一条后台推送（见下「撤回」），由它移除已送达的那几条提醒并带上角标，这时不再单发角标同步。灵动岛的呈现取决于设备及系统设置。未开启 APNs 时，App 退后台进入 30 秒连接暂留期后，自适应填充立即转入零空包 `standby` 待机，同时在数据层维持轻量列表流（未开正文窗口时最多执行两次轻量元数据检查）；该窗口内结算的会话直接在数据层触发带结构化标题与角标的本机兜底提醒，并同步把本地配套实时活动切换为 45 秒「已完成 / 执行失败」收尾卡片，打开对应会话后自动撤回。
 
 ```json
 {
@@ -37,6 +47,16 @@ sources:
   "privateKey": "<Apple 提供的完整 PEM 私钥>"
 }
 ```
+
+## 发送顺序与撤回
+
+Host 每一轮依次服务每台手机：先收起已处理决定的实时活动，再发下一条待决定，再发下一条完成或异常。一台手机发出一条后在同一轮里再轮到它，积压的提醒在一轮里发完（每次重新读取待决定，最多 24 次）。Apple 答「稍后重试」时这台手机 30 秒后再试。
+
+完成与异常按通知流序号推进。通知流带 Host 的 `instanceId`；它变化即视为重启，从头读并按已送达的事件 ID 去重（每台手机记最近 64 条）。所以重启后的新结算不会因序号回到 1 而被跳过，已送达的也不会重发。
+
+**撤回。** 订阅里带 `withdraw: true`（Host 广告 `attentionWithdraw` 时才接受）的手机，Host 在这些情况下把已送达提醒的票据排进撤回队列：决定在别处处理、取消或过期（离开待决定列表）；手机收到过的完成或异常在别处被打开（通知流里变为不活跃）。没有别的要发时，Host 发一条后台推送（`apns-push-type: background`、优先级 5、主题 `codes.latch.ios`、1 小时过期、无 collapse id），负载只有 `{"aps":{"content-available":1},"route":…,"dismiss":[票据…],"badgeCount":…}`：最多 16 个票据，角标为当时的计数（`badgeMode` 为关闭时不带）。每台手机 30 秒至多一条，队列最多 32 个；稍后重试最多 3 次，被拒（包括不认识这种请求的旧中继答 400）即丢弃。Apple 会限制后台推送的频率，App 被用户强制退出后也收不到，所以撤回只是尽力而为。直连与两种中继推送桥都能发这种推送。
+
+**被 Latch 重启打断。** Host 停止或崩溃时运行中的会话，在下次启动时记为中断（`runEnd.reason: host-stopped`）。Host 启动后的第一轮通知检查，把 24 小时内这样结束、还没打开、非归档、非团队成员的会话各报一条异常（`endReason: host-stopped`，推送副标题「被 Latch 重启打断」）。报之前先把它的 ID 记入 `identity/interrupted-notices.json`（`0600`，最多 256 条），所以再重启一次不会重报。Host 运行期间因 Agent 进程被停而这样结束的会话，一看到就记入该文件，下次启动不当作重启报出。打开该会话或重新运行后，这条提醒退场。旧中继不认识这个细节时，Host 去掉细节重发一次，手机显示通用的异常文案。
 
 ## 收到后如何处理
 
@@ -48,7 +68,7 @@ sources:
 
 解锁后，App 连接原电脑并按本机的 Face ID 偏好验证。Host 再查这台设备对这条待办或已结束会话的权限。审批与提问会核对会话和决定标识，再显示对应抽屉；会话完成或异常提醒核对权限后直接打开该会话。文件审批列出设备有权看到的路径，双方完整、能比较时显示拟新增和移除的行数。执行端以结构化字段报告命令时，审批卡显示可滚动的命令原文，并单列已知的工作目录。批准、拒绝和回答仍经原有审批卡、Host 权限和回执流程。Host 写入审批回执后，原提醒即无法再定位这条审批，Agent 可以继续收尾。另一台设备已回答或权限已变化时，原提醒不能用于处理下一条。在手机上打开已完成或失败会话，或在通知中心将已完成/失败提醒标为已读/忽略后，App 会向 Host 记为已打开（`opened: true`），使各端通知中心、桌面 Dock 与 APNs 角标同步消退（已完成记录仍留在通知中心历史中并转为已读状态，直到清空或新一轮运行替换）；尚未核对的结果未知项保持不可忽略直至在会话内核对。
 
-同一台手机在同一个 Host 最多同时跟踪 8 条并发待决策事项，互不阻塞。投递失败会重试，可永久失效的活动启动令牌回退到普通通知。Apple 不保证抵达时间；短时有效的提醒可能在长时间离线时过期。活动状态两分钟后标为待更新。实时活动生成更新令牌后，App 可经已认证原生连接上的专用窄接口 `/link/api/native/attention-activity`（只接受已下发票据的 `{ route, ticket, update }`，无需打开正文验证窗口）登记更新令牌，使人在 Mac 或其他设备处理完毕后，Host 能立即请求 Apple 收起锁屏实时活动；更改订阅开关与预览密钥仍须正文验证窗口。App 退回后台时只清理本机进程内的其他电脑前台提示，不清除系统锁屏已送达的 APNs 通知。点开时始终向 Host 复核。
+同一台手机在同一个 Host 最多同时跟踪 8 条并发待决策事项，互不阻塞。Apple 答「稍后重试」时 30 秒后再发同一条；活动启动令牌被拒时（另一个环境也试过）改发普通通知。Apple 不保证抵达时间；短时有效的提醒可能在长时间离线时过期。活动状态两分钟后标为待更新。实时活动生成更新令牌后，App 可经已认证原生连接上的专用窄接口 `/link/api/native/attention-activity`（只接受已下发票据的 `{ route, ticket, update }`，无需打开正文验证窗口）登记更新令牌，使人在 Mac 或其他设备处理完毕后，Host 能立即请求 Apple 收起锁屏实时活动；更改订阅开关与预览密钥仍须正文验证窗口。App 退回后台时只清理本机进程内的其他电脑前台提示，不清除系统锁屏已送达的 APNs 通知。点开时始终向 Host 复核。
 
 Apple 请求包含通用提醒和不透明路由信息。启动公开审批的实时活动时，Host 从结构化请求提取固定操作码、预设名、风险标记、已知文件类型与目标数，或与白名单完整匹配的命令和清单文件名。复合命令和重定向需要解锁查看。新版手机可经已认证的订阅登记提供一把预览密钥。Host 将长度受限、处理过不可见字符和已知秘密的会话标题（实时活动附安全的单个文件名，普通提醒附可选项目名）分别以域隔离 AAD 加密发送，密文绑定本次活动的路由和凭据。App、实时活动扩展与通知服务扩展使用本机共享的钥匙串项，设备重启后首次解锁前无法使用。撤掉订阅或忘记电脑后，手机会删掉对应密钥。旧版应用、旧 Host 或无法解封时沿用通用摘要。私有会话的审批与普通提醒永不携带密文预览，始终使用通用提示。路由信息无法授权读取会话或执行决定。
 

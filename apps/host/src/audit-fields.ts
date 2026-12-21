@@ -339,6 +339,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
   'native.inputs.resumed': {},
   'native.push.changed': { enabled: 'show' },
   'native.push.channel.changed': { action: 'show', kind: 'show' },
+  'native.push.apns.changed': { action: 'show', environment: 'show' },
   'native.network.remembered': { networkHash: 'hidden' },
   'native.relay.add.abandoned': { profile: 'hidden' },
   'native.relay.add.requested': { base: 'hidden', profile: 'hidden' },

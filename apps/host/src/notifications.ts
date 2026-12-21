@@ -27,6 +27,17 @@ export const readyNotificationId = (sessionId: string, settle: string) => 'rdy:'
 const MAX_RETAINED_ITEMS = 64
 const MAX_ACTIVE_ITEMS = 256
 const ABNORMAL_END_REASONS = new Set<RunEnd['reason']>(['process-exited', 'login-required', 'turn-ended'])
+/** A run a Host restart or crash interrupted is told once, after the Host is back, if it ended this recently. */
+const RESTART_NOTICE_WINDOW_MS = 24 * 60 * 60_000
+
+/** The runs a restart interrupted that were already told, kept across restarts so a second restart says nothing new. */
+export interface InterruptedNoticeLog {
+  has(eventId: string): boolean
+  add(eventId: string): void
+}
+
+const interruptedNow = (task: Pick<TaskSummary, 'status' | 'runOutcome'>): boolean =>
+  task.status === 'interrupted' || (task.status === 'idle' && task.runOutcome === 'interrupted')
 
 export interface PendingQuestionSummary {
   id: string
@@ -144,8 +155,13 @@ export class HostNotificationHub {
   private readonly baselinePrNotices = new Set<string>()
   private readonly baselineRemote = new Set<string>()
   private readonly teamSettledRounds = new Set<string>()
+  /** Settled when this Host started, interrupted by the restart: told once, in the first pass. */
+  private restartInterrupted: TaskSummary[] = []
 
-  constructor(private readonly isPrivateNow: (sessionId: string) => boolean) {}
+  constructor(
+    private readonly isPrivateNow: (sessionId: string) => boolean,
+    private readonly interruptedLog?: InterruptedNoticeLog,
+  ) {}
 
   isSeeded(): boolean {
     return this.seeded
@@ -275,13 +291,14 @@ export class HostNotificationHub {
       return pref.failed === false
     }
 
+    let changed = false
     if (!this.seeded) {
       const hadInstanceRuns = this.startedInInstance.size > 0
       this.seed(input, tasksById, Number.isFinite(nowMs) ? nowMs : Date.now())
-      if (!hadInstanceRuns) return false
+      changed = this.tellRestartInterrupted(input, silenced, contextOf, now)
+      if (!hadInstanceRuns) return changed
     }
 
-    let changed = false
     const stillActive = new Set<string>()
 
     const upsertStateful = (
@@ -611,16 +628,21 @@ export class HostNotificationHub {
       const failedEventId = settle ? `err:${task.id}:${settle}` : undefined
       const isFailed = task.status === 'failed' || (task.status === 'idle' && task.runOutcome === 'failed')
       const abnormalEndReason = task.runEnd?.reason && ABNORMAL_END_REASONS.has(task.runEnd.reason) ? task.runEnd.reason : undefined
-      const isAbnormalInterrupted =
-        !isFailed
-        && (task.status === 'interrupted' || (task.status === 'idle' && task.runOutcome === 'interrupted'))
-        && abnormalEndReason !== undefined
+      const isAbnormalInterrupted = !isFailed && interruptedNow(task) && abnormalEndReason !== undefined
+      // Told once after the restart that interrupted it (`tellRestartInterrupted`); it stays until opened or rerun.
+      const isRestartInterrupted = !isFailed && interruptedNow(task) && task.runEnd?.reason === 'host-stopped'
+      // Ended so while this Host was running (an Agent process stopped under a live run): not a restart's doing, so the
+      // next start does not announce it as one. Runs a shutdown stops are never seen here: no pass runs while closing.
+      if (isRestartInterrupted && failedEventId && this.interruptedLog && !this.interruptedLog.has(failedEventId)) {
+        const endedAt = Date.parse(task.runEnd!.at)
+        if (Number.isFinite(endedAt) && nowMs - endedAt <= RESTART_NOTICE_WINDOW_MS) this.interruptedLog.add(failedEventId)
+      }
       const attendedOpened = settle !== undefined && input.isAttendedOpened?.(task.id, settle) === true
       if (
         failedEventId
         && problemAllowed
         && ((isFailed && !attendedOpened && (task.board === undefined || task.board.group === 'attention'))
-          || (isAbnormalInterrupted && !attendedOpened && this.byEventId.get(failedEventId)?.active))
+          || ((isAbnormalInterrupted || isRestartInterrupted) && !attendedOpened && this.byEventId.get(failedEventId)?.active))
       ) {
         stillActive.add(failedEventId)
       }
@@ -841,6 +863,49 @@ export class HostNotificationHub {
       }))
   }
 
+  /**
+   * The runs this Host's restart (or crash) interrupted, settled before its first pass: each is told once as a problem
+   * (`endReason: host-stopped`), recorded in the log first so that a further restart does not tell it again.
+   */
+  private tellRestartInterrupted(
+    input: HostNotificationInput,
+    silenced: (task: TaskSummary | undefined, automationId: string | undefined, category: NotificationCategory) => boolean,
+    contextOf: (task: TaskSummary | undefined, automationId?: string) => { projectName?: string; agentName?: string },
+    now: string,
+  ): boolean {
+    const candidates = this.restartInterrupted
+    this.restartInterrupted = []
+    if (!this.interruptedLog) return false
+    let changed = false
+    for (const task of candidates) {
+      const settle = boardSettleOf(task)
+      if (!settle) continue
+      const eventId = `err:${task.id}:${settle}`
+      if (this.interruptedLog.has(eventId) || this.byEventId.has(eventId)) continue
+      this.interruptedLog.add(eventId)
+      const observed = this.tasks.get(task.id)
+      if (observed) observed.problemKey = `err:${settle}`
+      if (silenced(task, task.automationId, 'problem') || input.isAttendedOpened?.(task.id, settle) === true) continue
+      this.append({
+        eventId,
+        category: 'problem',
+        kind: 'failed',
+        at: task.runEnd?.at ?? task.updatedAt ?? now,
+        active: true,
+        sessionId: task.id,
+        ...(task.itemId ? { itemId: task.itemId } : {}),
+        ...(task.automationId ? { automationId: task.automationId } : {}),
+        ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),
+        ...contextOf(task, task.automationId),
+        endReason: 'host-stopped',
+        private: input.isPrivateSession(task),
+        requiredScope: 'view',
+      })
+      changed = true
+    }
+    return changed
+  }
+
   private seed(input: HostNotificationInput, tasksById: Map<string, TaskSummary>, seededAtMs: number): void {
     this.seeded = true
     this.seededAtMs = seededAtMs
@@ -862,6 +927,17 @@ export class HostNotificationHub {
         wasLive: isLive(task),
         ...(!isLive(task) && settle ? { completedSettle: settle, problemKey: `seed:${settle}` } : {}),
       })
+      const stoppedAt = task.runEnd?.reason === 'host-stopped' ? Date.parse(task.runEnd.at) : Number.NaN
+      if (
+        settle
+        && interruptedNow(task)
+        && !task.archived
+        && task.personal === undefined
+        && task.teamOf === undefined
+        && Number.isFinite(stoppedAt)
+        && seededAtMs - stoppedAt <= RESTART_NOTICE_WINDOW_MS
+      )
+        this.restartInterrupted.push(task)
       const questionsCount = input.questions(task.id).filter(q => q.state === 'pending').length
       const hasApproval = input.approvals.some(a => a.sessionId === task.id && !input.settledApproval(a.id))
       if (waitKindOf(task, { questions: questionsCount, approval: hasApproval }) === 'unrecognized') {

@@ -49,6 +49,7 @@ export const AUDIT_LABELS: Readonly<Record<AuditAction, readonly [AuditKind, str
   'native.relay.setup.opened': ['devices', '运行中继设置'],
   'native.push.changed': ['devices', '更改后台提醒'],
   'native.push.channel.changed': ['devices', '更改低功耗推送通道'],
+  'native.push.apns.changed': ['devices', '更改 Apple 推送密钥'],
   'native.network.remembered': ['devices', '记住网络'],
   'native.config.changed': ['devices', '修改手机连接'],
   'native.inputs.paused': ['devices', '暂停手机输入'],

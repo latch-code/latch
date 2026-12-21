@@ -66,7 +66,7 @@ const SECTION_TERMS = defineCopy<Partial<Record<SettingsSection, string>>>(
 const GROUP_COPY = defineCopy(
   {
     notifications: { label: '通知', terms: '通知 提醒 测试通知 会话标题 完成 失败 异常 提示音 声音' },
-    mobilePush: { label: '低功耗推送', terms: '低功耗 推送 通道 锁屏 bark ntfy webhook apns 完成 提醒 通知' },
+    mobilePush: { label: '手机推送', terms: '手机推送 低功耗 推送 通道 锁屏 bark ntfy webhook apns apple 密钥 p8 中继 完成 提醒 通知' },
     templates: { label: '提示模板', terms: '模板 提示' },
     computer: { terms: '名称 编辑器 登录时打开 唤醒 命令行' },
     theme: {
@@ -81,8 +81,8 @@ const GROUP_COPY = defineCopy(
   {
     notifications: { label: 'Notifications', terms: 'notification notify alert test session titles finish fail error sound' },
     mobilePush: {
-      label: 'Low-power push',
-      terms: 'low power push channel lock screen bark ntfy webhook apns completion alert',
+      label: 'Phone push',
+      terms: 'phone push low power channel lock screen bark ntfy webhook apns apple key p8 relay completion alert',
     },
     templates: { label: 'Prompt templates', terms: 'template prompt' },
     computer: { terms: 'name editor login awake command line cli' },

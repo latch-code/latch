@@ -131,7 +131,9 @@ describe('optional settings loading', () => {
       { id: 'general', label: '通用' },
       { id: 'devices', label: '设备' },
     ]
-    for (const query of ['设备', '手机', '连接手机', '在浏览器中打开'])
+    for (const query of ['设备', '连接手机', '在浏览器中打开'])
       expect(searchSections(list, query).map(item => item.id)).toEqual(['devices'])
+    // 通用 has 手机推送 too.
+    expect(searchSections(list, '手机').map(item => item.id)).toEqual(['general', 'devices'])
   })
 })

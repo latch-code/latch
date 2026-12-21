@@ -1,3 +1,6 @@
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   advanceNotificationFeed,
@@ -10,6 +13,7 @@ import {
   type TeamSummary,
   type WorkProposalSummary,
 } from '@latch-code/protocol'
+import { InterruptedNotices } from '../src/interrupted-notices.ts'
 import { HostNotificationHub, type HostNotificationInput, type PendingQuestionSummary } from '../src/notifications.ts'
 
 function makeTask(overrides: Partial<TaskSummary> & { id: string }): TaskSummary {
@@ -844,5 +848,86 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     expect(localAttention.items[0]?.excerpt).toBe('是否把 icon.png 同步推送到 main？')
     const windowless = hub.viewFor({ dataScope: 'all', nativeWithoutWindow: true, attentionOnly: true, allowAttentionExcerpt: true })
     expect(windowless.items[0]?.excerpt).toBeUndefined()
+  })
+  it('tells a run a Host restart interrupted once, after the restart, and not again after the next one', () => {
+    const told = new Set<string>()
+    const log = { has: (id: string) => told.has(id), add: (id: string) => void told.add(id) }
+    const stopped = makeTask({
+      id: 'sess-stopped',
+      status: 'interrupted',
+      runOutcome: 'interrupted',
+      runEnd: { reason: 'host-stopped', at: '2026-12-01T11:59:00.000Z' },
+    })
+    const old = makeTask({
+      id: 'sess-old',
+      runId: 'run-old',
+      status: 'interrupted',
+      runOutcome: 'interrupted',
+      runEnd: { reason: 'host-stopped', at: '2026-11-28T11:59:00.000Z' },
+    })
+    const cancelled = makeTask({
+      id: 'sess-cancelled',
+      runId: 'run-c',
+      status: 'cancelled',
+      runOutcome: 'cancelled',
+      runEnd: { reason: 'forced-stop', at: '2026-12-01T11:59:30.000Z' },
+    })
+    const first = new HostNotificationHub(() => false, log)
+    // The first pass after the restart: the interrupted run is news, older and cancelled ones are not.
+    expect(first.reconcile(makeInput({ tasks: [stopped, old, cancelled] }))).toBe(true)
+    const view = first.viewFor({ dataScope: 'all' })
+    expect(view.items).toEqual([
+      expect.objectContaining({
+        eventId: 'err:sess-stopped:run-1',
+        kind: 'failed',
+        category: 'problem',
+        endReason: 'host-stopped',
+        active: true,
+      }),
+    ])
+    expect(told).toEqual(new Set(['err:sess-stopped:run-1']))
+    // It stays active until the session is opened or run again.
+    expect(first.reconcile(makeInput({ tasks: [stopped, old, cancelled] }))).toBe(false)
+    expect(first.viewFor({ dataScope: 'all' }).activeIds).toEqual(['err:sess-stopped:run-1'])
+    expect(first.reconcile(makeInput({ tasks: [stopped], isAttendedOpened: () => true }))).toBe(true)
+    expect(first.viewFor({ dataScope: 'all' }).activeIds).toEqual([])
+
+    // Another restart: the same interrupted run is not told twice.
+    const second = new HostNotificationHub(() => false, log)
+    expect(second.reconcile(makeInput({ tasks: [stopped, old, cancelled] }))).toBe(false)
+    expect(second.viewFor({ dataScope: 'all' }).items).toEqual([])
+
+    // A run an Agent process stop ended while the Host was running is not announced as a restart's doing later on.
+    const third = new HostNotificationHub(() => false, log)
+    third.reconcile(makeInput({ tasks: [] }))
+    const live = makeTask({
+      id: 'sess-live',
+      runId: 'run-live',
+      status: 'interrupted',
+      runOutcome: 'interrupted',
+      runEnd: { reason: 'host-stopped', at: '2026-12-01T12:00:05.000Z' },
+    })
+    expect(third.reconcile(makeInput({ tasks: [live] }))).toBe(false)
+    expect(told.has('err:sess-live:run-live')).toBe(true)
+    expect(new HostNotificationHub(() => false, log).reconcile(makeInput({ tasks: [live] }))).toBe(false)
+
+    // Without a log (older wiring) nothing is told, as before.
+    const silent = new HostNotificationHub(() => false)
+    expect(silent.reconcile(makeInput({ tasks: [stopped] }))).toBe(false)
+  })
+  it('keeps the told interrupted runs in a 0600 file that survives a restart and starts empty when unreadable', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-test-interrupted-'))
+    try {
+      const log = await InterruptedNotices.open(dir)
+      log.add('err:s1:r1')
+      await log.settled()
+      const path = join(dir, 'identity', 'interrupted-notices.json')
+      expect((await stat(path)).mode & 0o077).toBe(0)
+      expect((await InterruptedNotices.open(dir)).has('err:s1:r1')).toBe(true)
+      await writeFile(path, '{"version":1,"told":[],"extra":1}', { mode: 0o600 })
+      expect((await InterruptedNotices.open(dir)).has('err:s1:r1')).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

@@ -177,7 +177,7 @@ pnpm relay profile --data-dir /srv/latch-relay --url https://relay.example.com -
 
 部署不固定 Wrangler 版本，直接使用本机已安装的 `wrangler`（未安装时先运行 `npm install -g wrangler`）。秘密仍只经 `scripts/wrangler.ts` 的加固调用器从标准输入写入（净化环境、关闭日志与遥测、丢弃秘密命令的输出）；非秘密部署失败时会识别未登录、未开通 `workers.dev` 子域、多账户等常见原因，或显示经脱敏截断的错误摘要。
 
-1. **登录**。已登录可跳过。首次使用时点「登录 Cloudflare」或在自己的终端运行 `wrangler login`，由你本人完成授权。节点对象使用 Durable Objects WebSocket Hibernation API（`acceptWebSocket` + `setWebSocketAutoResponse('latch-ping', 'latch-pong')` + SQLite 控制路由持久化 + 按需 `alarm()`），并通过响应头 `X-Latch-Keepalive: text-ping` 通知 Host 使用无唤醒文本保活；无数据流量时对象自动休眠，空闲 GB-s 消耗趋近于 0，因此 Free 计划（每天 13,000 GB-s 与 100,000 次对象请求）即可长期稳定托管个人节点，高频使用建议选择 Workers Paid（[价格](https://developers.cloudflare.com/durable-objects/platform/pricing/)）。节点同时支持可选无状态 `POST /v1/push` 零知识 APNs 推送桥（需运营者配置 `APNS_*` secrets）。Free 计划上，陌生人只要知道地址、每秒约 1.2 次升级请求仍可用完当天的请求额度（被拒绝的升级同样计数）。Latch 不替你登录，也不读、不存 Cloudflare 的令牌。
+1. **登录**。已登录可跳过。首次使用时点「登录 Cloudflare」或在自己的终端运行 `wrangler login`，由你本人完成授权。节点对象使用 Durable Objects WebSocket Hibernation API（`acceptWebSocket` + `setWebSocketAutoResponse('latch-ping', 'latch-pong')` + SQLite 控制路由持久化 + 按需 `alarm()`），并通过响应头 `X-Latch-Keepalive: text-ping` 通知 Host 使用无唤醒文本保活；无数据流量时对象自动休眠，空闲 GB-s 消耗趋近于 0，因此 Free 计划（每天 13,000 GB-s 与 100,000 次对象请求）即可长期稳定托管个人节点，高频使用建议选择 Workers Paid（[价格](https://developers.cloudflare.com/durable-objects/platform/pricing/)）。节点可选启用 `POST /v1/push` 锁屏推送桥（需写入 `APNS_*` secret，见[锁屏推送桥](#锁屏推送桥)）。Free 计划上，陌生人只要知道地址、每秒约 1.2 次升级请求仍可用完当天的请求额度（被拒绝的升级同样计数）。Latch 不替你登录，也不读、不存 Cloudflare 的令牌。
 2. **部署并验收**：点「开始部署并验收」或运行 `pnpm latch relay setup cloudflare --name home`。名称自己起（小写字母、数字与连字符，至多 40 个字符），它决定中继文件名、部署目录与 Worker 名（`latch-relay-home`）。`--location <位置>` 是 Cloudflare 的位置提示（`apac`、`apac-ne`、`apac-se`、`wnam`、`enam`、`sam`、`weur`、`eeur`、`oc`、`afr`、`me`），只是偏好；不给时不设提示，Cloudflare 把节点放在离第一次请求最近的地方。命令构建两个 Worker，部署注册挑战校验 Worker 与节点，生成中继密钥、注册令牌与管理令牌，经同一个加固的 wrangler 调用器从标准输入写进 secret（不进命令行参数、屏幕或日志），填好地址与节点标识后再部署一次，检查 `/healthz`，写出中继文件 `~/.latch/relays/home.json` 与旁边的 `home.json.admin-header`（都是新建的 0600 文件，已存在时在部署前停下，不覆盖；`--out <绝对路径>` 把中继文件写到别处），然后对刚部署的节点运行验收，逐项实时打印进度与通过、失败或跳过，不打印令牌或地址。有失败项时退出码为 1，不要添加这个中继。各项见下文「Workers 的界限与验收」。
 3. **添加**。配置文件可能在验收完成前出现。验收进行中时向导会阻止提前连接；等验收通过后，在步骤 3 或「设置 › 连接转发」找到这个 Worker，点「核对并连接」。对照配置文件、系统确认窗口与部署时的密钥短哈希。对于本机发现的文件，页面只提交文件选择和节点标识，由 Host 读取注册令牌。其他位置的文件可从「添加转发服务 › 已有配置文件」选择。
 
@@ -232,13 +232,54 @@ mv -n ~/.latch-relay/latch-relay-ne ~/.latch/relays/ne/deploy && rmdir ~/.latch-
 3. 实际登记一条随配置保存的真实路由。
 4. 只有登记成功且配置与回执都已写入，才在签名连接簿里发布。
 
-Host 正常关闭前会先通知中继释放路由（`depart`），并将各中继的续期令牌以 `0600` 权限持久化到 `native/relay-resume.json`；因此干净重启或短暂崩溃恢复后可直接凭续期令牌秒级接管原路由，避免 20 秒路由占用黑洞。若无可用续期令牌且中继仍短暂保留旧路由，第一次注册报告冲突时 Host 会等约 20 秒用原路由重试，仍冲突才轮换路由密钥。Linux 与 Workers 中继均支持可选的零知识 `POST /v1/push` APNs 推送桥，Linux 中继同时启用 30 秒 / 90 秒 WebSocket 保活探针以及时回收僵尸连接。
+Host 正常关闭前会先通知中继释放路由（`depart`），并将各中继的续期令牌以 `0600` 权限持久化到 `native/relay-resume.json`；因此干净重启或短暂崩溃恢复后可直接凭续期令牌秒级接管原路由，避免 20 秒路由占用黑洞。若无可用续期令牌且中继仍短暂保留旧路由，第一次注册报告冲突时 Host 会等约 20 秒用原路由重试，仍冲突才轮换路由密钥。Linux 与 Workers 中继均可选启用 `POST /v1/push` [锁屏推送桥](#锁屏推送桥)，Linux 中继同时启用 30 秒 / 90 秒 WebSocket 保活探针以及时回收僵尸连接。
 
 「测试」先记 `native.relay.test` 审计（节点与配置的哈希），再登记这个中继当天专用的测试路由，不影响正在用的那条；测试成功后，Host 通知中继释放测试路由的控制连接。当天再测会复用这条路由，Host 重启后也可以立即再测。同一时间只运行一项测试，Host 停止时不再开始；审计失败时不解析地址或连接，等待期间与每次写前复核权限及所测配置。文件已替换而目录同步未知时（503 `native-relay-write-unknown`）先确认那次保存。移除与放弃都先尝试留审计，再替换配置；审计写失败时仍完成收紧；CLI 移除或关闭也容忍审计打开失败，并在终端报告审计失败。启用一个中继与添加一样，审计写不进就不做。局域网或内网的中继需要本机管理员先在出站规则里放行对应的 `host:port`。每条控制与数据连接持有其实际来源和锁定 IP 的出站许可；撤销许可后只关闭失去许可的连接。
 
 ### 手机怎样得到新中继
 
 手机不需要做任何事。Mac 每次发连接簿都按当前设置重新签名；只要手机连着 Mac，Mac 在中继新增、停用、移除或拖动调整顺序时会通过快照与事件流的 `relayEpoch` 提示手机立即在后台拉取新连接簿，若手机当前正走次优中继，还会在连接空闲时后台静默切到新的第 1 顺位中继（不断会话）；当时不在线的手机下次连上 Mac（同一网络，或经仍可用的中继）时同样会自动取得新连接簿。移除的中继不再出现在之后的连接簿里。只在其他网络、而且旧连接簿里没有可用中继的手机，要先回到同一网络连一次。Workers 中继需要包含这一版本的 App：之前的版本跳过连接簿里的 Workers 地址。
+
+### 锁屏推送桥
+
+中继可以替没有 Apple 密钥的 Mac 把锁屏提醒发给 Apple（`POST /v1/push`）。Apple 密钥只在中继上；请求只含设备令牌、不透明路由与票据、封闭词表的类别与细节，以及加密的审批预览。推送桥默认认一个由这个中继的注册令牌派生的 Bearer（以注册令牌为密钥对固定标签 `latch-relay-push-bridge-v1` 做 HMAC-SHA256，小写十六进制），所以持有这个中继文件的 Host 会自动发现并使用它，注册令牌本身不随请求发出（[iPhone 提醒](IOS-NOTIFICATIONS.md)）；另设 `tokenFile`（Linux）或 `PUSH_TOKEN`（Workers）时只认那个令牌，Host 不会自动使用。令牌不对一律答 404，请求不对答 400。需要 Apple Developer 账号为 `codes.latch.ios` 建的 APNs 密钥（`.p8`），以及它的 Key ID 与 Team ID。
+
+按中继密钥添加的节点（Workers 节点，以及 `relay profile` 默认导出的 Linux 节点）在 HTTPS 上没有固定证书：Host 向它发推送时按系统信任库建立 TLS，不经中继密钥核对；这层被冒充时泄露的只是推送桥的 Bearer 与这次请求，拿到它只能请求推送桥发提醒，不能登记路由。按证书公钥添加的节点（`--legacy-spki`）则先核对固定的公钥与名称。
+
+**Linux（`pnpm latch relay setup linux` 部署的节点）。** 在服务器上以 root 运行：
+
+```sh
+install -o latch-relay -g latch-relay -m 600 AuthKey_<KEYID>.p8 /srv/latch-relay/apns.p8
+```
+
+在 `/srv/latch-relay/relay.json` 的顶层加入（`environment` 是没有说明环境的请求所用的默认，Host 会按手机逐条指定）：
+
+```json
+"pushBridge": { "apnsKeyFile": "/srv/latch-relay/apns.p8", "keyId": "<Key ID>", "teamId": "<Team ID>" }
+```
+
+然后检查并重启：
+
+```sh
+sudo -u latch-relay /opt/latch-relay/current/node --disable-sigusr1 /opt/latch-relay/current/latch-relay.mjs check --data-dir /srv/latch-relay
+systemctl restart latch-relay
+sudo -u latch-relay /opt/latch-relay/current/node --disable-sigusr1 /opt/latch-relay/current/latch-relay.mjs status --data-dir /srv/latch-relay
+```
+
+`status` 输出里 `"pushBridge": true` 即已启用。手动或容器部署时，把同样的字段写进 `--data-dir` 下的 `relay.json`，密钥文件同样 `0600`、属于运行中继的用户，再重启。
+
+**Workers（`pnpm latch relay setup cloudflare --name <名称>` 部署的节点）。** 在这台 Mac 上、已 `wrangler login` 的终端运行，密钥经标准输入写进 Workers secret：
+
+```sh
+cd ~/.latch/relays/<名称>/deploy
+wrangler secret put APNS_KEY_PEM -c wrangler.jsonc < /path/to/AuthKey_<KEYID>.p8
+printf %s '<Key ID>' | wrangler secret put APNS_KEY_ID -c wrangler.jsonc
+printf %s '<Team ID>' | wrangler secret put APNS_TEAM_ID -c wrangler.jsonc
+```
+
+不要设 `PUSH_TOKEN`。可选 `APNS_ENVIRONMENT`（`sandbox`）作默认环境。Secret 在重新部署后保留；`wrangler delete` 后要重写。
+
+**启用之后。** Mac 上的 Host 一分钟内探测到推送桥（中继列表变化时立即重探，之后每 6 小时复查），「设置 › 通用 › 手机推送」显示「经你的中继」。这台 Mac 自己有 `identity/apns.json` 时仍用那个文件。
 
 ## Workers 的界限与验收
 

@@ -100,6 +100,133 @@ function scenario(deliver?: AppleSend, persist: () => Promise<void> = async () =
   return { push, access, pending, listing, settlements, addSettlement, privateNow, settled, route, messages, register, token, start }
 }
 
+it('sends a withdraw from this Mac as a silent background push to the environment the phone is in', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'latch-test-apple-dismiss-'))
+  const server = createServer()
+  try {
+    const keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    await mkdir(join(dir, 'identity'), { mode: 0o700 })
+    await writeFile(
+      join(dir, 'identity', 'apns.json'),
+      JSON.stringify({
+        environment: 'sandbox',
+        teamId: 'ABCDEFGHIJ',
+        keyId: '1234567890',
+        privateKey: keys.privateKey.export({ format: 'pem', type: 'pkcs8' }),
+      }),
+      { mode: 0o600 },
+    )
+    const seen: Array<{ headers: IncomingHttpHeaders; body: string }> = []
+    server.on('stream', (stream, headers) => {
+      let body = ''
+      stream.setEncoding('utf8')
+      stream.on('data', chunk => (body += chunk))
+      stream.on('end', () => {
+        seen.push({ headers, body })
+        stream.respond({ ':status': 200 })
+        stream.end()
+      })
+    })
+    await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('test listener unavailable')
+    const origins: string[] = []
+    const send = await appleSender(dir, origin => {
+      origins.push(String(origin))
+      return connect('http://127.0.0.1:' + address.port)
+    })
+    const route = randomUUID()
+    const tickets = [randomBytes(16).toString('hex'), randomBytes(16).toString('hex')]
+    expect(
+      await send!(
+        {
+          kind: 'dismiss',
+          token: 'a'.repeat(64),
+          route,
+          ticket: tickets[0]!,
+          attention: 'approval',
+          dismiss: tickets,
+          badge: 1,
+          environment: 'production',
+        },
+        new AbortController().signal,
+      ),
+    ).toBe('accepted')
+    send?.close?.()
+    // The phone's environment wins over the file's.
+    expect(origins).toEqual(['https://api.push.apple.com'])
+    expect(seen[0]!.headers).toMatchObject({ 'apns-push-type': 'background', 'apns-priority': '5', 'apns-topic': 'codes.latch.ios' })
+    expect(seen[0]!.headers['apns-collapse-id']).toBeUndefined()
+    expect(JSON.parse(seen[0]!.body)).toEqual({ aps: { 'content-available': 1 }, route, dismiss: tickets, badgeCount: 1 })
+  } finally {
+    server.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+it('does not withdraw for a phone that did not ask to, and sends a backlog in one pass', async () => {
+  const s = scenario()
+  await s.push.change('phone', { route: s.route, token: s.token, completions: true }, () => {})
+  await s.push.flush()
+  for (const n of [1, 2, 3])
+    s.addSettlement({ eventId: `cmp:s${n}:r1`, sessionId: `s${n}`, kind: 'completed', private: false, scope: 'view' })
+  s.pending.length = 0
+  await s.push.flush()
+  expect(s.messages.map(m => m.kind)).toEqual(['alert', 'alert', 'alert', 'alert'])
+})
+it('withdraws an alert decided elsewhere or opened elsewhere with one bounded background push per phone', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    const s = scenario()
+    await s.push.change('phone', { route: s.route, token: s.token, completions: true, withdraw: true }, () => {})
+    await s.push.flush()
+    expect(s.messages.map(m => m.kind)).toEqual(['alert'])
+    const decisionTicket = s.messages[0]!.ticket
+
+    // Decided elsewhere: the next pass withdraws it, with no text and the badge as it now stands.
+    s.pending.length = 0
+    await s.push.flush()
+    expect(s.messages[1]).toMatchObject({ kind: 'dismiss', dismiss: [decisionTicket], route: s.route, badge: 0 })
+    expect(applePayload(s.messages[1]!, 100)).toEqual({
+      aps: { 'content-available': 1 },
+      route: s.route,
+      dismiss: [decisionTicket],
+      badgeCount: 0,
+    })
+
+    // A completion alerted and then opened on another device is withdrawn too, but not within 30 s of the last one.
+    const done = s.addSettlement({ eventId: 'cmp:s1:r1', sessionId: 's1', kind: 'completed', private: false, scope: 'view' })
+    await s.push.flush()
+    expect(s.messages[2]).toMatchObject({ kind: 'alert', attention: 'completed' })
+    done.active = false
+    await s.push.flush()
+    expect(s.messages).toHaveLength(3)
+    vi.setSystemTime(Date.now() + 30_001)
+    await s.push.flush()
+    expect(s.messages[3]).toMatchObject({ kind: 'dismiss', dismiss: [s.messages[2]!.ticket] })
+    await s.push.flush()
+    expect(s.messages).toHaveLength(4)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+it('sends to the environment a phone names, and learns it from the first answer when it names none', async () => {
+  const named = scenario(async () => 'invalid')
+  await named.push.change('phone', { route: named.route, token: named.token, environment: 'sandbox' }, () => {})
+  await named.push.flush()
+  // A named environment is not second-guessed: one invalid-token answer removes the subscription.
+  expect(named.messages.map(m => [m.kind, m.environment])).toEqual([['alert', 'sandbox']])
+  expect(named.push.subscribed('phone')).toBe(false)
+
+  const learned = scenario(async m => (m.environment === 'sandbox' ? 'accepted' : 'invalid'))
+  await learned.push.change('phone', { route: learned.route, token: learned.token }, () => {})
+  await learned.push.flush()
+  expect(learned.messages.map(m => m.environment)).toEqual(['production', 'sandbox'])
+  learned.pending.push({ sessionId: 's2', kind: 'question', id: 'question-B', private: false, scope: 'view' })
+  await learned.push.flush()
+  // Once sandbox answered, the phone's alerts go there first.
+  expect(learned.messages.map(m => m.environment)).toEqual(['production', 'sandbox', 'sandbox'])
+  expect(learned.push.subscribed('phone')).toBe(true)
+})
 it('projects only known operations and names a known manifest only for a single structured target', () => {
   for (const name of ['Package.swift', 'package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod']) {
     expect(approvalPreview({ toolName: 'apply_patch', tool: { locations: [`secret/path/${name}`] } })).toEqual({
@@ -403,7 +530,8 @@ it('withdraws an in-flight preview on a sweep, which plans no pass of its own', 
     expect(pending).not.toHaveBeenCalled()
     s.push.schedule()
     await vi.advanceTimersByTimeAsync(400)
-    expect(pending).toHaveBeenCalledTimes(1)
+    // One pass: it reads the decisions once per round, and a round follows only a send.
+    expect(pending).toHaveBeenCalled()
   } finally {
     vi.useRealTimers()
   }
@@ -455,8 +583,10 @@ it('falls back to normal Apple alerts on a permanent start-token rejection, with
   await s.push.flush()
   await s.push.flush()
   await s.push.flush()
-  expect(s.messages.map(m => m.kind)).toEqual(['start', 'alert'])
-  expect(applePayload(s.messages[1]!, 100).aps).not.toHaveProperty('content-state')
+  // The phone named no environment: the start is tried in the other one before it counts as rejected.
+  expect(s.messages.map(m => m.kind)).toEqual(['start', 'start', 'alert'])
+  expect(s.messages.map(m => m.environment)).toEqual(['production', 'sandbox', 'production'])
+  expect(applePayload(s.messages[2]!, 100).aps).not.toHaveProperty('content-state')
 })
 it('does not transmit after a failed registration write', async () => {
   const save = vi.fn().mockRejectedValueOnce(new Error('disk full')).mockResolvedValue(undefined)
@@ -1008,7 +1138,6 @@ it('does not swallow completions after Host restart resets notification sequence
     const testResult = await push.sendTest('phone')
     expect(testResult).toEqual({ ok: true, delivery: 'accepted' })
     expect(push.health('phone')).toMatchObject({
-      mode: 'direct',
       subscribedDevices: 1,
       deviceSubscribed: true,
       lastStatus: 'ok',

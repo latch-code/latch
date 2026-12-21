@@ -51,13 +51,21 @@ export interface HostView {
   tls: { origin: string } | null
   native?: {
     enabled: boolean
+    /** Present only while `attentionPushState` is `ready`. */
     attentionPush?: true
     /**
-     * Lock-screen push on this Host: `ready` (identity/apns.json was read; paired phones can subscribe), `not-configured`
-     * (no apns.json, the default), or `unusable` (the file or the phones' registry could not be used; host.log says
-     * which). Read once at the Host's start. Absent from older Hosts: `attentionPush` alone says ready.
+     * Lock-screen push on this Host, now: `ready` (a way to Apple works: a key saved on this Mac, a relay bridge named in
+     * identity/apns.json, or the bridge of one of the person's own relays), `not-configured` (none of these), or
+     * `unusable` (identity/apns.json or the phones' registry cannot be used; host.log says which). It changes without a
+     * Host restart. Absent from older Hosts: `attentionPush` alone says ready.
      */
     attentionPushState?: 'ready' | 'not-configured' | 'unusable'
+    /** While ready: `direct` (this Mac holds the Apple key) or `relay-bridge` (a relay sends to Apple). Absent from older Hosts. */
+    attentionPushVia?: 'direct' | 'relay-bridge'
+    /** The Host accepts `environment` (`production` | `sandbox`) when a phone subscribes or rotates its token. */
+    attentionEnvironment?: true
+    /** The Host accepts `withdraw: true` and then sends background pushes that withdraw alerts handled elsewhere. */
+    attentionWithdraw?: true
     attentionPreview?: true
     /** Present when at least one universal low-power push channel (Bark / ntfy / Webhook) is enabled. */
     pushChannels?: { enabledCount: number }

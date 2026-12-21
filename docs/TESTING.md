@@ -698,6 +698,8 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 
 `desktop-cli.e2e.ts` 的三种链接状态、三种宽度与浅深色截图默认写 `test-results/desktop-cli`，可用 `LATCH_PACKAGE_SHOTS` 指定验收目录。复制用内存剪贴板，登录 shell 使用临时 profile 和同名命令，核对含空格与单引号的包内绝对路径仍执行正确的程序。链接只写测试自己的临时目录。`enrollment.e2e.ts` 在指定 `LATCH_PACKAGE_APP` 时也核对包内页面显示安装命令。
 
+`desktop-push-key.e2e.ts` 在真实桌面端里用临时生成的 P-256 密钥走一遍「设置 › 通用 › 手机推送 › Apple 密钥」：拒绝不是 `.p8` 的文件，保存后这一行立即就绪、`identity/apns.json` 为 `0600`，再移除；截图默认写 `test-results/desktop-push-key`，可用 `LATCH_PUSH_KEY_SHOTS` 指定目录。
+
 分发用例同时走包内 `relay add`、`list`、`test` 与 `remove`。临时策略只放行假中继刚申请的回环端口，断言测试确实拨到了该端口。`relay setup cloudflare` 应在产生输出文件前拒绝。
 
 ## 构建产物检查

@@ -1,4 +1,4 @@
-import { generateKeyPairSync, scryptSync, webcrypto } from 'node:crypto'
+import { createHmac, generateKeyPairSync, scryptSync, webcrypto } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { hex, REGISTRATION_WORK } from '@latch-code/link-wire'
 import { nodeCrypto } from '@latch-code/link-client/crypto'
@@ -287,6 +287,77 @@ describe('edge Worker front', () => {
     expect(outbound[4]!.headers['apns-priority']).toBe('5')
     expect(outbound[4]!.headers['apns-collapse-id']).toBe('badge:11111111-2222-4333-8444-555555555555')
     expect(JSON.parse(outbound[4]!.body)).toEqual({ aps: { badge: 0 } })
+
+    // Withdrawing alerts handled elsewhere is a background push: no text, the base topic, priority 5, 1 h.
+    const push = (body: Record<string, unknown>) =>
+      worker.fetch(
+        request(
+          url,
+          'POST',
+          { authorization: `Bearer ${PUSH_TOKEN}`, 'content-type': 'application/json' },
+          new TextEncoder().encode(JSON.stringify(body)),
+        ),
+        env,
+      ) as Promise<FakeResponse>
+    const dismissRes = await push({
+      deviceToken: 'a'.repeat(64),
+      kind: 'dismiss',
+      route: '11111111-2222-4333-8444-555555555555',
+      tickets: ['c'.repeat(32)],
+      badge: 3,
+    })
+    expect(dismissRes.status).toBe(200)
+    expect(outbound[5]!.headers).toMatchObject({ 'apns-push-type': 'background', 'apns-priority': '5', 'apns-topic': 'codes.latch.ios' })
+    expect(outbound[5]!.headers['apns-collapse-id']).toBeUndefined()
+    expect(Number(outbound[5]!.headers['apns-expiration']) - Math.floor(clock.now / 1000)).toBe(3_600)
+    expect(JSON.parse(outbound[5]!.body)).toEqual({
+      aps: { 'content-available': 1 },
+      route: '11111111-2222-4333-8444-555555555555',
+      dismiss: ['c'.repeat(32)],
+      badgeCount: 3,
+    })
+    // Without PUSH_TOKEN the bearer is derived from the registration token; the token itself is refused.
+    const registration = new Uint8Array(32).fill(5)
+    const derived = createHmac('sha256', registration).update('latch-relay-push-bridge-v1').digest('hex')
+    const { PUSH_TOKEN: _unused, OPEN_REGISTRATION: _open, ...rest } = env
+    const byRegistration: EdgeEnv = { ...rest, REGISTRATION_TOKEN: hex(registration) }
+    const sent = outbound.length
+    expect(
+      (await worker.fetch(request(url, 'POST', { authorization: `Bearer ${hex(registration)}` }, payload), byRegistration)).status,
+    ).toBe(404)
+    expect(outbound).toHaveLength(sent)
+    expect((await worker.fetch(request(url, 'POST', { authorization: `Bearer ${derived}` }, payload), byRegistration)).status).toBe(200)
+    expect(outbound).toHaveLength(sent + 1)
+    outbound.length = sent
+    for (const body of [
+      { deviceToken: 'a'.repeat(64), kind: 'dismiss', route: '11111111-2222-4333-8444-555555555555', tickets: [] },
+      {
+        deviceToken: 'a'.repeat(64),
+        kind: 'dismiss',
+        route: '11111111-2222-4333-8444-555555555555',
+        tickets: ['c'.repeat(32)],
+        detail: 'stuck',
+      },
+      {
+        deviceToken: 'a'.repeat(64),
+        kind: 'alert',
+        attention: 'completed',
+        ticket: 'ticket_1234567890abcdef',
+        route: '11111111-2222-4333-8444-555555555555',
+        tickets: ['c'.repeat(32)],
+      },
+    ])
+      expect((await push(body)).status).toBe(400)
+    const stopped = await push({
+      deviceToken: 'a'.repeat(64),
+      kind: 'alert',
+      attention: 'failed',
+      detail: 'host-stopped',
+      ticket: 'ticket_1234567890abcdef',
+      route: '11111111-2222-4333-8444-555555555555',
+    })
+    expect(stopped.status).toBe(200)
+    expect(JSON.parse(outbound.at(-1)!.body).aps.alert).toMatchObject({ subtitle: '被 Latch 重启打断' })
   })
 })
 

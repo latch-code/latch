@@ -78,16 +78,10 @@ export function createEdgeWorker(platform: EdgePlatform): { fetch(request: EdgeR
       if (path === '/healthz' && request.method === 'GET') return platform.respond(200, 'ok\n', { 'Cache-Control': 'no-store' })
       // Stateless Zero-Knowledge APNs Push Bridge: never wakes a Durable Object.
       if (path === '/v1/push') {
-        const expected = pushBridgeAuthToken(env)
         const bearer = /^Bearer ([\x21-\x7e]{32,256})$/u.exec(request.headers.get('authorization') ?? '')?.[1]
-        if (
-          request.method !== 'POST'
-          || !pushBridgeConfigured(env)
-          || !expected
-          || !bearer
-          || !(await tokenMatches(platform, bearer, expected))
-        )
-          return empty(platform, 404)
+        if (request.method !== 'POST' || !pushBridgeConfigured(env) || !bearer) return empty(platform, 404)
+        const expected = await pushBridgeAuthToken(platform, env)
+        if (!expected || !(await tokenMatches(platform, bearer, expected))) return empty(platform, 404)
         return handleEdgePush(platform, request, env)
       }
       if (path === '/admin/status' || path === '/admin/drain') {

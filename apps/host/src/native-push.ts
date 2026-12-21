@@ -11,12 +11,17 @@ import {
   approvalCommand,
   approvalManifest,
   approvalTargetLimit,
+  DISMISS_LIMIT,
+  pushEnvironment,
   pushRoute,
   pushTicket,
   pushToken,
   readPushFile,
   type AlertDetail,
+  type AppleDelivery,
+  type AppleMessage,
   type AppleSend,
+  type PushEnvironment,
   type ApprovalPreview,
 } from './apple-push.ts'
 
@@ -36,9 +41,18 @@ const enable = z.strictObject({
   completions: z.boolean().optional(),
   failures: z.boolean().optional(),
   badgeMode: badgeModeSchema.optional(),
+  /** The APNs environment of the phone's tokens; absent from older phones. */
+  environment: pushEnvironment.optional(),
+  /** The phone removes delivered alerts named by a background withdraw push. */
+  withdraw: z.literal(true).optional(),
 })
 const activity = z.strictObject({ route: pushRoute, ticket: pushTicket, update: pushToken })
-const tokenRefresh = z.strictObject({ route: pushRoute, token: pushToken, start: pushToken.optional() })
+const tokenRefresh = z.strictObject({
+  route: pushRoute,
+  token: pushToken,
+  start: pushToken.optional(),
+  environment: pushEnvironment.optional(),
+})
 const lookup = z.strictObject({ route: pushRoute, ticket: pushTicket })
 const itemsOf = (pending: PendingPush[] | PartialPending): PendingPush[] => (Array.isArray(pending) ? pending : pending.items)
 export const pushActivity = activity
@@ -53,6 +67,8 @@ const settledTicketRecord = z.strictObject({
   id: z.string().min(1).max(320),
   kind: z.enum(['completed', 'failed']),
   at: z.number(),
+  /** A withdraw push was queued for it once it was opened elsewhere. */
+  withdrawn: z.literal(true).optional(),
 })
 const saved = enable.extend({
   current: pushTicket.optional(),
@@ -63,10 +79,17 @@ const saved = enable.extend({
   settlementWatermark: z.int().nonnegative().optional(),
   settlementInstanceId: z.string().min(1).max(128).optional(),
   lastPushedBadge: z.int().min(0).max(999).optional(),
+  /** Tickets of delivered alerts that are over, waiting for the next background withdraw push. */
+  dismiss: z.array(pushTicket).max(32).optional(),
 })
 const records = z.record(z.string().min(1).max(256), saved)
 type Subscription = z.infer<typeof saved>
 const MAX_ACTIVE_SLOTS = 8
+/** At most one background withdraw push per phone in this span; Apple throttles them further. */
+const DISMISS_INTERVAL_MS = 30_000
+const DISMISS_ATTEMPTS = 3
+/** A pass keeps serving phones that still have something to send, up to this many rounds. */
+const MAX_ROUNDS = 24
 const SETTLED_TICKET_TTL_MS = 24 * 60 * 60 * 1000
 export interface PendingPush {
   sessionId: string
@@ -113,7 +136,12 @@ interface PushOptions {
    * its session (`PartialPending`).
    */
   pending(): Promise<PendingPush[] | PartialPending>
+  /** `instanceId`: changes when the feed restarts from 0 (a Host restart), so a watermark from before is not compared. */
   settlements?(): { instanceId?: string; sequence: number; items: SettlementPush[] }
+  /** Whether any way to Apple is usable now; without one, subscriptions are kept and nothing is sent. */
+  ready?(): boolean
+  /** The environment a phone that never said its own is tried in first. */
+  defaultEnvironment?(): PushEnvironment | undefined
 }
 /**
  * `present`: the sessions the list has. `held`, when the sessions a Harness could not read are all it leaves out: those
@@ -366,6 +394,8 @@ export class NativePush {
     { abort: AbortController; item?: PendingPush; settlement?: SettlementPush; publicPreview: boolean }
   >()
   private readonly delayedUntil = new Map<string, number>()
+  private readonly dismissedAt = new Map<string, number>()
+  private readonly dismissTries = new Map<string, number>()
   private soon = false
   private failed = 0
   private lastSentAt?: string
@@ -379,8 +409,14 @@ export class NativePush {
     private readonly save: (entries: Record<string, Subscription>) => Promise<void>,
   ) {}
 
-  static async open(dir: string, options: PushOptions, connectApple?: Parameters<typeof appleSender>[1]): Promise<NativePush | undefined> {
-    const send = await appleSender(dir, connectApple)
+  /** With `transport`, the registry opens whether or not a way to Apple exists yet; without it, only with apns.json. */
+  static async open(
+    dir: string,
+    options: PushOptions,
+    connectApple?: Parameters<typeof appleSender>[1],
+    transport?: AppleSend,
+  ): Promise<NativePush | undefined> {
+    const send = transport ?? (await appleSender(dir, connectApple))
     if (!send) return undefined
     try {
       const folder = join(dir, 'identity'),
@@ -543,10 +579,14 @@ export class NativePush {
             ? (currentFeed?.sequence ?? 0)
             : undefined
       const initialInstanceId = same && old?.settlementInstanceId !== undefined ? old.settlementInstanceId : currentFeed?.instanceId
+      // An older phone re-enabling on the same route keeps the environment its tokens were found to work in.
+      const environment = input.environment ?? (same ? old?.environment : undefined)
       const next: Subscription = {
         ...input,
+        ...(environment ? { environment } : {}),
         ...(same && old?.settledTickets?.length ? { settledTickets: old.settledTickets } : {}),
         ...(same && old?.deliveredSettlementIds?.length ? { deliveredSettlementIds: old.deliveredSettlementIds } : {}),
+        ...(same && input.withdraw && old?.dismiss?.length ? { dismiss: old.dismiss } : {}),
         ...(initialWatermark !== undefined ? { settlementWatermark: initialWatermark } : {}),
         ...(initialInstanceId ? { settlementInstanceId: initialInstanceId } : {}),
         ...(same && old?.lastPushedBadge !== undefined ? { lastPushedBadge: old.lastPushedBadge } : {}),
@@ -584,11 +624,13 @@ export class NativePush {
     if (!old || old.route !== input.route) throw refused()
     if (Object.values(this.entries).some(entry => entry !== old && entry.token === input.token)) throw refused()
     const nextStart = input.start ?? old.start
-    if (old.token === input.token && old.start === nextStart) return
+    const environment = input.environment ?? old.environment
+    if (old.token === input.token && old.start === nextStart && old.environment === environment) return
     const next: Subscription = {
       ...structuredClone(old),
       token: input.token,
       ...(nextStart ? { start: nextStart } : {}),
+      ...(environment ? { environment } : {}),
     }
     this.entries[deviceId] = next
     this.changing.add(deviceId)
@@ -612,7 +654,6 @@ export class NativePush {
     return Object.hasOwn(this.entries, deviceId)
   }
   health(deviceId?: string): {
-    mode: 'direct' | 'relay-bridge'
     subscribedDevices: number
     deviceSubscribed?: boolean
     lastSentAt?: string
@@ -620,7 +661,6 @@ export class NativePush {
     lastError?: string
   } {
     return {
-      mode: this.send.mode ?? 'direct',
       subscribedDevices: Object.keys(this.entries).length,
       ...(deviceId ? { deviceSubscribed: this.subscribed(deviceId) } : {}),
       ...(this.lastSentAt ? { lastSentAt: this.lastSentAt } : {}),
@@ -644,11 +684,14 @@ export class NativePush {
     const sub = this.entries[deviceId]
     if (!sub || !this.options.active(deviceId))
       throw new AppError(404, 'push-device-unsubscribed', '这台设备尚未启用锁屏推送，请先在手机设置中开启。')
+    if (this.options.ready?.() === false) throw refused()
     const abort = new AbortController()
     const timer = setTimeout(() => abort.abort(), 10_000)
     timer.unref()
     try {
-      const outcome = await this.send(
+      const outcome = await this.deliver(
+        deviceId,
+        sub,
         {
           kind: 'alert',
           token: sub.token,
@@ -658,16 +701,44 @@ export class NativePush {
         },
         abort.signal,
       )
+      if (this.entries[deviceId] === sub && sub.environment) await this.persist().catch(() => {})
       this.noteDelivery(outcome)
       return { ok: outcome === 'accepted', delivery: outcome }
     } finally {
       clearTimeout(timer)
     }
   }
+  /**
+   * Sends to the phone's own APNs environment. A phone that never said which is tried in the default one first and, on
+   * an invalid-token answer, in the other once before that answer counts; the one that works is kept (`environment`).
+   */
+  private async deliver(_deviceId: string, sub: Subscription, message: AppleMessage, signal: AbortSignal): Promise<AppleDelivery> {
+    if (sub.environment) return this.send({ ...message, environment: sub.environment }, signal)
+    const first = this.options.defaultEnvironment?.() ?? this.send.environment ?? 'production'
+    const outcome = await this.send({ ...message, environment: first }, signal)
+    if (outcome === 'accepted' && !signal.aborted) sub.environment = first
+    if (outcome !== 'invalid' || signal.aborted) return outcome
+    const other: PushEnvironment = first === 'production' ? 'sandbox' : 'production'
+    const second = await this.send({ ...message, environment: other }, signal)
+    if (second === 'accepted' && !signal.aborted) sub.environment = other
+    return second
+  }
+  /** Tests every subscribed phone this Host may still push to (at most 8): `ok` when one of them accepted. */
+  async sendTestAll(): Promise<{ ok: boolean; delivery: AppleDelivery; devices: number }> {
+    const ids = Object.keys(this.entries)
+      .filter(id => this.options.active(id))
+      .slice(0, MAX_ACTIVE_SLOTS)
+    if (!ids.length) throw new AppError(404, 'push-device-unsubscribed', '还没有手机开启这台电脑的锁屏提醒。')
+    const results = await Promise.all(ids.map(id => this.sendTest(id).catch(() => ({ ok: false, delivery: 'retry' as const }))))
+    const delivery = results.find(result => result.ok)?.delivery ?? results[0]!.delivery
+    return { ok: results.some(result => result.ok), delivery, devices: ids.length }
+  }
   async remove(deviceId: string) {
     this.sending.get(deviceId)?.abort.abort()
     delete this.entries[deviceId]
     this.delayedUntil.delete(deviceId)
+    this.dismissedAt.delete(deviceId)
+    this.dismissTries.delete(deviceId)
     await this.persist()
   }
   async resolve(deviceId: string, hint: z.infer<typeof lookup>, authorize: () => void): Promise<ResolvedPushTarget | undefined> {
@@ -729,320 +800,28 @@ export class NativePush {
     clearTimeout(this.timer)
     this.soon = false
     this.running = true
+    let waitMs: number | undefined
     try {
-      const pending = await this.options.pending()
-      const all = itemsOf(pending)
-      const partial = Array.isArray(pending) ? undefined : pending
-      for (const [id, sub] of Object.entries(this.entries)) {
-        if (this.closed) break
-        if (this.changing.has(id) || !this.options.active(id) || this.entries[id] !== sub || (this.delayedUntil.get(id) ?? 0) > Date.now())
-          continue
-        const slots = this.getSlots(sub)
-        const visible = this.visible(id, all)
-        const visibleByTicket = new Map(visible.map(item => [this.ticket(id, sub.route, item), item]))
-        // From a partial list, a notification is over only where the list speaks for its session.
-        let tags: Set<string> | undefined
-        const over = (ticket: string, slot: Slot): boolean => {
-          if (visibleByTicket.has(ticket)) return false
-          if (!partial) return true
-          if (!slot.session) return false
-          tags ??= new Set([...(partial.held ?? partial.present)].map(sessionId => this.sessionTag(id, sub.route, sessionId)))
-          return partial.held ? !tags.has(slot.session) : tags.has(slot.session)
-        }
-
-        let dirty = sub.current !== undefined || sub.update !== undefined
-        for (const [ticket, slot] of Object.entries(slots)) {
-          if (!slot.update && over(ticket, slot)) {
-            delete slots[ticket]
-            dirty = true
+      // Without a usable way to Apple, subscriptions stay and nothing is sent or withdrawn until one appears.
+      if (this.options.ready?.() !== false) {
+        // Every phone is served in turn; one that sent something gets another turn in the same pass, so a backlog
+        // goes out in order without waiting for a pass per item. Each round reads the decisions again.
+        let serving = Object.keys(this.entries)
+        for (let round = 0; round < MAX_ROUNDS && serving.length && !this.closed; round++) {
+          const pending = await this.options.pending()
+          const all = itemsOf(pending)
+          const partial = Array.isArray(pending) ? undefined : pending
+          const again: string[] = []
+          for (const id of serving) {
+            if (this.closed) break
+            const sub = this.entries[id]
+            if (!sub) continue
+            const result = await this.step(id, sub, all, partial)
+            if (result === 'sent') again.push(id)
+            else if (typeof result === 'number') waitMs = Math.min(waitMs ?? result, result)
           }
-        }
-
-        // 1. End any settled Live Activity that registered an `update` token.
-        const endingEntry = Object.entries(slots).find(([ticket, slot]) => Boolean(slot.update) && over(ticket, slot))
-        if (endingEntry) {
-          const [endingTicket, endingSlot] = endingEntry
-          const abort = new AbortController()
-          this.sending.set(id, { abort, publicPreview: false })
-          try {
-            const outcome = await this.send(
-              {
-                kind: 'end',
-                token: endingSlot.update!,
-                route: sub.route,
-                ticket: endingTicket,
-                attention: 'approval',
-              },
-              abort.signal,
-            )
-            if (abort.signal.aborted || this.entries[id] !== sub) continue
-            this.noteDelivery(outcome)
-            if (outcome === 'retry') {
-              this.delayedUntil.set(id, Date.now() + 30_000)
-              continue
-            }
-            delete slots[endingTicket]
-            this.setSlots(sub, slots)
-            await this.persist()
-            this.again = true
-          } finally {
-            this.sending.delete(id)
-          }
-          continue
-        }
-
-        // 2. Start / alert the next unpushed decision (`approval` or `question`) up to MAX_ACTIVE_SLOTS concurrent tickets.
-        const currentFeed = this.options.settlements?.()
-        const candidate =
-          Object.keys(slots).length < MAX_ACTIVE_SLOTS ? visible.find(item => !(this.ticket(id, sub.route, item) in slots)) : undefined
-        if (candidate) {
-          const ticket = this.ticket(id, sub.route, candidate)
-          const token = sub.start || sub.token
-          const kind = sub.start ? 'start' : 'alert'
-          const isPriv = this.isPrivate(candidate)
-          const publicApproval = kind === 'start' && candidate.kind === 'approval' && !isPriv ? candidate : undefined
-          const preview = publicApproval?.approvalPreview
-          const session =
-            sub.previewKey && publicApproval?.sessionPreview
-              ? sealSessionPreview(sub.previewKey, sub.route, ticket, publicApproval.sessionPreview)
-              : undefined
-          const alertSession =
-            kind === 'alert' && !isPriv && sub.previewKey && candidate.sessionPreview?.title
-              ? sealAlertSession(sub.previewKey, sub.route, ticket, {
-                  title: candidate.sessionPreview.title,
-                  project: candidate.projectName,
-                })
-              : undefined
-          const safeDetail = !isPriv ? candidate.detail : undefined
-          const safeAgent = !isPriv ? (candidate.agent ?? candidate.approvalPreview?.approvalAgent) : undefined
-          const badge = kind === 'alert' ? this.badgeCount(id, sub, visible.length, currentFeed) : undefined
-          const abort = new AbortController()
-          this.sending.set(id, {
-            abort,
-            item: candidate,
-            publicPreview: !!(preview || session || alertSession || safeDetail || safeAgent),
-          })
-          try {
-            const outcome = await this.send(
-              {
-                kind,
-                token,
-                route: sub.route,
-                ticket,
-                attention: candidate.kind,
-                ...(safeDetail ? { detail: safeDetail } : {}),
-                ...(safeAgent ? { agent: safeAgent } : {}),
-                ...(badge !== undefined ? { badge } : {}),
-                approvalPreview: preview,
-                approvalSession: session,
-                ...(alertSession ? { alertSession } : {}),
-              },
-              abort.signal,
-            )
-            if (abort.signal.aborted || this.entries[id] !== sub) continue
-            this.noteDelivery(outcome)
-            if (outcome === 'retry') {
-              this.delayedUntil.set(id, Date.now() + 30_000)
-              continue
-            }
-            if (outcome === 'accepted') {
-              slots[ticket] = { session: this.sessionTag(id, sub.route, candidate.sessionId) }
-              this.setSlots(sub, slots)
-              if (badge !== undefined) sub.lastPushedBadge = badge
-            } else if (sub.start) {
-              delete sub.start
-              this.setSlots(sub, slots)
-            } else {
-              delete this.entries[id]
-            }
-            await this.persist()
-            this.again = true
-          } finally {
-            this.sending.delete(id)
-          }
-          continue
-        }
-
-        // 3. Deliver edge-triggered `Session Ready` and failure APNs alerts when the phone opted into `completions` or `failures`.
-        const wantsAnySettlement = Boolean(sub.completions || sub.failures)
-        if (wantsAnySettlement && currentFeed) {
-          const feed = currentFeed
-          const now = Date.now()
-          if (sub.settledTickets?.some(entry => now - entry.at > SETTLED_TICKET_TTL_MS)) {
-            sub.settledTickets = sub.settledTickets.filter(entry => now - entry.at <= SETTLED_TICKET_TTL_MS)
-            dirty = true
-          }
-          if (sub.settlementWatermark === undefined) {
-            sub.settlementWatermark = feed.sequence
-            if (feed.instanceId) sub.settlementInstanceId = feed.instanceId
-            this.setSlots(sub, slots)
-            await this.persist()
-            continue
-          }
-          // Host restart resets `HostNotificationHub.seq` to 0: track `instanceId` as well as `sequence < watermark` so
-          // a burst of completions right after a restart can never exceed the old watermark and get silently skipped.
-          const instanceChanged = Boolean(feed.instanceId && sub.settlementInstanceId && feed.instanceId !== sub.settlementInstanceId)
-          if (feed.instanceId && sub.settlementInstanceId !== feed.instanceId) {
-            sub.settlementInstanceId = feed.instanceId
-            dirty = true
-          }
-          if (instanceChanged || feed.sequence < sub.settlementWatermark) {
-            sub.settlementWatermark = 0
-            dirty = true
-          }
-          const deliveredIds = new Set<string>([
-            ...(sub.deliveredSettlementIds ?? []),
-            ...(sub.settledTickets ?? []).map(entry => entry.id),
-          ])
-          let watermark = sub.settlementWatermark
-          let nextSettlement: SettlementPush | undefined
-          for (const item of feed.items) {
-            if (item.seq <= watermark) continue
-            if (
-              item.active !== false
-              && item.opened !== true
-              && !deliveredIds.has(item.eventId)
-              && this.wantsSettlement(sub, item.kind)
-              && this.visibleSettlement(id, item)
-            ) {
-              nextSettlement = item
-              break
-            }
-            watermark = item.seq
-            dirty = true
-          }
-          if (nextSettlement) {
-            const ticket = this.ticket(id, sub.route, {
-              sessionId: nextSettlement.sessionId,
-              kind: nextSettlement.kind,
-              id: nextSettlement.eventId,
-            })
-            const isPriv = nextSettlement.private || this.options.privateNow?.(nextSettlement.sessionId) === true
-            const safeDetail = !isPriv ? nextSettlement.detail : undefined
-            const safeAgent = !isPriv && nextSettlement.agent ? approvalAgent.safeParse(nextSettlement.agent).data : undefined
-            const alertSession =
-              !isPriv && sub.previewKey && nextSettlement.sessionTitle
-                ? sealAlertSession(sub.previewKey, sub.route, ticket, {
-                    title: nextSettlement.sessionTitle,
-                    project: nextSettlement.projectName,
-                  })
-                : undefined
-            const badge = this.badgeCount(
-              id,
-              sub,
-              visible.length,
-              feed,
-              nextSettlement.kind === 'completed' ? nextSettlement.sessionId : undefined,
-            )
-            const abort = new AbortController()
-            this.sending.set(id, {
-              abort,
-              settlement: nextSettlement,
-              publicPreview: Boolean(safeDetail || safeAgent || alertSession),
-            })
-            try {
-              const outcome = await this.send(
-                {
-                  kind: 'alert',
-                  token: sub.token,
-                  route: sub.route,
-                  ticket,
-                  attention: nextSettlement.kind,
-                  ...(safeDetail ? { detail: safeDetail } : {}),
-                  ...(safeAgent ? { agent: safeAgent } : {}),
-                  badge,
-                  ...(alertSession ? { alertSession } : {}),
-                },
-                abort.signal,
-              )
-              if (abort.signal.aborted || this.entries[id] !== sub) continue
-              this.noteDelivery(outcome)
-              if (outcome === 'retry') {
-                this.delayedUntil.set(id, Date.now() + 30_000)
-                continue
-              }
-              if (outcome === 'accepted') {
-                sub.settlementWatermark = nextSettlement.seq
-                sub.lastPushedBadge = badge
-                sub.deliveredSettlementIds = [
-                  ...(sub.deliveredSettlementIds ?? []).filter(entry => entry !== nextSettlement.eventId),
-                  nextSettlement.eventId,
-                ].slice(-64)
-                sub.settledTickets = [
-                  ...(sub.settledTickets ?? []).filter(entry => entry.ticket !== ticket),
-                  {
-                    ticket,
-                    sessionId: nextSettlement.sessionId,
-                    id: nextSettlement.eventId,
-                    kind: nextSettlement.kind,
-                    at: Date.now(),
-                  },
-                ].slice(-16)
-                this.setSlots(sub, slots)
-              } else {
-                delete this.entries[id]
-              }
-              await this.persist()
-              this.again = true
-            } finally {
-              this.sending.delete(id)
-            }
-            continue
-          }
-          if (sub.settlementWatermark !== watermark) {
-            sub.settlementWatermark = watermark
-            dirty = true
-          }
-        }
-
-        // 4. Silent cross-device badge sync: when all facts are complete and a previously pushed icon badge drops
-        // (e.g. an approval was decided or a session was opened on Mac, or badgeMode turned off), sync the lower badge.
-        if (!partial && sub.lastPushedBadge !== undefined) {
-          const currentBadge = this.badgeCount(id, sub, visible.length, currentFeed)
-          if (currentBadge < sub.lastPushedBadge) {
-            const ticket = this.ticket(id, sub.route, {
-              sessionId: 'badge-sync',
-              kind: 'completed',
-              id: `badge:${currentBadge}`,
-            })
-            const abort = new AbortController()
-            this.sending.set(id, { abort, publicPreview: false })
-            try {
-              const outcome = await this.send(
-                {
-                  kind: 'badge',
-                  token: sub.token,
-                  route: sub.route,
-                  ticket,
-                  attention: 'completed',
-                  badge: currentBadge,
-                },
-                abort.signal,
-              )
-              if (abort.signal.aborted || this.entries[id] !== sub) continue
-              this.noteDelivery(outcome)
-              if (outcome === 'retry') {
-                this.delayedUntil.set(id, Date.now() + 30_000)
-                continue
-              }
-              if (outcome === 'accepted') {
-                sub.lastPushedBadge = currentBadge
-                this.setSlots(sub, slots)
-              } else {
-                delete this.entries[id]
-              }
-              await this.persist()
-              this.again = true
-            } finally {
-              this.sending.delete(id)
-            }
-            continue
-          }
-        }
-
-        if (dirty) {
-          this.setSlots(sub, slots)
-          await this.persist()
+          serving = again
+          if (round === MAX_ROUNDS - 1 && again.length) this.again = true
         }
       }
       this.failed = 0
@@ -1051,18 +830,404 @@ export class NativePush {
     } finally {
       this.running = false
       if (!this.closed && Object.keys(this.entries).length) {
+        const idle = 30_000 * (1 + this.failed)
         this.timer = setTimeout(
           () => {
             this.soon = false
             this.timer = undefined
             void this.flush()
           },
-          this.again ? 350 : 30_000 * (1 + this.failed),
+          this.again ? 350 : Math.max(350, Math.min(idle, waitMs ?? idle)),
         )
         this.timer.unref()
       }
       this.again = false
     }
+  }
+  /**
+   * One thing for one phone: end a Live Activity, alert a decision, alert a settlement, or (when nothing else is due)
+   * withdraw alerts that are over. `sent` when it may have more to do now; a number is when a withdraw push may go.
+   */
+  private async step(
+    id: string,
+    sub: Subscription,
+    all: PendingPush[],
+    partial: PartialPending | undefined,
+  ): Promise<'sent' | 'idle' | number> {
+    if (this.changing.has(id) || !this.options.active(id) || this.entries[id] !== sub || (this.delayedUntil.get(id) ?? 0) > Date.now())
+      return 'idle'
+    const slots = this.getSlots(sub)
+    const visible = this.visible(id, all)
+    const visibleByTicket = new Map(visible.map(item => [this.ticket(id, sub.route, item), item]))
+    // From a partial list, a notification is over only where the list speaks for its session.
+    let tags: Set<string> | undefined
+    const over = (ticket: string, slot: Slot): boolean => {
+      if (visibleByTicket.has(ticket)) return false
+      if (!partial) return true
+      if (!slot.session) return false
+      tags ??= new Set([...(partial.held ?? partial.present)].map(sessionId => this.sessionTag(id, sub.route, sessionId)))
+      return partial.held ? !tags.has(slot.session) : tags.has(slot.session)
+    }
+    const knownEnvironment = sub.environment
+    const learned = () => sub.environment !== knownEnvironment
+
+    let dirty = sub.current !== undefined || sub.update !== undefined
+    for (const [ticket, slot] of Object.entries(slots)) {
+      if (!slot.update && over(ticket, slot)) {
+        delete slots[ticket]
+        // The phone may still show the alert for a decision someone settled elsewhere.
+        this.queueDismiss(sub, ticket)
+        dirty = true
+      }
+    }
+
+    // 1. End any settled Live Activity that registered an `update` token.
+    const endingEntry = Object.entries(slots).find(([ticket, slot]) => Boolean(slot.update) && over(ticket, slot))
+    if (endingEntry) {
+      const [endingTicket, endingSlot] = endingEntry
+      const abort = new AbortController()
+      this.sending.set(id, { abort, publicPreview: false })
+      try {
+        const outcome = await this.deliver(
+          id,
+          sub,
+          {
+            kind: 'end',
+            token: endingSlot.update!,
+            route: sub.route,
+            ticket: endingTicket,
+            attention: 'approval',
+          },
+          abort.signal,
+        )
+        if (abort.signal.aborted || this.entries[id] !== sub) return 'idle'
+        this.noteDelivery(outcome)
+        if (outcome === 'retry') {
+          this.delayedUntil.set(id, Date.now() + 30_000)
+          if (dirty || learned()) await this.saveSlots(sub, slots)
+          return 'idle'
+        }
+        delete slots[endingTicket]
+        await this.saveSlots(sub, slots)
+      } finally {
+        this.sending.delete(id)
+      }
+      return 'sent'
+    }
+
+    // 2. Start / alert the next unpushed decision (`approval` or `question`) up to MAX_ACTIVE_SLOTS concurrent tickets.
+    const currentFeed = this.options.settlements?.()
+    const candidate =
+      Object.keys(slots).length < MAX_ACTIVE_SLOTS ? visible.find(item => !(this.ticket(id, sub.route, item) in slots)) : undefined
+    if (candidate) {
+      const ticket = this.ticket(id, sub.route, candidate)
+      const token = sub.start || sub.token
+      const kind = sub.start ? 'start' : 'alert'
+      const isPriv = this.isPrivate(candidate)
+      const publicApproval = kind === 'start' && candidate.kind === 'approval' && !isPriv ? candidate : undefined
+      const preview = publicApproval?.approvalPreview
+      const session =
+        sub.previewKey && publicApproval?.sessionPreview
+          ? sealSessionPreview(sub.previewKey, sub.route, ticket, publicApproval.sessionPreview)
+          : undefined
+      const alertSession =
+        kind === 'alert' && !isPriv && sub.previewKey && candidate.sessionPreview?.title
+          ? sealAlertSession(sub.previewKey, sub.route, ticket, {
+              title: candidate.sessionPreview.title,
+              project: candidate.projectName,
+            })
+          : undefined
+      const safeDetail = !isPriv ? candidate.detail : undefined
+      const safeAgent = !isPriv ? (candidate.agent ?? candidate.approvalPreview?.approvalAgent) : undefined
+      const badge = kind === 'alert' ? this.badgeCount(id, sub, visible.length, currentFeed) : undefined
+      const abort = new AbortController()
+      this.sending.set(id, {
+        abort,
+        item: candidate,
+        publicPreview: !!(preview || session || alertSession || safeDetail || safeAgent),
+      })
+      try {
+        const outcome = await this.deliver(
+          id,
+          sub,
+          {
+            kind,
+            token,
+            route: sub.route,
+            ticket,
+            attention: candidate.kind,
+            ...(safeDetail ? { detail: safeDetail } : {}),
+            ...(safeAgent ? { agent: safeAgent } : {}),
+            ...(badge !== undefined ? { badge } : {}),
+            approvalPreview: preview,
+            approvalSession: session,
+            ...(alertSession ? { alertSession } : {}),
+          },
+          abort.signal,
+        )
+        if (abort.signal.aborted || this.entries[id] !== sub) return 'idle'
+        this.noteDelivery(outcome)
+        if (outcome === 'retry') {
+          this.delayedUntil.set(id, Date.now() + 30_000)
+          if (dirty || learned()) await this.saveSlots(sub, slots)
+          return 'idle'
+        }
+        if (outcome === 'accepted') {
+          slots[ticket] = { session: this.sessionTag(id, sub.route, candidate.sessionId) }
+          this.setSlots(sub, slots)
+          if (badge !== undefined) sub.lastPushedBadge = badge
+        } else if (sub.start) {
+          delete sub.start
+          this.setSlots(sub, slots)
+        } else {
+          delete this.entries[id]
+        }
+        await this.persist()
+      } finally {
+        this.sending.delete(id)
+      }
+      return this.entries[id] === sub ? 'sent' : 'idle'
+    }
+
+    // 3. Deliver edge-triggered `Session Ready` and failure APNs alerts when the phone opted into `completions` or `failures`.
+    const wantsAnySettlement = Boolean(sub.completions || sub.failures)
+    if (wantsAnySettlement && currentFeed) {
+      const feed = currentFeed
+      const now = Date.now()
+      if (sub.settledTickets?.some(entry => now - entry.at > SETTLED_TICKET_TTL_MS)) {
+        sub.settledTickets = sub.settledTickets.filter(entry => now - entry.at <= SETTLED_TICKET_TTL_MS)
+        dirty = true
+      }
+      if (sub.settlementWatermark === undefined) {
+        sub.settlementWatermark = feed.sequence
+        if (feed.instanceId) sub.settlementInstanceId = feed.instanceId
+        await this.saveSlots(sub, slots)
+        return 'idle'
+      }
+      // A Host restart starts the feed again from 0 under a new instance: count from 0 again and rely on the delivered
+      // event IDs, so the first settlements after a restart (a run the restart interrupted, too) are never swallowed.
+      const instanceChanged = Boolean(feed.instanceId && sub.settlementInstanceId && feed.instanceId !== sub.settlementInstanceId)
+      if (feed.instanceId && sub.settlementInstanceId !== feed.instanceId) {
+        sub.settlementInstanceId = feed.instanceId
+        dirty = true
+      }
+      if (instanceChanged || feed.sequence < sub.settlementWatermark) {
+        sub.settlementWatermark = 0
+        dirty = true
+      }
+      // A completion or failure this phone was alerted to and someone has since opened elsewhere: withdraw it.
+      if (sub.withdraw && sub.settledTickets?.length) {
+        const opened = new Set(feed.items.filter(item => item.active === false || item.opened === true).map(item => item.eventId))
+        for (const entry of sub.settledTickets) {
+          if (entry.withdrawn || !opened.has(entry.id)) continue
+          entry.withdrawn = true
+          this.queueDismiss(sub, entry.ticket)
+          dirty = true
+        }
+      }
+      const deliveredIds = new Set<string>([...(sub.deliveredSettlementIds ?? []), ...(sub.settledTickets ?? []).map(entry => entry.id)])
+      let watermark = sub.settlementWatermark
+      let nextSettlement: SettlementPush | undefined
+      for (const item of feed.items) {
+        if (item.seq <= watermark) continue
+        if (
+          item.active !== false
+          && item.opened !== true
+          && !deliveredIds.has(item.eventId)
+          && this.wantsSettlement(sub, item.kind)
+          && this.visibleSettlement(id, item)
+        ) {
+          nextSettlement = item
+          break
+        }
+        watermark = item.seq
+        dirty = true
+      }
+      if (nextSettlement) {
+        const ticket = this.ticket(id, sub.route, {
+          sessionId: nextSettlement.sessionId,
+          kind: nextSettlement.kind,
+          id: nextSettlement.eventId,
+        })
+        const isPriv = nextSettlement.private || this.options.privateNow?.(nextSettlement.sessionId) === true
+        const safeDetail = !isPriv ? nextSettlement.detail : undefined
+        const safeAgent = !isPriv && nextSettlement.agent ? approvalAgent.safeParse(nextSettlement.agent).data : undefined
+        const alertSession =
+          !isPriv && sub.previewKey && nextSettlement.sessionTitle
+            ? sealAlertSession(sub.previewKey, sub.route, ticket, {
+                title: nextSettlement.sessionTitle,
+                project: nextSettlement.projectName,
+              })
+            : undefined
+        const badge = this.badgeCount(
+          id,
+          sub,
+          visible.length,
+          feed,
+          nextSettlement.kind === 'completed' ? nextSettlement.sessionId : undefined,
+        )
+        const abort = new AbortController()
+        this.sending.set(id, {
+          abort,
+          settlement: nextSettlement,
+          publicPreview: Boolean(safeDetail || safeAgent || alertSession),
+        })
+        try {
+          const outcome = await this.deliver(
+            id,
+            sub,
+            {
+              kind: 'alert',
+              token: sub.token,
+              route: sub.route,
+              ticket,
+              attention: nextSettlement.kind,
+              ...(safeDetail ? { detail: safeDetail } : {}),
+              ...(safeAgent ? { agent: safeAgent } : {}),
+              badge,
+              ...(alertSession ? { alertSession } : {}),
+            },
+            abort.signal,
+          )
+          if (abort.signal.aborted || this.entries[id] !== sub) return 'idle'
+          this.noteDelivery(outcome)
+          if (outcome === 'retry') {
+            this.delayedUntil.set(id, Date.now() + 30_000)
+            if (dirty || learned()) await this.saveSlots(sub, slots)
+            return 'idle'
+          }
+          if (outcome === 'accepted') {
+            sub.settlementWatermark = nextSettlement.seq
+            sub.lastPushedBadge = badge
+            sub.deliveredSettlementIds = [
+              ...(sub.deliveredSettlementIds ?? []).filter(entry => entry !== nextSettlement.eventId),
+              nextSettlement.eventId,
+            ].slice(-64)
+            sub.settledTickets = [
+              ...(sub.settledTickets ?? []).filter(entry => entry.ticket !== ticket),
+              {
+                ticket,
+                sessionId: nextSettlement.sessionId,
+                id: nextSettlement.eventId,
+                kind: nextSettlement.kind,
+                at: Date.now(),
+              },
+            ].slice(-16)
+            this.setSlots(sub, slots)
+          } else {
+            delete this.entries[id]
+          }
+          await this.persist()
+        } finally {
+          this.sending.delete(id)
+        }
+        return this.entries[id] === sub ? 'sent' : 'idle'
+      }
+      if (sub.settlementWatermark !== watermark) {
+        sub.settlementWatermark = watermark
+        dirty = true
+      }
+    }
+
+    // 4. Nothing else is due: one background push names the delivered alerts that are over, with the badge now.
+    let wait: number | undefined
+    if (sub.withdraw && sub.dismiss?.length) {
+      const readyAt = (this.dismissedAt.get(id) ?? 0) + DISMISS_INTERVAL_MS
+      if (readyAt > Date.now()) wait = readyAt - Date.now()
+      else {
+        const tickets = sub.dismiss.slice(0, DISMISS_LIMIT)
+        const badge = sub.badgeMode === 'off' ? undefined : this.badgeCount(id, sub, visible.length, currentFeed)
+        const abort = new AbortController()
+        this.sending.set(id, { abort, publicPreview: false })
+        this.dismissedAt.set(id, Date.now())
+        try {
+          const outcome = await this.deliver(
+            id,
+            sub,
+            {
+              kind: 'dismiss',
+              token: sub.token,
+              route: sub.route,
+              ticket: tickets[0]!,
+              attention: 'approval',
+              dismiss: tickets,
+              ...(badge !== undefined ? { badge } : {}),
+            },
+            abort.signal,
+          )
+          if (abort.signal.aborted || this.entries[id] !== sub) return 'idle'
+          // Fire and forget: a refusal (an old relay, a stale token) drops them; a retry is bounded.
+          const tries = (this.dismissTries.get(id) ?? 0) + 1
+          if (outcome !== 'retry' || tries >= DISMISS_ATTEMPTS) {
+            this.dismissTries.delete(id)
+            sub.dismiss = sub.dismiss.filter(ticket => !tickets.includes(ticket))
+            if (!sub.dismiss.length) delete sub.dismiss
+            dirty = true
+          } else this.dismissTries.set(id, tries)
+          // The withdraw carried the badge: the badge push below has nothing left to lower.
+          if (outcome === 'accepted' && badge !== undefined && !partial) sub.lastPushedBadge = badge
+          if (sub.dismiss?.length) wait = DISMISS_INTERVAL_MS
+        } finally {
+          this.sending.delete(id)
+        }
+      }
+    }
+
+    // 5. The icon badge this phone was last given is now too high (a decision made or a session opened elsewhere, or
+    // badges turned off) and no withdraw is waiting to carry the lower one: a silent push lowers it.
+    if (!partial && !sub.dismiss?.length && sub.lastPushedBadge !== undefined) {
+      const currentBadge = this.badgeCount(id, sub, visible.length, currentFeed)
+      if (currentBadge < sub.lastPushedBadge) {
+        const ticket = this.ticket(id, sub.route, {
+          sessionId: 'badge-sync',
+          kind: 'completed',
+          id: `badge:${currentBadge}`,
+        })
+        const abort = new AbortController()
+        this.sending.set(id, { abort, publicPreview: false })
+        try {
+          const outcome = await this.deliver(
+            id,
+            sub,
+            {
+              kind: 'badge',
+              token: sub.token,
+              route: sub.route,
+              ticket,
+              attention: 'completed',
+              badge: currentBadge,
+            },
+            abort.signal,
+          )
+          if (abort.signal.aborted || this.entries[id] !== sub) return 'idle'
+          if (outcome === 'retry') {
+            this.delayedUntil.set(id, Date.now() + 30_000)
+            if (dirty || learned()) await this.saveSlots(sub, slots)
+            return 'idle'
+          }
+          // Refused (a relay that cannot carry it, a stale token): given up for this count. The next alert tells a dead token.
+          sub.lastPushedBadge = currentBadge
+          await this.saveSlots(sub, slots)
+        } finally {
+          this.sending.delete(id)
+        }
+        return wait ?? 'idle'
+      }
+    }
+
+    if (dirty || learned()) await this.saveSlots(sub, slots)
+    return wait ?? 'idle'
+  }
+  private async saveSlots(sub: Subscription, slots: Record<string, Slot>): Promise<void> {
+    this.setSlots(sub, slots)
+    await this.persist()
+  }
+  /** Queues a withdraw for a delivered alert, for a phone that handles them. Bounded: the oldest is dropped first. */
+  private queueDismiss(sub: Subscription, ticket: string): boolean {
+    if (!sub.withdraw) return false
+    if (sub.dismiss?.includes(ticket)) return false
+    sub.dismiss = [...(sub.dismiss ?? []), ticket].slice(-32)
+    return true
   }
   close() {
     this.closed = true

@@ -483,6 +483,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
     draftHash: hex,
   },
   'native.push.channel.changed': { action: 'create', kind: 'bark' },
+  'native.push.apns.changed': { action: 'save', environment: 'sandbox' },
 }
 
 describe('audit actions', () => {

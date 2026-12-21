@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto'
 import { dirname, isAbsolute } from 'node:path'
 import { isIP } from 'node:net'
 import { createSecureContext } from 'node:tls'
@@ -221,7 +222,8 @@ export async function loadRelayConfig(path: string) {
     const authToken = config.pushBridge.tokenFile
       ? (await privateFile(config.pushBridge.tokenFile, 512)).toString('utf8').trim()
       : registrationToken
-        ? registrationToken.toString('hex')
+        ? // Not the registration token itself: a Host derives the same bearer, so the token never travels.
+          createHmac('sha256', registrationToken).update('latch-relay-push-bridge-v1').digest('hex')
         : ''
     if (authToken.length < 32) throw new Error('Push bridge requires tokenFile or registrationTokenFile')
     pushBridge = {

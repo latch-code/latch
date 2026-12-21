@@ -45,6 +45,11 @@ const bridgeConfigSchema = z
   })
   .refine(value => value.allowPrivate === true || value.url.startsWith('https://'))
 const configSchema = z.union([directConfigSchema, bridgeConfigSchema])
+/** What 设置 › 通知 saves for direct APNs: the same fields as a hand-written identity/apns.json. */
+export const apnsDirectInput = directConfigSchema.omit({ mode: true })
+export type ApnsDirectInput = z.infer<typeof apnsDirectInput>
+export const pushEnvironment = z.enum(['sandbox', 'production'])
+export type PushEnvironment = z.infer<typeof pushEnvironment>
 export const pushToken = z.string().regex(/^(?:[0-9a-f]{2}){16,256}$/u)
 export const pushRoute = z.uuid()
 export const pushTicket = z.string().regex(/^[0-9a-f]{32}$/u)
@@ -81,8 +86,11 @@ export const alertDetail = z.enum([
   'schedule-result',
   'team-ready',
   'pr-feedback',
+  'host-stopped',
 ])
 export type AlertDetail = z.infer<typeof alertDetail>
+/** Details a relay bridge deployed before `host-stopped` existed accepts; a newer word is dropped on its 400. */
+const BRIDGE_LEGACY_DETAILS: ReadonlySet<string> = new Set(alertDetail.options.filter(detail => detail !== 'host-stopped'))
 const approvalPreview = z.strictObject({
   approvalOperation: z.enum([
     'readFile',
@@ -107,24 +115,35 @@ const approvalPreview = z.strictObject({
   approvalOutsideSandbox: z.literal(true).optional(),
 })
 export type ApprovalPreview = z.infer<typeof approvalPreview>
-type AppleDelivery = 'accepted' | 'invalid' | 'retry'
+export type AppleDelivery = 'accepted' | 'invalid' | 'retry'
 export type AppleSend = ((message: AppleMessage, signal: AbortSignal) => Promise<AppleDelivery>) & {
   mode?: 'direct' | 'relay-bridge'
+  /** The environment a message without one goes to; absent when the far end decides (a relay's own default). */
+  environment?: PushEnvironment
   close?: () => void
 }
 export interface AppleMessage {
   token: string
   attention: 'approval' | 'question' | 'completed' | 'failed'
-  kind: 'alert' | 'start' | 'end' | 'badge'
+  /**
+   * `badge`: a silent push that only lowers the icon badge. `dismiss`: a background push naming delivered alerts the
+   * phone should remove (`dismiss` tickets, `badge`).
+   */
+  kind: 'alert' | 'start' | 'end' | 'badge' | 'dismiss'
   route: string
   ticket: string
+  /** The phone's APNs environment; absent means the sender's configured one. */
+  environment?: PushEnvironment
   detail?: AlertDetail
   agent?: ApprovalPreview['approvalAgent']
   badge?: number
   approvalPreview?: ApprovalPreview
   approvalSession?: string
   alertSession?: string
+  dismiss?: string[]
 }
+/** At most this many tickets travel in one background withdraw push. */
+export const DISMISS_LIMIT = 16
 
 export async function readPushFile(path: string): Promise<Buffer | undefined> {
   let handle
@@ -169,6 +188,7 @@ function closedAlertBody(attention: AppleMessage['attention'], detail: AlertDeta
   if (detail === 'turn-ended') return '一个会话回合意外中断，点按查看。'
   if (detail === 'unknown-outcome') return '一个会话有结果未知待核对。'
   if (detail === 'schedule-paused') return '定时任务已暂停，点按检查。'
+  if (detail === 'host-stopped') return 'Latch 重启打断了一个会话，点按查看。'
   return '一个会话需要你查看。'
 }
 
@@ -194,6 +214,7 @@ function closedAlertSubtitle(attention: AppleMessage['attention'], detail: Alert
   if (detail === 'turn-ended') return '回合意外中断'
   if (detail === 'unknown-outcome') return '结果待核对'
   if (detail === 'schedule-paused') return '定时任务已暂停'
+  if (detail === 'host-stopped') return '被 Latch 重启打断'
   return agentName ? `${agentName} · 执行异常` : '执行异常'
 }
 
@@ -206,10 +227,15 @@ function alertCategory(attention: AppleMessage['attention']): string {
 
 /** Public approval previews have a closed wire vocabulary. Session and decision identifiers stay on the Host. */
 export function applePayload(message: AppleMessage, timestamp: number) {
-  if (message.kind === 'badge') {
-    const safeBadge =
-      typeof message.badge === 'number' && Number.isInteger(message.badge) && message.badge >= 0 && message.badge <= 999 ? message.badge : 0
-    return { aps: { badge: safeBadge } }
+  if (message.kind === 'badge') return { aps: { badge: safeBadgeOf(message.badge) ?? 0 } }
+  if (message.kind === 'dismiss') {
+    const tickets = (message.dismiss ?? []).filter(ticket => pushTicket.safeParse(ticket).success).slice(0, DISMISS_LIMIT)
+    return {
+      aps: { 'content-available': 1 },
+      route: message.route,
+      dismiss: tickets,
+      ...(safeBadgeOf(message.badge) !== undefined ? { badgeCount: safeBadgeOf(message.badge) } : {}),
+    }
   }
   const safeDetail = message.detail ? alertDetail.safeParse(message.detail).data : undefined
   const safeAgentId = message.agent ? approvalAgent.safeParse(message.agent).data : undefined
@@ -219,10 +245,7 @@ export function applePayload(message: AppleMessage, timestamp: number) {
   const alert = { title: 'Latch', subtitle, body }
   if (message.kind === 'alert') {
     const group = message.attention === 'completed' ? 'ready' : message.attention === 'failed' ? 'problem' : 'decision'
-    const safeBadge =
-      typeof message.badge === 'number' && Number.isInteger(message.badge) && message.badge >= 0 && message.badge <= 999
-        ? message.badge
-        : undefined
+    const safeBadge = safeBadgeOf(message.badge)
     const sealedAlert = message.alertSession ? sealedApprovalSession.safeParse(message.alertSession).data : undefined
     const relevanceScore = message.attention === 'completed' ? 0.65 : message.attention === 'failed' ? 0.85 : 1
     return {
@@ -258,6 +281,10 @@ export function applePayload(message: AppleMessage, timestamp: number) {
   }
 }
 
+function safeBadgeOf(badge: number | undefined): number | undefined {
+  return typeof badge === 'number' && Number.isInteger(badge) && badge >= 0 && badge <= 999 ? badge : undefined
+}
+
 const encoded = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url')
 
 /**
@@ -266,11 +293,16 @@ const encoded = (value: object) => Buffer.from(JSON.stringify(value)).toString('
  */
 export function appleExpiration(message: Pick<AppleMessage, 'kind' | 'attention'>, timestamp: number): number {
   if (message.kind === 'end' || message.kind === 'badge') return timestamp + 300
+  if (message.kind === 'dismiss') return timestamp + 3_600
   if (message.kind === 'alert' && (message.attention === 'completed' || message.attention === 'failed')) return timestamp + 86_400
   return timestamp + 3_600
 }
 
 const APNS_POOL_IDLE_MS = 60_000
+const APPLE_ORIGIN: Record<PushEnvironment, string> = {
+  production: 'https://api.push.apple.com',
+  sandbox: 'https://api.sandbox.push.apple.com',
+}
 
 const bridgeResponseSchema = z.object({
   delivery: z.enum(['accepted', 'invalid-token', 'retry']),
@@ -282,9 +314,128 @@ function hostPortOf(url: URL): string {
   return `${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}`
 }
 
+/** What a bridge request falls back to when the message does not say: the file's environment and bundle topic. */
+export interface BridgeDefaults {
+  environment?: PushEnvironment | undefined
+  topic?: string | undefined
+}
+
+/**
+ * The closed `POST /v1/push` request body both relay bridges accept. `legacy` leaves out what a bridge deployed before
+ * it existed refuses: a newer detail word and the sealed alert title.
+ */
+export function bridgeRequestBody(message: AppleMessage, defaults: BridgeDefaults = {}, legacy = false): string {
+  const nowSec = Math.floor(Date.now() / 1000)
+  const ttlSeconds = Math.max(60, Math.min(86_400, appleExpiration(message, nowSec) - nowSec))
+  const env = message.environment ?? defaults.environment
+  const base = {
+    deviceToken: message.token,
+    ...(defaults.topic ? { topic: defaults.topic } : {}),
+    ...(env ? { environment: env } : {}),
+  }
+  if (message.kind === 'dismiss') {
+    const tickets = (message.dismiss ?? []).filter(ticket => pushTicket.safeParse(ticket).success).slice(0, DISMISS_LIMIT)
+    const badge = safeBadgeOf(message.badge)
+    return JSON.stringify({
+      ...base,
+      kind: 'dismiss',
+      route: message.route,
+      tickets,
+      ttlSeconds,
+      ...(badge !== undefined ? { badge } : {}),
+    })
+  }
+  if (message.kind === 'badge')
+    return JSON.stringify({
+      ...base,
+      kind: 'badge-sync',
+      route: message.route,
+      badge: safeBadgeOf(message.badge) ?? 0,
+      ttlSeconds,
+      collapseId: `badge:${message.route}`,
+    })
+  const bridgeKind = message.kind === 'end' ? 'live-activity-end' : message.kind === 'start' ? 'live-activity-start' : 'alert'
+  const detail =
+    bridgeKind !== 'live-activity-end' && message.detail && !(legacy && !BRIDGE_LEGACY_DETAILS.has(message.detail))
+      ? message.detail
+      : undefined
+  return JSON.stringify({
+    ...base,
+    kind: bridgeKind,
+    ...(bridgeKind !== 'live-activity-end' ? { attention: message.attention } : {}),
+    route: message.route,
+    ticket: message.ticket,
+    ttlSeconds,
+    ...(detail ? { detail } : {}),
+    ...(bridgeKind !== 'live-activity-end' && message.agent ? { agent: message.agent } : {}),
+    ...(bridgeKind === 'alert' && message.badge !== undefined ? { badge: message.badge } : {}),
+    ...(bridgeKind === 'alert' && message.alertSession && !legacy ? { alertSession: message.alertSession } : {}),
+    ...(bridgeKind === 'live-activity-start' && message.approvalPreview ? { approvalPreview: message.approvalPreview } : {}),
+    ...(bridgeKind === 'live-activity-start' && message.approvalSession ? { approvalSession: message.approvalSession } : {}),
+  })
+}
+
+/** One bridge POST's answer: its HTTP status and, on 200, the parsed body. A transport failure throws. */
+export type BridgePost = (body: string, signal: AbortSignal) => Promise<{ status: number; json?: unknown }>
+
+/**
+ * Sends one message through a relay bridge. A bridge deployed before a field or word existed answers 400: an alert that
+ * carried one is sent once more without it (generic wording, no sealed title), and a silent push it cannot carry (a
+ * withdraw, a badge) is reported `invalid`, so the caller drops that push rather than holding the phone's queue on it.
+ */
+export async function bridgeDeliver(
+  post: BridgePost,
+  message: AppleMessage,
+  defaults: BridgeDefaults | undefined,
+  signal: AbortSignal,
+): Promise<AppleDelivery | 'absent'> {
+  const silent = message.kind === 'dismiss' || message.kind === 'badge'
+  let reply = await post(bridgeRequestBody(message, defaults), signal)
+  const newer = Boolean(message.alertSession) || Boolean(message.detail && !BRIDGE_LEGACY_DETAILS.has(message.detail))
+  if (reply.status === 400 && newer && !silent) reply = await post(bridgeRequestBody(message, defaults, true), signal)
+  if (reply.status === 404) return 'absent'
+  if (reply.status === 400 && silent) return 'invalid'
+  if (reply.status !== 200) return 'retry'
+  const parsed = bridgeResponseSchema.safeParse(reply.json)
+  if (!parsed.success) return 'retry'
+  return parsed.data.delivery === 'invalid-token' ? 'invalid' : parsed.data.delivery
+}
+
+/** A parsed identity/apns.json, without the private key. */
+export type ApnsFileSummary =
+  | { mode: 'direct'; environment: PushEnvironment; teamId: string; keyId: string }
+  | { mode: 'relay-bridge'; environment?: PushEnvironment }
+
+export const apnsConfigPath = (dataDir: string) => join(dataDir, 'identity', 'apns.json')
+
+/** Reads identity/apns.json: `undefined` when absent; throws `push-config-invalid` when it cannot be used. */
+export async function readApnsFile(dataDir: string): Promise<ApnsFileSummary | undefined> {
+  try {
+    const raw = await readPushFile(apnsConfigPath(dataDir))
+    if (!raw) return undefined
+    const config = configSchema.parse(JSON.parse(raw.toString('utf8')))
+    if (config.mode === 'relay-bridge') return { mode: 'relay-bridge', ...(config.environment ? { environment: config.environment } : {}) }
+    return { mode: 'direct', environment: config.environment, teamId: config.teamId, keyId: config.keyId }
+  } catch {
+    throw new AppError(500, 'push-config-invalid', '请核对 identity/apns.json 的内容、文件所有者和访问权限。')
+  }
+}
+
+/** Checks a direct APNs key the way the sender will use it: an ES256 (P-256) private key. */
+export function checkApnsKey(privateKey: string): void {
+  let curve: string | undefined
+  try {
+    curve = createPrivateKey(privateKey).asymmetricKeyDetails?.namedCurve
+  } catch {
+    curve = undefined
+  }
+  if (curve !== 'prime256v1') throw new AppError(400, 'push-key-invalid', '请选择 Apple 提供的 .p8 推送密钥文件。')
+}
+
 /**
  * A local operator installs either the Apple signing key (`direct`, default) or a Relay zero-knowledge Push Bridge
- * (`relay-bridge`) in identity/apns.json. Direct APNs reuses a single persistent HTTP/2 session per origin.
+ * (`relay-bridge`) in identity/apns.json. Direct APNs reuses one persistent HTTP/2 session per Apple origin; each
+ * message goes to its phone's environment, or the configured one.
  */
 export async function appleSender(
   dataDir: string,
@@ -292,137 +443,111 @@ export async function appleSender(
   fetchBridge?: FetchLike,
 ): Promise<AppleSend | undefined> {
   try {
-    const raw = await readPushFile(join(dataDir, 'identity', 'apns.json'))
+    const raw = await readPushFile(apnsConfigPath(dataDir))
     if (!raw) return undefined
     const config = configSchema.parse(JSON.parse(raw.toString('utf8')))
     if (config.mode === 'relay-bridge') {
       const target = new URL('/v1/push', config.url)
       const allowTarget = config.allowPrivate ? [hostPortOf(target)] : []
       const sendFetch = fetchBridge ?? createEgressFetch({ allow: () => allowTarget, connectTimeoutMs: 8_000 })
+      const post: BridgePost = async (body, signal) => {
+        const response = await sendFetch(target.href, {
+          method: 'POST',
+          redirect: 'error',
+          headers: { authorization: `Bearer ${config.token}`, 'content-type': 'application/json' },
+          body,
+          signal,
+        })
+        if (response.status !== 200) {
+          await response.body?.cancel().catch(() => {})
+          return { status: response.status }
+        }
+        return { status: 200, json: await response.json().catch(() => undefined) }
+      }
       const sender: AppleSend = async (message, signal) => {
         if (signal.aborted) return 'retry'
-        const timeout = new AbortController()
-        const timer = setTimeout(() => timeout.abort(), 8_000)
-        timer.unref()
-        const nowSec = Math.floor(Date.now() / 1000)
-        const ttlSeconds = Math.max(60, Math.min(86_400, appleExpiration(message, nowSec) - nowSec))
-        const bridgeKind =
-          message.kind === 'end'
-            ? 'live-activity-end'
-            : message.kind === 'start'
-              ? 'live-activity-start'
-              : message.kind === 'badge'
-                ? 'badge-sync'
-                : 'alert'
+        const timeout = AbortSignal.timeout(8_000)
         try {
-          const response = await sendFetch(target.href, {
-            method: 'POST',
-            redirect: 'error',
-            headers: {
-              authorization: `Bearer ${config.token}`,
-              'content-type': 'application/json',
-            },
-            body: JSON.stringify(
-              bridgeKind === 'badge-sync'
-                ? {
-                    deviceToken: message.token,
-                    kind: bridgeKind,
-                    route: message.route,
-                    badge: message.badge ?? 0,
-                    ttlSeconds,
-                    collapseId: `badge:${message.route}`,
-                    ...(config.topic ? { topic: config.topic } : {}),
-                    ...(config.environment ? { environment: config.environment } : {}),
-                  }
-                : {
-                    deviceToken: message.token,
-                    kind: bridgeKind,
-                    ...(bridgeKind !== 'live-activity-end' ? { attention: message.attention } : {}),
-                    route: message.route,
-                    ticket: message.ticket,
-                    ttlSeconds,
-                    ...(config.topic ? { topic: config.topic } : {}),
-                    ...(config.environment ? { environment: config.environment } : {}),
-                    ...(bridgeKind !== 'live-activity-end' && message.detail ? { detail: message.detail } : {}),
-                    ...(bridgeKind !== 'live-activity-end' && message.agent ? { agent: message.agent } : {}),
-                    ...(bridgeKind === 'alert' && message.badge !== undefined ? { badge: message.badge } : {}),
-                    ...(bridgeKind === 'alert' && message.alertSession ? { alertSession: message.alertSession } : {}),
-                    ...(bridgeKind === 'live-activity-start' && message.approvalPreview
-                      ? { approvalPreview: message.approvalPreview }
-                      : {}),
-                    ...(bridgeKind === 'live-activity-start' && message.approvalSession
-                      ? { approvalSession: message.approvalSession }
-                      : {}),
-                  },
-            ),
-            signal: AbortSignal.any([signal, timeout.signal]),
-          })
-          if (response.status !== 200) {
-            await response.body?.cancel().catch(() => {})
-            return 'retry'
-          }
-          const parsed = bridgeResponseSchema.safeParse(await response.json().catch(() => undefined))
-          if (!parsed.success) return 'retry'
-          return parsed.data.delivery === 'invalid-token' ? 'invalid' : parsed.data.delivery
+          const outcome = await bridgeDeliver(post, message, config, AbortSignal.any([signal, timeout]))
+          return outcome === 'absent' ? 'retry' : outcome
         } catch {
           return 'retry'
-        } finally {
-          clearTimeout(timer)
         }
       }
       sender.mode = 'relay-bridge'
+      if (config.environment) sender.environment = config.environment
       sender.close = () => {}
       return sender
     }
 
     const key = createPrivateKey(config.privateKey)
     if (key.asymmetricKeyDetails?.namedCurve !== 'prime256v1') throw new Error('invalid-key')
-    const origin = config.environment === 'production' ? 'https://api.push.apple.com' : 'https://api.sandbox.push.apple.com'
     let bearer = '',
       issued = 0
-    let pooled: ClientHttp2Session | undefined
-    let idleTimer: ReturnType<typeof setTimeout> | undefined
-    let inflight = 0
     let closed = false
-
-    const dropSession = (target?: ClientHttp2Session) => {
-      if (target && pooled !== target) return
-      clearTimeout(idleTimer)
-      idleTimer = undefined
-      const current = pooled
-      pooled = undefined
-      if (current && !current.destroyed) current.destroy()
-    }
-    const scheduleIdle = () => {
-      clearTimeout(idleTimer)
-      idleTimer = undefined
-      if (!pooled || inflight > 0 || closed) return
-      idleTimer = setTimeout(() => {
-        if (inflight === 0) dropSession()
-      }, APNS_POOL_IDLE_MS)
-      idleTimer.unref()
-    }
-    const acquire = (): ClientHttp2Session => {
-      if (pooled && !pooled.destroyed && !pooled.closed) return pooled
-      dropSession()
-      const created = connectApple(origin)
-      pooled = created
-      const release = () => {
-        if (pooled === created) {
+    const pools = new Map<string, ReturnType<typeof originPool>>()
+    const originPool = (origin: string) => {
+      let pooled: ClientHttp2Session | undefined
+      let idleTimer: ReturnType<typeof setTimeout> | undefined
+      let inflight = 0
+      const dropSession = (target?: ClientHttp2Session) => {
+        if (target && pooled !== target) return
+        clearTimeout(idleTimer)
+        idleTimer = undefined
+        const current = pooled
+        pooled = undefined
+        if (current && !current.destroyed) current.destroy()
+      }
+      const scheduleIdle = () => {
+        clearTimeout(idleTimer)
+        idleTimer = undefined
+        if (!pooled || inflight > 0 || closed) return
+        idleTimer = setTimeout(() => {
+          if (inflight === 0) dropSession()
+        }, APNS_POOL_IDLE_MS)
+        idleTimer.unref()
+      }
+      const acquire = (): ClientHttp2Session => {
+        if (pooled && !pooled.destroyed && !pooled.closed) return pooled
+        dropSession()
+        const created = connectApple(origin)
+        pooled = created
+        const release = () => {
+          if (pooled === created) {
+            clearTimeout(idleTimer)
+            idleTimer = undefined
+            pooled = undefined
+          }
+        }
+        created.once('close', release)
+        created.once('goaway', () => {
+          release()
+          if (!created.destroyed) created.close()
+        })
+        created.on('error', () => {
+          dropSession(created)
+        })
+        return created
+      }
+      return {
+        acquire,
+        dropSession,
+        begin() {
           clearTimeout(idleTimer)
           idleTimer = undefined
-          pooled = undefined
-        }
+          inflight++
+        },
+        end() {
+          inflight = Math.max(0, inflight - 1)
+          scheduleIdle()
+        },
       }
-      created.once('close', release)
-      created.once('goaway', () => {
-        release()
-        if (!created.destroyed) created.close()
-      })
-      created.on('error', () => {
-        dropSession(created)
-      })
-      return created
+    }
+    const poolOf = (environment: PushEnvironment) => {
+      const origin = APPLE_ORIGIN[environment]
+      let pool = pools.get(origin)
+      if (!pool) pools.set(origin, (pool = originPool(origin)))
+      return pool
     }
 
     const sender: AppleSend = async (message, signal) => {
@@ -433,17 +558,16 @@ export async function appleSender(
         bearer = claims + '.' + sign('sha256', Buffer.from(claims), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url')
         issued = timestamp
       }
+      const pool = poolOf(message.environment ?? config.environment)
       return new Promise<AppleDelivery>(resolve => {
         let session: ClientHttp2Session
         try {
-          session = acquire()
+          session = pool.acquire()
         } catch {
           resolve('retry')
           return
         }
-        clearTimeout(idleTimer)
-        idleTimer = undefined
-        inflight++
+        pool.begin()
         let finished = false
         let request: ReturnType<ClientHttp2Session['request']> | undefined
         const finish = (result: AppleDelivery, broken = false) => {
@@ -454,9 +578,8 @@ export async function appleSender(
           session.off('error', onSessionError)
           session.off('close', onSessionClose)
           if (request && !request.destroyed && result === 'retry') request.destroy()
-          if (broken) dropSession(session)
-          inflight = Math.max(0, inflight - 1)
-          scheduleIdle()
+          if (broken) pool.dropSession(session)
+          pool.end()
           resolve(result)
         }
         const abort = () => finish('retry')
@@ -469,16 +592,17 @@ export async function appleSender(
         session.once('close', onSessionClose)
         const live = message.kind === 'start' || message.kind === 'end'
         const baseTopic = config.topic ?? 'codes.latch.ios'
+        const background = message.kind === 'dismiss'
         try {
           request = session.request({
             ':method': 'POST',
             ':path': '/3/device/' + message.token,
             authorization: 'bearer ' + bearer,
             'apns-topic': baseTopic + (live ? '.push-type.liveactivity' : ''),
-            'apns-push-type': live ? 'liveactivity' : 'alert',
-            'apns-priority': message.kind === 'badge' || message.kind === 'end' ? '5' : '10',
+            'apns-push-type': live ? 'liveactivity' : background ? 'background' : 'alert',
+            'apns-priority': background || message.kind === 'badge' || message.kind === 'end' ? '5' : '10',
             'apns-expiration': String(appleExpiration(message, timestamp)),
-            'apns-collapse-id': message.kind === 'badge' ? `badge:${message.route}` : message.ticket,
+            ...(background ? {} : { 'apns-collapse-id': message.kind === 'badge' ? `badge:${message.route}` : message.ticket }),
           })
         } catch {
           finish('retry', true)
@@ -513,9 +637,10 @@ export async function appleSender(
       })
     }
     sender.mode = 'direct'
+    sender.environment = config.environment
     sender.close = () => {
       closed = true
-      dropSession()
+      for (const pool of pools.values()) pool.dropSession()
     }
     return sender
   } catch {

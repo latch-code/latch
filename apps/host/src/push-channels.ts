@@ -19,6 +19,9 @@ import type { PartialPending, PendingPush, SettlementPush } from './native-push.
 const MAX_CHANNELS = 8
 const MAX_DELIVERED_IDS = 64
 const REQUEST_TIMEOUT_MS = 8_000
+/** A delivery that fails for a reason that may pass (network, timeout, 429, 5xx) is tried this many times in all. */
+const DELIVERY_ATTEMPTS = 3
+const RETRY_DELAYS_MS = [2_000, 10_000] as const
 const presetDisplayName = new Map(AGENT_PRESETS.map(preset => [preset.id, preset.name]))
 
 const eventsSchema = z.strictObject({
@@ -175,7 +178,10 @@ interface ChannelRuntimeStatus {
   lastSentAt?: string
   lastStatus?: 'ok' | 'error'
   lastError?: string
+  /** How many attempts the last failed delivery made before it was given up. */
+  lastAttempts?: number
 }
+type DeliveryResult = { ok: boolean; statusCode?: number; error?: string; retriable?: boolean }
 
 export interface PushChannelDispatcherOptions {
   pending(): Promise<PendingPush[] | PartialPending>
@@ -258,6 +264,7 @@ function noticeCopy(
   if (detail === 'turn-ended') return { title: 'Latch · 回合意外中断', body: '一个会话回合意外中断，打开查看。' }
   if (detail === 'unknown-outcome') return { title: 'Latch · 结果待核对', body: '一个会话结果待核对，打开确认。' }
   if (detail === 'schedule-paused') return { title: 'Latch · 定时任务已暂停', body: '定时任务已暂停，打开检查。' }
+  if (detail === 'host-stopped') return { title: 'Latch · 被 Latch 重启打断', body: 'Latch 重启打断了一个会话，打开查看。' }
   return { title: agentName ? `Latch · ${agentName} 执行异常` : 'Latch · 执行异常', body: '一个会话需要你查看。' }
 }
 
@@ -270,9 +277,9 @@ function classifyFailure(error: unknown): string {
 }
 
 /**
- * Zero-barrier low-power push channel dispatcher (Bark / ntfy / Custom Webhook).
- * Runs completely independently of Apple APNs credentials so users always receive completion, failure, approval and
- * question alerts on their phone when away from their Mac, while keeping all channel secrets private on the Host.
+ * Bark / ntfy / webhook channels: the person's own push service, independent of Apple push. Channel secrets stay on the
+ * Host. A delivery is counted as sent only after the service answers 2xx; one that fails for a reason that may pass is
+ * tried 3 times in all, then given up and shown as the channel's last error.
  */
 export class PushChannelDispatcher {
   private readonly configPath: string
@@ -282,6 +289,9 @@ export class PushChannelDispatcher {
   private state: StoredState
   private readonly runtime = new Map<string, ChannelRuntimeStatus>()
   private readonly notifiedPending = new Set<string>()
+  /** Deliveries started and not yet settled (sent, or given up after retries): pending keys and settlement event IDs. */
+  private readonly dispatching = new Set<string>()
+  private readonly retryTimers = new Set<ReturnType<typeof setTimeout>>()
   private readonly inflight = new Set<AbortController>()
   private readonly fetchByPolicy: (allowTarget?: string) => FetchLike
   private serial: Promise<void> = Promise.resolve()
@@ -575,15 +585,50 @@ export class PushChannelDispatcher {
   async sendTest(id: string): Promise<{ ok: boolean; statusCode?: number; error?: string }> {
     const channel = this.channels.find(item => item.id === id)
     if (!channel) throw new AppError(404, 'push-channel-missing', '没有找到这个推送通道。')
-    return this.deliver(channel, {
+    // A test is one attempt: the person sees its own result.
+    const { retriable: _retriable, ...result } = await this.deliver(channel, {
       attention: 'completed',
       title: 'Latch · 测试通知',
-      body: '低功耗推送通道已连通，离开电脑后将及时送达完成与审批提醒。',
+      body: '低功耗推送通道已连通。',
       isTest: true,
     })
+    return result
   }
 
-  private async deliver(channel: StoredChannel, notice: PushNotice): Promise<{ ok: boolean; statusCode?: number; error?: string }> {
+  /**
+   * Delivers in the background: the first attempt is awaited by the caller (`first`); a failure that may pass is tried
+   * again after 2 s and 10 s, outside the flush, on the channel as it is then. `final` is whether it was sent at all.
+   */
+  private dispatch(channelId: string, notice: PushNotice): { first: Promise<void>; final: Promise<boolean> } {
+    let settle!: (sent: boolean) => void
+    const final = new Promise<boolean>(resolve => {
+      settle = resolve
+    })
+    const attempt = async (count: number): Promise<void> => {
+      const channel = this.channels.find(item => item.id === channelId && item.enabled)
+      if (!channel || this.closed) {
+        settle(false)
+        return
+      }
+      const result = await this.deliver(channel, notice, count)
+      if (result.ok || !result.retriable || count >= DELIVERY_ATTEMPTS || this.closed) {
+        settle(result.ok)
+        return
+      }
+      const timer = setTimeout(
+        () => {
+          this.retryTimers.delete(timer)
+          void attempt(count + 1)
+        },
+        RETRY_DELAYS_MS[count - 1],
+      )
+      timer.unref()
+      this.retryTimers.add(timer)
+    }
+    return { first: attempt(1).catch(() => settle(false)), final }
+  }
+
+  private async deliver(channel: StoredChannel, notice: PushNotice, attempt = 1): Promise<DeliveryResult> {
     const bodyText = channel.includeTitle && notice.sessionTitle ? `${notice.sessionTitle}\n${notice.body}` : notice.body
     const abort = new AbortController()
     this.inflight.add(abort)
@@ -593,7 +638,7 @@ export class PushChannelDispatcher {
       this.runtime.set(channel.id, {
         lastSentAt: new Date().toISOString(),
         lastStatus: ok ? 'ok' : 'error',
-        ...(error ? { lastError: error } : {}),
+        ...(error ? { lastError: error, lastAttempts: attempt } : {}),
       })
     }
     try {
@@ -667,11 +712,11 @@ export class PushChannelDispatcher {
       }
       const code = `http-${response.status}`
       record(false, code)
-      return { ok: false, statusCode: response.status, error: code }
+      return { ok: false, statusCode: response.status, error: code, retriable: response.status === 429 || response.status >= 500 }
     } catch (error) {
       const code = classifyFailure(error)
       record(false, code)
-      return { ok: false, error: code }
+      return { ok: false, error: code, retriable: !code.startsWith('egress-') }
     } finally {
       clearTimeout(timer)
       this.inflight.delete(abort)
@@ -702,18 +747,22 @@ export class PushChannelDispatcher {
           const eventKey = `${channel.id}:${item.kind}:${item.id}`
           activeKeys.add(eventKey)
           if (!channel.events[item.kind]) continue
-          if (this.notifiedPending.has(eventKey)) continue
-          this.notifiedPending.add(eventKey)
-          dispatches.push(
-            this.deliver(channel, {
-              attention: item.kind,
-              ...(safeDetail ? { detail: safeDetail } : {}),
-              ...(safeAgent ? { agent: safeAgent } : {}),
-              title: copy.title,
-              body: copy.body,
-              ...(sessionTitle ? { sessionTitle } : {}),
-            }),
-          )
+          if (this.notifiedPending.has(eventKey) || this.dispatching.has(eventKey)) continue
+          // Counted as told only once it was sent or given up, so a stop mid-delivery tries it again.
+          this.dispatching.add(eventKey)
+          const delivery = this.dispatch(channel.id, {
+            attention: item.kind,
+            ...(safeDetail ? { detail: safeDetail } : {}),
+            ...(safeAgent ? { agent: safeAgent } : {}),
+            title: copy.title,
+            body: copy.body,
+            ...(sessionTitle ? { sessionTitle } : {}),
+          })
+          dispatches.push(delivery.first)
+          void delivery.final.then(() => {
+            this.dispatching.delete(eventKey)
+            this.notifiedPending.add(eventKey)
+          })
         }
       }
       // Forget settled pending keys so future distinct decisions remain bounded in memory.
@@ -748,7 +797,7 @@ export class PushChannelDispatcher {
           if (item.seq <= watermark) continue
           watermark = item.seq
           stateDirty = true
-          if (item.active === false || item.opened === true || delivered.has(item.eventId)) continue
+          if (item.active === false || item.opened === true || delivered.has(item.eventId) || this.dispatching.has(item.eventId)) continue
           const isPriv = item.private || this.options.privateNow?.(item.sessionId) === true
           const safeDetail = isPriv ? undefined : item.detail
           const safeAgent = isPriv ? undefined : item.agent
@@ -756,20 +805,29 @@ export class PushChannelDispatcher {
           const sessionTitle = isPriv ? undefined : sanitizeSessionTitle(this.options.sessionTitle?.(item.sessionId))
           const targets = activeChannels.filter(channel => channel.events[item.kind])
           if (targets.length === 0) continue
-          delivered.add(item.eventId)
-          this.state.deliveredSettlementIds = [...delivered].slice(-MAX_DELIVERED_IDS)
-          for (const channel of targets) {
-            dispatches.push(
-              this.deliver(channel, {
-                attention: item.kind,
-                ...(safeDetail ? { detail: safeDetail } : {}),
-                ...(safeAgent ? { agent: safeAgent } : {}),
-                title: copy.title,
-                body: copy.body,
-                ...(sessionTitle ? { sessionTitle } : {}),
-              }),
-            )
-          }
+          const eventId = item.eventId
+          this.dispatching.add(eventId)
+          const finals = targets.map(channel => {
+            const delivery = this.dispatch(channel.id, {
+              attention: item.kind,
+              ...(safeDetail ? { detail: safeDetail } : {}),
+              ...(safeAgent ? { agent: safeAgent } : {}),
+              title: copy.title,
+              body: copy.body,
+              ...(sessionTitle ? { sessionTitle } : {}),
+            })
+            dispatches.push(delivery.first)
+            return delivery.final
+          })
+          // Recorded as delivered only when every channel sent it or gave up on it.
+          void Promise.all(finals).then(() => {
+            this.dispatching.delete(eventId)
+            this.state.deliveredSettlementIds = [
+              ...(this.state.deliveredSettlementIds ?? []).filter(entry => entry !== eventId),
+              eventId,
+            ].slice(-MAX_DELIVERED_IDS)
+            return this.persistState().catch(() => {})
+          })
         }
         if (this.state.settlementWatermark !== watermark) {
           this.state.settlementWatermark = watermark
@@ -791,6 +849,8 @@ export class PushChannelDispatcher {
     this.closed = true
     clearTimeout(this.timer)
     this.timer = undefined
+    for (const timer of this.retryTimers) clearTimeout(timer)
+    this.retryTimers.clear()
     for (const abort of this.inflight) abort.abort()
     await Promise.allSettled([this.serial, this.stateSerial])
   }

@@ -78,6 +78,7 @@ const COPY = defineCopy(
     loginRequired: '需要重新登录后才能继续',
     processExited: 'Agent 进程意外退出',
     turnEnded: '回合提前中断',
+    hostStopped: '被 Latch 重启打断',
     unknownOutcome: '会话中断，有结果未知待核对',
     unknownOutcomeCount: (count: number) => `有 ${count} 条操作结果未知，待核对`,
     schedulePaused: '定时任务已暂停，需要你检查',
@@ -109,6 +110,7 @@ const COPY = defineCopy(
     loginRequired: 'Sign-in required to continue',
     processExited: 'Agent process exited unexpectedly',
     turnEnded: 'Turn ended unexpectedly',
+    hostStopped: 'Interrupted by a Latch restart',
     unknownOutcome: 'Unverified outcomes need checking',
     unknownOutcomeCount: (count: number) => plural(count, { one: '{n} unverified outcome', other: '{n} unverified outcomes' }),
     schedulePaused: 'Scheduled task paused',
@@ -169,6 +171,7 @@ export function notificationDescription(
       if (item.endReason === 'login-required') return COPY.loginRequired
       if (item.endReason === 'process-exited') return COPY.processExited
       if (item.endReason === 'turn-ended') return COPY.turnEnded
+      if (item.endReason === 'host-stopped') return COPY.hostStopped
       return COPY.failed
     case 'schedule-paused':
       return COPY.schedulePaused

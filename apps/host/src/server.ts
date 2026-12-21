@@ -1,4 +1,7 @@
-import { approvalAgent } from './apple-push.ts'
+import { apnsDirectInput, approvalAgent, checkApnsKey } from './apple-push.ts'
+import { PushTransport, type PushTransportState } from './push-transport.ts'
+import { RelayPushBridges } from './relay-push.ts'
+import { InterruptedNotices } from './interrupted-notices.ts'
 import {
   approvalPresentation,
   NativePush,
@@ -2519,8 +2522,13 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     })
     startupCleanup.push(() => mcpOAuth.close())
     let nativePush: NativePush | undefined
-    /** What 设置 › 设备 says of lock-screen push: set once when the Host reads identity/apns.json at start. */
-    let nativePushState: 'not-configured' | 'unusable' | undefined
+    /** `unusable` when the phones' push registry could not be opened at start; then no phone can subscribe. */
+    let nativePushState: 'unusable' | undefined
+    /** How pushes leave this Host: identity/apns.json, or a relay bridge found on the person's relays. */
+    let pushTransport: PushTransport | undefined
+    /** What 设置 and the phones say of lock-screen push now. */
+    const pushState = (): PushTransportState =>
+      nativePush && pushTransport ? pushTransport.state() : { state: nativePushState ?? 'not-configured' }
     let pushChannels: PushChannelDispatcher | undefined
     const schedulePush = () => {
       nativePush?.schedule()
@@ -9361,8 +9369,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         tls: tlsOrigin ? { origin: tlsOrigin } : null,
         native: {
           enabled: nativeRoutes.enabled(),
-          ...(nativePush ? { attentionPush: true as const, attentionPreview: true as const } : {}),
-          ...(nativePush ? { attentionPushState: 'ready' as const } : nativePushState ? { attentionPushState: nativePushState } : {}),
+          ...(() => {
+            const push = pushState()
+            return {
+              // Older phones read `attentionPush` alone as ready, so it is present only while a way to Apple works.
+              ...(push.state === 'ready' ? { attentionPush: true as const, attentionPreview: true as const } : {}),
+              attentionPushState: push.state,
+              ...(push.state === 'ready' && push.via ? { attentionPushVia: push.via } : {}),
+              // What a phone may send when it subscribes, which it can do only while push is ready.
+              ...(push.state === 'ready' ? { attentionEnvironment: true as const, attentionWithdraw: true as const } : {}),
+            }
+          })(),
           ...(pushChannels && pushChannels.enabledCount() > 0 ? { pushChannels: { enabledCount: pushChannels.enabledCount() } } : {}),
           discoveryEpoch: discoveryEpoch(),
           directoryEpoch: relayDirectory.epoch(),
@@ -16904,7 +16921,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // A private 待办's change touches no visible session: those are not refreshed, so their streams hear nothing of it.
       for (const id of sessionIds) if (!isPrivate || hub!.agentPrivate(id)) refresh(id)
     }
-    const notifications = new HostNotificationHub(id => harnessHub.agentPrivate(id))
+    const interruptedNotices = await InterruptedNotices.open(dataDir)
+    const notifications = new HostNotificationHub(id => harnessHub.agentPrivate(id), interruptedNotices)
     notificationHub = notifications
     let notificationReconciling = false
     let notificationReconcileAgain = false
@@ -17150,7 +17168,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                           ? ('process-exited' as const)
                           : item.endReason === 'turn-ended'
                             ? ('turn-ended' as const)
-                            : undefined
+                            : item.endReason === 'host-stopped'
+                              ? ('host-stopped' as const)
+                              : undefined
           return [
             {
               seq: item.seq,
@@ -17170,29 +17190,55 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }),
       }
     }
-    nativePush = await NativePush.open(dataDir, {
-      active(id) {
-        const device = devices.get(id)
-        if (
-          closing
-          || device?.status !== 'active'
-          || devices.nativeStatus(id)?.input !== 'ready'
-          || !device.scopes.includes('view')
-          || !device.scopes.some(scope => scope === 'run' || scope === 'approve:standard' || scope === 'approve:elevated')
-        )
-          return undefined
-        return { private: device.dataScope === 'all', scopes: device.scopes }
+    const relayBridges = new RelayPushBridges({
+      targets: () => nativeRoutes.relayPushTargets(),
+      resolve: url => nativeRoutes.relayEgress(url),
+      ...(options.nativeRelayCa ? { ca: options.nativeRelayCa } : {}),
+      changed: () => {
+        if (!starting) refresh()
+        nativePush?.schedule()
       },
-      privateNow: id => harnessHub.agentPrivate(id),
-      settledApproval: id => harnessHub.receipts.approval(id) !== undefined,
-      pending: pushPending,
-      settlements: pushSettlements,
-    }).catch(() => {
-      log('Apple 推送配置或登记文件无法使用，后台通知已停用。')
+    })
+    const transport = new PushTransport(dataDir, {
+      bridges: relayBridges,
+      log,
+      changed: () => {
+        if (!starting) refresh()
+        nativePush?.schedule()
+      },
+    })
+    pushTransport = transport
+    await transport.load()
+    startupCleanup.push(() => transport.close())
+    nativePush = await NativePush.open(
+      dataDir,
+      {
+        active(id) {
+          const device = devices.get(id)
+          if (
+            closing
+            || device?.status !== 'active'
+            || devices.nativeStatus(id)?.input !== 'ready'
+            || !device.scopes.includes('view')
+            || !device.scopes.some(scope => scope === 'run' || scope === 'approve:standard' || scope === 'approve:elevated')
+          )
+            return undefined
+          return { private: device.dataScope === 'all', scopes: device.scopes }
+        },
+        privateNow: id => harnessHub.agentPrivate(id),
+        settledApproval: id => harnessHub.receipts.approval(id) !== undefined,
+        pending: pushPending,
+        settlements: pushSettlements,
+        ready: () => transport.ready(),
+        defaultEnvironment: () => transport.defaultEnvironment(),
+      },
+      undefined,
+      transport.send,
+    ).catch(() => {
+      log('手机推送登记文件无法使用，后台通知已停用。')
       nativePushState = 'unusable'
       return undefined
     })
-    nativePushState ??= nativePush ? undefined : 'not-configured'
     if (nativePush) {
       devices.onRevoked(id => {
         void nativePush?.remove(id).catch(() => {})
@@ -22525,6 +22571,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           json(res, { saved: true })
         } else {
           const change = path.endsWith('-activity') ? pushActivity.parse(input) : pushChange.parse(input)
+          if (!('disabled' in change) && pushState().state !== 'ready')
+            throw new AppError(409, 'push-unavailable', '这台电脑还不能发出锁屏提醒。')
           const seq = await audited(
             {
               action: 'native.push.changed',
@@ -22553,25 +22601,72 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         } else {
           requireScope(caller, 'view')
         }
-        const apnsState: 'ready' | 'not-configured' | 'unusable' = nativePush ? 'ready' : (nativePushState ?? 'not-configured')
+        const push = pushState()
         const apnsHealth = nativePush?.health(isPairedPhone ? caller.device.id : undefined)
+        // The Apple key's names (never the key) only for this Mac's own app, where the key is entered.
+        const file =
+          isLocalAdmin && caller.connection.listener === 'unix' && caller.device.listener === 'unix' ? pushTransport?.file() : undefined
         const payload: PushStatusResponse = {
           paddingMode: nativeRoutes.paddingMode(),
           health: {
             apns: {
-              state: apnsState,
               ...(apnsHealth
                 ? apnsHealth
                 : {
                     subscribedDevices: 0,
                     ...(isPairedPhone ? { deviceSubscribed: false } : {}),
                   }),
+              state: push.state,
+              ...(push.via ? { mode: push.via } : {}),
+              ...(push.automatic ? { automatic: true as const } : {}),
+              ...(file?.mode === 'direct'
+                ? { file: { mode: 'direct' as const, environment: file.environment, teamId: file.teamId, keyId: file.keyId } }
+                : file
+                  ? { file: { mode: 'relay-bridge' as const } }
+                  : {}),
             },
             channels: pushChannels ? pushChannels.health() : { total: 0, enabled: 0 },
           },
           ...(isLocalAdmin && pushChannels ? { channels: pushChannels.list() } : {}),
         }
         json(res, payload)
+        return
+      }
+      if (path === '/link/api/native/push/apns' && (method === 'PUT' || method === 'DELETE')) {
+        // The Apple key is entered on this Mac only, as a model key is, and never returned to any device.
+        if (!caller.device) throw authFailure('unauthorized')
+        requireDesktop(caller as DeviceCaller)
+        requireScope(caller, 'admin')
+        requireScope(caller, 'secrets')
+        const transport = pushTransport
+        if (!transport) throw new AppError(503, 'push-unavailable', '手机推送暂不可用。')
+        limits.classC.take(caller.device.id)
+        if (method === 'DELETE') {
+          recheck(caller, 'admin')
+          recheck(caller, 'secrets')
+          await audited({ action: 'native.push.apns.changed', actor: actorOf(caller), detail: { action: 'remove' } }, res)
+          await transport.removeFile()
+          refresh()
+          json(res, { saved: true })
+          return
+        }
+        const input = apnsDirectInput.parse(await jsonBody(req, 8 * KIB))
+        recheck(caller, 'admin')
+        recheck(caller, 'secrets')
+        checkApnsKey(input.privateKey)
+        const seq = await audited({
+          action: 'native.push.apns.changed',
+          actor: actorOf(caller),
+          detail: { action: 'save', environment: input.environment },
+        })
+        try {
+          await transport.saveDirect(input)
+        } catch (error) {
+          auditFailed(seq, caller)
+          throw error
+        }
+        refresh()
+        json(res, { saved: true, state: pushState().state })
         return
       }
       if (path === '/link/api/native/push-channels' && method === 'GET') {
@@ -22674,9 +22769,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         }
         requireLocal(caller)
         requireScope(caller, 'admin')
-        if (!body.deviceId) throw new AppError(400, 'push-device-required', '请指定要测试的已配对设备。')
         recheck(caller, 'admin')
-        json(res, await nativePush.sendTest(body.deviceId))
+        // Without a device, 设置 tests every phone that turned on lock-screen alerts.
+        json(res, body.deviceId ? await nativePush.sendTest(body.deviceId) : await nativePush.sendTestAll())
         return
       }
       if (path === '/link/api/snapshot' && method === 'GET') {

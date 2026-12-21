@@ -28,6 +28,7 @@ const COPY = defineCopy(
     loginRequired: '一个会话需要重新登录后才能继续。',
     processExited: '一个会话的进程意外退出，点击查看。',
     turnEnded: '一个会话的回合意外中断，点击查看。',
+    hostStopped: 'Latch 重启打断了一个会话，点击查看。',
     unknownOutcome: '一个会话中断，有结果未知待核对。',
     unknownOutcomeCount: (count: number) => `一个会话中断，有 ${count} 条结果未知待核对。`,
     schedulePaused: '一个定时任务已暂停，需要你检查。',
@@ -55,6 +56,7 @@ const COPY = defineCopy(
     statusLoginRequired: '需要重新登录',
     statusProcessExited: '进程异常退出',
     statusTurnEnded: '回合意外中断',
+    statusHostStopped: '被 Latch 重启打断',
     statusUnknownOutcome: '结果待核对',
     statusUnknownOutcomeCount: (count: number) => `${count} 条结果待核对`,
     statusSchedulePaused: '定时任务已暂停',
@@ -71,6 +73,7 @@ const COPY = defineCopy(
     loginRequired: 'A session needs you to sign in again.',
     processExited: 'A session process exited unexpectedly.',
     turnEnded: 'A session turn ended unexpectedly.',
+    hostStopped: 'A Latch restart interrupted a session.',
     unknownOutcome: 'A session ended with unverified actions.',
     unknownOutcomeCount: (count: number) => `A session ended with ${count} unverified actions.`,
     schedulePaused: 'A scheduled run paused and needs attention.',
@@ -98,6 +101,7 @@ const COPY = defineCopy(
     statusLoginRequired: 'Sign in required',
     statusProcessExited: 'Process exited',
     statusTurnEnded: 'Turn interrupted',
+    statusHostStopped: 'Interrupted by a Latch restart',
     statusUnknownOutcome: 'Unverified actions',
     statusUnknownOutcomeCount: (count: number) => `${count} unverified`,
     statusSchedulePaused: 'Schedule paused',
@@ -159,6 +163,7 @@ function statusTagFor(item: Pick<HostNotificationItem, 'kind' | 'risk' | 'endRea
       if (item.endReason === 'login-required') return COPY.statusLoginRequired
       if (item.endReason === 'process-exited') return COPY.statusProcessExited
       if (item.endReason === 'turn-ended') return COPY.statusTurnEnded
+      if (item.endReason === 'host-stopped') return COPY.statusHostStopped
       return COPY.statusFailed
     case 'schedule-paused':
       return COPY.statusSchedulePaused
@@ -225,7 +230,9 @@ function bodyFor(
               ? COPY.processExited
               : item.endReason === 'turn-ended'
                 ? COPY.turnEnded
-                : COPY.failure
+                : item.endReason === 'host-stopped'
+                  ? COPY.hostStopped
+                  : COPY.failure
         break
       case 'schedule-paused':
         base = COPY.schedulePaused

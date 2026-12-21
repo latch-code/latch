@@ -109,7 +109,8 @@ describe('route guards', () => {
   it('takes an actual approval to a registered phone through a content window and rejects the same hint after settlement', async () => {
     const delivered: applePush.AppleMessage[] = []
     const sender = vi.spyOn(applePush, 'appleSender').mockResolvedValue(async message => {
-      delivered.push(message)
+      // The silent push that lowers the badge after a decision is not one to open.
+      if (message.kind !== 'badge') delivered.push(message)
       return 'accepted'
     })
     cleanups.push(() => sender.mockRestore())

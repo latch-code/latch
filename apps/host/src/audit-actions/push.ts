@@ -6,4 +6,8 @@ export const PUSH_ACTIONS = {
     action: z.enum(['create', 'update', 'delete']),
     kind: z.enum(['bark', 'ntfy', 'webhook']).optional(),
   }),
+  'native.push.apns.changed': z.strictObject({
+    action: z.enum(['save', 'remove']),
+    environment: z.enum(['production', 'sandbox']).optional(),
+  }),
 } as const
