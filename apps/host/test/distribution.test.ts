@@ -12,11 +12,32 @@ const packageApp = process.env.LATCH_PACKAGE_APP
 const presenceChildSource = resolve('native/macos/LatchPresenceChild.swift')
 const swiftEnvironment = { PATH: '/usr/bin:/bin', TMPDIR: tmpdir() }
 const cleanup: Array<() => Promise<unknown>> = []
+// dyld drops injected libraries for a hardened-runtime program only while System Integrity Protection is on. GitHub's
+// macOS runners have it off, where even a system binary loads the library; no program can defend itself there.
+const HOSTILE_LIBRARY = { DYLD_INSERT_LIBRARIES: '/does-not-exist' }
+const systemDropsInjectedLibraries =
+  process.platform === 'darwin'
+  && (await run('/usr/bin/true', [], { env: HOSTILE_LIBRARY, timeout: 10_000 }).then(
+    () => true,
+    () => false,
+  ))
 afterEach(async () => {
   for (const clean of cleanup.splice(0).reverse()) await clean()
 })
 
 describe.runIf(process.platform === 'darwin' && packageApp !== undefined)('application package outside the checkout', () => {
+  it.runIf(systemDropsInjectedLibraries)('runs its CLI without a library injected through the environment', async () => {
+    const data = await mkdtemp(join(tmpdir(), 'latch-package-'))
+    cleanup.push(() => rm(data, { recursive: true, force: true }))
+    const { stdout } = await run(join(packageApp!, 'Contents/Resources/bin/latch'), ['--help', '--data-dir', data], {
+      cwd: data,
+      env: { PATH: '/usr/bin:/bin', ...HOSTILE_LIBRARY },
+      timeout: 90_000,
+      maxBuffer: 64 * 1024,
+    })
+    expect(stdout).toContain('用法：latch <命令>')
+  })
+
   it('starts and stops its own temporary Host and runs the linked CLI with an untrusted project PATH and Node loader environment', async () => {
     const temporary = await mkdtemp(join(tmpdir(), 'latch-package-'))
     cleanup.push(() => rm(temporary, { recursive: true, force: true }))
@@ -36,7 +57,6 @@ describe.runIf(process.platform === 'darwin' && packageApp !== undefined)('appli
       PATH: `${directory}:/usr/bin:/bin`,
       NODE_OPTIONS: `--import=${loader}`,
       NODE_PATH: directory,
-      DYLD_INSERT_LIBRARIES: '/does-not-exist',
       ELECTRON_RUN_AS_NODE: '1',
       LATCH_API_KEY: 'not-a-real-key',
     }

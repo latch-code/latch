@@ -233,6 +233,31 @@ async function draft(argv: readonly string[]): Promise<void> {
     return
   }
   if ((await git('rev-parse', 'HEAD')) !== record.commit) throw new Error('当前提交不是这次构建的提交。')
+  // A pushed tag uses the version up for good, so the tag-triggered workflow must already have passed on this commit.
+  if (!state.remoteTag) {
+    const passed = await run(
+      'gh',
+      [
+        'run',
+        'list',
+        '--workflow',
+        'release.yml',
+        '--commit',
+        record.commit,
+        '--status',
+        'success',
+        '--json',
+        'databaseId',
+        '--jq',
+        'length',
+      ],
+      { cwd: REPOSITORY_ROOT },
+    ).then(
+      ({ stdout }) => Number(stdout.trim()) > 0,
+      () => false,
+    )
+    if (!passed) throw new Error('release 工作流还没有在这个提交上通过。先运行 gh workflow run release.yml --ref main，等它通过后重试。')
+  }
   await verifyStep(out, record.version)
   for (const { command, args } of commands) await step(command, args)
   console.log(`\n草稿已创建。等 release 工作流通过后发布：gh release edit ${tag} --draft=false --latest`)
