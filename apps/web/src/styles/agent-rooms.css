@@ -1185,10 +1185,11 @@
 
 /* ---- Contextual Activity Timeline Drawer (2-tier compact header + hairline step rail) ---- */
 .agent-room-drawer {
+  --room-drawer-width: 360px;
   position: relative;
   display: flex;
   flex-direction: column;
-  width: var(--room-drawer-width, 360px);
+  width: var(--room-drawer-width);
   max-width: 100%;
   border-left: 1px solid var(--line);
   background: var(--canvas);

@@ -5278,9 +5278,10 @@ button.helper-card:focus-visible {
   margin-top: var(--sp-10);
 }
 .space-group ul.unified-pins-grid {
+  --pin-cols: 4;
   position: relative;
   display: grid;
-  grid-template-columns: repeat(var(--pin-cols, 4), minmax(0, 1fr));
+  grid-template-columns: repeat(var(--pin-cols), minmax(0, 1fr));
   gap: var(--sp-4);
   margin: 0;
   padding: var(--sp-4) var(--sp-2) 0;
@@ -5296,7 +5297,7 @@ button.helper-card:focus-visible {
   animation: none;
 }
 .unified-pin-cell[data-drag-source] > .unified-pin-btn {
-  opacity: 0.22;
+  opacity: 0.45;
   background: var(--sunken);
   box-shadow: inset 0 0 0 1px var(--line-strong);
   pointer-events: none;
