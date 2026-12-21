@@ -15,8 +15,8 @@ import {
 } from '../core/api.ts'
 import { AgentCreation, type AgentCreationToken } from '../core/agentCreation.ts'
 import { abandonSubmission, unconfirmedReason } from '../core/sendingMessage.ts'
-import { clearAttachmentTray } from '../hooks/useAttachments.ts'
-import { refusalChangesList, writeOutcome, type WriteOutcome } from './model.ts'
+import { clearAttachmentTray, discardAttachmentTray } from '../hooks/useAttachments.ts'
+import { listedAgents, refusalChangesList, writeOutcome, type WriteOutcome } from './model.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -282,12 +282,11 @@ export function useAgentWrites(
 export function useAgentRemoval(snapshot: AppSnapshot, allowed: boolean, refresh: () => Promise<void>) {
   const onSettled = useCallback(() => void refresh(), [refresh])
   const writes = useAgentWrites(onSettled, undefined, { deviceId: snapshot.device.id, allowed })
-  const { customAgents } = snapshot
+  const agents = useMemo(() => listedAgents(snapshot), [snapshot.customAgents, snapshot.generalAgent])
   const { state, clear } = writes
   useEffect(() => {
-    if (state && 'kind' in state && state.kind === 'unknown' && customAgents?.every(agent => `agent:${agent.id}` !== state.write.key))
-      clear()
-  }, [state, customAgents, clear])
+    if (state && 'kind' in state && state.kind === 'unknown' && agents?.every(agent => `agent:${agent.id}` !== state.write.key)) clear()
+  }, [state, agents, clear])
   return writes
 }
 
@@ -314,7 +313,7 @@ export interface AcceptedDelegation {
 }
 
 export function useDelegation(
-  snapshot: Pick<AppSnapshot, 'device'>,
+  snapshot: Pick<AppSnapshot, 'device'> & Partial<Pick<AppSnapshot, 'customAgents' | 'generalAgent'>>,
   refresh: () => Promise<void>,
   /** The start went through but its 「记住…」 was not kept: the Host's reason, never the text. */
   onMemoryRefused?: (reason: string) => void,
@@ -332,9 +331,68 @@ export function useDelegation(
   /** Why each pending start is still unconfirmed after this page's last try, keyed by owner. */
   const [reasonsByOwner, setReasonsByOwner] = useState<ReadonlyMap<string, string>>(() => new Map())
   const busyOwners = useRef(new Set<string>())
+  const loadedKey = useRef(key)
   useEffect(() => {
+    if (loadedKey.current === key) return
+    loadedKey.current = key
+    busyOwners.current.clear()
     setPendingByOwner(readPendingMap(key, delegationSlot))
+    setSendingOwners(new Set())
+    setOutgoingByOwner(new Map())
+    setAcceptedBySession(new Map())
+    setRefusedByOwner(new Map())
+    setReasonsByOwner(new Map())
   }, [key])
+  const agents = useMemo(
+    () => (snapshot.customAgents !== undefined ? listedAgents(snapshot as Pick<AppSnapshot, 'customAgents' | 'generalAgent'>) : undefined),
+    [snapshot.customAgents, snapshot.generalAgent],
+  )
+  useEffect(() => {
+    if (!agents) return
+    const liveIds = new Set(agents.map(agent => agent.id))
+    setPendingByOwner(previous => {
+      let next: Map<string, PendingSubmission> | undefined
+      for (const [owner, submission] of previous) {
+        if (!liveIds.has(owner) && !busyOwners.current.has(owner)) {
+          removePendingEntry(key, submission.requestId, delegationSlot)
+          discardAttachmentTray(`topic:${owner}`)
+          if (!next) next = new Map(previous)
+          next.delete(owner)
+        }
+      }
+      return next ?? previous
+    })
+    setRefusedByOwner(previous => {
+      let next: Map<string, { customAgentId: string; message: string; code?: string }> | undefined
+      for (const owner of previous.keys()) {
+        if (!liveIds.has(owner)) {
+          if (!next) next = new Map(previous)
+          next.delete(owner)
+        }
+      }
+      return next ?? previous
+    })
+    setReasonsByOwner(previous => {
+      let next: Map<string, string> | undefined
+      for (const owner of previous.keys()) {
+        if (!liveIds.has(owner)) {
+          if (!next) next = new Map(previous)
+          next.delete(owner)
+        }
+      }
+      return next ?? previous
+    })
+    setAcceptedBySession(previous => {
+      let next: Map<string, AcceptedDelegation> | undefined
+      for (const [sid, entry] of previous) {
+        if (!liveIds.has(entry.owner)) {
+          if (!next) next = new Map(previous)
+          next.delete(sid)
+        }
+      }
+      return next ?? previous
+    })
+  }, [agents, key])
   const setSendingOwner = useCallback((owner: string, on: boolean) => {
     if (on) busyOwners.current.add(owner)
     else busyOwners.current.delete(owner)

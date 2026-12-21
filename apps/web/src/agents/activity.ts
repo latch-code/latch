@@ -9,6 +9,7 @@ import type {
 } from '@latch-code/protocol'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
 import { topicOwner } from './chat.ts'
+import { findAgent } from './model.ts'
 import { RUN_WORDS, scheduleWords } from './model.ts'
 import { NEW_SCHEDULE, type ScheduleDraft } from './scheduleModel.ts'
 
@@ -204,17 +205,22 @@ export function groupTitle(group: Pick<AgentLibraryGroup, 'title'>): string {
 }
 
 /** What the snapshot says of an owner's result cards, so its reads are made again when one arrives or moves. */
-export function resultsVersion(snapshot: Pick<AppSnapshot, 'agentResults' | 'customAgents'>, owner: string): string {
+export function resultsVersion(
+  snapshot: Pick<AppSnapshot, 'agentResults' | 'customAgents'> & Partial<Pick<AppSnapshot, 'generalAgent'>>,
+  owner: string,
+): string {
   const state = snapshot.agentResults?.[owner]
-  return `${state?.unbound ?? 0}:${state?.at ?? ''}:${snapshot.customAgents === undefined ? 'absent' : 'present'}`
+  const found = findAgent(snapshot, owner)
+  return `${found?.revision ?? 'missing'}:${state?.unbound ?? 0}:${state?.at ?? ''}:${snapshot.customAgents === undefined ? 'absent' : 'present'}`
 }
 
 /** 动态 and 资料库 are read again when the owner's topics, runs, cards, memories or proposals change. */
 export function activityVersion(
-  snapshot: Pick<AppSnapshot, 'agentResults' | 'agentProposals' | 'customAgents' | 'tasks' | 'automations'>,
+  snapshot: Pick<AppSnapshot, 'agentResults' | 'agentProposals' | 'customAgents' | 'tasks' | 'automations'>
+    & Partial<Pick<AppSnapshot, 'generalAgent'>>,
   owner: string,
 ): string {
-  const agent = snapshot.customAgents?.find(item => item.id === owner)
+  const agent = findAgent(snapshot, owner)
   const proposals = snapshot.agentProposals?.[owner]
   const topics = snapshot.tasks
     .filter(
@@ -225,5 +231,12 @@ export function activityVersion(
     // A topic that is streaming changes all the time: read again when it settles, not on every token.
     .map(task => `${task.id}:${task.status === 'running' || task.status === 'waiting-approval' ? 'live' : task.updatedAt}`)
     .join()
-  return [resultsVersion(snapshot, owner), agent?.revision ?? '', agent?.memoryCount ?? '', proposals?.at ?? '', topics].join('|')
+  return [
+    resultsVersion(snapshot, owner),
+    agent?.revision ?? '',
+    agent?.memoryCount ?? '',
+    agent?.memoryStamp ?? '',
+    proposals?.at ?? '',
+    topics,
+  ].join('|')
 }

@@ -64,9 +64,18 @@ function AgentsNav({ shell }: { shell: ShellState }) {
  */
 export function AgentsPage({ shell, active = true }: { shell: ShellState; active?: boolean }) {
   const { snapshot, route, phone, drawerMode, connection, titleSlot } = shell
-  // Preserve the last visited 我的 Agent sub-route while hidden so switching to Code and back never unmounts rooms/views.
+  // Preserve the last visited 我的 Agent sub-route while hidden so switching to Code and back never unmounts live views,
+  // but drop hidden routes whose target Agent or Room has since been deleted so they unmount cleanly instead of staying stale.
   const lastRouteRef = useRef(route)
-  if (active && route.entry === 'agents') lastRouteRef.current = route
+  if (active && route.entry === 'agents') {
+    lastRouteRef.current = route
+  } else if (!active && snapshot.customAgents !== undefined) {
+    const remembered = lastRouteRef.current
+    const deadRoom =
+      remembered.roomId !== undefined && !(snapshot.agentRooms ?? []).some(room => room.id === remembered.roomId && !room.archived)
+    const deadAgent = remembered.myAgent !== undefined && remembered.myAgent.id !== 'new' && !findAgent(snapshot, remembered.myAgent.id)
+    if (deadRoom || deadAgent) lastRouteRef.current = { entry: 'agents' }
+  }
   const shownRoute = active && route.entry === 'agents' ? route : lastRouteRef.current
   // A write waits for the Host, not only for the network: reconnecting holds it as offline does.
   const unreachable = unreachableWords(connection, snapshot.hostName)

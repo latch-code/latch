@@ -22,6 +22,7 @@ import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { useWorkbenchDelivery } from '../shell/useWorkbenchEvidence.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
+import { listedAgents } from '../agents/model.ts'
 import {
   BOARD_GROUPS,
   boardColumns,
@@ -35,6 +36,7 @@ import {
   NO_FILTERS,
   readBoardMemory,
   startAllItems,
+  WHO_CODE,
   writeBoardMemory,
   type BoardCard,
   type BoardColumnGroup,
@@ -218,7 +220,20 @@ export function BoardSurface({ shell }: { shell: ShellState }) {
     })
   const proposals = useMemo(() => snapshot.workProposals ?? [], [snapshot.workProposals])
   const workspaces = shell.catalog?.workspaces ?? []
-  const filters = memory.filters
+  const liveAgents = useMemo(() => listedAgents(snapshot), [snapshot.customAgents, snapshot.generalAgent])
+  const filters = useMemo<BoardFilters>(() => {
+    if (!liveAgents || memory.filters.who.length === 0) return memory.filters
+    const liveIds = new Set(liveAgents.map(agent => agent.id))
+    const nextWho = memory.filters.who.filter(id => id === WHO_CODE || liveIds.has(id))
+    return nextWho.length === memory.filters.who.length ? memory.filters : { ...memory.filters, who: nextWho }
+  }, [liveAgents, memory.filters])
+  useEffect(() => {
+    if (filters !== memory.filters) {
+      const next = { ...memory, filters }
+      setMemory(next)
+      writeBoardMemory(key, next)
+    }
+  }, [filters, memory, key])
   const filtered = filtering(filters)
   const columns = boardColumns(tasks, filters, workspaces, now, items, proposals)
   const column = (group: BoardColumnGroup) => columns.find(item => item.group === group)!

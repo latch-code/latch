@@ -340,6 +340,53 @@ describe('设置 › MCP: Latch’s own MCP servers', () => {
     expect(added.status).toBe(201)
     expect((await desktop.json<McpServersResponse>('mcp/servers')).servers).toHaveLength(1)
   })
+
+  it('prunes a deleted Agent from MCP server scope.agents immediately and heals persisted scopes on startup', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-mcp-prune-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const dataDir = join(root, 'data')
+    const workspaceRoot = join(root, 'workspace')
+    const host1 = await startTestHost({ demo: false, dataDir, workspaceRoot })
+    cleanups.push(() => host1.close().catch(() => undefined))
+    const desktop = await host1.enroll({ listener: 'unix' })
+
+    const makeAgent = async (name: string) => {
+      const res = await desktop.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+        method: 'POST',
+        body: { requestId: randomUUID(), name, description: name, harnessId: 'standard', mode: 'agent', instructions: name, skills: [] },
+      })
+      return res.id ?? res.agent!.id
+    }
+    const agentA = await makeAgent('MCP甲')
+    const agentB = await makeAgent('MCP乙')
+
+    const added = await desktop.confirmedJson<{ server: McpServerView }>('mcp/servers', {
+      body: definition('scoped', { scope: { all: false, agents: [agentA, agentB], projects: [] } }),
+    })
+    expect(added.server.scope.agents).toEqual([agentA, agentB])
+    const revBefore = (await desktop.json<McpServersResponse>('mcp/servers')).revision
+
+    // Deleting agentA removes it from scope.agents immediately without widening scope or prompting.
+    expect((await desktop.request(`custom-agents/${agentA}`, { method: 'DELETE', body: { requestId: randomUUID() } })).status).toBe(200)
+    const afterDelete = await desktop.json<McpServersResponse>('mcp/servers')
+    expect(afterDelete.revision).toBeGreaterThan(revBefore)
+    expect(afterDelete.servers[0]?.scope.agents).toEqual([agentB])
+
+    // Startup healing strips any dangling agent IDs already persisted in mcp/servers.json.
+    await host1.close()
+    const serversFile = join(dataDir, 'mcp', 'servers.json')
+    const raw = JSON.parse(await readFile(serversFile, 'utf8')) as {
+      servers: Array<{ scope: { agents: string[] } }>
+    }
+    raw.servers[0]!.scope.agents.push(`agt_${randomUUID()}`)
+    await writeFile(serversFile, JSON.stringify(raw))
+
+    const host2 = await startTestHost({ demo: false, dataDir, workspaceRoot })
+    cleanups.push(() => host2.close().catch(() => undefined))
+    const desktop2 = await host2.enroll({ listener: 'unix' })
+    const healed = await desktop2.json<McpServersResponse>('mcp/servers')
+    expect(healed.servers[0]?.scope.agents).toEqual([agentB])
+  })
 })
 
 describe('Latch’s MCP servers in a session, through latch-mcp and the tool gateway', () => {

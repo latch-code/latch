@@ -216,11 +216,14 @@ export function useFolderExport(target: { agentId: string } | { folder: string }
 export function AgentDeleteDialog({
   agent,
   writes,
+  gone = false,
   onClose,
   onDeleted,
 }: {
   agent: { id: string; name: string }
   writes: AgentWrites
+  /** True when the live snapshot reports the Agent no longer exists; closes an idle dialog without cutting off an in-flight delete/export. */
+  gone?: boolean
   onClose: () => void
   onDeleted: (notice?: string) => void
 }) {
@@ -228,6 +231,7 @@ export function AgentDeleteDialog({
   const [folders, setFolders] = useState<AgentFolderView | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const finishedRef = useRef(false)
   useEffect(() => {
     let live = true
     const id = encodeURIComponent(agent.id)
@@ -246,10 +250,15 @@ export function AgentDeleteDialog({
     }
   }, [agent.id])
   const finish = (result: AgentFolderResult | undefined) => {
+    if (finishedRef.current) return
+    finishedRef.current = true
     onDeleted(folderNotice(result))
     onClose()
   }
   const exporting = useFolderExport({ agentId: agent.id }, finish)
+  useEffect(() => {
+    if (gone && !busy && !exporting.running && !writes.held && !finishedRef.current) onClose()
+  }, [gone, busy, exporting.running, writes.held, onClose])
   const contents = folders?.contents
   const choose = contents === 'files'
   const remove = async () => {

@@ -292,6 +292,8 @@ export interface CustomAgent extends CustomAgentConfig, AgentConsultationSetting
 export type CustomAgentSummary = Omit<CustomAgent, 'instructions' | 'skills' | 'ownSkills' | 'tools' | 'createdAt' | 'updatedAt'> & {
   skillCount: number
   memoryCount: number
+  /** Opaque revision stamp over memory & undo-change metadata (no text), so caches invalidate on in-place memory edits. */
+  memoryStamp?: string
   sessionCount: number
   /** Whether a session can start on it now; `unavailableReason` says why not. */
   available: boolean

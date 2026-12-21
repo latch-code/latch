@@ -229,7 +229,7 @@ export function AgentRoomDrawer({
     const out: Array<{ sessionId: string; agentId: string; agentName: string; harnessLabel: string }> = []
     const seen = new Set<string>()
     for (const member of detail.members) {
-      if (!member.sessionId || seen.has(member.sessionId)) continue
+      if (!member.sessionId || seen.has(member.sessionId) || !liveTaskIds.has(member.sessionId)) continue
       seen.add(member.sessionId)
       const info = findAgent(snapshot, member.agentId)
       out.push({
@@ -284,6 +284,12 @@ export function AgentRoomDrawer({
   useEffect(() => {
     if (!hasWorkspace && viewMode === 'changes') setViewMode('structured')
   }, [hasWorkspace, viewMode])
+
+  useEffect(() => {
+    setSideDetail(undefined)
+    setSideError('')
+    setLoadingSide(false)
+  }, [activeSid])
 
   useEffect(() => {
     if (!activeSid || shell.connection !== 'connected' || viewMode === 'changes') return
@@ -508,7 +514,7 @@ export function AgentRoomDrawer({
               </>
             )}
 
-            {!isCodeSession && canWrite && activeSid && activeEntry && (
+            {!isCodeSession && canWrite && activeSid && activeEntry && activeAgent && (
               <form className="agent-room-steer-bar" onSubmit={e => void submitSteer(e)}>
                 <input
                   type="text"

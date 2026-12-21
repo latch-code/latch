@@ -445,9 +445,8 @@ export function ItemThread({
               const recipient = { customAgentId: receipt.customAgentId, workComputer: { hostId: receipt.hostId, agentId: receipt.agentId } }
               const computer = computers?.find(row => !row.local && row.hostId === receipt.hostId)
               const computerName = computer?.name ?? receipt.hostId
-              const agent = snapshot.customAgents?.find(
-                row => row.id === receipt.customAgentId && sameWorkComputer(row.workComputer, receipt),
-              )
+              const candidate = findAgent(snapshot, receipt.customAgentId)
+              const agent = candidate && sameWorkComputer(candidate.workComputer, receipt) ? candidate : undefined
               const name = `${agent?.name ?? receipt.agentId} · ${computerName}`
               return (
                 <li key={post.id} className="item-thread-post" data-post-id={post.id} data-remote-status={receipt.status}>

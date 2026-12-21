@@ -2228,6 +2228,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     let pluginTriggers: PluginTriggers | undefined
     let githubWakes: GitHubWakes | undefined
     let pluginDecisions: PluginDecisions | undefined
+    let pokeAgentCodeReturns: (() => void) | undefined
+    let triggerNotificationReconcile: (() => void) | undefined
     let recoveringTriggerReceipts = false
     registry.useAgents(id =>
       pluginSettingsOwner(id)
@@ -3494,13 +3496,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const generalSummary = agentPlans.generalSummary(tasks)
       // Counts only. Undefined, and nothing more read, while no Agent holds an outside request.
       const reach = pluginTriggers?.reachStates()
+      const listedAgents = customAgents.list()
+      const liveOwners = new Set([...(generalSummary ? [GENERAL_AGENT_ID] : []), ...listedAgents.map(agent => agent.id)])
+      const agentResults = Object.fromEntries(Object.entries(automations.resultStates()).filter(([owner]) => liveOwners.has(owner)))
       return {
-        customAgents: customAgents.list().map(agent => agentPlans.summary(agent, tasks)),
+        customAgents: listedAgents.map(agent => agentPlans.summary(agent, tasks)),
         ...(generalSummary ? { generalAgent: generalSummary } : {}),
         automations: automations.list().map(automationSummary),
         agentProposals: customAgents.proposalStates(),
         ...(reach ? { agentReach: reach } : {}),
-        agentResults: automations.resultStates(),
+        agentResults,
         computer: computer.view(),
       }
     }
@@ -5222,16 +5227,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         },
         // Only once it is really gone: a deletion still being confirmed keeps its budget.
         removed: async id => {
-          if (customAgents.list().some(agent => agent.id === id)) return
+          if (customAgents.find(id)) return
           webRevocations.delete(id)
           githubRevocations.delete(id)
           externalProjectReadRevocations.delete(id)
           consultationTurns.forget(id)
+          await agentRoomRoutes
+            .forgetAgent(id, { notify: false })
+            .catch(error => log(`清理已删除 Agent 的聊天室成员失败：${errorText(error)}`))
+          await teamPresets.forgetAgent(id).catch(error => log(`清理已删除 Agent 的团队编制绑定失败：${errorText(error)}`))
+          await mcpStore.forgetAgent(id).catch(error => log(`清理已删除 Agent 的 MCP 作用域失败：${errorText(error)}`))
+          await githubWakes?.forgetAgent(id).catch(error => log(`清理已删除 Agent 的 GitHub 叫醒记录失败：${errorText(error)}`))
           await agentBatches?.forget('agent', id).catch(() => log('未能清理已删除 Agent 的分工。'))
           await sideQuestions.forget('agent', id).catch(() => log('未能清理已删除 Agent 的旁支问题。'))
           await agentMentions.forget('agent', id).catch(error => log(`清理已删除 Agent 的提及失败：${errorText(error)}`))
           await modelSpend.forget('agent', id).catch(error => log(`清除预算失败：${errorText(error)}`))
           await pluginTriggers?.forgetAgent(id).catch(error => log(`清理已删除 Agent 留着的外部消息失败：${errorText(error)}`))
+          pokeAgentCodeReturns?.()
+          triggerNotificationReconcile?.()
         },
         reach: () => pluginTriggers,
         plans: () => agentPlans,
@@ -8342,6 +8355,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const referenced =
           pluginTriggers?.namesAgent(GENERAL_AGENT_ID) === true
           || automations.list().some(item => item.customAgentId === undefined || item.customAgentId === GENERAL_AGENT_ID)
+          || agentRooms.list().some(room => room.members.some(member => member.agentId === GENERAL_AGENT_ID))
           || hub!.hasGeneralChat()
           || (generalHomes !== undefined && (await generalHomes.helperState(GENERAL_AGENT_ID).catch(() => 'refused')) !== 'absent')
         const result = await customAgents.settleGeneral({
@@ -8364,6 +8378,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
     }
     await settleAgentMigration()
+    if (!customAgents.hasPending() && !customAgents.needsGeneralMigration()) {
+      const liveAgentIds = new Set([...(customAgents.general() ? [GENERAL_AGENT_ID] : []), ...customAgents.list().map(agent => agent.id)])
+      await agentRoomRoutes
+        .reconcileAgents(liveAgentIds)
+        .catch(error => log(`启动时清理已删除 Agent 的聊天室成员失败：${errorText(error)}`))
+      await teamPresets
+        .pruneDeletedAgents(liveAgentIds)
+        .catch(error => log(`启动时清理已删除 Agent 的团队编制绑定失败：${errorText(error)}`))
+      await mcpStore.pruneDeletedAgents(liveAgentIds).catch(error => log(`启动时清理已删除 Agent 的 MCP 作用域失败：${errorText(error)}`))
+    }
     agentMentions = await AgentMentions.open(dataDir, {
       owners: () => new Set([...(customAgents.general() ? [GENERAL_AGENT_ID] : []), ...customAgents.list().map(agent => agent.id)]),
       access(caller, write) {
@@ -8772,6 +8796,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       },
     })
     startupCleanup.push(() => agentCodeReturns.close())
+    pokeAgentCodeReturns = () => agentCodeReturns.poke()
     /** Nothing runs in the chat and nothing waits to: a turn nobody pressed would not cut in. */
     async function chatTakesTurn(id: string): Promise<boolean> {
       const summary = await hub!.summary(id).catch(() => undefined)
@@ -16946,9 +16971,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           }
         })
     }
+    triggerNotificationReconcile = scheduleNotificationReconcile
     /** Delegations to a work computer's Agent from open 待办, as the desktop app last recorded what it saw there. */
     function remoteWorkNotices(): RemoteWorkNoticeInput[] {
-      const names = new Map(customAgents.hasPending() ? [] : customAgents.list().map(agent => [agent.id, agent.name]))
+      const listed = customAgents.hasPending() ? [] : [...(customAgents.general() ? [customAgents.general()!] : []), ...customAgents.list()]
+      const names = new Map(listed.map(agent => [agent.id, agent.name]))
       return workThreads.remotePosts().flatMap(({ itemId, post }) => {
         const item = workItems.get(itemId)
         const remote = post.remote
@@ -17029,7 +17056,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             return record ? teamRoutes.isPrivate(record) : false
           },
           automations: automations.hasPending() ? [] : automations.list().map(automationSummary),
-          customAgents: customAgents.hasPending() ? [] : customAgents.list().map(agent => agentPlans.summary(agent, listedTasks)),
+          customAgents: customAgents.hasPending()
+            ? []
+            : [...(customAgents.general() ? [customAgents.general()!] : []), ...customAgents.list()].map(agent =>
+                agentPlans.summary(agent, listedTasks),
+              ),
           workspaces: config.settings().workspaces.map(item => ({ id: item.id, name: item.name })),
           harnesses: harnessHub.drivers().map(item => ({ id: item.id, name: item.capabilities.display.label })),
           prNotices,
@@ -17068,7 +17099,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const approvals = await decorateAll(listed, tasks)
       const agentWaitingMuted = new Map<string, boolean>()
       if (!customAgents.hasPending()) {
-        for (const custom of customAgents.list()) {
+        for (const custom of [...(customAgents.general() ? [customAgents.general()!] : []), ...customAgents.list()]) {
           if (custom.notifications?.waiting === false) agentWaitingMuted.set(custom.id, true)
         }
       }

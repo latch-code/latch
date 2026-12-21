@@ -573,12 +573,12 @@ export function AgentProfile({
             onOptionsRead={settle}
             onDeleted={notice => {
               onClose()
+              shell.handleAgentDeleted(owner, notice)
               shell.openMyAgent()
-              if (notice) shell.setToast({ text: notice, tone: 'error' })
             }}
           />
         )}
-        {!locked && view === 'schedules' && schedulesOn && (
+        {!locked && view === 'schedules' && schedulesOn && detail.read.state !== 'missing' && (
           <SchedulesTab
             catalog={catalog ?? undefined}
             access={access}
@@ -656,7 +656,7 @@ function AgentSettingsView({
   onDeleted: (notice?: string) => void
 }) {
   const { snapshot, connection, access } = shell
-  const readOnly = offline || !canRun || writes.held
+  const readOnly = offline || !canRun || writes.held || shell.agentRemovals.held
   const settingsQueue = useAgentSettingsQueue({
     agent,
     disabled: readOnly,
@@ -677,7 +677,7 @@ function AgentSettingsView({
         chatSource={chatSource}
         projectless={general}
         plugins={plugins}
-        writes={writes}
+        writes={shell.agentRemovals}
         disabled={readOnly}
         onOptionsRead={onOptionsRead}
         onDeleted={onDeleted}

@@ -29,6 +29,7 @@ import { quoteDraft, type FileQuote } from '../preview/quote.ts'
 import { fileContextKey, sessionFileTarget } from '../preview/fileContext.ts'
 import { viewOfFolder } from '../preview/treeFiles.ts'
 import { useAutoOpenOutputs } from '../hooks/useAutoOpenOutputs.ts'
+import { discardAttachmentTray } from '../hooks/useAttachments.ts'
 import type { ContextFileOpenTarget, FileContext } from '@latch-code/protocol'
 import {
   useCallback,
@@ -84,6 +85,7 @@ import {
 import { backRoute, initialRoute, keepSwitchFocus, readHomeShown, useSpaces, writeHomeShown } from './spaces.ts'
 import { visibleEntries, type AgentPageTarget, type AppTarget, type MyAgentTarget, type ShellEntry, type ShellRoute } from './routes.ts'
 import { useAgentRemoval, useDelegation } from '../agents/useAgentWrites.ts'
+import { evictAgentData } from '../agents/useAgentData.ts'
 import { useAgentMentions } from '../agents/AgentMentions.tsx'
 import { useAgentBatches } from '../agents/agentBatches.ts'
 import { openAgent, isPersonalChat, newTopicShowing, ownerName, personalChat, topicOwner, type ProfileSection } from '../agents/chat.ts'
@@ -246,7 +248,7 @@ export const ignoresRepeat = (action: WorkbenchAction, repeat: boolean): boolean
 
 /** Everything the signed-in shell holds beside the open session: its columns, its pages, its keys and its lists. */
 export function useShellLayout({ harness, snapshot }: { harness: Harness; snapshot: AppSnapshot }) {
-  const { selectedId, adoptAgent, refresh, resync, connection, confirmedDetailRead, currentSyncPass } = harness
+  const { selectedId, adoptAgent, dropAgent, refresh, resync, connection, confirmedDetailRead, currentSyncPass } = harness
   const proposalWrites = useProposalWrites(refresh, snapshot)
   const [projectBrowserOpen, setProjectBrowserOpen] = useState(false)
   const [projectWorkSelection, setProjectWorkSelection] = useState(DEFAULT_PROJECT_SELECTION)
@@ -966,6 +968,11 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   useEffect(() => {
     if (profile && profileOwner !== undefined && profile.owner !== profileOwner) setProfile(null)
   }, [profile, profileOwner])
+  // Deleting an Agent elsewhere closes its open profile panel cleanly instead of stranding it beside a retired chat.
+  useEffect(() => {
+    if (!profile || snapshot.customAgents === undefined) return
+    if (!findAgent(snapshot, profile.owner)) setProfile(null)
+  }, [profile, snapshot.customAgents, snapshot.generalAgent])
   /** The profile stands in the right panel's column beside a topic. */
   const profileColumn = profileShown !== null && route.entry === 'sessions' && !phone
   useLayoutEffect(() => {
@@ -1789,6 +1796,17 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     if (!phone && route.entry === 'sessions' && placed.kind === 'sheet') setFindOpen(false)
     openProfile(owner)
   }
+  const handleAgentDeleted = useStableCallback((agentId: string, notice?: string) => {
+    dropAgent(agentId)
+    evictAgentData(agentId)
+    discardAttachmentTray(`topic:${agentId}`)
+    setProfile(current => (current?.owner === agentId ? null : current))
+    if (routeRef.current.entry === 'agents' && routeRef.current.myAgent?.id === agentId) {
+      setRoute({ entry: 'agents' })
+    }
+    if (notice) setToast({ text: notice, tone: 'error' })
+    void refresh()
+  })
   /** 全部聊天: every topic of 我的 Agent grouped by its Agent; `archived` opens it on the archived ones. */
   const openAgentTopics = (archived = false) => {
     returnToLocalStage()
@@ -3668,6 +3686,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     frameShortcut,
     delegation,
     agentRemovals,
+    handleAgentDeleted,
     agentMentions,
     agentBatches,
     openMentionTarget,

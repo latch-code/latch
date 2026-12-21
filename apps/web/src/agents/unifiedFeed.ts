@@ -171,7 +171,7 @@ export function buildUnifiedChats({
     const key = `agent:${row.id}`
     const summary = agentById.get(row.id)
     const optPin = optimisticPins[key]
-    const pinnedAt = optPin !== undefined ? (optPin ?? undefined) : summary?.pinnedAt
+    const pinnedAt = row.gone ? undefined : optPin !== undefined ? (optPin ?? undefined) : summary?.pinnedAt
     const slot = chats[row.id]
     const last = slot?.state === 'ready' ? slot.lastMessage : undefined
     const personalTask = slot?.state === 'ready' ? row.topics.find(t => t.id === slot.sessionId) : undefined
@@ -275,10 +275,12 @@ export function buildUnifiedChats({
       previewText = UNIFIED_COPY.roomEmpty
     }
 
+    const knownAgents = snapshot.customAgents !== undefined
+    const liveMemberIds = knownAgents ? room.memberIds.filter(id => agentById.has(id)) : room.memberIds
     const memberAvatars: Array<AgentAvatar | 'unknown'> = []
     const sigParts: string[] = []
-    for (let i = 0; i < room.memberIds.length && memberAvatars.length < 4; i++) {
-      const m = agentById.get(room.memberIds[i]!)
+    for (let i = 0; i < liveMemberIds.length && memberAvatars.length < 4; i++) {
+      const m = agentById.get(liveMemberIds[i]!)
       const av: AgentAvatar | 'unknown' = m?.avatar ?? 'unknown'
       memberAvatars.push(av)
       sigParts.push(avatarSig(av))
@@ -379,14 +381,16 @@ export interface OptimisticPinEntry {
 export function reconcileOptimisticPins(
   entries: Readonly<Record<string, OptimisticPinEntry>>,
   serverPins: Readonly<Record<string, string | undefined>>,
+  liveKeys?: ReadonlySet<string>,
 ): Readonly<Record<string, OptimisticPinEntry>> {
   let changed = false
   let next: Record<string, OptimisticPinEntry> | undefined
   for (const key of Object.keys(entries)) {
     const entry = entries[key]!
-    if (!entry.settled) continue
+    const missing = liveKeys !== undefined && !liveKeys.has(key)
+    if (!missing && !entry.settled) continue
     const serverValue = serverPins[key]
-    const matched = entry.value === null ? serverValue === undefined : serverValue !== undefined
+    const matched = missing || (entry.value === null ? serverValue === undefined : serverValue !== undefined)
     if (matched) {
       if (!next) next = { ...entries }
       delete next[key]
@@ -448,6 +452,7 @@ export function useUnifiedPins(
   serverPins: Readonly<Record<string, string | undefined>>,
   onRefresh: () => Promise<unknown>,
   onError: (message: string) => void,
+  liveKeys?: ReadonlySet<string>,
 ) {
   const [entries, setEntries] = useState<Record<string, OptimisticPinEntry>>({})
   const seqRef = useRef(new Map<string, number>())
@@ -472,11 +477,11 @@ export function useUnifiedPins(
     [],
   )
 
-  // Reconcile settled entries as soon as the live Host snapshot matches.
+  // Reconcile settled entries as soon as the live Host snapshot matches, and drop entries whose entity was deleted.
   useEffect(() => {
     setEntries(prev => {
       if (Object.keys(prev).length === 0) return prev
-      const reconciled = reconcileOptimisticPins(prev, serverPins)
+      const reconciled = reconcileOptimisticPins(prev, serverPins, liveKeys)
       if (reconciled === prev) return prev
       for (const key of Object.keys(prev)) {
         if (!(key in reconciled)) {
@@ -489,7 +494,7 @@ export function useUnifiedPins(
       }
       return reconciled as Record<string, OptimisticPinEntry>
     })
-  }, [serverPins])
+  }, [serverPins, liveKeys])
 
   const optimisticPins = useMemo<Record<string, string | null>>(() => {
     const out: Record<string, string | null> = {}

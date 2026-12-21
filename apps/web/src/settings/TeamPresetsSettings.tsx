@@ -224,15 +224,24 @@ function emptyDraft(catalog: HostCatalog): PresetDraft {
   }
 }
 
-function presetToDraft(preset: TeamPreset, copyAsNew = false): PresetDraft {
-  const readyLead = preset.lead ?? { harnessId: preset.roles[0]?.harnessId ?? 'standard' }
+function presetToDraft(preset: TeamPreset, copyAsNew = false, liveAgentIds?: ReadonlySet<string>): PresetDraft {
+  const readyLead = structuredClone(preset.lead ?? { harnessId: preset.roles[0]?.harnessId ?? 'standard' })
+  if (liveAgentIds && readyLead.customAgentId && !liveAgentIds.has(readyLead.customAgentId)) {
+    delete readyLead.customAgentId
+  }
   return {
     ...(!copyAsNew ? { editingId: preset.id, baseRevision: preset.revision } : {}),
     name: copyAsNew ? `${preset.name}${COPY.copySuffix}`.slice(0, TEAM_PRESET_LIMITS.nameChars) : preset.name,
     description: preset.description ?? '',
     splitWay: preset.splitWay,
-    lead: structuredClone(readyLead),
-    roles: preset.roles.map(role => ({ ...structuredClone(role), id: role.id })),
+    lead: readyLead,
+    roles: preset.roles.map(role => {
+      const cloned = { ...structuredClone(role), id: role.id }
+      if (liveAgentIds && cloned.customAgentId && !liveAgentIds.has(cloned.customAgentId)) {
+        delete cloned.customAgentId
+      }
+      return cloned
+    }),
     ...(preset.maxRunning ? { maxRunning: preset.maxRunning } : {}),
     notesShared: preset.notesShared === true,
     acceptance: preset.acceptance ?? '',
@@ -408,6 +417,7 @@ function PresetEditor({
   onChange,
   catalog,
   personalAgents,
+  personalAgentsKnown,
   access,
   deviceId,
   computer,
@@ -421,6 +431,7 @@ function PresetEditor({
   onChange: (next: PresetDraft) => void
   catalog: HostCatalog
   personalAgents: readonly CustomAgentSummary[]
+  personalAgentsKnown: boolean
   access: DeviceAccess
   deviceId: string
   computer?: string | undefined
@@ -491,26 +502,34 @@ function PresetEditor({
       if (retried) onDone()
       return
     }
+    const liveAgentIds = personalAgentsKnown ? new Set(personalAgents.map(a => a.id)) : undefined
+    const leadPayload: TeamPresetLead =
+      liveAgentIds && draft.lead.customAgentId && !liveAgentIds.has(draft.lead.customAgentId)
+        ? (({ customAgentId: _removed, ...rest }) => rest)(draft.lead)
+        : draft.lead
     const payload: Omit<TeamPresetCreate, 'requestId'> = {
       name: draft.name.trim(),
       ...(draft.description.trim() ? { description: draft.description.trim() } : {}),
       splitWay: draft.splitWay,
-      lead: draft.lead,
-      roles: draft.roles.map(role => ({
-        id: role.id,
-        name: role.name.replace(/^@+/u, '').trim(),
-        ...(role.duty?.trim() ? { duty: role.duty.trim() } : {}),
-        ...(role.customAgentId ? { customAgentId: role.customAgentId } : {}),
-        harnessId: role.harnessId,
-        ...(role.model ? { model: role.model } : {}),
-        ...(role.config?.length ? { config: role.config } : {}),
-        ...(role.ownModel ? { ownModel: true as const } : {}),
-        ...(role.thinking ? { thinking: role.thinking } : {}),
-        ...(role.speed ? { speed: role.speed } : {}),
-        ...(role.permissionTier ? { permissionTier: role.permissionTier } : {}),
-        ...(role.owns?.length ? { owns: role.owns } : {}),
-        ...(role.after?.length ? { after: role.after } : {}),
-      })),
+      lead: leadPayload,
+      roles: draft.roles.map(role => {
+        const keepAgent = role.customAgentId && (!liveAgentIds || liveAgentIds.has(role.customAgentId))
+        return {
+          id: role.id,
+          name: role.name.replace(/^@+/u, '').trim(),
+          ...(role.duty?.trim() ? { duty: role.duty.trim() } : {}),
+          ...(keepAgent ? { customAgentId: role.customAgentId } : {}),
+          harnessId: role.harnessId,
+          ...(role.model ? { model: role.model } : {}),
+          ...(role.config?.length ? { config: role.config } : {}),
+          ...(role.ownModel ? { ownModel: true as const } : {}),
+          ...(role.thinking ? { thinking: role.thinking } : {}),
+          ...(role.speed ? { speed: role.speed } : {}),
+          ...(role.permissionTier ? { permissionTier: role.permissionTier } : {}),
+          ...(role.owns?.length ? { owns: role.owns } : {}),
+          ...(role.after?.length ? { after: role.after } : {}),
+        }
+      }),
       ...(draft.maxRunning ? { maxRunning: draft.maxRunning } : {}),
       ...(draft.acceptance.trim() ? { acceptance: draft.acceptance.trim() } : {}),
       ...(draft.notesShared ? { notesShared: true } : {}),
@@ -959,7 +978,13 @@ export function TeamPresetsSettings({
   useLocale()
   const catalog = snapshot.catalog
   const presets = snapshot.teamPresets ?? []
-  const personalAgents = useMemo(() => listedAgents(snapshot) ?? [], [snapshot])
+  const personalAgentsList = useMemo(() => listedAgents(snapshot), [snapshot])
+  const personalAgentsKnown = personalAgentsList !== undefined
+  const personalAgents = useMemo(() => personalAgentsList ?? [], [personalAgentsList])
+  const liveAgentIds = useMemo(
+    () => (personalAgentsKnown ? new Set(personalAgents.map(a => a.id)) : undefined),
+    [personalAgentsKnown, personalAgents],
+  )
   const canEdit = access.scopes.has('run')
   const [draft, setDraft] = useState<PresetDraft | null>(null)
   const writes = useTeamPresetWrites(onChanged)
@@ -984,6 +1009,7 @@ export function TeamPresetsSettings({
               onChange={setDraft}
               catalog={catalog}
               personalAgents={personalAgents}
+              personalAgentsKnown={personalAgentsKnown}
               access={access}
               deviceId={snapshot.device.id}
               computer={computer}
@@ -1050,7 +1076,7 @@ export function TeamPresetsSettings({
                         variant="outline"
                         onClick={() => {
                           writes.clearError()
-                          setDraft(presetToDraft(preset))
+                          setDraft(presetToDraft(preset, false, liveAgentIds))
                         }}>
                         {COPY.edit}
                       </Button>
@@ -1060,7 +1086,7 @@ export function TeamPresetsSettings({
                         disabled={presets.length >= TEAM_PRESET_LIMITS.presets}
                         onClick={() => {
                           writes.clearError()
-                          setDraft(presetToDraft(preset, true))
+                          setDraft(presetToDraft(preset, true, liveAgentIds))
                         }}>
                         {COPY.duplicate}
                       </Button>

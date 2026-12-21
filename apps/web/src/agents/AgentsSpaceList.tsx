@@ -33,6 +33,7 @@ import { Menu, rowOf } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { errorMessage } from '../core/api.ts'
 import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
+import { discardAttachmentTray } from '../hooks/useAttachments.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentActiveTasks } from './AgentActiveTasks.tsx'
@@ -326,6 +327,7 @@ function sameAgentRowProps(prev: UnifiedAgentRowProps, next: UnifiedAgentRowProp
     && pr.unavailable === nr.unavailable
     && pr.workComputer === nr.workComputer
     && pr.word?.words === nr.word?.words
+    && pr.topics[0]?.id === nr.topics[0]?.id
     && sameAgentAvatar(pr.avatar, nr.avatar)
   )
 }
@@ -524,6 +526,11 @@ function sameRoomRowProps(prev: UnifiedRoomRowProps, next: UnifiedRoomRowProps):
     && prev.item.previewTone === next.item.previewTone
     && prev.item.unread === next.item.unread
     && prev.item.memberSignature === next.item.memberSignature
+    && prev.item.room?.liveRevision === next.item.room?.liveRevision
+    && (prev.item.room?.activeSpeakers?.length ?? 0) === (next.item.room?.activeSpeakers?.length ?? 0)
+    && prev.item.room?.attention?.kind === next.item.room?.attention?.kind
+    && prev.item.room?.attention?.count === next.item.room?.attention?.count
+    && (prev.item.room?.memberIds.join(',') ?? '') === (next.item.room?.memberIds.join(',') ?? '')
     && (prev.item.room?.remoteHosts?.length ?? 0) === (next.item.room?.remoteHosts?.length ?? 0)
   )
 }
@@ -735,7 +742,8 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const [renameTrigger, setRenameTrigger] = useState<{ roomId: string; seq: number }>({ roomId: '', seq: 0 })
 
   const writes = shell.agentRemovals
-  const removing = removal && listedAgents(snapshot)?.every(agent => agent.id !== removal.id) !== true ? removal : null
+  const removing = removal
+  const removingGone = Boolean(removal && listedAgents(snapshot)?.every(agent => agent.id !== removal.id) === true)
 
   const activeAgentId = page ? undefined : currentAgent(shell)
   const activeRoomId = route.entry === 'agents' ? route.roomId : undefined
@@ -746,7 +754,15 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
     shell.setToast({ text, tone: 'error' })
   })
   const serverPins = useMemo(() => serverPinsMap(snapshot, rooms), [snapshot.customAgents, snapshot.generalAgent, rooms])
-  const { optimisticPins, togglePin } = useUnifiedPins(snapshot.host?.hostId, serverPins, refreshShell, toastError)
+  const livePinKeys = useMemo<ReadonlySet<string> | undefined>(() => {
+    const agents = listedAgents(snapshot)
+    if (!agents) return undefined
+    const keys = new Set<string>()
+    for (const agent of agents) keys.add(`agent:${agent.id}`)
+    for (const room of rooms) keys.add(`room:${room.id}`)
+    return keys
+  }, [snapshot.customAgents, snapshot.generalAgent, rooms])
+  const { optimisticPins, togglePin } = useUnifiedPins(snapshot.host?.hostId, serverPins, refreshShell, toastError, livePinKeys)
   const [pinsFolded, togglePinsFolded] = useUnifiedPinsCollapsed(snapshot.host?.hostId, snapshot.device.id)
 
   // Single O(A + R) pass: O(1) active reply timestamp drives `useUnifiedSeen`, then `buildUnifiedChats` runs ONCE.
@@ -838,6 +854,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
     if (!deletingRoom) return
     const target = deletingRoom
     try {
+      discardAttachmentTray(`room:${target.id}`)
       await deleteAgentRoom(target.id)
       setDeletingRoom(null)
       shell.setToast({ text: ROOM_COPY.roomDeleted, tone: 'ok' })
@@ -1019,10 +1036,9 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
         <AgentDeleteDialog
           agent={removing}
           writes={writes}
+          gone={removingGone}
           onClose={() => setRemoving(null)}
-          onDeleted={notice => {
-            if (notice) shell.setToast({ text: notice, tone: 'error' })
-          }}
+          onDeleted={notice => shell.handleAgentDeleted(removing.id, notice)}
         />
       )}
       {creatingRoom && (

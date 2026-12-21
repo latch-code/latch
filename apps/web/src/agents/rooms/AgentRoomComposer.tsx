@@ -482,9 +482,11 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
 
   const placeholderText = activeSpeakers.length
     ? ROOM_COPY.composerInterrupt
-    : defaultResponderName
-      ? ROOM_COPY.composerTo(defaultResponderName)
-      : ROOM_COPY.composerPlaceholder
+    : detail.members.length === 0
+      ? ROOM_COPY.composerNoMembers
+      : defaultResponderName
+        ? ROOM_COPY.composerTo(defaultResponderName)
+        : ROOM_COPY.composerPlaceholder
 
   return (
     <footer className="agent-room-composer-wrap" data-backdrop-clear={backdropClear ? '' : undefined}>

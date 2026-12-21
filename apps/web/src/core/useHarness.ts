@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { publishAppData, publishAppUpdated } from './appEvents.ts'
-import type { AppSnapshot, ChangeEvent, CustomAgent, TaskDetail, TaskHistoryPage } from '@latch-code/protocol'
+import {
+  GENERAL_AGENT_ID,
+  type AppSnapshot,
+  type ChangeEvent,
+  type CustomAgent,
+  type TaskDetail,
+  type TaskHistoryPage,
+} from '@latch-code/protocol'
 import { api, ApiError, errorMessage, setAuthHooks } from './api.ts'
 import { browserRenewal, RenewalScheduler } from './credentials.ts'
 import type { EnrolledResult } from './enrollment.ts'
@@ -13,6 +20,7 @@ import { hostView } from './permissions.ts'
 import { observeHostTime } from './hostClock.ts'
 import {
   detailOwnsSummary,
+  dropCustomAgentSnapshot,
   mergeCustomAgentSnapshot,
   mergeTaskSnapshot,
   ProjectionGuard,
@@ -224,6 +232,7 @@ export function useHarness(startAtHome = false) {
   const seededDetail = useRef<{ sessionId: string; instanceId: string; revision: number } | null>(null)
   /** Newly created/imported Agents confirmed by HTTP, retained over older in-flight listings until a fresh pass settles. */
   const seededAgents = useRef(new Map<string, { agent: CustomAgent; afterPass: number; instanceId: string; deviceId: string }>())
+  const deletedAgents = useRef(new Map<string, { afterPass: number; instanceId: string; deviceId: string }>())
   const selectionSync = useRef<{ ticket: ProjectionTicket; done: Promise<boolean> } | null>(null)
   const detailRequest = useRef<AbortController | null>(null)
   const globalInvalidations = useRef(0)
@@ -300,6 +309,22 @@ export function useHarness(startAtHome = false) {
           continue
         }
         resolved = mergeCustomAgentSnapshot(resolved, entry.agent)
+      }
+    }
+    if (resolved !== null && listingPass !== undefined && deletedAgents.current.size > 0) {
+      for (const [id, entry] of deletedAgents.current) {
+        if (resolved.instanceId !== entry.instanceId || resolved.device.id !== entry.deviceId) {
+          deletedAgents.current.delete(id)
+          continue
+        }
+        if (resolved.customAgents === undefined) continue
+        const stillPresent =
+          id === GENERAL_AGENT_ID ? resolved.generalAgent !== undefined : resolved.customAgents.some(item => item.id === id)
+        if (!stillPresent || listingPass > entry.afterPass) {
+          deletedAgents.current.delete(id)
+          continue
+        }
+        resolved = dropCustomAgentSnapshot(resolved, id)
       }
     }
     const shared = resolved === null ? null : shareSnapshot(latestSnapshot.current, resolved)
@@ -396,6 +421,7 @@ export function useHarness(startAtHome = false) {
       guard.current.invalidate()
       seededDetail.current = null
       seededAgents.current.clear()
+      deletedAgents.current.clear()
       guard.current.bind(null)
       guard.current.select(null)
       setSelectedId(null)
@@ -489,6 +515,7 @@ export function useHarness(startAtHome = false) {
               guard.current.invalidate()
               seededDetail.current = null
               seededAgents.current.clear()
+              deletedAgents.current.clear()
               activeStream.current?.clear()
               activeStream.current?.stream.close()
               // Only the Host process changed and the session is still listed: what was shown stays, not live, until this
@@ -911,6 +938,7 @@ export function useHarness(startAtHome = false) {
   }, [])
   const adoptAgent = useCallback(
     (agent: CustomAgent): void => {
+      deletedAgents.current.delete(agent.id)
       const current = latestSnapshot.current
       if (!current) return
       const merged = mergeCustomAgentSnapshot(current, agent)
@@ -923,6 +951,21 @@ export function useHarness(startAtHome = false) {
         })
       }
       if (merged !== current) publishSnapshot(merged, false)
+    },
+    [publishSnapshot],
+  )
+  const dropAgent = useCallback(
+    (agentId: string): void => {
+      seededAgents.current.delete(agentId)
+      const current = latestSnapshot.current
+      if (!current) return
+      deletedAgents.current.set(agentId, {
+        afterPass: syncPass.current,
+        instanceId: current.instanceId,
+        deviceId: current.device.id,
+      })
+      const next = dropCustomAgentSnapshot(current, agentId)
+      if (next !== current) publishSnapshot(next, false)
     },
     [publishSnapshot],
   )
@@ -1441,6 +1484,7 @@ export function useHarness(startAtHome = false) {
     selectedId,
     select,
     adoptAgent,
+    dropAgent,
     adoptDetail,
     prefetch,
     forgetSession,

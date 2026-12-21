@@ -124,7 +124,7 @@ const roomFileSchema = z.strictObject({
   title: z.string().min(1).max(AGENT_ROOM_LIMITS.titleChars),
   workspaceId: z.string().min(1).max(128).optional(),
   worktree: z.boolean().optional(),
-  members: z.array(memberSchema).min(1).max(AGENT_ROOM_LIMITS.members),
+  members: z.array(memberSchema).max(AGENT_ROOM_LIMITS.members),
   autoRelay: z.boolean(),
   relayLimit: z.number().int().min(AGENT_ROOM_LIMITS.relayLimitMin).max(AGENT_ROOM_LIMITS.relayLimitMax),
   consecutiveBotTurns: z
@@ -218,8 +218,9 @@ export function sanitizeRoomFileRefs(raw: readonly AgentRoomFileRef[] | undefine
 /**
  * Picks the default responder when a person sends a room message without `@mention`:
  * continues with the most recent Agent who spoke (if still a member), otherwise falls back to the first member.
+ * Returns `undefined` when all members of the room have been deleted.
  */
-export function resolveDefaultRoomTarget(record: Pick<AgentRoomRecord, 'members' | 'messages'>): string {
+export function resolveDefaultRoomTarget(record: Pick<AgentRoomRecord, 'members' | 'messages'>): string | undefined {
   const memberSet = new Set(record.members.map(m => m.agentId))
   for (let i = record.messages.length - 1; i >= 0; i -= 1) {
     const msg = record.messages[i]!
@@ -227,7 +228,7 @@ export function resolveDefaultRoomTarget(record: Pick<AgentRoomRecord, 'members'
       return msg.author.agentId
     }
   }
-  return record.members[0]!.agentId
+  return record.members[0]?.agentId
 }
 
 /**
@@ -860,7 +861,11 @@ export class AgentRoomStore {
     })
   }
 
-  update(id: string, mutate: (current: AgentRoomRecord, at: string) => AgentRoomRecord | undefined): Promise<AgentRoomRecord> {
+  update(
+    id: string,
+    mutate: (current: AgentRoomRecord, at: string) => AgentRoomRecord | undefined,
+    options?: { touchUpdatedAt?: boolean },
+  ): Promise<AgentRoomRecord> {
     return this.serial(async () => {
       const current = this.rooms.get(id)
       if (!current) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
@@ -877,7 +882,7 @@ export class AgentRoomStore {
         messages: boundedMessages,
         receipts: boundedReceipts,
         revision: current.revision + 1,
-        updatedAt: at,
+        updatedAt: options?.touchUpdatedAt === false ? current.updatedAt : at,
       }
       await this.persist(final)
       return final

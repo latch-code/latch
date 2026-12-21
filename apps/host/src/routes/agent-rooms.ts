@@ -146,6 +146,10 @@ export interface AgentRoomRouteDeps {
 
 export interface AgentRoomRoutes extends RouteModule {
   summaries(tasks: readonly TaskSummary[], approvals: readonly Approval[]): AgentRoomSummary[]
+  /** Prunes a deleted Agent from all rooms, cancelling active runs, settling open turns, and retiring backing sessions. */
+  forgetAgent(agentId: string, options?: { notify?: boolean }): Promise<boolean>
+  /** Startup reconciliation: prunes members/open turns belonging to Agents no longer present on this Host. */
+  reconcileAgents(liveAgentIds: ReadonlySet<string>): Promise<boolean>
   close(): void
 }
 
@@ -163,6 +167,8 @@ const BODY_LIMIT = 64 * KIB
 const REMOTE_REPORT_LIMIT = 4 * KIB
 const REMOTE_TEXT_MAX = 4_000
 const ACTIVE_TASK_STATUSES = new Set(['running', 'waiting-approval'])
+const UNSETTLED_LOCAL_STATUSES = new Set<AgentRoomMessage['status']>(['sending', 'running', 'waiting-approval'])
+const UNSETTLED_REMOTE_STATUSES = new Set<AgentRoomRemoteStatus>(['prepared', 'offline', 'unknown', 'running', 'waiting-approval'])
 const REMOTE_FOLLOWED_STATUSES = new Set<AgentRoomRemoteStatus>(['unknown', 'running', 'waiting-approval'])
 const STREAM_THROTTLE_MS = 120
 const WATCHDOG_MS = 15_000
@@ -444,6 +450,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     const remoteApprovals: Array<{ hostId: string; messageId: string }> = []
     for (const msg of room.messages) {
       if (!msg.remote || msg.author.kind !== 'agent') continue
+      if (!deps.findAgent(msg.author.agentId)) continue
       if (msg.remote.status === 'running' || msg.remote.status === 'waiting-approval') {
         activeSpeakers.push({
           agentId: msg.author.agentId,
@@ -1028,6 +1035,82 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     deps.notifyChanged()
   }
 
+  const pruneRemovedAgents = async (isRemoved: (agentId: string) => boolean, notify: boolean): Promise<boolean> => {
+    const store = deps.store()
+    const sessionsToRetire = new Set<string>()
+    let anyChanged = false
+
+    for (const room of store.list()) {
+      const byAgent = roomRunsOf(room.id)
+      if (byAgent?.size) {
+        for (const [agentId, run] of [...byAgent.entries()]) {
+          if (!isRemoved(agentId)) continue
+          run.cancelled = true
+          unregisterRun(run)
+          sessionsToRetire.add(run.sessionId)
+        }
+      }
+      const pending = pendingRelays.get(room.id)
+      if (pending?.length) {
+        const kept = pending.filter(entry => !isRemoved(entry.agentId))
+        if (kept.length !== pending.length) {
+          if (kept.length) pendingRelays.set(room.id, kept)
+          else pendingRelays.delete(room.id)
+        }
+      }
+
+      const hasRemovedMember = room.members.some(m => isRemoved(m.agentId))
+      const hasUnsettledRemovedTurn = room.messages.some(msg => {
+        if (msg.author.kind !== 'agent' || !isRemoved(msg.author.agentId)) return false
+        if (msg.remote) return UNSETTLED_REMOTE_STATUSES.has(msg.remote.status)
+        return UNSETTLED_LOCAL_STATUSES.has(msg.status)
+      })
+      if (!hasRemovedMember && !hasUnsettledRemovedTurn) continue
+
+      for (const m of room.members) {
+        if (isRemoved(m.agentId) && m.sessionId) sessionsToRetire.add(m.sessionId)
+      }
+
+      await store.update(
+        room.id,
+        current => {
+          const nextMembers = current.members.filter(m => !isRemoved(m.agentId))
+          let msgChanged = false
+          const nextMessages = current.messages.map(msg => {
+            if (msg.author.kind !== 'agent' || !isRemoved(msg.author.agentId)) return msg
+            if (msg.remote) {
+              if (!UNSETTLED_REMOTE_STATUSES.has(msg.remote.status)) return msg
+              msgChanged = true
+              return {
+                ...msg,
+                status: 'cancelled' as const,
+                remote: { ...msg.remote, status: 'cancelled' as const, revision: msg.remote.revision + 1 },
+              }
+            }
+            if (!UNSETTLED_LOCAL_STATUSES.has(msg.status)) return msg
+            msgChanged = true
+            return { ...msg, status: 'cancelled' as const, text: msg.text || '（该 Agent 已删除）' }
+          })
+          if (nextMembers.length === current.members.length && !msgChanged) return undefined
+          return {
+            ...current,
+            members: nextMembers,
+            messages: nextMessages,
+          }
+        },
+        { touchUpdatedAt: false },
+      )
+      bumpLiveRevision(room.id)
+      anyChanged = true
+    }
+
+    if (sessionsToRetire.size) {
+      await Promise.allSettled([...sessionsToRetire].map(sid => deps.retireSession(sid)))
+    }
+    if (notify && anyChanged) deps.notifyChanged()
+    return anyChanged
+  }
+
   return {
     features(caller): Partial<HostFeatures> {
       return caller.device?.dataScope === 'all' ? { agentRooms: true, agentRoomsRemote: true } : {}
@@ -1036,6 +1119,14 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     summaries(tasks, approvals) {
       const store = deps.store()
       return store.list().map(room => projectRoomSummary(room, liveOf(room, tasks, approvals)))
+    },
+
+    forgetAgent(agentId, options) {
+      return pruneRemovedAgents(id => id === agentId, options?.notify ?? true)
+    },
+
+    reconcileAgents(liveAgentIds) {
+      return pruneRemovedAgents(id => !liveAgentIds.has(id), false)
     },
 
     close() {
@@ -1072,6 +1163,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               && msg.remote.deviceId
               && msg.triggerDeviceId === caller.device.id
               && REMOTE_FOLLOWED_STATUSES.has(msg.remote.status)
+              && deps.findAgent(msg.remote.customAgentId)
             ) {
               turns.push({ roomId: room.id, messageId: msg.id })
             }
@@ -1283,11 +1375,12 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
               : body.archived !== undefined
                 ? 'archive'
                 : 'update'
+          const removingMember = Boolean(body.removeMemberId && current.members.some(m => m.agentId === body.removeMemberId))
           const nextCount =
             current.members.length
             + (body.addMemberId && !current.members.some(m => m.agentId === body.addMemberId) ? 1 : 0)
-            - (body.removeMemberId && current.members.some(m => m.agentId === body.removeMemberId) ? 1 : 0)
-          if (nextCount < 1 || nextCount > AGENT_ROOM_LIMITS.members) {
+            - (removingMember ? 1 : 0)
+          if ((removingMember && nextCount < 1) || nextCount > AGENT_ROOM_LIMITS.members) {
             throw new AppError(400, 'room-members-invalid', `房间需要保留 1–${AGENT_ROOM_LIMITS.members} 位 Agent 成员。`)
           }
 
@@ -1494,11 +1587,18 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           text,
           allAgents.map(a => ({ id: a.id, name: a.name })),
         )
-        const targetAgentIds = body.targetAgentId
-          ? [body.targetAgentId]
-          : mentionTargets.length > 0
-            ? mentionTargets
-            : [resolveDefaultRoomTarget(current)]
+        let targetAgentIds: string[]
+        if (body.targetAgentId) {
+          targetAgentIds = [body.targetAgentId]
+        } else if (mentionTargets.length > 0) {
+          targetAgentIds = mentionTargets
+        } else {
+          const defaultTarget = resolveDefaultRoomTarget(current)
+          if (!defaultTarget) {
+            throw new AppError(409, 'room-no-members', '当前聊天室还没有成员，请先添加成员或 @ 提及一位 Agent。')
+          }
+          targetAgentIds = [defaultTarget]
+        }
 
         const localTargets: string[] = []
         const localTargetSelections: Array<{ harnessId: string; model?: ModelRef; sessionId?: string }> = []
@@ -2024,6 +2124,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           const failedMsg = body.messageId ? current.messages.find(m => m.id === body.messageId) : undefined
           const targetAgentId =
             body.agentId ?? (failedMsg?.author.kind === 'agent' ? failedMsg.author.agentId : resolveDefaultRoomTarget(current))
+          if (!targetAgentId) {
+            throw new AppError(409, 'room-no-members', '当前聊天室还没有成员，请先添加成员后再试。')
+          }
           validateLocalAgent(targetAgentId)
           if (!current.members.some(m => m.agentId === targetAgentId)) {
             throw new AppError(404, 'room-member-not-found', '该 Agent 不在当前房间内。')

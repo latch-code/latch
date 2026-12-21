@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -356,5 +356,78 @@ describe('Team launch & split execution with Team Presets', () => {
     expect(proposal?.teamPresetId).toBe(preset.id)
     const alphaStateAfterSplit = JSON.parse(await readFile(join(root, 'alpha.json'), 'utf8')) as Record<string, unknown>
     expect(JSON.stringify(alphaStateAfterSplit)).toContain('用户已选定团队编制「双路会诊组」')
+  })
+
+  it('strips deleted customAgentId from Team Preset lead and roles immediately and heals persisted presets on startup', SLOW, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'latch-preset-prune-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const dataDir = join(root, 'data')
+    const workspaceRoot = join(root, 'workspace')
+    const host1 = await startTestHost({ dataDir, workspaceRoot })
+    cleanups.push(() => host1.close().catch(() => undefined))
+    const owner = await host1.enroll({ listener: 'unix' })
+
+    const agentRes = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '架构师',
+        description: '负责架构设计',
+        harnessId: 'standard',
+        mode: 'agent',
+        instructions: '你是架构师',
+        skills: [],
+      },
+    })
+    const agentId = agentRes.id ?? agentRes.agent!.id
+
+    const { preset } = await owner.json<TeamPresetAnswer>('team-presets', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '绑定编制',
+        splitWay: 'agent',
+        lead: { customAgentId: agentId, harnessId: 'standard', thinking: 'high' },
+        roles: [
+          {
+            id: 'rol_arch00000001',
+            name: '架构',
+            duty: '输出接口设计与数据契约',
+            customAgentId: agentId,
+            harnessId: 'standard',
+            thinking: 'high',
+            owns: ['packages/protocol'],
+          },
+        ],
+      },
+    })
+    expect(preset.lead?.customAgentId).toBe(agentId)
+    expect(preset.roles[0]?.customAgentId).toBe(agentId)
+
+    // Deleting the bound Agent strips customAgentId from lead and roles while preserving Harness, duty, thinking, and owns.
+    expect((await owner.request(`custom-agents/${agentId}`, { method: 'DELETE', body: { requestId: randomUUID() } })).status).toBe(200)
+    const afterDelete = (await owner.json<TeamPresetList>('team-presets')).presets.find(p => p.id === preset.id)!
+    expect(afterDelete.revision).toBeGreaterThan(preset.revision)
+    expect(afterDelete.lead?.customAgentId).toBeUndefined()
+    expect(afterDelete.lead?.harnessId).toBe('standard')
+    expect(afterDelete.roles[0]?.customAgentId).toBeUndefined()
+    expect(afterDelete.roles[0]?.duty).toBe('输出接口设计与数据契约')
+    expect(afterDelete.roles[0]?.owns).toEqual(['packages/protocol'])
+
+    // Startup healing strips any pre-existing dangling customAgentId persisted on disk.
+    await host1.close()
+    const presetFile = join(dataDir, 'work', 'team-presets.json')
+    const persisted = JSON.parse(await readFile(presetFile, 'utf8')) as {
+      version: number
+      presets: Array<{ id: string; lead?: Record<string, unknown>; roles: Array<Record<string, unknown>> }>
+    }
+    persisted.presets[0]!.roles[0]!.customAgentId = `agt_${randomUUID()}`
+    await writeFile(presetFile, JSON.stringify(persisted))
+
+    const host2 = await startTestHost({ dataDir, workspaceRoot })
+    cleanups.push(() => host2.close().catch(() => undefined))
+    const owner2 = await host2.enroll({ listener: 'unix' })
+    const healed = (await owner2.json<TeamPresetList>('team-presets')).presets.find(p => p.id === preset.id)!
+    expect(healed.roles[0]?.customAgentId).toBeUndefined()
   })
 })

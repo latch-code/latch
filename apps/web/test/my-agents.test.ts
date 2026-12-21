@@ -1,7 +1,17 @@
 import { testHarness } from '@latch-code/testkit'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { CustomAgentDetail, CustomAgentSummary, GeneralAgentSummary, HostCatalog, TaskSummary } from '@latch-code/protocol'
+import type {
+  AppSnapshot,
+  CustomAgentDetail,
+  CustomAgentSummary,
+  GeneralAgentSummary,
+  HostCatalog,
+  TaskSummary,
+} from '@latch-code/protocol'
 import { ApiError, ApiTimeoutError, readPending, submissionRequest, writePending } from '../src/core/api.ts'
+import { buildNotificationCenter, emptyNotificationLedger } from '../src/core/notificationCenter.ts'
+import { dropCustomAgentSnapshot } from '../src/core/projection.ts'
+import { proposerName } from '../src/board/proposals.ts'
 import {
   agentHarnesses,
   agentSessions,
@@ -497,5 +507,117 @@ describe('entries and search', () => {
       commands: [],
     })
     expect(groups.map(group => group.label)).toEqual(['我的 Agent'])
+  })
+
+  it('drops a deleted Agent from snapshot projections atomically without leaving dangling room, preset, or metadata references', () => {
+    const keep = summary({ id: 'agt_keep', name: '保留助手' })
+    const gone = summary({ id: 'agt_gone', name: '待删助手' })
+    const snap = {
+      tasks: [],
+      customAgents: [keep, gone],
+      generalAgent: { ...summary({ id: 'general', name: '通用' }), id: 'general' as const },
+      agentChats: {
+        agt_keep: { state: 'empty' as const },
+        agt_gone: { state: 'ready' as const, sessionId: 's_gone' },
+      },
+      agentProposals: {
+        agt_gone: { pending: 2, at: '2026-12-20T00:00:00.000Z' },
+      },
+      agentReach: {
+        agt_gone: { pending: 1, at: '2026-12-20T00:00:00.000Z' },
+      },
+      agentResults: {
+        agt_gone: { count: 1, at: '2026-12-20T00:00:00.000Z' },
+      },
+      agentRooms: [
+        {
+          id: 'rm_1',
+          title: '协作房',
+          memberIds: ['agt_gone', 'agt_keep'],
+          autoRelay: true,
+          relayLimit: 6,
+          consecutiveBotTurns: 0,
+          messageCount: 1,
+          revision: 2,
+          createdAt: '2026-12-20T00:00:00.000Z',
+          updatedAt: '2026-12-20T00:00:00.000Z',
+          activeSpeaker: { agentId: 'agt_gone', sessionId: 's_r', messageId: 'm_1', startedAt: '2026-12-20T00:00:00.000Z' },
+          activeSpeakers: [
+            { agentId: 'agt_gone', sessionId: 's_r', messageId: 'm_1', startedAt: '2026-12-20T00:00:00.000Z' },
+            { agentId: 'agt_keep', sessionId: 's_k', messageId: 'm_2', startedAt: '2026-12-20T00:00:00.000Z' },
+          ],
+        },
+      ],
+      teamPresets: [
+        {
+          id: 'tpr_AAAAAAAAAAAAAAAAAAAAAA',
+          name: '研发组',
+          splitWay: 'agent' as const,
+          revision: 1,
+          createdAt: '2026-12-20T00:00:00.000Z',
+          updatedAt: '2026-12-20T00:00:00.000Z',
+          lead: { customAgentId: 'agt_gone', harnessId: 'standard' },
+          roles: [{ id: 'rol_1', name: '实现', customAgentId: 'agt_gone', harnessId: 'standard' }],
+        },
+      ],
+    } as unknown as AppSnapshot
+
+    const next = dropCustomAgentSnapshot(snap, 'agt_gone')
+    expect(next.customAgents?.map(a => a.id)).toEqual(['agt_keep'])
+    expect(next.agentChats).toEqual({ agt_keep: { state: 'empty' } })
+    expect(next.agentProposals).toEqual({})
+    expect(next.agentReach).toEqual({})
+    expect(next.agentResults).toEqual({})
+    expect(next.agentRooms?.[0]?.memberIds).toEqual(['agt_keep'])
+    expect(next.agentRooms?.[0]?.activeSpeakers?.map(s => s.agentId)).toEqual(['agt_keep'])
+    expect(next.agentRooms?.[0]?.activeSpeaker?.agentId).toBe('agt_keep')
+    expect(next.teamPresets?.[0]?.lead?.customAgentId).toBeUndefined()
+    expect(next.teamPresets?.[0]?.roles[0]?.customAgentId).toBeUndefined()
+
+    // Deleting general removes generalAgent as well.
+    expect(dropCustomAgentSnapshot(next, 'general').generalAgent).toBeUndefined()
+
+    // Proposer labels distinguish deleted agents (when customAgents is readable) from withheld agents (undefined).
+    expect(proposerName({ from: { customAgentId: 'agt_gone' } }, next).name).toBe('已删除的 Agent')
+    expect(proposerName({ from: { customAgentId: 'agt_gone' } }, { tasks: [] }).name).toBe('Agent')
+
+    // Notification Center resolves live renamed names and generalAgent cleanly.
+    const center = buildNotificationCenter(
+      {
+        tasks: [
+          {
+            id: 's_gen',
+            title: '新会话标题',
+            status: 'idle',
+            harnessId: 'standard',
+            updatedAt: '2026-12-20T01:00:00.000Z',
+            generalChat: true,
+          } as TaskSummary,
+        ],
+        approvals: [],
+        customAgents: [],
+        generalAgent: { ...summary({ id: 'general', name: '我的通用' }), id: 'general' as const },
+        notifications: {
+          sequence: 1,
+          activeIds: ['rdy:s_gen:r1'],
+          items: [
+            {
+              seq: 1,
+              eventId: 'rdy:s_gen:r1',
+              category: 'ready',
+              kind: 'completed',
+              at: '2026-12-20T01:00:00.000Z',
+              active: true,
+              sessionId: 's_gen',
+              sessionTitle: '旧会话标题',
+              agentName: '旧通用名',
+            },
+          ],
+        },
+      },
+      { ledger: emptyNotificationLedger(), isSessionUnread: () => true },
+    )
+    expect(center.entries[0]?.sessionTitle).toBe('新会话标题')
+    expect(center.entries[0]?.agentName).toBe('我的通用')
   })
 })

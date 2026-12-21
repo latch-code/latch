@@ -27,6 +27,7 @@ import {
   prefetchAgentRoom,
   queueRoomSessionRef,
   readCachedRoom,
+  reconcileRoomDetailWithSnapshot,
   roomAgentsOf,
   roomInboxItems,
   roomMemberPermissionOptions,
@@ -36,6 +37,7 @@ import {
   subscribeRoomSessionRef,
   takeRoomSessionRef,
 } from '../src/agents/rooms/roomsModel.ts'
+import { bindAgentDataAuthority } from '../src/agents/useAgentData.ts'
 import { RoomAgentText, RoomPersonText } from '../src/agents/rooms/RoomMessageText.tsx'
 import { buildNotificationCenter } from '../src/core/notificationCenter.ts'
 import { filterSessions, inSpace, spaceOf, waitingCount } from '../src/sessions.ts'
@@ -716,11 +718,13 @@ describe('agent rooms web model', () => {
         },
       ],
     }
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify(detail), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }),
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify(detail), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
     )
     const origFetch = globalThis.fetch
     globalThis.fetch = fetchMock as typeof fetch
@@ -739,9 +743,123 @@ describe('agent rooms web model', () => {
 
       // Switching device scope immediately clears the previous device's cached room messages.
       expect(readCachedRoom('dev_b', room.id)).toBeUndefined()
+
+      // Switching Host authority/dataScope also evicts room cache via the registered agent-data cache cleaner.
+      prefetchAgentRoom('dev_a', room.id, room)
+      await vi.waitFor(() => {
+        expect(readCachedRoom('dev_a', room.id)).toBeDefined()
+      })
+      bindAgentDataAuthority('inst_new|dev_a|work|view')
+      expect(readCachedRoom('dev_a', room.id)).toBeUndefined()
     } finally {
       globalThis.fetch = origFetch
       evictCachedRoom()
     }
+  })
+
+  it('rejects stale out-of-order room deltas, preserves loaded older messages across capped replies, reconciles deleted members, and matches remote mentions', () => {
+    const oldMsg: AgentRoomMessage = {
+      id: 'rmsg_old_page_1',
+      at: '2026-12-20T09:00:00.000Z',
+      author: { kind: 'person', deviceId: 'dev_1' },
+      text: '更早一页的消息',
+    }
+    const midMsg: AgentRoomMessage = {
+      id: 'rmsg_mid_page_2',
+      at: '2026-12-20T10:00:00.000Z',
+      author: { kind: 'person', deviceId: 'dev_1' },
+      text: '第二页消息',
+    }
+    const newMsg: AgentRoomMessage = {
+      id: 'rmsg_new_page_3',
+      at: '2026-12-20T11:00:00.000Z',
+      author: { kind: 'person', deviceId: 'dev_1' },
+      text: '最新消息',
+    }
+
+    const prev: AgentRoomDetail = {
+      room: makeRoom({ id: 'rm_mono', revision: 5, liveRevision: 3 }),
+      members: [{ agentId: 'agt_live', addedAt: '2026-12-20T08:00:00.000Z' }],
+      messages: [oldMsg, midMsg],
+    }
+
+    // Older revision or same revision with older liveRevision is ignored (never jumps backwards).
+    const staleRev: AgentRoomDetail = {
+      room: makeRoom({ id: 'rm_mono', revision: 4, liveRevision: 9 }),
+      members: [],
+      messages: [oldMsg],
+    }
+    expect(mergeRoomDelta(prev, staleRev)).toBe(prev)
+    const staleLive: AgentRoomDetail = {
+      room: makeRoom({ id: 'rm_mono', revision: 5, liveRevision: 2 }),
+      members: [],
+      messages: [oldMsg],
+    }
+    expect(mergeRoomDelta(prev, staleLive)).toBe(prev)
+
+    // Capped full mutation reply (`hasOlder: true`, window starting at midMsg) preserves earlier `oldMsg` loaded via loadOlder().
+    const cappedReply: AgentRoomDetail = {
+      room: makeRoom({ id: 'rm_mono', revision: 6, liveRevision: 4 }),
+      members: [{ agentId: 'agt_live', addedAt: '2026-12-20T08:00:00.000Z' }],
+      messages: [midMsg, newMsg],
+      hasOlder: true,
+    }
+    const preserved = mergeRoomDelta(prev, cappedReply)
+    expect(preserved.messages.map(m => m.id)).toEqual(['rmsg_old_page_1', 'rmsg_mid_page_2', 'rmsg_new_page_3'])
+    expect(preserved.messages[0]).toBe(oldMsg)
+    expect(preserved.hasOlder).toBeUndefined()
+
+    // Reconciling cached room detail against live snapshot strips deleted members immediately without waiting for HTTP GET.
+    const liveA = {
+      id: 'agt_live',
+      name: '存活助手',
+      harnessId: 'standard',
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'pine' },
+    } as unknown as CustomAgentSummary
+    const remoteB = {
+      id: 'agt_remote',
+      name: '远端开发',
+      harnessId: 'standard',
+      avatar: { kind: 'face', bracket: 'round', eyes: 'dot', hue: 'indigo' },
+      workComputer: { hostId: 'h'.repeat(52), agentId: 'agt_r1' },
+    } as unknown as CustomAgentSummary
+    const dirtyDetail: AgentRoomDetail = {
+      room: makeRoom({
+        id: 'rm_mono',
+        title: '旧名字',
+        memberIds: ['agt_deleted', 'agt_live'],
+        activeSpeakers: [
+          { agentId: 'agt_deleted', sessionId: 's_dead', messageId: 'm_dead', startedAt: '2026-12-20T11:00:00.000Z' },
+          { agentId: 'agt_live', sessionId: 's_live', messageId: 'm_live', startedAt: '2026-12-20T11:00:00.000Z' },
+        ],
+      }),
+      members: [
+        { agentId: 'agt_deleted', addedAt: '2026-12-20T08:00:00.000Z' },
+        { agentId: 'agt_live', addedAt: '2026-12-20T08:00:00.000Z' },
+      ],
+      messages: [midMsg],
+    }
+    expect(defaultRoomResponder(dirtyDetail, [liveA])?.id).toBe('agt_live')
+    expect(defaultRoomResponder(dirtyDetail, [])).toBeUndefined()
+
+    const reconciled = reconcileRoomDetailWithSnapshot(
+      dirtyDetail,
+      makeRoom({
+        id: 'rm_mono',
+        title: '新名字',
+        memberIds: ['agt_live'],
+        revision: 7,
+        activeSpeakers: dirtyDetail.room.activeSpeakers,
+      }),
+      [liveA],
+    )!
+    expect(reconciled.members.map(m => m.agentId)).toEqual(['agt_live'])
+    expect(reconciled.room.memberIds).toEqual(['agt_live'])
+    expect(reconciled.room.title).toBe('新名字')
+    expect(reconciled.room.activeSpeakers?.map(s => s.agentId)).toEqual(['agt_live'])
+
+    // splitRoomMentions recognizes remote workComputer agents as interactive mention chips.
+    const segs = splitRoomMentions('请 @远端开发 跑下测试', [liveA, remoteB])
+    expect(segs.some(s => s.kind === 'agent' && s.agent.id === 'agt_remote')).toBe(true)
   })
 })

@@ -1,5 +1,6 @@
 import {
   emptyHistoryFacts,
+  GENERAL_AGENT_ID,
   type AppSnapshot,
   type CustomAgent,
   type CustomAgentSummary,
@@ -566,6 +567,117 @@ export function mergeCustomAgentSnapshot(snapshot: AppSnapshot, agent: CustomAge
     ...snapshot,
     customAgents,
     ...(needsChat ? { agentChats: { ...(snapshot.agentChats ?? {}), [agent.id]: { state: 'empty' as const } } } : {}),
+  }
+}
+
+function omitRecordKey<T>(record: Record<string, T> | undefined, key: string): Record<string, T> | undefined {
+  if (!record || !(key in record)) return record
+  const next = { ...record }
+  delete next[key]
+  return next
+}
+
+/**
+ * Folds a Host-confirmed Agent deletion into the current snapshot immediately until a newer `/snapshot` listing
+ * arrives, preventing stale in-flight snapshots from resurrecting the deleted Agent or showing ghost room/preset links.
+ */
+export function dropCustomAgentSnapshot(snapshot: AppSnapshot, agentId: string): AppSnapshot {
+  if (snapshot.customAgents === undefined) return snapshot
+  let changed = false
+
+  let customAgents = snapshot.customAgents
+  let generalAgent = snapshot.generalAgent
+  if (agentId === GENERAL_AGENT_ID) {
+    if (generalAgent !== undefined) {
+      generalAgent = undefined
+      changed = true
+    }
+  } else if (customAgents.some(item => item.id === agentId)) {
+    customAgents = customAgents.filter(item => item.id !== agentId)
+    changed = true
+  }
+
+  const agentChats = omitRecordKey(snapshot.agentChats, agentId)
+  if (agentChats !== snapshot.agentChats) changed = true
+  const agentProposals = omitRecordKey(snapshot.agentProposals, agentId)
+  if (agentProposals !== snapshot.agentProposals) changed = true
+  const agentReach = omitRecordKey(snapshot.agentReach, agentId)
+  if (agentReach !== snapshot.agentReach) changed = true
+  const agentResults = omitRecordKey(snapshot.agentResults, agentId)
+  if (agentResults !== snapshot.agentResults) changed = true
+
+  let agentRooms = snapshot.agentRooms
+  if (
+    agentRooms?.some(
+      room =>
+        room.memberIds.includes(agentId)
+        || room.activeSpeaker?.agentId === agentId
+        || room.activeSpeakers?.some(s => s.agentId === agentId),
+    )
+  ) {
+    agentRooms = agentRooms.map(room => {
+      const hasMember = room.memberIds.includes(agentId)
+      const hasSpeaker = room.activeSpeaker?.agentId === agentId || room.activeSpeakers?.some(s => s.agentId === agentId)
+      if (!hasMember && !hasSpeaker) return room
+      const nextSpeakers = room.activeSpeakers?.filter(s => s.agentId !== agentId)
+      const nextActiveSpeaker = nextSpeakers?.[0] ?? (room.activeSpeaker?.agentId === agentId ? undefined : room.activeSpeaker)
+      const { activeSpeaker: _oldSp, activeSpeakers: _oldSps, ...restRoom } = room
+      return {
+        ...restRoom,
+        memberIds: hasMember ? room.memberIds.filter(id => id !== agentId) : room.memberIds,
+        ...(nextActiveSpeaker ? { activeSpeaker: nextActiveSpeaker } : {}),
+        ...(nextSpeakers?.length ? { activeSpeakers: nextSpeakers } : {}),
+      }
+    })
+    changed = true
+  }
+
+  let teamPresets = snapshot.teamPresets
+  if (teamPresets?.some(preset => preset.lead?.customAgentId === agentId || preset.roles.some(role => role.customAgentId === agentId))) {
+    teamPresets = teamPresets.map(preset => {
+      const leadHit = preset.lead?.customAgentId === agentId
+      const roleHit = preset.roles.some(role => role.customAgentId === agentId)
+      if (!leadHit && !roleHit) return preset
+      const lead =
+        leadHit && preset.lead
+          ? (() => {
+              const { customAgentId: _removed, ...restLead } = preset.lead
+              return restLead
+            })()
+          : preset.lead
+      const roles = roleHit
+        ? preset.roles.map(role => {
+            if (role.customAgentId !== agentId) return role
+            const { customAgentId: _removed, ...restRole } = role
+            return restRole
+          })
+        : preset.roles
+      return { ...preset, ...(lead ? { lead } : {}), roles }
+    })
+    changed = true
+  }
+
+  if (!changed) return snapshot
+  const {
+    generalAgent: _oldGeneral,
+    agentChats: _oldChats,
+    agentProposals: _oldProps,
+    agentReach: _oldReach,
+    agentResults: _oldResults,
+    agentRooms: _oldRooms,
+    teamPresets: _oldPresets,
+    ...base
+  } = snapshot
+  return {
+    ...base,
+    customAgents,
+    ...(generalAgent !== undefined ? { generalAgent } : {}),
+    ...(agentChats !== undefined ? { agentChats } : {}),
+    ...(agentProposals !== undefined ? { agentProposals } : {}),
+    ...(agentReach !== undefined ? { agentReach } : {}),
+    ...(agentResults !== undefined ? { agentResults } : {}),
+    ...(agentRooms !== undefined ? { agentRooms } : {}),
+    ...(teamPresets !== undefined ? { teamPresets } : {}),
   }
 }
 

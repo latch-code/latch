@@ -415,6 +415,39 @@ export class GitHubWakes {
     })
   }
 
+  /** Drops in-memory skip/attempt state and persisted watches/threads/starts for a deleted Agent. */
+  async forgetAgent(agentId: string): Promise<void> {
+    this.skips.delete(agentId)
+    if (!this.opening) return
+    const journal = await this.store()
+    const removedKeys = new Set<string>()
+    await journal.change(digest(['github-wake', randomUUID()]), digest(['forget-agent', agentId]), state => {
+      let changed = false
+      for (const [key, entry] of Object.entries(state.watches)) {
+        if (entry.agentId !== agentId) continue
+        delete state.watches[key]
+        removedKeys.add(key)
+        changed = true
+      }
+      for (const [key, entry] of Object.entries(state.threads)) {
+        if (entry.agentId !== agentId) continue
+        delete state.threads[key]
+        changed = true
+      }
+      if (agentId in state.starts) {
+        delete state.starts[agentId]
+        changed = true
+      }
+      return { value: undefined, changed }
+    })
+    if (removedKeys.size) {
+      for (const attemptKey of this.attempts.keys()) {
+        const watchKey = attemptKey.split(':')[0]
+        if (watchKey && removedKeys.has(watchKey)) this.attempts.delete(attemptKey)
+      }
+    }
+  }
+
   /** How looking is going, for the settings page: repositories that cannot be read and events that started nothing. */
   status(): GitHubWakeStatus {
     const at = this.now()

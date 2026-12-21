@@ -53,6 +53,15 @@ export function bindAgentDataAuthority(authority: string | null): void {
   for (const clear of authorityClearListeners) clear()
 }
 
+/** Evicts cached reads for a deleted Agent (detail, proposals, results, computer, home) and the agent list. */
+export function evictAgentData(agentId: string): void {
+  const prefix = `custom-agents/${encodeURIComponent(agentId)}`
+  agentReadCache.delete('custom-agents')
+  for (const key of agentReadCache.keys()) {
+    if (key === prefix || key.startsWith(`${prefix}/`)) agentReadCache.delete(key)
+  }
+}
+
 /** Merges a freshly saved CustomAgent record into an existing CustomAgentDetail without dropping summary metrics. */
 export function mergeSavedAgent(previous: CustomAgentDetail, saved: CustomAgent): CustomAgentDetail {
   const { memoryCount, sessionCount, available, unavailableReason, canAutomate, generalFacts } = previous.agent
@@ -107,6 +116,11 @@ function useAgentRead<T>(
     locked ? { state: 'locked' } : cached ? { state: 'ready', value: cached.value } : { state: 'loading' },
   )
   const shown = useRef<T | undefined>(cached?.value)
+  const shownPath = useRef<string | null>(path)
+  if (shownPath.current !== path) {
+    shownPath.current = path
+    shown.current = cached?.value
+  }
   const adoptGuard = useRef(shouldAdopt)
   adoptGuard.current = shouldAdopt
   const [attempt, setAttempt] = useState(0)
@@ -117,7 +131,10 @@ function useAgentRead<T>(
       setRead({ state: 'locked' })
       return undefined
     }
-    if (path === null) return undefined
+    if (path === null) {
+      shown.current = undefined
+      return undefined
+    }
     const hit = cache ? readCachedAgent<T>(path) : undefined
     const manualReload = reloadToken.current !== attempt
     reloadToken.current = attempt
@@ -125,6 +142,9 @@ function useAgentRead<T>(
       shown.current = hit.value
       setRead(previous => (previous.state === 'ready' && previous.value === hit.value ? previous : { state: 'ready', value: hit.value }))
       if (!manualReload && hit.version === version) return undefined
+    } else {
+      shown.current = undefined
+      setRead(previous => (previous.state === 'loading' ? previous : { state: 'loading' }))
     }
     const controller = new AbortController()
     let retry: ReturnType<typeof setTimeout> | undefined
@@ -180,21 +200,33 @@ function useAgentRead<T>(
 }
 
 /** What the snapshot says of the Agents, so the list is read again when any of them changes. */
-export function agentsVersion(snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent' | 'tasks' | 'agentProposals'>): string {
+export function agentsVersion(
+  snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent' | 'tasks' | 'agentProposals'> & Partial<Pick<AppSnapshot, 'catalog'>>,
+): string {
   const agents =
     listedAgents(snapshot)
-      ?.map(agent => `${agent.id}:${agent.revision}:${agent.memoryCount}:${agent.available}:${agent.canAutomate}`)
+      ?.map(
+        agent =>
+          `${agent.id}:${agent.revision}:${agent.memoryCount}:${agent.memoryStamp ?? ''}:${agent.available}:${agent.canAutomate}:${agent.workComputer?.hostId ?? ''}`,
+      )
       .join() ?? '-'
   const proposals = Object.entries(snapshot.agentProposals ?? {})
     .map(([owner, state]) => `${owner}:${state.pending}:${state.at}`)
     .join()
-  return `${agents}|${proposals}|${snapshot.customAgents === undefined ? 'absent' : 'present'}`
+  const catalogSig = snapshot.catalog
+    ? `${snapshot.catalog.harnesses.map(item => `${item.id}:${item.status}`).join()}/${snapshot.catalog.skills?.map(item => item.id).join() ?? ''}/${snapshot.catalog.uiPanels?.map(item => item.id).join() ?? ''}`
+    : ''
+  return `${agents}|${proposals}|${catalogSig}|${snapshot.customAgents === undefined ? 'absent' : 'present'}`
 }
 
 /** An owner's memory proposals, read again whenever the snapshot says they changed. Null `owner` reads nothing. */
-export function useProposals(snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'agentProposals'>, owner: string | null) {
+export function useProposals(
+  snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'agentProposals'> & Partial<Pick<AppSnapshot, 'generalAgent'>>,
+  owner: string | null,
+) {
   const state = owner === null ? undefined : snapshot.agentProposals?.[owner]
-  const version = `${state?.pending ?? 0}:${state?.at ?? ''}:${snapshot.customAgents === undefined ? 'absent' : 'present'}`
+  const found = owner === null ? undefined : findAgent(snapshot, owner)
+  const version = `${found?.revision ?? 'missing'}:${state?.pending ?? 0}:${state?.at ?? ''}:${snapshot.customAgents === undefined ? 'absent' : 'present'}`
   return useAgentRead<MemoryProposalList>(snapshot, owner === null ? null : `custom-agents/${encodeURIComponent(owner)}/proposals`, version)
 }
 
@@ -304,7 +336,10 @@ export function useSourceReply(
 }
 
 /** An owner's result cards still waiting for a topic, read again whenever the snapshot says its cards changed. */
-export function useWaitingResults(snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'agentResults'>, owner: string | null) {
+export function useWaitingResults(
+  snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'agentResults'> & Partial<Pick<AppSnapshot, 'generalAgent'>>,
+  owner: string | null,
+) {
   return useAgentRead<ScheduleResultList>(
     snapshot,
     owner === null ? null : `custom-agents/${encodeURIComponent(owner)}/results`,
@@ -316,17 +351,21 @@ export function useWaitingResults(snapshot: Pick<AppSnapshot, 'device' | 'custom
  * 「电脑」 of an owner: read again whenever the snapshot's computer state or that owner's schedules change (a missed time
  * or a run moves `lastRun`).
  */
-export function computerVersion(snapshot: Pick<AppSnapshot, 'computer' | 'automations' | 'customAgents'>, owner: string): string {
+export function computerVersion(
+  snapshot: Pick<AppSnapshot, 'computer' | 'automations' | 'customAgents'> & Partial<Pick<AppSnapshot, 'generalAgent'>>,
+  owner: string,
+): string {
+  const agent = findAgent(snapshot, owner)
   const schedules =
     snapshot.automations
       ?.filter(item => item.customAgentId === owner)
       .map(item => `${item.id}:${item.revision}:${item.lastRun?.at ?? ''}:${item.lastRun?.state ?? ''}`)
       .join() ?? '-'
-  return `${JSON.stringify(snapshot.computer ?? null)}|${schedules}|${snapshot.customAgents === undefined ? 'absent' : 'present'}`
+  return `${agent?.revision ?? 'missing'}:${agent?.keepAwakeForSchedules ? 1 : 0}:${agent?.workComputer?.hostId ?? ''}|${JSON.stringify(snapshot.computer ?? null)}|${schedules}|${snapshot.customAgents === undefined ? 'absent' : 'present'}`
 }
 
 export function useAgentComputer(
-  snapshot: Pick<AppSnapshot, 'device' | 'computer' | 'automations' | 'customAgents'>,
+  snapshot: Pick<AppSnapshot, 'device' | 'computer' | 'automations' | 'customAgents'> & Partial<Pick<AppSnapshot, 'generalAgent'>>,
   owner: string | null,
 ) {
   return useAgentRead<AgentComputer>(
@@ -337,23 +376,25 @@ export function useAgentComputer(
 }
 
 export function useAgentList(
-  snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'generalAgent' | 'tasks' | 'agentProposals'>,
+  snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'generalAgent' | 'tasks' | 'agentProposals'>
+    & Partial<Pick<AppSnapshot, 'catalog'>>,
   enabled = true,
 ) {
   return useAgentRead<CustomAgentList>(snapshot, enabled ? 'custom-agents' : null, enabled ? agentsVersion(snapshot) : '')
 }
 
 export function useAgentHome(
-  snapshot: Pick<AppSnapshot, 'device' | 'customAgents' | 'generalAgent' | 'tasks'>,
+  snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent' | 'tasks' | 'device'>,
   owner: string,
   enabled = true,
 ) {
-  const assigned = findAgent(snapshot, owner)?.home
+  const agent = findAgent(snapshot, owner)
+  const assigned = agent?.home
   const topics = snapshot.tasks.filter(task => topicOwner(task) === owner)
   const result = useAgentRead<AgentHome>(
     snapshot,
     enabled ? `custom-agents/${encodeURIComponent(owner)}/home` : null,
-    enabled ? `${snapshot.device.id}:${assigned ?? ''}:${topics.map(topic => topic.id).join(',')}` : '',
+    enabled ? `${snapshot.device.id}:${agent?.revision ?? 'missing'}:${assigned ?? ''}:${topics.map(topic => topic.id).join(',')}` : '',
   )
   const value = enabled && readsAgents(snapshot) && 'value' in result.read ? result.read.value : undefined
   return { ...result, value: value?.owner === owner ? value : undefined }
@@ -368,7 +409,7 @@ export function agentDetailVersion(snapshot: Pick<AppSnapshot, 'customAgents' | 
   if (id === null || id === 'new') return present
   const found = findAgent(snapshot, id)
   if (!found) return `missing|${present}`
-  return `${found.id}:${found.revision}:${found.memoryCount}:${found.sessionCount}:${found.available}:${found.canAutomate}|${present}`
+  return `${found.id}:${found.revision}:${found.memoryCount}:${found.memoryStamp ?? ''}:${found.sessionCount}:${found.available}:${found.canAutomate}|${present}`
 }
 
 export function useAgentDetail(

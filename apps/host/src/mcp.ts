@@ -994,6 +994,35 @@ export class McpStore {
       return id
     }).then(() => {})
   }
+
+  /** Removes a deleted Agent's ID from every server's `scope.agents` (strictly narrowing scope). */
+  forgetAgent(agentId: string): Promise<boolean> {
+    return this.pruneAgents(id => id !== agentId)
+  }
+
+  /** Startup reconciliation: strips Agent IDs no longer present on this Host from `scope.agents`. */
+  pruneDeletedAgents(liveAgentIds: ReadonlySet<string>): Promise<boolean> {
+    return this.pruneAgents(id => liveAgentIds.has(id))
+  }
+
+  private pruneAgents(keep: (agentId: string) => boolean): Promise<boolean> {
+    const run = this.queue.then(async () => {
+      const affected = this.servers.servers.some(record => record.scope.agents.some(id => !keep(id)))
+      if (!affected) return false
+      const servers = structuredClone(this.servers)
+      for (const record of servers.servers) {
+        if (!record.scope.agents.some(id => !keep(id))) continue
+        record.scope = { ...record.scope, agents: record.scope.agents.filter(keep) }
+      }
+      servers.revision += 1
+      const parsedServers = serversFile.parse(servers)
+      await writeFileAtomic(join(this.directory, SERVERS_FILE), `${JSON.stringify(parsedServers, null, 2)}\n`)
+      this.servers = parsedServers
+      return true
+    })
+    this.queue = run.catch(() => {})
+    return run
+  }
 }
 
 // ---- 测试 -------------------------------------------------------------------------------------

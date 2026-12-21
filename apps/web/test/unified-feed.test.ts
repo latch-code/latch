@@ -358,4 +358,47 @@ describe('unified IM pinned grid & real-IM recent-reply feed', () => {
     })
     expect(unifiedPinsFoldSummary([base('a', { state: 'running' })], true)).toBeUndefined()
   })
+
+  it('excludes deleted agents from room collages, ignores optimistic pins on gone rows, and evicts pins for deleted entities', () => {
+    const liveA = makeAgentSummary('agt_live', '存活助手')
+    const room = makeRoom('rm_mix', '协作房', { memberIds: ['agt_deleted', 'agt_live'] })
+    const goneRow: RosterRow = {
+      id: 'agt_deleted',
+      name: '已删除的 Agent',
+      duty: '',
+      avatar: 'unknown',
+      gone: true,
+      state: 'idle',
+      topics: [],
+    }
+    const snapshot = {
+      customAgents: [liveA],
+      agentChats: {},
+      agentRooms: [room],
+    } as unknown as AppSnapshot
+
+    const { pinned, feed } = buildUnifiedChats({
+      snapshot,
+      rows: [goneRow],
+      rooms: [room],
+      frozen: false,
+      optimisticPins: { 'agent:agt_deleted': '2026-12-20T00:00:00.000Z' },
+      seenMap: {},
+      seenBaseline: '2026-12-19T00:00:00.000Z',
+    })
+
+    // Gone rows never render as pinned even with a lingering optimistic pin override.
+    expect(pinned).toEqual([])
+    // Room 2x2 collage omits deleted member IDs when snapshot.customAgents is known.
+    const roomItem = feed.find(item => item.key === 'room:rm_mix')!
+    expect(roomItem.memberAvatars).toEqual([liveA.avatar])
+
+    // reconcileOptimisticPins immediately drops both settled and unsettled entries whose entity was deleted.
+    const entries = {
+      'agent:agt_deleted': { value: '2026-12-20T00:00:00.000Z', settled: false, seq: 1 },
+      'agent:agt_live': { value: '2026-12-20T00:00:01.000Z', settled: false, seq: 1 },
+    }
+    const pruned = reconcileOptimisticPins(entries, {}, new Set(['agent:agt_live', 'room:rm_mix']))
+    expect(Object.keys(pruned)).toEqual(['agent:agt_live'])
+  })
 })

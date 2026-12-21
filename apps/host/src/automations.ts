@@ -838,10 +838,11 @@ export class Automations {
   }
 
   private async rebind(customAgent: string | undefined, actor: AgentActor): Promise<void> {
+    let anyChanged = false
     for (const item of this.journal.read().rows) {
       if (item.automation.customAgentId !== customAgent || !item.automation.enabled || !item.grant) continue
       const key = item.automation.id
-      await this.journal
+      const updated = await this.journal
         .change(`rebind:${key}`, 'rebind', async state => {
           const target = this.find(state, key)
           if (
@@ -870,9 +871,10 @@ export class Automations {
           target.grant = { deviceId: actor.actor.deviceId, basis, persistent: plan.persistent }
           return { value: true }
         })
-        .catch(() => {})
+        .catch(() => false)
+      if (updated) anyChanged = true
     }
-    this.options.changed()
+    if (anyChanged) this.options.changed()
   }
 
   /** Public for deterministic Vitest clocks; production uses the same serialized bounded tick. */

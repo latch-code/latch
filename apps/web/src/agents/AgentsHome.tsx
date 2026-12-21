@@ -705,7 +705,9 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
             <ul className="work-overview-list agent-inbox-list">
               {activeRooms.slice(0, OVERVIEW_ROWS).map(room => {
                 const speakers = activeSpeakersOf(room)
-                const memberAvatars = room.memberIds.slice(0, 3).map(id => findAgent(snapshot, id)?.avatar ?? ('unknown' as const))
+                const knownAgents = snapshot.customAgents !== undefined
+                const liveMemberIds = knownAgents ? room.memberIds.filter(id => findAgent(snapshot, id) !== undefined) : room.memberIds
+                const memberAvatars = liveMemberIds.slice(0, 3).map(id => findAgent(snapshot, id)?.avatar ?? ('unknown' as const))
                 return (
                   <li key={room.id}>
                     <button
@@ -722,7 +724,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                           <VisibleText text={room.title} />
                         </span>
                         <span className="agent-wb-row-meta">
-                          <span>{ROOM_COPY.memberCount(room.memberIds.length)}</span>
+                          <span>{ROOM_COPY.memberCount(liveMemberIds.length)}</span>
                           <time dateTime={room.updatedAt}>{whenWords(room.updatedAt, now)}</time>
                         </span>
                       </span>

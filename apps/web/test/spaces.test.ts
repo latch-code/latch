@@ -278,6 +278,37 @@ describe('going between the places', () => {
     ).toEqual({ route: { entry: 'agents' } })
     expect(move('agents', { kind: 'page', schedules: true })).toEqual({ route: { entry: 'agents', schedules: true } })
     expect(move('agents', { kind: 'page', topics: true })).toEqual({ route: { entry: 'agents', topics: true } })
+    // Deleting the last room (`rooms: []`) or deleting a remembered Agent returns to 我的 Agent home; `new` stays open.
+    expect(
+      spaceMove({
+        target: 'agents',
+        left: { kind: 'page', roomId: 'room-deleted' },
+        selected: undefined,
+        selectedId: null,
+        tasks,
+        rooms: [],
+      }),
+    ).toEqual({ route: { entry: 'agents' } })
+    expect(
+      spaceMove({
+        target: 'agents',
+        left: { kind: 'page', myAgent: { id: 'agt_deleted' } },
+        selected: undefined,
+        selectedId: null,
+        tasks,
+        agentIds: new Set(['agt_live']),
+      }),
+    ).toEqual({ route: { entry: 'agents' } })
+    expect(
+      spaceMove({
+        target: 'agents',
+        left: { kind: 'page', myAgent: { id: 'new' } },
+        selected: undefined,
+        selectedId: null,
+        tasks,
+        agentIds: new Set(['agt_live']),
+      }),
+    ).toEqual({ route: { entry: 'agents', myAgent: { id: 'new' } } })
   })
 
   it('chooses no place on 应用, so either segment goes back to its place; 设置 covers the current place', () => {

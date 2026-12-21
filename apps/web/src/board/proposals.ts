@@ -8,6 +8,7 @@ import {
   type WorkProposalSummary,
 } from '@latch-code/protocol'
 import { findAgent } from '../agents/model.ts'
+import { AGENT_SPACE_COPY } from '../agents/spaceCopy.ts'
 import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
 import { harnessName } from '../core/harnessName.ts'
 import { defineCopy } from '../core/i18n.ts'
@@ -63,6 +64,7 @@ export function proposerName(
   const id = proposal.from.customAgentId
   const agent = id ? findAgent(snapshot, id) : undefined
   if (agent) return { name: agent.name, agent, ...(session ? { session } : {}) }
+  if (id && snapshot.customAgents !== undefined) return { name: AGENT_SPACE_COPY.deleted, ...(session ? { session } : {}) }
   if (id || proposal.from.sessionId === undefined) return { name: 'Agent', ...(session ? { session } : {}) }
   const harness = session && snapshot.catalog?.harnesses.find(harness => harness.id === session.harnessId)
   const project = session?.workspaceId && snapshot.catalog?.workspaces.find(project => project.id === session.workspaceId)

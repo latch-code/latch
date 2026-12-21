@@ -475,6 +475,50 @@ export class TeamPresetStore {
     return this.#queue
   }
 
+  /** Strips dangling `customAgentId` bindings for a deleted Agent while preserving each role's Harness, model, and duty. */
+  forgetAgent(agentId: string): Promise<boolean> {
+    return this.#pruneAgents(id => id !== agentId)
+  }
+
+  /** Startup reconciliation: strips `customAgentId` references pointing to Agents no longer present on this Host. */
+  pruneDeletedAgents(liveAgentIds: ReadonlySet<string>): Promise<boolean> {
+    return this.#pruneAgents(id => liveAgentIds.has(id))
+  }
+
+  #pruneAgents(keep: (agentId: string) => boolean): Promise<boolean> {
+    return this.#exclusive(async () => {
+      let changed = false
+      const next = this.#presets.map(preset => {
+        let presetChanged = false
+        let lead = preset.lead
+        if (lead?.customAgentId && !keep(lead.customAgentId)) {
+          const { customAgentId: _removed, ...restLead } = lead
+          lead = restLead
+          presetChanged = true
+        }
+        const roles = preset.roles.map(role => {
+          if (role.customAgentId && !keep(role.customAgentId)) {
+            const { customAgentId: _removed, ...restRole } = role
+            presetChanged = true
+            return restRole
+          }
+          return role
+        })
+        if (!presetChanged) return preset
+        changed = true
+        return {
+          ...preset,
+          ...(lead ? { lead } : {}),
+          roles,
+          revision: preset.revision + 1,
+        }
+      })
+      if (!changed) return false
+      await this.#save(next, this.#receipts)
+      return true
+    })
+  }
+
   #withReceipt(receipt: PresetReceipt): PresetReceipt[] {
     const cutoff = this.#now() - RECEIPT_TTL_MS
     const kept = this.#receipts.filter(row => Date.parse(row.at) >= cutoff)

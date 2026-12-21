@@ -48,6 +48,8 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import { composerActions } from '../shell/composerActions.ts'
 import { shortcutKeys, type ShortcutId } from '../workbenchShortcuts.ts'
 import { AgentAvatar, AgentsGlyph } from '../agents/AgentAvatar.tsx'
+import { ownerName, topicOwner } from '../agents/chat.ts'
+import { findAgent, listedAgents } from '../agents/model.ts'
 import { openUsage } from '../usage/surface.ts'
 import { CommandPalette } from './CommandPalette.tsx'
 import { recentSessions, type PaletteEntry } from './model.ts'
@@ -196,8 +198,8 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
     [folders],
   )
 
-  const customAgents = snapshot.customAgents
-  const myAgents: PaletteEntry[] = (customAgents ?? []).map(agent => ({
+  const allAgents = useMemo(() => listedAgents(snapshot), [snapshot.customAgents, snapshot.generalAgent])
+  const myAgents: PaletteEntry[] = (allAgents ?? []).map(agent => ({
     id: `my-agent:${agent.id}`,
     label: agent.name,
     ...(agent.description ? { sub: agent.description } : {}),
@@ -215,8 +217,9 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       const project = projectOf(task, workspaces)
       const harness = catalog?.harnesses.find(item => item.id === task.harnessId)
       // Where it lives: Code, or the Agent it was delegated to (found by the Agent's name as well).
-      const owner = task.agent ? customAgents?.find(item => item.id === task.agent?.customAgentId) : undefined
-      const agent = task.agent ? (owner?.name ?? 'Agent') : undefined
+      const ownerId = topicOwner(task)
+      const owner = ownerId ? findAgent(snapshot, ownerId) : undefined
+      const agent = ownerId ? ownerName(allAgents, ownerId) : undefined
       const sub = [project?.name, agent, task.archived ? COPY.archived : ''].filter(Boolean).join(' · ')
       const branch = sessionBranch(task)
       const keywords = [project?.name, agent, branch].filter(Boolean).join(' ')
@@ -226,17 +229,17 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       const mark = harness?.capabilities.display.mark ?? presetOf(task.harnessId, HARNESS_MARKS)
       return {
         id: `session:${task.id}`,
-        codeSession: spaces && !task.agent,
+        codeSession: spaces && !ownerId,
         label: task.title || COPY.untitled,
         ...(sub ? { sub } : {}),
         ...(branch ? { branch } : {}),
         ...(keywords ? { keywords } : {}),
-        icon: task.agent ? <AgentAvatar avatar={owner?.avatar ?? 'unknown'} size={16} /> : <SessionRowGlyph status={status} mark={mark} />,
+        icon: ownerId ? <AgentAvatar avatar={owner?.avatar ?? 'unknown'} size={16} /> : <SessionRowGlyph status={status} mark={mark} />,
         trail: (
           <SessionStatus
             status={status}
             live={task.live}
-            person={task.agent !== undefined}
+            person={ownerId !== undefined}
             inWaitingShelf={false}
             time={time}
             dateTime={task.updatedAt}
@@ -248,7 +251,21 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
         },
       }
     }
-  }, [catalog?.workspaces, catalog?.harnesses, customAgents, choose, spaces, locale, selectedId, unread, stopping, frozen, now])
+  }, [
+    catalog?.workspaces,
+    catalog?.harnesses,
+    allAgents,
+    snapshot.customAgents,
+    snapshot.generalAgent,
+    choose,
+    spaces,
+    locale,
+    selectedId,
+    unread,
+    stopping,
+    frozen,
+    now,
+  ])
   // A session its conversation left for another Harness is found as the one it went on in; hidden review and room backing sessions stay out.
   const listed = useMemo(() => {
     const left = movedFrom(snapshot.tasks)

@@ -689,15 +689,18 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
             const removal = await deps.automations().edit(
               owner,
               actor,
-              () => agents.remove(owner, input.requestId, actor),
+              async () => {
+                const removed = await agents.remove(owner, input.requestId, actor)
+                sweepAvatars()
+                await deps.removed?.(owner)
+                return removed
+              },
               () => agents.definitionHash(owner),
             )
             if (!removal.audited) context.log('删除 Agent 的审计记录没有写入')
             context.refresh()
-            sweepAvatars()
-            await deps.removed?.(owner)
           },
-          gone: () => !agents.list().some(agent => agent.id === owner),
+          gone: () => agents.find(owner) === undefined,
         })
         json(res, { export: state }, 202)
         return true
@@ -784,21 +787,25 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
         if (folder === 'delete') deps.folders.assertIdle(id)
         // Only this request's own deletion removes homes: a request for an Agent already gone (its homes kept by an older
         // page) never reaches them; those are 设置 › 数据's, for `admin` and `all`. A retry gets its first answer.
-        const existed = agents.list().some(agent => agent.id === id)
+        const existed = agents.find(id) !== undefined
         const result = await deps.automations().edit(
           id,
           actor,
-          () => agents.remove(id, requestId, actor),
+          async () => {
+            const removed = await agents.remove(id, requestId, actor)
+            sweepAvatars()
+            await deps.removed?.(id)
+            return removed
+          },
           () => agents.definitionHash(id),
         )
-        sweepAvatars()
-        await deps.removed?.(id)
         // The Agent is gone whatever its homes do: they are dealt with after, never on a path a client named.
-        const folders = agents.list().some(agent => agent.id === id)
-          ? undefined
-          : await deps.folders.afterDeletion(id, requestId, existed ? seen : undefined, event =>
-              context.audited({ ...event, actor: actor.actor, target: id }).then(() => {}),
-            )
+        const folders =
+          agents.find(id) !== undefined
+            ? undefined
+            : await deps.folders.afterDeletion(id, requestId, existed ? seen : undefined, event =>
+                context.audited({ ...event, actor: actor.actor, target: id }).then(() => {}),
+              )
         actor.authorize()
         if (!result.audited) res.setHeader('x-latch-audit', 'failed')
         context.refresh()

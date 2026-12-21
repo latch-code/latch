@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
+import { listedAgents } from '../agents/model.ts'
 import { readSpace, spaceKey, spaceOf, waitingCount, writeSpace, type Space } from '../sessions.ts'
 import type { MyAgentTarget, ShellEntry, ShellRoute } from './routes.ts'
 
@@ -71,6 +72,7 @@ export function spaceMove({
   selectedId,
   tasks,
   rooms,
+  agentIds,
 }: {
   target: Space
   left: Left | undefined
@@ -78,6 +80,7 @@ export function spaceMove({
   selectedId: string | null
   tasks: readonly TaskSummary[]
   rooms?: readonly { id: string; archived?: boolean | undefined }[] | undefined
+  agentIds?: ReadonlySet<string> | undefined
 }): { route: ShellRoute; choose?: string | null } {
   const session =
     left?.kind === 'session' ? tasks.find(task => task.id === left.id && spaceOf(task) === target && !task.archived) : undefined
@@ -95,7 +98,10 @@ export function spaceMove({
     }
     if (left.schedules) return { route: { entry: 'agents', schedules: true } }
     if (left.topics) return { route: { entry: 'agents', topics: true } }
-    if (left.myAgent) return { route: { entry: 'agents', myAgent: left.myAgent } }
+    if (left.myAgent) {
+      const stillExists = left.myAgent.id === 'new' || !agentIds || agentIds.has(left.myAgent.id)
+      if (stillExists) return { route: { entry: 'agents', myAgent: left.myAgent } }
+    }
   }
   return { route: { entry: 'agents' } }
 }
@@ -215,13 +221,15 @@ export function useSpaces({
   const goSpace = (target: Space) => {
     if (target === 'agents' && !agents) return
     leave()
+    const knownAgents = listedAgents(snapshot)
     const move = spaceMove({
       target,
       left: left.current[target],
       selected,
       selectedId,
       tasks: snapshot.tasks,
-      rooms: snapshot.agentRooms,
+      rooms: knownAgents !== undefined ? (snapshot.agentRooms ?? []) : undefined,
+      agentIds: knownAgents !== undefined ? new Set(knownAgents.map(agent => agent.id)) : undefined,
     })
     setRoute(move.route)
     if (move.choose !== undefined) choose(move.choose)

@@ -59,7 +59,9 @@ function engineChoices(
 }
 
 interface Options {
-  agents: Pick<CustomAgents, 'record' | 'general' | 'memories' | 'definitionHash'>
+  agents: Pick<CustomAgents, 'record' | 'general' | 'memories' | 'definitionHash'> & {
+    memoryChanges?: CustomAgents['memoryChanges']
+  }
   harness(id: string): HarnessInfo | undefined
   plugins(): PluginInfo[]
   skills(): SkillInfo[]
@@ -118,10 +120,22 @@ export class AgentPlans {
   summary(agent: CustomAgent, tasks: readonly TaskSummary[]): CustomAgentSummary {
     const { instructions: _i, skills, ownSkills, tools: _t, createdAt: _c, updatedAt: _u, ...rest } = agent
     const unavailableReason = this.unavailable(agent)
+    const memories = this.options.agents.memories(agent.id)
+    const memoryChanges = this.options.agents.memoryChanges?.(agent.id) ?? []
+    const memoryStamp =
+      memories.length > 0 || memoryChanges.length > 0
+        ? sha256Hex(
+            canonicalJson([
+              memories.map(item => [item.id, item.revision, item.owned === true, item.edited === true]),
+              memoryChanges.map(item => [item.memoryId, item.operation, item.at]),
+            ]),
+          ).slice(0, 16)
+        : undefined
     return {
       ...rest,
       skillCount: skills.length + (ownSkills?.length ?? 0),
-      memoryCount: this.options.agents.memories(agent.id).length,
+      memoryCount: memories.length,
+      ...(memoryStamp ? { memoryStamp } : {}),
       sessionCount: tasks.filter(task => !task.roomOf && !task.reviewOf && task.agent?.customAgentId === agent.id).length,
       available: unavailableReason === undefined,
       ...(unavailableReason ? { unavailableReason } : {}),

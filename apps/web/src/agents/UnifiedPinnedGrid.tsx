@@ -49,6 +49,11 @@ function samePinnedTileProps(prev: PinnedTileProps, next: PinnedTileProps): bool
     && prev.item.pinnedAt === next.item.pinnedAt
     && prev.item.revision === next.item.revision
     && prev.item.memberSignature === next.item.memberSignature
+    && prev.item.room?.liveRevision === next.item.room?.liveRevision
+    && (prev.item.room?.activeSpeakers?.length ?? 0) === (next.item.room?.activeSpeakers?.length ?? 0)
+    && prev.item.room?.attention?.kind === next.item.room?.attention?.kind
+    && prev.item.room?.attention?.count === next.item.room?.attention?.count
+    && (prev.item.room?.memberIds.join(',') ?? '') === (next.item.room?.memberIds.join(',') ?? '')
     && prev.item.row?.unavailable === next.item.row?.unavailable
     && sameAvatar(prev.item.row, next.item.row)
     && prev.onOpen === next.onOpen

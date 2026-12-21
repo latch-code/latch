@@ -1530,4 +1530,160 @@ describe('Host Agent Chat Rooms integration', () => {
     expect(nextEtag).toMatch(/^"rm-[0-9a-f]{24}"$/u)
     expect(nextEtag).not.toBe(etag)
   })
+
+  it(
+    'prunes deleted Agents from rooms immediately, settles unsettled remote turns, allows 0-member rooms, and heals pre-existing rooms on startup',
+    SLOW,
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'latch-room-prune-'))
+      tempDirs.push(root)
+      const dataDir = join(root, 'data')
+      const workspaceRoot = join(root, 'workspace')
+      const host1 = await startTestHost({ demo: false, dataDir, workspaceRoot })
+      hosts.push(host1)
+      const owner = await host1.enroll({ listener: 'unix' })
+
+      const repliesFile = join(root, 'prune-replies.json')
+      await writeFile(repliesFile, JSON.stringify(['已收到并完成核对。']))
+      expect(
+        (
+          await owner.confirmed('agents', {
+            method: 'POST',
+            body: {
+              id: 'prune-acp',
+              name: 'Prune ACP',
+              command: process.execPath,
+              args: [FAKE_ACP_AGENT],
+              env: { FAKE_ACP_REPLY_QUEUE: repliesFile },
+            },
+          })
+        ).status,
+      ).toBe(201)
+
+      const makeAgent = async (body: Record<string, unknown>) => {
+        const res = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+          method: 'POST',
+          body: { requestId: randomUUID(), harnessId: 'prune-acp', mode: 'agent', instructions: '助手', skills: [], ...body },
+        })
+        return res.id ?? res.agent!.id
+      }
+      const agentA = await makeAgent({ name: '甲助手', description: '本地甲' })
+      const agentB = await makeAgent({ name: '乙助手', description: '本地乙' })
+      const remoteHostId = 'c'.repeat(52)
+      const agentRemote = await makeAgent({
+        name: '远端丙',
+        description: '远端',
+        harnessId: 'standard',
+        workComputer: { hostId: remoteHostId, agentId: `agt_${randomUUID()}` },
+      })
+
+      const room1 = (
+        await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+          method: 'POST',
+          body: { requestId: randomUUID(), title: '三人协作房', memberIds: [agentA, agentB, agentRemote] },
+        })
+      ).room.room
+      const soloRoom = (
+        await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+          method: 'POST',
+          body: { requestId: randomUUID(), title: '单人房', memberIds: [agentA] },
+        })
+      ).room.room
+
+      // Post in room1 targeting local A and remote C so A gets a backing session and C gets a prepared remote turn.
+      const post = await owner.json<{
+        room: AgentRoomDetail
+        remoteDispatches?: Array<{ messageId: string }>
+      }>(`agent-rooms/${room1.id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '@甲助手 @远端丙 一起看下' },
+      })
+      const remoteMsgId = post.remoteDispatches![0]!.messageId
+      const settled = await waitFor<AgentRoomDetail>(async () => {
+        const d = await owner.json<AgentRoomDetail>(`agent-rooms/${room1.id}`)
+        return d.messages.some(m => m.author.kind === 'agent' && !m.remote && m.status === 'completed') ? d : undefined
+      })
+      const sessionA = settled.members.find(m => m.agentId === agentA)!.sessionId!
+
+      const remoteDevId = `dev_${'R'.repeat(22)}`
+      const mentionUuid = randomUUID()
+      const p1 = await owner.request(`agent-rooms/${room1.id}/messages/${remoteMsgId}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 1, status: 'prepared', deviceId: remoteDevId },
+      })
+      expect(p1.status).toBe(200)
+      const p2 = await owner.request(`agent-rooms/${room1.id}/messages/${remoteMsgId}/remote`, {
+        method: 'PATCH',
+        body: { baseRevision: 2, status: 'waiting-approval', mentionId: mentionUuid, sessionId: 'remote-ses-prune-1' },
+      })
+      expect(p2.status).toBe(200)
+      const beforeDeleteDetail = await owner.json<AgentRoomDetail>(`agent-rooms/${room1.id}`)
+      const beforeUpdatedAt = beforeDeleteDetail.room.updatedAt
+      const beforeRevision = beforeDeleteDetail.room.revision
+
+      // Pending remote turns include C before deletion.
+      const pendingBefore = await owner.json<{ turns: Array<{ messageId: string }> }>('agent-rooms/remote-turns')
+      expect(pendingBefore.turns.some(t => t.messageId === remoteMsgId)).toBe(true)
+
+      // 1. Deleting remote Agent C prunes C from room1, settles its remote turn to cancelled, bumps revision without jumping updatedAt.
+      expect((await owner.request(`custom-agents/${agentRemote}`, { method: 'DELETE', body: { requestId: randomUUID() } })).status).toBe(
+        200,
+      )
+      const afterDeleteRemote = await owner.json<AgentRoomDetail>(`agent-rooms/${room1.id}`)
+      expect(afterDeleteRemote.members.map(m => m.agentId)).toEqual([agentA, agentB])
+      expect(afterDeleteRemote.room.memberIds).toEqual([agentA, agentB])
+      expect(afterDeleteRemote.room.remoteHosts).toBeUndefined()
+      expect(afterDeleteRemote.room.revision).toBeGreaterThan(beforeRevision)
+      expect(afterDeleteRemote.room.updatedAt).toBe(beforeUpdatedAt)
+      const settledRemoteMsg = afterDeleteRemote.messages.find(m => m.id === remoteMsgId)
+      expect(settledRemoteMsg?.status).toBe('cancelled')
+      expect(settledRemoteMsg?.remote?.status).toBe('cancelled')
+      const pendingAfter = await owner.json<{ turns: Array<{ messageId: string }> }>('agent-rooms/remote-turns')
+      expect(pendingAfter.turns.some(t => t.messageId === remoteMsgId)).toBe(false)
+
+      // 2. Deleting local Agent A prunes A from both rooms, retires A's backing session, and allows soloRoom to hold 0 members.
+      expect((await owner.request(`custom-agents/${agentA}`, { method: 'DELETE', body: { requestId: randomUUID() } })).status).toBe(200)
+      const snapAfterA = await owner.json<AppSnapshot>('snapshot')
+      expect(snapAfterA.agentRooms?.find(r => r.id === room1.id)?.memberIds).toEqual([agentB])
+      expect(snapAfterA.agentRooms?.find(r => r.id === soloRoom.id)?.memberIds).toEqual([])
+      expect(snapAfterA.tasks.some(t => t.id === sessionA)).toBe(false)
+
+      // 0-member room still supports rename, refuses untargeted messages with 409 room-no-members, and allows adding a live member.
+      const soloDetail0 = await owner.json<AgentRoomDetail>(`agent-rooms/${soloRoom.id}`)
+      expect(soloDetail0.members).toEqual([])
+      const renamedSolo = await owner.request(`agent-rooms/${soloRoom.id}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: soloDetail0.room.revision, title: '空房改名' },
+      })
+      expect(renamedSolo.status).toBe(200)
+      const sendEmpty = await owner.request(`agent-rooms/${soloRoom.id}/messages`, {
+        method: 'POST',
+        body: { requestId: randomUUID(), text: '有人吗' },
+      })
+      expect(sendEmpty.status).toBe(409)
+      expect(await sendEmpty.json()).toMatchObject({ error: 'room-no-members' })
+      const soloDetail1 = await owner.json<AgentRoomDetail>(`agent-rooms/${soloRoom.id}`)
+      const readded = await owner.request(`agent-rooms/${soloRoom.id}`, {
+        method: 'PATCH',
+        body: { requestId: randomUUID(), baseRevision: soloDetail1.room.revision, addMemberId: agentB },
+      })
+      expect(readded.status).toBe(200)
+      expect(((await readded.json()) as AgentRoomDetail).members.map(m => m.agentId)).toEqual([agentB])
+
+      // 3. Startup healing: inject a stale deleted agent ID into persisted room JSON on disk and restart the Host.
+      await host1.close()
+      hosts.pop()
+      const roomFile = join(dataDir, 'agents', 'rooms', `${room1.id}.json`)
+      const raw = JSON.parse(await readFile(roomFile, 'utf8')) as AgentRoomRecord
+      raw.members.push({ agentId: `agt_${randomUUID()}`, addedAt: '2026-12-01T00:00:00.000Z' })
+      await writeFile(roomFile, JSON.stringify(raw))
+
+      const host2 = await startTestHost({ demo: false, dataDir, workspaceRoot })
+      hosts.push(host2)
+      const owner2 = await host2.enroll({ listener: 'unix' })
+      const healed = await owner2.json<AgentRoomDetail>(`agent-rooms/${room1.id}`)
+      expect(healed.members.map(m => m.agentId)).toEqual([agentB])
+      expect(healed.room.memberIds).toEqual([agentB])
+    },
+  )
 })

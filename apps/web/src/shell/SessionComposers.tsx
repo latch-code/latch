@@ -668,7 +668,7 @@ export function SessionComposer({
   const personalAgentChat =
     speaker !== undefined
     && gate.kind !== 'stopped'
-    && ((!!summary && isPersonalChat(shell.snapshot, summary)) || delegationAccepted !== undefined)
+    && ((!!summary && isPersonalChat(shell.snapshot, summary)) || (summary === undefined && delegationAccepted !== undefined))
   const personalAgentRecord = personalAgentChat
     ? findAgent(shell.snapshot, (summary ? topicOwner(summary) : undefined) ?? delegationAccepted?.owner ?? '')
     : undefined

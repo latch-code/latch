@@ -8,7 +8,7 @@ import { relativeTime } from '../format.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { RosterMark, shellRoster } from './AgentsSpaceList.tsx'
-import { agentTopics, topicWords } from './chat.ts'
+import { agentTopics, topicOwner, topicWords } from './chat.ts'
 import { readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { topicState, type RosterRow } from './roster.ts'
@@ -77,7 +77,7 @@ function topicGroups(shell: Pick<ShellState, 'snapshot' | 'catalog'>, archived: 
     .filter(group => group.topics.length > 0)
   // An Agent deleted after its last open topic was archived has no roster row: its archived topics are still listed.
   const listed = new Set(groups.flatMap(group => group.topics.map(task => task.id)))
-  const orphans = archived ? snapshot.tasks.filter(task => task.archived && (task.agent || task.generalChat) && !listed.has(task.id)) : []
+  const orphans = archived ? snapshot.tasks.filter(task => task.archived && topicOwner(task) !== undefined && !listed.has(task.id)) : []
   return { groups, orphans }
 }
 

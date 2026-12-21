@@ -2229,3 +2229,25 @@ test('a legacy start retry binds its recorded Harness rather than a later Agent 
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('changes CustomAgentSummary.memoryStamp when memory content changes without changing memoryCount', async () => {
+  const { owner } = await fixture()
+  const created = await owner.json<CustomAgent>('custom-agents', { method: 'POST', body: definition() })
+  const added = await owner.json<{ id: string; revision: number }>(`custom-agents/${created.id}/memories`, {
+    method: 'POST',
+    body: { requestId: randomUUID(), content: '记住第一条规则' },
+  })
+  const snap1 = (await owner.json<AppSnapshot>('snapshot')).customAgents!.find(a => a.id === created.id)!
+  expect(snap1.memoryCount).toBe(1)
+  expect(snap1.memoryStamp).toMatch(/^[0-9a-f]{16}$/u)
+
+  await owner.json(`custom-agents/${created.id}/memories/${added.id}`, {
+    method: 'PATCH',
+    body: { requestId: randomUUID(), baseRevision: added.revision, content: '记住更新后的规则' },
+  })
+  const snap2 = (await owner.json<AppSnapshot>('snapshot')).customAgents!.find(a => a.id === created.id)!
+  expect(snap2.memoryCount).toBe(1)
+  expect(snap2.revision).toBe(snap1.revision)
+  expect(snap2.memoryStamp).toMatch(/^[0-9a-f]{16}$/u)
+  expect(snap2.memoryStamp).not.toBe(snap1.memoryStamp)
+})

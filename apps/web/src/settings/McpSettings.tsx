@@ -1146,9 +1146,12 @@ function ScopeGroup({
   disabled?: boolean
   onChange: (scope: McpScope) => void
 }) {
-  const toggle = (list: 'agents' | 'projects', id: string, on: boolean) =>
-    onChange({ ...scope, [list]: on ? [...scope[list], id] : scope[list].filter(item => item !== id) })
   const agents = snapshot.customAgents ?? []
+  const liveAgentIds = snapshot.customAgents !== undefined ? new Set(agents.map(agent => agent.id)) : undefined
+  const toggle = (list: 'agents' | 'projects', id: string, on: boolean) => {
+    const base = list === 'agents' && liveAgentIds ? scope.agents.filter(item => liveAgentIds.has(item)) : scope[list]
+    onChange({ ...scope, [list]: on ? (base.includes(id) ? base : [...base, id]) : base.filter(item => item !== id) })
+  }
   return (
     <SettingsGroup title={COPY.useIn}>
       <SwitchRow

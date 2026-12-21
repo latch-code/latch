@@ -374,7 +374,7 @@ function NotificationCenterBody({ shell }: { shell: ShellState }) {
    * scheduled task's run; a row with none is not a button.
    */
   const leadsTo = (entry: NotificationCenterEntry): 'room' | 'session' | 'item' | 'schedules' | undefined =>
-    entry.roomId && shell.entries.includes('agents')
+    entry.roomId && shell.entries.includes('agents') && snapshot.agentRooms?.some(room => room.id === entry.roomId && !room.archived)
       ? 'room'
       : entry.sessionId
         ? 'session'

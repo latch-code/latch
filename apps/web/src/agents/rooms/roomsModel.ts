@@ -33,6 +33,7 @@ import { defineCopy } from '../../core/i18n.ts'
 import type { ShellComputers } from '../../core/shell.ts'
 import { useStableCallback } from '../../hooks/useStableCallback.ts'
 import { listedAgents } from '../model.ts'
+import { currentAgentDataAuthority, registerAgentDataCache } from '../useAgentData.ts'
 
 export const ROOM_COPY = defineCopy(
   {
@@ -92,6 +93,7 @@ export const ROOM_COPY = defineCopy(
     inRoom: '已在房内',
     autoInviteTag: '提及后加入',
     composerPlaceholder: '发消息，@ 提及成员，# 引用代码会话…',
+    composerNoMembers: '房间暂无成员，点右上角添加成员或 @ 提及 Agent…',
     composerTo: (name: string) => `发消息给 ${name}，@ 提及成员或 # 引用代码会话…`,
     composerInterrupt: '发消息即可插话，@ 成员或 # 引用代码会话…',
     send: '发送',
@@ -121,6 +123,11 @@ export const ROOM_COPY = defineCopy(
     projectSwitched: '已更新关联项目',
     handoffDone: '已更换 Harness',
     roomDeleted: '已删除聊天室',
+    roomMissing: '找不到这个聊天室',
+    roomMissingHint: '它可能已被删除。',
+    backToList: '返回',
+    noAvailableAgents: '还没有可用的 Agent。',
+    emptyNoMembers: '房间里的成员已被移除，点击右上角添加成员，或直接 @ 提及一位 Agent 拉入房间。',
     loadFailed: '读取聊天室失败',
     retry: '重试',
     replyAction: '引用',
@@ -232,6 +239,7 @@ export const ROOM_COPY = defineCopy(
     inRoom: 'In room',
     autoInviteTag: 'Joins on @',
     composerPlaceholder: 'Message room, @ to mention, # to link a Code session…',
+    composerNoMembers: 'No members in this room. Add one above or @mention an Agent…',
     composerTo: (name: string) => `Message ${name}, @ to mention or # to link a session…`,
     composerInterrupt: 'Message to chime in, @ mention or # link a session…',
     send: 'Send',
@@ -261,6 +269,11 @@ export const ROOM_COPY = defineCopy(
     projectSwitched: 'Project updated',
     handoffDone: 'Harness switched',
     roomDeleted: 'Chat room deleted',
+    roomMissing: 'Chat room not found',
+    roomMissingHint: 'It may have been deleted.',
+    backToList: 'Back',
+    noAvailableAgents: 'No Agents available yet.',
+    emptyNoMembers: 'This room has no members left. Add one from the top right, or @mention an Agent to invite them.',
     loadFailed: 'Could not load chat room',
     retry: 'Retry',
     replyAction: 'Reply',
@@ -343,7 +356,7 @@ export function activeSpeakersOf(room: Pick<AgentRoomSummary, 'activeSpeaker' | 
   return room.activeSpeaker ? [room.activeSpeaker] : []
 }
 
-/** Mirrors Host's sticky default responder: continues with the most recent Agent who spoke in the room. */
+/** Mirrors Host's sticky default responder: continues with the most recent living Agent who spoke in the room. */
 export function defaultRoomResponder(
   detail: Pick<AgentRoomDetail, 'members' | 'messages'> | undefined,
   agents: readonly CustomAgentSummary[],
@@ -357,7 +370,11 @@ export function defaultRoomResponder(
       if (hit) return hit
     }
   }
-  return agents.find(a => a.id === detail.members[0]!.agentId)
+  for (const member of detail.members) {
+    const hit = agents.find(a => a.id === member.agentId)
+    if (hit) return hit
+  }
+  return undefined
 }
 
 /** Unified "Needs You" inbox across all non-archived rooms, ordered by urgency then recency. */
@@ -458,9 +475,7 @@ export function splitRoomMentions(
   sessionLabels?: ReadonlyMap<string, string>,
 ): RoomTextSegment[] {
   if (!text.includes('@') && !text.includes('[code-session:')) return [{ kind: 'text', text }]
-  const sorted = agents
-    .filter(a => !a.workComputer && a.name.trim().length > 0)
-    .toSorted((a, b) => b.name.length - a.name.length || a.id.localeCompare(b.id))
+  const sorted = agents.filter(a => a.name.trim().length > 0).toSorted((a, b) => b.name.length - a.name.length || a.id.localeCompare(b.id))
   const fileMarkers = fileRefs
     .map(ref => ({ ref, marker: `@${ref.root}:${ref.path}`, name: ref.path.slice(ref.path.lastIndexOf('/') + 1) || ref.path }))
     .toSorted((a, b) => b.marker.length - a.marker.length)
@@ -613,27 +628,43 @@ export function mergeOptimisticRoomMessages(
 
 /**
  * Merges either an incremental `?after=<id>` delta OR a full room detail response (e.g. from `POST /messages`)
- * into the existing detail, preserving object identity for untouched earlier messages so `React.memo` skips re-renders.
+ * into the existing detail, enforcing revision monotonicity so late out-of-order responses never roll back state,
+ * preserving scrolled-up paginated history across full mutation replies, and preserving object identity for untouched rows.
  */
 export function mergeRoomDelta(previous: AgentRoomDetail | undefined, incoming: AgentRoomDetail): AgentRoomDetail {
   if (!previous || previous.room.id !== incoming.room.id) {
     return incoming
   }
+  if (
+    incoming.room.revision < previous.room.revision
+    || (incoming.room.revision === previous.room.revision && (incoming.room.liveRevision ?? 0) < (previous.room.liveRevision ?? 0))
+  ) {
+    return previous
+  }
   if (!incoming.delta) {
     const prevById = new Map(previous.messages.map(m => [m.id, m]))
-    let reusedAll = previous.messages.length === incoming.messages.length
-    const messages = incoming.messages.map((updated, index) => {
+    // Preserve earlier paginated history loaded via `loadOlder()` when a bounded full mutation reply arrives.
+    const firstIncomingId = incoming.messages[0]?.id
+    const prefixEnd = firstIncomingId ? previous.messages.findIndex(m => m.id === firstIncomingId) : -1
+    const keptPrefix = prefixEnd > 0 ? previous.messages.slice(0, prefixEnd) : []
+    const incomingIds = new Set(incoming.messages.map(m => m.id))
+    const uniquePrefix = keptPrefix.filter(m => !incomingIds.has(m.id))
+    let reusedAll = uniquePrefix.length === 0 && previous.messages.length === incoming.messages.length
+    const tailMessages = incoming.messages.map((updated, index) => {
       const existing = prevById.get(updated.id)
       if (existing && sameRoomMessage(existing, updated)) {
-        if (previous.messages[index] !== existing) reusedAll = false
+        if (uniquePrefix.length > 0 || previous.messages[index] !== existing) reusedAll = false
         return existing
       }
       reusedAll = false
       return updated
     })
+    const combinedMessages = uniquePrefix.length > 0 ? [...uniquePrefix, ...tailMessages] : reusedAll ? previous.messages : tailMessages
+    const hasOlder = uniquePrefix.length > 0 ? previous.hasOlder : incoming.hasOlder
     return {
       ...incoming,
-      messages: reusedAll ? previous.messages : messages,
+      messages: combinedMessages,
+      ...(hasOlder ? { hasOlder: true as const } : { hasOlder: undefined }),
     }
   }
   if (!incoming.messages.length) {
@@ -652,6 +683,78 @@ export function mergeRoomDelta(previous: AgentRoomDetail | undefined, incoming: 
     room: incoming.room,
     members: incoming.members,
     messages: merged,
+  }
+}
+
+/**
+ * Reconciles a cached/loaded `AgentRoomDetail` immediately against the live Host snapshot's room summary and living
+ * agent list so deleting an Agent or editing room metadata never causes a split-frame count/avatar jump before GET finishes.
+ */
+export function reconcileRoomDetailWithSnapshot(
+  detail: AgentRoomDetail | undefined,
+  summary: AgentRoomSummary | undefined,
+  liveAgents: readonly CustomAgentSummary[] | undefined,
+): AgentRoomDetail | undefined {
+  if (!detail) return undefined
+  const liveAgentIds = liveAgents ? new Set(liveAgents.map(a => a.id)) : undefined
+  const summaryAhead = Boolean(summary && summary.id === detail.room.id && summary.revision >= detail.room.revision)
+  const wantedIds = summaryAhead
+    ? liveAgentIds
+      ? summary!.memberIds.filter(id => liveAgentIds.has(id))
+      : summary!.memberIds
+    : liveAgentIds
+      ? detail.members.map(m => m.agentId).filter(id => liveAgentIds.has(id))
+      : detail.members.map(m => m.agentId)
+
+  const currentMemberIds = detail.members.map(m => m.agentId)
+  const membersDiffer = wantedIds.length !== currentMemberIds.length || wantedIds.some((id, index) => currentMemberIds[index] !== id)
+  const roomDiffers =
+    summaryAhead
+    && summary !== undefined
+    && (summary.revision !== detail.room.revision
+      || (summary.liveRevision ?? 0) !== (detail.room.liveRevision ?? 0)
+      || summary.title !== detail.room.title
+      || summary.workspaceId !== detail.room.workspaceId
+      || summary.autoRelay !== detail.room.autoRelay
+      || summary.relayLimit !== detail.room.relayLimit
+      || summary.pausedReason !== detail.room.pausedReason
+      || summary.pinnedAt !== detail.room.pinnedAt
+      || summary.archived !== detail.room.archived
+      || summary.attention?.kind !== detail.room.attention?.kind
+      || summary.attention?.count !== detail.room.attention?.count)
+
+  if (!membersDiffer && !roomDiffers) {
+    const staleSpeaker =
+      liveAgentIds !== undefined
+      && ((detail.room.activeSpeaker !== undefined && !liveAgentIds.has(detail.room.activeSpeaker.agentId))
+        || (detail.room.activeSpeakers?.some(speaker => !liveAgentIds.has(speaker.agentId)) ?? false))
+    if (!staleSpeaker && (!liveAgentIds || detail.room.memberIds.every(id => liveAgentIds.has(id)))) return detail
+  }
+
+  const memberById = new Map(detail.members.map(m => [m.agentId, m]))
+  const nextMembers: AgentRoomMember[] = wantedIds.map(
+    agentId => memberById.get(agentId) ?? { agentId, addedAt: summary?.updatedAt ?? detail.room.updatedAt },
+  )
+  const baseRoom = summaryAhead && summary ? summary : detail.room
+  const filteredSpeakers =
+    liveAgentIds && baseRoom.activeSpeakers
+      ? baseRoom.activeSpeakers.filter(speaker => liveAgentIds.has(speaker.agentId))
+      : baseRoom.activeSpeakers
+  const filteredPrimary =
+    liveAgentIds && baseRoom.activeSpeaker && !liveAgentIds.has(baseRoom.activeSpeaker.agentId)
+      ? filteredSpeakers?.[0]
+      : baseRoom.activeSpeaker
+  const { activeSpeaker: _oldPrimary, activeSpeakers: _oldSpeakers, ...roomWithoutSpeakers } = baseRoom
+  const nextRoom: AgentRoomSummary = {
+    ...roomWithoutSpeakers,
+    memberIds: wantedIds,
+    ...(filteredPrimary ? { activeSpeaker: filteredPrimary } : {}),
+    ...(filteredSpeakers && filteredSpeakers.length > 0 ? { activeSpeakers: filteredSpeakers } : {}),
+  }
+  return {
+    ...detail,
+    room: nextRoom,
+    members: nextMembers,
   }
 }
 
@@ -1143,17 +1246,24 @@ let cachedRoomScope = ''
 const roomDetailCache = new Map<string, CachedRoomEntry>()
 const roomPrefetchInFlight = new Map<string, Promise<void>>()
 
+registerAgentDataCache(() => {
+  cachedRoomScope = ''
+  roomDetailCache.clear()
+  roomPrefetchInFlight.clear()
+})
+
 export function roomSyncKeyOf(roomId: string, summary: AgentRoomSummary | undefined): string {
   if (!summary) return roomId
   const speakersStamp = activeSpeakersOf(summary)
     .map(s => `${s.sessionId}:${s.activity ?? ''}:${s.toolCount ?? 0}`)
     .join(',')
-  return `${summary.id}:${summary.revision}:${summary.liveRevision ?? 0}:${speakersStamp}:${summary.attention?.kind ?? ''}:${summary.attention?.count ?? 0}`
+  return `${summary.id}:${summary.revision}:${summary.liveRevision ?? 0}:${summary.memberIds.join(',')}:${speakersStamp}:${summary.attention?.kind ?? ''}:${summary.attention?.count ?? 0}`
 }
 
 function resolveRoomCacheScope(deviceId?: string): string {
   const origin = typeof location !== 'undefined' ? location.origin : ''
-  return `${origin}|${deviceId ?? ''}`
+  const authority = currentAgentDataAuthority() ?? ''
+  return `${origin}|${deviceId ?? ''}|${authority}`
 }
 
 function ensureRoomCacheScope(scope: string): void {
@@ -1225,7 +1335,8 @@ export function prefetchAgentRoom(deviceId: string | undefined, roomId: string, 
  * delta updates driven strictly by SSE snapshot `revision` / `liveRevision` changes — zero background polling.
  */
 export function useAgentRoomDetail(
-  snapshot: Pick<AppSnapshot, 'agentRooms'> & { device?: Pick<AppSnapshot['device'], 'id'> },
+  snapshot: Pick<AppSnapshot, 'agentRooms'>
+    & Partial<Pick<AppSnapshot, 'customAgents' | 'generalAgent'>> & { device?: Pick<AppSnapshot['device'], 'id'> },
   roomId: string | undefined,
   online: boolean,
 ): {
@@ -1233,6 +1344,7 @@ export function useAgentRoomDetail(
   detail: AgentRoomDetail | undefined
   loading: boolean
   loadingOlder: boolean
+  missing: boolean
   error: string | undefined
   setDetail: (next: AgentRoomDetail) => void
   reload: () => void
@@ -1240,10 +1352,19 @@ export function useAgentRoomDetail(
 } {
   const deviceId = snapshot.device?.id
   const summary = useMemo(() => (roomId ? snapshot.agentRooms?.find(room => room.id === roomId) : undefined), [snapshot.agentRooms, roomId])
+  const liveAgents = useMemo(
+    () =>
+      snapshot.customAgents !== undefined
+        ? listedAgents({ customAgents: snapshot.customAgents, generalAgent: snapshot.generalAgent })
+        : undefined,
+    [snapshot.customAgents, snapshot.generalAgent],
+  )
+  const snapshotProvesMissing = Boolean(roomId && snapshot.customAgents !== undefined && summary === undefined)
   const syncKey = useMemo(() => (roomId ? roomSyncKeyOf(roomId, summary) : ''), [roomId, summary])
   const [detail, setDetailState] = useState<AgentRoomDetail | undefined>(() => readCachedRoom(deviceId, roomId)?.detail)
   const [loading, setLoading] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
+  const [notFound, setNotFound] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const [nonce, setNonce] = useState(0)
   const seqRef = useRef(0)
@@ -1254,17 +1375,19 @@ export function useAgentRoomDetail(
     (next: AgentRoomDetail) => {
       setDetailState(prev => {
         const merged = mergeRoomDelta(prev, next)
-        writeCachedRoom(deviceId, merged, roomSyncKeyOf(merged.room.id, summary ?? merged.room))
+        writeCachedRoom(deviceId, merged, roomSyncKeyOf(merged.room.id, merged.room))
         return merged
       })
+      setNotFound(false)
       setError(undefined)
     },
-    [deviceId, summary],
+    [deviceId],
   )
 
   const reload = useCallback(() => {
     detailRef.current = undefined
     if (roomId) evictCachedRoom(roomId)
+    setNotFound(false)
     setNonce(n => n + 1)
   }, [roomId])
 
@@ -1282,12 +1405,12 @@ export function useAgentRoomDetail(
         const prepended = older.messages.filter(m => !existingIds.has(m.id))
         const next: AgentRoomDetail = {
           ...prev,
-          room: older.room,
-          members: older.members,
+          room: older.room.revision >= prev.room.revision ? older.room : prev.room,
+          members: older.room.revision >= prev.room.revision ? older.members : prev.members,
           messages: [...prepended, ...prev.messages],
           ...(older.hasOlder ? { hasOlder: true as const } : { hasOlder: undefined }),
         }
-        writeCachedRoom(deviceId, next, syncKey)
+        writeCachedRoom(deviceId, next, roomSyncKeyOf(next.room.id, next.room))
         return next
       })
     } catch (cause) {
@@ -1295,10 +1418,20 @@ export function useAgentRoomDetail(
     } finally {
       setLoadingOlder(false)
     }
-  }, [roomId, loadingOlder, deviceId, syncKey])
+  }, [roomId, loadingOlder, deviceId])
 
   useEffect(() => {
     if (!roomId) return
+    if (snapshotProvesMissing) {
+      evictCachedRoom(roomId)
+      detailRef.current = undefined
+      setDetailState(undefined)
+      setNotFound(true)
+      setError(undefined)
+      setLoading(false)
+      return
+    }
+    setNotFound(false)
     const cached = readCachedRoom(deviceId, roomId)
     if (cached && detailRef.current?.room.id !== roomId) {
       detailRef.current = cached.detail
@@ -1321,21 +1454,37 @@ export function useAgentRoomDetail(
         setDetailState(prev => {
           const base = prev?.room.id === roomId ? prev : cached?.detail
           const merged = mergeRoomDelta(base, data)
-          writeCachedRoom(deviceId, merged, syncKey)
+          writeCachedRoom(
+            deviceId,
+            merged,
+            roomSyncKeyOf(merged.room.id, summary && summary.revision > merged.room.revision ? summary : merged.room),
+          )
           return merged
         })
+        setNotFound(false)
         setError(undefined)
         setLoading(false)
       })
       .catch(cause => {
         if (seq !== seqRef.current) return
+        if (cause instanceof ApiError && cause.status === 404) {
+          evictCachedRoom(roomId)
+          detailRef.current = undefined
+          setDetailState(undefined)
+          setNotFound(true)
+          setError(undefined)
+          setLoading(false)
+          return
+        }
         setError(errorMessage(cause))
         setLoading(false)
       })
-  }, [roomId, syncKey, online, nonce, deviceId, summary])
+  }, [roomId, syncKey, online, nonce, deviceId, summary, snapshotProvesMissing])
 
-  const matched = detail?.room.id === roomId ? detail : readCachedRoom(deviceId, roomId)?.detail
-  return { summary, detail: matched, loading: loading && !matched, loadingOlder, error, setDetail, reload, loadOlder }
+  const rawMatched = snapshotProvesMissing ? undefined : detail?.room.id === roomId ? detail : readCachedRoom(deviceId, roomId)?.detail
+  const matched = useMemo(() => reconcileRoomDetailWithSnapshot(rawMatched, summary, liveAgents), [rawMatched, summary, liveAgents])
+  const missing = snapshotProvesMissing || notFound
+  return { summary, detail: matched, loading: !missing && loading && !matched, loadingOlder, missing, error, setDetail, reload, loadOlder }
 }
 
 export { AGENT_ROOM_LIMITS }

@@ -27,29 +27,37 @@ export function AgentRoomCreateDialog({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
+  const agentIdSet = useMemo(() => new Set(agents.map(a => a.id)), [agents])
+  const effectiveSelected = useMemo(() => selected.filter(id => agentIdSet.has(id)), [selected, agentIdSet])
+  const effectiveWorkspaceId = useMemo(
+    () => (workspaceId && workspaces.some(w => w.id === workspaceId) ? workspaceId : ''),
+    [workspaceId, workspaces],
+  )
+
   const toggleAgent = (id: string) => {
     setSelected(current => {
-      if (current.includes(id)) return current.length > 1 ? current.filter(item => item !== id) : current
-      if (current.length >= AGENT_ROOM_LIMITS.members) return current
-      return [...current, id]
+      const live = current.filter(item => agentIdSet.has(item))
+      if (live.includes(id)) return live.length > 1 ? live.filter(item => item !== id) : live
+      if (live.length >= AGENT_ROOM_LIMITS.members) return live
+      return [...live, id]
     })
   }
 
   const autoTitle = useMemo(() => {
-    const names = selected.map(id => agents.find(a => a.id === id)?.name).filter((name): name is string => Boolean(name))
+    const names = effectiveSelected.map(id => agents.find(a => a.id === id)?.name).filter((name): name is string => Boolean(name))
     return names.length ? names.slice(0, 3).join('、') : '新聊天室'
-  }, [selected, agents])
+  }, [effectiveSelected, agents])
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!selected.length) return
+    if (!effectiveSelected.length) return
     setSaving(true)
     setError('')
     try {
       const created = await createAgentRoom({
         title: title.trim() || autoTitle,
-        ...(workspaceId ? { workspaceId, worktree } : {}),
-        memberIds: selected,
+        ...(effectiveWorkspaceId ? { workspaceId: effectiveWorkspaceId, worktree } : {}),
+        memberIds: effectiveSelected,
         autoRelay: true,
         relayLimit: AGENT_ROOM_LIMITS.relayLimitDefault,
       })
@@ -75,7 +83,7 @@ export function AgentRoomCreateDialog({
             <p className="ui-field-hint">{ROOM_COPY.membersHint}</p>
             <div className="agent-room-member-grid">
               {agents.map(agent => {
-                const picked = selected.includes(agent.id)
+                const picked = effectiveSelected.includes(agent.id)
                 const remoteBadge = agent.workComputer ? computerBadgeOf(agent.workComputer.hostId, computers?.computers) : undefined
                 const hLabel = roomHarnessLabel(shell.catalog, agent.harnessId)
                 return (
@@ -119,8 +127,8 @@ export function AgentRoomCreateDialog({
               </label>
               <select
                 id="agent-room-project"
-                className="ui-input agent-room-select"
-                value={workspaceId}
+                className="ui-input"
+                value={effectiveWorkspaceId}
                 onChange={e => setWorkspaceId(e.target.value)}>
                 <option value="">{ROOM_COPY.noProject}</option>
                 {workspaces.map(w => (
@@ -132,7 +140,7 @@ export function AgentRoomCreateDialog({
             </div>
           )}
 
-          {workspaceId && (
+          {effectiveWorkspaceId && (
             <Checkbox
               label={ROOM_COPY.worktree}
               description={ROOM_COPY.worktreeHint}
@@ -148,7 +156,7 @@ export function AgentRoomCreateDialog({
           <Button type="button" size="md" disabled={saving} onClick={close}>
             {ROOM_COPY.cancel}
           </Button>
-          <Button type="submit" size="md" variant="primary" disabled={saving || selected.length === 0} loading={saving}>
+          <Button type="submit" size="md" variant="primary" disabled={saving || effectiveSelected.length === 0} loading={saving}>
             {saving ? ROOM_COPY.creating : ROOM_COPY.create}
           </Button>
         </footer>

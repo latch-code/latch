@@ -22,6 +22,7 @@ import {
   ConfirmDialog,
   CopyButton,
   EditGlyph,
+  EmptyState,
   FolderGlyph,
   Icon,
   IconButton,
@@ -124,13 +125,22 @@ function MembersPopoverBody({
   const [expanded, setExpanded] = useState<{ agentId: string; tab: 'engine' | 'mode' } | null>(null)
   const memberById = useMemo(() => new Map(detail.members.map(m => [m.agentId, m])), [detail.members])
   const harnessById = useMemo(() => new Map((catalog?.harnesses ?? []).map(h => [h.id, h])), [catalog?.harnesses])
+  const livingMemberCount = useMemo(() => agents.filter(agent => memberIds.has(agent.id)).length, [agents, memberIds])
+
+  if (agents.length === 0) {
+    return (
+      <div className="agent-room-pop-list">
+        <p className="agent-room-drawer-empty">{ROOM_COPY.noAvailableAgents}</p>
+      </div>
+    )
+  }
 
   return (
     <div className="agent-room-pop-list">
       {agents.map(agent => {
         const member = memberById.get(agent.id)
         const inRoom = Boolean(member)
-        const onlyMember = inRoom && memberIds.size <= 1
+        const onlyMember = inRoom && livingMemberCount <= 1
         const remote = agent.workComputer
         const remoteBadge = remote ? computerBadgeOf(remote.hostId, computers) : undefined
         const currentHarness = member?.harnessOverride ?? agent.harnessId
@@ -417,10 +427,14 @@ interface QuotedPreview {
 interface MessageRowProps {
   roomId: string
   message: AgentRoomMessage
+  authorName: string
   avatar: CustomAgentSummary['avatar'] | 'unknown'
   agents: readonly CustomAgentSummary[]
   replyPreview: QuotedPreview | undefined
   engineOverriddenLabel: string | undefined
+  currentHarnessId: string
+  canHandoff: boolean
+  canRetry: boolean
   remoteBadge: RoomComputerBadge | undefined
   sideTask: TaskSummary | undefined
   referencedSessions: readonly { task: TaskSummary; projectName?: string }[] | undefined
@@ -639,10 +653,14 @@ const RoomPersonMessage = memo(function RoomPersonMessage({
 const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   roomId,
   message,
+  authorName,
   avatar,
   agents,
   replyPreview,
   engineOverriddenLabel,
+  currentHarnessId,
+  canHandoff,
+  canRetry,
   remoteBadge,
   sideTask,
   referencedSessions,
@@ -705,7 +723,6 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
   }
 
   const author = message.author
-  const authorName = author.agentName ?? 'Agent'
   const running = message.status === 'running'
   const failed = message.status === 'failed'
   const retryable = failed || message.status === 'cancelled' || message.status === 'unknown'
@@ -779,7 +796,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
           <RoomSessionRefCards sessions={referencedSessions} align="start" onOpenDiff={onOpenDiff} onOpenSession={onOpenSession} />
         )}
 
-        {(hasSideSession || retryable || running || Boolean(message.text)) && (
+        {(hasSideSession || (retryable && canRetry) || running || Boolean(message.text)) && (
           <footer className="agent-room-trace-row" data-quiet={quietTrace ? 'true' : undefined}>
             {hasSideSession && (
               <button type="button" className="agent-room-trace-btn" onClick={() => onInspectSide(message.sideSessionId!)}>
@@ -801,7 +818,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
               </button>
             )}
 
-            {retryable && canWrite && (
+            {retryable && canWrite && canRetry && (
               <button type="button" className="agent-room-retry-link" onClick={() => onRetry(message)}>
                 <Icon icon={RotateCcw} size={12} />
                 <span>{ROOM_COPY.retry}</span>
@@ -816,7 +833,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
                   <span>{ROOM_COPY.replyAction}</span>
                 </button>
               )}
-              {canWrite && readyHarnesses.length > 1 && (
+              {canWrite && canHandoff && readyHarnesses.length > 1 && (
                 <Popover
                   label={ROOM_COPY.switchHarness}
                   size="sm"
@@ -830,7 +847,7 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
                   )}>
                   <HandoffPickerBody
                     agentName={authorName}
-                    currentHarnessId={author.harnessId}
+                    currentHarnessId={currentHarnessId}
                     harnesses={readyHarnesses}
                     onPick={harnessId => onHandoff(author.agentId, harnessId)}
                   />
@@ -863,11 +880,16 @@ export function AgentRoomView({
   const { snapshot, catalog, phone, connection } = shell
   const connected = connection === 'connected'
   const canWrite = shell.access.scopes.has('run') && connected
-  const { detail, loading, loadingOlder, error, setDetail, reload, loadOlder } = useAgentRoomDetail(snapshot, roomId, connected)
+  const { detail, loading, loadingOlder, error, missing, setDetail, reload, loadOlder } = useAgentRoomDetail(snapshot, roomId, connected)
   const snapshotRoom = useMemo(() => snapshot.agentRooms?.find(r => r.id === roomId), [snapshot.agentRooms, roomId])
   useRoomOpenedMark(
     snapshotRoom ?? detail?.room,
-    !loading && !error && detail?.room.id === roomId && !shell.settings && (shell.access.legacy || shell.access.scopes.has('view')),
+    !missing
+      && !loading
+      && !error
+      && detail?.room.id === roomId
+      && !shell.settings
+      && (shell.access.legacy || shell.access.scopes.has('view')),
     connected,
   )
 
@@ -907,7 +929,8 @@ export function AgentRoomView({
   })
 
   const room = detail?.room
-  const memberIds = useMemo(() => new Set((detail?.members ?? []).map(m => m.agentId)), [detail?.members])
+  const memberById = useMemo(() => new Map((detail?.members ?? []).map(m => [m.agentId, m])), [detail?.members])
+  const memberIds = useMemo(() => new Set(memberById.keys()), [memberById])
   const projectName = useMemo(
     () => (room?.workspaceId ? workspaces.find(w => w.id === room.workspaceId)?.name : undefined),
     [room?.workspaceId, workspaces],
@@ -1338,6 +1361,22 @@ export function AgentRoomView({
     [runControl],
   )
 
+  if (missing) {
+    return (
+      <div className="agent-room-shell agent-room-loading">
+        <EmptyState
+          title={ROOM_COPY.roomMissing}
+          description={ROOM_COPY.roomMissingHint}
+          action={
+            <Button size="sm" variant="outline" onClick={onBack}>
+              {ROOM_COPY.backToList}
+            </Button>
+          }
+        />
+      </div>
+    )
+  }
+
   if (loading) {
     return (
       <div className="agent-room-shell agent-room-loading">
@@ -1597,32 +1636,38 @@ export function AgentRoomView({
 
                   {messages.length === 0 ? (
                     <div className="agent-room-empty">
-                      <div className="agent-room-empty-faces">
-                        {detail.members.map(member => {
-                          const info = findAgent(snapshot, member.agentId)
-                          return <AgentAvatar key={member.agentId} avatar={info?.avatar ?? 'unknown'} size={36} />
-                        })}
-                      </div>
-                      <p>{ROOM_COPY.emptyPrompt}</p>
-                      <div className="agent-room-empty-chips">
-                        {detail.members.map(member => {
-                          const info = findAgent(snapshot, member.agentId)
-                          if (!info) return null
-                          return (
-                            <button
-                              key={member.agentId}
-                              type="button"
-                              className="agent-room-starter-chip"
-                              data-hue={info.avatar.hue}
-                              disabled={!canWrite}
-                              onClick={() => insertStarterMention(info.name)}>
-                              <AgentAvatar avatar={info.avatar} size={18} bare />
-                              <span className="agent-room-starter-name">{info.name}</span>
-                              {info.description && <span className="agent-room-starter-desc">{info.description}</span>}
-                            </button>
-                          )
-                        })}
-                      </div>
+                      {detail.members.length === 0 ? (
+                        <p>{ROOM_COPY.emptyNoMembers}</p>
+                      ) : (
+                        <>
+                          <div className="agent-room-empty-faces">
+                            {detail.members.map(member => {
+                              const info = findAgent(snapshot, member.agentId)
+                              return <AgentAvatar key={member.agentId} avatar={info?.avatar ?? 'unknown'} size={36} />
+                            })}
+                          </div>
+                          <p>{ROOM_COPY.emptyPrompt}</p>
+                          <div className="agent-room-empty-chips">
+                            {detail.members.map(member => {
+                              const info = findAgent(snapshot, member.agentId)
+                              if (!info) return null
+                              return (
+                                <button
+                                  key={member.agentId}
+                                  type="button"
+                                  className="agent-room-starter-chip"
+                                  data-hue={info.avatar.hue}
+                                  disabled={!canWrite}
+                                  onClick={() => insertStarterMention(info.name)}>
+                                  <AgentAvatar avatar={info.avatar} size={18} bare />
+                                  <span className="agent-room-starter-name">{info.name}</span>
+                                  {info.description && <span className="agent-room-starter-desc">{info.description}</span>}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        </>
+                      )}
                     </div>
                   ) : (
                     timelineBlocks.map(block => {
@@ -1651,6 +1696,12 @@ export function AgentRoomView({
                         msg.author.kind === 'agent'
                           ? (agentById.get(msg.author.agentId) ?? findAgent(snapshot, msg.author.agentId))
                           : undefined
+                      const memberEntry = msg.author.kind === 'agent' ? memberById.get(msg.author.agentId) : undefined
+                      const authorName = msg.author.kind === 'agent' ? (agentInfo?.name ?? msg.author.agentName ?? 'Agent') : ''
+                      const isLiveLocalMember =
+                        msg.author.kind === 'agent' && Boolean(agentInfo && !agentInfo.workComputer && memberIds.has(msg.author.agentId))
+                      const currentHarnessId =
+                        msg.author.kind === 'agent' ? (memberEntry?.harnessOverride ?? agentInfo?.harnessId ?? msg.author.harnessId) : ''
                       const overridden =
                         msg.author.kind === 'agent' && agentInfo && !agentInfo.workComputer && msg.author.harnessId !== agentInfo.harnessId
                           ? roomHarnessLabel(catalog, msg.author.harnessId)
@@ -1664,10 +1715,14 @@ export function AgentRoomView({
                           key={roomMessageKey(msg)}
                           roomId={currentRoom.id}
                           message={msg}
+                          authorName={authorName}
                           avatar={agentInfo?.avatar ?? 'unknown'}
                           agents={allRoomAgents}
                           replyPreview={quoted}
                           engineOverriddenLabel={overridden}
+                          currentHarnessId={currentHarnessId}
+                          canHandoff={isLiveLocalMember}
+                          canRetry={isLiveLocalMember}
                           remoteBadge={remoteBadge}
                           sideTask={sideTask}
                           referencedSessions={referencedSessions}
@@ -1783,9 +1838,9 @@ export function AgentRoomView({
           onConfirm={async () => {
             discardAttachmentTray(`room:${currentRoom.id}`)
             await deleteAgentRoom(currentRoom.id)
-            await shell.refresh()
             shell.setToast({ text: ROOM_COPY.roomDeleted, tone: 'ok' })
             onBack()
+            void shell.refresh()
           }}
           onClose={() => setConfirmDelete(false)}
         />

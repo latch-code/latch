@@ -1,6 +1,7 @@
 import {
   cleanNotificationExcerpt,
   cleanNotificationTitle,
+  GENERAL_AGENT_ID,
   waitKindOf,
   type AppSnapshot,
   type HostNotificationItem,
@@ -276,7 +277,7 @@ export function isActionRequiredEntry(entry: Pick<NotificationCenterEntry, 'cate
  */
 export function buildNotificationCenter(
   snapshot: Pick<AppSnapshot, 'tasks' | 'approvals' | 'notifications' | 'catalog' | 'customAgents'>
-    & Partial<Pick<AppSnapshot, 'teams' | 'agentRooms' | 'automations'>>,
+    & Partial<Pick<AppSnapshot, 'generalAgent' | 'teams' | 'agentRooms' | 'automations'>>,
   options: {
     ledger: NotificationLedgerState
     isSessionUnread: (task: TaskSummary) => boolean
@@ -293,8 +294,9 @@ export function buildNotificationCenter(
   const harnessNames = new Map(
     (snapshot.catalog?.harnesses ?? []).map(item => [item.id, item.capabilities?.display?.label ? harnessName(item) : item.id]),
   )
-  const agentNames = new Map((snapshot.customAgents ?? []).map(item => [item.id, item.name]))
-  const agentPrefs = new Map((snapshot.customAgents ?? []).filter(item => item.notifications).map(item => [item.id, item.notifications!]))
+  const allAgents = [...(snapshot.customAgents ?? []), ...(snapshot.generalAgent ? [snapshot.generalAgent] : [])]
+  const agentNames = new Map(allAgents.map(item => [item.id, item.name]))
+  const agentPrefs = new Map(allAgents.filter(item => item.notifications).map(item => [item.id, item.notifications!]))
   const automationOwners = new Map(
     (snapshot.automations ?? [])
       .filter((item): item is typeof item & { customAgentId: string } => typeof item.customAgentId === 'string')
@@ -303,7 +305,10 @@ export function buildNotificationCenter(
   const automationNotify = new Map((snapshot.automations ?? []).map(item => [item.id, item.notify]))
   const isMuted = (task: TaskSummary, kind: 'failure' | 'completion'): boolean => {
     if (kind === 'completion' && task.automationId && automationNotify.get(task.automationId) === false) return true
-    const ownerId = task.agent?.customAgentId ?? (task.automationId ? automationOwners.get(task.automationId) : undefined)
+    const ownerId =
+      task.agent?.customAgentId
+      ?? (task.generalChat ? GENERAL_AGENT_ID : undefined)
+      ?? (task.automationId ? automationOwners.get(task.automationId) : undefined)
     const pref = ownerId ? agentPrefs.get(ownerId) : undefined
     if (!pref) return false
     return kind === 'failure' ? pref.failed === false : pref.completed === false
@@ -311,7 +316,7 @@ export function buildNotificationCenter(
 
   const resolveContext = (task: TaskSummary | undefined) => {
     const projectRaw = task?.workspaceId && task.workspaceId !== 'default' ? workspaceNames.get(task.workspaceId) : undefined
-    const ownerId = task?.agent?.customAgentId ?? task?.roomOf?.agentId
+    const ownerId = task?.agent?.customAgentId ?? (task?.generalChat ? GENERAL_AGENT_ID : undefined) ?? task?.roomOf?.agentId
     const agentRaw = ownerId ? agentNames.get(ownerId) : task?.harnessId ? harnessNames.get(task.harnessId) : undefined
     const projectName = cleanNotificationTitle(projectRaw, 60) || undefined
     const agentName = cleanNotificationTitle(agentRaw, 60) || undefined
@@ -324,7 +329,8 @@ export function buildNotificationCenter(
   const titleForTask = (task: TaskSummary | undefined, fallback?: string): string | undefined => {
     const roomTitle = task?.roomOf ? roomTitles.get(task.roomOf.roomId) : undefined
     if (roomTitle) return cleanNotificationTitle(roomTitle, 80) || undefined
-    return fallback || (task ? cleanNotificationTitle(task.title, 80) || undefined : undefined)
+    const liveTitle = task ? cleanNotificationTitle(task.title, 80) || undefined : undefined
+    return liveTitle ?? fallback
   }
 
   const byEventId = new Map<string, NotificationCenterEntry>()
@@ -392,8 +398,8 @@ export function buildNotificationCenter(
       ...(item.targetId ? { targetId: item.targetId } : {}),
       ...(item.risk ? { risk: item.risk } : {}),
       ...(sessionTitle ? { sessionTitle } : {}),
-      ...(item.projectName || ctx.projectName ? { projectName: item.projectName ?? ctx.projectName } : {}),
-      ...(item.agentName || ctx.agentName ? { agentName: item.agentName ?? ctx.agentName } : {}),
+      ...(ctx.projectName || item.projectName ? { projectName: ctx.projectName ?? item.projectName } : {}),
+      ...(ctx.agentName || item.agentName ? { agentName: ctx.agentName ?? item.agentName } : {}),
       ...(item.endReason ? { endReason: item.endReason } : {}),
       ...(item.unknownCount !== undefined ? { unknownCount: item.unknownCount } : {}),
       ...(item.questionCount !== undefined ? { questionCount: item.questionCount } : {}),

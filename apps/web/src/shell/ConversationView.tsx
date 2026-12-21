@@ -73,7 +73,7 @@ import {
 import { useSessionReviews } from '../conversation/useSessionReviews.ts'
 import { CodeSideQuestionHistory } from '../conversation/CodeSideQuestions.tsx'
 import { useTopicResults } from '../agents/TopicResults.tsx'
-import { speakerOf } from '../agents/model.ts'
+import { findAgent, speakerOf } from '../agents/model.ts'
 import { loginSurface } from '../panel/terminal/loginRuns.ts'
 import { useOpenedMark } from '../core/attend.ts'
 import { snapshotScope } from '../core/useHarness.ts'
@@ -231,7 +231,7 @@ export function ConversationView({
     }),
     [current?.commands, current?.skills, leadTeam, shell.snapshot.tasks, catalog?.harnesses],
   )
-  const personalAgent = snapshot.customAgents?.find(agent => agent.id === shell.summary?.agent?.customAgentId)
+  const personalAgent = findAgent(snapshot, topicOwner(shell.summary) ?? '')
   const sideQuestion = useSideQuestion(selectedId)
   const sideQuestionPage = visible && phone && sideQuestion !== undefined && !sideQuestion.minimized
   const showTranscript = (visible || (Boolean(starting) && !shell.settings)) && !sideQuestionPage
