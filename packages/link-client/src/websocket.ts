@@ -48,6 +48,7 @@ export class RelayClosed extends Error {
 interface RelaySocketPolicy {
   version?: RelayWireVersion
   outerPadding?: boolean
+  outerPaddingStartedAt?: number
   permitted?(): boolean
   beforeReceive?(bytes: number): Promise<boolean>
   beforeWrite?(bytes: number): Promise<boolean>
@@ -128,6 +129,7 @@ export class RelaySocket {
         valid: () => this.canWrite(),
         fail: () => this.close(4302),
         maximumTickBytes: () => this.policy.sendHighWaterMark?.() ?? 32_768,
+        ...(policy.outerPaddingStartedAt !== undefined ? { startedAt: policy.outerPaddingStartedAt } : {}),
       })
     }
     this.scheduleHeartbeat()
@@ -715,6 +717,12 @@ export async function connectRelay(options: {
           'Sec-WebSocket-Protocol': protocol,
         },
       })
+      let upgradeSentAt: number | undefined
+      req.once('socket', s => {
+        s.once('secureConnect', () => {
+          upgradeSentAt = performance.now()
+        })
+      })
       const timer = setTimeout(() => req.destroy(new Error('Relay upgrade timed out')), timeoutMs)
       timer.unref()
       req.once('error', error => {
@@ -763,6 +771,7 @@ export async function connectRelay(options: {
             textPing,
             version,
             outerPadding: version === 2 && !isControlPath,
+            ...(version === 2 && !isControlPath && upgradeSentAt !== undefined ? { outerPaddingStartedAt: upgradeSentAt } : {}),
           }),
         )
       })

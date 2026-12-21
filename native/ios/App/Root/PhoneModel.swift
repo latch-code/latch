@@ -826,6 +826,9 @@ struct PhoneWindowKey: Equatable {
     @Published private(set) var retryingFromOffline = false
     /** Live transport kind of the installed connection (`.direct` vs `.relay`), updated on install and upgrade. */
     @Published private(set) var activePathKind: NativePathCandidate.Kind?
+    /** Candidate ID and install timestamp of the active transport, used to cool down paths that flap right after connecting. */
+    private var installedCandidateId: String?
+    private var installedPathAt: ContinuousClock.Instant?
     /** Relay inner cell padding mode (`adaptive` low-power default vs `strict` constant cover). */
     private static let paddingModeKey = "LatchRelayPaddingMode"
     @Published private(set) var paddingMode: NativePaddingMode = UserDefaults.standard.string(forKey: PhoneModel.paddingModeKey)
@@ -1763,7 +1766,7 @@ struct PhoneWindowKey: Equatable {
         cancelPreview()
         sessionId = nil; newSessionDraft = nil; startingSessionPreview = nil; detail = .null; snapshot = .null; verifiedUntil = nil; pairing = nil; pending = []; controlPending = .null; hosts = []; draft = nil; selectedHost = nil
         agentPath = []; selectedRoomId = nil; appPath = []; resetWorkItems(); proposals.clear(); agentResults.clear(); resetSessionActions(); resetReview()
-        connected = false; offline = false; retryingFromOffline = false; retryInitiated = false; lastManualRetryAt = nil; activePathKind = nil; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; storeState = .opening; busy = false; verifying = false; status = "正在连接…"
+        connected = false; offline = false; retryingFromOffline = false; retryInitiated = false; lastManualRetryAt = nil; activePathKind = nil; installedCandidateId = nil; installedPathAt = nil; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; storeState = .opening; busy = false; verifying = false; status = "正在连接…"
         PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); windowCache.clear(); MarkdownCache.clear(); MarkdownStyle.clearCache()
     }
     private func closeConnection(_ previous: NativeWorkspace?, hostId: String?) async {
@@ -1805,7 +1808,7 @@ struct PhoneWindowKey: Equatable {
             pendingAttendTargets.removeAll()
         }
         storageOpening.close { await savingDrafts?.value; await self.closeConnection(previous, hostId: previousHost) }
-        workspace = nil; installedTransport = nil; lastLiveTransportId = nil; activePathKind = nil; pendingLoadedLease = nil; usageWarmupLease = nil; deferredPostOpenWork = false
+        workspace = nil; installedTransport = nil; lastLiveTransportId = nil; activePathKind = nil; installedCandidateId = nil; installedPathAt = nil; pendingLoadedLease = nil; usageWarmupLease = nil; deferredPostOpenWork = false
         clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview(); sessionId = nil; newSessionDraft = nil; agentPath = []; selectedRoomId = nil; appPath = []; controlPending = .null; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; verifiedUntil = nil; connected = false; offline = false; retryingFromOffline = false
         // Preserve already-hydrated cached list for the same host (cold start / reconnect) unless offline cache is blocked.
         if !sameHost || offlineCacheBlocked.contains(host.id) {
@@ -1916,15 +1919,21 @@ struct PhoneWindowKey: Equatable {
                 verifiedUntil = nil; expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil
             }
             installedTransport = path.epoch
+            installedPathAt = .now
+            if let kind = path.kind { activePathKind = kind }
+            if let candidateId = path.candidateId { installedCandidateId = candidateId }
             returningFromPark = false
             settleReturnPresentation()
             if let selectedHost { offlineCacheBlocked.remove(selectedHost.id) }
             adoptSnapshot(path.checkpoint, windowOpen: bodyLease?.valid == true)
             connected = true; status = "已连接"
             clearTransportRecovery()
-            Task { @MainActor [weak self] in
-                guard let self, self.generation == current, self.installedTransport === path.epoch else { return }
-                self.activePathKind = await workspace.installedPathKind()
+            if path.kind == nil || path.candidateId == nil {
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == current, self.installedTransport === path.epoch else { return }
+                    self.activePathKind = await workspace.installedPathKind()
+                    self.installedCandidateId = await workspace.installedPathId()
+                }
             }
             watchTransport(workspace, transport: path.epoch, current: current)
             startEvents()
@@ -3066,6 +3075,14 @@ struct PhoneWindowKey: Equatable {
         eventTask?.cancel(); streamSessionId = nil; refreshTask?.cancel(); initialListTask?.cancel()
         bodyRead?.cancelPending(); cancelUpgrade()
         let current = generation
+        // If a newly installed path died within 15 s, cool it down BEFORE the next dial round starts so recovery
+        // never flaps back onto a broken LAN IP or unstable PoP.
+        var premature: (id: String, kind: NativePathCandidate.Kind)?
+        if let installedAt = installedPathAt, installedAt.duration(to: .now) < .seconds(15),
+           let candidateId = installedCandidateId, let kind = activePathKind {
+            if kind == .direct { winners.record(.relay, gateway: currentGateway()) }
+            premature = (candidateId, kind)
+        }
         // Brief sub-second handoffs stay quiet; longer Relay recoveries surface a calm reconnecting banner before offline.
         offlineTask = Task { [weak self] in
             if let noticeAt = self?.reconnectPresentation.reconnectingDeadline(for: interruption) {
@@ -3088,7 +3105,7 @@ struct PhoneWindowKey: Equatable {
                 }
             }
         }
-        startReconnect(immediately: true)
+        startReconnect(immediately: true, prematureLoss: premature)
     }
     private func publishOffline() {
         guard !offline else { return }
@@ -3105,6 +3122,7 @@ struct PhoneWindowKey: Equatable {
         returningFromPark = false
         offlineTask?.cancel(); offlineTask = nil
         reconnectingNoticeVisible = false
+        retryInitiated = false
         retryingFromOffline = false
         reconnectPresentation.reset()
         dismissTransportBlockedNotice()
@@ -3189,11 +3207,19 @@ struct PhoneWindowKey: Equatable {
             }
         }
     }
-    private func startReconnect(immediately: Bool = false, manualRetry: Bool = false) {
+    private func startReconnect(
+        immediately: Bool = false,
+        manualRetry: Bool = false,
+        prematureLoss: (id: String, kind: NativePathCandidate.Kind)? = nil
+    ) {
         guard reconnectTask == nil, storageAvailable, !hold.holding, let workspace, let host = selectedHost else { return }
         let current = generation, id = UUID()
         reconnectTask = (id, Task {
             defer { if reconnectTask?.id == id { reconnectTask = nil } }
+            if let prematureLoss {
+                await paths.recordPrematureLoss(candidateId: prematureLoss.id, kind: prematureLoss.kind)
+                guard current == generation, reconnectTask?.id == id, !Task.isCancelled, storageAvailable, !hold.holding else { return }
+            }
             for attempt in 0..<1000 {
                 // An announced restart, update, stop or sleep says when to look again.
                 let delay: Duration
@@ -3477,9 +3503,11 @@ struct PhoneWindowKey: Equatable {
         guard generation == current else { return }
         activePathKind = kind
         if networkGeneration == network, mode == .auto { winners.record(kind, gateway: gateway) }
-        // The reads that follow a new connection go first; the upgrade waits for a quiet path anyway.
+        // Wait calmly before attempting a background Relay -> LAN upgrade so a freshly recovered Relay stabilizes first.
         // Never silently bounce a user back to LAN after they explicitly asked to use Relay.
-        if kind == .relay, modeOverride != .relayOnly, manualRelayOverrideHostId != latest.id { tryUpgrade(after: .seconds(1)) }
+        if kind == .relay, modeOverride != .relayOnly, manualRelayOverrideHostId != latest.id {
+            tryUpgrade(after: recovering ? .seconds(10) : .seconds(3))
+        }
     }
     private func discoveryChanged() {
         timeline.recordOnce(.firstBrowse)

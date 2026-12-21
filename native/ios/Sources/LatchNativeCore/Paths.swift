@@ -54,6 +54,12 @@ public actor NativePathOwner {
     }
     /** A new network can make a rejected candidate reachable without disrupting the installed connection. */
     public func forgetFailures() { failures.removeAll() }
+    /** Places a newly installed path that dropped shortly after connecting on cooldown so reconnects do not flap onto it. */
+    public func recordPrematureLoss(candidateId: String, kind: NativePathCandidate.Kind) {
+        let cooldown = kind == .relay ? Self.relayCooldown : Self.directCooldown
+        failures[candidateId] = ContinuousClock.now.advanced(by: cooldown)
+        if failures.count > 64 { failures.removeAll() }
+    }
     public func networkChanged() async {
         forgetFailures()
         let current = UUID(); generation = current

@@ -158,6 +158,21 @@ public struct NativeInstalledTransport: Sendable {
     public let checkpoint: NativeListCheckpoint
     public var snapshot: NativeJSON { checkpoint.value }
     public let lease: BodyLease?
+    public let kind: NativePathCandidate.Kind?
+    public let candidateId: String?
+    public init(
+        epoch: NativeTransportEpoch,
+        checkpoint: NativeListCheckpoint,
+        lease: BodyLease?,
+        kind: NativePathCandidate.Kind? = nil,
+        candidateId: String? = nil
+    ) {
+        self.epoch = epoch
+        self.checkpoint = checkpoint
+        self.lease = lease
+        self.kind = kind
+        self.candidateId = candidateId
+    }
 }
 
 /** One App opening owns window receipts, connection epochs, checkpoints and immutable retry bodies. */
@@ -377,7 +392,7 @@ public actor NativeWorkspace {
             }
             let installed = try await persistCurrentSnapshot(write, epoch: transport.id)
             if let onTransportInstalled {
-                await onTransportInstalled(NativeInstalledTransport(epoch: transport, checkpoint: installed, lease: lease))
+                await onTransportInstalled(NativeInstalledTransport(epoch: transport, checkpoint: installed, lease: lease, kind: path.kind, candidateId: path.candidateId))
                 guard epoch == transport.id, transport.valid else { throw NativeFailure.unavailable }
             }
             return installed.value

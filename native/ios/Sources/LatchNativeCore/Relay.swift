@@ -250,6 +250,7 @@ private final class RelayFramer: NWProtocolFramerImplementation {
     private var drainScheduled = false
     private var outer: NativeRelayOuterPadding?
     private var outerStart: ContinuousClock.Instant?
+    private var upgradeSentAt: ContinuousClock.Instant?
     private var stopped = false
     /** Edge kind: this origin holds the node's claim; the connection's end releases it (`NativeEdgeOrigins.race`). */
     private var claimed = false
@@ -259,6 +260,9 @@ private final class RelayFramer: NWProtocolFramerImplementation {
         let authority = host + (setup.origin.port.map { ":\($0)" } ?? "")
         let protocolName = setup.endpoint.profile == .outerPadV2 ? "latch-relay.2" : "latch-relay.1"
         let request = "GET \(setup.path) HTTP/1.1\r\nHost: \(authority)\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: \(setup.key)\r\nSec-WebSocket-Protocol: \(protocolName)\r\n\r\n"
+        // Anchor outer-padding cover to when the HTTP Upgrade enters the wire so asymmetric/high RTT cancels out
+        // against the relay's socket.opened deadline (final PAD arrives at socket.opened + 3000 ms).
+        upgradeSentAt = .now
         do { try write(Data(request.utf8), framer: framer) }
         catch { framer.markFailed(error: .posix(.ECANCELED)); return .willMarkReady }
         setup.deadline.advanced()
@@ -336,7 +340,11 @@ private final class RelayFramer: NWProtocolFramerImplementation {
                     fields["connection"]?.lowercased().split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) }).contains("upgrade") == true else { throw NativeFailure.identityMismatch }
                 remaining = Data(header[end.upperBound...]); header.removeAll(keepingCapacity: false)
                 phase = .challenge; setup.deadline.advanced()
-                if setup.endpoint.profile == .outerPadV2 { outer = NativeRelayOuterPadding(); outerStart = .now; schedule(framer: framer) }
+                if setup.endpoint.profile == .outerPadV2 {
+                    outer = NativeRelayOuterPadding()
+                    outerStart = upgradeSentAt ?? .now
+                    schedule(framer: framer)
+                }
                 // Edge: EDGE-HELLO with this connection's nonce; self-hosted: the frozen HELLO.
                 try send(setup.endpoint.edge == nil ? Data([0x20, 1]) : Data([0x27]) + setup.clientNonce, framer: framer)
             } else {

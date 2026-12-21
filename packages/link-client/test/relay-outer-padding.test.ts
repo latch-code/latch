@@ -310,3 +310,33 @@ it('bypasses outer cover and 12KiB splitting once the 3-second cover window has 
   stream.destroy()
   await peer.closed
 })
+
+it('anchors outer cover to outerPaddingStartedAt so high handshake RTT never sends PAD frames past relay COVER_MS', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(10_000)
+  const upgradeSentAt = performance.now()
+  // Simulate a 600 ms handshake RTT between writing HTTP Upgrade and receiving 101 Switching Protocols.
+  await vi.advanceTimersByTimeAsync(600)
+  const writes: Buffer[] = []
+  const stream = new Duplex({
+    read() {},
+    write(bytes, _encoding, callback) {
+      writes.push(Buffer.from(bytes))
+      callback()
+    },
+  })
+  stream.on('error', () => {})
+  const peer = new RelaySocket(stream, true, undefined, {
+    version: 2,
+    outerPadding: true,
+    outerPaddingStartedAt: upgradeSentAt,
+  })
+  // After 2450 ms more (total 3050 ms since upgradeSentAt), the 3000 ms cover window must already have ended.
+  await vi.advanceTimersByTimeAsync(2450)
+  const countAtEnd = writes.length
+  await vi.advanceTimersByTimeAsync(600)
+  expect(writes.length).toBe(countAtEnd)
+  peer.close()
+  stream.destroy()
+  await peer.closed
+})

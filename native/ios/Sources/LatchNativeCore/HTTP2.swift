@@ -520,9 +520,9 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
                 guard let self, let channel else { return }
                 self.stop(); channel.close(promise: nil)
             }
-            // Route churn (PathChanged) during active Relay downloads should not drop a healthy stream whose PING ACK
+            // Route churn (PathChanged) during active downloads or streams should not drop a healthy socket whose PING ACK
             // is queued behind DATA; explicit ViabilityUpdate(false) still requires the exact probe PING ACK.
-            pathProbe = (sequence, deadline, acceptDataLiveness: adaptiveRelay && isPathChanged && !isNotViable)
+            pathProbe = (sequence, deadline, acceptDataLiveness: isPathChanged && !isNotViable)
         }
         context.fireUserInboundEventTriggered(event)
     }
@@ -536,12 +536,10 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
                 pathProbe.deadline.cancel(); self.pathProbe = nil
             }
         case .data, .headers:
-            if adaptiveRelay {
-                lastInboundTraffic = .now()
-                if let pathProbe, pathProbe.acceptDataLiveness {
-                    outstanding = false; missed = 0
-                    pathProbe.deadline.cancel(); self.pathProbe = nil
-                }
+            lastInboundTraffic = .now()
+            if let pathProbe, pathProbe.acceptDataLiveness {
+                outstanding = false; missed = 0
+                pathProbe.deadline.cancel(); self.pathProbe = nil
             }
         default:
             break

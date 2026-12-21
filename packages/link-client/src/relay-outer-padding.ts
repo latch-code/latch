@@ -12,12 +12,14 @@ interface OuterOptions {
   valid(): boolean
   fail(): void
   maximumTickBytes?(): number
+  /** Timestamp (`performance.now()`) when HTTP Upgrade entered the wire, cancelling handshake RTT against relay `COVER_MS`. */
+  startedAt?: number
 }
 
 /** The first three seconds batch already available frames; a future handshake flight is never awaited. */
 export class RelayOuterPadding {
   private readonly options: OuterOptions
-  private readonly start = performance.now()
+  private readonly start: number
   private readonly queue: PendingFrame[] = []
   private queuedBytes = 0
   private active?: Promise<void>
@@ -28,6 +30,7 @@ export class RelayOuterPadding {
   private lastGrid = 0
   constructor(options: OuterOptions) {
     this.options = options
+    this.start = options.startedAt ?? performance.now()
     this.schedule()
   }
   write(bytes: Uint8Array): Promise<void> {

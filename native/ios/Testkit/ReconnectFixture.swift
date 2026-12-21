@@ -801,6 +801,20 @@ func livenessRules() throws -> [String: Any] {
         let late = NativeLateDirects { [secondDirect, retryDirect] }
         let lateOnly = try? await paths.migrate([], later: late, recovering: true, workspace: workspace)
         let retriedEarliest = await direct.starts == [1, 2, 1, 3, 2]
+        // Premature loss of an installed direct path puts it on cooldown so the next recovery skips it and takes Relay.
+        await paths.forgetFailures()
+        let flappingDirect = try NativePathCandidate(id: "flapping-direct", kind: .direct) {
+            await direct.started(99); return try await paired.open()
+        }
+        let steadyRelay = try NativePathCandidate(id: "steady-relay", kind: .relay) {
+            await relay.started(99); return try await paired.open()
+        }
+        await paths.recordPrematureLoss(candidateId: flappingDirect.id, kind: .direct)
+        _ = try await paths.migrate([flappingDirect, steadyRelay], relayDelay: .zero, recovering: true, workspace: workspace)
+        let directStartsAfterPrematureLoss = await direct.starts
+        let relayStartsAfterPrematureLoss = await relay.starts
+        let prematureCooldownSkippedDirect = !directStartsAfterPrematureLoss.contains(99) && relayStartsAfterPrematureLoss.contains(99)
+        guard prematureCooldownSkippedDirect else { throw fixtureFailure("premature-loss-cooldown") }
         result["relayCooldown"] = ["ordinaryDialSkipsCooling": skippedOnOrdinaryDial, "readyRelayPreferred": preferredReady,
                                    "onlyRelayRetried": retriedOnlyRelay, "directStillCools": directStillCools,
                                    "recoveredRelayReady": reused, "directOnly": directOnly != nil, "lateOnly": lateOnly != nil && retriedEarliest]

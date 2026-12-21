@@ -1220,7 +1220,7 @@ struct HomeConnectionDock: View {
                     attempt = nil
                     model.retryConnection()
                 } label: {
-                    Text("立即重试")
+                    Text("立即重连")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(PhoneTheme.ink)
                         .lineLimit(1)
@@ -1235,9 +1235,9 @@ struct HomeConnectionDock: View {
                 .buttonStyle(.plain)
                 .disabled(busy)
                 .opacity(busy ? 0.45 : 1)
-                .accessibilityLabel("立即重试连接")
+                .accessibilityLabel("立即重连")
             }
-            if let host, hasRelay, model.connectionMode(for: host.id) != .relayOnly {
+            if let host, hasRelay, model.connectionMode(for: host.id) != .relayOnly, model.activePathKind != .relay {
                 HStack(spacing: 8) {
                     pathChoicePill(
                         title: "改用中继重连",
