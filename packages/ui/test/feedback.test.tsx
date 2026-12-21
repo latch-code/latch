@@ -44,6 +44,29 @@ function contrast(first: string, second: string): number {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
 }
 
+async function expectTimedToast(text: string, tone?: 'error') {
+  const dismissed = vi.fn()
+  // Park the pointer above the toast before it mounts so hover cannot pause its timer.
+  const away = await render(<div>别处</div>)
+  await away.getByText('别处').hover()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const screen = await render(
+      <Toast tone={tone} duration={50} onDismiss={dismissed}>
+        {text}
+      </Toast>,
+    )
+    const toast = screen.getByRole(tone === 'error' ? 'alert' : 'status').element()
+    expect(toast.textContent).toBe(tone === 'error' ? `${text}关闭` : text)
+    vi.advanceTimersByTime(49)
+    expect(dismissed).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(dismissed).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+  }
+}
+
 describe('notices and toasts', () => {
   it('announces an error notice as an alert and the others as status, with the tone only on the glyph and title', async () => {
     const closed = vi.fn()
@@ -116,16 +139,7 @@ describe('notices and toasts', () => {
     expect(notices[2]!.querySelector('.ui-notice-glyph')!.innerHTML).not.toBe(glyph.innerHTML)
   })
 
-  it('takes a toast away after its time', async () => {
-    const dismissed = vi.fn()
-    const screen = await render(
-      <Toast duration={50} onDismiss={dismissed}>
-        已由「我的手机」处理
-      </Toast>,
-    )
-    await expect.element(screen.getByRole('status')).toHaveTextContent('已由「我的手机」处理')
-    await expect.poll(() => dismissed.mock.calls.length).toBe(1)
-  })
+  it('takes a toast away after its time', () => expectTimedToast('已由「我的手机」处理'))
 
   it('holds a toast while the mouse rests on it, then gives it its full time again', async () => {
     const dismissed = vi.fn()
@@ -175,15 +189,7 @@ describe('notices and toasts', () => {
     expect(dismissed).toHaveBeenCalledTimes(2)
   })
 
-  it('still takes a failure away after a time the caller gives', async () => {
-    const dismissed = vi.fn()
-    await render(
-      <Toast tone="error" duration={50} onDismiss={dismissed}>
-        重命名失败，请重试
-      </Toast>,
-    )
-    await expect.poll(() => dismissed.mock.calls.length).toBe(1)
-  })
+  it('still takes a failure away after a time the caller gives', () => expectTimedToast('重命名失败，请重试', 'error'))
 
   it('fades a leaving toast out over the shorter exit, out of reach, with its time stopped', async () => {
     const dismissed = vi.fn()
