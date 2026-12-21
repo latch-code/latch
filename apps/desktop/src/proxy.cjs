@@ -666,8 +666,9 @@ function classifyRoute(method, pathname) {
 
 function forwardRequestHeaders(headers, credential) {
   const result = {}
-  for (const [name, value] of new Headers(headers)) {
-    const key = name.toLowerCase()
+  const iterable = headers instanceof Headers ? headers : new Headers(headers)
+  for (const [name, value] of iterable) {
+    const key = headers instanceof Headers ? name : name.toLowerCase()
     if (DROPPED_REQUEST_HEADERS.has(key) || key.startsWith('proxy-') || key.startsWith('x-forwarded-')) continue
     result[key] = value
   }
@@ -686,11 +687,26 @@ function isHtmlContentType(value) {
 /** `raw` is Node's IncomingHttpHeaders (or anything Headers accepts). */
 function forwardResponseHeaders(raw) {
   const headers = new Headers()
-  const entries = raw instanceof Headers || Array.isArray(raw) ? [...new Headers(raw)] : Object.entries(raw ?? {})
-  for (const [name, value] of entries) {
-    const key = name.toLowerCase()
-    if (DROPPED_RESPONSE_HEADERS.has(key) || value === undefined) continue
-    for (const item of Array.isArray(value) ? value : [value]) headers.append(key, String(item))
+  if (raw instanceof Headers || Array.isArray(raw)) {
+    const iterable = raw instanceof Headers ? raw : new Headers(raw)
+    for (const [name, value] of iterable) {
+      const key = raw instanceof Headers ? name : name.toLowerCase()
+      if (DROPPED_RESPONSE_HEADERS.has(key) || value === undefined) continue
+      headers.append(key, String(value))
+    }
+  } else if (raw && typeof raw === 'object') {
+    for (const name in raw) {
+      if (!Object.hasOwn(raw, name)) continue
+      const value = raw[name]
+      if (value === undefined) continue
+      const key = name.toLowerCase()
+      if (DROPPED_RESPONSE_HEADERS.has(key)) continue
+      if (Array.isArray(value)) {
+        for (const item of value) headers.append(key, String(item))
+      } else {
+        headers.append(key, String(value))
+      }
+    }
   }
   if (isHtmlContentType(headers.get('content-type'))) headers.set('content-security-policy', HTML_CSP)
   return headers
@@ -772,7 +788,7 @@ async function readRequestBody(request, limit) {
     }
     chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
   }
-  return Buffer.concat(chunks)
+  return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size)
 }
 
 async function discardRequestBody(request) {
@@ -915,6 +931,50 @@ const HASHED_ASSET = /^\/link\/assets\/[A-Za-z0-9][A-Za-z0-9._-]*-[A-Za-z0-9_-]{
 const ASSET_CACHE_BYTES = 32 * 1024 * 1024
 const ASSET_ENTRY_BYTES = 8 * 1024 * 1024
 
+/** Whether a request's `Accept-Encoding` permits a cached `Content-Encoding` (uncompressed is always permitted). */
+function acceptsEncoding(acceptHeader, encoding) {
+  if (!encoding) return true
+  if (typeof acceptHeader !== 'string' || acceptHeader.length === 0) return false
+  const target = encoding.toLowerCase()
+  for (const part of acceptHeader.split(',')) {
+    const [rawToken, ...params] = part.split(';')
+    const token = rawToken.trim().toLowerCase()
+    if (token !== target && token !== '*') continue
+    let q = 1
+    for (const param of params) {
+      const match = /^q\s*=\s*([0-9.]+)$/iu.exec(param.trim())
+      if (match) q = Number(match[1])
+    }
+    if (Number.isFinite(q) && q > 0) return true
+  }
+  return false
+}
+
+/** Whether `If-None-Match` matches a cached strong/weak `ETag`. */
+function matchesEtag(ifNoneMatch, etag) {
+  if (typeof ifNoneMatch !== 'string' || typeof etag !== 'string' || etag.length === 0) return false
+  const stripWeak = value => value.replace(/^W\//u, '').trim()
+  const target = stripWeak(etag)
+  for (const part of ifNoneMatch.split(',')) {
+    const token = part.trim()
+    if (token === '*' || stripWeak(token) === target) return true
+  }
+  return false
+}
+
+/** Builds a Response from a cached immutable asset entry (handling HEAD, Accept-Encoding, and If-None-Match 304). */
+function cachedAssetResponse(request, kept) {
+  if (!acceptsEncoding(request.headers.get('accept-encoding'), kept.encoding)) return undefined
+  if (kept.etag && matchesEtag(request.headers.get('if-none-match'), kept.etag)) {
+    const headers = new Headers()
+    for (const [key, value] of kept.headers) {
+      if (key === 'etag' || key === 'cache-control' || key === 'vary') headers.append(key, value)
+    }
+    return new Response(null, { status: 304, headers })
+  }
+  return new Response(request.method === 'HEAD' ? null : kept.bytes, { status: kept.status, headers: new Headers(kept.headers) })
+}
+
 /**
  * Main's copy of the page's content-hashed assets. A `protocol.handle` answer never reaches Chromium's HTTP cache, so
  * without it every load asks the Host again for files that cannot change. Only answers the Host itself marks
@@ -923,7 +983,7 @@ const ASSET_ENTRY_BYTES = 8 * 1024 * 1024
  * @param {{ maxBytes?: number, maxEntryBytes?: number }} [options]
  */
 function createAssetCache({ maxBytes = ASSET_CACHE_BYTES, maxEntryBytes = ASSET_ENTRY_BYTES } = {}) {
-  /** @type {Map<string, { status: number, headers: Array<[string, string]>, bytes: Buffer }>} */
+  /** @type {Map<string, { status: number, headers: Array<[string, string]>, bytes: Buffer, encoding?: string, etag?: string }>} */
   const entries = new Map()
   /** @type {string | undefined} */
   let instance
@@ -1434,8 +1494,10 @@ function createShellProxy(options) {
   async function forwardAsset(request, target, route) {
     const instance = options.hostInstance?.()
     const kept = assets.get(instance, target.pathname)
-    if (kept)
-      return new Response(request.method === 'HEAD' ? null : kept.bytes, { status: kept.status, headers: new Headers(kept.headers) })
+    if (kept) {
+      const hit = cachedAssetResponse(request, kept)
+      if (hit) return hit
+    }
     const result = await upstream(
       request.method,
       target.path,
@@ -1449,18 +1511,32 @@ function createShellProxy(options) {
     /** @type {Buffer[] | undefined} */
     let chunks = []
     let size = 0
+    const dropChunks = () => {
+      chunks = undefined
+    }
+    response.once('error', dropChunks)
+    response.once('close', dropChunks)
     response.once('end', () => {
       // Only a whole body, from the instance it was asked of, is kept.
       if (!chunks || !response.complete || options.hostInstance?.() !== instance) return
       const headers = /** @type {Array<[string, string]>} */ ([...forwardResponseHeaders(response.headers)])
-      assets.put(instance, target.pathname, { status: response.statusCode, headers, bytes: Buffer.concat(chunks, size) })
+      const encoding =
+        typeof response.headers['content-encoding'] === 'string' ? response.headers['content-encoding'].trim().toLowerCase() : undefined
+      const etag = typeof response.headers.etag === 'string' ? response.headers.etag.trim() : undefined
+      assets.put(instance, target.pathname, {
+        status: response.statusCode,
+        headers,
+        bytes: Buffer.concat(chunks, size),
+        ...(encoding ? { encoding } : {}),
+        ...(etag ? { etag } : {}),
+      })
       chunks = undefined
     })
     return streamedResponse(result, request.method, chunk => {
       if (!chunks) return
       size += chunk.length
       if (size > assets.maxEntryBytes) chunks = undefined
-      else chunks.push(Buffer.from(chunk))
+      else chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
     })
   }
 
@@ -1621,7 +1697,7 @@ function createShellProxy(options) {
     const name = new URL(request.url).pathname.slice(1)
     try {
       const result = await upstream('GET', `/link/preview-frame/${name}`, {}, undefined)
-      const bytes = await readBody(result.response, 32 * 1024 * 1024)
+      const bytes = await readBody(result.response, 32 * 1024 * 1024, { timeoutMs: 30_000 })
       const hash = result.response.headers['x-latch-frame-hash']
       const scripts = [...bytes.toString('utf8').matchAll(/<script>([\s\S]*?)<\/script>/gu)]
       if (
@@ -1650,7 +1726,7 @@ function createShellProxy(options) {
   async function appFrame(request) {
     try {
       const result = await upstream('GET', '/link/app-frame/runtime.html', {}, undefined)
-      const bytes = await readBody(result.response, 16 * 1024 * 1024)
+      const bytes = await readBody(result.response, 16 * 1024 * 1024, { timeoutMs: 30_000 })
       const hash = result.response.headers['x-latch-frame-hash']
       const scripts = [...bytes.toString('utf8').matchAll(/<script>([\s\S]*?)<\/script>/gu)]
       if (
@@ -1693,6 +1769,8 @@ function createShellProxy(options) {
 
 module.exports = {
   APP_ORIGIN,
+  acceptsEncoding,
+  cachedAssetResponse,
   createAssetCache,
   LOCAL_NETWORK_SETTINGS,
   NOTIFICATION_SETTINGS,

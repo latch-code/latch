@@ -314,4 +314,52 @@ describe('following delegations without the 待办 page', () => {
     expect(await round()).toEqual(range(0, 3))
     follow.stop()
   })
+
+  it('deduplicates concurrent in-flight refresh requests and skips polling when hasRemotes is false', async () => {
+    const x = setup()
+    x.post.remote = { ...x.post.remote, deviceId, status: 'running', mentionId, sessionId: 'session-one', revision: 4 }
+    x.state.accepted = true
+    let release!: () => void
+    const gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const origHandle = x.handle.getMockImplementation()!
+    x.handle.mockImplementation(async req => {
+      await gate
+      return origHandle(req)
+    })
+
+    // Fire a UI refresh and a background follower refresh concurrently for the same post.
+    const uiRefresh = x.call('refresh')
+    const bgRefresh = x.handler.refresh(itemId, postId)
+    release()
+    expect(await Promise.all([uiRefresh, bgRefresh])).toEqual([{ ok: true }, { ok: true }])
+    // Only ONE remote GET request was sent across both callers!
+    expect(x.handle).toHaveBeenCalledTimes(1)
+
+    // Follower skips local Host polling while no remote computers are configured, and uses idleMs cadence.
+    const timers: Array<{ run: () => void; ms: number }> = []
+    const setTimer = vi.fn((run: () => void, ms: number) => {
+      timers.push({ run, ms })
+      return timers.length
+    })
+    const localRequest = vi.fn(async () => ({ status: 200, json: { posts: [] } }))
+    let remotes = false
+    const follow = followDelegations(
+      { refresh: vi.fn(async () => ({ ok: true })) },
+      { localRequest, everyMs: 30_000, idleMs: 60_000, hasRemotes: () => remotes, setTimer, clearTimer: vi.fn() },
+    )
+    timers.shift()!.run()
+    await new Promise(done => setImmediate(done))
+    expect(localRequest).not.toHaveBeenCalled()
+    expect(timers.at(-1)?.ms).toBe(60_000)
+
+    remotes = true
+    follow.soon()
+    expect(timers.at(-1)?.ms).toBe(0)
+    timers.pop()!.run()
+    await new Promise(done => setImmediate(done))
+    expect(localRequest).toHaveBeenCalledTimes(1)
+    follow.stop()
+  })
 })

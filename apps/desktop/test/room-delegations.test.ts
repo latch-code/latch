@@ -220,4 +220,49 @@ describe('desktop room-delegations (cross-machine & SSH orchestration)', () => {
     s.gestureOf.mockReturnValueOnce(false)
     expect(await s.handler(s.frame, 'dispatch', roomId, [msgA])).toMatchObject({ ok: false, error: 'gesture-required' })
   })
+
+  it('probes destination hosts concurrently before batch confirmation and deduplicates concurrent in-flight refreshes', async () => {
+    const s = setup()
+    let probed = 0
+    let releaseProbes!: () => void
+    const probeBarrier = new Promise<void>(resolve => {
+      releaseProbes = resolve
+    })
+    const origA = s.pA.proxy.probe.getMockImplementation()!
+    const origB = s.pB.proxy.probe.getMockImplementation()!
+    s.pA.proxy.probe.mockImplementationOnce(async () => {
+      probed += 1
+      if (probed === 2) releaseProbes()
+      await probeBarrier
+      return origA()
+    })
+    s.pB.proxy.probe.mockImplementationOnce(async () => {
+      probed += 1
+      if (probed === 2) releaseProbes()
+      await probeBarrier
+      return origB()
+    })
+
+    // Both hosts must be probed concurrently to release the barrier (would deadlock if sequential).
+    expect(await s.handler(s.frame, 'dispatch', roomId, [msgA, msgB])).toEqual({ ok: true })
+    expect(probed).toBe(2)
+
+    // Deduplicate concurrent UI + background refreshes for the same room message.
+    s.pA.proxy.handle.mockClear()
+    s.pA.state.status = 'completed'
+    let releaseRefresh!: () => void
+    const refreshGate = new Promise<void>(resolve => {
+      releaseRefresh = resolve
+    })
+    const origHandleA = s.pA.proxy.handle.getMockImplementation()!
+    s.pA.proxy.handle.mockImplementationOnce(async req => {
+      await refreshGate
+      return origHandleA(req)
+    })
+    const r1 = s.handler(s.frame, 'refresh', roomId, msgA)
+    const r2 = s.handler.refresh(roomId, msgA)
+    releaseRefresh()
+    expect(await Promise.all([r1, r2])).toEqual([{ ok: true }, { ok: true }])
+    expect(s.pA.proxy.handle).toHaveBeenCalledTimes(1)
+  })
 })

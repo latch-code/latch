@@ -2422,6 +2422,44 @@ describe('the page’s hashed assets', () => {
     expect(cache.get('j', '/a')).toBeUndefined()
     expect(cache.stats()).toEqual({ entries: 0, bytes: 0 })
   })
+
+  it('honors Accept-Encoding and If-None-Match 304 on cached immutable assets', async () => {
+    const socketPath = join(await directory(), 'host.sock')
+    const asked: string[] = []
+    const server = createServer((req, res) => {
+      asked.push(`${req.method} ${req.url} ${req.headers['accept-encoding'] ?? ''}`)
+      const accept = String(req.headers['accept-encoding'] ?? '')
+      const useBr = accept.includes('br')
+      res.writeHead(200, {
+        'content-type': 'text/javascript',
+        'cache-control': 'public, max-age=31536000, immutable',
+        etag: '"bundle-v1"',
+        ...(useBr ? { 'content-encoding': 'br', vary: 'accept-encoding' } : {}),
+      })
+      res.end(useBr ? 'br-bytes' : 'raw-bytes')
+    })
+    await new Promise<void>(resolve => server.listen(socketPath, resolve))
+    cleanups.push(async () => {
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    })
+    const handler = await shell(socketPath, { id: randomUUID() })
+    const first = await handler.handle(new Request(asset, { headers: { 'accept-encoding': 'br, gzip' } }))
+    expect(await first.text()).toBe('br-bytes')
+    expect(asked).toHaveLength(1)
+
+    // Compatible encoding hits cache; matching ETag returns 304 with no upstream round-trip.
+    const cached = await handler.handle(new Request(asset, { headers: { 'accept-encoding': 'br' } }))
+    expect(await cached.text()).toBe('br-bytes')
+    const notModified = await handler.handle(new Request(asset, { headers: { 'accept-encoding': 'br', 'if-none-match': '"bundle-v1"' } }))
+    expect(notModified.status).toBe(304)
+    expect(asked).toHaveLength(1)
+
+    // Request without br does not receive br-compressed bytes from cache.
+    const plain = await handler.handle(new Request(asset))
+    expect(await plain.text()).toBe('raw-bytes')
+    expect(asked).toHaveLength(2)
+  })
 })
 
 /**

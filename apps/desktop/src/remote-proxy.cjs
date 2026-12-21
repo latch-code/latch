@@ -34,10 +34,13 @@ const {
   authFailureAction,
   bufferUpstream,
   bufferedResponse,
+  cachedAssetResponse,
   classifyRoute,
+  createAssetCache,
   appFrameCsp,
   discardRequestBody,
   errorResponse,
+  forwardResponseHeaders,
   htmlErrorPage,
   HTML_CSP,
   isAppFrameUrl,
@@ -93,8 +96,19 @@ const FINGERPRINT = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/u
 const POOL_MAX_SOCKETS = 8
 /** How long a kept connection waits idle: below the Host's keep-alive (65 s). */
 const POOL_IDLE_MS = 30_000
+/** Per-computer immutable hashed asset cache (never shared across computers). */
+const REMOTE_ASSET_CACHE_BYTES = 16 * 1024 * 1024
 const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 const RETRYABLE_RESET_CODES = new Set(['ECONNRESET', 'EPIPE'])
+
+function headerValue(headers, lowerName) {
+  const direct = headers[lowerName]
+  if (direct !== undefined) return direct
+  for (const key in headers) {
+    if (key.toLowerCase() === lowerName) return headers[key]
+  }
+  return undefined
+}
 
 /** What a remote request failed on, for the computer's state; `message` is for the page. */
 class RemoteError extends Error {
@@ -374,7 +388,7 @@ async function httpsRequest(origin, { method = 'GET', path, headers = {}, body, 
   const url = new URL(path, origin)
   const outgoing = { ...headers }
   if (body !== undefined) outgoing['content-length'] = String(body.length)
-  const accept = Object.entries(outgoing).find(([key]) => key.toLowerCase() === 'accept')?.[1]
+  const accept = headerValue(outgoing, 'accept')
   const stream = typeof accept === 'string' && accept.toLowerCase().includes('text/event-stream')
   const idempotent = IDEMPOTENT_METHODS.has(method.toUpperCase())
   const poolable = pool !== undefined && pin !== undefined && !stream && !rest.bodyStream
@@ -493,7 +507,7 @@ function createSshRequest(tunnel) {
     const url = new URL(path, origin)
     const outgoing = { ...headers, host: url.host }
     if (body !== undefined) outgoing['content-length'] = String(body.length)
-    const accept = Object.entries(outgoing).find(([key]) => key.toLowerCase() === 'accept')?.[1]
+    const accept = headerValue(outgoing, 'accept')
     const stream = typeof accept === 'string' && accept.toLowerCase().includes('text/event-stream')
     const idempotent = IDEMPOTENT_METHODS.has(method.toUpperCase())
     const useAgent = !stream && !rest.bodyStream
@@ -539,8 +553,9 @@ function createSshRequest(tunnel) {
 /** The page's headers without its cookies, credentials, origin or fetch metadata, and with this Host's credential. */
 function remoteRequestHeaders(headers, cookie) {
   const result = {}
-  for (const [name, value] of new Headers(headers)) {
-    const key = name.toLowerCase()
+  const iterable = headers instanceof Headers ? headers : new Headers(headers)
+  for (const [name, value] of iterable) {
+    const key = headers instanceof Headers ? name : name.toLowerCase()
     if (DROPPED_REQUEST_HEADERS.has(key) || key.startsWith('proxy-') || key.startsWith('x-forwarded-') || key.startsWith('sec-')) continue
     result[key] = value
   }
@@ -819,10 +834,13 @@ function createRemoteProxy(options) {
   let offered
   /** This computer's kept connections: never another computer's, and only those that showed the current pin. */
   const pool = createConnectionPool()
+  /** This computer's immutable content-hashed assets, isolated per proxy and cleared on pin/identity changes. */
+  const assets = createAssetCache({ maxBytes: REMOTE_ASSET_CACHE_BYTES })
   if (!HOST_ID.test(hostId)) throw new Error('hostId 格式不正确')
   if (store.hostId !== hostId) throw new Error('设备凭据不属于这台电脑')
   const home = `h-${hostId}`
   const cookieName = sshTunnel ? `latch_${hostId.slice(0, 8)}` : `__Host-latch_${hostId.slice(0, 8)}`
+  const assetKey = () => `${origin}\n${sshTunnel ? 'ssh' : (pin ?? '')}`
   let verifiedAt = 0
   let verifying
   let renewing
@@ -861,7 +879,10 @@ function createRemoteProxy(options) {
       } catch (error) {
         verifiedAt = 0
         pool.retire()
-        if (error instanceof RemoteError) report({ kind: error.state })
+        if (error instanceof RemoteError) {
+          if (error.state !== 'offline') assets.clear()
+          report({ kind: error.state })
+        }
         throw error
       }
     })().finally(() => {
@@ -870,14 +891,22 @@ function createRemoteProxy(options) {
     return verifying
   }
 
-  /** A request to the verified Host; a connection error ends the verification and reports the computer unreachable. */
+  /**
+   * A request to the verified Host; a connection error ends the verification and reports the computer unreachable.
+   * @param {string} method
+   * @param {string} path
+   * @param {Record<string, string>} headers
+   * @param {Buffer | undefined} [body]
+   * @param {{ skipVerify?: boolean, signal?: AbortSignal, timeoutMs?: number, bodyStream?: ReadableStream<Uint8Array>, bodyLimit?: number }} [extra]
+   */
   async function upstream(method, path, headers, body, extra = {}) {
-    await verify()
+    const { skipVerify = false, ...requestExtra } = extra
+    if (!skipVerify) await verify()
     try {
-      return await request(origin, { method, path, headers, body, ...extra, pin, pool })
+      return await request(origin, { method, path, headers, body, ...requestExtra, pin, pool })
     } catch (error) {
       // A renderer/caller abort is not a remote Host failure; never mark the computer offline or clear verifiedAt.
-      if (extra.signal?.aborted) throw new ProxyError(499, 'request-aborted', '请求已取消')
+      if (requestExtra.signal?.aborted) throw new ProxyError(499, 'request-aborted', '请求已取消')
       verifiedAt = 0
       pool.retire()
       const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined
@@ -889,6 +918,7 @@ function createRemoteProxy(options) {
         throw new RemoteError('offline', STATE_MESSAGES.offline)
       }
       const state = certificateFailure(error) ? 'cert-error' : 'offline'
+      if (state === 'cert-error') assets.clear()
       report({ kind: state })
       throw new RemoteError(state, STATE_MESSAGES[state])
     }
@@ -903,6 +933,7 @@ function createRemoteProxy(options) {
   async function forget(credential) {
     revoked = true
     pool.retire()
+    assets.clear()
     report({ kind: 'revoked' })
     if (store.current()?.credential !== credential) return
     await store.clear()
@@ -1003,6 +1034,9 @@ function createRemoteProxy(options) {
       await discardRequestBody(request)
       return errorResponse(401, revoked ? 'device-revoked' : 'unauthorized', STATE_MESSAGES.revoked)
     }
+    if (!api && route.public && assets.eligible(request.method, target, request.headers)) {
+      return forwardAsset(request, target, route, signal)
+    }
     const pluginDraft =
       (request.method === 'POST' && target.pathname === '/link/api/plugin-packages')
       || (request.method === 'PUT' && /^\/link\/api\/plugin-packages\/[A-Za-z0-9_-]{1,64}$/u.test(target.pathname))
@@ -1045,6 +1079,53 @@ function createRemoteProxy(options) {
       return bufferedResponse(failure, request.method)
     }
     return finish(result, request.method, route, target)
+  }
+
+  /** Serves an immutable content-hashed static asset for this remote computer from its isolated cache when verified. */
+  async function forwardAsset(request, target, route, signal) {
+    const key = assetKey()
+    if (verifiedAt !== 0) {
+      const kept = assets.get(key, target.pathname)
+      if (kept) {
+        const hit = cachedAssetResponse(request, kept)
+        if (hit) return hit
+      }
+    }
+    const result = await upstream(request.method, target.path, remoteRequestHeaders(request.headers, undefined), undefined, {
+      ...(signal ? { signal } : {}),
+      timeoutMs: 30_000,
+    })
+    const { response } = result
+    if (request.method !== 'GET' || !assets.keepable(response)) return finish(result, request.method, route, target)
+    /** @type {Buffer[] | undefined} */
+    let chunks = []
+    let size = 0
+    const dropChunks = () => {
+      chunks = undefined
+    }
+    response.once('error', dropChunks)
+    response.once('close', dropChunks)
+    response.once('end', () => {
+      if (!chunks || !response.complete || assetKey() !== key) return
+      const headers = /** @type {Array<[string, string]>} */ ([...forwardResponseHeaders(response.headers)])
+      const encoding =
+        typeof response.headers['content-encoding'] === 'string' ? response.headers['content-encoding'].trim().toLowerCase() : undefined
+      const etag = typeof response.headers.etag === 'string' ? response.headers.etag.trim() : undefined
+      assets.put(key, target.pathname, {
+        status: response.statusCode,
+        headers,
+        bytes: Buffer.concat(chunks, size),
+        ...(encoding ? { encoding } : {}),
+        ...(etag ? { etag } : {}),
+      })
+      chunks = undefined
+    })
+    return streamedResponse(result, request.method, chunk => {
+      if (!chunks) return
+      size += chunk.length
+      if (size > assets.maxEntryBytes) chunks = undefined
+      else chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    })
   }
 
   async function finish(result, method, route, target) {
@@ -1179,25 +1260,62 @@ function createRemoteProxy(options) {
   }
 
   /**
-   * Main's own look at the computer: its identity (always read again), then its snapshot with this device's credential.
-   * Resolves the state and, when online, its name, version and snapshot. Never retries a write; there is none here.
+   * Main's own look at the computer: when already verified and not forced, proves liveness, TLS pin and auth in a
+   * single RTT via the authenticated attention snapshot and refreshes `verifiedAt`. Falls back to `verify({ force: true })`
+   * when unverified, forced (e.g. on wake/reconnect), or after a connection/auth/status failure.
+   * @param {{ force?: boolean }} [probeOptions]
    */
-  async function probe(attempt = 0) {
-    try {
-      await verify({ force: true })
-    } catch (error) {
-      return { state: error instanceof RemoteError ? error.state : 'offline' }
+  async function probe(probeOptions = {}) {
+    return probeOnce(0, probeOptions?.force === true)
+  }
+
+  async function probeOnce(attempt, force) {
+    if (revoked || !store.current()) {
+      if (verifiedAt === 0 && !revoked) {
+        try {
+          await verify({ force: true })
+        } catch (error) {
+          return { state: error instanceof RemoteError ? error.state : 'offline' }
+        }
+      }
+      return { state: 'revoked' }
+    }
+    let verifiedHere = false
+    if (force || verifiedAt === 0 || (!sshTunnel && pin === undefined)) {
+      try {
+        await verify({ force: true })
+        verifiedHere = true
+      } catch (error) {
+        return { state: error instanceof RemoteError ? error.state : 'offline' }
+      }
     }
     if (revoked || !store.current()) return { state: 'revoked' }
     if (renewing || (renewAfter !== 0 && renewDue())) await renew()
     const cookie = credentialCookie()
     if (!cookie) return { state: 'revoked' }
+    if (verifiedAt === 0 || (!sshTunnel && pin === undefined)) {
+      try {
+        await verify({ force: true })
+        verifiedHere = true
+      } catch (error) {
+        return { state: error instanceof RemoteError ? error.state : 'offline' }
+      }
+    }
+    const fastPath = !verifiedHere
     try {
       // Only what main reads of it; an older Host ignores `part` and answers in full.
       const result = await upstream('GET', '/link/api/snapshot?part=attention', { accept: 'application/json', cookie }, undefined, {
         timeoutMs: CONTROL_TIMEOUT_MS,
+        skipVerify: true,
       })
-      const body = await readBody(result.response, SNAPSHOT_LIMIT, { timeoutMs: 30_000 })
+      let body
+      try {
+        body = await readBody(result.response, SNAPSHOT_LIMIT, { timeoutMs: 30_000 })
+      } catch (error) {
+        verifiedAt = 0
+        pool.retire()
+        throw error
+      }
       let json
       try {
         json = JSON.parse(body.toString('utf8'))
@@ -1207,10 +1325,52 @@ function createRemoteProxy(options) {
       const status = result.response.statusCode
       if (status === 401) {
         const action = await judge(401, json, cookie.slice(cookieName.length + 1))
-        if (attempt === 0 && action === 'renew' && (renewing || now() >= retryAt) && (await renew())) return probe(1)
+        if (attempt === 0 && action === 'renew' && (renewing || now() >= retryAt) && (await renew())) return probeOnce(1, false)
+        if (revoked) return { state: 'revoked' }
+        if (fastPath) {
+          verifiedAt = 0
+          pool.retire()
+          try {
+            await verify({ force: true })
+          } catch (error) {
+            return { state: error instanceof RemoteError ? error.state : 'offline' }
+          }
+        }
         return { state: revoked ? 'revoked' : 'offline' }
       }
-      if (status !== 200) return { state: 'offline' }
+      if (status !== 200) {
+        verifiedAt = 0
+        pool.retire()
+        if (fastPath) {
+          try {
+            await verify({ force: true })
+          } catch (error) {
+            return { state: error instanceof RemoteError ? error.state : 'offline' }
+          }
+        }
+        return { state: 'offline' }
+      }
+      if (!json || typeof json !== 'object') {
+        if (fastPath) {
+          verifiedAt = 0
+          pool.retire()
+          try {
+            await verify({ force: true })
+          } catch (error) {
+            return { state: error instanceof RemoteError ? error.state : 'offline' }
+          }
+        }
+        return { state: 'online', name: undefined, version: undefined }
+      }
+      const reportedHostId = json.host && typeof json.host === 'object' ? json.host.hostId : undefined
+      if (reportedHostId !== undefined && reportedHostId !== hostId) {
+        verifiedAt = 0
+        pool.retire()
+        assets.clear()
+        report({ kind: 'wrong-host' })
+        return { state: 'wrong-host' }
+      }
+      verifiedAt = now()
       if (renewAfter === 0) {
         const due = Date.parse(json?.device?.renewAfter ?? '')
         if (Number.isFinite(due)) renewAfter = due
@@ -1220,7 +1380,7 @@ function createRemoteProxy(options) {
         name: computerNameOf(json?.hostName),
         version: versionOf(json?.version),
         // For main alone (computers.cjs keeps only what waits there; notifications compare it): never given to a page.
-        ...(json && typeof json === 'object' ? { snapshot: json } : {}),
+        snapshot: json,
       }
     } catch (error) {
       return { state: error instanceof RemoteError ? error.state : 'offline' }
@@ -1309,6 +1469,7 @@ function createRemoteProxy(options) {
     }
     pin = candidate
     pool.drop()
+    assets.clear()
     if (offered === candidate) offered = undefined
     verifiedAt = now()
     report({ kind: 'connecting' })
@@ -1331,6 +1492,7 @@ function createRemoteProxy(options) {
     /** Ends this computer's kept connections for good: it was removed, or main stops. */
     close: () => {
       pool.close()
+      assets.clear()
       const closable = /** @type {{ close?: () => void }} */ (request)
       closable.close?.()
     },

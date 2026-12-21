@@ -98,12 +98,46 @@ function evidence(receipt, mention) {
  * accepted delegations with it in the background (`followDelegations`), and it can only read and record what it saw.
  */
 function createWorkDelegationHandler({ senderOf, gestureOf, localRequest, proxyFor, confirm, openSession, now = Date.now }) {
+  /** @type {Map<string, { callers: Set<() => boolean>, promise: Promise<{ ok: boolean, error?: string, message?: string }> }>} */
+  const inFlightRefresh = new Map()
+  const refreshDeduped = async (current, itemId, postId) => {
+    if (!current()) return fail('forbidden', copy.forbidden)
+    if (!matches(ITEM, itemId) || !matches(POST, postId)) return fail('invalid', copy.invalid)
+    const key = `${itemId}\u0000${postId}`
+    let entry = inFlightRefresh.get(key)
+    if (entry) {
+      entry.callers.add(current)
+      try {
+        const result = await entry.promise
+        return current() ? result : fail('source-changed', copy.source)
+      } finally {
+        entry.callers.delete(current)
+      }
+    }
+    const callers = new Set([current])
+    const anyCurrent = () => {
+      for (const check of callers) if (check()) return true
+      return false
+    }
+    const promise = run(anyCurrent, () => false, 'refresh', itemId, postId).finally(() => {
+      if (inFlightRefresh.get(key)?.promise === promise) inFlightRefresh.delete(key)
+    })
+    entry = { callers, promise }
+    inFlightRefresh.set(key, entry)
+    try {
+      const result = await promise
+      return current() ? result : fail('source-changed', copy.source)
+    } finally {
+      callers.delete(current)
+    }
+  }
   const handler = async (event, action, itemId, input) => {
     const frame = event.senderFrame
     const current = () => frame && event.senderFrame === frame && senderOf(event)?.kind === 'full'
+    if (action === 'refresh') return refreshDeduped(current, itemId, input)
     return run(current, () => gestureOf(event), action, itemId, input)
   }
-  handler.refresh = (itemId, postId, current = () => true) => run(current, () => false, 'refresh', itemId, postId)
+  handler.refresh = (itemId, postId, current = () => true) => refreshDeduped(current, itemId, postId)
   return handler
   async function run(current, gesture, action, itemId, input) {
     const invalid = () => fail('invalid', copy.invalid)
@@ -296,19 +330,48 @@ const FOLLOW_LIMIT = 20
  */
 function followDelegations(
   handler,
-  { localRequest, everyMs = FOLLOW_EVERY_MS, limit = FOLLOW_LIMIT, setTimer = setTimeout, clearTimer = clearTimeout },
+  {
+    localRequest,
+    everyMs = FOLLOW_EVERY_MS,
+    idleMs = everyMs,
+    limit = FOLLOW_LIMIT,
+    concurrency = 4,
+    hasRemotes = () => true,
+    setTimer = setTimeout,
+    clearTimer = clearTimeout,
+  },
 ) {
   let stopped = false
+  let inFlight = false
+  let rerun = false
   let timer
   /** Delegations already read in this pass over the list; a round reads the others first. */
   let seen = new Set()
+  const schedule = ms => {
+    if (stopped) return
+    timer = setTimer(tick, ms)
+    timer?.unref?.()
+  }
   const round = async () => {
     timer = undefined
+    if (stopped) return
+    if (inFlight) {
+      rerun = true
+      return
+    }
+    inFlight = true
+    let activeCount = 0
     try {
+      if (!hasRemotes()) {
+        seen.clear()
+        return
+      }
       const listed = await localRequest('GET', '/link/api/work/remote-posts')
+      if (stopped) return
       const posts = (listed?.status === 200 && Array.isArray(listed.json?.posts) ? listed.json.posts : []).filter(
         entry => matches(ITEM, entry?.itemId) && matches(POST, entry?.postId),
       )
+      activeCount = posts.length
       const ids = new Set(posts.map(entry => entry.postId))
       for (const id of seen) if (!ids.has(id)) seen.delete(id)
       let batch = posts.filter(entry => !seen.has(entry.postId)).slice(0, limit)
@@ -319,27 +382,51 @@ function followDelegations(
         batch = [...batch, ...restart]
         seen = new Set(restart.map(entry => entry.postId))
       } else for (const entry of batch) seen.add(entry.postId)
-      for (const entry of batch) {
-        if (stopped) break
-        await handler.refresh(entry.itemId, entry.postId, () => !stopped).catch(() => undefined)
+      if (batch.length > 0 && !stopped) {
+        let nextIndex = 0
+        const workerCount = Math.max(1, Math.min(concurrency, batch.length))
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (nextIndex < batch.length) {
+              if (stopped) break
+              const entry = batch[nextIndex++]
+              await handler.refresh(entry.itemId, entry.postId, () => !stopped).catch(() => undefined)
+            }
+          }),
+        )
       }
     } catch {
       /* The Host is restarting or not answering: the next round asks again. */
     } finally {
-      if (!stopped) timer = setTimer(tick, everyMs)
+      inFlight = false
+      if (!stopped) {
+        if (rerun) {
+          rerun = false
+          schedule(0)
+        } else {
+          schedule(activeCount > 0 ? everyMs : idleMs)
+        }
+      }
     }
   }
   const tick = () => void round()
-  timer = setTimer(tick, everyMs)
+  schedule(everyMs)
   return {
-    /** One round now, as after waking or reconnecting; a no-op while one is waiting to start soon anyway. */
+    /** One round now, as after waking or reconnecting; coalesces cleanly if a round is already running. */
     soon() {
-      if (stopped || timer === undefined) return
+      if (stopped) return
+      if (inFlight) {
+        rerun = true
+        return
+      }
+      if (timer === undefined) return
       clearTimer(timer)
-      timer = setTimer(tick, 0)
+      schedule(0)
     },
     stop() {
       stopped = true
+      rerun = false
+      seen.clear()
       if (timer !== undefined) clearTimer(timer)
       timer = undefined
     },

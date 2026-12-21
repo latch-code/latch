@@ -126,4 +126,108 @@ function startupDiagnostics({ code, version, packaged, platform, arch, electron,
   ].join('\n')
 }
 
-module.exports = { STARTUP_CSP, STARTUP_REASONS, STARTUP_SIZE, startupAction, startupDiagnostics, startupPage }
+/**
+ * Orchestrates Electron cold-startup I/O concurrently while strictly preserving security invariants:
+ * - `loadLocale()` and `hardenSession()` always complete before any `fatal()` page or `openWindow()`.
+ * - `storageProblem()` refuses startup before launching a packaged Host or touching credential files.
+ * - Host discovery/inspection and local credential store opening run concurrently with session hardening and locale/preference reads.
+ * - Unverified Hosts never report `device-storage` errors or leak speculative credential handles.
+ * @param {object} deps
+ * @param {() => Promise<void>} deps.loadLocale
+ * @param {() => Promise<void>} deps.hardenSession
+ * @param {() => Promise<any>} deps.readPreferences
+ * @param {() => string | undefined} deps.storageProblem
+ * @param {boolean} deps.packaged
+ * @param {string | undefined} deps.hostStatePath
+ * @param {() => Promise<string>} deps.startPackagedHost
+ * @param {(path: string) => Promise<any>} deps.readHostState
+ * @param {(state: any) => Promise<{ ok: boolean, reason?: string, info?: any }>} deps.inspectHost
+ * @param {(path: string) => Promise<{ supervisor?: any, supervisedId?: string, state?: any, checked?: { ok: boolean, reason?: string, info?: any } } | undefined>} deps.restartFromLaunchRecord
+ * @param {(hostId: string) => Promise<any>} deps.openCredentials
+ */
+async function prepareStartup(deps) {
+  const preferences = deps.readPreferences()
+  // A start that ends on its error page before preferences are awaited leaves them unread, not an unhandled rejection.
+  preferences.catch(() => {})
+  const baseReady = Promise.all([deps.loadLocale(), deps.hardenSession()])
+  if (deps.storageProblem()) {
+    await baseReady
+    return { ok: false, code: 'secure-storage' }
+  }
+  const hostReady = (async () => {
+    let resolvedPath = deps.hostStatePath
+    if (deps.packaged && !resolvedPath) {
+      try {
+        resolvedPath = await deps.startPackagedHost()
+      } catch (error) {
+        return { ok: false, code: 'packaged-boot', detail: error instanceof Error ? error.message : undefined }
+      }
+    }
+    if (!resolvedPath) return { ok: false, code: 'missing-host-state' }
+    let state = await deps.readHostState(resolvedPath)
+    let checked
+    /** @type {Promise<{ ok: true, store: any } | { ok: false, error: unknown }> | undefined} */
+    let storeTask
+    let storeHostId
+    /**
+     * @param {string} hostId
+     * @returns {Promise<{ ok: true, store: any } | { ok: false, error: unknown }>}
+     */
+    const startStore = hostId =>
+      deps.openCredentials(hostId).then(
+        store => ({ ok: /** @type {const} */ (true), store }),
+        error => ({ ok: /** @type {const} */ (false), error }),
+      )
+    if (state) {
+      // Inspect host.sock and decrypt local credentials concurrently; store is used only if inspectHost passes.
+      storeHostId = state.hostId
+      storeTask = startStore(state.hostId)
+      checked = await deps.inspectHost(state)
+    }
+    let supervisor
+    let supervisedId
+    if (!checked?.ok) {
+      const restarted = await deps.restartFromLaunchRecord(resolvedPath)
+      if (restarted) {
+        supervisor = restarted.supervisor
+        supervisedId = restarted.supervisedId
+        if (restarted.state !== undefined) state = restarted.state
+        if (restarted.checked !== undefined) checked = restarted.checked
+      }
+    }
+    if (!state || !checked?.ok) {
+      await storeTask?.catch(() => {})
+      return {
+        ok: false,
+        code: state ? 'host-unverified' : 'host-not-running',
+        ...(state ? { detail: checked?.reason } : {}),
+        hostStatePath: resolvedPath,
+      }
+    }
+    const opened = storeTask && storeHostId === state.hostId ? await storeTask : await startStore(state.hostId)
+    if (!opened.ok) {
+      return {
+        ok: false,
+        code: 'device-storage',
+        detail: opened.error instanceof Error ? opened.error.message : undefined,
+        hostStatePath: resolvedPath,
+      }
+    }
+    return {
+      ok: true,
+      hostStatePath: resolvedPath,
+      state,
+      checked,
+      store: opened.store,
+      supervisor,
+      supervisedId,
+      preferences,
+    }
+  })()
+  // Attach rejection guard so if baseReady throws while hostReady is running, no unhandled rejection escapes.
+  hostReady.catch(() => {})
+  const [, hostResult] = await Promise.all([baseReady, hostReady])
+  return hostResult
+}
+
+module.exports = { STARTUP_CSP, STARTUP_REASONS, STARTUP_SIZE, prepareStartup, startupAction, startupDiagnostics, startupPage }

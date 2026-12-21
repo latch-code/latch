@@ -214,4 +214,43 @@ describe('macOS menu bar tray controller', () => {
     expect(markGlyph(new Uint8Array(size * size * 4), size, size)).toBeUndefined()
     expect(markGlyph(icon, size, size + 1)).toBeUndefined()
   })
+
+  it('skips redundant summarization in O(1) when instanceId and revision are unchanged', () => {
+    const setTitle = vi.fn()
+    const buildMenu = vi.fn((template: Array<Record<string, unknown>>) => ({ template }))
+    const tray = createTrayController({
+      createTray: () => ({ setTitle, setToolTip: vi.fn(), setContextMenu: vi.fn(), destroy: vi.fn() }),
+      buildMenu,
+    })
+    tray.start()
+    const base = {
+      instanceId: 'inst-1',
+      revision: 42,
+      tasks: [{ id: 't1', title: 'Build', status: 'running', updatedAt: '2026-12-01T12:00:00.000Z' }],
+      approvals: [],
+    }
+    tray.observe({ key: 'local' }, base)
+    expect(buildMenu).toHaveBeenCalledTimes(2)
+    // Repeated observe with same instanceId + revision skips re-summarization completely.
+    const spyTasks = new Proxy(base.tasks, {
+      get() {
+        throw new Error('should not touch tasks on unchanged revision')
+      },
+    })
+    tray.observe({ key: 'local' }, { ...base, tasks: spyTasks })
+    expect(buildMenu).toHaveBeenCalledTimes(2)
+    // Bumping revision immediately re-summarizes and updates menu.
+    tray.observe(
+      { key: 'local' },
+      {
+        instanceId: 'inst-1',
+        revision: 43,
+        tasks: [{ id: 't1', title: 'Build', status: 'waiting-approval', updatedAt: '2026-12-01T12:01:00.000Z' }],
+        approvals: [{ id: 'ap-1', sessionId: 't1' }],
+      },
+    )
+    expect(setTitle).toHaveBeenLastCalledWith('1')
+    expect(buildMenu).toHaveBeenCalledTimes(3)
+    tray.close()
+  })
 })

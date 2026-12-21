@@ -145,7 +145,7 @@ const {
   unexpectedArguments,
 } = require('./proxy.cjs')
 const { handleOnboardingRequests } = require('./onboarding.cjs')
-const { STARTUP_CSP, STARTUP_SIZE, startupAction, startupDiagnostics, startupPage } = require('./startup-page.cjs')
+const { STARTUP_CSP, STARTUP_SIZE, prepareStartup, startupAction, startupDiagnostics, startupPage } = require('./startup-page.cjs')
 
 const APP_URL = 'latch://app/link/'
 /** A development run is Electron's own bundle, whose version is Electron's; the repository's manifest says this app's, as the packager writes it into Info.plist. */
@@ -504,10 +504,12 @@ function revealLocalWorkbench() {
  * runs no script, uses the app session (whose only route is the black-hole proxy), and the navigation guard of every
  * window keeps it on Latch's own address.
  */
-const aboutInput = () => ({
-  version: app.isPackaged ? app.getVersion() : DESKTOP_VERSION,
-  icon: icon.resize({ width: 168, height: 168 }).toDataURL(),
-})
+let cachedAboutInput
+const aboutInput = () =>
+  (cachedAboutInput ??= {
+    version: app.isPackaged ? app.getVersion() : DESKTOP_VERSION,
+    icon: icon.resize({ width: 168, height: 168 }).toDataURL(),
+  })
 let aboutWindow
 const aboutAppearances = new WeakMap()
 let aboutOwner
@@ -606,7 +608,8 @@ let browserProvider
  * @type {ReturnType<typeof createLocalNetworkGuide> | undefined}
  */
 let localNetworkGuide
-const guideIcon = () => ({ icon: icon.resize({ width: 44, height: 44 }).toDataURL() })
+let cachedGuideIcon
+const guideIcon = () => (cachedGuideIcon ??= { icon: icon.resize({ width: 44, height: 44 }).toDataURL() })
 
 /** The guide's window at the bottom centre of the display nearest the cursor, never focused. */
 function openGuideWindow({ onClosed }) {
@@ -1205,8 +1208,8 @@ function startLifecycle({ supervisor, hooks, preferences }) {
   void excludeFromBackup([join(userData, 'latch-devices'), join(userData, 'latch-ssh')], { log })
   return {
     atLogin: loginItem.openedAtLogin(),
-    async watch() {
-      await supervisor.check()
+    async watch(options) {
+      await supervisor.check(options)
       scheduleCheck()
     },
   }
@@ -1820,6 +1823,11 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     },
   })
 
+  /** @type {ReturnType<typeof followDelegations> | undefined} */
+  let delegations
+  /** @type {ReturnType<typeof followRoomDelegations> | undefined} */
+  let roomDelegations
+
   computers = createComputers({
     directory: userData,
     localHostId,
@@ -1866,7 +1874,11 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     },
     onChange: kind => {
       broadcast(kind)
-      onChange()
+      onChange(kind)
+      if (kind !== 'attention' && computers.remotes().length > 0) {
+        delegations?.soon()
+        roomDelegations?.soon()
+      }
     },
     focused: () => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && window.isFocused()),
     onSnapshot: (hostId, snapshot) => onSnapshot(hostId, computers.nameOf(hostId), snapshot),
@@ -2079,10 +2091,18 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       }
     },
   })
-  ipcMain.handle('latch:computers:work-post', workPosts)
+  ipcMain.handle('latch:computers:work-post', async (event, action, itemId, input) => {
+    const result = await workPosts(event, action, itemId, input)
+    if (result?.ok && (action === 'delegate' || action === 'retry')) delegations?.soon()
+    return result
+  })
   // Delegations to a work computer go on while no 待办 page is open: main reads their receipts in the background.
-  const delegations = followDelegations(workPosts, { localRequest })
-  app.on('will-quit', () => delegations.stop())
+  delegations = followDelegations(workPosts, {
+    localRequest,
+    hasRemotes: () => computers.remotes().length > 0,
+    idleMs: 60_000,
+  })
+  app.on('will-quit', () => delegations?.stop())
   const roomTurns = createRoomDelegationHandler({
     senderOf: event => (!event.sender.isDestroyed() && isDisplayedPage(event.sender) ? senderCheck(event) : undefined),
     gestureOf,
@@ -2130,9 +2150,17 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
       }
     },
   })
-  ipcMain.handle('latch:computers:room-turn', roomTurns)
-  const roomDelegations = followRoomDelegations(roomTurns, { localRequest })
-  app.on('will-quit', () => roomDelegations.stop())
+  ipcMain.handle('latch:computers:room-turn', async (event, action, roomId, input) => {
+    const result = await roomTurns(event, action, roomId, input)
+    if (result?.ok && (action === 'dispatch' || action === 'retry')) roomDelegations?.soon()
+    return result
+  })
+  roomDelegations = followRoomDelegations(roomTurns, {
+    localRequest,
+    hasRemotes: () => computers.remotes().length > 0,
+    idleMs: 60_000,
+  })
+  app.on('will-quit', () => roomDelegations?.stop())
   ipcMain.handle(COMPUTER_CHANNELS.add, async (event, source) => {
     if (senderOf(event) !== 'full') return refused
     if (!gestureOf(event)) return noGesture
@@ -2227,7 +2255,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
         ? { hostId: raw, sshTarget: listedBinding.sshTarget, managedKey: listedBinding.managedKey }
         : { hostId: undefined, sshTarget: /** @type {{ display: string }} */ (parsed).display, managedKey: true },
     )
-    if (result.ok && listedBinding) void computers.probe(raw)
+    if (result.ok && listedBinding) void computers.probe(raw, { force: true })
     return result
   })
   const sshControlHandlers = sshControlMod.createSshControlHandlers({
@@ -2322,69 +2350,58 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   /** This Mac woke from sleep: other computers' pages in the main window hear only that, as their own windows do. */
   function wake() {
     for (const entry of remoteViews.values()) if (!entry.contents.isDestroyed()) entry.contents.send(LIFECYCLE_CHANNELS.resume)
+    delegations?.soon()
+    roomDelegations?.soon()
   }
 
   return { computers, openComputer, showComputer, load, wake }
 }
 
 async function start() {
-  // Small local files the window's handlers start from, read while the Host is checked; awaited before the window.
+  // Independent startup I/O runs concurrently while keeping session hardening, locale and credentials ready before any window.
   const userData = app.getPath('userData')
   const managedSsh = { directory: join(userData, 'latch-ssh'), safeStorage }
-  const preferences = Promise.all([
-    readNotificationPreferences(userData),
-    readLifecyclePreferences(userData),
-    updates.readUpdatePreferences(userData),
-  ])
-  // A start that ends on its error page before then leaves them unread, not an unhandled rejection.
-  preferences.catch(() => {})
-  await desktopLocale.load()
-  await hardenSession(session.defaultSession)
-  const storageProblem = secureStorageProblem(safeStorage)
-  if (storageProblem) return fatal('secure-storage')
-  if (app.isPackaged && !hostStatePath) {
-    try {
+  /** @type {{ onChange: (view: { status?: string }) => void, onActivity: (activity: { running: number, waiting: number }) => void, onVerified?: (state: { socketPath: string, instanceId?: string }) => void, onResume?: () => void }} */
+  const hooks = { onChange: () => {}, onActivity: () => {} }
+  const boot = await prepareStartup({
+    loadLocale: () => desktopLocale.load(),
+    hardenSession: () => hardenSession(session.defaultSession),
+    readPreferences: () =>
+      Promise.all([readNotificationPreferences(userData), readLifecyclePreferences(userData), updates.readUpdatePreferences(userData)]),
+    storageProblem: () => secureStorageProblem(safeStorage),
+    packaged: app.isPackaged,
+    hostStatePath,
+    startPackagedHost: () => {
       const appData = app.getPath('appData')
-      hostStatePath = await startPackagedHost({
+      return startPackagedHost({
         launcher: PACKAGED_CLI,
         dataDir: packagedHostDataDir({ appData }),
         legacyDataDir: packagedLegacyHostDataDir({ appData }),
       })
-    } catch (error) {
-      return fatal('packaged-boot', error instanceof Error ? error.message : undefined)
-    }
-  }
-  if (!hostStatePath) return fatal('missing-host-state')
-  let state = await readHostStateFile(hostStatePath)
-  let checked = state ? await inspectHostState(state) : undefined
-  /** @type {{ onChange: (view: { status?: string }) => void, onActivity: (activity: { running: number, waiting: number }) => void, onVerified?: (state: { socketPath: string, instanceId?: string }) => void, onResume?: () => void }} */
-  const hooks = { onChange: () => {}, onActivity: () => {} }
-  let supervisor
-  let supervisedId
-  if (!checked?.ok) {
-    // Not running: the launch record left by an earlier start says how to start it (after a crash, or at login). One
-    // attempt, by the supervisor that then watches this Host; when it fails, the page below says so.
-    const record = await readLaunchRecord(dirname(hostStatePath), { script: HOST_SCRIPT, usePackagedNode: app.isPackaged })
-    if (record?.launch) {
-      supervisedId = record.hostId
-      supervisor = hostSupervisor(record.hostId, hostStatePath, hooks)
+    },
+    readHostState: path => readHostStateFile(path),
+    inspectHost: state => inspectHostState(state),
+    restartFromLaunchRecord: async statePath => {
+      // Not running: the launch record left by an earlier start says how to start it (after a crash, or at login). One
+      // attempt, by the supervisor that then watches this Host; when it fails, the page below says so.
+      const record = await readLaunchRecord(dirname(statePath), { script: HOST_SCRIPT, usePackagedNode: app.isPackaged })
+      if (!record?.launch) return undefined
+      const supervisedId = record.hostId
+      const supervisor = hostSupervisor(record.hostId, statePath, hooks)
       const started = await supervisor.restartNow({ retry: false })
-      if (started.ok) {
-        state = await readHostStateFile(hostStatePath)
-        checked = state ? await inspectHostState(state) : undefined
-      }
-    }
-  }
-  if (!state || !checked?.ok) return state ? fatal('host-unverified', checked?.reason) : fatal('host-not-running')
+      if (!started.ok) return { supervisor, supervisedId }
+      const state = await readHostStateFile(statePath)
+      const checked = state ? await inspectHostState(state) : undefined
+      return { supervisor, supervisedId, state, checked }
+    },
+    openCredentials: hostId => openCredentialStore({ directory: join(userData, 'latch-devices'), hostId, safeStorage, log }),
+  })
+  if (boot.hostStatePath) hostStatePath = boot.hostStatePath
+  if (!boot.ok) return fatal(boot.code, boot.detail)
+  const { state, checked, store, preferences } = boot
+  let { supervisor, supervisedId } = boot
   previewBrowser.blockHost(state)
   if (!supervisor || supervisedId !== state.hostId) supervisor = hostSupervisor(state.hostId, hostStatePath, hooks)
-
-  let store
-  try {
-    store = await openCredentialStore({ directory: join(app.getPath('userData'), 'latch-devices'), hostId: state.hostId, safeStorage, log })
-  } catch (error) {
-    return fatal('device-storage', error instanceof Error ? error.message : undefined)
-  }
 
   let socketPath = state.socketPath
   let socketInstanceId = state.instanceId
@@ -2449,7 +2466,16 @@ async function start() {
     // 「重启 Latch」, an update or a crash restart: the window shows it is reconnecting, and the log stays quiet.
     hostTransitioning: () => supervisor.transitioning(),
   })
-  protocol.handle('latch', request => aboutResponse(request, aboutInput()) ?? guideResponse(request, guideIcon()) ?? proxy.handle(request))
+  protocol.handle('latch', request => {
+    if (request.url === ABOUT_URL) {
+      const response = aboutResponse(request, aboutInput())
+      if (response) return response
+    } else if (request.url === GUIDE_URL) {
+      const response = guideResponse(request, guideIcon())
+      if (response) return response
+    }
+    return proxy.handle(request)
+  })
   protocol.handle('latch-frame', request => proxy.previewFrame(request))
   handleFolders(proxy, store)
   // Asked by a window's own top page only; a preview tab or a frame is no window and gets false.
@@ -2550,10 +2576,16 @@ async function start() {
   const unreadReady = createUnreadReady()
   /** The local page that last said what is unread on it. @type {Electron.WebContents | undefined} */
   let unreadPage
+  /** @type {string | null} */
+  let lastDockBadge = null
   const updateBadge = () => {
     const unread = unreadReady.count()
     const total = Math.min(999, localWaiting + unread + (reach?.computers.waitingTotal() ?? 0))
-    if (app.dock) app.dock.setBadge(total ? String(total) : '')
+    const nextBadge = total ? String(total) : ''
+    if (app.dock && nextBadge !== lastDockBadge) {
+      lastDockBadge = nextBadge
+      app.dock.setBadge(nextBadge)
+    }
     tray.setUnread(unread)
   }
   const tray = createTrayController({
@@ -2661,17 +2693,9 @@ async function start() {
     localSnapshot: async () => (await hostRequest(proxy, 'GET', ATTENTION_SNAPSHOT)).json,
     localState: () => (['running', 'unresponsive'].includes(supervisor.view().status) ? 'online' : 'offline'),
     onSnapshot: (hostId, name, snapshot) => void notifications.observeRemote(hostId, name, snapshot),
-    onChange: () => {
+    onChange: kind => {
       updateBadge()
-      if (reach) {
-        const online = new Set(
-          reach.computers
-            .view()
-            .computers.filter(item => !item.local && item.state === 'online')
-            .map(item => item.hostId),
-        )
-        tray.syncOnlineRemotes(online)
-      }
+      if (reach && kind !== 'attention') tray.syncOnlineRemotes(reach.computers.onlineRemotes())
     },
     onForget: hostId => {
       tray.forget(`h-${hostId}`)
@@ -2742,11 +2766,13 @@ async function start() {
     if (notificationEvents.open && Date.now() - lastNotificationPollAt < NOTIFICATION_SAFETY_POLL_MS) return
     pollNotifications()
   }, CHECK_INTERVAL_MS)
+  notificationTimer.unref?.()
   app.on('will-quit', () => {
     app.removeListener('browser-window-focus', onWindowFocus)
     notificationEvents.close()
     clearInterval(notificationTimer)
     tray.close()
+    lastDockBadge = ''
     if (app.dock) app.dock.setBadge('')
     void notifications.close()
   })
@@ -2769,13 +2795,15 @@ async function start() {
   // meet is joined by them (proxy.cjs). The Host is checked before the list of computers is read, whose first view
   // says whether this Mac is online.
   try {
+    // Kick off post-window async I/O before synchronous Dock/Tray AppKit setup so they overlap.
+    pollNotifications()
+    const postWindow = Promise.all([
+      (store.current() ? proxy.renew() : Promise.resolve(false)).then(() => proxy.startRenewalTimer()),
+      lifecycle.watch({ initial: { state, info: checked.info } }).then(() => reach?.load()),
+    ])
     showDockIcon()
     tray.start()
-    pollNotifications()
-    await Promise.all([
-      (store.current() ? proxy.renew() : Promise.resolve(false)).then(() => proxy.startRenewalTimer()),
-      lifecycle.watch().then(() => reach?.load()),
-    ])
+    await postWindow
   } catch (error) {
     // As before the window opened: the error page, and the app ends with it.
     ready = false

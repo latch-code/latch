@@ -70,7 +70,8 @@ function summarizeForTray(source, snapshot) {
   const silenced = agentSilenced(snapshot)
   const isRemote = Boolean(source.hostId)
   const waitingItems = attention.items
-  const waitingSessionIds = new Set(waitingItems.map(item => item.taskId))
+  const waitingSessionIds = new Set()
+  for (const item of waitingItems) waitingSessionIds.add(item.taskId)
   const approvalsBySession = new Map()
   for (const approval of snapshot.approvals ?? []) {
     if (typeof approval?.sessionId === 'string' && typeof approval?.id === 'string' && !approvalsBySession.has(approval.sessionId)) {
@@ -139,7 +140,8 @@ function summarizeForTray(source, snapshot) {
   // Surface recently finished sessions from the authoritative notification feed when space remains.
   const feedItems = snapshot.notifications?.items
   if (Array.isArray(feedItems)) {
-    const seenIds = new Set(rows.map(row => row.sessionId))
+    const seenIds = new Set()
+    for (const row of rows) seenIds.add(row.sessionId)
     for (let index = feedItems.length - 1; index >= 0; index -= 1) {
       const entry = feedItems[index]
       if (!entry || entry.category !== 'ready' || typeof entry.sessionId !== 'string' || seenIds.has(entry.sessionId)) continue
@@ -251,6 +253,8 @@ function rowLabel(row) {
  */
 function createTrayController(options) {
   const sources = new Map()
+  /** @type {Map<string, { instanceId: string, revision: number, sourceName: string | undefined, locale: string }>} */
+  const sourceVersions = new Map()
   /** @type {{ setTitle?: (title: string) => void, setToolTip?: (text: string) => void, setContextMenu?: (menu: unknown) => void, destroy?: () => void } | null} */
   let tray = null
   /** @type {string | null} */
@@ -277,15 +281,28 @@ function createTrayController(options) {
     let waitingTotal = 0
     let problemTotal = 0
     let runningTotal = 0
-    const allRows = []
-    for (const summary of sources.values()) {
-      waitingTotal += summary.waitingCount
-      problemTotal += summary.problemCount
-      runningTotal += summary.runningCount
-      for (const row of summary.rows) allRows.push(row)
+    let topRows
+    if (sources.size <= 1) {
+      const only = sources.values().next().value
+      if (only) {
+        waitingTotal = only.waitingCount
+        problemTotal = only.problemCount
+        runningTotal = only.runningCount
+        topRows = only.rows
+      } else {
+        topRows = []
+      }
+    } else {
+      const allRows = []
+      for (const summary of sources.values()) {
+        waitingTotal += summary.waitingCount
+        problemTotal += summary.problemCount
+        runningTotal += summary.runningCount
+        for (const row of summary.rows) allRows.push(row)
+      }
+      allRows.sort((a, b) => b.priority - a.priority || b.updatedAt.localeCompare(a.updatedAt))
+      topRows = allRows.slice(0, MAX_MENU_ITEMS)
     }
-    allRows.sort((a, b) => b.priority - a.priority || b.updatedAt.localeCompare(a.updatedAt))
-    const topRows = allRows.slice(0, MAX_MENU_ITEMS)
 
     const urgent = waitingTotal + problemTotal
     const shown = urgent + unread
@@ -340,10 +357,29 @@ function createTrayController(options) {
     },
     observe(source, snapshot) {
       if (closed || !snapshot) return
+      const instanceId = typeof snapshot.instanceId === 'string' && snapshot.instanceId ? snapshot.instanceId : undefined
+      const revision = Number.isSafeInteger(snapshot.revision) && snapshot.revision > 0 ? snapshot.revision : undefined
+      const locale = currentLocale()
+      if (instanceId !== undefined && revision !== undefined) {
+        const prev = sourceVersions.get(source.key)
+        if (
+          prev
+          && prev.instanceId === instanceId
+          && prev.revision === revision
+          && prev.sourceName === source.name
+          && prev.locale === locale
+        ) {
+          return
+        }
+        sourceVersions.set(source.key, { instanceId, revision, sourceName: source.name, locale })
+      } else {
+        sourceVersions.delete(source.key)
+      }
       sources.set(source.key, summarizeForTray(source, snapshot))
       if (tray) sync()
     },
     forget(sourceKey) {
+      sourceVersions.delete(sourceKey)
       if (!sources.delete(sourceKey)) return
       if (tray) sync()
     },
@@ -354,6 +390,7 @@ function createTrayController(options) {
         if (!key.startsWith('h-')) continue
         if (!onlineHostIds.has(key.slice(2))) {
           sources.delete(key)
+          sourceVersions.delete(key)
           removed = true
         }
       }
@@ -371,6 +408,10 @@ function createTrayController(options) {
     close() {
       closed = true
       sources.clear()
+      sourceVersions.clear()
+      lastTitle = null
+      lastTooltip = null
+      lastMenuFingerprint = null
       if (tray) {
         try {
           tray.destroy?.()

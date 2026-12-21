@@ -100,15 +100,49 @@ function evidence(receipt, mention) {
  * own proxy, and records only bounded receipt observations back into the local room.
  */
 function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyFor, confirm, openSession, now = Date.now }) {
+  /** @type {Map<string, { callers: Set<() => boolean>, promise: Promise<{ ok: boolean, error?: string, message?: string }> }>} */
+  const inFlightRefresh = new Map()
+  const refreshDeduped = async (current, roomId, messageId) => {
+    if (!current()) return fail('forbidden', copy.forbidden)
+    if (!matches(ROOM, roomId) || !matches(MSG, messageId)) return fail('invalid', copy.invalid)
+    const key = `${roomId}\u0000${messageId}`
+    let entry = inFlightRefresh.get(key)
+    if (entry) {
+      entry.callers.add(current)
+      try {
+        const result = await entry.promise
+        return current() ? result : fail('source-changed', copy.source)
+      } finally {
+        entry.callers.delete(current)
+      }
+    }
+    const callers = new Set([current])
+    const anyCurrent = () => {
+      for (const check of callers) if (check()) return true
+      return false
+    }
+    const promise = runOne(anyCurrent, () => false, 'refresh', roomId, messageId, true).finally(() => {
+      if (inFlightRefresh.get(key)?.promise === promise) inFlightRefresh.delete(key)
+    })
+    entry = { callers, promise }
+    inFlightRefresh.set(key, entry)
+    try {
+      const result = await promise
+      return current() ? result : fail('source-changed', copy.source)
+    } finally {
+      callers.delete(current)
+    }
+  }
   const handler = async (event, action, roomId, input) => {
     const frame = event.senderFrame
     const current = () => frame && event.senderFrame === frame && senderOf(event)?.kind === 'full'
     if (action === 'dispatch') {
       return dispatchBatch(current, () => gestureOf(event), roomId, input)
     }
+    if (action === 'refresh') return refreshDeduped(current, roomId, input)
     return runOne(current, () => gestureOf(event), action, roomId, input, false)
   }
-  handler.refresh = (roomId, messageId, current = () => true) => runOne(current, () => false, 'refresh', roomId, messageId, true)
+  handler.refresh = (roomId, messageId, current = () => true) => refreshDeduped(current, roomId, messageId)
   return handler
 
   async function loadReceipt(roomId, messageId, dispatch) {
@@ -129,20 +163,34 @@ function createRoomDelegationHandler({ senderOf, gestureOf, localRequest, proxyF
     if (!messageIds.every(id => matches(MSG, id))) return fail('invalid', copy.invalid)
     if (!gesture()) return fail('gesture-required', copy.gesture)
 
-    // Pre-read all prepared receipts and probe each destination host so the user sees ONE clear multi-machine confirmation.
-    const entries = []
-    const probes = new Map()
-    for (const msgId of messageIds) {
-      const loaded = await loadReceipt(roomId, msgId, true)
-      if (!current()) return fail('source-changed', copy.source)
-      if (!loaded) continue
-      const target = loaded.receipt.message.remote
-      const proxy = proxyFor(target.hostId)
-      if (proxy && !probes.has(target.hostId)) {
-        const probe = await proxy.probe().catch(() => undefined)
-        probes.set(target.hostId, probe)
+    // Pre-read all prepared receipts and probe each destination host concurrently so the user sees ONE clear confirmation.
+    const loadedEntries = await Promise.all(messageIds.map(async msgId => ({ msgId, loaded: await loadReceipt(roomId, msgId, true) })))
+    if (!current()) return fail('source-changed', copy.source)
+    const validLoaded = []
+    const uniqueHostIds = []
+    const seenHosts = new Set()
+    for (const item of loadedEntries) {
+      if (!item.loaded) continue
+      validLoaded.push({ msgId: item.msgId, loaded: item.loaded })
+      const hostId = item.loaded.receipt.message.remote.hostId
+      if (!seenHosts.has(hostId)) {
+        seenHosts.add(hostId)
+        uniqueHostIds.push(hostId)
       }
-      if (!current()) return fail('source-changed', copy.source)
+    }
+    const probes = new Map()
+    await Promise.all(
+      uniqueHostIds.map(async hostId => {
+        const proxy = proxyFor(hostId)
+        if (!proxy) return
+        const probe = await proxy.probe().catch(() => undefined)
+        probes.set(hostId, probe)
+      }),
+    )
+    if (!current()) return fail('source-changed', copy.source)
+    const entries = []
+    for (const { msgId, loaded } of validLoaded) {
+      const target = loaded.receipt.message.remote
       const probe = probes.get(target.hostId)
       const snapshot = probe?.state === 'online' ? probe.snapshot : undefined
       const agents = workAgents(snapshot, target.hostId)
@@ -356,18 +404,47 @@ const FOLLOW_LIMIT = 20
  */
 function followRoomDelegations(
   handler,
-  { localRequest, everyMs = FOLLOW_EVERY_MS, limit = FOLLOW_LIMIT, setTimer = setTimeout, clearTimer = clearTimeout },
+  {
+    localRequest,
+    everyMs = FOLLOW_EVERY_MS,
+    idleMs = everyMs,
+    limit = FOLLOW_LIMIT,
+    concurrency = 4,
+    hasRemotes = () => true,
+    setTimer = setTimeout,
+    clearTimer = clearTimeout,
+  },
 ) {
   let stopped = false
+  let inFlight = false
+  let rerun = false
   let timer
   let seen = new Set()
+  const schedule = ms => {
+    if (stopped) return
+    timer = setTimer(tick, ms)
+    timer?.unref?.()
+  }
   const round = async () => {
     timer = undefined
+    if (stopped) return
+    if (inFlight) {
+      rerun = true
+      return
+    }
+    inFlight = true
+    let activeCount = 0
     try {
+      if (!hasRemotes()) {
+        seen.clear()
+        return
+      }
       const listed = await localRequest('GET', '/link/api/agent-rooms/remote-turns')
+      if (stopped) return
       const turns = (listed?.status === 200 && Array.isArray(listed.json?.turns) ? listed.json.turns : []).filter(
         entry => matches(ROOM, entry?.roomId) && matches(MSG, entry?.messageId),
       )
+      activeCount = turns.length
       const ids = new Set(turns.map(entry => entry.messageId))
       for (const id of seen) if (!ids.has(id)) seen.delete(id)
       let batch = turns.filter(entry => !seen.has(entry.messageId)).slice(0, limit)
@@ -377,26 +454,50 @@ function followRoomDelegations(
         batch = [...batch, ...restart]
         seen = new Set(restart.map(entry => entry.messageId))
       } else for (const entry of batch) seen.add(entry.messageId)
-      for (const entry of batch) {
-        if (stopped) break
-        await handler.refresh(entry.roomId, entry.messageId, () => !stopped).catch(() => undefined)
+      if (batch.length > 0 && !stopped) {
+        let nextIndex = 0
+        const workerCount = Math.max(1, Math.min(concurrency, batch.length))
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (nextIndex < batch.length) {
+              if (stopped) break
+              const entry = batch[nextIndex++]
+              await handler.refresh(entry.roomId, entry.messageId, () => !stopped).catch(() => undefined)
+            }
+          }),
+        )
       }
     } catch {
       /* Local Host restarting or unreachable: next round tries again. */
     } finally {
-      if (!stopped) timer = setTimer(tick, everyMs)
+      inFlight = false
+      if (!stopped) {
+        if (rerun) {
+          rerun = false
+          schedule(0)
+        } else {
+          schedule(activeCount > 0 ? everyMs : idleMs)
+        }
+      }
     }
   }
   const tick = () => void round()
-  timer = setTimer(tick, everyMs)
+  schedule(everyMs)
   return {
     soon() {
-      if (stopped || timer === undefined) return
+      if (stopped) return
+      if (inFlight) {
+        rerun = true
+        return
+      }
+      if (timer === undefined) return
       clearTimer(timer)
-      timer = setTimer(tick, 0)
+      schedule(0)
     },
     stop() {
       stopped = true
+      rerun = false
+      seen.clear()
       if (timer !== undefined) clearTimer(timer)
       timer = undefined
     },

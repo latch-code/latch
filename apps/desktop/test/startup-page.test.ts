@@ -2,11 +2,38 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const require = createRequire(import.meta.url)
-const { STARTUP_REASONS, startupAction, startupDiagnostics, startupPage } = require('../src/startup-page.cjs') as {
+const { STARTUP_REASONS, prepareStartup, startupAction, startupDiagnostics, startupPage } = require('../src/startup-page.cjs') as {
   STARTUP_REASONS: readonly string[]
+  prepareStartup(deps: {
+    loadLocale(): Promise<void>
+    hardenSession(): Promise<void>
+    readPreferences(): Promise<unknown>
+    storageProblem(): string | undefined
+    packaged: boolean
+    hostStatePath: string | undefined
+    startPackagedHost(): Promise<string>
+    readHostState(path: string): Promise<Record<string, unknown> | undefined>
+    inspectHost(state: Record<string, unknown>): Promise<{ ok: boolean; reason?: string; info?: unknown }>
+    restartFromLaunchRecord(
+      path: string,
+    ): Promise<
+      | { supervisor?: unknown; supervisedId?: string; state?: Record<string, unknown>; checked?: { ok: boolean; reason?: string } }
+      | undefined
+    >
+    openCredentials(hostId: string): Promise<unknown>
+  }): Promise<{
+    ok: boolean
+    code?: string
+    detail?: string
+    hostStatePath?: string
+    state?: Record<string, unknown>
+    checked?: { ok: boolean; reason?: string; info?: unknown }
+    store?: unknown
+    preferences?: Promise<unknown>
+  }>
   startupAction(url: string): string | undefined
   startupDiagnostics(input: {
     code: string
@@ -112,4 +139,173 @@ it('copies the reason code, version and system, never a path or the raw reason',
   expect(
     startupDiagnostics({ code: '/Users/me/auth/x', version: '1.2.3', packaged: true, platform: 'linux', arch: 'x64', electron: '44.7.0' }),
   ).toMatch(/^Latch 1\.2\.3\nreason: startup-failed\nplatform: linux \S+ x64\nelectron: 44\.7\.0$/u)
+})
+
+describe('parallel cold-startup orchestration (prepareStartup)', () => {
+  const HOST_A = 'a'.repeat(52)
+  const HOST_B = 'b'.repeat(52)
+
+  it('runs locale, session hardening, host inspection, credentials and preferences concurrently while awaiting all security gates before resolving', async () => {
+    // 5-way barrier: only releases once ALL 5 independent startup operations are active simultaneously.
+    let active = 0
+    let release!: () => void
+    const allStarted = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const enter = async () => {
+      active += 1
+      if (active === 5) release()
+      await allStarted
+    }
+    let localeDone = false
+    let hardened = false
+    const state = { hostId: HOST_A, socketPath: '/tmp/host.sock', instanceId: 'inst-1' }
+    const fakeStore = { hostId: HOST_A }
+
+    const result = await prepareStartup({
+      loadLocale: async () => {
+        await enter()
+        localeDone = true
+      },
+      hardenSession: async () => {
+        await enter()
+        hardened = true
+      },
+      readPreferences: async () => {
+        await enter()
+        return ['notif', 'life', 'upd']
+      },
+      storageProblem: () => undefined,
+      packaged: false,
+      hostStatePath: '/tmp/host.json',
+      startPackagedHost: vi.fn(async () => '/tmp/packaged.json'),
+      readHostState: async () => state,
+      inspectHost: async () => {
+        await enter()
+        return { ok: true, info: { product: 'Latch' } }
+      },
+      restartFromLaunchRecord: vi.fn(async () => undefined),
+      openCredentials: async hostId => {
+        expect(hostId).toBe(HOST_A)
+        await enter()
+        return fakeStore
+      },
+    })
+
+    expect(active).toBe(5)
+    expect(localeDone).toBe(true)
+    expect(hardened).toBe(true)
+    expect(result.ok).toBe(true)
+    expect(result.state).toBe(state)
+    expect(result.store).toBe(fakeStore)
+    expect(await result.preferences).toEqual(['notif', 'life', 'upd'])
+  })
+
+  it('waits for locale and session hardening before returning secure-storage and never starts host or opens credentials', async () => {
+    const order: string[] = []
+    const startPackagedHost = vi.fn(async () => '/tmp/host.json')
+    const readHostState = vi.fn(async () => undefined)
+    const openCredentials = vi.fn(async () => ({}))
+
+    const result = await prepareStartup({
+      loadLocale: async () => {
+        await new Promise(resolve => setTimeout(resolve, 10))
+        order.push('locale')
+      },
+      hardenSession: async () => {
+        await new Promise(resolve => setTimeout(resolve, 15))
+        order.push('harden')
+      },
+      readPreferences: async () => [],
+      storageProblem: () => 'keychain locked',
+      packaged: true,
+      hostStatePath: undefined,
+      startPackagedHost,
+      readHostState,
+      inspectHost: vi.fn(async () => ({ ok: true })),
+      restartFromLaunchRecord: vi.fn(async () => undefined),
+      openCredentials,
+    })
+
+    expect(result).toEqual({ ok: false, code: 'secure-storage' })
+    expect(order).toEqual(['locale', 'harden'])
+    expect(startPackagedHost).not.toHaveBeenCalled()
+    expect(readHostState).not.toHaveBeenCalled()
+    expect(openCredentials).not.toHaveBeenCalled()
+  })
+
+  it('never leaks a speculative credential error for an unverified Host, and opens the new hostId after a launch-record restart', async () => {
+    // Unverified Host with failing speculative openCredentials -> reports host-unverified, NOT device-storage.
+    const unverified = await prepareStartup({
+      loadLocale: async () => {},
+      hardenSession: async () => {},
+      readPreferences: async () => [],
+      storageProblem: () => undefined,
+      packaged: false,
+      hostStatePath: '/tmp/host.json',
+      startPackagedHost: async () => '/tmp/host.json',
+      readHostState: async () => ({ hostId: HOST_A }),
+      inspectHost: async () => ({ ok: false, reason: 'socket missing' }),
+      restartFromLaunchRecord: async () => undefined,
+      openCredentials: async () => {
+        throw new Error('corrupt store')
+      },
+    })
+    expect(unverified).toEqual({
+      ok: false,
+      code: 'host-unverified',
+      detail: 'socket missing',
+      hostStatePath: '/tmp/host.json',
+    })
+
+    // Restart produces a different hostId -> opens credentials for the restarted hostId.
+    const openedFor: string[] = []
+    const restarted = await prepareStartup({
+      loadLocale: async () => {},
+      hardenSession: async () => {},
+      readPreferences: async () => [],
+      storageProblem: () => undefined,
+      packaged: false,
+      hostStatePath: '/tmp/host.json',
+      startPackagedHost: async () => '/tmp/host.json',
+      readHostState: async () => ({ hostId: HOST_A }),
+      inspectHost: async () => ({ ok: false, reason: 'exited' }),
+      restartFromLaunchRecord: async () => ({
+        supervisor: { id: 'sup' },
+        supervisedId: HOST_B,
+        state: { hostId: HOST_B },
+        checked: { ok: true, info: { product: 'Latch' } },
+      }),
+      openCredentials: async hostId => {
+        openedFor.push(hostId)
+        return { hostId }
+      },
+    })
+    expect(restarted.ok).toBe(true)
+    expect(openedFor).toEqual([HOST_A, HOST_B])
+    expect(restarted.store).toEqual({ hostId: HOST_B })
+
+    // Verified Host with failing openCredentials -> reports device-storage.
+    const storeFailed = await prepareStartup({
+      loadLocale: async () => {},
+      hardenSession: async () => {},
+      readPreferences: async () => [],
+      storageProblem: () => undefined,
+      packaged: false,
+      hostStatePath: '/tmp/host.json',
+      startPackagedHost: async () => '/tmp/host.json',
+      readHostState: async () => ({ hostId: HOST_A }),
+      inspectHost: async () => ({ ok: true }),
+      restartFromLaunchRecord: async () => undefined,
+      openCredentials: async () => {
+        throw new Error('permission denied')
+      },
+    })
+    expect(storeFailed).toEqual({
+      ok: false,
+      code: 'device-storage',
+      detail: 'permission denied',
+      hostStatePath: '/tmp/host.json',
+    })
+  })
 })

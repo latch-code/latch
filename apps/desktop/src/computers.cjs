@@ -503,7 +503,7 @@ function createComputers(options) {
    * so the page can say what waited before it went, and dropped when it removes this device.
    * `sessions`: that computer's Code sessions at its last authenticated snapshot (sessionsOf), for this Mac's unified
    * list; in memory only, kept while it is away and dropped when it removes this device.
-   * @type {Map<string, { record: any, store: any, proxy: any, status: any, failures: number, timer?: any, seenWritten: number, stopRenewal?: () => void, dueAt?: number, probing?: Promise<void>, attention?: { count: number, items: any[], running: number }, sessions?: any[] }>}
+   * @type {Map<string, { record: any, store: any, proxy: any, status: any, failures: number, timer?: any, seenWritten: number, stopRenewal?: () => void, dueAt?: number, probing?: Promise<void>, attention?: { count: number, items: any[], running: number }, attentionKey?: string, sessions?: any[], sessionsKey?: string }>}
    */
   const entries = new Map()
   let damaged = false
@@ -591,7 +591,9 @@ function createComputers(options) {
     // A computer that removed this device: nothing it said before stands.
     if (after.state === 'revoked') {
       entry.attention = undefined
+      entry.attentionKey = undefined
       entry.sessions = undefined
+      entry.sessionsKey = undefined
     }
     if (before.state !== after.state) {
       // A state that may change by itself is looked at again soon.
@@ -603,20 +605,22 @@ function createComputers(options) {
   /**
    * Looks at a computer once. Looks at one computer run one after another, so its snapshots apply in order; nothing a
    * look throws or rejects stops the computer from being looked at again.
+   * @param {string} hostId
+   * @param {{ force?: boolean }} [probeOptions]
    */
-  function probe(hostId) {
+  function probe(hostId, probeOptions) {
     const entry = entries.get(hostId)
     if (!entry || stopped) return Promise.resolve()
-    const next = (entry.probing ?? Promise.resolve()).then(() => look(hostId, entry))
+    const next = (entry.probing ?? Promise.resolve()).then(() => look(hostId, entry, probeOptions))
     entry.probing = next.catch(() => {})
     return entry.probing
   }
 
-  async function look(hostId, entry) {
+  async function look(hostId, entry, probeOptions) {
     if (entries.get(hostId) !== entry || stopped) return
     let result
     try {
-      result = await entry.proxy.probe()
+      result = probeOptions ? await entry.proxy.probe(probeOptions) : await entry.proxy.probe()
     } catch {
       result = { state: 'offline' }
     }
@@ -646,9 +650,13 @@ function createComputers(options) {
       } catch {
         sessions = entry.sessions
       }
-      if (JSON.stringify(attention) !== JSON.stringify(entry.attention) || JSON.stringify(sessions) !== JSON.stringify(entry.sessions)) {
+      const attentionKey = attention === entry.attention ? entry.attentionKey : JSON.stringify(attention)
+      const sessionsKey = sessions === entry.sessions ? entry.sessionsKey : JSON.stringify(sessions)
+      if (attentionKey !== entry.attentionKey || sessionsKey !== entry.sessionsKey) {
         entry.attention = attention
+        entry.attentionKey = attentionKey
         entry.sessions = sessions
+        entry.sessionsKey = sessionsKey
         // Both are this Mac's page's alone: no other computer's window hears of the change.
         changed('attention')
       }
@@ -721,13 +729,30 @@ function createComputers(options) {
       const saved = await readComputers(directory)
       damaged = saved.damaged
       if (damaged) log('电脑列表文件无法读取，已按空列表处理')
-      for (const record of saved.computers) {
-        if ((record.kind !== 'https' && record.kind !== 'ssh') || record.hostId === localHostId) continue
+      const remoteRecords = saved.computers.filter(
+        record => (record.kind === 'https' || record.kind === 'ssh') && record.hostId !== localHostId,
+      )
+      // Open all remote credential stores concurrently while attaching in saved order.
+      const opened = await Promise.all(
+        remoteRecords.map(async record => {
+          try {
+            return { record, store: await openStore(record.hostId) }
+          } catch (error) {
+            return { record, error }
+          }
+        }),
+      )
+      for (const item of opened) {
+        if ('error' in item) {
+          unavailable.add(item.record.hostId)
+          log(`无法打开另一台电脑的设备凭据：${item.error instanceof Error ? item.error.message : '未知错误'}`)
+          continue
+        }
         try {
-          const entry = await attach(record, await openStore(record.hostId))
+          const entry = await attach(item.record, item.store)
           void probe(entry.record.hostId)
         } catch (error) {
-          unavailable.add(record.hostId)
+          unavailable.add(item.record.hostId)
           log(`无法打开另一台电脑的设备凭据：${error instanceof Error ? error.message : '未知错误'}`)
         }
       }
@@ -1098,7 +1123,7 @@ function createComputers(options) {
         clearTimer(entry.timer)
         entry.timer = undefined
       }
-      void probe(hostId)
+      void probe(hostId, { force: true })
     }
   }
 
@@ -1137,6 +1162,12 @@ function createComputers(options) {
     /** Listed, even when its credentials could not be opened: its page storage stays. */
     known: hostId => entries.has(hostId) || unavailable.has(hostId),
     remotes: () => [...entries.keys()],
+    /** Set of remote computer hostIds currently online, without rebuilding the full view. */
+    onlineRemotes() {
+      const ids = new Set()
+      for (const [hostId, entry] of entries) if (entry.status.state === 'online') ids.add(hostId)
+      return ids
+    },
     stop() {
       stopped = true
       for (const entry of entries.values()) {

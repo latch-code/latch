@@ -48,7 +48,7 @@ interface RemoteProxy {
   acceptCertificate(options?: { compared?: boolean }): Promise<{ ok: boolean; reason?: string; certificate?: string }>
   handle(request: Request, signal?: AbortSignal): Promise<Response>
   previewFrame(request: Request): Promise<Response>
-  probe(): Promise<{ state: string; name?: string; version?: string }>
+  probe(options?: { force?: boolean }): Promise<{ state: string; name?: string; version?: string }>
   renew(): Promise<boolean>
   revokeSelf(): Promise<boolean>
   state(): { verified: boolean; revoked: boolean; sockets: { active: number; idle: number; busy: number } }
@@ -2615,5 +2615,243 @@ describe('main’s 新会话 on a computer (latch:computers:start)', () => {
     }
     expect(later.eventNames()).toEqual([])
     expect(sent).toEqual(['now', 'later'])
+  })
+})
+
+describe('remote probe 1-RTT fast path and per-computer asset cache', () => {
+  const pin = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, '0').toUpperCase()).join(':')
+  const deviceId = `dev_${'A'.repeat(22)}`
+  const credential = `ldc1.${deviceId}.${'c'.repeat(43)}`
+
+  async function pinnedStore(hostId: string, origin: string) {
+    const store = await credentials.openCredentialStore({
+      directory: join(await directory(), 'latch-devices'),
+      hostId,
+      safeStorage: fakeSafeStorage(),
+    })
+    await store.commit({ key: credentials.generateDeviceKey(), deviceId, credential, binding: { origin, certificate: pin } })
+    return store
+  }
+
+  function jsonExchange(statusCode: number, body: unknown, extraHeaders: Record<string, string> = {}, certificate = pin) {
+    const payload = typeof body === 'string' ? body : JSON.stringify(body)
+    const response = Object.assign(Readable.from([Buffer.from(payload)]), {
+      statusCode,
+      headers: { 'content-type': 'application/json', ...extraHeaders },
+    })
+    return { request: { destroy() {} }, response, certificate } as unknown as Exchange
+  }
+
+  it('uses 1 RTT on steady-state 15s/60s probes after initial verification, and falls back on force, offline, cert-changed, or wrong-host', async () => {
+    const origin = 'https://mini.example.ts.net'
+    const store = await pinnedStore(HOST_B, origin)
+    const calls: string[] = []
+    let time = 1_000_000
+    let mode: 'ok' | 'offline' | 'cert-changed' | 'wrong-host-snapshot' | 'unauthorized-wrong-host' = 'ok'
+    const newPin = Array.from({ length: 32 }, () => 'FF').join(':')
+    const statuses: string[] = []
+
+    const request: Send = async (_origin, init) => {
+      calls.push(init.path)
+      if (init.path === '/link/api/health') {
+        if (mode === 'cert-changed') return jsonExchange(200, { ok: true, hostId: HOST_B }, {}, newPin)
+        if (mode === 'unauthorized-wrong-host') return jsonExchange(200, { ok: true, hostId: HOST_A })
+        return jsonExchange(200, { ok: true, hostId: HOST_B })
+      }
+      if (init.path.startsWith('/link/api/snapshot')) {
+        if (mode === 'offline') throw Object.assign(new Error('network down'), { code: 'ECONNRESET' })
+        if (mode === 'cert-changed') throw Object.assign(new Error('cert changed'), { code: 'ERR_LATCH_CERTIFICATE_CHANGED' })
+        if (mode === 'wrong-host-snapshot') {
+          return jsonExchange(200, { host: { hostId: HOST_A }, hostName: 'impostor', tasks: [], approvals: [] })
+        }
+        if (mode === 'unauthorized-wrong-host') {
+          return jsonExchange(401, { error: 'unauthorized' })
+        }
+        return jsonExchange(200, { host: { hostId: HOST_B }, hostName: 'build-mini.local', version: '1.2.3', tasks: [], approvals: [] })
+      }
+      return jsonExchange(404, {})
+    }
+
+    const proxy = remote.createRemoteProxy({
+      hostId: HOST_B,
+      origin,
+      store,
+      request,
+      now: () => time,
+      onStatus: event => statuses.push(event.kind),
+    } as Parameters<typeof remote.createRemoteProxy>[0] & { now: () => number })
+    cleanups.push(async () => proxy.close())
+
+    // Initial probe (unverified): verifies /health then fetches /snapshot (2 RTTs).
+    expect((await proxy.probe()).state).toBe('online')
+    expect(calls).toEqual(['/link/api/health', '/link/api/snapshot?part=attention'])
+    expect(proxy.state().verified).toBe(true)
+
+    // Steady-state 15s foreground probe: 1 RTT only (/snapshot, NO /health)!
+    calls.length = 0
+    time += 15_000
+    expect((await proxy.probe()).state).toBe('online')
+    expect(calls).toEqual(['/link/api/snapshot?part=attention'])
+
+    // Steady-state 60s+ background probe: STILL 1 RTT only (/snapshot refreshes verifiedAt)!
+    calls.length = 0
+    time += 65_000
+    expect((await proxy.probe()).state).toBe('online')
+    expect(calls).toEqual(['/link/api/snapshot?part=attention'])
+
+    // Explicit forced probe (e.g. wake/reconnect): verifies /health before /snapshot.
+    calls.length = 0
+    expect((await proxy.probe({ force: true })).state).toBe('online')
+    expect(calls).toEqual(['/link/api/health', '/link/api/snapshot?part=attention'])
+
+    // Connection failure resets verifiedAt so the recovery probe runs /health again.
+    calls.length = 0
+    mode = 'offline'
+    expect((await proxy.probe()).state).toBe('offline')
+    expect(proxy.state().verified).toBe(false)
+    expect(calls).toEqual(['/link/api/snapshot?part=attention'])
+    calls.length = 0
+    mode = 'ok'
+    expect((await proxy.probe()).state).toBe('online')
+    expect(calls).toEqual(['/link/api/health', '/link/api/snapshot?part=attention'])
+
+    // Certificate change during fast-path probe falls back to /health and reports cert-changed.
+    calls.length = 0
+    mode = 'cert-changed'
+    expect((await proxy.probe()).state).toBe('cert-changed')
+    expect(calls).toEqual(['/link/api/snapshot?part=attention', '/link/api/health'])
+    expect(statuses).toContain('cert-changed')
+
+    // Re-verify cleanly, then verify snapshot hostId mismatch is caught immediately in 1 RTT.
+    mode = 'ok'
+    expect((await proxy.probe()).state).toBe('online')
+    calls.length = 0
+    mode = 'wrong-host-snapshot'
+    expect((await proxy.probe()).state).toBe('wrong-host')
+    expect(proxy.state().verified).toBe(false)
+    expect(calls).toEqual(['/link/api/snapshot?part=attention'])
+
+    // Re-verify cleanly, then verify 401 unauthorized on fast path falls back to /health and catches wrong-host.
+    mode = 'ok'
+    expect((await proxy.probe()).state).toBe('online')
+    calls.length = 0
+    mode = 'unauthorized-wrong-host'
+    expect((await proxy.probe()).state).toBe('wrong-host')
+    expect(calls).toEqual(['/link/api/snapshot?part=attention', '/link/api/health'])
+  })
+
+  it('opens multiple remote credential stores concurrently in start() and forces re-verification on resume()', async () => {
+    const userData = await directory()
+    const HOST_C = 'c'.repeat(52)
+    await computers.writeComputers(userData, [
+      record(HOST_B, { name: 'first-box' }),
+      record(HOST_C, { origin: 'https://second.example.ts.net', name: 'second-box' }),
+    ])
+    let arrived = 0
+    let releaseBarrier!: () => void
+    const barrier = new Promise<void>(resolve => {
+      releaseBarrier = resolve
+    })
+    const probeArgs = new Map<string, Array<unknown>>()
+    const registry = computers.createComputers({
+      directory: userData,
+      localHostId: HOST_A,
+      local: () => ({ state: 'online' }),
+      // Both openStore calls must enter concurrently to open the barrier (would deadlock if sequential).
+      openStore: async (hostId: string) => {
+        arrived += 1
+        if (arrived === 2) releaseBarrier()
+        await barrier
+        return {
+          hostId,
+          current: () => ({ deviceId, credential }),
+          binding: () => undefined,
+          clear: async () => {},
+        }
+      },
+      makeProxy: ({ hostId }: { hostId: string }) => ({
+        probe: async (opts?: { force?: boolean }) => {
+          const list = probeArgs.get(hostId) ?? []
+          list.push(opts)
+          probeArgs.set(hostId, list)
+          return { state: 'online', snapshot: { tasks: [], approvals: [] } }
+        },
+        revokeSelf: async () => true,
+      }),
+      enroll: () => Promise.reject(new Error('not reached')),
+      parseLink: () => undefined,
+    }) as ReturnType<typeof computers.createComputers> & { resume(): void; onlineRemotes(): Set<string> }
+    cleanups.push(async () => {
+      registry.stop()
+      await registry.settled()
+    })
+
+    await registry.start()
+    expect(arrived).toBe(2)
+    // Preserves saved list ordering despite parallel openStore.
+    expect(registry.view().computers.map(c => c.hostId)).toEqual([HOST_A, HOST_B, HOST_C])
+    await vi.waitFor(() => expect(registry.onlineRemotes().size).toBe(2))
+
+    registry.resume()
+    await vi.waitFor(() => {
+      expect(probeArgs.get(HOST_B)?.at(-1)).toEqual({ force: true })
+      expect(probeArgs.get(HOST_C)?.at(-1)).toEqual({ force: true })
+    })
+  })
+
+  it('caches immutable hashed assets per remote computer when verified, handles 304 and encoding, and clears on close', async () => {
+    const origin = 'https://mini.example.ts.net'
+    const store = await pinnedStore(HOST_B, origin)
+    const asked: string[] = []
+    const request: Send = async (_origin, init) => {
+      asked.push(`${init.method ?? 'GET'} ${init.path}`)
+      if (init.path === '/link/api/health') return jsonExchange(200, { ok: true, hostId: HOST_B })
+      if (init.path.startsWith('/link/api/assets/') || init.path.startsWith('/link/assets/')) {
+        const response = Object.assign(Readable.from([Buffer.from('console.log(1)')]), {
+          statusCode: 200,
+          complete: true,
+          headers: {
+            'content-type': 'text/javascript',
+            'cache-control': 'public, max-age=31536000, immutable',
+            'content-encoding': 'br',
+            etag: '"v1-hash"',
+          },
+        })
+        return { request: { destroy() {} }, response, certificate: pin } as unknown as Exchange
+      }
+      return jsonExchange(404, {})
+    }
+
+    const proxy = remote.createRemoteProxy({ hostId: HOST_B, origin, store, request })
+    cleanups.push(async () => proxy.close())
+    const assetUrl = `latch://h-${HOST_B}/link/assets/chunk-AbCdEf12.js`
+
+    const first = await proxy.handle(new Request(assetUrl, { headers: { 'accept-encoding': 'br, gzip' } }))
+    expect(first.status).toBe(200)
+    expect(await first.text()).toBe('console.log(1)')
+    expect(asked).toEqual(['GET /link/api/health', 'GET /link/assets/chunk-AbCdEf12.js'])
+
+    // Second request with compatible Accept-Encoding is served from cache in 0 RTT.
+    const second = await proxy.handle(new Request(assetUrl, { headers: { 'accept-encoding': 'br' } }))
+    expect(second.status).toBe(200)
+    expect(await second.text()).toBe('console.log(1)')
+    expect(asked).toHaveLength(2)
+
+    // Matching If-None-Match returns 304 without upstream traffic.
+    const notModified = await proxy.handle(new Request(assetUrl, { headers: { 'accept-encoding': 'br', 'if-none-match': '"v1-hash"' } }))
+    expect(notModified.status).toBe(304)
+    expect(asked).toHaveLength(2)
+
+    // Incompatible Accept-Encoding bypasses the br-encoded cache entry.
+    const identity = await proxy.handle(new Request(assetUrl, { headers: { 'accept-encoding': 'gzip' } }))
+    expect(identity.status).toBe(200)
+    await identity.text()
+    expect(asked).toHaveLength(3)
+
+    // Closing clears the isolated cache.
+    proxy.close()
+    const afterClose = await proxy.handle(new Request(assetUrl, { headers: { 'accept-encoding': 'br' } }))
+    await afterClose.text()
+    expect(asked).toHaveLength(4)
   })
 })

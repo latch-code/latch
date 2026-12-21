@@ -78,6 +78,15 @@ async function readHostStateFile(path) {
   }
 }
 
+function headerValue(headers, lowerName) {
+  const direct = headers[lowerName]
+  if (direct !== undefined) return direct
+  for (const key in headers) {
+    if (key.toLowerCase() === lowerName) return headers[key]
+  }
+  return undefined
+}
+
 /**
  * One HTTP/1.1 request over host.sock. Resolves once response headers arrive; the caller owns the body.
  * `timeoutMs` bounds the wait for response headers only, so long-lived streams are not cut.
@@ -90,7 +99,7 @@ function socketRequest(socketPath, { method = 'GET', path, headers = {}, body, .
   if (body !== undefined) outgoing['content-length'] = String(body.length)
   // Long-lived streams, uploads and non-idempotent mutations stay outside the pooled agent so pool resets or stale
   // keep-alive sockets never cause unretryable ECONNRESET errors after sleep or Host restarts.
-  const accept = Object.entries(outgoing).find(([key]) => key.toLowerCase() === 'accept')?.[1]
+  const accept = headerValue(outgoing, 'accept')
   const acceptLower = typeof accept === 'string' ? accept.toLowerCase() : ''
   const streamRequest = acceptLower.includes('text/event-stream') || acceptLower.includes('application/octet-stream')
   const upperMethod = String(method).toUpperCase()
@@ -168,7 +177,7 @@ function exchange(open, { body, bodyStream, bodyLimit, check, signal, timeoutMs 
             size += chunk.value.byteLength
             if (typeof bodyLimit !== 'number' || !Number.isSafeInteger(bodyLimit) || size > bodyLimit)
               throw Object.assign(new Error('请求内容过长'), { status: 413, code: 'body-too-large' })
-            if (!req.write(Buffer.from(chunk.value))) {
+            if (!req.write(Buffer.from(chunk.value.buffer, chunk.value.byteOffset, chunk.value.byteLength))) {
               const drained = await new Promise(resolve => {
                 const close = () => {
                     req.off('drain', drain)
@@ -249,7 +258,12 @@ function readBody(stream, limit, { timeoutMs, signal } = {}) {
       if (!settled) {
         settled = true
         cleanup()
-        resolve(Buffer.concat(chunks))
+        if (chunks.length === 1) {
+          const only = chunks[0]
+          resolve(Buffer.isBuffer(only) ? only : Buffer.from(only))
+        } else {
+          resolve(Buffer.concat(chunks, size))
+        }
       }
     })
     stream.once('error', fail)
@@ -312,6 +326,7 @@ async function queryHostInfo(socketPath, timeoutMs = 5_000) {
     timeoutMs,
   })
   const timer = setTimeout(() => req.destroy(), timeoutMs)
+  timer.unref?.()
   try {
     const body = await readBody(response, INFO_LIMIT)
     if (response.statusCode !== 200) throw new Error(`host-info 返回 ${response.statusCode}`)

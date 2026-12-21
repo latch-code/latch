@@ -279,55 +279,89 @@ function attentionOf(snapshot, { limit = ATTENTION_LIMIT, now = Date.now() } = {
   // A Host's snapshot is data: entries that are not objects with a session ID of the accepted shape are left out.
   const listed = value => value !== null && typeof value === 'object' && !Array.isArray(value)
   const rawTasks = Array.isArray(snapshot?.tasks) ? snapshot.tasks : []
-  const excludedIds = new Set(
-    rawTasks
-      .filter(task => listed(task) && typeof task.id === 'string' && (listed(task.reviewOf) || task.archived === true))
-      .map(task => task.id),
-  )
-  const roomIds = new Set(rawTasks.filter(task => listed(task) && typeof task.id === 'string' && listed(task.roomOf)).map(task => task.id))
-  const tasks = rawTasks.filter(
-    task => listed(task) && typeof task.id === 'string' && SESSION_ID.test(task.id) && !excludedIds.has(task.id),
-  )
-  const approvals = (Array.isArray(snapshot?.approvals) ? snapshot.approvals : []).filter(
-    approval =>
-      listed(approval)
-      && typeof approval.sessionId === 'string'
-      && SESSION_ID.test(approval.sessionId)
-      && !excludedIds.has(approval.sessionId),
-  )
-  const stopping = task => (task.status === 'running' || task.status === 'waiting-approval') && task.live?.activity === 'cancelling'
-  const stopped = new Set(tasks.filter(stopping).map(task => task.id))
-  const byId = new Map(tasks.map(task => [task.id, task]))
+  const excludedIds = new Set()
+  const roomIds = new Set()
+  const stopped = new Set()
+  /** @type {Map<string, any>} */
+  const byId = new Map()
+  /** @type {any[]} */
+  const candidates = []
+  for (const task of rawTasks) {
+    if (!listed(task) || typeof task.id !== 'string') continue
+    if (listed(task.reviewOf) || task.archived === true) {
+      excludedIds.add(task.id)
+      continue
+    }
+    if (listed(task.roomOf)) roomIds.add(task.id)
+    if (!SESSION_ID.test(task.id)) continue
+    candidates.push(task)
+  }
+  /** @type {any[]} */
+  const tasks = []
+  for (const task of candidates) {
+    if (excludedIds.has(task.id)) continue
+    tasks.push(task)
+    byId.set(task.id, task)
+    if ((task.status === 'running' || task.status === 'waiting-approval') && task.live?.activity === 'cancelling') {
+      stopped.add(task.id)
+    }
+  }
   /** @type {Map<string, { kind: 'approval' | 'question' | 'stuck', since: number | undefined }>} */
   const waiting = new Map()
-  for (const approval of approvals) {
-    if (stopped.has(approval.sessionId)) continue
+  const rawApprovals = Array.isArray(snapshot?.approvals) ? snapshot.approvals : []
+  for (const approval of rawApprovals) {
+    if (!listed(approval) || typeof approval.sessionId !== 'string') continue
+    const sessionId = approval.sessionId
+    if (!SESSION_ID.test(sessionId) || excludedIds.has(sessionId) || stopped.has(sessionId)) continue
     const at = stamp(approval.requestedAt)
-    const before = waiting.get(approval.sessionId)
+    const before = waiting.get(sessionId)
     const since = before?.since === undefined ? at : at === undefined ? before.since : Math.min(before.since, at)
-    waiting.set(approval.sessionId, { kind: 'approval', since })
+    waiting.set(sessionId, { kind: 'approval', since })
   }
+  let running = 0
   for (const task of tasks) {
-    if (stopped.has(task.id) || waiting.has(task.id)) continue
-    const asked = stamp(task.live?.unrecognized?.at)
-    const stuck = asked !== undefined && asked >= (stamp(task.live?.lastEventAt) ?? Infinity)
-    // A question also holds a session at waiting-approval; a real request is in the approvals above.
-    if (task.status === 'waiting-approval' && !(task.pendingQuestions > 0))
-      waiting.set(task.id, { kind: 'approval', since: stamp(task.live?.lastEventAt) })
-    else if ((task.status === 'running' || task.status === 'waiting-approval') && task.pendingQuestions > 0)
-      waiting.set(task.id, { kind: 'question', since: stamp(task.live?.lastEventAt) })
-    else if (task.status === 'running' && stuck && !roomIds.has(task.id)) waiting.set(task.id, { kind: 'stuck', since: asked })
+    const id = task.id
+    if (stopped.has(id)) continue
+    if (!waiting.has(id)) {
+      const asked = stamp(task.live?.unrecognized?.at)
+      const stuck = asked !== undefined && asked >= (stamp(task.live?.lastEventAt) ?? Infinity)
+      // A question also holds a session at waiting-approval; a real request is in the approvals above.
+      if (task.status === 'waiting-approval' && !(task.pendingQuestions > 0)) {
+        waiting.set(id, { kind: 'approval', since: stamp(task.live?.lastEventAt) })
+        continue
+      }
+      if ((task.status === 'running' || task.status === 'waiting-approval') && task.pendingQuestions > 0) {
+        waiting.set(id, { kind: 'question', since: stamp(task.live?.lastEventAt) })
+        continue
+      }
+      if (task.status === 'running' && stuck && !roomIds.has(id)) {
+        waiting.set(id, { kind: 'stuck', since: asked })
+        continue
+      }
+      if (task.status === 'running' && !roomIds.has(id)) running += 1
+    }
   }
-  const items = [...waiting].map(([taskId, item]) => {
+  const count = waiting.size
+  if (limit <= 0 || count === 0) return { count, items: [], running: Math.min(running, RUNNING_LIMIT) }
+  const ranked = []
+  for (const [taskId, item] of waiting) {
     const task = byId.get(taskId)
-    const since = item.since ?? stamp(task?.updatedAt) ?? now
-    return { taskId, title: attentionTitle(task?.title), kind: item.kind, since: new Date(since).toISOString() }
-  })
-  items.sort((a, b) => Date.parse(b.since) - Date.parse(a.since))
-  const running = tasks.filter(
-    task => task.status === 'running' && !roomIds.has(task.id) && !waiting.has(task.id) && !stopped.has(task.id),
-  ).length
-  return { count: items.length, items: items.slice(0, limit), running: Math.min(running, RUNNING_LIMIT) }
+    const sinceMs = item.since ?? stamp(task?.updatedAt) ?? now
+    ranked.push({ taskId, task, kind: item.kind, sinceMs })
+  }
+  ranked.sort((a, b) => b.sinceMs - a.sinceMs)
+  const items = []
+  const take = Math.min(ranked.length, limit)
+  for (let i = 0; i < take; i += 1) {
+    const entry = ranked[i]
+    items.push({
+      taskId: entry.taskId,
+      title: attentionTitle(entry.task?.title),
+      kind: entry.kind,
+      since: new Date(entry.sinceMs).toISOString(),
+    })
+  }
+  return { count, items, running: Math.min(running, RUNNING_LIMIT) }
 }
 /** How many of another computer's sessions this Mac's unified list holds. */
 const SESSION_LIMIT = 60
@@ -345,12 +379,19 @@ function sessionsOf(snapshot, { limit = SESSION_LIMIT } = {}) {
       const name = attentionTitle(project.name)
       if (name) projects.set(project.id, name)
     }
-  const items = []
+  const ranked = []
   for (const task of Array.isArray(snapshot?.tasks) ? snapshot.tasks : []) {
     if (!listed(task) || typeof task.id !== 'string' || !SESSION_ID.test(task.id)) continue
     if (task.archived === true || task.agent || task.generalChat === true || listed(task.reviewOf) || listed(task.roomOf)) continue
     const updated = stamp(task.updatedAt)
     if (updated === undefined) continue
+    ranked.push({ task, updated })
+  }
+  ranked.sort((a, b) => b.updated - a.updated)
+  const items = []
+  const take = Math.min(ranked.length, limit)
+  for (let i = 0; i < take; i += 1) {
+    const { task, updated } = ranked[i]
     const status =
       task.status === 'waiting-approval' || task.pendingQuestions > 0
         ? 'waiting'
@@ -368,8 +409,7 @@ function sessionsOf(snapshot, { limit = SESSION_LIMIT } = {}) {
       ...(projectName ? { project: { id: task.workspaceId, name: projectName } } : {}),
     })
   }
-  items.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-  return items.slice(0, limit)
+  return items
 }
 /** The per-Agent switch each kind of notification answers to (CustomAgent.notifications). */
 const AGENT_SETTING = Object.freeze({ completion: 'completed', failure: 'failed', approval: 'waiting', question: 'waiting' })
@@ -572,6 +612,16 @@ function createNotifications(options) {
   const activeHandles = new Map()
   const last = new Map(),
     now = options.now ?? Date.now
+  const LAST_MAX_ENTRIES = 128
+  const LAST_TTL_MS = 10_000
+  const recordLast = (key, ts) => {
+    last.set(key, ts)
+    if (last.size <= LAST_MAX_ENTRIES) return
+    const cutoff = ts - LAST_TTL_MS
+    for (const [entryKey, seenAt] of last) {
+      if (seenAt < cutoff) last.delete(entryKey)
+    }
+  }
   const isSourceFocused = sourceKey => options.focused(sourceKey) === true
   const view = () => ({
     ...state.preferences,
@@ -738,7 +788,7 @@ function createNotifications(options) {
       || now() - (last.get(key) ?? -Infinity) < 10_000
     )
       return
-    last.set(key, now())
+    recordLast(key, now())
     const body = kind === 'approval' || kind === 'question' || kind === 'failure' ? COPY[kind] : COPY.completion
     const stateful = kind === 'approval' || kind === 'question'
     const category = kind === 'failure' ? 'problem' : stateful ? 'decision' : 'ready'
@@ -747,34 +797,38 @@ function createNotifications(options) {
   }
   async function observeFeed(source, snapshot) {
     const feed = snapshot.notifications
-    const activeIds = new Set(feed.activeIds.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 320))
+    const activeIds = new Set()
+    for (const id of feed.activeIds) {
+      if (typeof id === 'string' && id.length > 0 && id.length <= 320) activeIds.add(id)
+    }
     const rawTasks = Array.isArray(snapshot?.tasks) ? snapshot.tasks : []
     const reviewTaskIds = new Set()
     const roomTaskIds = new Set()
-    const liveTaskIds = new Set()
+    const executingIds = new Set()
     for (const task of rawTasks) {
       if (!task || typeof task !== 'object' || typeof task.id !== 'string') continue
       if (task.reviewOf !== undefined && task.reviewOf !== null) reviewTaskIds.add(task.id)
       if (task.roomOf !== undefined && task.roomOf !== null) roomTaskIds.add(task.id)
-      if (!task.archived && (task.status === 'running' || task.status === 'waiting-approval')) liveTaskIds.add(task.id)
+      if (!task.archived && (task.status === 'running' || task.status === 'waiting-approval')) executingIds.add(task.id)
     }
-    const openTeamLeads = new Set(
-      (Array.isArray(snapshot?.teams) ? snapshot.teams : [])
-        .filter(
-          team =>
-            team
-            && typeof team === 'object'
-            && typeof team.leadSessionId === 'string'
-            && (team.state === 'running' || team.state === 'returning'),
-        )
-        .map(team => team.leadSessionId),
-    )
-    const executingIds = new Set([...liveTaskIds, ...openTeamLeads])
-    const openedIds = new Set(
-      feed.items
-        .filter(item => item && typeof item === 'object' && item.opened === true && typeof item.eventId === 'string')
-        .map(item => item.eventId),
-    )
+    if (Array.isArray(snapshot?.teams)) {
+      for (const team of snapshot.teams) {
+        if (
+          team
+          && typeof team === 'object'
+          && typeof team.leadSessionId === 'string'
+          && (team.state === 'running' || team.state === 'returning')
+        ) {
+          executingIds.add(team.leadSessionId)
+        }
+      }
+    }
+    const openedIds = new Set()
+    for (const item of feed.items) {
+      if (item && typeof item === 'object' && item.opened === true && typeof item.eventId === 'string') {
+        openedIds.add(item.eventId)
+      }
+    }
     retractMissing(source.key, activeIds, executingIds, openedIds)
     const nextInstanceId = typeof snapshot.instanceId === 'string' && snapshot.instanceId ? snapshot.instanceId : undefined
     const prevInstanceId = instanceIds.get(source.key)
@@ -834,7 +888,7 @@ function createNotifications(options) {
       const rank = category => (category === 'decision' ? 3 : category === 'problem' ? 2 : 1)
       let primary = eligible[0]
       for (const entry of eligible) {
-        last.set(entry.burstKey, now())
+        recordLast(entry.burstKey, now())
         if (entry.item.category === 'decision') decisions += 1
         else if (entry.item.category === 'problem') problems += 1
         else ready += 1
@@ -856,7 +910,7 @@ function createNotifications(options) {
       return
     }
     for (const { item, stateful, burstKey } of eligible) {
-      last.set(burstKey, now())
+      recordLast(burstKey, now())
       const targetId = item.kind === 'approval' || item.kind === 'plan-approval' ? item.targetId : undefined
       const workItem = remoteWorkItemOf(item)
       const isRemoteDelegation = REMOTE_WORK_EVENT.test(item.eventId) && !item.sessionId
@@ -1077,6 +1131,10 @@ function createNotifications(options) {
         }
       }
       activeHandles.clear()
+      last.clear()
+      previous.clear()
+      watermarks.clear()
+      instanceIds.clear()
       await writes
     },
   }
@@ -1177,10 +1235,11 @@ function watchNotificationEvents({ openStream, onSignal, initialDelayMs = 1_000,
             if (done) break
             armStall()
             buffer += decoder.decode(value, { stream: true })
+            let pos = 0
             let newline
-            while ((newline = buffer.indexOf('\n')) !== -1) {
-              const rawLine = buffer.slice(0, newline)
-              buffer = buffer.slice(newline + 1)
+            while ((newline = buffer.indexOf('\n', pos)) !== -1) {
+              const rawLine = buffer.slice(pos, newline)
+              pos = newline + 1
               const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
               if (line === '') {
                 if (eventName === 'refresh' || eventName === 'tasks-invalidated') emitSignal()
@@ -1189,6 +1248,8 @@ function watchNotificationEvents({ openStream, onSignal, initialDelayMs = 1_000,
                 eventName = line.slice(6).trim()
               }
             }
+            if (pos > 0) buffer = buffer.slice(pos)
+            else if (buffer.length > 256 * 1024) buffer = ''
           }
         } else {
           void response?.body?.cancel().catch(() => {})

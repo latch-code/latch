@@ -490,24 +490,36 @@ function createHostSupervisor(options) {
    * a request to the Host just failed. Such a check notices a Host that is gone at once, but a live one that does not
    * answer it is not counted towards 「没有响应」, which only the regular checks decide.
    */
-  function check({ prompted = false } = {}) {
+  /**
+   * @param {{ prompted?: boolean, initial?: { state?: any, info?: any } }} [options]
+   */
+  function check({ prompted = false, initial } = {}) {
     if (starting || stopping) return Promise.resolve()
     // A regular check that joins a prompted one in flight makes it count.
     if (!prompted) checkCounts = true
-    checking ??= runCheck().finally(() => {
+    checking ??= runCheck(initial).finally(() => {
       checking = undefined
       checkCounts = false
     })
     return checking
   }
 
-  async function runCheck() {
+  async function runCheck(initial) {
     if (starting || stopping) return
-    const state = await readState()
-    if (starting || stopping) return
-    if (state && state.hostId === hostId && alive(state.pid)) {
-      const result = await inspect(state)
+    let state
+    let result
+    if (initial?.state && initial.state.hostId === hostId && initial.info && current === undefined) {
+      state = initial.state
+      result = { ok: true, info: initial.info }
+    } else {
+      state = await readState()
       if (starting || stopping) return
+      if (state && state.hostId === hostId && alive(state.pid)) {
+        result = await inspect(state)
+        if (starting || stopping) return
+      }
+    }
+    if (state && state.hostId === hostId && result) {
       if (!result.ok) {
         if (!checkCounts) return
         // Hung, or its pid now names another process: either way nothing it reported earlier still holds.
