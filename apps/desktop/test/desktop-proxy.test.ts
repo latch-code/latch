@@ -82,6 +82,8 @@ const proxy = require('../src/proxy.cjs') as {
   externalUrl(url: string, userGesture?: boolean): string | undefined
   LOCAL_NETWORK_SETTINGS: string
   NOTIFICATION_SETTINGS: string
+  MICROPHONE_SETTINGS: string
+  SPEECH_SETTINGS: string
   externalLinkDialog(url: string): DialogOptions
   createDialogGate(): { enter(): boolean; leave(): void }
   createExternalGesture(now?: () => number): {
@@ -570,6 +572,11 @@ describe('desktop shell policy', () => {
     expect(proxy.NOTIFICATION_SETTINGS).toBe('x-apple.systempreferences:com.apple.Notifications-Settings.extension')
     expect(proxy.externalUrl(proxy.NOTIFICATION_SETTINGS, true)).toBe(proxy.NOTIFICATION_SETTINGS)
     expect(proxy.externalUrl(proxy.NOTIFICATION_SETTINGS)).toBeUndefined()
+    for (const pane of [proxy.MICROPHONE_SETTINGS, proxy.SPEECH_SETTINGS]) {
+      expect(pane).toMatch(/^x-apple\.systempreferences:com\.apple\.preference\.security\?Privacy_(?:Microphone|SpeechRecognition)$/u)
+      expect(proxy.externalUrl(pane, true)).toBe(pane)
+      expect(proxy.externalUrl(pane)).toBeUndefined()
+    }
     expect(proxy.externalUrl(`${proxy.NOTIFICATION_SETTINGS}?id=other`, true)).toBeUndefined()
     for (const url of [
       'x-apple.systempreferences:com.apple.preference.security?Privacy_FullDisk',

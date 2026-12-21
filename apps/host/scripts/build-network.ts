@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { latchCodeRoot } from '../src/paths.ts'
+import { swiftTarget } from './native-target.ts'
 
 const execute = promisify(execFile)
 export async function buildNetworkHelper(codeRoot = latchCodeRoot()): Promise<string | undefined> {
@@ -18,6 +19,7 @@ export async function buildNetworkHelper(codeRoot = latchCodeRoot()): Promise<st
       '/usr/bin/xcrun',
       [
         'swiftc',
+        ...swiftTarget(),
         '-swift-version',
         '6',
         '-O',
@@ -29,11 +31,15 @@ export async function buildNetworkHelper(codeRoot = latchCodeRoot()): Promise<st
       ],
       { timeout: 120000, maxBuffer: 1048576, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: tmpdir() } },
     )
-    await execute('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'dev.latch.network', temporary], {
-      timeout: 30000,
-      maxBuffer: 1048576,
-      env: {},
-    })
+    await execute(
+      '/usr/bin/codesign',
+      ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'codes.latch.network', temporary],
+      {
+        timeout: 30000,
+        maxBuffer: 1048576,
+        env: {},
+      },
+    )
     await execute('/usr/bin/codesign', ['--verify', '--strict', temporary], { timeout: 30000, maxBuffer: 1048576, env: {} })
     await rename(temporary, output)
     return output

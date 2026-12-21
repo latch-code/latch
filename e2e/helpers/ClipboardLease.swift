@@ -184,7 +184,7 @@ private final class ClipboardLease {
     private func fixtureItems() -> [NSPasteboardItem] {
         let one = NSPasteboardItem()
         one.setString("fixture original", forType: .string)
-        one.setData(Data([0, 255, 1, 128, 2]), forType: NSPasteboard.PasteboardType("dev.latch.test.binary"))
+        one.setData(Data([0, 255, 1, 128, 2]), forType: NSPasteboard.PasteboardType("codes.latch.test.binary"))
         let two = NSPasteboardItem()
         two.setData(Data("{\\rtf1 fixture}".utf8), forType: .rtf)
         return [one, two]
@@ -236,7 +236,7 @@ private final class ClipboardLease {
         if args == ["--general"] { board = .general; fixture = false; probe = nil }
         else if (args.count == 2 || args.count == 4 && args[2] == "--gui-probe"),
                 args[0] == "--test-board", UUID(uuidString: args[1]) != nil {
-            board = NSPasteboard(name: NSPasteboard.Name("dev.latch.test.clipboard." + args[1])); fixture = true
+            board = NSPasteboard(name: NSPasteboard.Name("codes.latch.test.clipboard." + args[1])); fixture = true
             probe = args.count == 4 ? args[3] : nil
         } else { emit(Reply(id: 0, ok: false, reason: "invalid-mode")); return }
         let lease = ClipboardLease(board: board, fixture: fixture, testGuiProbe: probe)

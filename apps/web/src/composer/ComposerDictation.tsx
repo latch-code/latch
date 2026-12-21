@@ -38,6 +38,8 @@ const COPY = defineCopy(
     downloaded: '离线语言包已下载，再点麦克风开始听写。',
     downloadFailed: '语言包下载失败，再点麦克风重试。',
     download: '下载语言包',
+    deniedHere: '无法使用听写。请在系统设置中允许 Latch 使用麦克风和语音识别，再试一次。',
+    openSettings: '打开系统设置',
   },
   {
     start: 'Start dictation',
@@ -63,6 +65,8 @@ const COPY = defineCopy(
     downloaded: 'The speech pack is ready. Press the microphone to start dictation.',
     downloadFailed: 'Could not download the speech pack. Press the microphone to try again.',
     download: 'Download speech pack',
+    deniedHere: 'Dictation is off. Allow Latch to use the microphone and speech recognition in System Settings, then try again.',
+    openSettings: 'Open System Settings',
   },
 )
 
@@ -283,6 +287,8 @@ export function useComposerDictation(inputRef: RefObject<PromptInput | null>, sc
     finish,
     cancel,
     install,
+    // Only this Mac's app can open the pane; a browser's permission sits in the browser.
+    openSettings: source?.openSettings ? () => void source.openSettings?.().catch(() => undefined) : undefined,
     dismiss: () => setState(undefined),
     active: () => attempt.current !== undefined,
     wait: working ? COPY.wait : undefined,
@@ -497,8 +503,13 @@ export function ComposerDictationStatus({ dictation }: { dictation: Dictation })
       {message && (
         <div className="composer-dictation" data-message={message}>
           <div className="composer-dictation-state" role="status">
-            {COPY[message]}
+            {message === 'denied' && dictation.openSettings ? COPY.deniedHere : COPY[message]}
           </div>
+          {message === 'denied' && dictation.openSettings && (
+            <Button variant="secondary" size="sm" onClick={dictation.openSettings}>
+              {COPY.openSettings}
+            </Button>
+          )}
           {message === 'downloadable' ? (
             <Button
               variant="secondary"

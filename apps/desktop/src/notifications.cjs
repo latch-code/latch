@@ -1118,6 +1118,78 @@ function watchNotificationEvents({ openStream, onSignal, initialDelayMs = 1_000,
   }
 }
 
+const UNREAD_LIMIT = 500
+const EVENT_ID_LIMIT = 320
+/** Finished work the Host withdraws by itself once the session goes on, so main can tell when it stops counting. */
+const TRACKED_READY = /^(?:rdy|prf|rwd):/u
+
+/**
+ * The finished items a page says nobody read on it: event IDs of the Host's own shape and nothing else.
+ * @param {unknown} value
+ * @returns {string[] | undefined}
+ */
+function unreadIds(value) {
+  if (!Array.isArray(value)) return undefined
+  const ids = new Set()
+  for (const id of value.slice(0, UNREAD_LIMIT)) if (typeof id === 'string' && id.length > 0 && id.length <= EVENT_ID_LIMIT) ids.add(id)
+  return [...ids]
+}
+
+/** @param {any} snapshot */
+function activeReadyIds(snapshot) {
+  const feed = snapshot?.notifications
+  if (!validFeed(feed)) return []
+  return feed.activeIds.filter(id => typeof id === 'string' && id.length <= EVENT_ID_LIMIT && TRACKED_READY.test(id))
+}
+
+/**
+ * Finished sessions nobody has read on this Mac, for the Dock and the menu bar. Read marks live in the page, so an open
+ * page says which ones are unread. With no page (the window closed, or Latch opened at login) whatever finishes from
+ * then on is unread, and an item stops counting when the Host withdraws it. What had already finished before the first
+ * snapshot is not counted: nothing here says whether it was read.
+ */
+function createUnreadReady() {
+  let paged = false
+  let seeded = false
+  let offline = false
+  /** @type {Set<string>} */
+  let active = new Set()
+  /** @type {Set<string>} */
+  let unread = new Set()
+  return {
+    /** @param {string[]} ids */
+    report(ids) {
+      paged = true
+      unread = new Set(ids)
+    },
+    leave() {
+      paged = false
+    },
+    /** @param {string[]} ids The finished items active in this Mac's Host snapshot. */
+    observe(ids) {
+      const next = new Set(ids)
+      if (!paged) {
+        if (seeded) for (const id of next) if (!active.has(id)) unread.add(id)
+        for (const id of unread) if (!next.has(id)) unread.delete(id)
+      }
+      active = next
+      seeded = true
+      offline = false
+    },
+    /** A stopped or unreachable Host leaves no number behind. */
+    offline() {
+      offline = true
+    },
+    count() {
+      if (offline) return 0
+      if (paged) return unread.size
+      let count = 0
+      for (const id of unread) if (active.has(id)) count += 1
+      return count
+    },
+  }
+}
+
 /**
  * No notification IPC accepts text, paths, arbitrary IDs or a secondary-frame sender. The test notification and the
  * system settings page also need a real press on the page a moment before (`gesture` takes it), and take no input.
@@ -1128,7 +1200,16 @@ function handleNotificationRequests({
   controller,
   gesture = /** @type {(event: Electron.IpcMainInvokeEvent) => boolean} */ (() => false),
   openSettings = /** @type {(() => Promise<boolean>) | undefined} */ (undefined),
+  localPage = /** @type {((event: Electron.IpcMainEvent) => boolean) | undefined} */ (undefined),
+  onUnread = /** @type {((sender: Electron.WebContents, ids: string[]) => void) | undefined} */ (undefined),
 }) {
+  // Which finished items are unread on this Mac's page, for the Dock and the menu bar: only the page knows what was
+  // read here. Event IDs and nothing else; the page stays the sender while another computer's page is in front.
+  if (onUnread && localPage)
+    ipcMain.on('latch:notifications:unread', (event, value) => {
+      const ids = unreadIds(value)
+      if (ids && localPage(event)) onUnread(event.sender, ids)
+    })
   ipcMain.handle('latch:notifications:get', event => (trusted(event) ? controller.view() : undefined))
   ipcMain.handle('latch:notifications:set', (event, input) => (trusted(event) ? controller.set(input) : undefined))
   ipcMain.handle('latch:notifications:test', event => trusted(event) && gesture(event) === true && controller.test() === true)
@@ -1152,5 +1233,7 @@ module.exports = {
   sameName,
   waitingCount,
   dockBadgeCount,
+  activeReadyIds,
+  createUnreadReady,
   ATTENTION_LIMIT,
 }

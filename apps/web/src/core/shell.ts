@@ -598,6 +598,8 @@ export interface ShellDictation {
   stop(id: string): Promise<void>
   cancel(id: string): Promise<void>
   subscribe(listener: (event: DictationEvent) => void): () => void
+  /** 「打开系统设置」 after macOS refused the microphone or speech recognition; resolves whether the pane opened. */
+  openSettings?(): Promise<boolean>
 }
 
 export interface LatchShell {
@@ -621,6 +623,8 @@ export interface LatchShell {
     subscribe(callback: (sessionId: string, approvalId?: string) => void): () => void
     /** A remote delegation's notification opens its 待办 (with the event to mark read). Absent on older shells. */
     subscribeWorkItem?(callback: (itemId: string, eventId?: string) => void): () => void
+    /** The finished items unread on this Mac's page (event IDs), which the Dock and the menu bar count. Absent on older shells. */
+    unread?(eventIds: string[]): void
     /** 「发送测试通知」: main's own fixed words, after a real press; true only says it was handed to the system. */
     test?(): Promise<boolean>
     /** 「打开系统设置」 for notifications, macOS only, after a real press; resolves whether it opened. */

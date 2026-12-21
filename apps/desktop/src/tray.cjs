@@ -9,6 +9,7 @@ const COPY = defineCopy(
     waiting: count => `${count} 个等你处理`,
     problems: count => `${count} 个异常待查看`,
     running: count => `${count} 个运行中`,
+    unread: count => `${count} 个已完成未读`,
     sectionAttention: '需要处理',
     sectionRunning: '正在运行',
     sectionRecent: '最近完成',
@@ -28,6 +29,7 @@ const COPY = defineCopy(
     waiting: count => `${count} waiting`,
     problems: count => `${count} issues`,
     running: count => `${count} running`,
+    unread: count => `${count} finished, unread`,
     sectionAttention: 'Needs attention',
     sectionRunning: 'Running',
     sectionRecent: 'Recently finished',
@@ -167,6 +169,68 @@ function summarizeForTray(source, snapshot) {
   }
 }
 
+const MARK_DARK = 0.3
+const MARK_LIGHT = 0.7
+const MARK_MARGIN = 0.06
+
+/**
+ * The mark alone, for the menu bar. macOS draws a template image from its alpha only, and the app icon is an opaque
+ * tile, which comes out as a blank rounded square. Here the light shapes of the artwork become the glyph, the accent
+ * between them a half tone and the tile nothing; `box` is the square around the mark, to crop to.
+ * @param {Uint8Array} bitmap The icon's BGRA rows.
+ * @param {number} width
+ * @param {number} height
+ * @returns {{ data: Buffer, box: { x: number, y: number, width: number, height: number } } | undefined}
+ */
+function markGlyph(bitmap, width, height) {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) return undefined
+  if (bitmap.length !== width * height * 4) return undefined
+  const data = Buffer.alloc(bitmap.length)
+  let left = width,
+    top = height,
+    right = -1,
+    bottom = -1
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const at = (y * width + x) * 4
+      const light = ((0.0722 * bitmap[at] + 0.7152 * bitmap[at + 1] + 0.2126 * bitmap[at + 2]) / 255) * (bitmap[at + 3] / 255)
+      const alpha = Math.round(255 * Math.min(1, Math.max(0, (light - MARK_DARK) / (MARK_LIGHT - MARK_DARK))))
+      if (alpha === 0) continue
+      data[at + 3] = alpha
+      if (alpha < 32) continue
+      if (x < left) left = x
+      if (x > right) right = x
+      if (y < top) top = y
+      if (y > bottom) bottom = y
+    }
+  }
+  if (right < 0) return undefined
+  const extent = Math.max(right - left + 1, bottom - top + 1)
+  const side = Math.min(width, height, extent + 2 * Math.round(extent * MARK_MARGIN))
+  const place = (from, to, limit) => Math.min(limit - side, Math.max(0, Math.round((from + to + 1) / 2 - side / 2)))
+  return { data, box: { x: place(left, right, width), y: place(top, bottom, height), width: side, height: side } }
+}
+
+/**
+ * The menu bar image: the mark at 18 points, drawn at twice that for a Retina menu bar, as a template so macOS tints it
+ * for a light or dark bar. Undefined when the icon is missing or holds no mark.
+ * @param {Pick<typeof Electron.nativeImage, 'createFromBitmap' | 'createFromBuffer'>} nativeImage
+ * @param {Electron.NativeImage} icon
+ */
+function markImage(nativeImage, icon) {
+  if (icon.isEmpty()) return undefined
+  const { width, height } = icon.getSize()
+  const glyph = markGlyph(icon.toBitmap(), width, height)
+  if (!glyph) return undefined
+  const mark = nativeImage
+    .createFromBitmap(glyph.data, { width, height })
+    .crop(glyph.box)
+    .resize({ width: 36, height: 36, quality: 'best' })
+  const image = nativeImage.createFromBuffer(mark.toPNG(), { scaleFactor: 2 })
+  image.setTemplateImage(true)
+  return image
+}
+
 function rowLabel(row) {
   const tag =
     row.category === 'decision'
@@ -196,6 +260,8 @@ function createTrayController(options) {
   /** @type {string | null} */
   let lastMenuFingerprint = null
   let closed = false
+  /** Finished sessions nobody read on this Mac, which main counts (see `createUnreadReady`). */
+  let unread = 0
 
   function ensureTray() {
     if (closed) return null
@@ -222,7 +288,8 @@ function createTrayController(options) {
     const topRows = allRows.slice(0, MAX_MENU_ITEMS)
 
     const urgent = waitingTotal + problemTotal
-    const title = urgent > 0 ? String(Math.min(urgent, 999)) : ''
+    const shown = urgent + unread
+    const title = shown > 0 ? String(Math.min(shown, 999)) : ''
     if (title !== lastTitle) {
       lastTitle = title
       tray.setTitle?.(title)
@@ -231,6 +298,7 @@ function createTrayController(options) {
     const parts = []
     if (waitingTotal > 0) parts.push(COPY.waiting(waitingTotal))
     if (problemTotal > 0) parts.push(COPY.problems(problemTotal))
+    if (unread > 0) parts.push(COPY.unread(unread))
     if (runningTotal > 0) parts.push(COPY.running(runningTotal))
     const summaryText = parts.length > 0 ? parts.join(' · ') : COPY.statusIdle
     const tooltip = parts.length > 0 ? `Latch · ${summaryText}` : COPY.tooltipIdle
@@ -294,6 +362,12 @@ function createTrayController(options) {
     refresh() {
       if (tray) sync()
     },
+    /** @param {number} value */
+    setUnread(value) {
+      if (closed || unread === value) return
+      unread = value
+      if (tray) sync()
+    },
     close() {
       closed = true
       sources.clear()
@@ -309,4 +383,4 @@ function createTrayController(options) {
   }
 }
 
-module.exports = { createTrayController, summarizeForTray }
+module.exports = { createTrayController, markGlyph, markImage, summarizeForTray }

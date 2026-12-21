@@ -871,6 +871,8 @@ const APP_PAGE_URL = (() => {
 const HOME = APP_PAGE_URL?.hostname ?? ''
 const REMOTE = /^h-[a-z2-7]{52}$/.test(HOME)
 const SSH_MANAGED = REMOTE && process.isMainFrame && process.argv.includes('--latch-ssh-managed')
+// Main passes this only in the app the owner signed and notarized (updater.cjs `signedRelease`).
+const DEV_MODE = process.argv?.includes('--latch-signed-release') !== true
 const REMOTE_CONTROL_INVALID = Object.freeze({ ok: false, error: 'invalid-input', message: '请求参数无效。' })
 const remoteControlResult = value => {
   if (!value || typeof value !== 'object' || typeof value.ok !== 'boolean') {
@@ -972,6 +974,8 @@ const dictationApi = Object.freeze({
     && (await ipcRenderer.invoke('latch:dictation:start', id, locale)) === true,
   stop: dictationAction('latch:dictation:stop'),
   cancel: dictationAction('latch:dictation:cancel'),
+  // 「打开系统设置」 after macOS refused: main picks the pane and opens it after a real press; nothing goes in.
+  openSettings: () => ipcRenderer.invoke('latch:dictation:open-settings').then(value => value === true),
   subscribe: callback => {
     if (typeof callback !== 'function') return () => {}
     const listener = (_event, value) => {
@@ -1027,7 +1031,7 @@ if (REMOTE)
     Object.freeze({
       kind: 'electron',
       remote: true,
-      devMode: true,
+      devMode: DEV_MODE,
       platform: process.platform,
       computers: computersApi(false),
       ...(remoteControlApi ? { remoteControl: remoteControlApi } : {}),
@@ -1046,7 +1050,7 @@ if (!REMOTE)
     'latchShell',
     Object.freeze({
       kind: 'electron',
-      devMode: true,
+      devMode: DEV_MODE,
       computers: computersApi(true),
       spaces: spacesApi,
       settings: settingsApi,
@@ -1160,6 +1164,10 @@ if (!REMOTE)
         set: value => {
           const checked = notificationPreferenceInput(value)
           return checked ? ipcRenderer.invoke('latch:notifications:set', checked).then(notificationState) : Promise.resolve(undefined)
+        },
+        /** The finished items unread on this page, for the Dock and the menu bar: main takes event IDs and nothing else. */
+        unread: ids => {
+          if (Array.isArray(ids)) ipcRenderer.send('latch:notifications:unread', ids.filter(id => typeof id === 'string').slice(0, 500))
         },
         /** 「发送测试通知」: main shows one with its own fixed words after a real press; true only means it was handed over. */
         test: () => ipcRenderer.invoke('latch:notifications:test').then(value => value === true),

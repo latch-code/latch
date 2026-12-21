@@ -22,7 +22,7 @@ class DictationProcess extends EventEmitter {
   }
 }
 
-function fixture() {
+function fixture(extra: { pressed?: () => boolean; openSettings?: (permission: string) => Promise<boolean> } = {}) {
   let foreground = true
   let installed = true
   const send = vi.fn()
@@ -46,6 +46,7 @@ function fixture() {
     launch,
     installed: () => installed,
     takeGesture: gesture,
+    ...extra,
   })
   const invoke = (channel: string, ...args: unknown[]) => channels.get(channel)!(event, ...args)
   return {
@@ -63,6 +64,7 @@ function fixture() {
     start: (id = 'draft-a', locale = 'zh-CN') => invoke(CHANNELS.start, id, locale),
     stop: (id = 'draft-a') => invoke(CHANNELS.stop, id),
     cancel: (id = 'draft-a') => invoke(CHANNELS.cancel, id),
+    settings: () => invoke(CHANNELS.settings),
   }
 }
 
@@ -124,6 +126,32 @@ describe('desktop dictation IPC', () => {
     expect(child.kill).toHaveBeenCalledOnce()
     expect(child.commands).toEqual([])
     expect(app.send).toHaveBeenCalledExactlyOnceWith(CHANNELS.event, { id: 'draft-a', type: 'final', text: '' })
+  })
+
+  it('opens the pane of the permission macOS refused, after a real press on this Mac’s page and with no input', async () => {
+    let press = true
+    const openSettings = vi.fn(async () => true)
+    const app = fixture({ pressed: () => press, openSettings })
+    // Nothing refused yet: the microphone is what dictation asks for first.
+    expect(await app.settings()).toBe(true)
+    expect(openSettings).toHaveBeenLastCalledWith('microphone')
+    app.start()
+    app.processes[0].send({ type: 'error', reason: 'denied', permission: 'speech' })
+    // The page hears only that it was refused; which permission stays with main.
+    expect(app.send).toHaveBeenLastCalledWith(CHANNELS.event, { id: 'draft-a', type: 'error', reason: 'denied' })
+    expect(await app.settings()).toBe(true)
+    expect(openSettings).toHaveBeenLastCalledWith('speech')
+    app.start('draft-b')
+    app.processes[1].send({ type: 'error', reason: 'denied', permission: 'x-apple.systempreferences:anything' })
+    expect(await app.settings()).toBe(true)
+    expect(openSettings).toHaveBeenLastCalledWith('speech')
+    openSettings.mockClear()
+    press = false
+    expect(await app.settings()).toBe(false)
+    expect(await app.channels.get(CHANNELS.settings)!({ sender: app.sender, senderFrame: {} })).toBe(false)
+    expect(openSettings).not.toHaveBeenCalled()
+    // A shell that opens nothing (an older main, another system) says so.
+    expect(await fixture().settings()).toBe(false)
   })
 
   it('returns permission denial and tears down on blur, navigation or explicit cancellation', () => {

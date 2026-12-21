@@ -26,7 +26,9 @@ private final class Dictation {
     }
     #endif
     if modern == nil { await authorizeLegacy(locale: requested) }
-    guard await AVCaptureDevice.requestAccess(for: .audio) else { finish(.init(type: "error", reason: "denied")) }
+    guard await AVCaptureDevice.requestAccess(for: .audio) else {
+      finish(.init(type: "error", reason: "denied", permission: "microphone"))
+    }
     state = .authorized
     DictationEvent(type: "authorized").send()
   }
@@ -41,7 +43,7 @@ private final class Dictation {
     let speechPermission = await withCheckedContinuation { continuation in
       SFSpeechRecognizer.requestAuthorization { @Sendable status in continuation.resume(returning: status) }
     }
-    guard speechPermission == .authorized else { finish(.init(type: "error", reason: "denied")) }
+    guard speechPermission == .authorized else { finish(.init(type: "error", reason: "denied", permission: "speech")) }
   }
 
   private func start() async {
@@ -100,7 +102,7 @@ private final class Dictation {
     if let (domain, code) = failure {
       switch (domain, code) {
       case ("kAFAssistantErrorDomain", 1110): finish(.init(type: "final", text: ""))
-      case ("kAFAssistantErrorDomain", 1700): finish(.init(type: "error", reason: "denied"))
+      case ("kAFAssistantErrorDomain", 1700): finish(.init(type: "error", reason: "denied", permission: "speech"))
       case ("kLSRErrorDomain", 102), ("kLSRErrorDomain", 201): finish(.init(type: "error", reason: "unavailable"))
       default: finish(.init(type: "error", reason: "failed"))
       }

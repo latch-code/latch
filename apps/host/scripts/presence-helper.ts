@@ -3,6 +3,7 @@ import { mkdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { latchCodeRoot } from '../src/paths.ts'
+import { swiftTarget } from './native-target.ts'
 
 const run = promisify(execFile)
 const SKIPPED = '未构建 latch-presence：本机确认将不可用'
@@ -64,12 +65,12 @@ export async function buildPresenceHelper(
     const linker = ['-sectcreate', '__TEXT', '__info_plist', info].flatMap(argument => ['-Xlinker', argument])
     await run(
       '/usr/bin/xcrun',
-      ['swiftc', '-O', '-parse-as-library', '-framework', 'LocalAuthentication', ...linker, '-o', output, source],
+      ['swiftc', ...swiftTarget(), '-O', '-parse-as-library', '-framework', 'LocalAuthentication', ...linker, '-o', output, source],
       {
         maxBuffer: 16 * 1024 * 1024,
       },
     )
-    await run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'dev.latch.presence', output])
+    await run('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', '--identifier', 'codes.latch.presence', output])
     await run('/usr/bin/codesign', ['--verify', '--strict', output])
     const cdhash = await cdhashOf(output)
     log(`latch-presence cdhash ${cdhash}`)

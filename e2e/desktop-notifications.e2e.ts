@@ -293,8 +293,31 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await settled(host, background.sessionId, 'idle')
       await poll(app)
       await vi.waitFor(async () => expect(await rows(app)).toEqual([{ title: 'Latch', body: '一个会话已完成。' }]))
+      // A finished session nobody opened is on the page's bell, so it is on the Dock; opening it clears both.
+      const dockBadge = () => app.evaluate(({ app: electron }) => electron.dock?.getBadge())
+      await vi.waitFor(async () => expect(await dockBadge()).toBe('1'))
       await app.evaluate(() => (Reflect.get(globalThis, 'notificationFixture') as MainFixture).items[0]!.emit('click'))
       await page.locator(`[data-task-id="${background.sessionId}"][aria-current="page"]`).waitFor()
+      await vi.waitFor(async () => expect(await dockBadge()).toBe(''))
+      // The tests run without a menu bar item, so its image is built here with the system's own calls: the mark at
+      // 18 points for a Retina bar, as a template, mostly empty where the app icon's tile was.
+      const glyph = await app.evaluate(
+        ({ nativeImage }, [trayModule, iconPath]) => {
+          const { markImage } = process.mainModule!.require(trayModule!) as {
+            markImage(images: typeof nativeImage, icon: Electron.NativeImage): Electron.NativeImage | undefined
+          }
+          const image = markImage(nativeImage, nativeImage.createFromPath(iconPath!))
+          if (!image) return undefined
+          const pixels = image.toBitmap({ scaleFactor: 2 })
+          let drawn = 0
+          for (let at = 3; at < pixels.length; at += 4) if (pixels[at]! > 127) drawn += 1
+          return { template: image.isTemplateImage(), size: image.getSize(), pixels: pixels.length / 4, drawn }
+        },
+        [join(process.cwd(), 'apps/desktop/src/tray.cjs'), join(process.cwd(), 'apps/web/public/icon.png')],
+      )
+      expect(glyph).toMatchObject({ template: true, size: { width: 18, height: 18 }, pixels: 36 * 36 })
+      expect(glyph!.drawn / glyph!.pixels).toBeGreaterThan(0.25)
+      expect(glyph!.drawn / glyph!.pixels).toBeLessThan(0.6)
       await focus(app, true)
       await poll(app)
       expect(await rows(app)).toHaveLength(1)

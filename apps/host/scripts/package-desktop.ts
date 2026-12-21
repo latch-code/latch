@@ -8,8 +8,11 @@ import { promisify } from 'node:util'
 import { build } from 'esbuild'
 import { z } from 'zod'
 import { presenceIdentity } from '../src/presence-identity.ts'
-import { notarize, releaseSigning, signForRelease, writeInfoPlist } from './desktop-release.ts'
+import { ensureBundledNode } from './bundled-node.ts'
+import { electronEntitlements, notarize, releaseSigning, signForRelease, writeArtifacts, writeInfoPlist } from './desktop-release.ts'
 import { hostBundleOptions, REPOSITORY_ROOT } from './host-bundle.ts'
+import { MACOS_MINIMUM, swiftTarget } from './native-target.ts'
+import { releaseUpdateSource, updateSourceModule } from './update-feed.ts'
 
 const run = promisify(execFile)
 const require = createRequire(import.meta.url)
@@ -28,11 +31,29 @@ function option(name: string): string | undefined {
 }
 
 async function compile(source: string, output: string, extras: string[] = []) {
-  await run('/usr/bin/xcrun', ['swiftc', '-swift-version', '6', '-O', '-parse-as-library', '-o', output, source, ...extras], {
-    env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: tmpdir() },
-    timeout: 120_000,
-    maxBuffer: 1024 * 1024,
-  })
+  await run(
+    '/usr/bin/xcrun',
+    ['swiftc', ...swiftTarget(), '-swift-version', '6', '-O', '-parse-as-library', '-o', output, source, ...extras],
+    {
+      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', TMPDIR: tmpdir() },
+      timeout: 120_000,
+      maxBuffer: 1024 * 1024,
+    },
+  )
+}
+
+/**
+ * A component built before the target was set (the confirmation helper is only rebuilt when its source changes) still
+ * names the build machine's macOS and would not start on an older one.
+ */
+async function requireMinimumSystem(path: string, name: string): Promise<void> {
+  const { stdout } = await run('/usr/bin/xcrun', ['vtool', '-show-build', path], { env: {}, timeout: 30_000, maxBuffer: 1024 * 1024 })
+  const versions = [...stdout.matchAll(/^\s*minos (\d+)\.(\d+)/gmu)].map(match => [Number(match[1]), Number(match[2])] as const)
+  const [major, minor] = MACOS_MINIMUM.split('.').map(Number) as [number, number]
+  if (versions.length === 0 || versions.some(([a, b]) => a > major || (a === major && b > minor)))
+    throw new Error(
+      `${name} 要求的 macOS 高于 ${MACOS_MINIMUM}。请先重新构建：pnpm build:presence -- --force（会更换确认组件的 CDHash）或 pnpm build:host。`,
+    )
 }
 
 async function signAdHoc(path: string, flags: string[] = []): Promise<void> {
@@ -74,21 +95,11 @@ async function electronNodeFuses(contents: string, operation: 'disable' | 'verif
 }
 
 async function signLocalElectronApp(app: string, temporary: string): Promise<void> {
-  // V8 uses JIT. An ad-hoc Electron process also needs to load the bundled frameworks, which have no Team ID.
+  const helper = join(temporary, 'AdHocHelper.plist')
   const entitlements = join(temporary, 'AdHocElectron.plist')
-  await writeFile(
-    entitlements,
-    `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0">
-  <dict>
-    <key>com.apple.security.cs.allow-jit</key>
-    <true/>
-    <key>com.apple.security.cs.disable-library-validation</key>
-    <true/>
-  </dict>
-</plist>
-`,
-  )
+  await writeFile(helper, electronEntitlements({ adHoc: true }))
+  await writeFile(entitlements, electronEntitlements({ adHoc: true, microphone: true }))
+  const helperFlags = ['--options', 'runtime', '--entitlements', helper]
   const electronFlags = ['--options', 'runtime', '--entitlements', entitlements]
   const frameworks = join(app, 'Contents/Frameworks')
   // Electron's installed archive lacks resource seals on its bundles. Seal each framework version and helper
@@ -102,7 +113,7 @@ async function signLocalElectronApp(app: string, temporary: string): Promise<voi
         if (version.isDirectory()) await signAdHoc(join(versions, version.name))
       }
     } else if (entry.name.endsWith('.app')) {
-      await signAdHoc(path, electronFlags)
+      await signAdHoc(path, helperFlags)
     }
   }
   await signAdHoc(app, electronFlags)
@@ -152,9 +163,12 @@ async function packageDesktop(): Promise<void> {
   if (process.platform !== 'darwin') throw new Error('Latch.app 的打包只支持 macOS')
   // Checked before anything is copied: a release without the owner's identity and notary profile fails closed.
   const release = releaseSigning(process.argv.slice(2), process.env)
+  // A released build that cannot find its updates stays on its version for good: no release without the update key.
+  const updates = release ? releaseUpdateSource() : undefined
   const team = option('--presence-team')
   if (team) presenceIdentity(team)
   const output = resolve(option('--out') ?? join(REPOSITORY_ROOT, 'out', 'Latch.app'))
+  const artifacts = option('--artifacts')
   if (
     await access(output).then(
       () => true,
@@ -173,7 +187,11 @@ async function packageDesktop(): Promise<void> {
     'latch-native-tls',
     'latch-dictation',
   ]
-  for (const file of nativeFiles) await access(join(REPOSITORY_ROOT, 'dist/native', file), constants.X_OK)
+  for (const file of nativeFiles) {
+    const path = join(REPOSITORY_ROOT, 'dist/native', file)
+    await access(path, constants.X_OK)
+    await requireMinimumSystem(path, file)
+  }
   await access(join(REPOSITORY_ROOT, 'dist/web/index.html'))
   await mkdir(dirname(output), { recursive: true })
   const temporary = await mkdtemp(join(dirname(output), '.latch-package-'))
@@ -205,7 +223,7 @@ async function packageDesktop(): Promise<void> {
         2,
       )}\n`,
     )
-    const bundle = await hostBundleOptions({ packaged: true, ...(team ? { presenceTeam: team } : {}) })
+    const bundle = await hostBundleOptions({ packaged: true, release: release !== undefined, ...(team ? { presenceTeam: team } : {}) })
     const built = await build({
       ...bundle,
       absWorkingDir: REPOSITORY_ROOT,
@@ -236,6 +254,8 @@ async function packageDesktop(): Promise<void> {
     for (const file of await readdir(join(REPOSITORY_ROOT, 'apps/desktop/src'))) {
       if (file.endsWith('.cjs')) await copyFile(join(REPOSITORY_ROOT, 'apps/desktop/src', file), join(desktop, file))
     }
+    // Before signing, so the feed address and key are under the app's seal like the rest of its code.
+    if (updates) await writeFile(join(desktop, 'update-source.cjs'), updateSourceModule(updates))
     await mkdir(join(root, 'apps/web/public'), { recursive: true })
     await copyFile(join(REPOSITORY_ROOT, 'apps/web/public/icon.png'), join(root, 'apps/web/public/icon.png'))
     const iconset = join(temporary, 'Latch.iconset')
@@ -266,7 +286,30 @@ async function packageDesktop(): Promise<void> {
     const cli = join(resources, 'bin/latch')
     await compile(join(REPOSITORY_ROOT, 'native/macos/LatchCLI.swift'), cli)
     await chmod(cli, 0o755)
-    await signAdHoc(cli, ['--options', 'runtime', '--identifier', 'dev.latch.cli'])
+    await signAdHoc(cli, ['--options', 'runtime', '--identifier', 'codes.latch.cli'])
+    // The Host's own Node, found first by the launcher above. Node.js's release signature carries entitlements a
+    // process holding secrets must not have (get-task-allow, DYLD variables, no library validation), so it is signed
+    // again with JIT alone, which is all V8 needs; the release signing keeps this identifier and entitlement.
+    const runtime = await ensureBundledNode()
+    const node = join(resources, 'bin/node')
+    await copyFile(runtime.node, node)
+    await chmod(node, 0o755)
+    const jit = join(temporary, 'NodeJit.plist')
+    await writeFile(
+      jit,
+      `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+  <dict>
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+  </dict>
+</plist>
+`,
+    )
+    await signAdHoc(node, ['--options', 'runtime', '--identifier', 'codes.latch.node', '--entitlements', jit])
+    const nodeLicense = join(root, 'licenses/bundled', `node@${runtime.version}`)
+    await mkdir(nodeLicense, { recursive: true })
+    await copyFile(runtime.license, join(nodeLicense, 'LICENSE'))
     if (team) {
       const identity = join(temporary, 'ReleaseTeam.swift')
       await writeFile(identity, `enum ReleaseTeam { static let id = "${team}" }\n`)
@@ -276,16 +319,25 @@ async function packageDesktop(): Promise<void> {
         '-framework',
         'Security',
       ])
+      // The Host checks the launcher by this identifier. The linker's own signature names the file instead, and the
+      // release signing keeps whatever identifier it finds.
+      await signAdHoc(join(root, 'dist/native/latch-presence-launch'), [
+        '--options',
+        'runtime',
+        '--identifier',
+        'codes.latch.presence-launch',
+      ])
     }
     await rename(join(contents, 'MacOS/Electron'), join(contents, 'MacOS/Latch'))
     await writeInfoPlist(join(contents, 'Info.plist'), {
       CFBundleName: 'Latch',
       CFBundleDisplayName: 'Latch',
-      CFBundleIdentifier: 'dev.latch.desktop',
+      CFBundleIdentifier: 'codes.latch.desktop',
       CFBundleExecutable: 'Latch',
       CFBundleIconFile: 'Latch.icns',
       CFBundleVersion: manifest.version,
       CFBundleShortVersionString: manifest.version,
+      LSMinimumSystemVersion: MACOS_MINIMUM,
       NSMicrophoneUsageDescription: '用麦克风把你说的话转成聊天草稿。',
       NSSpeechRecognitionUsageDescription: '在这台 Mac 上把你说的话转成聊天草稿。',
     })
@@ -297,6 +349,10 @@ async function packageDesktop(): Promise<void> {
     await electronNodeFuses(contents, 'verify')
     if (release) await notarize(app, release, temporary)
     await rename(app, output)
+    if (artifacts) {
+      const files = await writeArtifacts(output, resolve(artifacts), { version: manifest.version, ...(release ? { release } : {}) })
+      console.log(`已生成安装包：${files.join('、')}`)
+    }
     console.log(
       release
         ? `已生成 Developer ID 签名并完成公证的应用：${output}`

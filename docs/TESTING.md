@@ -692,7 +692,7 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 
 ### 应用包定向验收
 
-先 `pnpm build`，再运行 `pnpm package:desktop -- --out <新的绝对路径/Latch.app>`。`LATCH_PACKAGE_APP=<该路径> pnpm exec vitest run --config vitest.config.ts apps/host/test/distribution.test.ts` 将包内运行代码与 CLI 复制到临时目录，从不含源码的工作目录启动，使用停用本机确认的临时数据目录、演示模型、端口 0，并经 `latch status`、`device list`、`stop` 核对。它另在项目 PATH 放假 Node、设置假的加载器变量，验证没有执行项目里的程序或 Node 加载器。没有 `LATCH_PACKAGE_APP` 时该部分明确跳过。
+先 `pnpm build`，再运行 `pnpm package:desktop -- --out <新的绝对路径/Latch.app>`。`LATCH_PACKAGE_APP=<该路径> pnpm exec vitest run --config vitest.config.ts apps/host/test/distribution.test.ts` 将包内运行代码与 CLI 复制到临时目录，从不含源码的工作目录启动，使用停用本机确认的临时数据目录、演示模型、端口 0，并经 `latch status`、`device list`、`stop` 核对。它另在项目 PATH 放假 Node、设置假的加载器变量，验证没有执行项目里的程序或 Node 加载器，并核对启动器选中的是包内的 Node。没有 `LATCH_PACKAGE_APP` 时该部分明确跳过。
 
 同一文件编译原生发布启动器，另外用 ad-hoc 夹具验证挂起子进程的动态检查和失败回收。错误身份会在子进程写出任何内容前被终止并回收，正确的夹具身份才恢复执行。`presence-identity.test.ts` 验证首次固定、显式迁移、审计失败、身份变化、两侧记录分别缺失、禁止降级，以及每次调用前重新检查。Developer ID 正向验证与 Touch ID 由所有者验收。
 
@@ -771,6 +771,9 @@ GitHub Actions 的工作流在 `.github/workflows/`：
 | `ci` / `build` | PR、推送到 `main` | `macos-26` | `pnpm build`；确认组件签名有效；`presence.test.ts`（含组件的 `--self-test`）；构建产物检查 |
 | `e2e-web` | 每天 03:23（Asia/Shanghai）与手动 | `ubuntu-24.04` | `pnpm build` 后用运行器自带的 Google Chrome 运行 `pnpm test:e2e` |
 | `e2e-desktop` | 改动该工作流 `paths` 所列文件的 PR；推送到 `main`、`v*` 标签与手动 | `macos-26` | `pnpm build`、`pnpm exec install-electron`，再以 `LATCH_ELECTRON_E2E=1` 运行 `desktop.e2e.ts` |
+| `release` / `package` | `v<x.y.z>` 标签与手动 | `macos-26` | `pnpm release -- check`：根、`apps/desktop` 与 `apps/host` 的版本一致且为稳定的 `x.y.z`，标签须等于它；`pnpm build`、`pnpm package:desktop -- --artifacts`（ad-hoc 签名，不公证）、对该包运行 `distribution.test.ts`，把这些只供检查的文件留作工作流产物。不发布任何文件：签名公证的安装包由所有者在自己的 Mac 上生成并附到 Release |
+| `release-check` / `feed` | 每天 03:17（UTC）与手动 | `ubuntu-24.04` | 还没有 Release 时跳过。之后用应用自己的更新器读线上的 `latch-update.json`（`published-release.test.ts`，`LATCH_RELEASE_LIVE=1`）：可达、签名与字段被接受，离到期多于 21 天 |
+| `release-check` / `files` | Release 发布时 | `macos-26` | 不带令牌从公开地址下载四个文件，以 `LATCH_RELEASE_ARTIFACTS` 运行同一个文件：更新源、归档的大小与 SHA-512、`SHA256SUMS`、归档内应用的版本与更新源配置、应用的麦克风权限与 Info.plist 里只剩 Latch 用到的三项权限说明、应用与磁盘映像的 Team ID、公证与票据，以及线上更新源已指向这个版本。不持有任何密钥 |
 
 - `e2e-desktop` 的 `paths` 是桌面端壳、桌面启动脚本、Host 发现与凭据、页面 CSP、依赖版本、该用例与它的辅助；`scripts/verify-plan.ts` 按同一组路径列出 Electron 用例，改一处时同步另一处。
 - 每个作业先经 `.github/actions/setup/` 安装 `.node-version` 的 Node.js 与 `.go-version` 的 Go；Corepack 安装 `packageManager` 指定的 pnpm，sha512 不符时拒绝；`pnpm install --frozen-lockfile` 对锁文件中的每个版本重新执行隔离期与信任检查。
@@ -820,7 +823,7 @@ pnpm latch presence test --data-dir <临时目录>
 - 真实模型服务的完整兼容矩阵、真实 BYOK 与未覆盖的真实 CLI 场景。单回合验收须经所有者授权并显式开启。在不发送提示时也可以检查握手（`initialize`、`session/new`）。
 - macOS 的系统确认表单（见上一节）、原生文件夹面板、Quick Look、系统通知与系统剪贴板。
 - Linux 与 Windows 上的本机确认尚未实现（没有对应的确认组件），相关用例只覆盖「不可用」路径与桌面端的离线连接码。
-- 正式签名、公证后的 Electron 应用（`desktop-release.test.ts` 只测参数、缺身份时的拒绝、Info.plist 与签名顺序）、本地网络授权弹窗与它在更新后是否保留、真实系统 Node 安装路径的跨机器矩阵与发布身份的正向验证。
+- 正式签名、公证后的 Electron 应用：`desktop-release.test.ts` 只测参数、缺身份时的拒绝、Info.plist 与签名顺序，`release-plan.test.ts` 只测版本、标签与草稿命令；签名公证的产物由 `published-release.test.ts` 在所有者构建后与 Release 发布后校验，平时跳过。从一个签名版本更新到下一个尚未实测；签名版里听写的系统授权弹窗只能由人在真机上点，菜单栏图标在 Electron 用例里不创建，只在 `desktop-notifications.e2e.ts` 里用系统接口生成并核对图形。另有本地网络授权弹窗与它在更新后是否保留、真实系统 Node 安装路径的跨机器矩阵与发布身份的正向验证。
 - 真机 Safari：Playwright WebKit 与 Chromium 的手机尺寸、触控模拟都不代表它。
 
 ## 已执行与未执行

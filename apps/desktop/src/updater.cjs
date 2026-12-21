@@ -1,7 +1,8 @@
 'use strict'
 // The desktop app's own updates. Main checks one fixed HTTPS feed compiled into a packaged build,
 // verifies its ed25519 signature with a fixed public key, downloads the asset for this platform and architecture to its
-// own cache and checks size and SHA-512 before anything can install it. Installing goes through the same gate for the
+// own cache and checks size and SHA-512 before anything can install it. A release build reads the feed and the asset
+// from this project's GitHub Releases, whose downloads redirect: only to the hosts compiled into the build. Installing goes through the same gate for the
 // explicit button, a normal quit and macOS quitting the app: an update that changes the Host waits until no session on
 // this Mac's Host runs, waits for an approval or has a write whose outcome is unknown, with the Host refusing new starts
 // meanwhile. The page only sees the view below: never a URL, a path or a key.
@@ -39,6 +40,10 @@ const VERSION = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/
 const PLATFORMS = new Set(['darwin', 'win32', 'linux'])
 const ARCHS = new Set(['arm64', 'x64'])
 const SHA512 = /^[0-9a-f]{128}$/
+/** How many redirects one request follows. A GitHub Release download takes two. */
+const REDIRECT_LIMIT = 3
+const REDIRECTS = new Set([301, 302, 303, 307, 308])
+const ASSET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const PLUGIN_ID = /^[A-Za-z0-9_-]{1,64}$/
 
 class UpdateError extends Error {
@@ -90,10 +95,12 @@ function publicKeyFrom(base64) {
 
 /**
  * The signed feed: `{ payload, sig }`, both base64; the signature is Ed25519 over the payload's bytes, which are the
- * release as JSON. Every field is checked; the asset must be for this platform and architecture and come from the feed's
- * own origin over HTTPS. Returns `{ ok: true, release }` or `{ ok: false, code }`.
+ * release as JSON. Every field is checked; the asset must be for this platform and architecture and come over HTTPS from
+ * the feed's own origin. With `assetBase` (a release build) the origin alone says nothing, since it is shared with every
+ * other project there: the address must be exactly `<assetBase>v<version>/<file name>`.
+ * Returns `{ ok: true, release }` or `{ ok: false, code }`.
  */
-function verifyFeed(text, { publicKey, platform, arch, feedOrigin, now = Date.now() }) {
+function verifyFeed(text, { publicKey, platform, arch, feedOrigin, assetBase, now = Date.now() }) {
   let document
   try {
     document = JSON.parse(text)
@@ -130,6 +137,10 @@ function verifyFeed(text, { publicKey, platform, arch, feedOrigin, now = Date.no
     return { ok: false, code: 'asset-url' }
   }
   if (url.protocol !== 'https:' || url.origin !== feedOrigin || url.username || url.password) return { ok: false, code: 'asset-url' }
+  if (assetBase) {
+    const prefix = `${assetBase}v${release.version}/`
+    if (!asset.url.startsWith(prefix) || !ASSET_NAME.test(asset.url.slice(prefix.length))) return { ok: false, code: 'asset-url' }
+  }
   return { ok: true, release: { ...release, asset } }
 }
 
@@ -170,23 +181,36 @@ function parseRelease(value) {
 }
 
 /**
- * One HTTPS GET with Node's own TLS (the app session's network is shut; see network.cjs): no redirects, no credentials.
- * Resolves `{ status, body }` with the body as an async iterable of chunks. `ca` exists for the end-to-end test's
- * local feed only; a packaged build passes none.
+ * One HTTPS GET with Node's own TLS (the app session's network is shut; see network.cjs): no credentials, and no
+ * redirects unless `redirectHosts` names where they may lead. Then at most three are followed, each to an HTTPS address
+ * on the default port of one of those hosts, with nothing carried over from the request before. What arrives is still
+ * only trusted by the feed's signature or the asset's signed hash. Resolves `{ status, body }` with the body as an async
+ * iterable of chunks. `ca` exists for the end-to-end test's local feed only; a packaged build passes none.
  */
 /**
  * @param {string} url
- * @param {{ signal?: AbortSignal, ca?: string }} [options]
+ * @param {{ signal?: AbortSignal, ca?: string, redirectHosts?: readonly string[], request?: typeof httpsRequest }} [options]
  * @returns {Promise<{ status: number, body: AsyncIterable<Buffer> & { resume?: () => void } }>}
  */
-function httpsGet(url, { signal, ca } = {}) {
+async function httpsGet(url, { signal, ca, redirectHosts = [], request = httpsRequest } = {}) {
+  let target = new URL(url)
+  if (target.protocol !== 'https:') throw new Error('Only HTTPS')
+  for (let hop = 0; ; hop++) {
+    const response = await getOnce(target, { signal, ca, request })
+    const location = response.body.headers?.location
+    if (!REDIRECTS.has(response.status) || redirectHosts.length === 0) return response
+    response.body.resume?.()
+    if (hop >= REDIRECT_LIMIT || typeof location !== 'string') throw new Error('redirect')
+    const next = new URL(location, target)
+    if (next.protocol !== 'https:' || next.port || next.username || next.password || !redirectHosts.includes(next.hostname))
+      throw new Error('redirect')
+    target = next
+  }
+}
+
+function getOnce(target, { signal, ca, request }) {
   return new Promise((resolve, reject) => {
-    const target = new URL(url)
-    if (target.protocol !== 'https:') {
-      reject(new Error('Only HTTPS'))
-      return
-    }
-    const req = httpsRequest(
+    const req = request(
       target,
       {
         method: 'GET',
@@ -220,16 +244,28 @@ async function readLimited(body, limit) {
  * deletes the file. Nothing here installs.
  */
 /**
- * @param {{ feedUrl: string, publicKey: string, platform: string, arch: string, cacheDir: string, get?: typeof httpsGet, ca?: string, now?: () => number }} options
+ * @param {{ feedUrl: string, publicKey: string, platform: string, arch: string, cacheDir: string, redirectHosts?: readonly string[], assetBase?: string | null, get?: typeof httpsGet, ca?: string, now?: () => number }} options
  */
-function createFeedSource({ feedUrl, publicKey, platform, arch, cacheDir, get = httpsGet, ca, now = Date.now }) {
+function createFeedSource({
+  feedUrl,
+  publicKey,
+  platform,
+  arch,
+  cacheDir,
+  redirectHosts = [],
+  assetBase = null,
+  get = httpsGet,
+  ca,
+  now = Date.now,
+}) {
   const feedOrigin = new URL(feedUrl).origin
   const key = publicKeyFrom(publicKey)
+  if (assetBase && (!assetBase.endsWith('/') || new URL(assetBase).origin !== feedOrigin)) throw new TypeError('Invalid asset base')
 
   async function latest() {
     let response
     try {
-      response = await get(feedUrl, { ca })
+      response = await get(feedUrl, { ca, redirectHosts })
     } catch {
       throw new UpdateError('check', 'offline')
     }
@@ -243,7 +279,7 @@ function createFeedSource({ feedUrl, publicKey, platform, arch, cacheDir, get = 
     } catch {
       throw new UpdateError('check', 'offline')
     }
-    const result = verifyFeed(text, { publicKey: key, platform, arch, feedOrigin, now: now() })
+    const result = verifyFeed(text, { publicKey: key, platform, arch, feedOrigin, assetBase, now: now() })
     if (!result.ok || !result.release) throw new UpdateError('check', result.code ?? 'feed-format')
     return result.release
   }
@@ -259,7 +295,7 @@ function createFeedSource({ feedUrl, publicKey, platform, arch, cacheDir, get = 
     try {
       let response
       try {
-        response = await get(asset.url, { ca, signal })
+        response = await get(asset.url, { ca, signal, redirectHosts })
       } catch {
         throw new UpdateError('download', signal?.aborted ? 'cancelled' : 'offline')
       }
@@ -787,6 +823,16 @@ function unsupportedReason({ packaged, platform, source = SOURCE }) {
   return undefined
 }
 
+/**
+ * Whether this is the app the owner signed and notarized: packaged, with the release's `update-source.cjs` inside the
+ * sealed bundle. Anything else (a source run, a local ad-hoc package) is a development build, whose code other programs
+ * of this user can rewrite.
+ * @param {{ packaged: boolean, source?: { signed?: unknown } }} input
+ */
+function signedRelease({ packaged, source = SOURCE }) {
+  return packaged === true && source.signed === true
+}
+
 /** How long Squirrel.Mac may take to take the file before the install counts as failed. */
 const INSTALLER_TIMEOUT_MS = 2 * 60_000
 
@@ -892,6 +938,7 @@ module.exports = {
   parseHostStatus,
   createHostGate,
   createUpdater,
+  signedRelease,
   unsupportedReason,
   createElectronInstaller,
   INSTALLER_TIMEOUT_MS,

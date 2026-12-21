@@ -47,7 +47,9 @@ const testCodeGuard: Plugin = {
 }
 
 /** esbuild options for every bundle of a Host entry point: `pnpm build:host` and tests that bundle an entry the same way. */
-export async function hostBundleOptions(options: { packaged?: boolean; presenceTeam?: string } = {}): Promise<BuildOptions> {
+export async function hostBundleOptions(
+  options: { packaged?: boolean; release?: boolean; presenceTeam?: string } = {},
+): Promise<BuildOptions> {
   const manifest = Manifest.parse(JSON.parse(await readFile(join(REPOSITORY_ROOT, 'package.json'), 'utf8')))
   // Installed dependencies stay imports that Node resolves at run time from the repository root's node_modules, next to
   // dist/, so the list comes from the root manifest, which declares every package the bundled code loads; a package name
@@ -105,6 +107,7 @@ export async function hostBundleOptions(options: { packaged?: boolean; presenceT
       LATCH_HOST_CATALOG: catalog,
       __LATCH_EXECUTION_BUILD__: JSON.stringify(digest.digest('hex')),
       __LATCH_PACKAGED__: JSON.stringify(options.packaged === true),
+      __LATCH_RELEASE__: JSON.stringify(options.packaged === true && options.release === true),
       __LATCH_PRESENCE_TEAM__: JSON.stringify(options.presenceTeam ?? null),
     },
     plugins: [testCodeGuard],

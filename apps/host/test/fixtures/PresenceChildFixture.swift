@@ -24,7 +24,7 @@ struct PresenceChildFixture {
     static func main() {
         let arguments = CommandLine.arguments
         guard arguments.count == 3, let rejected = SuspendedPresenceChild.start(path: arguments[1]) else { exit(3) }
-        let denied = rejected.run(requirement: requirement("dev.latch.presence.different-fixture"), cancelled: { false })
+        let denied = rejected.run(requirement: requirement("codes.latch.presence.different-fixture"), cancelled: { false })
         guard reaped(rejected), denied == nil else { exit(4) }
         FileHandle.standardOutput.write(Data("rejected and reaped\n".utf8))
 
