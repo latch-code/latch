@@ -241,36 +241,69 @@ export function AgentRoomDrawer({
   const { snapshot, catalog, phone } = shell
   const room = detail.room
   const asideRef = useRef<HTMLElement>(null)
+  const dragWidthRef = useRef<number | null>(null)
+  const dragRafRef = useRef(0)
   const [storedWidth, setStoredWidth] = useState<number | undefined>(() => readRoomDrawerWidth())
   const [shellWidth, setShellWidth] = useState<number>(() => (typeof window === 'undefined' ? 1200 : window.innerWidth))
   const [viewMode, setViewMode] = useState<'structured' | 'changes' | 'logs'>(initialTab ?? 'structured')
 
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(dragRafRef.current)
+    },
+    [],
+  )
+
   useEffect(() => {
     const parent = asideRef.current?.parentElement
     if (!parent) return undefined
-    const measure = () => {
-      const next = Math.round(parent.getBoundingClientRect().width)
-      if (next > 0) setShellWidth(next)
+    const apply = (rawWidth: number) => {
+      const next = Math.round(rawWidth)
+      if (next > 0) setShellWidth(prev => (prev === next ? prev : next))
     }
-    measure()
+    apply(parent.getBoundingClientRect().width)
     if (typeof ResizeObserver !== 'function') return undefined
-    const observer = new ResizeObserver(measure)
+    const observer = new ResizeObserver(entries => {
+      const width = entries[0]?.contentRect.width
+      if (width !== undefined) apply(width)
+    })
     observer.observe(parent)
     return () => observer.disconnect()
   }, [])
 
   const drawerMax = computeRoomDrawerMax(shellWidth)
   const drawerWidth = Math.round(Math.min(Math.max(storedWidth ?? ROOM_DRAWER_DEFAULT, ROOM_DRAWER_MIN), drawerMax))
+  const liveDrawerWidth = dragWidthRef.current ?? drawerWidth
+
+  const handleDragStart = () => {
+    dragWidthRef.current = drawerWidth
+  }
 
   const handleResize = (raw: number, phase: ResizePhase) => {
     const next = Math.round(Math.min(Math.max(raw, ROOM_DRAWER_MIN), drawerMax))
+    if (phase === 'drag') {
+      dragWidthRef.current = next
+      if (!dragRafRef.current) {
+        dragRafRef.current = requestAnimationFrame(() => {
+          dragRafRef.current = 0
+          const live = dragWidthRef.current
+          if (live !== null) asideRef.current?.style.setProperty('--room-drawer-width', `${live}px`)
+        })
+      }
+      return
+    }
+    cancelAnimationFrame(dragRafRef.current)
+    dragRafRef.current = 0
+    dragWidthRef.current = null
     asideRef.current?.style.setProperty('--room-drawer-width', `${next}px`)
-    if (phase === 'drag') return
     setStoredWidth(next)
     storageSet(ROOM_DRAWER_WIDTH_KEY, String(next))
   }
 
   const handleResetWidth = () => {
+    cancelAnimationFrame(dragRafRef.current)
+    dragRafRef.current = 0
+    dragWidthRef.current = null
     asideRef.current?.style.removeProperty('--room-drawer-width')
     setStoredWidth(undefined)
     storageSet(ROOM_DRAWER_WIDTH_KEY, null)
@@ -436,7 +469,7 @@ export function AgentRoomDrawer({
       ref={asideRef}
       className="agent-room-drawer"
       data-hue={activeHue}
-      style={!phone ? ({ '--room-drawer-width': `${drawerWidth}px` } as CSSProperties) : undefined}
+      style={!phone ? ({ '--room-drawer-width': `${liveDrawerWidth}px` } as CSSProperties) : undefined}
       aria-label={isCodeSession ? drawerTitle : activeEntry ? ROOM_COPY.processTitle(activeEntry.agentName) : ROOM_COPY.viewProcess}>
       {!phone && (
         <ResizeHandle
@@ -446,6 +479,7 @@ export function AgentRoomDrawer({
           value={drawerWidth}
           min={ROOM_DRAWER_MIN}
           max={drawerMax}
+          onDragStart={handleDragStart}
           onResize={handleResize}
           onReset={handleResetWidth}
         />

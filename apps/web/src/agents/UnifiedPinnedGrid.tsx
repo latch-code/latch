@@ -8,7 +8,6 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent as ReactKeyEvent,
-  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { ArrowUpToLine, ChevronDown, ChevronUp, Pin, PinOff } from 'lucide-react'
@@ -27,15 +26,24 @@ const PIN_TILE_MIN_WIDTH = 56
 const PIN_COL_GAP = 4
 const PIN_COLS_MIN = 3
 const PIN_COLS_MAX = 8
-const DRAG_THRESHOLD = 6
-const GRID_DRAG_PAD = 28
+const DRAG_THRESHOLD = 5
+const SLOT_HYSTERESIS = 4
 
-/** Computes how many pinned tiles fit cleanly per row for a given container width so widening the sidebar reveals more pins. */
+/** Computes how many pinned tiles fit per row for a given container width so widening the sidebar reveals more pins. */
 export function computePinGridColumns(containerWidth: number): number {
   if (!Number.isFinite(containerWidth) || containerWidth <= 0) return 4
   const inner = Math.max(0, containerWidth - 4)
   const raw = Math.floor((inner + PIN_COL_GAP) / (PIN_TILE_MIN_WIDTH + PIN_COL_GAP))
   return Math.max(PIN_COLS_MIN, Math.min(PIN_COLS_MAX, raw))
+}
+
+/**
+ * Visual column count for the pinned grid: never expands past the actual pin count (with a minimum of 3) so small
+ * pinned lists stay visually steady and readable while widening the sidebar instead of jumping into cramped left tracks.
+ */
+export function computePinDisplayColumns(containerWidth: number, itemCount: number): number {
+  const capacity = computePinGridColumns(containerWidth)
+  return Math.min(capacity, Math.max(PIN_COLS_MIN, itemCount))
 }
 
 function moveKeyInList(list: readonly string[], key: string, toIndex: number): string[] {
@@ -47,6 +55,15 @@ function moveKeyInList(list: readonly string[], key: string, toIndex: number): s
   return next
 }
 
+interface SlotBox {
+  left: number
+  top: number
+  right: number
+  bottom: number
+  cx: number
+  cy: number
+}
+
 interface PinnedTileProps {
   item: UnifiedChatItem
   index: number
@@ -54,10 +71,8 @@ interface PinnedTileProps {
   frozen: boolean
   canWrite: boolean
   canReorder: boolean
-  dragging: boolean
   cellRef: (key: string, el: HTMLLIElement | null) => void
   onPointerDown?: (event: ReactPointerEvent<HTMLButtonElement>, itemKey: string) => void
-  onClickCapture?: (event: ReactMouseEvent<HTMLButtonElement>, itemKey: string) => void
   onKeyDown?: (event: ReactKeyEvent<HTMLButtonElement>, itemKey: string) => void
   onOpen: (item: UnifiedChatItem) => void
   onPrefetch?: (item: UnifiedChatItem) => void
@@ -85,7 +100,6 @@ function samePinnedTileProps(prev: PinnedTileProps, next: PinnedTileProps): bool
     && prev.frozen === next.frozen
     && prev.canWrite === next.canWrite
     && prev.canReorder === next.canReorder
-    && prev.dragging === next.dragging
     && prev.item.key === next.item.key
     && prev.item.kind === next.item.kind
     && prev.item.title === next.item.title
@@ -103,7 +117,6 @@ function samePinnedTileProps(prev: PinnedTileProps, next: PinnedTileProps): bool
     && sameAvatar(prev.item.row, next.item.row)
     && prev.cellRef === next.cellRef
     && prev.onPointerDown === next.onPointerDown
-    && prev.onClickCapture === next.onClickCapture
     && prev.onKeyDown === next.onKeyDown
     && prev.onOpen === next.onOpen
     && prev.onPrefetch === next.onPrefetch
@@ -121,10 +134,8 @@ const PinnedTile = memo(function PinnedTile({
   frozen,
   canWrite,
   canReorder,
-  dragging,
   cellRef,
   onPointerDown,
-  onClickCapture,
   onKeyDown,
   onOpen,
   onPrefetch,
@@ -153,12 +164,7 @@ const PinnedTile = memo(function PinnedTile({
         : item.state
 
   return (
-    <li
-      ref={el => cellRef(item.key, el)}
-      className="unified-pin-cell"
-      data-pin-key={item.key}
-      data-current={active ? '' : undefined}
-      data-drag-source={dragging ? '' : undefined}>
+    <li ref={el => cellRef(item.key, el)} className="unified-pin-cell" data-pin-key={item.key} data-current={active ? '' : undefined}>
       <button
         type="button"
         className="unified-pin-btn"
@@ -166,11 +172,10 @@ const PinnedTile = memo(function PinnedTile({
         aria-keyshortcuts={canReorder ? 'Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown' : undefined}
         title={canReorder ? `${item.title} · ${UNIFIED_COPY.reorderPinHint}` : item.title}
         onPointerDown={onPointerDown ? event => onPointerDown(event, item.key) : undefined}
-        onClickCapture={onClickCapture ? event => onClickCapture(event, item.key) : undefined}
         onKeyDown={onKeyDown ? event => onKeyDown(event, item.key) : undefined}
         onClick={() => onOpen(item)}
         onMouseEnter={() => {
-          if (!dragging) onPrefetch?.(item)
+          if (!document.documentElement.hasAttribute('data-pin-dragging')) onPrefetch?.(item)
         }}
         onFocus={() => onPrefetch?.(item)}>
         <span className="unified-pin-avatar-wrap">
@@ -275,14 +280,13 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
   useLocale()
   const [localFolded, setLocalFolded] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const [columns, setColumns] = useState(4)
-  const [dragPreview, setDragPreview] = useState<{ key: string; order: string[] } | null>(null)
+  const [capacity, setCapacity] = useState(4)
 
   const sectionRef = useRef<HTMLElement>(null)
   const gridRef = useRef<HTMLUListElement>(null)
   const cellRefs = useRef(new Map<string, HTMLLIElement>())
   const prevRectsRef = useRef<Map<string, DOMRect> | null>(null)
-  const draggedKeyRef = useRef<string | null>(null)
+  const clearTransformsOnCommitRef = useRef(false)
   const refocusKeyRef = useRef<string | null>(null)
   const cancelDragRef = useRef<(() => void) | null>(null)
 
@@ -290,36 +294,39 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
   const handleToggleFold = onToggleFold ?? (() => setLocalFolded(v => !v))
   const hidden = useMemo(() => (folded ? unifiedPinsFoldSummary(items, frozen) : undefined), [folded, items, frozen])
 
-  // Track section width via ResizeObserver so widening the sidebar adds columns and reveals more pinned items in row 1.
+  const hasItems = items.length > 0
+  // Track section inline width from ResizeObserverEntry directly (zero forced reflow during sidebar drags).
   useLayoutEffect(() => {
     const node = sectionRef.current
     if (!node) return undefined
-    const sync = () => {
-      const width = Math.round(node.getBoundingClientRect().width)
-      if (width > 0) setColumns(prev => (prev === computePinGridColumns(width) ? prev : computePinGridColumns(width)))
+    const applyWidth = (rawWidth: number) => {
+      const width = Math.round(rawWidth)
+      if (width > 0) {
+        const next = computePinGridColumns(width)
+        setCapacity(prev => (prev === next ? prev : next))
+      }
     }
-    sync()
+    applyWidth(node.getBoundingClientRect().width)
     if (typeof ResizeObserver !== 'function') return undefined
-    const observer = new ResizeObserver(sync)
+    const observer = new ResizeObserver(entries => {
+      const width = entries[0]?.contentRect.width
+      if (width !== undefined) applyWidth(width)
+    })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [items.length])
-
-  const itemsByKey = useMemo(() => {
-    const map = new Map<string, UnifiedChatItem>()
-    for (const item of items) map.set(item.key, item)
-    return map
-  }, [items])
+  }, [hasItems])
 
   const allKeys = useMemo(() => items.map(item => item.key), [items])
   const allKeysRef = useRef(allKeys)
   allKeysRef.current = allKeys
   const onReorderRef = useRef(onReorder)
   onReorderRef.current = onReorder
-  const columnsRef = useRef(columns)
-  columnsRef.current = columns
 
-  // Cancel active drag cleanly if the pinned set changes externally or component unmounts.
+  const displayColumns = Math.min(capacity, Math.max(PIN_COLS_MIN, items.length))
+  const displayColumnsRef = useRef(displayColumns)
+  displayColumnsRef.current = displayColumns
+
+  // Cancel any active drag cleanly if the pinned set changes externally or component unmounts.
   const keysSignature = allKeys.join('\0')
   useEffect(() => {
     return () => {
@@ -327,18 +334,8 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
     }
   }, [keysSignature])
 
-  const overflow = items.length > columns
-  const baseShown = expanded || !overflow ? items : items.slice(0, columns)
-  const shown = useMemo(() => {
-    if (!dragPreview) return baseShown
-    const ordered: UnifiedChatItem[] = []
-    for (const key of dragPreview.order) {
-      const found = itemsByKey.get(key)
-      if (found) ordered.push(found)
-    }
-    return ordered.length === baseShown.length ? ordered : baseShown
-  }, [dragPreview, baseShown, itemsByKey])
-
+  const overflow = items.length > capacity
+  const shown = useMemo(() => (expanded || !overflow ? items : items.slice(0, capacity)), [expanded, overflow, items, capacity])
   const shownKeys = useMemo(() => shown.map(item => item.key), [shown])
   const shownKeysRef = useRef(shownKeys)
   shownKeysRef.current = shownKeys
@@ -356,8 +353,22 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
     prevRectsRef.current = map
   }, [])
 
-  // Smooth FLIP slide animation whenever visible tile positions change during drag or keyboard reorder.
+  // Handle focus restoration, seamless post-drag transform clearing (0px drop jump), and FLIP animation for keyboard/menu moves.
   useLayoutEffect(() => {
+    if (clearTransformsOnCommitRef.current) {
+      clearTransformsOnCommitRef.current = false
+      for (const el of cellRefs.current.values()) {
+        el.style.transition = 'none'
+        el.style.transform = ''
+        delete el.dataset.dragSource
+      }
+      if (sectionRef.current) delete sectionRef.current.dataset.reordering
+      requestAnimationFrame(() => {
+        for (const el of cellRefs.current.values()) {
+          if (el.style.transition === 'none') el.style.transition = ''
+        }
+      })
+    }
     const refocusKey = refocusKeyRef.current
     if (refocusKey) {
       refocusKeyRef.current = null
@@ -368,7 +379,6 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
     prevRectsRef.current = null
     if (!prev || !motionAllowed()) return
     for (const [k, el] of cellRefs.current) {
-      if (dragPreview?.key === k) continue
       const oldRect = prev.get(k)
       if (!oldRect) continue
       const newRect = el.getBoundingClientRect()
@@ -385,7 +395,7 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
       }
       el.addEventListener('transitionend', clear, { once: true })
     }
-  }, [shownSignature, dragPreview?.key])
+  }, [shownSignature])
 
   const commitVisibleOrder = useCallback((nextVisible: readonly string[]) => {
     const save = onReorderRef.current
@@ -416,95 +426,139 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
       if (event.pointerType === 'touch') return
       const button: HTMLButtonElement = event.currentTarget
       const grid = gridRef.current
-      if (!grid) return
+      const section = sectionRef.current
+      if (!grid || !section) return
 
       const { pointerId, clientX: startX, clientY: startY } = event
       const initialRect = button.getBoundingClientRect()
       const grabOffsetX = startX - initialRect.left
       const grabOffsetY = startY - initialRect.top
 
-      draggedKeyRef.current = null
       const controller = new AbortController()
       const { signal } = controller
 
       let ghost: HTMLElement | undefined
       let initialOrder: string[] | undefined
       let activeOrder: string[] | undefined
-      let frame = 0
+      let slotBoxes: SlotBox[] = []
+      let gridBounds: DOMRect | undefined
+      let sourceCell: HTMLLIElement | undefined
+      let currentIndex = -1
       let x = startX
       let y = startY
 
-      const stop = (commit: boolean) => {
-        controller.abort()
-        cancelDragRef.current = null
-        cancelAnimationFrame(frame)
-        ghost?.remove()
-        delete document.documentElement.dataset.pinDragging
-        if (button.hasPointerCapture(pointerId)) button.releasePointerCapture(pointerId)
-        const startOrder = initialOrder
-        const finalOrder = activeOrder
-        initialOrder = undefined
-        activeOrder = undefined
-        if (commit && startOrder && finalOrder && finalOrder.join('\0') !== startOrder.join('\0')) {
-          commitVisibleOrder(finalOrder)
+      const clearAllTransforms = (instant: boolean) => {
+        for (const el of cellRefs.current.values()) {
+          if (instant) el.style.transition = 'none'
+          el.style.transform = ''
+          delete el.dataset.dragSource
         }
-        setDragPreview(null)
+        delete section.dataset.reordering
+        if (instant) {
+          requestAnimationFrame(() => {
+            for (const el of cellRefs.current.values()) {
+              if (el.style.transition === 'none') el.style.transition = ''
+            }
+          })
+        }
       }
 
-      const targetIndexAt = (px: number, py: number, order: readonly string[]): number => {
-        const gridRect = grid.getBoundingClientRect()
-        if (
-          px < gridRect.left - GRID_DRAG_PAD
-          || px > gridRect.right + GRID_DRAG_PAD
-          || py < gridRect.top - GRID_DRAG_PAD
-          || py > gridRect.bottom + GRID_DRAG_PAD
-        ) {
-          return order.indexOf(itemKey)
-        }
-        // Use untransformed offsetLeft/offsetTop relative to grid so in-flight FLIP transforms never cause oscillation.
-        let bestIdx = order.indexOf(itemKey)
-        let bestDist = Infinity
-        for (let i = 0; i < order.length; i += 1) {
-          const el = cellRefs.current.get(order[i]!)
+      const applyGpuDisplacements = (order: readonly string[]) => {
+        if (!initialOrder || slotBoxes.length !== initialOrder.length) return
+        for (let origIdx = 0; origIdx < initialOrder.length; origIdx += 1) {
+          const key = initialOrder[origIdx]!
+          const el = cellRefs.current.get(key)
           if (!el) continue
-          const left = gridRect.left + el.offsetLeft
-          const top = gridRect.top + el.offsetTop
-          const width = el.offsetWidth
-          const height = el.offsetHeight
-          if (px >= left && px <= left + width && py >= top && py <= top + height) return i
-          const cx = left + width / 2
-          const cy = top + height / 2
-          const dist = Math.hypot(px - cx, py - cy)
+          const newIdx = order.indexOf(key)
+          if (newIdx < 0) continue
+          const fromBox = slotBoxes[origIdx]!
+          const toBox = slotBoxes[newIdx]!
+          const dx = Math.round(toBox.left - fromBox.left)
+          const dy = Math.round(toBox.top - fromBox.top)
+          el.style.transform = dx === 0 && dy === 0 ? '' : `translate3d(${dx}px, ${dy}px, 0)`
+        }
+      }
+
+      const targetIndexAt = (px: number, py: number): number => {
+        if (!gridBounds || !initialOrder || slotBoxes.length === 0) return currentIndex
+        // Clamp pointer into the grid bounds so fast flicks past the left/right edges land cleanly on edge slots.
+        const cx = Math.min(Math.max(px, gridBounds.left), gridBounds.right)
+        const cy = Math.min(Math.max(py, gridBounds.top), gridBounds.bottom)
+        // Direct hit inside a frozen slot box wins immediately with zero oscillation.
+        for (let i = 0; i < slotBoxes.length; i += 1) {
+          const box = slotBoxes[i]!
+          if (cx >= box.left && cx <= box.right && cy >= box.top && cy <= box.bottom) return i
+        }
+        // Over the 4px gap between tiles: pick nearest center with slight hysteresis so seams never jitter.
+        let bestIdx = currentIndex
+        let bestDist = Infinity
+        let currentDist = Infinity
+        for (let i = 0; i < slotBoxes.length; i += 1) {
+          const box = slotBoxes[i]!
+          const dist = Math.hypot(cx - box.cx, cy - box.cy)
+          if (i === currentIndex) currentDist = dist
           if (dist < bestDist) {
             bestDist = dist
             bestIdx = i
           }
         }
-        return bestIdx
+        return bestIdx !== currentIndex && bestDist + SLOT_HYSTERESIS < currentDist ? bestIdx : currentIndex
       }
 
-      const paint = () => {
-        frame = 0
-        if (!ghost || !activeOrder) return
-        ghost.style.transform = `translate3d(${Math.round(x - grabOffsetX)}px, ${Math.round(y - grabOffsetY)}px, 0) scale(1.06)`
-        const target = targetIndexAt(x, y, activeOrder)
-        const current = activeOrder.indexOf(itemKey)
-        if (target >= 0 && target !== current) {
-          const next = moveKeyInList(activeOrder, itemKey, target)
-          activeOrder = next
-          captureRects()
-          setDragPreview({ key: itemKey, order: next })
+      const suppressNextClick = () => {
+        const block = (click: MouseEvent) => {
+          click.preventDefault()
+          click.stopPropagation()
+        }
+        window.addEventListener('click', block, { capture: true, once: true })
+        setTimeout(() => window.removeEventListener('click', block, { capture: true }), 0)
+      }
+
+      const stop = (commit: boolean) => {
+        controller.abort()
+        cancelDragRef.current = null
+        const wasDragging = Boolean(ghost)
+        ghost?.remove()
+        ghost = undefined
+        delete document.documentElement.dataset.pinDragging
+        try {
+          if (grid.hasPointerCapture?.(pointerId)) grid.releasePointerCapture(pointerId)
+        } catch {
+          // Ignore if capture was already released.
+        }
+        if (wasDragging) suppressNextClick()
+
+        const startOrder = initialOrder
+        const finalOrder = activeOrder
+        initialOrder = undefined
+        activeOrder = undefined
+        slotBoxes = []
+        gridBounds = undefined
+        if (sourceCell) {
+          delete sourceCell.dataset.dragSource
+          sourceCell = undefined
+        }
+
+        const changed = Boolean(commit && startOrder && finalOrder && finalOrder.join('\0') !== startOrder.join('\0'))
+        if (changed && finalOrder) {
+          // Keep cells positioned visually until React commits the new DOM order in useLayoutEffect for a 0px drop jump.
+          clearTransformsOnCommitRef.current = true
+          commitVisibleOrder(finalOrder)
+          // Safety cleanup if an external store rejected or deferred the commit.
+          requestAnimationFrame(() => {
+            if (!clearTransformsOnCommitRef.current) return
+            clearTransformsOnCommitRef.current = false
+            clearAllTransforms(true)
+          })
+        } else if (wasDragging) {
+          clearAllTransforms(!motionAllowed())
         }
       }
 
-      const schedule = () => {
-        if (ghost && !frame) frame = requestAnimationFrame(paint)
-      }
-
-      button.setPointerCapture(pointerId)
       cancelDragRef.current = () => stop(false)
 
-      button.addEventListener(
+      // Listen on window (not the moving button!) so DOM layout never triggers lostpointercapture or auto-ends drags.
+      window.addEventListener(
         'pointermove',
         moved => {
           if (moved.pointerId !== pointerId) return
@@ -512,9 +566,37 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
           y = moved.clientY
           if (!ghost) {
             if (Math.hypot(x - startX, y - startY) < DRAG_THRESHOLD) return
-            draggedKeyRef.current = itemKey
-            initialOrder = shownKeysRef.current.slice()
-            activeOrder = initialOrder.slice()
+            const order = shownKeysRef.current.slice()
+            const boxes: SlotBox[] = []
+            for (const key of order) {
+              const el = cellRefs.current.get(key)
+              if (!el) return
+              const rect = el.getBoundingClientRect()
+              boxes.push({
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+                cx: rect.left + rect.width / 2,
+                cy: rect.top + rect.height / 2,
+              })
+            }
+            const startIdx = order.indexOf(itemKey)
+            if (startIdx < 0) return
+            initialOrder = order
+            activeOrder = order.slice()
+            slotBoxes = boxes
+            currentIndex = startIdx
+            gridBounds = grid.getBoundingClientRect()
+            sourceCell = cellRefs.current.get(itemKey)
+
+            try {
+              // Capture on the stationary <ul> container so cursor stays tracked outside the window without ever detaching.
+              grid.setPointerCapture(pointerId)
+            } catch {
+              // Window listeners continue tracking seamlessly even if capture is unavailable.
+            }
+
             const clone = button.cloneNode(true) as HTMLElement
             clone.removeAttribute('id')
             clone.setAttribute('aria-hidden', 'true')
@@ -522,18 +604,27 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
             clone.className = 'unified-pin-btn unified-pin-drag-ghost'
             clone.style.width = `${Math.round(initialRect.width)}px`
             clone.style.height = `${Math.round(initialRect.height)}px`
-            clone.style.transform = `translate3d(${Math.round(x - grabOffsetX)}px, ${Math.round(y - grabOffsetY)}px, 0) scale(1.06)`
+            clone.style.transform = `translate3d(${Math.round(x - grabOffsetX)}px, ${Math.round(y - grabOffsetY)}px, 0) scale(1.05)`
             ghost = clone
             document.documentElement.dataset.pinDragging = ''
+            section.dataset.reordering = ''
+            if (sourceCell) sourceCell.dataset.dragSource = ''
             document.body.append(clone)
-            setDragPreview({ key: itemKey, order: activeOrder })
+            return
           }
-          schedule()
+          // Update ghost transform synchronously inside pointermove for 0ms 1:1 cursor tracking.
+          ghost.style.transform = `translate3d(${Math.round(x - grabOffsetX)}px, ${Math.round(y - grabOffsetY)}px, 0) scale(1.05)`
+          const target = targetIndexAt(x, y)
+          if (target >= 0 && target !== currentIndex && activeOrder) {
+            activeOrder = moveKeyInList(activeOrder, itemKey, target)
+            currentIndex = target
+            applyGpuDisplacements(activeOrder)
+          }
         },
         { signal },
       )
 
-      button.addEventListener(
+      window.addEventListener(
         'pointerup',
         released => {
           if (released.pointerId !== pointerId) return
@@ -541,8 +632,14 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
         },
         { signal },
       )
-      button.addEventListener('lostpointercapture', () => stop(false), { signal })
-      button.addEventListener('pointercancel', () => stop(false), { signal })
+      window.addEventListener(
+        'pointercancel',
+        cancelled => {
+          if (cancelled.pointerId !== pointerId) return
+          stop(false)
+        },
+        { signal },
+      )
       window.addEventListener('blur', () => stop(false), { signal })
       window.addEventListener(
         'keydown',
@@ -555,22 +652,14 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
         { capture: true, signal },
       )
     },
-    [captureRects, commitVisibleOrder],
+    [commitVisibleOrder],
   )
-
-  const handleClickCapture = useCallback((event: ReactMouseEvent<HTMLButtonElement>, itemKey: string) => {
-    if (event.detail && draggedKeyRef.current === itemKey) {
-      event.preventDefault()
-      event.stopPropagation()
-    }
-    draggedKeyRef.current = null
-  }, [])
 
   const handleKeyDown = useCallback(
     (event: ReactKeyEvent<HTMLButtonElement>, itemKey: string) => {
       if (!onReorderRef.current || cancelDragRef.current) return
       if (!event.altKey || event.shiftKey || event.ctrlKey || event.metaKey) return
-      const cols = columnsRef.current
+      const cols = displayColumnsRef.current
       const delta =
         event.key === 'ArrowLeft'
           ? -1
@@ -601,8 +690,7 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
       ref={sectionRef}
       className="space-group unified-pins-section"
       aria-label={UNIFIED_COPY.pinned}
-      data-folded={folded ? '' : undefined}
-      data-reordering={dragPreview ? '' : undefined}>
+      data-folded={folded ? '' : undefined}>
       <div className="shelf-head unified-pins-head" data-folded={folded ? '' : undefined}>
         <Tooltip content={hidden?.words || undefined}>
           <button type="button" className="shelf-toggle unified-pins-head-btn" aria-expanded={!folded} onClick={handleToggleFold}>
@@ -617,7 +705,11 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
         </Tooltip>
       </div>
       <Collapse open={!folded}>
-        <ul ref={gridRef} className="unified-pins-grid" data-cols={columns} style={{ '--pin-cols': String(columns) } as CSSProperties}>
+        <ul
+          ref={gridRef}
+          className="unified-pins-grid"
+          data-cols={displayColumns}
+          style={{ '--pin-cols': String(displayColumns) } as CSSProperties}>
           {shown.map((item, index) => (
             <PinnedTile
               key={item.key}
@@ -627,10 +719,8 @@ export const UnifiedPinnedGrid = memo(function UnifiedPinnedGrid({
               frozen={frozen}
               canWrite={canWrite}
               canReorder={canReorder}
-              dragging={dragPreview?.key === item.key}
               cellRef={registerCell}
               onPointerDown={canReorder ? handlePointerDown : undefined}
-              onClickCapture={canReorder ? handleClickCapture : undefined}
               onKeyDown={canReorder ? handleKeyDown : undefined}
               onOpen={onOpen}
               onPrefetch={onPrefetch}

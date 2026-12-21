@@ -557,6 +557,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const windowHeight = useWindowHeight()
   /** A drag in progress, and whether it is past the snap point; the width under the pointer goes straight to the page. */
   const [sidebarDrag, setSidebarDrag] = useState<{ collapsed: boolean } | null>(null)
+  const sidebarDragWidthRef = useRef<number | null>(null)
+  const sidebarDragCollapsedRef = useRef<boolean | null>(null)
+  const sidebarSnappingRef = useRef(false)
+  const sidebarRafRef = useRef(0)
   /** Phones: the search row under the list's header. */
   const [phoneSearching, setPhoneSearching] = useState(false)
   /** Phones: the open session slides back to the list; it is let go once the slide ends. */
@@ -566,7 +570,11 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const popTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   /** The right panel's edge is being dragged; its width goes straight to the page. */
   const [inspectorDrag, setInspectorDrag] = useState(false)
+  const inspectorDragWidthRef = useRef<number | null>(null)
+  const inspectorRafRef = useRef(0)
   const [dockDrag, setDockDrag] = useState(false)
+  const dockDragHeightRef = useRef<number | null>(null)
+  const dockRafRef = useRef(0)
   const appShell = useRef<HTMLDivElement>(null)
   const titlebar = useRef<HTMLDivElement>(null)
   const terminalDock = useRef<HTMLElement>(null)
@@ -594,16 +602,23 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const [sidebarSnapping, setSidebarSnapping] = useState(false)
   const snapTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const snapSidebar = () => {
+    sidebarSnappingRef.current = true
+    appShell.current?.removeAttribute('data-resizing')
     setSidebarSnapping(true)
     clearTimeout(snapTimer.current)
     snapTimer.current = setTimeout(() => {
+      sidebarSnappingRef.current = false
       setSidebarSnapping(false)
+      if (sidebarDragCollapsedRef.current === false) appShell.current?.setAttribute('data-resizing', '')
     }, SIDEBAR_SNAP_MS)
   }
   useEffect(
     () => () => {
       clearTimeout(snapTimer.current)
       clearTimeout(popTimer.current)
+      cancelAnimationFrame(sidebarRafRef.current)
+      cancelAnimationFrame(inspectorRafRef.current)
+      cancelAnimationFrame(dockRafRef.current)
     },
     [],
   )
@@ -2246,19 +2261,65 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     if (!drawerMode) setSidebarShut(!sidebarCollapsed)
     else if (route.entry === 'sessions' || marketplace) drawer.setOpen(!drawer.open)
   }
+  const startSidebarDrag = () => {
+    clearTimeout(snapTimer.current)
+    if (sidebarSnappingRef.current) {
+      sidebarSnappingRef.current = false
+      setSidebarSnapping(false)
+    }
+    sidebarDragCollapsedRef.current = sidebarCollapsed
+    sidebarDragWidthRef.current = sidebarCollapsed ? null : Math.min(sidebarWidth, sidebarLimit)
+    // Remove layout transitions synchronously on pointerdown before the first pointermove arrives.
+    appShell.current?.setAttribute('data-resizing', '')
+    setSidebarDrag({ collapsed: sidebarCollapsed })
+  }
+  const resetSidebar = () => {
+    cancelAnimationFrame(sidebarRafRef.current)
+    sidebarRafRef.current = 0
+    sidebarDragCollapsedRef.current = null
+    sidebarDragWidthRef.current = null
+    setSidebarDrag(null)
+    saveSidebar({ width: null, collapsed: false })
+  }
   const resizeSidebar = (raw: number, step: ResizePhase) => {
     const next = sidebarAfterDrag(raw, windowWidth, inspectorBeside)
     if (step === 'drag') {
-      // Passing the snap point either way slides the column; widths in between follow the pointer without a render.
-      if (next.collapsed !== sidebarCollapsed) snapSidebar()
-      if (sidebarDrag?.collapsed !== next.collapsed) setSidebarDrag({ collapsed: next.collapsed })
-      // At the crossing the page's own render starts the slide; a write now would land before the track can transition.
-      if (!next.collapsed && !sidebarCollapsed) {
-        appShell.current?.style.setProperty('--sidebar-width', `${next.width}px`)
-        appShell.current?.style.setProperty('--sidebar-open-width', `${next.width}px`)
+      const currentCollapsed = sidebarDragCollapsedRef.current ?? sidebarCollapsed
+      // Passing the snap point either way slides the column; widths in between follow the pointer at 1 layout per vsync.
+      if (next.collapsed !== currentCollapsed) {
+        cancelAnimationFrame(sidebarRafRef.current)
+        sidebarRafRef.current = 0
+        sidebarDragCollapsedRef.current = next.collapsed
+        sidebarDragWidthRef.current = next.collapsed ? null : next.width
+        snapSidebar()
+        setSidebarDrag({ collapsed: next.collapsed })
+        return
+      }
+      if (sidebarDragCollapsedRef.current === null) {
+        sidebarDragCollapsedRef.current = next.collapsed
+        if (!sidebarSnappingRef.current) appShell.current?.setAttribute('data-resizing', '')
+        setSidebarDrag({ collapsed: next.collapsed })
+      }
+      if (!next.collapsed) {
+        sidebarDragWidthRef.current = next.width
+        if (!sidebarSnappingRef.current) appShell.current?.setAttribute('data-resizing', '')
+        if (!sidebarRafRef.current) {
+          sidebarRafRef.current = requestAnimationFrame(() => {
+            sidebarRafRef.current = 0
+            const live = sidebarDragWidthRef.current
+            if (live !== null && sidebarDragCollapsedRef.current === false && appShell.current) {
+              appShell.current.style.setProperty('--sidebar-width', `${live}px`)
+              appShell.current.style.setProperty('--sidebar-open-width', `${live}px`)
+            }
+          })
+        }
       }
       return
     }
+    cancelAnimationFrame(sidebarRafRef.current)
+    sidebarRafRef.current = 0
+    sidebarDragCollapsedRef.current = null
+    sidebarDragWidthRef.current = null
     setSidebarDrag(null)
     saveSidebar(next.collapsed ? { collapsed: true } : { width: next.width, collapsed: false })
   }
@@ -2483,13 +2544,29 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       requestAnimationFrame(() => requestAnimationFrame(press))
     }
   }
+  const startDockDrag = () => {
+    dockDragHeightRef.current = dockHeight
+    appShell.current?.setAttribute('data-resizing', '')
+    setDockDrag(true)
+  }
   const resizeTerminal = (raw: number, step: ResizePhase) => {
     const height = clampDockHeight(raw, windowHeight)
     if (step === 'drag') {
+      dockDragHeightRef.current = height
+      appShell.current?.setAttribute('data-resizing', '')
       if (!dockDrag) setDockDrag(true)
-      appShell.current?.style.setProperty('--dock-height', `${height}px`)
+      if (!dockRafRef.current) {
+        dockRafRef.current = requestAnimationFrame(() => {
+          dockRafRef.current = 0
+          const live = dockDragHeightRef.current
+          if (live !== null) appShell.current?.style.setProperty('--dock-height', `${live}px`)
+        })
+      }
       return
     }
+    cancelAnimationFrame(dockRafRef.current)
+    dockRafRef.current = 0
+    dockDragHeightRef.current = null
     setDockDrag(false)
     if (height >= DOCK_MIN) setPreference('dockHeight', height)
   }
@@ -2731,15 +2808,32 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   useEffect(() => {
     if (phone) setShortcutsOpen(false)
   }, [phone])
+  const startInspectorDrag = () => {
+    inspectorDragWidthRef.current = inspectorWidth
+    appShell.current?.setAttribute('data-resizing', '')
+    setInspectorDrag(true)
+  }
   const resizeInspector = (raw: number, step: ResizePhase) => {
     const width = Math.min(clampRightPanel(raw, windowWidth), inspectorMax)
     if (step === 'drag') {
+      inspectorDragWidthRef.current = width
+      appShell.current?.setAttribute('data-resizing', '')
       if (!inspectorDrag) setInspectorDrag(true)
-      // A sheet stands out of the grid, so its track stays shut until the drop places it.
-      if (placed.kind === 'column') appShell.current?.style.setProperty('--inspector-width', `${width}px`)
-      appShell.current?.style.setProperty('--inspector-open-width', `${width}px`)
+      if (!inspectorRafRef.current) {
+        inspectorRafRef.current = requestAnimationFrame(() => {
+          inspectorRafRef.current = 0
+          const live = inspectorDragWidthRef.current
+          if (live === null || !appShell.current) return
+          // A sheet stands out of the grid, so its track stays shut until the drop places it.
+          if (placed.kind === 'column') appShell.current.style.setProperty('--inspector-width', `${live}px`)
+          appShell.current.style.setProperty('--inspector-open-width', `${live}px`)
+        })
+      }
       return
     }
+    cancelAnimationFrame(inspectorRafRef.current)
+    inspectorRafRef.current = 0
+    inspectorDragWidthRef.current = null
     setInspectorDrag(false)
     // Resizing is an explicit open intent, including when the chosen width turns the column into a sheet.
     setInfoPage(true)
@@ -3572,8 +3666,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     openTerminal,
     revealTerminal,
     dockHeight,
+    liveDockHeight: dockDragHeightRef.current ?? dockHeight,
     dockLimit,
     dockDrag,
+    startDockDrag,
     resizeTerminal,
     resetTerminal,
     sessionTerminal,
@@ -3741,14 +3837,19 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     inspectorBeside,
     sidebarLimit,
     sidebarWidth,
+    liveSidebarWidth: sidebarDragWidthRef.current ?? sidebarWidth,
+    liveInspectorWidth: inspectorDragWidthRef.current ?? inspectorWidth,
     setSidebarShut,
     toggleSidebar,
+    startSidebarDrag,
+    resetSidebar,
     resizeSidebar,
     setColumnOpen,
     togglePanel,
     inspectorMax,
     conversationWidth: windowWidth - panelLeft - (columnOpen && placement?.kind === 'column' ? inspectorWidth : 0),
     workbenchKeys,
+    startInspectorDrag,
     resizeInspector,
     revealContextRow,
     inspectedSubagentId,

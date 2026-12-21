@@ -1759,18 +1759,33 @@ it('scales 置顶 columns as the sidebar widens and supports drag-and-drop & key
     await expect.poll(pinLabels).toEqual(expectedAfterDrag)
     await page.screenshot({ path: `${OUT}/agent-pins-reordered-light.png`, animations: 'disabled' })
 
+    // Realistic slow left-to-right drag across multiple slots must never lose pointer capture or auto-cancel.
+    const slowFrom = (await grid.locator('.unified-pin-btn').nth(0).boundingBox())!
+    const slowTo = (await grid.locator('.unified-pin-btn').nth(3).boundingBox())!
+    await page.mouse.move(slowFrom.x + slowFrom.width / 2, slowFrom.y + slowFrom.height / 2)
+    await page.mouse.down()
+    for (let step = 1; step <= 8; step += 1) {
+      const nextX = slowFrom.x + slowFrom.width / 2 + ((slowTo.x - slowFrom.x) * step) / 8
+      await page.mouse.move(nextX, slowFrom.y + slowFrom.height / 2)
+      await page.waitForTimeout(20)
+    }
+    expect(await page.locator('.unified-pin-drag-ghost').count()).toBe(1)
+    await page.mouse.up()
+    const expectedAfterRightDrag = ['甲一', '乙二', '丙三', '己六', '丁四', '戊五']
+    await expect.poll(pinLabels).toEqual(expectedAfterRightDrag)
+
     // Reloading preserves the dragged pin order.
     await page.reload()
     await connected(page)
     await place(page, '我的 Agent').click()
     await grid.waitFor()
-    await expect.poll(pinLabels).toEqual(expectedAfterDrag)
+    await expect.poll(pinLabels).toEqual(expectedAfterRightDrag)
 
-    // Keyboard reorder: Alt+ArrowRight moves focused first pin (`己六`) one slot right.
+    // Keyboard reorder: Alt+ArrowRight moves focused first pin (`甲一`) one slot right.
     const firstPin = grid.locator('.unified-pin-btn').nth(0)
     await firstPin.focus()
     await page.keyboard.press('Alt+ArrowRight')
-    await expect.poll(pinLabels).toEqual(['甲一', '己六', '乙二', '丙三', '丁四', '戊五'])
+    await expect.poll(pinLabels).toEqual(['乙二', '甲一', '丙三', '己六', '丁四', '戊五'])
 
     await context.close()
   } finally {

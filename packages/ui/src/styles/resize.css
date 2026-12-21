@@ -39,13 +39,16 @@
   opacity: 1;
   transition-delay: 0s;
 }
-/* While a handle is dragged the whole page shows the resize cursor and nothing is selected. */
+/* While a handle is dragged the whole page shows the resize cursor, nothing is selected, and frames cannot steal the pointer. */
 :root[data-resizing] {
   cursor: col-resize;
   user-select: none;
 }
 :root[data-resizing] * {
   cursor: inherit;
+}
+:root[data-resizing] iframe {
+  pointer-events: none;
 }
 :root[data-resizing='horizontal'] {
   cursor: row-resize;

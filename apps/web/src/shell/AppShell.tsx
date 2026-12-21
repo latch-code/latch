@@ -160,7 +160,6 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     phone,
     drawerMode,
     sidebarDrag,
-    setSidebarDrag,
     infoPage,
     phoneSearching,
     setPhoneSearching,
@@ -186,7 +185,6 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     inspectorWidth,
     sidebarCollapsed,
     drawer,
-    saveSidebar,
     openFile,
     startNew,
     openSettings,
@@ -264,6 +262,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const canEmbedStage =
     !shell.embeddedStage && sidebarColumn && !sidebarCollapsed && route.entry === 'sessions' && !board && !shell.marketplace && !settings
   const [stageInsets, setStageInsets] = useState<StageInsets | null>(null)
+  const stageInsetsRef = useRef<StageInsets | null>(null)
   const [stageOccluded, setStageOccluded] = useState(false)
   const sentStageInsets = useRef<StageInsets | null | undefined>(undefined)
   const sentStageOccluded = useRef<boolean | undefined>(undefined)
@@ -277,33 +276,53 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     sentStageOccluded.current = covered
     shellComputers()?.setStageOccluded?.(covered)
   }, [])
+  const remoteStageActive = shell.remoteStageActive
+  useLayoutEffect(() => {
+    if (remoteStageActive) {
+      setStageInsets(previous => (sameInsets(previous, stageInsetsRef.current) ? previous : stageInsetsRef.current))
+    } else {
+      setStageInsets(previous => (previous === null ? previous : null))
+    }
+  }, [remoteStageActive])
   useLayoutEffect(() => {
     const computers = shellComputers()
     if (!computers?.setStageInsets) return undefined
     if (!canEmbedStage) {
+      stageInsetsRef.current = null
       setStageInsets(null)
       sendStageInsets(null)
       return undefined
     }
+    let frame = 0
     const read = () => {
       const aside = navigation.current
       const strip = appShell.current?.querySelector<HTMLElement>(':scope > .workbench-connection')
       const left = Math.round(aside ? aside.getBoundingClientRect().right : sidebarWidth)
       const bottom = hasConnectionStrip ? Math.round(strip ? strip.offsetHeight : 26) : 0
       const next = left > 0 ? { left, top: 0, right: 0, bottom } : null
-      setStageInsets(previous => (sameInsets(previous, next) ? previous : next))
+      stageInsetsRef.current = next
+      // Avoid re-rendering the entire AppShell on every sidebar drag pixel unless an embedded remote stage is active.
+      if (remoteStageActive) setStageInsets(previous => (sameInsets(previous, next) ? previous : next))
       sendStageInsets(next)
     }
+    const scheduleRead = () => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        read()
+      })
+    }
     read()
-    const observer = new ResizeObserver(read)
+    const observer = new ResizeObserver(scheduleRead)
     if (navigation.current) observer.observe(navigation.current)
     if (appShell.current) observer.observe(appShell.current)
-    window.addEventListener('resize', read)
+    window.addEventListener('resize', scheduleRead)
     return () => {
+      cancelAnimationFrame(frame)
       observer.disconnect()
-      window.removeEventListener('resize', read)
+      window.removeEventListener('resize', scheduleRead)
     }
-  }, [canEmbedStage, sidebarWidth, hasConnectionStrip, navigation, appShell, sendStageInsets])
+  }, [canEmbedStage, remoteStageActive, sidebarWidth, hasConnectionStrip, navigation, appShell, sendStageInsets])
   useEffect(() => {
     const computers = shellComputers()
     if (!computers?.setStageOccluded) return undefined
@@ -533,11 +552,12 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
               data-terminal-dock={shell.terminalOpen && !shell.marketplace ? '' : undefined}
               data-resizing={(sidebarDrag !== null && !sidebarSnapping) || inspectorDrag || shell.dockDrag ? '' : undefined}
               style={{
-                '--sidebar-width': sidebarColumn && !sidebarCollapsed ? `${sidebarWidth}px` : '0px',
-                '--sidebar-open-width': `${sidebarWidth}px`,
-                '--inspector-width': columnOpen && placement?.kind === 'column' && !shell.marketplace ? `${inspectorWidth}px` : '0px',
-                '--inspector-open-width': `${inspectorWidth}px`,
-                '--dock-height': shell.terminalOpen && !shell.marketplace ? `${shell.dockHeight}px` : '0px',
+                '--sidebar-width': sidebarColumn && !sidebarCollapsed ? `${shell.liveSidebarWidth}px` : '0px',
+                '--sidebar-open-width': `${shell.liveSidebarWidth}px`,
+                '--inspector-width':
+                  columnOpen && placement?.kind === 'column' && !shell.marketplace ? `${shell.liveInspectorWidth}px` : '0px',
+                '--inspector-open-width': `${shell.liveInspectorWidth}px`,
+                '--dock-height': shell.terminalOpen && !shell.marketplace ? `${shell.liveDockHeight}px` : '0px',
                 '--workbench-pane-count': Number(panes.terminal) + Number(panes.right),
               }}>
               {!phone && <TitleBar shell={shell} draftSummary={draftSummary} boardWaiting={counts.attention} />}
@@ -700,11 +720,9 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                   min={SIDEBAR_MIN}
                   max={sidebarLimit}
                   collapsed={sidebarCollapsed}
+                  onDragStart={shell.startSidebarDrag}
                   onResize={resizeSidebar}
-                  onReset={() => {
-                    setSidebarDrag(null)
-                    saveSidebar({ width: null, collapsed: false })
-                  }}
+                  onReset={shell.resetSidebar}
                   onToggle={() => {
                     setSidebarShut(!sidebarCollapsed)
                   }}
@@ -857,6 +875,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     value={inspectorWidth}
                     min={RIGHT_PANEL_MIN}
                     max={shell.inspectorMax}
+                    onDragStart={shell.startInspectorDrag}
                     onResize={resizeInspector}
                     onReset={resetInspector}
                   />

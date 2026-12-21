@@ -28,6 +28,13 @@
     > .topbar-frame:not([data-phone]) {
     -webkit-app-region: drag;
   }
+  :root:is([data-resizing], [data-pin-dragging])
+    .app-shell
+    > .agents-page[data-view='chat']
+    .agent-chat-main
+    > .topbar-frame:not([data-phone]) {
+    -webkit-app-region: no-drag;
+  }
   .app-shell:not([data-sidebar='collapsed'], [data-embedded-stage])
     > .agents-page[data-view='chat']
     .agent-chat:not([data-profile])
@@ -5293,14 +5300,21 @@ button.helper-card:focus-visible {
   min-width: 0;
   animation: unified-pin-enter var(--m-enter) var(--e-enter) both;
 }
+:root[data-resizing] .unified-pin-cell,
 .unified-pins-section[data-reordering] .unified-pin-cell {
   animation: none;
 }
+.unified-pins-section[data-reordering] .unified-pin-cell {
+  transition: transform var(--m-enter) var(--e-enter);
+  will-change: transform;
+}
 .unified-pin-cell[data-drag-source] > .unified-pin-btn {
-  opacity: 0.45;
   background: var(--sunken);
   box-shadow: inset 0 0 0 1px var(--line-strong);
   pointer-events: none;
+}
+.unified-pin-cell[data-drag-source] > .unified-pin-btn > * {
+  opacity: 0;
 }
 .unified-pin-drag-ghost {
   position: fixed;
@@ -5308,6 +5322,7 @@ button.helper-card:focus-visible {
   left: 0;
   z-index: calc(var(--z-float, 40) + 10);
   margin: 0;
+  border: 1px solid var(--line-strong);
   background: var(--pop);
   color: var(--ink);
   box-shadow: var(--sh-pop);
@@ -5321,6 +5336,9 @@ button.helper-card:focus-visible {
 }
 :root[data-pin-dragging] * {
   cursor: grabbing !important;
+}
+:root[data-pin-dragging] iframe {
+  pointer-events: none;
 }
 @keyframes unified-pin-enter {
   from {
@@ -5336,9 +5354,15 @@ button.helper-card:focus-visible {
   .unified-pin-cell {
     animation: none;
   }
+  .unified-pins-section[data-reordering] .unified-pin-cell {
+    transition: none;
+  }
 }
 :root[data-motion='reduce'] .unified-pin-cell {
   animation: none;
+}
+:root[data-motion='reduce'] .unified-pins-section[data-reordering] .unified-pin-cell {
+  transition: none;
 }
 .unified-pin-btn {
   display: flex;

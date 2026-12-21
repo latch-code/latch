@@ -22,6 +22,7 @@ export function ResizeHandle({
   collapsed = false,
   edge = 'end',
   orientation = 'vertical',
+  onDragStart,
   onResize,
   onReset,
   onToggle,
@@ -37,6 +38,8 @@ export function ResizeHandle({
   collapsed?: boolean
   edge?: 'start' | 'end'
   orientation?: 'vertical' | 'horizontal'
+  /** Runs synchronously on pointerdown before the first move so owners can drop layout transitions at once. */
+  onDragStart?: () => void
   onResize: (size: number, phase: ResizePhase) => void
   onReset: () => void
   onToggle?: () => void
@@ -44,7 +47,7 @@ export function ResizeHandle({
   style?: CSSProperties
 }) {
   useUiLocale()
-  const drag = useRef<{ pointer: number; position: number; from: number; last: number } | null>(null)
+  const drag = useRef<{ pointer: number; position: number; from: number; last: number; cleanup?: () => void } | null>(null)
   const [dragging, setDragging] = useState(false)
   const report = useRef(onResize)
   report.current = onResize
@@ -55,6 +58,7 @@ export function ResizeHandle({
       const current = drag.current
       if (!current) return
       drag.current = null
+      current.cleanup?.()
       delete document.documentElement.dataset.resizing
       report.current(current.last, 'commit')
     },
@@ -65,15 +69,29 @@ export function ResizeHandle({
   const position = (event: PointerEvent<HTMLDivElement>) => (horizontal ? event.clientY : event.clientX)
   const sizeAt = (at: number) => (drag.current ? drag.current.from + (at - drag.current.position) * direction : value)
 
+  const finish = (size: number, target?: HTMLDivElement | null) => {
+    const current = drag.current
+    if (!current) return
+    drag.current = null
+    current.cleanup?.()
+    if (target) {
+      try {
+        if (target.hasPointerCapture?.(current.pointer)) target.releasePointerCapture(current.pointer)
+      } catch {
+        // Ignore release errors when the pointer is already inactive.
+      }
+    }
+    setDragging(false)
+    delete document.documentElement.dataset.resizing
+    report.current(size, 'commit')
+  }
+
   const end = (event: PointerEvent<HTMLDivElement>) => {
     const current = drag.current
     if (!current || current.pointer !== event.pointerId) return
     // Only a release says where the pointer is; a cancelled or lost capture ends at the last size reported.
     const size = event.type === 'pointerup' ? sizeAt(position(event)) : current.last
-    drag.current = null
-    setDragging(false)
-    delete document.documentElement.dataset.resizing
-    onResize(size, 'commit')
+    finish(size, event.currentTarget)
   }
 
   const keydown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -118,13 +136,31 @@ export function ResizeHandle({
         onReset()
       }}
       onPointerDown={event => {
-        if (event.button !== 0 || drag.current) return
+        if (event.isPrimary === false || event.button !== 0 || drag.current) return
         // No text selection starts, and the pointer stays with the handle over frames and other elements.
         event.preventDefault()
-        event.currentTarget.setPointerCapture(event.pointerId)
-        const from = collapsed ? 0 : value
-        drag.current = { pointer: event.pointerId, position: position(event), from, last: from }
+        const target = event.currentTarget
+        try {
+          target.setPointerCapture(event.pointerId)
+        } catch {
+          // Synthetic or already-inactive pointers may reject capture.
+        }
+        const from = collapsed ? 0 : Math.min(Math.max(value, min), max)
+        const onBlur = () => {
+          const active = drag.current
+          if (!active) return
+          finish(active.last, target)
+        }
+        window.addEventListener('blur', onBlur)
+        drag.current = {
+          pointer: event.pointerId,
+          position: position(event),
+          from,
+          last: from,
+          cleanup: () => window.removeEventListener('blur', onBlur),
+        }
         document.documentElement.dataset.resizing = horizontal ? 'horizontal' : ''
+        onDragStart?.()
         setDragging(true)
       }}
       onPointerMove={event => {

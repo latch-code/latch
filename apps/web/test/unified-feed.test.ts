@@ -13,7 +13,7 @@ import {
   unifiedPinsFoldSummary,
   type UnifiedChatItem,
 } from '../src/agents/unifiedFeed.ts'
-import { computePinGridColumns } from '../src/agents/UnifiedPinnedGrid.tsx'
+import { computePinDisplayColumns, computePinGridColumns } from '../src/agents/UnifiedPinnedGrid.tsx'
 
 function makeAgentSummary(id: string, name: string, extra: Partial<CustomAgentSummary> = {}): CustomAgentSummary {
   return {
@@ -415,11 +415,19 @@ describe('unified IM pinned grid & real-IM recent-reply feed', () => {
     expect(orderPinnedItems(pinned, []).map(i => i.key)).toEqual(['agent:a', 'room:r1', 'agent:b', 'agent:c'])
   })
 
-  it('scales pinned grid column count with container width so widening the sidebar reveals more pinned items', () => {
+  it('scales pinned grid column count with container width while avoiding empty cramped tracks for small pin sets', () => {
     expect(computePinGridColumns(204)).toBe(3)
     expect(computePinGridColumns(248)).toBe(4)
     expect(computePinGridColumns(304)).toBe(5)
     expect(computePinGridColumns(364)).toBe(6)
     expect(computePinGridColumns(640)).toBe(8)
+    // With 3 pinned items, widening the sidebar keeps 3 balanced readable columns instead of jumping to 6 narrow slots.
+    expect(computePinDisplayColumns(204, 3)).toBe(3)
+    expect(computePinDisplayColumns(264, 3)).toBe(3)
+    expect(computePinDisplayColumns(380, 3)).toBe(3)
+    // With 6 pinned items, widening reveals 4 -> 5 -> 6 columns smoothly.
+    expect(computePinDisplayColumns(248, 6)).toBe(4)
+    expect(computePinDisplayColumns(304, 6)).toBe(5)
+    expect(computePinDisplayColumns(364, 6)).toBe(6)
   })
 })

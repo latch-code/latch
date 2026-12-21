@@ -90,7 +90,7 @@ function DockContents({ shell }: { shell: ShellState }) {
 }
 
 export function TerminalDock({ shell }: { shell: ShellState }) {
-  const { terminalTarget, terminalOpen, terminalDock, resizeTerminal, resetTerminal, dockHeight, dockLimit } = shell
+  const { terminalTarget, terminalOpen, terminalDock, startDockDrag, resizeTerminal, resetTerminal, dockHeight, dockLimit } = shell
   if (!terminalTarget || shell.terminalInPanel) return null
   return (
     <aside
@@ -109,6 +109,7 @@ export function TerminalDock({ shell }: { shell: ShellState }) {
           value={dockHeight}
           min={DOCK_MIN}
           max={dockLimit}
+          onDragStart={startDockDrag}
           onResize={resizeTerminal}
           onReset={resetTerminal}
         />

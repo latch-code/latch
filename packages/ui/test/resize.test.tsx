@@ -5,7 +5,7 @@ import { render } from 'vitest-browser-react'
 import { ResizeHandle, type ResizePhase } from '../src/index.ts'
 
 /** A column on the left with its handle on its end edge; widths are clamped by the owner, as the page does. */
-function Column({ onChange }: { onChange?: (width: number, phase: ResizePhase) => void }) {
+function Column({ onChange, onDragStart }: { onChange?: (width: number, phase: ResizePhase) => void; onDragStart?: () => void }) {
   const [width, setWidth] = useState(264)
   const [collapsed, setCollapsed] = useState(false)
   return (
@@ -17,6 +17,7 @@ function Column({ onChange }: { onChange?: (width: number, phase: ResizePhase) =
         max={480}
         collapsed={collapsed}
         style={{ top: 0, bottom: 0, left: (collapsed ? 0 : width) - 3 }}
+        onDragStart={onDragStart}
         onResize={(next, phase) => {
           onChange?.(next, phase)
           setWidth(Math.round(Math.min(480, Math.max(220, next))))
@@ -93,12 +94,14 @@ describe('resize handle', () => {
 
   it('reports the width under the pointer while dragging and once more on release, holding the pointer and the selection', async () => {
     const changes: Array<[number, ResizePhase]> = []
-    const screen = await render(<Column onChange={(width, phase) => changes.push([width, phase])} />)
+    const onDragStart = vi.fn()
+    const screen = await render(<Column onDragStart={onDragStart} onChange={(width, phase) => changes.push([width, phase])} />)
     const handle = screen.getByRole('separator', { name: '调整侧栏宽度' }).element()
     if (!(handle instanceof HTMLElement)) throw new Error('Expected the handle to be an HTML element')
     const capture = vi.spyOn(handle, 'setPointerCapture').mockImplementation(() => {})
     handle.dispatchEvent(pointer('pointerdown', 264))
     expect(capture).toHaveBeenCalledWith(1)
+    expect(onDragStart).toHaveBeenCalledOnce()
     expect(document.documentElement.dataset.resizing).toBe('')
     await expect.poll(() => handle.hasAttribute('data-dragging')).toBe(true)
     handle.dispatchEvent(pointer('pointermove', 300))

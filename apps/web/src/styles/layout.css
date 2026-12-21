@@ -58,7 +58,8 @@ body {
   :is(button, a, input, select, textarea, [tabindex]) {
   -webkit-app-region: no-drag;
 }
-body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titlebar {
+body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titlebar,
+:root:is([data-resizing], [data-pin-dragging]) .titlebar {
   -webkit-app-region: no-drag;
 }
 .titlebar-lead {
@@ -147,6 +148,10 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
 .app-shell:not([data-entry='sessions']) :is(.workspace, .inspector-column, .inspector-resize, .phone-list) {
   visibility: hidden;
   opacity: 0;
+}
+/* Skip layout & ResizeObserver churn inside the hidden Code workspace while dragging the sidebar on another entry. */
+.app-shell[data-resizing]:not([data-entry='sessions']) :is(.workspace, .inspector-column) {
+  content-visibility: hidden;
 }
 /* On desktop (>= 1024px), the single persistent sidebar serves sessions, marketplace AND 我的 Agent without unmounting. */
 @media (min-width: 1024px) {
