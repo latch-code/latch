@@ -94,6 +94,8 @@ const decks = {
   dataOnly: `${page(clip, slides()).replace('</body>', '<script type="application/ld+json">{}</script></body>')}`,
   frameworkDeck: `<!doctype html><html><head><link rel="stylesheet" href="https://cdn.example.invalid/deck.css"><script src="https://cdn.example.invalid/deck.js"></script></head><body><div class="slides"><section>One</section><section>Two</section></div></body></html>`,
   externalReport: `<!doctype html><html><head><link rel="stylesheet" href="https://cdn.example.invalid/site.css"></head><body><h1>Report</h1>${words}</body></html>`,
+  externalScript: `<!doctype html><html><head><script src="https://cdn.example.invalid/app.js"></script></head><body><div id="root"></div></body></html>`,
+  inlineHandler: `<!doctype html><html><body><button onclick="document.body.dataset.clicked='yes'">Run</button></body></html>`,
   // Long documents that happen to hold a block as large as a slide.
   closedDialog: `<!doctype html><html><head><style>body{margin:16px}.modal{position:fixed;left:10%;top:10%;width:800px;height:500px;display:none}</style></head><body><h1>Report</h1>${words}<div class="modal">Dialog</div></body></html>`,
   charts: `<!doctype html><html><head><style>.chart{width:900px;height:500px;margin:8px}</style></head><body><h1>Report</h1><div class="chart"></div><div class="chart"></div>${words}</body></html>`,
@@ -292,6 +294,8 @@ describe('HTML presentations', () => {
       ['centred', { scripts: true }],
       ['frameworkDeck', { external: true }],
       ['externalReport', {}],
+      ['externalScript', { external: true }],
+      ['inlineHandler', { scripts: true }],
     ] as const) {
       const { page } = await open(deck, 'html')
       await expect.poll(async () => (await last(page))?.settled, { message: deck }).toBe(true)

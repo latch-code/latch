@@ -64,6 +64,32 @@ function fit(){const s=Math.min(innerWidth/1280,innerHeight/720);document.getEle
 document.addEventListener('DOMContentLoaded',fit);addEventListener('resize',fit);
 document.addEventListener('keydown',e=>{if(e.key!=='ArrowRight')return;at=Math.min(all.length-1,at+1);all.forEach((s,i)=>s.classList.toggle('active',i===at))});
 </script></body></html>`
+const plain = `<!doctype html><html><head><style>body{font-family:system-ui;padding:24px}</style></head><body><h1>Plain HTML</h1><p>Static document without scripts</p></body></html>`
+const prototype = `<!doctype html><html><head><style>
+html,body{margin:0;height:100%;background:#0b0c0e;color:#eff0f2;font-family:system-ui}
+header{padding:12px 16px;background:#141518;border-bottom:1px solid rgba(255,255,255,.1)}
+main{padding:16px}
+nav{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);padding:6px 12px;border-radius:999px;background:#1d2026}
+</style></head><body>
+<header>Prototype header <svg width="8" height="8"><defs><symbol id="dot" viewBox="0 0 8 8"><circle cx="4" cy="4" r="3" fill="#fff"/></symbol></defs><use id="dot-use" href="#dot"/></svg></header>
+<main id="stage"></main>
+<nav><button id="toggle-btn" type="button">Switch</button></nav>
+<script>
+const initial = localStorage.getItem('theme') || 'dark';
+localStorage.setItem('theme', initial);
+sessionStorage.setItem('view', 'compare');
+document.cookie = 'mode=room';
+history.replaceState({ v: 1 }, '', '/variant/d');
+const render = (label) => {
+  document.getElementById('stage').innerHTML =
+    '<article id="rendered">' + label + ' · ' + localStorage.getItem('theme') + ' · ' + sessionStorage.getItem('view') + ' · ' + document.cookie + '</article>';
+};
+document.getElementById('toggle-btn').onclick = () => {
+  localStorage.setItem('theme', 'light');
+  render('Switched prototype');
+};
+render('Interactive prototype rendered');
+</script></body></html>`
 async function fixture(origin: string, manual = false) {
   const plugin: HarnessPlugin = {
     id: 'html-fixture',
@@ -76,7 +102,10 @@ async function fixture(origin: string, manual = false) {
         name: 'Fixture',
         model: 'fixture',
         async *stream() {
-          yield { type: 'text', text: '[slides.html](slides.html) [deck.html](deck.html) [hang.html](hang.html)' }
+          yield {
+            type: 'text',
+            text: '[slides.html](slides.html) [deck.html](deck.html) [hang.html](hang.html) [plain.html](plain.html) [prototype.html](prototype.html)',
+          }
           yield { type: 'finish', reason: 'stop' }
         },
       })
@@ -85,6 +114,8 @@ async function fixture(origin: string, manual = false) {
   const host = await startTestHost({ demo: false, plugins: [plugin], ...(manual ? { presenceMode: 'manual' } : {}) })
   await writeFile(join(host.workspaceRoot, 'slides.html'), html(origin))
   await writeFile(join(host.workspaceRoot, 'deck.html'), deck)
+  await writeFile(join(host.workspaceRoot, 'plain.html'), plain)
+  await writeFile(join(host.workspaceRoot, 'prototype.html'), prototype)
   await writeFile(
     join(host.workspaceRoot, 'hang.html'),
     '<!doctype html><html><body><p>Hanging page</p><script>while(1);</script></body></html>',
@@ -120,7 +151,11 @@ describe('opaque HTML previews', () => {
           const frame = page.frameLocator('iframe[title="文档预览"]')
           await frame.getByRole('heading', { name: 'Local HTML slides' }).waitFor()
           await frame.getByText('Static content', { exact: true }).waitFor()
-          // External resources are skipped silently, and a page without a desktop app has no way to run scripts.
+          // Scripted pages tell the reader that scripts did not run and linked scripts were skipped, without offering an unavailable button.
+          await preview.getByText('页面脚本没有运行。', { exact: false }).waitFor()
+          await preview.getByText('页面引用的脚本或样式文件没有加载', { exact: false }).waitFor()
+          await preview.getByText('只能在 Mac 上的 Latch 里运行页面脚本。', { exact: false }).waitFor()
+          expect(await preview.getByRole('button', { name: '运行页面脚本', exact: true }).count()).toBe(0)
           expect(await preview.getByRole('note').count()).toBe(0)
           await preview.getByRole('button', { name: '文件操作', exact: true }).click()
           expect(await page.getByRole('menuitem', { name: /运行页面脚本/u }).count()).toBe(0)
@@ -145,6 +180,19 @@ describe('opaque HTML previews', () => {
           await mkdir('test-results/html', { recursive: true })
           await page.screenshot({ path: `test-results/html/static-${width}-${theme}.png`, animations: 'disabled' })
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+          if (width === 1440) {
+            // Pure static HTML stays quiet with no notice banner.
+            await page.getByRole('button', { name: '预览文件：plain.html', exact: true }).click()
+            await frame.getByRole('heading', { name: 'Plain HTML' }).waitFor()
+            expect(await preview.locator('.ui-notice').count()).toBe(0)
+            // Non-deck interactive HTML keeps same-document SVG fragment references and tells why its scripted stage is empty.
+            await page.getByRole('button', { name: '预览文件：prototype.html', exact: true }).click()
+            await frame.getByText('Prototype header', { exact: false }).waitFor()
+            await preview.getByText('页面脚本没有运行。', { exact: false }).waitFor()
+            const protoFrame = page.frames().find(item => item.url().includes('/preview-frame/html.html'))!
+            expect(await protoFrame.locator('#dot-use').getAttribute('href')).toBe('#dot')
+            expect(await protoFrame.locator('#stage').evaluate(el => el.children.length)).toBe(0)
+          }
         } finally {
           await context.close()
         }
@@ -276,6 +324,37 @@ describe('opaque HTML previews', () => {
         expect(page.url()).toBe('latch://app/link/')
         await mkdir('test-results/html', { recursive: true })
         await page.screenshot({ path: 'test-results/html/desktop-scripts.png', animations: 'disabled' })
+        // A non-deck interactive prototype also offers the inline Run page scripts button, and ephemeral storage/cookie/history shims keep its scripts from crashing in the opaque frame.
+        await page.getByRole('button', { name: '预览文件：prototype.html', exact: true }).click()
+        await page.frameLocator('iframe').getByText('Prototype header', { exact: false }).waitFor()
+        await preview.getByText('页面脚本没有运行。', { exact: false }).waitFor()
+        // The notice fits cleanly inside the preview without pushing the sandbox past the panel height.
+        expect(
+          await page.evaluate(() => {
+            const body = document.querySelector('.file-preview-body') as HTMLElement
+            const notice = document.querySelector('.html-preview > .ui-notice') as HTMLElement
+            return body.scrollHeight <= body.clientHeight + 1 && Number.parseFloat(getComputedStyle(notice).marginLeft) > 0
+          }),
+        ).toBe(true)
+        await page.screenshot({ path: 'test-results/html/desktop-prototype-static.png', animations: 'disabled' })
+        await preview.getByRole('button', { name: '运行页面脚本', exact: true }).click()
+        await preview.getByText('页面脚本没有运行', { exact: false }).waitFor({ state: 'detached' })
+        await page
+          .frameLocator('iframe')
+          .getByText('Interactive prototype rendered · dark · compare · mode=room', { exact: true })
+          .waitFor()
+        const protoScriptFrame = page.frames().find(item => item.url().startsWith('latch-frame://preview/html-script.html'))!
+        expect(await protoScriptFrame.evaluate(() => self.origin)).toBe('null')
+        await page.frameLocator('iframe').getByRole('button', { name: 'Switch', exact: true }).click()
+        await page.frameLocator('iframe').getByText('Switched prototype · light · compare · mode=room', { exact: true }).waitFor()
+        await page.screenshot({ path: 'test-results/html/desktop-prototype-scripts.png', animations: 'disabled' })
+        // Reopening keeps the file's script preference, while ephemeral storage starts clean every time.
+        await closeActiveFile(page)
+        await page.getByRole('button', { name: '预览文件：prototype.html', exact: true }).click()
+        await page
+          .frameLocator('iframe')
+          .getByText('Interactive prototype rendered · dark · compare · mode=room', { exact: true })
+          .waitFor()
         // A deck offers its scripts where it shows, and running them hands it the keyboard.
         await page.getByRole('button', { name: '预览文件：deck.html', exact: true }).click()
         await page.frameLocator('iframe').getByText('First slide', { exact: true }).waitFor()

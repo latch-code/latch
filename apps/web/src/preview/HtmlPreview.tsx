@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, IconButton, InlineNotice } from '@latch-code/ui'
 import { ArrowLeft, ArrowRight } from 'lucide-react'
 import { currentShell } from '../core/shell.ts'
@@ -20,6 +20,7 @@ const COPY = defineCopy(
     onMac: '只能在 Mac 上的 Latch 里运行页面脚本。',
     previous: '上一页',
     next: '下一页',
+    noticeJoin: '',
   },
   {
     runScripts: 'Run page scripts',
@@ -31,6 +32,7 @@ const COPY = defineCopy(
     onMac: 'Page scripts run only in Latch on the Mac.',
     previous: 'Previous page',
     next: 'Next page',
+    noticeJoin: ' ',
   },
 )
 
@@ -83,8 +85,18 @@ export function HtmlPreview({
   }, [])
   const [focusFrame, setFocusFrame] = useState(false)
   const [error, setError] = useState(false)
+  useEffect(() => {
+    setError(false)
+  }, [versionKey])
   const enabled = available && scripts
-  const scriptsOff = scriptsLeftOut && detected !== undefined && !enabled
+  const scriptsOff = scriptsLeftOut && !enabled
+  const noticeText = [
+    scriptsOff ? COPY.didNotRun : '',
+    externalLeftOut ? COPY.assetsMissing : '',
+    scriptsOff && !available ? (local ? COPY.oldShell : COPY.onMac) : '',
+  ]
+    .filter(Boolean)
+    .join(COPY.noticeJoin)
   const bytes = useMemo(() => new TextEncoder().encode(text).buffer, [text])
   const message = useCallback((value: unknown) => {
     if (!isFrameEvent(value)) return
@@ -137,7 +149,7 @@ export function HtmlPreview({
         <InlineNotice tone="error">{COPY.unavailable}</InlineNotice>
       ) : (
         <>
-          {(scriptsOff || externalLeftOut) && (
+          {noticeText && (
             <InlineNotice
               action={
                 scriptsOff && available ? (
@@ -146,9 +158,7 @@ export function HtmlPreview({
                   </Button>
                 ) : undefined
               }>
-              {scriptsOff && COPY.didNotRun}
-              {externalLeftOut && COPY.assetsMissing}
-              {scriptsOff && !available && (local ? COPY.oldShell : COPY.onMac)}
+              {noticeText}
             </InlineNotice>
           )}
           <FileSandbox

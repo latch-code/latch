@@ -19,7 +19,8 @@ const removeResource = (reference: string) => {
 const send = (value: unknown) => port?.postMessage(value)
 let shape: PageShape = { slides: [] }
 let scriptsLeftOut = false
-let externalLeftOut = false
+let externalScriptsLeftOut = false
+let externalStylesLeftOut = false
 let settled = false
 /** The slide in view of a static deck this frame pages through itself. */
 let pageIndex: number | undefined
@@ -29,8 +30,8 @@ const report = () =>
     blocked: Math.min(blocked, 100_000),
     ...(shape.canvas ? { canvas: shape.canvas } : {}),
     ...(scriptsLeftOut ? { scripts: true } : {}),
-    // Pages that merely lose an external file stay quiet; a deck loses what makes it work, and nothing here would say so.
-    ...(externalLeftOut && (shape.canvas || shape.slides.length >= 2) ? { external: true } : {}),
+    // External scripts always affect rendering or interactivity; stylesheet-only losses stay quiet outside decks.
+    ...(externalScriptsLeftOut || (externalStylesLeftOut && (shape.canvas || shape.slides.length >= 2)) ? { external: true } : {}),
     ...(settled ? { settled: true } : {}),
     ...(pageIndex === undefined ? {} : { pages: { index: pageIndex, count: Math.min(shape.slides.length, 9999) } }),
   })
@@ -136,7 +137,8 @@ async function render(data: ArrayBuffer, fit: boolean, wantedPage: number) {
       if (tag !== 'base' && tag !== 'meta') {
         const resource = element.getAttribute('src') ?? element.getAttribute('href') ?? element.getAttribute('data')
         if (resource) removeResource(resource)
-        if (resource && tag === 'link' && /(?:^|\s)stylesheet(?:\s|$)/iu.test(element.getAttribute('rel') ?? '')) externalLeftOut = true
+        if (resource && tag === 'link' && /(?:^|\s)stylesheet(?:\s|$)/iu.test(element.getAttribute('rel') ?? ''))
+          externalStylesLeftOut = true
       }
       element.remove()
       continue
@@ -144,7 +146,7 @@ async function render(data: ArrayBuffer, fit: boolean, wantedPage: number) {
     if (tag === 'script') {
       if (element.hasAttribute('src')) {
         removeResource(element.getAttribute('src')!)
-        externalLeftOut = true
+        if (runs(element)) externalScriptsLeftOut = true
         element.remove()
         continue
       }
@@ -157,11 +159,13 @@ async function render(data: ArrayBuffer, fit: boolean, wantedPage: number) {
     for (const attribute of [...element.attributes]) {
       const name = attribute.name.toLowerCase()
       if ((!scriptMode && name.startsWith('on')) || ['srcdoc', 'ping', 'action', 'formaction', 'autofocus'].includes(name)) {
+        if (!scriptMode && name.startsWith('on')) scriptsLeftOut = true
         element.removeAttribute(attribute.name)
         continue
       }
       if (['src', 'srcset', 'poster', 'background', 'data', 'href', 'xlink:href'].includes(name) && tag !== 'a') {
         if (name !== 'srcset' && /^(?:data:|blob:)/iu.test(attribute.value)) continue
+        if ((name === 'href' || name === 'xlink:href') && attribute.value.startsWith('#')) continue
         removeResource(attribute.value)
         element.removeAttribute(attribute.name)
       }
@@ -183,6 +187,7 @@ async function render(data: ArrayBuffer, fit: boolean, wantedPage: number) {
   // A page's start-up and its one-time measurements must see the viewport it will keep.
   if (shape.canvas && fit) await viewportOf(shape.canvas.width, shape.canvas.height)
   if (scriptMode) {
+    installSandboxShims()
     await runScripts(scripts)
     try {
       if (!shape.canvas) shape = readPageShape()
@@ -192,6 +197,148 @@ async function render(data: ArrayBuffer, fit: boolean, wantedPage: number) {
   } else pageIndex = settleStaticPage(shape, wantedPage)
   settled = true
   report()
+}
+
+const MAX_STORAGE_KEYS = 2000
+const MAX_STORAGE_CHARS = 5_000_000
+const MAX_COOKIES = 100
+
+/** Ephemeral in-memory Storage for opaque `sandbox="allow-scripts"` frames, so scripts reading storage do not crash with SecurityError. */
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>()
+  let chars = 0
+  const methods: Record<string, unknown> = {
+    get length() {
+      return store.size
+    },
+    key(index: number) {
+      if (!Number.isFinite(index) || index < 0) return null
+      const keys = [...store.keys()]
+      return keys[Math.trunc(index)] ?? null
+    },
+    getItem(key: string) {
+      const k = String(key)
+      return store.has(k) ? store.get(k)! : null
+    },
+    setItem(key: string, value: string) {
+      const k = String(key),
+        v = String(value)
+      const previous = store.get(k)
+      const nextChars = chars - (previous ? k.length + previous.length : 0) + k.length + v.length
+      if ((!store.has(k) && store.size >= MAX_STORAGE_KEYS) || nextChars > MAX_STORAGE_CHARS)
+        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError')
+      store.set(k, v)
+      chars = nextChars
+    },
+    removeItem(key: string) {
+      const k = String(key)
+      const previous = store.get(k)
+      if (previous === undefined) return
+      chars -= k.length + previous.length
+      store.delete(k)
+    },
+    clear() {
+      store.clear()
+      chars = 0
+    },
+  }
+  return new Proxy(methods as unknown as Storage, {
+    get(target, prop, receiver) {
+      if (typeof prop === 'symbol' || prop in target) return Reflect.get(target, prop, receiver)
+      return store.get(prop)
+    },
+    set(target, prop, value) {
+      if (typeof prop === 'symbol' || prop in target) return false
+      ;(target as unknown as { setItem(k: string, v: string): void }).setItem(prop, String(value))
+      return true
+    },
+    deleteProperty(target, prop) {
+      if (typeof prop === 'symbol' || prop in target) return false
+      ;(target as unknown as { removeItem(k: string): void }).removeItem(prop)
+      return true
+    },
+    has(target, prop) {
+      return typeof prop === 'string' && (prop in target || store.has(prop))
+    },
+    ownKeys() {
+      return [...store.keys()]
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      if (typeof prop !== 'string' || !store.has(prop)) return undefined
+      return { configurable: true, enumerable: true, writable: true, value: store.get(prop) }
+    },
+  })
+}
+
+/**
+ * Provides frame-local, non-persistent shims for Storage, cookies and opaque-origin history URL mutations so interactive
+ * prototypes do not throw SecurityError inside `sandbox="allow-scripts"`. Nothing persists or crosses the frame boundary.
+ */
+function installSandboxShims(): void {
+  for (const name of ['localStorage', 'sessionStorage'] as const) {
+    try {
+      void globalThis[name]
+    } catch {
+      try {
+        Object.defineProperty(globalThis, name, { configurable: true, enumerable: true, value: createMemoryStorage() })
+      } catch {
+        /* Host browser disallowed overriding this property. */
+      }
+    }
+  }
+  try {
+    void document.cookie
+  } catch {
+    try {
+      const jar = new Map<string, string>()
+      Object.defineProperty(document, 'cookie', {
+        configurable: true,
+        get: () => [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; '),
+        set: (raw: string) => {
+          const parts = String(raw).split(';')
+          const pair = parts[0]?.trim()
+          if (!pair) return
+          const eq = pair.indexOf('=')
+          const key = (eq === -1 ? '' : pair.slice(0, eq)).trim()
+          const value = (eq === -1 ? pair : pair.slice(eq + 1)).trim()
+          const expired = parts.slice(1).some(attr => {
+            const trimmed = attr.trim()
+            if (/^max-age\s*=\s*(?:0|-)/iu.test(trimmed)) return true
+            const expires = /^expires\s*=\s*(.+)$/iu.exec(trimmed)
+            if (!expires) return false
+            const time = Date.parse(expires[1]!)
+            return Number.isFinite(time) && time <= Date.now()
+          })
+          if (expired) {
+            jar.delete(key)
+            return
+          }
+          if (!jar.has(key) && jar.size >= MAX_COOKIES) return
+          jar.set(key, value)
+        },
+      })
+    } catch {
+      /* Host browser disallowed overriding document.cookie. */
+    }
+  }
+  for (const method of ['replaceState', 'pushState'] as const) {
+    const original = history[method]
+    if (typeof original !== 'function') continue
+    history[method] = function (state: unknown, unused: string, url?: string | URL | null) {
+      try {
+        return url === undefined ? original.call(this, state, unused) : original.call(this, state, unused, url)
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'SecurityError' && url !== undefined) {
+          try {
+            return original.call(this, state, unused)
+          } catch {
+            return undefined
+          }
+        }
+        throw error
+      }
+    }
+  }
 }
 function viewportOf(width: number, height: number) {
   return new Promise<void>(done => {
