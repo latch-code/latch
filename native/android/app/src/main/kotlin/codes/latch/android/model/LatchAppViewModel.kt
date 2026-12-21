@@ -23,6 +23,7 @@ import codes.latch.core.AttachmentLabel
 import codes.latch.core.BoardWait
 import codes.latch.core.FastTime
 import codes.latch.core.LatchWorkspaceClient
+import codes.latch.core.LatestFrameCoalescer
 import codes.latch.core.LinkBinding
 import codes.latch.core.NativeConnectionMode
 import codes.latch.core.NativeDiscoveryWire
@@ -46,8 +47,13 @@ import codes.latch.core.SecurityText
 import codes.latch.core.ShellUnwrap
 import codes.latch.core.TranscriptTurnProjector
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -571,9 +577,16 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   private var prefetchSessionsJob: Job? = null
   private var currentHostInstanceId: String = ""
   private var publicationGate: NativeTaskPublicationGate? = null
-  private var latestStreamCandidate: NativeTaskCandidate? = null
+  private var streamCoalescer: LatestFrameCoalescer<NativeTaskCandidate>? = null
   private var streamCoalescerJob: Job? = null
+  private var inlineFileResolveJob: Job? = null
   private var queueExpiryJob: Job? = null
+
+  // Single-threaded IO dispatcher guarantees strict FIFO ordering for encrypted vault disk I/O off the Main thread.
+  private val vaultIoDispatcher = Dispatchers.IO.limitedParallelism(1)
+  private val seenSessionsCache = ConcurrentHashMap<String, SeenSessionsRecord>()
+  @Volatile private var stageHydrated = false
+  @Volatile private var appearanceMutated = false
 
   // In-memory LRU of recently read session details & earlier history pages (cleared on background/window expiry!)
   private val memoryDetails = LinkedHashMap<String, JsonObject>(12, 0.75f, true)
@@ -584,27 +597,42 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   private var lastDetailFingerprint: String = ""
 
   init {
-    val prefs = vaultStore.loadPreferences()
-    val devices = vaultStore.loadDevices().filterNot { it.prepared }
-    val activeId = prefs.activeHostId?.takeIf { id -> devices.any { it.hostId == id } } ?: devices.firstOrNull()?.hostId
-    val modes = prefs.connectionModes.mapValues { NativeConnectionMode.fromWire(it.value) }
-    _uiState.update {
-      it.copy(
-        pairedDevices = devices,
-        activeHostId = activeId,
-        connectionModes = modes,
-        pendingControls = activeId?.let { hid -> vaultStore.loadPendingControls(hid) }.orEmpty(),
-        biometricLockEnabled = prefs.biometricLockEnabled,
-        themeMode = runCatching { ThemeModeChoice.valueOf(prefs.themeMode) }.getOrDefault(ThemeModeChoice.SYSTEM),
-        surfacePalette = runCatching { SurfacePaletteChoice.valueOf(prefs.surfacePalette) }.getOrDefault(SurfacePaletteChoice.INK),
-        accentChoice = runCatching { AccentChoice.valueOf(prefs.accentChoice) }.getOrDefault(AccentChoice.BLUE),
-        motionChoice = runCatching { MotionChoice.valueOf(prefs.motionChoice) }.getOrDefault(MotionChoice.SYSTEM),
-        languageChoice = runCatching { LanguageChoice.valueOf(prefs.languageChoice) }.getOrDefault(LanguageChoice.ZH_CN),
-      )
-    }
-    if (activeId != null) {
-      appliedCursors.putAll(vaultStore.loadEventCursors(activeId))
-      vaultStore.loadCachedSnapshotMetadata(activeId)?.let { applySnapshotJson(it) }
+    viewModelScope.launch {
+      val bootstrap = withContext(vaultIoDispatcher) {
+        val prefs = vaultStore.loadPreferences()
+        val devices = vaultStore.loadDevices().filterNot { it.prepared }
+        val activeId = prefs.activeHostId?.takeIf { id -> devices.any { it.hostId == id } } ?: devices.firstOrNull()?.hostId
+        val controls = activeId?.let { vaultStore.loadPendingControls(it) }.orEmpty()
+        val cursors = activeId?.let { vaultStore.loadEventCursors(it) }.orEmpty()
+        val seen = activeId?.let { vaultStore.loadSeenSessions(it) }
+        val cachedSnap = activeId?.let { vaultStore.loadCachedSnapshotMetadata(it) }
+        VaultBootstrap(prefs, devices, activeId, controls, cursors, seen, cachedSnap)
+      }
+      if (stageHydrated) return@launch
+      val modes = bootstrap.prefs.connectionModes.mapValues { NativeConnectionMode.fromWire(it.value) }
+      if (bootstrap.activeId != null) {
+        appliedCursors.putAll(bootstrap.cursors)
+        bootstrap.seen?.let { seenSessionsCache[bootstrap.activeId] = it }
+      }
+      _uiState.update { prev ->
+        if (stageHydrated) return@update prev
+        val base = prev.copy(
+          pairedDevices = bootstrap.devices,
+          activeHostId = bootstrap.activeId,
+          connectionModes = modes,
+          pendingControls = bootstrap.controls,
+        )
+        if (appearanceMutated) base
+        else base.copy(
+          biometricLockEnabled = bootstrap.prefs.biometricLockEnabled,
+          themeMode = runCatching { ThemeModeChoice.valueOf(bootstrap.prefs.themeMode) }.getOrDefault(ThemeModeChoice.SYSTEM),
+          surfacePalette = runCatching { SurfacePaletteChoice.valueOf(bootstrap.prefs.surfacePalette) }.getOrDefault(SurfacePaletteChoice.INK),
+          accentChoice = runCatching { AccentChoice.valueOf(bootstrap.prefs.accentChoice) }.getOrDefault(AccentChoice.BLUE),
+          motionChoice = runCatching { MotionChoice.valueOf(bootstrap.prefs.motionChoice) }.getOrDefault(MotionChoice.SYSTEM),
+          languageChoice = runCatching { LanguageChoice.valueOf(bootstrap.prefs.languageChoice) }.getOrDefault(LanguageChoice.ZH_CN),
+        )
+      }
+      bootstrap.cachedSnap?.let { if (!stageHydrated) applySnapshotJson(it) }
     }
 
     discovery.startObservingNetwork { sig ->
@@ -614,6 +642,16 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       }
     }
   }
+
+  private data class VaultBootstrap(
+    val prefs: AppPreferencesRecord,
+    val devices: List<PreparedNativeDevice>,
+    val activeId: String?,
+    val controls: List<PendingControlRecord>,
+    val cursors: Map<String, AppliedSseCursor>,
+    val seen: SeenSessionsRecord?,
+    val cachedSnap: JsonObject?,
+  )
 
   private fun onNetworkRouteChanged(usable: Boolean, onLocalNetwork: Boolean) {
     val client = workspaceClient
@@ -634,7 +672,9 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   fun onAppBackgrounded() {
     // Immediate withdrawal of all private conversation body, queue, diff & previews on backgrounding (`native/android/AGENTS.md`)
-    flushCursorsNow()
+    flushCursorsAsync()
+    inlineFileResolveJob?.cancel()
+    workspaceClient?.transport?.setPaddingStandby(true)
     memoryDetails.clear()
     earlierHistoryBySession.clear()
     prefetchedEarlierPage.clear()
@@ -666,6 +706,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     _uiState.update { it.copy(privacyCurtainVisible = false) }
     if (_uiState.value.activeDevice == null) return
     val client = workspaceClient
+    client?.transport?.setPaddingStandby(false)
     if (client == null || client.transport.isClosed) {
       connectToActiveComputer(activity)
     } else {
@@ -806,6 +847,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     language: LanguageChoice = _uiState.value.languageChoice,
     biometric: Boolean = _uiState.value.biometricLockEnabled,
   ) {
+    appearanceMutated = true
     _uiState.update {
       it.copy(
         themeMode = themeMode,
@@ -821,18 +863,19 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   private fun persistPreferences() {
     val s = _uiState.value
-    vaultStore.savePreferences(
-      AppPreferencesRecord(
-        activeHostId = s.activeHostId,
-        biometricLockEnabled = s.biometricLockEnabled,
-        themeMode = s.themeMode.name,
-        surfacePalette = s.surfacePalette.name,
-        accentChoice = s.accentChoice.name,
-        motionChoice = s.motionChoice.name,
-        languageChoice = s.languageChoice.name,
-        connectionModes = s.connectionModes.mapValues { it.value.wireValue },
-      ),
+    val record = AppPreferencesRecord(
+      activeHostId = s.activeHostId,
+      biometricLockEnabled = s.biometricLockEnabled,
+      themeMode = s.themeMode.name,
+      surfacePalette = s.surfacePalette.name,
+      accentChoice = s.accentChoice.name,
+      motionChoice = s.motionChoice.name,
+      languageChoice = s.languageChoice.name,
+      connectionModes = s.connectionModes.mapValues { it.value.wireValue },
     )
+    viewModelScope.launch(vaultIoDispatcher) {
+      vaultStore.savePreferences(record)
+    }
   }
 
   fun postToast(message: String, isError: Boolean = false) {
@@ -888,12 +931,12 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
               }
             },
             onPersistPrepared = { dev ->
-              val updated = vaultStore.upsertDevice(dev)
+              val updated = withContext(vaultIoDispatcher) { vaultStore.upsertDevice(dev) }
               _uiState.update { st -> st.copy(pairedDevices = updated.filterNot { d -> d.prepared }, activeHostId = dev.hostId) }
             },
           )
         }
-        val list = vaultStore.upsertDevice(enrolled).filterNot { it.prepared }
+        val list = withContext(vaultIoDispatcher) { vaultStore.upsertDevice(enrolled) }.filterNot { it.prepared }
         _uiState.update {
           it.copy(
             pairedDevices = list,
@@ -908,7 +951,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       } catch (e: CancellationException) {
         throw e
       } catch (e: Throwable) {
-        identityManager.deleteIdentity(aliasPrefix)
+        withContext(vaultIoDispatcher) { identityManager.deleteIdentity(aliasPrefix) }
         val msg = (e as? NativeException)?.message ?: e.message ?: "配对未能完成"
         _uiState.update {
           it.copy(pairing = PairingUiState(inProgress = false, errorMessage = msg))
@@ -921,7 +964,6 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     if (_uiState.value.activeHostId == hostId && workspaceClient != null) return
     disconnectCurrentWorkspace(clearWindow = true)
     appliedCursors.clear()
-    appliedCursors.putAll(vaultStore.loadEventCursors(hostId))
     _liveStreamState.value = LiveStreamSnapshot()
     _uiState.update {
       it.copy(
@@ -932,13 +974,35 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         settledTurns = emptyList(),
         liveText = "",
         liveReasoning = "",
-        pendingControls = vaultStore.loadPendingControls(hostId),
+        pendingControls = emptyList(),
       )
     }
     persistPreferences()
-    vaultStore.loadCachedSnapshotMetadata(hostId)?.let { applySnapshotJson(it) }
-    connectToActiveComputer(activity, manualRetry = true)
+    viewModelScope.launch {
+      val (cursors, controls, seen, cachedSnap) = withContext(vaultIoDispatcher) {
+        HostSwitchData(
+          cursors = vaultStore.loadEventCursors(hostId),
+          controls = vaultStore.loadPendingControls(hostId),
+          seen = vaultStore.loadSeenSessions(hostId),
+          cachedSnap = vaultStore.loadCachedSnapshotMetadata(hostId),
+        )
+      }
+      if (_uiState.value.activeHostId != hostId) return@launch
+      appliedCursors.clear()
+      appliedCursors.putAll(cursors)
+      seen?.let { seenSessionsCache[hostId] = it }
+      _uiState.update { it.copy(pendingControls = controls) }
+      cachedSnap?.let { applySnapshotJson(it) }
+      connectToActiveComputer(activity, manualRetry = true)
+    }
   }
+
+  private data class HostSwitchData(
+    val cursors: Map<String, AppliedSseCursor>,
+    val controls: List<PendingControlRecord>,
+    val seen: SeenSessionsRecord?,
+    val cachedSnap: JsonObject?,
+  )
 
   fun removePairedComputerLocally(hostId: String) {
     val target = _uiState.value.pairedDevices.firstOrNull { it.hostId == hostId }
@@ -951,8 +1015,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       }
       disconnectCurrentWorkspace(clearWindow = true)
     }
-    target?.let { identityManager.deleteIdentity(it.keyAliasPrefix) }
-    val remaining = vaultStore.removeDevice(hostId).filterNot { it.prepared }
+    seenSessionsCache.remove(hostId)
+    val remaining = _uiState.value.pairedDevices.filterNot { it.hostId == hostId }
     val nextHostId = remaining.firstOrNull()?.hostId
     _liveStreamState.value = LiveStreamSnapshot()
     _uiState.update {
@@ -971,6 +1035,10 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       )
     }
     persistPreferences()
+    viewModelScope.launch(vaultIoDispatcher) {
+      target?.let { identityManager.deleteIdentity(it.keyAliasPrefix) }
+      vaultStore.removeDevice(hostId)
+    }
   }
 
   fun connectToActiveComputer(activity: FragmentActivity?, manualRetry: Boolean = false) {
@@ -1004,9 +1072,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           identity = identity,
           transport = winner.transport,
           companionDialer = {
-            kotlinx.coroutines.runBlocking {
-              dialRacedTransport(device, identity, recovering = false, manualRetry = false).transport
-            }
+            dialRacedTransport(device, identity, recovering = false, manualRetry = false).transport
           },
         )
         withContext(Dispatchers.IO) { client.checkRevocation() }
@@ -1022,7 +1088,10 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         }
 
         val snap = withContext(Dispatchers.IO) { client.getSnapshot() }
-        vaultStore.cacheSnapshotMetadata(device.hostId, snap)
+        withContext(vaultIoDispatcher) {
+          vaultStore.cacheSnapshotMetadata(device.hostId, snap)
+          ensureSeenLoadedIo(device.hostId)
+        }
         applySnapshotJson(snap)
 
         if (retainedLease != null && retainedLease.isActive()) {
@@ -1089,9 +1158,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             identity = identity,
             transport = winner.transport,
             companionDialer = {
-              kotlinx.coroutines.runBlocking {
-                dialRacedTransport(device, identity, recovering = false, manualRetry = false).transport
-              }
+              dialRacedTransport(device, identity, recovering = false, manualRetry = false).transport
             },
           )
           withContext(Dispatchers.IO) { client.checkRevocation() }
@@ -1223,7 +1290,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     try {
       val refreshedBook = withContext(Dispatchers.IO) { client.refreshAddressBook() }
       if (refreshedBook.generation > 0) {
-        vaultStore.upsertDevice(client.profile)
+        withContext(vaultIoDispatcher) { vaultStore.upsertDevice(client.profile) }
       }
     } catch (_: Exception) {
     }
@@ -1241,9 +1308,16 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     startEventStream(client, _uiState.value.selectedSessionId)
   }
 
-  private fun restorePendingOutbox(hostId: String, lease: codes.latch.core.VerificationLease?) {
-    val pending = vaultStore.loadPendingWrites(hostId, lease).firstOrNull()
-    val controls = vaultStore.loadPendingControls(hostId)
+  private fun ensureSeenLoadedIo(hostId: String) {
+    if (!seenSessionsCache.containsKey(hostId)) {
+      vaultStore.loadSeenSessions(hostId)?.let { seenSessionsCache[hostId] = it }
+    }
+  }
+
+  private suspend fun restorePendingOutbox(hostId: String, lease: codes.latch.core.VerificationLease?) {
+    val (pending, controls) = withContext(vaultIoDispatcher) {
+      vaultStore.loadPendingWrites(hostId, lease).firstOrNull() to vaultStore.loadPendingControls(hostId)
+    }
     _uiState.update { st ->
       st.copy(
         pendingControls = controls,
@@ -1261,7 +1335,10 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   private suspend fun refreshSnapshotAndSelectedSession(client: LatchWorkspaceClient) {
     val snap = withContext(Dispatchers.IO) { client.getSnapshot() }
-    vaultStore.cacheSnapshotMetadata(client.profile.hostId, snap)
+    withContext(vaultIoDispatcher) {
+      vaultStore.cacheSnapshotMetadata(client.profile.hostId, snap)
+      ensureSeenLoadedIo(client.profile.hostId)
+    }
     applySnapshotJson(snap)
     val selected = _uiState.value.selectedSessionId
     if (selected != null) {
@@ -1273,22 +1350,28 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     val hostId = _uiState.value.activeHostId ?: return
     appliedCursors[sessionKey] = AppliedSseCursor(sessionKey = sessionKey, epoch = epoch, seq = seq)
     if (cursorFlushJob?.isActive != true) {
-      cursorFlushJob = viewModelScope.launch(Dispatchers.IO) {
+      cursorFlushJob = viewModelScope.launch(vaultIoDispatcher) {
         delay(1500L)
-        flushCursorsNow(hostId)
+        val snapshot = appliedCursors.values.toList()
+        if (snapshot.isNotEmpty()) vaultStore.saveEventCursors(hostId, snapshot)
       }
     }
   }
 
-  private fun flushCursorsNow(hostId: String? = _uiState.value.activeHostId) {
-    if (hostId != null && appliedCursors.isNotEmpty()) {
-      vaultStore.saveEventCursors(hostId, appliedCursors.values.toList())
+  private fun flushCursorsAsync(hostId: String? = _uiState.value.activeHostId) {
+    val targetHost = hostId ?: return
+    val snapshot = appliedCursors.values.toList()
+    if (snapshot.isEmpty()) return
+    viewModelScope.launch(vaultIoDispatcher) {
+      vaultStore.saveEventCursors(targetHost, snapshot)
     }
   }
 
   private fun startEventStream(client: LatchWorkspaceClient, sessionId: String?) {
     sseJob?.cancel()
     streamCoalescerJob?.cancel()
+    streamCoalescer?.close()
+    streamCoalescer = null
     val instanceId = currentHostInstanceId
     val cursorKey = sessionId ?: "__list__"
     // Resume SSE ONLY when we have an applied cursor matching the current Host instanceId!
@@ -1298,17 +1381,14 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       val gate = publicationGate?.also { it.bind(instanceId, sessionId) }
         ?: NativeTaskPublicationGate(instanceId, sessionId).also { publicationGate = it }
       val ticket = gate.capture()
-      // 24 ms frame coalescer so bursty SSE deltas never flood Compose state!
+      // Event-driven 24 ms coalescer: suspends completely when idle (0% CPU wakeups) and never drops the final frame.
+      val coalescer = LatestFrameCoalescer<NativeTaskCandidate>(windowMs = 24L)
+      streamCoalescer = coalescer
       streamCoalescerJob = viewModelScope.launch {
-        while (isActive) {
-          delay(24L)
-          val cand = latestStreamCandidate
-          if (cand != null) {
-            latestStreamCandidate = null
-            val accepted = gate.acceptStream(cand, ticket)
-            if (accepted != null) {
-              applyTaskDetailOffThread(accepted)
-            }
+        coalescer.collect { cand ->
+          val accepted = gate.acceptStream(cand, ticket)
+          if (accepted != null) {
+            applyTaskDetailOffThread(accepted)
           }
         }
       }
@@ -1324,13 +1404,17 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             recordCursor(cursorKey, ep, seq)
           },
           onTaskCandidate = { cand ->
-            latestStreamCandidate = cand
+            streamCoalescer?.offer(cand)
           },
           onRefreshOrInvalidate = { _, payload ->
             // Skip unnecessary full /tasks/:id GET if invalidation explicitly names a different session!
             val targetId = payload?.get("sessionId")?.str() ?: payload?.get("taskId")?.str()
             try {
               val snap = client.getSnapshot()
+              withContext(vaultIoDispatcher) {
+                vaultStore.cacheSnapshotMetadata(client.profile.hostId, snap)
+                ensureSeenLoadedIo(client.profile.hostId)
+              }
               withContext(Dispatchers.Main) { applySnapshotJson(snap) }
               val curSid = _uiState.value.selectedSessionId
               if (curSid != null && (targetId == null || targetId == curSid)) {
@@ -1364,9 +1448,13 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   private fun disconnectCurrentWorkspace(clearWindow: Boolean) {
     sseJob?.cancel()
     streamCoalescerJob?.cancel()
+    streamCoalescer?.close()
+    inlineFileResolveJob?.cancel()
     idleLanUpgradeJob?.cancel()
     sseJob = null
     streamCoalescerJob = null
+    streamCoalescer = null
+    inlineFileResolveJob = null
     try {
       workspaceClient?.close()
     } catch (_: Exception) {
@@ -1375,7 +1463,12 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     if (clearWindow) {
       queueExpiryJob?.cancel()
       memoryDetails.clear()
-      _uiState.value.activeHostId?.let { vaultStore.purgeBodyCaches(it) }
+      val hostToPurge = _uiState.value.activeHostId
+      if (hostToPurge != null) {
+        viewModelScope.launch(vaultIoDispatcher) {
+          vaultStore.purgeBodyCaches(hostToPurge)
+        }
+      }
       _uiState.update {
         it.copy(
           connectionState = "offline",
@@ -1402,7 +1495,9 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           runCatching {
             val (detail, _) = client.getTaskDetail(sid)
             synchronized(memoryDetails) { memoryDetails[sid] = detail }
-            vaultStore.cacheTaskDetailBody(client.profile.hostId, sid, detail, lease)
+            withContext(vaultIoDispatcher) {
+              vaultStore.cacheTaskDetailBody(client.profile.hostId, sid, detail, lease)
+            }
             // Pre-warm AST cache for last 4 messages on Default dispatcher so tap opens in 0 ms!
             val msgs = (detail["messages"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty().takeLast(6)
             withContext(Dispatchers.Default) {
@@ -1416,6 +1511,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   fun openSession(sessionId: String?, shelfId: String? = null, fromAgentId: String? = null) {
     lastDetailFingerprint = ""
+    inlineFileResolveJob?.cancel()
+    inlineFileResolveJob = null
     if (sessionId == null) {
       _liveStreamState.value = LiveStreamSnapshot()
       _uiState.update {
@@ -1470,13 +1567,22 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     }
 
     val client = workspaceClient ?: return
-    // Frame-0 synchronous memory/vault cache hydration while fresh conditional 304 GET runs in background!
-    val cachedDetail = synchronized(memoryDetails) { memoryDetails[sessionId] }
-      ?: client.currentLease?.takeIf { it.isActive() }?.let { lease ->
-        vaultStore.loadCachedTaskDetailBody(client.profile.hostId, sessionId, lease)
+    // Frame-0 memory hydration immediately; disk vault cache read runs off Main on `vaultIoDispatcher`.
+    val memDetail = synchronized(memoryDetails) { memoryDetails[sessionId] }
+    if (memDetail != null) {
+      viewModelScope.launch { applyTaskDetailOffThread(memDetail) }
+    } else {
+      val lease = client.currentLease?.takeIf { it.isActive() }
+      if (lease != null) {
+        viewModelScope.launch {
+          val diskDetail = withContext(vaultIoDispatcher) {
+            vaultStore.loadCachedTaskDetailBody(client.profile.hostId, sessionId, lease)
+          }
+          if (diskDetail != null && workspaceClient === client && _uiState.value.selectedSessionId == sessionId && _uiState.value.projectedTurns.isEmpty()) {
+            applyTaskDetailOffThread(diskDetail)
+          }
+        }
       }
-    if (cachedDetail != null) {
-      viewModelScope.launch { applyTaskDetailOffThread(cachedDetail) }
     }
 
     viewModelScope.launch {
@@ -1490,14 +1596,22 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   fun markSessionSeen(sessionId: String, markUnreadInstead: Boolean = false) {
     val hostId = _uiState.value.activeHostId ?: return
     val session = _uiState.value.sessions.firstOrNull { it.id == sessionId } ?: return
-    val current = vaultStore.loadSeenSessions(hostId) ?: SeenSessionsRecord(baselineIso = Instant.now().toString())
     val nextStamp = if (markUnreadInstead) {
       val ms = (FastTime.parseIsoEpochMs(session.updatedAt) ?: System.currentTimeMillis()) - 1000L
       Instant.ofEpochMilli(ms).toString()
     } else {
       session.updatedAt.ifBlank { Instant.now().toString() }
     }
-    vaultStore.saveSeenSessions(hostId, current.copy(seen = current.seen + (sessionId to nextStamp)))
+    val updatedInMem = seenSessionsCache.compute(hostId) { _, existing ->
+      val base = existing ?: SeenSessionsRecord(baselineIso = Instant.now().toString())
+      base.copy(seen = base.seen + (sessionId to nextStamp))
+    }!!
+    viewModelScope.launch(vaultIoDispatcher) {
+      val persistedBase = vaultStore.loadSeenSessions(hostId) ?: updatedInMem
+      val merged = persistedBase.copy(seen = persistedBase.seen + updatedInMem.seen)
+      seenSessionsCache[hostId] = merged
+      vaultStore.saveSeenSessions(hostId, merged)
+    }
     _uiState.update { st ->
       st.copy(
         sessions = st.sessions.map { s -> if (s.id == sessionId) s.copy(unread = markUnreadInstead) else s },
@@ -1512,10 +1626,13 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       if (workspaceClient !== client || (_uiState.value.selectedSessionId != sessionId && _uiState.value.selectedAgent?.chatSessionId != sessionId)) return
       synchronized(memoryDetails) { memoryDetails[sessionId] = detail }
       client.currentLease?.let { lease ->
-        // Avoid encrypted disk churn on every 10 Hz delta while running; flush when settled!
+        // Avoid encrypted disk churn on every 10 Hz delta while running; flush off-Main when settled!
         val status = (detail["summary"] as? JsonObject)?.get("status")?.str()
         if (status != "running") {
-          vaultStore.cacheTaskDetailBody(client.profile.hostId, sessionId, detail, lease)
+          val hostId = client.profile.hostId
+          viewModelScope.launch(vaultIoDispatcher) {
+            vaultStore.cacheTaskDetailBody(hostId, sessionId, detail, lease)
+          }
         }
       }
       val gate = publicationGate?.also { it.bind(currentHostInstanceId, sessionId) }
@@ -1609,9 +1726,10 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       harnessId = harnessId,
       workspaceId = workspaceId,
     )
-    vaultStore.savePendingWrite(hostId, outboxRecord, client.currentLease)
+    val lease = client.currentLease
 
     viewModelScope.launch {
+      withContext(vaultIoDispatcher) { vaultStore.savePendingWrite(hostId, outboxRecord, lease) }
       try {
         val uploadedIds = _uiState.value.composerAttachments["new"].orEmpty().mapNotNull { it.uploadedAttachmentId }
         val created = withContext(Dispatchers.IO) {
@@ -1625,7 +1743,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             requestId = reqId,
           )
         }
-        vaultStore.removePendingWrite(hostId, reqId)
+        withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, reqId) }
         updateDraft("new", "")
         clearComposerAttachments("new")
         val snap = withContext(Dispatchers.IO) { client.getSnapshot() }
@@ -1639,7 +1757,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             it.copy(pendingWrite = PendingWriteBanner(reqId, outboxRecord.description, null, text))
           }
         } else {
-          vaultStore.removePendingWrite(hostId, reqId)
+          withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, reqId) }
           postToast(e.message, isError = true)
         }
       }
@@ -1671,9 +1789,10 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       queue = queue,
       steer = steer,
     )
-    vaultStore.savePendingWrite(hostId, outboxRecord, client.currentLease)
+    val lease = client.currentLease
 
     viewModelScope.launch {
+      withContext(vaultIoDispatcher) { vaultStore.savePendingWrite(hostId, outboxRecord, lease) }
       try {
         withContext(Dispatchers.IO) {
           client.sendPrompt(
@@ -1686,7 +1805,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             requestId = reqId,
           )
         }
-        vaultStore.removePendingWrite(hostId, reqId)
+        withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, reqId) }
         updateDraft(sessionId, "")
         clearComposerAttachments(sessionId)
         _uiState.update { it.copy(pendingWrite = null) }
@@ -1704,7 +1823,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             )
           }
         } else {
-          vaultStore.removePendingWrite(hostId, reqId)
+          withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, reqId) }
           postToast(e.message, isError = true)
         }
       }
@@ -1714,23 +1833,29 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   fun retryPendingWrite() {
     val pending = _uiState.value.pendingWrite ?: return
     val hostId = _uiState.value.activeHostId
-    val stored = hostId?.let { vaultStore.loadPendingWrites(it, workspaceClient?.currentLease) }
-      ?.firstOrNull { it.requestId == pending.requestId }
-    val storedPreview = stored?.promptPreview
-    if (pending.sessionId != null) {
-      sendSessionPrompt(
-        sessionId = pending.sessionId,
-        prompt = pending.promptText ?: storedPreview.orEmpty(),
-        queue = stored?.queue == true,
-        steer = stored?.steer == true,
-        reuseRequestId = pending.requestId,
-      )
-    } else if (stored?.kind == "create-session" && !storedPreview.isNullOrBlank()) {
-      createNewSession(
-        prompt = storedPreview,
-        harnessId = stored.harnessId ?: "standard",
-        workspaceId = stored.workspaceId,
-      )
+    val lease = workspaceClient?.currentLease
+    viewModelScope.launch {
+      val stored = if (hostId != null) {
+        withContext(vaultIoDispatcher) {
+          vaultStore.loadPendingWrites(hostId, lease).firstOrNull { it.requestId == pending.requestId }
+        }
+      } else null
+      val storedPreview = stored?.promptPreview
+      if (pending.sessionId != null) {
+        sendSessionPrompt(
+          sessionId = pending.sessionId,
+          prompt = pending.promptText ?: storedPreview.orEmpty(),
+          queue = stored?.queue == true,
+          steer = stored?.steer == true,
+          reuseRequestId = pending.requestId,
+        )
+      } else if (stored?.kind == "create-session" && !storedPreview.isNullOrBlank()) {
+        createNewSession(
+          prompt = storedPreview,
+          harnessId = stored.harnessId ?: "standard",
+          workspaceId = stored.workspaceId,
+        )
+      }
     }
   }
 
@@ -1759,7 +1884,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           }
         }
       }
-      if (hostId != null) vaultStore.removePendingWrite(hostId, pending.requestId)
+      if (hostId != null) withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, pending.requestId) }
       _uiState.update { it.copy(pendingWrite = null) }
       if (alreadyDelivered) {
         postToast("核对完成：消息已送达")
@@ -1782,14 +1907,14 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       try {
         withContext(Dispatchers.IO) { client.cancelRun(sessionId, runId, requestId = reqId) }
         val nextControls = _uiState.value.pendingControls.filterNot { it.requestId == reqId }
-        vaultStore.savePendingControls(hostId, nextControls)
         _uiState.update { it.copy(pendingControls = nextControls) }
+        withContext(vaultIoDispatcher) { vaultStore.savePendingControls(hostId, nextControls) }
         loadSessionDetail(sessionId)
       } catch (e: NativeException) {
         if (e.code == NativeFailureCode.RESULT_UNKNOWN || e.code == NativeFailureCode.UNAVAILABLE) {
           val nextControls = (_uiState.value.pendingControls.filterNot { it.requestId == reqId } + ctrl).takeLast(8)
-          vaultStore.savePendingControls(hostId, nextControls)
           _uiState.update { it.copy(pendingControls = nextControls) }
+          withContext(vaultIoDispatcher) { vaultStore.savePendingControls(hostId, nextControls) }
           postToast("停止请求尚未收到确认，已在底部保留重试入口", isError = true)
         } else {
           postToast(e.message, isError = true)
@@ -1808,8 +1933,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   fun dismissPendingControl(requestId: String) {
     val hostId = _uiState.value.activeHostId ?: return
     val next = _uiState.value.pendingControls.filterNot { it.requestId == requestId }
-    vaultStore.savePendingControls(hostId, next)
     _uiState.update { it.copy(pendingControls = next) }
+    viewModelScope.launch(vaultIoDispatcher) { vaultStore.savePendingControls(hostId, next) }
   }
 
   fun decideApproval(
@@ -1833,8 +1958,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           client.resolveApproval(approvalId = approvalId, decision = decision, optionId = optionId, note = note, requestId = reqId)
         }
         val nextControls = _uiState.value.pendingControls.filterNot { it.requestId == reqId }
-        vaultStore.savePendingControls(hostId, nextControls)
         _uiState.update { it.copy(pendingControls = nextControls) }
+        withContext(vaultIoDispatcher) { vaultStore.savePendingControls(hostId, nextControls) }
         _uiState.value.selectedSessionId?.let { loadSessionDetail(it) }
         val snap = withContext(Dispatchers.IO) { client.getSnapshot() }
         applySnapshotJson(snap)
@@ -1842,8 +1967,8 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         if (isPlainReject && (e.code == NativeFailureCode.RESULT_UNKNOWN || e.code == NativeFailureCode.UNAVAILABLE)) {
           val ctrl = PendingControlRecord(requestId = reqId, kind = "reject", targetId = approvalId)
           val nextControls = (_uiState.value.pendingControls.filterNot { it.requestId == reqId } + ctrl).takeLast(8)
-          vaultStore.savePendingControls(hostId, nextControls)
           _uiState.update { it.copy(pendingControls = nextControls) }
+          withContext(vaultIoDispatcher) { vaultStore.savePendingControls(hostId, nextControls) }
         }
         postToast(e.message, isError = true)
       }
@@ -2862,6 +2987,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
   // --- Single-Pass Snapshot & Leaf-Isolated Streaming Detail Projection ---
 
   fun hydrateStageState(transform: (LatchUiState) -> LatchUiState) {
+    stageHydrated = true
     _uiState.update { prev ->
       val next = transform(prev)
       val projected = if (next.settledTurns !== prev.settledTurns && next.settledTurns.isNotEmpty() && next.projectedTurns.isEmpty()) {
@@ -2915,7 +3041,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     snapshot["instanceId"]?.str()?.let { currentHostInstanceId = it }
     val nowMs = System.currentTimeMillis()
     val hostId = _uiState.value.activeHostId
-    val seenRecord = hostId?.let { vaultStore.loadSeenSessions(it) }
+    val seenRecord = hostId?.let { seenSessionsCache[it] }
     val baselineMs = FastTime.parseIsoEpochMs(seenRecord?.baselineIso) ?: nowMs
 
     val catalog = snapshot["catalog"] as? JsonObject
@@ -3288,23 +3414,30 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       )
     }
 
-    // Asynchronously resolve up to 32 inline code file candidates via backgroundGate (`ReplyFileCache`)
+    // Asynchronously resolve up to 24 inline code file candidates with bounded concurrency (`Semaphore(6)`).
     val client = workspaceClient
     if (client != null && !isRunning) {
       val candidates = projected.takeLast(4).flatMap { it.assistantFileCandidates }.distinct().take(24)
         .filterNot { it in _uiState.value.confirmedInlineFiles }
       if (candidates.isNotEmpty()) {
-        viewModelScope.launch(Dispatchers.IO) {
+        inlineFileResolveJob?.cancel()
+        inlineFileResolveJob = viewModelScope.launch(Dispatchers.IO) {
           backgroundGate.withPermit {
-            val confirmed = HashSet<String>()
-            for (path in candidates) {
-              runCatching {
-                val res = client.resolveTaskFile(sid, path)
-                val ok = res["files"]?.jsonArray?.firstOrNull()?.jsonObject?.get("file") != null
-                if (ok) confirmed.add(path)
-              }
+            val resolveSem = Semaphore(6)
+            val confirmed = coroutineScope {
+              candidates.map { path ->
+                async {
+                  resolveSem.withPermit {
+                    runCatching {
+                      val res = client.resolveTaskFile(sid, path)
+                      val ok = res["files"]?.jsonArray?.firstOrNull()?.jsonObject?.get("file") != null
+                      if (ok) path else null
+                    }.getOrNull()
+                  }
+                }
+              }.awaitAll().filterNotNull()
             }
-            if (confirmed.isNotEmpty() && _uiState.value.selectedSessionId == sid) {
+            if (confirmed.isNotEmpty() && workspaceClient === client && _uiState.value.selectedSessionId == sid) {
               _uiState.update { it.copy(confirmedInlineFiles = it.confirmedInlineFiles + confirmed) }
             }
           }
@@ -3368,7 +3501,13 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
 
   override fun onCleared() {
     discovery.stopObservingNetwork()
-    flushCursorsNow()
+    val hostId = _uiState.value.activeHostId
+    val cursorsToFlush = appliedCursors.values.toList()
+    if (hostId != null && cursorsToFlush.isNotEmpty()) {
+      CoroutineScope(SupervisorJob() + vaultIoDispatcher).launch {
+        vaultStore.saveEventCursors(hostId, cursorsToFlush)
+      }
+    }
     disconnectCurrentWorkspace(clearWindow = false)
     super.onCleared()
   }

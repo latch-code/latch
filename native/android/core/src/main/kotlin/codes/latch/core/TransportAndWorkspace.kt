@@ -2,11 +2,15 @@ package codes.latch.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.Serializable
@@ -21,6 +25,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.Headers
@@ -48,6 +53,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.GZIPInputStream
 import javax.net.SocketFactory
 import javax.net.ssl.KeyManager
@@ -157,7 +163,7 @@ private class SingleConnectionSocketFactory(private val target: Socket) : Socket
  *    and client mTLS certificate signed by `NativeIdentityProvider` when `!pairing`).
  * 3. Reads and verifies Host Root Proof (`latch-host-proof-v1\0`) under pinned `rootSpki`.
  * 4. Wraps relay connections in `PaddedSocket` (`NativePaddingPacer` 40ms/250ms cells).
- * 5. Runs HTTP/2 (`OkHttpClient` `H2_PRIOR_KNOWLEDGE`) with 2s direct / 10s relay `PING` liveness.
+ * 5. Runs HTTP/2 (`OkHttpClient` `H2_PRIOR_KNOWLEDGE`) with 2s direct / 35s adaptive relay `PING` liveness.
  */
 class NativeTransport private constructor(
   val binding: LinkBinding,
@@ -167,6 +173,11 @@ class NativeTransport private constructor(
   private val httpClient: OkHttpClient,
 ) : AutoCloseable {
   private val closed = AtomicBoolean(false)
+  private val defaultTimeoutClient: OkHttpClient = httpClient.newBuilder()
+    .callTimeout(DEFAULT_REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+    .readTimeout(DEFAULT_REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+    .writeTimeout(DEFAULT_REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+    .build()
   val requestGauge = NativeRequestGauge()
   val relayCoverMs: Double
     get() = (rawTunnel as? RelayTunnelSocket)?.coverMs ?: 0.0
@@ -176,6 +187,14 @@ class NativeTransport private constructor(
 
   fun protectPadding() {
     paddedSocket?.protect()
+  }
+
+  fun setPaddingMode(mode: PaddingMode) {
+    paddedSocket?.setMode(mode)
+  }
+
+  fun setPaddingStandby(standby: Boolean) {
+    paddedSocket?.setStandby(standby)
   }
 
   fun enableBulkPadding() {
@@ -243,7 +262,7 @@ class NativeTransport private constructor(
     if (
       !isPairing &&
       method == "POST" &&
-      (Regex("/(?:cancel|approve|deny|reject|decision)$").containsMatchIn(path) || path.contains("/approvals/"))
+      (PROTECTED_ACTION_PATH_REGEX.containsMatchIn(path) || path.contains("/approvals/"))
     ) {
       paddedSocket?.protect()
     }
@@ -262,11 +281,15 @@ class NativeTransport private constructor(
       .headers(headersBuilder.build())
       .build()
 
-    val callClient = httpClient.newBuilder()
-      .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-      .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-      .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-      .build()
+    val callClient = if (timeoutMs == DEFAULT_REQUEST_TIMEOUT_MS) {
+      defaultTimeoutClient
+    } else {
+      httpClient.newBuilder()
+        .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+        .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+        .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+        .build()
+    }
 
     return requestGauge.track {
       try {
@@ -307,6 +330,7 @@ class NativeTransport private constructor(
     path: String,
     negotiateDeltaV2: Boolean,
     onOpen: (Int) -> Unit = {},
+    onCall: (Call) -> Unit = {},
     onFrame: (SseFrame) -> Boolean,
   ) {
     if (!path.startsWith("/link/api/events") || path.length > 4096) {
@@ -320,11 +344,15 @@ class NativeTransport private constructor(
     if (negotiateDeltaV2) {
       reqBuilder.header("x-latch-state", "delta-v2")
     }
+    // Host spaces adaptive relay SSE heartbeats to ~30 s; use 75 s read timeout on relay vs 45 s on LAN.
+    val sseReadTimeoutMs = if (binding is LinkBinding.Direct) 45_000L else 75_000L
     val sseClient = httpClient.newBuilder()
       .callTimeout(0, TimeUnit.MILLISECONDS)
-      .readTimeout(45_000L, TimeUnit.MILLISECONDS)
+      .readTimeout(sseReadTimeoutMs, TimeUnit.MILLISECONDS)
       .build()
-    sseClient.newCall(reqBuilder.build()).execute().use { response ->
+    val call = sseClient.newCall(reqBuilder.build())
+    onCall(call)
+    call.execute().use { response ->
       onOpen(response.code)
       if (response.code !in 200..299) {
         val errBytes = response.body?.byteStream()?.let {
@@ -338,7 +366,7 @@ class NativeTransport private constructor(
         throw NativeException(NativeFailureCode.UNAVAILABLE, httpStatus = response.code, hostErrorCode = errCode)
       }
       val stream = response.body?.byteStream() ?: return
-      SseEventReader.readEvents(stream, onFrame)
+      SseEventReader.readEvents(stream, onFrame = onFrame)
     }
   }
 
@@ -356,6 +384,25 @@ class NativeTransport private constructor(
   }
 
   companion object {
+    const val DIRECT_PING_SECONDS: Long = 2L
+    const val PAIRING_PING_SECONDS: Long = 10L
+    const val STRICT_RELAY_PING_SECONDS: Long = 10L
+    /** Adaptive relay liveness cadence (> 30 s idleTier2 + 2 s active tail, well below Host 90 s / Edge 75 s timeouts). */
+    const val ADAPTIVE_RELAY_PING_SECONDS: Long = 35L
+    private const val DEFAULT_REQUEST_TIMEOUT_MS: Long = 15_000L
+    private val PROTECTED_ACTION_PATH_REGEX = Regex("/(?:cancel|approve|deny|reject|decision)$")
+
+    internal fun pingIntervalSeconds(
+      binding: LinkBinding,
+      pairing: Boolean,
+      paddingMode: PaddingMode = PaddingMode.ADAPTIVE,
+    ): Long = when {
+      binding is LinkBinding.Direct && !pairing -> DIRECT_PING_SECONDS
+      binding is LinkBinding.Direct -> PAIRING_PING_SECONDS
+      paddingMode == PaddingMode.ADAPTIVE -> ADAPTIVE_RELAY_PING_SECONDS
+      else -> STRICT_RELAY_PING_SECONDS
+    }
+
     private val STATIC_DNS = object : Dns {
       override fun lookup(hostname: String): List<InetAddress> =
         listOf(InetAddress.getByAddress("native.latch.invalid", byteArrayOf(127, 0, 0, 1)))
@@ -392,6 +439,7 @@ class NativeTransport private constructor(
       identity: NativeIdentityProvider,
       trustAnchorCert: X509Certificate? = null,
       overridePort: Int? = null,
+      paddingMode: PaddingMode = PaddingMode.ADAPTIVE,
     ): NativeTransport {
       val (tunnel, binding) = RelayDialer.dial(
         relay = relay,
@@ -406,6 +454,7 @@ class NativeTransport private constructor(
         knockKey = knockKey,
         identity = identity,
         pairing = false,
+        paddingMode = paddingMode,
       )
     }
 
@@ -425,6 +474,7 @@ class NativeTransport private constructor(
       knockKey: ByteArray,
       identity: NativeIdentityProvider?,
       pairing: Boolean,
+      paddingMode: PaddingMode = PaddingMode.ADAPTIVE,
     ): NativeTransport {
       var succeeded = false
       var sslSocket: SSLSocket? = null
@@ -493,11 +543,11 @@ class NativeTransport private constructor(
         val h2Underlying: Socket = if (binding is LinkBinding.Direct) {
           inner
         } else {
-          PaddedSocket(inner, role = "client", phonePacer = true).also { padded = it }
+          PaddedSocket(inner, role = "client", phonePacer = true, mode = paddingMode).also { padded = it }
         }
 
-        // 5. HTTP/2 over authenticated stream
-        val pingSec = if (binding is LinkBinding.Direct && !pairing) 2L else 10L
+        // 5. HTTP/2 over authenticated stream (adaptive 35s PING over relay avoids waking 40ms active grid / radio)
+        val pingSec = pingIntervalSeconds(binding = binding, pairing = pairing, paddingMode = paddingMode)
         val client = OkHttpClient.Builder()
           .protocols(listOf(Protocol.H2_PRIOR_KNOWLEDGE))
           .dns(STATIC_DNS)
@@ -842,7 +892,7 @@ class LatchWorkspaceClient(
   var profile: PreparedNativeDevice,
   private val identity: NativeIdentityProvider,
   @Volatile var transport: NativeTransport,
-  private val companionDialer: (() -> NativeTransport)? = null,
+  private val companionDialer: (suspend () -> NativeTransport)? = null,
 ) : AutoCloseable {
   @Volatile var epoch: NativeTransportEpoch = NativeTransportEpoch()
     private set
@@ -851,7 +901,8 @@ class LatchWorkspaceClient(
   private var recoveryReceipt: Pair<String, String>? = null // appOpenId to lnp1...
   private val detailEtags = LinkedHashMap<String, Pair<String, JsonObject>>()
   private val diffEtags = LinkedHashMap<String, Pair<String, JsonObject>>()
-  private var activeBulkDownload: Triple<String, String, NativeTransport>? = null // handle, etag, companion
+  private val bulkCompanionMutex = Mutex()
+  @Volatile private var activeBulkDownload: Triple<String, String, NativeTransport>? = null // handle, etag, companion
   private val activeUploads = java.util.concurrent.atomic.AtomicInteger(0)
   @Volatile private var renewalInFlight = false
   private var pendingCoverDeadlineNs: Long = 0L
@@ -1646,48 +1697,51 @@ class LatchWorkspaceClient(
     return res.json!!.jsonObject
   }
 
-  private suspend fun openRelayBulkDownloadCompanion(handle: String, etag: String): NativeTransport? {
-    val existing = activeBulkDownload
-    if (existing != null) {
-      if (existing.first == handle && existing.second == etag && !existing.third.isClosed) {
-        return existing.third
+  private suspend fun openRelayBulkDownloadCompanion(handle: String, etag: String): NativeTransport? =
+    withContext(Dispatchers.IO) {
+      bulkCompanionMutex.withLock {
+        val existing = activeBulkDownload
+        if (existing != null) {
+          if (existing.first == handle && existing.second == etag && !existing.third.isClosed) {
+            return@withLock existing.third
+          }
+          closeBulkCompanion()
+        }
+        val dialer = companionDialer ?: return@withLock null
+        if (transport.binding is LinkBinding.Direct) return@withLock null
+        val lease = currentLease ?: return@withLock null
+        val companion = dialer()
+        var ok = false
+        try {
+          val resResume = companion.requestJson(
+            "POST",
+            "/link/api/native/verification/resume",
+            buildJsonObject {
+              put("appOpenId", lease.appOpenId)
+              put("windowToken", lease.windowToken)
+            },
+          )
+          requireOk(resResume)
+          val resBulk = companion.requestJson(
+            "POST",
+            "/link/api/native/bulk",
+            buildJsonObject {
+              put("handle", handle)
+              put("etag", etag)
+              put("requestId", UUID.randomUUID().toString())
+            },
+          )
+          requireOk(resBulk)
+          companion.enableBulkPadding()
+          activeBulkDownload = Triple(handle, etag, companion)
+          pendingCoverDeadlineNs = maxOf(pendingCoverDeadlineNs, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500L))
+          ok = true
+          companion
+        } finally {
+          if (!ok) companion.close()
+        }
       }
-      closeBulkCompanion()
     }
-    val dialer = companionDialer ?: return null
-    if (transport.binding is LinkBinding.Direct) return null
-    val lease = currentLease ?: return null
-    val companion = dialer()
-    var ok = false
-    try {
-      val resResume = companion.requestJson(
-        "POST",
-        "/link/api/native/verification/resume",
-        buildJsonObject {
-          put("appOpenId", lease.appOpenId)
-          put("windowToken", lease.windowToken)
-        },
-      )
-      requireOk(resResume)
-      val resBulk = companion.requestJson(
-        "POST",
-        "/link/api/native/bulk",
-        buildJsonObject {
-          put("handle", handle)
-          put("etag", etag)
-          put("requestId", UUID.randomUUID().toString())
-        },
-      )
-      requireOk(resBulk)
-      companion.enableBulkPadding()
-      activeBulkDownload = Triple(handle, etag, companion)
-      pendingCoverDeadlineNs = maxOf(pendingCoverDeadlineNs, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500L))
-      ok = true
-      return companion
-    } finally {
-      if (!ok) companion.close()
-    }
-  }
 
   fun closeBulkCompanion() {
     val existing = activeBulkDownload
@@ -1785,7 +1839,13 @@ class LatchWorkspaceClient(
     var uploadCompanion: NativeTransport? = null
     if (allowBulkCompanion && companionDialer != null && transport.binding !is LinkBinding.Direct && currentLease != null) {
       val lease = currentLease!!
-      val candidate = try { companionDialer.invoke() } catch (_: Throwable) { null }
+      val candidate = try {
+        companionDialer.invoke()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Throwable) {
+        null
+      }
       if (candidate != null) {
         var activated = false
         try {
@@ -1812,6 +1872,8 @@ class LatchWorkspaceClient(
               activated = true
             }
           }
+        } catch (e: CancellationException) {
+          throw e
         } catch (_: Throwable) {
         } finally {
           if (!activated) candidate.close()
@@ -2202,98 +2264,154 @@ class LatchWorkspaceClient(
   ) = withContext(Dispatchers.IO) {
     val projection = if (sessionId != null) NativeTaskStreamProjection(instanceId, sessionId) else null
     var repaired = false
+    val cursorLock = Any()
     var currentEpoch = resumeEpoch
     var currentAfter = resumeAfter
 
-    while (isActive) {
-      val boundTransport = transport
-      if (boundTransport.isClosed) break
-      val queryParts = ArrayList<String>()
-      if (sessionId != null) queryParts.add("sessionId=${java.net.URLEncoder.encode(sessionId, Charsets.UTF_8)}")
-      if (currentEpoch != null && currentAfter != null) {
-        queryParts.add("resumeEpoch=${java.net.URLEncoder.encode(currentEpoch, Charsets.UTF_8)}")
-        queryParts.add("resumeAfter=$currentAfter")
+    fun recordCursor(ep: String, seq: Long) {
+      val advanced = synchronized(cursorLock) {
+        if (ep != currentEpoch || seq > (currentAfter ?: Long.MIN_VALUE)) {
+          currentEpoch = ep
+          currentAfter = seq
+          true
+        } else {
+          false
+        }
       }
-      val path = if (queryParts.isEmpty()) "/link/api/events" else "/link/api/events?${queryParts.joinToString("&")}"
-      var needsRepairReopen = false
-      var upgradedMidStream = false
+      if (advanced) onCursor(ep, seq)
+    }
 
-      try {
-        boundTransport.streamEvents(
-          path = path,
-          negotiateDeltaV2 = sessionId != null && !repaired,
-        ) { frame ->
-        val parsedCursor = frame.id?.split(":", limit = 2)?.takeIf { it.size == 2 }?.let { parts ->
-          val seq = parts[1].toLongOrNull()
-          if (parts[0].isNotEmpty() && seq != null) parts[0] to seq else null
+    coroutineScope {
+      val candidateChannel = Channel<Pair<NativeTaskCandidate, Pair<String, Long>?>>(Channel.UNLIMITED)
+      val hostStateChannel = Channel<JsonObject>(Channel.UNLIMITED)
+      val refreshCoalescer = SseRefreshCoalescer(coalesceMs = 25L)
+      val activeCall = AtomicReference<Call?>(null)
+      val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { activeCall.get()?.cancel() }
+
+      val candidateWorker = launch {
+        for ((candidate, cursor) in candidateChannel) {
+          onTaskCandidate(candidate)
+          cursor?.let { (ep, seq) -> recordCursor(ep, seq) }
         }
-        if (frame.data.isEmpty()) {
-          if (parsedCursor != null) {
-            currentEpoch = parsedCursor.first
-            currentAfter = parsedCursor.second
-            onCursor(parsedCursor.first, parsedCursor.second)
+      }
+      val hostStateWorker = launch {
+        for (payload in hostStateChannel) {
+          onHostState(payload)
+        }
+      }
+      val refreshWorker = launch {
+        refreshCoalescer.collect { batch ->
+          try {
+            onRefreshOrInvalidate(batch.eventType, batch.payload)
+            batch.cursor?.let { (ep, seq) -> recordCursor(ep, seq) }
+          } catch (e: CancellationException) {
+            throw e
+          } catch (_: Throwable) {
+            // Keep SSE streaming alive even if a background snapshot refetch fails transiently.
           }
-          return@streamEvents isActive
         }
+      }
 
-        val eventName = if (frame.event == "message") {
-          val obj = try { NativeJson.decodeString(frame.data) as? JsonObject } catch (_: Exception) { null }
-          obj?.get("type")?.strOrNull() ?: frame.event
-        } else frame.event
+      var normalExit = false
+      try {
+        while (isActive) {
+          val boundTransport = transport
+          if (boundTransport.isClosed) break
+          val (reqEpoch, reqAfter) = synchronized(cursorLock) { currentEpoch to currentAfter }
+          val queryParts = ArrayList<String>()
+          if (sessionId != null) queryParts.add("sessionId=${java.net.URLEncoder.encode(sessionId, Charsets.UTF_8)}")
+          if (reqEpoch != null && reqAfter != null) {
+            queryParts.add("resumeEpoch=${java.net.URLEncoder.encode(reqEpoch, Charsets.UTF_8)}")
+            queryParts.add("resumeAfter=$reqAfter")
+          }
+          val path = if (queryParts.isEmpty()) "/link/api/events" else "/link/api/events?${queryParts.joinToString("&")}"
+          var needsRepairReopen = false
+          var upgradedMidStream = false
 
-        when (eventName) {
-          "task-state", "task-delta", "task-messages" -> {
-            if (projection != null) {
-              when (val res = projection.receive(eventName, frame.data.encodeToByteArray())) {
-                is NativeTaskStreamResult.Candidate -> {
-                  kotlinx.coroutines.runBlocking { onTaskCandidate(res.candidate) }
-                  if (parsedCursor != null) {
-                    currentEpoch = parsedCursor.first
-                    currentAfter = parsedCursor.second
-                    onCursor(parsedCursor.first, parsedCursor.second)
+          try {
+            boundTransport.streamEvents(
+              path = path,
+              negotiateDeltaV2 = sessionId != null && !repaired,
+              onCall = { call ->
+                activeCall.set(call)
+                if (!isActive) call.cancel()
+              },
+            ) { frame ->
+              val parsedCursor = frame.id?.split(":", limit = 2)?.takeIf { it.size == 2 }?.let { parts ->
+                val seq = parts[1].toLongOrNull()
+                if (parts[0].isNotEmpty() && seq != null) parts[0] to seq else null
+              }
+              if (frame.data.isEmpty()) {
+                if (parsedCursor != null) {
+                  recordCursor(parsedCursor.first, parsedCursor.second)
+                }
+                return@streamEvents isActive && transport === boundTransport
+              }
+
+              val eventName = if (frame.event == "message") {
+                val obj = try { NativeJson.decodeString(frame.data) as? JsonObject } catch (_: Exception) { null }
+                obj?.get("type")?.strOrNull() ?: frame.event
+              } else frame.event
+
+              when (eventName) {
+                "task-state", "task-delta", "task-messages" -> {
+                  if (projection != null) {
+                    when (val res = projection.receive(eventName, frame.data.encodeToByteArray())) {
+                      is NativeTaskStreamResult.Candidate -> {
+                        candidateChannel.trySend(res.candidate to parsedCursor)
+                      }
+                      NativeTaskStreamResult.Ignore -> {
+                        if (parsedCursor != null) recordCursor(parsedCursor.first, parsedCursor.second)
+                      }
+                      NativeTaskStreamResult.Repair -> {
+                        if (repaired) {
+                          throw NativeException(NativeFailureCode.EVENT_OVERFLOW, message = "Stream repair limit exceeded")
+                        }
+                        repaired = true
+                        projection.reset()
+                        needsRepairReopen = true
+                        return@streamEvents false
+                      }
+                    }
                   }
                 }
-                NativeTaskStreamResult.Ignore -> {
-                  if (parsedCursor != null) onCursor(parsedCursor.first, parsedCursor.second)
+                "refresh", "tasks-invalidated" -> {
+                  val payload = try { NativeJson.decodeString(frame.data) as? JsonObject } catch (_: Exception) { null }
+                  refreshCoalescer.enqueue(eventName, payload, parsedCursor)
                 }
-                NativeTaskStreamResult.Repair -> {
-                  if (repaired) {
-                    throw NativeException(NativeFailureCode.EVENT_OVERFLOW, message = "Stream repair limit exceeded")
-                  }
-                  repaired = true
-                  projection.reset()
-                  needsRepairReopen = true
-                  return@streamEvents false
+                "host-state" -> {
+                  val payload = try { NativeJson.decodeString(frame.data) as? JsonObject } catch (_: Exception) { null }
+                  if (payload != null) hostStateChannel.trySend(payload)
                 }
               }
+              isActive && transport === boundTransport
             }
-          }
-          "refresh", "tasks-invalidated" -> {
-            val payload = try { NativeJson.decodeString(frame.data) as? JsonObject } catch (_: Exception) { null }
-            kotlinx.coroutines.runBlocking { onRefreshOrInvalidate(eventName, payload) }
-            if (parsedCursor != null) {
-              currentEpoch = parsedCursor.first
-              currentAfter = parsedCursor.second
-              onCursor(parsedCursor.first, parsedCursor.second)
+          } catch (e: Throwable) {
+            if (!isActive) throw CancellationException("SSE observation cancelled", e)
+            if (transport !== boundTransport && !transport.isClosed) {
+              // Transport was seamlessly upgraded from Relay -> Direct LAN! Re-open SSE immediately with current cursor!
+              upgradedMidStream = true
+            } else {
+              throw e
             }
+          } finally {
+            activeCall.set(null)
           }
-          "host-state" -> {
-            val payload = try { NativeJson.decodeString(frame.data) as? JsonObject } catch (_: Exception) { null }
-            if (payload != null) kotlinx.coroutines.runBlocking { onHostState(payload) }
-          }
+
+          if (!needsRepairReopen && !upgradedMidStream && transport === boundTransport) break
         }
-          isActive && transport === boundTransport
-        }
-      } catch (e: Throwable) {
-        if (transport !== boundTransport && !transport.isClosed) {
-          // Transport was seamlessly upgraded from Relay -> Direct LAN! Re-open SSE immediately with current cursor!
-          upgradedMidStream = true
-        } else {
-          throw e
+        normalExit = true
+      } finally {
+        cancelHandle?.dispose()
+        candidateChannel.close()
+        hostStateChannel.close()
+        refreshCoalescer.close()
+        if (!normalExit) {
+          candidateWorker.cancel()
+          hostStateWorker.cancel()
+          refreshWorker.cancel()
         }
       }
-
-      if (!needsRepairReopen && !upgradedMidStream && transport === boundTransport) break
     }
   }
 

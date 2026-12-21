@@ -18,7 +18,6 @@ import codes.latch.core.NativeFailureCode
 import codes.latch.core.NativeIdentityProvider
 import codes.latch.core.P256Crypto
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.security.KeyPairGenerator

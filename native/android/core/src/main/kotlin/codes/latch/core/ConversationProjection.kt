@@ -917,7 +917,9 @@ class StreamingMarkdownSession(private val streamKey: String = "live") {
       val split = text.lastIndexOf("\n\n", searchFrom)
       if (split <= minCut) break
       val candidateCut = split + 2
-      if (candidateCut < text.length && isSafeTailStart(text, candidateCut) && hasBalancedCodeFences(text, 0, candidateCut)) {
+      // `committedPrefix` (`[0, minCut)`) already ends at a line boundary with balanced fences,
+      // so scanning only `[minCut, candidateCut)` keeps cut discovery O(tail) instead of O(total).
+      if (candidateCut < text.length && isSafeTailStart(text, candidateCut) && hasBalancedCodeFences(text, minCut, candidateCut)) {
         return candidateCut
       }
       searchFrom = split - 1

@@ -228,7 +228,7 @@ fun ConversationScreen(
   val isRunning = session?.status == "running" || session?.status == "waiting-approval"
   val attachments = state.composerAttachments[sessionId].orEmpty()
 
-  val fallbackFlow = remember(state.liveMessageId, state.liveText, state.liveReasoning, isRunning) {
+  val effectiveLiveFlow = liveStreamFlow ?: remember(sessionId, state.liveMessageId, state.liveText, state.liveReasoning, isRunning) {
     MutableStateFlow(
       LiveStreamSnapshot(
         sessionId = sessionId,
@@ -239,7 +239,6 @@ fun ConversationScreen(
       ),
     )
   }
-  val effectiveLiveFlow = liveStreamFlow ?: fallbackFlow
 
   var findSheetOpen by rememberSaveable { mutableStateOf(false) }
   var findQuery by rememberSaveable { mutableStateOf("") }
@@ -2018,17 +2017,21 @@ private fun RichSingleBlockView(
       Text(annotated, style = style, color = colors.ink)
     }
     is RichBlock.Paragraph -> {
-      val annotated = remember(block.stableKey, colors.isDark, confirmedFiles) {
-        buildInlineRunsAnnotated(block.runs, colors, confirmedFiles)
-      }
-      val clickableFiles = remember(block.runs) {
+      val clickableFiles = remember(block.stableKey) {
         block.runs.mapNotNull { (it as? InlineRun.Code)?.fileCandidate }.distinct()
+      }
+      val matchedFiles = remember(clickableFiles, confirmedFiles) {
+        if (clickableFiles.isEmpty() || confirmedFiles.isEmpty()) emptyList()
+        else clickableFiles.filter { it in confirmedFiles }
+      }
+      val annotated = remember(block.stableKey, colors.isDark, matchedFiles) {
+        buildInlineRunsAnnotated(block.runs, colors, if (matchedFiles.isEmpty()) emptySet() else confirmedFiles)
       }
       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(annotated, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-        if (clickableFiles.isNotEmpty() && clickableFiles.any { it in confirmedFiles }) {
+        if (matchedFiles.isNotEmpty()) {
           Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            clickableFiles.filter { it in confirmedFiles }.forEach { fp ->
+            matchedFiles.forEach { fp ->
               Text(
                 text = "📄 ${fp.substringAfterLast('/')}",
                 style = MaterialTheme.typography.labelSmall,
@@ -2064,8 +2067,15 @@ private fun RichSingleBlockView(
     is RichBlock.BulletList -> {
       Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         block.items.forEachIndexed { idx, li ->
-          val annotated = remember(block.stableKey, idx, colors.isDark, confirmedFiles) {
-            buildInlineRunsAnnotated(li.runs, colors, confirmedFiles)
+          val itemFiles = remember(block.stableKey, idx) {
+            li.runs.mapNotNull { (it as? InlineRun.Code)?.fileCandidate }
+          }
+          val itemConfirmed = remember(itemFiles, confirmedFiles) {
+            if (itemFiles.isEmpty() || confirmedFiles.isEmpty()) emptySet()
+            else itemFiles.filterTo(HashSet()) { it in confirmedFiles }
+          }
+          val annotated = remember(block.stableKey, idx, colors.isDark, itemConfirmed) {
+            buildInlineRunsAnnotated(li.runs, colors, itemConfirmed)
           }
           Row(modifier = Modifier.padding(start = (li.indent * 14).dp)) {
             val bullet = when (li.checked) {
@@ -2082,8 +2092,15 @@ private fun RichSingleBlockView(
     is RichBlock.OrderedList -> {
       Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         block.items.forEachIndexed { idx, li ->
-          val annotated = remember(block.stableKey, idx, colors.isDark, confirmedFiles) {
-            buildInlineRunsAnnotated(li.runs, colors, confirmedFiles)
+          val itemFiles = remember(block.stableKey, idx) {
+            li.runs.mapNotNull { (it as? InlineRun.Code)?.fileCandidate }
+          }
+          val itemConfirmed = remember(itemFiles, confirmedFiles) {
+            if (itemFiles.isEmpty() || confirmedFiles.isEmpty()) emptySet()
+            else itemFiles.filterTo(HashSet()) { it in confirmedFiles }
+          }
+          val annotated = remember(block.stableKey, idx, colors.isDark, itemConfirmed) {
+            buildInlineRunsAnnotated(li.runs, colors, itemConfirmed)
           }
           Row(modifier = Modifier.padding(start = (li.indent * 14).dp)) {
             Text("${block.start + idx}. ", color = colors.muted, style = MaterialTheme.typography.bodyLarge)
