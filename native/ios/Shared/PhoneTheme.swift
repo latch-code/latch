@@ -11,9 +11,13 @@ enum PhoneTheme {
         }
         return UIColor { $0.userInterfaceStyle == .dark ? color(dark, alpha.dark) : color(light, alpha.light) }
     }
-    static let ink = dynamic(0x18181B, 0xF4F4F5)
-    static let ink2 = dynamic(0x3F3F46, 0xD4D4D8)
-    static let muted = dynamic(0x6A6A73, 0xA1A1AA)
+    static let uiInk = uiDynamic(0x18181B, 0xF4F4F5)
+    static let uiInk2 = uiDynamic(0x3F3F46, 0xD4D4D8)
+    static let uiMuted = uiDynamic(0x6A6A73, 0xA1A1AA)
+    static let uiAccent = uiDynamic(0x2461E0, 0x2F6FEB)
+    static let ink = Color(uiInk)
+    static let ink2 = Color(uiInk2)
+    static let muted = Color(uiMuted)
     /** WCAG AA >= 4.5:1 tertiary ink matching web tokens without dropping below readable contrast. */
     static let faint = dynamic(0x6E6E77, 0x8B8B95)
     static let canvas = dynamic(0xFFFFFF, 0x111113)
@@ -23,14 +27,16 @@ enum PhoneTheme {
     static let pop = dynamic(0xFFFFFF, 0x26262B)
     static let sunken = dynamic(0xF7F7F8, 0x0E0E10)
     static let bubble = dynamic(0xF1F1F3, 0x1E1E21)
-    static let line = dynamic(0xEBEBED, 0x2A2A2D)
+    static let uiLine = uiDynamic(0xEBEBED, 0x2A2A2D)
+    static let uiLineStrong = uiDynamic(0xDCDCE0, 0x38383B)
+    static let line = Color(uiLine)
     static let selectedRow = dynamic(0xF7F7F8, 0x2A2A2D)
     /** Solid surface matching `rowSelectedFill` over `canvas`, for status-dot cutout rings on split sidebars. */
     static let rowSelectedSurface = dynamic(0xF3F3F5, 0x222225)
     static let rowPressedFill = uiDynamic(0x18181B, 0xFFFFFF, alpha: (0.065, 0.095))
     static let rowSelectedFill = uiDynamic(0x18181B, 0xFFFFFF, alpha: (0.045, 0.075))
     static let rowSelectedBorder = uiDynamic(0x18181B, 0xFFFFFF, alpha: (0.075, 0.11))
-    static let lineStrong = dynamic(0xDCDCE0, 0x38383B)
+    static let lineStrong = Color(uiLineStrong)
     static let accent = dynamic(0x2461E0, 0x2F6FEB)
     /** Accessible blue ink for text buttons, links, and inline accents (6.9:1 light & dark, matching web --accent-ink). */
     static let accentText = dynamic(0x1D52C4, 0x6B9BFA)

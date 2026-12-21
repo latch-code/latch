@@ -335,6 +335,31 @@ public enum PhoneRichText {
         return path
     }
 
+    /** Collects deduplicated inline-code file path candidates across parsed blocks (up to 512). */
+    public static func fileCandidates(in blocks: [PhoneRichBlock]) -> [String] {
+        var paths: [String] = [], seen = Set<Data>()
+        func collect(_ value: AttributedString) {
+            for run in value.runs {
+                guard paths.count < 512 else { return }
+                guard run.link == nil, run.imageURL == nil, run.inlinePresentationIntent?.contains(.code) == true,
+                      let path = codeFileCandidate(String(value[run.range].characters)),
+                      seen.insert(Data(path.utf8)).inserted else { continue }
+                paths.append(path)
+            }
+        }
+        for block in blocks {
+            if paths.count == 512 { break }
+            switch block {
+            case let .text(line): collect(line.content)
+            case let .table(table):
+                for cell in table.header { collect(cell) }
+                for row in table.rows { for cell in row { collect(cell) } }
+            default: break
+            }
+        }
+        return paths
+    }
+
     /** What a link does when pressed: a web or mail address opens, a project path previews, anything else is words. */
     public enum LinkTarget: Equatable, Sendable { case web(URL), path(String), text }
     public static func linkTarget(_ url: URL) -> LinkTarget {
@@ -523,5 +548,222 @@ public enum PhoneRichText {
             return plain
         }
         mutating func finish() -> [PhoneRichBlock] { close(); return blocks }
+    }
+}
+
+/**
+ * Bounded, thread-safe settled Markdown parse cache shared by pre-warmers and views.
+ *
+ * Keys by compact `(utf8Count, FNV-1a 64)` fingerprint with exact UTF-8 verification on hit so hot lookups never
+ * bridge large reply bodies to `NSString`. Pre-warming runs off the caller's actor so earlier history pages and
+ * newly settled turns arrive already parsed before `LazyVStack` materializes them.
+ */
+public enum PhoneMarkdownCache {
+    public struct Entry: Sendable {
+        public let text: String
+        public let blocks: [PhoneRichBlock]?
+        public let fileCandidates: [String]
+        public init(text: String, blocks: [PhoneRichBlock]?, fileCandidates: [String]) {
+            self.text = text; self.blocks = blocks; self.fileCandidates = fileCandidates
+        }
+    }
+
+    private final class Box: NSObject {
+        let entry: Entry
+        init(_ entry: Entry) { self.entry = entry }
+    }
+
+    private final class Store: @unchecked Sendable {
+        let cache: NSCache<NSString, Box> = {
+            let store = NSCache<NSString, Box>()
+            store.countLimit = 256
+            store.totalCostLimit = 12_000_000
+            return store
+        }()
+        let lock = NSLock()
+        var generation: UInt64 = 0
+        var inFlight: [String: Task<Entry, Never>] = [:]
+        var hits = 0
+        var misses = 0
+        var prewarmed = 0
+    }
+
+    private static let store = Store()
+
+    public static func fingerprint(_ text: String) -> (hash: UInt64, utf8Count: Int) {
+        (PhoneConversation.fnv1a64(text), text.utf8.count)
+    }
+
+    private static func cacheKey(_ text: String) -> (key: String, bytes: Int) {
+        let fp = fingerprint(text)
+        return ("\(fp.utf8Count):\(fp.hash)", fp.utf8Count)
+    }
+
+    private static func makeEntry(_ text: String, blocks: [PhoneRichBlock]?, fileCandidates: [String]? = nil) -> Entry {
+        let candidates: [String]
+        if let fileCandidates {
+            candidates = fileCandidates
+        } else if let blocks, text.utf8.contains(0x60) {
+            candidates = PhoneRichText.fileCandidates(in: blocks)
+        } else {
+            candidates = []
+        }
+        return Entry(text: text, blocks: blocks, fileCandidates: candidates)
+    }
+
+    package static var stats: (hits: Int, misses: Int, prewarmed: Int) {
+        store.lock.withLock { (store.hits, store.misses, store.prewarmed) }
+    }
+
+    package static func resetStats() {
+        store.lock.withLock { store.hits = 0; store.misses = 0; store.prewarmed = 0 }
+    }
+
+    public static func clear() {
+        let pending = store.lock.withLock { () -> [Task<Entry, Never>] in
+            store.generation &+= 1
+            let tasks = Array(store.inFlight.values)
+            store.inFlight.removeAll()
+            return tasks
+        }
+        for task in pending { task.cancel() }
+        store.cache.removeAllObjects()
+    }
+
+    /** O(1) settled cache probe without parsing. */
+    public static func cached(_ text: String) -> Entry? {
+        let (key, _) = cacheKey(text)
+        guard let box = store.cache.object(forKey: key as NSString),
+              box.entry.text.utf8.elementsEqual(text.utf8) else { return nil }
+        store.lock.withLock { store.hits += 1 }
+        return box.entry
+    }
+
+    public static func store(_ text: String, blocks: [PhoneRichBlock]?, fileCandidates: [String]? = nil) {
+        let (key, bytes) = cacheKey(text)
+        let entry = makeEntry(text, blocks: blocks, fileCandidates: fileCandidates)
+        store.cache.setObject(Box(entry), forKey: key as NSString, cost: max(1, bytes))
+    }
+
+    /** Looks up a settled parse or parses synchronously (caller enforces inline size threshold). */
+    public static func parseSync(_ text: String, storeResult: Bool = true) -> Entry {
+        if storeResult, let hit = cached(text) { return hit }
+        store.lock.withLock { store.misses += 1 }
+        let entry = makeEntry(text, blocks: PhoneRichText.blocks(text))
+        if storeResult {
+            let (key, bytes) = cacheKey(text)
+            store.cache.setObject(Box(entry), forKey: key as NSString, cost: max(1, bytes))
+        }
+        return entry
+    }
+
+    /** Parses a settled reply off the caller's actor, coalescing duplicate in-flight work for the same text. */
+    public static func parseAsync(_ text: String, storeResult: Bool = true) async -> Entry {
+        if storeResult, let hit = cached(text) { return hit }
+        let (key, bytes) = cacheKey(text)
+        let (generation, existing, shouldShare) = store.lock.withLock { () -> (UInt64, Task<Entry, Never>?, Bool) in
+            let gen = store.generation
+            if storeResult, let task = store.inFlight[key] {
+                return (gen, task, false)
+            }
+            return (gen, nil, storeResult && store.inFlight.count < 16)
+        }
+        if let existing {
+            let result = await existing.value
+            if result.text.utf8.elementsEqual(text.utf8) { return result }
+        }
+        let task = Task.detached(priority: .userInitiated) {
+            Self.makeEntry(text, blocks: PhoneRichText.blocks(text))
+        }
+        if shouldShare {
+            store.lock.withLock {
+                if store.generation == generation, store.inFlight[key] == nil {
+                    store.inFlight[key] = task
+                }
+            }
+        }
+        let entry = await task.value
+        let isCurrent = store.lock.withLock { () -> Bool in
+            store.misses += 1
+            let current = store.generation == generation
+            if current && shouldShare { store.inFlight[key] = nil }
+            return current
+        }
+        if isCurrent && storeResult && !Task.isCancelled {
+            store.cache.setObject(Box(entry), forKey: key as NSString, cost: max(1, bytes))
+        }
+        return entry
+    }
+
+    /**
+     * Pre-warms uncached settled Markdown replies off the calling actor (returning once installed).
+     * Cancels cleanly and discards stale results if `clear()` runs mid-batch.
+     */
+    @discardableResult
+    public static func prewarm(texts: [String], priority: TaskPriority = .utility) async -> Int {
+        guard !texts.isEmpty else { return 0 }
+        let generation = store.lock.withLock { store.generation }
+        var todo: [(text: String, key: String, bytes: Int)] = []
+        todo.reserveCapacity(texts.count)
+        var seen = Set<String>()
+        for text in texts where !text.isEmpty && text.utf8.count <= PhoneRichText.limit {
+            let (key, bytes) = cacheKey(text)
+            if let hit = store.cache.object(forKey: key as NSString), hit.entry.text.utf8.elementsEqual(text.utf8) { continue }
+            if seen.insert(key).inserted { todo.append((text, key, bytes)) }
+        }
+        guard !todo.isEmpty else { return 0 }
+        let batch = todo
+        let parsed = await Task.detached(priority: priority) { () -> [(key: String, bytes: Int, entry: Entry)] in
+            var out: [(String, Int, Entry)] = []
+            out.reserveCapacity(batch.count)
+            for item in batch {
+                if Task.isCancelled { break }
+                let blocks = PhoneRichText.blocks(item.text)
+                out.append((item.key, item.bytes, Self.makeEntry(item.text, blocks: blocks)))
+            }
+            return out
+        }.value
+        guard !Task.isCancelled else { return 0 }
+        let current = store.lock.withLock { store.generation == generation }
+        guard current else { return 0 }
+        var installed = 0
+        for item in parsed {
+            store.cache.setObject(Box(item.entry), forKey: item.key as NSString, cost: max(1, item.bytes))
+            installed += 1
+        }
+        if installed > 0 {
+            store.lock.withLock { store.prewarmed += installed }
+        }
+        return installed
+    }
+
+    /** Pre-warms settled assistant Markdown replies from raw history messages (e.g. an earlier-messages page). */
+    @discardableResult
+    public static func prewarm(messages: [NativeJSON], priority: TaskPriority = .utility) async -> Int {
+        let texts = messages.compactMap { message -> String? in
+            guard message["role"].string == "assistant",
+                  message["state"].string != "streaming",
+                  let text = message["text"].string,
+                  !text.isEmpty, text.utf8.count <= PhoneRichText.limit else { return nil }
+            return text
+        }
+        return await prewarm(texts: texts, priority: priority)
+    }
+
+    /** Pre-warms settled assistant Markdown replies across turns (excluding live streaming replies). */
+    @discardableResult
+    public static func prewarm(turns: [PhoneTurn], priority: TaskPriority = .utility) async -> Int {
+        var texts: [String] = []
+        texts.reserveCapacity(turns.count)
+        for turn in turns {
+            for reply in turn.replies {
+                guard reply["role"].string == "assistant",
+                      reply["state"].string != "streaming",
+                      let text = reply["text"].string,
+                      !text.isEmpty, text.utf8.count <= PhoneRichText.limit else { continue }
+                texts.append(text)
+            }
+        }
+        return await prewarm(texts: texts, priority: priority)
     }
 }

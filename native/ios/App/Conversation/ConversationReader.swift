@@ -1448,7 +1448,7 @@ private struct ModernConversationReader<Content: View>: View {
                 prependBaselineHeight = nil
                 lastContentHeight = sv.contentSize.height
                 lastOffsetY = sv.contentOffset.y
-                if isPreCommit { sv.window?.layoutIfNeeded() }
+                if isPreCommit { sv.layoutIfNeeded() }
                 else { sv.setNeedsLayout() }
                 if let saved = savedAnchor, let expY = expectedScreenY {
                     if let frame = markerFrame(saved.turnId, in: sv), abs(frame.minY - saved.contentY) > 16 {

@@ -118,6 +118,7 @@ final class KnockFramer: NWProtocolFramerImplementation {
 }
 
 enum NativeTLS {
+    private static let verifyQueue = DispatchQueue(label: "app.latch.native.tls-verify", qos: .userInitiated, attributes: .concurrent)
     static func applicationProtocol(_ state: HandshakeState) -> String {
         switch state.binding { case .direct: return "h2"; case .relay, .relayPaddedV2: return "latch-pad/1" }
     }
@@ -149,7 +150,7 @@ enum NativeTLS {
             state.acceptTLS()
             state.relayDeadline?.advanced()
             complete(true)
-        }, DispatchQueue(label: "app.latch.native.tls-verify"))
+        }, verifyQueue)
         return options
     }
     static func parameters(state: HandshakeState, identity: PlatformIdentity?) throws -> NWParameters {

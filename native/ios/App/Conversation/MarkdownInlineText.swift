@@ -137,7 +137,7 @@ private final class MarkdownFragment: NSTextLayoutFragment {
     }
 }
 
-@MainActor enum MarkdownFileMark {
+enum MarkdownFileMark {
     private enum Mark: Hashable {
         case letters(String), symbol(String)
         init(_ path: String) {
@@ -157,16 +157,19 @@ private final class MarkdownFragment: NSTextLayoutFragment {
             }
         }
     }
-    private static let cache: NSCache<NSString, NSTextAttachment> = {
+    private nonisolated(unsafe) static let cache: NSCache<NSString, NSTextAttachment> = {
         let cache = NSCache<NSString, NSTextAttachment>(); cache.countLimit = 128; return cache
     }()
-    static func attachment(for path: String, font: UIFont, dark: Bool) -> NSTextAttachment {
+    static func attachment(for path: String, font: UIFont, dark: Bool, scale: CGFloat = 2) -> NSTextAttachment {
         let mark = Mark(path), side = ceil(font.pointSize * 0.9)
-        let key = "\(mark):\(font.pointSize):\(dark)" as NSString
+        let key = "\(mark):\(font.pointSize):\(dark):\(Int((scale * 10).rounded()))" as NSString
         if let hit = cache.object(forKey: key) { return hit }
         let ink = PhoneTheme.uiDynamic(0x4D6B86, 0x9DB4CC).resolvedColor(with: UITraitCollection(userInterfaceStyle: dark ? .dark : .light))
         let size = CGSize(width: side + 3, height: side)
-        let image = UIGraphicsImageRenderer(size: size).image { _ in
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(1, scale)
+        format.opaque = false
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
             switch mark {
             case let .letters(letters):
                 let label = letters as NSString

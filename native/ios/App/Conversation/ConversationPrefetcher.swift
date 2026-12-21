@@ -4,9 +4,11 @@ import UIKit
 /**
  * Directional scroll lookahead and session warm-up coordinator.
  *
- * Pre-parses upcoming replies' Markdown (eliminating the >12 KB plain-text flash), pre-warms LCS diffs off MainActor,
- * batch-resolves local Markdown images and inline code-path links, prefetches attachment & project thumbnails at low
- * priority (always yielding to visible tiles), and pre-renders nearby Mermaid diagrams.
+ * Pre-parses upcoming replies' Markdown (blocks + grouped `MarkdownPiece`s + inline file candidates), pre-warms
+ * `MarkdownStyle` prose attributed strings and Markdown table column layouts, pre-warms syntax highlighting, LCS diffs,
+ * and decoded tool payloads off MainActor, incrementally warms `MarkdownTextViewPool`, batch-resolves local Markdown
+ * images and inline code-path links, prefetches attachment & project thumbnails at low priority (always yielding to
+ * visible tiles), and pre-renders nearby Mermaid diagrams.
  *
  * Never opens a content window, never triggers Face ID, and cancels immediately on session switch, lock, or window close.
  */
@@ -15,39 +17,52 @@ import UIKit
     private var lastVisibleIndex: Int?
     /** -1 while scrolling up toward older turns (default on open); +1 while scrolling down. */
     private var direction = -1
-    private var warmedTurnIds: Set<String> = []
+    private var localWarmedTurnIds: Set<String> = []
+    private var networkWarmedTurnIds: Set<String> = []
     private var preparedImageSessions: Set<String> = []
-    private var scrollDebounce: Task<Void, Never>?
+    private var networkDebounce: Task<Void, Never>?
     private var activeTasks: [Task<Void, Never>] = []
     private var mermaidInFlight: Set<String> = []
+    private var lastDark = false
 
     func cancelAll() {
-        scrollDebounce?.cancel()
-        scrollDebounce = nil
+        networkDebounce?.cancel()
+        networkDebounce = nil
         for task in activeTasks { task.cancel() }
         activeTasks.removeAll()
         activeSession = nil
         lastVisibleIndex = nil
         direction = -1
-        warmedTurnIds.removeAll()
+        localWarmedTurnIds.removeAll()
+        networkWarmedTurnIds.removeAll()
         preparedImageSessions.removeAll()
         mermaidInFlight.removeAll()
     }
 
     /** Called when a session opens, updates, or prepends earlier turns. */
     func warmSession(session: String, turns: [PhoneTurn], model: PhoneModel, dark: Bool) {
-        guard model.hasContentWindow, let lease = model.bodyLease, lease.valid, model.sessionId == session else { return }
+        guard model.hasContentWindow, model.sessionId == session else { return }
+        lastDark = dark
         if activeSession != session {
             cancelAll()
             activeSession = session
             direction = -1
         }
         guard !turns.isEmpty else { return }
+        MarkdownTextViewPool.warm(target: 32)
+        MarkdownTablePool.warm(target: 4)
+
         let anchor = min(max(0, lastVisibleIndex ?? (turns.count - 1)), turns.count - 1)
-        scheduleWindowWarm(around: anchor, session: session, turns: turns, model: model, dark: dark)
+        // Wave 1 (immediate, high priority): warm closest turns around viewport so initial scroll-up hits 100% warm caches.
+        scheduleLocalWindowWarm(around: anchor, aheadCount: 12, behindCount: 4, priority: .userInitiated,
+                                session: session, turns: turns, model: model, dark: dark)
+        // Wave 2 (background): progressively warm remaining loaded turns outward from anchor before they scroll into view.
+        scheduleBackgroundSweep(around: anchor, session: session, turns: turns, model: model, dark: dark)
+        // Network/vault lookahead requires an active verified body lease.
+        scheduleNetworkWindowWarm(around: anchor, session: session, turns: turns, model: model, dark: dark)
 
         // Once per session per window: hydrate encrypted session image index and batch-resolve local Markdown images.
-        if !preparedImageSessions.contains(session) {
+        if let lease = model.bodyLease, lease.valid, !preparedImageSessions.contains(session) {
             preparedImageSessions.insert(session)
             let snapshotTurns = turns
             let anchorIndex = anchor
@@ -63,9 +78,10 @@ import UIKit
         }
     }
 
-    /** Lightweight visibility hook from TurnView.onAppear (zero @Published mutations). */
+    /** Lightweight visibility hook from TurnView.onAppear (zero @Published mutations, zero debounce starvation). */
     func noteVisible(index: Int, session: String, turns: [PhoneTurn], model: PhoneModel, dark: Bool) {
         guard model.hasContentWindow, model.sessionId == session else { return }
+        lastDark = dark
         if activeSession != session {
             cancelAll()
             activeSession = session
@@ -75,74 +91,338 @@ import UIKit
             direction = index < previous ? -1 : 1
         }
         lastVisibleIndex = index
-        scrollDebounce?.cancel()
-        scrollDebounce = Task { [weak self, weak model] in
+
+        // Local CPU-only lookahead dispatches immediately without cancelling prior in-flight batches so continuous
+        // scrolling never starves pre-warming.
+        scheduleLocalWindowWarm(around: index, aheadCount: 12, behindCount: 4, priority: .userInitiated,
+                                session: session, turns: turns, model: model, dark: dark)
+
+        // Network/vault prefetch stays politely debounced so fast flings do not burst HTTP/2 streams.
+        networkDebounce?.cancel()
+        networkDebounce = Task { [weak self, weak model] in
             do { try await Task.sleep(for: .milliseconds(45)) } catch { return }
             guard let self, let model, !Task.isCancelled, self.activeSession == session,
                   model.sessionId == session, model.hasContentWindow else { return }
             let currentTurns = model.transcriptTurns.turns
             guard !currentTurns.isEmpty else { return }
             let clamped = min(max(0, index), currentTurns.count - 1)
-            self.scheduleWindowWarm(around: clamped, session: session, turns: currentTurns, model: model, dark: dark)
+            self.scheduleNetworkWindowWarm(around: clamped, session: session, turns: currentTurns, model: model, dark: dark)
+        }
+    }
+
+    /**
+     * Pre-warms newly settled tail turns off MainActor when a streaming reply commits or a fresh detail arrives.
+     */
+    func warmTailIfSettled(turns: [PhoneTurn], session: String, model: PhoneModel) {
+        guard model.hasContentWindow, model.sessionId == session, !turns.isEmpty else { return }
+        let dark = effectiveDark()
+        let tail = Array(turns.suffix(3))
+        var target: [PhoneTurn] = []
+        for turn in tail where hasUncachedSettledReplies(turn) {
+            target.append(turn)
+        }
+        guard !target.isEmpty else { return }
+        let turnsToWarm = target
+        let epoch = model.privateSnapshot.epoch
+        let bodyFontSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: 16)
+        let codeFontSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: 13)
+        let scale = displayScale()
+        let task = Task { [weak model, turnsToWarm] in
+            let prepared = await Task.detached(priority: .userInitiated) {
+                Self.prepareLocal(turns: turnsToWarm, bodyFontSize: bodyFontSize, codeFontSize: codeFontSize,
+                                  dark: dark, displayScale: scale)
+            }.value
+            guard let model, !Task.isCancelled, model.hasContentWindow,
+                  model.privateSnapshot.accepts(epoch), model.sessionId == session else { return }
+            Self.installLocal(prepared)
+        }
+        track(task)
+    }
+
+    /**
+     * Pre-warms an incoming earlier-messages page off MainActor BEFORE committing `history.transcript.prepend(...)`.
+     * Eliminates main-thread Markdown parsing, table cell layout, code highlighting, and tool payload JSON decode
+     * hitches during `prepend_while_scrolling` and `prepend_while_idle`.
+     */
+    func warmMessagesBeforeCommit(_ messages: [NativeJSON], session: String, model: PhoneModel) async {
+        guard model.hasContentWindow, model.sessionId == session, !messages.isEmpty else { return }
+        let epoch = model.privateSnapshot.epoch
+        let dark = effectiveDark()
+        let bodyFontSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: 16)
+        let codeFontSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: 13)
+        let scale = displayScale()
+        let lease = model.bodyLease
+        let workspace = model.workspace
+
+        let prepared = await Task.detached(priority: .userInitiated) {
+            let turns = PhoneConversation.turns(messages)
+            return Self.prepareLocal(turns: turns, bodyFontSize: bodyFontSize, codeFontSize: codeFontSize,
+                                     dark: dark, displayScale: scale)
+        }.value
+        guard !Task.isCancelled, model.hasContentWindow, model.privateSnapshot.accepts(epoch),
+              model.sessionId == session else { return }
+        Self.installLocal(prepared)
+        for id in prepared.turnIds { localWarmedTurnIds.insert(id) }
+
+        if let lease, lease.valid, let workspace, !prepared.attachments.isEmpty {
+            let attachments = Array(prepared.attachments.prefix(8))
+            let vaultTask = Task { [weak model] in
+                for (id, sha256) in attachments {
+                    guard let model, !Task.isCancelled, model.hasContentWindow,
+                          model.bodyLease?.sameWindow(as: lease) == true, lease.valid else { return }
+                    await PhonePictures.warmAttachmentFromVault(id, sha256: sha256, lease: lease, workspace: workspace)
+                }
+            }
+            track(vaultTask)
         }
     }
 
     /**
      * Local-only warm-up for prefetched Inbox sessions or staged earlier pages:
-     * pre-parses Markdown, pre-warms diffs, and decodes vault-cached attachment thumbnails with zero network calls.
+     * pre-parses Markdown + prose/tables/code/tool payloads, pre-warms diffs, and decodes vault-cached attachment
+     * thumbnails with zero network calls.
      */
     func warmMessagesLocalOnly(_ messages: [NativeJSON], session: String, tailLimit: Int?, model: PhoneModel) {
-        guard model.hasContentWindow, let lease = model.bodyLease, lease.valid, let workspace = model.workspace else { return }
+        guard model.hasContentWindow else { return }
+        let epoch = model.privateSnapshot.epoch
+        let dark = effectiveDark()
+        let bodyFontSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: 16)
+        let codeFontSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: 13)
+        let scale = displayScale()
+        let lease = model.bodyLease
+        let workspace = model.workspace
         let task = Task { [weak model] in
-            let prepared = await Task.detached(priority: .utility) { () -> (parses: [(String, [PhoneRichBlock]?)], attachments: [(String, String?)]) in
+            let prepared = await Task.detached(priority: .utility) { () -> LocalBatch in
                 let allTurns = PhoneConversation.turns(messages)
-                let slice: ArraySlice<PhoneTurn> = tailLimit.map { allTurns.suffix($0) } ?? allTurns[...]
-                var parses: [(String, [PhoneRichBlock]?)] = []
-                var attachments: [(String, String?)] = []
-                var seenAtt = Set<String>()
-                for turn in slice {
-                    if Task.isCancelled { return ([], []) }
-                    PhoneConversation.warmDiffs(for: turn)
-                    if let user = turn.user {
-                        for chip in PhoneAttachments.chips(user) where chip.drawn && seenAtt.insert(chip.id).inserted {
-                            attachments.append((chip.id, chip.sha256))
-                        }
-                    }
-                    for reply in turn.replies {
-                        for chip in PhoneAttachments.chips(reply) where chip.drawn && seenAtt.insert(chip.id).inserted {
-                            attachments.append((chip.id, chip.sha256))
-                        }
-                        if reply["role"].string == "assistant", let text = reply["text"].string, !text.isEmpty, text.utf8.count <= PhoneRichText.limit {
-                            parses.append((text, PhoneRichText.blocks(text)))
-                        }
-                    }
-                }
-                return (parses, attachments)
+                let slice: [PhoneTurn] = tailLimit.map { Array(allTurns.suffix($0)) } ?? allTurns
+                return Self.prepareLocal(turns: slice, bodyFontSize: bodyFontSize, codeFontSize: codeFontSize,
+                                         dark: dark, displayScale: scale)
             }.value
             guard let model, !Task.isCancelled, model.hasContentWindow,
-                  model.bodyLease?.sameWindow(as: lease) == true, lease.valid else { return }
-            for (text, blocks) in prepared.parses where MarkdownCache.cached(text) == nil {
-                MarkdownCache.store(MarkdownCache.Parse(text: text, blocks: blocks))
-            }
-            for (id, sha256) in prepared.attachments.prefix(8) {
-                guard !Task.isCancelled, model.hasContentWindow, lease.valid else { return }
-                await PhonePictures.warmAttachmentFromVault(id, sha256: sha256, lease: lease, workspace: workspace)
+                  model.privateSnapshot.accepts(epoch) else { return }
+            Self.installLocal(prepared)
+            if let lease, lease.valid, let workspace {
+                for (id, sha256) in prepared.attachments.prefix(8) {
+                    guard !Task.isCancelled, model.hasContentWindow,
+                          model.bodyLease?.sameWindow(as: lease) == true, lease.valid else { return }
+                    await PhonePictures.warmAttachmentFromVault(id, sha256: sha256, lease: lease, workspace: workspace)
+                }
             }
         }
         track(task)
     }
 
-    // MARK: - Window Lookahead Implementation
+    // MARK: - Local CPU Pre-Warming (Markdown, Prose, Tables, Code, Diffs, Tool Payloads)
 
-    private struct PreparedTurnBatch: Sendable {
-        let parses: [(String, [PhoneRichBlock]?)]
+    private struct PreparedCodeSize: @unchecked Sendable {
+        let rich: NSAttributedString
+        let size: CGSize
+    }
+
+    private struct LocalBatch: Sendable {
+        let turnIds: [String]
+        let parses: [(text: String, blocks: [PhoneRichBlock]?, pieces: [MarkdownPiece]?, fileCandidates: [String])]
+        let codeSizes: [PreparedCodeSize]
+        let attachments: [(String, String?)]
+    }
+
+    private func effectiveDark() -> Bool {
+        if activeSession != nil { return lastDark }
+        return UITraitCollection.current.userInterfaceStyle == .dark
+    }
+
+    private func displayScale() -> CGFloat {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first?.screen.scale ?? 2
+    }
+
+    private func hasUncachedSettledReplies(_ turn: PhoneTurn) -> Bool {
+        for reply in turn.replies {
+            if reply["role"].string == "assistant", reply["state"].string != "streaming",
+               let text = reply["text"].string, !text.isEmpty, text.utf8.count <= PhoneRichText.limit,
+               MarkdownCache.cached(text) == nil {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func scheduleLocalWindowWarm(around anchor: Int, aheadCount: Int, behindCount: Int, priority: TaskPriority,
+                                         session: String, turns: [PhoneTurn], model: PhoneModel, dark: Bool) {
+        guard model.hasContentWindow, model.sessionId == session else { return }
+        let ahead = direction
+        var indices: [Int] = [anchor]
+        for step in 1...aheadCount {
+            let next = anchor + ahead * step
+            if turns.indices.contains(next) { indices.append(next) }
+        }
+        for step in 1...behindCount {
+            let back = anchor - ahead * step
+            if turns.indices.contains(back) { indices.append(back) }
+        }
+        var targetTurns: [PhoneTurn] = []
+        for idx in indices {
+            let turn = turns[idx]
+            if localWarmedTurnIds.insert(turn.id).inserted || hasUncachedSettledReplies(turn) {
+                targetTurns.append(turn)
+            }
+        }
+        if localWarmedTurnIds.count > 512 { localWarmedTurnIds.removeAll() }
+        guard !targetTurns.isEmpty else { return }
+
+        let epoch = model.privateSnapshot.epoch
+        let bodyFontSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: 16)
+        let codeFontSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: 13)
+        let scale = displayScale()
+        let turnsToWarm = targetTurns
+        let task = Task { [weak self, weak model, turnsToWarm] in
+            let prepared = await Task.detached(priority: priority) {
+                Self.prepareLocal(turns: turnsToWarm, bodyFontSize: bodyFontSize, codeFontSize: codeFontSize,
+                                  dark: dark, displayScale: scale)
+            }.value
+            guard let self, let model, !Task.isCancelled, self.activeSession == session,
+                  model.sessionId == session, model.hasContentWindow,
+                  model.privateSnapshot.accepts(epoch) else { return }
+            Self.installLocal(prepared)
+        }
+        track(task)
+    }
+
+    /** Progressively pre-warms all remaining turns in the loaded window in small batches so fast scroll-up never hits cold parses. */
+    private func scheduleBackgroundSweep(around anchor: Int, session: String, turns: [PhoneTurn], model: PhoneModel, dark: Bool) {
+        guard model.hasContentWindow, model.sessionId == session else { return }
+        var ordered: [PhoneTurn] = []
+        let limit = min(turns.count, 60)
+        ordered.reserveCapacity(limit)
+        for offset in 1..<turns.count {
+            if ordered.count >= limit { break }
+            let up = anchor - offset
+            if turns.indices.contains(up) {
+                let turn = turns[up]
+                if localWarmedTurnIds.insert(turn.id).inserted { ordered.append(turn) }
+            }
+            let down = anchor + offset
+            if ordered.count < limit, turns.indices.contains(down) {
+                let turn = turns[down]
+                if localWarmedTurnIds.insert(turn.id).inserted { ordered.append(turn) }
+            }
+        }
+        guard !ordered.isEmpty else { return }
+        let epoch = model.privateSnapshot.epoch
+        let bodyFontSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: 16)
+        let codeFontSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: 13)
+        let scale = displayScale()
+        let sweepTurns = ordered
+        let task = Task { [weak self, weak model, sweepTurns] in
+            for start in stride(from: 0, to: sweepTurns.count, by: 6) {
+                guard let self, let model, !Task.isCancelled, self.activeSession == session,
+                      model.sessionId == session, model.hasContentWindow,
+                      model.privateSnapshot.accepts(epoch) else { return }
+                let slice = Array(sweepTurns[start..<min(start + 6, sweepTurns.count)])
+                let prepared = await Task.detached(priority: .utility) {
+                    Self.prepareLocal(turns: slice, bodyFontSize: bodyFontSize, codeFontSize: codeFontSize,
+                                      dark: dark, displayScale: scale)
+                }.value
+                guard !Task.isCancelled, self.activeSession == session,
+                      model.sessionId == session, model.hasContentWindow,
+                      model.privateSnapshot.accepts(epoch) else { return }
+                Self.installLocal(prepared)
+                await Task.yield()
+            }
+        }
+        track(task)
+    }
+
+    private static func installLocal(_ prepared: LocalBatch) {
+        for item in prepared.parses {
+            MarkdownCache.installPrepared(
+                text: item.text,
+                blocks: item.blocks,
+                pieces: item.pieces,
+                fileCandidates: item.fileCandidates
+            )
+        }
+        for entry in prepared.codeSizes {
+            ConversationTextSizeCache.store(entry.size, rich: entry.rich, width: 0, wraps: false)
+        }
+    }
+
+    private nonisolated static func prepareLocal(
+        turns: [PhoneTurn],
+        bodyFontSize: CGFloat,
+        codeFontSize: CGFloat,
+        dark: Bool,
+        displayScale: CGFloat
+    ) -> LocalBatch {
+        var turnIds: [String] = []
+        turnIds.reserveCapacity(turns.count)
+        var parses: [(text: String, blocks: [PhoneRichBlock]?, pieces: [MarkdownPiece]?, fileCandidates: [String])] = []
+        var codeSizes: [PreparedCodeSize] = []
+        var attachments: [(String, String?)] = []
+        var seenAtt = Set<String>()
+
+        for turn in turns {
+            if Task.isCancelled { break }
+            turnIds.append(turn.id)
+            PhoneConversation.warmDiffs(for: turn)
+            PhoneConversation.warmToolPayloads(for: turn)
+            if let user = turn.user {
+                for chip in PhoneAttachments.chips(user) where chip.drawn && seenAtt.insert(chip.id).inserted {
+                    attachments.append((chip.id, chip.sha256))
+                }
+            }
+            for reply in turn.replies {
+                if Task.isCancelled { break }
+                for chip in PhoneAttachments.chips(reply) where chip.drawn && seenAtt.insert(chip.id).inserted {
+                    attachments.append((chip.id, chip.sha256))
+                }
+                if reply["role"].string == "tool", PhoneConversation.toolKind(reply) == "execute",
+                   let cmd = PhoneConversation.commandInfo(reply)?.command, cmd.utf16.count <= 8_192 {
+                    _ = CodeHighlight.shellLine(PhoneConversation.visible(cmd), size: 13)
+                }
+                guard reply["role"].string == "assistant",
+                      reply["state"].string != "streaming",
+                      let text = reply["text"].string, !text.isEmpty,
+                      text.utf8.count <= PhoneRichText.limit else { continue }
+                let entry = PhoneMarkdownCache.cached(text) ?? PhoneMarkdownCache.parseSync(text, storeResult: true)
+                let blocks = entry.blocks
+                let pieces = blocks.map { MarkdownPiece.group($0) }
+                parses.append((text, blocks, pieces, entry.fileCandidates))
+                if let pieces {
+                    MarkdownStyle.warmPieces(pieces, bodySize: bodyFontSize, dark: dark, displayScale: displayScale)
+                }
+                guard let blocks else { continue }
+                for block in blocks {
+                    if case let .code(language, code, open, _, _) = block,
+                       language?.lowercased() != "mermaid", !open, !code.isEmpty, code.utf8.count <= 65_536 {
+                        let preview = firstLines(code, limit: 18)
+                        let rich = CodeHighlight.attributed(PhoneConversation.visible(preview), language: language, size: codeFontSize)
+                        let measured = rich.boundingRect(
+                            with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+                            options: [.usesLineFragmentOrigin, .usesFontLeading],
+                            context: nil
+                        ).size
+                        let size = CGSize(width: ceil(measured.width) + 2, height: ceil(measured.height))
+                        if size.height.isFinite && size.height > 0 {
+                            codeSizes.append(PreparedCodeSize(rich: rich, size: size))
+                        }
+                    }
+                }
+            }
+        }
+        return LocalBatch(turnIds: turnIds, parses: parses, codeSizes: codeSizes, attachments: attachments)
+    }
+
+    // MARK: - Network & Vault Window Lookahead (Requires Verified BodyLease)
+
+    private struct NetworkBatch: Sendable {
         let attachments: [(String, String?)]
         let localImages: [String]
         let fileCandidates: [String]
         let mermaids: [String]
     }
 
-    private func scheduleWindowWarm(around anchor: Int, session: String, turns: [PhoneTurn], model: PhoneModel, dark: Bool) {
+    private func scheduleNetworkWindowWarm(around anchor: Int, session: String, turns: [PhoneTurn], model: PhoneModel, dark: Bool) {
         guard model.hasContentWindow, let lease = model.bodyLease, lease.valid, model.sessionId == session else { return }
         let ahead = direction
         var indices: [Int] = [anchor]
@@ -157,33 +437,27 @@ import UIKit
         var targetTurns: [PhoneTurn] = []
         for idx in indices {
             let turn = turns[idx]
-            if warmedTurnIds.insert(turn.id).inserted {
+            if networkWarmedTurnIds.insert(turn.id).inserted {
                 targetTurns.append(turn)
             }
         }
-        if warmedTurnIds.count > 512 { warmedTurnIds.removeAll() }
+        if networkWarmedTurnIds.count > 512 { networkWarmedTurnIds.removeAll() }
         guard !targetTurns.isEmpty else { return }
 
         let fileScope = ReplyFileScope.current(model)
         let workspace = model.workspace
         let access = model.currentFileAccess
-
         let turnsToWarm = targetTurns
-        let codeFontSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: 13)
+
         let task = Task { [weak self, weak model, turnsToWarm] in
             let batch = await Task.detached(priority: .utility) {
-                Self.prepare(turns: turnsToWarm, codeFontSize: codeFontSize)
+                Self.collectNetworkTargets(turns: turnsToWarm)
             }.value
             guard let self, let model, !Task.isCancelled, self.activeSession == session,
                   model.sessionId == session, model.hasContentWindow,
                   model.bodyLease?.sameWindow(as: lease) == true, lease.valid else { return }
 
-            // 1. Install parsed Markdown blocks into MarkdownCache so Frame 0 never falls back to plain text.
-            for (text, blocks) in batch.parses where MarkdownCache.cached(text) == nil {
-                MarkdownCache.store(MarkdownCache.Parse(text: text, blocks: blocks))
-            }
-
-            // 2. Prefetch drawn attachment thumbnails at low priority (yields to visible loads).
+            // 1. Prefetch drawn attachment thumbnails at low priority (yields to visible loads).
             for (attId, sha256) in batch.attachments.prefix(12) {
                 guard !Task.isCancelled, self.activeSession == session, lease.valid else { return }
                 if model.cachedPicture(attachment: attId) == nil {
@@ -194,7 +468,7 @@ import UIKit
                 }
             }
 
-            // 3. Batch-resolve & prefetch upcoming local Markdown images.
+            // 2. Batch-resolve & prefetch upcoming local Markdown images.
             if !batch.localImages.isEmpty {
                 let images = Array(batch.localImages.prefix(12))
                 let mdTask = Task { [weak self, weak model] in
@@ -211,7 +485,7 @@ import UIKit
                 self.track(mdTask)
             }
 
-            // 4. Batch-resolve inline code-file candidates across all lookahead turns in a single POST (up to 64 paths).
+            // 3. Batch-resolve inline code-file candidates across all lookahead turns in a single POST (up to 64 paths).
             if let fileScope, fileScope.session == session, let workspace, let access, !batch.fileCandidates.isEmpty {
                 let cacheScope = ReplyFileCache.scopeKey(session: session, window: fileScope.context.window, dataScope: fileScope.dataScope)
                 let split = ReplyFileCache.split(candidates: batch.fileCandidates, scope: cacheScope)
@@ -233,7 +507,7 @@ import UIKit
                 }
             }
 
-            // 5. Pre-render up to 4 upcoming Mermaid diagrams off MainActor into window-bound cache.
+            // 4. Pre-render up to 4 upcoming Mermaid diagrams off MainActor into window-bound cache.
             for source in batch.mermaids.prefix(4) {
                 guard !Task.isCancelled, self.activeSession == session, lease.valid else { return }
                 let key = "\(dark ? "d" : "l"):\(source.hashValue):\(source.utf8.count)"
@@ -266,8 +540,7 @@ import UIKit
             && !lower.hasPrefix("data:") && !lower.hasPrefix("mailto:")
     }
 
-    private nonisolated static func prepare(turns: [PhoneTurn], codeFontSize: CGFloat) -> PreparedTurnBatch {
-        var parses: [(String, [PhoneRichBlock]?)] = []
+    private nonisolated static func collectNetworkTargets(turns: [PhoneTurn]) -> NetworkBatch {
         var attachments: [(String, String?)] = []
         var seenAtt = Set<String>()
         var localImages: [String] = []
@@ -279,7 +552,6 @@ import UIKit
 
         for turn in turns {
             if Task.isCancelled { break }
-            PhoneConversation.warmDiffs(for: turn)
             if let user = turn.user {
                 for chip in PhoneAttachments.chips(user) where chip.drawn && seenAtt.insert(chip.id).inserted {
                     attachments.append((chip.id, chip.sha256))
@@ -289,15 +561,12 @@ import UIKit
                 for chip in PhoneAttachments.chips(reply) where chip.drawn && seenAtt.insert(chip.id).inserted {
                     attachments.append((chip.id, chip.sha256))
                 }
-                if reply["role"].string == "tool", PhoneConversation.toolKind(reply) == "execute",
-                   let cmd = PhoneConversation.commandInfo(reply)?.command, cmd.utf16.count <= 8_192 {
-                    _ = CodeHighlight.shellLine(PhoneConversation.visible(cmd), size: 13)
-                }
-                guard reply["role"].string == "assistant", let text = reply["text"].string, !text.isEmpty,
+                guard reply["role"].string == "assistant",
+                      reply["state"].string != "streaming",
+                      let text = reply["text"].string, !text.isEmpty,
                       text.utf8.count <= PhoneRichText.limit else { continue }
-                let blocks = PhoneRichText.blocks(text)
-                parses.append((text, blocks))
-                guard let blocks else { continue }
+                let entry = PhoneMarkdownCache.cached(text) ?? PhoneMarkdownCache.parseSync(text, storeResult: true)
+                guard let blocks = entry.blocks else { continue }
                 for block in blocks {
                     switch block {
                     case let .image(source, _, _, _):
@@ -307,15 +576,12 @@ import UIKit
                     case let .code(language, code, open, _, _):
                         if language?.lowercased() == "mermaid", !open, !code.isEmpty, seenMermaids.insert(code).inserted {
                             mermaids.append(code)
-                        } else if !open, !code.isEmpty, code.utf8.count <= 65_536 {
-                            let preview = firstLines(code, limit: 18)
-                            _ = CodeHighlight.attributed(PhoneConversation.visible(preview), language: language, size: codeFontSize)
                         }
                     default: break
                     }
                 }
-                if text.utf8.contains(0x60) {
-                    for candidate in ReplyMarkdown.candidates(in: blocks) where fileCandidates.count < 128 {
+                if !entry.fileCandidates.isEmpty {
+                    for candidate in entry.fileCandidates where fileCandidates.count < 128 {
                         if seenFiles.insert(Data(candidate.utf8)).inserted {
                             fileCandidates.append(candidate)
                         }
@@ -323,8 +589,8 @@ import UIKit
                 }
             }
         }
-        return PreparedTurnBatch(parses: parses, attachments: attachments, localImages: localImages,
-                                 fileCandidates: fileCandidates, mermaids: mermaids)
+        return NetworkBatch(attachments: attachments, localImages: localImages,
+                            fileCandidates: fileCandidates, mermaids: mermaids)
     }
 
     private nonisolated static func firstLines(_ text: String, limit: Int) -> String {
@@ -358,8 +624,9 @@ import UIKit
         for idx in ordered {
             if refs.count >= limit || Task.isCancelled { break }
             for reply in turns[idx].replies where reply["role"].string == "assistant" {
-                guard let text = reply["text"].string, text.contains("!["), text.utf8.count <= PhoneRichText.limit,
-                      let blocks = PhoneRichText.blocks(text) else { continue }
+                guard let text = reply["text"].string, text.contains("!["), text.utf8.count <= PhoneRichText.limit else { continue }
+                let entry = PhoneMarkdownCache.cached(text) ?? PhoneMarkdownCache.parseSync(text, storeResult: true)
+                guard let blocks = entry.blocks else { continue }
                 for block in blocks {
                     if case let .image(source, _, _, _) = block, isLocalImagePath(source), seen.insert(source).inserted {
                         refs.append(source)

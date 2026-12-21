@@ -210,9 +210,9 @@ public enum PhoneWorkRuns {
     }
 
     private static func command(_ input: NativeJSON, singleLine: Bool) -> String? {
-        guard let text = input.string, text.utf8.count <= 65_536, let value = try? NativeJSON.decode(Data(text.utf8)), case .object = value else { return nil }
+        guard let text = input.string, let fields = PhoneConversation.ToolPayloadCache.decodeObject(text, maxBytes: 65_536) else { return nil }
         for name in ["command", "cmd"] {
-            if let found = value[name].string, !found.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !singleLine || !found.contains("\n") { return found }
+            if let found = fields[name]?.string, !found.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !singleLine || !found.contains("\n") { return found }
         }
         return nil
     }

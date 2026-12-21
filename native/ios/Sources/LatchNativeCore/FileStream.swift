@@ -55,13 +55,19 @@ final class NativeFileResponseCollector: ChannelInboundHandler, @unchecked Senda
                 if head.status.code == 409 || head.status.code == 412 { throw NativeFailure.contextChanged }
                 guard head.status.code == 206, head.headers["etag"] == [etag], head.headers["content-range"] == [range],
                       head.headers["content-length"] == [String(count)] else { throw NativeFailure.invalidRecord }
+                body.reserveCapacity(count)
                 accepted = true
             case var .body(buffer):
                 guard accepted, buffer.readableBytes <= count - body.count else { throw NativeFailure.invalidRecord }
                 while buffer.readableBytes > 0 {
                     try permit.requireValid()
-                    guard let bytes = buffer.readBytes(length: min(65_536, buffer.readableBytes)) else { throw NativeFailure.invalidRecord }
-                    body.append(contentsOf: bytes); progress?(body.count, count)
+                    guard let slice = buffer.readSlice(length: min(65_536, buffer.readableBytes)) else { throw NativeFailure.invalidRecord }
+                    slice.withUnsafeReadableBytes { raw in
+                        if let base = raw.baseAddress, raw.count > 0 {
+                            body.append(base.assumingMemoryBound(to: UInt8.self), count: raw.count)
+                        }
+                    }
+                    progress?(body.count, count)
                 }
             case .end:
                 guard accepted, body.count == count else { throw NativeFailure.invalidRecord }

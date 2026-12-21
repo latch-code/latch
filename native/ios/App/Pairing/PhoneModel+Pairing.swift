@@ -203,9 +203,14 @@ extension PhoneModel {
         pairingCleanup = Task {
             await previousCleanup?.value
             // Best effort: the Host's own 120 seconds end whatever this cannot reach.
-            if let connection, let id = try? await connection.request(.get, path: "/link/api/native/pairing"),
-               let value = try? NativeJSON.decode(id.body), let enrollment = value["enrollment"]["id"].string {
-                _ = try? await connection.request(.delete, path: "/link/api/enrollments/\(enrollment)")
+            if let connection, let id = try? await connection.request(.get, path: "/link/api/native/pairing") {
+                let body = id.body
+                let enrollment = await Task.detached(priority: .utility) {
+                    (try? NativeJSON.decode(body))?["enrollment"]["id"].string
+                }.value
+                if let enrollment {
+                    _ = try? await connection.request(.delete, path: "/link/api/enrollments/\(enrollment)")
+                }
             }
             await connection?.close()
             await task?.value

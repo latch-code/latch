@@ -96,7 +96,17 @@ public enum LinkBytes {
         return Data(bytes)
     }
     public static func hash(_ value: Data) -> Data { Data(SHA256.hash(data: value)) }
-    public static func hex(_ value: Data) -> String { value.map { String(format: "%02x", $0) }.joined() }
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+    public static func hex(_ value: Data) -> String {
+        guard !value.isEmpty else { return "" }
+        var out = [UInt8]()
+        out.reserveCapacity(value.count * 2)
+        for byte in value {
+            out.append(hexDigits[Int(byte >> 4)])
+            out.append(hexDigits[Int(byte & 0x0F)])
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
     public static func unhex(_ value: String, maximum: Int = 65_536) throws -> Data {
         guard (0...1_048_576).contains(maximum), value.count <= maximum * 2, value.count % 2 == 0,
               matches(value, "[a-f0-9]*") else { throw NativeFailure.invalidRecord }

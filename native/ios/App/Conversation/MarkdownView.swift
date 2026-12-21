@@ -38,14 +38,21 @@ struct MarkdownView: View {
     @Environment(\.sizeCategory) private var sizeCategory
     @Environment(\.markdownMentionChips) private var mentionChips
     @Environment(\.markdownHugsContent) private var hugsContent
+    @Environment(\.conversationScrollActivity) private var scrollActivity
     /** A long reply's last parse, made off the main thread; while it streams, the one before stays shown. */
     @State private var parsed: MarkdownCache.Parse?
     var body: some View {
         #if LATCH_SCREENS
         let _ = RenderProbe.note(streaming ? "markdown.live" : "markdown.settled")
         #endif
-        // The previous streamed prefix can stay on screen; an edited path with different UTF-8 bytes cannot.
-        let cached = cacheParsedText ? MarkdownCache.lookup(text, streaming: streaming) : nil
+        // Only inspect `scrollActivity?.scrolling` on a settled cache miss past the scroll inline limit so cached
+        // settled replies register zero `@Observable` dependency on scroll start/stop transitions.
+        let cached: MarkdownCache.Parse? = {
+            guard cacheParsedText else { return nil }
+            if !streaming, let hit = MarkdownCache.cached(text) { return hit }
+            let scrolling = !streaming && text.utf8.count > MarkdownCache.scrollingInline && (scrollActivity?.scrolling == true)
+            return MarkdownCache.lookup(text, streaming: streaming, scrolling: scrolling)
+        }()
         let result = cached ?? parsed.flatMap { prior in
             let canGrow = streaming || (paced && prior.streamed)
             return (canGrow ? text.utf8.starts(with: prior.text.utf8) : text.utf8.elementsEqual(prior.text.utf8)) ? prior : nil
@@ -54,8 +61,8 @@ struct MarkdownView: View {
         let _ = result == nil ? RenderProbe.note(streaming ? "plain.live" : "plain.settled") : ()
         #endif
         content(result)
-            // Keyed on streaming too: a long reply that ends without new words is stored once it has settled.
-            .task(id: MarkdownCache.Key(text: text as NSString, streaming: streaming)) {
+            // Keyed on compact UTF-8 fingerprint + streaming flag so SwiftUI diffs never bridge or scan long strings.
+            .task(id: MarkdownCache.Key(text: text, streaming: streaming)) {
                 guard !Task.isCancelled else { return }
                 if var cached {
                     // An inline tail can be followed by a longer final answer that needs a background parse.
@@ -78,7 +85,7 @@ struct MarkdownView: View {
     @ViewBuilder private func content(_ parse: MarkdownCache.Parse?) -> some View {
         if let parse, let blocks = parse.blocks {
             // The same view settled or streaming, so a reply that ends keeps its pieces (and a code card its fold).
-            RevealedMarkdown(text: parse.text, blocks: blocks, settled: parse.settled, pacing: paced && streaming, streaming: streaming,
+            RevealedMarkdown(text: parse.text, blocks: blocks, precomputedPieces: parse.pieces, settled: parse.settled, pacing: paced && streaming, streaming: streaming,
                 size: scaled, style: inlineStyle,
                 ink: ink, inert: inert, open: open, allowsFile: allowsFile,
                 equatableScope: allowsFile == nil && cacheParsedText ? equatableScope : nil, hugsContent: hugsContent, follow: follow)
@@ -89,7 +96,7 @@ struct MarkdownView: View {
             }
         } else {
             // A long reply's first parse is still running: its words, until their layout is ready.
-            ConversationText(text: text, size: size, ink: ink, cachesSize: !streaming)
+            ConversationText(text: text, size: size, ink: ink, cachesSize: false)
         }
     }
     private var inlineStyle: MarkdownStyle.Links {
@@ -114,6 +121,7 @@ struct MarkdownView: View {
 private struct RevealedMarkdown: View {
     let text: String
     let blocks: [PhoneRichBlock]
+    let precomputedPieces: [MarkdownPiece]?
     let settled: Int
     let pacing: Bool
     let streaming: Bool
@@ -145,15 +153,23 @@ private struct RevealedMarkdown: View {
         let _ = pacing ? RenderProbe.note("reveal") : ()
         let probeStart = RenderProbe.now
         #endif
-        let layout = clock.layout(blocks, settled: settled)
-        let pieces = pacing && clock.started ? layout.pieces(revealing: clock.shown) : layout.pieces
+        let pieces: [MarkdownPiece] = {
+            if pacing {
+                let layout = clock.layout(blocks, settled: settled)
+                let shown = clock.started ? layout.pieces(revealing: clock.shown) : layout.pieces
+                #if LATCH_SCREENS
+                RenderProbe.spent("reveal", since: probeStart)
+                clock.check(layout)
+                if clock.started && shown != MarkdownPiece.group(PhoneRichReveal.prefix(blocks, units: clock.shown)) {
+                    RenderProbe.note("reveal.mismatch")
+                }
+                #endif
+                return shown
+            }
+            return precomputedPieces ?? MarkdownPiece.group(blocks)
+        }()
         #if LATCH_SCREENS
-        let _ = pacing ? RenderProbe.spent("reveal", since: probeStart) : ()
-        let _ = clock.check(layout)
         let _ = StreamBench.observeLayout(clock, text: text, blocks: blocks, streaming: streaming)
-        // The screens build checks each frame against grouping the whole cut parse again.
-        let _ = pacing && clock.started && pieces != MarkdownPiece.group(PhoneRichReveal.prefix(blocks, units: clock.shown))
-            ? RenderProbe.note("reveal.mismatch") : ()
         #endif
         VStack(alignment: .leading, spacing: 12) {
             ForEach(pieces) { piece in
@@ -346,39 +362,74 @@ private struct MarkdownPieceView: View, Equatable {
 }
 
 /**
- * Parsing is cached by text: a long transcript redraws often, and a streaming reply changes only its last message.
+ * Parsing is cached by compact UTF-8 fingerprint (`PhoneMarkdownCache` + pre-grouped `MarkdownPiece`s): a long
+ * transcript redraws often, and a streaming reply changes only its last message.
  * Settled text only: a streamed reply passes through a prefix per tick, and those would evict the replies above it.
  * A streamed prefix is kept apart, with the blocks that can no longer change, so the next prefix parses only its tail.
  */
 @MainActor enum MarkdownCache {
-    private final class Entry { let blocks: [PhoneRichBlock]?; init(_ blocks: [PhoneRichBlock]?) { self.blocks = blocks } }
-    private static let cache: NSCache<NSString, Entry> = {
-        let cache = NSCache<NSString, Entry>(); cache.countLimit = 192; cache.totalCostLimit = 8_000_000; return cache
+    private final class PieceEntry: NSObject {
+        let text: String
+        let pieces: [MarkdownPiece]?
+        init(text: String, pieces: [MarkdownPiece]?) { self.text = text; self.pieces = pieces }
+    }
+    private static let piecesCache: NSCache<NSString, PieceEntry> = {
+        let cache = NSCache<NSString, PieceEntry>(); cache.countLimit = 256; cache.totalCostLimit = 8_000_000; return cache
     }()
     /** The reply and file discovery can need the same parse on the same frame. Only share pending work. */
-    private static var parsing: [NSString: Task<[PhoneRichBlock]?, Never>] = [:]
+    private static var parsing: [String: Task<Parse, Never>] = [:]
     private static var window = UUID()
     static func clear() {
         window = UUID()
         parsing.removeAll()
-        cache.removeAllObjects()
+        piecesCache.removeAllObjects()
+        PhoneMarkdownCache.clear()
         streams.removeAll()
     }
+    private static func fingerprintKey(_ text: String) -> String {
+        let fp = PhoneMarkdownCache.fingerprint(text)
+        return "\(fp.utf8Count):\(fp.hash)"
+    }
     static func cached(_ text: String) -> Parse? {
-        cache.object(forKey: text as NSString).map { Parse(text: text, blocks: $0.blocks) }
+        guard let entry = PhoneMarkdownCache.cached(text) else { return nil }
+        let key = fingerprintKey(text)
+        let pieces: [MarkdownPiece]?
+        if let hit = piecesCache.object(forKey: key as NSString), hit.text.utf8.elementsEqual(text.utf8) {
+            pieces = hit.pieces
+        } else {
+            let grouped = entry.blocks.map { MarkdownPiece.group($0) }
+            piecesCache.setObject(PieceEntry(text: text, pieces: grouped), forKey: key as NSString, cost: max(1, text.utf8.count))
+            pieces = grouped
+        }
+        return Parse(text: text, blocks: entry.blocks, pieces: pieces, fileCandidates: entry.fileCandidates)
     }
     /** The streamed prefixes last parsed here, newest first: a reply, its thoughts and a member's reply can stream at once. */
     private static var streams: [PhoneRichStream] = []
     /** `settled`: a streamed parse's leading blocks that lie before its cut (`PhoneRichStream.settled`). */
-    struct Parse { let text: String; let blocks: [PhoneRichBlock]?; var streamed = false; var settled = 0 }
-    struct Key: Equatable { let text: NSString; let streaming: Bool }
-    /** Settled text up to 12 KB is parsed inline on Frame 0; streaming tails past 3 KB parse off MainActor to keep 120 Hz scrolling fluid. */
-    private static let inline = 12_000
+    struct Parse: Sendable {
+        let text: String
+        let blocks: [PhoneRichBlock]?
+        var pieces: [MarkdownPiece]? = nil
+        var fileCandidates: [String] = []
+        var streamed = false
+        var settled = 0
+    }
+    struct Key: Equatable {
+        let hash: UInt64
+        let utf8Count: Int
+        let streaming: Bool
+        init(text: String, streaming: Bool) {
+            let fp = PhoneMarkdownCache.fingerprint(text)
+            self.hash = fp.hash; self.utf8Count = fp.utf8Count; self.streaming = streaming
+        }
+    }
+    /** Settled cache misses up to 4 KB (1.5 KB while scrolling) parse inline; larger misses parse off MainActor to keep 120 Hz scrolling fluid. */
+    private static let inline = 4_096
+    static let scrollingInline = 1_536
     private static let streamingInline = 3_000
     /** A parse to draw now: cached, or made here for short text or a streamed tail; nil sends a long one to `parse`. */
-    static func lookup(_ text: String, streaming: Bool = false) -> Parse? {
-        let key = text as NSString
-        if let hit = cache.object(forKey: key) { return Parse(text: text, blocks: hit.blocks) }
+    static func lookup(_ text: String, streaming: Bool = false, scrolling: Bool = false) -> Parse? {
+        if let hit = cached(text) { return hit }
         let bytes = text.utf8.count
         if streaming {
             if let same = streams.first(where: { $0.text.utf8.count == bytes && $0.text.utf8.elementsEqual(text.utf8) }) {
@@ -396,10 +447,12 @@ private struct MarkdownPieceView: View, Equatable {
             remember(next)
             return Parse(text: text, blocks: next.blocks, streamed: true, settled: next.settled)
         }
-        guard bytes <= inline else { return nil }
-        let parse = Parse(text: text, blocks: PhoneRichText.blocks(text))
-        store(parse)
-        return parse
+        guard bytes <= (scrolling ? scrollingInline : inline) else { return nil }
+        let entry = PhoneMarkdownCache.parseSync(text, storeResult: true)
+        let pieces = entry.blocks.map { MarkdownPiece.group($0) }
+        let key = fingerprintKey(text)
+        piecesCache.setObject(PieceEntry(text: text, pieces: pieces), forKey: key as NSString, cost: max(1, bytes))
+        return Parse(text: text, blocks: entry.blocks, pieces: pieces, fileCandidates: entry.fileCandidates)
     }
     /**
      * A reply that just settled, as its last streamed parse drew it: shown while the full parse runs, so a long reply does
@@ -410,23 +463,43 @@ private struct MarkdownPieceView: View, Equatable {
         return streams.first { $0.text.utf8.count == bytes && $0.text.utf8.elementsEqual(text.utf8) }.map { Parse(text: $0.text, blocks: $0.blocks, streamed: true, settled: $0.settled) }
     }
     static func store(_ parse: Parse) {
-        let key = parse.text as NSString
-        cache.setObject(Entry(parse.blocks), forKey: key, cost: key.length)
+        let pieces = parse.pieces ?? parse.blocks.map { MarkdownPiece.group($0) }
+        let candidates = !parse.fileCandidates.isEmpty ? parse.fileCandidates : nil
+        PhoneMarkdownCache.store(parse.text, blocks: parse.blocks, fileCandidates: candidates)
+        let key = fingerprintKey(parse.text)
+        piecesCache.setObject(PieceEntry(text: parse.text, pieces: pieces), forKey: key as NSString, cost: max(1, parse.text.utf8.count))
+    }
+    /** Installs an already-parsed & pre-grouped background entry without re-running `MarkdownPiece.group` on MainActor. */
+    static func installPrepared(text: String, blocks: [PhoneRichBlock]?, pieces: [MarkdownPiece]?, fileCandidates: [String]) {
+        if PhoneMarkdownCache.cached(text) == nil {
+            PhoneMarkdownCache.store(text, blocks: blocks, fileCandidates: fileCandidates.isEmpty ? nil : fileCandidates)
+        }
+        let key = fingerprintKey(text)
+        if let hit = piecesCache.object(forKey: key as NSString), hit.text.utf8.elementsEqual(text.utf8) { return }
+        piecesCache.setObject(PieceEntry(text: text, pieces: pieces), forKey: key as NSString, cost: max(1, text.utf8.count))
     }
     static func parse(_ text: String, storeResult: Bool = true) async -> Parse {
         let current = window
-        let key = text as NSString
+        let key = fingerprintKey(text)
         if storeResult {
             if let hit = cached(text) { return hit }
-            if let task = parsing[key] { return Parse(text: text, blocks: await task.value) }
+            if let task = parsing[key] {
+                let result = await task.value
+                if result.text.utf8.elementsEqual(text.utf8) { return result }
+            }
         }
         #if LATCH_SCREENS
         StreamBench.startedParse(text)
         #endif
-        let task = Task.detached(priority: .userInitiated) { PhoneRichText.blocks(text) }
-        let shared = storeResult && parsing.count < 8
+        let task = Task.detached(priority: .userInitiated) { () -> Parse in
+            let blocks = PhoneRichText.blocks(text)
+            let pieces = blocks.map { MarkdownPiece.group($0) }
+            let candidates = (blocks != nil && text.utf8.contains(0x60)) ? PhoneRichText.fileCandidates(in: blocks!) : []
+            return Parse(text: text, blocks: blocks, pieces: pieces, fileCandidates: candidates)
+        }
+        let shared = storeResult && parsing.count < 16
         if shared { parsing[key] = task }
-        let parse = Parse(text: text, blocks: await task.value)
+        let parse = await task.value
         if current == window {
             if shared { parsing[key] = nil }
             if storeResult && !Task.isCancelled { store(parse) }
@@ -460,8 +533,8 @@ private struct MarkdownPieceView: View, Equatable {
 }
 
 /** Blocks as drawn: runs of prose in one quote share a text view; everything else stands alone. */
-struct MarkdownPiece: Identifiable, Equatable {
-    enum Kind: Equatable {
+struct MarkdownPiece: Identifiable, Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
         case prose([PhoneRichLine])
         case code(language: String?, text: String, open: Bool)
         case table(PhoneRichTable)
@@ -624,7 +697,7 @@ enum MarkdownStyle {
                 && (a.allowsFile == nil) == (b.allowsFile == nil) && a.mentionChips == b.mentionChips
         }
     }
-    @MainActor private final class ProseCacheEntry: NSObject {
+    private final class ProseCacheEntry: NSObject {
         let lines: [PhoneRichLine]
         let size: CGFloat
         let style: Links
@@ -635,7 +708,7 @@ enum MarkdownStyle {
             self.lines = lines; self.size = size; self.style = style; self.ink = ink; self.rich = rich; self.links = links
         }
     }
-    @MainActor private static let proseCache: NSCache<NSString, ProseCacheEntry> = {
+    private nonisolated(unsafe) static let proseCache: NSCache<NSString, ProseCacheEntry> = {
         let cache = NSCache<NSString, ProseCacheEntry>()
         cache.countLimit = 512
         return cache
@@ -645,19 +718,104 @@ enum MarkdownStyle {
         let links: [PhoneRichText.LinkTarget]
         let needsTextView: Bool
     }
-    @MainActor private final class TableCacheEntry: NSObject {
-        let table: PhoneRichTable
-        let size: CGFloat
-        let style: Links
+    /** Precomputed single-pass table geometry (widths, row heights, cell frames) built off MainActor for O(1) layout. */
+    final class FormattedTable: NSObject {
         let header: [TableCell]
         let rows: [[TableCell]]
         let widths: [CGFloat]
-        init(table: PhoneRichTable, size: CGFloat, style: Links, header: [TableCell], rows: [[TableCell]], widths: [CGFloat]) {
-            self.table = table; self.size = size; self.style = style
+        let columnXs: [CGFloat]
+        let headerHeight: CGFloat
+        let rowHeights: [CGFloat]
+        let headerFrames: [CGRect]
+        let rowFrames: [[CGRect]]
+        let dividerYs: [CGFloat]
+        let contentWidth: CGFloat
+        let totalHeight: CGFloat
+        let accessibilitySummary: String
+        init(header: [TableCell], rows: [[TableCell]], widths: [CGFloat]) {
             self.header = header; self.rows = rows; self.widths = widths
+            let spacing: CGFloat = 16
+            var xs: [CGFloat] = []
+            xs.reserveCapacity(widths.count)
+            var cursorX: CGFloat = 0
+            for (idx, w) in widths.enumerated() {
+                if idx > 0 { cursorX += spacing }
+                xs.append(cursorX)
+                cursorX += w
+            }
+            self.columnXs = xs
+            self.contentWidth = cursorX
+
+            func measureRow(_ cells: [TableCell], topY: CGFloat, vPad: CGFloat) -> (height: CGFloat, frames: [CGRect]) {
+                var maxH: CGFloat = 16
+                var heights: [CGFloat] = []
+                heights.reserveCapacity(cells.count)
+                for (col, cell) in cells.enumerated() {
+                    let w = col < widths.count ? widths[col] : 64
+                    let rect = cell.text.boundingRect(
+                        with: CGSize(width: w, height: .greatestFiniteMagnitude),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading],
+                        context: nil
+                    )
+                    let h = max(14, ceil(rect.height))
+                    heights.append(h)
+                    if h > maxH { maxH = h }
+                }
+                var frames: [CGRect] = []
+                frames.reserveCapacity(cells.count)
+                for (col, h) in heights.enumerated() {
+                    let x = col < xs.count ? xs[col] : 0
+                    let w = col < widths.count ? widths[col] : 64
+                    frames.append(CGRect(x: x, y: topY + vPad, width: w, height: h))
+                }
+                return (maxH + vPad * 2, frames)
+            }
+
+            let hMeasure = measureRow(header, topY: 0, vPad: 6)
+            self.headerHeight = hMeasure.height
+            self.headerFrames = hMeasure.frames
+
+            var y = hMeasure.height + 1 // 1 pt strong rule below header
+            var rHeights: [CGFloat] = []
+            var rFrames: [[CGRect]] = []
+            var dividers: [CGFloat] = []
+            rHeights.reserveCapacity(rows.count)
+            rFrames.reserveCapacity(rows.count)
+            dividers.reserveCapacity(max(0, rows.count - 1))
+            for (idx, row) in rows.enumerated() {
+                let m = measureRow(row, topY: y, vPad: 9)
+                rHeights.append(m.height)
+                rFrames.append(m.frames)
+                y += m.height
+                if idx < rows.count - 1 {
+                    dividers.append(y)
+                    y += 1
+                }
+            }
+            self.rowHeights = rHeights
+            self.rowFrames = rFrames
+            self.dividerYs = dividers
+            self.totalHeight = y
+
+            var summaryParts: [String] = []
+            summaryParts.reserveCapacity(1 + rows.count)
+            summaryParts.append(header.map { $0.text.string }.joined(separator: "，"))
+            for row in rows.prefix(12) {
+                summaryParts.append(row.map { $0.text.string }.joined(separator: "，"))
+            }
+            self.accessibilitySummary = summaryParts.joined(separator: "；")
         }
     }
-    @MainActor private static let tableCache: NSCache<NSString, TableCacheEntry> = {
+    private final class TableCacheEntry: NSObject {
+        let table: PhoneRichTable
+        let size: CGFloat
+        let style: Links
+        let formatted: FormattedTable
+        init(table: PhoneRichTable, size: CGFloat, style: Links, formatted: FormattedTable) {
+            self.table = table; self.size = size; self.style = style; self.formatted = formatted
+        }
+    }
+    private nonisolated(unsafe) static let tableCache: NSCache<NSString, TableCacheEntry> = {
         let cache = NSCache<NSString, TableCacheEntry>()
         cache.countLimit = 256
         return cache
@@ -668,8 +826,32 @@ enum MarkdownStyle {
         ConversationTextSizeCache.clear()
         CodeHighlight.clearCache()
     }
+    /** Pre-warms prose attributed strings and formatted Markdown table column widths + row geometry off MainActor before scroll materialization. */
+    nonisolated static func warmPieces(_ pieces: [MarkdownPiece], bodySize: CGFloat, dark: Bool, knownFiles: Set<Data> = [], displayScale: CGFloat = 2) {
+        let style = Links(active: true, opensFiles: true, knownFiles: knownFiles, dark: dark)
+        let ink = UIColor.label
+        for piece in pieces {
+            if Task.isCancelled { return }
+            switch piece.kind {
+            case let .prose(lines):
+                _ = proseCore(lines, size: bodySize, style: style, ink: ink, cached: true, displayScale: displayScale, renderMentions: nil)
+            case let .table(table):
+                _ = formattedTableCore(table, size: bodySize - 1, style: style, cached: true, displayScale: displayScale, renderMentions: nil)
+            default: break
+            }
+        }
+    }
     @MainActor static func formattedTable(_ table: PhoneRichTable, size fontSize: CGFloat, style linksStyle: Links,
-                                          cached: Bool = true) -> (header: [TableCell], rows: [[TableCell]], widths: [CGFloat]) {
+                                          cached: Bool = true) -> FormattedTable {
+        let scale = UITraitCollection.current.displayScale
+        let mentionRenderer: MentionRenderer? = linksStyle.mentionChips.isEmpty ? nil : { words, font, attributes, result in
+            appendMentions(words, chips: linksStyle.mentionChips, font: font, dark: linksStyle.dark, displayScale: scale, attributes: attributes, to: result)
+        }
+        return formattedTableCore(table, size: fontSize, style: linksStyle, cached: cached, displayScale: scale, renderMentions: mentionRenderer)
+    }
+    private typealias MentionRenderer = (String, UIFont, [NSAttributedString.Key: Any], NSMutableAttributedString) -> Void
+    private nonisolated static func formattedTableCore(_ table: PhoneRichTable, size fontSize: CGFloat, style linksStyle: Links,
+                                                       cached: Bool, displayScale: CGFloat, renderMentions: MentionRenderer?) -> FormattedTable {
         let cacheKey: NSString? = {
             guard cached, linksStyle.allowsFile == nil else { return nil }
             var hasher = Hasher()
@@ -685,7 +867,7 @@ enum MarkdownStyle {
         }()
         if let cacheKey, let hit = tableCache.object(forKey: cacheKey),
            hit.size == fontSize, hit.style == linksStyle, hit.table == table {
-            return (hit.header, hit.rows, hit.widths)
+            return hit.formatted
         }
         func hasInlineCode(_ attributed: NSAttributedString) -> Bool {
             var found = false
@@ -697,7 +879,7 @@ enum MarkdownStyle {
         func formatCells(_ cells: [AttributedString], header: Bool) -> [TableCell] {
             let font = UIFont.systemFont(ofSize: fontSize, weight: header ? .semibold : .regular)
             return cells.enumerated().map { column, cell in
-                let formatted = inline(cell, font: font, color: UIColor(header ? PhoneTheme.ink : PhoneTheme.ink2), style: linksStyle)
+                let formatted = inlineCore(cell, font: font, color: header ? PhoneTheme.uiInk : PhoneTheme.uiInk2, style: linksStyle, displayScale: displayScale, renderMentions: renderMentions)
                 let text = NSMutableAttributedString(attributedString: formatted.text)
                 let align = table.alignments.indices.contains(column) ? table.alignments[column] : .leading
                 let paragraph = NSMutableParagraphStyle()
@@ -720,10 +902,11 @@ enum MarkdownStyle {
                 widths[column] = min(fontSize * 15, max(widths[column], ceil(width) + 2))
             }
         }
+        let formatted = FormattedTable(header: header, rows: rows, widths: widths)
         if let cacheKey {
-            tableCache.setObject(TableCacheEntry(table: table, size: fontSize, style: linksStyle, header: header, rows: rows, widths: widths), forKey: cacheKey)
+            tableCache.setObject(TableCacheEntry(table: table, size: fontSize, style: linksStyle, formatted: formatted), forKey: cacheKey)
         }
-        return (header, rows, widths)
+        return formatted
     }
     /** Exact vertical gap between two consecutive prose paragraphs, matching `paragraphStyle.paragraphSpacing`. */
     static func proseGap(after first: PhoneRichLine, before second: PhoneRichLine) -> CGFloat {
@@ -733,6 +916,14 @@ enum MarkdownStyle {
     }
     @MainActor static func prose(_ lines: [PhoneRichLine], size: CGFloat, style linksStyle: Links, ink: UIColor,
                                  cached: Bool = true) -> (NSAttributedString, [PhoneRichText.LinkTarget]) {
+        let scale = UITraitCollection.current.displayScale
+        let mentionRenderer: MentionRenderer? = linksStyle.mentionChips.isEmpty ? nil : { words, font, attributes, result in
+            appendMentions(words, chips: linksStyle.mentionChips, font: font, dark: linksStyle.dark, displayScale: scale, attributes: attributes, to: result)
+        }
+        return proseCore(lines, size: size, style: linksStyle, ink: ink, cached: cached, displayScale: scale, renderMentions: mentionRenderer)
+    }
+    private nonisolated static func proseCore(_ lines: [PhoneRichLine], size: CGFloat, style linksStyle: Links, ink: UIColor,
+                                              cached: Bool, displayScale: CGFloat, renderMentions: MentionRenderer?) -> (NSAttributedString, [PhoneRichText.LinkTarget]) {
         let cacheKey: NSString? = {
             guard cached, linksStyle.allowsFile == nil else { return nil }
             var hasher = Hasher()
@@ -759,7 +950,7 @@ enum MarkdownStyle {
         let h1Font = UIFont.systemFont(ofSize: size + 4, weight: .semibold)
         let h2Font = UIFont.systemFont(ofSize: size + 2, weight: .semibold)
         let h3Font = UIFont.systemFont(ofSize: size, weight: .semibold)
-        let headingInk = UIColor(PhoneTheme.ink)
+        let headingInk = PhoneTheme.uiInk
         let step = indent(size)
         for (index, line) in lines.enumerated() {
             if index > 0 { result.append(NSAttributedString(string: "\n")) }
@@ -784,7 +975,7 @@ enum MarkdownStyle {
                 piece.append(NSAttributedString(string: "\t", attributes: [.font: font]))
             }
             let color: UIColor = if case .heading = line.kind { headingInk } else { ink }
-            let (words, found) = inline(line.content, font: font, color: color, linkBase: links.count, style: linksStyle)
+            let (words, found) = inlineCore(line.content, font: font, color: color, linkBase: links.count, style: linksStyle, displayScale: displayScale, renderMentions: renderMentions)
             links += found
             piece.append(words)
             piece.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: piece.length))
@@ -795,8 +986,8 @@ enum MarkdownStyle {
         }
         return (result, links)
     }
-    @MainActor private static func markerText(_ marker: PhoneRichMarker, depth: Int, font: UIFont) -> NSAttributedString {
-        let muted = UIColor(PhoneTheme.muted)
+    private static func markerText(_ marker: PhoneRichMarker, depth: Int, font: UIFont) -> NSAttributedString {
+        let muted = PhoneTheme.uiMuted
         switch marker {
         case .bullet:
             let glyph = ["•", "◦", "▪︎"][(max(depth, 1) - 1) % 3]
@@ -806,7 +997,7 @@ enum MarkdownStyle {
         case let .task(done):
             let configuration = UIImage.SymbolConfiguration(pointSize: font.pointSize * 0.95, weight: .regular)
             let image = UIImage(systemName: done ? "checkmark.square.fill" : "square", withConfiguration: configuration)?
-                .withTintColor(done ? UIColor(PhoneTheme.accent) : muted, renderingMode: .alwaysOriginal)
+                .withTintColor(done ? PhoneTheme.uiAccent : muted, renderingMode: .alwaysOriginal)
             guard let image else { return NSAttributedString(string: done ? "☑" : "☐", attributes: [.font: font]) }
             let attachment = NSTextAttachment(image: image)
             attachment.bounds = CGRect(x: 0, y: (font.capHeight - image.size.height) / 2, width: image.size.width, height: image.size.height)
@@ -820,6 +1011,13 @@ enum MarkdownStyle {
      */
     typealias Inline = (text: NSAttributedString, links: [PhoneRichText.LinkTarget])
     @MainActor static func inline(_ value: AttributedString, font: UIFont, color: UIColor, linkBase: Int = 0, style: Links) -> Inline {
+        let scale = UITraitCollection.current.displayScale
+        let mentionRenderer: MentionRenderer? = style.mentionChips.isEmpty ? nil : { words, font, attributes, result in
+            appendMentions(words, chips: style.mentionChips, font: font, dark: style.dark, displayScale: scale, attributes: attributes, to: result)
+        }
+        return inlineCore(value, font: font, color: color, linkBase: linkBase, style: style, displayScale: scale, renderMentions: mentionRenderer)
+    }
+    private nonisolated static func inlineCore(_ value: AttributedString, font: UIFont, color: UIColor, linkBase: Int = 0, style: Links, displayScale: CGFloat, renderMentions: MentionRenderer?) -> Inline {
         let result = NSMutableAttributedString()
         var links: [PhoneRichText.LinkTarget] = []
         let mono = UIFont.monospacedSystemFont(ofSize: font.pointSize * 0.88, weight: .regular)
@@ -836,7 +1034,7 @@ enum MarkdownStyle {
                 var descriptor = UIFont.systemFont(ofSize: font.pointSize, weight: weight).fontDescriptor
                 if traits.contains(.traitItalic) { descriptor = descriptor.withSymbolicTraits(.traitItalic) ?? descriptor }
                 attributes[.font] = UIFont(descriptor: descriptor, size: font.pointSize)
-                if traits.contains(.traitBold) { attributes[.foregroundColor] = UIColor(PhoneTheme.ink) }
+                if traits.contains(.traitBold) { attributes[.foregroundColor] = PhoneTheme.uiInk }
             }
             if intent.contains(.code) { attributes[.font] = mono }
             if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
@@ -870,9 +1068,9 @@ enum MarkdownStyle {
                     actionable = true
                     if run.link == nil || !intent.contains(.code) { attributes[.font] = font }
                     attributes[.underlineStyle] = NSUnderlineStyle.single.union(.patternDot).rawValue
-                    attributes[.underlineColor] = UIColor(PhoneTheme.muted)
+                    attributes[.underlineColor] = PhoneTheme.uiMuted
                     if !continues {
-                        let mark = MarkdownFileMark.attachment(for: path, font: font, dark: style.dark)
+                        let mark = MarkdownFileMark.attachment(for: path, font: font, dark: style.dark, scale: displayScale)
                         prefix = NSMutableAttributedString(attachment: mark)
                         // The mark and the first letter move onto the next line together.
                         prefix?.append(NSAttributedString(string: "\u{2060}"))
@@ -898,8 +1096,8 @@ enum MarkdownStyle {
                 result.append(pad)
                 appendCode(words, attributes: attributes, to: result)
                 result.append(pad)
-            } else if target == nil, !style.mentionChips.isEmpty, words.contains("@") || words.contains("＠") {
-                appendMentions(words, chips: style.mentionChips, font: font, dark: style.dark, attributes: attributes, to: result)
+            } else if target == nil, let renderMentions, words.contains("@") || words.contains("＠") {
+                renderMentions(words, font, attributes, result)
             } else {
                 result.append(NSAttributedString(string: words, attributes: attributes))
             }
@@ -914,6 +1112,7 @@ enum MarkdownStyle {
         chips: [PromptMentionChip],
         font: UIFont,
         dark: Bool,
+        displayScale: CGFloat,
         attributes: [NSAttributedString.Key: Any],
         to result: NSMutableAttributedString
     ) {
@@ -925,7 +1124,7 @@ enum MarkdownStyle {
         let ns = words as NSString
         let traits = UITraitCollection(traitsFrom: [
             UITraitCollection(userInterfaceStyle: dark ? .dark : .light),
-            UITraitCollection(displayScale: UIScreen.main.scale),
+            UITraitCollection(displayScale: max(1, displayScale)),
         ])
         var cursor = 0
         for match in matches {
@@ -981,38 +1180,10 @@ struct MarkdownTable: View {
     var body: some View {
         let fontSize = size - 1
         let layout = MarkdownStyle.formattedTable(table, size: fontSize, style: style, cached: cached)
-        ScrollView(.horizontal, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 0) {
-                row(layout.header, header: true, widths: layout.widths)
-                Rectangle().fill(PhoneTheme.lineStrong).frame(height: 1)
-                ForEach(Array(layout.rows.enumerated()), id: \.offset) { index, cells in
-                    row(cells, header: false, widths: layout.widths)
-                    if index < table.rows.count - 1 { Rectangle().fill(PhoneTheme.line).frame(height: 1) }
-                }
-            }.fixedSize()
-        }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .mask(EdgeFade())
-        .contextMenu { Button { LocalClipboard.copy(source) } label: { Label("复制表格", systemImage: "doc.on.doc") } }
-        .accessibilityElement(children: .contain).accessibilityLabel("表格，可横向滚动")
-    }
-    private func row(_ cells: [MarkdownStyle.TableCell], header: Bool, widths: [CGFloat]) -> some View {
-        HStack(alignment: .top, spacing: 16) {
-            ForEach(widths.indices, id: \.self) { column in
-                if cells.indices.contains(column) {
-                    let cell = cells[column]
-                    if !cell.needsTextView {
-                        TableCellLabel(rich: cell.text, width: widths[column], cachesSize: cached)
-                            .frame(width: widths[column]).fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        ConversationText(rich: cell.text, links: cell.links, onLink: onLink, cachesSize: cached)
-                            .frame(width: widths[column]).fixedSize(horizontal: false, vertical: true)
-                    }
-                } else {
-                    Color.clear.frame(width: widths[column], height: 0)
-                }
-            }
-        }.padding(.vertical, header ? 6 : 9)
+        MarkdownTableCanvas(layout: layout, onLink: onLink)
+            .contextMenu { Button { LocalClipboard.copy(source) } label: { Label("复制表格", systemImage: "doc.on.doc") } }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("表格，可横向滚动")
     }
     private var source: String {
         func line(_ cells: [AttributedString]) -> String { "| " + cells.map { String($0.characters).replacingOccurrences(of: "|", with: "\\|") }.joined(separator: " | ") + " |" }
@@ -1021,47 +1192,225 @@ struct MarkdownTable: View {
     }
 }
 
-/** Lightweight UILabel table cell avoiding dozens of TextKit 2 UITextView allocations per Markdown table on scroll. */
-private struct TableCellLabel: UIViewRepresentable {
-    let rich: NSAttributedString
-    let width: CGFloat
-    var cachesSize = true
+/** Bounded pool of single-canvas Markdown table scroll containers so scroll materialization creates 1 view instead of 30+ SwiftUI cells. */
+@MainActor enum MarkdownTablePool {
+    private static let limit = 12
+    private static var containers: [MarkdownTableContainerView] = []
+    private static var observerInstalled = false
+    private static var warmTask: Task<Void, Never>?
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> UILabel {
-        let label = UILabel()
-        label.numberOfLines = 0
-        label.lineBreakMode = .byWordWrapping
-        label.backgroundColor = .clear
-        label.isUserInteractionEnabled = false
-        label.setContentCompressionResistancePriority(.required, for: .vertical)
-        return label
-    }
-
-    func updateUIView(_ label: UILabel, context: Context) {
-        if context.coordinator.shown !== rich {
-            context.coordinator.shown = rich
-            label.attributedText = rich
-        }
-        if label.preferredMaxLayoutWidth != width {
-            label.preferredMaxLayoutWidth = width
+    private static func installObserverIfNeeded() {
+        guard !observerInstalled else { return }
+        observerInstalled = true
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                warmTask?.cancel(); warmTask = nil
+                containers.removeAll()
+            }
         }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
-        let targetWidth = (proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }) ?? width
-        if cachesSize, let hit = ConversationTextSizeCache.lookup(rich: rich, width: targetWidth, wraps: true) {
-            return hit
-        }
-        let measured = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
-        let result = CGSize(width: targetWidth, height: ceil(measured.height))
-        if cachesSize { ConversationTextSizeCache.store(result, rich: rich, width: targetWidth, wraps: true) }
-        return result
+    static func clear() {
+        warmTask?.cancel()
+        warmTask = nil
+        containers.removeAll()
     }
 
-    final class Coordinator {
-        var shown: NSAttributedString?
+    static func warm(target: Int = 4) {
+        installObserverIfNeeded()
+        let goal = min(target, limit)
+        guard containers.count < goal, warmTask == nil else { return }
+        warmTask = Task { @MainActor in
+            defer { warmTask = nil }
+            while !Task.isCancelled && containers.count < goal {
+                containers.append(MarkdownTableContainerView())
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+    }
+
+    static func acquire() -> MarkdownTableContainerView {
+        installObserverIfNeeded()
+        if let reused = containers.popLast() { return reused }
+        return MarkdownTableContainerView()
+    }
+
+    static func recycle(_ view: MarkdownTableContainerView) {
+        view.prepareForReuse()
+        guard containers.count < limit else { return }
+        containers.append(view)
+    }
+}
+
+@MainActor final class MarkdownTableContainerView: UIView {
+    let scrollView = UIScrollView()
+    let canvasView = MarkdownTableDrawView()
+    private var interactiveCells: [(view: MarkdownTextView, delegate: ConversationText.Coordinator)] = []
+    private weak var currentLayout: MarkdownStyle.FormattedTable?
+    private let fadeMask = CAGradientLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        scrollView.backgroundColor = .clear
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.alwaysBounceHorizontal = false
+        scrollView.alwaysBounceVertical = false
+        scrollView.bounces = true
+        scrollView.isDirectionalLockEnabled = true
+        addSubview(scrollView)
+        scrollView.addSubview(canvasView)
+
+        fadeMask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+        fadeMask.startPoint = CGPoint(x: 0, y: 0.5)
+        fadeMask.endPoint = CGPoint(x: 1, y: 0.5)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func prepareForReuse() {
+        recycleInteractiveCells()
+        currentLayout = nil
+        canvasView.layout = nil
+        scrollView.contentOffset = .zero
+        scrollView.contentSize = .zero
+        layer.mask = nil
+    }
+
+    private func recycleInteractiveCells() {
+        for item in interactiveCells {
+            item.view.removeFromSuperview()
+            MarkdownTextViewPool.recycle(item.view)
+        }
+        interactiveCells.removeAll(keepingCapacity: true)
+    }
+
+    func apply(layout: MarkdownStyle.FormattedTable, onLink: @escaping (PhoneRichText.LinkTarget) -> Void) {
+        let same = currentLayout === layout
+        if same {
+            for item in interactiveCells { item.delegate.onLink = onLink }
+            return
+        }
+        currentLayout = layout
+        recycleInteractiveCells()
+        canvasView.layout = layout
+        canvasView.accessibilityLabel = layout.accessibilitySummary
+        let contentSize = CGSize(width: max(1, layout.contentWidth), height: max(1, layout.totalHeight))
+        canvasView.frame = CGRect(origin: .zero, size: contentSize)
+        scrollView.contentSize = contentSize
+        scrollView.contentOffset = .zero
+        canvasView.setNeedsDisplay()
+
+        // Only cells with links or inline-code background chips allocate pooled MarkdownTextViews; plain cells draw on the single canvas.
+        func mountInteractive(_ cells: [MarkdownStyle.TableCell], frames: [CGRect]) {
+            for (idx, cell) in cells.enumerated() where cell.needsTextView && idx < frames.count {
+                let tv = MarkdownTextViewPool.acquire()
+                let delegate = ConversationText.Coordinator()
+                delegate.links = cell.links
+                delegate.onLink = onLink
+                tv.delegate = delegate
+                tv.textContainer.lineBreakMode = .byWordWrapping
+                tv.textContainer.widthTracksTextView = true
+                tv.display(cell.text)
+                tv.frame = frames[idx]
+                canvasView.addSubview(tv)
+                interactiveCells.append((tv, delegate))
+            }
+        }
+        mountInteractive(layout.header, frames: layout.headerFrames)
+        for (rowIdx, cells) in layout.rows.enumerated() where rowIdx < layout.rowFrames.count {
+            mountInteractive(cells, frames: layout.rowFrames[rowIdx])
+        }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        scrollView.frame = bounds
+        let overflows = scrollView.contentSize.width > bounds.width + 1
+        scrollView.isScrollEnabled = overflows
+        if overflows && bounds.width > 24 {
+            let stop = NSNumber(value: Double(max(0, (bounds.width - 18) / bounds.width)))
+            fadeMask.locations = [0, stop, 1]
+            fadeMask.frame = bounds
+            if layer.mask !== fadeMask { layer.mask = fadeMask }
+        } else if layer.mask != nil {
+            layer.mask = nil
+        }
+    }
+}
+
+@MainActor final class MarkdownTableDrawView: UIView {
+    var layout: MarkdownStyle.FormattedTable?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        contentMode = .redraw
+        isAccessibilityElement = true
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: MarkdownTableDrawView, _) in
+            view.setNeedsDisplay()
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ rect: CGRect) {
+        guard let layout else { return }
+        let width = max(layout.contentWidth, bounds.width)
+        // Draw header plain cells.
+        for (idx, cell) in layout.header.enumerated() where !cell.needsTextView && idx < layout.headerFrames.count {
+            let frame = layout.headerFrames[idx]
+            if frame.intersects(rect) {
+                cell.text.draw(with: frame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+            }
+        }
+        // Strong header rule.
+        let headerRule = CGRect(x: 0, y: layout.headerHeight, width: width, height: 1)
+        if headerRule.intersects(rect) {
+            PhoneTheme.uiLineStrong.resolvedColor(with: traitCollection).setFill()
+            UIRectFill(headerRule)
+        }
+        // Data rows and hairline rules.
+        let lineColor = PhoneTheme.uiLine.resolvedColor(with: traitCollection)
+        for (rowIdx, cells) in layout.rows.enumerated() where rowIdx < layout.rowFrames.count {
+            let frames = layout.rowFrames[rowIdx]
+            for (colIdx, cell) in cells.enumerated() where !cell.needsTextView && colIdx < frames.count {
+                let frame = frames[colIdx]
+                if frame.intersects(rect) {
+                    cell.text.draw(with: frame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+                }
+            }
+        }
+        lineColor.setFill()
+        for dividerY in layout.dividerYs {
+            let rule = CGRect(x: 0, y: dividerY, width: width, height: 1)
+            if rule.intersects(rect) { UIRectFill(rule) }
+        }
+    }
+}
+
+private struct MarkdownTableCanvas: UIViewRepresentable {
+    let layout: MarkdownStyle.FormattedTable
+    let onLink: (PhoneRichText.LinkTarget) -> Void
+
+    func makeUIView(context: Context) -> MarkdownTableContainerView {
+        MarkdownTablePool.acquire()
+    }
+
+    static func dismantleUIView(_ uiView: MarkdownTableContainerView, coordinator: ()) {
+        MarkdownTablePool.recycle(uiView)
+    }
+
+    func updateUIView(_ uiView: MarkdownTableContainerView, context: Context) {
+        uiView.apply(layout: layout, onLink: onLink)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: MarkdownTableContainerView, context: Context) -> CGSize? {
+        let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? layout.contentWidth
+        return CGSize(width: width, height: layout.totalHeight)
     }
 }
 
@@ -1113,7 +1462,13 @@ struct MarkdownCode: View {
                 ConversationText(rich: CodeHighlight.attributed(visible, language: language, size: fontSize, cached: cached), wraps: false,
                     cachesSize: cached)
                     .padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 12)
-            }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).mask(EdgeFade())
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .overlay(alignment: .trailing) {
+                LinearGradient(colors: [PhoneTheme.sunken.opacity(0), PhoneTheme.sunken], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 18)
+                    .allowsHitTesting(false)
+            }
             if tail {
                 Text("前 \(lines - Self.fold) 行已收起")
                     .font(.caption).foregroundStyle(PhoneTheme.muted)

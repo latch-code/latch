@@ -50,10 +50,13 @@ public actor NativeHTTPConnection {
     @TaskLocal public static var defaultPaddingMode: NativePaddingMode = .adaptive
     /** The normal HTTP/2 PING period. Paired workspace direct paths lower it when needed. */
     @TaskLocal public static var livenessInterval: TimeAmount = NativeLivenessHandler.interval
+    /** Process-wide NIOTS event-loop pool shared across all HTTP/2 connections, companions, and reconnects. */
+    public static var sharedEventLoopGroup: NIOTSEventLoopGroup { NIOTSEventLoopGroup.singleton }
     public nonisolated let usesRelay: Bool
     private let channel: any Channel
     private let streams: HTTP2StreamMultiplexer.SendableView
-    private let group: NIOTSEventLoopGroup
+    /** The event loop pinned to this connection's channel (drawn from `sharedEventLoopGroup`). */
+    package nonisolated var eventLoop: any EventLoop { channel.eventLoop }
     private let padding: NativePaddingHandler?
     private let liveness: NativeLivenessHandler?
     private var requests = 0 { didSet { gauge.set(requests) } }
@@ -63,8 +66,8 @@ public actor NativeHTTPConnection {
     private var eventCount = 0
     private var closed = false
     private var closeTask: Task<Void, Never>?
-    private init(channel: any Channel, streams: HTTP2StreamMultiplexer.SendableView, group: NIOTSEventLoopGroup, padding: NativePaddingHandler?, liveness: NativeLivenessHandler?) {
-        self.channel = channel; self.streams = streams; self.group = group; self.padding = padding; self.liveness = liveness
+    private init(channel: any Channel, streams: HTTP2StreamMultiplexer.SendableView, padding: NativePaddingHandler?, liveness: NativeLivenessHandler?) {
+        self.channel = channel; self.streams = streams; self.padding = padding; self.liveness = liveness
         usesRelay = padding != nil
     }
     public static func open(host: String, port: UInt16, rootSpki: Data, knockKey: Data, identity: PlatformIdentity? = nil,
@@ -95,12 +98,13 @@ public actor NativeHTTPConnection {
         // Control connections need enough receive window for a windowed task-state (~400 KiB) in one RTT over relay.
         let streamWindow = fileTransferBuffer ? 2_097_152 : 524_288
         let connectionWindow = fileTransferBuffer ? 4_194_304 : 1_048_576
-        let group = NIOTSEventLoopGroup(loopCount: 1)
-        let completion = group.next().makePromise(of: Void.self), gate = HostProofGate(state: state, completion: completion)
+        // Pin handshake completion, parent channel, and child HTTP/2 streams to one loop from the shared NIOTS pool.
+        let eventLoop = sharedEventLoopGroup.next()
+        let completion = eventLoop.makePromise(of: Void.self), gate = HostProofGate(state: state, completion: completion)
         do {
             // NIOTS resolves only after the entire Network.framework stack, including relay splice and inner TLS, is ready.
             let timeout: TimeAmount = state.relayDeadline == nil ? .seconds(8) : NativeRelayHandshakeDeadline.total
-            let opening = NIOTSConnectionBootstrap(group: group).connectTimeout(timeout)
+            let opening = NIOTSConnectionBootstrap(group: eventLoop).connectTimeout(timeout)
                 .channelOption(ChannelOptions.writeBufferWaterMark, value: .init(low: 16_384, high: 32_768))
                 .channelInitializer { channel in channel.pipeline.addHandler(gate).map { cancellation.bind(channel) } }
                 .withExistingNWConnection(connection)
@@ -123,11 +127,10 @@ public actor NativeHTTPConnection {
             let livenessHandler = NativeLivenessHandler(fast: fastLiveness, pathProbe: pathProbe, interval: relayAdaptiveInterval, adaptiveRelay: padding != nil)
             try await channel.pipeline.addHandler(livenessHandler).get()
             guard !Task.isCancelled else { throw CancellationError() }
-            return NativeHTTPConnection(channel: channel, streams: streams, group: group, padding: padding, liveness: livenessHandler)
+            return NativeHTTPConnection(channel: channel, streams: streams, padding: padding, liveness: livenessHandler)
         } catch {
             cancellation.cancel()
             await cancellation.waitForClose()
-            try? await group.shutdownGracefully()
             connection.cancel()
             if Task.isCancelled { throw CancellationError() }
             throw NativeFailure.identityMismatch
@@ -178,10 +181,9 @@ public actor NativeHTTPConnection {
     public func close() async {
         if let closeTask { await closeTask.value; return }
         closed = true
-        let task = Task { [channel, group] in
+        let task = Task { [channel] in
             try? await channel.close().get()
             try? await channel.closeFuture.get()
-            try? await group.shutdownGracefully()
         }
         closeTask = task; await task.value
     }
@@ -197,7 +199,9 @@ public actor NativeHTTPConnection {
         do { return try await withTaskCancellationHandler {
             let streamPromise = channel.eventLoop.makePromise(of: (any Channel).self)
             streams.createStreamChannel(promise: streamPromise) { stream in
-                stream.pipeline.addHandler(HTTP2FramePayloadToHTTP1ClientCodec(httpProtocol: .https))
+                stream.eventLoop.makeCompletedFuture {
+                    try stream.pipeline.syncOperations.addHandler(HTTP2FramePayloadToHTTP1ClientCodec(httpProtocol: .https))
+                }
             }
             let stream = try await streamPromise.futureResult.get()
             permit.bind(stream)
@@ -553,8 +557,8 @@ public final class NativeLivenessHandler: ChannelInboundHandler, @unchecked Send
     }
     private func scheduleRepeated(_ context: ChannelHandlerContext) {
         let loop = context.eventLoop
-        timer = loop.scheduleRepeatedTask(initialDelay: interval, delay: interval) { [weak self, weak context] _ in
-            guard let self, let context else { return }
+        timer = loop.scheduleRepeatedTask(initialDelay: interval, delay: interval) { [weak self] _ in
+            guard let self, let context = self.context else { return }
             self.tick(context)
         }
     }

@@ -2352,7 +2352,7 @@ public actor NativeWorkspace {
         let checkpoint = notice == nil ? nil : try await listCheckpoint()
         guard bodyState === state, epoch == current, state.authority.accepts(evidence) else { try bodyUnavailable(reading) }
         if let notice, let checkpoint, !state.needsBodyRefresh, notice.event.type == "tasks-invalidated",
-           let invalidated = (try? NativeJSON.decode(notice.event.data))?["sessionId"].string,
+           let invalidated = notice.payload["sessionId"].string,
            !invalidated.utf8.elementsEqual(reading.sessionId.utf8),
            PhoneSessions.mayReadBody(snapshot: checkpoint.value, sessionId: reading.sessionId) {
             return try state.offer(NativeBodyUpdate(checkpointOnly: checkpoint, evidence: evidence), priority: 1, from304: true)
@@ -2485,7 +2485,7 @@ public actor NativeWorkspace {
             guard value["type"].string == event.type else { throw NativeFailure.invalidRecord }
             if event.type == "host-state", event.cursor == nil {
                 guard value["instanceId"].string?.utf8.elementsEqual(state.instanceId.utf8) == true else { return .ignore }
-                return .hostState(event)
+                return .hostState(event.withDecoded(value))
             }
             guard ["refresh", "tasks-invalidated"].contains(event.type),
                   value["instanceId"].string?.utf8.elementsEqual(state.instanceId.utf8) == true,
@@ -2496,7 +2496,7 @@ public actor NativeWorkspace {
             let position = try state.record(ordinal: provenance.ordinal, cursor: event.cursor,
                 requirement: .snapshot(revision, requiresBody: affectsBody))
             if state.covered(position) { cause = .receipt; try await advanceBody(reading.id); return .ignore }
-            return .notice(NativeBodyNotice(event: event, reading: reading.id, id: position.id))
+            return .notice(NativeBodyNotice(event: event, payload: value, reading: reading.id, id: position.id))
         } catch {
             guard bodyState === state, state.origin === provenance.origin else { try bodyUnavailable(reading) }
             let diagnostic = NativeBodyRepair(cause: cause, state: state)
@@ -2598,28 +2598,32 @@ public actor NativeWorkspace {
         memoryBodies.removeAll(); memoryBodyOrder.removeAll(); lastBodyDiskWrite.removeAll()
     }
     public func accepts(_ event: NativeEvent, from stream: NativeWorkspaceEvents, sessionId: String?) throws -> Bool {
+        try acceptEvent(event, from: stream, sessionId: sessionId) != nil
+    }
+    /** Validates an event off the main actor and returns its already-decoded JSON payload (`.null` for empty control frames) when accepted. */
+    public func acceptEvent(_ event: NativeEvent, from stream: NativeWorkspaceEvents, sessionId: String?) throws -> NativeJSON? {
         let selected = sessionId ?? ""
-        guard stream.bodyReading == nil, stream.epoch == epoch, stream.selection == selected else { return false }
-        guard let provenance = event.provenance, provenance.origin === stream.stream.origin else { return false }
-        if stream.lease?.valid != true { return false }
+        guard stream.bodyReading == nil, stream.epoch == epoch, stream.selection == selected else { return nil }
+        guard let provenance = event.provenance, provenance.origin === stream.stream.origin else { return nil }
+        if stream.lease?.valid != true { return nil }
         let value = event.data.isEmpty ? NativeJSON.null : try NativeJSON.decode(event.data)
         let reset = event.type == "refresh" && value["type"].string == "refresh" && value["resumeRequired"].bool
         let saved = cursors.first { $0.selection == selected && $0.cursor.epoch == instance }
         if event.type != "heartbeat" && event.type != "resumed" {
-            guard value["type"].string == event.type else { return false }
+            guard value["type"].string == event.type else { return nil }
         }
         if let cursor = event.cursor {
-            guard cursor.epoch == instance else { return reset && value["instanceId"].string == cursor.epoch }
-            if !reset, let saved, cursor.sequence <= saved.cursor.sequence { return false }
+            guard cursor.epoch == instance else { return (reset && value["instanceId"].string == cursor.epoch) ? value : nil }
+            if !reset, let saved, cursor.sequence <= saved.cursor.sequence { return nil }
         }
-        if event.type == "heartbeat" || event.type == "resumed" { return event.cursor?.epoch == instance }
-        guard ["refresh", "tasks-invalidated", "task-state", "host-state"].contains(event.type) else { return false }
-        if event.type == "refresh", value["instanceId"].string != nil, value["instanceId"].string != instance { return true }
-        guard value["instanceId"].string == instance else { return false }
+        if event.type == "heartbeat" || event.type == "resumed" { return event.cursor?.epoch == instance ? value : nil }
+        guard ["refresh", "tasks-invalidated", "task-state", "host-state"].contains(event.type) else { return nil }
+        if event.type == "refresh", value["instanceId"].string != nil, value["instanceId"].string != instance { return value }
+        guard value["instanceId"].string == instance else { return nil }
         let applied = max(saved?.revision ?? 0, appliedRevisions[selected] ?? 0)
-        if event.type != "host-state" { guard let next = value["revision"].integer, reset || next >= applied else { return false } }
-        if event.type == "task-state" { return value["sessionId"].string == sessionId }
-        return true
+        if event.type != "host-state" { guard let next = value["revision"].integer, reset || next >= applied else { return nil } }
+        if event.type == "task-state" { return value["sessionId"].string == sessionId ? value : nil }
+        return value
     }
     public func acknowledge(_ event: NativeEvent, from stream: NativeWorkspaceEvents, sessionId: String?, appliedRevision: UInt64) async throws {
         let selected = sessionId ?? ""

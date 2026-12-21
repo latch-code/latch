@@ -478,6 +478,216 @@ public enum PhoneConversation {
         }
         return result
     }
+    /** Fast deterministic 64-bit FNV-1a hash over UTF-8 bytes for bounded in-memory cache keys. */
+    package static func fnv1a64(_ text: String) -> UInt64 {
+        if let fast = text.utf8.withContiguousStorageIfAvailable({ buf -> UInt64 in
+            var hash: UInt64 = 14_695_981_039_346_656_037
+            for byte in buf {
+                hash ^= UInt64(byte)
+                hash &*= 1_099_511_628_211
+            }
+            return hash
+        }) {
+            return fast
+        }
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        return hash
+    }
+
+    /** Bounded, thread-safe NSCache backing decoded tool JSON inputs and derived tool/approval structs. */
+    package enum ToolPayloadCache {
+        private final class JSONEntry: NSObject {
+            let raw: String
+            let value: NativeJSON?
+            init(raw: String, value: NativeJSON?) { self.raw = raw; self.value = value }
+        }
+        private final class CommandEntry: NSObject {
+            let messageId: String
+            let toolKind: String
+            let rawInput: String
+            let toolTitle: String
+            let toolName: String
+            let exitCode: Double?
+            let startedAt: String
+            let completedAt: String
+            let info: PhoneCommandInfo?
+            init(messageId: String, toolKind: String, rawInput: String, toolTitle: String, toolName: String,
+                 exitCode: Double?, startedAt: String, completedAt: String, info: PhoneCommandInfo?) {
+                self.messageId = messageId; self.toolKind = toolKind; self.rawInput = rawInput
+                self.toolTitle = toolTitle; self.toolName = toolName; self.exitCode = exitCode
+                self.startedAt = startedAt; self.completedAt = completedAt; self.info = info
+            }
+        }
+        private final class ApprovalEntry: NSObject {
+            let approvalId: String
+            let toolKind: String
+            let toolName: String
+            let raw: String
+            let second: String?
+            let command: PhoneApprovalCommand?
+            init(approvalId: String, toolKind: String, toolName: String, raw: String, second: String?, command: PhoneApprovalCommand?) {
+                self.approvalId = approvalId; self.toolKind = toolKind; self.toolName = toolName
+                self.raw = raw; self.second = second; self.command = command
+            }
+        }
+        private final class Store: @unchecked Sendable {
+            let json: NSCache<NSString, JSONEntry> = {
+                let c = NSCache<NSString, JSONEntry>(); c.countLimit = 512; c.totalCostLimit = 4_000_000; return c
+            }()
+            let command: NSCache<NSString, CommandEntry> = {
+                let c = NSCache<NSString, CommandEntry>(); c.countLimit = 512; return c
+            }()
+            let approval: NSCache<NSString, ApprovalEntry> = {
+                let c = NSCache<NSString, ApprovalEntry>(); c.countLimit = 128; return c
+            }()
+            let statsLock = NSLock()
+            var jsonHits = 0
+            var jsonMisses = 0
+            var commandHits = 0
+            var commandMisses = 0
+            var approvalHits = 0
+            var approvalMisses = 0
+        }
+        private static let store = Store()
+
+        package static var stats: (jsonHits: Int, jsonMisses: Int, commandHits: Int, commandMisses: Int, approvalHits: Int, approvalMisses: Int) {
+            store.statsLock.withLock {
+                (store.jsonHits, store.jsonMisses, store.commandHits, store.commandMisses, store.approvalHits, store.approvalMisses)
+            }
+        }
+        package static func resetStats() {
+            store.statsLock.withLock {
+                store.jsonHits = 0; store.jsonMisses = 0
+                store.commandHits = 0; store.commandMisses = 0
+                store.approvalHits = 0; store.approvalMisses = 0
+            }
+        }
+        static func clear() {
+            store.json.removeAllObjects()
+            store.command.removeAllObjects()
+            store.approval.removeAllObjects()
+        }
+
+        /** Decodes a bounded JSON string with exact UTF-8 verification in a thread-safe `NSCache`. */
+        package static func decodeJSON(_ text: String, maxBytes: Int = 65_536) -> NativeJSON? {
+            let count = text.utf8.count
+            guard count > 0, count <= maxBytes else { return nil }
+            let key = "\(count):\(PhoneConversation.fnv1a64(text))" as NSString
+            if let hit = store.json.object(forKey: key), hit.raw.utf8.elementsEqual(text.utf8) {
+                store.statsLock.withLock { store.jsonHits += 1 }
+                return hit.value
+            }
+            let decoded = try? NativeJSON.decode(Data(text.utf8))
+            store.json.setObject(JSONEntry(raw: text, value: decoded), forKey: key, cost: count)
+            store.statsLock.withLock { store.jsonMisses += 1 }
+            return decoded
+        }
+
+        /** Decodes a JSON object string (fast-rejecting non-object strings before hashing). */
+        package static func decodeObject(_ text: String, maxBytes: Int = 65_536) -> [String: NativeJSON]? {
+            guard let first = text.utf8.first(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }),
+                  first == 0x7B else { return nil }
+            guard case let .object(fields)? = decodeJSON(text, maxBytes: maxBytes) else { return nil }
+            return fields
+        }
+
+        static func commandInfo(for message: NativeJSON, compute: () -> PhoneCommandInfo?) -> PhoneCommandInfo? {
+            let tool = message["tool"]
+            let messageId = message["id"].string ?? ""
+            let toolKind = PhoneConversation.toolKind(message)
+            let rawInput = tool["input"].string ?? ""
+            let toolTitle = tool["title"].string ?? ""
+            let toolName = message["toolName"].string ?? ""
+            let exitCode: Double? = {
+                if case let .number(value) = tool["exitCode"], value.isFinite, value.rounded() == value { return value }
+                return nil
+            }()
+            let startedAt = message["startedAt"].string ?? ""
+            let completedAt = message["completedAt"].string ?? ""
+            var h: UInt64 = 14_695_981_039_346_656_037
+            func mix(_ s: String) {
+                h ^= PhoneConversation.fnv1a64(s)
+                h &*= 1_099_511_628_211
+            }
+            mix(messageId); mix(toolKind); mix(rawInput); mix(toolTitle); mix(toolName); mix(startedAt); mix(completedAt)
+            if let exitCode { h ^= exitCode.bitPattern; h &*= 1_099_511_628_211 }
+            let key = "cmd:\(messageId):\(rawInput.utf8.count):\(h)" as NSString
+            if let hit = store.command.object(forKey: key),
+               hit.messageId == messageId,
+               hit.toolKind == toolKind,
+               hit.exitCode == exitCode,
+               hit.toolName == toolName,
+               hit.toolTitle.utf8.elementsEqual(toolTitle.utf8),
+               hit.startedAt == startedAt,
+               hit.completedAt == completedAt,
+               hit.rawInput.utf8.elementsEqual(rawInput.utf8) {
+                store.statsLock.withLock { store.commandHits += 1 }
+                return hit.info
+            }
+            let info = compute()
+            store.command.setObject(
+                CommandEntry(messageId: messageId, toolKind: toolKind, rawInput: rawInput, toolTitle: toolTitle,
+                             toolName: toolName, exitCode: exitCode, startedAt: startedAt, completedAt: completedAt, info: info),
+                forKey: key
+            )
+            store.statsLock.withLock { store.commandMisses += 1 }
+            return info
+        }
+
+        static func approvalCommand(for approval: NativeJSON, raw: String, second: String?, compute: () -> PhoneApprovalCommand?) -> PhoneApprovalCommand? {
+            let approvalId = approval["id"].string ?? ""
+            let toolKind = approval["tool"]["kind"].string ?? ""
+            let toolName = approval["toolName"].string ?? ""
+            var h: UInt64 = 14_695_981_039_346_656_037
+            func mix(_ s: String) {
+                h ^= PhoneConversation.fnv1a64(s)
+                h &*= 1_099_511_628_211
+            }
+            mix(approvalId); mix(toolKind); mix(toolName); mix(raw)
+            if let second { mix(second) }
+            let key = "apr:\(approvalId):\(raw.utf8.count):\(h)" as NSString
+            if let hit = store.approval.object(forKey: key),
+               hit.approvalId == approvalId,
+               hit.toolKind == toolKind,
+               hit.toolName == toolName,
+               hit.raw.utf8.elementsEqual(raw.utf8),
+               ((hit.second == nil && second == nil) || (hit.second != nil && second != nil && hit.second!.utf8.elementsEqual(second!.utf8))) {
+                store.statsLock.withLock { store.approvalHits += 1 }
+                return hit.command
+            }
+            let command = compute()
+            store.approval.setObject(
+                ApprovalEntry(approvalId: approvalId, toolKind: toolKind, toolName: toolName, raw: raw, second: second, command: command),
+                forKey: key
+            )
+            store.statsLock.withLock { store.approvalMisses += 1 }
+            return command
+        }
+    }
+
+    /** Clears all in-memory diff and tool-payload caches (called on content window close, lock, or reset). */
+    public static func clearCaches() {
+        diffCache.cache.removeAllObjects()
+        ToolPayloadCache.clear()
+    }
+
+    /** Pre-warms cached tool JSON payloads, command metadata, and grouping flags off the main thread for a turn. */
+    public static func warmToolPayloads(for turn: PhoneTurn) {
+        for message in turn.replies where message["role"].string == "tool" {
+            _ = toolLabel(message)
+            _ = PhoneWorkRuns.canGroupStep(message)
+            if message["state"].string == "completed",
+               let tool = message["toolName"].string, chatHistoryTools.contains(tool),
+               let output = message["tool"]["output"].string ?? message["text"].string, output.utf8.count <= 32_768 {
+                _ = ToolPayloadCache.decodeJSON(output, maxBytes: 32_768)
+            }
+        }
+    }
+
     private static let chatHistoryTools: Set<String> = [
         "search_own_chat", "mcp__latch-browser__search_own_chat", "latch-browser.search_own_chat", "latch-browser: search_own_chat"
     ]
@@ -491,7 +701,7 @@ public enum PhoneConversation {
                 guard row["role"].string == "tool", row["state"].string == "completed",
                       let tool = row["toolName"].string, chatHistoryTools.contains(tool),
                       let output = row["tool"]["output"].string ?? row["text"].string, output.utf8.count <= 32_768,
-                      let decoded = try? NativeJSON.decode(Data(output.utf8)),
+                      let decoded = ToolPayloadCache.decodeJSON(output, maxBytes: 32_768),
                       decoded["source"].string == "Current personal chat: historical material",
                       decoded["sessionId"].string == session else { continue }
                 for match in decoded["matches"].array.prefix(8) {
@@ -671,9 +881,12 @@ public enum PhoneConversation {
         return value.split(separator: "/").last.map(String.init) ?? path
     }
     private static func argument(_ input: NativeJSON, _ names: [String]) -> String? {
-        guard let text = input.string, text.utf8.count <= 65_536, let value = try? NativeJSON.decode(Data(text.utf8)), case .object = value else { return nil }
+        guard let text = input.string, let fields = ToolPayloadCache.decodeObject(text, maxBytes: 65_536) else { return nil }
+        return argument(in: fields, names)
+    }
+    private static func argument(in fields: [String: NativeJSON], _ names: [String]) -> String? {
         for name in names {
-            if let found = value[name].string, !found.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !found.contains("\n") { return found }
+            if let found = fields[name]?.string, !found.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !found.contains("\n") { return found }
         }
         return nil
     }
@@ -683,50 +896,54 @@ public enum PhoneConversation {
         let kind = tool["kind"].string, name = approval["toolName"].string ?? ""
         guard approval["plan"].string == nil, tool["plan"].string == nil,
               kind == "execute" || (kind == nil && ["shell", "Bash", "PowerShell"].contains(name)),
-              let raw = tool["input"].string ?? approval["arguments"].string, raw.utf8.count <= 65_536,
-              var input = (try? NativeJSON.decode(Data(raw.utf8)))?.object, !input.isEmpty else { return nil }
-        if let second = approval["arguments"].string, second != raw {
-            guard second.utf8.count <= 65_536, (try? NativeJSON.decode(Data(second.utf8))) == .object(input) else { return nil }
+              let raw = tool["input"].string ?? approval["arguments"].string, raw.utf8.count <= 65_536 else { return nil }
+        let second = approval["arguments"].string.flatMap { $0 == raw ? nil : $0 }
+        return ToolPayloadCache.approvalCommand(for: approval, raw: raw, second: second) {
+            guard var input = ToolPayloadCache.decodeObject(raw, maxBytes: 65_536), !input.isEmpty else { return nil }
+            if let second {
+                guard second.utf8.count <= 65_536, ToolPayloadCache.decodeJSON(second, maxBytes: 65_536) == .object(input) else { return nil }
+            }
+            guard input["network"] == nil, input["grantRoot"] == nil, input["args"] == nil,
+                  input["grants"]?.array.contains(.string("允许后，Codex 向这个正在运行的命令写入内容")) != true else { return nil }
+            let command = input.removeValue(forKey: "command"), cmd = input.removeValue(forKey: "cmd")
+            guard command == nil || cmd == nil || command == cmd,
+                  let text = (command ?? cmd)?.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let cwd = input["cwd"], workdir = input["workdir"]
+            var directory: String?
+            if cwd == nil || workdir == nil || cwd == workdir,
+               let path = (cwd ?? workdir)?.string, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                directory = path
+                input.removeValue(forKey: "cwd")
+                input.removeValue(forKey: "workdir")
+            }
+            let grant: PhoneApprovalCommand.Grant?
+            switch input["grants"] {
+            case .array([.string("允许后，这条命令在沙箱之外运行")]):
+                grant = .outsideSandbox
+                input.removeValue(forKey: "grants")
+            case nil, .array([]), .array([.string("允许后运行这条命令")]):
+                grant = nil
+            default:
+                grant = .review
+            }
+            let details = input.isEmpty ? nil : (try? NativeJSON.object(input).encoded()).map { String(decoding: $0, as: UTF8.self) }
+            return PhoneApprovalCommand(text: text, directory: directory, grant: grant, details: details)
         }
-        guard input["network"] == nil, input["grantRoot"] == nil, input["args"] == nil,
-              input["grants"]?.array.contains(.string("允许后，Codex 向这个正在运行的命令写入内容")) != true else { return nil }
-        let command = input.removeValue(forKey: "command"), cmd = input.removeValue(forKey: "cmd")
-        guard command == nil || cmd == nil || command == cmd,
-              let text = (command ?? cmd)?.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let cwd = input["cwd"], workdir = input["workdir"]
-        var directory: String?
-        if cwd == nil || workdir == nil || cwd == workdir,
-           let path = (cwd ?? workdir)?.string, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            directory = path
-            input.removeValue(forKey: "cwd")
-            input.removeValue(forKey: "workdir")
-        }
-        let grant: PhoneApprovalCommand.Grant?
-        switch input["grants"] {
-        case .array([.string("允许后，这条命令在沙箱之外运行")]):
-            grant = .outsideSandbox
-            input.removeValue(forKey: "grants")
-        case nil, .array([]), .array([.string("允许后运行这条命令")]):
-            grant = nil
-        default:
-            grant = .review
-        }
-        let details = input.isEmpty ? nil : (try? NativeJSON.object(input).encoded()).map { String(decoding: $0, as: UTF8.self) }
-        return PhoneApprovalCommand(text: text, directory: directory, grant: grant, details: details)
     }
     public static func isApprovalFileEdit(_ approval: NativeJSON) -> Bool {
         let tool = approval["tool"], kind = tool["kind"].string
         guard approval["plan"].string == nil, tool["plan"].string == nil,
               kind == "edit" || !tool["diffs"].array.isEmpty || (kind == nil && ["write_file", "apply_patch"].contains(approval["toolName"].string ?? "")) else { return false }
-        if let raw = tool["input"].string ?? approval["arguments"].string, raw.utf8.count <= 65_536,
-           let input = try? NativeJSON.decode(Data(raw.utf8)), input.object["grantRoot"] != nil { return false }
+        if let raw = tool["input"].string ?? approval["arguments"].string,
+           let fields = ToolPayloadCache.decodeObject(raw, maxBytes: 65_536), fields["grantRoot"] != nil { return false }
         return true
     }
     private static func titledObject(_ tool: NativeJSON) -> (object: String, path: Bool)? {
         if let located = tool["locations"].array.first?.string { return (located, true) }
+        guard let text = tool["input"].string, let fields = ToolPayloadCache.decodeObject(text, maxBytes: 65_536) else { return nil }
         let groups: [([String], Bool)] = [(["path", "file", "file_path", "filePath"], true), (["command", "cmd"], false), (["query", "pattern", "q"], false), (["url"], false)]
         for (keys, path) in groups {
-            if let value = argument(tool["input"], keys) {
+            if let value = argument(in: fields, keys) {
                 let trimmed = value.trimmingCharacters(in: .whitespaces)
                 return trimmed == "." || trimmed == "./" ? nil : (value, path)
             }
@@ -1419,38 +1636,40 @@ public enum PhoneConversation {
     /** Full command metadata for an `execute` tool step, preserving multiline commands, cwd, exit code and duration. */
     public static func commandInfo(_ message: NativeJSON, scope: PhoneFileScope = PhoneFileScope()) -> PhoneCommandInfo? {
         guard toolKind(message) == "execute" else { return nil }
-        let tool = message["tool"], reported = reportedCommand(tool)
-        let title = tool["title"].string.flatMap { !$0.isEmpty && $0 != message["toolName"].string ? $0 : nil }
-        guard let raw = reported.command ?? title else { return nil }
-        let unwrapped = unwrapShell(raw)
-        let firstLine = unwrapped
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .components(separatedBy: "\n")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first(where: { !$0.isEmpty && !$0.hasPrefix("#") }) ?? unwrapped
-        let compactFirst = firstLine.count > 160 ? String(firstLine.prefix(160)) + "…" : firstLine
-        let folder = reported.cwd.map { shortenFolder($0, scope: scope) }
-        let exitCode: Int? = {
-            if case let .number(value) = tool["exitCode"], value.isFinite, value.rounded() == value { return Int(value) }
-            return nil
-        }()
-        let durationMs: UInt64? = {
-            if let started = PhoneTime.parse(message["startedAt"]), let done = PhoneTime.parse(message["completedAt"]) {
-                let delta = done.timeIntervalSince(started)
-                if delta >= 0 { return UInt64((delta * 1000).rounded()) }
-            }
-            return nil
-        }()
-        return PhoneCommandInfo(rawCommand: raw, command: unwrapped, firstLine: compactFirst, cwd: folder, exitCode: exitCode, durationMs: durationMs)
+        return ToolPayloadCache.commandInfo(for: message) {
+            let tool = message["tool"], reported = reportedCommand(tool)
+            let title = tool["title"].string.flatMap { !$0.isEmpty && $0 != message["toolName"].string ? $0 : nil }
+            guard let raw = reported.command ?? title else { return nil }
+            let unwrapped = unwrapShell(raw)
+            let firstLine = unwrapped
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .first(where: { !$0.isEmpty && !$0.hasPrefix("#") }) ?? unwrapped
+            let compactFirst = firstLine.count > 160 ? String(firstLine.prefix(160)) + "…" : firstLine
+            let folder = reported.cwd.map { shortenFolder($0, scope: scope) }
+            let exitCode: Int? = {
+                if case let .number(value) = tool["exitCode"], value.isFinite, value.rounded() == value { return Int(value) }
+                return nil
+            }()
+            let durationMs: UInt64? = {
+                if let started = PhoneTime.parse(message["startedAt"]), let done = PhoneTime.parse(message["completedAt"]) {
+                    let delta = done.timeIntervalSince(started)
+                    if delta >= 0 { return UInt64((delta * 1000).rounded()) }
+                }
+                return nil
+            }()
+            return PhoneCommandInfo(rawCommand: raw, command: unwrapped, firstLine: compactFirst, cwd: folder, exitCode: exitCode, durationMs: durationMs)
+        }
     }
 
     /** The command and folder a call's input reports, on any number of lines. */
     private static func reportedCommand(_ tool: NativeJSON) -> (command: String?, cwd: String?) {
-        guard let text = tool["input"].string, text.utf8.count <= 65_536,
-              let parsed = try? NativeJSON.decode(Data(text.utf8)), case .object = parsed else { return (nil, nil) }
-        let command = ["command", "cmd"].lazy.compactMap { parsed[$0].string }
+        guard let text = tool["input"].string,
+              let fields = ToolPayloadCache.decodeObject(text, maxBytes: 65_536) else { return (nil, nil) }
+        let command = ["command", "cmd"].lazy.compactMap { fields[$0]?.string }
             .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        let cwd = ["cwd", "workdir", "directory"].lazy.compactMap { parsed[$0].string }
+        let cwd = ["cwd", "workdir", "directory"].lazy.compactMap { fields[$0]?.string }
             .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.contains("\n") }
         return (command, cwd)
     }

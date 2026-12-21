@@ -140,7 +140,12 @@ public enum PhoneTime {
     private enum FastParseResult { case date(Date), invalid, fallback }
     /** Lock-free pure-Swift RFC 3339 parser (`YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`), rejecting invalid calendar dates without Foundation locks. */
     private static func fastParseRFC3339(_ text: String) -> FastParseResult {
-        let bytes = Array(text.utf8)
+        if let result = text.utf8.withContiguousStorageIfAvailable({ fastParseRFC3339Bytes($0) }) {
+            return result
+        }
+        return Array(text.utf8).withUnsafeBufferPointer { fastParseRFC3339Bytes($0) }
+    }
+    private static func fastParseRFC3339Bytes(_ bytes: UnsafeBufferPointer<UInt8>) -> FastParseResult {
         let n = bytes.count
         guard n >= 20 else { return .fallback }
         func digit(_ i: Int) -> Int? {

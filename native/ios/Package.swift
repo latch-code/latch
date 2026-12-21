@@ -28,6 +28,13 @@ let package = Package(
             .product(name: "NIOHTTP2", package: "swift-nio-http2"),
             .product(name: "NIOTransportServices", package: "swift-nio-transport-services"),
         ], path: "Testkit"),
+        .testTarget(name: "LatchNativeCoreTests", dependencies: [
+            "LatchNativeCore",
+            .product(name: "NIOCore", package: "swift-nio"),
+            .product(name: "NIOEmbedded", package: "swift-nio"),
+            .product(name: "NIOHTTP2", package: "swift-nio-http2"),
+            .product(name: "NIOTransportServices", package: "swift-nio-transport-services"),
+        ], path: "Tests/LatchNativeCoreTests"),
     ],
     swiftLanguageModes: [.v6]
 )

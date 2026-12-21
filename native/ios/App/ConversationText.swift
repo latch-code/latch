@@ -58,6 +58,7 @@ extension EnvironmentValues {
         cache.removeAllObjects()
         plainCache.removeAllObjects()
         MarkdownTextViewPool.clear()
+        MarkdownTablePool.clear()
     }
 
     private static func key(rich: NSAttributedString, width: CGFloat, wraps: Bool) -> NSString {
@@ -125,27 +126,58 @@ extension EnvironmentValues {
  * text views per turn on the main thread. Text is wiped immediately on dismantle and purged on window close or memory pressure.
  */
 @MainActor enum MarkdownTextViewPool {
-    private static let limit = 28
+    private static let limit = 56
     private static var views: [MarkdownTextView] = []
     private static var observerInstalled = false
+    private static var warmTask: Task<Void, Never>?
+    private static var replenishTask: Task<Void, Never>?
 
     private static func installObserverIfNeeded() {
         guard !observerInstalled else { return }
         observerInstalled = true
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { views.removeAll() }
+            MainActor.assumeIsolated {
+                warmTask?.cancel(); warmTask = nil
+                replenishTask?.cancel(); replenishTask = nil
+                views.removeAll()
+            }
         }
     }
 
     static func clear() {
+        warmTask?.cancel()
+        warmTask = nil
+        replenishTask?.cancel()
+        replenishTask = nil
         views.removeAll()
     }
 
-    static func acquire() -> MarkdownTextView {
+    /** Pre-allocates TextKit 2 views incrementally (1 per idle frame) so scroll materialization reuses warm instances. */
+    static func warm(target: Int = 32) {
         installObserverIfNeeded()
-        if let reused = views.popLast() {
-            return reused
+        let goal = min(target, limit)
+        guard views.count < goal, warmTask == nil else { return }
+        warmTask = Task { @MainActor in
+            defer { warmTask = nil }
+            while !Task.isCancelled && views.count < goal {
+                views.append(makeView())
+                try? await Task.sleep(for: .milliseconds(16))
+            }
         }
+    }
+
+    private static func scheduleReplenish() {
+        guard views.count < 12, warmTask == nil, replenishTask == nil else { return }
+        replenishTask = Task { @MainActor in
+            defer { replenishTask = nil }
+            // Wait past active scroll frames so top-up runs during idle gaps.
+            do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+            guard !Task.isCancelled, views.count < 24 else { return }
+            warm(target: 24)
+        }
+    }
+
+    private static func makeView() -> MarkdownTextView {
         let view = MarkdownTextView(usingTextLayoutManager: true)
         view.isEditable = false; view.isSelectable = true; view.isScrollEnabled = false
         view.textDragInteraction?.isEnabled = false
@@ -157,6 +189,16 @@ extension EnvironmentValues {
         view.linkTextAttributes = [:]
         if #available(iOS 18, *) { view.writingToolsBehavior = .none }
         return view
+    }
+
+    static func acquire() -> MarkdownTextView {
+        installObserverIfNeeded()
+        if let reused = views.popLast() {
+            if views.count < 12 { scheduleReplenish() }
+            return reused
+        }
+        scheduleReplenish()
+        return makeView()
     }
 
     static func recycle(_ view: MarkdownTextView) {

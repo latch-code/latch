@@ -533,7 +533,7 @@ struct PhoneWindowKey: Equatable {
             return lhs.utf8.elementsEqual(rhs.utf8)
         }
     }
-    private var earlierPrefetch: (page: EarlierPage, task: Task<NativeReadOffer<NativeMessageRange>?, Never>)?
+    private var earlierPrefetch: (page: EarlierPage, task: Task<EarlierOffer?, Never>)?
     private func installSessionMemoryObserverIfNeeded() {
         guard !sessionMemoryObserverInstalled else { return }
         sessionMemoryObserverInstalled = true
@@ -1274,7 +1274,7 @@ struct PhoneWindowKey: Equatable {
     private var eventRetryAttempt = 0
     var previewing = false
     private var refreshId: UUID?
-    private var pendingEvent: (NativeEvent, NativeWorkspaceEvents, String?)?
+    private var pendingEvent: (NativeEvent, NativeWorkspaceEvents, String?, NativeJSON)?
     private var expiryTask: Task<Void, Never>?
     private let listPublication = NativeListPublication()
     private var initialListTask: Task<Void, Never>?
@@ -1785,7 +1785,7 @@ struct PhoneWindowKey: Equatable {
         sessionId = nil; newSessionDraft = nil; startingSessionPreview = nil; detail = .null; snapshot = .null; verifiedUntil = nil; pairing = nil; pending = []; controlPending = .null; hosts = []; draft = nil; selectedHost = nil
         agentPath = []; selectedRoomId = nil; appPath = []; resetWorkItems(); proposals.clear(); agentResults.clear(); resetSessionActions(); resetReview()
         connected = false; offline = false; retryingFromOffline = false; retryInitiated = false; lastManualRetryAt = nil; activePathKind = nil; installedCandidateId = nil; installedPathAt = nil; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; storeState = .opening; busy = false; verifying = false; status = "正在连接…"
-        PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); windowCache.clear(); MarkdownCache.clear(); MarkdownStyle.clearCache()
+        PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); windowCache.clear(); MarkdownCache.clear(); MarkdownStyle.clearCache(); PhoneConversation.clearCaches()
     }
     private func closeConnection(_ previous: NativeWorkspace?, hostId: String?) async {
         await paths.close()
@@ -2115,6 +2115,7 @@ struct PhoneWindowKey: Equatable {
             PhonePictures.clear()
             MarkdownCache.clear()
             MarkdownStyle.clearCache()
+            PhoneConversation.clearCaches()
 #if LATCH_SCREENS
             PhoneLive.connectionCheckpoint(.windowBound, leaseValid: lease.valid, connected: connected)
 #endif
@@ -2451,6 +2452,7 @@ struct PhoneWindowKey: Equatable {
         }
         self.detail = detail
         cacheSessionBody(detail, for: session)
+        conversationPrefetcher.warmTailIfSettled(turns: history.transcript.turns, session: session, model: self)
         // Defer before copying the tasks array. On exit recheck the latest body against the current list.
         let now = ContinuousClock.now
         if let last = lastVolatileSummaryProjectionAt, last.duration(to: now) < .seconds(10),
@@ -2541,23 +2543,41 @@ struct PhoneWindowKey: Equatable {
 
     /** Keep one keyed task, including its completed offer. Cancellation never clears a newer reader's task. */
     func prefetchEarlier() {
-        guard history.state == .idle, let page = earlierPage, earlierPrefetch?.page != page,
-              let context = bodyRead, context.id == page.reader else { return }
+        guard history.state == .idle, let page = earlierPage, earlierPrefetch?.page != page else { return }
+        #if LATCH_SCREENS
+        let isStaged = staged && stagedEarlierRead != nil
+        #else
+        let isStaged = false
+        #endif
+        let liveContext = bodyRead.flatMap { $0.id == page.reader ? $0 : nil }
+        guard isStaged || liveContext != nil else { return }
+        let session = sessionId
         clearPrefetchedEarlier()
         earlierPrefetch = (page, Task { [weak self] in
-            let offer: NativeReadOffer<NativeMessageRange>
+            let apply: EarlierOffer
             do {
-                offer = try await context.workspace.readEarlier(for: context.reading, before: page.before, following: page.following)
+                if let liveContext {
+                    let offer = try await liveContext.workspace.readEarlier(for: liveContext.reading, before: page.before, following: page.following)
+                    apply = { publish in offer.apply(to: publish) }
+                } else {
+                    guard let self else { return nil }
+                    apply = try await self.readEarlier(page)
+                }
             } catch {
                 self?.handleEarlierAccessLoss(error, page: page)
                 return nil
             }
             guard !Task.isCancelled, let self, self.earlierPage == page else { return nil }
-            _ = offer.apply { range in
-                self.conversationPrefetcher.warmMessagesLocalOnly(range.messages, session: context.session, tailLimit: nil, model: self)
+            var extracted: [NativeJSON]?
+            _ = apply { range in
+                extracted = range.messages
                 return true
             }
-            return offer
+            if let extracted, let session {
+                await self.conversationPrefetcher.warmMessagesBeforeCommit(extracted, session: session, model: self)
+            }
+            guard !Task.isCancelled, self.earlierPage == page else { return nil }
+            return apply
         })
     }
 
@@ -2598,8 +2618,10 @@ struct PhoneWindowKey: Equatable {
             for _ in 0...1 {
                 guard let page = earlierPage, page.reader == initial.reader, !Task.isCancelled else { return }
                 let apply: EarlierOffer
-                if let prefetch = earlierPrefetch, prefetch.page == page, let offer = await prefetch.task.value {
-                    apply = { publish in offer.apply(to: publish) }
+                var alreadyPrewarmed = false
+                if let prefetch = earlierPrefetch, prefetch.page == page, let prefetchedApply = await prefetch.task.value {
+                    apply = prefetchedApply
+                    alreadyPrewarmed = true
                 } else {
                     guard earlierRequest == id, !Task.isCancelled, let current = earlierPage, current.reader == initial.reader else { return }
                     if current != page { continue }
@@ -2608,6 +2630,18 @@ struct PhoneWindowKey: Equatable {
                 guard earlierRequest == id, !Task.isCancelled, let now = earlierPage, now.reader == initial.reader else { return }
                 clearPrefetchedEarlier()
                 if now != page { continue }
+                if !alreadyPrewarmed, let session = sessionId {
+                    var extracted: [NativeJSON]?
+                    _ = apply { range in
+                        extracted = range.messages
+                        return true
+                    }
+                    if let extracted {
+                        await conversationPrefetcher.warmMessagesBeforeCommit(extracted, session: session, model: self)
+                    }
+                    guard earlierRequest == id, !Task.isCancelled, let still = earlierPage, still.reader == initial.reader else { return }
+                    if still != page { continue }
+                }
                 var stale = false
                 let joined = apply { range in
                     if let window = PhoneConversation.messageWindow(detail), range.total < window.total {
@@ -2883,7 +2917,7 @@ struct PhoneWindowKey: Equatable {
                 defer { Task { await stream.cancel() } }
                 for try await event in stream.events {
                     guard !Task.isCancelled, generation == current, streamGeneration == streamId else { return }
-                    if try await workspace.accepts(event, from: stream, sessionId: selected) {
+                    if let payload = try await workspace.acceptEvent(event, from: stream, sessionId: selected) {
                         timeline.recordOnce(.firstEvent)
                         if event.type == "heartbeat" || openedAt.duration(to: .now) >= .seconds(15) { eventRetryAttempt = 0 }
                         if event.type == "heartbeat" || event.type == "resumed" {
@@ -2895,9 +2929,8 @@ struct PhoneWindowKey: Equatable {
                             }
                             continue
                         }
-                        if event.type == "host-state" { hostNotice = PhoneHostNotice.parse(event.data) }
+                        if event.type == "host-state" { hostNotice = PhoneHostNotice.parse(payload) }
                         if event.type == "tasks-invalidated", selected == nil,
-                           let payload = try? NativeJSON.decode(event.data),
                            case let .object(liveObj) = payload["roomLive"],
                            let roomId = liveObj["roomId"]?.string,
                            PhoneAgentRooms.validRoomId(roomId),
@@ -2912,7 +2945,7 @@ struct PhoneWindowKey: Equatable {
                             }
                             continue
                         }
-                        if event.type == "refresh", let payload = try? NativeJSON.decode(event.data) {
+                        if event.type == "refresh", payload != .null {
                             scheduleBookRefresh(
                                 hint: payload["discoveryEpoch"].string,
                                 directoryHint: payload["directoryEpoch"].string,
@@ -2937,7 +2970,7 @@ struct PhoneWindowKey: Equatable {
                                 continue
                             }
                         }
-                        pendingEvent = (event, stream, selected)
+                        pendingEvent = (event, stream, selected, payload)
                         scheduleEventRefresh(workspace: workspace, generation: current, stream: streamId)
                     }
                 }
@@ -3026,7 +3059,7 @@ struct PhoneWindowKey: Equatable {
                     switch result.event {
                     case let .update(update): queueBody(update, context: context)
                     case let .notice(notice):
-                        let payload = try NativeJSON.decode(notice.event.data)
+                        let payload = notice.payload
                         if payload["resumeRequired"].bool { try await context.workspace.forgetCursor(sessionId: context.session) }
                         scheduleBookRefresh(
                             hint: payload["discoveryEpoch"].string,
@@ -3034,7 +3067,7 @@ struct PhoneWindowKey: Equatable {
                             relayHint: payload["relayEpoch"].string
                         )
                         queueBodyNotice(notice, context: context)
-                    case let .hostState(value): hostNotice = PhoneHostNotice.parse(value.data)
+                    case let .hostState(value): hostNotice = value.decoded.flatMap(PhoneHostNotice.parse) ?? PhoneHostNotice.parse(value.data)
                     case .ignore: break
                     case let .repair(diagnostic):
 #if LATCH_SCREENS
@@ -3086,9 +3119,8 @@ struct PhoneWindowKey: Equatable {
             do {
                 while pendingEvent != nil {
                     try await Task.sleep(for: .milliseconds(25))
-                    guard current == generation, streamGeneration == streamId, let (event, source, selected) = pendingEvent else { return }
+                    guard current == generation, streamGeneration == streamId, let (event, source, selected, value) = pendingEvent else { return }
                     pendingEvent = nil
-                    let value = event.data.isEmpty ? NativeJSON.null : try NativeJSON.decode(event.data)
                     if value["resumeRequired"].bool { try await workspace.forgetCursor(sessionId: selected) }
                     guard await refresh(includeSelectedBody: selected != nil), current == generation, streamGeneration == streamId else { return }
                     let applied = selected == nil ? snapshot["revision"].integer : detail["sync"]["revision"].integer
@@ -4040,7 +4072,7 @@ struct PhoneWindowKey: Equatable {
         startingSessionPreview = nil
         deferredSummarySession = nil
         lastVolatileSummaryProjectionAt = nil
-        detail = .null; detailFailed = nil; pending = []; pendingLoadedLease = nil; usageWarmupLease = nil; contentGeneration = UUID(); PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); windowCache.clear(); MarkdownCache.clear(); MarkdownStyle.clearCache()
+        detail = .null; detailFailed = nil; pending = []; pendingLoadedLease = nil; usageWarmupLease = nil; contentGeneration = UUID(); PreviewFiles.clear(); clearAttachments(); clearSessionBodyCaches(); windowCache.clear(); MarkdownCache.clear(); MarkdownStyle.clearCache(); PhoneConversation.clearCaches()
         awayMark = nil; awayFirstNew = nil
         // Reading positions are offsets by session, not content: they stay for this computer, so a session reopens where it was read.
         contentSearch = PhoneContentSearch(); forkDraft = nil; draftInserts = [:]; editPaths = [:]

@@ -38,12 +38,74 @@ private enum TaskStreamCheck {
     static func id(_ value: NativeJSON) -> String? {
         guard let text = value.string, !text.isEmpty, text.utf16.count <= 256 else { return nil }; return text
     }
-    static func keys(_ value: NativeJSON, _ names: Set<String>) -> Bool {
-        guard case let .object(fields) = value else { return false }; return Set(fields.keys) == names
+    static let stampKeys: [String] = ["protocol", "subscriptionId", "stateSeq"]
+    static let appendKeys: [String] = ["offset", "append"]
+    static let deltaKeys: [String] = ["type", "instanceId", "sessionId", "revision", "hostTime", "stream", "baseSeq",
+        "runId", "liveMessageId", "text", "reasoning", "cursor", "updatedAt", "lastOutputAt", "live"]
+    static let liveKeys: [String] = ["lastEventAt", "lastOutputAt"]
+    static let messagesEnvelopeKeys: [String] = ["type", "instanceId", "sessionId", "revision", "hostTime", "stream", "baseSeq", "set", "unset", "messages"]
+    static let messagesPatchKeys: [String] = ["from", "keep", "update", "append"]
+    static let messageUpdateKeys: [String] = ["index", "message"]
+
+    static func keys(_ value: NativeJSON, _ names: [String]) -> Bool {
+        guard case let .object(fields) = value, fields.count == names.count else { return false }
+        for name in names where fields[name] == nil { return false }
+        return true
+    }
+    /** Exact lock-free UTF-8 match for `[A-Za-z0-9_-]{minLength,maxLength}`. */
+    static func asciiToken(_ text: String, minLength: Int, maxLength: Int) -> Bool {
+        let utf8 = text.utf8
+        let count = utf8.count
+        guard count >= minLength, count <= maxLength else { return false }
+        for b in utf8 {
+            let ok = (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39) || b == 0x5F || b == 0x2D
+            if !ok { return false }
+        }
+        return true
+    }
+    /** Exact lock-free UTF-8 match for `[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})`. */
+    private static func matchesISOTimeSyntax(_ text: String) -> Bool {
+        let utf8 = text.utf8
+        let count = utf8.count
+        guard count >= 20, count <= 35 else { return false }
+        var idx = utf8.startIndex
+        func nextByte() -> UInt8 {
+            let b = utf8[idx]
+            idx = utf8.index(after: idx)
+            return b
+        }
+        func digit() -> Bool {
+            guard idx < utf8.endIndex else { return false }
+            let b = nextByte()
+            return b >= 0x30 && b <= 0x39
+        }
+        func expect(_ byte: UInt8) -> Bool {
+            guard idx < utf8.endIndex else { return false }
+            return nextByte() == byte
+        }
+        guard digit(), digit(), digit(), digit(), expect(0x2D),
+              digit(), digit(), expect(0x2D),
+              digit(), digit(), expect(0x54),
+              digit(), digit(), expect(0x3A),
+              digit(), digit(), expect(0x3A),
+              digit(), digit(), idx < utf8.endIndex else { return false }
+        if utf8[idx] == 0x2E {
+            idx = utf8.index(after: idx)
+            var fracCount = 0
+            while idx < utf8.endIndex, utf8[idx] >= 0x30 && utf8[idx] <= 0x39 {
+                fracCount += 1
+                if fracCount > 9 { return false }
+                idx = utf8.index(after: idx)
+            }
+            guard fracCount >= 1, idx < utf8.endIndex else { return false }
+        }
+        let tz = nextByte()
+        if tz == 0x5A { return idx == utf8.endIndex }
+        guard (tz == 0x2B || tz == 0x2D), digit(), digit(), expect(0x3A), digit(), digit(), idx == utf8.endIndex else { return false }
+        return true
     }
     static func time(_ value: NativeJSON) -> Bool {
-        guard let text = value.string, text.utf16.count <= 64,
-              LinkBytes.matches(text, "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})") else { return false }
+        guard let text = value.string, text.utf16.count <= 64, matchesISOTimeSyntax(text) else { return false }
         // Host clocks are ISO timestamps. This intentionally uses the native ISO parser, not JS's legacy date forms.
         return PhoneTime.parse(value) != nil
     }
@@ -80,10 +142,10 @@ private struct TaskStreamStamp: Sendable {
     let subscriptionId: String
     let sequence: UInt64
     init?(_ value: NativeJSON) {
-        guard TaskStreamCheck.keys(value, ["protocol", "subscriptionId", "stateSeq"]),
+        guard TaskStreamCheck.keys(value, TaskStreamCheck.stampKeys),
               let proto = value["protocol"].string, (proto == "delta-v1" || proto == "delta-v2"),
               let id = value["subscriptionId"].string,
-              LinkBytes.matches(id, "[A-Za-z0-9_-]{8,128}"), let sequence = value["stateSeq"].integer, sequence > 0 else { return nil }
+              TaskStreamCheck.asciiToken(id, minLength: 8, maxLength: 128), let sequence = value["stateSeq"].integer, sequence > 0 else { return nil }
         self.proto = proto; self.subscriptionId = id; self.sequence = sequence
     }
 }
@@ -93,7 +155,7 @@ private struct TaskTextAppend: Sendable {
     let text: String
     let bytes: Int
     init?(_ value: NativeJSON) {
-        guard TaskStreamCheck.keys(value, ["offset", "append"]), let offset = value["offset"].integer,
+        guard TaskStreamCheck.keys(value, TaskStreamCheck.appendKeys), let offset = value["offset"].integer,
               offset <= UInt64(TaskStreamCheck.textLimit), let text = value["append"].string else { return nil }
         let bytes = text.utf8.count
         guard bytes <= TaskStreamCheck.appendLimit, Int(offset) + bytes <= TaskStreamCheck.textLimit else { return nil }
@@ -113,8 +175,7 @@ private struct TaskDelta: Sendable {
     let text: TaskTextAppend
     let reasoning: TaskTextAppend?
     init?(_ value: NativeJSON) {
-        guard TaskStreamCheck.keys(value, ["type", "instanceId", "sessionId", "revision", "hostTime", "stream", "baseSeq",
-            "runId", "liveMessageId", "text", "reasoning", "cursor", "updatedAt", "lastOutputAt", "live"]),
+        guard TaskStreamCheck.keys(value, TaskStreamCheck.deltaKeys),
               value["type"].string == "task-delta", let instance = TaskStreamCheck.id(value["instanceId"]),
               let session = TaskStreamCheck.id(value["sessionId"]), let revision = value["revision"].integer,
               let stamp = TaskStreamStamp(value["stream"]), let base = value["baseSeq"].integer,
@@ -128,7 +189,7 @@ private struct TaskDelta: Sendable {
         else { guard let parsed = TaskTextAppend(value["reasoning"]) else { return nil }; reasoning = parsed }
         guard text.bytes + (reasoning?.bytes ?? 0) <= TaskStreamCheck.appendLimit else { return nil }
         if value["live"] != .null {
-            guard TaskStreamCheck.keys(value["live"], ["lastEventAt", "lastOutputAt"]),
+            guard TaskStreamCheck.keys(value["live"], TaskStreamCheck.liveKeys),
                   TaskStreamCheck.time(value["live"]["lastEventAt"]),
                   TaskStreamCheck.optionalTime(value["live"]["lastOutputAt"]) else { return nil }
         }
@@ -160,7 +221,7 @@ private struct TaskMessages: Sendable {
     }
 
     init?(_ value: NativeJSON) {
-        guard TaskStreamCheck.keys(value, ["type", "instanceId", "sessionId", "revision", "hostTime", "stream", "baseSeq", "set", "unset", "messages"]),
+        guard TaskStreamCheck.keys(value, TaskStreamCheck.messagesEnvelopeKeys),
               value["type"].string == "task-messages",
               let instance = TaskStreamCheck.id(value["instanceId"]),
               let session = TaskStreamCheck.id(value["sessionId"]),
@@ -170,7 +231,7 @@ private struct TaskMessages: Sendable {
               TaskStreamCheck.time(value["hostTime"]), let hostTime = value["hostTime"].string,
               case let .object(setFields) = value["set"],
               case let .array(unsetRaw) = value["unset"],
-              TaskStreamCheck.keys(value["messages"], ["from", "keep", "update", "append"]),
+              TaskStreamCheck.keys(value["messages"], TaskStreamCheck.messagesPatchKeys),
               let fromRaw = value["messages"]["from"].integer, fromRaw <= 1_000_000,
               let keepRaw = value["messages"]["keep"].integer, keepRaw <= fromRaw,
               case let .array(updateRaw) = value["messages"]["update"],
@@ -190,7 +251,7 @@ private struct TaskMessages: Sendable {
         updates.reserveCapacity(updateRaw.count)
         var lastIndex = -1
         for entry in updateRaw {
-            guard TaskStreamCheck.keys(entry, ["index", "message"]),
+            guard TaskStreamCheck.keys(entry, TaskStreamCheck.messageUpdateKeys),
                   let idxRaw = entry["index"].integer, idxRaw < UInt64(keep),
                   Int(idxRaw) > lastIndex, Self.validMessage(entry["message"]) else { return nil }
             let idx = Int(idxRaw)
@@ -334,8 +395,9 @@ public struct NativeTaskStreamProjection: Sendable {
         if frame.keep == frame.from && frame.update.isEmpty && frame.append.isEmpty {
             nextMessages = old["messages"]
         } else {
-            var rows = Array(oldRows.prefix(frame.keep))
+            var rows: [NativeJSON] = []
             rows.reserveCapacity(frame.keep + frame.append.count)
+            rows.append(contentsOf: oldRows.prefix(frame.keep))
             for entry in frame.update {
                 guard TaskStreamCheck.same(rows[entry.index]["id"].string, entry.message["id"].string) else { return .repair }
                 rows[entry.index] = entry.message

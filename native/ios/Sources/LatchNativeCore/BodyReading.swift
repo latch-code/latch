@@ -22,9 +22,13 @@ public enum NativeBodyResume: Sendable {
 /** A real event that needs a metadata refresh; neither its cursor nor its required revision is supplied by the App. */
 public struct NativeBodyNotice: Sendable {
     public let event: NativeEvent
+    /** Already-decoded event JSON populated off the main actor inside `NativeWorkspace.receive`. */
+    public let payload: NativeJSON
     let reading: UUID
     let id: UUID
-    init(event: NativeEvent, reading: UUID, id: UUID) { self.event = event; self.reading = reading; self.id = id }
+    init(event: NativeEvent, payload: NativeJSON, reading: UUID, id: UUID) {
+        self.event = event; self.payload = payload; self.reading = reading; self.id = id
+    }
 }
 
 /** Fixed failure categories and bounded proof counts; no body, identity, error text or authorization receipt. */

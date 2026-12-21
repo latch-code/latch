@@ -473,6 +473,7 @@ extension NativeHTTPConnection {
         NativeEdgeOrigins.remember(endpoint, origin: origin)
         return winner
     }
+    private static let relayVerifyQueue = DispatchQueue(label: "app.latch.relay.tls-verify", qos: .userInitiated, attributes: .concurrent)
     private static func relay(endpoint: NativeRelayAddress, origin: URL, admission: NativeRelayPass, rootSpki: Data, knockKey: Data,
         identity: PlatformIdentity?, trustAnchor: Data?, dialAddress: String?, race: NativeEdgeRace? = nil) async throws -> NativeHTTPConnection {
         try Task.checkCancellation()
@@ -515,7 +516,7 @@ extension NativeHTTPConnection {
                   sec_protocol_metadata_get_negotiated_tls_protocol_version(metadata) == .TLSv13,
                   let selected = sec_protocol_metadata_get_negotiated_protocol(metadata), String(cString: selected) == "http/1.1" else { complete(false); return }
             complete(true)
-        }, DispatchQueue(label: "app.latch.relay.tls-verify"))
+        }, Self.relayVerifyQueue)
         let binding: LinkBinding = try endpoint.profile == .outerPadV2 ? .relayPaddedV2(id: endpoint.relayId, route: admission.routeId()) : .relay(id: endpoint.relayId, route: admission.routeId())
         let deadline = NativeRelayHandshakeDeadline()
         let state = try HandshakeState(root: rootSpki, knockKey: knockKey, binding: binding, relayDeadline: deadline)

@@ -171,6 +171,8 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
     private struct Pending { var bytes: ByteBuffer; let promise: EventLoopPromise<Void>? }
     private var decoder = NativePaddingWire.Decoder()
     private var pending: [Pending] = []
+    private var pendingHead = 0
+    private var pendingCount: Int { pending.count - pendingHead }
     private var queued = 0
     private var limit = 262_144, entries = 512
     private var pacer: NativePaddingPacer
@@ -247,10 +249,28 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
     private func send(_ context: ChannelHandlerContext, size: Int, now: UInt64) {
         let large = size == NativePaddingPacer.large, capacity = size - 3
         var payload = Data(), completed: [EventLoopPromise<Void>] = []
-        while payload.count < capacity, !pending.isEmpty {
-            let amount = min(capacity - payload.count, pending[0].bytes.readableBytes)
-            if let bytes = pending[0].bytes.readBytes(length: amount) { payload.append(contentsOf: bytes); queued -= amount }
-            if pending[0].bytes.readableBytes == 0 { if let promise = pending.removeFirst().promise { completed.append(promise) } }
+        payload.reserveCapacity(min(capacity, queued))
+        while payload.count < capacity, pendingHead < pending.count {
+            let amount = min(capacity - payload.count, pending[pendingHead].bytes.readableBytes)
+            if let slice = pending[pendingHead].bytes.readSlice(length: amount) {
+                slice.withUnsafeReadableBytes { raw in
+                    if let base = raw.baseAddress, raw.count > 0 {
+                        payload.append(base.assumingMemoryBound(to: UInt8.self), count: raw.count)
+                    }
+                }
+                queued -= amount
+            }
+            if pending[pendingHead].bytes.readableBytes == 0 {
+                if let promise = pending[pendingHead].promise { completed.append(promise) }
+                pendingHead += 1
+            }
+        }
+        if pendingHead == pending.count {
+            pending.removeAll(keepingCapacity: true)
+            pendingHead = 0
+        } else if pendingHead >= 32 {
+            pending.removeFirst(pendingHead)
+            pendingHead = 0
         }
         do {
             var buffer = context.channel.allocator.buffer(capacity: size)
@@ -284,7 +304,7 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
     }
     func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
         let bytes = unwrapOutboundIn(data)
-        guard !stopped, bytes.readableBytes <= limit - queued, pending.count < entries else { promise?.fail(NativeFailure.unavailable); fail(context); return }
+        guard !stopped, bytes.readableBytes <= limit - queued, pendingCount < entries else { promise?.fail(NativeFailure.unavailable); fail(context); return }
         queued += bytes.readableBytes; pending.append(Pending(bytes: bytes, promise: promise))
         rearm(context)
     }
@@ -299,8 +319,9 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
         inboundAt = milliseconds()
         do {
             while input.readableBytes > 0 {
-                guard let bytes = input.readBytes(length: min(input.readableBytes, 65_536)) else { throw NativeFailure.invalidRecord }
-                for payload in try decoder.feed(Data(bytes)) {
+                guard let slice = input.readSlice(length: min(input.readableBytes, 65_536)) else { throw NativeFailure.invalidRecord }
+                let chunk = slice.withUnsafeReadableBytes { Data($0) }
+                for payload in try decoder.feed(chunk) {
                     var buffer = context.channel.allocator.buffer(capacity: payload.count); buffer.writeBytes(payload)
                     context.fireChannelRead(wrapInboundOut(buffer))
                 }
@@ -311,8 +332,10 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
     func handlerRemoved(context: ChannelHandlerContext) { settle(); self.context = nil }
     private func settle() {
         stopped = true; timer?.cancel(); timer = nil; timerAt = .max; wakeup?.cancel(); wakeup = nil
-        for entry in pending { entry.promise?.fail(NativeFailure.unavailable) }
-        pending.removeAll(); queued = 0
+        if pendingHead < pending.count {
+            for entry in pending[pendingHead...] { entry.promise?.fail(NativeFailure.unavailable) }
+        }
+        pending.removeAll(); pendingHead = 0; queued = 0
     }
     private func fail(_ context: ChannelHandlerContext) { settle(); context.close(promise: nil) }
 }

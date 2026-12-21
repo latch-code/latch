@@ -13,20 +13,50 @@ public struct NativeEvent: Sendable {
     public let type: String
     public let data: Data
     public let cursor: NativeEventCursor?
+    /** Pre-decoded JSON payload populated off the main actor when validated by `NativeWorkspace`. */
+    public let decoded: NativeJSON?
     let provenance: NativeEventProvenance?
-    init(type: String, data: Data, cursor: NativeEventCursor?, provenance: NativeEventProvenance? = nil) {
-        self.type = type; self.data = data; self.cursor = cursor; self.provenance = provenance
+    init(type: String, data: Data, cursor: NativeEventCursor?, decoded: NativeJSON? = nil, provenance: NativeEventProvenance? = nil) {
+        self.type = type; self.data = data; self.cursor = cursor; self.decoded = decoded; self.provenance = provenance
+    }
+    func withDecoded(_ value: NativeJSON) -> NativeEvent {
+        NativeEvent(type: type, data: data, cursor: cursor, decoded: value, provenance: provenance)
     }
 }
 public struct NativeEventCursor: Codable, Sendable, Equatable {
     public let epoch: String
     public let sequence: UInt64
+    fileprivate static func isIdentifierBytes(_ bytes: Substring.UTF8View, maxLength: Int) -> Bool {
+        let count = bytes.count
+        guard count >= 1, count <= maxLength else { return false }
+        for b in bytes {
+            let ok = (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39) || b == 0x5F || b == 0x2D
+            if !ok { return false }
+        }
+        return true
+    }
+    private static func isCanonicalSequence(_ bytes: Substring.UTF8View) -> Bool {
+        let count = bytes.count
+        guard count >= 1, count <= 16 else { return false }
+        var iter = bytes.makeIterator()
+        guard let first = iter.next() else { return false }
+        if first == 0x30 { return count == 1 }
+        guard first >= 0x31 && first <= 0x39 else { return false }
+        while let b = iter.next() {
+            guard b >= 0x30 && b <= 0x39 else { return false }
+        }
+        return true
+    }
     public static func parse(_ text: String) throws -> NativeEventCursor {
-        let pieces = text.split(separator: ":", omittingEmptySubsequences: false)
-        guard pieces.count == 2, LinkBytes.matches(String(pieces[0]), "[A-Za-z0-9_-]{1,128}"),
-              LinkBytes.matches(String(pieces[1]), "0|[1-9][0-9]{0,15}"), let value = UInt64(pieces[1]),
+        guard let colon = text.firstIndex(of: ":") else { throw NativeFailure.invalidRecord }
+        let rest = text[text.index(after: colon)...]
+        guard !rest.contains(":") else { throw NativeFailure.invalidRecord }
+        let epochSlice = text[..<colon]
+        guard isIdentifierBytes(epochSlice.utf8, maxLength: 128),
+              isCanonicalSequence(rest.utf8),
+              let value = UInt64(rest),
               value <= LinkBytes.maximumInteger else { throw NativeFailure.invalidRecord }
-        return NativeEventCursor(epoch: String(pieces[0]), sequence: value)
+        return NativeEventCursor(epoch: String(epochSlice), sequence: value)
     }
 }
 public struct NativeEventStream: Sendable {
@@ -135,7 +165,7 @@ public struct NativeEventParser: Sendable {
             if valueStart < lineEnd, pending[valueStart] == 0x20 { valueStart += 1 }
             let value = String(decoding: pending[valueStart..<lineEnd], as: UTF8.self)
             if field == "event" {
-                guard LinkBytes.matches(value, "[A-Za-z0-9_-]{1,64}") else { throw NativeFailure.invalidRecord }; type = value
+                guard NativeEventCursor.isIdentifierBytes(value[...].utf8, maxLength: 64) else { throw NativeFailure.invalidRecord }; type = value
             } else if field == "id" {
                 cursor = try NativeEventCursor.parse(value)
             }

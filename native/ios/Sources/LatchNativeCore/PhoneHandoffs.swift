@@ -272,7 +272,12 @@ public struct PhoneHostNotice: Equatable, Sendable {
     }
     /** A `host-state` frame, or nil when it is not one or says the Host is awake. */
     public static func parse(_ data: Data) -> PhoneHostNotice? {
-        guard let value = try? NativeJSON.decode(data), value["type"].string == "host-state", let state = value["state"].string,
+        guard let value = try? NativeJSON.decode(data) else { return nil }
+        return parse(value)
+    }
+    /** Parses a pre-decoded `host-state` JSON payload without re-decoding bytes on the main actor. */
+    public static func parse(_ value: NativeJSON) -> PhoneHostNotice? {
+        guard value["type"].string == "host-state", let state = value["state"].string,
               ["stopping", "sleeping"].contains(state), let reason = value["reason"].string, ["restart", "update", "sleep", "shutdown"].contains(reason),
               let retry = value["retryAfter"].integer, retry >= 1, retry <= 3600, let at = PhoneTime.parse(value["at"]) else { return nil }
         return PhoneHostNotice(state: state, reason: reason, at: at, retryAfter: Int(retry))

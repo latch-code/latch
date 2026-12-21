@@ -108,8 +108,9 @@ struct ReplyMarkdown: View {
 
     private static func syncKnown(for key: Lookup?, session: String) -> Set<Data>? {
         guard let key else { return nil }
-        guard let parse = MarkdownCache.lookup(key.text), let blocks = parse.blocks else { return nil }
-        let candidates = Self.candidates(in: blocks)
+        // Only consult already-cached parses synchronously so scroll materialization never runs regex candidate scans on MainActor.
+        guard let parse = MarkdownCache.cached(key.text), parse.blocks != nil else { return nil }
+        let candidates = parse.fileCandidates
         if candidates.isEmpty { return [] }
         let cacheScope = ReplyFileCache.scopeKey(session: session, window: key.context.window, dataScope: key.dataScope)
         return ReplyFileCache.knownIfComplete(candidates: candidates, scope: cacheScope)
@@ -130,9 +131,9 @@ struct ReplyMarkdown: View {
                 #endif
                 guard let key, let model = phone.model, let workspace = model.workspace, let access = model.currentFileAccess else { resolved = nil; return }
                 let parse: MarkdownCache.Parse
-                if let cached = MarkdownCache.lookup(text) { parse = cached } else { parse = await MarkdownCache.parse(text) }
-                guard !Task.isCancelled, let blocks = parse.blocks else { return }
-                let candidates = Self.candidates(in: blocks)
+                if let cached = MarkdownCache.cached(text) { parse = cached } else { parse = await MarkdownCache.parse(text) }
+                guard !Task.isCancelled, parse.blocks != nil else { return }
+                let candidates = parse.fileCandidates
                 let cacheScope = ReplyFileCache.scopeKey(session: session, window: key.context.window, dataScope: key.dataScope)
                 let split = ReplyFileCache.split(candidates: candidates, scope: cacheScope)
                 var names = split.known
@@ -171,27 +172,7 @@ struct ReplyMarkdown: View {
     }
 
     nonisolated static func candidates(in blocks: [PhoneRichBlock]) -> [String] {
-        var paths: [String] = [], seen = Set<Data>()
-        func collect(_ value: AttributedString) {
-            for run in value.runs {
-                guard paths.count < 512 else { return }
-                guard run.link == nil, run.imageURL == nil, run.inlinePresentationIntent?.contains(.code) == true,
-                      let path = PhoneRichText.codeFileCandidate(String(value[run.range].characters)),
-                      seen.insert(Data(path.utf8)).inserted else { continue }
-                paths.append(path)
-            }
-        }
-        for block in blocks {
-            if paths.count == 512 { break }
-            switch block {
-            case let .text(line): collect(line.content)
-            case let .table(table):
-                for cell in table.header { collect(cell) }
-                for row in table.rows { for cell in row { collect(cell) } }
-            default: break
-            }
-        }
-        return paths
+        PhoneRichText.fileCandidates(in: blocks)
     }
 }
 
