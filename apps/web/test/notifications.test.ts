@@ -223,7 +223,7 @@ describe('browser notifications', () => {
     expect(harness.shown).toHaveLength(1)
     expect(harness.shown[0]).toMatchObject({
       id: 'apr:a2',
-      title: 'Latch',
+      title: '方案待确认',
       body: '实现方案已就绪，等你确认。',
       closed: false,
     })
@@ -374,7 +374,7 @@ describe('browser notifications', () => {
     expect(harness.shown).toHaveLength(2)
     expect(harness.shown[1]).toMatchObject({
       title: 'Deploy Worker',
-      body: 'Latch — 一个会话的进程意外退出，点击查看。',
+      body: '一个会话的进程意外退出，点击查看。',
       silent: false,
     })
 
@@ -406,7 +406,7 @@ describe('browser notifications', () => {
     expect(harness.shown[3]).toMatchObject({ title: 'Silent Worker', silent: true })
   })
 
-  it('names the project with titles off, nothing of a private session, and words a remote delegation as one', async () => {
+  it('withholds titles, projects, agents and excerpts when titles are off, and words a remote delegation as one', async () => {
     const harness = createHarness('granted')
     const controller = createBrowserNotifications('latch.test.titles', harness.env)
     await controller.set({ approval: true, completion: true, failure: true, title: false, sound: false })
@@ -439,10 +439,10 @@ describe('browser notifications', () => {
       { appFocused: false },
     )
     expect(harness.shown.map(({ title, body }) => ({ title, body }))).toEqual([
-      { title: 'Latch', body: 'Latch — 一个会话已完成。' },
-      { title: 'Latch', body: '一个会话已完成。' },
-      { title: 'Latch', body: 'Latch — 工作电脑上的委托已完成。' },
-      { title: 'Latch', body: '一个会话已完成。' },
+      { title: '会话已完成', body: '一个会话已完成。' },
+      { title: '会话已完成', body: '一个会话已完成。' },
+      { title: '会话已完成', body: '工作电脑上的委托已完成。' },
+      { title: '会话已完成', body: '一个会话已完成。' },
     ])
   })
 
@@ -914,7 +914,7 @@ describe('notification center model', () => {
     expect(harness.shown).toHaveLength(1)
     expect(harness.shown[0]).toMatchObject({
       title: 'Latch Icon Repository Location',
-      body: '已完成 · latch · Antigravity\n图标源位于 packages/ui/assets，已整理完毕。',
+      body: '图标源位于 packages/ui/assets，已整理完毕。',
       closed: false,
     })
 
@@ -945,7 +945,7 @@ describe('notification center model', () => {
     )
     expect(harness.shown[0]!.closed).toBe(true)
 
-    // With title OFF, excerpt is withheld strictly.
+    // With title OFF, title, project, agent and excerpt are withheld strictly.
     await controller.set({ approval: true, completion: true, failure: true, title: false, sound: true })
     controller.observe(
       {
@@ -973,8 +973,43 @@ describe('notification center model', () => {
       { appFocused: false },
     )
     expect(harness.shown[1]).toMatchObject({
-      title: 'Latch',
-      body: 'latch — 一个会话已完成。',
+      title: '会话已完成',
+      body: '一个会话已完成。',
     })
+
+    // Long session titles truncate with an ellipsis (`…`) and failed excerpts retain a failure label.
+    await controller.set({ approval: true, completion: true, failure: true, title: true, sound: true })
+    controller.observe(
+      {
+        instanceId: 'h1',
+        notifications: {
+          sequence: 5,
+          activeIds: ['err:s3:r1'],
+          items: [
+            {
+              seq: 5,
+              eventId: 'err:s3:r1',
+              category: 'problem',
+              kind: 'failed',
+              endReason: 'process-exited',
+              at: '2026-12-21T12:42:00.000Z',
+              active: true,
+              private: false,
+              sessionId: 's3',
+              sessionTitle: '长标题测试'.repeat(25),
+              projectName: 'latch',
+              agentName: 'Antigravity',
+              excerpt: '最新回复内容'.repeat(30),
+            },
+          ],
+        },
+      },
+      { appFocused: false },
+    )
+    expect(harness.shown).toHaveLength(3)
+    expect([...harness.shown[2]!.title]).toHaveLength(80)
+    expect(harness.shown[2]!.title.endsWith('…')).toBe(true)
+    expect(harness.shown[2]!.body.startsWith('进程异常退出：')).toBe(true)
+    expect(harness.shown[2]!.body.endsWith('…')).toBe(true)
   })
 })

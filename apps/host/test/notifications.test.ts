@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import {
   advanceNotificationFeed,
   cleanNotificationExcerpt,
+  cleanNotificationTitle,
   decideNotificationPresentation,
   type Approval,
   type AutomationSummary,
@@ -895,6 +896,18 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     expect(localAttention.items[0]?.excerpt).toBe('是否把 icon.png 同步推送到 main？')
     const windowless = hub.viewFor({ dataScope: 'all', nativeWithoutWindow: true, attentionOnly: true, allowAttentionExcerpt: true })
     expect(windowless.items[0]?.excerpt).toBeUndefined()
+
+    // Long titles truncate cleanly with an ellipsis, and settlementItems() carries cleaned reply excerpts for push.
+    expect(cleanNotificationTitle('a'.repeat(100), 80)).toBe(`${'a'.repeat(79)}…`)
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [{ ...running, status: 'idle', runOutcome: 'completed', updatedAt: '2026-12-01T12:00:20.000Z' }],
+          replyExcerpts: new Map([['sess-q', '已把 `icon.png` 同步到 **main**。']]),
+        }),
+      ),
+    ).toBe(true)
+    expect(hub.settlementItems().find(item => item.sessionId === 'sess-q')?.excerpt).toBe('已把 icon.png 同步到 main。')
   })
   it('tells a run a Host restart interrupted once, after the restart, and not again after the next one', () => {
     const told = new Set<string>()

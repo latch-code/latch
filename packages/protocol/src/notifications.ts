@@ -158,10 +158,21 @@ export interface HostNotificationsView {
 
 const INVISIBLE_TITLE_CHARS = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu
 
-/** Cleans an untrusted title to one visible line of at most `limit` code points without bidi overrides or control characters. */
+/** Cleans an untrusted title to one visible line of at most `limit` code points without bidi overrides or control characters, appending an ellipsis when truncated. */
 export function cleanNotificationTitle(value: unknown, limit = 80): string {
   if (typeof value !== 'string') return ''
-  return [...value.replace(INVISIBLE_TITLE_CHARS, '')].slice(0, limit).join('').trim()
+  const cleaned = value
+    .replace(/[\r\n\t]+/gu, ' ')
+    .replace(INVISIBLE_TITLE_CHARS, '')
+    .replace(/\s{2,}/gu, ' ')
+    .trim()
+  if (!cleaned) return ''
+  const chars = [...cleaned]
+  if (chars.length <= limit) return cleaned
+  return `${chars
+    .slice(0, Math.max(1, limit - 1))
+    .join('')
+    .trimEnd()}…`
 }
 
 /**

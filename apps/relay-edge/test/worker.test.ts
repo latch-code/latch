@@ -190,7 +190,7 @@ describe('edge Worker front', () => {
     expect(Number(outbound[0]!.headers['apns-expiration']) - Math.floor(clock.now / 1000)).toBe(86_400)
     expect(JSON.parse(outbound[0]!.body)).toMatchObject({
       aps: {
-        alert: { title: 'Latch', subtitle: '会话已完成', body: '一个会话已完成，点按查看结果。' },
+        alert: { title: '会话已完成', body: '一个会话已完成，点按查看结果。' },
         category: 'latch.session.ready',
         badge: 1,
       },
@@ -357,7 +357,7 @@ describe('edge Worker front', () => {
       route: '11111111-2222-4333-8444-555555555555',
     })
     expect(stopped.status).toBe(200)
-    expect(JSON.parse(outbound.at(-1)!.body).aps.alert).toMatchObject({ subtitle: '被 Latch 重启打断' })
+    expect(JSON.parse(outbound.at(-1)!.body).aps.alert).toMatchObject({ title: '被 Latch 重启打断' })
   })
 })
 

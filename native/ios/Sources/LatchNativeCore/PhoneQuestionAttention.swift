@@ -394,6 +394,7 @@ public struct PhoneForegroundFeed: Sendable {
         public let risk: String?
         public let questionCount: Int?
         public let sessionTitle: String?
+        public let excerpt: String?
         public let isPrivate: Bool
 
         public init(
@@ -410,6 +411,7 @@ public struct PhoneForegroundFeed: Sendable {
             risk: String? = nil,
             questionCount: Int? = nil,
             sessionTitle: String? = nil,
+            excerpt: String? = nil,
             isPrivate: Bool = false
         ) {
             self.computer = computer
@@ -425,6 +427,7 @@ public struct PhoneForegroundFeed: Sendable {
             self.risk = risk
             self.questionCount = questionCount
             self.sessionTitle = sessionTitle
+            self.excerpt = excerpt
             self.isPrivate = isPrivate
         }
     }
@@ -642,8 +645,8 @@ public struct PhoneForegroundFeed: Sendable {
                 privateIds.insert(id)
             } else if let raw = task["title"].string {
                 let clean = PhoneConversation.visible(raw).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !clean.isEmpty && clean != "会话" && clean != "新会话" {
-                    titlesById[id] = String(clean.unicodeScalars.prefix(96)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty && clean != "会话" && clean != "新会话", let clipped = Self.clipped(clean, limit: 80) {
+                    titlesById[id] = clipped
                 }
             }
         }
@@ -696,7 +699,11 @@ public struct PhoneForegroundFeed: Sendable {
         let isPrivate = item["private"].bool || exec.privateIds.contains(session)
         let rawTitle = isPrivate ? nil : (item["sessionTitle"].string ?? exec.titlesById[session])
         let cleanTitle = rawTitle.map(PhoneConversation.visible)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sessionTitle = cleanTitle.flatMap { !$0.isEmpty && $0 != "会话" && $0 != "新会话" ? String($0.unicodeScalars.prefix(96)) : nil }
+        let sessionTitle = cleanTitle.flatMap { !$0.isEmpty && $0 != "会话" && $0 != "新会话" ? Self.clipped($0, limit: 80) : nil }
+        let rawExcerpt = isPrivate
+            ? nil
+            : item["excerpt"].string.map { PhoneConversation.visible($0, preservingLayout: false) }?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let excerpt = rawExcerpt.flatMap { Self.clipped($0, limit: 120) }
         return Banner(
             computer: currentComputer,
             eventId: eventId,
@@ -711,8 +718,18 @@ public struct PhoneForegroundFeed: Sendable {
             risk: item["risk"].string,
             questionCount: item["questionCount"].integer.map { Int(clamping: $0) },
             sessionTitle: sessionTitle,
+            excerpt: excerpt,
             isPrivate: isPrivate
         )
+    }
+
+    private static func clipped(_ raw: String, limit: Int) -> String? {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        let scalars = Array(clean.unicodeScalars)
+        if scalars.count <= limit { return clean }
+        let prefix = String(String.UnicodeScalarView(scalars.prefix(max(1, limit - 1)))).trimmingCharacters(in: .whitespacesAndNewlines)
+        return prefix.isEmpty ? nil : "\(prefix)…"
     }
 
     private static func sortQueue(_ items: [Banner]) -> [Banner] {
@@ -1221,6 +1238,45 @@ public enum PhoneBadgePolicy {
         case .off: 0
         }
         return max(0, min(raw, 999))
+    }
+
+    /**
+     * Foreground badge reconciliation and delivered-alert retraction must run ONLY against a confirmed live snapshot
+     * from the current foreground session — never against a pre-sleep snapshot retained across background hold/park
+     * or while a return reconnect is still in flight.
+     */
+    public static func hasConfirmedLiveSnapshot(
+        connected: Bool,
+        holding: Bool,
+        parked: Bool,
+        returningFromPark: Bool,
+        resumingHold: Bool,
+        awaitingReturnSnapshot: Bool,
+        hasDisplayedList: Bool
+    ) -> Bool {
+        connected
+            && !holding
+            && !parked
+            && !returningFromPark
+            && !resumingHold
+            && !awaitingReturnSnapshot
+            && hasDisplayedList
+    }
+
+    /**
+     * Badge write policy during the 30 s background hold when APNs is not confirmed for this computer:
+     * background checkpoints strip private sessions (`withoutPrivate`), so never lower a previously positive badge
+     * down to a smaller public-only count; only clear on `.off` or raise when new public items arrive.
+     */
+    public static func backgroundHoldBadge(
+        mode: PhoneBadgeMode,
+        publicBadge: Int,
+        previousBadge: Int?
+    ) -> Int? {
+        if mode == .off { return 0 }
+        let clamped = max(0, min(publicBadge, 999))
+        if let previousBadge, clamped <= max(0, previousBadge) { return nil }
+        return clamped > 0 ? clamped : nil
     }
 
     /** Formats bounded run seconds (`1...86400`) for concise Live Activity and completion notices. */

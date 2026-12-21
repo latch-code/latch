@@ -832,6 +832,8 @@ struct PhoneWindowKey: Equatable {
     @Published private(set) var resumingHold = false
     /** True while dialing back after a >30 s intentional background park so UI shows calm reconnecting copy instead of a drop. */
     @Published private(set) var returningFromPark = false
+    /** True from entering background hold until the first fresh live foreground snapshot confirms post-wake state. */
+    @Published private(set) var awaitingReturnSnapshot = false
     /** True across automatic content-window reopen (Face ID off), spanning verify + refresh/openSession. */
     @Published private(set) var reopeningContent = false
     /** True while `recoverInitialList()` is polling for a complete task list. */
@@ -1411,6 +1413,7 @@ struct PhoneWindowKey: Equatable {
             closeBodyWindow(bodyLease, current: generation)
         }
         backgroundedAt = .now
+        awaitingReturnSnapshot = true
         hold.enter(prepare: { prepareForHold() }, finish: { [weak self] in
             guard let self, self.holdTask != .invalid else { return }
             UIApplication.shared.endBackgroundTask(self.holdTask); self.holdTask = .invalid
@@ -1577,6 +1580,7 @@ struct PhoneWindowKey: Equatable {
         prepareForeground()
         let resumed = hold.resume()
         guard resumed != .none else { return }
+        awaitingReturnSnapshot = true
         eventTask?.cancel(); eventTask = nil; streamGeneration = UUID()
         timeline.begin()
         noteReturnVisible()
@@ -1763,7 +1767,7 @@ struct PhoneWindowKey: Equatable {
         if !agentPath.isEmpty { resumeAgentPath = agentPath }
         if let selectedRoomId { resumeRoomId = selectedRoomId }
         if let selectedHost { lastHostId = selectedHost.id }
-        manualRelayOverrideHostId = nil; pendingAttendTargets.removeAll(); returningFromPark = false; resumingHold = false
+        manualRelayOverrideHostId = nil; pendingAttendTargets.removeAll(); returningFromPark = false; resumingHold = false; awaitingReturnSnapshot = false
         generation = UUID(); eventTask?.cancel(); refreshTask?.cancel(); expiryTask?.cancel(); renewalTask?.cancel(); renewalTask = nil; initialListTask?.cancel(); cancelReconnect(); pairingTask?.cancel(); pairingTask = nil
         monitorGeneration = UUID(); monitor?.cancel(); monitor = nil
         currentNetworkPath = nil; lastNetworkSignature = nil; resolveNetworkBaselineWaiters(); proximityTask?.cancel(); proximityTask = nil
@@ -1827,7 +1831,7 @@ struct PhoneWindowKey: Equatable {
         }
         storageOpening.close { await savingDrafts?.value; await self.closeConnection(previous, hostId: previousHost) }
         workspace = nil; installedTransport = nil; lastLiveTransportId = nil; activePathKind = nil; installedCandidateId = nil; installedPathAt = nil; pendingLoadedLease = nil; usageWarmupLease = nil; deferredPostOpenWork = false
-        clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview(); sessionId = nil; newSessionDraft = nil; agentPath = []; selectedRoomId = nil; appPath = []; controlPending = .null; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; verifiedUntil = nil; connected = false; offline = false; retryingFromOffline = false
+        clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview(); sessionId = nil; newSessionDraft = nil; agentPath = []; selectedRoomId = nil; appPath = []; controlPending = .null; controlsInFlight = []; controlTail = nil; heldDrafts.clear(); draftInserts = [:]; verifiedUntil = nil; connected = false; offline = false; retryingFromOffline = false; awaitingReturnSnapshot = false
         // Preserve already-hydrated cached list for the same host (cold start / reconnect) unless offline cache is blocked.
         if !sameHost || offlineCacheBlocked.contains(host.id) {
             if sameHost { snapshot = .null; lastConfirmed = nil }
@@ -3176,6 +3180,7 @@ struct PhoneWindowKey: Equatable {
     private func publishOffline() {
         guard !offline else { return }
         returningFromPark = false
+        awaitingReturnSnapshot = false
         settleReturnPresentation()
         offlineTask?.cancel(); offlineTask = nil
         reconnectingNoticeVisible = false
@@ -3891,7 +3896,7 @@ struct PhoneWindowKey: Equatable {
                 Task { await held.vault.lock() }
             }
             clearPrivateContent(); resetWorkItems(); resetSessionActions(); resetReview()
-            controlPending = .null; snapshot = .null; verifiedUntil = nil; selectedHost = nil; connected = false; offline = false; retryingFromOffline = false; activePathKind = nil
+            controlPending = .null; snapshot = .null; verifiedUntil = nil; selectedHost = nil; connected = false; offline = false; retryingFromOffline = false; awaitingReturnSnapshot = false; activePathKind = nil
             sessionId = nil; newSessionDraft = nil; resumeSession = nil; lastHostId = nil; agentPath = []; selectedRoomId = nil; appPath = []; heldDrafts.clear()
             interruptedUploads = [:]; ConversationScrollMemory.shared.clear()
             returnedText = [:]; openAfterDismiss = nil
@@ -4087,12 +4092,20 @@ struct PhoneWindowKey: Equatable {
         #endif
         return installedTransport.map { listPublication.hasDisplayed(on: $0) } == true
     }
-    /** True once a live authenticated snapshot (never an offline cache) has been displayed on the active transport. */
+    /** True once a live authenticated snapshot (never an offline cache or pre-sleep snapshot) is confirmed in foreground. */
     var hasLiveSnapshot: Bool {
         #if LATCH_SCREENS
         if staged { return connected }
         #endif
-        return connected && (installedTransport.map { listPublication.hasDisplayed(on: $0) } == true)
+        return PhoneBadgePolicy.hasConfirmedLiveSnapshot(
+            connected: connected,
+            holding: hold.holding,
+            parked: hold.parked,
+            returningFromPark: returningFromPark,
+            resumingHold: resumingHold,
+            awaitingReturnSnapshot: awaitingReturnSnapshot,
+            hasDisplayedList: installedTransport.map { listPublication.hasDisplayed(on: $0) } == true
+        )
     }
 
     @discardableResult private func adoptSnapshot(_ checkpoint: NativeListCheckpoint, captured: UUID? = nil, windowOpen: Bool) -> Bool {
@@ -4124,12 +4137,18 @@ struct PhoneWindowKey: Equatable {
         if !PhoneSessions.sameListing(next, snapshot) { snapshot = next }
         reconcileWorkSources(previousSources)
         if live {
+            var bumpedLiveVersion = false
             if let transport = installedTransport {
                 let transportId = ObjectIdentifier(transport)
                 if lastLiveTransportId != transportId {
                     lastLiveTransportId = transportId
                     liveSnapshotVersion &+= 1
+                    bumpedLiveVersion = true
                 }
+            }
+            if !hold.holding, awaitingReturnSnapshot {
+                awaitingReturnSnapshot = false
+                if !bumpedLiveVersion { liveSnapshotVersion &+= 1 }
             }
             if hold.holding {
                 // Drive local grace alerts, Home Screen badge and companion Live Activity finish cards directly in the

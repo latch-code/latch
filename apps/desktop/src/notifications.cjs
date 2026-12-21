@@ -42,7 +42,7 @@ const COPY = defineCopy(
     statusQuestions: count => `${count} 个待回答`,
     statusProposalReady: '分工待确认',
     statusStuck: '会话遇阻',
-    statusCompleted: '已完成',
+    statusCompleted: '会话已完成',
     statusTeamReady: '团队已汇总',
     statusScheduleResult: '定时任务已完成',
     statusPrFeedback: 'PR 新反馈',
@@ -54,6 +54,8 @@ const COPY = defineCopy(
     statusUnknownOutcome: '结果待核对',
     statusUnknownOutcomeCount: count => `${count} 条结果待核对`,
     statusSchedulePaused: '定时任务已暂停',
+    problemExcerpt: (status, text) => `${status}：${text}`,
+    batchTitle: '新提醒',
     batchSummary: parts => `${parts.join(' · ')}，点击查看。`,
     batchDecisions: count => `${count} 个待处理`,
     batchProblems: count => `${count} 个异常`,
@@ -96,7 +98,7 @@ const COPY = defineCopy(
     statusQuestions: count => `${count} questions`,
     statusProposalReady: 'Proposal ready',
     statusStuck: 'Blocked',
-    statusCompleted: 'Finished',
+    statusCompleted: 'Session finished',
     statusTeamReady: 'Team ready',
     statusScheduleResult: 'Scheduled run finished',
     statusPrFeedback: 'PR feedback',
@@ -108,6 +110,8 @@ const COPY = defineCopy(
     statusUnknownOutcome: 'Unverified actions',
     statusUnknownOutcomeCount: count => `${count} unverified`,
     statusSchedulePaused: 'Schedule paused',
+    problemExcerpt: (status, text) => `${status}: ${text}`,
+    batchTitle: 'New alerts',
     batchSummary: parts => `${parts.join(' · ')}. Click to view.`,
     batchDecisions: count => `${count} waiting`,
     batchProblems: count => `${count} issues`,
@@ -248,9 +252,25 @@ const stamp = value => {
   const at = Date.parse(value)
   return Number.isFinite(at) ? at : undefined
 }
-/** A title as other computers' rows and notifications show it: one visible line of at most `limit` code points. */
+/** A title as other computers' rows show it: one visible line of at most `limit` code points. */
 function attentionTitle(value, limit = TITLE_LIMIT) {
   return [...String(typeof value === 'string' ? value : '').replace(INVISIBLE, '')].slice(0, limit).join('').trim()
+}
+/** A sanitized one-line notification title (at most `limit` code points, appending `…` when truncated). */
+function notificationTitle(value, limit = TITLE_LIMIT) {
+  if (typeof value !== 'string') return ''
+  const cleaned = value
+    .replace(/[\r\n\t]+/gu, ' ')
+    .replace(INVISIBLE, '')
+    .replace(/\s{2,}/gu, ' ')
+    .trim()
+  if (!cleaned) return ''
+  const chars = [...cleaned]
+  if (chars.length <= limit) return cleaned
+  return `${chars
+    .slice(0, Math.max(1, limit - 1))
+    .join('')
+    .trimEnd()}…`
 }
 /** A sanitized one-line latest message excerpt for desktop banners (at most `limit` code points). */
 function attentionExcerpt(value, limit = EXCERPT_LIMIT) {
@@ -566,19 +586,6 @@ function feedStatusLabel(item) {
   }
 }
 
-function feedSubtitle(item, includeStatus = false) {
-  const parts = []
-  if (includeStatus) {
-    const status = feedStatusLabel(item)
-    if (status) parts.push(status)
-  }
-  const project = attentionTitle(item.projectName, 60)
-  const agent = attentionTitle(item.agentName, 60)
-  if (project) parts.push(project)
-  if (agent && agent !== project) parts.push(agent)
-  return parts.length ? parts.join(' · ') : undefined
-}
-
 function validFeed(feed) {
   return (
     feed !== null
@@ -743,19 +750,17 @@ function createNotifications(options) {
   const actionTextFor = category =>
     category === 'decision' ? COPY.actionHandle : category === 'problem' ? COPY.actionInspect : COPY.actionView
   const showFormatted = (source, sessionTitle, body, sessionId, eventId, meta = {}) => {
-    const named = state.preferences.title ? attentionTitle(sessionTitle, 120) || COPY.untitled : 'Latch'
+    const named = meta.fixedTitle
+      ? meta.fixedTitle
+      : state.preferences.title
+        ? notificationTitle(sessionTitle) || COPY.untitled
+        : meta.statusTitle || COPY.statusCompleted
     const title = source.name ? `${source.name} · ${named}` : named
-    // With titles off the banner still says which project it is about, so five running sessions are told apart; a
-    // private session's names nothing beyond Latch. Only an item the Host marked `private: false` counts as public: an
-    // older Host sends no marker, even on a private session's item.
-    const rawSubtitle = state.preferences.title || meta.public === true ? meta.subtitle : undefined
-    const subtitle = rawSubtitle && rawSubtitle !== title ? rawSubtitle : undefined
     const validSession = typeof sessionId === 'string' && SESSION_ID.test(sessionId) ? sessionId : undefined
     const validTarget = typeof meta.targetId === 'string' && SESSION_ID.test(meta.targetId) ? meta.targetId : undefined
     const workItem = !validSession && typeof meta.itemId === 'string' && WORK_ITEM_ID.test(meta.itemId) ? meta.itemId : undefined
     const payload = {
       title,
-      ...(subtitle ? { subtitle } : {}),
       body,
       ...(meta.category ? { actionText: actionTextFor(meta.category), closeText: COPY.dismissAction } : {}),
       ...(!state.preferences.sound ? { silent: true } : {}),
@@ -790,10 +795,18 @@ function createNotifications(options) {
       return
     recordLast(key, now())
     const body = kind === 'approval' || kind === 'question' || kind === 'failure' ? COPY[kind] : COPY.completion
+    const statusTitle =
+      kind === 'approval'
+        ? COPY.statusApproval
+        : kind === 'question'
+          ? COPY.statusQuestion
+          : kind === 'failure'
+            ? COPY.statusFailed
+            : COPY.statusCompleted
     const stateful = kind === 'approval' || kind === 'question'
     const category = kind === 'failure' ? 'problem' : stateful ? 'decision' : 'ready'
     const targetId = kind === 'approval' && typeof eventId === 'string' && eventId.startsWith('apr:') ? eventId.slice(4) : undefined
-    showFormatted(source, task.title, body, task.id, eventId, { stateful, category, targetId })
+    showFormatted(source, task.title, body, task.id, eventId, { stateful, category, statusTitle, targetId })
   }
   async function observeFeed(source, snapshot) {
     const feed = snapshot.notifications
@@ -902,6 +915,7 @@ function createNotifications(options) {
       const targetId = top.kind === 'approval' || top.kind === 'plan-approval' ? top.targetId : undefined
       const batchItem = remoteWorkItemOf(top)
       showFormatted(source, undefined, COPY.batchSummary(parts), top.sessionId, `batch:${source.key}:${feed.sequence}`, {
+        fixedTitle: COPY.batchTitle,
         stateful: false,
         category: top.category,
         targetId,
@@ -914,16 +928,19 @@ function createNotifications(options) {
       const targetId = item.kind === 'approval' || item.kind === 'plan-approval' ? item.targetId : undefined
       const workItem = remoteWorkItemOf(item)
       const isRemoteDelegation = REMOTE_WORK_EVENT.test(item.eventId) && !item.sessionId
+      const statusTitle = feedStatusLabel(item)
       // Show the sanitized latest reply / question excerpt as the banner body ONLY when session titles/previews are
-      // explicitly enabled (`title: true`); pair it with a crisp status tag in the subtitle so what happened stays clear.
+      // explicitly enabled (`title: true`). Prefix problem items so failures are never mistaken for completions.
       const excerpt = state.preferences.title && !isRemoteDelegation ? attentionExcerpt(item.excerpt) : ''
-      const body = excerpt || feedBody(item)
-      const subtitle = feedSubtitle(item, Boolean(excerpt))
+      const body = excerpt
+        ? item.category === 'problem'
+          ? attentionExcerpt(COPY.problemExcerpt(statusTitle, excerpt))
+          : excerpt
+        : feedBody(item)
       showFormatted(source, item.sessionTitle, body, item.sessionId, item.eventId, {
         stateful,
         category: item.category,
-        subtitle,
-        public: item.private === false,
+        statusTitle,
         targetId,
         ...(workItem ? { itemId: workItem, readId: item.eventId } : {}),
       })

@@ -862,6 +862,7 @@ export class HostNotificationHub {
     requiredScope: DeviceScope
     sessionTitle?: string
     projectName?: string
+    excerpt?: string
     endReason?: RunEnd['reason']
   }> {
     return this.history
@@ -880,6 +881,7 @@ export class HostNotificationHub {
         requiredScope: item.requiredScope,
         ...(item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
         ...(item.projectName ? { projectName: item.projectName } : {}),
+        ...(item.excerpt ? { excerpt: item.excerpt } : {}),
         ...(item.endReason ? { endReason: item.endReason } : {}),
       }))
   }

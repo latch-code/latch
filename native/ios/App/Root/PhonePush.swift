@@ -66,9 +66,11 @@ import UserNotifications
     @Published private(set) var badgeMode: PhoneBadgeMode = UserDefaults.standard.string(forKey: PhonePush.badgeModeKey)
         .flatMap(PhoneBadgeMode.init(rawValue:)) ?? .allUnread
     @Published private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
+    @Published private(set) var badgeDisabledInSystem = false
     private var requestingLocalAuth = false
     /** Memoized last SpringBoard icon badge so unchanged snapshots trigger zero XPC calls. */
     private var lastAppliedBadge: Int?
+    var currentAppliedBadge: Int? { lastAppliedBadge }
     /** Monotonic generation preventing an older async `setBadgeCount` call from overwriting a newer count. */
     private var badgeSyncGeneration: UInt64 = 0
     /** Memoized delivered-notification retraction key so we never poll `getDeliveredNotifications()` redundantly. */
@@ -135,6 +137,10 @@ import UserNotifications
             if authorizationStatus != settings.authorizationStatus {
                 authorizationStatus = settings.authorizationStatus
             }
+            let badgeOff = isAuthorizedForUserNotifications && settings.badgeSetting == .disabled
+            if badgeDisabledInSystem != badgeOff {
+                badgeDisabledInSystem = badgeOff
+            }
             // If permission was just granted, clear memoization so the next live sync immediately writes the badge.
             if !wasAuthorized && isAuthorizedForUserNotifications {
                 lastAppliedBadge = nil
@@ -148,6 +154,10 @@ import UserNotifications
         if authorizationStatus != settings.authorizationStatus {
             authorizationStatus = settings.authorizationStatus
         }
+        let initialBadgeOff = isAuthorizedForUserNotifications && settings.badgeSetting == .disabled
+        if badgeDisabledInSystem != initialBadgeOff {
+            badgeDisabledInSystem = initialBadgeOff
+        }
         if isAuthorizedForUserNotifications { return true }
         guard settings.authorizationStatus == .notDetermined, !requestingLocalAuth else { return false }
         requestingLocalAuth = true
@@ -156,6 +166,7 @@ import UserNotifications
         let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
         let updated = await UNUserNotificationCenter.current().notificationSettings()
         authorizationStatus = updated.authorizationStatus
+        badgeDisabledInSystem = isAuthorizedForUserNotifications && updated.badgeSetting == .disabled
         if isAuthorizedForUserNotifications { lastAppliedBadge = nil }
         return granted || isAuthorizedForUserNotifications
     }
@@ -271,10 +282,18 @@ import UserNotifications
             if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
         }
     }
+    private static func clippedNotificationText(_ raw: String, limit: Int) -> String {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scalars = Array(clean.unicodeScalars)
+        if scalars.count <= limit { return clean }
+        let prefix = String(String.UnicodeScalarView(scalars.prefix(max(1, limit - 1)))).trimmingCharacters(in: .whitespacesAndNewlines)
+        return prefix.isEmpty ? clean : "\(prefix)…"
+    }
     /**
      * Local fallback alert during the app's existing 30s background connection window when APNs is not active
-     * for this computer. Private sessions strictly use generic closed-vocabulary copy; non-private sessions include
-     * sanitized titles protected on the locked screen via each category's `hiddenPreviewsBodyPlaceholder`.
+     * for this computer. Private sessions strictly use generic closed-vocabulary copy; non-private sessions show
+     * the sanitized session title on top and latest reply/question excerpt below, protected on the locked screen via
+     * each category's `hiddenPreviewsBodyPlaceholder`.
      */
     func postLocalGraceAlert(for banner: PhoneForegroundFeed.Banner, badgeCount: Int = 0) {
         if banner.kind == .completed && !completions { return }
@@ -289,7 +308,6 @@ import UserNotifications
         let group: String
         let statusTitle: String
         let genericBody: String
-        let agent = banner.isPrivate ? nil : banner.agentName
         switch banner.kind {
         case .approval:
             group = "decision"
@@ -305,7 +323,7 @@ import UserNotifications
                 statusTitle = "分工待确认"
                 genericBody = "团队分工草案待确认，解锁后查看。"
             } else {
-                statusTitle = agent.map { "\($0) · 待审批" } ?? "待审批"
+                statusTitle = "待审批"
                 genericBody = "有审批等你处理，解锁后查看。"
             }
             content.interruptionLevel = .timeSensitive
@@ -317,7 +335,7 @@ import UserNotifications
                 statusTitle = "会话遇阻"
                 genericBody = "一个会话遇到阻塞，点按处理。"
             } else {
-                statusTitle = agent.map { "\($0) · 提问" } ?? "Agent 提问"
+                statusTitle = "Agent 提问"
                 genericBody = "Agent 有问题等你回答。"
             }
             content.interruptionLevel = .timeSensitive
@@ -335,6 +353,9 @@ import UserNotifications
             case "turn-ended":
                 statusTitle = "回合意外中断"
                 genericBody = "一个会话回合意外中断，点按查看。"
+            case "host-stopped":
+                statusTitle = "被 Latch 重启打断"
+                genericBody = "Latch 重启打断了一个会话，点按查看。"
             default:
                 if banner.feedKind == "unknown-outcome" {
                     statusTitle = "结果待核对"
@@ -343,7 +364,7 @@ import UserNotifications
                     statusTitle = "定时任务已暂停"
                     genericBody = "定时任务已暂停，点按检查。"
                 } else {
-                    statusTitle = agent.map { "\($0) · 执行异常" } ?? "执行异常"
+                    statusTitle = "执行异常"
                     genericBody = "一个会话执行失败，点按查看。"
                 }
             }
@@ -363,20 +384,22 @@ import UserNotifications
                 statusTitle = "PR 有新反馈"
                 genericBody = "PR 有新反馈，点按查看。"
             default:
-                statusTitle = agent.map { "\($0) · 已完成" } ?? "会话已完成"
+                statusTitle = "会话已完成"
                 genericBody = "一个会话已完成，点按查看结果。"
             }
             content.interruptionLevel = .active
         }
         if !banner.isPrivate, let sessionTitle = banner.sessionTitle, !sessionTitle.isEmpty {
-            content.title = statusTitle
-            if let project = banner.projectName, !project.isEmpty {
-                content.subtitle = project
+            content.title = sessionTitle
+            if let excerpt = banner.excerpt, !excerpt.isEmpty {
+                content.body = banner.kind == .failed
+                    ? Self.clippedNotificationText("\(statusTitle)：\(excerpt)", limit: 120)
+                    : excerpt
+            } else {
+                content.body = genericBody
             }
-            content.body = sessionTitle
         } else {
-            content.title = "Latch"
-            content.subtitle = statusTitle
+            content.title = statusTitle
             content.body = genericBody
         }
         content.threadIdentifier = "latch.local.\(group)"
@@ -563,24 +586,52 @@ import UserNotifications
             }
         }
     }
-    /** Rotates the APNs token on an already-subscribed route without waiting for a Face ID content window. */
+    private func tokenPreferenceSignature(
+        device: String,
+        liveStart: String?,
+        environment: PhonePushEnvironment?,
+        withdraw: Bool
+    ) -> String {
+        device + "-" + (liveStart ?? "") + "-" + (completions ? "1" : "0") + "-" + (failures ? "1" : "0")
+            + "-" + badgeMode.wireValue + "-" + (environment?.rawValue ?? "") + "-" + (withdraw ? "1" : "0")
+    }
+    /**
+     * Rotates the APNs token and syncs non-sensitive notification preferences (`completions`, `failures`, `badgeMode`,
+     * `withdraw`) on an already-subscribed route without waiting for a Face ID content window.
+     */
     func syncTokenOnly(_ model: PhoneModel) async {
         guard !updating, !opening, model.connected,
               let host = model.selectedHost, let route = route(host), let workspace = model.workspace, let token,
               model.snapshot["host"]["native"]["attentionPush"].bool else { return }
         let device = LinkBytes.hex(token)
         let liveStart = ActivityAuthorizationInfo().areActivitiesEnabled ? start.map(LinkBytes.hex) : nil
-        let tokenSig = device + "-" + (liveStart ?? "")
-        if acknowledgedToken[host.id] == tokenSig || acknowledged[host.id]?.hasPrefix(tokenSig + "-") == true { return }
-        var value: [String: NativeJSON] = ["route": .string(route), "token": .string(device)]
-        if let liveStart { value["start"] = .string(liveStart) }
-        if let environment = Self.environment(for: model.snapshot) { value["environment"] = .string(environment.rawValue) }
+        let environment = Self.environment(for: model.snapshot)
+        let withdraw = model.snapshot["host"]["native"]["attentionWithdraw"].bool
+        let prefSig = tokenPreferenceSignature(device: device, liveStart: liveStart, environment: environment, withdraw: withdraw)
+        let bareSig = device + "-" + (liveStart ?? "") + "-" + (environment?.rawValue ?? "")
+        if acknowledgedToken[host.id] == prefSig { return }
+        var base: [String: NativeJSON] = ["route": .string(route), "token": .string(device)]
+        if let liveStart { base["start"] = .string(liveStart) }
+        if let environment { base["environment"] = .string(environment.rawValue) }
+        var withPrefs = base
+        withPrefs["completions"] = .bool(completions)
+        withPrefs["failures"] = .bool(failures)
+        withPrefs["badgeMode"] = .string(badgeMode.wireValue)
+        if withdraw { withPrefs["withdraw"] = .bool(true) }
         do {
-            try await workspace.refreshAttentionToken(.object(value))
+            try await workspace.refreshAttentionToken(.object(withPrefs))
             guard self.route(host) == route, model.workspace === workspace else { return }
-            acknowledgedToken[host.id] = tokenSig
+            acknowledgedToken[host.id] = prefSig
         } catch {
-            // Unsubscribed or route changed on Host: full `sync(_:)` re-registers once a content window opens.
+            // An older Host rejects preference fields on `/attention-token`: still rotate the APNs token itself.
+            guard acknowledgedToken[host.id] != bareSig else { return }
+            do {
+                try await workspace.refreshAttentionToken(.object(base))
+                guard self.route(host) == route, model.workspace === workspace else { return }
+                acknowledgedToken[host.id] = bareSig
+            } catch {
+                // Unsubscribed or route changed on Host: full `sync(_:)` re-registers once a content window opens.
+            }
         }
     }
     /** Sends a live end-to-end APNs test notification via the Host to verify token & relay-bridge/APNs health. */
@@ -602,9 +653,13 @@ import UserNotifications
     }
     func sync(_ model: PhoneModel) async {
         await syncActivities(model)
-        await syncTokenOnly(model)
-        guard Date() >= retryAfter, !updating, !opening, model.connected, model.hasContentWindow, UIApplication.shared.applicationState == .active,
-              let host = model.selectedHost, let route = route(host), let workspace = model.workspace, let token,
+        let canFullSync = Date() >= retryAfter && !updating && !opening && model.connected && model.hasContentWindow
+            && UIApplication.shared.applicationState == .active
+        if !canFullSync {
+            await syncTokenOnly(model)
+            return
+        }
+        guard let host = model.selectedHost, let route = route(host), let workspace = model.workspace, let token,
               model.snapshot["host"]["native"]["attentionPush"].bool else { return }
         updating = true; defer { updating = false }
         let device = LinkBytes.hex(token), liveStart = ActivityAuthorizationInfo().areActivitiesEnabled ? start.map(LinkBytes.hex) : nil
@@ -620,7 +675,6 @@ import UserNotifications
         let previewSignature = wantsPreview ? previewSignatures[route] ?? "" : ""
         let environment = Self.environment(for: model.snapshot)
         let withdraw = model.snapshot["host"]["native"]["attentionWithdraw"].bool
-        // `syncTokenOnly` reads the leading `device-start-`; what follows may grow.
         let signature = device + "-" + (liveStart ?? "") + "-" + previewSignature + "-" + (completions ? "1" : "0") + "-" + (failures ? "1" : "0")
             + "-" + badgeMode.wireValue + "-" + (environment?.rawValue ?? "") + "-" + (withdraw ? "1" : "0")
         do {
@@ -646,7 +700,7 @@ import UserNotifications
                 try await workspace.setAttentionSubscription(.object(value))
                 guard self.route(host) == route, model.workspace === workspace else { return }
                 acknowledged[host.id] = signature
-                acknowledgedToken[host.id] = device + "-" + (liveStart ?? "")
+                acknowledgedToken[host.id] = tokenPreferenceSignature(device: device, liveStart: liveStart, environment: environment, withdraw: withdraw)
                 changed()
             }
         } catch {

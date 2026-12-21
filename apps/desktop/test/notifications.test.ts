@@ -108,7 +108,7 @@ describe('Host-authorized notifications', () => {
     await controller.poll()
     await controller.poll()
     expect(show).toHaveBeenCalledTimes(1)
-    expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Latch', body: '一个会话失败了。' }))
+    expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ title: '执行失败', body: '一个会话失败了。' }))
     show.mock.calls[0]![0].onClick()
     expect(open).toHaveBeenCalledWith('a')
     for (const status of ['cancelled', 'interrupted']) {
@@ -523,7 +523,7 @@ describe('Host-authorized notifications', () => {
     expect(show).not.toHaveBeenCalled()
     snapshot.tasks[0]!.status = 'idle'
     await controller.poll()
-    expect(show).toHaveBeenCalledWith(expect.objectContaining({ title: 'Latch', body: '一个会话已完成。' }))
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ title: '会话已完成', body: '一个会话已完成。' }))
     show.mock.calls[0]![0].onClick()
     expect(open).toHaveBeenCalledWith('a')
     snapshot.approvals = [{ id: 'one', sessionId: 'a' }]
@@ -593,7 +593,7 @@ describe('Host-authorized notifications', () => {
     await controller.poll()
     snapshot.tasks[0]!.pendingQuestions = 1
     await controller.poll()
-    expect(show).toHaveBeenCalledWith(expect.objectContaining({ title: 'Latch', body: '有一个问题等你回答。' }))
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ title: 'Agent 提问', body: '有一个问题等你回答。' }))
     show.mock.calls[0]![0].onClick()
     expect(open).toHaveBeenCalledWith('q')
     // The same question on the next read is not news; answered, nothing is either.
@@ -679,7 +679,7 @@ describe('Host-authorized notifications', () => {
     await controller.poll()
     expect(controller.view()).toMatchObject({ consent: 'accepted', completion: true, approval: true })
     expect(show).toHaveBeenCalledTimes(1)
-    expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Latch', body: '实现方案已就绪，等你确认。' }))
+    expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ title: '方案待确认', body: '实现方案已就绪，等你确认。' }))
 
     // 500ms later (well inside 2s/10s!), user approves on iPhone and the turn finishes (`completed`).
     // The plan banner is retracted via `.close()`, and the completion banner still fires immediately.
@@ -705,7 +705,7 @@ describe('Host-authorized notifications', () => {
     await controller.poll()
     expect(closedIds).toEqual(['实现方案已就绪，等你确认。'])
     expect(show).toHaveBeenCalledTimes(2)
-    expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Latch', body: '一个会话已完成。' }))
+    expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ title: '会话已完成', body: '一个会话已完成。' }))
   })
 
   it('triggers immediate poll on SSE refresh/tasks-invalidated and coalesces overlapping polls', async () => {
@@ -900,7 +900,7 @@ describe('what waits, from Host snapshots', () => {
     await controller.observeRemote('b'.repeat(52), 'build-mini', asking)
     await controller.observeRemote('b'.repeat(52), 'build-mini', asking)
     expect(show).toHaveBeenCalledTimes(1)
-    expect(show.mock.calls[0]![0]).toMatchObject({ title: 'build-mini · Latch', body: '有一个请求等你处理。' })
+    expect(show.mock.calls[0]![0]).toMatchObject({ title: 'build-mini · 待审批', body: '有一个请求等你处理。' })
     show.mock.calls[0]![0].onClick()
     expect(openRemote).toHaveBeenCalledWith('b'.repeat(52), 'remote-1')
     expect(open).not.toHaveBeenCalled()
@@ -1024,17 +1024,17 @@ describe('what waits, from Host snapshots', () => {
       ],
     }
     await controller.poll()
-    // Completion muted, failure delivered with subtitle, silent: true, specific endReason body, and gentle dock bounce!
+    // Completion muted, failure delivered without model/project subtitle, silent: true, specific endReason body, and gentle dock bounce!
     expect(show).toHaveBeenCalledTimes(1)
     expect(show.mock.calls[0]![0]).toMatchObject({
       title: 'Build API',
-      subtitle: 'Latch · Codex',
       body: '一个会话需要重新登录后才能继续。',
       silent: true,
     })
+    expect(show.mock.calls[0]![0].subtitle).toBeUndefined()
     expect(bounce).toHaveBeenCalledTimes(1)
 
-    // With title OFF the session title is withheld, but the banner still names the project it is about.
+    // With title OFF the session title, project and agent are all withheld behind a generic status alert.
     await controller.set({ completion: true, failure: true, approval: true, title: false, sound: true })
     feed = {
       sequence: 3,
@@ -1057,11 +1057,11 @@ describe('what waits, from Host snapshots', () => {
     }
     await controller.poll()
     expect(show).toHaveBeenCalledTimes(2)
-    expect(show.mock.calls[1]![0].title).toBe('Latch')
-    expect(show.mock.calls[1]![0].subtitle).toBe('Secret Repo')
+    expect(show.mock.calls[1]![0].title).toBe('高风险审批')
+    expect(show.mock.calls[1]![0].subtitle).toBeUndefined()
     expect(show.mock.calls[1]![0].body).toBe('有一个高风险操作等你确认。')
     expect(show.mock.calls[1]![0].silent).toBeUndefined()
-    // A private session's banner names nothing beyond Latch while titles are off.
+    // A private session's banner stays generic with no project/agent/Latch subtitle.
     feed = {
       sequence: 4,
       activeIds: ['apr:elev-1', 'apr:priv-1'],
@@ -1083,7 +1083,7 @@ describe('what waits, from Host snapshots', () => {
     }
     await controller.poll()
     expect(show).toHaveBeenCalledTimes(3)
-    expect(show.mock.calls[2]![0].title).toBe('Latch')
+    expect(show.mock.calls[2]![0].title).toBe('待审批')
     expect(show.mock.calls[2]![0].subtitle).toBeUndefined()
     // An older Host sends no marker at all, even on a private session's item: it names nothing either.
     feed = {
@@ -1107,7 +1107,7 @@ describe('what waits, from Host snapshots', () => {
     }
     await controller.poll()
     expect(show).toHaveBeenCalledTimes(4)
-    expect(show.mock.calls[3]![0].title).toBe('Latch')
+    expect(show.mock.calls[3]![0].title).toBe('待审批')
     expect(show.mock.calls[3]![0].subtitle).toBeUndefined()
     // Retracting session closes open OS notification for that session.
     controller.retractSession('local', 's-fail')
@@ -1200,7 +1200,7 @@ describe('what waits, from Host snapshots', () => {
     await controller.poll()
     expect(shown).toHaveLength(2)
     expect(shown[1]).toMatchObject({
-      title: 'Latch',
+      title: '新提醒',
       body: '1 个待处理 · 1 个异常 · 1 个已完成，点击查看。',
       actionText: '去处理',
     })
@@ -1585,7 +1585,7 @@ describe('what waits, from Host snapshots', () => {
     await controller.set({ completion: true, failure: true, approval: true, title: true, sound: true })
     await controller.poll()
 
-    // 1. With title ON and excerpt present: Title = session name, Subtitle = 已完成 · project · agent, Body = latest message!
+    // 1. With title ON and excerpt present: Title = session name (no subtitle/model/project), Body = latest message!
     feed = {
       sequence: 1,
       activeIds: ['rdy:s-icon:r1'],
@@ -1610,7 +1610,7 @@ describe('what waits, from Host snapshots', () => {
     expect(shown).toHaveLength(1)
     expect(shown[0]).toEqual({
       title: 'Latch Icon Repository Location',
-      subtitle: '已完成 · latch · Antigravity',
+      subtitle: undefined,
       body: '图标源位于 packages/ui/assets 与 apps/desktop/build，已整理完整路径清单。',
     })
     expect(activeReadyIds({ notifications: feed })).toEqual(['rdy:s-icon:r1'])
@@ -1625,7 +1625,7 @@ describe('what waits, from Host snapshots', () => {
     expect(closed).toEqual(['图标源位于 packages/ui/assets 与 apps/desktop/build，已整理完整路径清单。'])
     expect(activeReadyIds({ notifications: feed })).toEqual([])
 
-    // 3. With title OFF (privacy default), excerpt is strictly withheld even on a public session.
+    // 3. With title OFF (privacy default), title, project, agent and excerpt are all strictly withheld.
     await controller.set({ completion: true, failure: true, approval: true, title: false, sound: true })
     feed = {
       sequence: 3,
@@ -1651,20 +1651,52 @@ describe('what waits, from Host snapshots', () => {
     await controller.poll()
     expect(shown).toHaveLength(2)
     expect(shown[1]).toEqual({
-      title: 'Latch',
-      subtitle: 'latch · Codex',
+      title: '会话已完成',
+      subtitle: undefined,
       body: '一个会话已完成。',
     })
 
-    // 4. Host restart (`instanceId` changes) re-baselines cleanly even when sequence jumps above the previous watermark.
+    // 3b. Long titles and long excerpts truncate with an ellipsis (`…`), and failed excerpts keep a failure prefix.
     await controller.set({ completion: true, failure: true, approval: true, title: true, sound: true })
-    instanceId = 'host-2'
     feed = {
       sequence: 4,
+      activeIds: ['err:s-long:r1'],
+      items: [
+        ...feed.items,
+        {
+          seq: 4,
+          eventId: 'err:s-long:r1',
+          category: 'problem',
+          kind: 'failed',
+          endReason: 'process-exited',
+          at: '2026-12-21T12:41:30.000Z',
+          active: true,
+          private: false,
+          sessionId: 's-long',
+          sessionTitle: '超长会话标题'.repeat(20),
+          projectName: 'latch',
+          agentName: 'Antigravity',
+          excerpt: '这是一段非常长的最新回复内容用来验证桌面端通知正文的省略号截断行为'.repeat(6),
+        },
+      ],
+    }
+    await controller.poll()
+    expect(shown).toHaveLength(3)
+    expect([...String(shown[2]!.title)]).toHaveLength(80)
+    expect(String(shown[2]!.title).endsWith('…')).toBe(true)
+    expect(shown[2]!.subtitle).toBeUndefined()
+    expect(String(shown[2]!.body).startsWith('进程异常退出：')).toBe(true)
+    expect(String(shown[2]!.body).endsWith('…')).toBe(true)
+    expect([...String(shown[2]!.body)].length).toBeLessThanOrEqual(120)
+
+    // 4. Host restart (`instanceId` changes) re-baselines cleanly even when sequence jumps above the previous watermark.
+    instanceId = 'host-2'
+    feed = {
+      sequence: 5,
       activeIds: ['rdy:s-old-seed:r1'],
       items: [
         {
-          seq: 4,
+          seq: 5,
           eventId: 'rdy:s-old-seed:r1',
           category: 'ready',
           kind: 'completed',
@@ -1677,7 +1709,7 @@ describe('what waits, from Host snapshots', () => {
       ],
     }
     await controller.poll()
-    expect(shown).toHaveLength(2)
+    expect(shown).toHaveLength(3)
   })
 
   it('delivers current-turn excerpts only over local host.sock attention snapshots and renders real desktop banners', async () => {
@@ -1746,7 +1778,7 @@ describe('what waits, from Host snapshots', () => {
     expect(shown).toHaveLength(1)
     expect(shown[0]).toEqual({
       title: 'Latch Icon Repository Location',
-      subtitle: '已完成 · Latch 内置',
+      subtitle: undefined,
       body: '完成 已定位 packages/ui/assets 图标目录，共 4 个导出尺寸。',
     })
 
@@ -1760,7 +1792,7 @@ describe('what waits, from Host snapshots', () => {
     expect(shown).toHaveLength(2)
     expect(shown[1]).toEqual({
       title: 'Latch Icon Repository Location',
-      subtitle: 'Latch 内置',
+      subtitle: undefined,
       body: '一个会话失败了。',
     })
   })

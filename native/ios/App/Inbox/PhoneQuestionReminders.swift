@@ -76,8 +76,19 @@ struct VisibleQuestionSession: PreferenceKey {
             summary: summary,
             otherComputerUrgentCount: otherComputerUrgentCount
         )
-        push.syncBadge(count: badge)
-        guard enabled, !push.confirmed(host) else { return }
+        // When APNs is confirmed for this computer, APNs owns background badge updates; when falling back to the 30 s
+        // local grace hold, never lower an already-positive badge due to stripped private sessions.
+        guard !push.confirmed(host) else { return }
+        let holdBadge = PhoneBadgePolicy.backgroundHoldBadge(
+            mode: push.badgeMode,
+            publicBadge: badge,
+            previousBadge: push.currentAppliedBadge
+        )
+        if let holdBadge {
+            push.syncBadge(count: holdBadge)
+        }
+        guard enabled else { return }
+        let alertBadge = push.badgeMode == .off ? 0 : (holdBadge ?? max(badge, push.currentAppliedBadge ?? 0))
         let backgroundFresh = feed.observeBackground(
             computer: host.id,
             snapshot: snapshot,
@@ -85,7 +96,7 @@ struct VisibleQuestionSession: PreferenceKey {
             dismissedIds: ledger.currentDismissedSet(for: host.id)
         )
         for item in backgroundFresh {
-            push.postLocalGraceAlert(for: item, badgeCount: badge)
+            push.postLocalGraceAlert(for: item, badgeCount: alertBadge)
         }
     }
 }
@@ -139,16 +150,15 @@ struct PhoneQuestionReminders: ViewModifier {
     }
 
     private func syncIconBadge(_ summary: PhoneNotificationSummary) {
-        // Never overwrite the Home Screen badge or retract APNs notices from an offline cache, disconnected state, or staged screenshot scene.
+        // Never overwrite the Home Screen badge or retract APNs notices from an offline cache, disconnected state,
+        // non-active transition (Notification Center / App Switcher / wake before reconnect), or staged screenshot scene.
         #if LATCH_SCREENS
         if model.staged { return }
         #endif
-        guard model.hasLiveSnapshot else { return }
+        guard phase == .active, model.hasLiveSnapshot else { return }
         let badge = iconBadgeCount(for: summary)
         push.syncBadge(count: badge)
-        if phase == .active {
-            push.retractDeliveredIfNeeded(activeCount: summary.urgentBadgeCount, badgeCount: badge, host: model.selectedHost)
-        }
+        push.retractDeliveredIfNeeded(activeCount: summary.urgentBadgeCount, badgeCount: badge, host: model.selectedHost)
     }
 
     private func publishBanner() {
@@ -252,6 +262,7 @@ struct PhoneQuestionReminders: ViewModifier {
             .onChange(of: model.liveSnapshotVersion) { _, _ in reconcile() }
             .onChange(of: model.connected) { _, _ in reconcile() }
             .onChange(of: model.restoringTransport) { _, restoring in if !restoring { reconcile() } }
+            .onChange(of: model.hasLiveSnapshot) { _, live in if live { reconcile() } }
             .onChange(of: model.questionAttention) { _, _ in reconcile() }
             .onChange(of: model.sessionId) { _, _ in reconcile() }
             .onChange(of: model.tab) { _, _ in reconcile() }

@@ -48,7 +48,7 @@ const COPY = defineCopy(
     statusQuestions: (count: number) => `${count} 个待回答`,
     statusProposalReady: '分工待确认',
     statusStuck: '会话遇阻',
-    statusCompleted: '已完成',
+    statusCompleted: '会话已完成',
     statusTeamReady: '团队已汇总',
     statusScheduleResult: '定时任务已完成',
     statusPrFeedback: 'PR 新反馈',
@@ -60,6 +60,7 @@ const COPY = defineCopy(
     statusUnknownOutcome: '结果待核对',
     statusUnknownOutcomeCount: (count: number) => `${count} 条结果待核对`,
     statusSchedulePaused: '定时任务已暂停',
+    problemExcerpt: (status: string, text: string) => `${status}：${text}`,
   },
   {
     approval: 'A request needs your attention.',
@@ -93,7 +94,7 @@ const COPY = defineCopy(
     statusQuestions: (count: number) => `${count} questions`,
     statusProposalReady: 'Proposal ready',
     statusStuck: 'Blocked',
-    statusCompleted: 'Finished',
+    statusCompleted: 'Session finished',
     statusTeamReady: 'Team ready',
     statusScheduleResult: 'Scheduled run finished',
     statusPrFeedback: 'PR feedback',
@@ -105,6 +106,7 @@ const COPY = defineCopy(
     statusUnknownOutcome: 'Unverified actions',
     statusUnknownOutcomeCount: (count: number) => `${count} unverified`,
     statusSchedulePaused: 'Schedule paused',
+    problemExcerpt: (status: string, text: string) => `${status}: ${text}`,
   },
 )
 
@@ -175,79 +177,51 @@ function statusTagFor(item: Pick<HostNotificationItem, 'kind' | 'risk' | 'endRea
 function bodyFor(
   item: Pick<
     HostNotificationItem,
-    'eventId' | 'sessionId' | 'kind' | 'risk' | 'endReason' | 'unknownCount' | 'questionCount' | 'projectName' | 'agentName' | 'excerpt'
+    'eventId' | 'sessionId' | 'category' | 'kind' | 'risk' | 'endReason' | 'unknownCount' | 'questionCount' | 'excerpt'
   >,
-  includeContext: boolean,
   includeExcerpt = false,
 ): string {
   const isRemoteDelegation = REMOTE_WORK_EVENT.test(item.eventId) && !item.sessionId
   const excerpt = includeExcerpt && !isRemoteDelegation ? cleanNotificationExcerpt(item.excerpt, 120) : ''
   if (excerpt) {
-    const headerParts: string[] = [statusTagFor(item)]
-    const project = cleanNotificationTitle(item.projectName, 60)
-    const agent = cleanNotificationTitle(item.agentName, 60)
-    if (project) headerParts.push(project)
-    if (agent && agent !== project) headerParts.push(agent)
-    return `${headerParts.join(' · ')}\n${excerpt}`
+    return item.category === 'problem' ? cleanNotificationExcerpt(COPY.problemExcerpt(statusTagFor(item), excerpt), 120) : excerpt
   }
-  let base: string
   if (isRemoteDelegation)
-    base = item.kind === 'approval' ? COPY.remoteApproval : item.kind === 'failed' ? COPY.remoteFailed : COPY.remoteCompleted
-  else
-    switch (item.kind) {
-      case 'approval':
-        base = item.risk === 'elevated' ? COPY.approvalElevated : COPY.approval
-        break
-      case 'plan-approval':
-        base = COPY.planApproval
-        break
-      case 'question':
-        base = item.questionCount && item.questionCount > 1 ? COPY.questions(item.questionCount) : COPY.question
-        break
-      case 'proposal-ready':
-        base = COPY.proposalReady
-        break
-      case 'stuck':
-        base = COPY.stuck
-        break
-      case 'team-ready':
-        base = COPY.teamReady
-        break
-      case 'schedule-result':
-        base = COPY.scheduleResult
-        break
-      case 'pr-feedback':
-        base = COPY.prFeedback
-        break
-      case 'unknown-outcome':
-        base = item.unknownCount && item.unknownCount > 0 ? COPY.unknownOutcomeCount(item.unknownCount) : COPY.unknownOutcome
-        break
-      case 'failed':
-        base =
-          item.endReason === 'login-required'
-            ? COPY.loginRequired
-            : item.endReason === 'process-exited'
-              ? COPY.processExited
-              : item.endReason === 'turn-ended'
-                ? COPY.turnEnded
-                : item.endReason === 'host-stopped'
-                  ? COPY.hostStopped
-                  : COPY.failure
-        break
-      case 'schedule-paused':
-        base = COPY.schedulePaused
-        break
-      default:
-        base = COPY.completion
-        break
-    }
-  if (!includeContext) return base
-  const contextParts: string[] = []
-  const project = cleanNotificationTitle(item.projectName, 60)
-  const agent = cleanNotificationTitle(item.agentName, 60)
-  if (project) contextParts.push(project)
-  if (agent && agent !== project) contextParts.push(agent)
-  return contextParts.length ? `${contextParts.join(' · ')} — ${base}` : base
+    return item.kind === 'approval' ? COPY.remoteApproval : item.kind === 'failed' ? COPY.remoteFailed : COPY.remoteCompleted
+  switch (item.kind) {
+    case 'approval':
+      return item.risk === 'elevated' ? COPY.approvalElevated : COPY.approval
+    case 'plan-approval':
+      return COPY.planApproval
+    case 'question':
+      return item.questionCount && item.questionCount > 1 ? COPY.questions(item.questionCount) : COPY.question
+    case 'proposal-ready':
+      return COPY.proposalReady
+    case 'stuck':
+      return COPY.stuck
+    case 'team-ready':
+      return COPY.teamReady
+    case 'schedule-result':
+      return COPY.scheduleResult
+    case 'pr-feedback':
+      return COPY.prFeedback
+    case 'unknown-outcome':
+      return item.unknownCount && item.unknownCount > 0 ? COPY.unknownOutcomeCount(item.unknownCount) : COPY.unknownOutcome
+    case 'failed':
+      return item.endReason === 'login-required'
+        ? COPY.loginRequired
+        : item.endReason === 'process-exited'
+          ? COPY.processExited
+          : item.endReason === 'turn-ended'
+            ? COPY.turnEnded
+            : item.endReason === 'host-stopped'
+              ? COPY.hostStopped
+              : COPY.failure
+    case 'schedule-paused':
+      return COPY.schedulePaused
+    default:
+      return COPY.completion
+  }
 }
 
 function parseStored(raw: string | null): StoredBrowserPreferences {
@@ -548,7 +522,7 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
         const burstKey = `${item.sessionId ?? item.eventId}\u0000${item.category}`
         if (now() - (burst.get(burstKey) ?? -Infinity) < BURST_WINDOW_MS) continue
         burst.set(burstKey, now())
-        const title = state.preferences.title ? cleanNotificationTitle(item.sessionTitle, 120) || COPY.untitled : 'Latch'
+        const title = state.preferences.title ? cleanNotificationTitle(item.sessionTitle, 80) || COPY.untitled : statusTagFor(item)
         const validSession = item.sessionId && SESSION_ID.test(item.sessionId) ? item.sessionId : undefined
         const validApproval =
           (item.kind === 'approval' || item.kind === 'plan-approval') && item.targetId && SESSION_ID.test(item.targetId)
@@ -560,10 +534,8 @@ export function createBrowserNotifications(storageKey: string, env: BrowserNotif
         const handle = env.show({
           id: item.eventId,
           title,
-          // With titles off the body still names the project, as the desktop banner does; a private session's names
-          // nothing. Only an explicit `private: false` counts as public, since an older Host sends no marker.
           // Latest reply/question excerpt is shown only when `title` (session title & preview) is explicitly enabled.
-          body: bodyFor(item, state.preferences.title || item.private === false, state.preferences.title),
+          body: bodyFor(item, state.preferences.title),
           silent: !state.preferences.sound,
           onClick: () => {
             if (validSession) for (const listener of openListeners) listener(validSession, validApproval)

@@ -29,19 +29,19 @@ const ALLOWED_DETAILS = new Set([
   'host-stopped',
 ])
 
-const AGENT_NAMES: Readonly<Record<string, string>> = {
-  codex: 'Codex',
-  'claude-agent': 'Claude Agent',
-  pi: 'pi',
-  opencode: 'OpenCode',
-  dsh: 'DeepSeek Harness',
-  qwen: 'Qwen Code',
-  goose: 'goose',
-  cursor: 'Cursor',
-  antigravity: 'Antigravity',
-  grok: 'Grok Build',
-  copilot: 'GitHub Copilot',
-}
+const ALLOWED_AGENTS = new Set([
+  'codex',
+  'claude-agent',
+  'pi',
+  'opencode',
+  'dsh',
+  'qwen',
+  'goose',
+  'cursor',
+  'antigravity',
+  'grok',
+  'copilot',
+])
 
 const ALLOWED_OPERATIONS = new Set([
   'readFile',
@@ -255,23 +255,22 @@ function closedAlertBody(attention: EdgePushAttention, detail: string | undefine
   return '一个会话需要你查看。'
 }
 
-function closedAlertSubtitle(attention: EdgePushAttention, detail: string | undefined, agent: string | undefined): string {
-  const agentName = agent ? AGENT_NAMES[agent] : undefined
+function closedAlertTitle(attention: EdgePushAttention, detail: string | undefined): string {
   if (attention === 'approval') {
     if (detail === 'elevated') return '高风险审批'
     if (detail === 'plan-approval') return '方案待确认'
     if (detail === 'proposal-ready') return '分工待确认'
-    return agentName ? `${agentName} · 待审批` : '待审批'
+    return '待审批'
   }
   if (attention === 'question') {
     if (detail === 'stuck') return '会话遇阻'
-    return agentName ? `${agentName} · 提问` : 'Agent 提问'
+    return 'Agent 提问'
   }
   if (attention === 'completed') {
     if (detail === 'schedule-result') return '定时任务已完成'
     if (detail === 'team-ready') return '团队已完成汇总'
     if (detail === 'pr-feedback') return 'PR 有新反馈'
-    return agentName ? `${agentName} · 已完成` : '会话已完成'
+    return '会话已完成'
   }
   if (detail === 'login-required') return '需要重新登录'
   if (detail === 'process-exited') return '进程异常退出'
@@ -279,7 +278,7 @@ function closedAlertSubtitle(attention: EdgePushAttention, detail: string | unde
   if (detail === 'unknown-outcome') return '结果待核对'
   if (detail === 'schedule-paused') return '定时任务已暂停'
   if (detail === 'host-stopped') return '被 Latch 重启打断'
-  return agentName ? `${agentName} · 执行异常` : '执行异常'
+  return '执行异常'
 }
 
 function alertCategory(attention: EdgePushAttention): string {
@@ -313,7 +312,7 @@ function parseApprovalPreview(raw: unknown): Record<string, unknown> | undefined
     && (typeof obj.approvalFileChange !== 'string' || !ALLOWED_FILE_CHANGES.has(obj.approvalFileChange))
   )
     return undefined
-  if (obj.approvalAgent !== undefined && (typeof obj.approvalAgent !== 'string' || !(obj.approvalAgent in AGENT_NAMES))) return undefined
+  if (obj.approvalAgent !== undefined && (typeof obj.approvalAgent !== 'string' || !ALLOWED_AGENTS.has(obj.approvalAgent))) return undefined
   if (obj.approvalRisk !== undefined && obj.approvalRisk !== 'elevated') return undefined
   if (obj.approvalOutsideSandbox !== undefined && obj.approvalOutsideSandbox !== true) return undefined
   return obj
@@ -419,7 +418,7 @@ function parsePushBody(raw: unknown): EdgePushRequest | undefined {
   if (typeof obj.ticket !== 'string' || !TICKET_RE.test(obj.ticket)) return undefined
   if (typeof obj.route !== 'string' || !UUID_RE.test(obj.route)) return undefined
   if (obj.detail !== undefined && (typeof obj.detail !== 'string' || !ALLOWED_DETAILS.has(obj.detail))) return undefined
-  if (obj.agent !== undefined && (typeof obj.agent !== 'string' || !(obj.agent in AGENT_NAMES))) return undefined
+  if (obj.agent !== undefined && (typeof obj.agent !== 'string' || !ALLOWED_AGENTS.has(obj.agent))) return undefined
   if (obj.kind === 'alert') {
     if (obj.approvalPreview !== undefined || obj.approvalSession !== undefined) return undefined
     if (obj.badge !== undefined && (typeof obj.badge !== 'number' || !Number.isInteger(obj.badge) || obj.badge < 0 || obj.badge > 999))
@@ -576,8 +575,7 @@ export async function handleEdgePush(platform: EdgePlatform, request: EdgeReques
   } else {
     const attention = parsed.attention!
     const alert = {
-      title: 'Latch',
-      subtitle: closedAlertSubtitle(attention, parsed.detail, parsed.agent),
+      title: closedAlertTitle(attention, parsed.detail),
       body: closedAlertBody(attention, parsed.detail),
     }
     if (parsed.kind === 'live-activity-start') {

@@ -391,6 +391,12 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         && PhoneBadgePolicy.iconBadge(mode: .urgentOnly, summary: sampleSummary, otherComputerUrgentCount: 2) == 4
         && PhoneBadgePolicy.iconBadge(mode: .off, summary: sampleSummary, otherComputerUrgentCount: 2) == 0
         && PhoneBadgePolicy.iconBadge(mode: .allUnread, summary: sampleSummary, otherComputerUrgentCount: 1500) == 999
+        && PhoneBadgePolicy.hasConfirmedLiveSnapshot(connected: true, holding: false, parked: false, returningFromPark: false, resumingHold: false, awaitingReturnSnapshot: false, hasDisplayedList: true)
+        && !PhoneBadgePolicy.hasConfirmedLiveSnapshot(connected: true, holding: false, parked: true, returningFromPark: false, resumingHold: false, awaitingReturnSnapshot: false, hasDisplayedList: true)
+        && !PhoneBadgePolicy.hasConfirmedLiveSnapshot(connected: true, holding: false, parked: false, returningFromPark: false, resumingHold: false, awaitingReturnSnapshot: true, hasDisplayedList: true)
+        && PhoneBadgePolicy.backgroundHoldBadge(mode: .allUnread, publicBadge: 0, previousBadge: 2) == nil
+        && PhoneBadgePolicy.backgroundHoldBadge(mode: .allUnread, publicBadge: 3, previousBadge: 2) == 3
+        && PhoneBadgePolicy.backgroundHoldBadge(mode: .off, publicBadge: 2, previousBadge: 2) == 0
         && PhoneBadgeMode.allUnread.wireValue == "all"
         && PhoneBadgeMode.urgentOnly.wireValue == "urgent"
         && PhoneBadgeMode.off.wireValue == "off"

@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:
 import { join } from 'node:path'
 import { z } from 'zod'
 import { AppError } from '@latch-code/sdk'
-import { escapeSecurityText } from '@latch-code/protocol'
+import { cleanNotificationExcerpt, cleanNotificationTitle, escapeSecurityText } from '@latch-code/protocol'
 import type { Approval, DeviceScope, ToolKind } from '@latch-code/protocol'
 import { redactKnownSecrets, writeFileAtomic } from '@latch-code/core/node-kit'
 import {
@@ -11,6 +11,7 @@ import {
   approvalCommand,
   approvalManifest,
   approvalTargetLimit,
+  closedAlertTitle,
   DISMISS_LIMIT,
   pushEnvironment,
   pushRoute,
@@ -52,6 +53,10 @@ const tokenRefresh = z.strictObject({
   token: pushToken,
   start: pushToken.optional(),
   environment: pushEnvironment.optional(),
+  completions: z.boolean().optional(),
+  failures: z.boolean().optional(),
+  badgeMode: badgeModeSchema.optional(),
+  withdraw: z.literal(true).optional(),
 })
 const lookup = z.strictObject({ route: pushRoute, ticket: pushTicket })
 const itemsOf = (pending: PendingPush[] | PartialPending): PendingPush[] => (Array.isArray(pending) ? pending : pending.items)
@@ -100,6 +105,7 @@ export interface PendingPush {
   detail?: AlertDetail
   agent?: ApprovalPreview['approvalAgent']
   projectName?: string
+  excerpt?: string
   approvalPreview?: ApprovalPreview
   sessionPreview?: { title: string; fileName?: string | undefined }
 }
@@ -116,6 +122,7 @@ export interface SettlementPush {
   agent?: ApprovalPreview['approvalAgent']
   sessionTitle?: string
   projectName?: string
+  excerpt?: string
 }
 export interface ResolvedPushTarget {
   sessionId: string
@@ -215,33 +222,70 @@ function sealSessionPreview(
   return Buffer.concat([nonce, sealed, cipher.getAuthTag()]).toString('base64')
 }
 
+const ALERT_SEALED_MAX_BASE64 = 768
+/** 768 base64 chars = 576 raw bytes; minus 12-byte GCM nonce and 16-byte auth tag = 548 UTF-8 bytes of plaintext JSON. */
+const ALERT_PLAINTEXT_MAX_BYTES = 548
+
+function shrinkToUtf8Budget(text: string, encode: (candidate: string) => string, maxBytes: number): string | undefined {
+  if (Buffer.byteLength(encode(text), 'utf8') <= maxBytes) return text
+  const chars = [...text]
+  if (chars.at(-1) === '…') chars.pop()
+  let lo = 1
+  let hi = chars.length
+  let best: string | undefined
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1
+    const prefix = chars.slice(0, mid).join('').trimEnd()
+    if (!prefix) {
+      lo = mid + 1
+      continue
+    }
+    const candidate = `${prefix}…`
+    if (Buffer.byteLength(encode(candidate), 'utf8') <= maxBytes) {
+      best = candidate
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return best
+}
+
 /**
- * Seals a non-private session title (and optional project label) for on-device decryption by the iOS Notification
- * Service Extension. Bound with domain-separated AAD to one route and ticket; never called for private sessions.
+ * Seals a non-private session title and optional latest reply/question excerpt for on-device decryption by the iOS
+ * Notification Service Extension. Bound with domain-separated AAD to one route and ticket; never called for private
+ * sessions. Dynamically budgets UTF-8 length so the base64 wire payload always fits within deployed relay limits.
  */
 function sealAlertSession(
   key: string,
   route: string,
   ticket: string,
-  preview: { title: string; project?: string | undefined },
+  preview: { title: string; excerpt?: string | undefined },
 ): string | undefined {
-  const title = Array.from(escapeSecurityText(redactKnownSecrets(preview.title)))
-    .slice(0, 96)
-    .join('')
-    .trim()
+  let title = cleanNotificationTitle(redactKnownSecrets(preview.title), 80)
   if (!title) return undefined
-  const project = preview.project
-    ? Array.from(escapeSecurityText(redactKnownSecrets(preview.project)))
-        .slice(0, 60)
-        .join('')
-        .trim() || undefined
-    : undefined
+  let excerpt = preview.excerpt ? cleanNotificationExcerpt(redactKnownSecrets(preview.excerpt), 120) || undefined : undefined
+  const encodePayload = (t: string, e?: string) => JSON.stringify(e ? { title: t, excerpt: e } : { title: t })
+  let payloadText = encodePayload(title, excerpt)
+  if (Buffer.byteLength(payloadText, 'utf8') > ALERT_PLAINTEXT_MAX_BYTES) {
+    if (excerpt) {
+      excerpt = shrinkToUtf8Budget(excerpt, candidate => encodePayload(title, candidate), ALERT_PLAINTEXT_MAX_BYTES)
+      payloadText = encodePayload(title, excerpt)
+    }
+    if (Buffer.byteLength(payloadText, 'utf8') > ALERT_PLAINTEXT_MAX_BYTES) {
+      const fittedTitle = shrinkToUtf8Budget(title, candidate => encodePayload(candidate), ALERT_PLAINTEXT_MAX_BYTES)
+      if (!fittedTitle) return undefined
+      title = fittedTitle
+      excerpt = undefined
+      payloadText = encodePayload(title)
+    }
+  }
   const nonce = randomBytes(12)
   const cipher = createCipheriv('aes-256-gcm', Buffer.from(key, 'base64'), nonce)
   cipher.setAAD(Buffer.from(`latch-ios-alert-session:v1\n${route}\n${ticket}`))
-  const sealed = Buffer.concat([cipher.update(JSON.stringify(project ? { title, project } : { title })), cipher.final()])
+  const sealed = Buffer.concat([cipher.update(payloadText), cipher.final()])
   const encoded = Buffer.concat([nonce, sealed, cipher.getAuthTag()]).toString('base64')
-  return encoded.length <= 768 ? encoded : undefined
+  return encoded.length <= ALERT_SEALED_MAX_BASE64 ? encoded : undefined
 }
 const outsideSandbox = '允许后，这条命令在沙箱之外运行'
 const stdinGrant = '允许后，Codex 向这个正在运行的命令写入内容'
@@ -396,6 +440,7 @@ export class NativePush {
   private readonly delayedUntil = new Map<string, number>()
   private readonly dismissedAt = new Map<string, number>()
   private readonly dismissTries = new Map<string, number>()
+  private readonly badgeSyncRequested = new Set<string>()
   private soon = false
   private failed = 0
   private lastSentAt?: string
@@ -514,29 +559,28 @@ export class NativePush {
     feed?: { items: SettlementPush[] },
     newCompletedSessionId?: string,
   ): number {
-    if (sub.badgeMode === 'off') return 0
+    const badgeMode = sub.badgeMode ?? 'all'
+    if (badgeMode === 'off') return 0
     let problems = 0
-    const activeCompletedEventIds = feed ? new Set<string>() : undefined
+    const completedSessions = new Set<string>()
     if (feed) {
       for (const item of feed.items) {
         if (item.active === false || item.opened === true || !this.visibleSettlement(deviceId, item)) continue
         if (item.kind === 'failed') problems += 1
-        else if (item.kind === 'completed') activeCompletedEventIds!.add(item.eventId)
+        else if (item.kind === 'completed' && badgeMode === 'all') completedSessions.add(item.sessionId)
       }
     }
-    let completed = 0
-    if (sub.badgeMode === 'all') {
-      const now = Date.now()
-      const sessions = new Set<string>()
-      for (const entry of sub.settledTickets ?? []) {
-        if (entry.kind !== 'completed' || now - entry.at > SETTLED_TICKET_TTL_MS) continue
-        if (activeCompletedEventIds && !activeCompletedEventIds.has(entry.id)) continue
-        sessions.add(entry.sessionId)
+    if (badgeMode === 'all') {
+      if (!feed) {
+        const now = Date.now()
+        for (const entry of sub.settledTickets ?? []) {
+          if (entry.kind !== 'completed' || now - entry.at > SETTLED_TICKET_TTL_MS) continue
+          completedSessions.add(entry.sessionId)
+        }
       }
-      if (newCompletedSessionId) sessions.add(newCompletedSessionId)
-      completed = sessions.size
+      if (newCompletedSessionId) completedSessions.add(newCompletedSessionId)
     }
-    return Math.min(999, visiblePendingCount + problems + completed)
+    return Math.min(999, visiblePendingCount + problems + completedSessions.size)
   }
   private isPrivate(item: PendingPush): boolean {
     return item.private || this.options.privateNow?.(item.sessionId) === true
@@ -570,12 +614,12 @@ export class NativePush {
       const same = old?.route === input.route
       if (old && (!same || old.previewKey !== input.previewKey)) this.sending.get(deviceId)?.abort.abort()
       const preservedSlots = same && old ? this.getSlots(old) : {}
-      const wantsAnySettlement = Boolean(input.completions || input.failures)
-      const currentFeed = wantsAnySettlement ? this.options.settlements?.() : undefined
+      const tracksSettlements = Boolean(input.completions || input.failures || (input.badgeMode ?? 'all') !== 'off')
+      const currentFeed = tracksSettlements ? this.options.settlements?.() : undefined
       const initialWatermark =
         same && old?.settlementWatermark !== undefined
           ? old.settlementWatermark
-          : wantsAnySettlement
+          : tracksSettlements
             ? (currentFeed?.sequence ?? 0)
             : undefined
       const initialInstanceId = same && old?.settlementInstanceId !== undefined ? old.settlementInstanceId : currentFeed?.instanceId
@@ -593,6 +637,11 @@ export class NativePush {
       }
       this.setSlots(next, preservedSlots)
       this.entries[deviceId] = next
+      const oldBadgeMode = same ? (old?.badgeMode ?? 'all') : 'all'
+      const nextBadgeMode = input.badgeMode ?? 'all'
+      if (same && nextBadgeMode !== 'off' && nextBadgeMode !== oldBadgeMode && (nextBadgeMode === 'all' || oldBadgeMode === 'off')) {
+        this.badgeSyncRequested.add(deviceId)
+      }
     }
     const next = this.entries[deviceId]
     this.changing.add(deviceId)
@@ -613,8 +662,8 @@ export class NativePush {
     this.schedule()
   }
   /**
-   * Window-exempt token rotation for an already-subscribed phone: updates only the APNs device/start tokens when the
-   * route matches, never enabling, disabling, or altering preview keys or notification preferences.
+   * Window-exempt token rotation and local notification preference sync for an already-subscribed phone: updates
+   * APNs tokens and alert/badge preferences only when the route matches, never enabling, disabling, or altering preview keys.
    */
   async refreshToken(deviceId: string, input: z.infer<typeof tokenRefresh>, authorize: () => void): Promise<void> {
     authorize()
@@ -625,13 +674,37 @@ export class NativePush {
     if (Object.values(this.entries).some(entry => entry !== old && entry.token === input.token)) throw refused()
     const nextStart = input.start ?? old.start
     const environment = input.environment ?? old.environment
-    if (old.token === input.token && old.start === nextStart && old.environment === environment) return
+    const completions = input.completions ?? old.completions
+    const failures = input.failures ?? old.failures
+    const badgeMode = input.badgeMode ?? old.badgeMode
+    const withdraw = input.withdraw ?? old.withdraw
+    if (
+      old.token === input.token
+      && old.start === nextStart
+      && old.environment === environment
+      && old.completions === completions
+      && old.failures === failures
+      && old.badgeMode === badgeMode
+      && old.withdraw === withdraw
+    )
+      return
+    const tracksSettlements = Boolean(completions || failures || (badgeMode ?? 'all') !== 'off')
+    const currentFeed = tracksSettlements && old.settlementWatermark === undefined ? this.options.settlements?.() : undefined
     const next: Subscription = {
       ...structuredClone(old),
       token: input.token,
       ...(nextStart ? { start: nextStart } : {}),
       ...(environment ? { environment } : {}),
+      ...(completions !== undefined ? { completions } : {}),
+      ...(failures !== undefined ? { failures } : {}),
+      ...(badgeMode !== undefined ? { badgeMode } : {}),
+      ...(withdraw ? { withdraw } : {}),
+      ...(old.settlementWatermark === undefined && currentFeed ? { settlementWatermark: currentFeed.sequence } : {}),
+      ...(old.settlementInstanceId === undefined && currentFeed?.instanceId ? { settlementInstanceId: currentFeed.instanceId } : {}),
     }
+    const oldBadgeMode = old.badgeMode ?? 'all'
+    const nextBadgeMode = badgeMode ?? 'all'
+    const widenedBadge = nextBadgeMode !== 'off' && nextBadgeMode !== oldBadgeMode && (nextBadgeMode === 'all' || oldBadgeMode === 'off')
     this.entries[deviceId] = next
     this.changing.add(deviceId)
     try {
@@ -647,6 +720,7 @@ export class NativePush {
     } finally {
       this.changing.delete(deviceId)
     }
+    if (widenedBadge) this.badgeSyncRequested.add(deviceId)
     this.schedule()
   }
   /** Whether this phone has a subscription: it turned on 这台电脑的锁屏提醒 and has not turned it off or been removed. */
@@ -739,6 +813,7 @@ export class NativePush {
     this.delayedUntil.delete(deviceId)
     this.dismissedAt.delete(deviceId)
     this.dismissTries.delete(deviceId)
+    this.badgeSyncRequested.delete(deviceId)
     await this.persist()
   }
   async resolve(deviceId: string, hint: z.infer<typeof lookup>, authorize: () => void): Promise<ResolvedPushTarget | undefined> {
@@ -934,17 +1009,16 @@ export class NativePush {
         kind === 'alert' && !isPriv && sub.previewKey && candidate.sessionPreview?.title
           ? sealAlertSession(sub.previewKey, sub.route, ticket, {
               title: candidate.sessionPreview.title,
-              project: candidate.projectName,
+              excerpt: candidate.excerpt,
             })
           : undefined
       const safeDetail = !isPriv ? candidate.detail : undefined
-      const safeAgent = !isPriv ? (candidate.agent ?? candidate.approvalPreview?.approvalAgent) : undefined
       const badge = kind === 'alert' ? this.badgeCount(id, sub, visible.length, currentFeed) : undefined
       const abort = new AbortController()
       this.sending.set(id, {
         abort,
         item: candidate,
-        publicPreview: !!(preview || session || alertSession || safeDetail || safeAgent),
+        publicPreview: !!(preview || session || alertSession || safeDetail),
       })
       try {
         const outcome = await this.deliver(
@@ -957,7 +1031,6 @@ export class NativePush {
             ticket,
             attention: candidate.kind,
             ...(safeDetail ? { detail: safeDetail } : {}),
-            ...(safeAgent ? { agent: safeAgent } : {}),
             ...(badge !== undefined ? { badge } : {}),
             approvalPreview: preview,
             approvalSession: session,
@@ -1006,8 +1079,9 @@ export class NativePush {
         }
       }
     }
-    const wantsAnySettlement = Boolean(sub.completions || sub.failures)
-    if (wantsAnySettlement && currentFeed) {
+    const badgeMode = sub.badgeMode ?? 'all'
+    const tracksSettlements = Boolean(sub.completions || sub.failures || badgeMode !== 'off')
+    if (tracksSettlements && currentFeed) {
       const feed = currentFeed
       if (sub.settlementWatermark === undefined) {
         sub.settlementWatermark = feed.sequence
@@ -1031,15 +1105,14 @@ export class NativePush {
       let nextSettlement: SettlementPush | undefined
       for (const item of feed.items) {
         if (item.seq <= watermark) continue
-        if (
-          item.active !== false
-          && item.opened !== true
-          && !deliveredIds.has(item.eventId)
-          && this.wantsSettlement(sub, item.kind)
-          && this.visibleSettlement(id, item)
-        ) {
-          nextSettlement = item
-          break
+        if (item.active !== false && item.opened !== true && !deliveredIds.has(item.eventId) && this.visibleSettlement(id, item)) {
+          if (this.wantsSettlement(sub, item.kind)) {
+            nextSettlement = item
+            break
+          }
+          if ((item.kind === 'failed' && badgeMode !== 'off') || (item.kind === 'completed' && badgeMode === 'all')) {
+            this.badgeSyncRequested.add(id)
+          }
         }
         watermark = item.seq
         dirty = true
@@ -1052,12 +1125,18 @@ export class NativePush {
         })
         const isPriv = nextSettlement.private || this.options.privateNow?.(nextSettlement.sessionId) === true
         const safeDetail = !isPriv ? nextSettlement.detail : undefined
-        const safeAgent = !isPriv && nextSettlement.agent ? approvalAgent.safeParse(nextSettlement.agent).data : undefined
+        const cleanedExcerpt =
+          !isPriv && nextSettlement.excerpt ? cleanNotificationExcerpt(redactKnownSecrets(nextSettlement.excerpt), 120) : ''
+        const alertExcerpt = cleanedExcerpt
+          ? nextSettlement.kind === 'failed'
+            ? `${closedAlertTitle('failed', safeDetail)}：${cleanedExcerpt}`
+            : cleanedExcerpt
+          : undefined
         const alertSession =
           !isPriv && sub.previewKey && nextSettlement.sessionTitle
             ? sealAlertSession(sub.previewKey, sub.route, ticket, {
                 title: nextSettlement.sessionTitle,
-                project: nextSettlement.projectName,
+                excerpt: alertExcerpt,
               })
             : undefined
         const badge = this.badgeCount(
@@ -1071,7 +1150,7 @@ export class NativePush {
         this.sending.set(id, {
           abort,
           settlement: nextSettlement,
-          publicPreview: Boolean(safeDetail || safeAgent || alertSession),
+          publicPreview: Boolean(safeDetail || alertSession),
         })
         try {
           const outcome = await this.deliver(
@@ -1084,7 +1163,6 @@ export class NativePush {
               ticket,
               attention: nextSettlement.kind,
               ...(safeDetail ? { detail: safeDetail } : {}),
-              ...(safeAgent ? { agent: safeAgent } : {}),
               badge,
               ...(alertSession ? { alertSession } : {}),
             },
@@ -1174,11 +1252,18 @@ export class NativePush {
       }
     }
 
-    // 5. The icon badge this phone was last given is now too high (a decision made or a session opened elsewhere, or
-    // badges turned off) and no withdraw is waiting to carry the lower one: a silent push lowers it.
-    if (!partial && !sub.dismiss?.length && sub.lastPushedBadge !== undefined) {
+    // 5. Reconcile the icon badge via a silent alert push whenever no withdraw is pending:
+    //    - Lower when decisions or settlements resolved elsewhere (or badges were turned off), only on a complete list.
+    //    - Raise when active Live Activity decisions (which cannot carry `aps.badge`), silenced-alert settlements, or
+    //      widened badge preferences leave the phone's badge below the true count.
+    if (!sub.dismiss?.length) {
       const currentBadge = this.badgeCount(id, sub, visible.length, currentFeed)
-      if (currentBadge < sub.lastPushedBadge) {
+      const lowered = !partial && sub.lastPushedBadge !== undefined && currentBadge < sub.lastPushedBadge
+      const raised =
+        badgeMode !== 'off'
+        && currentBadge > (sub.lastPushedBadge ?? 0)
+        && (Object.keys(slots).length > 0 || this.badgeSyncRequested.has(id))
+      if (lowered || raised) {
         const ticket = this.ticket(id, sub.route, {
           sessionId: 'badge-sync',
           kind: 'completed',
@@ -1208,12 +1293,14 @@ export class NativePush {
           }
           // Refused (a relay that cannot carry it, a stale token): given up for this count. The next alert tells a dead token.
           sub.lastPushedBadge = currentBadge
+          this.badgeSyncRequested.delete(id)
           await this.saveSlots(sub, slots)
         } finally {
           this.sending.delete(id)
         }
         return wait ?? 'idle'
       }
+      this.badgeSyncRequested.delete(id)
     }
 
     if (dirty || learned()) await this.saveSlots(sub, slots)

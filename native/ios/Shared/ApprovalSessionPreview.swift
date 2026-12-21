@@ -13,6 +13,7 @@ enum ApprovalSessionPreview {
     struct AlertDetails: Codable {
         let title: String
         let project: String?
+        let excerpt: String?
     }
 
     private static let companionAccount = "local-companion"
@@ -90,7 +91,7 @@ enum ApprovalSessionPreview {
         return decrypt(box, key: key, context: context)
     }
 
-    /** Opens an encrypted non-private alert title + optional project payload bound to one route and ticket. */
+    /** Opens an encrypted non-private alert title + optional excerpt payload bound to one route and ticket. */
     static func openAlert(_ sealed: String?, route: String, ticket: String) -> AlertDetails? {
         guard UUID(uuidString: route) != nil, ticket.count == 32,
               ticket.allSatisfy({ "0123456789abcdef".contains($0) }),
@@ -101,7 +102,8 @@ enum ApprovalSessionPreview {
               let details = try? JSONDecoder().decode(AlertDetails.self, from: plaintext),
               safe(details.title, limit: 96) else { return nil }
         let project = details.project.flatMap { safe($0, limit: 60) ? $0 : nil }
-        return AlertDetails(title: details.title, project: project)
+        let excerpt = details.excerpt.flatMap { safe($0, limit: 160) ? $0 : nil }
+        return AlertDetails(title: details.title, project: project, excerpt: excerpt)
     }
 
     /** Seals a non-private single-session title for the local companion Live Activity; never leaves the device in plaintext. */

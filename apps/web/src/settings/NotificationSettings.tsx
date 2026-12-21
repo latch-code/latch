@@ -26,7 +26,7 @@ const NOTIFY_COPY = defineCopy(
     sound: '提醒提示音',
     soundDetail: '发送系统通知时播放提示音，应用内提醒保持静音',
     showTitle: '系统通知中显示会话标题与消息预览',
-    showTitleDetail: '开启时显示会话名称与最新消息摘要；关闭时仅显示项目名，私有会话只显示「Latch」',
+    showTitleDetail: '开启时显示会话标题与最新回复预览；关闭时仅显示通用状态提醒',
     test: '发送测试通知',
     sent: '已发送',
     notSent: '未发送',
@@ -51,7 +51,7 @@ const NOTIFY_COPY = defineCopy(
     soundDetail: 'Play a sound for system notifications; in-app reminders stay silent',
     showTitle: 'Show session titles and message previews',
     showTitleDetail:
-      'When on, system alerts show the session name and latest reply preview. When off, only the project name is shown (private sessions show only “Latch”).',
+      'When on, system alerts show the session title and latest reply preview. When off, only generic status alerts are shown.',
     test: 'Send test notification',
     sent: 'Sent',
     notSent: 'Not sent',

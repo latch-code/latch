@@ -497,4 +497,95 @@ final class NativePerformanceStabilityTests: XCTestCase {
         XCTAssertEqual(counter.snapshot.succeeded, 40)
         XCTAssertEqual(counter.snapshot.failed, 0)
     }
+
+    func testBadgeSleepWakeAndBackgroundHoldGovernance() {
+        // Foreground badge reconciliation is permitted ONLY when connected, out of background hold/park,
+        // finished resuming/awaiting a post-wake live snapshot, and displaying a live list.
+        XCTAssertTrue(
+            PhoneBadgePolicy.hasConfirmedLiveSnapshot(
+                connected: true,
+                holding: false,
+                parked: false,
+                returningFromPark: false,
+                resumingHold: false,
+                awaitingReturnSnapshot: false,
+                hasDisplayedList: true
+            )
+        )
+        XCTAssertFalse(
+            PhoneBadgePolicy.hasConfirmedLiveSnapshot(
+                connected: true,
+                holding: true,
+                parked: false,
+                returningFromPark: false,
+                resumingHold: false,
+                awaitingReturnSnapshot: false,
+                hasDisplayedList: true
+            )
+        )
+        XCTAssertFalse(
+            PhoneBadgePolicy.hasConfirmedLiveSnapshot(
+                connected: true,
+                holding: false,
+                parked: true,
+                returningFromPark: false,
+                resumingHold: false,
+                awaitingReturnSnapshot: false,
+                hasDisplayedList: true
+            )
+        )
+        XCTAssertFalse(
+            PhoneBadgePolicy.hasConfirmedLiveSnapshot(
+                connected: true,
+                holding: false,
+                parked: false,
+                returningFromPark: true,
+                resumingHold: false,
+                awaitingReturnSnapshot: false,
+                hasDisplayedList: true
+            )
+        )
+        XCTAssertFalse(
+            PhoneBadgePolicy.hasConfirmedLiveSnapshot(
+                connected: true,
+                holding: false,
+                parked: false,
+                returningFromPark: false,
+                resumingHold: true,
+                awaitingReturnSnapshot: false,
+                hasDisplayedList: true
+            )
+        )
+        XCTAssertFalse(
+            PhoneBadgePolicy.hasConfirmedLiveSnapshot(
+                connected: true,
+                holding: false,
+                parked: false,
+                returningFromPark: false,
+                resumingHold: false,
+                awaitingReturnSnapshot: true,
+                hasDisplayedList: true
+            )
+        )
+        XCTAssertFalse(
+            PhoneBadgePolicy.hasConfirmedLiveSnapshot(
+                connected: false,
+                holding: false,
+                parked: false,
+                returningFromPark: false,
+                resumingHold: false,
+                awaitingReturnSnapshot: false,
+                hasDisplayedList: true
+            )
+        )
+
+        // 30s background hold strips private sessions: never drop a positive badge down to 0 or a smaller public count.
+        XCTAssertNil(PhoneBadgePolicy.backgroundHoldBadge(mode: .allUnread, publicBadge: 0, previousBadge: 2))
+        XCTAssertNil(PhoneBadgePolicy.backgroundHoldBadge(mode: .allUnread, publicBadge: 1, previousBadge: 2))
+        XCTAssertNil(PhoneBadgePolicy.backgroundHoldBadge(mode: .allUnread, publicBadge: 2, previousBadge: 2))
+        XCTAssertEqual(PhoneBadgePolicy.backgroundHoldBadge(mode: .allUnread, publicBadge: 3, previousBadge: 2), 3)
+        XCTAssertEqual(PhoneBadgePolicy.backgroundHoldBadge(mode: .allUnread, publicBadge: 1, previousBadge: nil), 1)
+        XCTAssertNil(PhoneBadgePolicy.backgroundHoldBadge(mode: .allUnread, publicBadge: 0, previousBadge: nil))
+        XCTAssertEqual(PhoneBadgePolicy.backgroundHoldBadge(mode: .off, publicBadge: 5, previousBadge: 2), 0)
+    }
 }

@@ -293,7 +293,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       background.release()
       await settled(host, background.sessionId, 'idle')
       await poll(app)
-      await vi.waitFor(async () => expect(await rows(app)).toEqual([{ title: 'Latch', body: '一个会话已完成。' }]))
+      await vi.waitFor(async () => expect(await rows(app)).toEqual([{ title: '会话已完成', body: '一个会话已完成。' }]))
       // A finished session nobody opened is on the page's bell, so it is on the Dock; opening it clears both.
       const dockBadge = () => app.evaluate(({ app: electron }) => electron.dock?.getBadge())
       await vi.waitFor(async () => expect(await dockBadge()).toBe('1'))
@@ -330,7 +330,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await settled(host, failure.sessionId, 'failed')
       await poll(app)
       await vi.waitFor(async () => expect(await rows(app)).toHaveLength(2))
-      expect((await rows(app))[1]).toEqual({ title: 'Latch', body: '一个会话失败了。' })
+      expect((await rows(app))[1]).toEqual({ title: '执行失败', body: '一个会话失败了。' })
 
       const approval = await fixture.begin(host, 'approval')
       await poll(app)
@@ -338,7 +338,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await settled(host, approval.sessionId, 'waiting-approval')
       await poll(app)
       await vi.waitFor(async () => expect(await rows(app)).toHaveLength(3))
-      expect((await rows(app))[2]).toEqual({ title: 'Latch', body: '有一个高风险操作等你确认。' })
+      expect((await rows(app))[2]).toEqual({ title: '高风险审批', body: '有一个高风险操作等你确认。' })
       await app.evaluate(() => (Reflect.get(globalThis, 'notificationFixture') as MainFixture).items[2]!.emit('click'))
       await page.locator(`[data-task-id="${approval.sessionId}"][aria-current="page"]`).waitFor()
       // Straight to what waits: its tool row is marked and holds focus, not just the session opened at its latest line.
@@ -357,7 +357,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
         await poll(app)
         expect(await rows(app)).toHaveLength(4)
       })
-      expect((await rows(app))[3]).toEqual({ title: 'Latch', body: '有一个问题等你回答。' })
+      expect((await rows(app))[3]).toEqual({ title: 'Agent 提问', body: '有一个问题等你回答。' })
       await app.evaluate(() => (Reflect.get(globalThis, 'notificationFixture') as MainFixture).items[3]!.emit('click'))
       await page.locator(`[data-task-id="${question.sessionId}"][aria-current="page"]`).waitFor()
       await page.getByRole('region', { name: 'Harness 提问', exact: true }).getByRole('group', { name: 'Pick one', exact: true }).waitFor()
@@ -375,7 +375,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       expect((await rows(app)).filter(row => row.body === '一个会话已完成。')).toHaveLength(1)
       expect(JSON.stringify(await rows(app))).not.toContain('Private')
 
-      // Enabling session titles & previews shows the session name, status subtitle, and latest sanitized reply body.
+      // Enabling session titles & previews shows the session name and latest sanitized reply body without model/project subtitles.
       expect(
         await page.evaluate(async () => {
           const shell = Reflect.get(globalThis, 'latchShell') as {
@@ -390,11 +390,10 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
       await settled(host, preview.sessionId, 'idle')
       await poll(app)
       await vi.waitFor(async () => expect(await rows(app)).toHaveLength(5))
-      expect((await rows(app))[4]).toMatchObject({
+      expect((await rows(app))[4]).toEqual({
         title: 'Private notification fixture preview',
         body: 'Private fixture answer; never notification text.',
       })
-      expect((await rows(app))[4]?.subtitle).toContain('已完成')
     } finally {
       vi.restoreAllMocks()
       try {

@@ -17903,6 +17903,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         for (const q of questions.view(task.id))
           if (q.state === 'pending') {
             const safePreset = !owner.private && preset ? approvalAgent.safeParse(preset).data : undefined
+            const rawPrompt = !owner.private ? q.prompt?.trim() || q.questions?.find(entry => entry.label?.trim())?.label : undefined
             items.push({
               ...owner,
               id: q.id,
@@ -17910,6 +17911,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               scope: 'run',
               ...(safePreset ? { agent: safePreset } : {}),
               ...(projectName ? { projectName } : {}),
+              ...(rawPrompt ? { excerpt: rawPrompt } : {}),
               ...(!owner.private && task.title ? { sessionPreview: { title: task.title } } : {}),
             })
           }
@@ -17966,6 +17968,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               ...(safePreset ? { agent: safePreset } : {}),
               ...(!isPriv && item.sessionTitle ? { sessionTitle: item.sessionTitle } : {}),
               ...(!isPriv && item.projectName ? { projectName: item.projectName } : {}),
+              ...(!isPriv && item.excerpt ? { excerpt: item.excerpt } : {}),
             },
           ]
         }),

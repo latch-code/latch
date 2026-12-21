@@ -76,7 +76,6 @@ export const approvalCommand = z.enum([
 ])
 export const approvalFileType = z.enum(['Swift', 'TypeScript', 'JavaScript', 'Python', 'Rust', 'Go', 'JSON', 'Markdown', 'TOML', 'YAML'])
 export const approvalAgent = z.enum(AGENT_PRESETS.map(preset => preset.id))
-const presetDisplayName = new Map(AGENT_PRESETS.map(preset => [preset.id, preset.name]))
 export const approvalTargetLimit = 10_000
 export const alertDetail = z.enum([
   'elevated',
@@ -197,22 +196,22 @@ function closedAlertBody(attention: AppleMessage['attention'], detail: AlertDeta
   return '一个会话需要你查看。'
 }
 
-function closedAlertSubtitle(attention: AppleMessage['attention'], detail: AlertDetail | undefined, agentName: string | undefined): string {
+export function closedAlertTitle(attention: AppleMessage['attention'], detail: AlertDetail | undefined): string {
   if (attention === 'approval') {
     if (detail === 'elevated') return '高风险审批'
     if (detail === 'plan-approval') return '方案待确认'
     if (detail === 'proposal-ready') return '分工待确认'
-    return agentName ? `${agentName} · 待审批` : '待审批'
+    return '待审批'
   }
   if (attention === 'question') {
     if (detail === 'stuck') return '会话遇阻'
-    return agentName ? `${agentName} · 提问` : 'Agent 提问'
+    return 'Agent 提问'
   }
   if (attention === 'completed') {
     if (detail === 'schedule-result') return '定时任务已完成'
     if (detail === 'team-ready') return '团队已完成汇总'
     if (detail === 'pr-feedback') return 'PR 有新反馈'
-    return agentName ? `${agentName} · 已完成` : '会话已完成'
+    return '会话已完成'
   }
   if (detail === 'login-required') return '需要重新登录'
   if (detail === 'process-exited') return '进程异常退出'
@@ -220,7 +219,7 @@ function closedAlertSubtitle(attention: AppleMessage['attention'], detail: Alert
   if (detail === 'unknown-outcome') return '结果待核对'
   if (detail === 'schedule-paused') return '定时任务已暂停'
   if (detail === 'host-stopped') return '被 Latch 重启打断'
-  return agentName ? `${agentName} · 执行异常` : '执行异常'
+  return '执行异常'
 }
 
 function alertCategory(attention: AppleMessage['attention']): string {
@@ -243,11 +242,9 @@ export function applePayload(message: AppleMessage, timestamp: number) {
     }
   }
   const safeDetail = message.detail ? alertDetail.safeParse(message.detail).data : undefined
-  const safeAgentId = message.agent ? approvalAgent.safeParse(message.agent).data : undefined
-  const safeAgentName = safeAgentId ? presetDisplayName.get(safeAgentId) : undefined
-  const subtitle = closedAlertSubtitle(message.attention, safeDetail, safeAgentName)
+  const title = closedAlertTitle(message.attention, safeDetail)
   const body = closedAlertBody(message.attention, safeDetail)
-  const alert = { title: 'Latch', subtitle, body }
+  const alert = { title, body }
   if (message.kind === 'alert') {
     const group = message.attention === 'completed' ? 'ready' : message.attention === 'failed' ? 'problem' : 'decision'
     const safeBadge = safeBadgeOf(message.badge)

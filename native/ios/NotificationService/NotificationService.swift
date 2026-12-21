@@ -5,14 +5,15 @@ import Security
 import UserNotifications
 
 /**
- * Unseals end-to-end encrypted session titles for non-private APNs alerts on-device using the per-route App Group
- * Keychain key. Private sessions never carry `alertSession` and always stay generic; failures or pre-first-unlock
- * deliveries fall back cleanly to the Host's closed-vocabulary alert.
+ * Unseals end-to-end encrypted session titles and latest reply excerpts for non-private APNs alerts on-device using
+ * the per-route App Group Keychain key. Private sessions never carry `alertSession` and always stay generic; failures
+ * or pre-first-unlock deliveries fall back cleanly to the Host's closed-vocabulary alert.
  */
 final class NotificationService: UNNotificationServiceExtension, @unchecked Sendable {
     private struct AlertDetails: Decodable {
         let title: String
         let project: String?
+        let excerpt: String?
     }
 
     private let lock = NSLock()
@@ -37,12 +38,11 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
            let ticket = info["ticket"] as? String,
            let sealed = info["alertSession"] as? String,
            let details = Self.openAlert(sealed, route: route, ticket: ticket) {
-            let statusLine = best.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !statusLine.isEmpty {
-                best.title = statusLine
+            best.title = details.title
+            best.subtitle = ""
+            if let excerpt = details.excerpt, !excerpt.isEmpty {
+                best.body = excerpt
             }
-            best.subtitle = details.project ?? ""
-            best.body = details.title
         }
         deliver(best)
     }
@@ -78,7 +78,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
               let details = try? JSONDecoder().decode(AlertDetails.self, from: plaintext),
               safe(details.title, limit: 96) else { return nil }
         let project = details.project.flatMap { safe($0, limit: 60) ? $0 : nil }
-        return AlertDetails(title: details.title, project: project)
+        let excerpt = details.excerpt.flatMap { safe($0, limit: 160) ? $0 : nil }
+        return AlertDetails(title: details.title, project: project, excerpt: excerpt)
     }
 
     private static func readKey(route: String) -> Data? {

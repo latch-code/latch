@@ -400,9 +400,10 @@ it('includes a public operation in a live start and resolves the opaque decision
   await s.register()
   await s.push.flush()
   await s.push.flush()
-  expect(s.messages).toHaveLength(1)
+  expect(s.messages).toHaveLength(2)
   const m = s.messages[0]!
   expect(m.kind).toBe('start')
+  expect(s.messages[1]).toMatchObject({ kind: 'badge', badge: 1 })
   const payload = applePayload(m, 100)
   expect(m.approvalSession).toBeUndefined()
   expect(payload.aps).toMatchObject({
@@ -419,7 +420,8 @@ it('includes a public operation in a live start and resolves the opaque decision
   s.pending[0] = { ...s.pending[0]!, id: 'decision-B' }
   expect(await s.push.resolve('phone', hint, () => {})).toBeUndefined()
   await s.push.flush()
-  expect(s.messages[1]!.ticket).not.toBe(m.ticket)
+  expect(s.messages[2]!.kind).toBe('start')
+  expect(s.messages[2]!.ticket).not.toBe(m.ticket)
 })
 it('applies fresh risk, privacy and device authorization at delivery and at lookup', async () => {
   const s = scenario()
@@ -433,7 +435,9 @@ it('applies fresh risk, privacy and device authorization at delivery and at look
   expect(s.messages).toHaveLength(0)
   s.access.get('phone')!.private = true
   await s.push.flush()
-  expect(s.messages).toHaveLength(1)
+  expect(s.messages).toHaveLength(2)
+  expect(s.messages[0]!.kind).toBe('start')
+  expect(s.messages[1]).toMatchObject({ kind: 'badge', badge: 1 })
   expect(applePayload(s.messages[0]!, 100).aps).toHaveProperty('content-state', {})
   expect(s.messages[0]!.approvalPreview).toBeUndefined()
   const hint = { route: s.route, ticket: s.messages[0]!.ticket }
@@ -443,13 +447,14 @@ it('applies fresh risk, privacy and device authorization at delivery and at look
   expect(await s.push.resolve('phone', hint, () => {})).toBeUndefined()
   await s.push.remove('phone')
   await s.push.flush()
-  expect(s.messages).toHaveLength(1)
+  expect(s.messages).toHaveLength(2)
 })
 it('uses the Host receipt even when driver detail still shows the settled request', async () => {
   const s = scenario()
   await s.register()
   await s.push.flush()
   const first = s.messages[0]!
+  expect(s.messages[1]).toMatchObject({ kind: 'badge', badge: 1 })
   const hint = { route: s.route, ticket: first.ticket }
   const update = randomBytes(32).toString('hex')
   await s.push.change('phone', { ...hint, update }, () => {})
@@ -457,13 +462,16 @@ it('uses the Host receipt even when driver detail still shows the settled reques
   s.settled.add(s.pending[0]!.id)
   expect(await resolving).toBeUndefined()
   await s.push.flush()
-  expect(s.messages[1]).toMatchObject({ kind: 'end', token: update, ticket: hint.ticket })
+  expect(s.messages[2]).toMatchObject({ kind: 'end', token: update, ticket: hint.ticket })
+  expect(s.messages[3]).toMatchObject({ kind: 'badge', badge: 0 })
   await s.push.flush()
-  expect(s.messages).toHaveLength(2)
+  expect(s.messages).toHaveLength(4)
 
   s.pending.push({ ...s.pending[0]!, id: 'decision-B' })
   await s.push.flush()
-  expect(s.messages[2]!.ticket).not.toBe(hint.ticket)
+  expect(s.messages[4]!.kind).toBe('start')
+  expect(s.messages[4]!.ticket).not.toBe(hint.ticket)
+  expect(s.messages[5]).toMatchObject({ kind: 'badge', badge: 1 })
   expect(await s.push.resolve('phone', hint, () => {})).toBeUndefined()
 })
 it('withdraws an in-flight sealed preview if a session becomes private, even for a phone that can read private sessions', async () => {
@@ -491,10 +499,12 @@ it('withdraws an in-flight sealed preview if a session becomes private, even for
   accept()
   await inflight
   await s.push.flush()
-  expect(s.messages).toHaveLength(2)
+  expect(s.messages).toHaveLength(3)
+  expect(s.messages[1]!.kind).toBe('start')
   expect(s.messages[1]!.approvalPreview).toBeUndefined()
   expect(s.messages[1]!.approvalSession).toBeUndefined()
   expect(applePayload(s.messages[1]!, 100).aps).toHaveProperty('content-state', {})
+  expect(s.messages[2]).toMatchObject({ kind: 'badge', badge: 1 })
 })
 it('withdraws an in-flight preview on a sweep, which plans no pass of its own', async () => {
   let ready!: (signal: AbortSignal) => void, accept!: () => void
@@ -560,9 +570,11 @@ it('cancels an in-flight preview when the phone rotates its preview key on the s
   finish()
   await inflight
   await s.push.flush()
-  expect(s.messages).toHaveLength(2)
+  expect(s.messages).toHaveLength(3)
+  expect(s.messages[1]!.kind).toBe('start')
   expect(s.messages[1]!.ticket).toBe(s.messages[0]!.ticket)
   expect(openPreview(s.messages[1]!, rotatedKey)).toEqual({ title: 'Verify project' })
+  expect(s.messages[2]).toMatchObject({ kind: 'badge', badge: 1 })
 })
 it('ends an activity using its own rotated update token when the question settles', async () => {
   const s = scenario()
@@ -571,10 +583,12 @@ it('ends an activity using its own rotated update token when the question settle
   await s.push.flush()
   const first = s.messages[0]!,
     update = randomBytes(32).toString('hex')
+  expect(s.messages[1]).toMatchObject({ kind: 'badge', badge: 1 })
   await s.push.change('phone', { route: s.route, ticket: first.ticket, update }, () => {})
   s.pending.length = 0
   await s.push.flush()
-  expect(s.messages[1]).toMatchObject({ kind: 'end', token: update, ticket: first.ticket })
+  expect(s.messages[2]).toMatchObject({ kind: 'end', token: update, ticket: first.ticket })
+  expect(s.messages[3]).toMatchObject({ kind: 'badge', badge: 0 })
   expect(await s.push.resolve('phone', first, () => {})).toBeUndefined()
 })
 it('falls back to normal Apple alerts on a permanent start-token rejection, with no duplicate on refresh', async () => {
@@ -713,8 +727,11 @@ it('signs a real HTTP/2 request for the fixed Apple sandbox topic, and processes
     const restored = await NativePush.open(dir, options, local)
     expect(await restored!.resolve(device, { route, ticket }, () => {})).toEqual(wait)
     await restored!.flush()
-    expect(payloads).toHaveLength(3)
-    const starts = payloads.slice(1).map(body => JSON.parse(body).aps)
+    expect(payloads).toHaveLength(5)
+    const sentAps = payloads.slice(1).map(body => JSON.parse(body).aps)
+    const starts = sentAps.filter(aps => aps.event === 'start')
+    expect(starts).toHaveLength(2)
+    expect(sentAps.filter(aps => aps.badge === 1)).toHaveLength(2)
     const current = starts.find(aps => aps.attributes.route === route)
     expect(
       openPreview({ route, ticket, approvalSession: current['content-state'].approvalSession }, Buffer.from(previewKey, 'base64')),
@@ -787,22 +804,24 @@ it('pushes concurrent decisions across sessions independently without head-of-li
   await s.register()
   await s.push.flush()
   await s.push.flush()
-  expect(s.messages).toHaveLength(2)
-  const [first, second] = s.messages
+  expect(s.messages).toHaveLength(3)
+  const [first, second, badgeUp] = s.messages
   expect(first!.attention).toBe('approval')
   expect(second!.attention).toBe('question')
   expect(first!.ticket).not.toBe(second!.ticket)
+  expect(badgeUp).toMatchObject({ kind: 'badge', badge: 2 })
 
   const updateA = randomBytes(32).toString('hex')
   const updateB = randomBytes(32).toString('hex')
   await s.push.change('phone', { route: s.route, ticket: first!.ticket, update: updateA }, () => {})
   await s.push.change('phone', { route: s.route, ticket: second!.ticket, update: updateB }, () => {})
 
-  // Settle ONLY Session 1's approval on Mac; Session 2's question stays live!
+  // Settle ONLY Session 1's approval on Mac; Session 2's question stays live and badge drops 2 -> 1!
   s.settled.add('decision-A')
   await s.push.flush()
-  expect(s.messages).toHaveLength(3)
-  expect(s.messages[2]).toMatchObject({ kind: 'end', token: updateA, ticket: first!.ticket })
+  expect(s.messages).toHaveLength(5)
+  expect(s.messages[3]).toMatchObject({ kind: 'end', token: updateA, ticket: first!.ticket })
+  expect(s.messages[4]).toMatchObject({ kind: 'badge', badge: 1 })
   expect(await s.push.resolve('phone', { route: s.route, ticket: first!.ticket }, () => {})).toBeUndefined()
   expect(await s.push.resolve('phone', { route: s.route, ticket: second!.ticket }, () => {})).toMatchObject({
     sessionId: 'second-session',
@@ -847,26 +866,26 @@ it('delivers privacy-preserving Session Ready and failure alerts when completion
   expect(s.messages[1]).toMatchObject({ kind: 'alert', token: s.token, attention: 'failed' })
   expect(applePayload(s.messages[0]!, 100)).toEqual({
     aps: {
-      alert: { title: 'Latch', subtitle: '会话已完成', body: '一个会话已完成，点按查看结果。' },
+      alert: { title: '会话已完成', body: '一个会话已完成，点按查看结果。' },
       sound: 'default',
       'thread-id': `latch.${s.route}.ready`,
       'interruption-level': 'active',
       'relevance-score': 0.65,
       category: 'latch.session.ready',
-      badge: 1,
+      badge: 3,
     },
     route: s.route,
     ticket: s.messages[0]!.ticket,
   })
   expect(applePayload(s.messages[1]!, 100)).toEqual({
     aps: {
-      alert: { title: 'Latch', subtitle: '执行异常', body: '一个会话需要你查看。' },
+      alert: { title: '执行异常', body: '一个会话需要你查看。' },
       sound: 'default',
       'thread-id': `latch.${s.route}.problem`,
       'interruption-level': 'time-sensitive',
       'relevance-score': 0.85,
       category: 'latch.session.problem',
-      badge: 1,
+      badge: 3,
     },
     route: s.route,
     ticket: s.messages[1]!.ticket,
@@ -921,22 +940,22 @@ it('supports independent completion vs failure switches, closed-vocabulary detai
 
   expect(s.messages).toHaveLength(2)
   expect(applePayload(s.messages[0]!, 100).aps).toMatchObject({
-    alert: { title: 'Latch', subtitle: '需要重新登录', body: '一个会话需要重新登录才能继续。' },
+    alert: { title: '需要重新登录', body: '一个会话需要重新登录才能继续。' },
     'interruption-level': 'time-sensitive',
     'relevance-score': 0.85,
     category: 'latch.session.problem',
-    badge: 2,
+    badge: 3,
   })
   expect(applePayload(s.messages[1]!, 100).aps).toMatchObject({
-    alert: { title: 'Latch', subtitle: '执行异常', body: '一个会话需要你查看。' },
+    alert: { title: '执行异常', body: '一个会话需要你查看。' },
     'interruption-level': 'time-sensitive',
     'relevance-score': 0.85,
     category: 'latch.session.problem',
-    badge: 2,
+    badge: 3,
   })
 })
 
-it('respects badgeMode (all / urgent / off) and includes verified preset agent names only for non-private settlements', async () => {
+it('respects badgeMode (all / urgent / off) and omits model/Latch prefixes from fallback APNs alerts', async () => {
   const s = scenario()
   s.access.get('phone')!.private = true
   await s.register(undefined, true, true, 'all')
@@ -962,14 +981,15 @@ it('respects badgeMode (all / urgent / off) and includes verified preset agent n
   await s.push.flush()
 
   expect(s.messages).toHaveLength(2)
+  expect(s.messages[0]!.agent).toBeUndefined()
   expect(applePayload(s.messages[0]!, 100).aps).toMatchObject({
-    alert: { title: 'Latch', subtitle: 'Codex · 已完成', body: '一个会话已完成，点按查看结果。' },
+    alert: { title: '会话已完成', body: '一个会话已完成，点按查看结果。' },
     category: 'latch.session.ready',
     'relevance-score': 0.65,
-    badge: 1,
+    badge: 2,
   })
   expect(applePayload(s.messages[1]!, 100).aps).toMatchObject({
-    alert: { title: 'Latch', subtitle: '会话已完成', body: '一个会话已完成，点按查看结果。' },
+    alert: { title: '会话已完成', body: '一个会话已完成，点按查看结果。' },
     badge: 2,
   })
 
@@ -994,16 +1014,21 @@ it('keeps pushing the decisions a partial list has, and ends only what that list
   await s.register()
   await s.push.flush()
   await s.push.flush()
-  expect(s.messages.map(message => message.attention)).toEqual(['approval', 'question'])
+  expect(s.messages.map(message => [message.kind, message.attention])).toEqual([
+    ['start', 'approval'],
+    ['start', 'question'],
+    ['badge', 'completed'],
+  ])
+  expect(s.messages[2]).toMatchObject({ kind: 'badge', badge: 2 })
   const [first, second] = s.messages
   const updateA = randomBytes(32).toString('hex')
   const updateB = randomBytes(32).toString('hex')
   await s.push.change('phone', { route: s.route, ticket: first!.ticket, update: updateA }, () => {})
   await s.push.change('phone', { route: s.route, ticket: second!.ticket, update: updateB }, () => {})
-  // Settled on the Mac: its session is one the list speaks for, so it ends.
+  // Settled on the Mac: its session is one the list speaks for, so it ends (partial list does not lower badge prematurely).
   s.settled.add('decision-A')
   await s.push.flush()
-  expect(s.messages[2]).toMatchObject({ kind: 'end', token: updateA, ticket: first!.ticket })
+  expect(s.messages[3]).toMatchObject({ kind: 'end', token: updateA, ticket: first!.ticket })
   // A Harness not listed at all: its session's question is absent, but nothing says it is over.
   s.pending.splice(
     s.pending.findIndex(item => item.id === 'question-B'),
@@ -1011,11 +1036,12 @@ it('keeps pushing the decisions a partial list has, and ends only what that list
   )
   s.listing.partial = { present: new Set(['sensitive-session-name']) }
   await s.push.flush()
-  expect(s.messages).toHaveLength(3)
+  expect(s.messages).toHaveLength(4)
   // A whole list that no longer has it: now it ends.
   delete s.listing.partial
   await s.push.flush()
-  expect(s.messages[3]).toMatchObject({ kind: 'end', token: updateB, ticket: second!.ticket })
+  expect(s.messages[4]).toMatchObject({ kind: 'end', token: updateB, ticket: second!.ticket })
+  expect(s.messages[5]).toMatchObject({ kind: 'badge', badge: 0 })
 })
 
 it('skips pushing settlements whose session already resumed running and deduplicates APNs badge counts across multi-turn sessions', async () => {
@@ -1310,8 +1336,20 @@ it('seals non-private alert titles for NSE, resets restart watermarks on instanc
     () => {},
   )
 
-  // 1. Public completion carries AES-GCM sealed alertSession + mutable-content: 1; private completion stays strictly generic.
-  seq = 3
+  // 1. Public completion carries AES-GCM sealed title + latest reply excerpt (`mutable-content: 1`); private stays generic.
+  const openAlert = (msg: AppleMessage) => {
+    const payload = applePayload(msg, 100) as Record<string, unknown>
+    const raw = payload.alertSession as string
+    expect(raw.length).toBeLessThanOrEqual(768)
+    const bytes = Buffer.from(raw, 'base64')
+    const decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12))
+    decipher.setAAD(Buffer.from(`latch-ios-alert-session:v1\n${route}\n${msg.ticket}`))
+    decipher.setAuthTag(bytes.subarray(-16))
+    return JSON.parse(Buffer.concat([decipher.update(bytes.subarray(12, -16)), decipher.final()]).toString('utf8')) as {
+      title: string
+      excerpt?: string
+    }
+  }
   settlements = [
     {
       seq: 3,
@@ -1324,6 +1362,7 @@ it('seals non-private alert titles for NSE, resets restart watermarks on instanc
       agent: 'codex',
       sessionTitle: '修复 iOS 通知中心读秒 sk-' + 'x'.repeat(24),
       projectName: 'latch',
+      excerpt: '### 完成\n已移除模型与项目前缀，sk-' + 'y'.repeat(24) + ' 不会泄露。',
     },
     {
       seq: 4,
@@ -1336,50 +1375,99 @@ it('seals non-private alert titles for NSE, resets restart watermarks on instanc
       agent: 'codex',
       sessionTitle: '私有 Agent 指令',
       projectName: 'secret-proj',
+      excerpt: '私密最新回复绝不封入推送',
+    },
+    {
+      seq: 5,
+      eventId: 'rdy:cjk-long:r1',
+      sessionId: 'cjk-long',
+      kind: 'completed',
+      active: true,
+      private: false,
+      scope: 'view',
+      sessionTitle: '超长中文标题'.repeat(20),
+      excerpt: '这是一段很长的中文最新回复内容用于验证字节预算截断效果'.repeat(8),
+    },
+    {
+      seq: 6,
+      eventId: 'err:fail-1:r1',
+      sessionId: 'fail-1',
+      kind: 'failed',
+      detail: 'process-exited',
+      active: true,
+      private: false,
+      scope: 'view',
+      sessionTitle: 'Fix Copilot Harness Error',
+      excerpt: '正在准备运行验证命令',
     },
   ]
-  seq = 4
+  seq = 6
   await push.flush()
-  await push.flush()
-  expect(delivered).toHaveLength(2)
+  expect(delivered).toHaveLength(4)
 
   const pubPayload = applePayload(delivered[0]!, 100) as Record<string, unknown>
-  expect(pubPayload.aps).toMatchObject({ 'mutable-content': 1, badge: 1 })
+  expect(pubPayload.aps).toMatchObject({ 'mutable-content': 1, badge: 4 })
   expect(pubPayload.alertSession).toBeTypeOf('string')
   expect(JSON.stringify(pubPayload)).not.toContain('修复 iOS 通知中心读秒')
   expect(JSON.stringify(pubPayload)).not.toContain('sk-xxxx')
-  const bytes = Buffer.from(pubPayload.alertSession as string, 'base64')
-  const decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12))
-  decipher.setAAD(Buffer.from(`latch-ios-alert-session:v1\n${route}\n${delivered[0]!.ticket}`))
-  decipher.setAuthTag(bytes.subarray(-16))
-  expect(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(12, -16)), decipher.final()]).toString('utf8'))).toEqual({
+  expect(JSON.stringify(pubPayload)).not.toContain('sk-yyyy')
+  expect(openAlert(delivered[0]!)).toEqual({
     title: '修复 iOS 通知中心读秒 [redacted]',
-    project: 'latch',
+    excerpt: '完成 已移除模型与项目前缀，[redacted] 不会泄露。',
   })
 
   const privPayload = applePayload(delivered[1]!, 100)
   expect(privPayload.aps).not.toHaveProperty('mutable-content')
   expect(privPayload).not.toHaveProperty('alertSession')
-  expect(privPayload.aps).toMatchObject({ badge: 2 })
+  expect(privPayload.aps).toMatchObject({ badge: 4 })
 
-  // 2. Opening both sessions on Mac (`opened: true`) triggers ONE silent badge-sync push (`aps: { badge: 0 }`) and stops.
-  settlements[0]!.opened = true
-  settlements[1]!.opened = true
+  // Long CJK title + excerpt stay strictly within 768-char relay wire limit and both end cleanly with `…`.
+  const cjkDetails = openAlert(delivered[2]!)
+  expect([...cjkDetails.title].length).toBeLessThanOrEqual(80)
+  expect(cjkDetails.title.endsWith('…')).toBe(true)
+  expect(cjkDetails.excerpt?.endsWith('…')).toBe(true)
+
+  // Failed settlement with excerpt prefixes the failure label so it is never mistaken for a completion.
+  expect(openAlert(delivered[3]!)).toEqual({
+    title: 'Fix Copilot Harness Error',
+    excerpt: '进程异常退出：正在准备运行验证命令',
+  })
+
+  // Question alerts without Live Activities also seal the session title and sanitized question prompt.
+  pending.push({
+    sessionId: 'ask-1',
+    id: 'q-1',
+    kind: 'question',
+    private: false,
+    scope: 'run',
+    sessionPreview: { title: 'Confirm Migration' },
+    excerpt: '是否把 **schema** 同步到生产库？',
+  })
+  await push.flush()
+  expect(delivered).toHaveLength(5)
+  expect(openAlert(delivered[4]!)).toEqual({
+    title: 'Confirm Migration',
+    excerpt: '是否把 schema 同步到生产库？',
+  })
+  pending.length = 0
+
+  // 2. Opening all sessions on Mac (`opened: true`) triggers ONE silent badge-sync push (`aps: { badge: 0 }`) and stops.
+  for (const item of settlements) item.opened = true
   await push.flush()
   await push.flush()
-  expect(delivered).toHaveLength(3)
-  expect(delivered[2]).toMatchObject({ kind: 'badge', badge: 0 })
-  expect(applePayload(delivered[2]!, 100)).toEqual({ aps: { badge: 0 } })
+  expect(delivered).toHaveLength(6)
+  expect(delivered[5]).toMatchObject({ kind: 'badge', badge: 0 })
+  expect(applePayload(delivered[5]!, 100)).toEqual({ aps: { badge: 0 } })
 
-  // 3. Host restart (`instanceId` changes) with a burst reaching `seq = 5` (>= old watermark 4!) still delivers seq 1..5!
+  // 3. Host restart (`instanceId` changes) with a burst reaching `seq = 7` (>= old watermark 6!) still delivers seq 1!
   instanceId = 'host-inst-2'
-  seq = 5
+  seq = 7
   settlements = [
     { seq: 1, eventId: 'rdy:after-restart:r1', sessionId: 'after-1', kind: 'completed', active: true, private: false, scope: 'view' },
   ]
   await push.flush()
-  expect(delivered).toHaveLength(4)
-  expect(delivered[3]).toMatchObject({ kind: 'alert', attention: 'completed', badge: 1 })
+  expect(delivered).toHaveLength(7)
+  expect(delivered[6]).toMatchObject({ kind: 'alert', attention: 'completed', badge: 1 })
 
   // 4. Custom `topic` in apns.json overrides hardcoded `codes.latch.ios` for direct APNs and silent badge pushes.
   const dir = await mkdtemp(join(tmpdir(), 'latch-test-custom-topic-'))
@@ -1516,4 +1604,67 @@ it('still withdraws opened settled tickets and lowers badge after completions/fa
   await s.push.flush()
   expect(s.messages).toHaveLength(2)
   expect(s.messages[1]).toMatchObject({ kind: 'dismiss', dismiss: [deliveredTicket], badge: 0 })
+})
+
+it('defaults omitted badgeMode to all, counts all active feed completions beyond settledTickets, and respects urgent mode', async () => {
+  const s = scenario()
+  s.pending.length = 0
+  // Legacy subscription without explicit `badgeMode`: completed alert must still carry badge >= 1, never 0.
+  await s.push.change('phone', { route: s.route, token: s.token, completions: true }, () => {})
+  s.addSettlement({ eventId: 'rdy:legacy-1:r1', sessionId: 'legacy-1', kind: 'completed', private: false, scope: 'view' })
+  await s.push.flush()
+  expect(s.messages).toHaveLength(1)
+  expect(applePayload(s.messages[0]!, 100).aps).toMatchObject({ badge: 1 })
+
+  // 18 unread completed sessions already active in feed (exceeding the 16-entry settledTickets cap).
+  for (let i = 2; i <= 18; i++) {
+    s.addSettlement({ eventId: `rdy:legacy-${i}:r1`, sessionId: `legacy-${i}`, kind: 'completed', private: false, scope: 'view' })
+  }
+  await s.push.flush()
+  expect(s.messages.at(-1)).toMatchObject({ kind: 'alert', attention: 'completed', badge: 18 })
+
+  // Switching to `urgent` excludes completed sessions from badge while keeping failures and pending decisions.
+  await s.push.change('phone', { route: s.route, token: s.token, completions: true, failures: true, badgeMode: 'urgent' }, () => {})
+  await s.push.flush()
+  expect(s.messages.at(-1)).toMatchObject({ kind: 'badge', badge: 0 })
+  s.addSettlement({ eventId: 'err:urgent-fail:r1', sessionId: 'urgent-fail', kind: 'failed', private: false, scope: 'view' })
+  await s.push.flush()
+  expect(s.messages.at(-1)).toMatchObject({ kind: 'alert', attention: 'failed', badge: 1 })
+})
+
+it('syncs completions, failures, badgeMode, and withdraw via window-exempt refreshToken without violating route or key boundaries', async () => {
+  const s = scenario()
+  s.pending.length = 0
+  // Pre-existing settlement before enabling must not trigger an unsolicited alert when opting in via refreshToken.
+  s.addSettlement({ eventId: 'rdy:pre-existing:r1', sessionId: 'pre-existing', kind: 'completed', private: false, scope: 'view' })
+  await s.push.change('phone', { route: s.route, token: s.token, start: s.start, badgeMode: 'off' }, () => {})
+  await s.push.flush()
+  expect(s.messages).toHaveLength(0)
+
+  // Window-exempt refreshToken updates preferences and widens badgeMode off -> all, syncing the active badge count.
+  await s.push.refreshToken(
+    'phone',
+    {
+      route: s.route,
+      token: s.token,
+      start: s.start,
+      completions: false,
+      failures: true,
+      badgeMode: 'all',
+      withdraw: true,
+    },
+    () => {},
+  )
+  await s.push.flush()
+  expect(s.messages).toHaveLength(1)
+  expect(s.messages[0]).toMatchObject({ kind: 'badge', badge: 1 })
+
+  // A new completion with `completions: false` and `badgeMode: 'all'` raises the badge silently without sending an alert.
+  s.addSettlement({ eventId: 'rdy:quiet-done:r1', sessionId: 'quiet-done', kind: 'completed', private: false, scope: 'view' })
+  await s.push.flush()
+  expect(s.messages).toHaveLength(2)
+  expect(s.messages[1]).toMatchObject({ kind: 'badge', badge: 2 })
+
+  // Mismatched route is still rejected on refreshToken.
+  await expect(s.push.refreshToken('phone', { route: randomUUID(), token: s.token, badgeMode: 'off' }, () => {})).rejects.toThrow()
 })

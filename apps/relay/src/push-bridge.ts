@@ -17,20 +17,6 @@ const DEFAULT_TTL_SECONDS = {
 
 const INVALID_TOKEN_REASONS = new Set(['BadDeviceToken', 'Unregistered', 'DeviceTokenNotForTopic'])
 
-const AGENT_NAMES: Readonly<Record<string, string>> = {
-  codex: 'Codex',
-  'claude-agent': 'Claude Agent',
-  pi: 'pi',
-  opencode: 'OpenCode',
-  dsh: 'DeepSeek Harness',
-  qwen: 'Qwen Code',
-  goose: 'goose',
-  cursor: 'Cursor',
-  antigravity: 'Antigravity',
-  grok: 'Grok Build',
-  copilot: 'GitHub Copilot',
-}
-
 const agentSchema = z.enum(['codex', 'claude-agent', 'pi', 'opencode', 'dsh', 'qwen', 'goose', 'cursor', 'antigravity', 'grok', 'copilot'])
 
 const detailSchema = z.enum([
@@ -192,23 +178,22 @@ function closedAlertBody(attention: PushAttention, detail: string | undefined): 
   return '一个会话需要你查看。'
 }
 
-function closedAlertSubtitle(attention: PushAttention, detail: string | undefined, agent: string | undefined): string {
-  const agentName = agent ? AGENT_NAMES[agent] : undefined
+function closedAlertTitle(attention: PushAttention, detail: string | undefined): string {
   if (attention === 'approval') {
     if (detail === 'elevated') return '高风险审批'
     if (detail === 'plan-approval') return '方案待确认'
     if (detail === 'proposal-ready') return '分工待确认'
-    return agentName ? `${agentName} · 待审批` : '待审批'
+    return '待审批'
   }
   if (attention === 'question') {
     if (detail === 'stuck') return '会话遇阻'
-    return agentName ? `${agentName} · 提问` : 'Agent 提问'
+    return 'Agent 提问'
   }
   if (attention === 'completed') {
     if (detail === 'schedule-result') return '定时任务已完成'
     if (detail === 'team-ready') return '团队已完成汇总'
     if (detail === 'pr-feedback') return 'PR 有新反馈'
-    return agentName ? `${agentName} · 已完成` : '会话已完成'
+    return '会话已完成'
   }
   if (detail === 'login-required') return '需要重新登录'
   if (detail === 'process-exited') return '进程异常退出'
@@ -216,7 +201,7 @@ function closedAlertSubtitle(attention: PushAttention, detail: string | undefine
   if (detail === 'unknown-outcome') return '结果待核对'
   if (detail === 'schedule-paused') return '定时任务已暂停'
   if (detail === 'host-stopped') return '被 Latch 重启打断'
-  return agentName ? `${agentName} · 执行异常` : '执行异常'
+  return '执行异常'
 }
 
 function alertCategory(attention: PushAttention): string {
@@ -456,8 +441,7 @@ export class RelayPushBridge {
       }
     } else {
       const alert = {
-        title: 'Latch',
-        subtitle: closedAlertSubtitle(parsed.attention, parsed.detail, parsed.agent),
+        title: closedAlertTitle(parsed.attention, parsed.detail),
         body: closedAlertBody(parsed.attention, parsed.detail),
       }
       if (parsed.kind === 'live-activity-start') {

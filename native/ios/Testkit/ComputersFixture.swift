@@ -247,15 +247,18 @@ private func checkForegroundFeed() throws {
     }
     var resilient = PhoneForegroundFeed()
     _ = resilient.observeQueue(computer: "mac", snapshot: instSnap(instance: "inst-1", seq: 2, activeIds: [], items: []), visibleSession: nil, currentQueue: [])
+    let longExcerpt = String(repeating: "最新回复内容", count: 25)
     let pubDone = NativeJSON.object([
         "seq": .number(3), "eventId": .string("rdy:s-pub:r1"), "category": .string("ready"),
         "kind": .string("completed"), "active": .bool(true), "sessionId": .string("s-pub"),
-        "sessionTitle": .string("重构推送模块"), "projectName": .string("latch"), "agentName": .string("Codex"), "private": .bool(false),
+        "sessionTitle": .string("重构推送模块"), "projectName": .string("latch"), "agentName": .string("Codex"),
+        "excerpt": .string(longExcerpt), "private": .bool(false),
     ])
     let privDone = NativeJSON.object([
         "seq": .number(4), "eventId": .string("rdy:s-priv:r1"), "category": .string("ready"),
         "kind": .string("completed"), "active": .bool(true), "sessionId": .string("s-priv"),
-        "sessionTitle": .string("私密指令"), "projectName": .string("secret"), "agentName": .string("Agent"), "private": .bool(true),
+        "sessionTitle": .string("私密指令"), "projectName": .string("secret"), "agentName": .string("Agent"),
+        "excerpt": .string("私密摘要不能泄露"), "private": .bool(true),
     ])
     let openedDone = NativeJSON.object([
         "seq": .number(5), "eventId": .string("rdy:s-open:r1"), "category": .string("ready"),
@@ -267,8 +270,9 @@ private func checkForegroundFeed() throws {
     guard bgAlerts.count == 2,
           let pubAlert = bgAlerts.first(where: { $0.session == "s-pub" }),
           pubAlert.sessionTitle == "重构推送模块", pubAlert.projectName == "latch", pubAlert.isPrivate == false,
+          let pubExcerpt = pubAlert.excerpt, pubExcerpt.unicodeScalars.count == 120, pubExcerpt.hasSuffix("…"),
           let privAlert = bgAlerts.first(where: { $0.session == "s-priv" }),
-          privAlert.sessionTitle == nil, privAlert.projectName == nil, privAlert.agentName == nil, privAlert.isPrivate == true else {
+          privAlert.sessionTitle == nil, privAlert.projectName == nil, privAlert.agentName == nil, privAlert.excerpt == nil, privAlert.isPrivate == true else {
         throw NativeFailure.invalidRecord
     }
     // Same checkpoint re-evaluated in background never duplicates local alerts.

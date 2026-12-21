@@ -143,6 +143,30 @@ struct PhoneSettingsView: View {
                             .buttonStyle(.borderless)
                         }
                         .padding(.vertical, 2)
+                    } else if push.badgeMode != .off && push.badgeDisabledInSystem {
+                        HStack(spacing: 10) {
+                            Image(systemName: "app.badge")
+                                .foregroundStyle(PhoneTheme.amberIcon)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("系统设置里已关闭图标标记")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(PhoneTheme.ink)
+                                Text("请到系统通知设置打开「标记」，主屏幕角标才会显示。")
+                                    .font(.caption)
+                                    .foregroundStyle(PhoneTheme.muted)
+                            }
+                            Spacer(minLength: 4)
+                            Button("去开启") {
+                                if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                                    UIApplication.shared.open(url)
+                                }
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(PhoneTheme.accentText)
+                            .buttonStyle(.borderless)
+                        }
+                        .padding(.vertical, 2)
                     }
                     Toggle(isOn: Binding(get: { pushOn }, set: { next in
                         Task { await push.toggle(next, model: model) }

@@ -818,7 +818,7 @@ it('serves optional authenticated zero-knowledge APNs push bridge (/v1/push) on 
   expect(delivered[0]!.path).toBe(`/3/device/${'b'.repeat(64)}`)
   expect(JSON.parse(delivered[0]!.body)).toMatchObject({
     aps: {
-      alert: { title: 'Latch', subtitle: '会话已完成', body: '一个会话已完成，点按查看结果。' },
+      alert: { title: '会话已完成', body: '一个会话已完成，点按查看结果。' },
       category: 'latch.session.ready',
       badge: 2,
     },
@@ -893,5 +893,5 @@ it('serves optional authenticated zero-knowledge APNs push bridge (/v1/push) on 
 
   const stopped = await postPush(authToken, { ...validBody, attention: 'failed', detail: 'host-stopped' })
   expect(stopped.status).toBe(200)
-  expect(JSON.parse(delivered[4]!.body).aps.alert).toMatchObject({ subtitle: '被 Latch 重启打断' })
+  expect(JSON.parse(delivered[4]!.body).aps.alert).toMatchObject({ title: '被 Latch 重启打断' })
 })
