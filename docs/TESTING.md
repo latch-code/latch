@@ -771,7 +771,7 @@ GitHub Actions 的工作流在 `.github/workflows/`：
 | `ci` / `build` | PR、推送到 `main` | `macos-26` | `pnpm build`；确认组件签名有效；`presence.test.ts`（含组件的 `--self-test`）；构建产物检查 |
 | `e2e-web` | 每天 03:23（Asia/Shanghai）与手动 | `ubuntu-24.04` | `pnpm build` 后用运行器自带的 Google Chrome 运行 `pnpm test:e2e` |
 | `e2e-desktop` | 改动该工作流 `paths` 所列文件的 PR；推送到 `main`、`v*` 标签与手动 | `macos-26` | `pnpm build`、`pnpm exec install-electron`，再以 `LATCH_ELECTRON_E2E=1` 运行 `desktop.e2e.ts` |
-| `release` / `package` | `v<x.y.z>` 标签与手动 | `macos-26` | `pnpm release -- check`：根、`apps/desktop` 与 `apps/host` 的版本一致且为稳定的 `x.y.z`，标签须等于它；`pnpm build`、`pnpm package:desktop -- --artifacts`（ad-hoc 签名，不公证）、对该包运行 `distribution.test.ts`（GitHub 的 macOS 机器关闭了系统完整性保护，dyld 不过滤注入的库，「注入库无效」一条在那里跳过，在所有者的 Mac 上运行），把这些只供检查的文件留作工作流产物。不发布任何文件：签名公证的安装包由所有者在自己的 Mac 上生成并附到 Release |
+| `release` / `package` | `v<x.y.z>` 标签与手动 | `macos-26` | `pnpm release -- check`：根、`apps/desktop` 与 `apps/host` 的版本一致且为稳定的 `x.y.z`，标签须等于它；`pnpm build`、`pnpm package:desktop -- --artifacts`（ad-hoc 签名，不公证）、对该包运行 `distribution.test.ts`（GitHub 的 macOS 机器关闭了系统完整性保护，dyld 不过滤注入的库，「注入库无效」一条在那里跳过；`pnpm release -- build`、`verify` 与 `draft` 在构建发布的 Mac 上对归档里的签名应用检查它），把这些只供检查的文件留作工作流产物。不发布任何文件：签名公证的安装包由所有者在自己的 Mac 上生成并附到 Release |
 | `release-check` / `feed` | 每天 03:17（UTC）与手动 | `ubuntu-24.04` | 还没有 Release 时跳过。之后用应用自己的更新器读线上的 `latch-update.json`（`published-release.test.ts`，`LATCH_RELEASE_LIVE=1`）：可达、签名与字段被接受，离到期多于 21 天 |
 | `release-check` / `files` | Release 发布时 | `macos-26` | 不带令牌从公开地址下载四个文件，以 `LATCH_RELEASE_ARTIFACTS` 运行同一个文件：更新源、归档的大小与 SHA-512、`SHA256SUMS`、归档内应用的版本与更新源配置、应用的麦克风权限与 Info.plist 里只剩 Latch 用到的三项权限说明、应用与磁盘映像的 Team ID、公证与票据，以及线上更新源已指向这个版本。不持有任何密钥 |
 

@@ -116,6 +116,25 @@ describe.skipIf(!artifacts)('the files of a release', () => {
       const assessed = await run('/usr/sbin/spctl', ['--assess', '--type', 'execute', '-vv', app], tools)
       expect(`${assessed.stdout}${assessed.stderr}`).toContain('source=Notarized Developer ID')
 
+      // dyld drops a library injected through the environment only for a hardened program under System Integrity
+      // Protection. GitHub's runners have it off, so this holds where the release is built, before its tag.
+      const hostile = { PATH: '/usr/bin:/bin', DYLD_INSERT_LIBRARIES: '/does-not-exist' }
+      const systemDropsInjectedLibraries = await run('/usr/bin/true', [], { env: hostile, timeout: 10_000 }).then(
+        () => true,
+        () => false,
+      )
+      if (systemDropsInjectedLibraries) {
+        const data = await mkdtemp(join(tmpdir(), 'latch-release-cli-'))
+        cleanup.push(() => rm(data, { recursive: true, force: true }))
+        const help = await run(join(app, 'Contents/Resources/bin/latch'), ['--help', '--data-dir', data], {
+          cwd: data,
+          env: hostile,
+          timeout: 90_000,
+          maxBuffer: 64 * 1024,
+        })
+        expect(help.stdout).toContain('用法：latch <命令>')
+      }
+
       const packaged = createRequire(import.meta.url)(join(app, 'Contents/Resources/app/apps/desktop/src/update-source.cjs')) as unknown
       expect(packaged).toEqual(source)
 
