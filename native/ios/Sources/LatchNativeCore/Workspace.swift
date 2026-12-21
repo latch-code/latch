@@ -1792,6 +1792,11 @@ public actor NativeWorkspace {
         guard LinkBytes.matches(requestId, "[A-Za-z0-9_-]{16,80}"), !writes.contains(requestId) else { throw NativeFailure.invalidRecord }
         try await removePending(requestId)
     }
+    /** User-confirmed release of a pending free control (`cancel` or `reject`) on this device while no control is in flight. */
+    public func settlePendingControl() async throws {
+        guard !controlBusy else { throw NativeFailure.invalidRecord }
+        try await vault.remove(name: "control-pending", body: false)
+    }
     /** What this device has looked at on this computer, kept in its encrypted vault and never on the Host. */
     public func seen() async throws -> PhoneSeen {
         guard revocation == nil else { throw NativeFailure.revoked }

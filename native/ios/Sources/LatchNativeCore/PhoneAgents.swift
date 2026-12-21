@@ -654,9 +654,29 @@ public enum PhonePending {
             return "通知开关的结果待确认"
         case .start: return (try? NativeJSON.decode(write.body))?["forkOf"] != .null ? "分叉结果待确认" : "提交结果待确认"
         case .session:
-            return write.path.hasSuffix("/config") ? "切换结果待确认" : "提交结果待确认"
-        case .other: return "提交结果待确认"
+            if write.path.hasSuffix("/config") { return "切换结果待确认" }
+            if questionAnswerTarget(write) != nil { return "回答结果待确认" }
+            return "提交结果待确认"
+        case .other:
+            if write.path.hasPrefix("/link/api/approvals/") { return "审批决定待确认" }
+            return "提交结果待确认"
         }
+    }
+    /** Session and question IDs for a question-answer write (`/link/api/tasks/:sid/questions/:qid/answer`). */
+    public static func questionAnswerTarget(_ write: NativePendingWrite) -> (sessionId: String, questionId: String)? {
+        guard write.method == "POST" else { return nil }
+        let parts = write.path.split(separator: "/").map(String.init)
+        guard parts.count == 7,
+              parts[0] == "link", parts[1] == "api", parts[2] == "tasks",
+              parts[4] == "questions", parts[6] == "answer" else { return nil }
+        return (sessionId: parts[3], questionId: parts[5])
+    }
+    /** True when live session detail proves this question is no longer pending on the Host. */
+    public static func questionAnswered(_ write: NativePendingWrite, detail: NativeJSON) -> Bool {
+        guard let target = questionAnswerTarget(write),
+              detail["summary"]["id"].string == target.sessionId,
+              case let .array(list) = detail["questions"] else { return false }
+        return !list.contains { $0["id"].string == target.questionId && $0["state"].string == "pending" }
     }
     /**
      * The text of a message whose answer never came, a new session's first or a session's next; nil for every other

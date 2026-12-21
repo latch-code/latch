@@ -483,6 +483,11 @@ import LatchNativeCore
               let controlPath = pendingControl["path"].string else { throw NativeFailure.identityMismatch }
         _ = try await workspace.freeAction(path: controlPath, fields: pendingControl["fields"].object)
         guard try await workspace.pendingControl() == nil else { throw NativeFailure.invalidRecord }
+        // User-confirmed abandon clears a stuck control-pending record without sending another request.
+        try await vault.storeMetadata(NativeJSON.object(["path": .string(cancelPath), "fields": .object(controlFields)]).encoded(), name: "control-pending")
+        guard try await workspace.pendingControl() != nil else { throw NativeFailure.storageUnavailable }
+        try await workspace.settlePendingControl()
+        guard try await workspace.pendingControl() == nil else { throw NativeFailure.invalidRecord }
         var strictControl = false
         do { _ = try await workspace.freeAction(path: cancelPath, fields: ["requestId": .string(UUID().uuidString), "prompt": .string("forbidden input")]) }
         catch { strictControl = (error as? NativeFailure) == .invalidRecord }

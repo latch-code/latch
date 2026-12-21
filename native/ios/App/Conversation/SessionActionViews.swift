@@ -505,7 +505,8 @@ struct ConfigChips: View {
             .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
             .transaction { $0.animation = nil }
-            .disabled(!model.pending.isEmpty || !model.connected)
+            .disabled(!model.pending.isEmpty || !model.transportReady)
+            .opacity(model.transportReady && model.pending.isEmpty ? 1 : 0.45)
             .accessibilityLabel([control.title, control.label, control.note].compactMap { $0 }.joined(separator: " · "))
         }
         .alert("启动设置", isPresented: Binding(get: { settingNote != nil }, set: { if !$0 { settingNote = nil } })) {

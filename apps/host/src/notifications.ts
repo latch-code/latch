@@ -431,6 +431,8 @@ export class HostNotificationHub {
         if (team.state === 'kept' && team.kept !== 'stopped') {
           const roundKey = `${team.id}:${round}:kept`
           const eventId = `rdy:team:${team.id}:${round}`
+          const leadSettle = lead ? boardSettleOf(lead) : undefined
+          const leadOpened = leadSettle !== undefined && input.isAttendedOpened?.(team.leadSessionId, leadSettle) === true
           if (!this.teamSettledRounds.has(roundKey)) {
             this.teamSettledRounds.add(roundKey)
             if (!lead || !silenced(lead, undefined, 'ready')) {
@@ -440,6 +442,7 @@ export class HostNotificationHub {
                 kind: 'team-ready',
                 at: team.updatedAt || now,
                 active: true,
+                ...(leadOpened ? { opened: true as const } : {}),
                 sessionId: team.leadSessionId,
                 teamId: team.id,
                 ...(sanitizedTitle(lead?.title ?? team.goal) ? { sessionTitle: sanitizedTitle(lead?.title ?? team.goal)! } : {}),
@@ -451,8 +454,15 @@ export class HostNotificationHub {
               stillActive.add(eventId)
               changed = true
             }
-          } else if (this.byEventId.get(eventId)?.active && (!lead || (!lead.archived && !isLive(lead)))) {
-            stillActive.add(eventId)
+          } else {
+            const existing = this.byEventId.get(eventId)
+            if (existing?.active && (!lead || (!lead.archived && !isLive(lead)))) {
+              stillActive.add(eventId)
+              if (leadOpened && !existing.opened) {
+                existing.opened = true
+                changed = true
+              }
+            }
           }
         }
       }
@@ -505,7 +515,17 @@ export class HostNotificationHub {
       if (!task || task.archived || isLive(task)) continue
       const eventId = `prf:${notice.sessionId}:${notice.at}`
       stillActive.add(eventId)
-      if (this.baselinePrNotices.has(eventId) || this.byEventId.has(eventId)) continue
+      const taskSettle = boardSettleOf(task)
+      const prOpened = taskSettle !== undefined && input.isAttendedOpened?.(task.id, taskSettle) === true
+      const existingPr = this.byEventId.get(eventId)
+      if (existingPr) {
+        if (prOpened && !existingPr.opened) {
+          existingPr.opened = true
+          changed = true
+        }
+        continue
+      }
+      if (this.baselinePrNotices.has(eventId)) continue
       if (silenced(task, task.automationId, 'ready')) continue
       this.append({
         eventId,
@@ -513,6 +533,7 @@ export class HostNotificationHub {
         kind: 'pr-feedback',
         at: notice.at || now,
         active: true,
+        ...(prOpened ? { opened: true as const } : {}),
         sessionId: task.id,
         ...(task.itemId ? { itemId: task.itemId } : {}),
         ...(sanitizedTitle(task.title) ? { sessionTitle: sanitizedTitle(task.title)! } : {}),

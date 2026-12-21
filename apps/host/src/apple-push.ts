@@ -48,6 +48,11 @@ const configSchema = z.union([directConfigSchema, bridgeConfigSchema])
 /** What 设置 › 通知 saves for direct APNs: the same fields as a hand-written identity/apns.json. */
 export const apnsDirectInput = directConfigSchema.omit({ mode: true })
 export type ApnsDirectInput = z.infer<typeof apnsDirectInput>
+/** Allows updating Team ID / Key ID / environment while keeping the saved 0600 private key intact on disk. */
+export const apnsDirectUpdateInput = apnsDirectInput.extend({
+  privateKey: z.string().min(1).max(4096).optional(),
+})
+export type ApnsDirectUpdateInput = z.infer<typeof apnsDirectUpdateInput>
 export const pushEnvironment = z.enum(['sandbox', 'production'])
 export type PushEnvironment = z.infer<typeof pushEnvironment>
 export const pushToken = z.string().regex(/^(?:[0-9a-f]{2}){16,256}$/u)
@@ -419,6 +424,14 @@ export async function readApnsFile(dataDir: string): Promise<ApnsFileSummary | u
   } catch {
     throw new AppError(500, 'push-config-invalid', '请核对 identity/apns.json 的内容、文件所有者和访问权限。')
   }
+}
+
+/** Reads the saved direct APNs private key on disk for in-place metadata edits; never returned over any API. */
+export async function readApnsDirectPrivateKey(dataDir: string): Promise<string | undefined> {
+  const raw = await readPushFile(apnsConfigPath(dataDir))
+  if (!raw) return undefined
+  const config = configSchema.parse(JSON.parse(raw.toString('utf8')))
+  return config.mode === 'relay-bridge' ? undefined : config.privateKey
 }
 
 /** Checks a direct APNs key the way the sender will use it: an ES256 (P-256) private key. */

@@ -617,6 +617,11 @@ extension PhoneModel {
 
     func attendSessionChecked(_ card: PhoneBoardSessionCard) async {
         guard let settle = card.settle else { return }
+        await attendUnknownChecked(sessionId: card.id, settle: settle)
+    }
+
+    /** Records an audited `task.unknown.checked` conclusion for a session's unknown-outcome settlement. */
+    func attendUnknownChecked(sessionId: String, settle: String) async {
         guard transportReady else {
             notifyTransportBlocked(PhoneReconnectCopy.actionBlocked(
                 action: "标记已核对", restoring: restoringTransport, offline: offline, computer: currentComputerName
@@ -629,16 +634,25 @@ extension PhoneModel {
         do {
             try await ensureVerified()
             guard host == generation else { return }
-            try await workspace.attendChecked(sessionId: card.id, settle: settle)
+            try await workspace.attendChecked(sessionId: sessionId, settle: settle)
             guard host == generation else { return }
+            PhonePush.shared.retractDelivered(forSession: sessionId, computer: selectedHost?.id)
             await refresh(includeSelectedBody: false)
+            reconcileIconBadgeAfterUserRead()
         } catch {
             if host == generation && !wentAway(error) { report(error) }
         }
     }
 
     func attendSessionOpened(_ card: PhoneBoardSessionCard) async {
-        guard connected, let workspace, let settle = card.settle else { return }
+        guard let settle = card.settle else { return }
+        let ledger = PhoneNotificationLedger.shared
+        let current = ledger.summary(computer: selectedHost?.id, snapshot: snapshot, privateConfirmed: notifiesPrivate)
+        _ = ledger.markSessionRead(card.id, in: current)
+        _ = markSeen(card.id)
+        PhonePush.shared.retractDelivered(forSession: card.id, computer: selectedHost?.id)
+        reconcileIconBadgeAfterUserRead()
+        guard connected, let workspace else { return }
         let host = generation
         await workspace.attendOpened(sessionId: card.id, settle: settle)
         if host == generation { await refresh(includeSelectedBody: false) }

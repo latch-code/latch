@@ -99,7 +99,7 @@ struct WorkItemStartSheet: View {
                         }
                     }
                     if choice.workspaceId != nil {
-                        Toggle("新建工作树", isOn: $worktreeNew)
+                        Toggle("新建工作树", isOn: $worktreeNew).tint(PhoneTheme.accent)
                     }
                 }
                 if let blocker {
@@ -455,6 +455,7 @@ struct WorkProposalReviewSheet: View {
                                 Toggle(isOn: $entry.selected) {
                                     Text("收下这一条").font(.subheadline.weight(.medium))
                                 }
+                                .tint(PhoneTheme.accent)
                             }
                             LocalTextEditor(text: $entry.title, placeholder: "标题", maximumLines: 2, minimumLines: 1)
                             LocalTextEditor(text: $entry.prompt, placeholder: "要求", maximumLines: 8, minimumLines: 4)

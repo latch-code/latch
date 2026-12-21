@@ -703,7 +703,10 @@ struct NewSessionConversationView: View {
         ForEach(model.writesAwaitingConfirmation, id: \.requestId) { pending in
             PendingWriteCard(
                 title: PhonePending.words(pending),
-                detail: pending.teamRound == nil ? "未收到电脑回执，重试沿用同一请求" : nil
+                detail: !model.transportReady
+                    ? (model.restoringTransport ? "正在恢复连接，连上后可重试" : "\(model.currentComputerName) 不在线，连上后可重试")
+                    : (pending.teamRound == nil ? "未收到电脑回执，重试沿用同一请求" : nil),
+                elevated: false
             ) {
                 pendingWriteActions(pending)
             }
@@ -719,7 +722,7 @@ struct NewSessionConversationView: View {
                 }
             }
             .buttonStyle(PendingWritePillButtonStyle(emphasis: .primary))
-            .disabled(model.busy || !model.connected)
+            .disabled(model.busy || !model.transportReady)
         }
         if PhonePending.prompt(pending) != nil, PhonePending.kind(pending) == .start {
             Button("放弃这次提交") {

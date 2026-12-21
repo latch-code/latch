@@ -87,20 +87,38 @@ import SwiftUI
     }
 
     @discardableResult
+    func unmarkRead(_ eventIds: [String]) -> Bool {
+        guard let id = computerId else { return false }
+        let targets = Set(eventIds)
+        guard !targets.isEmpty, readIds.contains(where: { targets.contains($0) }) else { return false }
+        readIds.removeAll { targets.contains($0) }
+        readSet.subtract(targets)
+        UserDefaults.standard.set(readIds, forKey: Self.readKeyPrefix + id)
+        cachedKey = nil
+        revision += 1
+        return true
+    }
+
+    @discardableResult
     func markSessionRead(_ sessionId: String, in summary: PhoneNotificationSummary) -> [PhoneNotificationEntry] {
         let matching = summary.entries.filter { $0.sessionId == sessionId && !$0.isActionRequired && $0.unread }
         guard !matching.isEmpty else { return [] }
         return markRead(matching.map(\.id)) ? matching : []
     }
 
-    func markAllRead(in summary: PhoneNotificationSummary) {
-        let ids = summary.entries.filter { !$0.isActionRequired && $0.unread }.map(\.id)
-        if !ids.isEmpty { markRead(ids) }
+    @discardableResult
+    func markAllRead(in summary: PhoneNotificationSummary) -> [PhoneNotificationEntry] {
+        let targets = summary.entries.filter { !$0.isActionRequired && $0.unread }
+        let ids = targets.map(\.id)
+        guard !ids.isEmpty, markRead(ids) else { return [] }
+        return targets
     }
 
-    func dismissAllRead(in summary: PhoneNotificationSummary) {
-        let ids = summary.entries.filter { !$0.isActionRequired && !$0.unread }.map(\.id)
-        guard let computer = computerId, !ids.isEmpty else { return }
+    @discardableResult
+    func dismissAllRead(in summary: PhoneNotificationSummary) -> [PhoneNotificationEntry] {
+        let targets = summary.entries.filter { !$0.isActionRequired && !$0.unread }
+        let ids = targets.map(\.id)
+        guard let computer = computerId, !ids.isEmpty else { return [] }
         var changed = false
         for eventId in ids where !eventId.isEmpty {
             if !readSet.contains(eventId) {
@@ -114,7 +132,7 @@ import SwiftUI
                 changed = true
             }
         }
-        guard changed else { return }
+        guard changed else { return [] }
         if readIds.count > Self.maxStoredIds {
             readIds = Array(readIds.suffix(Self.maxStoredIds))
             readSet = Set(readIds)
@@ -127,6 +145,7 @@ import SwiftUI
         UserDefaults.standard.set(dismissedIds, forKey: Self.dismissKeyPrefix + computer)
         cachedKey = nil
         revision += 1
+        return targets
     }
 
     func dismiss(_ eventId: String) {
@@ -177,13 +196,14 @@ struct PhoneNotificationBellButton: View {
             ZStack {
                 ZStack {
                     Image(systemName: "bell")
-                        .font(.system(size: 17, weight: .medium))
+                        .scaledFont(17, weight: .medium, relativeTo: .body)
                         .foregroundStyle(PhoneTheme.ink)
                         .offset(x: count > 0 ? -2 : 0, y: count > 0 ? 1.5 : 0)
                     if count > 0 {
                         // Cut a clean moat out of the bell strokes directly beneath the badge so strokes never bleed through.
                         Text(badgeLabel)
-                            .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                            .scaledFont(9.5, weight: .bold, relativeTo: .caption2)
+                            .monospacedDigit()
                             .padding(.horizontal, 5.5)
                             .frame(minWidth: 18, minHeight: 18)
                             .background(.black, in: Capsule())
@@ -196,7 +216,8 @@ struct PhoneNotificationBellButton: View {
 
                 if count > 0 {
                     Text(badgeLabel)
-                        .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                        .scaledFont(9.5, weight: .bold, relativeTo: .caption2)
+                        .monospacedDigit()
                         .foregroundStyle(badgeForeground)
                         .padding(.horizontal, 4)
                         .frame(minWidth: 15, minHeight: 15)
@@ -241,9 +262,45 @@ struct PhoneNotificationCenterSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var filter: PhoneNotificationFilter = .all
     @State private var actionHaptic = 0
+    @State private var checkingUnknown: PhoneNotificationEntry?
 
     private var summary: PhoneNotificationSummary {
         ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.hasContentWindow && model.privateSnapshot.confirmed)
+    }
+
+    private var otherComputers: [PhoneComputerGroup] {
+        model.otherComputerGroups.filter { !$0.items.isEmpty }
+    }
+
+    private var otherComputerUrgentCount: Int {
+        otherComputers.reduce(0) { $0 + $1.items.count }
+    }
+
+    private var actionRequiredRemainingCount: Int {
+        summary.entries.filter(\.isActionRequired).count
+    }
+
+    private var remainingBadgeExplanation: String? {
+        guard summary.unreadCount == 0 else { return nil }
+        var parts: [String] = []
+        if actionRequiredRemainingCount > 0 {
+            parts.append("本机还有 \(actionRequiredRemainingCount) 项待处理或待核对")
+        }
+        if otherComputerUrgentCount > 0 {
+            parts.append("其他电脑还有 \(otherComputerUrgentCount) 项待处理")
+        }
+        guard !parts.isEmpty else { return nil }
+        return parts.joined(separator: "，") + "，处理后角标清零。"
+    }
+
+    private func syncAfterRead(_ entries: [PhoneNotificationEntry]) {
+        let sessions = Set(entries.map(\.sessionId))
+        for sessionId in sessions {
+            _ = model.markSeen(sessionId)
+        }
+        PhonePush.shared.retractDelivered(forSessions: sessions, computer: model.selectedHost?.id)
+        model.attendNotifications(entries: entries)
+        model.reconcileIconBadgeAfterUserRead()
     }
 
     private var filtered: [PhoneNotificationEntry] {
@@ -272,7 +329,23 @@ struct PhoneNotificationCenterSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
 
-                if filtered.isEmpty {
+                if let explanation = remainingBadgeExplanation {
+                    HStack(spacing: 6) {
+                        Image(systemName: "info.circle")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(PhoneTheme.amberIcon)
+                            .accessibilityHidden(true)
+                        Text(explanation)
+                            .font(.caption)
+                            .foregroundStyle(PhoneTheme.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+                }
+
+                if filtered.isEmpty && (filter != .all || otherComputers.isEmpty) {
                     ContentUnavailableView(
                         emptyTitle,
                         systemImage: "bell.slash",
@@ -314,6 +387,41 @@ struct PhoneNotificationCenterSheet: View {
                                         sectionHeader("已完成", detail: readyDetail, tint: PhoneTheme.muted)
                                     }
                                 }
+                                if !otherComputers.isEmpty {
+                                    Section {
+                                        ForEach(otherComputers, id: \.id) { group in
+                                            Button {
+                                                if let target = model.hosts.first(where: { $0.id == group.id }) {
+                                                    dismiss()
+                                                    Task { await model.switchComputer(target) }
+                                                }
+                                            } label: {
+                                                HStack(spacing: 10) {
+                                                    Image(systemName: "desktopcomputer")
+                                                        .font(.subheadline)
+                                                        .foregroundStyle(PhoneTheme.amberIcon)
+                                                        .frame(width: 28, height: 28)
+                                                    VStack(alignment: .leading, spacing: 2) {
+                                                        Text(group.name)
+                                                            .font(.subheadline.weight(.medium))
+                                                            .foregroundStyle(PhoneTheme.ink)
+                                                        Text("\(group.items.count) 项待处理 · 切换查看")
+                                                            .font(.caption)
+                                                            .foregroundStyle(PhoneTheme.muted)
+                                                    }
+                                                    Spacer(minLength: 4)
+                                                    Image(systemName: "chevron.forward")
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundStyle(PhoneTheme.faint)
+                                                }
+                                                .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    } header: {
+                                        sectionHeader("其他电脑待处理", detail: "\(otherComputerUrgentCount)", tint: PhoneTheme.amberIcon)
+                                    }
+                                }
                             } else {
                                 Section {
                                     notificationRows(filtered, hostNow: hostNow)
@@ -321,6 +429,7 @@ struct PhoneNotificationCenterSheet: View {
                             }
                         }
                         .listStyle(.insetGrouped)
+                        .scrollContentBackground(.hidden)
                     }
                 }
             }
@@ -328,6 +437,21 @@ struct PhoneNotificationCenterSheet: View {
             .navigationTitle("通知")
             .navigationBarTitleDisplayMode(.inline)
             .sensoryFeedback(.impact(weight: .light), trigger: actionHaptic)
+            .confirmationDialog(
+                "确认已核对这轮会话的结果？",
+                isPresented: Binding(get: { checkingUnknown != nil }, set: { if !$0 { checkingUnknown = nil } }),
+                presenting: checkingUnknown
+            ) { entry in
+                if let settle = entry.settle {
+                    Button("标为已核对") {
+                        Task { await model.attendUnknownChecked(sessionId: entry.sessionId, settle: settle) }
+                        actionHaptic &+= 1
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: { _ in
+                Text("确认已检查可能已执行的命令和改动后，这条异常提醒与角标才会消除。")
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
@@ -335,16 +459,16 @@ struct PhoneNotificationCenterSheet: View {
                 if summary.unreadCount > 0 {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("全部已读") {
-                            let toAttend = summary.entries.filter { !$0.isActionRequired && $0.unread }
-                            ledger.markAllRead(in: summary)
-                            model.attendNotifications(entries: toAttend)
+                            let marked = ledger.markAllRead(in: summary)
+                            syncAfterRead(marked)
                             actionHaptic &+= 1
                         }
                     }
                 } else if hasClearableRead {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("清空已读") {
-                            ledger.dismissAllRead(in: summary)
+                            let cleared = ledger.dismissAllRead(in: summary)
+                            syncAfterRead(cleared)
                             actionHaptic &+= 1
                         }
                     }
@@ -362,19 +486,22 @@ struct PhoneNotificationCenterSheet: View {
                     if !entry.isActionRequired {
                         Button("忽略", role: .destructive) {
                             ledger.dismiss(entry.id)
-                            PhonePush.shared.retractDelivered(forSession: entry.sessionId, computer: model.selectedHost?.id)
-                            model.attendNotifications(entries: [entry])
+                            syncAfterRead([entry])
                             actionHaptic &+= 1
                         }
                         .tint(PhoneTheme.redSolid)
+                    } else if entry.kind == "unknown-outcome", model.canRun, entry.settle != nil {
+                        Button("已核对") {
+                            checkingUnknown = entry
+                        }
+                        .tint(PhoneTheme.accent)
                     }
                 }
                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
                     if !entry.isActionRequired && entry.unread {
                         Button("已读") {
                             ledger.markRead([entry.id])
-                            PhonePush.shared.retractDelivered(forSession: entry.sessionId, computer: model.selectedHost?.id)
-                            model.attendNotifications(entries: [entry])
+                            syncAfterRead([entry])
                             actionHaptic &+= 1
                         }
                         .tint(PhoneTheme.accent)
@@ -430,12 +557,13 @@ struct PhoneNotificationCenterSheet: View {
         let shownExcerpt = hidePrivate ? nil : entry.excerpt
         let isElevated = entry.risk == "elevated"
         return Button {
-            ledger.markRead([entry.id])
-            let computer = model.selectedHost?.id
-            PhonePush.shared.retractDelivered(forSession: entry.sessionId, computer: computer)
             if !entry.isActionRequired {
-                model.attendNotifications(entries: [entry])
+                ledger.markRead([entry.id])
+                syncAfterRead([entry])
+            } else {
+                PhonePush.shared.retractDelivered(forSession: entry.sessionId, computer: model.selectedHost?.id)
             }
+            let computer = model.selectedHost?.id
             dismiss()
             if let computer {
                 Task { await model.openNotifiedSession(computer: computer, session: entry.sessionId) }
@@ -460,7 +588,7 @@ struct PhoneNotificationCenterSheet: View {
                         Spacer(minLength: 4)
                         if entry.unread {
                             Circle()
-                                .fill(entry.category == .problem ? PhoneTheme.red : entry.category == .decision ? PhoneTheme.amber : PhoneTheme.green)
+                                .fill(entry.category == .problem ? PhoneTheme.red : entry.category == .decision ? PhoneTheme.amber : PhoneTheme.accent)
                                 .frame(width: 7, height: 7)
                                 .accessibilityHidden(true)
                         }
@@ -512,6 +640,8 @@ struct PhoneNotificationCenterSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(entry.unread ? "未读，" : "")\(shownTitle)，\(isElevated ? "高风险审批等你确认" : entry.headline)\(meta.isEmpty ? "" : "，\(meta)")")
     }
 
     private func iconName(_ entry: PhoneNotificationEntry) -> String {

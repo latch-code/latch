@@ -353,10 +353,11 @@ export class RelayCore {
         if (this.connections.get(id) !== connection || this.connections.get(partner.peer.id) !== partner) return
         const send = partner.peer.send(message)
         const pending = partner.peer.metrics?.().pendingWriteBytes
-        if (pending === undefined || pending >= 24_576) {
+        if (pending === undefined || pending >= 12_288) {
           await send
         } else {
-          // Pipeline below the partner's cover/write watermark so multi-frame TLS flights pack into one 40 ms cover tick.
+          // Pipeline below the partner's cover/write watermark so multi-frame TLS flights pack into one 40 ms cover tick
+          // without ever pipelining a second 16 KiB frame into a 16 KiB high-water mark under memory pressure.
           void send.catch(() => {
             if (this.connections.get(id) === connection) this.close(id, 4400)
           })

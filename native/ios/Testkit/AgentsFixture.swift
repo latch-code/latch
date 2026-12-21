@@ -286,8 +286,11 @@ func phoneAgentsFixture(_ input: [String: Any]) throws -> [String: Any] {
             write { try NativePendingWrite(method: .post, path: "/link/api/tasks/ses_1/prompt", fields: ["prompt": .string("x")]) },
             write { try NativePendingWrite(method: .post, path: "/link/api/tasks/ses_1/config", fields: ["configId": .string("model")]) },
             write { try NativePendingWrite(method: .post, path: "/link/api/tasks", fields: ["prompt": .string("x"), "customAgentId": .string(PhoneAgents.generalId)]) },
+            write { try NativePendingWrite(method: .post, path: "/link/api/tasks/ses_1/questions/q_1/answer", fields: ["answers": .array([])]) },
+            write { try NativePendingWrite(method: .post, path: "/link/api/approvals/apr_1", fields: ["decision": .string("allow")]) },
         ],
         "delivered": try deliveredCases(),
+        "questionAnswered": try questionAnsweredCases(),
         "queued": try queuedCases(),
         "joined": [PhonePending.joined("  ", "回来的"), PhonePending.joined("新写的", "回来的")],
     ]
@@ -321,6 +324,37 @@ private func memoryCases(_ value: NativeJSON) -> [String: Any] {
             guard let source = PhoneMemories.source(memory) else { return NSNull() }
             return [source.words, source.external ? "external" : "", source.sessionId ?? ""]
         },
+    ]
+}
+
+/** Auto-settlement for question answers requires live session detail with an explicit questions array where qid is no longer pending. */
+private func questionAnsweredCases() throws -> [Bool] {
+    let answer = try NativePendingWrite(method: .post, path: "/link/api/tasks/ses_1/questions/q_1/answer", fields: ["answers": .array([])])
+    let answered = NativeJSON.object([
+        "summary": .object(["id": .string("ses_1")]),
+        "questions": .array([.object(["id": .string("q_1"), "state": .string("answered")])]),
+    ])
+    let cleared = NativeJSON.object([
+        "summary": .object(["id": .string("ses_1")]),
+        "questions": .array([]),
+    ])
+    let stillPending = NativeJSON.object([
+        "summary": .object(["id": .string("ses_1")]),
+        "questions": .array([.object(["id": .string("q_1"), "state": .string("pending")])]),
+    ])
+    let missingArray = NativeJSON.object([
+        "summary": .object(["id": .string("ses_1")]),
+    ])
+    let otherSession = NativeJSON.object([
+        "summary": .object(["id": .string("ses_2")]),
+        "questions": .array([]),
+    ])
+    return [
+        PhonePending.questionAnswered(answer, detail: answered),
+        PhonePending.questionAnswered(answer, detail: cleared),
+        PhonePending.questionAnswered(answer, detail: stillPending),
+        PhonePending.questionAnswered(answer, detail: missingArray),
+        PhonePending.questionAnswered(answer, detail: otherSession),
     ]
 }
 

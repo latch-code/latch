@@ -254,14 +254,50 @@ extension PhoneModel {
         refreshReviewShortcuts()
         return true
     }
-    /** 标为已读 or 标为未读 from the list, with 撤销 for five seconds. */
+    /** 标为已读 or 标为未读 from the list, synchronized with Notification Center, icon badge, and Host `attend` (with 5 s 撤销). */
     func toggleSeen(_ id: String) {
         let task = summary(of: id)
         if unread(task) {
-            if markSeen(id) { offerUndo("已标为已读") { [weak self] in _ = self?.markUnread(id) } }
+            if markSeen(id) {
+                let ledger = PhoneNotificationLedger.shared
+                let current = ledger.summary(computer: selectedHost?.id, snapshot: snapshot, privateConfirmed: notifiesPrivate)
+                let newlyRead = ledger.markSessionRead(id, in: current)
+                PhonePush.shared.retractDelivered(forSession: id, computer: selectedHost?.id)
+                if !newlyRead.isEmpty { attendNotifications(entries: newlyRead) }
+                reconcileIconBadgeAfterUserRead()
+                let markedIds = newlyRead.map(\.id)
+                offerUndo("已标为已读") { [weak self] in
+                    guard let self else { return }
+                    _ = self.markUnread(id)
+                    if !markedIds.isEmpty {
+                        PhoneNotificationLedger.shared.unmarkRead(markedIds)
+                        self.reconcileIconBadgeAfterUserRead()
+                    }
+                }
+            }
         } else if markUnread(id) {
             offerUndo("已标为未读") { [weak self] in _ = self?.markSeen(id) }
         }
+    }
+    /** Immediately synchronizes SpringBoard's icon badge and Lock Screen retraction right after an explicit user read action. */
+    func reconcileIconBadgeAfterUserRead() {
+        #if LATCH_SCREENS
+        if staged { return }
+        #endif
+        let push = PhonePush.shared
+        guard hasLiveSnapshot else {
+            push.invalidateBadgeMemo()
+            return
+        }
+        let summary = PhoneNotificationLedger.shared.summary(
+            computer: selectedHost?.id,
+            snapshot: snapshot,
+            privateConfirmed: notifiesPrivate
+        )
+        let otherUrgent = otherComputerGroups.reduce(0) { $0 + $1.items.count }
+        let badge = PhoneBadgePolicy.iconBadge(mode: push.badgeMode, summary: summary, otherComputerUrgentCount: otherUrgent)
+        push.syncBadge(count: badge, force: true)
+        push.retractDeliveredIfNeeded(activeCount: summary.urgentBadgeCount, badgeCount: badge, host: selectedHost, force: badge == 0)
     }
     func unread(_ task: NativeJSON) -> Bool { seenState?.unread(task) ?? false }
     /**

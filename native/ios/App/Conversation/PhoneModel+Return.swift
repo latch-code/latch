@@ -20,25 +20,27 @@ extension PhoneModel {
     }
 }
 
-/** Above the first row that arrived while the person was away; gone after a send or once scrolled past. */
+/** Above the first row that arrived while the person was away; gone after a send, tap, or leaving the session. */
 struct ConversationAwayDivider: View {
     @EnvironmentObject private var model: PhoneModel
-    @State private var seen = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            Rectangle().fill(PhoneTheme.amber.opacity(0.55)).frame(height: 0.75)
-            Text("新")
-                .font(PhoneTheme.caption.weight(.semibold))
-                .foregroundStyle(PhoneTheme.amber)
-                .fixedSize()
-            Rectangle().fill(PhoneTheme.amber.opacity(0.55)).frame(height: 0.75)
+        Button { model.clearAwayDivider() } label: {
+            HStack(spacing: 8) {
+                Rectangle().fill(PhoneTheme.lineStrong).frame(height: 0.75)
+                Text("新消息")
+                    .font(PhoneTheme.caption.weight(.semibold))
+                    .foregroundStyle(PhoneTheme.accentText)
+                    .fixedSize()
+                Rectangle().fill(PhoneTheme.lineStrong).frame(height: 0.75)
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 2)
+        .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("新消息")
-        .onAppear { seen = true }
-        .onDisappear { if seen { model.clearAwayDivider() } }
+        .accessibilityLabel("新消息分隔线")
+        .accessibilityHint("轻点清除标记")
     }
 }
 

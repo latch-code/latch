@@ -108,8 +108,10 @@ describe.skipIf(process.env.LATCH_ELECTRON_E2E !== '1' || process.platform !== '
       // The IDs come back for editing; the key itself never does.
       await expect.poll(() => form.getByLabel('Team ID').inputValue()).toBe('ABCDE12345')
       await form.getByText('已保存 · 重新选择才会替换', { exact: true }).waitFor()
+      await expect.poll(() => save.isDisabled()).toBe(false)
       await capture('6-dialog-saved', true)
       await page.getByRole('button', { name: '移除密钥', exact: true }).click()
+      await page.getByRole('dialog', { name: '移除 Apple 推送密钥？' }).getByRole('button', { name: '移除密钥', exact: true }).click()
       await form.waitFor({ state: 'hidden' })
       await row.getByText('未配置', { exact: true }).waitFor()
     } finally {

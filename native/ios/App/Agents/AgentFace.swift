@@ -570,17 +570,17 @@ struct GridPath: Shape {
     }
 }
 
-/** The state badge beside a face: running in accent pill, waiting in amber pill, failed in red pill. */
+/** The state badge beside a face: running in calm neutral pill, waiting in amber pill, failed in red pill. */
 struct FaceWord: View {
     let face: PhoneAgentFace
     let words: String
     var body: some View {
-        let tint: Color = face == .waiting ? PhoneTheme.amber : face == .failed ? PhoneTheme.red : face == .running ? PhoneTheme.accent : PhoneTheme.muted
-        let tinted = face == .waiting || face == .failed || face == .running
+        let tint: Color = face == .waiting ? PhoneTheme.amber : face == .failed ? PhoneTheme.red : face == .running ? PhoneTheme.ink2 : PhoneTheme.muted
+        let tinted = face == .waiting || face == .failed
         HStack(spacing: 4) {
             if face == .running {
                 Circle()
-                    .fill(tint)
+                    .fill(PhoneTheme.ink2)
                     .frame(width: 5, height: 5)
                     .accessibilityHidden(true)
             }
@@ -588,8 +588,8 @@ struct FaceWord: View {
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(tint)
         }
-        .padding(.horizontal, tinted ? 6 : 0)
-        .padding(.vertical, tinted ? 2 : 0)
-        .background(tinted ? tint.opacity(0.12) : Color.clear, in: Capsule())
+        .padding(.horizontal, (tinted || face == .running) ? 6 : 0)
+        .padding(.vertical, (tinted || face == .running) ? 2 : 0)
+        .background(tinted ? tint.opacity(0.12) : face == .running ? PhoneTheme.sunken : Color.clear, in: Capsule())
     }
 }

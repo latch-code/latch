@@ -83,14 +83,26 @@ struct PhoneReminderBanner: Identifiable, Equatable {
             reminder = nil
         }
     }
-    /** A sheet or a push while a card is up changes the bar it must clear, so it is measured again until none is left. */
+    /** Re-measures bar clearance on orientation/layout shifts and a gentle 1.5 s cadence while a card is up. */
     private func follow() {
         guard following == nil else { return }
         following = Task { @MainActor [weak self] in
+            let orientationObserver = NotificationCenter.default.addObserver(
+                forName: UIDevice.orientationDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.hasVisibleCard else { return }
+                    let next = self.measure?() ?? 0
+                    if abs(next - self.below) >= 2 { self.below = next }
+                }
+            }
+            defer { NotificationCenter.default.removeObserver(orientationObserver) }
             while let self, self.hasVisibleCard {
                 let next = self.measure?() ?? 0
                 if abs(next - self.below) >= 2 { self.below = next }
-                do { try await Task.sleep(for: .milliseconds(250)) } catch { break }
+                do { try await Task.sleep(for: .milliseconds(1500)) } catch { break }
             }
             self?.following = nil
         }
@@ -291,7 +303,7 @@ private struct PhoneReminderCard: View {
                         .padding(.horizontal, 7)
                         .frame(height: 24)
                         .background(PhoneTheme.bubble, in: Capsule())
-                        .frame(minWidth: 36, minHeight: 44)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -306,7 +318,7 @@ private struct PhoneReminderCard: View {
                         .foregroundStyle(PhoneTheme.muted)
                 }
                 .frame(width: 24, height: 24)
-                .frame(width: 36, height: 44)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -316,7 +328,7 @@ private struct PhoneReminderCard: View {
         .background {
             let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
             shape
-                .fill(colorScheme == .dark ? Color(white: 0.14) : Color.white)
+                .fill(PhoneTheme.pop)
                 .shadow(color: .black.opacity(colorScheme == .dark ? 0.58 : 0.16), radius: 18, y: 8)
                 .overlay {
                     shape.strokeBorder(banner.borderTint, lineWidth: 0.85)
@@ -413,13 +425,13 @@ private struct PhoneNoticeCard: View {
                 } label: {
                     Text(action.title)
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(PhoneTheme.accent)
+                        .foregroundStyle(PhoneTheme.accentText)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 10)
                         .frame(height: 28)
                         .background(PhoneTheme.accent.opacity(colorScheme == .dark ? 0.20 : 0.11), in: Capsule())
-                        .frame(minHeight: 44)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -433,7 +445,7 @@ private struct PhoneNoticeCard: View {
                         .foregroundStyle(PhoneTheme.muted)
                 }
                 .frame(width: 24, height: 24)
-                .frame(width: 36, height: 44)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -445,7 +457,7 @@ private struct PhoneNoticeCard: View {
         .background {
             let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
             shape
-                .fill(colorScheme == .dark ? Color(white: 0.14) : Color.white)
+                .fill(PhoneTheme.pop)
                 .shadow(color: .black.opacity(colorScheme == .dark ? 0.58 : 0.15), radius: 18, y: 8)
                 .overlay {
                     shape.strokeBorder(

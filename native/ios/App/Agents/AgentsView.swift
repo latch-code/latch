@@ -722,7 +722,7 @@ private struct AgentList: View {
                     Spacer(minLength: 6)
                     Text("运行中")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(PhoneTheme.accent)
+                        .foregroundStyle(PhoneTheme.ink2)
                 }
             }
         }
@@ -1106,7 +1106,7 @@ private struct AgentList: View {
                     Spacer(minLength: 6)
                     Text(topic.statusWords ?? "运行中")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(PhoneTheme.accent)
+                        .foregroundStyle(PhoneTheme.ink2)
                 }
             }
         }
@@ -1576,7 +1576,7 @@ private struct UnifiedIMRowView: View, @MainActor Equatable {
         switch item.previewTone {
         case .warn: return PhoneTheme.amber
         case .failed: return PhoneTheme.red
-        case .running: return PhoneTheme.accent
+        case .running: return PhoneTheme.ink2
         case .done, .neutral: return PhoneTheme.muted
         }
     }

@@ -114,11 +114,11 @@ private struct DispatchSheet: View {
                         }
                     }
                     if review.canRemember && review.sessionCount > 0 {
-                        Toggle("记住这套执行配置", isOn: $review.remember)
+                        Toggle("记住这套执行配置", isOn: $review.remember).tint(PhoneTheme.accent)
                         Text("下次这位 Agent 派发时使用。").font(.caption).foregroundStyle(PhoneTheme.muted)
                     }
                     if review.offersAdditions {
-                        Toggle("允许本轮追加代码任务", isOn: $review.allowAdditions).disabled(!review.canAdd)
+                        Toggle("允许本轮追加代码任务", isOn: $review.allowAdditions).tint(PhoneTheme.accent).disabled(!review.canAdd)
                         Text(review.canAdd ? "仅限本轮同一项目、相同配置的独立工作树。追加无需再问，会增加用量，可在分工中撤回。" :
                              "选中代码任务并保留初始配置和独立工作树后才能允许追加。")
                             .font(.caption).foregroundStyle(review.allowAdditions ? PhoneTheme.amber : PhoneTheme.muted)
@@ -196,13 +196,13 @@ private struct DispatchSheet: View {
             if let warning = task["continuationWarning"].string { Text(PhoneConversation.visible(warning)).font(.caption).foregroundStyle(PhoneTheme.amber) }
         } else {
             if task["team"] == .null && (task["worktreeSupported"].bool || review.worktree(task)) {
-                Toggle("独立工作树", isOn: Binding(get: { review.worktree(task) }, set: { review.setWorktree($0, for: task) })).font(.subheadline)
+                Toggle("独立工作树", isOn: Binding(get: { review.worktree(task) }, set: { review.setWorktree($0, for: task) })).tint(PhoneTheme.accent).font(.subheadline)
             } else if review.worktree(task) { Text("独立工作树").font(.caption) }
             if !review.worktree(task) { Text("直接在项目目录执行").font(.caption).foregroundStyle(PhoneTheme.amber) }
             else if !task["worktreeSupported"].bool { Text("工作树不可用，请取消勾选或重新发起。").font(.caption).foregroundStyle(PhoneTheme.red) }
         }
         Toggle(task["returnScope"].string == "summary" ? "自动交回摘要" : "自动交回摘要和证据",
-               isOn: Binding(get: { review.scope(task) != "none" }, set: { review.setReturn($0, for: task) })).font(.subheadline)
+               isOn: Binding(get: { review.scope(task) != "none" }, set: { review.setReturn($0, for: task) })).tint(PhoneTheme.accent).font(.subheadline)
     }
     @ViewBuilder private func editor(_ task: NativeJSON, _ role: NativeJSON, _ profile: PhoneDispatchReview.Profile) -> some View {
         let harness = profile.harness

@@ -39,6 +39,7 @@ export class EdgeDenials {
  */
 export class EdgeStateStore implements RelayStateStore {
   private readonly sql: EdgeSql
+  private cachedNextExpiry: number | null | undefined = undefined
   constructor(sql: EdgeSql) {
     this.sql = sql
     sql.exec('CREATE TABLE IF NOT EXISTS replay (nonce TEXT NOT NULL PRIMARY KEY, expires INTEGER NOT NULL)')
@@ -51,6 +52,9 @@ export class EdgeStateStore implements RelayStateStore {
   }
   addReplay(nonce: string, expires: number): void {
     this.sql.exec('INSERT OR REPLACE INTO replay (nonce, expires) VALUES (?, ?)', nonce, expires)
+    if (this.cachedNextExpiry === null || (this.cachedNextExpiry !== undefined && expires < this.cachedNextExpiry)) {
+      this.cachedNextExpiry = expires
+    }
   }
   hasHolder(holderKey: string): boolean {
     return this.sql.exec('SELECT 1 FROM holders WHERE holder_key = ? LIMIT 1', holderKey).toArray().length > 0
@@ -62,11 +66,14 @@ export class EdgeStateStore implements RelayStateStore {
     return Number(this.sql.exec('SELECT COUNT(*) AS count FROM holders WHERE route_day = ?', routeDay).toArray()[0]?.count ?? 0)
   }
   nextExpiry(_now: number): number | null {
+    if (this.cachedNextExpiry !== undefined) return this.cachedNextExpiry
     const value = this.sql.exec('SELECT MIN(expires) AS next FROM replay').toArray()[0]?.next
-    return typeof value === 'number' && Number.isFinite(value) ? value : null
+    this.cachedNextExpiry = typeof value === 'number' && Number.isFinite(value) ? value : null
+    return this.cachedNextExpiry
   }
   sweep(now: number, today: number): void {
     this.sql.exec('DELETE FROM replay WHERE expires < ?', now)
     this.sql.exec('DELETE FROM holders WHERE day < ?', today - 1)
+    this.cachedNextExpiry = undefined
   }
 }

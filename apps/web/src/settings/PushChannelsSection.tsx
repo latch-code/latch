@@ -1,7 +1,18 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Bell, FileKey, KeyRound, Pencil, Plus, Send, Smartphone, Trash2, Webhook } from 'lucide-react'
 import type { PushChannelEvents, PushChannelKind, PushChannelView, PushStatusResponse } from '@latch-code/protocol'
-import { Button, Dialog, IconButton, InlineNotice, SegmentedControl, StatusWord, Switch, SwitchRow, TextField } from '@latch-code/ui'
+import {
+  Button,
+  ConfirmDialog,
+  Dialog,
+  IconButton,
+  InlineNotice,
+  SegmentedControl,
+  StatusWord,
+  Switch,
+  SwitchRow,
+  TextField,
+} from '@latch-code/ui'
 import { api, inlineError } from '../core/api.ts'
 import { currentLocale, defineCopy, useLocale } from '../core/i18n.ts'
 import { IconTile, SettingsGroup, SettingsRow } from './common.tsx'
@@ -24,6 +35,7 @@ const COPY = defineCopy(
     appleKeyTitle: 'Apple 推送密钥',
     teamId: 'Team ID',
     keyId: 'Key ID',
+    idFormatPlaceholder: '10 位字母或数字',
     environment: '环境',
     keyFile: '.p8 密钥',
     chooseKey: '选择 .p8 文件',
@@ -31,6 +43,10 @@ const COPY = defineCopy(
     keyKept: '已保存 · 重新选择才会替换',
     keyNotP8: '不是 .p8 密钥文件',
     removeKey: '移除密钥',
+    confirmRemoveKeyTitle: '移除 Apple 推送密钥？',
+    confirmRemoveKeyMessage: '移除后，这台 Mac 将停止直接发送 Apple 锁屏提醒（若配置了支持推送桥的转发服务会自动回退）。',
+    confirmRemoveChannelTitle: (name: string) => `删除推送通道「${name}」？`,
+    confirmRemoveChannelMessage: '删除后该通道将不再接收完成、异常与审批推送，已保存的令牌也会一并清除。',
     testPhones: '测试',
     testPhonesSent: (count: number) => `已发往 ${count} 台手机`,
     statusReady: '已就绪',
@@ -110,6 +126,7 @@ const COPY = defineCopy(
     appleKeyTitle: 'Apple push key',
     teamId: 'Team ID',
     keyId: 'Key ID',
+    idFormatPlaceholder: '10 letters or digits',
     environment: 'Environment',
     keyFile: '.p8 key',
     chooseKey: 'Choose .p8 file',
@@ -117,6 +134,11 @@ const COPY = defineCopy(
     keyKept: 'Saved · choose a file to replace it',
     keyNotP8: 'Not a .p8 key file',
     removeKey: 'Remove key',
+    confirmRemoveKeyTitle: 'Remove Apple push key?',
+    confirmRemoveKeyMessage:
+      'This Mac will stop sending direct Apple lock-screen pushes (falling back to a relay push bridge if configured).',
+    confirmRemoveChannelTitle: (name: string) => `Delete push channel “${name}”?`,
+    confirmRemoveChannelMessage: 'This channel will stop receiving alerts and its saved token will be removed.',
     testPhones: 'Test',
     testPhonesSent: (count: number) => `Sent to ${count} phone(s)`,
     statusReady: 'Ready',
@@ -271,6 +293,8 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
   const [keyForm, setKeyForm] = useState<AppleKeyForm>({ teamId: '', keyId: '', environment: 'production', privateKey: '', fileName: '' })
   const [keyBusy, setKeyBusy] = useState(false)
   const [keyError, setKeyError] = useState('')
+  const [confirmRemoveKey, setConfirmRemoveKey] = useState(false)
+  const [confirmRemoveChannel, setConfirmRemoveChannel] = useState<PushChannelView | null>(null)
   const [phoneTest, setPhoneTest] = useState<{ busy: boolean; ok?: boolean; message?: string }>({ busy: false })
   const keyInput = useRef<HTMLInputElement>(null)
 
@@ -475,7 +499,7 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
           teamId: keyForm.teamId.trim().toUpperCase(),
           keyId: keyForm.keyId.trim().toUpperCase(),
           environment: keyForm.environment,
-          privateKey: keyForm.privateKey,
+          ...(keyForm.privateKey.length > 0 ? { privateKey: keyForm.privateKey } : {}),
         },
       })
       setKeyForm(current => ({ ...current, privateKey: '', fileName: '' }))
@@ -521,7 +545,9 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
   }
 
   const keyComplete =
-    /^[A-Za-z0-9]{10}$/u.test(keyForm.teamId.trim()) && /^[A-Za-z0-9]{10}$/u.test(keyForm.keyId.trim()) && keyForm.privateKey.length > 0
+    /^[A-Za-z0-9]{10}$/u.test(keyForm.teamId.trim())
+    && /^[A-Za-z0-9]{10}$/u.test(keyForm.keyId.trim())
+    && (Boolean(savedKey) || keyForm.privateKey.length > 0)
 
   const canSubmit =
     form.name.trim().length > 0
@@ -547,7 +573,7 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
             description={apnsDescription()}
             trailing={
               <span className="push-channel-actions">
-                <StatusWord tone={apns?.state === 'ready' ? 'done' : apns?.state === 'unusable' ? 'warn' : 'neutral'}>
+                <StatusWord tone={apns?.state === 'unusable' ? 'warn' : 'neutral'}>
                   {apns?.state === 'ready' ? COPY.statusReady : apns?.state === 'unusable' ? COPY.statusWarn : COPY.statusOff}
                 </StatusWord>
                 {apns?.state === 'ready' && apns.subscribedDevices > 0 && (
@@ -565,7 +591,7 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
           />
           {!phoneTest.busy && phoneTest.message && (
             <div className="push-channel-feedback">
-              <StatusWord tone={phoneTest.ok ? 'done' : 'warn'}>{phoneTest.message}</StatusWord>
+              <StatusWord tone={phoneTest.ok ? 'done' : 'failed'}>{phoneTest.message}</StatusWord>
             </div>
           )}
         </div>
@@ -624,7 +650,7 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
                           icon={Trash2}
                           label={COPY.remove}
                           disabled={rowBusy}
-                          onClick={() => void deleteChannel(channel)}
+                          onClick={() => setConfirmRemoveChannel(channel)}
                         />
                         <Switch
                           label={COPY.enable}
@@ -637,7 +663,7 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
                   />
                   {test && !test.busy && test.message && (
                     <div className="push-channel-feedback">
-                      <StatusWord tone={test.ok ? 'done' : 'warn'}>{test.message}</StatusWord>
+                      <StatusWord tone={test.ok ? 'done' : 'failed'}>{test.message}</StatusWord>
                     </div>
                   )}
                 </div>
@@ -662,7 +688,7 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
         footer={
           <>
             {savedKey && (
-              <Button size="md" variant="danger" icon={Trash2} disabled={keyBusy} onClick={() => void removeKey()}>
+              <Button size="md" variant="danger" icon={Trash2} disabled={keyBusy} onClick={() => setConfirmRemoveKey(true)}>
                 {COPY.removeKey}
               </Button>
             )}
@@ -678,6 +704,7 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
           <div className="push-channel-grid">
             <TextField
               label={COPY.teamId}
+              placeholder={COPY.idFormatPlaceholder}
               value={keyForm.teamId}
               maxLength={10}
               autoComplete="off"
@@ -690,6 +717,7 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
             />
             <TextField
               label={COPY.keyId}
+              placeholder={COPY.idFormatPlaceholder}
               value={keyForm.keyId}
               maxLength={10}
               autoComplete="off"
@@ -739,6 +767,33 @@ export function PushChannelsSection({ enabled, appleKey = false }: { enabled: bo
           {keyError && <InlineNotice tone="error">{keyError}</InlineNotice>}
         </div>
       </Dialog>
+      {confirmRemoveKey && (
+        <ConfirmDialog
+          title={COPY.confirmRemoveKeyTitle}
+          message={COPY.confirmRemoveKeyMessage}
+          confirmLabel={COPY.removeKey}
+          danger
+          onConfirm={async () => {
+            setConfirmRemoveKey(false)
+            await removeKey()
+          }}
+          onClose={() => setConfirmRemoveKey(false)}
+        />
+      )}
+      {confirmRemoveChannel && (
+        <ConfirmDialog
+          title={COPY.confirmRemoveChannelTitle(confirmRemoveChannel.name)}
+          message={COPY.confirmRemoveChannelMessage}
+          confirmLabel={COPY.remove}
+          danger
+          onConfirm={async () => {
+            const target = confirmRemoveChannel
+            setConfirmRemoveChannel(null)
+            await deleteChannel(target)
+          }}
+          onClose={() => setConfirmRemoveChannel(null)}
+        />
+      )}
       <Dialog
         open={dialogOpen}
         size="lg"

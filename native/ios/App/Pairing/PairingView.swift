@@ -45,7 +45,7 @@ struct PairingView: View {
                     Text("仅当 Mac 的系统窗口也显示这六位数字时，才在 Mac 上允许连接。").foregroundStyle(.secondary).multilineTextAlignment(.center)
                     Button("数字不一致，取消连接", role: .cancel) { model.cancelPairing(); close() }.buttonStyle(PhoneActionStyle(.secondary))
                 } else {
-                    Image(systemName: "laptopcomputer").font(.system(size: 44)).foregroundStyle(.secondary)
+                    Image(systemName: "laptopcomputer").scaledFont(44).foregroundStyle(.secondary).accessibilityHidden(true)
                     Text("在 Mac 上确认").font(.title2.weight(.semibold))
                     Text("在 Mac 的系统窗口中，用 Touch ID 或登录密码允许这台设备。").foregroundStyle(.secondary).multilineTextAlignment(.center)
                     Button("取消") { model.cancelPairing(); close() }.buttonStyle(PhoneActionStyle(.secondary))
@@ -53,7 +53,7 @@ struct PairingView: View {
             }
         case let .connected(name):
             PairingStep {
-                Image(systemName: "checkmark.circle.fill").font(.system(size: 44)).foregroundStyle(.tint)
+                Image(systemName: "checkmark.circle.fill").scaledFont(44).foregroundStyle(PhoneTheme.green).accessibilityHidden(true)
                 Text("已连接「\(name)」").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
             }
         case let .failed(failure):
@@ -91,7 +91,11 @@ extension PairingView {
 private struct PairingStep<Content: View>: View {
     @ViewBuilder let content: Content
     var body: some View {
-        VStack(spacing: 20) { content }.padding(32).frame(maxWidth: 460, maxHeight: .infinity)
+        VStack(spacing: 20) { content }
+            .padding(32)
+            .frame(maxWidth: 460, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(PhoneTheme.canvas)
     }
 }
 
@@ -127,6 +131,11 @@ private struct PairingScanner: View {
             PairingStep {
                 ProgressView().controlSize(.large).accessibilityHidden(true)
                 statusTitle("正在准备连接…")
+                Button("取消") {
+                    submitting = false
+                    model.cancelPairing()
+                    close()
+                }.buttonStyle(PhoneActionStyle(.secondary))
             }
         } else {
             scannerContent

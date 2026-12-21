@@ -915,6 +915,43 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     const silent = new HostNotificationHub(() => false)
     expect(silent.reconcile(makeInput({ tasks: [stopped] }))).toBe(false)
   })
+  it('marks team-ready and pr-feedback notifications opened once their session settlement is attended', () => {
+    const hub = new HostNotificationHub(() => false)
+    const lead = makeTask({ id: 'lead-open', status: 'idle', runId: 'r-lead', runOutcome: 'completed' })
+    const prTask = makeTask({ id: 'pr-open', status: 'idle', runId: 'r-pr', runOutcome: 'completed' })
+    const team: TeamSummary = {
+      id: 'tem_open',
+      leadSessionId: 'lead-open',
+      state: 'running',
+      round: 1,
+      members: [{ itemId: 'w_1', sessionId: 'mem-1', title: 'Part A', name: 'Part A', harnessId: 'standard', state: 'running' }],
+      createdAt: '2026-12-01T12:00:00.000Z',
+      updatedAt: '2026-12-01T12:00:00.000Z',
+    }
+    hub.reconcile(makeInput({ tasks: [lead, prTask], teams: [team] }))
+
+    const keptTeam: TeamSummary = { ...team, state: 'kept', updatedAt: '2026-12-01T12:01:00.000Z' }
+    const prNotices = [{ sessionId: 'pr-open', at: '2026-12-01T12:01:05.000Z', outcome: 'held' }]
+    expect(hub.reconcile(makeInput({ tasks: [lead, prTask], teams: [keptTeam], prNotices }))).toBe(true)
+    const before = hub.viewFor({ dataScope: 'all' }).items
+    expect(before.find(i => i.eventId === 'rdy:team:tem_open:1')?.opened).toBeUndefined()
+    expect(before.find(i => i.eventId === 'prf:pr-open:2026-12-01T12:01:05.000Z')?.opened).toBeUndefined()
+
+    const attended = new Set<string>(['lead-open:r-lead', 'pr-open:r-pr'])
+    expect(
+      hub.reconcile(
+        makeInput({
+          tasks: [lead, prTask],
+          teams: [keptTeam],
+          prNotices,
+          isAttendedOpened: (sid, settle) => attended.has(`${sid}:${settle}`),
+        }),
+      ),
+    ).toBe(true)
+    const after = hub.viewFor({ dataScope: 'all' }).items
+    expect(after.find(i => i.eventId === 'rdy:team:tem_open:1')?.opened).toBe(true)
+    expect(after.find(i => i.eventId === 'prf:pr-open:2026-12-01T12:01:05.000Z')?.opened).toBe(true)
+  })
   it('keeps the told interrupted runs in a 0600 file that survives a restart and starts empty when unreadable', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'latch-test-interrupted-'))
     try {

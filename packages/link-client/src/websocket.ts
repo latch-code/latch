@@ -357,18 +357,40 @@ export class RelaySocket {
             this.actualWriteBytes -= frame.length
           })
           const timer = setTimeout(() => {
+            this.stream.off('drain', onDrain)
             this.close(4302, 'RELAY_SEND_STALLED')
             reject(codedError('Relay send stalled', 'RELAY_SEND_STALLED'))
           }, this.policy.sendTimeoutMs ?? 3000)
-          this.stream.write(frame, error => {
+          let writeDone = false
+          let waitingDrain = false
+          const finish = () => {
             clearTimeout(timer)
+            this.stream.off('drain', onDrain)
             completed()
-            if (error) reject(codedError('Relay send failed', safeErrorCode(error) ?? 'RELAY_SEND_FAILED'))
-            else {
-              this.writtenBytes += frame.length
-              resolve()
+            this.writtenBytes += frame.length
+            resolve()
+          }
+          const onDrain = () => {
+            waitingDrain = false
+            if (writeDone) finish()
+          }
+          const ok = this.stream.write(frame, error => {
+            writeDone = true
+            if (error) {
+              clearTimeout(timer)
+              this.stream.off('drain', onDrain)
+              completed()
+              reject(codedError('Relay send failed', safeErrorCode(error) ?? 'RELAY_SEND_FAILED'))
+              return
+            }
+            if (!waitingDrain || this.failure || this.stream.destroyed || this.stream.writableLength === 0) {
+              finish()
             }
           })
+          if (!ok && !writeDone && !this.failure && !this.stream.destroyed) {
+            waitingDrain = true
+            this.stream.once('drain', onDrain)
+          }
         })
       })
       .finally(() => {
@@ -732,6 +754,7 @@ export async function connectRelay(options: {
         resolve(
           new RelaySocket(socket, true, head, {
             ...(lease ? { permitted } : {}),
+            ...(!isControlPath ? { sendHighWaterMark: () => 262_144 } : {}),
             sendTimeoutMs: 15_000,
             pingIntervalMs: options.edge ? EDGE_RELAY.pingIntervalMs : 25_000,
             deadAfterMs: options.edge ? EDGE_RELAY.clientDeadAfterMs : 60_000,

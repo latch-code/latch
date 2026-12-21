@@ -355,6 +355,7 @@ describe('设置 › 连接转发', () => {
         await expect.poll(() => state.patched).toEqual([{ id: '2'.repeat(32), disabled: true }])
         await page.getByTestId('relay-own').nth(4).getByRole('button', { name: '更多' }).click()
         await page.getByRole('menuitem', { name: '从这台 Mac 移除' }).last().click()
+        await page.getByRole('dialog').getByRole('button', { name: '移除', exact: true }).click()
         await expect.poll(() => state.deleted).toEqual(['5'.repeat(32)])
         // A saved address outside the book's grammar can only be removed.
         await page.getByTestId('relay-own').filter({ hasText: '地址无效' }).getByRole('button', { name: '更多' }).click()
@@ -539,6 +540,7 @@ describe('设置 › 连接转发', () => {
       await added.getByText('连接中', { exact: true }).waitFor()
       await added.getByRole('button', { name: '更多' }).click()
       await page.getByRole('menuitem', { name: '从这台 Mac 移除' }).click()
+      await page.getByRole('dialog').getByRole('button', { name: '移除', exact: true }).click()
       await added.waitFor({ state: 'detached' })
       await page.reload()
       await connected(page)

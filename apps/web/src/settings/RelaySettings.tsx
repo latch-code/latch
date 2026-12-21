@@ -87,10 +87,15 @@ const COPY = defineCopy(
     officialKind: '官方',
     ownKind: '自己的',
     paddingMode: '连接省电模式',
+    paddingSectionTitle: '中继连接省电',
+    paddingSectionMeta: '本机生效',
     paddingAdaptive: '智能低功耗',
     paddingStrict: '恒定掩护',
-    paddingAdaptiveHint: '对话与敏感操作保持全速掩护；静置后自动降低心跳频率，手机离屏自动静默待机。',
-    paddingStrictHint: '始终保持 250ms 恒定流量掩护，防护最高但会增加电量与中继流量消耗。',
+    paddingAdaptiveHint:
+      '仅作用于这台 Mac 的中继侧策略（手机端可在 App 设置中单独调整）。对话与敏感操作保持全速掩护；静置后自动降低心跳频率。',
+    paddingStrictHint: '仅作用于这台 Mac 的中继侧策略。始终保持 250ms 恒定流量掩护，防护最高但会增加电量与中继流量消耗。',
+    confirmRemoveRelayTitle: (host: string) => `移除转发服务「${host}」？`,
+    confirmRemoveRelayMessage: '移除后，手机将不再通过此转发服务连接这台 Mac。如有需要可重新导入配置文件。',
     more: '更多',
     test: '测试',
     enable: '启用',
@@ -247,12 +252,16 @@ const COPY = defineCopy(
     officialKind: 'Official',
     ownKind: 'Self-hosted',
     paddingMode: 'Power & traffic cover',
+    paddingSectionTitle: 'Relay power saving',
+    paddingSectionMeta: 'This Mac',
     paddingAdaptive: 'Smart low-power',
     paddingStrict: 'Strict constant',
     paddingAdaptiveHint:
-      'Full-speed cover during chat and sensitive controls; steps down automatically when idle and sleeps in background.',
+      'Applies to this Mac’s relay outbound cover (phones have their own setting). Full-speed cover during chat and sensitive controls; steps down when idle.',
     paddingStrictHint:
-      'Constant 250 ms cover traffic at all times for maximum traffic-analysis resistance at higher battery and relay cost.',
+      'Applies to this Mac’s relay outbound cover. Constant 250 ms cover traffic at all times at higher battery and relay cost.',
+    confirmRemoveRelayTitle: (host: string) => `Remove relay “${host}”?`,
+    confirmRemoveRelayMessage: 'Phones will no longer connect to this Mac through this relay. You can re-add its profile file later.',
     more: 'More',
     test: 'Test',
     enable: 'Turn on',
@@ -463,7 +472,7 @@ function relayState(relay: Relay): { tone: StatusTone; word: string; detail?: st
   switch (relay.status) {
     case 'connected':
       return {
-        tone: 'done',
+        tone: 'neutral',
         word: relay.latencyMs === undefined ? COPY.connected : COPY.connectedLatency(relay.latencyMs),
         ...(relay.connectedAt === undefined ? {} : { detail: COPY.connectedAt(at(relay.connectedAt)) }),
       }
@@ -547,6 +556,7 @@ export function RelaySettings({
   const [progress, setProgress] = useState<RelayProgress | null>(null)
   const addActions = useRef<{ retry: (requestId: string) => void } | null>(null)
   const [hidden, setHidden] = useState(() => readHiddenRelayIds(hostId))
+  const [confirmRemoveRelay, setConfirmRemoveRelay] = useState<Relay | null>(null)
   const [tests, setTests] = useState<Record<string, { test: NativeRelayTest | null; busy: boolean; error?: string }>>({})
   const [drag, setDrag] = useState<{ id: string; fromIndex: number; targetIndex: number; dy: number } | null>(null)
   const pointerDrag = useRef<{
@@ -951,18 +961,7 @@ export function RelaySettings({
                                   label: COPY.removeRelay,
                                   danger: true,
                                   disabled: relayBusy,
-                                  onSelect: () =>
-                                    void run(
-                                      () => api(`native/relays/${relay.relayId}`, { method: 'DELETE' }),
-                                      () => {
-                                        hideRelay(relay.relayId, true)
-                                        setTests(current => {
-                                          const next = { ...current }
-                                          delete next[relay.relayId]
-                                          return next
-                                        })
-                                      },
-                                    ),
+                                  onSelect: () => setConfirmRemoveRelay(relay),
                                 },
                               ],
                             },
@@ -1090,6 +1089,15 @@ export function RelaySettings({
             }
           />
         )}
+      </SettingsGroup>
+      {manage && (
+        <div className="relay-add">
+          <Button variant="primary" onClick={() => setAdding(true)} disabled={busy}>
+            {COPY.addRelay}
+          </Button>
+        </div>
+      )}
+      <SettingsGroup title={COPY.paddingSectionTitle} meta={COPY.paddingSectionMeta}>
         <SettingsRow
           title={COPY.paddingMode}
           description={(info.paddingMode ?? 'adaptive') === 'strict' ? COPY.paddingStrictHint : COPY.paddingAdaptiveHint}
@@ -1107,13 +1115,6 @@ export function RelaySettings({
           }
         />
       </SettingsGroup>
-      {manage && (
-        <div className="relay-add">
-          <Button variant="primary" onClick={() => setAdding(true)} disabled={busy}>
-            {COPY.addRelay}
-          </Button>
-        </div>
-      )}
       {manage && filesError && (
         <InlineNotice tone="warn" secure>
           {COPY.relayFileReadFailed}{' '}
@@ -1150,6 +1151,30 @@ export function RelaySettings({
             refresh.current?.files()
           }}
           onInfo={adoptInfo}
+        />
+      )}
+      {confirmRemoveRelay && (
+        <ConfirmDialog
+          title={COPY.confirmRemoveRelayTitle(hostOf(confirmRemoveRelay.url))}
+          message={COPY.confirmRemoveRelayMessage}
+          confirmLabel={COPY.remove}
+          danger
+          onConfirm={async () => {
+            const target = confirmRemoveRelay
+            setConfirmRemoveRelay(null)
+            await run(
+              () => api(`native/relays/${target.relayId}`, { method: 'DELETE' }),
+              () => {
+                hideRelay(target.relayId, true)
+                setTests(current => {
+                  const next = { ...current }
+                  delete next[target.relayId]
+                  return next
+                })
+              },
+            )
+          }}
+          onClose={() => setConfirmRemoveRelay(null)}
         />
       )}
     </>

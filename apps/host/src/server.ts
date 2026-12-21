@@ -1,4 +1,4 @@
-import { apnsDirectInput, approvalAgent, checkApnsKey } from './apple-push.ts'
+import { apnsDirectUpdateInput, approvalAgent } from './apple-push.ts'
 import { PushTransport, type PushTransportState } from './push-transport.ts'
 import { RelayPushBridges } from './relay-push.ts'
 import { InterruptedNotices } from './interrupted-notices.ts'
@@ -1556,6 +1556,8 @@ interface EventStream {
   noticeBytesLeft?: number
   /** Timestamp (`now()`) when `writableLength` first stayed above `writableLimit`; cleared once it drains back below. */
   drainingSince?: number
+  /** Timestamp (`now()`) of the last frame written to this stream, used to space adaptive relay heartbeats cleanly. */
+  lastWrittenAt?: number
   meter: StreamMeter
   delta?: TaskDeltaStream
   /** The reader holds the newest turns and reads older ones by cursor: complete states carry only the newest page. */
@@ -16407,10 +16409,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // Equal revisions are valid for different events in the same batch.
       if (event.revision < stream.lastSentRevision) return
       // Disconnect lagging readers; native readers accept windowed frames up to ~400 KiB.
-      // Allow a bounded 2 s / 4 MiB drain window so clients draining a >2 MiB full-history frame are not cut mid-burst.
-      const writableLimit = stream.nativeOpening ? 524_288 : 262_144
+      // Relay connections pace through 25–400 KiB/s padding grids, so grant a longer drain grace within the 4 MiB hard cap.
+      const isRelayStream = stream.nativeOpening?.listener.listener === 'native-relay'
+      const writableLimit = isRelayStream ? 1_048_576 : stream.nativeOpening ? 524_288 : 262_144
       const maxDrainingBytes = 4 * 1024 * 1024
-      const drainGraceMs = 2_000
+      const drainGraceMs = isRelayStream ? 10_000 : 2_000
       if (res.writableLength <= writableLimit) {
         delete stream.drainingSince
       } else {
@@ -16492,9 +16495,10 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function write(res: ServerResponse, stream: EventStream, kind: FrameKind, frame: string, sessionId?: string): boolean {
-      const writableLimit = stream.nativeOpening ? 524_288 : 262_144
+      const isRelayStream = stream.nativeOpening?.listener.listener === 'native-relay'
+      const writableLimit = isRelayStream ? 1_048_576 : stream.nativeOpening ? 524_288 : 262_144
       const maxDrainingBytes = 4 * 1024 * 1024
-      const drainGraceMs = 2_000
+      const drainGraceMs = isRelayStream ? 10_000 : 2_000
       const bytes = Buffer.byteLength(frame)
       if (res.writableLength <= writableLimit) {
         delete stream.drainingSince
@@ -16520,6 +16524,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (!res.destroyed) res.destroy()
         return false
       }
+      stream.lastWrittenAt = now()
       if (res.writableLength <= writableLimit) {
         delete stream.drainingSince
       } else {
@@ -17303,11 +17308,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }, 5_000)
     sleepWatchdog.unref()
     const heartbeat = setInterval(() => {
+      const current = now()
+      const adaptiveRelay = nativeRoutes.paddingMode() === 'adaptive'
       for (const [res, stream] of [...streams]) {
         if (!streamAllowed(stream)) {
           if (!res.writableEnded && !res.destroyed) res.end()
           forgetStream(res)
-        } else write(res, stream, 'heartbeat', stream.nativeOpening ? `id: ${nativeReplay.cursor()}\n: heartbeat\n\n` : ': heartbeat\n\n')
+          continue
+        }
+        // On adaptive relay streams, avoid waking the 40 ms active padding grid every 15 s; space idle heartbeats to ~30 s
+        // (well inside the phone's 75 s relay SSE idle window) and skip when real events just flowed.
+        const isRelayStream = stream.nativeOpening?.listener.listener === 'native-relay'
+        const lastWritten = stream.lastWrittenAt ?? 0
+        if (isRelayStream && adaptiveRelay && lastWritten > 0 && current - lastWritten < 28_000) continue
+        write(res, stream, 'heartbeat', stream.nativeOpening ? `id: ${nativeReplay.cursor()}\n: heartbeat\n\n` : ': heartbeat\n\n')
       }
     }, 15_000)
     heartbeat.unref()
@@ -20152,12 +20166,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             throw new AppError(503, 'audit-unavailable', '审计记录暂时无法保存，没有记下已核对，请重试。')
           }
         const updated = await hub!.attend(id, input)
-        // Abnormal interruptions do not change `board.group`, so reconcile notifications and broadcast a refresh when
-        // `opened` clears an active notification without a board transition.
-        if (input.opened && updated.board?.group === summary.board?.group && updated.board?.reason === summary.board?.reason) {
-          scheduleNotificationReconcile()
-          if (privateSession(updated) || hub!.agentPrivate(id)) refreshPrivate()
-          else refresh()
+        // Reconcile notifications synchronously before broadcasting so clients and APNs immediately see `opened: true`
+        // (and abnormal interruptions / completions that do not change `board.group` still propagate cleanly).
+        const boardUnchanged = updated.board?.group === summary.board?.group && updated.board?.reason === summary.board?.reason
+        if (input.opened || input.checked) {
+          const notifChanged = await reconcileNotifications()
+          if (notifChanged) schedulePush()
+          if (boardUnchanged || notifChanged) {
+            if (privateSession(updated) || hub!.agentPrivate(id)) refreshPrivate()
+            else refresh()
+          }
         }
         json(res, { summary: updated })
         return true
@@ -22681,17 +22699,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           json(res, { saved: true })
           return
         }
-        const input = apnsDirectInput.parse(await jsonBody(req, 8 * KIB))
+        const input = apnsDirectUpdateInput.parse(await jsonBody(req, 8 * KIB))
         recheck(caller, 'admin')
         recheck(caller, 'secrets')
-        checkApnsKey(input.privateKey)
+        const resolved = await transport.prepareDirect(input)
         const seq = await audited({
           action: 'native.push.apns.changed',
           actor: actorOf(caller),
-          detail: { action: 'save', environment: input.environment },
+          detail: { action: 'save', environment: resolved.environment },
         })
         try {
-          await transport.saveDirect(input)
+          await transport.saveDirect(resolved)
         } catch (error) {
           auditFailed(seq, caller)
           throw error

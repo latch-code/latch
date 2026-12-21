@@ -7,6 +7,13 @@ struct PhoneDecisionContext {
     let isCurrent: @MainActor () -> Bool
 }
 
+struct PhoneQuestionDraft {
+    var page = 0
+    var choices: [String: Set<String>] = [:]
+    var other: [String: String] = [:]
+    var writing = false
+}
+
 extension PhoneModel {
     var canQueueAttachments: Bool { canQueueCurrent && snapshot["catalog"]["features"]["queueAttachments"].bool }
     var canQueueCurrent: Bool { snapshot["catalog"]["features"]["queue"].bool }
@@ -48,8 +55,15 @@ extension PhoneModel {
             } catch {
                 guard generation == current else { return nil }
                 await refreshControlPending()
+                let failure = error as? NativeFailure
+                if (failure == .unavailable || failure == .resultUnknown), installedTransport != nil, transportReady, !restoringTransport {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.generation == current, self.transportReady, !self.restoringTransport else { return }
+                        _ = await self.refresh(includeSelectedBody: false)
+                    }
+                }
                 // The pending bar already says it and offers the same request again.
-                if (error as? NativeFailure) == .resultUnknown || error is CancellationError { return nil }
+                if failure == .resultUnknown || error is CancellationError { return nil }
                 // Turning an approval down is a decision: its failure stays an alert; a stop's is a notice.
                 report(error, blocking: path.hasPrefix("/link/api/approvals/"))
                 return false
@@ -170,13 +184,23 @@ extension PhoneModel {
             let status = summary["status"].string
             let runOutcome = summary["runOutcome"].string
             let failed = status == "failed" || (status == "idle" && runOutcome == "failed")
-            let abnormalReasons: Set<String> = ["process-exited", "login-required", "turn-ended"]
+            let abnormalReasons: Set<String> = ["process-exited", "login-required", "turn-ended", "host-stopped"]
             let abnormalInterrupted = (status == "interrupted" || (status == "idle" && runOutcome == "interrupted"))
                 && summary["runEnd"]["reason"].string.map { abnormalReasons.contains($0) } == true
             let completed = status == "idle" && (runOutcome == nil || runOutcome == "completed")
-            if (failed || abnormalInterrupted || completed),
-               let settle = summary["board"]["settle"].string, !settle.isEmpty {
-                Task { await workspace.attendOpened(sessionId: id, settle: settle) }
+            if failed || abnormalInterrupted || completed {
+                let openedSummary = PhoneNotificationLedger.shared.summary(
+                    computer: selectedHost?.id,
+                    snapshot: snapshot,
+                    privateConfirmed: notifiesPrivate
+                )
+                if !PhoneNotificationLedger.shared.markSessionRead(id, in: openedSummary).isEmpty {
+                    reconcileIconBadgeAfterUserRead()
+                }
+                PhonePush.shared.retractDelivered(forSession: id, computer: selectedHost?.id)
+                if let settle = summary["board"]["settle"].string, !settle.isEmpty {
+                    Task { await workspace.attendOpened(sessionId: id, settle: settle) }
+                }
             }
         } catch {
             guard stillReading() else { return }
@@ -481,9 +505,21 @@ extension PhoneModel {
                 error = "排队项已移除。先前的发送结果仍待确认，请核对会话记录。"
             }
             noteWriteReceipt()
-            await refresh()
-            if let active = sessionId, connected, hasContentWindow, !hasLiveBodyStream(for: active) {
-                startEvents()
+            if let target = PhonePending.questionAnswerTarget(request) {
+                questionDrafts.removeValue(forKey: target.questionId)
+            }
+            if let promptSession, sessionId == promptSession, hasLiveBodyStream(for: promptSession) {
+                // Live body SSE delivers the accepted prompt delta directly; avoid blocking `busy` & composer on 2 Relay RTTs.
+                pending.removeAll { $0.requestId == request.requestId }
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == current else { return }
+                    _ = await self.refresh(includeSelectedBody: false)
+                }
+            } else {
+                await refresh()
+                if let active = sessionId, connected, hasContentWindow, !hasLiveBodyStream(for: active) {
+                    startEvents()
+                }
             }
             // A new topic keeps its original editor mounted until finishTopic returns.
             if attached, PhonePending.topicOwner(request) != nil { moveNextDraft() }
@@ -522,8 +558,16 @@ extension PhoneModel {
             // Only a session brought in as it was gets that row; any other keeps the ordinary failure (HARNESSES.md).
             if (error as? NativeFailure) == .sessionLost, let id = PhoneHistory.promptSession(request.path),
                PhoneHistory.stopsAsLost(detail["summary"]["id"].string == id ? detail["summary"] : summary(of: id)) { lostSessions.insert(id); return false }
+            // Probe connection liveness & reconcile Host evidence immediately if a write dropped on a silently dead socket.
+            if (failure == .unavailable || failure == .resultUnknown), installedTransport != nil, transportReady, !restoringTransport {
+                let probeBody = failure == .resultUnknown && sessionId != nil
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == current, self.transportReady, !self.restoringTransport else { return }
+                    _ = await self.refresh(includeSelectedBody: probeBody)
+                }
+            }
             report(error)
-            return (error as? NativeFailure) == .resultUnknown
+            return failure == .resultUnknown
         }
     }
     /** Ordinary concurrency conflicts belong beside the queue. Access denials and unknown writes keep their own paths. */
@@ -556,6 +600,22 @@ extension PhoneModel {
             return
         }
         notify(refusal.message.isEmpty ? "暂时无法完成，请稍后重试。" : refusal.message)
+    }
+    /** User-confirmed release of a non-prompt pending write on this device; the Host keeps its own state. */
+    func abandonUnknownWrite(_ request: NativePendingWrite) async {
+        guard let workspace, !busy, hasContentWindow,
+              pending.contains(where: { $0.requestId == request.requestId }) else { return }
+        let current = generation
+        busy = true; defer { if generation == current { busy = false } }
+        do {
+            try await workspace.settlePending(request.requestId)
+            guard generation == current else { return }
+            pending.removeAll { $0.requestId == request.requestId }
+            if let target = PhonePending.questionAnswerTarget(request) {
+                questionDrafts.removeValue(forKey: target.questionId)
+            }
+            if transportReady { await refresh() }
+        } catch { if current == generation { report(error) } }
     }
     /** A person releases this phone's pending queue change, team round or team control write. The Host keeps its delivery record. */
     func abandonSessionWrite(_ request: NativePendingWrite) async {
@@ -695,11 +755,12 @@ extension PhoneModel {
     }
     /**
      * Syncs `POST /tasks/:id/attend { opened: true }` to the Host when acknowledging or dismissing settled notifications
-     * (completed, failed, or abnormally interrupted) so badges clear consistently across iPhone, Mac Dock, Web and APNs.
+     * (completed, failed, or abnormally interrupted including `host-stopped`) so badges clear consistently across iPhone,
+     * Mac Dock, Web and APNs. Queues targets when temporarily disconnected or before the content window opens.
      */
     func attendNotifications(entries: [PhoneNotificationEntry]) {
-        guard connected, hasContentWindow, let workspace, !entries.isEmpty else { return }
-        let abnormalReasons: Set<String> = ["process-exited", "login-required", "turn-ended"]
+        guard !entries.isEmpty else { return }
+        let abnormalReasons: Set<String> = ["process-exited", "login-required", "turn-ended", "host-stopped"]
         var tasksById: [String: NativeJSON] = [:]
         for task in snapshot["tasks"].array {
             if let id = task["id"].string { tasksById[id] = task }
@@ -713,23 +774,33 @@ extension PhoneModel {
                   task["teamOf"] == .null, task["personal"] == .null else { continue }
             let status = task["status"].string ?? ""
             guard status != "running" && status != "waiting-approval" else { continue }
-            guard let settle = task["board"]["settle"].string, !settle.isEmpty else { continue }
-            if let entrySettle = entry.settle, entrySettle != settle { continue }
+            guard let settle = task["board"]["settle"].string ?? entry.settle, !settle.isEmpty else { continue }
             let runOutcome = task["runOutcome"].string
-            let isFailed = (status == "failed" || (status == "idle" && runOutcome == "failed"))
-                && task["board"]["group"].string == "attention"
+            let isFailed = status == "failed" || (status == "idle" && runOutcome == "failed")
+                || (entry.category == .problem && entry.kind == "failed")
             let isAbnormalInterrupted = (status == "interrupted" || (status == "idle" && runOutcome == "interrupted"))
                 && task["runEnd"]["reason"].string.map { abnormalReasons.contains($0) } == true
-            let isCompleted = status == "idle" && (runOutcome == nil || runOutcome == "completed")
+            let isCompleted = (status == "idle" && (runOutcome == nil || runOutcome == "completed"))
+                || entry.category == .ready
             if (isFailed || isAbnormalInterrupted || isCompleted), seen.insert("\(id)\n\(settle)").inserted {
                 targets.append((id, settle))
             }
         }
         guard !targets.isEmpty else { return }
-        Task {
+        guard transportReady, hasContentWindow, let workspace else {
+            for target in targets where !pendingAttendTargets.contains(where: { $0.sessionId == target.0 && $0.settle == target.1 }) {
+                pendingAttendTargets.append((sessionId: target.0, settle: target.1))
+            }
+            if pendingAttendTargets.count > 64 { pendingAttendTargets.removeFirst(pendingAttendTargets.count - 64) }
+            return
+        }
+        let current = generation
+        Task { @MainActor [weak self] in
             for (id, settle) in targets {
                 await workspace.attendOpened(sessionId: id, settle: settle)
             }
+            guard let self, self.generation == current, self.transportReady else { return }
+            _ = await self.refresh(includeSelectedBody: false)
         }
     }
 
@@ -737,7 +808,7 @@ extension PhoneModel {
     func attendFailedNotifications(sessionIds: [String]) {
         guard connected, hasContentWindow, let workspace, !sessionIds.isEmpty else { return }
         let wanted = Set(sessionIds)
-        let abnormalReasons: Set<String> = ["process-exited", "login-required", "turn-ended"]
+        let abnormalReasons: Set<String> = ["process-exited", "login-required", "turn-ended", "host-stopped"]
         var targets: [(String, String)] = []
         for task in snapshot["tasks"].array {
             guard let id = task["id"].string, wanted.contains(id) else { continue }

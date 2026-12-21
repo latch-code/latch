@@ -254,19 +254,14 @@ struct NewSessionSheet: View {
                     })
                 if fork == nil { HistoryEntryRow(entry: PhoneHistory.entry(model.snapshot, workspaceId: choice.workspaceId)) { importing = HistoryScope(model.snapshot, workspaceId: choice.workspaceId) } }
                 ForEach(model.writesAwaitingConfirmation, id: \.requestId) { pending in
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            Label(PhonePending.words(pending), systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                            Spacer(minLength: 8)
-                            sheetPendingActions(pending)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Label(PhonePending.words(pending), systemImage: "clock").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.amber)
-                            HStack(spacing: 8) {
-                                sheetPendingActions(pending)
-                                Spacer(minLength: 0)
-                            }
-                        }
+                    PendingWriteCard(
+                        title: PhonePending.words(pending),
+                        detail: !model.transportReady
+                            ? (model.restoringTransport ? "正在恢复连接，连上后可重试" : "\(model.currentComputerName) 不在线，连上后可重试")
+                            : (pending.teamRound == nil ? "未收到电脑回执，重试沿用同一请求" : nil),
+                        elevated: false
+                    ) {
+                        sheetPendingActions(pending)
                     }
                 }
             }
@@ -665,12 +660,12 @@ struct NewSessionSheet: View {
                     }
                 }
             }
-            .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
+            .buttonStyle(PendingWritePillButtonStyle(emphasis: .primary)).disabled(model.busy || !model.transportReady)
         }
         if PhonePending.prompt(pending) != nil, PhonePending.kind(pending) == .start {
             Button("放弃这次提交") {
                 Task { if case let .text(back, _) = await model.abandonPrompt(pending) { prompt = PhonePending.joined(prompt, back) } }
-            }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
+            }.buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary)).disabled(model.busy)
             InfoHint(text: PromptComposer.abandonStartHint)
         }
     }

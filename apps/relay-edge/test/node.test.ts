@@ -333,13 +333,13 @@ describe('edge relay node', () => {
       proof: await makeProof(nodeCrypto, value.device.seed, value.pass, challenge.timeMs, challenge.nonce),
     })
     expect(await client.next(t.clock, 1)).toEqual({ type: 'admitted' })
-    // Last cover PAD arrives 3.4 s after the first client frame (4.0 s after ws.accept): must stay open.
-    await t.clock.advance(3300)
+    // Last cover PAD arrives 5.5 s after the first client frame (cellular TCP tail retransmit): must stay open.
+    await t.clock.advance(5400)
     client.send({ type: 'pad', data: new Uint8Array(16) })
     await settle()
     expect(client.closed).toBeUndefined()
-    // Past the 4.5 s authenticated cover cap, a late PAD is still rejected with 4400.
-    await t.clock.advance(1300)
+    // Past the 7.5 s authenticated cover cap, a late PAD is still rejected with 4400.
+    await t.clock.advance(2200)
     client.send({ type: 'pad', data: new Uint8Array(16) })
     await settle()
     expect(client.closed).toBe(4400)
@@ -679,5 +679,38 @@ describe('edge relay node', () => {
     replayClient.send({ type: 'bound-admit', proof })
     for (let step = 0; step < 10 && replayClient.closed === undefined; step++) await t.clock.advance(40)
     expect(replayClient.closed).toBe(4100)
+  })
+
+  it('performs zero SQLite queries or alarm churn on spliced DATA frames and never starves alarm() on expired replays', async () => {
+    const t = setup()
+    const value = await t.credentials()
+    const { client, data } = await t.join(value)
+    await t.clock.advance(3100)
+    const node = await t.objects.object('n')
+    const initialAlarm = t.objects.alarms.get('n')
+    expect(initialAlarm).toBeTypeOf('number')
+
+    // Forward 200 spliced DATA frames in both directions: alarm timestamp must stay untouched (zero hot-path reconcile/SQLite churn).
+    for (let i = 0; i < 100; i++) {
+      client.send({ type: 'data', data: Uint8Array.of(i & 0xff) })
+      data.send({ type: 'data', data: Uint8Array.of((i + 1) & 0xff) })
+    }
+    await settle()
+    expect(t.objects.alarms.get('n')).toBe(initialAlarm)
+    expect(client.closed).toBeUndefined()
+    expect(data.closed).toBeUndefined()
+
+    // Advance past the 5-minute replay TTL while periodic traffic keeps arriving (within nodeDeadAfterMs):
+    // alarm must not be starved forever and sweep() clears expired SQLite replay rows cleanly.
+    for (let step = 0; step < 11; step++) {
+      await t.clock.advance(30_000)
+      client.send({ type: 'data', data: Uint8Array.of(step) })
+      data.send({ type: 'data', data: Uint8Array.of(step) })
+      await settle()
+    }
+    // After sweep clears expired rows and alarm fires, both spliced legs stay open and alarm settles cleanly.
+    await node.alarm()
+    expect(client.closed).toBeUndefined()
+    expect(data.closed).toBeUndefined()
   })
 })

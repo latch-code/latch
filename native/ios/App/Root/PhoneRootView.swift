@@ -9,8 +9,6 @@ struct PhoneRootView: View {
     @Environment(\.scenePhase) private var pushPhase
     /** 额度与用量, asked for by a quota widget. */
     @State private var quota = false
-    /** The last time hearing the Mac re-checked background alerts; a streamed reply hears it every 100 ms. */
-    @State private var heardAt = Date.distantPast
     private var hasComputers: Bool {
         #if LATCH_SCREENS
         if model.staged { return true }
@@ -47,7 +45,13 @@ struct PhoneRootView: View {
                         // Sessions are left alone, since reconnecting reopens one by itself.
                         .onChange(of: model.tab) { _, _ in if push.hint != nil && !push.opening { push.hint = nil } }
                 }
-                else { PairingWelcome { scan = true }.padding(32).frame(maxWidth: 460) }
+                else {
+                    PairingWelcome { scan = true }
+                        .padding(32)
+                        .frame(maxWidth: 460)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(PhoneTheme.canvas)
+                }
             }
         }
         #if LATCH_SCREENS
@@ -66,13 +70,6 @@ struct PhoneRootView: View {
         // A decision is felt when the Host's receipt arrives, and a failed tap when it fails; nothing streamed is felt.
         .sensoryFeedback(trigger: model.actionFeedback) { _, feedback in feedback?.sensory }
         .onChange(of: pushWatchKey, initial: true) { _, _ in pushChanged() }
-        // Hearing the Mac is when a refused registration retries (after 30 s) and a token not yet acknowledged is sent again;
-        // that needs no more than one check every few seconds. Connecting and the Host's own flags check at once.
-        .onChange(of: model.lastConfirmed) { _, _ in
-            let now = Date()
-            guard now.timeIntervalSince(heardAt) >= PhonePush.heartbeat else { return }
-            heardAt = now; pushChanged()
-        }
         .alert("后台提醒", isPresented: Binding(get: { push.message != nil }, set: { if !$0 { push.message = nil } })) {
             Button("好") { push.message = nil }
         } message: { Text(push.message ?? "") }
@@ -174,14 +171,14 @@ private struct PushOpeningBanner: View {
             Button { push.hint = nil } label: {
                 Text("取消").font(.subheadline.weight(.semibold)).padding(.horizontal, 6)
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).foregroundStyle(PhoneTheme.accent).accessibilityHint("不再打开这条提醒")
+            }.buttonStyle(.plain).foregroundStyle(PhoneTheme.accentText).accessibilityHint("不再打开这条提醒")
         }
         .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 4)
         .background {
             let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
             ZStack {
                 shape.fill(.regularMaterial)
-                shape.fill(colorScheme == .dark ? Color(white: 0.11).opacity(0.86) : Color.white.opacity(0.90))
+                shape.fill(PhoneTheme.pop.opacity(colorScheme == .dark ? 0.86 : 0.90))
             }
             .shadow(color: .black.opacity(colorScheme == .dark ? 0.44 : 0.13), radius: 14, y: 6)
             .overlay { shape.strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75) }
@@ -198,19 +195,48 @@ private struct PushOpeningBanner: View {
     }
 }
 
-/** A stop or a rejection whose result never came back; it keeps its request identity until the Host answers. */
+/** A stop or a rejection whose result never came back; it keeps its request identity until the Host answers or user abandons it. */
 struct ControlPendingBar: View {
     @EnvironmentObject private var model: PhoneModel
+    @State private var confirmingAbandon = false
+
+    private var title: String {
+        let path = model.controlPending["path"].string ?? ""
+        if path.hasSuffix("/cancel") { return "上次停止结果待确认" }
+        if path.hasPrefix("/link/api/approvals/") { return "上次拒绝结果待确认" }
+        return "上次操作结果待确认"
+    }
+
+    private var detail: String {
+        if !model.transportReady {
+            return model.restoringTransport
+                ? "正在恢复连接，连上后可沿用原请求重试"
+                : "\(model.currentComputerName) 不在线，连上后可沿用原请求重试"
+        }
+        return "未收到电脑回执，重试沿用原请求，不会重复执行"
+    }
+
     var body: some View {
         // The record of a control is saved before it is sent, so while it is out there is nothing yet to confirm.
         if model.controlPending != .null && model.controlsInFlight.isEmpty {
-            PendingWriteCard(title: "上次操作结果待确认", detail: "重试沿用原请求，不会重复执行") {
+            PendingWriteCard(title: title, detail: detail) {
                 Button("重试这次操作") { Task { await model.retryControl() } }
                     .buttonStyle(PendingWritePillButtonStyle(emphasis: .primary))
                     .disabled(model.busy || !model.transportReady)
+                Button("放弃等待") { confirmingAbandon = true }
+                    .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                    .disabled(model.busy)
             }
+            .frame(maxWidth: 460)
             .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity)
+            .confirmationDialog("放弃等待这次操作？", isPresented: $confirmingAbandon) {
+                Button("放弃等待", role: .destructive) { Task { await model.abandonPendingControl() } }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("只在这台设备上放下待确认状态，电脑可能已经收到并处理。放弃后请查看会话确认最新状态。")
+            }
         }
     }
 }

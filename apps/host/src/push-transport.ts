@@ -1,13 +1,16 @@
 import { mkdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { connect } from 'node:http2'
+import { AppError } from '@latch-code/sdk'
 import { writeFileAtomic } from '@latch-code/core/node-kit'
 import {
   apnsConfigPath,
   appleSender,
   checkApnsKey,
+  readApnsDirectPrivateKey,
   readApnsFile,
   type ApnsDirectInput,
+  type ApnsDirectUpdateInput,
   type ApnsFileSummary,
   type AppleSend,
   type PushEnvironment,
@@ -97,6 +100,26 @@ export class PushTransport {
   /** identity/apns.json without its private key, for this Mac's settings only. */
   file(): ApnsFileSummary | undefined {
     return this.summary
+  }
+  /** Resolves and validates a direct APNs update, reusing the saved 0600 private key when omitted. */
+  async prepareDirect(input: ApnsDirectUpdateInput): Promise<ApnsDirectInput> {
+    let privateKey = input.privateKey
+    if (privateKey === undefined) {
+      try {
+        privateKey = await readApnsDirectPrivateKey(this.dataDir)
+      } catch {
+        privateKey = undefined
+      }
+      if (!privateKey) throw new AppError(400, 'push-key-invalid', '请选择 Apple 提供的 .p8 推送密钥文件。')
+    }
+    checkApnsKey(privateKey)
+    return {
+      environment: input.environment,
+      teamId: input.teamId,
+      keyId: input.keyId,
+      privateKey,
+      ...(input.topic ? { topic: input.topic } : {}),
+    }
   }
   /** Writes a direct Apple key as identity/apns.json (0600) and applies it. */
   async saveDirect(input: ApnsDirectInput): Promise<void> {

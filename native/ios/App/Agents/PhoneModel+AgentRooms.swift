@@ -194,7 +194,7 @@ extension PhoneModel {
 
     /** Loads initial room page (`?limit=30`) or O(k) incremental delta (`?after=<lastSettledId>`) inside the content window. */
     func loadAgentRoom(_ roomId: String, incremental: Bool = true) async -> Result<PhoneRoomDetail, Error> {
-        guard let workspace, connected else { return .failure(NativeFailure.unavailable) }
+        guard let workspace, transportReady else { return .failure(NativeFailure.unavailable) }
         let current = generation, content = privateSnapshot.epoch
         let beforeExisting = incremental ? cachedAgentRoom(roomId) : nil
         // Zero-RTT warm open: when cached detail already matches the Host snapshot's exact `syncStamp`, skip network I/O.
@@ -254,7 +254,7 @@ extension PhoneModel {
 
     /** Marks viewed failed room turns opened on Host so `等你处理` clears across devices. */
     func attendAgentRoom(_ roomId: String) async {
-        guard let workspace, connected, hasContentWindow, PhoneAgentRooms.validRoomId(roomId) else { return }
+        guard let workspace, transportReady, hasContentWindow, PhoneAgentRooms.validRoomId(roomId) else { return }
         _ = try? await workspace.agentRoomAction(
             method: .post,
             path: "/link/api/agent-rooms/\(roomId)/attend",
@@ -264,7 +264,7 @@ extension PhoneModel {
 
     /** Backward pagination via `?before=<oldestMessageId>&limit=50`. */
     func loadOlderRoomMessages(_ roomId: String) async -> Result<PhoneRoomDetail, Error> {
-        guard let workspace, connected,
+        guard let workspace, transportReady,
               let initial = cachedAgentRoom(roomId),
               initial.hasOlder,
               let oldest = initial.messages.first?.id,
@@ -290,7 +290,7 @@ extension PhoneModel {
     }
 
     func createAgentRoom(title: String, workspaceId: String?, worktree: Bool, memberIds: [String]) async throws -> PhoneRoomDetail {
-        guard let workspace, connected, canRun else { throw NativeFailure.unavailable }
+        guard let workspace, transportReady, canRun else { throw NativeFailure.unavailable }
         var fields: [String: NativeJSON] = [
             "requestId": .string(UUID().uuidString.lowercased()),
             "title": .string(title),
@@ -319,7 +319,7 @@ extension PhoneModel {
         attachmentIds: [String] = [],
         requestId: String = UUID().uuidString.lowercased()
     ) async throws -> PhoneRoomDetail {
-        guard let workspace, connected, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
+        guard let workspace, transportReady, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
         var fields: [String: NativeJSON] = [
             "requestId": .string(requestId),
             "text": .string(text),
@@ -371,7 +371,7 @@ extension PhoneModel {
     }
 
     func controlAgentRoom(roomId: String, action: String, agentId: String? = nil, messageId: String? = nil) async throws -> PhoneRoomDetail {
-        guard let workspace, connected, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
+        guard let workspace, transportReady, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
         var fields: [String: NativeJSON] = [
             "requestId": .string(UUID().uuidString.lowercased()),
             "action": .string(action),
@@ -391,7 +391,7 @@ extension PhoneModel {
     }
 
     func patchAgentRoom(roomId: String, baseRevision: Int, fields extra: [String: NativeJSON]) async throws -> PhoneRoomDetail {
-        guard let workspace, connected, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
+        guard let workspace, transportReady, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
         var fields = extra
         fields["requestId"] = .string(UUID().uuidString.lowercased())
         fields["baseRevision"] = .number(Double(baseRevision))
@@ -446,7 +446,7 @@ extension PhoneModel {
     }
 
     func steerAgentRoom(roomId: String, sessionId: String, text: String) async throws {
-        guard let workspace, connected, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
+        guard let workspace, transportReady, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
         let fields: [String: NativeJSON] = [
             "requestId": .string(UUID().uuidString.lowercased()),
             "sessionId": .string(sessionId),
@@ -457,7 +457,7 @@ extension PhoneModel {
     }
 
     func deleteAgentRoom(_ roomId: String) async throws {
-        guard let workspace, connected, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
+        guard let workspace, transportReady, canRun, PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.unavailable }
         _ = try await workspace.agentRoomAction(method: .delete, path: "/link/api/agent-rooms/\(roomId)")
         agentRoomCache.removeValue(forKey: roomId)
         agentRoomCacheOrder.removeAll { $0 == roomId }

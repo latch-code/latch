@@ -14,9 +14,13 @@ enum PhoneTheme {
     static let ink = dynamic(0x18181B, 0xF4F4F5)
     static let ink2 = dynamic(0x3F3F46, 0xD4D4D8)
     static let muted = dynamic(0x6A6A73, 0xA1A1AA)
-    static let faint = dynamic(0xA1A1AA, 0x71717A)
+    /** WCAG AA >= 4.5:1 tertiary ink matching web tokens without dropping below readable contrast. */
+    static let faint = dynamic(0x6E6E77, 0x8B8B95)
     static let canvas = dynamic(0xFFFFFF, 0x111113)
     static let raised = dynamic(0xFFFFFF, 0x18181B)
+    /** Elevated card and floating surface tokens so dark-mode cards & banners separate cleanly from canvas. */
+    static let card = dynamic(0xFFFFFF, 0x222226)
+    static let pop = dynamic(0xFFFFFF, 0x26262B)
     static let sunken = dynamic(0xF7F7F8, 0x0E0E10)
     static let bubble = dynamic(0xF1F1F3, 0x1E1E21)
     static let line = dynamic(0xEBEBED, 0x2A2A2D)
@@ -28,7 +32,10 @@ enum PhoneTheme {
     static let rowSelectedBorder = uiDynamic(0x18181B, 0xFFFFFF, alpha: (0.075, 0.11))
     static let lineStrong = dynamic(0xDCDCE0, 0x38383B)
     static let accent = dynamic(0x2461E0, 0x2F6FEB)
-    static let amber = dynamic(0xB45309, 0xFBBF24)
+    /** Accessible blue ink for text buttons, links, and inline accents (6.9:1 light & dark, matching web --accent-ink). */
+    static let accentText = dynamic(0x1D52C4, 0x6B9BFA)
+    /** Darkened light amber (#884A06, matching web --amber) so amber text passes AA even on 10-16% tinted badges. */
+    static let amber = dynamic(0x884A06, 0xFBBF24)
     static let amberIcon = dynamic(0xD47306, 0xFBBF24)
     static let red = dynamic(0xB91C1C, 0xF87171)
     /** Filled destructive controls that carry white ink, matching web's --red-solid. */

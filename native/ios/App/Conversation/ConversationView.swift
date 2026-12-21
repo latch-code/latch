@@ -314,7 +314,14 @@ struct ConversationView: View {
                 action: (PhoneUnlock.reopenWords(faceID: faceID), { Task { await model.openSession(id) } }), prominent: true)
         } else { macAway }
     }
-    private var macAway: some View { PhoneStateView(title: "\(model.currentComputerName) 不在线", detail: "连上后可以查看内容", symbol: "wifi.slash") }
+    private var macAway: some View {
+        PhoneStateView(
+            title: "\(model.currentComputerName) 不在线",
+            detail: "连上后可以查看内容",
+            symbol: "wifi.slash",
+            action: model.selectedHost != nil ? ("重试连接", { model.retryConnection() }) : nil
+        )
+    }
     private var unreadable: some View {
         PhoneStateView(title: "没能读取这个会话", detail: "网络响应较慢或连接短暂中断，可再次尝试读取。", symbol: "exclamationmark.triangle", action: ("重试", { Task { await model.openSession(id) } }), tone: .failure)
     }
@@ -593,6 +600,10 @@ struct ConversationView: View {
     @ViewBuilder private func workDock(_ work: PhoneWorkDecisionContext) -> some View {
         VStack(spacing: 8) {
             ControlPendingBar()
+            if model.showsReconnectingBanner {
+                ConversationReconnectingBanner()
+                    .transition(PhoneMotion.rise(reduce: reduceMotion))
+            }
             PendingWritesBar()
             if hasContent, let decision = work.source.decision {
                 if model.revalidatingDetail {
@@ -651,7 +662,7 @@ struct ConversationView: View {
                         if model.revalidatingDetail {
                             PhoneInlineLoadingRow(title: "正在同步提醒")
                         } else if !model.connected || model.detailCached || !model.hasContentWindow {
-                            Text("连接并验证电脑后才能处理这条提醒。").font(PhoneTheme.caption)
+                            Text(model.restoringTransport ? "正在恢复连接，连上后可处理这条提醒。" : "连接并验证电脑后才能处理这条提醒。").font(PhoneTheme.caption)
                         } else if let record = focus.target.record(in: model.detail) {
                             if focus.target.approval {
                                 // The answer chosen on the notification is marked, never sent: the request is read here first.
@@ -718,7 +729,7 @@ struct ConversationView: View {
                     Spacer(minLength: 4)
                     if PhoneHistory.offersRebuild(hasContent ? model.detail["summary"] : summary, lost: true, snapshot: model.snapshot) {
                         Button("按文字重建", systemImage: "clock.arrow.circlepath") { rebuilding = true }
-                            .buttonStyle(PhoneActionStyle(.secondary, capsule: true)).disabled(!model.connected)
+                            .buttonStyle(PhoneActionStyle(.secondary, capsule: true)).disabled(!model.transportReady)
                     }
                 }
                 .padding(.leading, 16).padding(.trailing, 8).frame(minHeight: 52)
@@ -1258,22 +1269,54 @@ private struct QuotaLimitLine: View {
 }
 
 /** Calm inline recovery pill above the composer during sustained Relay recovery so the transcript and draft stay intact. */
-private struct ConversationReconnectingBanner: View {
+struct ConversationReconnectingBanner: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var switchingRelay = false
+
+    private var canSwitchToRelay: Bool {
+        guard let host = model.selectedHost, model.hasConfiguredRelay(for: host) else { return false }
+        return model.connectionMode(for: host.id) != .relayOnly && model.activePathKind != .relay
+    }
 
     var body: some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.mini).tint(PhoneTheme.amber).accessibilityHidden(true)
-            Text("连接中断，正在重连…")
+            Text(switchingRelay ? "正在改用中继重连…"
+                : model.returningFromPark ? "正在恢复与 \(model.currentComputerName) 的连接…"
+                : "连接中断，正在重连…")
                 .font(PhoneTheme.caption.weight(.medium))
                 .foregroundStyle(PhoneTheme.amber)
                 .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 6)
+            if canSwitchToRelay, let host = model.selectedHost {
+                Button {
+                    switchingRelay = true
+                    Task {
+                        _ = await model.reconnectViaRelay(host)
+                        switchingRelay = false
+                    }
+                } label: {
+                    Text("用中继")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(PhoneTheme.ink)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(PhoneTheme.raised, in: Capsule())
+                        .overlay(Capsule().strokeBorder(PhoneTheme.lineStrong, lineWidth: 0.75))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.busy || switchingRelay)
+                .accessibilityLabel("改用中继重连")
+            }
             Button { model.retryConnection() } label: {
-                Text("立即重试")
+                Text("立即重连")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(PhoneTheme.ink)
                     .lineLimit(1)
@@ -1286,19 +1329,22 @@ private struct ConversationReconnectingBanner: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(model.busy)
-            .accessibilityLabel("立即重试连接")
+            .disabled(model.busy || switchingRelay)
+            .accessibilityLabel("立即重连")
         }
         .padding(.leading, 12)
         .padding(.trailing, 6)
         .padding(.vertical, 0)
-        .background(
-            PhoneTheme.amber.opacity(colorScheme == .dark ? 0.14 : 0.10),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+            ZStack {
+                shape.fill(PhoneTheme.pop)
+                shape.fill(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.14 : 0.08))
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.34 : 0.24), lineWidth: 0.75)
+                .strokeBorder(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.36 : 0.26), lineWidth: 0.75)
         )
         .padding(.horizontal, 12)
     }

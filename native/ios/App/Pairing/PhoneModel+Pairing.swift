@@ -256,24 +256,51 @@ extension PhoneModel {
         default: return .unknown
         }
     }
-    /** Either LAN endpoint from the QR. A wrong one costs one dial; a wrong Mac fails at the pinned root. */
+    /** Races every usable LAN endpoint from the QR so dead virtual interfaces never stall pairing sequentially. */
     private func pairingTransport(_ invitation: PairingInvitation, addresses: [PairingInvitation.Address]) async throws -> (NativeHTTPConnection, PairingInvitation.Address, Data?, Bool) {
         let paths = await NativeDiscoveryWire.lanPaths() + (currentNetworkPath.map { [$0] } ?? [])
         #if LATCH_SCREENS
         PhoneLive.pairingCheckpoint(.lanReady)
         #endif
-        for address in addresses {
-            try Task.checkCancellation()
+        let usable: [(address: PairingInvitation.Address, gateway: Data?, interface: NWInterface?)] = addresses.compactMap { address in
             let gateway = NativeDiscoveryWire.pairingGatewayHash(peer: address.host, paths: paths)
             let interface = NativeDiscoveryWire.directInterface(to: address.host, path: currentNetworkPath, allowRouted: gateway == nil)
             // A routed QR uses only an explicitly bound LAN path. The phone's own hotspot may have no default LAN path.
-            guard interface != nil || gateway != nil else { continue }
-            if let connection = try? await NativeHTTPConnection.open(host: address.host, port: address.port, rootSpki: invitation.rootSpki,
-                    knockKey: invitation.knockKey, interface: interface) {
-                return (connection, address, gateway, interface != nil)
-            }
+            guard interface != nil || gateway != nil else { return nil }
+            return (address, gateway, interface)
         }
-        throw NativePairingFailure.unreachable
+        guard !usable.isEmpty else { throw NativePairingFailure.unreachable }
+        try Task.checkCancellation()
+        let rootSpki = invitation.rootSpki, knockKey = invitation.knockKey
+        let winner = await withTaskGroup(of: (NativeHTTPConnection, PairingInvitation.Address, Data?, Bool)?.self) { group -> (NativeHTTPConnection, PairingInvitation.Address, Data?, Bool)? in
+            for candidate in usable {
+                group.addTask {
+                    guard let connection = try? await NativeHTTPConnection.open(
+                        host: candidate.address.host,
+                        port: candidate.address.port,
+                        rootSpki: rootSpki,
+                        knockKey: knockKey,
+                        interface: candidate.interface
+                    ) else { return nil }
+                    return (connection, candidate.address, candidate.gateway, candidate.interface != nil)
+                }
+            }
+            var first: (NativeHTTPConnection, PairingInvitation.Address, Data?, Bool)?
+            while let result = await group.next() {
+                if let result {
+                    first = result
+                    group.cancelAll()
+                    break
+                }
+            }
+            for await late in group {
+                if let late { await late.0.close() }
+            }
+            return first
+        }
+        guard let winner else { throw NativePairingFailure.unreachable }
+        if Task.isCancelled { await winner.0.close(); throw CancellationError() }
+        return winner
     }
     /** Asks the system why the LAN cannot be reached, without sending anything. */
     private func localNetworkDenied(_ invitation: PairingInvitation?) async -> Bool {

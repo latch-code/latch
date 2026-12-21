@@ -1493,3 +1493,27 @@ it('seals non-private alert titles for NSE, resets restart watermarks on instanc
   await flushing
   expect(abortedMidFlight).toBe(true)
 })
+
+it('still withdraws opened settled tickets and lowers badge after completions/failures are toggled off', async () => {
+  const s = scenario()
+  s.pending.length = 0
+  await s.push.change('phone', { route: s.route, token: s.token, completions: true, badgeMode: 'all', withdraw: true }, () => {})
+  await s.push.flush()
+
+  const done = s.addSettlement({ eventId: 'rdy:s-toggle:r1', sessionId: 's-toggle', kind: 'completed', private: false, scope: 'view' })
+  await s.push.flush()
+  expect(s.messages).toHaveLength(1)
+  expect(s.messages[0]).toMatchObject({ kind: 'alert', attention: 'completed', badge: 1 })
+  const deliveredTicket = s.messages[0]!.ticket
+
+  // User turns off completions, then opens the session on Mac: Host must still withdraw the prior ticket and lower badge to 0.
+  await s.push.change(
+    'phone',
+    { route: s.route, token: s.token, completions: false, failures: false, badgeMode: 'all', withdraw: true },
+    () => {},
+  )
+  done.opened = true
+  await s.push.flush()
+  expect(s.messages).toHaveLength(2)
+  expect(s.messages[1]).toMatchObject({ kind: 'dismiss', dismiss: [deliveredTicket], badge: 0 })
+})

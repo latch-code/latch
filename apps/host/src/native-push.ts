@@ -989,15 +989,26 @@ export class NativePush {
       return this.entries[id] === sub ? 'sent' : 'idle'
     }
 
-    // 3. Deliver edge-triggered `Session Ready` and failure APNs alerts when the phone opted into `completions` or `failures`.
-    const wantsAnySettlement = Boolean(sub.completions || sub.failures)
-    if (wantsAnySettlement && currentFeed) {
-      const feed = currentFeed
+    // 3. Prune expired settled tickets, queue withdraws for opened settlements, and deliver new `Session Ready`/failure alerts.
+    if (currentFeed && sub.settledTickets?.length) {
       const now = Date.now()
-      if (sub.settledTickets?.some(entry => now - entry.at > SETTLED_TICKET_TTL_MS)) {
+      if (sub.settledTickets.some(entry => now - entry.at > SETTLED_TICKET_TTL_MS)) {
         sub.settledTickets = sub.settledTickets.filter(entry => now - entry.at <= SETTLED_TICKET_TTL_MS)
         dirty = true
       }
+      if (sub.withdraw && sub.settledTickets.length) {
+        const opened = new Set(currentFeed.items.filter(item => item.active === false || item.opened === true).map(item => item.eventId))
+        for (const entry of sub.settledTickets) {
+          if (entry.withdrawn || !opened.has(entry.id)) continue
+          entry.withdrawn = true
+          this.queueDismiss(sub, entry.ticket)
+          dirty = true
+        }
+      }
+    }
+    const wantsAnySettlement = Boolean(sub.completions || sub.failures)
+    if (wantsAnySettlement && currentFeed) {
+      const feed = currentFeed
       if (sub.settlementWatermark === undefined) {
         sub.settlementWatermark = feed.sequence
         if (feed.instanceId) sub.settlementInstanceId = feed.instanceId
@@ -1014,16 +1025,6 @@ export class NativePush {
       if (instanceChanged || feed.sequence < sub.settlementWatermark) {
         sub.settlementWatermark = 0
         dirty = true
-      }
-      // A completion or failure this phone was alerted to and someone has since opened elsewhere: withdraw it.
-      if (sub.withdraw && sub.settledTickets?.length) {
-        const opened = new Set(feed.items.filter(item => item.active === false || item.opened === true).map(item => item.eventId))
-        for (const entry of sub.settledTickets) {
-          if (entry.withdrawn || !opened.has(entry.id)) continue
-          entry.withdrawn = true
-          this.queueDismiss(sub, entry.ticket)
-          dirty = true
-        }
       }
       const deliveredIds = new Set<string>([...(sub.deliveredSettlementIds ?? []), ...(sub.settledTickets ?? []).map(entry => entry.id)])
       let watermark = sub.settlementWatermark

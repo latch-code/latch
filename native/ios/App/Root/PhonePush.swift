@@ -24,6 +24,10 @@ import UserNotifications
     /** A notification is being opened now; a change of place meanwhile is the opening's own, not the person's. */
     private(set) var opening = false
     private var retryAfter: Date = .distantPast
+    /** The last time hearing the Mac triggered a background push sync retry. */
+    private var lastHeardAt: Date = .distantPast
+    /** Host preference keys newly toggled on while awaiting the first APNs device token. */
+    private var pendingRouteKeys: Set<String> = []
     /** By route: the SHA-256 of its preview key, never the key. Saves a Keychain read each time the Mac is heard. */
     private var previewSignatures: [String: String] = [:]
     /** The shortest spacing of the checks made because the Mac was heard. */
@@ -65,6 +69,8 @@ import UserNotifications
     private var requestingLocalAuth = false
     /** Memoized last SpringBoard icon badge so unchanged snapshots trigger zero XPC calls. */
     private var lastAppliedBadge: Int?
+    /** Monotonic generation preventing an older async `setBadgeCount` call from overwriting a newer count. */
+    private var badgeSyncGeneration: UInt64 = 0
     /** Memoized delivered-notification retraction key so we never poll `getDeliveredNotifications()` redundantly. */
     private var lastRetractKey: String?
     /** Weak foreground model and current scene phase, evaluated live in `willPresent` to avoid stale suppression. */
@@ -108,8 +114,13 @@ import UserNotifications
         guard badgeMode != next else { return }
         badgeMode = next
         UserDefaults.standard.set(next.rawValue, forKey: Self.badgeModeKey)
-        if next == .off { syncBadge(count: 0) }
+        if next == .off { syncBadge(count: 0, force: true) }
         changed()
+    }
+    /** Clears memoized SpringBoard badge and retraction state whenever external pushes or foreground resume may have shifted them. */
+    func invalidateBadgeMemo() {
+        lastAppliedBadge = nil
+        lastRetractKey = nil
     }
     var isAuthorizedForUserNotifications: Bool {
         switch authorizationStatus {
@@ -155,15 +166,38 @@ import UserNotifications
         guard authorizationStatus == .notDetermined, !requestingLocalAuth else { return }
         Task { await ensureLocalAuthorization() }
     }
-    /** Updates the iOS home-screen icon badge only when authorized and the bounded count actually changes. */
+    /**
+     * Updates the iOS Home Screen icon badge. Memoizes `lastAppliedBadge` ONLY after `setBadgeCount` succeeds for the
+     * latest generation, so failed writes retry and background APNs pushes can never leave a stale cached 0.
+     */
     @discardableResult
-    func syncBadge(count: Int) -> Task<Void, Never>? {
+    func syncBadge(count: Int, force: Bool = false) -> Task<Void, Never>? {
         let clamped = max(0, min(count, 999))
-        guard isAuthorizedForUserNotifications else { return nil }
-        guard lastAppliedBadge != clamped else { return nil }
-        lastAppliedBadge = clamped
-        return Task {
-            try? await UNUserNotificationCenter.current().setBadgeCount(clamped)
+        if !force, isAuthorizedForUserNotifications, lastAppliedBadge == clamped { return nil }
+        if !force, !isAuthorizedForUserNotifications, authorizationStatus != .notDetermined { return nil }
+        badgeSyncGeneration &+= 1
+        let gen = badgeSyncGeneration
+        return Task { @MainActor [weak self] in
+            guard let self else { return }
+            let center = UNUserNotificationCenter.current()
+            if !self.isAuthorizedForUserNotifications {
+                let settings = await center.notificationSettings()
+                if self.authorizationStatus != settings.authorizationStatus {
+                    self.authorizationStatus = settings.authorizationStatus
+                }
+                guard self.isAuthorizedForUserNotifications else { return }
+            }
+            guard self.badgeSyncGeneration == gen else { return }
+            do {
+                try await center.setBadgeCount(clamped)
+                if self.badgeSyncGeneration == gen {
+                    self.lastAppliedBadge = clamped
+                }
+            } catch {
+                if self.badgeSyncGeneration == gen {
+                    self.lastAppliedBadge = nil
+                }
+            }
         }
     }
     /**
@@ -171,6 +205,7 @@ import UserNotifications
      * done; true when an alert was removed. Opens no connection and reads no key.
      */
     func withdraw(_ push: PhonePushWithdraw) async -> Bool {
+        invalidateBadgeMemo()
         let center = UNUserNotificationCenter.current()
         let stale = await center.deliveredNotifications().compactMap { note -> String? in
             guard note.request.trigger is UNPushNotificationTrigger else { return nil }
@@ -185,16 +220,18 @@ import UserNotifications
             _ = await center.deliveredNotifications()
         }
         if let count = push.badgeCount, badgeMode != .off {
-            // A background launch may not have read the authorization yet.
-            let settings = await center.notificationSettings()
-            if authorizationStatus != settings.authorizationStatus { authorizationStatus = settings.authorizationStatus }
-            await syncBadge(count: count)?.value
+            await syncBadge(count: count, force: true)?.value
         }
         return !stale.isEmpty
     }
     /** Removes delivered local fallback alerts for one session as soon as the user views or clears it. */
     func retractDelivered(forSession sessionId: String, computer: String?) {
-        guard let computer, !sessionId.isEmpty else { return }
+        guard !sessionId.isEmpty else { return }
+        retractDelivered(forSessions: [sessionId], computer: computer)
+    }
+    /** Batch-removes delivered local fallback alerts for multiple sessions in a single XPC pass. */
+    func retractDelivered(forSessions sessionIds: Set<String>, computer: String?) {
+        guard let computer, !sessionIds.isEmpty else { return }
         Task {
             let center = UNUserNotificationCenter.current()
             let delivered = await center.deliveredNotifications()
@@ -202,21 +239,22 @@ import UserNotifications
                 guard !(note.request.trigger is UNPushNotificationTrigger) else { return nil }
                 let info = note.request.content.userInfo
                 guard (info["localComputer"] as? String) == computer,
-                      (info["localSession"] as? String) == sessionId else { return nil }
+                      let session = info["localSession"] as? String,
+                      sessionIds.contains(session) else { return nil }
                 return note.request.identifier
             }
             if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
         }
     }
     /** Removes delivered APNs and local fallback alerts for this computer once no unresolved notifications remain. */
-    func retractDeliveredIfNeeded(activeCount: Int, badgeCount: Int, host: RegisteredHost?) {
+    func retractDeliveredIfNeeded(activeCount: Int, badgeCount: Int, host: RegisteredHost?, force: Bool = false) {
         guard let host, activeCount == 0, badgeCount == 0 else {
             lastRetractKey = nil
             return
         }
         let routeId = route(host)
         let key = "\(host.id):\(routeId ?? ""):0"
-        guard lastRetractKey != key else { return }
+        guard force || lastRetractKey != key else { return }
         lastRetractKey = key
         let hostId = host.id
         Task {
@@ -241,6 +279,8 @@ import UserNotifications
     func postLocalGraceAlert(for banner: PhoneForegroundFeed.Banner, badgeCount: Int = 0) {
         if banner.kind == .completed && !completions { return }
         if banner.kind == .failed && !failures { return }
+        // A delivered local alert may raise SpringBoard's icon badge and add a Lock Screen banner outside `syncBadge`.
+        invalidateBadgeMemo()
         let content = UNMutableNotificationContent()
         content.sound = .default
         if badgeCount > 0 {
@@ -352,9 +392,32 @@ import UserNotifications
     private func changed() { revision += 1 }
     func received(_ value: Data) {
         guard (16...256).contains(value.count), value != token else { return }
+        pendingRouteKeys.removeAll()
         token = value; changed()
     }
-    func failed() { message = "无法登记 Apple 推送，请检查通知权限和 App 签名后重试。" }
+    func failed() {
+        if token == nil && !pendingRouteKeys.isEmpty {
+            var values = routes
+            for hostKey in pendingRouteKeys { values.removeValue(forKey: hostKey) }
+            UserDefaults.standard.set(values, forKey: Self.preferences)
+            pendingRouteKeys.removeAll()
+            changed()
+        }
+        message = "无法登记 Apple 推送，请检查通知权限和 App 签名后重试。"
+    }
+    /** Throttled check driven directly by `PhoneModel.noteHeard()` so heartbeats never invalidate root SwiftUI views. */
+    func noteHeard(_ model: PhoneModel) {
+        let now = Date()
+        guard now.timeIntervalSince(lastHeardAt) >= Self.heartbeat else { return }
+        lastHeardAt = now
+        let active = UIApplication.shared.applicationState == .active
+        updateForegroundContext(model: model, active: active)
+        if active {
+            Task { await open(model); await sync(model) }
+        } else {
+            Task { await syncActivities(model); await syncTokenOnly(model) }
+        }
+    }
     static let approvalCategory = "latch.pending.approval"
     static let questionCategory = "latch.pending.question"
     static let readyCategory = "latch.session.ready"
@@ -438,7 +501,9 @@ import UserNotifications
                 refreshAuthorizationStatus()
                 guard granted else { message = "请在系统设置中允许 Latch 通知。"; return }
                 guard model.selectedHost?.id == host.id, model.workspace === workspace else { return }
+                let hadRoute = route(host) != nil
                 remember(route(host) ?? UUID().uuidString.lowercased(), for: host)
+                if !hadRoute && token == nil { pendingRouteKeys.insert(key(host)) }
                 retryAfter = .distantPast
                 UIApplication.shared.registerForRemoteNotifications(); listen()
                 await sync(model)
@@ -448,6 +513,7 @@ import UserNotifications
                     message = "\(model.currentComputerName) 现在发不了锁屏提醒，已在这台 \(model.thisDevice) 上关掉。"
                 }
                 let previous = route(host)
+                pendingRouteKeys.remove(key(host))
                 acknowledged.removeValue(forKey: host.id)
                 acknowledgedToken.removeValue(forKey: host.id)
                 remember(nil, for: host)
@@ -613,7 +679,7 @@ import UserNotifications
             }
             model.showWorkItems(false); model.reviewTarget = nil
             if PhoneSpaces.split(model.snapshot), let owner = PhoneAgentChat.owner(row) {
-                model.tab = .agents; model.agentPath = [owner]; model.agentTopicToOpen = target.session
+                model.tab = .agents; model.selectedRoomId = nil; model.agentPath = [owner]; model.agentTopicToOpen = target.session
             } else { model.tab = .code }
             await model.openSession(target.session)
             guard self.hint == nil, model.workspace === workspace, model.sessionId == target.session, model.hasContentWindow, !model.detailCached,

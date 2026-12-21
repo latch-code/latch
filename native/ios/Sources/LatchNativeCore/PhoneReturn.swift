@@ -37,6 +37,11 @@ public enum PhoneReturnRetention {
  */
 public enum NativeReturnRace {
     public static let probe: Duration = .milliseconds(300)
+    /** Relay foreground rechecks traverse mobile edge hops and TLS/HTTP2 frames; give the kept connection time before spawning a duplicate dial. */
+    public static let relayProbe: Duration = .milliseconds(1500)
+    public static func probeDuration(for path: NativePathCandidate.Kind?) -> Duration {
+        path == .relay ? relayProbe : probe
+    }
     public enum Outcome: Equatable, Sendable {
         /** The kept connection answered: whether the Host still holds the window. */
         case kept(Bool)

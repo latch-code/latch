@@ -139,6 +139,7 @@ struct PhoneInlineLoadingRow: View {
 struct PendingWriteCard<Actions: View>: View {
     let title: String
     var detail: String? = nil
+    var elevated = true
     @ViewBuilder let actions: () -> Actions
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -172,14 +173,15 @@ struct PendingWriteCard<Actions: View>: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
                 header
                 Spacer(minLength: 6)
                 HStack(spacing: 6) { actions() }
             }
-            .padding(.vertical, 4)
-            VStack(alignment: .leading, spacing: 2) {
+            .padding(.vertical, 6)
+            VStack(alignment: .leading, spacing: 4) {
                 header
                 HStack(spacing: 8) {
                     actions()
@@ -187,18 +189,24 @@ struct PendingWriteCard<Actions: View>: View {
                 }
                 .padding(.leading, 35)
             }
-            .padding(.top, 8)
-            .padding(.bottom, 2)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            PhoneTheme.amber.opacity(colorScheme == .dark ? 0.13 : 0.08),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
+        .background {
+            ZStack {
+                shape.fill(PhoneTheme.pop)
+                shape.fill(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.12 : 0.06))
+            }
+            .shadow(
+                color: elevated ? .black.opacity(colorScheme == .dark ? 0.48 : 0.11) : .clear,
+                radius: elevated ? 12 : 0,
+                y: elevated ? 4 : 0
+            )
+        }
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.34 : 0.26), lineWidth: 0.75)
+            shape.strokeBorder(PhoneTheme.amber.opacity(colorScheme == .dark ? 0.40 : 0.28), lineWidth: 0.85)
         )
     }
 }
@@ -234,7 +242,7 @@ struct PendingWritePillButtonStyle: ButtonStyle {
 }
 
 /**
- * Centered or inline zero-shift waiting state matching `PhoneStateView`'s circular badge and headline geometry.
+ * Centered or inline zero-shift waiting state with an unframed native spinner and headline.
  * Debounces brief waits (220 ms) so cached/LAN reads never flash, and pre-reserves the slow-hint and recovery-action
  * slots so crossing the 4 s threshold fades them in place with 0 pt vertical movement.
  */
@@ -247,7 +255,6 @@ struct PhoneWaitingState: View {
     var immediate = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .headline) private var symbolSize: CGFloat = 24
     @State private var shown = false
     @State private var slowed = false
 
@@ -256,19 +263,13 @@ struct PhoneWaitingState: View {
     }
 
     var body: some View {
-        let badgeSide = min(max(symbolSize * 2.3, 52), 76)
         Group {
             if shown || immediate || reduceMotion {
-                VStack(spacing: PhoneSpace.m) {
-                    ZStack {
-                        Circle().fill(PhoneTheme.raised)
-                        Circle().strokeBorder(PhoneTheme.line, lineWidth: 0.75)
-                        ProgressView()
-                            .controlSize(.regular)
-                            .tint(PhoneTheme.muted)
-                    }
-                    .frame(width: badgeSide, height: badgeSide)
-                    .accessibilityHidden(true)
+                VStack(spacing: PhoneSpace.s) {
+                    ProgressView()
+                        .controlSize(.regular)
+                        .tint(PhoneTheme.muted)
+                        .accessibilityHidden(true)
 
                     VStack(spacing: PhoneSpace.xs) {
                         Text(title)

@@ -248,9 +248,10 @@ struct PhoneQuestionReminders: ViewModifier {
                 if let next { coordinator.dismissBanners(forSession: next) }
                 publishBanner()
             }
-            .onChange(of: model.lastConfirmed, initial: true) { _, _ in reconcile() }
-            .onChange(of: model.snapshotVersion) { _, _ in reconcile() }
+            .onChange(of: model.snapshotVersion, initial: true) { _, _ in reconcile() }
+            .onChange(of: model.liveSnapshotVersion) { _, _ in reconcile() }
             .onChange(of: model.connected) { _, _ in reconcile() }
+            .onChange(of: model.restoringTransport) { _, restoring in if !restoring { reconcile() } }
             .onChange(of: model.questionAttention) { _, _ in reconcile() }
             .onChange(of: model.sessionId) { _, _ in reconcile() }
             .onChange(of: model.tab) { _, _ in reconcile() }
@@ -273,7 +274,10 @@ struct PhoneQuestionReminders: ViewModifier {
                 let summary = ledger.summary(computer: model.selectedHost?.id, snapshot: model.snapshot, privateConfirmed: model.notifiesPrivate)
                 syncIconBadge(summary)
             }
-            .onChange(of: phase) { _, _ in reconcile() }
+            .onChange(of: phase) { _, next in
+                if next == .active { push.invalidateBadgeMemo() }
+                reconcile()
+            }
             .onChange(of: enabled) { _, on in
                 if !on { clearBanners() }
                 else { reconcile() }

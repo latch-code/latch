@@ -48,6 +48,8 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
     /** Runs before the cover lifts: a lock or an expiry while suspended takes the body down before it is seen. */
     var beforeUncover: (@MainActor () -> Void)?
     func applicationDidBecomeActive(_ application: UIApplication) {
+        PhonePush.shared.invalidateBadgeMemo()
+        PhonePush.shared.refreshAuthorizationStatus()
         beforeUncover?()
         for window in privacy { window.isHidden = true }; privacy.removeAll()
     }

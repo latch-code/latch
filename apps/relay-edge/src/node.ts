@@ -99,8 +99,8 @@ const PREAUTH_MESSAGES = 2
 /** PAD messages are the client's three-second outer cover only: about 75 on the 40 ms grid, with slack. */
 const COVER_PADS = 120
 const COVER_MS = OUTER_PADDING.durationMs + 500
-/** Authenticated high-RTT clients anchor cover to their first frame so cellular RTT never trips 4400. */
-const AUTH_COVER_MS = OUTER_PADDING.durationMs + 1500
+/** Authenticated high-RTT clients anchor cover to their first frame with slack for cellular TCP tail retransmits. */
+const AUTH_COVER_MS = OUTER_PADDING.durationMs + 4500
 /** One application PING per this interval at most; clients send one every `EDGE_RELAY.pingIntervalMs`. */
 const PING_MIN_MS = 15_000
 function limits(text: string | undefined): EdgeLimits {
@@ -193,6 +193,9 @@ class OuterPadding {
       if (target > OUTER_PADDING.maximumTickBytes) return
     }
   }
+  get bufferedBytes(): number {
+    return this.queuedBytes
+  }
   stop(flush = true): void {
     if (this.stopped) return
     this.stopped = true
@@ -250,6 +253,7 @@ export class EdgeNode {
   private sequence = 0
   private working = 0
   private alarmAt: number | null = null
+  private lastStoreSweepAt = 0
   private sweeper: unknown
   private readonly limits: EdgeLimits
   private readonly crypto: LinkCrypto
@@ -451,6 +455,10 @@ export class EdgeNode {
           this.buffers.join(ws)
           this.reconcileTimers()
         },
+        metrics: () => {
+          const pendingWriteBytes = socket.outer && !socket.outer.stopped ? socket.outer.bufferedBytes : 0
+          return { bufferedBytes: socket.queuedBytes + pendingWriteBytes, pendingWriteBytes, writtenBytes: 0 }
+        },
       },
     }
     return socket
@@ -560,8 +568,11 @@ export class EdgeNode {
     }
     const coreNext = this.core?.nextSweepAt() ?? null
     if (coreNext !== null) {
-      const target = Math.max(this.platform.now() + MIN_ALARM_DELAY_MS, coreNext)
-      if (this.alarmAt === null || Math.abs(this.alarmAt - target) > 500) {
+      const now = this.platform.now()
+      const target = Math.max(now + MIN_ALARM_DELAY_MS, coreNext)
+      // Never push an already-imminent alarm forward when expired rows await alarm(); doing so starves alarm() forever.
+      const alreadyImminent = this.alarmAt !== null && coreNext <= this.alarmAt && this.alarmAt <= now + MIN_ALARM_DELAY_MS
+      if (!alreadyImminent && (this.alarmAt === null || Math.abs(this.alarmAt - target) > 500)) {
         this.alarmAt = target
         void this.state.storage.setAlarm(target).catch(() => {
           this.alarmAt = null
@@ -611,7 +622,8 @@ export class EdgeNode {
       }
       socket.outer.send(payload)
     } else this.write(socket, payload)
-    this.reconcileTimers()
+    // Spliced DATA forwarding never alters timer/alarm schedules; skipping avoids per-frame Map scans and SQLite reads.
+    if (!(socket.spliced && message.type === 'data')) this.reconcileTimers()
     return socket.closed ? Promise.reject(new Error('Relay output unavailable')) : Promise.resolve()
   }
   private receive(core: RelayCore, socket: Socket, data: unknown): void {
@@ -666,6 +678,7 @@ export class EdgeNode {
       return
     }
     // Messages of one socket reach the core in order, one at a time, as the self-hosted relay's receive loop does.
+    const hotData = socket.spliced && message.type === 'data'
     socket.queuedBytes += data.byteLength
     socket.queue = socket.queue
       .then(async () => {
@@ -679,7 +692,7 @@ export class EdgeNode {
       .finally(() => {
         socket.queuedBytes -= data.byteLength
         this.buffers.received(socket.ws, data.byteLength)
-        this.reconcileTimers()
+        if (!hotData) this.reconcileTimers()
       })
   }
   private close(socket: Socket, code: number): void {
@@ -706,6 +719,17 @@ export class EdgeNode {
     if (!core) return
     const now = this.platform.now()
     core.sweep()
+    const nextStored = this.stateStore?.nextExpiry(now) ?? null
+    if (nextStored !== null && nextStored <= now && now - this.lastStoreSweepAt >= 30_000) {
+      const today = Math.floor(now / 1000 / UTC_DAY)
+      try {
+        this.denials?.sweep(today)
+        this.stateStore?.sweep(now, today)
+        this.lastStoreSweepAt = now
+      } catch {
+        /* Expired rows are only wasted space; the core never admits with a stale pass. */
+      }
+    }
     const overloaded = new Set(this.buffers.overloaded())
     for (const socket of [...this.sockets.values()]) {
       if (overloaded.has(socket.ws)) this.close(socket, 4302)

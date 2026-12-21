@@ -61,9 +61,11 @@ extension PhoneModel {
         for (id, browser) in watchDiscoveries where !ids.contains(id) { browser.stop(); watchDiscoveries[id] = nil }
         let watcher = self.watcher ?? NativeListWatcher { [weak self] reading in Task { @MainActor in await self?.receive(reading) } }
         self.watcher = watcher
+        let onLocal = isOnLocalNetwork()
+        let currentPaddingMode = paddingMode
         let targets = others.map { host in
             let mode = effectiveConnectionMode(for: host)
-            if mode == .relayOnly {
+            if mode == .relayOnly || !onLocal {
                 watchDiscoveries.removeValue(forKey: host.id)?.stop()
             } else if watchDiscoveries[host.id] == nil {
                 watchDiscoveries[host.id] = browse(host)
@@ -74,14 +76,22 @@ extension PhoneModel {
             }
         }
         let previous = watchTail
-        watchTail = Task { await previous?.value; await watcher.watch(targets, token: token) }
+        watchTail = Task {
+            await previous?.value
+            await watcher.setPaddingMode(currentPaddingMode)
+            await watcher.watch(targets, token: token)
+        }
     }
-    /** A new network: every list connection closes and Bonjour starts again for each computer. */
+    /** A new network: every list connection closes and Bonjour starts again only on local networks. */
     func othersNetworkChanged() {
         guard let watcher else { return }
-        for (id, browser) in watchDiscoveries {
-            browser.stop()
-            if let host = hosts.first(where: { $0.id == id }) { watchDiscoveries[id] = browse(host) }
+        let onLocal = isOnLocalNetwork()
+        for browser in watchDiscoveries.values { browser.stop() }
+        watchDiscoveries = [:]
+        if onLocal {
+            for host in otherHosts where effectiveConnectionMode(for: host) != .relayOnly {
+                watchDiscoveries[host.id] = browse(host)
+            }
         }
         let previous = watchTail
         watchTail = Task { await previous?.value; await watcher.networkChanged() }
@@ -201,7 +211,8 @@ final class PhoneNoticeDelegate: NSObject, UNUserNotificationCenterDelegate {
         let isRemotePush = request.trigger is UNPushNotificationTrigger
         let pushRoute = request.content.userInfo["route"] as? String
         let decision = await MainActor.run {
-            PhonePush.shared.foregroundPresentation(isRemotePush: isRemotePush, pushRoute: pushRoute)
+            PhonePush.shared.invalidateBadgeMemo()
+            return PhonePush.shared.foregroundPresentation(isRemotePush: isRemotePush, pushRoute: pushRoute)
         }
         switch decision {
         case .suppress:

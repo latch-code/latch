@@ -52,6 +52,7 @@ struct PromptComposer: View {
     @State private var autoTeamAgents: [String] = []
     /** 「已送达」 for a moment, after 放弃这次提交 found the message already in its session. */
     @State private var settled: String?
+    @State private var abandoningUnknown: NativePendingWrite?
     @AppStorage(PhoneFaceID.key) private var faceID = false
     @AppStorage(PhoneFollowUpDefault.key) private var followUpDefault = PhoneFollowUpDefault.steer
     /** Per-draft override while running so the user can switch between 引导本轮 and 排到下一轮 in one tap without changing global settings. */
@@ -358,6 +359,14 @@ struct PromptComposer: View {
             if !now { followUpOverride = nil }
         }
         .modifier(AttachSupport(key: attachKey, selection: attachKey.flatMap { model.attachSelection($0) }, harness: harness, source: $attachSource))
+        .confirmationDialog(
+            "放弃等待这次提交？",
+            isPresented: Binding(get: { abandoningUnknown != nil }, set: { if !$0 { abandoningUnknown = nil } }),
+            presenting: abandoningUnknown
+        ) { request in
+            Button("放弃等待", role: .destructive) { Task { await model.abandonUnknownWrite(request) } }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("只在这台设备上放下待确认状态，电脑可能已经收到并处理。放弃后请查看会话确认最新状态。") }
     }
     private var primaryComposer: some View {
         let frame = renderFrame()
@@ -469,7 +478,7 @@ struct PromptComposer: View {
     private func field(_ frame: RenderFrame) -> some View {
         let expanded = person && (focused || !frame.draft.display.isEmpty)
         return DictationInputSurface(dictation: dictation, focused: $focused, expandedLayout: expanded) {
-            inputMenu(frame).disabled(!model.connected || model.offline)
+            inputMenu(frame).disabled(!model.transportReady || model.offline)
         } editor: {
             editor(frame)
         } microphone: {
@@ -532,7 +541,7 @@ struct PromptComposer: View {
         let stopContext = stop ? model.currentStopContext : nil
         let stopping = stop && model.stoppingCurrent
         let enabled = stop
-            ? stopContext != nil && !sending && !stopping && model.connected && !model.offline
+            ? stopContext != nil && !sending && !stopping && model.transportReady
             : frame.canSend
         let ink = stop ? (drawerOpen ? PhoneTheme.ink2 : PhoneTheme.canvas)
             : showSpinner ? PhoneTheme.ink2 : frame.sendHighlighted ? Color.white : PhoneTheme.faint
@@ -588,6 +597,7 @@ struct PromptComposer: View {
         }
         .buttonStyle(PhonePressStyle())
         .disabled(!enabled)
+        .opacity(stop && !enabled ? 0.45 : 1)
         .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: stop)
         .modifier(FollowUpContextMenu(available: frame.alternate != nil && frame.canSend) { choice in send(as: choice) })
         .accessibilityLabel(spoken)
@@ -632,6 +642,7 @@ struct PromptComposer: View {
         }
         .buttonStyle(PhonePressStyle())
         .disabled(context == nil || sending || model.stoppingCurrent || !model.transportReady)
+        .opacity((context == nil || sending || model.stoppingCurrent || !model.transportReady) ? 0.45 : 1)
         .accessibilityLabel(named
             ? (model.stoppingCurrent ? "正在停止运行" : "停止运行")
             : (model.stoppingCurrent ? "正在停止这一轮" : "停止这一轮"))
@@ -958,10 +969,15 @@ extension PromptComposer {
         let showsAbandonWrite = PhoneTeamControl(pending) != nil
             || ((pending.teamRound != nil || PhoneQueueControl(pending) != nil) && draftId != nil && PhonePending.kind(pending) == .session(id: draftId!))
         let showsAbandonPrompt = PhonePending.prompt(pending) != nil && draftId != nil && PhonePending.kind(pending) == .session(id: draftId!)
-        return PendingWriteCard(
-            title: PhonePending.words(pending),
-            detail: canRetry ? "未收到电脑回执，重试沿用同一请求" : nil
-        ) {
+        let detail: String? = {
+            if !model.transportReady {
+                return model.restoringTransport
+                    ? "正在恢复连接，连上后可沿用原请求重试"
+                    : "\(model.currentComputerName) 不在线，连上后可沿用原请求重试"
+            }
+            return canRetry ? "未收到电脑回执，重试沿用同一请求" : nil
+        }()
+        return PendingWriteCard(title: PhonePending.words(pending), detail: detail, elevated: false) {
             pendingWriteActions(pending, canRetry: canRetry, showsAbandonWrite: showsAbandonWrite, showsAbandonPrompt: showsAbandonPrompt)
         }
         .padding(.horizontal, 12)
@@ -973,6 +989,11 @@ extension PromptComposer {
         showsAbandonWrite: Bool,
         showsAbandonPrompt: Bool
     ) -> some View {
+        let hasOtherAbandon = PhoneWorkChange(pending) != nil
+            || PhoneHistory.isImport(pending)
+            || (PhoneAgentWrites.handles(pending) && !PhoneHelperCreate.isCreation(pending))
+            || PhoneDelivery.isStage(pending)
+            || PhoneFileEdit.pendingSave(pending) != nil
         // A new topic's start is retried on its own page or the list, never into this conversation.
         if canRetry {
             Button("重试这次提交") { Task { if PhoneHistory.isImport(pending) { await model.retryPending(pending) } else { await model.submit(pending) } } }
@@ -985,6 +1006,10 @@ extension PromptComposer {
             Button("放弃这次提交") { Task { await abandon(pending) } }
                 .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary)).disabled(model.busy)
             InfoHint(text: PromptComposer.abandonHint)
+        } else if !showsAbandonWrite && !hasOtherAbandon {
+            Button("放弃等待") { abandoningUnknown = pending }
+                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .disabled(model.busy)
         }
     }
 }

@@ -61,12 +61,14 @@ public actor NativeListWatcher {
     private struct NotThatComputer: Error {}
     private let limit: Int
     private let interval: Duration
+    private let relayInterval: Duration
     private let rotation: Duration
     private let backoffCap: Duration
     private let dialTimeout: Duration
     private let requestTimeout: Int64
     private let publish: @Sendable (NativeWatchReading) -> Void
     private var token = UUID()
+    private var paddingMode: NativePaddingMode = .adaptive
     private var targets: [NativeWatchTarget] = []
     private var start = 0
     private var connections: [String: NativeHTTPConnection] = [:]
@@ -74,10 +76,16 @@ public actor NativeListWatcher {
     private var loop: Task<Void, Never>?
     private var sent: [String] = []
     private var dials: [String: Int] = [:]
-    public init(limit: Int = 3, interval: Duration = .seconds(15), rotation: Duration = .seconds(60), backoffCap: Duration = .seconds(300),
+    public init(limit: Int = 3, interval: Duration = .seconds(15), relayInterval: Duration? = nil, rotation: Duration = .seconds(60), backoffCap: Duration = .seconds(300),
         dialTimeout: Duration = .seconds(6), requestTimeout: Int64 = 8, publish: @escaping @Sendable (NativeWatchReading) -> Void) {
-        self.limit = max(1, min(limit, 3)); self.interval = interval; self.rotation = rotation; self.backoffCap = backoffCap
+        self.limit = max(1, min(limit, 3)); self.interval = interval; self.relayInterval = relayInterval ?? max(interval, .seconds(45))
+        self.rotation = rotation; self.backoffCap = backoffCap
         self.dialTimeout = dialTimeout; self.requestTimeout = max(1, min(requestTimeout, 15)); self.publish = publish
+    }
+    /** Updates the relay padding mode for active and future watched computer connections. */
+    public func setPaddingMode(_ mode: NativePaddingMode) async {
+        paddingMode = mode
+        for connection in connections.values { await connection.setPaddingMode(mode) }
     }
     /** Replaces the computers looked at; connections to the ones left out close now. */
     public func watch(_ next: [NativeWatchTarget], token value: UUID) {
@@ -212,7 +220,11 @@ public actor NativeListWatcher {
             guard let instance = snapshot["instanceId"].string, LinkBytes.matches(instance, "[A-Za-z0-9_-]{1,128}"),
                   let revision = snapshot["revision"].integer else { throw NativeFailure.invalidRecord }
             var entry = known[target.id] ?? Known(state: .online)
-            entry.failures = 0; entry.due = .now
+            entry.failures = 0
+            // Space relay watcher polls out past the 30 s adaptive idle tier so background computers do not wake relays every 15 s.
+            entry.due = connection.usesRelay && paddingMode == .adaptive
+                ? ContinuousClock.now.advanced(by: relayInterval)
+                : .now
             if entry.instance == instance, revision < entry.revision { known[target.id] = entry; return }
             entry.state = .online; entry.list = Self.rows(snapshot); entry.lastSeen = Date(); entry.instance = instance; entry.revision = revision
             known[target.id] = entry; emit(target.id, value)
@@ -255,8 +267,13 @@ public actor NativeListWatcher {
         } else if ![401, 403, 404].contains(notice.status) { throw NativeFailure.unavailable }
     }
     private func dial(_ candidate: NativePathCandidate, until deadline: ContinuousClock.Instant) async throws -> NativeHTTPConnection {
+        let mode = paddingMode
         let opened = await withTaskGroup(of: NativeHTTPConnection?.self) { group -> NativeHTTPConnection? in
-            group.addTask { try? await candidate.connect() }
+            group.addTask {
+                await NativeHTTPConnection.$defaultPaddingMode.withValue(mode) {
+                    try? await candidate.connect()
+                }
+            }
             group.addTask { try? await Task.sleep(until: deadline, clock: .continuous); return nil }
             let first = await group.next() ?? nil
             group.cancelAll()

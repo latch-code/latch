@@ -346,7 +346,7 @@ struct InboxView: View {
                         )
                         Button("新会话", systemImage: "square.and.pencil") {
                             if model.transportReady { model.openNewSession() } else { model.notifyTransportBlocked(blockedWords) }
-                        }.labelStyle(.iconOnly).opacity(model.transportReady ? 1 : 0.4)
+                        }.labelStyle(.iconOnly).opacity(model.transportReady ? 1 : 0.45)
                             .accessibilityHint(model.transportReady ? "" : blockedWords)
                             .keyboardShortcut("n", modifiers: .command)
                     } else if model.offersWorkCreation {
@@ -1038,7 +1038,7 @@ struct HomeConnectionDock: View {
                 EmptyView()
             case .hostNotice:
                 if let notice = model.hostNotice {
-                    hostNoticeCard(words: notice.words(computer: model.currentComputerName))
+                    hostNoticeCard(notice: notice)
                         .dockShell()
                         .transition(PhoneMotion.rise(reduce: reduceMotion))
                 }
@@ -1076,7 +1076,7 @@ struct HomeConnectionDock: View {
     }
 
     private var opaqueSurface: Color {
-        colorScheme == .dark ? Color(white: 0.14) : Color.white
+        PhoneTheme.pop
     }
 
     private func cardSurface(amberTint: Bool, amberBorder: Bool) -> some View {
@@ -1296,9 +1296,12 @@ struct HomeConnectionDock: View {
         .background { cardSurface(amberTint: false, amberBorder: false) }
     }
 
-    private func hostNoticeCard(words: (title: String, body: String)) -> some View {
-        HStack(spacing: 10) {
-            leadingBadge(amber: false, spinning: true)
+    private func hostNoticeCard(notice: PhoneHostNotice) -> some View {
+        let words = notice.words(computer: model.currentComputerName)
+        let isPassive = notice.state == "sleeping" || notice.state == "stopped"
+        let symbol: String? = notice.state == "sleeping" ? "moon.fill" : notice.state == "stopped" ? "power" : nil
+        return HStack(spacing: 10) {
+            leadingBadge(amber: false, spinning: !isPassive, symbol: symbol)
             VStack(alignment: .leading, spacing: 1) {
                 Text(PhoneConversation.visible(words.title))
                     .foregroundStyle(PhoneTheme.ink)
@@ -1661,76 +1664,117 @@ struct TightLabel: LabelStyle {
 
 /**
  * A write whose answer never came blocks every later one until it is sent again, so the list offers it too, not only the
- * conversation it belongs to.
+ * conversation it belongs to. Always rendered on an opaque elevated card so it never bleeds over scrolled list rows.
  */
 struct PendingWritesBar: View {
     @EnvironmentObject private var model: PhoneModel
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var colorScheme
     @State private var checked: String?
     @State private var abandoningWork: NativePendingWrite?
+    @State private var abandoningUnknown: NativePendingWrite?
+
     var body: some View {
-        if let checked {
-            Label(checked, systemImage: "info.circle").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).padding(.horizontal, 16)
-                .task { try? await Task.sleep(for: .seconds(6)); self.checked = nil }
-        }
-        ForEach(model.writesAwaitingConfirmation, id: \.requestId) { pending in
-            Group {
-                if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 4) {
-                        pendingLabel(pending)
-                        pendingActions(pending)
+        let items = model.writesAwaitingConfirmation
+        if checked != nil || !items.isEmpty {
+            VStack(spacing: 6) {
+                if let checked {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(PhoneTheme.muted)
+                            .accessibilityHidden(true)
+                        Text(checked)
+                            .font(PhoneTheme.caption)
+                            .foregroundStyle(PhoneTheme.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button { self.checked = nil } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(PhoneTheme.muted)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("关闭提示")
                     }
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 6) {
-                            pendingLabel(pending)
-                            Spacer(minLength: 6)
-                            pendingActions(pending)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            pendingLabel(pending)
-                            HStack(spacing: 6) {
-                                pendingActions(pending)
-                                Spacer(minLength: 0)
-                            }
-                        }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(PhoneTheme.pop, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.14) : PhoneTheme.lineStrong, lineWidth: 0.75)
+                    )
+                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.42 : 0.08), radius: 10, y: 3)
+                    .task(id: checked) {
+                        try? await Task.sleep(for: .seconds(6))
+                        if !Task.isCancelled { self.checked = nil }
+                    }
+                }
+                ForEach(items, id: \.requestId) { pending in
+                    PendingWriteCard(title: pendingTitle(pending), detail: pendingDetail(pending)) {
+                        pendingActions(pending)
                     }
                 }
             }
-            .padding(.horizontal, 16).padding(.vertical, 6)
+            .frame(maxWidth: 460)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity)
+            .confirmationDialog(
+                "放弃重试这次待办操作？",
+                isPresented: Binding(get: { abandoningWork != nil }, set: { if !$0 { abandoningWork = nil } }),
+                presenting: abandoningWork
+            ) { request in
+                Button("放弃重试", role: .destructive) { Task { await model.abandonWorkChange(request) } }
+                Button("取消", role: .cancel) {}
+            } message: { _ in Text("电脑可能已经处理。放弃重试不会撤回已经完成的操作。") }
+            .confirmationDialog(
+                "放弃等待这次提交？",
+                isPresented: Binding(get: { abandoningUnknown != nil }, set: { if !$0 { abandoningUnknown = nil } }),
+                presenting: abandoningUnknown
+            ) { request in
+                Button("放弃等待", role: .destructive) { Task { await model.abandonUnknownWrite(request) } }
+                Button("取消", role: .cancel) {}
+            } message: { _ in Text("只在这台设备上放下待确认状态，电脑可能已经收到并处理。放弃后请查看会话确认最新状态。") }
         }
-        .confirmationDialog("放弃重试这次待办操作？", isPresented: Binding(get: { abandoningWork != nil }, set: { if !$0 { abandoningWork = nil } }), presenting: abandoningWork) { request in
-            Button("放弃重试", role: .destructive) { Task { await model.abandonWorkChange(request) } }
-            Button("取消", role: .cancel) {}
-        } message: { _ in Text("电脑可能已经处理。放弃重试不会撤回已经完成的操作。") }
     }
 
-    private func pendingLabel(_ pending: NativePendingWrite) -> some View {
-        Label(
-            PhoneWorkChange(pending)?.pendingWords
-                ?? PhoneReview.pendingWords(pending)
-                ?? PhoneDelivery.pendingWords(pending)
-                ?? PhoneFileEdit.pendingWords(pending)
-                ?? PhoneHandoffs.pendingWords(pending)
-                ?? PhoneAgentWrites.words(pending, proposals: model.proposals.all.flatMap { $0 }),
-            systemImage: "clock"
-        )
-        .font(.caption).foregroundStyle(PhoneTheme.amber)
+    private func pendingTitle(_ pending: NativePendingWrite) -> String {
+        PhoneWorkChange(pending)?.pendingWords
+            ?? PhoneReview.pendingWords(pending)
+            ?? PhoneDelivery.pendingWords(pending)
+            ?? PhoneFileEdit.pendingWords(pending)
+            ?? PhoneHandoffs.pendingWords(pending)
+            ?? PhoneAgentWrites.words(pending, proposals: model.proposals.all.flatMap { $0 })
+    }
+
+    private func pendingDetail(_ pending: NativePendingWrite) -> String {
+        if !model.transportReady {
+            return model.restoringTransport
+                ? "正在恢复连接，连上后可沿用原请求重试"
+                : "\(model.currentComputerName) 不在线，连上后可沿用原请求重试"
+        }
+        if case let .session(sid) = PhonePending.kind(pending), model.sessionId != sid {
+            let summary = model.summary(of: sid)
+            if let title = summary["title"].string, !title.isEmpty {
+                return "会话「\(PhoneConversation.visible(title))」· 重试沿用原请求"
+            }
+        }
+        return "未收到电脑回执，重试沿用原请求，不会重复执行"
+    }
+
+    private func hasDedicatedAbandon(_ pending: NativePendingWrite) -> Bool {
+        if PhoneWorkChange(pending) != nil { return true }
+        if PhoneHistory.isImport(pending) { return true }
+        if PhoneAgentWrites.handles(pending) && !PhoneHelperCreate.isCreation(pending) { return true }
+        if PhoneDelivery.isStage(pending) || PhoneFileEdit.pendingSave(pending) != nil { return true }
+        if pending.teamRound != nil || PhoneQueueControl(pending) != nil || PhoneTeamControl(pending) != nil { return true }
+        if PhonePending.prompt(pending) != nil, case .session = PhonePending.kind(pending) { return true }
+        return false
     }
 
     @ViewBuilder private func pendingActions(_ pending: NativePendingWrite) -> some View {
-        if PhoneWorkChange(pending) != nil {
-            Button("放弃重试") { abandoningWork = pending }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
-        } else if PhoneHistory.isImport(pending) {
-            Button("核对并放下") { Task { checked = await model.checkImportFromList(pending) ?? "没能核对，稍后再试" } }
-                .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
-        } else if PhoneAgentWrites.handles(pending) && !PhoneHelperCreate.isCreation(pending) {
-            Button("核对并放下") { Task { checked = await model.checkAgentWrite(pending) ?? "没能核对，稍后再试" } }
-                .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
-        } else if PhoneDelivery.isStage(pending) || PhoneFileEdit.pendingSave(pending) != nil {
-            Button("核对并放下") { Task { checked = await model.checkAndDrop(pending) ?? "没能核对，稍后再试" } }
-                .buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
-        }
         let retryLabel: String = switch PhoneWorkChange(pending) {
         case .creation: "核对保存结果"
         case .post(_, _, .some): "核对投递"
@@ -1744,9 +1788,36 @@ struct PendingWritesBar: View {
                         if await model.finishTopic(pending) { model.tab = .agents; model.agentPath = [owner] }
                     } else { await model.retryPending(pending) }
                 }
-            }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy || !model.connected)
+            }
+            .buttonStyle(PendingWritePillButtonStyle(emphasis: .primary))
+            .disabled(model.busy || !model.transportReady)
         }
-        if pending.teamRound != nil || PhoneQueueControl(pending) != nil || PhoneTeamControl(pending) != nil { AbandonSessionWrite(pending: pending) }
+        if model.sessionId == nil, case let .session(sid) = PhonePending.kind(pending),
+           PhoneSessions.mayReadBody(snapshot: model.snapshot, sessionId: sid) {
+            Button("打开会话") { Task { await model.openSession(sid) } }
+                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .disabled(model.busy)
+        }
+        if PhoneWorkChange(pending) != nil {
+            Button("放弃重试") { abandoningWork = pending }
+                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .disabled(model.busy)
+        } else if PhoneHistory.isImport(pending) {
+            Button("核对并放下") { Task { checked = await model.checkImportFromList(pending) ?? "没能核对，稍后再试" } }
+                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .disabled(model.busy || !model.transportReady)
+        } else if PhoneAgentWrites.handles(pending) && !PhoneHelperCreate.isCreation(pending) {
+            Button("核对并放下") { Task { checked = await model.checkAgentWrite(pending) ?? "没能核对，稍后再试" } }
+                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .disabled(model.busy || !model.transportReady)
+        } else if PhoneDelivery.isStage(pending) || PhoneFileEdit.pendingSave(pending) != nil {
+            Button("核对并放下") { Task { checked = await model.checkAndDrop(pending) ?? "没能核对，稍后再试" } }
+                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .disabled(model.busy || !model.transportReady)
+        }
+        if pending.teamRound != nil || PhoneQueueControl(pending) != nil || PhoneTeamControl(pending) != nil {
+            AbandonSessionWrite(pending: pending)
+        }
         if PhonePending.prompt(pending) != nil, case let .session(id) = PhonePending.kind(pending) {
             Button("放弃这次提交") {
                 Task {
@@ -1758,8 +1829,14 @@ struct PendingWritesBar: View {
                     case nil: break
                     }
                 }
-            }.buttonStyle(PhoneActionStyle(.quiet)).disabled(model.busy)
+            }
+            .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+            .disabled(model.busy)
             InfoHint(text: PromptComposer.abandonHint)
+        } else if !hasDedicatedAbandon(pending) {
+            Button("放弃等待") { abandoningUnknown = pending }
+                .buttonStyle(PendingWritePillButtonStyle(emphasis: .secondary))
+                .disabled(model.busy)
         }
     }
 }
@@ -1773,11 +1850,15 @@ struct ComputerMenu: View {
         let rows = model.computerRows
         Menu {
             ForEach(rows) { row in
+                let pathSuffix: String? = row.selected && row.state == .online
+                    ? model.activePathKind.map { $0 == .direct ? "局域网直连" : "经中继" }
+                    : nil
+                let subtitle = [row.line, pathSuffix].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                 Button { Task { await model.switchComputer(row.host) } } label: {
                     if row.selected { Image(systemName: "checkmark") }
                     Text(row.name)
-                    Text(row.line)
-                }.accessibilityLabel("\(row.name)，\(row.line)")
+                    Text(subtitle)
+                }.accessibilityLabel("\(row.name)，\(subtitle)")
             }
         } label: {
             HStack(spacing: 4) {

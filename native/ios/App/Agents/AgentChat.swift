@@ -68,7 +68,7 @@ private struct AgentModeSwitchButton: View {
             }
             .foregroundStyle(PhoneTheme.ink)
             .padding(.horizontal, compact ? 8 : 10)
-            .frame(minHeight: 34)
+            .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -238,7 +238,7 @@ struct AgentChat: View {
                             let controls = PhoneSessionConfig.controls(detail, harness: harness).filter { $0.kind == .permission }
                             if !controls.isEmpty {
                                 HStack {
-                                    ConfigChips(controls: controls, chip: { AnyView($0.font(PhoneTheme.caption).frame(minHeight: 38).contentShape(Rectangle())) })
+                                    ConfigChips(controls: controls, chip: { AnyView($0.font(PhoneTheme.caption).frame(minHeight: 44).contentShape(Rectangle())) })
                                         .disabled(!model.canRun)
                                     Spacer(minLength: 0)
                                 }
@@ -395,7 +395,8 @@ struct AgentChat: View {
                     }
                     .font(PhoneTheme.caption.weight(.medium))
                     .foregroundStyle(PhoneTheme.ink2)
-                    .frame(minHeight: 34)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
             }
             if let personal = slice.personalSessionId {
@@ -407,8 +408,10 @@ struct AgentChat: View {
                         .font(PhoneTheme.caption.weight(.semibold))
                         .foregroundStyle(PhoneTheme.ink)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 5)
                         .background(PhoneTheme.bubble, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             } else if slice.entry.destination == .local && slice.entry.available && model.canRun {
@@ -419,8 +422,10 @@ struct AgentChat: View {
                         .font(PhoneTheme.caption.weight(.semibold))
                         .foregroundStyle(PhoneTheme.ink)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 5)
                         .background(PhoneTheme.bubble, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -737,7 +742,17 @@ private struct NewTopicView: View {
         .sheet(isPresented: $modelPicker) {
             NavigationStack { ModelList(models: PhoneStart.models(catalog), chosen: $choice.model, initialQuery: modelQuery) }.presentationCornerRadius(28)
         }
-        .onChange(of: prompt) { _, value in slash.changed(value) }
+        .onChange(of: prompt) { _, value in
+            slash.changed(value)
+            if !sending && !delivered && sendingAttachments == 0
+                && model.generation == openedHost && model.privateSnapshot.epoch == openedContent && model.hasContentWindow {
+                if phonePromptTrim(value).isEmpty {
+                    model.clearHeldDraft(for: attachKey)
+                } else {
+                    model.holdDraft(value, for: attachKey)
+                }
+            }
+        }
         .onChange(of: model.draftInserts[attachKey]) { _, _ in insertDraft() }
         .onChange(of: model.contentGeneration) { _, _ in dictation.cancel() }
         .onChange(of: model.privateSnapshot.epoch) { _, _ in

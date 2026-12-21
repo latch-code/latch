@@ -172,7 +172,7 @@ final class NativePaddingHandler: ChannelDuplexHandler, @unchecked Sendable {
     private var decoder = NativePaddingWire.Decoder()
     private var pending: [Pending] = []
     private var queued = 0
-    private var limit = 65_536, entries = 128
+    private var limit = 262_144, entries = 512
     private var pacer: NativePaddingPacer
     private var permitted: (@Sendable () -> Bool)?
     private var timer: Scheduled<Void>?

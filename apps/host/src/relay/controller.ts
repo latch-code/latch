@@ -103,6 +103,8 @@ export class HostRelayController {
   /** One 测试 at a time; its route is derived per relay and day, and re-registered with the token it got. */
   private probing = false
   private readonly probeTokens = new Map<string, { fingerprint: string; day: number; token: Uint8Array }>()
+  /** Bounded cache of derived holder pass tags keyed by relayId/day/seed/deviceId so accepts resolve in O(1) without HKDF loops. */
+  private readonly holderTags = new Map<string, string>()
   private stopped = false
   private region?: string
   constructor(options: RelayControllerOptions) {
@@ -542,6 +544,15 @@ export class HostRelayController {
       }
     }
   }
+  private async holderTagHex(relayId: Uint8Array, seed: Buffer, deviceId: string, day: number): Promise<string> {
+    const cacheKey = `${hex(relayId)}:${day}:${seed.toString('hex')}:${deviceId}`
+    const cached = this.holderTags.get(cacheKey)
+    if (cached !== undefined) return cached
+    const tag = hex((await holder(nodeCrypto, seed, relayId, ascii(deviceId), day)).tag)
+    if (this.holderTags.size >= 256) this.holderTags.delete(this.holderTags.keys().next().value!)
+    this.holderTags.set(cacheKey, tag)
+    return tag
+  }
   private async serve(
     profile: RelayProfile,
     state: NodeState,
@@ -569,9 +580,9 @@ export class HostRelayController {
           continue
         }
         let expected: string | undefined
+        const wantedTag = hex(setup.passTag)
         for (const candidate of this.options.devices.nativeTransportCandidates()) {
-          const value = await holder(nodeCrypto, member.seed, relayId, ascii(candidate.id), member.day)
-          if (hex(value.tag) === hex(setup.passTag)) {
+          if ((await this.holderTagHex(relayId, member.seed, candidate.id, member.day)) === wantedTag) {
             expected = candidate.id
             break
           }

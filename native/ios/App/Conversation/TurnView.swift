@@ -452,8 +452,8 @@ private struct AuthorLine: View {
 }
 
 private struct WorkRow: View {
-    /** One line per step with the whole row width to tap; adjacent steps sit with no gap. */
-    static let pitch: CGFloat = 36
+    /** One line per step with the whole row width to tap; 44 pt hit target for touch ergonomics. */
+    static let pitch: CGFloat = 44
     static let icon: CGFloat = 16
     static let indent: CGFloat = icon + 8
     @Environment(\.codeSideQuestions) private var side
@@ -753,7 +753,7 @@ struct PlanCardView: View, Equatable {
                                     // Keep the line in place as consecutive tool calls start and finish.
                                     Text(PhoneConversation.visible(activity ?? "进行中"))
                                         .font(.system(.caption, design: .monospaced))
-                                        .foregroundStyle(PhoneTheme.accent)
+                                        .foregroundStyle(PhoneTheme.ink2)
                                         .lineLimit(1).truncationMode(.tail)
                                 }
                             }
@@ -1465,7 +1465,7 @@ private struct DiffLinesPage: View {
     var body: some View {
         let last = max(0, lines.count - 1) / Self.limit * Self.limit
         let first = min(start, last), end = min(first + Self.limit, lines.count)
-        VStack(alignment: .leading, spacing: 0) {
+        LazyVStack(alignment: .leading, spacing: 0) {
             if first > 0 { PageButton(earlier: true) { start = first - Self.limit } }
             ForEach(first..<end, id: \.self) { index in line(lines[index]) }
             if end < lines.count { PageButton(earlier: false) { start = end } }
@@ -1483,7 +1483,7 @@ private struct DiffLinesPage: View {
     @ViewBuilder private func line(_ row: DiffRow) -> some View {
         switch row.kind {
         case .hunk, .note:
-            Text(PhoneConversation.visible(row.text)).font(.system(size: 12, design: .monospaced)).foregroundStyle(PhoneTheme.faint)
+            Text(PhoneConversation.visible(row.text)).scaledFont(12, design: .monospaced, relativeTo: .caption).foregroundStyle(PhoneTheme.faint)
                 .lineLimit(1).truncationMode(.tail).padding(.vertical, 2).frame(maxWidth: .infinity, alignment: .leading)
         case .context, .add, .remove:
             let tint: Color? = row.kind == .add ? PhoneTheme.green : row.kind == .remove ? PhoneTheme.red : nil
@@ -1495,7 +1495,7 @@ private struct DiffLinesPage: View {
                             "messageId": .string(messageId), "diffIndex": .number(Double(diffIndex)), "side": .string(row.kind == .add ? "new" : "old")],
                             askLabel: side.askLabel, ask: side.ask, sourceOffset: offset, decorationLength: 2))
                 } else {
-                    Text(Self.styled(rich)).font(.system(size: 12, design: .monospaced))
+                    Text(Self.styled(rich)).scaledFont(12, design: .monospaced, relativeTo: .caption)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -23,18 +23,33 @@ it('saves and removes the Apple push key from this Mac only, never returns it, a
   const body = { environment: 'sandbox', teamId: 'TEAM123456', keyId: 'KEY1234567', privateKey }
 
   expect((await browser.request('native/push/apns', { method: 'PUT', body })).status).toBe(403)
+  expect(
+    (
+      await desktop.request('native/push/apns', {
+        method: 'PUT',
+        body: { environment: 'sandbox', teamId: 'TEAM123456', keyId: 'KEY1234567' },
+      })
+    ).status,
+  ).toBe(400)
   const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
   expect((await desktop.request('native/push/apns', { method: 'PUT', body: { ...body, privateKey: rsa } })).status).toBe(400)
   expect((await desktop.request('native/push/apns', { method: 'PUT', body: { ...body, extra: 1 } })).status).toBe(400)
 
   expect(await desktop.json('native/push/apns', { method: 'PUT', body })).toEqual({ saved: true, state: 'ready' })
+  // Updating metadata without re-uploading the .p8 preserves the saved 0600 private key on disk.
+  expect(
+    await desktop.json('native/push/apns', {
+      method: 'PUT',
+      body: { environment: 'production', teamId: 'TEAM123456', keyId: 'KEY1234567' },
+    }),
+  ).toEqual({ saved: true, state: 'ready' })
   const path = join(host.dataDir, 'identity', 'apns.json')
   expect((await stat(path)).mode & 0o077).toBe(0)
   const status = await desktop.json<PushStatusResponse>('native/push/status')
   expect(status.health.apns).toMatchObject({
     state: 'ready',
     mode: 'direct',
-    file: { mode: 'direct', environment: 'sandbox', teamId: 'TEAM123456', keyId: 'KEY1234567' },
+    file: { mode: 'direct', environment: 'production', teamId: 'TEAM123456', keyId: 'KEY1234567' },
   })
   expect(JSON.stringify(status)).not.toContain('PRIVATE KEY')
   const snapshot = await desktop.json<AppSnapshot>('snapshot')
@@ -46,7 +61,7 @@ it('saves and removes the Apple push key from this Mac only, never returns it, a
   const audit = (await readFile(join(host.dataDir, 'audit', 'audit.jsonl'), 'utf8'))
     .split('\n')
     .filter(line => line.includes('native.push.apns.changed'))
-  expect(audit).toHaveLength(2)
+  expect(audit).toHaveLength(3)
   expect(audit.join('\n')).not.toContain('PRIVATE KEY')
   expect(audit.join('\n')).not.toContain('TEAM123456')
 })

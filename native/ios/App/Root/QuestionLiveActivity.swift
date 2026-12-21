@@ -15,6 +15,15 @@ import SwiftUI
     private var lastRunningDetails: [PhoneRunningSession] = []
     private var lastRunningComputer: String?
 
+    /** True when a local companion Live Activity (not an APNs-driven push activity) is currently live. */
+    var hasActiveCompanionActivity: Bool {
+        let enabled = (UserDefaults.standard.object(forKey: PhoneQuestionReminders.enabledKey) as? Bool) ?? true
+        guard enabled, ActivityAuthorizationInfo().areActivitiesEnabled else { return false }
+        let hasRemotePush = Live.activities.contains { $0.attributes.route != nil && !ending.contains($0.id) }
+        guard !hasRemotePush else { return false }
+        return Live.activities.contains { $0.attributes.route == nil && !ending.contains($0.id) }
+    }
+
     func reconcile(
         _ attention: PhoneQuestionAttention?,
         snapshot: NativeJSON,
@@ -241,7 +250,14 @@ struct QuestionLiveActivityObserver: ViewModifier {
             .onChange(of: singleRunningPlan) { _, _ in sync() }
             .onChange(of: phase) { previous, next in handlePhaseChange(from: previous, to: next) }
             .onChange(of: enabled) { _, _ in sync() }
-            .onChange(of: model.lastConfirmed) { _, _ in sync() }
+            .task(id: model.questionAttention != nil && enabled && phase == .active) {
+                guard model.questionAttention != nil, enabled, phase == .active else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(50))
+                    guard !Task.isCancelled else { return }
+                    sync()
+                }
+            }
     }
     private func handlePhaseChange(from previous: ScenePhase, to next: ScenePhase) {
         // Flush one final fresh snapshot right as the app becomes inactive (e.g. locking the screen), without ending it if data withdraws on lock.

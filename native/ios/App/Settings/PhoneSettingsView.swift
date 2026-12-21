@@ -7,6 +7,7 @@ import UserNotifications
 struct PhoneSettingsView: View {
     private enum Destination: Hashable { case harnessAccounts, hostDetail(String) }
     @EnvironmentObject private var model: PhoneModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let addComputer: () -> Void
     @State private var path: [Destination] = []
     @ObservedObject private var push = PhonePush.shared
@@ -45,7 +46,7 @@ struct PhoneSettingsView: View {
                             Text("额度与用量").foregroundStyle(PhoneTheme.ink)
                             Spacer()
                             Image(systemName: "chevron.forward")
-                                .font(.system(size: 13, weight: .semibold))
+                                .scaledFont(13, weight: .semibold, relativeTo: .footnote)
                                 .foregroundStyle(Color(uiColor: .tertiaryLabel))
                                 .accessibilityHidden(true)
                         }
@@ -69,9 +70,9 @@ struct PhoneSettingsView: View {
                     }
                 } header: { Text("连接与省电") } footer: {
                     if model.paddingMode == .adaptive {
-                        Text("对话、审批与停止操作仍保持全速掩护；静置后自动降低心跳频率，切入后台立即静默待机，显著节省电量与中继流量。")
+                        Text("仅作用于这台 \(model.thisDevice) 发起的中继连接（电脑端可在设置中单独调整）。对话、审批与停止操作仍保持全速掩护；静置后自动降低心跳频率，切入后台立即静默待机。")
                     } else {
-                        Text("始终保持每 250 毫秒恒定流量掩护，提供最高流量分析防护，但会增加电量与中继流量消耗。")
+                        Text("仅作用于这台 \(model.thisDevice) 发起的中继连接。始终保持每 250 毫秒恒定流量掩护，提供最高流量分析防护，但会增加电量与中继流量消耗。")
                     }
                 }
                 Section {
@@ -116,14 +117,14 @@ struct PhoneSettingsView: View {
                                 }
                             }
                             .font(.footnote.weight(.semibold))
-                            .foregroundStyle(PhoneTheme.accent)
+                            .foregroundStyle(PhoneTheme.accentText)
                             .buttonStyle(.borderless)
                         }
                         .padding(.vertical, 2)
                     } else if push.authorizationStatus == .notDetermined {
                         HStack(spacing: 10) {
                             Image(systemName: "bell.badge.fill")
-                                .foregroundStyle(PhoneTheme.accent)
+                                .foregroundStyle(PhoneTheme.accentText)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("尚未开启系统通知权限")
@@ -138,7 +139,7 @@ struct PhoneSettingsView: View {
                                 Task { _ = await push.ensureLocalAuthorization() }
                             }
                             .font(.footnote.weight(.semibold))
-                            .foregroundStyle(PhoneTheme.accent)
+                            .foregroundStyle(PhoneTheme.accentText)
                             .buttonStyle(.borderless)
                         }
                         .padding(.vertical, 2)
@@ -146,11 +147,13 @@ struct PhoneSettingsView: View {
                     Toggle(isOn: Binding(get: { pushOn }, set: { next in
                         Task { await push.toggle(next, model: model) }
                     })) {
-                        Text("这台电脑的锁屏提醒")
+                        Text("\(model.currentComputerName) 的锁屏提醒")
                         if pushOffered, let via = pushViaLabel(model.snapshot["host"]["native"]["attentionPushVia"].string) {
                             Text(via)
                         }
-                    }.disabled(push.changing || !model.connected || !pushOffered && !pushOn)
+                    }
+                    .tint(PhoneTheme.accent)
+                    .disabled(push.changing || !model.connected || !pushOffered && !pushOn)
                     let enabledChannels = Int(model.snapshot["host"]["native"]["pushChannels"]["enabledCount"].integer ?? 0)
                     if enabledChannels > 0 {
                         LabeledContent("低功耗推送通道", value: "电脑已启用 \(enabledChannels) 个")
@@ -261,7 +264,7 @@ struct PhoneSettingsView: View {
                             }
                         }
                         .contentShape(Rectangle())
-                        .animation(.easeInOut(duration: 0.18), value: copied)
+                        .animation(PhoneMotion.fading(.micro, reduce: reduceMotion), value: copied)
                     }
                     .sensoryFeedback(.success, trigger: copied) { _, now in now }
                     NavigationLink("开源许可") { LicensesView() }
@@ -292,8 +295,8 @@ struct PhoneSettingsView: View {
     }
     private func pushViaLabel(_ via: String?) -> String? {
         switch via {
-        case "direct": "直连"
-        case "relay-bridge": "经中继"
+        case "direct": "直连 APNs"
+        case "relay-bridge": "经中继推送桥"
         default: nil
         }
     }
@@ -619,7 +622,7 @@ private struct LicenseText: View {
         Group {
             if let text = Bundle.main.url(forResource: name, withExtension: "txt").flatMap({ try? String(contentsOf: $0, encoding: .utf8) }), !text.isEmpty {
                 ScrollView {
-                    Text(text).font(.system(size: 12, design: .monospaced)).foregroundStyle(PhoneTheme.ink2).frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                    Text(text).scaledFont(12, design: .monospaced, relativeTo: .caption).foregroundStyle(PhoneTheme.ink2).frame(maxWidth: .infinity, alignment: .leading).padding(16)
                         .textSelection(.enabled)
                 }
             } else {

@@ -649,6 +649,7 @@ private struct ConsultationPermission: View {
         VStack(alignment: .leading, spacing: 8) {
             if supported || on {
                 Toggle("允许主动联系其他 Agent", isOn: Binding(get: { on }, set: setPermission))
+                    .tint(PhoneTheme.accent)
                     .font(.body.weight(.medium))
                     .disabled(locked)
                 Text(!supported ? "当前运行方式不支持主动联系其他 Agent。" : legacy
@@ -661,12 +662,14 @@ private struct ConsultationPermission: View {
             }
             Toggle("允许按自身权限接单", isOn: Binding(get: { ownPermissionsOn },
                                              set: { write(["useOwnPermissionsForConsultations": .bool($0)]) }))
+                .tint(PhoneTheme.accent)
                 .font(.body.weight(.medium)).disabled(locked)
             Text(receiveDetail)
                 .font(.caption).foregroundStyle(PhoneTheme.muted)
             if showsCodeDispatch && (supported || dispatchCodeOn) {
                 Toggle("允许派出代码会话", isOn: Binding(get: { dispatchCodeOn },
                                              set: { write(["canDispatchCode": .bool($0)]) }))
+                    .tint(PhoneTheme.accent)
                     .font(.body.weight(.medium)).disabled(locked)
                 Text("你直接发消息时，Agent 可以在已保存项目中派发代码任务，会增加模型用量。" +
                      (model.snapshot["catalog"]["features"]["agentBatches"].bool
@@ -677,6 +680,7 @@ private struct ConsultationPermission: View {
             if supported || externalReadOn {
                 Toggle("允许外部消息查询项目会话", isOn: Binding(get: { externalReadOn },
                                                    set: { write(["canReadProjectSessionsExternally": .bool($0)]) }))
+                    .tint(PhoneTheme.accent)
                     .font(.body.weight(.medium)).disabled(locked)
                 Text("开启后，从飞书等外部消息触发这位 Agent 时，可只读查询已保存项目下的代码会话状态、分支与简短摘要；不含源码全文与密钥。")
                     .font(.caption).foregroundStyle(PhoneTheme.muted)

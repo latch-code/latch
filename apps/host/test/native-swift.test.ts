@@ -12785,9 +12785,13 @@ S4 -->|是\n继续| End["保留\\n"]`
       ['提交结果待确认', 'session(id: "ses_1")', 'x'],
       ['切换结果待确认', 'session(id: "ses_1")', null],
       ['第一条消息结果待确认', 'topic(owner: "general")', 'x'],
+      ['回答结果待确认', 'session(id: "ses_1")', null],
+      ['审批决定待确认', 'other', null],
     ])
     // 放弃这次提交 settles a message its session already lists by requestId as delivered; nothing else counts.
     expect(result.delivered).toEqual([true, false, false, false, false])
+    // Auto-settlement for question answers requires live session detail with an explicit questions array where qid is no longer pending.
+    expect(result.questionAnswered).toEqual([true, true, false, false, false])
     // A queue item with the same text is only named (it may be another device's); returned text never replaces what was typed.
     expect(result.queued).toEqual(['waiting', 'parked', '', '', '', ''])
     expect(result.joined).toEqual(['回来的', '新写的\n\n回来的'])

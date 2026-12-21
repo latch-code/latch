@@ -165,13 +165,14 @@ final class NativeEventCollector: ChannelInboundHandler, @unchecked Sendable {
     private var finished = false
     private var timer: Scheduled<Void>?
     private weak var context: ChannelHandlerContext?
-    init(ready: EventLoopPromise<Void>, continuation: AsyncThrowingStream<NativeEvent, Error>.Continuation, lease: BodyLease?, origin: NativeEventOrigin) {
-        self.ready = ready; self.continuation = continuation; self.lease = lease; self.origin = origin
+    private let idleTimeoutSeconds: Int64
+    init(ready: EventLoopPromise<Void>, continuation: AsyncThrowingStream<NativeEvent, Error>.Continuation, lease: BodyLease?, origin: NativeEventOrigin, idleTimeoutSeconds: Int64 = 45) {
+        self.ready = ready; self.continuation = continuation; self.lease = lease; self.origin = origin; self.idleTimeoutSeconds = idleTimeoutSeconds
     }
     func handlerAdded(context: ChannelHandlerContext) { self.context = context; arm(context) }
     private func arm(_ context: ChannelHandlerContext) {
         timer?.cancel()
-        timer = context.eventLoop.scheduleTask(in: .seconds(45)) { [self] in if let context = self.context { fail(context) } }
+        timer = context.eventLoop.scheduleTask(in: .seconds(idleTimeoutSeconds)) { [self] in if let context = self.context { fail(context) } }
     }
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         guard !finished else { return }

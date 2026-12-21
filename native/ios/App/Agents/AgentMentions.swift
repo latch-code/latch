@@ -279,7 +279,7 @@ struct AgentMentionField<Content: View>: View {
                     Label("协作发送结果未知", systemImage: "questionmark.circle")
                     Spacer()
                     Button("重试同一请求") { submit(held) }.buttonStyle(PhoneActionStyle(.quiet))
-                        .disabled(!available || model.busy || sending || !model.connected)
+                        .disabled(!available || model.busy || sending || !model.transportReady)
                 }.font(.caption).foregroundStyle(PhoneTheme.amber).padding(.horizontal, 16)
             }
             if let target, available {

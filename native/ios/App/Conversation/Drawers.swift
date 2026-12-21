@@ -235,6 +235,9 @@ struct ApprovalDrawer: View {
             }
             if !model.connected { Text("\(model.currentComputerName) 不在线，连上后可以处理").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
             else {
+                if !model.transportReady && !model.showsReconnectingBanner {
+                    Text("正在恢复连接，连上后可以处理").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+                }
                 if let line = gate.refusal { Text(line).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 if noting {
                     VStack(alignment: .leading, spacing: 4) {
@@ -271,10 +274,11 @@ struct ApprovalDrawer: View {
                             if notable { Button("拒绝并说明…") { openNote(id, hidden: gate.hidden) } }
                             ForEach(gate.more) { choice in
                                 Button(choice.label) { Task { await model.decide(id, option: choice.id, allows: choice.allows, context: context) } }
+                                    .disabled(!model.transportReady || !model.pending.isEmpty)
                             }
                             if !gate.more.isEmpty {
                                 Button("停止这一轮") { if let stopContext { stopTaps += 1; Task { await model.stop(context: stopContext) } } }
-                                    .disabled(stopContext == nil || stopping)
+                                    .disabled(stopContext == nil || stopping || !model.transportReady)
                             }
                         } label: {
                             Label("更多审批选项", systemImage: "ellipsis").labelStyle(.iconOnly)
@@ -282,7 +286,7 @@ struct ApprovalDrawer: View {
                                 .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                                 .frame(width: 44, height: 44).background(PhoneTheme.bubble, in: Circle())
                                 .contentShape(Rectangle())
-                        }.buttonStyle(PhonePressStyle()).disabled(rejecting || stopping)
+                        }.buttonStyle(PhonePressStyle()).disabled(rejecting || stopping || (!model.transportReady && !notable))
                     }
                     // A stop on its way answers this request too, so a rejection could only be told it came second.
                     let rejectLabel = rejecting ? "正在拒绝…" : planText != nil ? "继续规划" : carried != nil ? "拒绝并发送" : "拒绝"
@@ -297,16 +301,16 @@ struct ApprovalDrawer: View {
                         } else {
                             Task { await model.reject(id, context: context) }
                         }
-                    }.disabled(rejecting || stopping || carried != nil && !model.pending.isEmpty)
+                    }.disabled(!model.transportReady || rejecting || stopping || (carried != nil && !model.pending.isEmpty))
                     if gate.canAllow {
                         // Marked characters keep allow unfilled even when the notification chose it.
                         button(allowLabel, prominent: !gate.hidden && (emphasis != .reject || planText != nil)) { if let id { Task { await model.allow(id, option: gate.allowOption, context: context) } } }
                             .accessibilityLabel(gate.riskClause.map { allowLabel + "，" + $0 } ?? allowLabel)
-                            .disabled(stopping)
+                            .disabled(!model.transportReady || stopping || !model.pending.isEmpty)
                     } else {
                         button(stopping ? "正在停止…" : "停止", prominent: false) {
                             if let stopContext { stopTaps += 1; Task { await model.stop(context: stopContext) } }
-                        }.disabled(stopping || stopContext == nil)
+                        }.disabled(!model.transportReady || stopping || stopContext == nil)
                     }
                 }.disabled(model.busy)
             }
@@ -372,8 +376,13 @@ struct QuestionDrawer: View {
     @State private var choices: [String: Set<String>] = [:]
     @State private var other: [String: String] = [:]
     @State private var writing = false
+    private var questionId: String? { question["id"].string }
     private var items: [NativeJSON] { question["questions"].array }
     private var mayEditAnswers: Bool { work == nil || model.canRun }
+    private var awaitingThisAnswer: Bool {
+        guard let questionId else { return false }
+        return model.writesAwaitingConfirmation.contains { PhonePending.questionAnswerTarget($0)?.questionId == questionId }
+    }
     var body: some View {
         if question["dispatch"] != .null {
             DrawerCard {
@@ -385,6 +394,14 @@ struct QuestionDrawer: View {
     private var ordinary: some View {
         let item = items.indices.contains(page) ? items[page] : .null
         let id = item["id"].string ?? ""
+        let canSubmit = model.transportReady && model.pending.isEmpty && items.allSatisfy(answered)
+            && !model.busy && question["state"].string == "pending" && model.canRun
+        let submitLabel: String = {
+            if awaitingThisAnswer { return "等待确认回答" }
+            if !model.transportReady { return model.restoringTransport ? "重连后可提交" : "离线暂不可提交" }
+            if !model.pending.isEmpty { return "先确认待处理提交" }
+            return "提交回答"
+        }()
         return DrawerCard {
             HStack(spacing: 6) {
                 Image(systemName: "questionmark.bubble").scaledFont(14).foregroundStyle(PhoneTheme.amberIcon)
@@ -393,7 +410,7 @@ struct QuestionDrawer: View {
                 if items.count > 1 { Text("\(page + 1)/\(items.count)").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted) }
                 Spacer()
                 if page > 0 {
-                    Button { page -= 1 } label: {
+                    Button { page -= 1; persistDraft() } label: {
                         Label("上一题", systemImage: "chevron.backward").labelStyle(.iconOnly)
                             .font(.subheadline.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -410,10 +427,10 @@ struct QuestionDrawer: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(item["options"].array, id: \.id) { option in optionRow(option, question: item).disabled(!mayEditAnswers) }
                     if mayEditAnswers, writing {
-                        LocalTextEditor(text: Binding(get: { other[id] ?? "" }, set: { other[id] = $0 }), placeholder: "其他想法")
+                        LocalTextEditor(text: Binding(get: { other[id] ?? "" }, set: { other[id] = $0; persistDraft() }), placeholder: "其他想法")
                             .padding(10).background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
                     } else if mayEditAnswers {
-                        Button { writing = true } label: {
+                        Button { writing = true; persistDraft() } label: {
                             Label("填写其他答案", systemImage: "square.and.pencil")
                                 .font(.subheadline).foregroundStyle(PhoneTheme.ink2)
                                 .frame(minHeight: 44).contentShape(Rectangle())
@@ -421,8 +438,8 @@ struct QuestionDrawer: View {
                     }
                 }
             }
-            if !model.connected {
-                Text("\(model.currentComputerName) 不在线，连上后可以提交").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
+            if !model.connected && !model.showsReconnectingBanner {
+                Text("\(model.currentComputerName) 不在线，已选内容会保留，连上后可提交").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             } else if !mayEditAnswers {
                 Text("回答需要运行权限").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted)
@@ -431,16 +448,31 @@ struct QuestionDrawer: View {
             HStack {
                 Spacer()
                 if page < items.count - 1 {
-                    Button("下一题") { writing = false; page += 1 }.buttonStyle(PhoneActionStyle(.secondary))
+                    Button("下一题") { writing = false; page += 1; persistDraft() }.buttonStyle(PhoneActionStyle(.secondary))
                         .disabled(mayEditAnswers && !answered(item))
                 } else if mayEditAnswers {
-                    Button("提交回答") { answer() }.buttonStyle(PhoneActionStyle(.primary))
-                        .disabled(!model.connected || !items.allSatisfy(answered) || model.busy || question["state"].string != "pending" || !model.canRun)
+                    Button(submitLabel) { answer() }.buttonStyle(PhoneActionStyle(.primary))
+                        .disabled(!canSubmit)
                 }
             }
         }
         .preference(key: VisibleQuestionSession.self, value: sessionId)
-        .onChange(of: question["id"].string) { _, _ in page = 0; choices = [:]; other = [:]; writing = false }
+        .onAppear { restoreDraft(for: questionId) }
+        .onChange(of: questionId) { _, next in restoreDraft(for: next) }
+    }
+    private func restoreDraft(for id: String?) {
+        guard let id, let saved = model.questionDrafts[id] else {
+            page = 0; choices = [:]; other = [:]; writing = false
+            return
+        }
+        page = items.indices.contains(saved.page) ? saved.page : 0
+        choices = saved.choices
+        other = saved.other
+        writing = saved.writing
+    }
+    private func persistDraft() {
+        guard let questionId else { return }
+        model.questionDrafts[questionId] = PhoneQuestionDraft(page: page, choices: choices, other: other, writing: writing)
     }
     private func optionRow(_ option: NativeJSON, question item: NativeJSON) -> some View {
         let id = item["id"].string ?? "", optionId = option["id"].string ?? "", on = choices[id]?.contains(optionId) == true
@@ -448,6 +480,7 @@ struct QuestionDrawer: View {
             var value = choices[id] ?? []
             if on { value.remove(optionId) } else { if !item["multiple"].bool { value.removeAll() }; value.insert(optionId) }
             choices[id] = value
+            persistDraft()
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: on ? "checkmark.circle.fill" : "circle").foregroundStyle(on ? PhoneTheme.accent : PhoneTheme.faint)
