@@ -1664,7 +1664,10 @@ export function SessionComposer({
             }
           : {})}
         confirmation={
-          <InlineConfirm active={submission.sending || (selectedId !== null && configBusy.has(selectedId))} className="composer-confirm" />
+          <InlineConfirm
+            active={submission.sending || (selectedId === null && draftReading) || (selectedId !== null && configBusy.has(selectedId))}
+            className="composer-confirm"
+          />
         }
         onSubmit={() => {
           // Members named in it: a round to them, never a message to this session.

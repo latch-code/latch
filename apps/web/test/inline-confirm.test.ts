@@ -2,8 +2,10 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { HarnessInfo } from '@latch-code/protocol'
 import { InlineConfirm } from '../src/components/InlineConfirm.tsx'
 import { confirmationStore } from '../src/core/confirmations.ts'
+import { readHarnessCatalogue, useReading } from '../src/composer/harnessCatalogue.tsx'
 
 let root: Root | undefined
 let container: HTMLElement | undefined
@@ -48,4 +50,69 @@ it('shows where to confirm while the system sheet is open, and 取消 takes the 
   await act(async () => button!.click())
   expect(cancel).toHaveBeenCalledOnce()
   await act(async () => presenter.close())
+})
+
+it('routes an offered preset catalogue read confirmation to InlineConfirm while useReading is active', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['zh-CN'])
+  const offered = {
+    id: 'copilot',
+    status: 'ready',
+    offer: { presetId: 'copilot' },
+    catalogueRead: { when: 'request', modes: true },
+  } as unknown as HarnessInfo
+  const harnessTicket = {
+    ...ticket,
+    id: 'cfm_copilot',
+    action: 'harness.command.apply' as const,
+    title: '确认 Harness 命令',
+    form: 'harness.command.apply' as const,
+    reason: '允许运行 GitHub Copilot（/Users/me/.local/bin/copilot）',
+  }
+  const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.endsWith('/link/api/agents') && init?.method === 'POST') {
+      const confirmation = new Headers(init.headers).get('x-latch-confirmation')
+      if (!confirmation) {
+        return new Response(JSON.stringify({ error: 'stepup-required', message: '需要在本机确认', confirmation: harnessTicket }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ agent: { id: 'copilot' } }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (url.endsWith('/link/api/confirmations/cfm_copilot') && (!init?.method || init.method === 'GET')) {
+      return new Response(JSON.stringify({ confirmation: { ...harnessTicket, status: 'approved' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (url.endsWith('/link/api/agents/copilot/catalogue') && init?.method === 'POST') {
+      return new Response(JSON.stringify({ ran: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    return new Response(JSON.stringify({ error: 'not-found', message: url }), { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+
+  function Host() {
+    const reading = useReading(offered)
+    return createElement(InlineConfirm, { active: reading })
+  }
+
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  await act(async () => root!.render(createElement(Host)))
+  await act(async () => {
+    await expect(readHarnessCatalogue(offered, false)).resolves.toBeUndefined()
+  })
+  expect(
+    fetchMock.mock.calls.some(([url, init]) => String(url).endsWith('/link/api/agents/copilot/catalogue') && init?.method === 'POST'),
+  ).toBe(true)
 })

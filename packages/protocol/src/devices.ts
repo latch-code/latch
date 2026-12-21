@@ -336,10 +336,12 @@ export interface PresencePreview {
   expiresAt: string
 }
 
+export type PresenceUnavailableReason = 'platform' | 'helper-missing' | 'helper-signature' | 'cdhash-mismatch' | 'disabled'
+
 /** A presence backend's state and results, inside the Host; clients only get `presence: { status, message }`. */
 export type PresenceAvailability =
   | { status: 'available'; backend: 'macos-helper' | 'cli' | 'test' }
-  | { status: 'unavailable'; reason: 'platform' | 'helper-missing' | 'helper-signature' | 'cdhash-mismatch' | 'disabled'; message: string }
+  | { status: 'unavailable'; reason: PresenceUnavailableReason; message: string }
 
 export type PresenceOutcome =
   | { result: 'approved'; method: 'biometric' | 'password' | 'cli'; nonce: string; previewHash: string }
@@ -541,6 +543,8 @@ export interface ApiFailure {
   action?: PresenceAction
   /** `presence-blocked`: the sessions holding it back, only for a requester that may view sessions. Older Hosts omit both. */
   blockingTasks?: BlockingTask[]
+  /** `presence-unavailable`: why local confirmation is unavailable on this Host. */
+  presenceUnavailableReason?: PresenceUnavailableReason
   /** `file-changed` from a file edit: SHA-256 of the file as it is now. */
   currentHash?: string
   /** Temporary outputs already removed when the following session deletion failed. */

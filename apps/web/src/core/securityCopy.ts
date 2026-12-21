@@ -12,6 +12,7 @@ import {
   type ApprovalRiskReason,
   type DeviceScope,
   type PresenceAction,
+  type PresenceUnavailableReason,
 } from '@latch-code/protocol'
 import { currentLocale, defineCopy, formatList, plural } from './i18n.ts'
 
@@ -2486,6 +2487,14 @@ const FAILURE_COPY = defineCopy(
       secrets: '这台设备不能改密钥',
     } satisfies Record<DeviceScope, string>,
     scopeRefusalOther: '这台设备不能这样做',
+    /** Closed reason enum for `presence-unavailable`: explains the cause without echoing untrusted error text. */
+    presenceUnavailableReasons: {
+      'cdhash-mismatch': `这台 Mac 暂时不能确认：确认组件签名与记录不一致。请停止 Latch 服务，运行 ${LATCH_COMMAND} presence repin，再启动 Latch。`,
+      'helper-missing': '这台 Mac 暂时不能确认：未找到本机确认组件。请重新安装 Latch 或构建确认组件后重启 Latch 服务。',
+      'helper-signature': '这台 Mac 暂时不能确认：本机确认组件签名或身份校验未通过。请查看 设置 › 关于。',
+      disabled: '这台 Mac 暂时不能确认：本机确认已在安全策略（policy.json）中停用。',
+      platform: '这台 Mac 暂时不能确认：此系统暂不支持本机确认。',
+    } satisfies Record<PresenceUnavailableReason, string>,
     /** Prefix families in the catalog; an unlisted member still never shows server text. */
     presenceFamily: '这台 Mac 暂时不能确认，请稍后重试',
     enrollmentFamily: '连接未完成，请重新提交',
@@ -2522,6 +2531,15 @@ const FAILURE_COPY = defineCopy(
       secrets: 'This device cannot change keys',
     },
     scopeRefusalOther: 'This device cannot do this',
+    presenceUnavailableReasons: {
+      'cdhash-mismatch': `This Mac cannot confirm right now: the confirmation helper signature does not match the pinned record. Stop the Latch service, run ${LATCH_COMMAND} presence repin, and start Latch again.`,
+      'helper-missing':
+        'This Mac cannot confirm right now: the confirmation helper is missing. Reinstall Latch or rebuild the helper, then restart the Latch service.',
+      'helper-signature':
+        'This Mac cannot confirm right now: the confirmation helper signature or identity check failed. Check Settings › About.',
+      disabled: 'This Mac cannot confirm right now: local confirmation is disabled in policy.json.',
+      platform: 'This Mac cannot confirm right now: local confirmation is not supported on this platform.',
+    } satisfies Record<PresenceUnavailableReason, string>,
     presenceFamily: 'This Mac cannot confirm right now. Try again shortly',
     enrollmentFamily: 'The connection did not finish. Send it again',
     invitationFamily: 'The pairing code is invalid or has expired',
@@ -2557,6 +2575,10 @@ const scopeRefusal = (scope: unknown) =>
   typeof scope === 'string' && Object.hasOwn(FAILURE_COPY.scopeRefusals, scope)
     ? FAILURE_COPY.scopeRefusals[scope as DeviceScope]
     : FAILURE_COPY.scopeRefusalOther
+const presenceUnavailableReasonText = (reason: unknown): string | undefined =>
+  typeof reason === 'string' && Object.hasOwn(FAILURE_COPY.presenceUnavailableReasons, reason)
+    ? FAILURE_COPY.presenceUnavailableReasons[reason as PresenceUnavailableReason]
+    : undefined
 const seconds = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.ceil(value) : undefined)
 
 /** True when the code's text comes from the catalog rather than the Host. */
@@ -2629,6 +2651,8 @@ export function describeFailure(status: number, code: string, words: FailureWord
       const wait = seconds(details.retryAfter)
       return FAILURE_COPY.cooldown(wait === undefined ? 5 : Math.max(1, Math.ceil(wait / 60)))
     }
+    case 'presence-unavailable':
+      return presenceUnavailableReasonText(details.presenceUnavailableReason) ?? FIXED['presence-unavailable']!
     case 'egress-denied':
       return FAILURE_COPY.egressDenied(safeTarget(details.target))
     case 'rate-limited': {

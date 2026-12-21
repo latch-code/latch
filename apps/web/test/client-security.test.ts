@@ -2,7 +2,16 @@ import { createPublicKey, verify as nodeVerify, webcrypto } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isSecurityErrorCode, looksSecret } from '@latch-code/protocol'
-import type { Approval, AppSnapshot, ConfirmationTicket, CurrentDevice, DeviceScope, HostCatalog, HostView } from '@latch-code/protocol'
+import type {
+  Approval,
+  AppSnapshot,
+  ConfirmationTicket,
+  CurrentDevice,
+  DeviceScope,
+  HostCatalog,
+  HostView,
+  PresenceUnavailableReason,
+} from '@latch-code/protocol'
 import { sha256Hex } from '@latch-code/core/node-kit'
 import { SECURITY_VECTORS_FILE, testHarness } from '@latch-code/testkit'
 import { hashDisplay as hostHashDisplay } from '@latch-code/host/crypto'
@@ -427,6 +436,28 @@ describe('error copy', () => {
     expect(describeFailure(429, 'presence-cooldown', { host: forged }, { retryAfter: 290 })).toBe('连续取消了 3 次，请 5 分钟后再试')
     expect(describeFailure(409, 'presence-busy', { host: forged })).toBe('另一个确认还没完成，先完成或取消它。')
     expect(describeFailure(503, 'presence-something-new', { host: forged })).toBe('这台 Mac 暂时不能确认，请稍后重试')
+    expect(describeFailure(503, 'presence-unavailable', { host: forged })).toBe('这台 Mac 暂时不能确认')
+    expect(
+      describeFailure(503, 'presence-unavailable', { host: forged }, { presenceUnavailableReason: 'other' as PresenceUnavailableReason }),
+    ).toBe('这台 Mac 暂时不能确认')
+    expect(describeFailure(503, 'presence-unavailable', { host: forged }, { presenceUnavailableReason: 'cdhash-mismatch' })).toContain(
+      'presence repin',
+    )
+    expect(describeFailure(503, 'presence-unavailable', { host: forged }, { presenceUnavailableReason: 'cdhash-mismatch' })).not.toContain(
+      'evil',
+    )
+    try {
+      setLocale('en')
+      expect(describeFailure(503, 'presence-unavailable', { host: forged }, { presenceUnavailableReason: 'cdhash-mismatch' })).toContain(
+        'presence repin',
+      )
+      expect(describeFailure(503, 'presence-unavailable', { host: forged }, { presenceUnavailableReason: 'disabled' })).toContain(
+        'policy.json',
+      )
+      expect(describeFailure(503, 'presence-unavailable', { host: forged })).toBe('This Mac cannot confirm right now')
+    } finally {
+      setLocale('zh-CN')
+    }
     expect(describeFailure(410, 'confirmation-expired', { host: forged })).toBe('没有执行：2 分钟内没有确认。')
     expect(describeFailure(409, 'permission-unverified', { host: forged })).toBe('确认不了 Harness 的权限，这一轮没有发送')
     expect(stopLocksInput('permission-unverified')).toBe(false)

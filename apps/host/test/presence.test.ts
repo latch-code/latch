@@ -592,9 +592,24 @@ describe('PresenceService', () => {
       status: 503,
       code: 'presence-unavailable',
       message: '本机确认不可用：测试中的本机确认不可用',
+      details: { presenceUnavailableReason: 'disabled' },
     })
     backend.mode = 'approve'
     await expect(presence.request(request())).resolves.toBeTruthy()
+  })
+
+  it('includes the structured availability reason on 503 presence-unavailable errors', async () => {
+    const mismatched: PresenceBackend = {
+      kind: 'test',
+      availability: async () => ({ status: 'unavailable', reason: 'cdhash-mismatch', message: '签名不一致' }),
+      confirm: async () => ({ result: 'error', message: '签名不一致' }),
+    }
+    const { presence } = await service(mismatched)
+    await expect(presence.request(request())).rejects.toMatchObject({
+      status: 503,
+      code: 'presence-unavailable',
+      details: { presenceUnavailableReason: 'cdhash-mismatch' },
+    })
   })
 
   it('tells the client that Touch ID is locked, and does not count it as a denial', async () => {

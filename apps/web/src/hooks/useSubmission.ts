@@ -612,6 +612,7 @@ export function useSubmission({
       await saveOfferedPreset(presetId)
       return true
     } catch (cause) {
+      if (cause instanceof ApiError && cause.code === 'presence-unavailable') void refresh()
       refuse(target, cause)
       return false
     } finally {
@@ -967,6 +968,7 @@ export function useSubmission({
         && submission.sessionId !== undefined
         && onRefused?.(submission.sessionId, cause, origin.consumedDraft ? undefined : submission) === true
       // The pending card owns unknown delivery and says why; it is not a confirmed failure.
+      if (cause instanceof ApiError && cause.code === 'presence-unavailable') void refresh()
       refuse(target, cause, uncertain || handled ? '' : inlineError(cause))
       return false
     } finally {

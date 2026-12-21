@@ -633,7 +633,10 @@ export class PresenceService {
    */
   async assertCanRequest(action: PresenceAction, revealBlocking = false, options?: { allowDuringActiveL3?: boolean }): Promise<void> {
     const availability = await this.backend.availability()
-    if (availability.status !== 'available') throw new AppError(503, 'presence-unavailable', `本机确认不可用：${availability.message}`)
+    if (availability.status !== 'available')
+      throw new AppError(503, 'presence-unavailable', `本机确认不可用：${availability.message}`, {
+        presenceUnavailableReason: availability.reason,
+      })
     if (options?.allowDuringActiveL3 !== true) await this.assertNotHeldBack(action, revealBlocking)
   }
 
