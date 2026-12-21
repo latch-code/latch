@@ -4,6 +4,7 @@ import { IconButton } from '@latch-code/ui'
 import { currentShell } from '../core/shell.ts'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
 import { openUsage, useUsageRequest } from './surface.ts'
+import { preloadUsageSurface } from './UsageSurface.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -32,6 +33,8 @@ export function UsageEntry() {
       shortcut={keys}
       aria-haspopup="dialog"
       aria-expanded={open}
+      onPointerEnter={preloadUsageSurface}
+      onFocus={preloadUsageSurface}
       onClick={() => {
         openUsage({ view: 'limits' })
       }}

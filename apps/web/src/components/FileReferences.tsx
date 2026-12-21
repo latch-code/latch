@@ -18,6 +18,7 @@ import { drawableMedia, mediaTypeOf } from '../preview/fileImages.ts'
 import { isImageLoaded, peekFileMediaThumb, resolveFileMediaCached } from '../preview/mediaCache.ts'
 import { resolvedFolder } from '../preview/treeFiles.ts'
 import { api } from '../core/api.ts'
+import { registerAuthorityHandler } from '../core/authorityRegistry.ts'
 import type { FileKind, FileMention, Message } from '@latch-code/protocol'
 import { FILE_COPY } from '../core/securityCopy.ts'
 import { referenceName } from '../fileReference.ts'
@@ -229,6 +230,7 @@ export function bindKnownFilesAuthority(authority: string | null): void {
   knownFilesCache.clear()
   for (const listener of knownFilesAuthorityListeners) listener()
 }
+registerAuthorityHandler(bindKnownFilesAuthority)
 
 const subscribeKnownFilesAuthority = (listener: () => void) => {
   knownFilesAuthorityListeners.add(listener)

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { registerAuthorityHandler } from '../core/authorityRegistry.ts'
 import type {
   AgentComputer,
   AgentReachRequests,
@@ -52,6 +53,7 @@ export function bindAgentDataAuthority(authority: string | null): void {
   agentReadCache.clear()
   for (const clear of authorityClearListeners) clear()
 }
+registerAuthorityHandler(bindAgentDataAuthority)
 
 /** Evicts cached reads for a deleted Agent (detail, proposals, results, computer, home) and the agent list. */
 export function evictAgentData(agentId: string): void {

@@ -2,18 +2,20 @@ import { MOTION, usePresence } from '@latch-code/ui'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { fileContextKey } from '../preview/fileContext.ts'
 import { readsProjectFiles } from '@latch-code/protocol'
-import { ProfileSlot } from '../agents/AgentProfile.tsx'
+import { ProfileSlot } from '../agents/ProfileSlot.tsx'
 import { SessionPanels } from '../components/SessionPanels.tsx'
 import { harnessName } from '../composerChoice.ts'
-import { ChangesPanel } from '../panel/changes/ChangesPanel.tsx'
 import type { useStagingWrites } from '../panel/changes/useStaging.ts'
-import { GeneratedFilesPanel } from '../panel/outputs/GeneratedFilesPanel.tsx'
 import { AppDraftEntry } from '../plugin-pages/AppDraftEntry.tsx'
-import { DeliveryPanel } from '../panel/delivery/DeliveryPanel.tsx'
 import { FillPlace } from '../panel/terminal/fills.ts'
-import { BrowserPanel } from '../panel/browser/BrowserPanel.tsx'
-import { BrowserTabList } from '../panel/browser/BrowserTabList.tsx'
-import { DevicePanel } from '../panel/device/DevicePanel.tsx'
+import {
+  LazyBrowserPanel as BrowserPanel,
+  LazyBrowserTabList as BrowserTabList,
+  LazyChangesPanel as ChangesPanel,
+  LazyDeliveryPanel as DeliveryPanel,
+  LazyDevicePanel as DevicePanel,
+  LazyGeneratedFilesPanel as GeneratedFilesPanel,
+} from '../panel/lazyPanels.tsx'
 import { errorMessage } from '../core/api.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { shellFolders } from '../core/shell.ts'

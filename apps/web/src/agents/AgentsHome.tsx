@@ -29,6 +29,7 @@ import { ConnectionBanners } from '../shell/ConnectionBanners.tsx'
 import { SHELL_COPY } from '../shell/copy.ts'
 import { WorkbenchDecision } from '../shell/WorkbenchDecision.tsx'
 import { topicSourceChip } from './TopicSourceChip.tsx'
+import { useMinuteClock } from '../core/hostClock.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { DelegatedAttention, delegatedAttention } from './DelegatedAttention.tsx'
 import { UnaskedWord } from './UnaskedMark.tsx'
@@ -319,7 +320,8 @@ function FirstTask({ shell, row }: { shell: ShellState; row: RosterRow }) {
 
 /** Decisions come first, then a way back to the work represented by the snapshot. */
 export function AgentsHome({ shell, compact = false }: { shell: ShellState; compact?: boolean }) {
-  const { snapshot, now } = shell
+  const { snapshot } = shell
+  const now = useMinuteClock()
   const online = shell.connection === 'connected' && shell.access.scopes.has('run')
   const { attention, delegated, running, results, upcoming, recent } = useMemo(
     () => agentsHomeData({ snapshot, stopping: shell.stopping }),

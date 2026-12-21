@@ -2,6 +2,7 @@ import { DROP_COPY, ReferenceDrag, useReferenceDrag } from '../conversation/refe
 import { SHELL_COPY } from './copy.ts'
 import { DETACHED, DetachedPlace } from '../panel/terminal/fills.ts'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { AttachmentDropTarget, DocumentPreview, dropAttachments, type AttachmentReceiver } from '../composer/AttachmentDrafts.tsx'
 import { overlayDismissed } from '../escapeGrace.ts'
 import { FileOpenContext, FolderOpenContext } from '../preview/fileContext.ts'
@@ -33,17 +34,20 @@ import {
 } from '@latch-code/ui'
 import { ConnectionBanners } from './ConnectionBanners.tsx'
 import { PhoneTabBar } from './PhoneTabBar.tsx'
-import { PhoneReview } from '../phone-review/PhoneReview.tsx'
 import { NotificationCenter } from './NotificationCenter.tsx'
 import { TitleBar } from './TitleBar.tsx'
 import { RIGHT_PANEL_MIN } from './panelLayout.ts'
-import { SettingsPage } from '../settings/SettingsPage.tsx'
-import { deferredComponent, preloadWhenIdle } from '../components/DeferredContent.tsx'
-import type { PluginMarketplace as MarketplaceView } from '../plugin-marketplace/PluginMarketplace.tsx'
-import type { AgentsPage as AgentsView } from '../agents/AgentsPage.tsx'
-import { ProfileLayer } from '../agents/AgentProfile.tsx'
-import { AppsPage } from '../plugin-pages/AppsPage.tsx'
-import { AgentsSpaceList } from '../agents/AgentsSpaceList.tsx'
+import { preloadWhenIdle } from '../components/DeferredContent.tsx'
+import {
+  AgentsPage,
+  AgentsSpaceList,
+  AppsPage,
+  BoardSurface,
+  PhoneReview,
+  PluginMarketplace,
+  ProfileLayer,
+  SettingsPage,
+} from './lazyRoutes.tsx'
 import { listedAgents } from '../agents/model.ts'
 import { ShellNewAgent, shellSidebarLinks, shellSpaces } from './SpaceNav.tsx'
 import { ConversationView } from './ConversationView.tsx'
@@ -66,7 +70,6 @@ import { ShellUpdateCheck } from './UpdateCheck.tsx'
 import { ViewSwitch } from './ViewSwitch.tsx'
 import { StartCounts } from './StartCounts.tsx'
 import { codeSession } from '../board/items.ts'
-import type { BoardSurface as BoardView } from '../board/BoardSurface.tsx'
 import { FilePreview } from '../components/SessionPanels.tsx'
 import { boardCounts } from '../sessions.ts'
 import { conversationInFront } from './conversationShown.ts'
@@ -74,7 +77,7 @@ import { backdropLevel } from '../preferences.ts'
 import type { AppSnapshot } from '@latch-code/protocol'
 import type { useHarness } from '../core/useHarness.ts'
 import { canEditPluginPackages } from '../settings/pluginAssets.ts'
-import { shellComputers } from '../core/shell.ts'
+import { shellComputers, type ComputersView } from '../core/shell.ts'
 import { computerState } from '../core/computers.ts'
 
 const OVERLAY_SELECTOR = 'dialog, [popover]:not(.ui-tooltip), [role="menu"], [role="listbox"]'
@@ -107,33 +110,11 @@ function overlayCoversStage(left: number, bottom: number): boolean {
   return false
 }
 
-const PluginMarketplace = deferredComponent<Parameters<typeof MarketplaceView>[0]>(
-  () => import('../plugin-marketplace/PluginMarketplace.tsx').then(module => ({ default: module.PluginMarketplace })),
-  () => SHELL_COPY.marketplace,
-  (_props, body) => <div className="marketplace-workspace-status">{body}</div>,
-)
-
-// 看板 and 我的 Agent can be what a reload opens on, so they start loading with the page itself, beside the first read.
-const AgentsPage = deferredComponent<Parameters<typeof AgentsView>[0]>(
-  () => import('../agents/AgentsPage.tsx').then(module => ({ default: module.AgentsPage })),
-  () => SHELL_COPY.agents,
-  (_props, body) => <section className="settings-page agents-page">{body}</section>,
-)
-const BoardSurface = deferredComponent<Parameters<typeof BoardView>[0]>(
-  () => import('../board/BoardSurface.tsx').then(module => ({ default: module.BoardSurface })),
-  () => SHELL_COPY.board,
-  (_props, body) => <section className="board-surface work-board">{body}</section>,
-)
-AgentsPage.preload()
-BoardSurface.preload()
-
 type Harness = ReturnType<typeof useHarness>
 
 /** The signed-in shell. Mounted once per device identity, so per-device state starts fresh. */
 export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: AppSnapshot }) {
   const shell = useShellLayout({ harness, snapshot })
-  // Opening a file or an attachment for the first time draws at once.
-  useEffect(() => preloadWhenIdle(FilePreview, DocumentPreview), [])
   const {
     phoneSession: selectedPhoneSession,
     phoneReview,
@@ -148,7 +129,6 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     refresh,
     summary,
     stopping,
-    now,
     catalog,
     submission,
     choice,
@@ -248,6 +228,102 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const homeShell = { ...shell, ...shell.homeComposerState }
   const panes = workbenchPanes(shell)
   const counts = useMemo(() => boardCounts(listed.tasks, listed.items), [listed.tasks, listed.items])
+  const agentsPending = shell.space === 'agents' || shell.waits.agents
+  const boardPending = shell.preferences.workView === 'board' || counts.attention > 0
+  // Warm file previews and only the alternate surfaces warranted by the current space/attention once idle and connected.
+  useEffect(() => {
+    if (connection !== 'connected') return undefined
+    return preloadWhenIdle(
+      FilePreview,
+      DocumentPreview,
+      ...(agentsPending ? [AgentsPage, AgentsSpaceList] : []),
+      ...(boardPending ? [BoardSurface] : []),
+    )
+  }, [connection, agentsPending, boardPending])
+  const [profileVisited, setProfileVisited] = useState(false)
+  if (shell.profileShown && !profileVisited) setProfileVisited(true)
+  const hasSettings = entries.includes('settings')
+  const hasAgents = entries.includes('agents')
+  const hasApps = entries.includes('apps')
+  const sidebarSelect = useStableCallback((id: string) => {
+    shell.returnToLocalStage()
+    choose(id)
+  })
+  const sidebarSettings = useStableCallback(() => {
+    goEntry('settings')
+  })
+  const sidebarClose = useStableCallback(() => {
+    drawer.setOpen(false)
+  })
+  const sidebarRefresh = useStableCallback(() => {
+    void resync()
+  })
+  const sidebarOpenApp = useStableCallback(() => {
+    shell.openApp()
+  })
+  const sidebarComputerChip = useStableCallback((computers: ComputersView | undefined) => (
+    <SidebarComputer shell={shell} computers={computers} />
+  ))
+  const sidebarComputerAtFoot = viewport !== 'tablet' && access.scopes.has('view')
+  const sidebarQuota = useMemo(() => (sidebarComputerAtFoot ? <UsageEntry /> : undefined), [sidebarComputerAtFoot])
+  const sidebarUpdate = useMemo(
+    () => <ShellUpdateCheck shell={shell} />,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- ShellUpdateCheck reads stable callbacks plus these displayed fields.
+    [
+      snapshot.instanceId,
+      snapshot.build,
+      snapshot.catalog,
+      hasSettings,
+      access.admin,
+      shell.computer,
+      shell.headless,
+      shell.remoteControl,
+      shell.shellHost,
+    ],
+  )
+  const sidebarApps = useMemo(() => (hasApps ? { current: false, onOpen: sidebarOpenApp } : undefined), [hasApps, sidebarOpenApp])
+  const routeEntryIsApps = route.entry === 'apps'
+  const routeStart = route.start
+  const sidebarSpaces = useMemo(
+    () => shellSpaces(shell),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Memoize on exact fields read by shellSpaces.
+    [hasAgents, routeEntryIsApps, routeStart, shell.space, shell.goSpace, shell.waits.code, shell.waits.agents],
+  )
+  const sidebarLinks = useMemo(
+    () => shellSidebarLinks(shell),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Memoize on exact fields read by shellSidebarLinks.
+    [
+      hasAgents,
+      shell.space,
+      route.entry,
+      route.start,
+      route.myAgent,
+      route.topics,
+      route.schedules,
+      route.roomId,
+      shell.marketplace,
+      shell.canBrowseMarketplace,
+      catalog?.features?.automations,
+      catalog?.features?.teamPresets,
+      hasSettings,
+      settings?.section,
+      snapshot.customAgents !== undefined,
+      snapshot.generalAgent !== undefined,
+      shell.preferences?.sidebarNav,
+    ],
+  )
+  const sidebarAgents = useMemo(
+    () =>
+      hasAgents
+        ? {
+            primary: <ShellNewAgent shell={shell} compact size="sm" className="sidebar-compact-action is-primary" />,
+            list: <AgentsSpaceList shell={shell} />,
+          }
+        : undefined,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- Only re-create agent sidebar slots while Agents space is active.
+    [hasAgents, shell.space === 'agents' ? shell : null],
+  )
+  const sidebarKeepAwake = lifecycle.view?.keepAwake.active ? keepAwakeLine(lifecycle.view.keepAwake) : undefined
   const hasConnectionStrip =
     !phone && (route.entry === 'sessions' || (!drawerMode && (route.entry === 'agents' || shell.marketplace))) && !shell.embeddedStage
   const agentsActive = route.entry === 'agents' && !shell.marketplace
@@ -616,7 +692,6 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     onBrowseProjects={shell.browseCodeProjects}
                     onRefresh={resync}
                     sessionMenu={sessionMenu}
-                    now={now}
                     banners={selectedId === null ? <ConnectionBanners shell={shell} /> : undefined}
                     reviews={phoneReview.reviews}
                     onReview={phoneReview.open}
@@ -644,10 +719,10 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     projectTree
                     projectOrder={shell.projectOrder}
                     onReorderProjects={shell.reorderProjects}
-                    links={shellSidebarLinks(shell)}
-                    computerAtFoot={viewport !== 'tablet' && access.scopes.has('view')}
-                    {...(viewport !== 'tablet' && access.scopes.has('view') ? { quota: <UsageEntry /> } : {})}
-                    update={<ShellUpdateCheck shell={shell} />}
+                    links={sidebarLinks}
+                    computerAtFoot={sidebarComputerAtFoot}
+                    {...(sidebarQuota ? { quota: sidebarQuota } : {})}
+                    update={sidebarUpdate}
                     snapshot={listed}
                     archiveBatch={archiveBatch}
                     archiveUndo={archiveUndo}
@@ -658,57 +733,36 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     onNewWithoutProject={startWithoutProject}
                     filter={filter}
                     onFilter={setFilter}
-                    onSelect={id => {
-                      shell.returnToLocalStage()
-                      choose(id)
-                    }}
+                    onSelect={sidebarSelect}
                     onNew={startNew}
                     onNewIn={startIn}
                     onCreateProject={createProjectAndStart}
-                    onSettings={
-                      entries.includes('settings')
-                        ? () => {
-                            goEntry('settings')
-                          }
-                        : undefined
-                    }
-                    spaces={shellSpaces(shell)}
-                    agents={
-                      entries.includes('agents')
-                        ? {
-                            primary: <ShellNewAgent shell={shell} compact size="sm" className="sidebar-compact-action is-primary" />,
-                            list: <AgentsSpaceList shell={shell} />,
-                          }
-                        : undefined
-                    }
+                    onSettings={hasSettings ? sidebarSettings : undefined}
+                    spaces={sidebarSpaces}
+                    agents={sidebarAgents}
                     hostProblem={hostProblem}
                     onEditProject={openProjectEditor}
                     onBrowseProjects={shell.browseCodeProjects}
                     newActive={false}
                     drawer={drawerMode}
-                    onClose={() => {
-                      drawer.setOpen(false)
-                    }}
+                    onClose={sidebarClose}
                     connection={shell.connectionShown}
-                    onRefresh={() => {
-                      void resync()
-                    }}
+                    onRefresh={sidebarRefresh}
                     sessionMenu={shell.rowMenu}
                     onPinSession={shell.pinTask}
                     onArchiveSession={shell.archiveTask}
                     onRenameSession={shell.renameTask}
                     clearing={shell.selectedClearing}
-                    now={now}
-                    apps={entries.includes('apps') ? { current: false, onOpen: () => shell.openApp() } : undefined}
-                    computerChip={computers => <SidebarComputer shell={shell} computers={computers} />}
+                    apps={sidebarApps}
+                    computerChip={sidebarComputerChip}
                     computersView={shell.desktopComputers}
                     activeHostId={shell.activeHostId}
                     activeRemoteSession={shell.activeRemoteSession}
                     onSwitchComputer={shell.switchToComputer}
                     onOpenRemoteSession={shell.openRemoteSession}
                     onStartOnComputer={shell.startOnComputer}
-                    onManageComputers={entries.includes('settings') ? openComputerSettings : undefined}
-                    {...(lifecycle.view?.keepAwake.active ? { keepAwake: keepAwakeLine(lifecycle.view.keepAwake) } : {})}
+                    onManageComputers={hasSettings ? openComputerSettings : undefined}
+                    {...(sidebarKeepAwake ? { keepAwake: sidebarKeepAwake } : {})}
                   />
                 </aside>
               ) : null}
@@ -1082,7 +1136,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                 />
               )}
               {phone && <PhoneTabBar shell={shell} />}
-              {entries.includes('agents') && <ProfileLayer shell={shell} />}
+              {hasAgents && (profileVisited || shell.profileShown) && <ProfileLayer shell={shell} />}
               {phone && <DraftFilePanel shell={shell} />}
               <Overlays shell={shell} />
               <OnboardingLayer shell={shell} />

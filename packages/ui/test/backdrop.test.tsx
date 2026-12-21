@@ -11,7 +11,7 @@ import {
   type BackdropLevel,
   type BackdropStats,
 } from '../src/index.ts'
-import { IDLE_AFTER } from '../src/backdrop-engine.ts'
+import { createBackdropEngine, IDLE_AFTER } from '../src/backdrop-engine.ts'
 import { emulateMedia } from './helpers.ts'
 
 const pause = (ms: number) => new Promise(done => setTimeout(done, ms))
@@ -661,6 +661,97 @@ describe('the background layer', () => {
       window.dispatchEvent(new Event('focus'))
       await pause(200)
       expect(read().frames).toBe(frames)
+      expect([...live].filter(([, count]) => count !== 0)).toEqual([])
+    } finally {
+      targets.forEach((target, index) => {
+        target.addEventListener = originals[index]![0]
+        target.removeEventListener = originals[index]![1]
+      })
+    }
+  })
+
+  it('skips redundant setHoles redraws for sub-pixel jitter and hidden or zero-sized canvases', () => {
+    const wrapper = document.createElement('div')
+    const canvas = document.createElement('canvas')
+    wrapper.append(canvas)
+    document.body.append(wrapper)
+    const engine = createBackdropEngine(canvas, 'grid', 'standard', false)
+    try {
+      engine.pause('caller')
+      engine.resize(400, 300, 1)
+      engine.setInk('120, 120, 120', false)
+      const afterInit = engine.stats().frames
+      engine.setHoles([{ left: 20, top: 30, right: 120, bottom: 90, hard: true }])
+      const afterFirstHole = engine.stats().frames
+      expect(afterFirstHole).toBe(afterInit + 1)
+
+      // Sub-pixel jitter within 0.5px tolerance must not trigger another still redraw.
+      engine.setHoles([{ left: 20.4, top: 29.7, right: 120.3, bottom: 89.6, hard: true }])
+      expect(engine.stats().frames).toBe(afterFirstHole)
+
+      // Moving past 0.5px triggers one redraw.
+      engine.setHoles([{ left: 22, top: 30, right: 122, bottom: 90, hard: true }])
+      const afterMove = engine.stats().frames
+      expect(afterMove).toBe(afterFirstHole + 1)
+
+      // Hidden ancestor suppresses hole redraws completely.
+      wrapper.hidden = true
+      engine.setHoles([{ left: 40, top: 50, right: 160, bottom: 110, hard: true }])
+      expect(engine.stats().frames).toBe(afterMove)
+
+      // Zero-sized canvas also suppresses hole redraws.
+      wrapper.hidden = false
+      engine.resize(0, 0, 1)
+      engine.setHoles([{ left: 60, top: 70, right: 180, bottom: 130, hard: true }])
+      expect(engine.stats().frames).toBe(afterMove)
+    } finally {
+      engine.destroy()
+      wrapper.remove()
+    }
+  })
+
+  it('suspends global listeners and avoids drawing while paused inside a hidden keep-alive ancestor, then resumes cleanly', async () => {
+    const targets = [window, document] as const
+    const live = new Map<string, number>()
+    const originals = targets.map(target => [target.addEventListener, target.removeEventListener] as const)
+    targets.forEach((target, index) => {
+      const name = index === 0 ? 'window' : 'document'
+      target.addEventListener = ((type: string, ...rest: unknown[]) => {
+        live.set(`${name} ${type}`, (live.get(`${name} ${type}`) ?? 0) + 1)
+        return (originals[index]![0] as (...args: unknown[]) => void).call(target, type, ...rest)
+      }) as typeof target.addEventListener
+      target.removeEventListener = ((type: string, ...rest: unknown[]) => {
+        live.set(`${name} ${type}`, (live.get(`${name} ${type}`) ?? 0) - 1)
+        return (originals[index]![1] as (...args: unknown[]) => void).call(target, type, ...rest)
+      }) as typeof target.removeEventListener
+    })
+    try {
+      const stats = reader()
+      const screen = await render(
+        <div hidden>
+          <Stage kind="grid" paused stats={stats} />
+        </div>,
+      )
+      await pause(80)
+      expect(stats.read).not.toBeNull()
+      expect(stats.read!().paused).toContain('caller')
+      expect(stats.read!().armed).toBe(false)
+      expect(stats.read!().frames).toBe(0)
+      // No global window/document listeners are held while paused inside a hidden keep-alive container.
+      expect([...live].filter(([, count]) => count !== 0)).toEqual([])
+
+      // Reveal and unpause: observers attach, canvas resizes and draws immediately.
+      await screen.rerender(
+        <div>
+          <Stage kind="grid" paused={false} stats={stats} />
+        </div>,
+      )
+      const canvas = screen.container.querySelector('canvas')!
+      await expect.poll(() => stats.read!().frames).toBeGreaterThan(0)
+      await expect.poll(() => drawn(canvas, WHOLE)).toBeGreaterThan(0)
+      expect([...live.values()].some(count => count > 0)).toBe(true)
+
+      await screen.unmount()
       expect([...live].filter(([, count]) => count !== 0)).toEqual([])
     } finally {
       targets.forEach((target, index) => {

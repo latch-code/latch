@@ -3,7 +3,7 @@ import type { HarnessInfo, McpServerView, McpServersResponse } from '@latch-code
 import { Hint, InlineNotice, Loading, Switch } from '@latch-code/ui'
 import { api, inlineError, newRequestId } from '../core/api.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
-import { McpStatusWord } from '../settings/McpSettings.tsx'
+import { McpStatusWord } from '../settings/mcpStatus.tsx'
 import { defineCopy } from '../core/i18n.ts'
 import { currentAgentDataAuthority, registerAgentDataCache } from './useAgentData.ts'
 

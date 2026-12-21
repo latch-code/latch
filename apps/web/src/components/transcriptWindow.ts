@@ -1,5 +1,6 @@
 import type { Message } from '@latch-code/protocol'
 import type { Turn } from '../conversation.ts'
+import { registerAuthorityCleanup } from '../core/authorityRegistry.ts'
 
 /**
  * Which settled turns of a long conversation are mounted. Turns far from the viewport stand as empty slots of the height
@@ -194,6 +195,13 @@ export class TurnHeights {
     if (known && Math.abs(known.height - known.content - padding) < 0.5) return known.content
     return Math.max(0, this.height(sessionId, turnKey) - padding)
   }
+
+  /** Drops every measured height and session estimate on sign-out or authority switch. */
+  clear(): void {
+    this.measured.clear()
+    this.guessed.clear()
+    this.totals.clear()
+  }
 }
 
 /** Shared by every transcript, so switching back to a session finds its turns at the heights it left them. */
@@ -235,3 +243,12 @@ export function holdTranscriptRows(holder: (messageId: string) => boolean): () =
     holders.delete(holder)
   }
 }
+
+export function clearTranscriptWindowCaches(): void {
+  turnHeights.clear()
+  if (requested.length > 0) {
+    requested = []
+    for (const listener of requestListeners) listener()
+  }
+}
+registerAuthorityCleanup(clearTranscriptWindowCaches)

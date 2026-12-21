@@ -1,4 +1,6 @@
+import '../styles/lazy/agents.css'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useMinuteClock } from '../core/hostClock.ts'
 import { Laptop, Pin, PinOff, Users } from 'lucide-react'
 import {
   AGENT_ROOM_LIMITS,
@@ -721,6 +723,7 @@ const UnifiedRoomRow = memo(function UnifiedRoomRow({
  * - Below: unified real-IM recent-reply feed (1:1 Agents + Chat Rooms sorted by latest reply descending)
  */
 export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellState; page?: boolean; resume?: TaskSummary | undefined }) {
+  const now = useMinuteClock()
   const { snapshot, connection, route } = shell
   const frozen = useLastConfirmed(connection, snapshot) !== null
   const locked = !readsAgents(snapshot)
@@ -934,7 +937,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
             <>
               <ul className="agent-roster unified-im-list" aria-label={AGENT_SPACE_COPY.myAgents} data-page={page ? '' : undefined}>
                 {orderedFeed.map(item => {
-                  const timeText = formatImTime(item.activityAt, shell.now)
+                  const timeText = formatImTime(item.activityAt, now)
                   if (item.kind === 'agent') {
                     const row = item.row!
                     const selected = activeAgentId === item.id
@@ -946,7 +949,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                       continuing?.id
                       ?? (row.gone || row.confirming ? row.topics[0]?.id : chat?.state === 'ready' ? chat.sessionId : undefined)
                     const nextAt = page ? nextRun(snapshot.automations, row.id) : undefined
-                    const nextText = nextAt ? COPY.next(whenWords(nextAt, shell.now)) : undefined
+                    const nextText = nextAt ? COPY.next(whenWords(nextAt, now)) : undefined
                     return (
                       <UnifiedAgentRow
                         key={item.key}

@@ -11,6 +11,7 @@ import { Button, Dialog, Hint, InlineNotice, SegmentedControl, StatusWord, TextF
 import { LimitBar } from '../usage/LimitWindow.tsx'
 import { budgetLimit } from '../usage/limits.ts'
 import { api, errorMessage } from '../core/api.ts'
+import { registerAuthorityHandler } from '../core/authorityRegistry.ts'
 import { SettingsRow } from './common.tsx'
 import { useSpendWrite, type SpendChange } from './modelSpendWrites.tsx'
 import { readDenied, type ModelSettingsReads } from './modelSettingsReads.ts'
@@ -125,6 +126,7 @@ export function bindModelSpendAuthority(authority: string | null): void {
   modelSpendAuthority = authority
   cachedModelSpend = undefined
 }
+registerAuthorityHandler(bindModelSpendAuthority)
 
 /**
  * Prices and budgets as the Host has them now, with this month's use. Read again whenever `revision` changes (the

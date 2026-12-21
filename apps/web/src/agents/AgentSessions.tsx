@@ -3,6 +3,7 @@ import { BranchGlyph, Button, CodeGlyph, Count, Icon, PlusGlyph, SearchField, St
 import { harnessName, runningHarness } from '../composerChoice.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
+import { useMinuteClock } from '../core/hostClock.ts'
 import { composerGate } from '../core/permissions.ts'
 import { snapshotAuthority } from '../core/useHarness.ts'
 import { projectName } from '../projects.tsx'
@@ -123,6 +124,7 @@ function SessionMeta({
   project: string | undefined
   frozen: boolean
 }) {
+  const now = useMinuteClock()
   const { task, handoff, dispatches } = item
   const harness = runningHarness(shell.catalog ?? undefined, task)
   const branch = sessionBranch(task)
@@ -142,7 +144,7 @@ function SessionMeta({
         </span>
       )}
       {dispatches > 1 && <span>{COPY.count(dispatches)}</span>}
-      <time dateTime={updatedAt}>{whenWords(updatedAt, shell.now)}</time>
+      <time dateTime={updatedAt}>{whenWords(updatedAt, now)}</time>
     </span>
   )
 }

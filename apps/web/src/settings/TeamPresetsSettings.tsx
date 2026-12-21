@@ -1,3 +1,5 @@
+import '../styles/lazy/teams.css'
+import '../styles/lazy/team-rounds.css'
 import { useMemo, useState } from 'react'
 import {
   BUILTIN_MODES,

@@ -1,3 +1,4 @@
+import '../../styles/lazy/browser.css'
 import { useEffect, useState } from 'react'
 import { Monitor } from 'lucide-react'
 import { Hint, Icon, Loading, GlobeGlyph } from '@latch-code/ui'

@@ -59,17 +59,25 @@ describe('production entry loading graph', () => {
         },
       ],
     })
-    const initial = new Set<string>()
-    const visit = (file: string) => {
-      if (initial.has(file)) return
-      const chunk = chunks.find(item => item.file === file)
-      if (!chunk) return
-      initial.add(file)
-      chunk.imports.forEach(visit)
+    const closureOf = (roots: Chunk[]) => {
+      const seen = new Set<string>()
+      const visit = (file: string) => {
+        if (seen.has(file)) return
+        const chunk = chunks.find(item => item.file === file)
+        if (!chunk) return
+        seen.add(file)
+        chunk.imports.forEach(visit)
+      }
+      roots.forEach(chunk => visit(chunk.file))
+      return chunks.filter(chunk => seen.has(chunk.file))
     }
-    chunks.filter(chunk => chunk.entry).forEach(chunk => visit(chunk.file))
-    const loaded = chunks.filter(chunk => initial.has(chunk.file))
+    const loaded = closureOf(chunks.filter(chunk => chunk.entry))
+    const initial = new Set(loaded.map(chunk => chunk.file))
     const modules = loaded.flatMap(chunk => chunk.modules)
+    const authRoot = chunks.find(chunk => chunk.modules.some(module => module.id.includes('shell/AuthenticatedShell.tsx')))
+    expect(authRoot, 'AuthenticatedShell must be emitted as a lazy chunk').toBeDefined()
+    const authLoaded = closureOf(authRoot ? [authRoot] : [])
+    const authModules = authLoaded.flatMap(chunk => chunk.modules)
     const report = {
       scope:
         'Production JS static-import graph. Dynamic import edges are reported separately; this does not measure network latency, parse time or first paint.',
@@ -78,13 +86,25 @@ describe('production entry loading graph', () => {
       initialBytes: loaded.reduce((sum, item) => sum + item.bytes, 0),
       initialGzipBytes: loaded.reduce((sum, item) => sum + item.gzipBytes, 0),
       initialModules: modules,
+      authenticatedBytes: authLoaded.reduce((sum, item) => sum + item.bytes, 0),
+      authenticatedGzipBytes: authLoaded.reduce((sum, item) => sum + item.gzipBytes, 0),
       chunks,
     }
     await mkdir(resolve('test-results/bundle-loading'), { recursive: true })
     await writeFile(resolve('test-results/bundle-loading/report.json'), `${JSON.stringify(report, null, 2)}\n`)
     const ids = modules.map(module => module.id)
-    expect(ids.some(id => id.includes('src/MessageContent.tsx'))).toBe(true)
-    for (const optional of [
+    const authIds = authModules.map(module => module.id)
+    // Unauthenticated cold boot loads EnrollmentPage and keeps the authenticated workbench out of the initial static graph.
+    expect(ids.some(id => id.includes('components/EnrollmentPage.tsx'))).toBe(true)
+    expect(ids.filter(id => id.includes('shell/AuthenticatedShell.tsx'))).toEqual([])
+    expect(ids.filter(id => id.includes('shell/AppShell.tsx'))).toEqual([])
+    expect(ids.filter(id => id.includes('src/MessageContent.tsx'))).toEqual([])
+    // The authenticated workbench loads MessageContent and keeps optional routes/panels out of its static graph.
+    expect(authIds.some(id => id.includes('src/MessageContent.tsx'))).toBe(true)
+    const optionalModules = [
+      'settings/SettingsPage.tsx',
+      'settings/McpSettings.tsx',
+      'settings/ShortcutsSettings.tsx',
       'settings/PluginsSettings.tsx',
       'settings/devices/PhoneDevicesPage.tsx',
       'settings/AgentsSettings.tsx',
@@ -93,6 +113,7 @@ describe('production entry loading graph', () => {
       '/pdfjs-dist/',
       '/katex/',
       '/mermaid/',
+      '/@xterm/',
       'preview/FilePreview.tsx',
       'preview/FileEditor.tsx',
       'preview/DocumentPreview.tsx',
@@ -100,10 +121,22 @@ describe('production entry loading graph', () => {
       '/@tanstack/react-virtual/',
       'agents/AgentsPage.tsx',
       'board/BoardSurface.tsx',
-    ])
+      'panel/changes/ChangesPanel.tsx',
+      'panel/delivery/DeliveryPanel.tsx',
+      'panel/browser/BrowserPanel.tsx',
+      'panel/device/DevicePanel.tsx',
+      'usage/UsageSurfaceBody.tsx',
+      'components/fileTypeIcons.ts',
+    ]
+    for (const optional of optionalModules) {
       expect(
         ids.filter(id => id.includes(optional)),
-        `${optional} must load only on demand`,
+        `${optional} must not load in the initial static graph`,
       ).toEqual([])
+      expect(
+        authIds.filter(id => id.includes(optional)),
+        `${optional} must load only on demand after authentication`,
+      ).toEqual([])
+    }
   }, 15_000)
 })

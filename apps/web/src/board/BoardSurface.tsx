@@ -1,3 +1,6 @@
+import '../styles/lazy/work-board.css'
+import '../styles/lazy/item-page.css'
+import '../styles/lazy/item-thread.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { CARD_NOTE_CHARS, escapeSecurityText, type TaskSummary, type WorkItemSummary } from '@latch-code/protocol'
 import {

@@ -1,3 +1,4 @@
+import '../../styles/lazy/terminal.css'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
@@ -62,6 +63,8 @@ import { terminalFont, terminalTheme } from './theme.ts'
 import { useTerminals } from './useTerminals.ts'
 import { useTerminalFill, type ScreenHandle } from './useTerminalFill.ts'
 import { defineCopy, formatNumber, useLocale } from '../../core/i18n.ts'
+import { terminalAccountNote } from './accountNote.ts'
+export { terminalAccountNote }
 
 const COPY = defineCopy(
   {
@@ -146,8 +149,6 @@ const COPY = defineCopy(
 )
 
 /** The terminal's one fine print, on the foot's label: what the shell is, and that Latch's checks do not apply in it. */
-export const terminalAccountNote = () => COPY.account
-
 /** The line height of the terminal role (--lh-term over --fs-term), as xterm's multiple of the font's own height. */
 const LINE_HEIGHT = 1.2
 /** The padding around the screen (terminal.css): 8 above and below, 12 on each side. */

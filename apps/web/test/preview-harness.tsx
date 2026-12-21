@@ -1,3 +1,4 @@
+import '../src/styles/index.css'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FileMetadata } from '@latch-code/protocol'
@@ -8,7 +9,6 @@ import { DiffView, type DiffViewFile } from '../src/components/DiffView.tsx'
 import { ViewerActionsProvider, useViewerActionsHost } from '../src/preview/viewerActions.tsx'
 import { isFrameCommand, type FrameInput, type FrameCommand } from '../src/preview/types.ts'
 import type { PreviewQuote } from '../src/preview/quote.ts'
-import '../src/styles/index.css'
 declare global {
   interface Window {
     startPreview: (kind: FileMetadata['kind'], bytes: number[]) => void

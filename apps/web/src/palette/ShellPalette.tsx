@@ -42,8 +42,9 @@ import { relativeTime } from '../format.ts'
 import { currentShell } from '../core/shell.ts'
 import { BACKDROP_CHOICES, DENSITY_CHOICES, MOTION_CHOICES, backdropLevel, setPreference, toggleWorkView } from '../preferences.ts'
 import { movedFrom, projectOf, rowStatus, sessionBranch } from '../sessions.ts'
-import { sectionLabel, settingsSections } from '../settings/SettingsPage.tsx'
+import { sectionLabel, settingsSections } from '../settings/sections.ts'
 import { paletteSettingsSections, settingsKeywords } from '../settings/search.ts'
+import { useMinuteClock } from '../core/hostClock.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { composerActions } from '../shell/composerActions.ts'
 import { shortcutKeys, type ShortcutId } from '../workbenchShortcuts.ts'
@@ -166,8 +167,8 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
     connection,
     stopping,
     unread,
-    now,
   } = shell
+  const now = useMinuteClock()
   const fileContext = route.start ? shell.draftFileContext : readingFileContext
   const fileTabs = route.start ? shell.draftFileTabs : readingFileTabs
   const canBrowseFiles = route.start ? shell.canBrowseDraftFiles : canBrowseReadingFiles

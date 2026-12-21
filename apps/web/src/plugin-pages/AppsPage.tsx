@@ -52,7 +52,8 @@ import { computerName } from '../core/securityCopy.ts'
 import { useBackLayer } from '../hooks/backStack.ts'
 import { NavTop, NewSessionRow, ShellNewAgent, ShellNavFoot, shellSidebarLinks, shellSpaces } from '../shell/SpaceNav.tsx'
 import { SidebarComputer } from '../shell/WorkbenchNav.tsx'
-import { settingsSections } from '../settings/SettingsPage.tsx'
+import '../styles/lazy/apps.css'
+import { settingsSections } from '../settings/sections.ts'
 import {
   PluginMutationDialog,
   PluginWriteFeedback,

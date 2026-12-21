@@ -73,6 +73,13 @@ export class HighlightScheduler {
     return this.cache.get(blockKey(code, language))?.lines
   }
 
+  /** Drops cached syntax tokens and negative entries on sign-out or authority switch. */
+  clearCache(): void {
+    this.cache.clear()
+    this.cachedChars = 0
+    this.negative.clear()
+  }
+
   /** Asks for a whole block; `done` runs at most once, with no lines when it stays plain. Returns the cancel. */
   request(code: string, language: string, done: (lines: SyntaxLines | undefined) => void): Cancel {
     const key = blockKey(code, language)

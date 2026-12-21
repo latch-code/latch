@@ -6,6 +6,8 @@ import { clientKind, shortcutBindings, useShortcutBindings, type Bindings } from
 import { capsText, isRebindable, shortcutCaps, shortcutRows } from '../workbenchShortcuts.ts'
 import { SettingsGroup, SettingsRow } from './common.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { ShortcutCaps } from './shortcutCaps.tsx'
+export { ShortcutCaps }
 import { useCoarsePointer } from '../breakpoints.ts'
 import { usePreferences } from '../preferences.ts'
 
@@ -37,20 +39,6 @@ const COPY = defineCopy(
     reset: (label: string) => `Reset shortcut for ${label}`,
   },
 )
-
-/** A shortcut's keys as quiet text: alternatives apart with 「或」, the ends of a range with 「…」. */
-export function ShortcutCaps({ keys }: { keys: string }) {
-  return (
-    <span className="shortcut-caps" data-keys={keys}>
-      {shortcutCaps(keys).map(({ join, caps }) => (
-        <span key={caps.join(' ')} className="shortcut-alternative">
-          {join && <span className="shortcut-or">{join}</span>}
-          <Kbd>{capsText(caps)}</Kbd>
-        </span>
-      ))}
-    </span>
-  )
-}
 
 const MODIFIER_CODES = /^(?:Meta|Control|Alt|Shift|OS|Fn|CapsLock)(?:Left|Right)?$/u
 

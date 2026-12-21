@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isFileMention, type FileContext, type FileMention } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, MessageError } from '../core/api.ts'
+import { registerAuthorityCleanup } from '../core/authorityRegistry.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { fileRoute } from '../preview/fileContext.ts'
 
@@ -24,6 +25,10 @@ interface Search extends FilePage {
 const EMPTY: Search = { files: [], truncated: false, loading: false, error: '', emptyPages: 0 }
 /** The first files the Host last listed for a bare `@`, by folder and Harness: shown at once while it lists them again. */
 const listed = new Map<string, { at: number; files: MentionFile[] }>()
+export function clearMentionFileSearchCache(): void {
+  listed.clear()
+}
+registerAuthorityCleanup(clearMentionFileSearchCache)
 const MAX_LISTED_SCOPES = 16
 /** Shorter than the Host keeps the names this list was ranked from, so the list shown at once is the one it answers with. */
 const LISTED_MS = 9 * 60_000

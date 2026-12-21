@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 
 /**
  * The Host's clock as this page sees it. Live times (how long a run or a tool has been going) are measured against the
@@ -57,11 +57,13 @@ function disarmSeconds(): void {
   secondTimer = undefined
 }
 /** The next whole minute of the wall clock: labels such as 14:32 or 今天 change there. */
+let minuteNow = Date.now()
 function armMinutes(): void {
   if (minuteTimer !== undefined || minutes.size === 0 || hidden()) return
   minuteTimer = setTimeout(
     () => {
       minuteTimer = undefined
+      minuteNow = Date.now()
       for (const listener of minutes) listener()
       armMinutes()
     },
@@ -81,10 +83,31 @@ if (typeof document !== 'undefined') {
       disarmMinutes()
       return
     }
+    minuteNow = Date.now()
     for (const listener of [...seconds, ...minutes]) listener()
     armSeconds()
     armMinutes()
   })
+}
+
+function subscribeMinuteClock(listener: () => void): () => void {
+  if (minutes.size === 0) minuteNow = Date.now()
+  minutes.add(listener)
+  armMinutes()
+  return () => {
+    minutes.delete(listener)
+    if (minutes.size === 0) disarmMinutes()
+  }
+}
+
+const getMinuteSnapshot = () => minuteNow
+
+/**
+ * Shared minute-resolution clock via useSyncExternalStore. Subscribing in leaf time displays keeps
+ * root shells free of 60-second tree-wide re-renders, and pauses automatically while the tab is hidden.
+ */
+export function useMinuteClock(): number {
+  return useSyncExternalStore(subscribeMinuteClock, getMinuteSnapshot, getMinuteSnapshot)
 }
 
 /**

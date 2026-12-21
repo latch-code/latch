@@ -1,6 +1,7 @@
 import { useCallback, useContext, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { isFileMetadata, type AttachmentRef, type FileContext, type FileMetadata } from '@latch-code/protocol'
 import { api, ApiError, ApiTimeoutError, NoAnswerError } from '../core/api.ts'
+import { registerAuthorityHandler } from '../core/authorityRegistry.ts'
 import { fileContextBody, fileRoute } from './fileContext.ts'
 import { DRAWING_LIMITS } from './diagram-svg.ts'
 import { drawingFromAnswer, mediaBytes, mediaFromAnswer, thumbnailUrlFor, type MediaKind, type ResolvedMedia } from './fileImages.ts'
@@ -247,6 +248,7 @@ export function bindMediaAuthority(authority: string | null): void {
   currentAuthority = authority
   if (hadAuthority || authority === null) purgeAllCaches()
 }
+registerAuthorityHandler(bindMediaAuthority)
 
 /** Purges cached media handles for a session that was removed or forgotten. */
 export function forgetSessionMedia(sessionId: string): void {

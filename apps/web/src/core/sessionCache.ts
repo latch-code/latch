@@ -11,6 +11,7 @@ import type {
   WorkbenchDeliveryEntry,
 } from '@latch-code/protocol'
 import { api } from './api.ts'
+import { registerAuthorityHandler } from './authorityRegistry.ts'
 
 let currentAuthority: string | null = null
 let authorityVersion = 0
@@ -140,6 +141,7 @@ export function bindSessionCacheAuthority(authority: string | null): void {
   abortFlights(inflightChangeLists)
   changesWrites.clear()
 }
+registerAuthorityHandler(bindSessionCacheAuthority)
 
 /** Drops every cached entry owned by a deleted or hidden session. */
 export function forgetSessionCache(sessionId: string): void {

@@ -30,6 +30,7 @@ export function SegmentedControl<T extends string>({
   value,
   options,
   onValueChange,
+  onOptionIntent,
   size = 'sm',
   disabled = false,
   inert,
@@ -40,6 +41,8 @@ export function SegmentedControl<T extends string>({
   value: T | null
   options: ReadonlyArray<SegmentOption<T>>
   onValueChange: (value: T) => void
+  /** Called on pointer hover or keyboard focus over a segment, e.g. to preload an inactive route. */
+  onOptionIntent?: ((value: T) => void) | undefined
   /**
    * xs: 24 overall (20px segments, 11/14), for a panel's strip. sm: 28 overall (24px segments, 12/16), md: 32 (28px
    * segments, 13/18); phones are 36 (32px segments) at any size.
@@ -84,6 +87,8 @@ export function SegmentedControl<T extends string>({
             aria-checked={index === selected}
             aria-disabled={!usable(index) || undefined}
             tabIndex={index === stop ? 0 : -1}
+            onPointerEnter={onOptionIntent ? () => onOptionIntent(option.value) : undefined}
+            onFocus={onOptionIntent ? () => onOptionIntent(option.value) : undefined}
             onClick={() => {
               if (usable(index) && option.value !== value) onValueChange(option.value)
             }}>

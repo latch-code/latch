@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
+import { useMinuteClock } from '../core/hostClock.ts'
 import {
   BranchGlyph,
   Button,
@@ -47,7 +48,7 @@ import { ExternalMessages, externalTopics } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
 import { SourceReplyDialog, type SourceReplyTarget } from './SourceReplies.tsx'
 import { BatchApprovalAction } from './BatchApprovalAction.tsx'
-import { ProfileSlot } from './AgentProfile.tsx'
+import { ProfileSlot } from './ProfileSlot.tsx'
 import { RosterMark } from './AgentsSpaceList.tsx'
 import { WriteNotice } from './AgentForm.tsx'
 import { ProposalRow } from './ProposalRow.tsx'
@@ -230,6 +231,7 @@ function DelegatedRow({
   item: DelegatedWorkItem
   deliver?: boolean
 }) {
+  const now = useMinuteClock()
   const { handoff, target } = item
   const badge = delegatedBadge(item)
   const delivery = agentDeliveryWords(handoff)
@@ -265,7 +267,7 @@ function DelegatedRow({
           <span className="agent-wb-row-meta">
             <UnaskedWord handoff={handoff} target={target} />
             {target?.worktree?.branch && <span className="is-mono">{target.worktree.branch}</span>}
-            <time dateTime={handoff.updatedAt}>{whenWords(handoff.updatedAt, shell.now)}</time>
+            <time dateTime={handoff.updatedAt}>{whenWords(handoff.updatedAt, now)}</time>
             {delivery?.reason && <span>{delivery.reason}</span>}
           </span>
         </span>
@@ -301,6 +303,7 @@ function TopicItemRow({
   frozen: boolean
   asking: ReadonlySet<string>
 }) {
+  const now = useMinuteClock()
   const state = topicState(task, asking)
   const words = topicWords(task, frozen)
   // What woke it, in words only: the row is one button, so the link out is on the topic's own header.
@@ -316,7 +319,7 @@ function TopicItemRow({
         </span>
         <span className="agent-wb-row-meta">
           <span>{woken ? woken.line : task.automationId ? COPY.threadScheduled : COPY.threadExternal}</span>
-          <time dateTime={task.updatedAt}>{relativeTime(task.updatedAt, new Date(shell.now))}</time>
+          <time dateTime={task.updatedAt}>{relativeTime(task.updatedAt, new Date(now))}</time>
         </span>
       </span>
       {words && (
@@ -349,6 +352,7 @@ function TopicItemRow({
  * with inline decision cards, 1-click proposal confirmation, and schedule switches.
  */
 export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; owner: string; onBack: () => void }) {
+  const now = useMinuteClock()
   const { snapshot, catalog, phone, connection, access } = shell
   const unreachable = unreachableWords(connection, snapshot.hostName)
   const offline = unreachable !== undefined
@@ -886,7 +890,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                                       <span className="agent-schedule-meta">
                                         {scheduleWords(automation.schedule)}
                                         {automation.nextRunAt && automation.enabled
-                                          ? ` · ${COPY.next(whenWords(automation.nextRunAt, shell.now))}`
+                                          ? ` · ${COPY.next(whenWords(automation.nextRunAt, now))}`
                                           : ''}
                                       </span>
                                     </span>
@@ -978,7 +982,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                                   <VisibleText text={automation.name} />
                                 </span>
                                 <span className="agent-wb-row-meta">
-                                  <time dateTime={run.at}>{whenWords(run.at, shell.now)}</time>
+                                  <time dateTime={run.at}>{whenWords(run.at, now)}</time>
                                 </span>
                               </span>
                               <StatusWord tone={tone}>{RUN_WORDS[run.state]}</StatusWord>

@@ -160,7 +160,7 @@ import {
 } from '../panel/panelTabs.ts'
 import { EASING, MOTION, motionAllowed, usePresence, type ResizePhase, EnterGlyph } from '@latch-code/ui'
 import { popWait } from './popWait.ts'
-import { settingsSections, type SettingsSection } from '../settings/SettingsPage.tsx'
+import { settingsSections, type SettingsSection } from '../settings/sections.ts'
 import { useSessionController, type SessionSelectionIntent } from './useSessionController.ts'
 import type { ChangesLink, ChangesTarget, OutputsOpenTarget, ToolDiffTarget } from '../conversation/changesLink.ts'
 import { recordedFileHistory } from '../preview/fileHistory.ts'
@@ -1239,7 +1239,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     arrived()
   }
   /** 新会话: the start screen's input. Under 看板 it moves 对话 there without showing it (看板's 新建 hosts that input). */
-  const startNew = () => startNewDraft()
+  const startNew = useStableCallback(() => startNewDraft())
   /**
    * Phones: the open session slides back to the list (180ms), then is let go, and focus lands on its row; at once without
    * motion, or when the browser has already drawn the way back (its own edge swipe).
@@ -1292,7 +1292,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setSettings(section ? { section, ...extra } : {})
   })
   /** 会话 returns to the last open session. 设置 covers the current route without changing it. */
-  const goEntry = (entry: ShellEntry) => {
+  const goEntry = useStableCallback((entry: ShellEntry) => {
     returnToLocalStage()
     if (entry === 'marketplace') {
       openMarketplace()
@@ -1304,7 +1304,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     }
     drawer.setOpen(false)
     setRoute(entry === 'sessions' && routeRef.current.entry !== 'sessions' ? { entry, ...codePlace.current } : { entry })
-  }
+  })
   /** Code and 我的 Agent: which one the shell is in, and the way to the other. */
   const {
     space,
@@ -1322,12 +1322,12 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       drawer.setOpen(false)
     },
   })
-  const goSpace = (target: 'code' | 'agents') => {
+  const goSpace = useStableCallback((target: 'code' | 'agents') => {
     returnToLocalStage()
     const refocus = keepSwitchFocus(document.activeElement)
     moveSpace(target)
     if (refocus) requestAnimationFrame(refocus)
-  }
+  })
   // Code ⇄ 我的 Agent shares one persistent sidebar and keeps lists/pages mounted, so switching is instant with no
   // opacity-0 blink; 对话 ⇄ 看板 still cross-fades the whole window via `switchWorkView`.
   // 对话 ⇄ 看板 keeps the focus where it can stay. Focus that stood on what the other view hides (a sidebar row, a card)
@@ -1844,11 +1844,11 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setRoute({ entry: 'agents', roomId })
   }
   /** 应用, at a page or at the list. */
-  const openApp = (target?: AppTarget) => {
+  const openApp = useStableCallback((target?: AppTarget) => {
     returnToLocalStage()
     drawer.setOpen(false)
     setRoute({ entry: 'apps', ...(target ? { app: target } : {}) })
-  }
+  })
   const openCreator = (seed = '') => {
     returnToLocalStage()
     if (!session.creatorAvailable || session.creatorBlockedReason) return
@@ -1861,7 +1861,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     closeSettings()
     closeMarketplace()
   }
-  const openMarketplace = () => {
+  const openMarketplace = useStableCallback(() => {
     returnToLocalStage()
     if (!canBrowseMarketplace) return
     setMarketplacePluginId(null)
@@ -1872,7 +1872,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     }
     drawer.setOpen(false)
     closeSettings()
-  }
+  })
   const openAddPlugin = () => {
     returnToLocalStage()
     if (!canAddPlugins) return
@@ -1926,7 +1926,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     setSettings({ section: 'engines', agent: target })
   }
   /** The start screen keeps its input underneath search; the phone's list has its own field. */
-  const openSearch = () => {
+  const openSearch = useStableCallback(() => {
     if (!phone || route.start || board) {
       setCommandMode('root')
       setCommandOpen(true)
@@ -1938,7 +1938,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     requestAnimationFrame(() => {
       searchRef.current?.focus({ preventScroll: true })
     })
-  }
+  })
 
   const searchShortcut = useStableCallback((event: KeyboardEvent) => {
     const desktopKeys = currentShell() !== null
@@ -3354,7 +3354,13 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const connectionTrouble = Boolean(harness.error) || connection === 'reconnecting' || connection === 'offline'
   // What is known about why the Host does not answer: main's own view on the desktop, else the Host's announcement.
   const shellHost = lifecycle.view?.host
-  const hostProblem = shellHost && shellHost.status !== 'running' ? hostLine(shellHost) : null
+  const hostProblemLine = shellHost && shellHost.status !== 'running' ? hostLine(shellHost) : null
+  const hostProblemText = hostProblemLine?.text ?? null
+  const hostProblemTone = hostProblemLine?.tone ?? null
+  const hostProblem = useMemo(
+    () => (hostProblemText !== null && hostProblemTone !== null ? { tone: hostProblemTone, text: hostProblemText } : null),
+    [hostProblemText, hostProblemTone],
+  )
   // A reconnect that ends within a second is never shown, and a notice once shown stays long enough to read. What will not
   // pass by itself (no network, the Host's own word, main's view of it, the Host answering with an error) shows at once.
   const failureKind = harness.failure?.kind

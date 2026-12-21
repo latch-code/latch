@@ -1,4 +1,5 @@
-import { createContext, useContext, useState, type CSSProperties, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import { ensureTeamStyles } from './loadTeamStyles.ts'
 import {
   TEAM_LIMITS,
   type Approval,
@@ -595,6 +596,9 @@ type DrawerState =
 
 export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: string; harness?: HarnessInfo | undefined } }): ReactNode {
   useLocale()
+  useEffect(() => {
+    ensureTeamStyles()
+  }, [])
   const page = useContext(TeamPageContext)
   const rounds = useContext(RoundPageContext)
   const again = useAgain(team, page)

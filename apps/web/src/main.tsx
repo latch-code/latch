@@ -1,3 +1,4 @@
+import './styles/index.css'
 import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { CUSTOM_TOKENS, revealScrollbarsWhileScrolling } from '@latch-code/ui'
@@ -5,7 +6,6 @@ import { App } from './App.tsx'
 import { bootCustomization } from './core/customBoot.ts'
 import { resolveLocale, setLocale } from './core/i18n.ts'
 import { readPreferences, setPreference } from './preferences.ts'
-import './styles/index.css'
 
 // The desktop recovery dialog can open Code's start page before a session's history is read.
 const startAtHome =

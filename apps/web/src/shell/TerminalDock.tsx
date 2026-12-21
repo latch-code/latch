@@ -1,6 +1,6 @@
 import { memo, useMemo, useState } from 'react'
 import { ResizeHandle } from '@latch-code/ui'
-import { TerminalPanel } from '../panel/terminal/TerminalPanel.tsx'
+import { LazyTerminalPanel, preloadTerminal } from '../panel/terminal/LazyTerminal.tsx'
 import { useFillAsk } from '../panel/terminal/fills.ts'
 import { paneStorageKey } from '../panel/terminal/panes.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
@@ -19,7 +19,9 @@ const COPY = defineCopy(
   },
 )
 
-const MountedTerminal = memo(TerminalPanel)
+export const preloadTerminalPanel = preloadTerminal
+
+const MountedTerminal = memo(LazyTerminalPanel)
 
 /**
  * The target's terminals, in the dock or in a tab of the right panel: one component in one place at a time, so the

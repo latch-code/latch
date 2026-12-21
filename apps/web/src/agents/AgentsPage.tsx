@@ -1,3 +1,5 @@
+import '../styles/lazy/settings.css'
+import '../styles/lazy/agents.css'
 import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Store } from 'lucide-react'

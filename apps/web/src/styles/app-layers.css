@@ -1,0 +1,5 @@
+/*
+ * Sub-layers inside @layer app so lazy-loaded feature stylesheets always keep their exact cascade order relative to
+ * settings, workbench shell and post-shell overlays regardless of chunk load order.
+ */
+@layer base, settings, feature, feature-overlay, shell, post-shell, post-shell-overlay;

@@ -5,6 +5,7 @@ import { defineCopy } from '../core/i18n.ts'
 import { currentShell } from '../core/shell.ts'
 import { switchWorkView, VIEW_NAMES, type WorkView } from '../preferences.ts'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
+import { BoardSurface } from './lazyRoutes.tsx'
 
 const VIEW_GLYPHS = { chat: MessagesSquare, board: SquareKanban } as const
 const COPY = defineCopy({ views: '视图' }, { views: 'View' })
@@ -45,6 +46,9 @@ export function ViewSwitch({
       label={COPY.views}
       value={value}
       options={[option('chat'), option('board')]}
+      onOptionIntent={next => {
+        if (next === 'board' && value !== 'board') BoardSurface.preload()
+      }}
       onValueChange={next => {
         onSwitch?.(next)
         switchWorkView(next)

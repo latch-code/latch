@@ -3,6 +3,7 @@ import type { AppSnapshot, LarkConversationPreview, TaskSummary } from '@latch-c
 import { Button, ChevronRightGlyph, Count, Icon, MessageGlyph, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { useMinuteClock } from '../core/hostClock.ts'
 import { relativeTime } from '../format.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { ownerName, topicOwner } from './chat.ts'
@@ -75,6 +76,7 @@ export function ExternalMessages(props: Props) {
 }
 
 function ConversationList({ shell, topics, showOwner = false }: Props) {
+  const now = useMinuteClock()
   const [expanded, setExpanded] = useState(false)
   const { conversations: previews, loading } = useLarkConversations(shell.snapshot, shell.connection === 'connected')
   const byId = new Map(previews.map(item => [item.sessionId, item]))
@@ -110,7 +112,7 @@ function ConversationList({ shell, topics, showOwner = false }: Props) {
                     <span className="agent-wb-row-meta agent-inbox-row-meta">
                       {kind && kind !== title && <span>{kind}</span>}
                       {showOwner && <span>{ownerName(agents, agentId)}</span>}
-                      <time dateTime={receivedAt}>{relativeTime(receivedAt, new Date(shell.now))}</time>
+                      <time dateTime={receivedAt}>{relativeTime(receivedAt, new Date(now))}</time>
                     </span>
                   </span>
                   {(row || loading || previews.length > 0) && (

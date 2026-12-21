@@ -146,8 +146,16 @@ export function noticeWords(notice: { comments: number; failures: number }): { c
   }
 }
 
+let deliveryStylesLoaded: Promise<unknown> | undefined
+function ensureDeliveryStyles(): void {
+  deliveryStylesLoaded ??= import('../../styles/lazy/delivery.css')
+}
+
 export function PrFollowNotice({ sessionId, open }: { sessionId: string; open: () => void }) {
   const [notice, setNotice] = useState<GitPrFollow['notice']>()
+  useEffect(() => {
+    if (notice) ensureDeliveryStyles()
+  }, [notice])
   const [dismissed, setDismissed] = useState('')
   const controller = useRef<AbortController | undefined>(undefined)
   useEffect(() => {

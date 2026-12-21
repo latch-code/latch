@@ -3,6 +3,7 @@ import { Icon, IconButton, Kbd, Menu, PlusGlyph } from '@latch-code/ui'
 import { defineCopy } from '../core/i18n.ts'
 import { VisibleText } from '../components/VisibleText.tsx'
 import type { PanelChoice, PanelKey } from './panelTabs.ts'
+import { preloadPanel } from './lazyPanels.tsx'
 
 const COPY = defineCopy({ open: '打开面板' }, { open: 'Open panel' })
 
@@ -86,6 +87,8 @@ export function PanelEmpty({
               type="button"
               className="panel-empty-choice"
               {...(choice.letter ? { 'aria-keyshortcuts': choice.letter } : {})}
+              onPointerEnter={() => preloadPanel(choice.key)}
+              onFocus={() => preloadPanel(choice.key)}
               onClick={() => {
                 onChoose(choice.key)
               }}>

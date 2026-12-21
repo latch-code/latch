@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Dialog } from '@latch-code/ui'
 import { DETACHED, useFillAsk } from './fills.ts'
-import { TerminalPanel } from './TerminalPanel.tsx'
+import { LazyTerminalPanel } from './LazyTerminal.tsx'
 import { defineCopy } from '../../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -35,7 +35,13 @@ export function FillTerminalDialog({ workspaceId, unavailable }: { workspaceId: 
       closeLabel={COPY.close}
       onClose={() => setOpen(false)}>
       <div className="login-terminal-screen fill-terminal-screen">
-        <TerminalPanel target={{ workspaceId }} shown requested={false} {...(unavailable ? { unavailable } : {})} fillPlace={DETACHED} />
+        <LazyTerminalPanel
+          target={{ workspaceId }}
+          shown
+          requested={false}
+          {...(unavailable ? { unavailable } : {})}
+          fillPlace={DETACHED}
+        />
       </div>
     </Dialog>
   )

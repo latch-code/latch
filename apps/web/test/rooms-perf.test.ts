@@ -1,0 +1,192 @@
+// @vitest-environment happy-dom
+import { act, createElement, useRef } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import type { AgentRoomMessage } from '@latch-code/protocol'
+import { cachedRawReferencedSessionIds, cachedRoomSurfaceKind } from '../src/agents/rooms/AgentRoomView.tsx'
+import {
+  clearRoomBlockHeights,
+  ROOM_WINDOW_FROM_BLOCKS,
+  useRoomBlockWindow,
+  type RoomBlockWindow,
+} from '../src/agents/rooms/useRoomBlockWindow.ts'
+
+const BLOCK_HEIGHT = 120
+const VIEW_HEIGHT = 480
+
+class FakeResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
+let scroller: HTMLDivElement | null = null
+let scrollTopValue = 0
+
+beforeAll(() => {
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this === scroller) {
+      return {
+        top: 0,
+        bottom: VIEW_HEIGHT,
+        height: VIEW_HEIGHT,
+        left: 0,
+        right: 600,
+        width: 600,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect
+    }
+    const indexAttr = this.getAttribute('data-block-index')
+    if (indexAttr !== null) {
+      const index = Number(indexAttr)
+      const top = index * BLOCK_HEIGHT - scrollTopValue
+      return {
+        top,
+        bottom: top + BLOCK_HEIGHT,
+        height: BLOCK_HEIGHT,
+        left: 0,
+        right: 600,
+        width: 600,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      } as DOMRect
+    }
+    return { top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+  })
+})
+
+afterEach(() => {
+  scroller?.remove()
+  scroller = null
+  scrollTopValue = 0
+  clearRoomBlockHeights()
+})
+
+afterAll(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+function makeAgentMessage(overrides: Partial<AgentRoomMessage> = {}): AgentRoomMessage {
+  return {
+    id: 'msg_1',
+    roomId: 'rm_1',
+    createdAt: '2026-12-20T10:00:00.000Z',
+    author: { kind: 'agent', agentId: 'planner', agentName: 'Planner', sessionId: 's_planner' },
+    text: 'Check session @#s_alpha_1234 and @#s_beta_5678 for full context.',
+    status: 'done',
+    ...overrides,
+  } as AgentRoomMessage
+}
+
+describe('AgentRoomView WeakMap per-message caches', () => {
+  it('memoizes surface kind and referenced session IDs per message object identity', () => {
+    const first = makeAgentMessage()
+    const kindA = cachedRoomSurfaceKind(first)
+    const kindB = cachedRoomSurfaceKind(first)
+    expect(kindA).toBe(kindB)
+
+    const refsA = cachedRawReferencedSessionIds(first)
+    const refsB = cachedRawReferencedSessionIds(first)
+    // WeakMap hit returns the exact same cached array instance without re-scanning.
+    expect(refsA).toBe(refsB)
+    expect(refsA).toEqual(['s_alpha_1234', 's_beta_5678'])
+
+    // A new message object (e.g. after streaming update) computes fresh values cleanly.
+    const updated = makeAgentMessage({ text: 'Now only @#s_gamma_9012 remains.' })
+    const refsUpdated = cachedRawReferencedSessionIds(updated)
+    expect(refsUpdated).not.toBe(refsA)
+    expect(refsUpdated).toEqual(['s_gamma_9012'])
+  })
+})
+
+describe('useRoomBlockWindow', () => {
+  it('mounts every block directly when count <= ROOM_WINDOW_FROM_BLOCKS', async () => {
+    const element = document.createElement('div')
+    document.body.append(element)
+    scroller = element
+    const keys = Array.from({ length: ROOM_WINDOW_FROM_BLOCKS }, (_, i) => `b${i}`)
+    let latest: RoomBlockWindow | undefined
+
+    function Harness() {
+      const ref = useRef<Element | null>(element)
+      ref.current = element
+      latest = useRoomBlockWindow({ scroller: ref, roomId: 'rm_small', keys, keepKeys: [] })
+      return null
+    }
+    const root = createRoot(element)
+    try {
+      await act(async () => {
+        root.render(createElement(Harness))
+      })
+      expect(latest?.active).toBe(false)
+      expect(latest?.mounted(0)).toBe(true)
+      expect(latest?.mounted(keys.length - 1)).toBe(true)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+    }
+  })
+
+  it('windows long rooms (>50 blocks), pins keepKeys, and synchronously mounts jump targets via ensureKeyMounted', async () => {
+    const element = document.createElement('div')
+    document.body.append(element)
+    scroller = element
+    Object.defineProperty(element, 'clientHeight', { configurable: true, value: VIEW_HEIGHT })
+    Object.defineProperty(element, 'clientTop', { configurable: true, value: 0 })
+    const keys = Array.from({ length: 90 }, (_, i) => `b${i}`)
+    scrollTopValue = keys.length * BLOCK_HEIGHT - VIEW_HEIGHT
+    let latest: RoomBlockWindow | undefined
+
+    function Harness({ keepKeys }: { keepKeys: readonly string[] }) {
+      const ref = useRef<Element | null>(element)
+      ref.current = element
+      const win = useRoomBlockWindow({ scroller: ref, roomId: 'rm_long', keys, keepKeys })
+      latest = win
+      return createElement(
+        'div',
+        null,
+        keys.map((key, index) =>
+          createElement('div', {
+            key,
+            'data-block-index': String(index),
+            ...(win.mounted(index) ? { 'data-room-block': key } : { 'data-room-block-slot': key }),
+            ref: (node: HTMLDivElement | null) => win.slotRef(key, node),
+          }),
+        ),
+      )
+    }
+    const root = createRoot(element)
+    try {
+      await act(async () => {
+        root.render(createElement(Harness, { keepKeys: ['b2'] }))
+      })
+      expect(latest?.active).toBe(true)
+      // Newest blocks are mounted; far-away unpinned blocks are windowed out.
+      expect(latest?.mounted(keys.length - 1)).toBe(true)
+      expect(latest?.mounted(0)).toBe(false)
+      expect(latest?.mounted(10)).toBe(false)
+      // Running/anchored keepKeys remain mounted regardless of viewport position.
+      expect(latest?.mounted(2)).toBe(true)
+
+      // Jump-to-message target is synchronously mounted by ensureKeyMounted.
+      let mountedNow = false
+      await act(async () => {
+        mountedNow = latest!.ensureKeyMounted('b10')
+      })
+      expect(mountedNow).toBe(true)
+      expect(latest?.mounted(10)).toBe(true)
+      expect(element.querySelector('[data-room-block="b10"]')).not.toBeNull()
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+    }
+  })
+})

@@ -4,9 +4,14 @@ import { trustedScriptUrl } from './runtime.ts'
 import { canHighlight, type SyntaxLines, type SyntaxToken } from './highlight-protocol.ts'
 import { HighlightScheduler, type HighlightWorker } from './highlightScheduler.ts'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
+import { registerAuthorityCleanup } from '../core/authorityRegistry.ts'
 const scheduler = new HighlightScheduler({
   createWorker: () => new Worker(trustedScriptUrl(workerUrl), { type: 'module' }) as HighlightWorker,
 })
+export function clearHighlightCache(): void {
+  scheduler.clearCache()
+}
+registerAuthorityCleanup(clearHighlightCache)
 /** A block's text that has not changed is asked for at once; only text still changing waits to settle. */
 const CHANGING_MS = 300
 

@@ -5,7 +5,8 @@ import { errorMessage, MessageError } from '../../core/api.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { endedText } from './model.ts'
 import { loginRuns, useDetachedLogin, type LoginRun } from './loginRuns.ts'
-import { terminalAccountNote, TerminalScreen } from './TerminalPanel.tsx'
+import { terminalAccountNote } from './accountNote.ts'
+import { LazyTerminalScreen } from './LazyTerminal.tsx'
 import { defineCopy } from '../../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -109,7 +110,7 @@ function DetachedLogin({ run }: { run: LoginRun }) {
           </InlineNotice>
         )}
         <div className="login-terminal-screen terminal-screens" role="group" aria-label={COPY.loginTerminal(name)}>
-          <TerminalScreen
+          <LazyTerminalScreen
             target={{ sessionId: run.sessionId }}
             tab={{ id: summary.id, number: 1, summary }}
             visible

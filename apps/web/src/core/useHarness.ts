@@ -408,6 +408,11 @@ export function useHarness(startAtHome = false) {
     (state: AuthState) => {
       // A retry left over from before must not replace the reason shown on the enrollment page.
       signedOut.current = true
+      if (paceTimer.current !== null) {
+        clearTimeout(paceTimer.current)
+        paceTimer.current = null
+      }
+      pacedBehind.current = false
       clearSyncRetry()
       syncRetryAttempt.current = 0
       // Signed out, removed or no longer accepted: what this origin's devices were writing goes now.
@@ -1096,6 +1101,11 @@ export function useHarness(startAtHome = false) {
     document.addEventListener('visibilitychange', visibleInitial)
     return () => {
       alive.current = false
+      if (paceTimer.current !== null) {
+        clearTimeout(paceTimer.current)
+        paceTimer.current = null
+      }
+      pacedBehind.current = false
       clearSyncRetry()
       guard.current.invalidate()
       cancelOlderRead(null)

@@ -1,10 +1,10 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { GitPullRequest } from 'lucide-react'
 import type { HandoffDeliveryDraft } from '@latch-code/protocol'
 import { Button, ICON_STROKE, StatusWord, TextAreaField, TextField, AlertGlyph, CommitGlyph, InfoGlyph, WarningGlyph } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy, formatNumber, plural } from '../core/i18n.ts'
-import { FailureLine, HookCard, UnknownLine } from '../panel/delivery/DeliveryPanel.tsx'
+import { FailureLine, HookCard, UnknownLine } from '../panel/delivery/deliveryCards.tsx'
 import { PrFailureLine, PrUnknownLine } from '../panel/delivery/PullRequestSection.tsx'
 import { PrFollowControl } from '../panel/delivery/PrFollow.tsx'
 import { Line } from '../panel/delivery/parts.tsx'
@@ -146,6 +146,11 @@ export interface DeliveryAccess {
  * and one press that runs the session's existing routes in turn (commit, push, create PR) with the text as it stands
  * then. Without `access` the texts are shown and nothing can be pressed.
  */
+let deliveryStylesLoaded: Promise<unknown> | undefined
+function ensureDeliveryStyles(): void {
+  deliveryStylesLoaded ??= import('../styles/lazy/delivery.css')
+}
+
 export function DeliveryDraft({
   sessionId,
   draft,
@@ -161,6 +166,9 @@ export function DeliveryDraft({
   /** False when the card's own title already says 交付. */
   heading?: boolean
 }) {
+  useEffect(() => {
+    ensureDeliveryStyles()
+  }, [])
   return access ? (
     <LiveDraft sessionId={sessionId} draft={draft} access={access} actions={actions} heading={heading} />
   ) : (

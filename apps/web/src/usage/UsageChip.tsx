@@ -5,6 +5,7 @@ import { Button, InlineNotice, Tooltip } from '@latch-code/ui'
 import { harnessName } from '../composerChoice.ts'
 import { hostNow, useTicker } from '../core/hostClock.ts'
 import { currentShell } from '../core/shell.ts'
+import { registerAuthorityHandler } from '../core/authorityRegistry.ts'
 import { useModelSpend } from '../settings/ModelSpend.tsx'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
 import {
@@ -38,6 +39,7 @@ export function bindQuotaRefreshAuthority(authority: string | null): void {
   quotaRefreshAuthority = authority
   lastAutoQuotaRefresh.clear()
 }
+registerAuthorityHandler(bindQuotaRefreshAuthority)
 
 export function quotaNeedsRefresh(quota: HarnessQuota | undefined, now: number): boolean {
   if (!quota) return true

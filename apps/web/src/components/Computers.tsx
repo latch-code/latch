@@ -26,6 +26,7 @@ import {
 } from '@latch-code/ui'
 import type { AppSnapshot, Device } from '@latch-code/protocol'
 import { api as request } from '../core/api.ts'
+import { useMinuteClock } from '../core/hostClock.ts'
 import {
   ATTENTION_WORDS,
   CONNECTION_WORDS,
@@ -418,10 +419,12 @@ export const OtherComputersWaiting = memo(function OtherComputersWaiting({
   onSwitchComputer,
 }: {
   others: readonly OtherWaiting[]
-  now: number
+  now?: number | undefined
   onOpenSession?: ((hostId: string, taskId: string, separateWindow?: boolean) => void) | undefined
   onSwitchComputer?: ((hostId: string) => void) | undefined
 }) {
+  const minuteNow = useMinuteClock()
+  const effectiveNow = now ?? minuteNow
   const api = shellComputers()
   if (others.length === 0 || !api) return null
   const openWaiting = (hostId: string, taskId: string, separateWindow: boolean) => {
@@ -458,7 +461,7 @@ export const OtherComputersWaiting = memo(function OtherComputersWaiting({
                         onClick={event => openWaiting(computer.hostId, item.taskId, event.metaKey)}>
                         <span className="session-line">
                           <span className="session-title">{title}</span>
-                          <span className="session-status ui-status-time">{relativeTime(item.since, new Date(now))}</span>
+                          <span className="session-status ui-status-time">{relativeTime(item.since, new Date(effectiveNow))}</span>
                         </span>
                         <span className="session-meta" aria-hidden="true">
                           <span className="computer-dot session-computer-dot" data-state={computer.state} />
@@ -766,9 +769,11 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
   session: ComputerSession
   live: boolean
   selected: boolean
-  now: number
+  now?: number | undefined
   onOpenSession: (hostId: string, taskId: string, separateWindow: boolean) => void
 }) {
+  const minuteNow = useMinuteClock()
+  const effectiveNow = now ?? minuteNow
   const title = session.title || COPY.untitled
   const word = live ? SESSION_WORDS[session.status] : undefined
   const status = live ? session.status : 'idle'
@@ -827,7 +832,7 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
                   {word}
                 </span>
               ) : (
-                <span className="other-session-time ui-status-time">{relativeTime(session.updatedAt, new Date(now))}</span>
+                <span className="other-session-time ui-status-time">{relativeTime(session.updatedAt, new Date(effectiveNow))}</span>
               )}
             </span>
             <span className="sr-only">{`，${hostName}，${projectName}${word ? `，${word}` : ''}${live ? '' : COPY.offlineLabel}`}</span>
@@ -865,7 +870,7 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
   limited: boolean
   live: boolean
   activeTaskId: string | undefined
-  now: number
+  now?: number | undefined
   onFold: (id: string) => void
   onOpenSession: (hostId: string, taskId: string, separateWindow: boolean) => void
   reorder?: ProjectReorder
@@ -988,7 +993,7 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
   activeTaskId: string | undefined
   folded: ReadonlySet<string>
   limited: boolean
-  now: number
+  now?: number | undefined
   onFold: (id: string) => void
   onSwitchComputer: (hostId: string, separateWindow?: boolean) => void
   onOpenSession: (hostId: string, taskId: string, separateWindow: boolean) => void
@@ -1210,7 +1215,7 @@ export const OtherComputersSessions = memo(function OtherComputersSessions({
   onReorderRemoteProjects,
 }: {
   lists: readonly OtherComputerList[]
-  now: number
+  now?: number | undefined
   folded: ReadonlySet<string>
   onFold: (id: string) => void
   layout?: SessionLayout | undefined
@@ -1224,6 +1229,8 @@ export const OtherComputersSessions = memo(function OtherComputersSessions({
   onReorderComputers?: ((ids: string[]) => void) | undefined
   onReorderRemoteProjects?: ((hostId: string, ids: string[]) => void) | undefined
 }) {
+  const minuteNow = useMinuteClock()
+  const effectiveNow = now ?? minuteNow
   const api = shellComputers()
   const computerIds = useMemo(() => lists.map(list => list.hostId), [lists])
   const computerReorder = useSidebarReorder({

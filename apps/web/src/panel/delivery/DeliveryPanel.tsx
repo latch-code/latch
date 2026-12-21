@@ -1,3 +1,4 @@
+import '../../styles/lazy/delivery.css'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDownToLine, CircleHelp, FolderGit2, GitPullRequest, MessageSquarePlus, RefreshCw, Upload, Webhook } from 'lucide-react'
 import type {
@@ -74,6 +75,7 @@ import {
   type DeliveryStep,
   type FileGroup,
 } from './model.ts'
+import { FailureLine, HookCard, UnknownLine } from './deliveryCards.tsx'
 import { Line, Output } from './parts.tsx'
 import { PullRequestSection, prInput, type PrForm } from './PullRequestSection.tsx'
 import { usePullRequest } from './usePullRequest.ts'
@@ -341,132 +343,7 @@ export interface DeliveryPanelProps {
   agentDraft?: HandoffDeliveryDraft | undefined
 }
 
-/** A hook that refused: its name, exit code and the end of its output, which can go into the draft. */
-export function HookCard({ failure, onCompose }: { failure: DeliveryFailure; onCompose?: ((text: string) => void) | undefined }) {
-  const push = failure.kind === 'push'
-  const title = push ? COPY.pushHook : COPY.commitHook
-  return (
-    <section className="delivery-card" data-tone="red" aria-label={title}>
-      <header className="delivery-card-head">
-        <AlertGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-        <strong>{title}</strong>
-        <span className="delivery-card-meta">
-          {failure.hook ?? (push ? 'pre-push' : 'pre-commit')}
-          {failure.exitCode !== undefined && COPY.exit(failure.exitCode)}
-        </span>
-      </header>
-      {failure.tail ? <Output text={failure.tail} label={COPY.hookOutput} /> : null}
-      <div className="delivery-card-foot">
-        <span className="delivery-card-note">{push ? COPY.notPushed : COPY.notCommitted}</span>
-        {onCompose && (
-          <Button
-            size="xs"
-            variant="outline"
-            icon={MessageSquarePlus}
-            onClick={() => {
-              onCompose(hookExcerpt({ ...failure, push }))
-            }}>
-            {COPY.chat}
-          </Button>
-        )}
-      </div>
-    </section>
-  )
-}
-
-export function FailureLine({ failure, state }: { failure: DeliveryFailure; state?: GitDeliveryState | undefined }) {
-  const copy = failureCopy(failure.code, state?.gitOperation)
-  if (failure.code === 'git-push-remote-rejected')
-    return (
-      <section className="delivery-card" data-tone="red" aria-label={COPY.remoteRejected}>
-        <header className="delivery-card-head">
-          <AlertGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-          <strong>{COPY.remoteRejected}</strong>
-        </header>
-        {failure.remoteLines?.length ? <Output text={failure.remoteLines.join('\n')} label={COPY.remoteOutput} /> : null}
-      </section>
-    )
-  if (failure.code === 'git-commit-failed' && failure.tail)
-    return (
-      <section className="delivery-card" data-tone="red" aria-label={COPY.commitFailed}>
-        <header className="delivery-card-head">
-          <AlertGlyph size={14} nonScalingStroke strokeWidth={ICON_STROKE[14]} aria-hidden="true" />
-          <strong>{COPY.commitFailed}</strong>
-          {failure.exitCode !== undefined && <span className="delivery-card-meta">{COPY.exitCode(failure.exitCode)}</span>}
-        </header>
-        <Output text={failure.tail} label={COPY.gitOutput} />
-        <div className="delivery-card-foot">
-          <span className="delivery-card-note">{COPY.notCommitted}</span>
-        </div>
-      </section>
-    )
-  if (!copy)
-    return (
-      <Line tone="red" icon={AlertGlyph}>
-        {failure.text}
-      </Line>
-    )
-  const label =
-    failure.code === 'git-push-failed' && failure.exitCode !== undefined
-      ? COPY.labelExit(copy.label, failure.exitCode)
-      : failure.code === 'git-repo-config' && failure.repoKind
-        ? repoConfigReason(failure.repoKind)
-        : copy.label
-  return (
-    <Line
-      tone={copy.tone === 'failed' ? 'red' : copy.tone === 'warn' ? 'amber' : 'muted'}
-      icon={copy.tone === 'failed' ? AlertGlyph : copy.tone === 'warn' ? WarningGlyph : InfoGlyph}
-      detail={copy.detail}
-      {...(failure.code === 'git-push-non-fast-forward'
-        ? {
-            // The next step, as a command to copy or type into this session's terminal; Latch itself never fetches.
-            action: (
-              <span className="delivery-command">
-                <code>{PULL_COMMAND}</code>
-                <CopyButton text={PULL_COMMAND} label={COPY.copyPull} size="xs" />
-                <TerminalFillButton command={PULL_COMMAND} />
-              </span>
-            ),
-          }
-        : {})}>
-      {label}
-    </Line>
-  )
-}
-
-export function UnknownLine({
-  unknown,
-  busy,
-  disabled,
-  onRetry,
-  onAbandon,
-}: {
-  unknown: UnknownWrite
-  busy: boolean
-  disabled: boolean
-  onRetry: () => void
-  onAbandon: () => void
-}) {
-  return (
-    <Line
-      locked
-      tone="muted"
-      icon={CircleHelp}
-      detail={COPY.unknownDetail(unknown.kind)}
-      action={
-        <>
-          <Button size="xs" variant="outline" loading={busy} loadingLabel={COPY.checking} disabled={disabled} onClick={onRetry}>
-            {COPY.retrySame}
-          </Button>
-          <Button size="xs" variant="ghost" disabled={busy} onClick={onAbandon}>
-            {COPY.abandon}
-          </Button>
-        </>
-      }>
-      {unknown.kind === 'commit' ? COPY.unknownCommit : COPY.unknownPush}
-    </Line>
-  )
-}
+export { FailureLine, HookCard, UnknownLine }
 
 /** The right panel's 交付 tab: stage, commit and push the session's repository. */
 export function DeliveryPanel(props: DeliveryPanelProps) {

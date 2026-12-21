@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useMinuteClock } from '../core/hostClock.ts'
 import type { AgentBatch, AgentBatchItem, AgentMention, Handoff, HandoffSummary } from '@latch-code/protocol'
 import { Button, ChevronDownGlyph, ChevronRightGlyph, CodeGlyph, Icon, InlineNotice, MessageGlyph, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -363,6 +364,7 @@ function BatchItem({
 const PAGE = 6
 
 function BatchCard({ batch, view }: { batch: AgentBatch; view: Context }) {
+  const now = useMinuteClock()
   const { shell } = view
   const { agentBatches } = shell
   // A burst of individual completion toasts would cover this very card. Leave the notification
@@ -399,7 +401,7 @@ function BatchCard({ batch, view }: { batch: AgentBatch; view: Context }) {
         <div className="agent-wb-card-title">
           <h3>{COPY.title}</h3>
           <time className="agent-wb-row-meta" dateTime={batch.createdAt}>
-            {whenWords(batch.createdAt, shell.now)}
+            {whenWords(batch.createdAt, now)}
           </time>
         </div>
         <div className="agent-batch-counts" aria-live="polite">

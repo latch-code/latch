@@ -51,6 +51,7 @@ import { isShellLanguage } from './panel/terminal/fill.ts'
 import { FillPlace } from './panel/terminal/fills.ts'
 import { ICON_STROKE, CheckGlyph, ChevronDownGlyph, ChevronUpGlyph, CopyGlyph, writeClipboard } from '@latch-code/ui'
 import { defineCopy, plural, useLocale } from './core/i18n.ts'
+import { registerAuthorityCleanup } from './core/authorityRegistry.ts'
 
 const COPY = defineCopy(
   {
@@ -1049,6 +1050,10 @@ export function createSettledDrawings(options: { maxBytes: number; maxEntryBytes
       }
       return result
     },
+    clear() {
+      drawings.clear()
+      held = 0
+    },
     stats: () => ({ entries: drawings.size, bytes: held }),
   }
 }
@@ -1056,6 +1061,10 @@ export function createSettledDrawings(options: { maxBytes: number; maxEntryBytes
 const SETTLED_BYTES = 8 * 1024 * 1024
 const settledDrawings = createSettledDrawings({ maxBytes: SETTLED_BYTES, maxEntryBytes: SETTLED_BYTES / 2 })
 const settledDrawing = (key: string, draw: () => ReactNode | null) => settledDrawings.draw(key, draw)
+export function clearSettledDrawings(): void {
+  settledDrawings.clear()
+}
+registerAuthorityCleanup(clearSettledDrawings)
 
 /** One source of a reply (or, `document`, of a file's preview) as Markdown elements: the whole of it or one block. */
 export function renderReplyMarkdown(

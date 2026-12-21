@@ -1,8 +1,11 @@
+import '../styles/lazy/teams.css'
+import '../styles/lazy/team-rounds.css'
 import { useState } from 'react'
 import { waitKindOf, type TaskSummary, type TeamMember, type TeamSummary, type WaitKind } from '@latch-code/protocol'
 import { BranchGlyph, Button, ChevronDownGlyph, ChevronRightGlyph, Count, Icon, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
+import { useMinuteClock } from '../core/hostClock.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { TEAM_COPY, endWords, keptWords, memberWords } from '../teams/copy.ts'
 import { endMark, memberAtWork, memberEnded, teamOpen } from '../teams/model.ts'
@@ -98,6 +101,7 @@ function TeamCard({
   shell: ShellState
   frozen: boolean
 }) {
+  const now = useMinuteClock()
   const [expanded, setExpanded] = useState<boolean | undefined>(shell.restoringTeam === team.id ? true : undefined)
   const live = teamOpen(team)
   const show = expanded ?? live
@@ -118,7 +122,7 @@ function TeamCard({
               {kept && <span>{kept}</span>}
               {team.round !== undefined && team.round > 1 && <span>{TEAM_COPY.round(team.round)}</span>}
               <span>{COPY.progress(TEAM_COPY.ended(ended, team.members.length))}</span>
-              <time dateTime={team.updatedAt}>{whenWords(team.updatedAt, shell.now)}</time>
+              <time dateTime={team.updatedAt}>{whenWords(team.updatedAt, now)}</time>
             </span>
           </span>
         </button>

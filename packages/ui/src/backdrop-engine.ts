@@ -801,6 +801,7 @@ export function createBackdropEngine(
   return {
     resize(nextWidth, nextHeight, dpr) {
       if (!context) return
+      if (nextWidth === width && nextHeight === height && dpr === pixelRatio) return
       const [fromWidth, fromHeight] = [width, height]
       width = nextWidth
       height = nextHeight
@@ -810,7 +811,7 @@ export function createBackdropEngine(
       context.setTransform(dpr, 0, 0, dpr, 0, 0)
       if (kind === 'field') seed(fromWidth, fromHeight)
       glowSet = false
-      changed()
+      if (nextWidth > 0 && nextHeight > 0) changed()
     },
     setInk(rgb, light) {
       if (rgb === ink && light === lightTheme) return
@@ -825,14 +826,15 @@ export function createBackdropEngine(
           const old = holes[index]!
           return (
             old.hard === hole.hard
-            && old.left === hole.left
-            && old.top === hole.top
-            && old.right === hole.right
-            && old.bottom === hole.bottom
+            && Math.abs(old.left - hole.left) <= 0.5
+            && Math.abs(old.top - hole.top) <= 0.5
+            && Math.abs(old.right - hole.right) <= 0.5
+            && Math.abs(old.bottom - hole.bottom) <= 0.5
           )
         })
       if (same) return
       holes = next
+      if (width === 0 || height === 0 || !canvas.isConnected || canvas.closest('[hidden]') !== null) return
       changed()
     },
     setRunning(count) {
@@ -846,10 +848,10 @@ export function createBackdropEngine(
         target === focus
         || (target !== null
           && focus !== null
-          && target.left === focus.left
-          && target.top === focus.top
-          && target.right === focus.right
-          && target.bottom === focus.bottom)
+          && Math.abs(target.left - focus.left) <= 0.5
+          && Math.abs(target.top - focus.top) <= 0.5
+          && Math.abs(target.right - focus.right) <= 0.5
+          && Math.abs(target.bottom - focus.bottom) <= 0.5)
       if (same) return
       focus = target
       wake()

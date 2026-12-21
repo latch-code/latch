@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import type { TurnChanges } from '@latch-code/protocol'
 import { sameData, type Turn } from '../conversation.ts'
 import { fetchTurnChangesShared, forgetSessionChangesCache } from '../core/sessionCache.ts'
+import { registerAuthorityHandler } from '../core/authorityRegistry.ts'
 import { matchTurnChanges } from './turnChanges.ts'
 
 const NONE: ReadonlyMap<string, TurnChanges> = new Map()
@@ -21,6 +22,7 @@ export function bindTurnChangesAuthority(authority: string | null): void {
   turnChangesAuthority = authority
   turnChangesCache.clear()
 }
+registerAuthorityHandler(bindTurnChangesAuthority)
 
 export function forgetTurnChanges(sessionId: string): void {
   turnChangesCache.delete(sessionId)

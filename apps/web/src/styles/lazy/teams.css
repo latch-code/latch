@@ -1,0 +1,1721 @@
+@layer app.base {
+  /*
+ * Teams. The panel where a person writes the split; the team in its session's conversation, drawn as
+ * the work passing through it (this session, a track that fans out to the members, the tracks joining at where the
+ * results are), a sibling of the line that says a conversation changed Harness; the results the Host handed back; the
+ * line over a member's conversation.
+ */
+
+  /* ---- The panel, start composer & split card ----------------------------------------------------------------------- */
+  .team-panel {
+    display: grid;
+    gap: var(--sp-10);
+    min-width: 0;
+    padding: var(--sp-12);
+  }
+  .ui-sheet .team-panel {
+    padding: 0;
+  }
+  .team-member-list-wrap {
+    display: grid;
+    gap: var(--sp-8);
+    min-width: 0;
+  }
+  .team-tasks {
+    display: grid;
+    gap: var(--sp-8);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .team-task {
+    position: relative;
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+    padding: var(--sp-2);
+    border: 1px solid var(--line);
+    border-radius: var(--r-8);
+    background: var(--raised);
+    transition: border-color var(--m-micro) var(--e-micro);
+  }
+  .team-task:focus-within {
+    border-color: var(--line-strong);
+  }
+  .team-task[data-invalid] {
+    border-color: color-mix(in srgb, var(--red) 60%, var(--line));
+  }
+  .team-prompt-box {
+    --prompt-padding: var(--sp-6) var(--sp-8);
+    --prompt-min-height: calc(2 * var(--lh-ui-para) + var(--sp-12));
+    --prompt-max-height: 152px;
+    min-width: 0;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui-para);
+  }
+  .team-acceptance-editor.team-prompt-box,
+  .team-inline-editor.team-prompt-box {
+    --prompt-min-height: calc(var(--lh-ui-para) + var(--sp-12));
+    --prompt-max-height: 120px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-6);
+    background: var(--surface);
+    transition: border-color var(--m-micro) var(--e-micro);
+  }
+  .team-acceptance-editor.team-prompt-box:focus-within,
+  .team-inline-editor.team-prompt-box:focus-within {
+    border-color: var(--line-strong);
+  }
+  .team-task-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2) var(--sp-4);
+    min-width: 0;
+    padding-inline: var(--sp-4) var(--sp-2);
+    padding-block-end: var(--sp-2);
+  }
+  .team-harness {
+    display: inline-flex;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: var(--sp-6);
+    min-width: 0;
+  }
+  .team-model {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .team-agent-model,
+  .team-member-permission {
+    display: inline-flex;
+    flex: 0 1 auto;
+    align-items: center;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .team-agent-model .ui-value-picker {
+    max-width: 100%;
+  }
+  .team-agent-model .ui-value-picker-value {
+    min-width: 0;
+    overflow: hidden;
+  }
+  .team-agent-model .ui-value-picker-text {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .team-agent-model .model-picker {
+    color: var(--ink);
+  }
+  /*
+ * A row's head: its number, what it owns, whom it waits for and its remove. The number and the scope start at the same
+ * place in every row; 「在…之后」, unset, shows only while the row is pointed at or focused, and always on touch.
+ */
+  .team-task-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-4);
+    min-width: 0;
+    padding-inline: var(--sp-4) var(--sp-2);
+    padding-block-start: var(--sp-2);
+  }
+  .team-task-head .team-task-end {
+    margin-inline-start: auto;
+  }
+  .team-task-num {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    font-variant-numeric: tabular-nums;
+  }
+  .team-task-owns.ui-button,
+  .team-task-wait.ui-button {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    border: 1px solid var(--line);
+    color: var(--muted);
+  }
+  .team-task-owns.ui-button[data-set],
+  .team-task-wait.ui-button[data-set] {
+    color: var(--ink);
+  }
+  .team-task-wait.ui-button:not([data-set], [aria-expanded='true']) {
+    opacity: 0;
+    transition: opacity var(--m-micro) var(--e-micro);
+  }
+  .team-task:hover .team-task-wait.ui-button,
+  .team-task:focus-within .team-task-wait.ui-button {
+    opacity: 1;
+  }
+  @media (hover: none) {
+    .team-task-wait.ui-button:not([data-set], [aria-expanded='true']) {
+      opacity: 1;
+    }
+  }
+  .team-task-chip-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .team-owns-editor {
+    display: grid;
+    gap: var(--sp-6);
+    min-width: 0;
+    padding: var(--sp-6);
+  }
+  .team-owns-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-4);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .team-owns-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    max-width: 100%;
+    padding-inline: var(--sp-6) var(--sp-2);
+    border: 1px solid var(--line);
+    border-radius: var(--r-6);
+    color: var(--ink);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+  .team-owns-chip-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .team-owns-input {
+    width: 100%;
+    height: 28px;
+    padding-inline: var(--sp-6);
+    border: 1px solid var(--line);
+    border-radius: var(--r-6);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+  }
+  .team-owns-input::placeholder {
+    color: var(--muted);
+  }
+  .team-owns-input:focus-visible {
+    border-color: var(--line-strong);
+    outline: none;
+  }
+  /* The suggestions sit in the editor itself, not in a layer of their own. */
+  .team-owns-editor .ui-suggest {
+    position: static;
+    display: flex;
+    flex-direction: column;
+    max-height: 14rem;
+    padding: 0;
+    overflow: auto;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    opacity: 1;
+    transform: none;
+  }
+  .team-task-end {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-6);
+    margin-inline-start: auto;
+  }
+  .team-task-remove {
+    color: var(--muted);
+  }
+  .team-task-count {
+    flex: none;
+    color: var(--red);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    font-variant-numeric: tabular-nums;
+  }
+  .team-task-corner {
+    position: absolute;
+    inset-block-start: var(--sp-4);
+    inset-inline-end: var(--sp-4);
+  }
+  .team-panel[data-mode='codex'] .team-task:has(.team-task-corner) .team-prompt-box {
+    padding-inline-end: var(--sp-24);
+  }
+  .team-panel-head {
+    display: flex;
+    min-width: 0;
+  }
+  .ui-sheet .team-panel-head .ui-segmented {
+    flex: 1 1 auto;
+  }
+  .team-panel-add,
+  .team-panel-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-8);
+    min-width: 0;
+  }
+  .team-panel-add-end {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-8);
+    margin-inline-start: auto;
+    min-width: 0;
+  }
+  .team-panel-count {
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    font-variant-numeric: tabular-nums;
+  }
+  .team-panel-count[data-over] {
+    color: var(--red);
+  }
+  .team-panel-count[data-many]:not([data-over]) {
+    color: var(--amber);
+  }
+  .team-panel-foot {
+    padding-block-start: var(--sp-10);
+    border-block-start: 1px solid var(--line);
+  }
+  .team-auto-foot {
+    justify-content: flex-end;
+  }
+  .team-auto-task {
+    display: -webkit-box;
+    margin: 0;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .team-consent {
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption-para);
+  }
+  .team-specialists {
+    min-width: 0;
+    font-size: var(--fs-caption);
+  }
+  .team-specialists summary {
+    width: fit-content;
+    padding: var(--sp-4) var(--sp-6);
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+  .team-specialists .team-consent {
+    padding: var(--sp-4) var(--sp-6);
+  }
+  .team-specialist-options {
+    display: grid;
+    max-height: 120px;
+    overflow: auto;
+  }
+  .team-start-consent {
+    display: grid;
+    gap: var(--sp-6);
+    padding: var(--sp-4) var(--sp-12);
+  }
+  .team-start-box[data-auto-team] .team-start-actions {
+    justify-content: flex-end;
+  }
+  .team-panel-ask.ui-button {
+    color: var(--muted);
+  }
+  .team-panel-split-hint {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* ---- Start page Team composer & Lead row ---- */
+  /* The start page's team panel grows with its members: its scroll area takes the page's height, not the input's 60dvh. */
+  .code-home-input:has(.team-start-stack) {
+    max-height: 100%;
+  }
+  .team-start-box {
+    display: grid;
+    gap: 0;
+    padding: 0;
+  }
+  /* The start page pads its input box at the top; this box opens with the lead band, flush with the rounded edge. */
+  .workbench-home-composer .composer.team-start-box {
+    padding-top: 0;
+    --composer-notice-top: var(--sp-12);
+  }
+  .team-start-head {
+    display: grid;
+    gap: var(--sp-4);
+    padding: var(--sp-8) var(--sp-10) var(--sp-6);
+    border-block-end: 1px solid var(--line);
+    background: color-mix(in srgb, var(--band) 55%, transparent);
+    border-start-start-radius: calc(var(--r-16) - 1px);
+    border-start-end-radius: calc(var(--r-16) - 1px);
+  }
+  .team-start-lead-row,
+  .team-panel-lead-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-6);
+    min-width: 0;
+  }
+  .team-panel-lead-bar {
+    justify-content: space-between;
+    padding-block-end: var(--sp-8);
+    border-block-end: 1px solid var(--line);
+  }
+  .team-panel-lead-facts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-6);
+    min-width: 0;
+  }
+  .team-start-lead-label {
+    flex: none;
+    padding-inline: var(--sp-4) var(--sp-2);
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    font-weight: 500;
+    line-height: var(--lh-caption);
+  }
+  .team-panel-readonly-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-6);
+    min-width: 0;
+    max-width: 200px;
+    padding: var(--sp-2) var(--sp-8);
+    border: 1px solid var(--line);
+    border-radius: var(--r-6);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .team-panel-readonly-chip.is-muted {
+    color: var(--ink-2);
+    background: transparent;
+  }
+  .team-panel-readonly-chip[data-amber] {
+    border-color: color-mix(in srgb, var(--amber-icon) 45%, var(--line));
+    color: var(--amber);
+  }
+  .team-start-main {
+    display: grid;
+    min-width: 0;
+  }
+  .team-start-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-8);
+    padding: var(--sp-4) var(--sp-10) var(--sp-10);
+  }
+  .team-start-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-8);
+    margin-inline-start: auto;
+  }
+  .team-start-actions .ui-segmented,
+  .team-panel-lead-bar .ui-segmented {
+    grid-auto-columns: auto;
+  }
+  .team-start-members {
+    padding: var(--sp-10) var(--sp-12) var(--sp-12);
+    border-block-start: 1px solid var(--line);
+  }
+  .team-start-notice {
+    padding: 0 var(--sp-12) var(--sp-10);
+  }
+
+  /* ---- Collapsible 验收要求 ---- */
+  .team-acceptance {
+    display: grid;
+    gap: var(--sp-4);
+    min-width: 0;
+  }
+  .team-acceptance-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-4);
+    justify-self: start;
+    min-height: 24px;
+    padding: var(--sp-2) var(--sp-6);
+    border: 0;
+    border-radius: var(--r-6);
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    cursor: pointer;
+    transition:
+      background-color var(--m-micro) var(--e-micro),
+      color var(--m-micro) var(--e-micro);
+  }
+  .team-acceptance-toggle:hover {
+    background: var(--hover);
+    color: var(--ink-2);
+  }
+  .team-acceptance-toggle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .team-acceptance-chevron {
+    width: 12px;
+    transition: transform var(--m-micro) var(--e-micro);
+  }
+  .team-acceptance[data-open] .team-acceptance-chevron {
+    transform: rotate(90deg);
+  }
+  .team-acceptance-filled {
+    padding: 0 var(--sp-6);
+    border-radius: var(--r-full);
+    background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+    color: var(--ink-2);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+  }
+  .team-acceptance-body {
+    display: grid;
+    gap: var(--sp-4);
+    min-width: 0;
+    padding-block-end: var(--sp-2);
+  }
+  .team-acceptance-error {
+    margin: 0;
+    color: var(--red);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+
+  /* ---- Inline Split Card (分工卡) ---- */
+  .team-split-card {
+    display: grid;
+    gap: var(--sp-10);
+    min-width: 0;
+    margin-block: var(--sp-12);
+    padding: var(--sp-12);
+    border: 1px solid var(--line);
+    border-radius: var(--r-12);
+    background: var(--band);
+  }
+  .team-split-card-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-8);
+    min-width: 0;
+  }
+  .team-split-card-title {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--fs-ui);
+    font-weight: 500;
+    line-height: var(--lh-ui);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .team-split-card-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-8);
+    padding-block-start: var(--sp-8);
+    border-block-start: 1px solid var(--line);
+  }
+  .team-split-card-secondary {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-6);
+  }
+
+  /* ---- The team in its conversation --------------------------------------------------------------------------------- */
+  /*
+ * Work passing through: this session as a node, curved wires out to one pill per member, and the wires coming together
+ * into the node where the results are. Left to right on a wide card, down a rail on a narrow one (the two drawings are
+ * both in the page; the card's width shows one). Rows are a fixed height, so the wires are computed, never measured:
+ * the heights here are `WIDE` and `NARROW` in TeamGraph.tsx.
+ */
+  .team-cards {
+    display: grid;
+    gap: var(--sp-12);
+    margin-block: var(--sp-32) var(--sp-16);
+  }
+  .team-card {
+    --wire: var(--line-strong);
+    --row: 36px;
+    container: team-card / inline-size;
+    display: grid;
+    gap: var(--sp-10);
+    min-width: 0;
+    padding: var(--sp-12) var(--sp-14) var(--sp-14);
+    border: 1px solid var(--line);
+    border-radius: var(--r-12);
+    background: var(--band);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+  }
+  .team-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-8);
+    min-width: 0;
+    min-height: 24px;
+  }
+  .team-goal {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-2);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .team-count {
+    flex: none;
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    font-variant-numeric: tabular-nums;
+  }
+  .team-stop.ui-button {
+    margin-inline-start: auto;
+  }
+  .team-graph {
+    display: grid;
+    grid-template:
+      'lead out members in end' auto
+      / max-content 56px minmax(0, 1fr) 56px max-content;
+    align-items: center;
+    min-width: 0;
+  }
+  .team-graph:has(.team-add-member-slot) {
+    grid-template:
+      'lead out members in end' auto
+      '. . add . .' auto
+      / max-content 56px minmax(0, 1fr) 56px max-content;
+    row-gap: var(--sp-6);
+  }
+  .team-add-member-slot {
+    grid-area: add;
+    display: flex;
+    justify-content: flex-start;
+    min-width: 0;
+  }
+  .team-add-member-row.ui-button {
+    color: var(--muted);
+  }
+  .team-diff-stat {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-2);
+    margin-inline-start: var(--sp-6);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    font-variant-numeric: tabular-nums;
+  }
+  .team-out-of-bounds {
+    flex: none;
+    margin-inline-start: var(--sp-6);
+    padding-inline: var(--sp-4);
+    border: 1px solid var(--amber-line);
+    border-radius: var(--r-6);
+    color: var(--amber);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .team-blocker,
+  .team-overlap,
+  .team-conflict,
+  .team-stuck {
+    flex: none;
+    margin-inline-start: var(--sp-6);
+    padding-inline: var(--sp-4);
+    border: 1px solid var(--amber-line);
+    border-radius: var(--r-6);
+    color: var(--amber);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    white-space: nowrap;
+  }
+  .team-conflict {
+    border-color: var(--red-line);
+    color: var(--red);
+  }
+  .team-menu-state {
+    color: var(--muted);
+    font-size: var(--fs-caption);
+  }
+  .team-member[data-state='held'] .team-member-main {
+    border-color: color-mix(in srgb, var(--amber-icon) 45%, var(--line));
+  }
+  .team-member-approvals {
+    display: grid;
+    gap: var(--sp-8);
+    min-width: 0;
+  }
+  .team-lead {
+    grid-area: lead;
+  }
+  .team-fan.is-out {
+    grid-area: out;
+  }
+  .team-members {
+    grid-area: members;
+  }
+  .team-fan.is-in {
+    grid-area: in;
+  }
+  .team-end {
+    grid-area: end;
+  }
+  .team-rail {
+    display: none;
+    grid-area: rail;
+  }
+  /* A node: this session, or where the results are. */
+  .team-node {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-6);
+    min-width: 0;
+    max-width: 180px;
+    height: 32px;
+    padding: 0 var(--sp-10);
+    border: 1px solid var(--line);
+    border-radius: var(--r-full);
+    background: var(--raised);
+    color: var(--ink);
+    font: inherit;
+    white-space: nowrap;
+  }
+  .team-lead-name {
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 500;
+    text-overflow: ellipsis;
+  }
+  .team-end-count {
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    font-variant-numeric: tabular-nums;
+  }
+  button.team-end-link {
+    cursor: pointer;
+    transition:
+      background-color var(--m-micro) var(--e-micro),
+      border-color var(--m-micro) var(--e-micro);
+  }
+  /* Back: the node the wires lead into holds the results, and opens them. */
+  .team-end[data-end='returned'] > .team-node {
+    border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: color-mix(in srgb, var(--accent) 8%, var(--raised));
+  }
+  .team-end[data-end='returned'] > button.team-node:hover {
+    background: color-mix(in srgb, var(--accent) 14%, var(--raised));
+  }
+  .team-end[data-end='you'] > .team-node {
+    border-color: color-mix(in srgb, var(--amber-icon) 40%, var(--line));
+  }
+  .team-end-kept {
+    outline-offset: 2px;
+  }
+
+  /* ---- Wires ---- */
+  .team-fan,
+  .team-rail {
+    overflow: visible;
+  }
+  .team-wire {
+    fill: none;
+    stroke: var(--wire);
+    stroke-width: 1.5;
+    stroke-linecap: round;
+  }
+  /* Out: work handed to a member that is at work, waiting for the person, or done; in: what came back, in its colour. */
+  .team-wire[data-wire='flow'],
+  .team-wire[data-wire='done'] {
+    stroke: color-mix(in srgb, var(--accent) 70%, transparent);
+  }
+  /* A wire that carries work now is fainter than one that has carried it: the light running along it says the rest. */
+  .team-wire[data-wire='flow'] {
+    stroke: color-mix(in srgb, var(--accent) 40%, transparent);
+  }
+  .team-wire[data-wire='waiting'] {
+    stroke: color-mix(in srgb, var(--amber-icon) 75%, transparent);
+  }
+  .team-wire[data-wire='failed'] {
+    stroke: color-mix(in srgb, var(--red) 65%, transparent);
+  }
+  .team-wire[data-wire='quiet'] {
+    stroke: color-mix(in srgb, var(--muted) 60%, transparent);
+  }
+  .team-wire[data-wire='none'] {
+    stroke-dasharray: 1 4;
+  }
+
+  /*
+ * Light along a wire: a short bright run, round-ended and softly glowing, that travels from the wire's start to its end
+ * (`pathLength` 100: a 9-long dash, then a gap longer than the wire). It shows only while it moves, so reduced motion
+ * shows none.
+ */
+  .team-bead {
+    display: none;
+    fill: none;
+    color: var(--accent);
+    stroke: currentColor;
+    stroke-width: 3;
+    stroke-linecap: round;
+    stroke-dasharray: 9 120;
+    /* Wholly before the wire's start, so not even a round cap shows. */
+    stroke-dashoffset: 11;
+    filter: drop-shadow(0 0 4px color-mix(in srgb, currentColor 70%, transparent));
+  }
+
+  /* ---- Members ---- */
+  .team-members {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .team-member {
+    --team-row: 0;
+    min-width: 0;
+  }
+  .team-member-main {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--sp-8);
+    width: 100%;
+    min-width: 0;
+    height: var(--row);
+    overflow: hidden;
+    padding: 0 var(--sp-12);
+    border: 1px solid var(--line);
+    border-radius: var(--r-8);
+    background: var(--raised);
+    color: var(--ink-2);
+    font: inherit;
+    text-align: start;
+  }
+  button.team-member-main {
+    cursor: pointer;
+    transition:
+      background-color var(--m-micro) var(--e-micro),
+      border-color var(--m-micro) var(--e-micro);
+  }
+  button.team-member-main:hover {
+    border-color: var(--line-strong);
+  }
+  .team-member[data-state='waiting'] > .team-member-main,
+  .team-member[data-state='waiting'] .team-member-main {
+    border-color: color-mix(in srgb, var(--amber-icon) 45%, var(--line));
+  }
+  .team-member[data-state='failed'] .team-member-main {
+    border-color: color-mix(in srgb, var(--red) 35%, var(--line));
+  }
+  .team-member[data-state='unstarted'] .team-member-main {
+    border-style: dashed;
+    background: transparent;
+  }
+  /* Not started yet: an outline of the place it will take. */
+  .team-member[data-state='queued'] .team-member-main {
+    border-style: dashed;
+  }
+  /* Light passing across the pill of a member at work. */
+  .team-member[data-work] .team-member-main::after {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 9%, transparent), transparent);
+    background-size: 40% 100%;
+    background-repeat: no-repeat;
+    background-position: 60% 0;
+    content: '';
+    pointer-events: none;
+  }
+  .team-member-main:focus-visible,
+  .team-end-link:focus-visible,
+  .team-end-kept:focus-visible,
+  .team-result-head:focus-visible,
+  .team-member-line-lead:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .team-member-title {
+    max-width: 30ch;
+    overflow: hidden;
+    color: var(--ink);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .team-member-said {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* In the graph a row's words give way and the marks after them keep their width. */
+  .team-member .team-member-said {
+    display: flex;
+    align-items: center;
+  }
+  .team-said-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* Why a member did not start: said in red, quieted toward the muted ink so the state word stays the loud part. */
+  .team-member-said[data-refusal] {
+    color: color-mix(in srgb, var(--red) 70%, var(--muted));
+  }
+  /* A queued member held for the person: why, in amber. */
+  .team-member-said[data-hold] {
+    color: color-mix(in srgb, var(--amber) 80%, var(--muted));
+  }
+  .team-member-state {
+    flex: none;
+    white-space: nowrap;
+  }
+  .team-clock {
+    margin-inline-start: var(--sp-4);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ---- Narrow: down a rail ---- */
+  @container team-card (max-width: 559.98px) {
+    .team-card {
+      --row: 52px;
+    }
+    .team-head {
+      flex-wrap: wrap;
+      row-gap: var(--sp-6);
+    }
+    .team-goal {
+      flex: 1 1 120px;
+    }
+    .team-graph {
+      grid-template:
+        'lead lead' auto
+        'rail members' auto
+        'rail end' auto
+        / 32px minmax(0, 1fr);
+      align-items: start;
+      row-gap: 8px;
+    }
+    .team-graph:has(.team-add-member-slot) {
+      grid-template:
+        'lead lead' auto
+        'rail members' auto
+        'rail end' auto
+        '. add' auto
+        / 32px minmax(0, 1fr);
+      row-gap: 8px;
+    }
+    .team-fan {
+      display: none;
+    }
+    .team-rail {
+      display: block;
+      align-self: start;
+      /* It starts under this session's mark and runs on past the members into the results. */
+      margin-top: calc(-1 * 8px);
+    }
+    .team-lead {
+      justify-self: start;
+      max-width: 100%;
+    }
+    .team-end {
+      justify-self: start;
+    }
+    .team-member-main {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-rows: auto auto;
+      row-gap: 0;
+      align-content: center;
+    }
+    .team-member-title {
+      max-width: none;
+    }
+    .team-member-said {
+      grid-row: 2;
+      grid-column: 2 / -1;
+    }
+    .team-member-state {
+      grid-row: 1;
+      grid-column: 3;
+    }
+  }
+
+  @keyframes team-bead {
+    from {
+      stroke-dashoffset: 11;
+    }
+    to {
+      stroke-dashoffset: -102;
+    }
+  }
+  /* The results arrive: a ring of light leaves the node once. */
+  @keyframes team-arrive {
+    from {
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent);
+    }
+    to {
+      box-shadow: 0 0 0 10px color-mix(in srgb, var(--accent) 0%, transparent);
+    }
+  }
+  @keyframes team-light {
+    from {
+      background-position: -60% 0;
+    }
+    to {
+      background-position: 160% 0;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .team-bead {
+      display: inline;
+    }
+    /*
+   * The drawing keeps time with one pass of a member's light (--m-edge): a bead crosses in 3/8 of it and goes round in
+   * 2/3, the second bead half a round behind. Handed out as the drawing appears, member after member; a result reaching
+   * the results once, as its member ends.
+   */
+    .team-bead[data-run='sent'],
+    .team-bead[data-run='back'] {
+      animation: team-bead calc(var(--m-edge) * 3 / 8) var(--e-enter) both;
+      animation-delay: calc(0.15s + var(--team-row, 0) * 0.12s);
+    }
+    /* Work carried to a member at work, and every result carried in while they wait to go back: two runs apart, on. */
+    .team-bead[data-run='flow'],
+    .team-bead[data-run='stream'] {
+      animation: team-bead calc(var(--m-edge) * 2 / 3) cubic-bezier(0.45, 0, 0.55, 1) infinite;
+      animation-delay: calc(var(--team-row, 0) * -0.4s);
+    }
+    .team-bead.is-second[data-run='flow'],
+    .team-bead.is-second[data-run='stream'] {
+      animation-delay: calc(var(--team-row, 0) * -0.4s - var(--m-edge) / 3);
+    }
+    .team-end[data-end='returned'] > .team-node {
+      animation: team-arrive calc(var(--m-edge) * 3 / 8) var(--e-enter) calc(var(--m-edge) / 6) backwards;
+    }
+    .team-member[data-work] .team-member-main::after {
+      animation: team-light var(--m-edge) var(--e-micro) infinite;
+      animation-delay: calc(var(--team-row) * -0.6s);
+    }
+    .team-wire {
+      transition: stroke var(--m-settle) var(--e-settle);
+    }
+  }
+
+  /* ---- The results the Host handed back ----------------------------------------------------------------------------- */
+  .team-results {
+    container-type: inline-size;
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+    margin-block: var(--sp-16) var(--sp-12);
+    padding: var(--sp-8) var(--sp-8) var(--sp-6);
+    border: 1px solid var(--line);
+    border-radius: var(--r-12);
+    background: var(--band);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui);
+  }
+  .team-results-title {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-6);
+    margin: 0;
+    padding: var(--sp-2) var(--sp-4) var(--sp-4);
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    font-weight: 500;
+  }
+  .team-results-list {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .team-result {
+    min-width: 0;
+  }
+  .team-result-head {
+    display: grid;
+    grid-template-columns: 12px auto minmax(0, max-content) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--sp-8);
+    width: 100%;
+    min-width: 0;
+    min-height: 32px;
+    padding: var(--sp-4);
+    border: 0;
+    border-radius: var(--r-6);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    text-align: start;
+  }
+  button.team-result-head {
+    cursor: pointer;
+    transition: background-color var(--m-micro) var(--e-micro);
+  }
+  button.team-result-head:hover {
+    background: var(--hover);
+  }
+  .team-result-chevron {
+    width: 12px;
+    color: var(--muted);
+    transition: transform var(--m-micro) var(--e-micro);
+  }
+  .team-result[data-open] > .team-result-head > .team-result-chevron {
+    transform: rotate(90deg);
+  }
+  .team-results-source > .team-result-head {
+    grid-template-columns: 12px minmax(0, 1fr);
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+  .team-result-body {
+    display: grid;
+    justify-items: start;
+    gap: var(--sp-8);
+    min-width: 0;
+    margin: var(--sp-2) var(--sp-4) var(--sp-8) calc(12px + var(--sp-12));
+    padding: var(--sp-10) var(--sp-12);
+    border-radius: var(--r-8);
+    background: var(--sunken);
+    overflow-wrap: anywhere;
+  }
+  .team-result-body > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .team-results-text {
+    color: var(--ink-2);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption-para);
+    white-space: pre-wrap;
+  }
+  .team-result-note {
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption-para);
+  }
+  @container (max-width: 479.98px) {
+    .team-result-head {
+      grid-template-columns: 12px auto minmax(0, 1fr) auto;
+    }
+    .team-result-head > .team-member-said {
+      display: none;
+    }
+  }
+
+  /* ---- Over a member's conversation --------------------------------------------------------------------------------- */
+  .team-member-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-4) var(--sp-8);
+    margin-block: var(--sp-8) var(--sp-16);
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+  .team-member-line-lead {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-6);
+    min-width: 0;
+    max-width: 100%;
+    padding: var(--sp-2) var(--sp-6);
+    border: 0;
+    border-radius: var(--r-6);
+    background: none;
+    color: var(--ink-2);
+    font: inherit;
+    cursor: pointer;
+    transition: background-color var(--m-micro) var(--e-micro);
+  }
+  .team-member-line-lead:hover {
+    background: var(--hover);
+  }
+  .team-member-line-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 680px) {
+    .team-result-head,
+    .team-member-main {
+      min-height: 44px;
+    }
+  }
+
+  /* ---- Members under their session, in the list --------------------------------------------------------------------- */
+  /* One step in, on a hairline that comes down from the session above and ends at the last member. */
+  .session-entry[data-team-member],
+  .phone-entry[data-team-member] {
+    position: relative;
+    padding-inline-start: var(--sp-16);
+  }
+  .session-entry[data-team-member]::after,
+  .phone-entry[data-team-member]::after {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: var(--sp-8);
+    width: var(--sp-6);
+    border-inline-start: 1px solid var(--line-strong);
+    content: '';
+    pointer-events: none;
+  }
+  .session-entry[data-team-member]:not(:has(+ [data-team-member]))::after,
+  .phone-entry[data-team-member]:not(:has(+ [data-team-member]))::after {
+    inset-block-end: 50%;
+    border-block-end: 1px solid var(--line-strong);
+    border-end-start-radius: var(--r-6);
+  }
+
+  /* On a session with members under it: how many, and the chevron that folds them away; muted until pointed at. */
+  .team-fold {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    align-self: center;
+    gap: var(--sp-2);
+    height: var(--sp-20);
+    padding: 0 var(--sp-4) 0 var(--sp-6);
+    border: 0;
+    border-radius: var(--r-4);
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition:
+      background-color var(--m-micro) var(--e-micro),
+      color var(--m-micro) var(--e-micro);
+  }
+  .team-fold:hover {
+    background: var(--hover);
+    color: var(--ink-2);
+  }
+  .team-fold:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .team-fold-chevron {
+    transition: transform var(--m-micro) var(--e-micro);
+  }
+  .team-fold[aria-expanded='false'] .team-fold-chevron {
+    transform: rotate(-90deg);
+  }
+  /* On a phone it stands at the end of the row's second line, a touch target of its own beside the row. */
+  .phone-entry:has(> .phone-team-fold) {
+    position: relative;
+  }
+  .phone-team-fold.team-fold {
+    position: absolute;
+    inset-block-end: var(--sp-4);
+    inset-inline-end: var(--sp-8);
+    height: 36px;
+    padding-inline: var(--sp-10);
+  }
+
+  /* ---- Team presets, role handles & settings management ------------------------------------------------------------- */
+  .team-preset-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-6);
+    min-width: 0;
+  }
+  .team-start-head > .team-preset-bar {
+    padding-block-end: var(--sp-6);
+    border-block-end: 1px solid var(--line);
+  }
+  .team-preset-pills {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-4);
+    min-width: 0;
+  }
+  .team-preset-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-4);
+    min-width: 0;
+    max-width: 200px;
+    min-height: 26px;
+    padding: var(--sp-2) var(--sp-10);
+    border: 1px solid var(--line);
+    border-radius: var(--r-full);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color var(--m-micro) var(--e-micro),
+      border-color var(--m-micro) var(--e-micro),
+      color var(--m-micro) var(--e-micro);
+  }
+  .team-preset-pill:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  .team-preset-pill[aria-pressed='true'] {
+    border-color: var(--line-strong);
+    background: var(--selected);
+    box-shadow: var(--selected-ring);
+    color: var(--ink);
+    font-weight: 500;
+  }
+  .team-preset-pill:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .team-preset-pill:focus-visible,
+  .team-role-chip:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .team-preset-template-btn.ui-button[data-active] {
+    border: 1px solid var(--line-strong);
+    background: var(--selected);
+    color: var(--ink);
+    font-weight: 500;
+  }
+  .team-preset-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-4);
+    margin-inline-start: auto;
+  }
+  .team-preset-tag {
+    flex: none;
+    max-width: 200px;
+    overflow: hidden;
+    padding: var(--sp-2) var(--sp-8);
+    border: 1px solid var(--line);
+    border-radius: var(--r-full);
+    background: var(--surface);
+    color: var(--ink-2);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .team-role-mentions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-4);
+    min-width: 0;
+  }
+  .team-start-main > .team-role-mentions {
+    padding: var(--sp-2) var(--sp-12) var(--sp-4);
+  }
+  .team-role-mentions-label {
+    flex: none;
+    color: var(--muted);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+  }
+  .team-role-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-4);
+    min-width: 0;
+    max-width: 220px;
+    min-height: 24px;
+    padding: var(--sp-2) var(--sp-8);
+    border: 1px solid var(--line);
+    border-radius: var(--r-full);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    cursor: pointer;
+    transition:
+      background-color var(--m-micro) var(--e-micro),
+      border-color var(--m-micro) var(--e-micro);
+  }
+  .team-role-chip:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--hover);
+  }
+  .team-role-chip:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .team-role-at {
+    flex: none;
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .team-role-meta {
+    flex: none;
+    padding: 0 var(--sp-4);
+    border-radius: var(--r-4);
+    background: var(--sunken);
+    color: var(--muted);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+    white-space: nowrap;
+  }
+
+  .team-role-handle-box {
+    display: inline-flex;
+    flex: 0 1 132px;
+    align-items: center;
+    gap: var(--sp-4);
+    min-width: 68px;
+    height: 24px;
+    padding-inline: var(--sp-6);
+    border: 1px solid var(--line);
+    border-radius: var(--r-6);
+    background: var(--surface);
+    transition: border-color var(--m-micro) var(--e-micro);
+  }
+  .team-role-handle-box.is-compact {
+    flex: none;
+    width: 88px;
+  }
+  .team-role-handle-box:focus-within {
+    border-color: var(--line-strong);
+  }
+  .team-role-handle-input {
+    width: 100%;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-caption);
+    font-weight: 500;
+    line-height: var(--lh-caption);
+  }
+  .team-role-handle-input::placeholder {
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .team-role-handle-input:focus-visible {
+    outline: none;
+  }
+
+  .team-role-skip-btn.ui-button {
+    color: var(--ink-2);
+  }
+  .team-role-skip-btn.ui-button[aria-pressed='false'] {
+    color: var(--muted);
+  }
+  .team-task[data-skipped] {
+    border-style: dashed;
+    background: var(--surface);
+  }
+  .team-task[data-skipped] .team-prompt-box,
+  .team-task[data-skipped] .team-task-foot {
+    opacity: 0.45;
+  }
+
+  .team-preset-dialog-form {
+    display: grid;
+    gap: var(--sp-12);
+    min-width: 0;
+  }
+  .team-preset-dialog-foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-8);
+  }
+
+  /* ---- Settings › 团队编制 ---- */
+  .team-presets-page {
+    display: grid;
+    gap: var(--sp-20);
+    min-width: 0;
+  }
+  .team-presets-intro {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--sp-12);
+    min-width: 0;
+  }
+  .team-presets-lead {
+    flex: 1 1 240px;
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--fs-ui);
+    line-height: var(--lh-ui-para);
+  }
+  .team-preset-empty {
+    padding: var(--sp-16);
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--r-12);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption-para);
+  }
+  .team-preset-cards {
+    display: grid;
+    gap: var(--sp-10);
+    min-width: 0;
+  }
+  .team-preset-card {
+    display: grid;
+    gap: var(--sp-8);
+    min-width: 0;
+    padding: var(--sp-12) var(--sp-16);
+    border: 1px solid var(--line);
+    border-radius: var(--r-12);
+    background: var(--card);
+  }
+  .team-preset-card.is-template {
+    background: var(--surface);
+  }
+  .team-preset-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-8);
+    min-width: 0;
+  }
+  .team-preset-card-title-row {
+    display: flex;
+    flex: 1 1 180px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-6);
+    min-width: 0;
+  }
+  .team-preset-card-title {
+    margin: 0;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--fs-ui);
+    font-weight: 600;
+    line-height: var(--lh-ui);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .team-preset-badge {
+    flex: none;
+    padding: var(--sp-2) var(--sp-6);
+    border: 1px solid var(--line);
+    border-radius: var(--r-6);
+    background: var(--sunken);
+    color: var(--muted);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-meta);
+  }
+  .team-preset-card-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-4);
+  }
+  .team-preset-card-desc {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption-para);
+  }
+  .team-preset-card-roles {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-6);
+    min-width: 0;
+  }
+  .team-preset-role-pill {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-4);
+    min-width: 0;
+    max-width: 100%;
+    padding: var(--sp-2) var(--sp-8);
+    border: 1px solid var(--line);
+    border-radius: var(--r-8);
+    background: var(--surface);
+    color: var(--ink-2);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+  }
+  .team-preset-role-name {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .team-preset-editor {
+    display: grid;
+    gap: var(--sp-16);
+    min-width: 0;
+  }
+  .team-preset-editor-card {
+    display: grid;
+    gap: var(--sp-12);
+    min-width: 0;
+    padding: var(--sp-12) var(--sp-16);
+    border: 1px solid var(--line);
+    border-radius: var(--r-12);
+    background: var(--card);
+  }
+  .team-preset-way-row,
+  .team-preset-switch-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-8);
+    min-width: 0;
+  }
+  .team-preset-field-label {
+    color: var(--ink);
+    font-size: var(--fs-ui);
+    font-weight: 500;
+    line-height: var(--lh-ui);
+  }
+  .team-preset-field-hint {
+    margin: var(--sp-2) 0 0;
+    color: var(--muted);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption-para);
+  }
+  .team-preset-roles-stack {
+    display: grid;
+    gap: var(--sp-10);
+    min-width: 0;
+  }
+  .team-preset-role-card {
+    display: grid;
+    gap: var(--sp-10);
+    min-width: 0;
+    padding: var(--sp-12);
+    border: 1px solid var(--line);
+    border-radius: var(--r-12);
+    background: var(--card);
+  }
+  .team-preset-role-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-6);
+    min-width: 0;
+  }
+  .team-preset-role-head .team-task-wait.ui-button:not([data-set], [aria-expanded='true']) {
+    opacity: 1;
+  }
+  .team-role-compute-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-6);
+    min-width: 0;
+  }
+  .team-role-bind-btn.ui-button {
+    max-width: 100%;
+  }
+  .team-preset-editor-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--sp-8);
+    padding-block-start: var(--sp-8);
+    border-block-start: 1px solid var(--line);
+  }
+
+  @media (max-width: 767px) {
+    .team-preset-pill,
+    .team-role-chip {
+      min-height: 32px;
+    }
+    .team-role-handle-box {
+      min-height: 32px;
+    }
+    .team-role-handle-box.is-compact {
+      width: 76px;
+    }
+  }
+}

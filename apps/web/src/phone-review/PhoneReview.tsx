@@ -1,3 +1,6 @@
+import '../styles/lazy/phone-review.css'
+import '../styles/lazy/changes.css'
+import '../styles/lazy/delivery.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { CircleHelp } from 'lucide-react'
 import {

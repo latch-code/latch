@@ -4,6 +4,7 @@ import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { shortcutKeys } from '../workbenchShortcuts.ts'
 import type { ShellState } from './useShellLayout.tsx'
 import { defineCopy } from '../core/i18n.ts'
+import { preloadTerminalPanel } from './TerminalDock.tsx'
 
 const COPY = defineCopy(
   {
@@ -42,6 +43,8 @@ export function WorkbenchPanes({ shell }: { shell: ShellState }) {
           shortcut={shortcutKeys('terminal', desktop) ?? undefined}
           pressed={shell.terminalInPanel ? shell.panelVisible && shell.panelSelected === 'terminal' : shell.terminalOpen}
           {...(shell.terminalInPanel ? {} : { 'aria-controls': 'terminal-dock' })}
+          onPointerEnter={preloadTerminalPanel}
+          onFocus={preloadTerminalPanel}
           onClick={shell.toggleTerminal}
         />
       )}

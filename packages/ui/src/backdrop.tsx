@@ -138,6 +138,8 @@ export function Backdrop({
   const engine = useRef<BackdropEngine | null>(null)
   /** Asks for the regions to be measured again, on the next frame. */
   const remeasure = useRef<() => void>(() => {})
+  /** Reconciles global listeners and observers whenever caller `paused` toggles. */
+  const syncActive = useRef<(nextPaused: boolean) => void>(() => {})
   /** A point of the window in the canvas's own coordinates, whatever scales or moves its ancestors. */
   const toCanvas = useRef<(x: number, y: number) => { x: number; y: number }>((x, y) => ({ x, y }))
   const inputs = useRef({ running, focus, focusTarget, paused })
@@ -163,7 +165,9 @@ export function Backdrop({
     let affectsHoles = new WeakMap<Element, boolean>()
     let frame = 0
 
+    const isHidden = () => element.closest('[hidden]') !== null || (element.clientWidth === 0 && element.clientHeight === 0)
     const sizes = new ResizeObserver(entries => {
+      if (inputs.current.paused && isHidden()) return
       for (const entry of entries) {
         if (entry.target !== element) continue
         created.resize(entry.contentRect.width, entry.contentRect.height, Math.min(window.devicePixelRatio || 1, 2))
@@ -177,7 +181,12 @@ export function Backdrop({
      */
     const measure = () => {
       frame = 0
+      if (element.closest('[hidden]') !== null) return
       const box = element.getBoundingClientRect()
+      if (box.width <= 0 || box.height <= 0) return
+      const width = element.clientWidth > 0 ? element.clientWidth : box.width
+      const height = element.clientHeight > 0 ? element.clientHeight : box.height
+      created.resize(width, height, Math.min(window.devicePixelRatio || 1, 2))
       const sx = element.clientWidth > 0 && box.width > 0 ? box.width / element.clientWidth : 1
       const sy = element.clientHeight > 0 && box.height > 0 ? box.height / element.clientHeight : 1
       const place = (at: DOMRect) => ({
@@ -226,6 +235,7 @@ export function Backdrop({
       return false
     }
     function onScroll(event: Event): void {
+      if (inputs.current.paused && isHidden()) return
       const target = event.target
       if (!(target instanceof Element)) {
         schedule()
@@ -236,12 +246,11 @@ export function Backdrop({
       if (movesHole) schedule()
     }
     remeasure.current = schedule
-    sizes.observe(element)
 
     // A region that appears, leaves, or is marked later. With a measure already due there is nothing to look for; and
     // a region that leaves is one the last measure found, so what was removed is not searched.
     const marks = new MutationObserver(records => {
-      if (frame !== 0) return
+      if (frame !== 0 || (inputs.current.paused && isHidden())) return
       let removed = false
       for (const record of records) {
         if (record.type === 'attributes') {
@@ -264,25 +273,19 @@ export function Backdrop({
         }
       }
     })
-    marks.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: HOLE_ATTRIBUTES })
     // The field's near points reach for the pointer; it is read as it moves and costs no frame of its own.
     const moved = (event: PointerEvent) => {
+      if (inputs.current.paused && isHidden()) return
       if (event.pointerType === 'mouse') created.setPointer(toCanvas.current(event.clientX, event.clientY))
     }
     const left = () => {
       created.setPointer(null)
     }
-    if (kind === 'field') {
-      window.addEventListener('pointermove', moved, { passive: true })
-      document.documentElement.addEventListener('pointerleave', left)
-    }
     // Someone at the window: the drift keeps its full rate (it slows after a while with none).
     const touched = () => {
+      if (inputs.current.paused && isHidden()) return
       created.noteInput()
     }
-    for (const type of INPUT_EVENTS) window.addEventListener(type, touched, { capture: true, passive: true })
-    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
-    window.addEventListener('resize', schedule)
 
     // The display's pixel ratio changes when the window moves to another screen or the page is zoomed.
     let density: MediaQueryList | undefined
@@ -293,8 +296,6 @@ export function Backdrop({
       created.resize(element.clientWidth, element.clientHeight, Math.min(window.devicePixelRatio || 1, 2))
       schedule()
     }
-    density = matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
-    density.addEventListener('change', densityChanged)
 
     const gate = (reason: string, held: boolean) => {
       if (held) created.pause(reason)
@@ -303,8 +304,6 @@ export function Backdrop({
     const hidden = () => {
       gate('hidden', document.visibilityState === 'hidden')
     }
-    document.addEventListener('visibilitychange', hidden)
-    hidden()
     // A window in the background is not being looked at.
     const blurred = () => {
       gate('blur', true)
@@ -312,49 +311,111 @@ export function Backdrop({
     const focused = () => {
       gate('blur', false)
     }
-    window.addEventListener('blur', blurred)
-    window.addEventListener('focus', focused)
-    gate('blur', !document.hasFocus())
-    const unwatchStream = watchStreaming(streaming => {
-      gate('streaming', streaming)
-    })
-    gate('streaming', streamingInView())
     const motion = () => {
       gate('reduced', !motionAllowed())
       gate('capture', captureStill())
     }
-    const unwatchMotion = watchMotion(motion)
-    motion()
     // A change of theme changes the ink.
     const theme = new MutationObserver(schedule)
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     const scheme = matchMedia('(prefers-color-scheme: dark)')
-    scheme.addEventListener('change', schedule)
-    const unwatchPower = watchLowPower(low => {
-      gate('power', low)
-    })
-    schedule()
 
-    return () => {
-      cancelAnimationFrame(frame)
+    let interactiveAttached = false
+    let observersAttached = false
+    let unwatchStream: (() => void) | undefined
+    let unwatchMotion: (() => void) | undefined
+    let unwatchPower: (() => void) | undefined
+
+    const attachInteractive = () => {
+      if (interactiveAttached) return
+      interactiveAttached = true
+      if (kind === 'field') {
+        window.addEventListener('pointermove', moved, { passive: true })
+        document.documentElement.addEventListener('pointerleave', left)
+      }
+      for (const type of INPUT_EVENTS) window.addEventListener(type, touched, { capture: true, passive: true })
+    }
+    const detachInteractive = () => {
+      if (!interactiveAttached) return
+      interactiveAttached = false
+      if (kind === 'field') {
+        window.removeEventListener('pointermove', moved)
+        document.documentElement.removeEventListener('pointerleave', left)
+        created.setPointer(null)
+      }
+      for (const type of INPUT_EVENTS) window.removeEventListener(type, touched, { capture: true })
+    }
+    const attachObservers = () => {
+      if (observersAttached) return
+      observersAttached = true
+      sizes.observe(element)
+      marks.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: HOLE_ATTRIBUTES })
+      window.addEventListener('scroll', onScroll, { capture: true, passive: true })
+      window.addEventListener('resize', schedule)
+      density = matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+      density.addEventListener('change', densityChanged)
+      document.addEventListener('visibilitychange', hidden)
+      hidden()
+      window.addEventListener('blur', blurred)
+      window.addEventListener('focus', focused)
+      gate('blur', !document.hasFocus())
+      unwatchStream = watchStreaming(streaming => {
+        gate('streaming', streaming)
+      })
+      gate('streaming', streamingInView())
+      unwatchMotion = watchMotion(motion)
+      motion()
+      theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+      scheme.addEventListener('change', schedule)
+      unwatchPower = watchLowPower(low => {
+        gate('power', low)
+      })
+      schedule()
+    }
+    const detachObservers = () => {
+      if (!observersAttached) return
+      observersAttached = false
+      if (frame !== 0) {
+        cancelAnimationFrame(frame)
+        frame = 0
+      }
       sizes.disconnect()
+      regions.clear()
+      affectsHoles = new WeakMap()
       marks.disconnect()
       theme.disconnect()
       scheme.removeEventListener('change', schedule)
       density?.removeEventListener('change', densityChanged)
-      if (kind === 'field') {
-        window.removeEventListener('pointermove', moved)
-        document.documentElement.removeEventListener('pointerleave', left)
-      }
-      for (const type of INPUT_EVENTS) window.removeEventListener(type, touched, { capture: true })
+      density = undefined
       window.removeEventListener('scroll', onScroll, { capture: true })
       window.removeEventListener('resize', schedule)
       window.removeEventListener('blur', blurred)
       window.removeEventListener('focus', focused)
       document.removeEventListener('visibilitychange', hidden)
-      unwatchStream()
-      unwatchMotion()
-      unwatchPower()
+      unwatchStream?.()
+      unwatchStream = undefined
+      unwatchMotion?.()
+      unwatchMotion = undefined
+      unwatchPower?.()
+      unwatchPower = undefined
+    }
+
+    const reconcile = (nextPaused: boolean) => {
+      if (nextPaused) {
+        detachInteractive()
+        if (isHidden()) detachObservers()
+        else attachObservers()
+      } else {
+        attachObservers()
+        attachInteractive()
+      }
+    }
+    syncActive.current = reconcile
+    reconcile(inputs.current.paused)
+
+    return () => {
+      syncActive.current = () => {}
+      detachInteractive()
+      detachObservers()
       created.destroy()
       engine.current = null
       remeasure.current = () => {}
@@ -367,8 +428,12 @@ export function Backdrop({
   }, [running])
 
   useEffect(() => {
+    syncActive.current(paused)
     if (paused) engine.current?.pause('caller')
-    else engine.current?.resume('caller')
+    else {
+      remeasure.current()
+      engine.current?.resume('caller')
+    }
   }, [paused])
 
   useEffect(() => {

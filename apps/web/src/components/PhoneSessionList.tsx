@@ -6,6 +6,7 @@ import { FolderGit2, Store } from 'lucide-react'
 import { escapeSecurityText, type AppSnapshot, type TaskSummary } from '@latch-code/protocol'
 import { deviceAccess } from '../core/permissions.ts'
 import { useLocale } from '../core/i18n.ts'
+import { useMinuteClock } from '../core/hostClock.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { currentShell } from '../core/shell.ts'
 import type { ConnectionStatus } from '../core/useHarness.ts'
@@ -163,13 +164,15 @@ const PhoneRow = memo(function PhoneRow({
   stopping: boolean
   frozen: string | null
   leaving: boolean
-  now: number
+  now?: number | undefined
   onSelect: (id: string) => void
   onHold: (task: TaskSummary) => void
 }) {
   useLocale()
+  const minuteNow = useMinuteClock()
+  const effectiveNow = now ?? minuteNow
   const title = task.title || COPY.untitled
-  const time = relativeTime(task.updatedAt, new Date(now))
+  const time = relativeTime(task.updatedAt, new Date(effectiveNow))
   const status = rowStatus(task, { unread, stopping, frozen: frozen !== null })
   const engine = harness.label
   const word = rowMeta(task, status, inWaitingShelf ? (project ?? COPY.noProject) : undefined)
@@ -304,7 +307,7 @@ function PhoneGroup({
   isUnread: (task: TaskSummary) => boolean
   cancelling: ReadonlySet<string>
   frozen: string | null
-  now: number
+  now?: number | undefined
   onSelect: (id: string) => void
   onNewIn?: (workspaceId: string) => void
   onHold: (task: TaskSummary) => void
@@ -449,7 +452,7 @@ export function PhoneSessionList({
   /** No longer drawn here: the connection's own notices offer 重试. Kept until the shell stops passing it. */
   onRefresh?: () => Promise<void>
   sessionMenu: (task: TaskSummary) => MenuSection[]
-  now: number
+  now?: number | undefined
   /** Notices about the connection and the Host, at the top of the list. */
   banners?: ReactNode
   /** The computer's name heading the page, as the computer popover's trigger (`PhoneComputer`). */

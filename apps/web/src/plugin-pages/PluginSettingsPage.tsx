@@ -1,3 +1,4 @@
+import '../styles/lazy/apps.css'
 import { useEffect, useRef, useState } from 'react'
 import type { AppSnapshot, AppSummary } from '@latch-code/protocol'
 import { Button, EmptyState, ErrorState, Loading } from '@latch-code/ui'

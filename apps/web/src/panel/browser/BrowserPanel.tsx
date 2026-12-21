@@ -1,3 +1,4 @@
+import '../../styles/lazy/browser.css'
 import { shortcutMatches } from '../../workbenchShortcuts.ts'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Camera, Hand, RotateCw, SquareDashedMousePointer } from 'lucide-react'

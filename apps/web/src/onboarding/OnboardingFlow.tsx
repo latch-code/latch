@@ -1,3 +1,5 @@
+import '../styles/lazy/settings.css'
+import '../styles/lazy/onboarding.css'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button, ChevronLeftGlyph, GlobeGlyph, Menu, Modal, SelectButton, Tooltip } from '@latch-code/ui'
 import { defineCopy, useLocale, type LocalePreference } from '../core/i18n.ts'

@@ -1,3 +1,4 @@
+import '../styles/lazy/documents.css'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { GitCompare, MessageSquareQuote } from 'lucide-react'
 import { ATTACHMENT_FILE_BYTES, isFileMetadata, type FileMetadata, type FileMention } from '@latch-code/protocol'

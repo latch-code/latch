@@ -15,6 +15,7 @@ import { escapeSecurityText, type AppSnapshot, type HarnessInfo, type TaskSummar
 import { HARNESS_MARKS, harnessArt, presetOf } from '../brands.ts'
 import { harnessName, runningHarness } from '../composerChoice.ts'
 import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
+import { useMinuteClock } from '../core/hostClock.ts'
 import { hostView } from '../core/permissions.ts'
 import { computerName } from '../core/securityCopy.ts'
 import { setPreference, setRemoteProjectOrder, usePreferences, type SessionLayout, type SessionSort } from '../preferences.ts'
@@ -236,7 +237,7 @@ const SessionItem = memo(function SessionItem({
   frozen: string | null
   /** Removed from the list: it folds away and takes no input. */
   leaving: boolean
-  now: number
+  now?: number | undefined
   onSelect: (id: string) => void
   menu: (task: TaskSummary, clearing?: boolean) => MenuSection[]
   onPin?: ((task: TaskSummary) => void) | undefined
@@ -279,8 +280,10 @@ const SessionItem = memo(function SessionItem({
     if (offered) setEditing(true)
     return offered
   }
+  const minuteNow = useMinuteClock()
+  const effectiveNow = now ?? minuteNow
   const title = saving ?? (task.title || COPY.untitled)
-  const time = relativeTime(task.updatedAt, new Date(now))
+  const time = relativeTime(task.updatedAt, new Date(effectiveNow))
   const status = rowStatus(task, { unread, stopping, frozen: frozen !== null })
   const engine = harnessLabel
   const named = harnessArt(harnessMark).kind === 'glyph'
@@ -551,7 +554,7 @@ const SessionGroupView = memo(function SessionGroupView({
   /** The shelves and the sessions whose members this device has folded, and the way to fold a session's members. */
   foldedSet: ReadonlySet<string>
   onFoldMembers: (leadId: string) => void
-  now: number
+  now?: number | undefined
   onSelect: (id: string) => void
   onNewIn?: (workspaceId: string) => void
   onNewWithoutProject?: () => void
@@ -749,7 +752,7 @@ const FrozenSidebarPane = memo(
   (_prev, next) => !next.active,
 )
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   snapshot,
   archiveBatch,
   archiveUndo,
@@ -852,7 +855,7 @@ export function Sidebar({
   /** Renames a session from its row, in place; without it 重命名 opens the menu's own dialog. */
   onRenameSession?: ((task: TaskSummary, title: string) => Promise<unknown>) | undefined
   clearing?: boolean | undefined
-  now: number
+  now?: number | undefined
   onBrowseProjects?: () => void
   onCreateProject?: () => void
   /** 设置, where this device can open it. */
@@ -946,7 +949,7 @@ export function Sidebar({
       />
     </div>
   )
-}
+})
 
 /** The members drawn under a session in a shelf: those after it, up to the next session that is not a member. */
 function membersOf(tasks: readonly TaskSummary[], members: ReadonlySet<string> | undefined, leadId: string): TaskSummary[] {
@@ -1168,7 +1171,7 @@ const CodeList = memo(function CodeList({
   onArchiveSession?: ((task: TaskSummary) => void) | undefined
   onRenameSession?: ((task: TaskSummary, title: string) => Promise<unknown>) | undefined
   clearing?: boolean | undefined
-  now: number
+  now?: number | undefined
   space: Space | undefined
   projectTree: boolean
   projectOrder: readonly string[] | undefined

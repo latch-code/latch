@@ -1,3 +1,5 @@
+import '../styles/lazy/settings.css'
+import '../styles/lazy/usage.css'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { canDelegate } from '../agents/model.ts'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
@@ -39,45 +41,12 @@ import {
   ModelGlyph,
 } from '@latch-code/ui'
 import { SETTINGS_GROUPS, settingsSectionsAt, type AgentPageTarget, type SettingsSection, type ShellRoute } from '../shell/routes.ts'
+import { hiddenSectionsCaption, sectionLabel, SETTINGS_SECTION_LABELS, SETTINGS_SECTION_META, settingsSections } from './sections.ts'
 
+export { hiddenSectionsCaption, sectionLabel, settingsSections }
 export type { SettingsSection }
 
-const SECTION_LABELS = defineCopy<Record<SettingsSection, string>>(
-  {
-    general: '通用',
-    appearance: '外观',
-    providers: '模型服务',
-    engines: 'Harness',
-    teams: '团队编制',
-    mcp: 'MCP',
-    extensions: '扩展',
-    workspaces: '项目',
-    plugins: '插件',
-    devices: '设备',
-    relays: '连接转发',
-    data: '数据',
-    computers: '电脑',
-    shortcuts: '快捷键',
-    about: '关于',
-  },
-  {
-    general: 'General',
-    appearance: 'Appearance',
-    providers: 'Model services',
-    engines: 'Harness',
-    teams: 'Team presets',
-    mcp: 'MCP',
-    extensions: 'Extensions',
-    workspaces: 'Projects',
-    plugins: 'Plugins',
-    devices: 'Devices',
-    relays: 'Relays',
-    data: 'Data',
-    computers: 'Computers',
-    shortcuts: 'Shortcuts',
-    about: 'About',
-  },
-)
+const SECTION_LABELS = SETTINGS_SECTION_LABELS
 
 const COPY = defineCopy(
   {
@@ -195,67 +164,25 @@ export function searchSections<T extends { id: SettingsSection; label: string }>
   return searchSettings(list, query).map(hit => hit.section)
 }
 
-/**
- * `admin`: needs the device's 管理此 Host scope. `catalog`: needs the Host APIs that come with a snapshot catalog.
- * `secured`: needs a Host with device confirmation (its policy and device APIs); older Hosts lack them. `shell`: needs the
- * desktop app's list of computers.
- */
-const sections: Array<{
-  id: SettingsSection
-  icon: IconComponent
-  admin: boolean
-  catalog?: boolean
-  secured?: boolean
-  shell?: boolean
-  /** A Host feature the section's routes need. */
-  feature?: 'mcp' | 'extensions' | 'data' | 'teamPresets'
-  /** Needs data scope `all`: it spans every session and device, private ones included. */
-  allData?: boolean
-}> = [
-  { id: 'general', icon: SettingsGlyph, admin: false },
-  { id: 'appearance', icon: Palette, admin: false },
-  { id: 'providers', icon: ModelGlyph, admin: true, catalog: true },
-  { id: 'engines', icon: HarnessGlyph, admin: true, catalog: true },
-  { id: 'teams', icon: AgentsGlyph, admin: false, catalog: true, feature: 'teamPresets' },
-  { id: 'mcp', icon: Cable, admin: true, catalog: true, feature: 'mcp' },
-  { id: 'extensions', icon: Blocks, admin: true, catalog: true, feature: 'extensions' },
-  { id: 'workspaces', icon: FolderGlyph, admin: true, catalog: true },
-  { id: 'plugins', icon: PluginsGlyph, admin: true },
-  { id: 'devices', icon: DevicesGlyph, admin: false, secured: true },
-  { id: 'relays', icon: Radio, admin: true, secured: true },
-  { id: 'data', icon: Database, admin: true, catalog: true, feature: 'data', allData: true },
-  { id: 'computers', icon: LaptopGlyph, admin: false, shell: true },
-  { id: 'shortcuts', icon: KeyboardGlyph, admin: false },
-  { id: 'about', icon: InfoGlyph, admin: false },
-]
-
-export const sectionLabel = (id: SettingsSection): string => SECTION_LABELS[id]
-
-/** The line under the sections of a device that lacks 管理此 Host: some sections are hidden, and where to grant it. */
-export function hiddenSectionsCaption(snapshot: AppSnapshot, access: DeviceAccess): string | undefined {
-  if (access.admin || access.legacy) return undefined
-  return sections.some(section => section.admin && (snapshot.catalog || !section.catalog))
-    ? SETTINGS_ADMIN_HIDDEN(computerName(snapshot.hostName))
-    : undefined
+const SECTION_ICONS: Record<SettingsSection, IconComponent> = {
+  general: SettingsGlyph,
+  appearance: Palette,
+  providers: ModelGlyph,
+  engines: HarnessGlyph,
+  teams: AgentsGlyph,
+  mcp: Cable,
+  extensions: Blocks,
+  workspaces: FolderGlyph,
+  plugins: PluginsGlyph,
+  devices: DevicesGlyph,
+  relays: Radio,
+  data: Database,
+  computers: LaptopGlyph,
+  shortcuts: KeyboardGlyph,
+  about: InfoGlyph,
 }
 
-/** Sections manageable over the SSH control plane even without HTTP `admin` scope. */
-const REMOTE_CONTROL_SECTIONS: ReadonlySet<SettingsSection> = new Set(['workspaces', 'engines', 'providers'])
-
-export function settingsSections(snapshot: AppSnapshot, access: DeviceAccess = deviceAccess(snapshot, currentShell())): SettingsSection[] {
-  const remoteManaged = shellRemoteControl() !== null
-  return sections
-    .filter(
-      section =>
-        (access.admin || !section.admin || (remoteManaged && REMOTE_CONTROL_SECTIONS.has(section.id)))
-        && (snapshot.catalog || !section.catalog)
-        && (!access.legacy || !section.secured)
-        && (!section.shell || shellComputers() !== null)
-        && (!section.feature || snapshot.catalog?.features?.[section.feature] === true)
-        && (!section.allData || access.device?.dataScope === 'all'),
-    )
-    .map(section => section.id)
-}
+const sections = SETTINGS_SECTION_META.map(meta => ({ ...meta, icon: SECTION_ICONS[meta.id] }))
 
 /** A remembered section may disappear while its module loads; hidden permissions must unmount its body immediately. */
 export function settingsPanel(

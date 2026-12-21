@@ -1,5 +1,7 @@
+import '../styles/lazy/agents.css'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { ProfileSlot } from './ProfileSlot.tsx'
 
 import {
   GENERAL_AGENT_ID,
@@ -761,9 +763,7 @@ function AgentSettingsView({
 }
 
 /** The responsive layout supplies a place, not another profile or another write controller. */
-export function ProfileSlot({ owner, phone = false }: { owner: string; phone?: boolean }) {
-  return <div className="agent-profile-slot" data-agent-profile-slot={phone ? 'phone' : 'desktop'} data-agent-profile-owner={owner} />
-}
+export { ProfileSlot }
 
 /**
  * One profile for both desktop placements and the phone's existing Sheet. The portal target never changes: only its

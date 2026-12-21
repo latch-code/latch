@@ -9,7 +9,9 @@ import { themeColorFor } from '../src/preferences.ts'
  * primitives), read the design tokens of @latch-code/ui and keep to its scales.
  */
 const stylesDir = new URL('../src/styles/', import.meta.url)
+const lazyStylesDir = new URL('../src/styles/lazy/', import.meta.url)
 const files = readdirSync(stylesDir).filter(name => name.endsWith('.css'))
+const lazyFiles = readdirSync(lazyStylesDir).filter(name => name.endsWith('.css'))
 const read = (url: URL | string) => readFileSync(url, 'utf8').replace(/\/\*[\s\S]*?\*\//gu, '')
 const resolve = createRequire(import.meta.url).resolve
 const tokens = read(resolve('@latch-code/ui/tokens.css'))
@@ -17,6 +19,7 @@ const uiEntry = pathToFileURL(resolve('@latch-code/ui/ui.css'))
 const uiFiles = [...read(uiEntry).matchAll(/@import '\.\/([\w/-]+\.css)'/gu)].map(match => match[1])
 const sheets = new Map([
   ...files.map(name => [name, read(new URL(name, stylesDir))] as const),
+  ...lazyFiles.map(name => [`lazy/${name}`, read(new URL(name, lazyStylesDir))] as const),
   ...uiFiles.map(name => [`@latch-code/ui/${name}`, read(new URL(name, uiEntry))] as const),
 ])
 
@@ -93,10 +96,40 @@ describe('page stylesheets', () => {
   it('imports every stylesheet into a cascade layer, with the security surfaces last', () => {
     const index = sheets.get('index.css') ?? ''
     expect(index).toMatch(/^\s*@import '@latch-code\/ui\/tokens\.css';/u)
-    const layered = [...index.matchAll(/@import '\.\/([\w-]+\.css)' layer\((\w+)\);/gu)].map(match => [match[1], match[2]])
+    const layered = [...index.matchAll(/@import '\.\/([\w-]+\.css)' layer\(([\w.-]+)\);/gu)].map(match => [match[1], match[2]])
     expect(layered.map(([name]) => name).toSorted()).toEqual(files.filter(name => name !== 'index.css').toSorted())
     expect(layered.at(-1)).toEqual(['security.css', 'security'])
-    expect(index.replace(/@import [^;]+;/gu, '').trim()).toBe('')
+    expect(
+      index
+        .replace(/@import [^;]+;/gu, '')
+        .replace(/@layer [^;]+;/gu, '')
+        .trim(),
+    ).toBe('')
+  })
+
+  it('wraps every lazy route/panel stylesheet strictly inside @layer app so @layer security always wins regardless of load order', () => {
+    expect(lazyFiles.length).toBeGreaterThan(0)
+    const violations: string[] = []
+    for (const name of lazyFiles) {
+      const text = (sheets.get(`lazy/${name}`) ?? '').trim()
+      // Allow optional @import ... layer(app...); statements before the @layer app... { ... } block, and nothing else at top level.
+      let rest = text
+      for (;;) {
+        const imported = /^@import\s+'[^']+'\s+layer\(app(?:\.[\w-]+)?\);\s*/u.exec(rest)
+        if (!imported) break
+        rest = rest.slice(imported[0].length)
+      }
+      const layerHead = /^@layer\s+app(?:\.[\w-]+)?\s*\{/u.exec(rest)
+      if (!layerHead) {
+        violations.push(`lazy/${name}: missing top-level @layer app { ... } wrapper`)
+        continue
+      }
+      const open = rest.indexOf('{')
+      const inner = body(rest, open)
+      const after = rest.slice(open + 1 + inner.length + 1).trim()
+      if (after.length > 0) violations.push(`lazy/${name}: unexpected top-level rules outside @layer app { ... }`)
+    }
+    expect(violations).toEqual([])
   })
 
   it('reads only tokens that @latch-code/ui defines', () => {
@@ -255,7 +288,7 @@ describe('page stylesheets', () => {
   })
 
   it('times the pairing chip, the team drawing and the upload bar on the motion tokens', () => {
-    const files = new Set(['security-devices.css', 'teams.css', 'attachments.css'])
+    const files = new Set(['security-devices.css', 'lazy/teams.css', 'attachments.css'])
     // A time written inside calc() or var() is not a literal.
     const literal = (value: string) => {
       let flat = value

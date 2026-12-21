@@ -1,3 +1,4 @@
+import '../src/styles/index.css'
 import { useMemo, useRef, useState, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { TaskDetail } from '@latch-code/protocol'
@@ -10,7 +11,6 @@ import { useNewContentMark, useReadingPosition } from '../src/core/useReadingPos
 import { useWindowedReading } from '../src/hooks/useWindowedReading.ts'
 import { announceChangesWrite } from '../src/conversation/useTurnChanges.ts'
 import { useTranscriptProjection } from '../src/conversation/useTranscriptProjection.ts'
-import '../src/styles/index.css'
 
 interface HarnessMarkState {
   surfaceAway?: boolean

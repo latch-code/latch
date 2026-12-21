@@ -29,6 +29,7 @@ import { forgetSessionMedia } from '../preview/mediaCache.ts'
 import { forgetTurnChanges } from '../conversation/useTurnChanges.ts'
 import { forgetSessionCache } from '../core/sessionCache.ts'
 import { forgetKnownFiles } from '../components/FileReferences.tsx'
+import { forgetPersonEdit } from '../preview/personEdits.ts'
 import { prewarmSessionMedia } from '../preview/prewarmMedia.ts'
 import { hasFileMention } from '../fileMentions.ts'
 import type { AttachmentRef, FileMention } from '@latch-code/protocol'
@@ -451,7 +452,6 @@ export function useSessionController({
   const [configFeedback, setConfigFeedback] = useState<ReadonlyMap<string, SessionConfigFeedback>>(new Map())
   const [recoveryProjects, setRecoveryProjects] = useState<ReadonlyMap<string, string>>(new Map())
   const [workspaceChanged, setWorkspaceChanged] = useState<ReadonlySet<string>>(new Set())
-  const [now, setNow] = useState(() => Date.now())
   /** Sessions that stopped accepting input, learned from the Host's refusal. */
   const [stopped, setStopped] = useState<ReadonlyMap<string, SessionStopCode>>(new Map())
   const [refused, setRefused] = useState<ReadonlyMap<string, RefusedInput>>(new Map())
@@ -1296,14 +1296,6 @@ export function useSessionController({
   // A Host that records no run times: the time since this page saw the run start, or nothing.
   const fallbackStart = useRunStart(snapshot.tasks, current?.runStartedAt === undefined ? selectedId : null)
   const sendingView = sendingMessageFor(snapshot, submission.sendingMessage, selectedId, current)
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setNow(Date.now())
-    }, 60_000)
-    return () => {
-      clearInterval(timer)
-    }
-  }, [])
   const waiting = waitingCount(snapshot)
   useEffect(() => {
     if (!toast) return
@@ -1320,6 +1312,7 @@ export function useSessionController({
       forgetTurnChanges(harness.removed.sessionId)
       forgetSessionCache(harness.removed.sessionId)
       forgetKnownFiles(harness.removed.sessionId)
+      forgetPersonEdit(harness.removed.sessionId)
       setToast({ text: harness.removed.deleted ? COPY.deleted : COPY.hidden, tone: 'ok' })
     }
   }, [harness.removed])
@@ -2862,8 +2855,6 @@ export function useSessionController({
     setRecoveryProjects,
     workspaceChanged,
     setWorkspaceChanged,
-    now,
-    setNow,
     stopped,
     setStopped,
     decisions,

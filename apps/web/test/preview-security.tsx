@@ -1,3 +1,4 @@
+import '../src/styles/index.css'
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { FileMetadata } from '@latch-code/protocol'
@@ -5,7 +6,6 @@ import { DocumentPreview } from '../src/preview/DocumentPreview.tsx'
 import { FileSandbox } from '../src/preview/FileSandbox.tsx'
 import { Diagram } from '../src/preview/Diagram.tsx'
 import type { FrameInput } from '../src/preview/types.ts'
-import '../src/styles/index.css'
 
 type DocumentKind = 'pptx' | 'docx' | 'xlsx' | 'pdf'
 declare global {

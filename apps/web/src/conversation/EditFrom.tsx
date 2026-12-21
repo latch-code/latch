@@ -13,7 +13,7 @@ import { Button, Checkbox, InlineNotice, Modal, ModalHeader } from '@latch-code/
 import { api, errorMessage, newRequestId } from '../core/api.ts'
 import { ownTextStart } from '../conversation.ts'
 import { escapeHiddenCharacters, VisibleText } from '../components/VisibleText.tsx'
-import { MissedList } from '../panel/changes/ChangesPanel.tsx'
+import { MissedList } from '../panel/changes/MissedList.tsx'
 import { missedFiles, writtenWords } from '../panel/changes/model.ts'
 import { defineCopy } from '../core/i18n.ts'
 

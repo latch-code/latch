@@ -4,6 +4,7 @@ import { useLastConfirmed } from '../components/SessionStatus.tsx'
 import { Menu } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
+import { useMinuteClock } from '../core/hostClock.ts'
 import { relativeTime } from '../format.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
@@ -36,6 +37,7 @@ const COPY = defineCopy(
 
 /** One topic: its state mark, the title, its state in the helper's words, when it last changed, and its own menu. */
 function TopicRow({ shell, task, frozen, asking }: { shell: ShellState; task: TaskSummary; frozen: boolean; asking: ReadonlySet<string> }) {
+  const now = useMinuteClock()
   const state = topicState(task, asking)
   const words = topicWords(task, frozen)
   const title = task.title || COPY.untitled
@@ -57,7 +59,7 @@ function TopicRow({ shell, task, frozen, asking }: { shell: ShellState; task: Ta
           <VisibleText text={title} />
         </span>
         {words ? <StatusWord tone={frozen ? 'neutral' : TONE[state]}>{words}</StatusWord> : <span />}
-        <time dateTime={task.updatedAt}>{relativeTime(task.updatedAt, new Date(shell.now))}</time>
+        <time dateTime={task.updatedAt}>{relativeTime(task.updatedAt, new Date(now))}</time>
       </button>
       <Menu
         label={COPY.topicActions(title)}

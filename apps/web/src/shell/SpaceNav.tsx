@@ -36,6 +36,7 @@ import { useCutText } from '../components/MiddleEllipsis.tsx'
 import { SidebarMore, type SidebarMoreHandle } from './SidebarMore.tsx'
 import { resolveSidebarNav, type SidebarNavItem } from './sidebarNav.ts'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
+import { AgentsPage, AgentsSpaceList, AppsPage, PluginMarketplace, SettingsPage } from './lazyRoutes.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 
 /** The switch's state: the place shown (none on pages both places share), the way to a place, and where something waits. */
@@ -64,6 +65,12 @@ const WAITS_TITLE = defineCopy<Record<Space, string>>(
  * list and the home page with it. The place you are not in carries an amber dot while something waits there.
  */
 function SpaceSwitch({ space, onSpace, waits }: SpacesProps) {
+  const preloadAgents = () => {
+    if (space !== 'agents') {
+      AgentsPage.preload()
+      AgentsSpaceList.preload()
+    }
+  }
   const option = (value: Space) => {
     const dot = waits[value] && value !== space
     return {
@@ -86,6 +93,9 @@ function SpaceSwitch({ space, onSpace, waits }: SpacesProps) {
       size="md"
       value={space}
       options={[option('code'), option('agents')]}
+      onOptionIntent={target => {
+        if (target === 'agents') preloadAgents()
+      }}
       onValueChange={onSpace}
     />
   )
@@ -110,6 +120,22 @@ export function SpaceButtons({ space, onSpace, waits }: SpacesProps) {
             pressed={value === space}
             {...(dot ? { tooltip: WAITS_TITLE[value], badge: <span className="space-dot" /> } : {})}
             shortcut={shortcutKeys(value === 'code' ? 'space-code' : 'space-agents', desktop) ?? undefined}
+            onPointerEnter={
+              value === 'agents' && space !== 'agents'
+                ? () => {
+                    AgentsPage.preload()
+                    AgentsSpaceList.preload()
+                  }
+                : undefined
+            }
+            onFocus={
+              value === 'agents' && space !== 'agents'
+                ? () => {
+                    AgentsPage.preload()
+                    AgentsSpaceList.preload()
+                  }
+                : undefined
+            }
             onClick={() => {
               if (value !== space) onSpace(value)
             }}
@@ -280,6 +306,24 @@ export function NavTop({
           icon={item.icon}
           aria-current={item.active ? 'page' : undefined}
           data-marketplace-nav={item.marketplace ? '' : undefined}
+          onPointerEnter={
+            item.id === 'marketplace'
+              ? () => PluginMarketplace.preload()
+              : item.id === 'teams'
+                ? () => SettingsPage.preload()
+                : item.id === 'schedules' || item.id === 'topics'
+                  ? () => AgentsPage.preload()
+                  : undefined
+          }
+          onFocus={
+            item.id === 'marketplace'
+              ? () => PluginMarketplace.preload()
+              : item.id === 'teams'
+                ? () => SettingsPage.preload()
+                : item.id === 'schedules' || item.id === 'topics'
+                  ? () => AgentsPage.preload()
+                  : undefined
+          }
           onClick={item.onSelect}
           onContextMenu={event => {
             event.preventDefault()
@@ -339,6 +383,8 @@ export function NavFoot({
           data-testid="open-settings"
           icon={SettingsGlyph}
           shortcut={keys}
+          onPointerEnter={() => SettingsPage.preload()}
+          onFocus={() => SettingsPage.preload()}
           onClick={settings}
           {...(trouble
             ? { tooltip: `${SHELL_COPY.settings} · ${trouble.text}`, badge: <span className="icon-dot" data-tone={trouble.tone} /> }
@@ -355,7 +401,14 @@ export function NavFoot({
       )}
       {quota}
       {apps && (
-        <IconButton label={SHELL_COPY.apps} icon={PluginsGlyph} aria-current={apps.current ? 'page' : undefined} onClick={apps.onOpen} />
+        <IconButton
+          label={SHELL_COPY.apps}
+          icon={PluginsGlyph}
+          aria-current={apps.current ? 'page' : undefined}
+          onPointerEnter={() => AppsPage.preload()}
+          onFocus={() => AppsPage.preload()}
+          onClick={apps.onOpen}
+        />
       )}
       {awake}
       <span className="sidebar-foot-spacer" />

@@ -1,5 +1,6 @@
 import {
   createContext,
+  startTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -138,6 +139,7 @@ export function useTranscriptWindow({
   const [slots] = useState(() => new Map<string, HTMLElement>())
   const [unstyled] = useState((): Array<{ key: string; element: HTMLElement; sessionId: string }> => [])
   const frame = useRef<number | null>(null)
+  const pendingSpan = useRef<{ sessionId: string; span: TurnSpan } | undefined>(undefined)
 
   const compute = useCallback(() => {
     frame.current = null
@@ -153,13 +155,36 @@ export function useTranscriptWindow({
       const rect = box.getBoundingClientRect()
       return { top: rect.top - top, bottom: rect.bottom - top }
     }
+    const visible = spanAt(now.keys.length, bounds, 0, height)
     const need = spanAt(now.keys.length, bounds, -height * NEED_MARGIN, height * (1 + NEED_MARGIN))
     const want = spanAt(now.keys.length, bounds, -height * WANT_MARGIN, height * (1 + WANT_MARGIN))
-    if (!need || !want) return
+    if (!visible || !need || !want) return
     const next = nextSpan(now.span, need, want)
-    if (sameSpan(now.span, next)) return
-    // Before this frame paints: the turns now in reach take their slots' heights, so nothing in view moves.
-    flushSync(() => {
+    if (sameSpan(now.span, next)) {
+      pendingSpan.current = undefined
+      return
+    }
+    // Only invoke synchronous flushSync when the currently visible viewport leaves the mounted turns
+    // (imminent blank-frame risk). Speculative want-margin pre-mounts run via startTransition.
+    let urgent = now.span === undefined
+    if (!urgent) {
+      for (let index = visible.start; index < visible.end; index++) {
+        if (!now.mounted(index)) {
+          urgent = true
+          break
+        }
+      }
+    }
+    if (urgent) {
+      pendingSpan.current = undefined
+      flushSync(() => {
+        setState({ sessionId: now.sessionId, span: next, first: now.keys[next.start] })
+      })
+      return
+    }
+    if (pendingSpan.current?.sessionId === now.sessionId && sameSpan(pendingSpan.current.span, next)) return
+    pendingSpan.current = { sessionId: now.sessionId, span: next }
+    startTransition(() => {
       setState({ sessionId: now.sessionId, span: next, first: now.keys[next.start] })
     })
   }, [slots])

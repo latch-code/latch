@@ -3,6 +3,7 @@ import type { AgentMention } from '@latch-code/protocol'
 import { Button, ChevronDownGlyph, ChevronRightGlyph, Count, HistoryGlyph, Icon, MessageGlyph, StatusWord } from '@latch-code/ui'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { defineCopy, useLocale } from '../core/i18n.ts'
+import { useMinuteClock } from '../core/hostClock.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { AgentMentionHistory, EarlierMentions, MENTION_COPY } from './AgentMentions.tsx'
@@ -149,6 +150,7 @@ function exchangeRank(item: AgentMention) {
 /** The same recipients and turn-specific receipts as @ in the fixed chat. Selection never posts a message. */
 export function AgentCollaboration({ shell, owner, restoreId }: Props & { restoreId?: string | undefined }) {
   useLocale()
+  const now = useMinuteClock()
   const [opened, setOpened] = useState(restoreId)
   const [expanded, setExpanded] = useState(restoreId !== undefined)
   const { agentMentions: mentions, snapshot } = shell
@@ -212,7 +214,7 @@ export function AgentCollaboration({ shell, owner, restoreId }: Props & { restor
                         </span>
                       )}
                       <time className="agent-wb-row-meta" dateTime={item.createdAt}>
-                        {whenWords(item.createdAt, shell.now)}
+                        {whenWords(item.createdAt, now)}
                       </time>
                     </span>
                     <ExchangeStatus item={item} online={mentions.online} />

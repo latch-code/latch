@@ -1,5 +1,6 @@
 import type { CustomAgentSummary } from '@latch-code/protocol'
 import { useState } from 'react'
+import { ensureTeamStyles } from './loadTeamStyles.ts'
 import { Button, InlineNotice, Popover, useLayerClose, useLayerOpen } from '@latch-code/ui'
 import { AgentsGlyph } from '../agents/AgentAvatar.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
@@ -105,7 +106,7 @@ function AutoTeamContent(props: AutoTeamEntryProps) {
 export function AutoTeamEntry(props: AutoTeamEntryProps) {
   useLocale()
   return (
-    <div className="codex-team-control">
+    <div className="codex-team-control" onPointerEnter={ensureTeamStyles} onFocus={ensureTeamStyles}>
       <Popover
         label={TEAM_COPY.useAutoTeam}
         size="md"

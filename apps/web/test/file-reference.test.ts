@@ -1,12 +1,12 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { FileImage, FileSpreadsheet, Presentation } from 'lucide-react'
 import { FileGlyph, FolderGlyph, PageGlyph } from '@latch-code/ui'
 import { MessageContent } from '../src/MessageContent.tsx'
 import materialSprite from '../src/assets/file-types/material.svg?no-inline'
 import { FileSession } from '../src/components/FileChip.tsx'
-import { FileTypeIcon } from '../src/components/FileTypeIcon.tsx'
+import { FileTypeIcon, preloadFileTypeIcons } from '../src/components/FileTypeIcon.tsx'
 import { FILE_COPY, fileNote, fileRefusalText } from '../src/core/securityCopy.ts'
 import { shellFiles } from '../src/core/shell.ts'
 import { absoluteReference, linkTarget, namesPath, referenceIcon, referenceName, referenceText, splitPath } from '../src/fileReference.ts'
@@ -97,6 +97,7 @@ describe('link targets in replies', () => {
 })
 
 describe('path chips', () => {
+  beforeAll(() => preloadFileTypeIcons())
   it.each([
     ['src.v2/view.TSX', 'data-file-icon="react_ts"'],
     ['src.v2/view.ts', 'data-file-icon="typescript"'],

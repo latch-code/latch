@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { ensureTeamStyles } from './loadTeamStyles.ts'
 import {
   canPropose,
   type CustomAgentSummary,
@@ -457,7 +458,7 @@ function TeamPanel({
 export function TeamEntry(props: TeamEntryProps) {
   useLocale()
   return (
-    <div className="codex-team-control">
+    <div className="codex-team-control" onPointerEnter={ensureTeamStyles} onFocus={ensureTeamStyles}>
       <Popover
         label={TEAM_COPY.team}
         size="xl"

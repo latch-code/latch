@@ -1,3 +1,4 @@
+import '../../styles/lazy/changes.css'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { FolderTree, Redo2 } from 'lucide-react'
 import type { ChangedFile, ChangeList, Message, NotRestoredFile, ReviewNote, TaskSummary, TurnChanges } from '@latch-code/protocol'
@@ -27,6 +28,7 @@ import {
 import { BranchName } from '../../components/MiddleEllipsis.tsx'
 import { escapeHiddenCharacters, VisibleText } from '../../components/VisibleText.tsx'
 import { errorMessage, MessageError } from '../../core/api.ts'
+import { MissedList } from './MissedList.tsx'
 import { sessionReadOnly } from '../../core/permissions.ts'
 import { computerName, SETUP_COPY } from '../../core/securityCopy.ts'
 import { setPreference, usePreferences } from '../../preferences.ts'
@@ -388,20 +390,7 @@ function Empty({ title, detail, children }: { title: string; detail?: string | u
   )
 }
 
-export function MissedList({ files }: { files: readonly MissedFile[] }) {
-  return (
-    <div className="changes-missed">
-      {files.map(file => (
-        <div className="changes-missed-row" key={`${file.path}\n${file.why}`}>
-          <code title={escapeHiddenCharacters(file.path)}>
-            <VisibleText text={file.path} />
-          </code>
-          <span>{file.why}</span>
-        </div>
-      ))}
-    </div>
-  )
-}
+export { MissedList }
 
 /** Only when something will be left, a word first: with nothing to warn about the press runs at once. */
 function UndoTurn({ list, onUndo, busy }: { list: ChangeList; onUndo: () => void; busy: boolean }) {

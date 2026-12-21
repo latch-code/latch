@@ -4,7 +4,8 @@ import { Button, Dialog, InlineNotice, Spinner, Tooltip } from '@latch-code/ui'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { endedText } from './model.ts'
 import { commandRuns, useCommandRuns, type RunOutput } from './runs.ts'
-import { terminalAccountNote, TerminalScreen } from './TerminalPanel.tsx'
+import { terminalAccountNote } from './accountNote.ts'
+import { LazyTerminalScreen } from './LazyTerminal.tsx'
 import { defineCopy } from '../../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -74,7 +75,7 @@ function RunOutputScreen({ shown }: { shown: RunOutput }) {
         </InlineNotice>
       )}
       <div className="login-terminal-screen terminal-screens" role="group" aria-label={COPY.output(shown.title)}>
-        <TerminalScreen
+        <LazyTerminalScreen
           target={{ workspaceId: shown.workspaceId }}
           tab={{ id: shown.at.terminalId, number: 1, summary }}
           visible
