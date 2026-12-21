@@ -800,6 +800,55 @@ it('browses attachments and generated files without opening the member session o
     await panel.waitFor({ state: 'hidden' })
     await page.locator('.agent-room-msg-person[data-anchored]').waitFor()
     expect(reads.filter(path => path === memberPath)).toHaveLength(0)
+
+    // The real file can also belong to a message outside both the page and the mounted block window.
+    const original = detail.messages.find(message => message.attachments?.some(item => item.id === attachment.id))!
+    const later = Array.from({ length: 160 }, (_, i) => ({
+      id: 'rmsg_' + randomUUID().replaceAll('-', ''),
+      author: original.author,
+      at: original.at,
+      text: '后续讨论 ' + i,
+      status: 'completed',
+    }))
+    const timeline = [...detail.messages, ...later]
+    const pages: string[] = []
+    await page.route(
+      url => url.pathname === '/link/api/' + base,
+      route => {
+        const query = new URL(route.request().url()).searchParams
+        const before = query.get('before')
+        const end = before ? timeline.findIndex(message => message.id === before) : timeline.length
+        if (before) pages.push(before)
+        const start = Math.max(0, end - Number(query.get('limit') ?? 120))
+        return route.fulfill({ json: { ...detail, messages: timeline.slice(start, end), hasOlder: start > 0 } })
+      },
+    )
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.reload()
+    await connected(page)
+    await page.getByRole('radio', { name: '我的 Agent', exact: true }).first().click()
+    await page
+      .locator('aside')
+      .getByRole('button', { name: /文件联调/u })
+      .first()
+      .click()
+    await page.getByText('后续讨论 159', { exact: true }).waitFor()
+    await open.click()
+    await panel.getByRole('button', { name: '定位「联调清单.txt」的原消息' }).click()
+    const anchor = page.locator('.agent-room-msg-person[data-anchored]')
+    await anchor.waitFor()
+    expect(await anchor.getAttribute('data-room-message-id')).toBe(original.id)
+    await expect
+      .poll(() =>
+        anchor.evaluate(node => {
+          const bounds = node.getBoundingClientRect()
+          const center = document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+          return node.contains(center) && document.activeElement === node
+        }),
+      )
+      .toBe(true)
+    expect(pages).toHaveLength(1)
+    expect(reads.filter(path => path === memberPath)).toHaveLength(0)
   } finally {
     await browser.close()
     await host.close()

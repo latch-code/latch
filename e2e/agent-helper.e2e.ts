@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect, it } from 'vitest'
-import type { AppSnapshot, Automation, AutomationDetail, CustomAgent, TaskDetail } from '@latch-code/protocol'
+import type { AppSnapshot, Automation, AutomationDetail, CustomAgent, MemoryProposalList, TaskDetail } from '@latch-code/protocol'
 import { FAKE_ACP_AGENT, seedLegacyAgents } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { noHorizontalOverflow } from './helpers/layout.ts'
@@ -159,24 +159,43 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
       .first()
       .waitFor()
     await page.screenshot({ path: join(OUTPUT, 'chat-digest--1440-light.png'), animations: 'disabled' })
-    // The overview stays quiet after ordinary chat and a manual run.
+    // The echo provider can turn its input context into a proposed memory. Verify the outstanding
+    // review, then dismiss it before checking the empty queue and the shortcut back to the personal chat.
+    await expect.poll(async () => (await owner.json<TaskDetail>('tasks/' + sessionId)).summary.status).toBe('idle')
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).click()
     const home = page.locator('.agents-home')
-    const resume = home.getByRole('button', { name: /今晚吃什么.*继续聊天/u })
+    await home.waitFor()
+    const proposalsPath = 'custom-agents/' + agent.id + '/proposals'
+    const pending = (await owner.json<MemoryProposalList>(proposalsPath)).proposals.filter(row => row.state === 'pending')
+    if (pending.length) {
+      await home.getByText(pending.length + ' 条待确认提议', { exact: true }).waitFor()
+      for (const proposal of pending) {
+        await owner.json(proposalsPath + '/' + proposal.id + '/dismiss', { method: 'POST', body: { requestId: randomUUID() } })
+      }
+    }
+    const resume = home.getByRole('region', { name: '上次聊到', exact: true }).getByRole('button', { name: /小林.*继续聊天/u })
     await resume.waitFor()
+    const personal = await owner.json<TaskDetail>('tasks/' + sessionId)
+    expect(await resume.locator('.work-overview-row-title').textContent()).toBe(personal.summary.title)
     await resume.click()
     await page.locator('.transcript-shell').getByText('今晚吃什么', { exact: true }).waitFor()
-    expect(await chatOf()).toEqual({ state: 'ready', sessionId })
+    const slot = await chatOf()
+    expect(slot).toEqual({
+      state: 'ready',
+      sessionId,
+      lastMessage: { at: expect.any(String), role: 'assistant', preview: expect.stringMatching(/.+/u) },
+    })
+    if (slot?.state !== 'ready') throw new Error('Missing personal chat')
     await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
     expect(await home.getByRole('region', { name: '最近定时结果', exact: true }).count()).toBe(0)
     expect(await home.getByRole('button', { name: '发给谁', exact: true }).count()).toBe(0)
-    // The phone keeps the Agent's latest topic and time on its roster row.
+    // The phone keeps the Agent's latest private message and time on its single roster row.
     await page.setViewportSize({ width: 390, height: 844 })
     const row = page.locator(`.agents-root [data-agent-id="${agent.id}"]`)
     await row.locator('time').waitFor()
-    expect(await row.locator('.space-agent-line').textContent()).toBe('今晚吃什么')
+    expect(await row.locator('.unified-im-preview').textContent()).toBe(slot.lastMessage!.preview)
     expect(await row.getByText('继续聊天', { exact: true }).isVisible()).toBe(true)
-    expect(await page.locator('.agents-root').getByText('今晚吃什么', { exact: true }).count()).toBe(1)
+    expect(await page.locator('.agents-root').getByText(slot.lastMessage!.preview, { exact: true }).count()).toBe(1)
     expect(await row.locator('xpath=..').getByRole('button', { name: '聊天', exact: true }).count()).toBe(0)
     await shoot(page, 'agents-page-after', [
       [1440, 'light'],

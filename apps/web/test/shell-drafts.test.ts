@@ -177,6 +177,8 @@ async function mountApp(tasks: TaskSummary[], selected: string) {
   document.body.append(container)
   root = createRoot(container)
   await act(async () => root!.render(createElement(App)))
+  // Authentication starts the shell import. Wait for its commit before locating the draft editor.
+  await act(async () => vi.dynamicImportSettled())
   await settle()
   return {
     host,

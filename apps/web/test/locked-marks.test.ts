@@ -76,7 +76,7 @@ const LOCKED_SOURCES: ReadonlyArray<[file: string, what: string, needle: RegExp]
   ['conversation/TurnCards.tsx', '结果未知 · 重试', /icon=\{UndoGlyph\}\s+data-lock=\{unknown \? '' : undefined\}/u],
   ['panel/delivery/parts.tsx', '交付的一行', /className="delivery-line" data-tone=\{tone\} data-lock=\{locked \? '' : undefined\}/u],
   [
-    'panel/delivery/DeliveryPanel.tsx',
+    'panel/delivery/deliveryCards.tsx',
     '提交或推送结果未知',
     /<Line\s+locked\s+tone="muted"\s+icon=\{CircleHelp\}\s+detail=\{COPY\.unknownDetail\(unknown\.kind\)\}/u,
   ],
