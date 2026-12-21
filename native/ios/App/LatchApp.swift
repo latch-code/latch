@@ -61,8 +61,19 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
         // Push is only a hint. No body is decrypted or write replayed while the App is closed.
-        NotificationCenter.default.post(name: .latchStatusHint, object: nil)
-        completionHandler(.noData)
+        guard PhonePushWithdraw.names(userInfo) else {
+            NotificationCenter.default.post(name: .latchStatusHint, object: nil)
+            completionHandler(.noData)
+            return
+        }
+        // A withdraw only tidies what was delivered: it neither connects nor refreshes.
+        guard let withdraw = PhonePushWithdraw(userInfo, routes: PhonePush.shared.knownRoutes) else {
+            completionHandler(.noData)
+            return
+        }
+        Task { @MainActor in
+            completionHandler(await PhonePush.shared.withdraw(withdraw) ? .newData : .noData)
+        }
     }
 }
 extension Notification.Name {

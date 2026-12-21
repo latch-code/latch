@@ -30,7 +30,24 @@ import UserNotifications
     static let heartbeat: TimeInterval = 5
     /** The Host's flags that decide what is registered; a change is checked at once. */
     static func offered(_ snapshot: NativeJSON) -> [Bool] {
-        [snapshot["host"]["native"]["attentionPush"].bool, snapshot["host"]["native"]["attentionPreview"].bool]
+        let native = snapshot["host"]["native"]
+        return [native["attentionPush"].bool, native["attentionPreview"].bool, native["attentionEnvironment"].bool, native["attentionWithdraw"].bool]
+    }
+    /**
+     * Which APNs environment this build's tokens belong to: the simulator's are sandbox; a build with no embedded profile
+     * is from the App Store or TestFlight. Nil when a profile is there but names none, so the Host tries both.
+     */
+    static let environment: PhonePushEnvironment? = {
+        #if targetEnvironment(simulator)
+        return .sandbox
+        #else
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") else { return .production }
+        return (try? Data(contentsOf: url)).flatMap(PhonePushEnvironment.profile)
+        #endif
+    }()
+    /** The environment to send, only to a Host whose request schemas accept it. */
+    private static func environment(for snapshot: NativeJSON) -> PhonePushEnvironment? {
+        snapshot["host"]["native"]["attentionEnvironment"].bool ? environment : nil
     }
     private static let preferences = "LatchBackgroundAttentionRoutes"
     static let completionsKey = "LatchBackgroundAttentionCompletions"
@@ -56,6 +73,8 @@ import UserNotifications
     private var routes: [String: String] { UserDefaults.standard.dictionary(forKey: Self.preferences) as? [String: String] ?? [:] }
     private func key(_ host: RegisteredHost) -> String { LinkBytes.hex(Data(SHA256.hash(data: Data(host.id.utf8)))) }
     func route(_ host: RegisteredHost?) -> String? { host.flatMap { routes[key($0)] } }
+    /** Every route this phone registered, whichever computer it is for. */
+    var knownRoutes: Set<String> { Set(routes.values) }
     func updateForegroundContext(model: PhoneModel, active: Bool) {
         foregroundModel = model
         foregroundSceneActive = active
@@ -137,14 +156,41 @@ import UserNotifications
         Task { await ensureLocalAuthorization() }
     }
     /** Updates the iOS home-screen icon badge only when authorized and the bounded count actually changes. */
-    func syncBadge(count: Int) {
+    @discardableResult
+    func syncBadge(count: Int) -> Task<Void, Never>? {
         let clamped = max(0, min(count, 999))
-        guard isAuthorizedForUserNotifications else { return }
-        guard lastAppliedBadge != clamped else { return }
+        guard isAuthorizedForUserNotifications else { return nil }
+        guard lastAppliedBadge != clamped else { return nil }
         lastAppliedBadge = clamped
-        Task {
+        return Task {
             try? await UNUserNotificationCenter.current().setBadgeCount(clamped)
         }
+    }
+    /**
+     * Removes the delivered alerts a Host's background push names, and sets the badge it carries. Returns once both are
+     * done; true when an alert was removed. Opens no connection and reads no key.
+     */
+    func withdraw(_ push: PhonePushWithdraw) async -> Bool {
+        let center = UNUserNotificationCenter.current()
+        let stale = await center.deliveredNotifications().compactMap { note -> String? in
+            guard note.request.trigger is UNPushNotificationTrigger else { return nil }
+            let info = note.request.content.userInfo
+            guard (info["route"] as? String) == push.route, let ticket = info["ticket"] as? String,
+                  push.tickets.contains(ticket) else { return nil }
+            return note.request.identifier
+        }
+        if !stale.isEmpty {
+            center.removeDeliveredNotifications(withIdentifiers: stale)
+            // The removal returns before it is done; one more read waits for it.
+            _ = await center.deliveredNotifications()
+        }
+        if let count = push.badgeCount, badgeMode != .off {
+            // A background launch may not have read the authorization yet.
+            let settings = await center.notificationSettings()
+            if authorizationStatus != settings.authorizationStatus { authorizationStatus = settings.authorizationStatus }
+            await syncBadge(count: count)?.value
+        }
+        return !stale.isEmpty
     }
     /** Removes delivered local fallback alerts for one session as soon as the user views or clears it. */
     func retractDelivered(forSession sessionId: String, computer: String?) {
@@ -462,6 +508,7 @@ import UserNotifications
         if acknowledgedToken[host.id] == tokenSig || acknowledged[host.id]?.hasPrefix(tokenSig + "-") == true { return }
         var value: [String: NativeJSON] = ["route": .string(route), "token": .string(device)]
         if let liveStart { value["start"] = .string(liveStart) }
+        if let environment = Self.environment(for: model.snapshot) { value["environment"] = .string(environment.rawValue) }
         do {
             try await workspace.refreshAttentionToken(.object(value))
             guard self.route(host) == route, model.workspace === workspace else { return }
@@ -505,7 +552,11 @@ import UserNotifications
             if let previewKey { previewSignatures[route] = LinkBytes.hex(Data(SHA256.hash(data: previewKey))) }
         }
         let previewSignature = wantsPreview ? previewSignatures[route] ?? "" : ""
-        let signature = device + "-" + (liveStart ?? "") + "-" + previewSignature + "-" + (completions ? "1" : "0") + "-" + (failures ? "1" : "0") + "-" + badgeMode.wireValue
+        let environment = Self.environment(for: model.snapshot)
+        let withdraw = model.snapshot["host"]["native"]["attentionWithdraw"].bool
+        // `syncTokenOnly` reads the leading `device-start-`; what follows may grow.
+        let signature = device + "-" + (liveStart ?? "") + "-" + previewSignature + "-" + (completions ? "1" : "0") + "-" + (failures ? "1" : "0")
+            + "-" + badgeMode.wireValue + "-" + (environment?.rawValue ?? "") + "-" + (withdraw ? "1" : "0")
         do {
             if acknowledged[host.id] != signature {
                 if wantsPreview, previewKey == nil, !previewSignature.isEmpty {
@@ -524,6 +575,8 @@ import UserNotifications
                 ]
                 if let liveStart { value["start"] = .string(liveStart) }
                 if let previewKey { value["previewKey"] = .string(previewKey.base64EncodedString()) }
+                if let environment { value["environment"] = .string(environment.rawValue) }
+                if withdraw { value["withdraw"] = .bool(true) }
                 try await workspace.setAttentionSubscription(.object(value))
                 guard self.route(host) == route, model.workspace === workspace else { return }
                 acknowledged[host.id] = signature

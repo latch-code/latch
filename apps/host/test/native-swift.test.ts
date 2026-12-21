@@ -7794,6 +7794,45 @@ S4 -->|是\n继续| End["保留\\n"]`
     for (const name of transient) expect(shown[name], name).toEqual(['retry', 'notice'])
     for (const name of final) expect(shown[name], name).toEqual(['notice', 'notice'])
   })
+  it('reads the APNs environment from a profile and acts only on a well-formed withdraw for a known route', async () => {
+    const wrapped = (plist: string) =>
+      Buffer.concat([Buffer.from([0x30, 0x82, 0x00, 0xff, 0x06, 0x09]), Buffer.from(plist), Buffer.from([0x00, 0xa0, 0x82])]).toString(
+        'base64',
+      )
+    const entitlements = (entry: string) =>
+      wrapped(`<plist><dict><key>Entitlements</key><dict>${entry}<key>team</key><string>production</string></dict></dict></plist>`)
+    const route = '6f1c2b0e-8a4d-4c55-9b0e-2f7a1d3c4b5e'
+    const ticket = 'a'.repeat(32)
+    const other = '0123456789abcdef'.repeat(2)
+    const result = await invoke({
+      operation: 'phonePushWithdraw',
+      profiles: [
+        entitlements('<key>aps-environment</key>\n\t\t<string>development</string>'),
+        entitlements('<key>aps-environment</key><string>production</string>'),
+        entitlements(''),
+        // A value missing after the key never borrows a later string.
+        entitlements('<key>aps-environment</key><true/>'),
+        entitlements('<key>aps-environment</key><string>staging</string>'),
+      ],
+      routes: [route],
+      pushes: [
+        { aps: { 'content-available': 1 }, route, dismiss: [ticket, other, ticket], badgeCount: 3 },
+        { route, dismiss: [ticket] },
+        { route: '7f1c2b0e-8a4d-4c55-9b0e-2f7a1d3c4b5e', dismiss: [ticket] },
+        { route, dismiss: [] },
+        { route, dismiss: Array.from({ length: 17 }, () => ticket) },
+        { route, dismiss: [ticket.toUpperCase()] },
+        { route, dismiss: [ticket, 7] },
+        { route, dismiss: [ticket], badgeCount: 1000 },
+        { route, dismiss: [ticket], badgeCount: true },
+        { route, dismiss: ticket },
+      ],
+    })
+    expect(result).toEqual({
+      environments: ['sandbox', 'production', null, null, null],
+      pushes: [[route, [other, ticket].sort(), 3], [route, [ticket], null], null, null, null, null, null, null, null, null],
+    })
+  })
   it('marks a session read or unread on this device and back again, and speaks only a session waiting, finished or failed', async () => {
     const result = await invoke({
       operation: 'phoneListUndo',

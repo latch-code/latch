@@ -143,9 +143,14 @@ struct PhoneSettingsView: View {
                         }
                         .padding(.vertical, 2)
                     }
-                    Toggle("这台电脑的锁屏提醒", isOn: Binding(get: { pushOn }, set: { next in
+                    Toggle(isOn: Binding(get: { pushOn }, set: { next in
                         Task { await push.toggle(next, model: model) }
-                    })).disabled(push.changing || !model.connected || !pushOffered && !pushOn)
+                    })) {
+                        Text("这台电脑的锁屏提醒")
+                        if pushOffered, let via = pushViaLabel(model.snapshot["host"]["native"]["attentionPushVia"].string) {
+                            Text(via)
+                        }
+                    }.disabled(push.changing || !model.connected || !pushOffered && !pushOn)
                     let enabledChannels = Int(model.snapshot["host"]["native"]["pushChannels"]["enabledCount"].integer ?? 0)
                     if enabledChannels > 0 {
                         LabeledContent("低功耗推送通道", value: "电脑已启用 \(enabledChannels) 个")
@@ -284,6 +289,13 @@ struct PhoneSettingsView: View {
             }
         }
         #endif
+    }
+    private func pushViaLabel(_ via: String?) -> String? {
+        switch via {
+        case "direct": "直连"
+        case "relay-bridge": "经中继"
+        default: nil
+        }
     }
 }
 

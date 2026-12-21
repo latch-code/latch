@@ -61,3 +61,22 @@ func phoneListUndoFixture(_ input: Data) throws -> [String: Any] {
     }
     return ["seen": steps, "speech": speech]
 }
+
+/**
+ * The APNs environment read from each profile (base64; padding stands for the CMS wrapper), and each background push
+ * the phone would act on as a withdraw: `[route, sorted tickets, badge]`, or null when it is refused.
+ */
+func phonePushWithdrawFixture(_ input: Data) throws -> [String: Any] {
+    let value = try NativeJSON.decode(input)
+    let environments: [Any] = value["profiles"].array.map { profile in
+        let bytes = profile.string.flatMap { Data(base64Encoded: $0) } ?? Data()
+        return PhonePushEnvironment.profile(bytes)?.rawValue ?? NSNull()
+    }
+    let object = try JSONSerialization.jsonObject(with: input) as? [String: Any] ?? [:]
+    let routes = Set(value["routes"].array.compactMap(\.string))
+    let pushes: [Any] = (object["pushes"] as? [[String: Any]] ?? []).map { push in
+        guard let withdraw = PhonePushWithdraw(push, routes: routes) else { return NSNull() }
+        return [withdraw.route, withdraw.tickets.sorted(), withdraw.badgeCount ?? NSNull()] as [Any]
+    }
+    return ["environments": environments, "pushes": pushes]
+}

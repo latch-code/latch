@@ -134,6 +134,7 @@ do {
     case "revealMeasure": result = try revealMeasureFixture(data)
     case "rejectionNote": result = try rejectionNoteFixture(data)
     case "phoneFailures": result = try phoneFailuresFixture(data)
+    case "phonePushWithdraw": result = try phonePushWithdrawFixture(data)
     case "phoneListUndo": result = try phoneListUndoFixture(data)
     case "phoneTranscriptTurns": result = try phoneTranscriptTurnsFixture(data)
     case "phoneOptimizations": result = try await phoneOptimizationsFixture()
