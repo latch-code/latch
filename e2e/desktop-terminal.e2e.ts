@@ -298,7 +298,8 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       await tabs.getByRole('tab', { name: '终端 1', exact: true }).focus()
       const inactiveCursor = rows.locator('.xterm-cursor-outline')
       await inactiveCursor.waitFor({ state: 'attached' })
-      expect(await inactiveCursor.evaluate(cell => getComputedStyle(cell).outlineColor)).toBe(terminalPaint.textColor)
+      // xterm may replace the cursor cell between focus leaving and its first paint.
+      await expect.poll(() => inactiveCursor.evaluate(cell => getComputedStyle(cell).outlineColor)).toBe(terminalPaint.textColor)
       await page.screenshot({ path: 'test-results/desktop-terminal/inactive-prompt-dark.png' })
 
       // The terminal renderer owns its pixels while the surrounding safety text stays covered by the secure layer.
@@ -651,7 +652,8 @@ describe.skipIf(!electronE2E || process.platform !== 'darwin')('native desktop s
       const selected = await owner.addFolders({ name: '终端验收项目', paths: [projectPath] })
       expect(selected.status).toBe(201)
       const { workspace } = (await selected.json()) as { workspace: WorkspaceInfo }
-      const projectPicker = page.locator('.workbench-home .home-headline').getByRole('button').first()
+      // The first folder arrives over the Host stream. Until then the headline still offers 添加项目.
+      const projectPicker = page.locator('.workbench-home .home-headline').getByRole('button', { name: /^项目：/u })
       await projectPicker.click()
       await page.getByRole('menu', { name: '项目', exact: true }).getByText('终端验收项目', { exact: true }).click()
       // The dock stays open on the new target, so its first terminal starts at once; no button in between.

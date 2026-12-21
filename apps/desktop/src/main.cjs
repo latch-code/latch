@@ -2191,7 +2191,8 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     gestureOf,
     localRequest,
     proxyFor: hostId => computers.proxyFor(hostId),
-    openSession: showComputer,
+    // Keep the source work item available for a follow-up while the result opens at its exact turn.
+    openSession: openComputer,
     async confirm({ hostId, agentId, agentName, text }) {
       const parent = mainWindow
       if (!parent || parent.isDestroyed() || !parent.isFocused() || !dialogGate.enter()) return false
