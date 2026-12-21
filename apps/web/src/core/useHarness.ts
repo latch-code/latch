@@ -7,6 +7,7 @@ import type { EnrolledResult } from './enrollment.ts'
 import { backoffDelay, connectEventStream, STREAM_STALE_MS, type EventStreamConnection } from './eventStream.ts'
 import { frameGate } from './frameGate.ts'
 import { bodyOnlyChange, LiveDetail } from './liveDetail.ts'
+import { noteStreamLost, noteStreamOpen, noteSynced, noteTranscriptLive } from './reconnectTimings.ts'
 import { connectionFailure, noticeOf, parseHostState, refusesOnlySession, type ConnectionFailure, type HostNotice } from './hostState.ts'
 import { hostView } from './permissions.ts'
 import { observeHostTime } from './hostClock.ts'
@@ -33,19 +34,43 @@ const SYNC_PRIORITY: Record<SyncMode, number> = { list: 0, poll: 1, all: 2 }
 function streamIsFresh(stream: EventStreamConnection | undefined): boolean {
   return stream?.open === true && stream.lastActivityAt !== undefined && Date.now() - stream.lastActivityAt < STREAM_STALE_MS
 }
-export const snapshotAuthority = (snapshot: AppSnapshot) =>
-  JSON.stringify([
-    snapshot.instanceId,
-    snapshot.host?.hostId,
-    snapshot.device.id,
-    snapshot.device.status,
-    snapshot.device.listener,
-    snapshot.device.dataScope,
-    snapshot.device.scopes.toSorted(),
-  ])
+/**
+ * Whether many clients may lose this Host at once and must not all come back in the same instant: another computer's
+ * window, or a browser reaching the Host over the network rather than this computer's loopback.
+ */
+function sharedReconnect(): boolean {
+  const shell = currentShell()
+  if (shell) return shell.remote === true
+  if (typeof location === 'undefined' || location.protocol !== 'https:') return false
+  const host = location.hostname.toLowerCase()
+  return !(host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || host === '::1' || /^127\./u.test(host))
+}
 
-type DetailView = { detail: TaskDetail | null; cached: boolean }
-const EMPTY_DETAIL: DetailView = { detail: null, cached: false }
+const scopeParts = (snapshot: AppSnapshot) => [
+  snapshot.host?.hostId,
+  snapshot.device.id,
+  snapshot.device.status,
+  snapshot.device.listener,
+  snapshot.device.dataScope,
+  snapshot.device.scopes.toSorted(),
+]
+export const snapshotAuthority = (snapshot: AppSnapshot) => JSON.stringify([snapshot.instanceId, ...scopeParts(snapshot)])
+/**
+ * The authority without the Host process: the same Host, device, permission projection and data scope. When only the
+ * instance changed (a restart or a crash), what this device was shown is still its own to see until the new instance
+ * answers; see `DetailView.retained`.
+ */
+export const snapshotScope = (snapshot: AppSnapshot) => JSON.stringify(scopeParts(snapshot))
+
+/**
+ * `cached`: a warm detail read earlier under this authority, awaiting its first confirmed read. `retained`: the last
+ * detail the previous Host instance gave, kept on screen (not live, its record actions paused) until the new instance's
+ * detail replaces it whole. Neither is ever merged into a listing, joined with a newer page or kept in a cache.
+ */
+type DetailView = { detail: TaskDetail | null; cached: boolean; retained: boolean }
+const EMPTY_DETAIL: DetailView = { detail: null, cached: false, retained: false }
+/** The detail accepted under the current authority, if any. */
+const acceptedOf = (view: DetailView) => (view.cached || view.retained ? null : view.detail)
 
 /** Why the page needs (re-)enrollment, plus the old device name for the legacy re-confirmation page. */
 export interface AuthState {
@@ -245,15 +270,16 @@ export function useHarness(startAtHome = false) {
     setDetailView(latestDetail.current)
   }, [])
   const publishDetail = useCallback(
-    (next: TaskDetail | null, cached = false) => {
-      if (!next) cancelOlderRead(guard.current.sessionId)
+    (next: TaskDetail | null, cached = false, retained = false) => {
+      if (!next || retained) cancelOlderRead(guard.current.sessionId)
       const previous = latestDetail.current.detail
       // Rows can be added above the reader or trimmed by a refresh. Capture the visible row before either commit.
       if (next && previous?.summary.id === next.summary.id) {
         const change = (next.history?.start ?? 0) - (previous.history?.start ?? 0)
         if (change !== 0) announceOlderRows(next.summary.id, change > 0)
       }
-      latestDetail.current = next === null ? EMPTY_DETAIL : { detail: next, cached }
+      latestDetail.current = next === null ? EMPTY_DETAIL : { detail: next, cached, retained }
+      if (next && !cached && !retained) noteTranscriptLive()
       // Quietly: the transcript takes it with the root's render, never before it, so it cannot show a body with a stale history.
       liveDetail.set(next, false)
       drawRoot()
@@ -312,6 +338,7 @@ export function useHarness(startAtHome = false) {
         && root.detail !== null
         && next.detail !== null
         && root.cached === next.cached
+        && root.retained === next.retained
         && bodyOnlyChange(root.detail, next.detail)
       liveDetail.set(next.detail, transcriptOnly)
       if (paceTimer.current === null) drawAll()
@@ -323,7 +350,7 @@ export function useHarness(startAtHome = false) {
   })
   const publishBody = useCallback(
     (next: TaskDetail, merged: AppSnapshot | null) => {
-      latestDetail.current = { detail: next, cached: false }
+      latestDetail.current = { detail: next, cached: false, retained: false }
       if (merged) latestSnapshot.current = merged
       drawBody()
     },
@@ -464,7 +491,15 @@ export function useHarness(startAtHome = false) {
               seededAgents.current.clear()
               activeStream.current?.clear()
               activeStream.current?.stream.close()
-              publishDetail(null)
+              // Only the Host process changed and the session is still listed: what was shown stays, not live, until this
+              // pass reads the new instance's detail and replaces it whole. Anything else withdraws it at once.
+              const held = latestDetail.current.detail
+              const keep =
+                held !== null
+                && snapshotScope(previous) === snapshotScope(next)
+                && held.summary.id === guard.current.sessionId
+                && next.tasks.some(task => task.id === held.summary.id)
+              publishDetail(keep ? held : null, false, keep)
             }
             signedOut.current = false
             setAuth(null)
@@ -489,7 +524,7 @@ export function useHarness(startAtHome = false) {
             if (unlisted !== null) publishRemoval(unlisted, next.device.dataScope === 'all')
             const id = guard.current.sessionId
             const listed = id !== null && next.tasks.some(task => task.id === id)
-            const activeDetail = latestDetail.current.cached ? null : latestDetail.current.detail
+            const activeDetail = acceptedOf(latestDetail.current)
             // When the open session's summary moved ahead of its already-shown detail, hold the listing until the matching
             // detail arrives so summary and config/messages commit in one render instead of a split frame.
             const holdForDetail =
@@ -581,11 +616,7 @@ export function useHarness(startAtHome = false) {
                       : await readTaskDetail(detailTicket.sessionId, controller.signal, conditional)
                 } catch (cause) {
                   if (holdForDetail && alive.current && guard.current.current(detailTicket))
-                    publishSnapshot(
-                      mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail),
-                      currentResync,
-                      pass,
-                    )
+                    publishSnapshot(mergeTaskSnapshot(next, acceptedOf(latestDetail.current)), currentResync, pass)
                   throw cause
                 }
                 if (!alive.current || !guard.current.current(detailTicket)) continue
@@ -596,12 +627,9 @@ export function useHarness(startAtHome = false) {
                 // Missing while a Harness is off, starting or failed to list is not a deletion: only a whole listing
                 // proves the session is gone. Until then it stays selected with what was last read.
                 if (nextDetail === null) {
-                  if (holdForDetail)
-                    publishSnapshot(
-                      mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail),
-                      currentResync,
-                      pass,
-                    )
+                  // Nothing of the new instance's stands behind what the previous one showed.
+                  if (latestDetail.current.retained) publishDetail(null)
+                  if (holdForDetail) publishSnapshot(mergeTaskSnapshot(next, acceptedOf(latestDetail.current)), currentResync, pass)
                   if (missingMeansDeleted(next)) {
                     guard.current.forget(detailTicket.sessionId)
                     guard.current.select(null)
@@ -627,20 +655,10 @@ export function useHarness(startAtHome = false) {
                     publishDetail(latestDetail.current.detail, false)
                     setConfirmedDetailRead({ sessionId: detailTicket.sessionId, pass })
                   }
-                  if (holdForDetail)
-                    publishSnapshot(
-                      mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail),
-                      currentResync,
-                      pass,
-                    )
+                  if (holdForDetail) publishSnapshot(mergeTaskSnapshot(next, acceptedOf(latestDetail.current)), currentResync, pass)
                 }
               } else {
-                if (holdForDetail)
-                  publishSnapshot(
-                    mergeTaskSnapshot(next, latestDetail.current.cached ? null : latestDetail.current.detail),
-                    currentResync,
-                    pass,
-                  )
+                if (holdForDetail) publishSnapshot(mergeTaskSnapshot(next, acceptedOf(latestDetail.current)), currentResync, pass)
                 if (detailTicket.sessionId === null) publishDetail(null)
                 else if (unchanged) {
                   setConfirmedDetailRead({ sessionId: detailTicket.sessionId, pass })
@@ -653,6 +671,7 @@ export function useHarness(startAtHome = false) {
             if (!alive.current || controller.signal.aborted || !guard.current.current(readTicket)) continue
             if (detailSession !== null && refusesOnlySession(cause, listingSucceeded)) {
               // The Host answered this pass: the connection holds, and the session says why.
+              if (latestDetail.current.retained) publishDetail(null)
               setSessionRefusal({ sessionId: detailSession, cause })
               finishSync()
               continue
@@ -1017,7 +1036,7 @@ export function useHarness(startAtHome = false) {
         if (result && result.ok) lastHostStatusRef.current = result.lifecycle.host.status
       })
       .catch(() => {})
-    const stopResume = shellLifecycle?.onResume?.(recoverInitialConnection)
+    const stopResume = (shellLifecycle?.onResume ?? shell?.wake?.onResume)?.(recoverInitialConnection)
     const stopLifecycle = shellLifecycle?.subscribe?.(next => {
       if (next.host.status === 'running' && latestSnapshot.current === null && lastSyncFailure.current !== null) recoverInitialConnection()
     })
@@ -1139,7 +1158,9 @@ export function useHarness(startAtHome = false) {
       openGeneration++
       const confirm = confirmRead()
       void (done ?? synchronize('all', true)).then(ok => {
-        if (ok) confirm()
+        if (!ok) return
+        confirm()
+        noteSynced()
       })
     }
     /** The Host's own word on why it stops answering decides when to try again and what the page says meanwhile. */
@@ -1222,6 +1243,7 @@ export function useHarness(startAtHome = false) {
       {
         onOpen: () => {
           if (disposed || !guard.current.current(ticket)) return
+          noteStreamOpen()
           setFailure(previous => (previous?.kind === 'unreachable' ? { kind: 'sync-failed' } : previous))
           lastErrorSyncAt = 0
           lastErrorStatus = null
@@ -1270,6 +1292,7 @@ export function useHarness(startAtHome = false) {
         },
         onError: status => {
           if (disposed || !guard.current.current(ticket)) return
+          noteStreamLost()
           openingRead = undefined
           shadow?.reset()
           wakeRead = undefined
@@ -1299,8 +1322,9 @@ export function useHarness(startAtHome = false) {
         },
       },
       {
-        taskDelta: ticket.sessionId !== null && currentShell()?.remote !== true,
-        jitter: currentShell()?.remote === true,
+        // Other computers' windows too: their proxy passes the header on, and a Host that does not know it sends whole states.
+        taskDelta: ticket.sessionId !== null,
+        jitter: sharedReconnect(),
       },
     )
     activeStream.current = {
@@ -1371,7 +1395,8 @@ export function useHarness(startAtHome = false) {
       reconnect()
     }
     const shellLifecycle = currentShell()?.lifecycle
-    const stopResume = shellLifecycle?.onResume?.(() => {
+    const onResume = shellLifecycle?.onResume ?? currentShell()?.wake?.onResume
+    const stopResume = onResume?.(() => {
       if (!disposed && isOnline()) reconnect(true)
     })
     const stopLifecycle = shellLifecycle?.subscribe?.(next => {
@@ -1409,6 +1434,8 @@ export function useHarness(startAtHome = false) {
     /** The open session's newest text, ahead of `detail` while a reply streams; only the transcript reads it. */
     liveDetail,
     cachedDetail: detailView.cached,
+    /** `detail` is the previous Host instance's, shown until the new instance's replaces it: not live, not acted on. */
+    retainedDetail: detailView.retained,
     confirmedDetailRead,
     currentSyncPass,
     selectedId,

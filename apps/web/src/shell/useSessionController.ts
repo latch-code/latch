@@ -119,7 +119,8 @@ import {
   type SeenState,
   projectOf,
 } from '../sessions.ts'
-import { useReadingPosition } from '../core/useReadingPosition.ts'
+import { useNewContentMark, useReadingPosition } from '../core/useReadingPosition.ts'
+import { useGrace } from '../core/grace.ts'
 import { useWindowedReading } from '../hooks/useWindowedReading.ts'
 import { currentShell, shellFolders } from '../core/shell.ts'
 import { useEarlierDraft } from '../composer/useEarlierDraft.ts'
@@ -133,7 +134,7 @@ import { type RunState } from '../composer/Composer.tsx'
 import { type MenuSection } from '../components/overlays.tsx'
 import { type ApprovalStatus } from '../composer/ApprovalDrawer.tsx'
 import { codeRootWorkspace } from '../components/CodeRootNotice.tsx'
-import { deliveredSubmission, queuedTwin, sendingMessageFor } from '../core/sendingMessage.ts'
+import { deliveredSubmission, queuedTwin, readDeliveryEvidence, sendingMessageFor } from '../core/sendingMessage.ts'
 import { toolRowId } from '../conversation.ts'
 import { rebuiltFrom } from '../history/model.ts'
 import { failureAction } from '../conversation/failureAction.ts'
@@ -390,7 +391,7 @@ export function useSessionController({
   onForegroundSent: () => void
 }) {
   const locale = useLocale()
-  const { selectedId, detail, cachedDetail, select, adoptDetail, refresh, waitSync } = harness
+  const { selectedId, detail, cachedDetail, retainedDetail, select, adoptDetail, refresh, waitSync } = harness
   const inputId = inputTarget === 'new' ? null : selectedId
   const catalog = snapshot.catalog
   const shell = currentShell()
@@ -423,7 +424,8 @@ export function useSessionController({
   const privateDraftId = useRef<string | null>(null)
   const current = detail?.summary.id === selectedId && (!privateSession(detail.summary) || privateVisible) ? detail : null
   const listed = snapshot.tasks.find(task => task.id === selectedId && (!privateSession(task) || privateVisible))
-  const preferDetail = current !== null && !cachedDetail && (current.sync === undefined || detailOwnsSummary(snapshot, current))
+  const preferDetail =
+    current !== null && !cachedDetail && !retainedDetail && (current.sync === undefined || detailOwnsSummary(snapshot, current))
   const summary = preferDetail ? current.summary : (listed ?? current?.summary)
   if (summary && privateSession(summary) && selectedId) privateDraftId.current = selectedId
   else if (privateDraftId.current !== selectedId) privateDraftId.current = null
@@ -664,6 +666,22 @@ export function useSessionController({
     }),
     current,
   )
+  // 新: where what came while the reader was away begins. Present only with the live record of this instance on screen; a
+  // reconnect short enough that the page never showed it is not being away.
+  const messageIds = useMemo(() => current?.messages.map(message => message.id) ?? [], [current?.messages])
+  const connectionAway = useGrace(harness.connection === 'reconnecting' || harness.connection === 'offline')
+  const newMark = useNewContentMark(reading, {
+    sessionId: selectedId,
+    ids: messageIds,
+    present:
+      !connectionAway
+      && harness.connection !== 'connecting'
+      && !cachedDetail
+      && !retainedDetail
+      && current?.summary.id === selectedId
+      && !startingFromHome,
+    sending: submission.sendingMessage?.submission.requestId ?? '',
+  })
   /**
    * The open session can start its next prompt on a new context: the harness takes it and this device may send. Not
    * when the Host has cleared it already, since nothing is left to keep, nor in a session that only opens to be read.
@@ -1177,11 +1195,14 @@ export function useSessionController({
   const currentPending = current ? submission.pendingFor(`session:${current.summary.id}`) : null
   const currentPendingSending = current ? submission.sendingFor(`session:${current.summary.id}`) : false
   useEffect(() => {
-    if (currentPending && !currentPendingSending && deliveredSubmission(currentPending, current)) void settleListed(currentPending, false)
-  }, [currentPending, currentPendingSending, current, settleListed])
+    // The previous Host instance's record is no evidence for the new one.
+    if (currentPending && !currentPendingSending && !retainedDetail && deliveredSubmission(currentPending, current))
+      void settleListed(currentPending, false)
+  }, [currentPending, currentPendingSending, current, retainedDetail, settleListed])
   // Back online after an unconfirmed send: each pending request (with its own requestId) goes once by itself, so the
   // Host's answer settles it, or its own card stays with the reason. Another window already retrying it is left to do so.
   const lastConnection = useRef(harness.connection)
+  const readEvidence = (path: string) => api<TaskDetail>(path, { timeoutMs: 5_000 }).catch(() => null)
   const retryHeld = useStableCallback(async () => {
     const items = submission.allPending
     if (!items.length) return
@@ -1197,7 +1218,7 @@ export function useSessionController({
         // Evidence first: the session read afresh lists it, so it was delivered. Only otherwise the same request goes again,
         // which the Host answers from its receipt if it took the first.
         if (pending.sessionId !== undefined) {
-          const fresh = await api<TaskDetail>(`tasks/${encodeURIComponent(pending.sessionId)}`, { timeoutMs: 5_000 }).catch(() => null)
+          const fresh = await readDeliveryEvidence(pending, readEvidence)
           if (submissionRef.current.pendingFor(target)?.requestId !== pending.requestId) return
           if (deliveredSubmission(pending, fresh)) {
             await settleListed(pending, false)
@@ -1235,7 +1256,7 @@ export function useSessionController({
     try {
       if (targetPending.sessionId !== undefined) {
         const id = targetPending.sessionId
-        const fresh = await api<TaskDetail>(`tasks/${encodeURIComponent(id)}`, { timeoutMs: 5_000 }).catch(() => null)
+        const fresh = await readDeliveryEvidence(targetPending, readEvidence)
         const detail = fresh ?? (current?.summary.id === id ? current : null)
         if (deliveredSubmission(targetPending, detail)) {
           await settleListed(targetPending, true)
@@ -2907,6 +2928,7 @@ export function useSessionController({
     stopBlocking,
     reveal,
     jumpToLatest,
+    newMark,
     openApprovals,
     openApproval,
     previousApprovals,

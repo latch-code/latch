@@ -380,7 +380,7 @@ describe.skipIf(process.platform !== 'darwin' || latchEnv(process.env, 'ELECTRON
           return { keys: Object.keys(shell).sort(), computers: Object.keys(shell.computers).sort(), remote: shell.remote }
         })
         expect(remoteShell).toEqual({
-          keys: ['about', 'computers', 'devMode', 'kind', 'lights', 'platform', 'remote', 'settings', 'spaces'],
+          keys: ['about', 'computers', 'devMode', 'kind', 'lights', 'platform', 'remote', 'settings', 'spaces', 'wake'],
           computers: [
             'isWorkspaceActive',
             'list',

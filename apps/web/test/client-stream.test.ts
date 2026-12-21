@@ -463,6 +463,115 @@ describe('fetch-based event stream connection', () => {
       connection.close()
     }
   })
+
+  /** A stream per request whose body the test writes to; each request's headers are kept. */
+  function controlledStreams() {
+    const requests: Headers[] = []
+    const bodies: ReadableStreamDefaultController<Uint8Array>[] = []
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      requests.push(new Headers(init?.headers))
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          bodies.push(controller)
+          controller.enqueue(new TextEncoder().encode(`event: refresh\ndata: {"n":${requests.length}}\n\n`))
+        },
+      })
+      init?.signal?.addEventListener('abort', () => {
+        void stream.cancel().catch(() => {})
+      })
+      return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    })
+    const send = (text: string) => bodies.at(-1)!.enqueue(new TextEncoder().encode(text))
+    return { requests, fetchMock: fetchMock as unknown as typeof fetch, send }
+  }
+
+  it('reports a silent visible stream after twice the heartbeat and a margin, and never a hidden one', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const fakeDocument = { visibilityState: 'hidden' as DocumentVisibilityState }
+    vi.stubGlobal('document', fakeDocument)
+    const { requests, fetchMock, send } = controlledStreams()
+    const onError = vi.fn()
+    const connection = connectEventStream(
+      '/link/api/events',
+      { onOpen: () => {}, onEvent: () => {}, onError, onUnauthorized: () => 'retry' },
+      { fetch: fetchMock, initialDelayMs: 1_000 },
+    )
+    try {
+      await vi.waitFor(() => expect(requests).toHaveLength(1))
+      // Hidden: every silent stretch rotates out of sight, not only the first.
+      for (let rotation = 2; rotation <= 4; rotation++) {
+        await vi.advanceTimersByTimeAsync(35_000)
+        await vi.waitFor(() => expect(requests).toHaveLength(rotation))
+      }
+      expect(onError).not.toHaveBeenCalled()
+      // Visible, heartbeats on time: nothing happens however long it lasts.
+      fakeDocument.visibilityState = 'visible'
+      for (let beat = 0; beat < 6; beat++) {
+        await vi.advanceTimersByTimeAsync(15_000)
+        send(': heartbeat\n\n')
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      expect(onError).not.toHaveBeenCalled()
+      expect(requests).toHaveLength(4)
+      // Then silence: reported at 35 s, not at the old 45 s.
+      await vi.advanceTimersByTimeAsync(34_999)
+      expect(onError).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1))
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('asks for changes again after a repair once whole states flow, a bounded number of times, out of sight', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.stubGlobal('document', { visibilityState: 'visible' })
+    const { requests, fetchMock, send } = controlledStreams()
+    const onError = vi.fn()
+    const opened = vi.fn()
+    const repaired: boolean[] = []
+    const connection = connectEventStream(
+      '/link/api/events?sessionId=a',
+      {
+        onOpen: opened,
+        onError,
+        onUnauthorized: () => 'retry',
+        onEvent: event => {
+          if (event.event === 'task-delta') repaired.push(connection.repair())
+        },
+      },
+      { fetch: fetchMock, taskDelta: true, renegotiateAfterMs: 60_000, maxRenegotiations: 2 },
+    )
+    const asks = () => requests.map(headers => headers.get('x-latch-state'))
+    const flowFor = async (ms: number) => {
+      for (let passed = 0; passed < ms; passed += 15_000) {
+        await vi.advanceTimersByTimeAsync(15_000)
+        send(': heartbeat\n\n')
+        await vi.advanceTimersByTimeAsync(0)
+      }
+    }
+    try {
+      await vi.waitFor(() => expect(requests).toHaveLength(1))
+      for (let round = 0; round < 3; round++) {
+        send('event: task-delta\ndata: bad\n\n')
+        await vi.waitFor(() => expect(requests).toHaveLength(2 + round * 2))
+        await flowFor(60_000)
+        if (round < 2) await vi.waitFor(() => expect(requests).toHaveLength(3 + round * 2))
+      }
+      // Two renegotiations, then whole states for good: no third.
+      await flowFor(120_000)
+      expect(asks()).toEqual(['delta-v2', null, 'delta-v2', null, 'delta-v2', null])
+      expect(repaired).toEqual([true, true, true])
+      // While it reads whole states there is nothing to repair.
+      send('event: task-delta\ndata: bad\n\n')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(repaired).toEqual([true, true, true, false])
+      expect(onError).not.toHaveBeenCalled()
+      expect(opened).toHaveBeenCalledTimes(6)
+    } finally {
+      connection.close()
+    }
+  })
 })
 
 describe('api()', () => {

@@ -182,7 +182,7 @@ export function ShellComputer({
     <ComputerChip
       snapshot={shell.snapshot}
       view={computers}
-      connection={shell.connection}
+      connection={shell.connectionShown}
       transport={shellTransport(shell)}
       side={side}
       links={{

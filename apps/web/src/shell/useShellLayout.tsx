@@ -15,7 +15,7 @@ import {
   type TerminalTarget,
   type WorkspaceInfo,
 } from '@latch-code/protocol'
-import { snapshotAuthority, type useHarness } from '../core/useHarness.ts'
+import { snapshotAuthority, type ConnectionStatus, type useHarness } from '../core/useHarness.ts'
 import type { AgentSessionView } from '../agents/agentSessionList.ts'
 import { agentActiveCode } from '../agents/workbench.ts'
 import type { PromptInput } from '../composer/PromptEditor.tsx'
@@ -121,6 +121,7 @@ import {
   type SessionFilter,
 } from '../sessions.ts'
 import { connectionWords, hostNoticeCopy } from '../core/hostState.ts'
+import { useGrace, useLatched } from '../core/grace.ts'
 import { hostNow } from '../core/hostClock.ts'
 import { computerLabel } from '../core/securityCopy.ts'
 import { deviceAccess, hostView, isHeadlessHost } from '../core/permissions.ts'
@@ -545,7 +546,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   } = session
 
   // Rows that catch a cached conversation up to its first confirmed detail arrived while the reader was away.
-  const conversationEpoch = harness.cachedDetail ? null : `${harness.resyncs}:${selectedId ?? ''}`
+  const conversationEpoch = harness.cachedDetail || harness.retainedDetail ? null : `${harness.resyncs}:${selectedId ?? ''}`
   const coarse = useCoarsePointer()
   const drawerMode = !embeddedStage && usesDrawer(viewport)
   // From 1024px the sidebar can be dragged wider or narrower, or shut. An embedded right stage hides its own sidebar.
@@ -3135,7 +3136,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     selectedId === null
       ? usesDemoModel(snapshot, choice.harnessId, choice.model?.providerId)
       : summary !== undefined && usesDemoModel(snapshot, summary.harnessId, summary.providerId)
-  const frozenAt = useFrozenAt(connection)
+  const downSince = useFrozenAt(connection)
   const changesTabReads = canViewChanges && readsProjectFiles(snapshot.device.dataScope)
   const openChanges = useStableCallback((target: ChangesTarget) => {
     if (changesTabReads) {
@@ -3234,10 +3235,26 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   })
   const startIn = canStart ? startInProject : undefined
   const startWithoutProject = canStart ? startUnassigned : undefined
-  const connectionProblem = harness.error || connection === 'reconnecting' || connection === 'offline'
+  const connectionTrouble = Boolean(harness.error) || connection === 'reconnecting' || connection === 'offline'
   // What is known about why the Host does not answer: main's own view on the desktop, else the Host's announcement.
   const shellHost = lifecycle.view?.host
   const hostProblem = shellHost && shellHost.status !== 'running' ? hostLine(shellHost) : null
+  // A reconnect that ends within a second is never shown, and a notice once shown stays long enough to read. What will not
+  // pass by itself (no network, the Host's own word, main's view of it, the Host answering with an error) shows at once.
+  const failureKind = harness.failure?.kind
+  const connectionProblem = useGrace(
+    connectionTrouble,
+    connection === 'offline'
+      || harness.hostNotice !== null
+      || hostProblem !== null
+      || failureKind === 'host-error'
+      || failureKind === 'refused',
+  )
+  /** The connection as indicators draw it: healthy until the problem shows, and the problem's own state while it stays. */
+  const troubleShown = useLatched<ConnectionStatus>(connection === 'offline' ? 'offline' : 'reconnecting', connectionTrouble)
+  const connectionShown: ConnectionStatus = connectionProblem ? troubleShown : connectionTrouble ? 'connected' : connection
+  // Live parts freeze at the last time known up, only once the page says the connection is down.
+  const frozenAt = connectionProblem ? downSince : undefined
   const computer = computerLabel(access.local, snapshot.hostName)
   useEffect(() => {
     setErrorComputer(computer)
@@ -3248,7 +3265,11 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     : null
   const notice = harness.hostNotice ? hostNoticeCopy(harness.hostNotice, computer) : null
   // The title and 重试 say it; only a reason of the Host's own, or how it comes back, adds a line.
-  const { title: connectionTitle, text: connectionText } = connectionWords(connection, notice, hostProblem, harness.failure, computer)
+  // Words of the problem while it lasts, kept while its notice stays a moment longer.
+  const { title: connectionTitle, text: connectionText } = useLatched(
+    connectionWords(connection, notice, hostProblem, harness.failure, computer),
+    connectionTrouble,
+  )
   const devMode = host?.devMode === true
   const level = current?.permission?.level ?? summary?.level
 
@@ -3738,6 +3759,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     canStart,
     startIn,
     connectionProblem,
+    /** The connection as the page's indicators draw it (`useGrace`); writes and waits go by `connection`. */
+    connectionShown,
     /** Why the open session could not be read while the Host answers; shown at that session, never as the connection. */
     sessionError: harness.sessionError,
     frozenAt,
@@ -3762,6 +3785,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     page,
     closeInfoPage,
     liveDetail: harness.liveDetail,
+    retainedDetail: harness.retainedDetail,
   }
 }
 

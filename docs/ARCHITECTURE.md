@@ -1149,7 +1149,7 @@ ACP 在普通会话更新时复用已序列化的回执。新增或修改输入�
 
 本机设置里的 `latchShell.harnessAccounts.chooseConfigDirectory()` 由前台主窗口顶层页在用户操作时调用。主进程核对本机管理权限，用系统窗口选择一个账号配置目录，将选中的路径返回给原页面填表。绑定账号另走 Host 已有的本机确认流程。选择目录不会创建项目或授予项目访问权。
 
-- 远程页面的 `latchShell` 只有 `{ kind: 'electron', remote: true, devMode, platform, computers, spaces, settings, about?, lights?, remoteControl? }`。`remoteControl` 仅注入带 `--latch-ssh-managed` 的 SSH 托管电脑顶层页（HTTPS 远程页与子框均拿不到），只作用于该页绑定的那台 SSH 主机。`computers` 提供只读列表（不含 `activeHostId`、等待项与会话列表）、当前页选中状态、切换、显式打开或开始及相应订阅；仅嵌入主窗口右侧舞台的远程 `WebContentsView` 另有 `embeddedStage`、`reportStageReady`、`getStageMode` 与 `subscribeStageMode`。已登记工作台的顶层页可通过 `about.setAppearance` 上报本窗口的浅深色和四个不透明颜色。主进程只将它们用于该窗口打开的「关于 Latch」。那台 Host 判定 `access.local` 为 false。
+- 远程页面的 `latchShell` 只有 `{ kind: 'electron', remote: true, devMode, platform, computers, spaces, settings, wake, about?, lights?, remoteControl? }`（`wake.onResume` 只说这台 Mac 刚从睡眠醒来，不带内容）。`remoteControl` 仅注入带 `--latch-ssh-managed` 的 SSH 托管电脑顶层页（HTTPS 远程页与子框均拿不到），只作用于该页绑定的那台 SSH 主机。`computers` 提供只读列表（不含 `activeHostId`、等待项与会话列表）、当前页选中状态、切换、显式打开或开始及相应订阅；仅嵌入主窗口右侧舞台的远程 `WebContentsView` 另有 `embeddedStage`、`reportStageReady`、`getStageMode` 与 `subscribeStageMode`。已登记工作台的顶层页可通过 `about.setAppearance` 上报本窗口的浅深色和四个不透明颜色。主进程只将它们用于该窗口打开的「关于 Latch」。那台 Host 判定 `access.local` 为 false。
 - 这台 Mac 的页面另有 `setStageInsets`、`setStageOccluded`、`add`、`cancelAdd`、`remove`、`trustCertificate` 与 `startSshHost`（仅限已保存的离线 SSH 电脑或刚报 `ssh-host-unavailable` 的目标），且只有本机页能在 `switchTo` / `open` 中传 `taskId`（仅接受主进程最近一次在该电脑看到的会话）。`switchTo`、`open`、`start`、`add`、`remove`、`trustCertificate` 与 `startSshHost` 只接受该页面一秒内的真实点按或按键；同一台电脑同时多次 `open` 只开一个窗口。
 - 电脑列表向页面提供电脑名、状态、上次在线、版本与 Host 宣布的停止原因；待办可显示本人明确委托的远端回执。
 

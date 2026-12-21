@@ -696,6 +696,11 @@ body:has(dialog[open], :popover-open:not(.ui-tooltip), .sidebar.is-open) .titleb
   margin: 0 auto;
   padding: var(--sp-16) var(--gutter) var(--sp-32);
 }
+/* The previous Host instance's transcript, kept until the new instance's arrives: in muted ink, not live. */
+.transcript-content[data-retained],
+.transcript-content[data-retained] :is(.user-bubble, .message-text, .assistant-meta-name, .process-object, .subagent-name) {
+  color: var(--muted);
+}
 .transcript-loading {
   position: absolute;
   inset: 0;

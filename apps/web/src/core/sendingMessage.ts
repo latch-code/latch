@@ -78,6 +78,22 @@ export function deliveredSubmission(pending: PendingSubmission | null, detail: T
   )
 }
 
+/**
+ * The session read as evidence for a pending submission: its newest whole turns (`?history=tail`) when they tell, because
+ * they list it or are the whole record, else the whole record as before. When only the tail could be read it is returned
+ * (it proves nothing delivered, but holds the queue). Null when nothing could be read.
+ */
+export async function readDeliveryEvidence(
+  pending: PendingSubmission,
+  read: (path: string) => Promise<TaskDetail | null>,
+): Promise<TaskDetail | null> {
+  if (pending.sessionId === undefined) return null
+  const path = `tasks/${encodeURIComponent(pending.sessionId)}`
+  const tail = await read(`${path}?history=tail`)
+  if (tail && (deliveredSubmission(pending, tail) || tail.history === undefined || !tail.history.hasOlder)) return tail
+  return (await read(path)) ?? tail
+}
+
 /** Why a submission is still unconfirmed after a send or retry, or null when the Host answered and it is settled. */
 export function unconfirmedReason(cause: unknown, online = typeof navigator === 'undefined' || navigator.onLine !== false): string | null {
   if (!isUncertain(cause)) return null

@@ -19,6 +19,7 @@ import {
   FLIGHT_MS,
   markFlight,
   queuedTwin,
+  readDeliveryEvidence,
   readFlight,
   readFlights,
   readPendingReason,
@@ -198,6 +199,40 @@ test('a submission the Host lists in its session by requestId counts as delivere
   // A new session's ID comes only with the answer, so nothing can be checked.
   expect(deliveredSubmission({ requestId: 'request', prompt: '你好' }, listed)).toBe(false)
   expect(deliveredSubmission(null, listed)).toBe(false)
+})
+
+test('the evidence for a pending submission is read from the newest turns, and from the whole record only when they cannot tell', async () => {
+  const held: PendingSubmission = { requestId: 'request', prompt: '你好', sessionId: 'session' }
+  const listed: TaskDetail = { ...detail, messages: [{ id: 'm', requestId: 'request', role: 'user', text: '你好' }] }
+  const paged = (messages: TaskDetail['messages'], hasOlder: boolean): TaskDetail => ({
+    ...detail,
+    messages,
+    history: { total: 30, start: hasOlder ? 20 : 0, hasOlder, earlier: { turns: 0, steps: 0, timedTurns: 0, activeMs: 0 } },
+  })
+  const reads = async (answers: Record<string, TaskDetail | null>) => {
+    const asked: string[] = []
+    const result = await readDeliveryEvidence(held, async path => {
+      asked.push(path)
+      return answers[path] ?? null
+    })
+    return { asked, result }
+  }
+  const tail = 'tasks/session?history=tail'
+  const whole = 'tasks/session'
+  // The newest turns list it: delivered, from one small read.
+  const found = paged(listed.messages, true)
+  expect(await reads({ [tail]: found })).toEqual({ asked: [tail], result: found })
+  // They are the whole record and do not list it: not delivered, from the same read.
+  const all = paged([], false)
+  expect(await reads({ [tail]: all })).toEqual({ asked: [tail], result: all })
+  // Older turns exist and the newest do not list it, or the tail could not be read: the whole record decides, as before.
+  expect(await reads({ [tail]: paged([], true), [whole]: listed })).toEqual({ asked: [tail, whole], result: listed })
+  expect(await reads({ [whole]: listed })).toEqual({ asked: [tail, whole], result: listed })
+  // Only the tail could be read: it is all there is (its queue still tells 放弃 about a twin).
+  const partial = paged([], true)
+  expect(await reads({ [tail]: partial })).toEqual({ asked: [tail, whole], result: partial })
+  // A new session has no record to read.
+  expect(await readDeliveryEvidence({ requestId: 'request', prompt: '你好' }, async () => listed)).toBeNull()
 })
 
 const memoryStore = () => {

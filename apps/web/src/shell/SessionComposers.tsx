@@ -1002,7 +1002,8 @@ export function SessionComposer({
         )}
       </Drawer>
     ),
-    selectedId !== null && selectedId === current?.summary.id && current.queue && current.queue.length > 0 && (
+    // The previous Host instance's queue is not this one's: nothing of it is shown to act on until the new record arrives.
+    selectedId !== null && selectedId === current?.summary.id && !shell.retainedDetail && current.queue && current.queue.length > 0 && (
       <QueueDrawer
         key={`queue:${selectedId}`}
         sessionId={selectedId}

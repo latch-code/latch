@@ -430,6 +430,29 @@
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
 }
+/* 新: above the first row that came while the reader was away. Drawn over the transcript, never moving it. */
+.new-mark-layer {
+  position: relative;
+  flex: none;
+  height: 0;
+  pointer-events: none;
+}
+.new-mark {
+  position: absolute;
+  inset-inline: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  transform: translateY(calc(-50% - var(--sp-8)));
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+.new-mark::before {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
 /* Where the session itself changed between two turns: a hairline across the column with the words in the middle. */
 .timeline-divider {
   display: flex;

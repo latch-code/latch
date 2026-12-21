@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { defineCopy, plural } from './i18n.ts'
+import { reconnectLines } from './reconnectTimings.ts'
 import { describeFailure } from './securityCopy.ts'
 import { currentShell, type ShellLifecycle, type ShellLifecycleResult } from './shell.ts'
 
@@ -17,7 +18,7 @@ const LIFECYCLE_COPY = defineCopy(
     batteryLimitReached: '用电池时已到 1 小时上限',
     batteryLimit: '用电池时每次最长 1 小时',
     starting: 'Latch 服务正在启动…',
-    restarting: (seconds: number, crashes: number) => `Latch 服务意外退出，${seconds} 秒后重新启动（10 分钟内第 ${crashes} 次）。`,
+    restarting: (crashes: number) => `Latch 服务意外退出，正在重新启动（10 分钟内第 ${crashes} 次）。`,
     crashLoop: (crashes: number) => `Latch 服务在 10 分钟内意外退出 ${crashes} 次，已停止自动重启。看看 host.log 里的原因，再启动 Latch。`,
     crashedEnvironment: 'Latch 服务意外退出。它的设置来自环境变量，请在原启动终端重新启动。',
     crashedExternal: 'Latch 服务意外退出。它不是由 Latch 应用启动的，不会自动重新启动。',
@@ -38,8 +39,7 @@ const LIFECYCLE_COPY = defineCopy(
     batteryLimitReached: 'Reached the 1-hour limit on battery',
     batteryLimit: 'Up to 1 hour at a time on battery',
     starting: 'The Latch service is starting…',
-    restarting: (seconds: number, crashes: number) =>
-      `The Latch service quit unexpectedly. Restarting in ${plural(seconds, { one: '{n} second', other: '{n} seconds' })} (${ordinal(crashes)} time in 10 minutes).`,
+    restarting: (crashes: number) => `The Latch service quit unexpectedly. Restarting (${ordinal(crashes)} time in 10 minutes).`,
     crashLoop: (crashes: number) =>
       `The Latch service quit unexpectedly ${plural(crashes, { one: '{n} time', other: '{n} times' })} in 10 minutes, so automatic restarts stopped. Check host.log for why, then start Latch.`,
     crashedEnvironment:
@@ -85,10 +85,9 @@ export function hostLine(view: ShellLifecycle['host']): { text: string; tone: To
   switch (view.status) {
     case 'starting':
       return { text: LIFECYCLE_COPY.starting, tone: 'warn' }
-    case 'restarting': {
-      const seconds = Math.max(1, Math.round((view.restartInMs ?? 0) / 1000))
-      return { text: LIFECYCLE_COPY.restarting(seconds, view.crashes), tone: 'warn' }
-    }
+    // Main sends a view only when it changes, so a countdown would stand still: the line says what is going on instead.
+    case 'restarting':
+      return { text: LIFECYCLE_COPY.restarting(view.crashes), tone: 'warn' }
     case 'crash-loop':
       return { text: LIFECYCLE_COPY.crashLoop(view.crashes), tone: 'error' }
     case 'crashed':
@@ -131,6 +130,7 @@ export function hostDiagnostics(view: ShellLifecycle['host'], system: { platform
     `crashes in 10 minutes: ${view.crashes}`,
     `supervised: ${view.supervised ? 'yes' : 'no'}`,
     `platform: ${system.platform}`,
+    ...reconnectLines(),
   ].join('\n')
 }
 

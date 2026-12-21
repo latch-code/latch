@@ -76,7 +76,7 @@ import { useTopicResults } from '../agents/TopicResults.tsx'
 import { speakerOf } from '../agents/model.ts'
 import { loginSurface } from '../panel/terminal/loginRuns.ts'
 import { useOpenedMark } from '../core/attend.ts'
-import { snapshotAuthority } from '../core/useHarness.ts'
+import { snapshotScope } from '../core/useHarness.ts'
 import { useEditFrom } from '../conversation/EditFrom.tsx'
 import { sendingMessageFor, type SendingMessage as SendingView } from '../core/sendingMessage.ts'
 import { SendingMessage } from '../components/SendingMessage.tsx'
@@ -91,6 +91,7 @@ const COPY = defineCopy(
       '新工作树里这些文件的 filter（例如 Git LFS）没有运行，留成了 Git 里存的样子；要用 Git LFS 文件时，在终端里运行 git lfs pull。',
     homeUnavailable: '工作文件夹不可用',
     retryRead: '重试',
+    newSince: '新',
   },
   {
     openRebuilt: (title: string) => `Open “${title}”`,
@@ -99,6 +100,7 @@ const COPY = defineCopy(
       'Git filters such as Git LFS were skipped for these files in the new worktree. The files contain the data stored in Git. To get the Git LFS files, run git lfs pull in the terminal.',
     homeUnavailable: 'Work folder unavailable',
     retryRead: 'Retry',
+    newSince: 'New',
   },
 )
 
@@ -239,11 +241,12 @@ export function ConversationView({
   const canMarkOpened = !source || (!source.messageId && !source.userMessageId) || (source.runId && current?.summary.runId === source.runId)
   useOpenedMark(current?.summary, !!canMarkOpened && visible && (access.legacy || access.scopes.has('view')), connection === 'connected')
   // Only the newest whole turns are read on opening; older ones as the reader nears the top, and all of them to find or print.
+  // Rows read earlier stay while they are read again across a Host restart: the scope, not the instance, bounds them.
   const { preparing: preparingHistory, refresh: historyRefresh } = useOlderHistory(
     current,
     reading,
     showTranscript && !starting,
-    snapshotAuthority(snapshot),
+    snapshotScope(snapshot),
   )
   const projection = useTranscriptProjection(current, historyRefresh?.messages)
   const displayedHistory = historyRefresh ? historyRefresh.history : current?.history
@@ -904,7 +907,18 @@ export function ConversationView({
               data-backdrop-scroll={showBackdrop ? '' : undefined}
               tabIndex={0}
               aria-label={SHELL_COPY.transcript}>
-              <div className="transcript-content" ref={reading.contentRef} inert={preparingHistory || undefined}>
+              <div
+                className="transcript-content"
+                ref={reading.contentRef}
+                inert={preparingHistory || undefined}
+                data-retained={shell.retainedDetail ? '' : undefined}>
+                {shell.newMark && current?.summary.id === selectedId && (
+                  <div className="new-mark-layer" aria-hidden="true">
+                    <div className="new-mark" style={{ top: shell.newMark.top }}>
+                      <span>{COPY.newSince}</span>
+                    </div>
+                  </div>
+                )}
                 {starting ? (
                   <SendingMessage view={starting} showUnknown={false} />
                 ) : current === null ? (
@@ -959,6 +973,7 @@ export function ConversationView({
                                       <Transcript
                                         detail={current}
                                         refreshingHistory={historyRefresh !== undefined}
+                                        retained={shell.retainedDetail}
                                         projectSessionContext={projectContext}
                                         live={shell.liveDetail}
                                         observeStream={showTranscript && frozenAt === undefined}

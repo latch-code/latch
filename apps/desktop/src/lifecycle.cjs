@@ -322,6 +322,8 @@ function createHostSupervisor(options) {
   let restartAt
   let starting
   let checking
+  /** Whether the check in flight counts towards 「没有响应」: a regular check started or joined it. */
+  let checkCounts = false
   let unanswered = 0
   let lastView = ''
   /** This app is stopping the Host on purpose (restart or update); see `transitioning`. */
@@ -483,11 +485,18 @@ function createHostSupervisor(options) {
     return false
   }
 
-  /** Reads host.json and acts on what it finds; single-flight so overlapping intervals and wakes never race. */
-  function check() {
+  /**
+   * Reads host.json and acts on what it finds; single-flight so overlapping intervals and wakes never race. `prompted`:
+   * a request to the Host just failed. Such a check notices a Host that is gone at once, but a live one that does not
+   * answer it is not counted towards 「没有响应」, which only the regular checks decide.
+   */
+  function check({ prompted = false } = {}) {
     if (starting || stopping) return Promise.resolve()
+    // A regular check that joins a prompted one in flight makes it count.
+    if (!prompted) checkCounts = true
     checking ??= runCheck().finally(() => {
       checking = undefined
+      checkCounts = false
     })
     return checking
   }
@@ -500,6 +509,7 @@ function createHostSupervisor(options) {
       const result = await inspect(state)
       if (starting || stopping) return
       if (!result.ok) {
+        if (!checkCounts) return
         // Hung, or its pid now names another process: either way nothing it reported earlier still holds.
         if (++unanswered >= UNANSWERED_LIMIT) {
           onActivity(activityOf(undefined))

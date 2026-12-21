@@ -135,6 +135,7 @@ const proxy = require('../src/proxy.cjs') as {
     socketGeneration?(): number
     invalidateSocket?(expectedGeneration?: number): void
     hostTransitioning?(): boolean
+    hostLost?(): void
     hostInstance?(): string | undefined
     assetCache?: AssetCache
     log?(text: string): void
@@ -158,6 +159,8 @@ const proxy = require('../src/proxy.cjs') as {
       }
     },
     method: string,
+    observe?: (chunk: Buffer) => void,
+    broken?: () => void,
   ): Response
 }
 interface AssetCache {
@@ -1974,6 +1977,41 @@ describe('desktop shell proxy', () => {
     await reader.cancel()
   })
 
+  it('says when the upstream ends without finishing its body, and not when it ends or the page cancels', async () => {
+    const run = async (end: 'end' | 'close' | 'error' | 'cancel') => {
+      const listeners = new Map<string, Array<(arg?: unknown) => void>>()
+      const upstreamResponse = {
+        statusCode: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        on(event: string, listener: (chunk: Buffer) => void) {
+          listeners.set(event, [...(listeners.get(event) ?? []), listener as (arg?: unknown) => void])
+        },
+        once(event: string, listener: (error?: Error) => void) {
+          listeners.set(event, [...(listeners.get(event) ?? []), listener as (arg?: unknown) => void])
+        },
+        pause() {},
+        resume() {},
+        destroy() {},
+      }
+      let broken = 0
+      const response = proxy.streamedResponse({ request: { destroy() {} }, response: upstreamResponse }, 'GET', undefined, () => broken++)
+      const reader = response.body!.getReader()
+      const emit = (event: string, arg?: unknown) => {
+        for (const listener of listeners.get(event) ?? []) listener(arg)
+      }
+      if (end === 'cancel') await reader.cancel()
+      else if (end === 'end') emit('end')
+      else if (end === 'error') emit('error', new Error('ECONNRESET'))
+      emit('close')
+      await reader.read().catch(() => {})
+      return broken
+    }
+    expect(await run('close')).toBe(1)
+    expect(await run('error')).toBe(1)
+    expect(await run('end')).toBe(0)
+    expect(await run('cancel')).toBe(0)
+  })
+
   it('joins an in-flight startup renewal when renewAfter is still 0 so event streams open on the fresh credential', async () => {
     const context = await shell()
     await enroll(context)
@@ -2233,12 +2271,14 @@ describe('desktop shell proxy', () => {
     let restarting = true
     let listening: Server | undefined
     const lines: string[] = []
+    let lost = 0
     const handler = proxy.createShellProxy({
       hostId: HOST_ID,
       store,
       now: () => time,
       log: text => lines.push(text),
       hostTransitioning: () => restarting,
+      hostLost: () => lost++,
       // After a failure main re-verifies host.json; no Host there yet reads as not running.
       resolveSocket: async () => {
         if (!listening) throw new Error('Latch 服务未运行')
@@ -2251,11 +2291,14 @@ describe('desktop shell proxy', () => {
     time += 40_000
     expect(await ask()).toBe(502)
     expect(lines).toEqual([])
+    expect(lost).toBe(0)
     // The restart has ended without a Host, or another launch restarts it: quiet for a grace period, then logged once.
+    // Main is told at once, so it looks for the Host before its next regular check.
     restarting = false
     time += 5_000
     expect(await ask()).toBe(502)
     expect(lines).toEqual([])
+    expect(lost).toBe(1)
     time += 15_000
     expect(await ask()).toBe(502)
     time += 5_000

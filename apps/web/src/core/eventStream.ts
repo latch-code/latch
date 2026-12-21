@@ -105,7 +105,11 @@ export interface EventStreamOptions {
   stallMs?: number
   /** Fixed non-identity capability. No caller-supplied headers or credentials. */
   taskDelta?: boolean
-  /** Add ±20% jitter to reconnect backoff (useful on shared remote HTTPS Hosts). */
+  /** After a repair, how long whole states must arrive without trouble before changes are asked for again. */
+  renegotiateAfterMs?: number
+  /** How often, at most, one connection asks for changes again after a repair. */
+  maxRenegotiations?: number
+  /** Add ±20% jitter to reconnect backoff, for a Host many clients may lose at once (another computer, remote HTTPS). */
   jitter?: boolean
 }
 
@@ -116,7 +120,10 @@ export interface EventStreamConnection {
   readonly lastActivityAt?: number
   /** Skip the remaining backoff, e.g. when the browser comes back online; also ends a suspension. */
   reconnect: (options?: { force?: boolean }) => void
-  /** Silently replace the reader once with the full-state protocol, discarding its buffered frames. */
+  /**
+   * Silently replace the reader with the full-state protocol, discarding its buffered frames; false when it already reads
+   * whole states. Changes are asked for again once whole states have arrived for a while, a bounded number of times.
+   */
   repair: () => boolean
   /** Drop the connection and stay disconnected until reconnect(), e.g. while the browser is offline. */
   suspend: () => void
@@ -134,6 +141,10 @@ export function backoffDelay(attempt: number, initialMs = 1000, maxMs = 15_000):
 
 /** Maximum quiet interval (2x the Host's 15 s heartbeat) before a wake check replaces an open stream instead of polling. */
 export const STREAM_STALE_MS = 30_000
+/** No bytes for twice the Host's 15 s heartbeat and a margin: the connection is dead even though no error came. */
+const STREAM_STALL_MS = 35_000
+const RENEGOTIATE_AFTER_MS = 60_000
+const MAX_RENEGOTIATIONS = 2
 /** Delay before the first retry when an already-live stream drops unexpectedly, avoiding a 1 s stall on transient blips. */
 const FAST_RETRY_MS = 50
 /** Minimum lifetime before a replacement stream re-arms silent EOF/background-stall rotation and fast-retry allowances. */
@@ -141,7 +152,9 @@ const STABLE_STREAM_MS = 5_000
 
 export function connectEventStream(url: string, handlers: EventStreamHandlers, options: EventStreamOptions = {}): EventStreamConnection {
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis)
-  const stallMs = options.stallMs ?? 45_000
+  const stallMs = options.stallMs ?? STREAM_STALL_MS
+  const renegotiateAfterMs = options.renegotiateAfterMs ?? RENEGOTIATE_AFTER_MS
+  const maxRenegotiations = options.maxRenegotiations ?? MAX_RENEGOTIATIONS
   const connectTimeoutMs = options.connectTimeoutMs ?? Math.min(10_000, stallMs)
   let closed = false
   let suspended = false
@@ -160,7 +173,9 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
   /** The shortest wait between attempts the Host asked for; cleared once a stream opens. */
   let floorMs = 0
   let delta = options.taskDelta === true
+  /** Repaired streams read whole states; they ask for changes again at most `maxRenegotiations` times. */
   let repaired = false
+  let renegotiations = 0
   let restartRequested = false
   let silentRestart = false
   let lastStatus: number | undefined
@@ -191,15 +206,17 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
       const armedAt = Date.now()
       stall = setTimeout(() => {
         // Background tab throttling or an OS sleep/wake clock jump can delay heartbeat delivery past `stallMs` while the
-        // Host is healthy: rotate silently once; if the immediate replacement fails, normal error reporting takes over.
+        // Host is healthy: rotate silently (a hidden page every time, a late timer once); if the immediate replacement
+        // fails, normal error reporting takes over. A visible page whose timer fired on time has really lost the stream.
+        const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
         if (
           open
           && receivedBytes
-          && silentRecoveryArmed
+          && (silentRecoveryArmed || hidden)
           && !closed
           && !suspended
           && floorMs === 0
-          && ((typeof document !== 'undefined' && document.visibilityState === 'hidden') || Date.now() - armedAt >= ms + 15_000)
+          && (hidden || Date.now() - armedAt >= ms + 15_000)
         ) {
           silentRecoveryArmed = false
           restartRequested = true
@@ -277,6 +294,23 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
         for (const event of parser.feed(decoder.decode(value, { stream: true }))) {
           if (closed || suspended || controller.signal.aborted) break
           handlers.onEvent(event)
+        }
+        // Whole states have come without trouble for a while since a repair: ask for changes again, out of sight.
+        if (
+          repaired
+          && !delta
+          && renegotiations < maxRenegotiations
+          && Date.now() - openedAt >= renegotiateAfterMs
+          && !closed
+          && !suspended
+          && !controller.signal.aborted
+          && floorMs === 0
+        ) {
+          renegotiations++
+          delta = true
+          restartRequested = true
+          silentRestart = true
+          break
         }
       }
       if (Date.now() - openedAt >= STABLE_STREAM_MS) {
@@ -377,7 +411,7 @@ export function connectEventStream(url: string, handlers: EventStreamHandlers, o
       }
     },
     repair: () => {
-      if (closed || repaired || suspended) return false
+      if (closed || !delta || suspended) return false
       repaired = true
       delta = false
       open = false

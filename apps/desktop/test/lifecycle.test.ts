@@ -45,7 +45,7 @@ interface KeepAwakeView {
 }
 type Result = { ok: true } | { ok: false; error: string; message: string }
 interface Supervisor {
-  check(): Promise<void>
+  check(options?: { prompted?: boolean }): Promise<void>
   restartNow(options?: { retry?: boolean }): Promise<Result>
   announce(body: unknown): Promise<boolean>
   instance(): string | undefined
@@ -364,7 +364,8 @@ describe('Host supervision', () => {
     expect(w.activity.at(-1)).toEqual({ running: 1, waiting: 0, schedule: { running: 0 } })
 
     w.crash()
-    await w.supervisor.check()
+    // A check made because a request found no Host notices the crash as the regular one does.
+    await w.supervisor.check({ prompted: true })
     expect(w.supervisor.view()).toMatchObject({ status: 'restarting', supervised: true, crashes: 1, restartInMs: 1_000 })
     expect(w.activity.at(-1)).toEqual({ running: 0, waiting: 0, schedule: { running: 0 } })
     expect(w.lines.at(-1)).toBe('Host 意外退出，1 秒后重新启动（10 分钟内第 1 次）。')
@@ -534,7 +535,12 @@ describe('Host supervision', () => {
     await w.supervisor.check()
     expect(w.activity.at(-1)).toEqual({ running: 1, waiting: 0, schedule: { running: 0 } })
     w.state.answering = false
-    await w.supervisor.check()
+    // A check because a request failed does not count: a busy Host must not read as not responding after a few of them.
+    for (let check = 0; check < 5; check++) await w.supervisor.check({ prompted: true })
+    expect(w.supervisor.view().status).toBe('running')
+    // A regular check that joins a prompted one in flight still counts.
+    const prompted = w.supervisor.check({ prompted: true })
+    await Promise.all([prompted, w.supervisor.check()])
     await w.supervisor.check()
     // Two checks may be a busy moment; the third in a row is not.
     expect(w.supervisor.view().status).toBe('running')

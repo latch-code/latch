@@ -577,7 +577,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     searchResults={searchResults}
                     archiveBatch={archiveBatch}
                     archiveUndo={archiveUndo}
-                    connection={connection}
+                    connection={shell.connectionShown}
                     selectedId={selectedId}
                     isUnread={unread}
                     cancelling={stopping}
@@ -669,7 +669,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     onClose={() => {
                       drawer.setOpen(false)
                     }}
-                    connection={connection}
+                    connection={shell.connectionShown}
                     onRefresh={() => {
                       void resync()
                     }}

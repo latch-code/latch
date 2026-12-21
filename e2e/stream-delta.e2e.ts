@@ -301,13 +301,13 @@ describe('negotiated text stream', () => {
         expect(detail.messages.find(message => message.id === messageId)?.text).toBe(chunks.join(''))
         const probe = await page.evaluate(() => window.deltaProbe)
         const requests = probe.requests.filter(request => request.sessionId === sessionId)
-        expect(requests[0]?.capability).toBe(remote ? null : 'delta-v2')
+        expect(requests[0]?.capability).toBe('delta-v2')
         expect(requests).toHaveLength(damage || reconnect || narrow ? 2 : 1)
-        // A page that negotiated message changes may get the settled reply as one; after a repair or remotely, complete states.
-        expect(probe.frames.at(-1)?.type).toEqual(damage || remote ? 'task-state' : expect.stringMatching(/^task-(state|messages)$/u))
+        // A page that negotiated message changes may get the settled reply as one; after a repair, complete states. Another
+        // computer's window negotiates as this computer's do.
+        expect(probe.frames.at(-1)?.type).toEqual(damage ? 'task-state' : expect.stringMatching(/^task-(state|messages)$/u))
         const deltas = probe.frames.filter(frame => frame.type === 'task-delta')
-        if (remote) expect(deltas).toHaveLength(0)
-        else expect(deltas.length).toBeGreaterThan(0)
+        expect(deltas.length).toBeGreaterThan(0)
         expect(deltas.every(frame => frame.bytes < 2000)).toBe(true)
         expect(probe.frames.some(frame => frame.type === 'task-state' && frame.bytes > 100_000)).toBe(true)
         if (damage) {
@@ -315,7 +315,7 @@ describe('negotiated text stream', () => {
           expect(requests[0]?.aborted).toBe(true)
           expect(requests[1]?.capability).toBe(null)
           expect(probe.frames.at(-1)?.subscription).toBeUndefined()
-        } else if (!remote) {
+        } else {
           const stamps = probe.frames.filter(frame => frame.subscription)
           const subscriptions = new Set(stamps.map(frame => frame.subscription))
           expect(subscriptions.size).toBe(reconnect || narrow ? 2 : 1)
@@ -328,8 +328,6 @@ describe('negotiated text stream', () => {
             expect(requests[0]?.aborted).toBe(true)
             expect(requests[1]?.capability).toBe('delta-v2')
           }
-        } else {
-          expect(probe.frames.every(frame => frame.type === 'task-state' && frame.subscription === undefined)).toBe(true)
         }
       } finally {
         for (const step of steps) step.release()

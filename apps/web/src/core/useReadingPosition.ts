@@ -702,6 +702,7 @@ export function useReadingPosition({
   )
 
   const jumpToLatest = useCallback(() => controller.jumpToLatest(viewport), [controller, viewport])
+  const following = useCallback(() => controller.isFollowing, [controller])
   const holdAnchor = useCallback(
     (trimming: boolean) => {
       if (!containerRef.current || !contentRef.current) return null
@@ -733,6 +734,7 @@ export function useReadingPosition({
     containerRef,
     contentRef,
     isFollowing,
+    following,
     jumpToLatest,
     holdAnchor,
     reveal,
@@ -742,4 +744,129 @@ export function useReadingPosition({
     getReadingMessageId: controller.getReadingMessageId,
     subscribeToReadingAnchor: controller.subscribeToReadingAnchor,
   }
+}
+
+/** Space kept above the 新 divider when the reader lands at it. */
+const MARK_MARGIN = 48
+
+/**
+ * Where what arrived while the reader was away begins, per session and in memory only. The end counts as seen while the
+ * reader is present (the page visible, connected and showing the session's live record) and following it. Coming back
+ * (shown again, reconnected, or the session opened again) marks the first row after the last one seen, decided once from
+ * the rows held then: the page reports itself connected only once the reconnect's record is in. A reader who was
+ * following lands at the mark, any other keeps their place.
+ */
+export class NewContentMark {
+  private readonly seen = new Map<string, string>()
+  private sessionId: string | null = null
+  private present = false
+  /** The first row that came while the reader was away, while it is marked. */
+  messageId: string | null = null
+
+  /** Takes what the reader has now; returns the row to land at, once, when one who was following came back to new rows. */
+  update(sessionId: string | null, ids: readonly string[], present: boolean, following: boolean): string | null {
+    if (sessionId !== this.sessionId) {
+      this.sessionId = sessionId
+      this.present = false
+      this.clear()
+    }
+    if (sessionId === null) return null
+    const back = present && !this.present
+    this.present = present
+    const seen = this.seen.get(sessionId)
+    let land: string | null = null
+    if (back && seen !== undefined) {
+      // The row last seen is gone (the record was read anew without it): nothing tells what is new.
+      const index = ids.indexOf(seen)
+      if (index >= 0 && index < ids.length - 1) {
+        this.messageId = ids[index + 1]!
+        if (following) land = this.messageId
+      }
+    }
+    if (present && following && ids.length > 0) {
+      this.seen.delete(sessionId)
+      this.seen.set(sessionId, ids.at(-1)!)
+      if (this.seen.size > 100) this.seen.delete(this.seen.keys().next().value!)
+    }
+    return land
+  }
+
+  clear(): void {
+    this.messageId = null
+  }
+}
+
+interface MarkReading {
+  containerRef: { current: HTMLDivElement | null }
+  contentRef: { current: HTMLDivElement | null }
+  isFollowing: boolean
+  /** Whether the reader follows the latest now, as the controller knows it (the state can be a render behind). */
+  following(): boolean
+  reveal(messageId: string, offset?: number, hold?: boolean): void
+}
+
+/**
+ * The 新 divider of the open session (`NewContentMark`): the row it sits above and its top from the start of the
+ * transcript's content box (inside its padding). It goes when the reader sends (`sending` changes to a request) or
+ * scrolls past it.
+ */
+export function useNewContentMark(
+  reading: MarkReading,
+  { sessionId, ids, present, sending }: { sessionId: string | null; ids: readonly string[]; present: boolean; sending: string },
+): { messageId: string; top: number } | null {
+  const markRef = useRef<NewContentMark | null>(null)
+  markRef.current ??= new NewContentMark()
+  const mark = markRef.current
+  const [visible, setVisible] = useState(() => typeof document === 'undefined' || document.visibilityState === 'visible')
+  const [shown, setShown] = useState<{ messageId: string; top: number } | null>(null)
+  const { containerRef, contentRef, isFollowing, following, reveal } = reading
+  useEffect(() => {
+    const changed = () => setVisible(document.visibilityState === 'visible')
+    document.addEventListener('visibilitychange', changed)
+    return () => document.removeEventListener('visibilitychange', changed)
+  }, [])
+  const lastSending = useRef(sending)
+  useLayoutEffect(() => {
+    if (sending !== lastSending.current) {
+      lastSending.current = sending
+      if (sending !== '') mark.clear()
+    }
+    const land = mark.update(sessionId, ids, present && visible, following())
+    if (land !== null) reveal(land, MARK_MARGIN, true)
+    const place = () => {
+      const content = contentRef.current
+      const target = mark.messageId
+      if (!content || target === null) return setShown(null)
+      // The marked row, or the first row after it that the transcript draws on its own.
+      let row: HTMLElement | null = null
+      for (let index = ids.indexOf(target); index >= 0 && index < ids.length && !row; index++)
+        row = content.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(ids[index]!)}"]`)
+      if (!row || row.getClientRects().length === 0) return setShown(null)
+      const top =
+        row.getBoundingClientRect().top - content.getBoundingClientRect().top - (parseFloat(getComputedStyle(content).paddingTop) || 0)
+      setShown(previous => (previous?.messageId === target && Math.abs(previous.top - top) < 0.5 ? previous : { messageId: target, top }))
+    }
+    place()
+    const content = contentRef.current
+    const container = containerRef.current
+    if (mark.messageId === null || !content || !container) return
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place)
+    observer?.observe(content)
+    // Scrolled past: the divider has gone above the top of the view.
+    const scrolled = () => {
+      const target = mark.messageId
+      const row = target === null ? null : content.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(target)}"]`)
+      if (!row) return
+      if (row.getBoundingClientRect().bottom < container.getBoundingClientRect().top + container.clientTop) {
+        mark.clear()
+        setShown(null)
+      }
+    }
+    container.addEventListener('scroll', scrolled, { passive: true })
+    return () => {
+      observer?.disconnect()
+      container.removeEventListener('scroll', scrolled)
+    }
+  }, [mark, sessionId, ids, present, visible, isFollowing, following, sending, reveal, containerRef, contentRef])
+  return shown
 }

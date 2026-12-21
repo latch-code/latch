@@ -1213,6 +1213,8 @@ interface TranscriptProps {
   projection?: TranscriptProjection
   /** Earlier turns still on screen while their rows are revalidated are not targets for record actions. */
   refreshingHistory?: boolean
+  /** The whole transcript is the previous Host instance's, shown until the new one answers: none of it is a target. */
+  retained?: boolean
   /** The row to mount before the reading position restores a returning session. */
   getReadingMessageId?: (sessionId: string) => string | null
   /** The known nearest scrollport for ordinary reply Markdown. */
@@ -1488,8 +1490,8 @@ export const Transcript = memo(function Transcript({
     [detail.plan, projection.turns],
   )
   const confirmed = useMemo(
-    () => (props.refreshingHistory ? new Set(detail.messages.map(message => message.id)) : null),
-    [props.refreshingHistory, detail.messages],
+    () => (props.retained ? new Set<string>() : props.refreshingHistory ? new Set(detail.messages.map(message => message.id)) : null),
+    [props.retained, props.refreshingHistory, detail.messages],
   )
   const renderTurn = (turn: Turn, latest: boolean) => {
     const verified = !confirmed || confirmed.has(turn.key)

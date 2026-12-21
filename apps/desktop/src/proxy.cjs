@@ -816,9 +816,10 @@ function bufferedResponse(result, method) {
 
 /**
  * Streams the upstream body; cancelling the renderer's reader destroys the socket to the Host. `observe` sees each
- * chunk as it passes (remote-proxy.cjs reads the Host's own `host-state` frames from the event stream).
+ * chunk as it passes (remote-proxy.cjs reads the Host's own `host-state` frames from the event stream). `broken` is
+ * told when the upstream ends without finishing its body, as when the Host process is gone.
  */
-function streamedResponse({ request: upstreamRequest, response }, method, observe) {
+function streamedResponse({ request: upstreamRequest, response }, method, observe, broken) {
   const status = response.statusCode
   const headers = forwardResponseHeaders(response.headers)
   if (method === 'HEAD' || NULL_BODY_STATUS.has(status)) {
@@ -868,6 +869,7 @@ function streamedResponse({ request: upstreamRequest, response }, method, observ
         response.once('error', error => {
           if (!finished) {
             finished = true
+            broken?.()
             try {
               controller.error(error)
             } catch {
@@ -878,6 +880,7 @@ function streamedResponse({ request: upstreamRequest, response }, method, observ
         response.once('close', () => {
           if (!finished) {
             finished = true
+            broken?.()
             try {
               controller.error(new Error('Latch 服务连接中断'))
             } catch {
@@ -999,6 +1002,7 @@ function createAssetCache({ maxBytes = ASSET_CACHE_BYTES, maxEntryBytes = ASSET_
  * @param {(expectedGeneration?: number) => void} [options.invalidateSocket]  called after a connection error so the next request re-verifies the Host
  * @param {() => number} [options.socketGeneration]  monotonically incremented whenever a Host socket is verified
  * @param {() => boolean} [options.hostTransitioning]  whether the Host is being stopped or started on purpose right now
+ * @param {() => void} [options.hostLost]  a request or stream found no Host answering outside such a transition
  * @param {() => string | undefined} [options.hostInstance]  the verified Host's instance ID; hashed assets are kept per instance
  * @param {ReturnType<typeof createAssetCache>} [options.assetCache]
  * @param {Awaited<ReturnType<typeof import('./credentials.cjs').openCredentialStore>>} options.store
@@ -1052,6 +1056,8 @@ function createShellProxy(options) {
       outageSince = now()
       return
     }
+    // A slow answer is not a Host that is gone (aborts never reach here).
+    if (!(error && typeof error === 'object' && Reflect.get(error, 'code') === 'ETIMEDOUT')) options.hostLost?.()
     outageSince ??= now()
     if (outageLogged || now() - outageSince < OUTAGE_GRACE_MS) return
     outageLogged = true
@@ -1468,7 +1474,11 @@ function createShellProxy(options) {
       if (current) await forget(current.credential)
       return bufferedResponse(buffered, method)
     }
-    return streamedResponse(result, method)
+    return streamedResponse(result, method, undefined, streamBroken)
+  }
+
+  function streamBroken() {
+    if (!options.hostTransitioning?.()) options.hostLost?.()
   }
 
   /** @param {'renderer' | 'shell'} origin  Main alone can reach native actions and signed folder registration. */

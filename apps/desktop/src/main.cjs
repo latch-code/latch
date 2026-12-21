@@ -173,6 +173,9 @@ const HOST_SCRIPT = resolve(__dirname, '../../../dist/start.js')
 const DICTATION_HELPER = resolve(__dirname, '../../../dist/native/latch-dictation')
 const PACKAGED_CLI = resolve(__dirname, '../../../../bin/latch')
 const CHECK_INTERVAL_MS = 5_000
+/** After a failed request: a short wait gathers the other requests failing with it into one check. */
+const LOST_CHECK_DELAY_MS = 100
+const LOST_CHECK_INTERVAL_MS = 1_000
 const NOTIFICATION_SAFETY_POLL_MS = 30_000
 
 function argument(name) {
@@ -2316,7 +2319,12 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
         await rm(join(userData, 'Partitions', name), { recursive: true, force: true }).catch(() => {})
     }
   }
-  return { computers, openComputer, showComputer, load }
+  /** This Mac woke from sleep: other computers' pages in the main window hear only that, as their own windows do. */
+  function wake() {
+    for (const entry of remoteViews.values()) if (!entry.contents.isDestroyed()) entry.contents.send(LIFECYCLE_CHANNELS.resume)
+  }
+
+  return { computers, openComputer, showComputer, load, wake }
 }
 
 async function start() {
@@ -2390,10 +2398,27 @@ async function start() {
       resetSocketPool()
     }
   }
+  // A request or stream that found no Host has main look at once rather than at its next 5 s check: a crashed Host is
+  // started again a second later. At most one such look a second.
+  let lostCheck
+  let lostCheckAt = 0
+  const hostLost = () => {
+    if (lostCheck !== undefined) return
+    lostCheck = setTimeout(
+      () => {
+        lostCheck = undefined
+        lostCheckAt = Date.now()
+        void supervisor?.check({ prompted: true }).catch(() => {})
+      },
+      Math.max(LOST_CHECK_DELAY_MS, lostCheckAt + LOST_CHECK_INTERVAL_MS - Date.now()),
+    )
+    lostCheck.unref?.()
+  }
   const proxy = createShellProxy({
     hostId: state.hostId,
     store,
     log,
+    hostLost,
     resolveSocket() {
       if (socketPath) return Promise.resolve(socketPath)
       // After a connection error, accept a restarted Host only if host.json still names the same identity.
@@ -2709,6 +2734,7 @@ async function start() {
     pollNotifications()
     browserProvider?.reconnect()
     reach?.computers.resume()
+    reach?.wake()
   }
   const onWindowFocus = () => pollNotifications()
   app.on('browser-window-focus', onWindowFocus)

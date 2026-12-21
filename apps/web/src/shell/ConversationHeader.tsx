@@ -772,6 +772,7 @@ export function ConversationHeader({
     titleMenu,
     topMenu,
     connection,
+    connectionShown,
     canViewChanges,
     changesOpen,
     toggleChanges,
@@ -899,7 +900,7 @@ export function ConversationHeader({
         onPanel={() => {}}
         sessionMenu={[]}
         menu={[]}
-        connection={connection}
+        connection={connectionShown}
       />
     )
   }
@@ -1020,7 +1021,7 @@ export function ConversationHeader({
             ]
           : combinedTopMenu
       }
-      connection={connection}
+      connection={connectionShown}
       {...(summary
         ? {
             crumb: {

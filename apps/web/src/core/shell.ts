@@ -682,6 +682,10 @@ export interface LatchShell {
     /** Main signals when this Mac wakes from sleep so the page reconnects at once; absent in older shells. */
     onResume?(callback: () => void): () => void
   }
+  /** Another computer's page: only that this Mac woke from sleep (`lifecycle` is this Mac's and not given to it). */
+  wake?: {
+    onResume?(callback: () => void): () => void
+  }
   cli?: {
     /** The installed executable path, supplied only to the main window for this Mac. */
     executable?: string

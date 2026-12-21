@@ -1039,6 +1039,15 @@ if (REMOTE)
       settings: settingsApi,
       ...(ABOUT ? { about: ABOUT } : {}),
       ...(LIGHTS ? { lights: LIGHTS } : {}),
+      // Only that this Mac woke, with nothing about it, so the page reconnects at once instead of after its backoff.
+      wake: Object.freeze({
+        onResume: callback => {
+          if (typeof callback !== 'function') return () => {}
+          const listener = () => callback()
+          ipcRenderer.on('latch:lifecycle:resume', listener)
+          return () => ipcRenderer.removeListener('latch:lifecycle:resume', listener)
+        },
+      }),
     }),
   )
 
