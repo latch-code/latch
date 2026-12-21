@@ -24,10 +24,10 @@ struct AgentMentionVisit: Hashable {
             let seeded = items.compactMap { PhoneAgentConsultation($0, owner: owner) }
             if !seeded.isEmpty { rows = seeded }
         }
-        // Yield briefly while the primary conversation body is in flight so Relay bandwidth stays dedicated to first paint.
-        if model.openingSessionId != nil {
-            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-        }
+        // Yield while the primary conversation body is in flight so Relay bandwidth stays dedicated to first paint.
+        await model.yieldWhileOpeningPrimaryBody()
+        guard !Task.isCancelled, model.privateSnapshot.accepts(window), model.generation == host, model.agentAccess == .ready,
+              model.tab == .agents, model.agentPath.first == owner else { return }
         repeat {
             let read = await model.readAgentPart(path)
             guard !Task.isCancelled, model.privateSnapshot.accepts(window), model.generation == host, model.agentAccess == .ready,

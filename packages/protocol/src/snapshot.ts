@@ -203,6 +203,11 @@ export interface ChangeEvent {
     updatedAt: string
     usage?: TaskSummary['usage']
   }
+  /** Live streaming delta signal for an Agent Chat Room; lets clients pull `?after=` without reloading full snapshots. */
+  roomLive?: {
+    roomId: string
+    liveRevision: number
+  }
 }
 
 export interface TaskStateEvent {

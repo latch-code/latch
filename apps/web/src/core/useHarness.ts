@@ -1254,6 +1254,22 @@ export function useHarness(startAtHome = false) {
       }
       return true
     }
+    const applyRoomLiveUpdate = (event: ChangeEvent): boolean => {
+      const live = event.roomLive
+      if (!live) return false
+      const current = latestSnapshot.current
+      if (!current?.agentRooms?.length) return false
+      const idx = current.agentRooms.findIndex(room => room.id === live.roomId)
+      if (idx < 0) return false
+      const existing = current.agentRooms[idx]!
+      if ((existing.liveRevision ?? 0) >= live.liveRevision) return true
+      const nextRooms = [...current.agentRooms]
+      nextRooms[idx] = { ...existing, liveRevision: live.liveRevision }
+      const updated: AppSnapshot = { ...current, agentRooms: nextRooms }
+      latestSnapshot.current = updated
+      setSnapshot(updated)
+      return true
+    }
     const invalidate = (data: string) => {
       if (disposed || !guard.current.current(ticket)) return
       try {
@@ -1263,6 +1279,9 @@ export function useHarness(startAtHome = false) {
           return
         }
         if (!Number.isSafeInteger(event.revision)) return
+        if (event.type === 'tasks-invalidated' && event.roomLive !== undefined) {
+          if (applyRoomLiveUpdate(event)) return
+        }
         if (event.type === 'refresh') setRefreshHints(value => value + 1)
         if (event.revision <= (latestSnapshot.current?.revision ?? -1)) return
         if (event.type === 'tasks-invalidated') {

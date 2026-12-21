@@ -80,7 +80,8 @@ struct AgentRoomView: View {
     private var summary: PhoneRoomSummary? { model.agentRoomSummary(roomId) }
     private var syncKey: String {
         let s = summary?.syncStamp ?? roomId
-        return "\(model.generation.uuidString)|\(model.privateSnapshot.epoch.uuidString)|\(model.transportReady)|\(s)"
+        let sseLive = model.roomLiveRevisions[roomId] ?? 0
+        return "\(model.generation.uuidString)|\(model.privateSnapshot.epoch.uuidString)|\(model.transportReady)|\(s)|\(sseLive)"
     }
     private var canWrite: Bool { model.canRun && model.transportReady && model.hasContentWindow }
 
@@ -132,6 +133,24 @@ struct AgentRoomView: View {
                 prevBlockMsg = msg
             }
         }
+        // Only resolve live file-reference RPC probes for the newest 6 settled agent messages (or messages with code delivery)
+        // so opening a room with 20+ technical reviews never floods Relay with background `knownFileReferences` calls.
+        let recentFileScopeIds: Set<String> = {
+            var ids = Set<String>()
+            var count = 0
+            for msg in messages.reversed() {
+                guard case .agent = msg.author else { continue }
+                if msg.delivery != nil {
+                    ids.insert(msg.id)
+                    continue
+                }
+                if count < 6 {
+                    ids.insert(msg.id)
+                    count += 1
+                }
+            }
+            return ids
+        }()
         for msg in messages {
             let replySnippet: PhoneRoomReplyPreview? = msg.replyToId.flatMap { rid in
                 guard let ref = byId[rid] else { return nil }
@@ -167,7 +186,7 @@ struct AgentRoomView: View {
                 )
             }
             let canInspectSideSession = msg.sideSessionId.map { !$0.isEmpty && index.taskById[$0] != nil } ?? false
-            let rowFileScope = canInspectSideSession
+            let rowFileScope = (canInspectSideSession && recentFileScopeIds.contains(msg.id))
                 ? msg.sideSessionId.flatMap { ReplyFileScope.forKnownSession(model, session: $0) }
                 : nil
             let isRichSurface: Bool
@@ -357,9 +376,34 @@ struct AgentRoomView: View {
                     PhoneLoadingSkeleton(
                         style: .conversation,
                         label: "正在加载聊天室…",
+                        immediate: true,
                         slowHint: "读取耗时较长",
                         slowAction: model.connected ? ("重试", { requestRefresh(incremental: false) }) : nil
                     )
+                    .conversationDock(followsKeyboard: false) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "plus")
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(PhoneTheme.faint)
+                                .frame(width: 32, height: 32)
+                            Text("正在加载聊天室…")
+                                .font(PhoneTheme.body)
+                                .foregroundStyle(PhoneTheme.faint)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(PhoneTheme.raised, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(PhoneTheme.line, lineWidth: 0.75))
+                        .padding(.horizontal, 12)
+                        .padding(.top, 6)
+                        .padding(.bottom, 8)
+                        .frame(maxWidth: 760)
+                        .frame(maxWidth: .infinity)
+                        .background(PhoneTheme.canvas)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
                 } else if roomMissing {
                     PhoneStateView(
                         title: "聊天室已不存在",
@@ -831,6 +875,7 @@ struct AgentRoomView: View {
                 .frame(maxWidth: 760, alignment: .leading)
                 .frame(maxWidth: .infinity, minHeight: bounds.size.height, alignment: .top)
                 }
+                .modifier(RoomBottomAnchorModifier())
                 .modifier(RoomBottomProximityObserver(nearBottom: $nearBottom))
             }
             .overlay(alignment: .bottomTrailing) {
@@ -982,8 +1027,15 @@ struct AgentRoomView: View {
 
     private func refreshRoom(incremental: Bool) async {
         guard model.transportReady else { return }
-        if detail == nil { loading = true }
-        let res = await model.loadAgentRoom(roomId, incremental: incremental)
+        if detail == nil {
+            if let diskCached = await model.hydrateCachedAgentRoom(roomId) {
+                detail = diskCached
+                refreshTimelineCache(diskCached)
+            } else {
+                loading = true
+            }
+        }
+        let res = await model.loadAgentRoom(roomId, incremental: incremental || detail != nil)
         loading = false
         switch res {
         case let .success(next):
@@ -1053,6 +1105,17 @@ struct AgentRoomView: View {
             }
         } catch {
             return error.localizedDescription
+        }
+    }
+}
+
+/** Anchors the room timeline natively to the bottom on open (iOS 17+) without top-to-bottom full layout measurement. */
+private struct RoomBottomAnchorModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 17, *) {
+            content.defaultScrollAnchor(.bottom)
+        } else {
+            content
         }
     }
 }

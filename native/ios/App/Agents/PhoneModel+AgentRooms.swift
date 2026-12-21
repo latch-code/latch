@@ -116,6 +116,10 @@ extension PhoneModel {
     func selectAgentRoom(_ roomId: String?) {
         if let roomId {
             guard PhoneAgentRooms.validRoomId(roomId) else { return }
+            // Yield all background Relay bandwidth immediately so the opened room gets first-byte priority,
+            // while preserving an already-in-flight prefetch for this exact room so `loadAgentRoom` joins it.
+            cancelInboxPrefetch()
+            cancelRoomPrefetch(except: roomId)
             if !agentPath.isEmpty { agentPath = [] }
             if sessionId != nil { closeSession() }
             if tab != .agents { tab = .agents }
@@ -169,21 +173,50 @@ extension PhoneModel {
         )
     }
 
-    /** Pre-warms `MarkdownCache` off the main thread for the latest room replies so scroll-to-bottom stays 120Hz. */
-    private func prewarmRoomMarkdown(_ detail: PhoneRoomDetail) {
-        let texts: [String] = detail.messages.suffix(14).compactMap { msg in
+    /** Resolves exact display markdown strings (matching `AgentRoomMessageRowView`) so `MarkdownCache` gets 100% Frame-1 hits. */
+    private func roomDisplayMarkdowns(_ detail: PhoneRoomDetail) -> [String] {
+        let index = roomSnapshotIndex()
+        return detail.messages.suffix(12).compactMap { msg -> String? in
             guard case .agent = msg.author, msg.status != "running", !msg.text.isEmpty else { return nil }
-            return msg.text
+            let refIds = PhoneAgentRooms.extractReferencedSessionIds(
+                in: msg.text,
+                explicit: msg.sessionRefs,
+                validIds: index.validTaskIds
+            )
+            if refIds.isEmpty { return msg.text }
+            var titles: [String: String] = [:]
+            for sid in refIds {
+                if let title = index.taskById[sid]?["title"].string { titles[sid] = title }
+            }
+            return titles.isEmpty ? msg.text : PhoneAgentRooms.formatAgentSessionRefs(msg.text, titlesById: titles)
         }
-        guard !texts.isEmpty else { return }
+    }
+
+    /** Pre-warms `MarkdownCache` off-main-thread; awaits the last 4 visible replies before paint, warms older ones in background. */
+    private func prewarmRoomMarkdown(_ detail: PhoneRoomDetail, awaitTail: Bool) async {
+        let texts = roomDisplayMarkdowns(detail)
         let uncached = texts.filter { MarkdownCache.cached($0) == nil }
         guard !uncached.isEmpty else { return }
         let current = generation, window = privateSnapshot.epoch
+        let tailCount = min(4, uncached.count)
+        let tail = Array(uncached.suffix(tailCount))
+        let earlier = Array(uncached.dropLast(tailCount))
+
+        if awaitTail, !tail.isEmpty {
+            let parsed = await Task.detached(priority: .userInitiated) { () -> [(String, [PhoneRichBlock]?)] in
+                tail.map { ($0, PhoneRichText.blocks($0)) }
+            }.value
+            if generation == current, privateSnapshot.accepts(window), hasContentWindow {
+                for (text, blocks) in parsed {
+                    MarkdownCache.store(MarkdownCache.Parse(text: text, blocks: blocks))
+                }
+            }
+        }
+        let backgroundBatch = awaitTail ? earlier : uncached
+        guard !backgroundBatch.isEmpty else { return }
         Task { [weak self] in
             let parsed = await Task.detached(priority: .utility) { () -> [(String, [PhoneRichBlock]?)] in
-                uncached.map { text in
-                    (text, PhoneRichText.blocks(text))
-                }
+                backgroundBatch.map { ($0, PhoneRichText.blocks($0)) }
             }.value
             guard let self, self.generation == current, self.privateSnapshot.accepts(window), self.hasContentWindow else { return }
             for (text, blocks) in parsed {
@@ -192,55 +225,131 @@ extension PhoneModel {
         }
     }
 
-    /** Loads initial room page (`?limit=30`) or O(k) incremental delta (`?after=<lastSettledId>`) inside the content window. */
-    func loadAgentRoom(_ roomId: String, incremental: Bool = true) async -> Result<PhoneRoomDetail, Error> {
+    /** Hydrates an Agent Chat Room from the active window's encrypted `Vault` cache (sub-10ms cold open before delta sync). */
+    func hydrateCachedAgentRoom(_ roomId: String) async -> PhoneRoomDetail? {
+        if let mem = cachedAgentRoom(roomId) { return mem }
+        guard let workspace, hasContentWindow, privateSnapshot.confirmed, PhoneAgentRooms.validRoomId(roomId) else { return nil }
+        let current = generation, window = privateSnapshot.epoch
+        guard let raw = try? await workspace.cachedAgentRoom(roomId),
+              current == generation, privateSnapshot.accepts(window), hasContentWindow,
+              let parsed = PhoneAgentRooms.parseDetail(raw) else { return nil }
+        storeAgentRoom(parsed)
+        await prewarmRoomMarkdown(parsed, awaitTail: true)
+        return parsed
+    }
+
+    /** Loads initial room page (`?limit=20`) or O(k) incremental delta (`?after=<lastSettledId>`) with Vault cache, ETag 304, and inflight join. */
+    func loadAgentRoom(_ roomId: String, incremental: Bool = true, isPrefetch: Bool = false) async -> Result<PhoneRoomDetail, Error> {
         guard let workspace, transportReady else { return .failure(NativeFailure.unavailable) }
         let current = generation, content = privateSnapshot.epoch
-        let beforeExisting = incremental ? cachedAgentRoom(roomId) : nil
-        // Zero-RTT warm open: when cached detail already matches the Host snapshot's exact `syncStamp`, skip network I/O.
-        if let beforeExisting, let summary = agentRoomSummary(roomId), beforeExisting.room.syncStamp == summary.syncStamp {
-            prewarmRoomMarkdown(beforeExisting)
+        // Join an already-running fetch for this exact room (e.g. tapping a room mid-prefetch) instead of duplicating HTTP I/O.
+        if !isPrefetch, let existingFlight = inflightRoomReads[roomId],
+           existingFlight.host == current, existingFlight.window == content {
+            let joined = await existingFlight.task.value
+            if case let .success(hit) = joined {
+                let liveFloor = max(agentRoomSummary(roomId)?.liveRevision ?? 0, roomLiveRevisions[roomId] ?? 0)
+                if hit.room.liveRevision >= liveFloor,
+                   (agentRoomSummary(roomId)?.revision ?? 0) <= hit.room.revision {
+                    await prewarmRoomMarkdown(hit, awaitTail: true)
+                    return .success(hit)
+                }
+            }
+        }
+        var beforeExisting = incremental ? cachedAgentRoom(roomId) : nil
+        if beforeExisting == nil, incremental, !isPrefetch {
+            beforeExisting = await hydrateCachedAgentRoom(roomId)
+        }
+        // Zero-RTT warm open: when cached detail already covers both snapshot `syncStamp` and latest SSE `roomLiveRevisions`, skip network I/O.
+        let sseLiveRev = roomLiveRevisions[roomId] ?? 0
+        if let beforeExisting, let summary = agentRoomSummary(roomId),
+           beforeExisting.room.syncStamp == summary.syncStamp,
+           beforeExisting.room.liveRevision >= sseLiveRev {
+            await prewarmRoomMarkdown(beforeExisting, awaitTail: !isPrefetch)
             return .success(beforeExisting)
         }
         let seq = (Self.roomLoadSeq[roomId] ?? 0) &+ 1
         Self.roomLoadSeq[roomId] = seq
         let after = beforeExisting.flatMap { PhoneAgentRooms.lastSettledMessageId($0.messages) }
-        guard let path = PhoneAgentRooms.detailPath(roomId: roomId, limit: after == nil ? 30 : nil, after: after) else {
+        guard let path = PhoneAgentRooms.detailPath(roomId: roomId, limit: after == nil ? 20 : nil, after: after) else {
             return .failure(NativeFailure.invalidRecord)
         }
         guard let lease = await workspace.lease(), lease.valid else { return .failure(NativeFailure.expired) }
-        do {
-            let raw = try await workspace.read(path, body: true)
-            guard current == generation, privateSnapshot.accepts(content), lease.valid else {
-                return .failure(CancellationError())
-            }
-            guard let parsed = PhoneAgentRooms.parseDetail(raw) else { return .failure(NativeFailure.invalidRecord) }
-            // Re-read the freshest cache after `await` so concurrent `loadOlder` or message sends are never clobbered.
-            let latestExisting = cachedAgentRoom(roomId) ?? beforeExisting
-            if (Self.roomLoadSeq[roomId] ?? 0) > seq, let latestExisting,
-               latestExisting.room.revision > parsed.room.revision
-                || (latestExisting.room.revision == parsed.room.revision && latestExisting.room.liveRevision > parsed.room.liveRevision) {
-                return .success(latestExisting)
-            }
-            let merged: PhoneRoomDetail = parsed.delta
-                ? PhoneAgentRooms.mergeDelta(previous: latestExisting, incoming: parsed)
-                : mergeRoomPreservingOlder(roomId, incoming: parsed)
-            storeAgentRoom(merged)
-            prewarmRoomMarkdown(merged)
-            if merged.room.attention?.kind == .failed {
-                let attendKey = "\(roomId):\(merged.room.attention?.messageId ?? ""):\(merged.room.revision)"
-                if Self.attendingRoomKeys.insert(attendKey).inserted {
-                    Task { [weak self] in
-                        defer { Self.attendingRoomKeys.remove(attendKey) }
-                        await self?.attendAgentRoom(roomId)
+        let cachedTag: String? = {
+            guard let entry = agentRoomEtags[roomId],
+                  entry.host == current, entry.window == content, entry.path == path else { return nil }
+            return entry.etag
+        }()
+        let task = Task<Result<PhoneRoomDetail, Error>, Never> { [weak self] in
+            do {
+                let response = try await workspace.readAgentRoom(path, etag: cachedTag)
+                guard let self, current == self.generation, self.privateSnapshot.accepts(content), lease.valid else {
+                    return .failure(CancellationError())
+                }
+                if let tag = response.etag {
+                    self.agentRoomEtags[roomId] = (host: current, window: content, path: path, etag: tag)
+                }
+                guard let raw = response.value else {
+                    // HTTP 304 Not Modified: zero bytes decoded, return cached detail cleanly.
+                    if let hit = self.cachedAgentRoom(roomId) ?? beforeExisting {
+                        await self.prewarmRoomMarkdown(hit, awaitTail: !isPrefetch)
+                        return .success(hit)
+                    }
+                    // Fallback unconditional read if cache was evicted mid-flight.
+                    let full = try await workspace.readAgentRoom(path, etag: nil)
+                    guard current == self.generation, self.privateSnapshot.accepts(content), lease.valid else {
+                        return .failure(CancellationError())
+                    }
+                    guard let fullRaw = full.value, let fullParsed = PhoneAgentRooms.parseDetail(fullRaw) else {
+                        return .failure(NativeFailure.invalidRecord)
+                    }
+                    if let tag = full.etag {
+                        self.agentRoomEtags[roomId] = (host: current, window: content, path: path, etag: tag)
+                    }
+                    let merged = fullParsed.delta
+                        ? PhoneAgentRooms.mergeDelta(previous: self.cachedAgentRoom(roomId) ?? beforeExisting, incoming: fullParsed)
+                        : self.mergeRoomPreservingOlder(roomId, incoming: fullParsed)
+                    self.storeAgentRoom(merged)
+                    if !fullParsed.delta { await workspace.storeCachedAgentRoom(roomId, detail: fullRaw) }
+                    await self.prewarmRoomMarkdown(merged, awaitTail: !isPrefetch)
+                    return .success(merged)
+                }
+                guard let parsed = PhoneAgentRooms.parseDetail(raw) else { return .failure(NativeFailure.invalidRecord) }
+                // Re-read the freshest cache after `await` so concurrent `loadOlder` or message sends are never clobbered.
+                let latestExisting = self.cachedAgentRoom(roomId) ?? beforeExisting
+                if (Self.roomLoadSeq[roomId] ?? 0) > seq, let latestExisting,
+                   latestExisting.room.revision > parsed.room.revision
+                    || (latestExisting.room.revision == parsed.room.revision && latestExisting.room.liveRevision > parsed.room.liveRevision) {
+                    return .success(latestExisting)
+                }
+                let merged: PhoneRoomDetail = parsed.delta
+                    ? PhoneAgentRooms.mergeDelta(previous: latestExisting, incoming: parsed)
+                    : self.mergeRoomPreservingOlder(roomId, incoming: parsed)
+                self.storeAgentRoom(merged)
+                if !parsed.delta {
+                    await workspace.storeCachedAgentRoom(roomId, detail: raw)
+                }
+                await self.prewarmRoomMarkdown(merged, awaitTail: !isPrefetch)
+                if !isPrefetch, merged.room.attention?.kind == .failed {
+                    let attendKey = "\(roomId):\(merged.room.attention?.messageId ?? ""):\(merged.room.revision)"
+                    if Self.attendingRoomKeys.insert(attendKey).inserted {
+                        Task { [weak self] in
+                            defer { Self.attendingRoomKeys.remove(attendKey) }
+                            await self?.attendAgentRoom(roomId)
+                        }
                     }
                 }
+                return .success(merged)
+            } catch {
+                if let self, PhoneAgents.readFailure(error) == .offline { self.wentAway(error) }
+                return .failure(error)
             }
-            return .success(merged)
-        } catch {
-            if PhoneAgents.readFailure(error) == .offline { wentAway(error) }
-            return .failure(error)
         }
+        inflightRoomReads[roomId] = (host: current, window: content, task: task)
+        let result = await task.value
+        if inflightRoomReads[roomId]?.task == task {
+            inflightRoomReads.removeValue(forKey: roomId)
+        }
+        return result
     }
 
     /** Reads a room member's backing session detail inside the content window so `AgentRoomDrawerSheet` shows real tool steps. */
@@ -342,6 +451,7 @@ extension PhoneModel {
         guard let parsed = PhoneAgentRooms.parseDetail(raw["room"]) else { throw NativeFailure.invalidRecord }
         let detail = mergeRoomPreservingOlder(roomId, incoming: parsed)
         storeAgentRoom(detail)
+        await workspace.storeCachedAgentRoom(roomId, detail: raw["room"])
         return detail
     }
 
@@ -491,6 +601,8 @@ extension PhoneModel {
         )
         agentRoomCache.removeValue(forKey: roomId)
         agentRoomCacheOrder.removeAll { $0 == roomId }
+        agentRoomEtags.removeValue(forKey: roomId)
+        roomLiveRevisions.removeValue(forKey: roomId)
         if selectedRoomId == roomId { selectedRoomId = nil }
         Task { _ = await self.refresh() }
         return Int(raw["worktrees"]["removedCount"].integer ?? 0)

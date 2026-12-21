@@ -33,7 +33,7 @@ extension PhoneModel {
         return hosts.map { host in
             if host.id == selectedHost?.id {
                 let state: NativeComputerState = connected ? .online : offline ? .offline : .connecting
-                let waiting = snapshot["tasks"].array.filter { !$0["archived"].bool && PhoneSessions.waitsOnYou($0) }.count
+                let waiting = PhoneTabs.waitingCount(snapshot)
                 return PhoneComputerRow(host: host, name: names[host.id] ?? host.name, selected: true, state: state, lastSeen: lastConfirmed, waiting: waiting)
             }
             let reading = computerReadings[host.id]

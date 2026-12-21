@@ -8,6 +8,7 @@ import {
   type AgentRoomActiveSpeaker,
   type AgentRoomAttention,
   type AgentRoomDeliverySummary,
+  type AgentRoomDetail,
   type AgentRoomFileRef,
   type AgentRoomMessage,
   type AgentRoomRemoteDispatchRef,
@@ -160,6 +161,8 @@ export interface AgentRoomRouteDeps {
   sessionDeliverySummary?: (sessionId: string) => Promise<AgentRoomDeliverySummary | undefined>
   questionsOf: (sessionId: string) => readonly AgentQuestion[]
   notifyChanged: () => void
+  /** Lightweight streaming-only signal (`tasks-invalidated` with `roomLive`) that avoids full snapshot invalidation. */
+  notifyRoomLive?: (roomId: string, liveRevision: number) => void
   auditFailed: (seq: number | undefined, caller: Caller) => void
 }
 
@@ -190,8 +193,61 @@ const ACTIVE_TASK_STATUSES = new Set(['running', 'waiting-approval'])
 const UNSETTLED_LOCAL_STATUSES = new Set<AgentRoomMessage['status']>(['sending', 'running', 'waiting-approval'])
 const UNSETTLED_REMOTE_STATUSES = new Set<AgentRoomRemoteStatus>(['prepared', 'offline', 'unknown', 'running', 'waiting-approval'])
 const REMOTE_FOLLOWED_STATUSES = new Set<AgentRoomRemoteStatus>(['unknown', 'running', 'waiting-approval'])
-const STREAM_THROTTLE_MS = 120
+const STREAM_THROTTLE_MS = 260
 const WATCHDOG_MS = 15_000
+/** Native iOS/Android payload cap for room detail responses (safely below the 1 MiB HTTP/2 & JSON decoder hard ceiling). */
+const NATIVE_ROOM_MAX_BYTES = 380 * KIB
+
+function trimTextToUtf8(text: string, maxBytes: number): string {
+  const suffix = '\n…（内容过长已截断）'
+  const budget = Math.max(64, maxBytes - Buffer.byteLength(suffix))
+  if (Buffer.byteLength(text) <= maxBytes) return text
+  let end = Math.min(text.length, budget)
+  while (end > 0 && Buffer.byteLength(text.slice(0, end)) > budget) {
+    end = Math.floor(end * 0.82)
+  }
+  // Avoid splitting a UTF-16 surrogate pair at the boundary.
+  if (end > 0 && end < text.length) {
+    const code = text.charCodeAt(end - 1)
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1
+  }
+  return text.slice(0, end) + suffix
+}
+
+function shapeNativeRoomDetail(detail: AgentRoomDetail, maxBytes = NATIVE_ROOM_MAX_BYTES): AgentRoomDetail {
+  if (Buffer.byteLength(JSON.stringify(detail)) <= maxBytes) return detail
+  let messages = detail.messages
+  let hasOlder = detail.hasOlder
+  // Shrink oldest messages first on non-delta windows so recent turns stay crisp and intact.
+  if (!detail.delta && messages.length > 4) {
+    let keep = messages.length
+    while (keep > 4) {
+      keep = Math.max(4, Math.floor(keep * 0.65))
+      const candidate: AgentRoomDetail = { ...detail, messages: messages.slice(messages.length - keep), hasOlder: true }
+      if (Buffer.byteLength(JSON.stringify(candidate)) <= maxBytes) return candidate
+    }
+    messages = messages.slice(messages.length - 4)
+    hasOlder = true
+  }
+  // Still over budget (e.g., gigantic single-turn reviews): clip text proportionally to fit cleanly under cap.
+  const perMessageBudget = Math.max(2048, Math.floor((maxBytes - 16 * KIB) / Math.max(1, messages.length)))
+  let clipped = messages.map(msg =>
+    Buffer.byteLength(msg.text) > perMessageBudget ? { ...msg, text: trimTextToUtf8(msg.text, perMessageBudget) } : msg,
+  )
+  let shaped: AgentRoomDetail = { ...detail, messages: clipped, ...(hasOlder ? { hasOlder: true as const } : {}) }
+  if (Buffer.byteLength(JSON.stringify(shaped)) <= maxBytes) return shaped
+  // Extreme fallback: drop oldest until it fits strictly under maxBytes.
+  while (clipped.length > 1 && Buffer.byteLength(JSON.stringify(shaped)) > maxBytes) {
+    clipped = clipped.slice(1)
+    hasOlder = true
+    shaped = { ...detail, messages: clipped, hasOlder: true }
+  }
+  if (Buffer.byteLength(JSON.stringify(shaped)) > maxBytes && clipped.length === 1) {
+    clipped = [{ ...clipped[0]!, text: trimTextToUtf8(clipped[0]!.text, Math.floor(maxBytes / 2)) }]
+    shaped = { ...detail, messages: clipped, ...(hasOlder ? { hasOlder: true as const } : {}) }
+  }
+  return shaped
+}
 
 function roomStatusOfRemote(status: AgentRoomRemoteStatus): NonNullable<AgentRoomMessage['status']> {
   if (status === 'prepared' || status === 'offline') return 'sending'
@@ -375,8 +431,43 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
   const settling = new Set<string>()
   let closed = false
 
-  const bumpLiveRevision = (roomId: string): void => {
-    roomLiveRevisions.set(roomId, (roomLiveRevisions.get(roomId) ?? 0) + 1)
+  const bumpLiveRevision = (roomId: string): number => {
+    const next = (roomLiveRevisions.get(roomId) ?? 0) + 1
+    roomLiveRevisions.set(roomId, next)
+    return next
+  }
+
+  /**
+   * O(k) targeted lookup for post-restart stale `running` backing sessions (`unseenRoomFailures`).
+   * Avoids scanning every Harness driver via `hub.listTasks()` on room reads (99% of calls resolve 0 sessions in <0.1ms).
+   */
+  const resolveRoomFailureTasks = async (rooms: readonly AgentRoomRecord[]): Promise<TaskSummary[]> => {
+    const staleIds = new Set<string>()
+    for (const room of rooms) {
+      const activeByAgent = activeRuns.get(room.id)
+      let lastPersonIdx = -1
+      for (let i = room.messages.length - 1; i >= 0; i -= 1) {
+        if (room.messages[i]!.author.kind === 'person') {
+          lastPersonIdx = i
+          break
+        }
+      }
+      const seenAgents = new Set<string>()
+      for (let i = room.messages.length - 1; i > lastPersonIdx; i -= 1) {
+        const msg = room.messages[i]!
+        if (msg.author.kind !== 'agent') continue
+        if (seenAgents.has(msg.author.agentId)) continue
+        seenAgents.add(msg.author.agentId)
+        if (msg.status === 'running' && msg.sideSessionId && !activeByAgent?.has(msg.author.agentId)) {
+          staleIds.add(msg.sideSessionId)
+        }
+      }
+    }
+    if (staleIds.size === 0) return []
+    const fetched = await Promise.all(
+      [...staleIds].map(async sid => (await hub.fastListedTask(sid)) ?? (await hub.summary(sid).catch(() => undefined))),
+    )
+    return fetched.filter((task): task is TaskSummary => task !== undefined)
   }
 
   const roomRunsOf = (roomId: string): Map<string, ActiveRun> | undefined => activeRuns.get(roomId)
@@ -451,7 +542,21 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
     if (closed) return
     if (sessionId) {
       const run = sessionRuns.get(sessionId)
-      if (run) scheduleSync(run)
+      if (!run) return
+      // Keep streaming chunks throttled, but settle terminal / approval transitions immediately without waiting out STREAM_THROTTLE_MS.
+      if (hub.hasFastSummary(sessionId)) {
+        void hub
+          .fastListedTask(sessionId)
+          .then(summary => {
+            if (!isRunCurrent(run)) return
+            scheduleSync(run, summary !== undefined && summary.status !== 'running')
+          })
+          .catch(() => {
+            if (isRunCurrent(run)) scheduleSync(run)
+          })
+      } else {
+        scheduleSync(run)
+      }
       return
     }
     for (const run of sessionRuns.values()) scheduleSync(run)
@@ -643,8 +748,9 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         run.toolCount = telemetry.toolCount
         armWatchdog(run)
         if (changed) {
-          bumpLiveRevision(run.roomId)
-          deps.notifyChanged()
+          const liveRev = bumpLiveRevision(run.roomId)
+          if (deps.notifyRoomLive) deps.notifyRoomLive(run.roomId, liveRev)
+          else deps.notifyChanged()
         }
         return
       }
@@ -1293,9 +1399,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       if (pathname === ROOMS_ROOT && method === 'GET') {
         context.requireScope(caller, 'view')
         deps.agentAccess(caller, false)
-        const tasks = await hub.listTasks()
+        const rooms = store.list()
+        const tasks = await resolveRoomFailureTasks(rooms)
         const approvals = hub.approvals()
-        json(res, { rooms: store.list().map(room => projectRoomSummary(room, liveOf(room, tasks, approvals))) })
+        json(res, { rooms: rooms.map(room => projectRoomSummary(room, liveOf(room, tasks, approvals))) })
         return true
       }
 
@@ -1361,7 +1468,7 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           deps.agentAccess(caller, false)
           const room = store.get(roomId)
           if (!room) throw new AppError(404, 'room-not-found', '找不到这个协作房间。')
-          const tasks = await hub.listTasks()
+          const tasks = await resolveRoomFailureTasks([room])
           const approvals = hub.approvals()
           const params = new URL(req.url ?? '/', 'http://latch.invalid').searchParams
           const rawLimit = params.get('limit')
@@ -1371,17 +1478,19 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           const before = rawBefore && MSG_ID_RE.test(rawBefore) ? rawBefore : undefined
           const after = rawAfter && MSG_ID_RE.test(rawAfter) ? rawAfter : undefined
           const live = liveOf(room, tasks, approvals)
-          const payload = projectRoomDetail(room, live, {
-            limit,
-            ...(before ? { before } : {}),
-            ...(after ? { after } : {}),
-          })
-          const etag = `"rm-${sha256Hex(canonicalJson({ r: room.revision, l: live.liveRevision, limit, before: before ?? '', after: after ?? '', sp: live.activeSpeakers, at: live.attention })).slice(0, 24)}"`
+          const isNative = caller.nativeOpening !== undefined
+          const etag = `"rm-${sha256Hex(canonicalJson({ r: room.revision, l: live.liveRevision, n: isNative ? 1 : 0, limit, before: before ?? '', after: after ?? '', sp: live.activeSpeakers, at: live.attention })).slice(0, 24)}"`
           if (req.headers['if-none-match'] === etag) {
             res.writeHead(304, { etag, 'cache-control': 'private, no-store' })
             res.end()
             return true
           }
+          const rawPayload = projectRoomDetail(room, live, {
+            limit,
+            ...(before ? { before } : {}),
+            ...(after ? { after } : {}),
+          })
+          const payload = isNative ? shapeNativeRoomDetail(rawPayload) : rawPayload
           res.setHeader('etag', etag)
           json(res, payload)
           return true

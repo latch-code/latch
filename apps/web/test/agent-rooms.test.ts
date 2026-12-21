@@ -949,7 +949,7 @@ describe('agent rooms web model', () => {
     const mkMsg = (overrides: Partial<AgentRoomMessage>): AgentRoomMessage => ({
       id: 'rmsg_a',
       at: '2026-12-21T10:00:00.000Z',
-      author: { kind: 'agent', agentId: 'agt_1', harnessId: 'standard' },
+      author: { kind: 'agent', agentId: 'agt_1', harnessId: 'standard', sessionId: 'ses_1' },
       text: '收到',
       status: 'completed',
       ...overrides,
@@ -960,7 +960,7 @@ describe('agent rooms web model', () => {
     const mOtherEngine = mkMsg({
       id: 'rmsg_4',
       at: '2026-12-21T10:03:30.000Z',
-      author: { kind: 'agent', agentId: 'agt_1', harnessId: 'other' },
+      author: { kind: 'agent', agentId: 'agt_1', harnessId: 'other', sessionId: 'ses_2' },
     })
     const mLate = mkMsg({ id: 'rmsg_5', at: '2026-12-21T10:06:00.000Z' })
     const mFailed = mkMsg({ id: 'rmsg_6', at: '2026-12-21T10:00:00.000Z', status: 'failed' })

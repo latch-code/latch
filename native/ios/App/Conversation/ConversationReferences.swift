@@ -60,7 +60,8 @@ private struct ConversationReferenceSources: View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let privateTarget = isPrivate(model.currentSummary)
         return model.snapshot["tasks"].array.filter { task in
-            guard let id = task["id"].string, id != target, privateTarget || !isPrivate(task) else { return false }
+            guard let id = task["id"].string, id != target, !PhoneSpaces.isHiddenAuxiliary(task),
+                  privateTarget || !isPrivate(task) else { return false }
             return term.isEmpty || title(task).localizedCaseInsensitiveContains(term)
         }.sorted { ($0["updatedAt"].string ?? "") > ($1["updatedAt"].string ?? "") }
     }
@@ -100,7 +101,7 @@ private struct ConversationReferenceSources: View {
         let privateTarget = isPrivate(model.currentSummary)
         // Keep the search and confirmation in place as matches narrow.
         let count = model.snapshot["tasks"].array.lazy.filter {
-            $0["id"].string != target && (privateTarget || !isPrivate($0))
+            $0["id"].string != target && !PhoneSpaces.isHiddenAuxiliary($0) && (privateTarget || !isPrivate($0))
         }.prefix(7).count
         return typeSize.isAccessibilitySize ? 720 : max(340, 225 + CGFloat(count) * 58)
     }

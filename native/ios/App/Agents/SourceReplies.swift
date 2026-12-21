@@ -72,6 +72,8 @@ struct SourceReplyTopicEntry: ViewModifier {
             .task(id: [session, String(visible), model.generation.uuidString, model.privateSnapshot.epoch.uuidString, signature, model.snapshot["sourceReplyRevision"].string ?? "", model.currentSummary["status"].string ?? ""]) {
                 guard visible, let path = PhoneSourceReply.listPath(session) else { index = nil; return }
                 let host = model.generation, window = model.privateSnapshot.epoch
+                await model.yieldWhileOpeningPrimaryBody()
+                guard !Task.isCancelled, host == model.generation, model.privateSnapshot.accepts(window), visible else { return }
                 let next = await model.readAgentPart(path)
                 guard !Task.isCancelled, host == model.generation, model.privateSnapshot.accepts(window), visible else { return }
                 guard case let .ready(value) = next else { if index == nil { index = nil }; return }

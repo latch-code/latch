@@ -95,6 +95,8 @@ Provider.stream             Standard Runtime             Host                   
 
 网页以 `activity=1` 订阅。普通 Code 会话的阶段变化可以带 `activityUpdate`；涉及私有数据、待办或团队等汇总视图时沿用完整列表同步。网页收到阶段更新时，只在连接已同步、完整快照的版本至少为 `baseRevision`、列表里仍是同一次运行时应用。行只接收列表可见的运行状态、更新时间和用量。正在重读快照、缺少对应行或基线过旧时，按普通列表提示同步。更新一行沿用原快照的版本，同批其他会话的提示仍会处理。原生重放保留普通列表提示。
 
+群聊成员流式回应时，Host 以 260 ms 节流发送私有 `tasks-invalidated`（附带 `roomLive: { roomId, liveRevision }`），不推进 `listGeneration` 与快照版本，仅投递给 `dataScope: 'all'` 且未绑定单会话的列表事件流（同时屏蔽 `roomOf`/`reviewOf` 支线会话仅阶段切换的列表失效）；端侧据此仅对当前打开的房间拉取 `?after=` 增量，不再触发全量快照重拉。回合进入审批、完成或失败等终态时跳过节流立即结算并触发常规刷新。
+
 摘要里的看板组（`board`）随会话元数据、记号与 Host 的交付事实变化，也经 `tasks-invalidated` 与 `task-state` 送达，事件种类不变。
 
 **私有会话不泄露动静。** 私有会话（Agent、通用、接入、定时与 `agentPrivate`）的 `task-state` 与 `tasks-invalidated` 不发给数据范围不是 `all` 的设备，连不带 ID 的提示也不发；原生重放同样按读者略过。`app.data` 只发给能读那个作用域的连接。

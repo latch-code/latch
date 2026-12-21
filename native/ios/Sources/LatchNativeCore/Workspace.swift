@@ -265,6 +265,10 @@ public actor NativeWorkspace {
     private static func bodyCacheKey(_ id: String, instance: String, scope: String) -> String {
         "detail-v2-" + LinkBytes.hex(LinkBytes.hash(Data("\(instance):\(scope):\(id)".utf8)))
     }
+    /** Window-scoped AES-GCM cache key for an Agent Chat Room detail (always `all` scope, bound to Host instance). */
+    private static func roomCacheKey(_ roomId: String, instance: String, scope: String) -> String {
+        "room-v1-" + LinkBytes.hex(LinkBytes.hash(Data("\(instance):\(scope):\(roomId)".utf8)))
+    }
 
     @discardableResult private func storeMemoryBody(_ id: String, instance: String, dataScope: String, etag: String?, detail: NativeJSON, storedBound: Int? = nil, dirty: Bool, persisted: Bool) -> UInt64 {
         memoryBodyGeneration &+= 1
@@ -762,7 +766,16 @@ public actor NativeWorkspace {
             return cached.detail
         }
         let alreadyPersisted = fetched.from304 && memoryBodies[id]?.persisted == true && memoryBodies[id]?.etag == fetched.etag
-        storeMemoryBody(id, instance: instance, dataScope: scope, etag: fetched.etag, detail: value, storedBound: fetched.storedBound, dirty: false, persisted: alreadyPersisted)
+        let generation = storeMemoryBody(id, instance: instance, dataScope: scope, etag: fetched.etag, detail: value, storedBound: fetched.storedBound, dirty: false, persisted: alreadyPersisted)
+        if !alreadyPersisted {
+            let key = Self.bodyCacheKey(id, instance: instance, scope: scope)
+            let targetVault = vault
+            Task.detached(priority: .utility) { [weak self] in
+                guard lease.valid, let data = try? value.stored() else { return }
+                guard (try? await targetVault.storeBody(data, name: key, lease: lease)) != nil else { return }
+                await self?.markBodyStored(id, generation: generation)
+            }
+        }
         return value
     }
     /** What this window last read of a session, for when the Mac has gone away. It opens no window, and never outlives one. */
@@ -833,6 +846,59 @@ public actor NativeWorkspace {
     public func read(_ path: String, body: Bool, on expectedTransport: NativeTransportEpoch? = nil) async throws -> NativeJSON {
         guard Self.readable(path) else { throw NativeFailure.invalidRecord }
         return try await getJSON(path, body: body, on: expectedTransport)
+    }
+    /** Conditional GET for an Agent Chat Room detail: sends `If-None-Match` when an ETag is held, returning `(nil, etag)` on 304. */
+    public func readAgentRoom(_ path: String, etag: String? = nil, on expectedTransport: NativeTransportEpoch? = nil) async throws -> (value: NativeJSON?, etag: String?) {
+        guard Self.readable(path), path.hasPrefix("/link/api/agent-rooms/") else { throw NativeFailure.invalidRecord }
+        let (connection, current) = try transport()
+        if let expectedTransport, expectedTransport !== installedTransport || !expectedTransport.valid { throw CancellationError() }
+        guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
+        try lease.requireValid()
+        guard currentDataScope == "all" else { throw NativeFailure.forbidden }
+        var headers: [String: String] = [:]
+        if let etag, LinkBytes.matches(etag, "\"rm-[a-f0-9]{24}\"") {
+            headers["if-none-match"] = etag
+        }
+        let response = try await connection.request(.get, path: path, headers: headers)
+        guard epoch == current else { throw NativeFailure.unavailable }
+        try lease.requireValid()
+        if response.status == 304 {
+            return (nil, response.headers["etag"] ?? etag)
+        }
+        guard response.status == 200 else {
+            if response.status == 408 || response.status >= 500 { throw NativeReadFailure.failed }
+            throw await responseFailure(response, lease: lease)
+        }
+        let nextTag = response.headers["etag"].flatMap { LinkBytes.matches($0, "\"rm-[a-f0-9]{24}\"") ? $0 : nil }
+        return (try NativeJSON.decode(response.body), nextTag)
+    }
+    /** Reads the window-scoped encrypted disk cache for an Agent Chat Room (never outlives the active `BodyLease` window). */
+    public func cachedAgentRoom(_ roomId: String) async throws -> NativeJSON? {
+        guard PhoneAgentRooms.validRoomId(roomId) else { throw NativeFailure.invalidRecord }
+        guard let lease = await verification.currentLease() else { throw NativeFailure.expired }
+        try lease.requireValid()
+        guard let instance, currentDataScope == "all" else { return nil }
+        let access = accessEpoch
+        let key = Self.roomCacheKey(roomId, instance: instance, scope: currentDataScope)
+        guard let data = try await vault.body(name: key, lease: lease),
+              access == accessEpoch, self.instance == instance, currentDataScope == "all" else { return nil }
+        try lease.requireValid()
+        let value = try NativeJSON.decode(data)
+        guard value["room"]["id"].string == roomId else { return nil }
+        try lease.requireValid()
+        return value
+    }
+    /** Persists a bounded room detail JSON into the active window's encrypted `Vault` for instant cold re-open. */
+    public func storeCachedAgentRoom(_ roomId: String, detail: NativeJSON) async {
+        guard PhoneAgentRooms.validRoomId(roomId),
+              let instance, currentDataScope == "all",
+              let lease = await verification.currentLease(), lease.valid else { return }
+        let key = Self.roomCacheKey(roomId, instance: instance, scope: currentDataScope)
+        let targetVault = vault
+        Task.detached(priority: .utility) {
+            guard lease.valid, let encoded = try? detail.stored(), encoded.count <= 512_000 else { return }
+            _ = try? await targetVault.storeBody(encoded, name: key, lease: lease)
+        }
     }
     /** Reads the retained private questions without lifting the JSON limit, holding the original lease across pages. */
     public func readSideQuestions(_ session: String, on transport: NativeTransportEpoch? = nil) async throws -> NativeJSON {
@@ -2425,7 +2491,8 @@ public actor NativeWorkspace {
                   value["instanceId"].string?.utf8.elementsEqual(state.instanceId.utf8) == true,
                   let revision = value["revision"].integer else { throw NativeFailure.invalidRecord }
             cause = .ledger
-            let affectsBody = event.type == "refresh" || value["sessionId"].string.map { $0.utf8.elementsEqual(reading.sessionId.utf8) } != false
+            let affectsBody = event.type == "refresh"
+                || (value["roomLive"] == .null && value["sessionId"].string.map { $0.utf8.elementsEqual(reading.sessionId.utf8) } != false)
             let position = try state.record(ordinal: provenance.ordinal, cursor: event.cursor,
                 requirement: .snapshot(revision, requiresBody: affectsBody))
             if state.covered(position) { cause = .receipt; try await advanceBody(reading.id); return .ignore }

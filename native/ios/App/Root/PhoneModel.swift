@@ -325,6 +325,10 @@ struct PhoneWindowKey: Equatable {
     var roomSnapshotIndexCache: PhoneRoomSnapshotIndex?
     var agentRoomCache: [String: (host: UUID, window: UUID, detail: PhoneRoomDetail)] = [:]
     var agentRoomCacheOrder: [String] = []
+    var agentRoomEtags: [String: (host: UUID, window: UUID, path: String, etag: String)] = [:]
+    var inflightRoomReads: [String: (host: UUID, window: UUID, task: Task<Result<PhoneRoomDetail, Error>, Never>)] = [:]
+    /** Monotonic per-room live streaming revisions delivered directly over SSE `roomLive` without full snapshot reloads. */
+    @Published var roomLiveRevisions: [String: Int] = [:]
     var appsDashboardCache: (connected: Bool, controls: Set<String>, value: PhoneAppsDashboard)?
     var larkConversationsCache: (window: UUID, snapshotVersion: UInt64, replyRevision: String, raw: NativeJSON, value: [PhoneSourceReply.Conversation])?
     var warmedAgentSessions = Set<String>()
@@ -517,6 +521,7 @@ struct PhoneWindowKey: Equatable {
     private var inboxPrefetchCurrentId: String?
     private var inboxPrefetchTargets: [String] = []
     private var roomPrefetchTask: Task<Void, Never>?
+    private var roomPrefetchCurrentId: String?
     private var roomPrefetchTargets: [String] = []
     struct EarlierPage: Equatable {
         let reader: UUID
@@ -581,9 +586,18 @@ struct PhoneWindowKey: Equatable {
             inboxPrefetchCurrentId = nil
             inboxPrefetchTargets = []
         }
-        roomPrefetchTask?.cancel()
-        roomPrefetchTask = nil
-        roomPrefetchTargets = []
+        cancelRoomPrefetch()
+    }
+    func cancelRoomPrefetch(except keepRoomId: String? = nil) {
+        if let keepRoomId, roomPrefetchCurrentId == keepRoomId {
+            // Let the in-flight prefetch finish so `loadAgentRoom` joins it via `inflightRoomReads` instead of duplicating HTTP I/O.
+            roomPrefetchTargets = []
+        } else {
+            roomPrefetchTask?.cancel()
+            roomPrefetchTask = nil
+            roomPrefetchCurrentId = nil
+            roomPrefetchTargets = []
+        }
     }
     private func clearPrefetchedEarlier() {
         earlierPrefetch?.task.cancel()
@@ -682,25 +696,29 @@ struct PhoneWindowKey: Equatable {
             return true
         }
         guard !targets.isEmpty else { return }
-        let batch = Array(targets.prefix(2))
+        let batch = Array(targets.prefix(4))
         if roomPrefetchTask != nil, roomPrefetchTargets == batch { return }
         roomPrefetchTask?.cancel()
+        roomPrefetchCurrentId = nil
         roomPrefetchTargets = batch
         roomPrefetchTask = Task { [weak self] in
             defer {
                 if let self {
+                    self.roomPrefetchCurrentId = nil
                     self.roomPrefetchTargets = []
                     self.roomPrefetchTask = nil
                 }
             }
-            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
             for roomId in batch {
                 guard let self, !Task.isCancelled, self.generation == current,
                       self.offersAgentRooms, self.connected, self.transportReady, self.hasContentWindow,
                       self.bodyLease?.sameWindow(as: lease) == true, lease.valid,
                       self.selectedRoomId == nil, self.openingSessionId == nil else { return }
                 await BackgroundStreamGate.shared.acquire()
-                _ = await self.loadAgentRoom(roomId, incremental: self.cachedAgentRoom(roomId) != nil)
+                self.roomPrefetchCurrentId = roomId
+                _ = await self.loadAgentRoom(roomId, incremental: self.cachedAgentRoom(roomId) != nil, isPrefetch: true)
+                if self.roomPrefetchCurrentId == roomId { self.roomPrefetchCurrentId = nil }
                 await BackgroundStreamGate.shared.release()
             }
         }
@@ -2878,6 +2896,22 @@ struct PhoneWindowKey: Equatable {
                             continue
                         }
                         if event.type == "host-state" { hostNotice = PhoneHostNotice.parse(event.data) }
+                        if event.type == "tasks-invalidated", selected == nil,
+                           let payload = try? NativeJSON.decode(event.data),
+                           case let .object(liveObj) = payload["roomLive"],
+                           let roomId = liveObj["roomId"]?.string,
+                           PhoneAgentRooms.validRoomId(roomId),
+                           let liveRev = liveObj["liveRevision"]?.integer {
+                            noteHeard()
+                            let next = Int(liveRev)
+                            if (roomLiveRevisions[roomId] ?? 0) < next {
+                                roomLiveRevisions[roomId] = next
+                            }
+                            if pendingEvent == nil, refreshTask == nil, let applied = snapshot["revision"].integer {
+                                try? await workspace.acknowledge(event, from: stream, sessionId: nil, appliedRevision: applied)
+                            }
+                            continue
+                        }
                         if event.type == "refresh", let payload = try? NativeJSON.decode(event.data) {
                             scheduleBookRefresh(
                                 hint: payload["discoveryEpoch"].string,
@@ -3988,6 +4022,10 @@ struct PhoneWindowKey: Equatable {
         roomSnapshotIndexCache = nil
         agentRoomCache.removeAll()
         agentRoomCacheOrder.removeAll()
+        agentRoomEtags.removeAll()
+        for entry in inflightRoomReads.values { entry.task.cancel() }
+        inflightRoomReads.removeAll()
+        roomLiveRevisions.removeAll()
         larkConversationsCache = nil
         warmedAgentSessions.removeAll()
         decisionFocus = nil

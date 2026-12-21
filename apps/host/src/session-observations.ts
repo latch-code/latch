@@ -95,7 +95,6 @@ export class SessionObservations {
       || previous.unrecognizedAt !== unrecognizedAt
       || previous.isPrivate !== isPrivate
     const activityChanged = previous?.activity !== activity
-    const summaryChanged = substantive || activityChanged || previous?.threshold !== threshold
     const phaseOnly =
       previous
       && !substantive
@@ -104,6 +103,10 @@ export class SessionObservations {
       && live
       && ordinaryPhase(activity)
       && ordinaryPhase(previous.activity)
+    // Hidden Host-managed backing sessions (`roomOf` / `reviewOf`) do not appear in session lists; room streaming
+    // delivers its own live tool activity via `roomLive`, so phase-only flips must not force full snapshot reloads.
+    const hiddenPhaseOnly = Boolean(phaseOnly && (summary.roomOf !== undefined || summary.reviewOf !== undefined))
+    const summaryChanged = !hiddenPhaseOnly && (substantive || activityChanged || previous?.threshold !== threshold)
     const attentionChanged = summaryChanged && !phaseOnly
     const activityUpdate =
       phaseOnly && canPatchActivity(summary, isPrivate)

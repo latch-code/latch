@@ -25,10 +25,11 @@ public enum PhoneTabs {
         let rawTasks = snapshot["tasks"].array
         let reviewIds = Set(rawTasks.compactMap { $0["reviewOf"] != .null ? $0["id"].string : nil })
         let roomIds = Set(rawTasks.compactMap { $0["roomOf"] != .null ? $0["id"].string : nil })
+            .union(PhoneSpaces.roomSessionIds(in: snapshot))
         let split = PhoneSpaces.split(snapshot)
         let placed = Dictionary(uniqueKeysWithValues: rawTasks.compactMap { task -> (String, PhoneSpace)? in
             guard let id = task["id"].string, !reviewIds.contains(id) else { return nil }
-            return (id, split ? PhoneSpaces.of(task) : .code)
+            return (id, split ? (roomIds.contains(id) ? .agents : PhoneSpaces.of(task)) : .code)
         })
         let here: (String) -> Bool = { id in
             !reviewIds.contains(id) && (space == nil || placed[id] == space)
@@ -87,9 +88,25 @@ public enum PhoneSpaces {
     public static func of(_ task: NativeJSON) -> PhoneSpace {
         task["agent"] != .null || task["generalChat"].bool || task["roomOf"] != .null ? .agents : .code
     }
+    /** Backing session IDs referenced by live `agentRooms` summaries (defense-in-depth alongside `TaskSummary.roomOf`). */
+    static func roomSessionIds(in snapshot: NativeJSON) -> Set<String> {
+        var ids = Set<String>()
+        for room in snapshot["agentRooms"].array {
+            for speaker in room["activeSpeakers"].array {
+                if let sid = speaker["sessionId"].string, !sid.isEmpty { ids.insert(sid) }
+            }
+            if let sid = room["attention"]["sessionId"].string, !sid.isEmpty { ids.insert(sid) }
+        }
+        return ids
+    }
     /** The sessions a place lists. */
     public static func tasks(_ snapshot: NativeJSON, in space: PhoneSpace) -> [NativeJSON] {
-        let tasks = snapshot["tasks"].array.filter { !isHiddenAuxiliary($0) }
+        let roomIds = roomSessionIds(in: snapshot)
+        let tasks = snapshot["tasks"].array.filter { task in
+            guard !isHiddenAuxiliary(task) else { return false }
+            if !roomIds.isEmpty, let id = task["id"].string, roomIds.contains(id) { return false }
+            return true
+        }
         guard split(snapshot) else { return space == .code ? tasks : [] }
         return tasks.filter { of($0) == space }
     }
@@ -363,7 +380,15 @@ public enum PhoneAgents {
     /** The snapshot with what only a content window may show taken out, for when a window closes. */
     public static func withoutPrivate(_ snapshot: NativeJSON) -> NativeJSON {
         guard case var .object(value) = snapshot else { return snapshot }
+        let roomIds = PhoneSpaces.roomSessionIds(in: snapshot)
         for key in ["customAgents", "generalAgent", "agentChats", "agentRooms", "automations", "agentProposals", "agentResults", "pluginTopics", "sourceReplyAttention", "sourceReplyRevision", "computer"] { value.removeValue(forKey: key) }
+        if case let .array(tasks) = value["tasks"] {
+            value["tasks"] = .array(tasks.filter { task in
+                guard !PhoneSpaces.isHiddenAuxiliary(task) else { return false }
+                if !roomIds.isEmpty, let id = task["id"].string, roomIds.contains(id) { return false }
+                return true
+            })
+        }
         return PhoneWorkItems.withoutBody(PhoneSessions.withoutTeams(.object(value)))
     }
     public static func validId(_ id: String) -> Bool { id == generalId || LinkBytes.matches(id, "agt_[a-f0-9-]{36}") }

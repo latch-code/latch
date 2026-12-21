@@ -391,6 +391,8 @@ extension PhoneModel {
         if signature.isEmpty { sessionHandoffs = (id, []); handoffSignature = id; return }
         guard handoffSignature != id + signature || sessionHandoffs?.sessionId != id, let workspace else { return }
         let current = generation, reading = contentGeneration
+        await yieldWhileOpeningPrimaryBody()
+        guard !Task.isCancelled, current == generation, reading == contentGeneration, sessionId == id else { return }
         do {
             let value = try await workspace.read(try PhoneHandoffs.listPath(id), body: true)
             guard current == generation, reading == contentGeneration, sessionId == id else { return }

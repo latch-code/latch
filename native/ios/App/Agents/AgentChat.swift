@@ -351,8 +351,9 @@ struct AgentChat: View {
     private func follow() async {
         guard model.tab == .agents, model.agentAccess == .ready else { return }
         if let shown {
-            model.warmAgentIfNeeded(owner: id, sessionId: shown)
             if model.needsOpenSession(shown) { await model.openSession(shown) }
+            guard !Task.isCancelled, model.tab == .agents, model.agentAccess == .ready else { return }
+            model.warmAgentIfNeeded(owner: id, sessionId: shown)
         } else if model.sessionId != nil { model.closeSession() }
     }
     @ViewBuilder private func nonPrimaryTopicBar(currentId: String, slice: PhoneAgentWorkbenchSlice) -> some View {

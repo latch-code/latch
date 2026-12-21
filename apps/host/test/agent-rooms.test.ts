@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   AgentRoomDetail,
   AgentRoomMessage,
@@ -33,6 +33,8 @@ import {
   unseenRoomFailures,
   type AgentRoomRecord,
 } from '../src/agent-rooms.ts'
+import { HarnessHub } from '../src/hub.ts'
+import { SessionObservations } from '../src/session-observations.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 
 const SLOW = { timeout: 25_000 }
@@ -1837,4 +1839,77 @@ describe('Host Agent Chat Rooms integration', () => {
       expect(existsSync(join(dirtyDir, 'notes.md'))).toBe(true)
     },
   )
+
+  it('serves GET /agent-rooms and GET /agent-rooms/:id without scanning HarnessHub.listTasks, and suppresses roomOf phase-only snapshot invalidations', async () => {
+    const host = await startTestHost({ demo: true })
+    hosts.push(host)
+    const owner = await host.enroll({ listener: 'unix' })
+    const createdAgent = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '极速助手',
+        description: '验证零全盘扫描',
+        harnessId: 'standard',
+        mode: 'agent',
+        instructions: '你是极速助手',
+        skills: [],
+      },
+    })
+    const agentId = createdAgent.id ?? createdAgent.agent!.id
+    const created = await owner.json<{ room: AgentRoomDetail }>('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title: '极速读取验证房', memberIds: [agentId] },
+    })
+    const roomId = created.room.room.id
+
+    const listSpy = vi.spyOn(HarnessHub.prototype, 'listTasks')
+    try {
+      const listRes = await owner.request('agent-rooms')
+      expect(listRes.status).toBe(200)
+      const detailRes = await owner.request(`agent-rooms/${roomId}?limit=20`)
+      expect(detailRes.status).toBe(200)
+      const etag = detailRes.headers.get('etag')
+      expect(etag).toMatch(/^"rm-[a-f0-9]{24}"$/u)
+
+      const notModified = await owner.request(`agent-rooms/${roomId}?limit=20`, {
+        headers: { 'if-none-match': etag! },
+      })
+      expect(notModified.status).toBe(304)
+      expect(listSpy).not.toHaveBeenCalled()
+    } finally {
+      listSpy.mockRestore()
+    }
+
+    // Room backing sessions flipping between model/tool/command must not emit full-snapshot invalidations.
+    const observations = new SessionObservations()
+    const baseTask: TaskSummary = {
+      id: 'ses_room_backing',
+      title: '极速读取验证房 · 通用',
+      status: 'running',
+      harnessId: 'standard',
+      updatedAt: '2026-12-21T12:00:00.000Z',
+      runId: 'run_1',
+      roomOf: { roomId, agentId: 'general' },
+      live: { runId: 'run_1', activity: 'model', since: '2026-12-21T12:00:00.000Z', lastEventAt: '2026-12-21T12:00:00.000Z' },
+    }
+    const facts = {
+      isPrivate: true,
+      queuedNext: false,
+      prNotice: undefined,
+      settledApprovalIds: undefined,
+      pendingQuestionIds: undefined,
+    }
+    const first = observations.observe(baseTask, [], facts, 1)
+    expect(first.summaryChanged).toBe(true)
+    const toolFlip = observations.observe(
+      { ...baseTask, live: { ...baseTask.live!, activity: 'tool', lastEventAt: '2026-12-21T12:00:02.000Z' } },
+      [],
+      facts,
+      2,
+    )
+    expect(toolFlip.summaryChanged).toBe(false)
+    const settledFlip = observations.observe({ ...baseTask, status: 'idle', live: undefined }, [], facts, 3)
+    expect(settledFlip.summaryChanged).toBe(true)
+  })
 })

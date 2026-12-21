@@ -132,7 +132,10 @@ export class NativeReplay {
         && event.type !== 'task-state'
         && this.bodyRefreshSession(previous) === this.bodyRefreshSession(event)
         && (event.type === 'refresh'
-          || (previous.type === 'tasks-invalidated' && (previous.sessionId !== undefined || event.sessionId === undefined)))
+          || (previous.type === 'tasks-invalidated'
+            && (event.roomLive !== undefined
+              ? previous.roomLive?.roomId === event.roomLive.roomId
+              : previous.roomLive === undefined && (previous.sessionId !== undefined || event.sessionId === undefined))))
       )
         events[events.length - 1] = event
       else events.push(event)
@@ -152,7 +155,9 @@ export class NativeReplay {
         .map(item => item.value.event)
         .filter(event => {
           const body = event.type === 'task-state' ? event.sessionId : this.bodyRefreshSession(event)
-          return body !== undefined ? body === sessionId : event.type !== 'tasks-invalidated' || event.sessionId !== sessionId
+          if (body !== undefined) return body === sessionId
+          if (event.type === 'tasks-invalidated' && event.roomLive !== undefined) return sessionId === undefined
+          return event.type !== 'tasks-invalidated' || event.sessionId !== sessionId
         }),
     }
   }

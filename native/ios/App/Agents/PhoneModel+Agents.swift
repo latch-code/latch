@@ -154,6 +154,7 @@ extension PhoneModel {
                 PreviewFiles.clear()
                 if transportReady, projectListConfirmed, hasContentWindow, let hit = cachedSessionBody(targetId) {
                     applyCachedDetail(hit)
+                    conversationPrefetcher.warmMessagesLocalOnly(hit["messages"].array, session: targetId, tailLimit: 4, model: self)
                 } else if detail != .null {
                     detail = .null
                 }
@@ -371,11 +372,22 @@ extension PhoneModel {
         guard current == generation, privateSnapshot.accepts(content) else { return nil }
         return PhoneAgentWrites.checkWords(write, proposals: proposals)
     }
+    /** Yields auxiliary Agent RPCs while a primary session body GET is in flight so Relay bandwidth stays dedicated to first paint. */
+    func yieldWhileOpeningPrimaryBody(maxWaitMs: Int = 1800) async {
+        guard openingSessionId != nil else { return }
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(maxWaitMs))
+        while openingSessionId != nil, ContinuousClock.now < deadline, !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+        }
+    }
+
     /** An owner's proposals, read again when the snapshot says they changed; skips zero-pending network calls on cold open. */
     func loadProposals(_ owner: String) async {
         guard PhoneAgents.validId(owner), agentAccess == .ready else { proposals.drop(owner); return }
         let pendingCount = snapshot["agentProposals"][owner]["pending"].integer ?? 0
         if pendingCount == 0, (proposals[owner] ?? []).isEmpty { return }
+        await yieldWhileOpeningPrimaryBody()
+        guard !Task.isCancelled, agentAccess == .ready else { return }
         // Only this owner's latest read is adopted; a lock or a closed window drops the token with the lists.
         let token = proposals.begin(owner)
         if case let .ready(value) = await readAgentPart("/link/api/custom-agents/" + owner + "/proposals") {

@@ -3917,6 +3917,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     startupCleanup.push(() => agentRooms.flush())
     /** Bounded O(1) cache of redacted 1:1 Agent chat previews, invalidated only when `updatedAt` or `runId` changes. */
     const agentChatPreviewCache = new Map<string, { updatedAt: string; runId?: string; message?: AgentChatLastMessage }>()
+    /** In-flight deduplication so concurrent snapshots never read the same Agent transcript twice. */
+    const agentChatPreviewInFlight = new Map<string, Promise<AgentChatLastMessage | undefined>>()
     const cachedAgentChatPreview = (sessionId: string, task: TaskSummary): { hit: boolean; message?: AgentChatLastMessage } => {
       const cached = agentChatPreviewCache.get(sessionId)
       if (!cached) return { hit: false }
@@ -3937,29 +3939,38 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const readAgentChatPreview = async (sessionId: string, task: TaskSummary): Promise<AgentChatLastMessage | undefined> => {
       const fast = cachedAgentChatPreview(sessionId, task)
       if (fast.hit) return fast.message
+      const existingFlight = agentChatPreviewInFlight.get(sessionId)
+      if (existingFlight) return existingFlight
       const cached = agentChatPreviewCache.get(sessionId)
-      try {
-        const latest = await hub!.transcriptMessage(sessionId, 'latest')
-        let message = extractAgentChatPreview(latest.message, task.updatedAt)
-        if (!message && latest.count > 1) {
-          const detail = await hub!.detail(sessionId)
-          for (let i = detail.messages.length - 1; i >= 0; i -= 1) {
-            const candidate = extractAgentChatPreview(detail.messages[i], task.updatedAt)
-            if (candidate) {
-              message = candidate
-              break
+      const flight = (async () => {
+        try {
+          const latest = await hub!.transcriptMessage(sessionId, 'latest')
+          let message = extractAgentChatPreview(latest.message, task.updatedAt)
+          if (!message && latest.count > 1) {
+            const detail = await hub!.detail(sessionId)
+            for (let i = detail.messages.length - 1; i >= 0; i -= 1) {
+              const candidate = extractAgentChatPreview(detail.messages[i], task.updatedAt)
+              if (candidate) {
+                message = candidate
+                break
+              }
             }
           }
+          if (agentChatPreviewCache.size >= 128) {
+            const oldest = agentChatPreviewCache.keys().next().value
+            if (oldest !== undefined) agentChatPreviewCache.delete(oldest)
+          }
+          agentChatPreviewCache.set(sessionId, { updatedAt: task.updatedAt, ...(task.runId ? { runId: task.runId } : {}), message })
+          return message
+        } catch {
+          return cached?.message
         }
-        if (agentChatPreviewCache.size >= 128) {
-          const oldest = agentChatPreviewCache.keys().next().value
-          if (oldest !== undefined) agentChatPreviewCache.delete(oldest)
-        }
-        agentChatPreviewCache.set(sessionId, { updatedAt: task.updatedAt, ...(task.runId ? { runId: task.runId } : {}), message })
-        return message
-      } catch {
-        return cached?.message
-      }
+      })()
+      const tracked = flight.finally(() => {
+        if (agentChatPreviewInFlight.get(sessionId) === tracked) agentChatPreviewInFlight.delete(sessionId)
+      })
+      agentChatPreviewInFlight.set(sessionId, tracked)
+      return tracked
     }
     const teamPresets = await TeamPresetStore.open(dataDir, { now })
     startupCleanup.push(() => teamPresets.flush())
@@ -4687,6 +4698,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const heldStateTimers = new Map<string, ReturnType<typeof setTimeout>>()
     const nativeReplay = new NativeReplay(instanceId)
     const pendingTasks = new Map<string, number>()
+    const pendingRoomLive = new Map<string, number>()
     const sessionObservations = new SessionObservations()
     const webInvalidations = new WeakMap<ChangeEvent, ChangeEvent>()
     // One decision per approval at a time, so a retried request sees the first one's outcome.
@@ -5847,6 +5859,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         },
         questionsOf: id => questions.view(id),
         notifyChanged: () => refreshPrivate(),
+        notifyRoomLive: (roomId, liveRevision) => notifyRoomLive(roomId, liveRevision),
         auditFailed,
       },
       automations: {
@@ -17008,8 +17021,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (
         narrow
         && event.type === 'tasks-invalidated'
-        && event.sessionId !== undefined
-        && (privateHints.has(event) || hub!.agentPrivate(event.sessionId))
+        && (privateHints.has(event) || (event.sessionId !== undefined && hub!.agentPrivate(event.sessionId)))
       )
         return
       if (event.type === 'refresh') {
@@ -17275,9 +17287,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       const privateOnly = pendingPrivate && !global
       const globalRevision = revision
       const tasks = [...pendingTasks]
+      const roomLives = [...pendingRoomLive]
       pendingGlobal = false
       pendingPrivate = false
       pendingTasks.clear()
+      pendingRoomLive.clear()
       try {
         if (privateOnly) {
           const event = nativeReplay.publish({
@@ -17301,6 +17315,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             relayEpoch: relayEpoch(),
           })
           for (const res of streams.keys()) send(res, event)
+        }
+        if (!privateOnly && !global && roomLives.length) {
+          for (const [roomId, liveRevision] of roomLives) {
+            const event = nativeReplay.publish({
+              type: 'tasks-invalidated',
+              instanceId,
+              revision: globalRevision,
+              roomLive: { roomId, liveRevision },
+            })
+            privateHints.add(event)
+            for (const [res, stream] of streams) {
+              if (stream.sessionId === undefined) send(res, event)
+            }
+          }
         }
         let fallback = false
         let anyAttentionChanged = false
@@ -17495,7 +17523,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         log(`事件流刷新失败：${errorText(error)}`)
       } finally {
         flushing = false
-        if (pendingGlobal || pendingPrivate || pendingTasks.size) scheduleEvents()
+        if (pendingGlobal || pendingPrivate || pendingTasks.size || pendingRoomLive.size) scheduleEvents()
       }
     }
 
@@ -17539,6 +17567,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       ++revision
       listGeneration++
       pendingPrivate = true
+      scheduleEvents()
+    }
+
+    /** Streaming room live-text signal: keeps snapshot `revision` & `listGeneration` intact so clients pull `?after=` without reloading full snapshots. */
+    function notifyRoomLive(roomId: string, liveRevision: number): void {
+      pendingRoomLive.set(roomId, liveRevision)
       scheduleEvents()
     }
 
@@ -23606,7 +23640,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const chats = customAgents.chats()
           if (hasBodyWindow()) {
             const taskMap = new Map(snapshot.tasks.map(t => [t.id, t]))
-            const pending: Array<Promise<void>> = []
+            const pending: Array<Promise<boolean>> = []
             for (const [owner, slot] of Object.entries(chats)) {
               if (slot.state !== 'ready') continue
               const task = taskMap.get(slot.sessionId)
@@ -23616,13 +23650,38 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 if (fast.message) chats[owner] = { ...slot, lastMessage: fast.message }
                 continue
               }
+              const staleMessage = agentChatPreviewCache.get(slot.sessionId)?.message
+              if (staleMessage) chats[owner] = { ...slot, lastMessage: staleMessage }
               pending.push(
                 readAgentChatPreview(slot.sessionId, task).then(lastMessage => {
                   if (lastMessage) chats[owner] = { ...slot, lastMessage }
+                  return (
+                    lastMessage?.at !== staleMessage?.at
+                    || lastMessage?.preview !== staleMessage?.preview
+                    || lastMessage?.role !== staleMessage?.role
+                  )
                 }),
               )
             }
-            if (pending.length) await Promise.all(pending)
+            if (pending.length) {
+              // Bound cold preview reads to 120ms so slow ACP transcripts never stall initial snapshot delivery;
+              // any slower reads still warm `agentChatPreviewCache` in background and emit one refresh when done.
+              let budgetTimer: ReturnType<typeof setTimeout> | undefined
+              const allPreviews = Promise.all(pending)
+              const finishedInBudget = await Promise.race([
+                allPreviews.then(() => true),
+                new Promise<boolean>(resolve => {
+                  budgetTimer = setTimeout(() => resolve(false), 120)
+                  budgetTimer.unref()
+                }),
+              ])
+              clearTimeout(budgetTimer)
+              if (!finishedInBudget) {
+                void allPreviews.then(changed => {
+                  if (!closing && changed.some(Boolean)) refreshPrivate()
+                })
+              }
+            }
             const rooms = agentRoomRoutes.summaries(snapshot.tasks, snapshot.approvals)
             if (rooms.length) snapshot.agentRooms = rooms
           }
@@ -23686,7 +23745,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const reviewSummaries =
           hasBodyWindow() && !attentionOnly ? sessionReviews.summaries(new Set(snapshot.tasks.map(task => task.id))) : []
         if (reviewSummaries.length) snapshot.sessionReviews = reviewSummaries
-        if (!hasBodyWindow()) snapshot.tasks = snapshot.tasks.map(({ teamOf: _team, reviewOf: _review, roomOf: _room, ...task }) => task)
+        if (!hasBodyWindow()) {
+          // Hidden Host-managed backing sessions (`reviewOf` review children and `roomOf` chat-room member sessions)
+          // never belong in ordinary session lists; omit them outside the native body window rather than stripping their
+          // tags and exposing them as regular Code sessions.
+          snapshot.tasks = snapshot.tasks
+            .filter(task => task.reviewOf === undefined && task.roomOf === undefined)
+            .map(({ teamOf: _team, ...task }) => task)
+        }
         if (await reconcileNotifications(listing.tasks.map(questionSummary))) schedulePush()
         recheck(caller, 'view')
         const current = currentDevice(caller)
@@ -23824,8 +23890,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               if (event.type === 'task-state' && (privateSession(event.detail.summary) || hub!.agentPrivate(event.sessionId))) return false
               if (
                 event.type === 'tasks-invalidated'
-                && event.sessionId !== undefined
-                && (privateHints.has(event) || hub!.agentPrivate(event.sessionId))
+                && (privateHints.has(event) || (event.sessionId !== undefined && hub!.agentPrivate(event.sessionId)))
               )
                 return false
               if (event.type === 'refresh') {

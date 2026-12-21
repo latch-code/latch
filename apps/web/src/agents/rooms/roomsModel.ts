@@ -1404,7 +1404,7 @@ interface CachedRoomEntry {
 
 let cachedRoomScope = ''
 const roomDetailCache = new Map<string, CachedRoomEntry>()
-const roomPrefetchInFlight = new Map<string, Promise<void>>()
+const roomPrefetchInFlight = new Map<string, { wantedKey: string; promise: Promise<AgentRoomDetail | undefined> }>()
 
 registerAgentDataCache(() => {
   cachedRoomScope = ''
@@ -1474,20 +1474,21 @@ export function prefetchAgentRoom(deviceId: string | undefined, roomId: string, 
   const wantedKey = roomSyncKeyOf(roomId, summary)
   const existing = roomDetailCache.get(roomId)
   if (existing && summary && existing.syncKey === wantedKey) return
-  if (roomPrefetchInFlight.has(roomId)) return
+  if (roomPrefetchInFlight.get(roomId)?.wantedKey === wantedKey) return
   const after = existing ? lastSettledMessageId(existing.detail.messages) : undefined
-  const task = fetchAgentRoom(roomId, after ? { after } : { limit: ROOM_INITIAL_LIMIT })
+  const promise = fetchAgentRoom(roomId, after ? { after } : { limit: ROOM_INITIAL_LIMIT })
     .then(data => {
-      if (cachedRoomScope !== scope) return
+      if (cachedRoomScope !== scope) return undefined
       const latest = roomDetailCache.get(roomId)?.detail
       const merged = mergeRoomDelta(latest, data)
       writeCachedRoom(deviceId, merged, wantedKey)
+      return merged
     })
-    .catch(() => {})
+    .catch(() => undefined)
     .finally(() => {
-      if (roomPrefetchInFlight.get(roomId) === task) roomPrefetchInFlight.delete(roomId)
+      if (roomPrefetchInFlight.get(roomId)?.promise === promise) roomPrefetchInFlight.delete(roomId)
     })
-  roomPrefetchInFlight.set(roomId, task)
+  roomPrefetchInFlight.set(roomId, { wantedKey, promise })
 }
 
 /**
@@ -1608,7 +1609,12 @@ export function useAgentRoomDetail(
     const current = detailRef.current?.room.id === roomId ? detailRef.current : cached?.detail
     const after = current ? lastSettledMessageId(current.messages) : undefined
     setLoading(prev => (current ? prev : true))
-    void fetchAgentRoom(roomId, after ? { after } : { limit: ROOM_INITIAL_LIMIT })
+    const inflight = nonce === 0 ? roomPrefetchInFlight.get(roomId) : undefined
+    const pendingFetch =
+      inflight && inflight.wantedKey === syncKey
+        ? inflight.promise.then(hit => hit ?? fetchAgentRoom(roomId, after ? { after } : { limit: ROOM_INITIAL_LIMIT }))
+        : fetchAgentRoom(roomId, after ? { after } : { limit: ROOM_INITIAL_LIMIT })
+    void pendingFetch
       .then(data => {
         if (seq !== seqRef.current) return
         setDetailState(prev => {

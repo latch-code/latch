@@ -766,11 +766,34 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
         "updatedAt": .string("2026-12-18T10:01:00.000Z"),
     ])
     let roomSnap: NativeJSON = .object([
-        "catalog": .object(["features": .object(["agentRooms": .bool(true)])]),
-        "agentRooms": .array([roomSummaryJson]),
+        "catalog": .object(["features": .object(["customAgents": .bool(true), "agentRooms": .bool(true)])]),
+        "tasks": .array([
+            .object(["id": .string("s_code_keep"), "title": .string("Normal Code"), "status": .string("idle")]),
+            .object(["id": .string("s_room_hidden"), "title": .string("群聊 · 助手"), "status": .string("running"), "roomOf": .object(["roomId": .string(roomId), "agentId": .string(agentDocId)])]),
+            .object(["id": .string("s_room_speaker_untagged"), "title": .string("群聊 · 发言中"), "status": .string("running")]),
+        ]),
+        "agentRooms": .array([
+            .object([
+                "id": .string(roomId),
+                "title": .string("跨机联调"),
+                "memberIds": .array([.string(agentDocId), .string(agentRecId)]),
+                "remoteHosts": .array([.string(sshHost)]),
+                "autoRelay": .bool(true),
+                "relayLimit": .number(6),
+                "consecutiveBotTurns": .number(0),
+                "messageCount": .number(3),
+                "revision": .number(2),
+                "liveRevision": .number(5),
+                "activeSpeakers": .array([.object(["agentId": .string(agentDocId), "sessionId": .string("s_room_speaker_untagged"), "messageId": .string(m2Id), "startedAt": .string("2026-12-18T10:00:01.000Z")])]),
+                "createdAt": .string("2026-12-18T10:00:00.000Z"),
+                "updatedAt": .string("2026-12-18T10:01:00.000Z"),
+            ]),
+        ]),
     ])
     let parsedSummaries = PhoneAgentRooms.summaries(from: roomSnap)
     let roomStripped = PhoneAgents.withoutPrivate(roomSnap)
+    let roomStrippedHidesAux = roomStripped["tasks"].array.map { $0["id"].string ?? "" } == ["s_code_keep"]
+    let codeTasksExcludeRoomIds = PhoneSpaces.tasks(roomSnap, in: .code).map { $0["id"].string ?? "" } == ["s_code_keep"]
     let initialRoom = PhoneAgentRooms.parseDetail(.object([
         "room": roomSummaryJson,
         "members": .array([
@@ -849,6 +872,8 @@ func phoneOptimizationsFixture() async throws -> [String: Any] {
     let agentRoomsOk = parsedSummaries.count == 1
         && parsedSummaries[0].remoteHosts == [sshHost]
         && roomStripped["agentRooms"] == .null
+        && roomStrippedHidesAux
+        && codeTasksExcludeRoomIds
         && anchor == m1Id
         && mergedRoom?.messages.count == 3
         && mergedRoom?.messages[1].remote?.status == .completed

@@ -3502,4 +3502,72 @@ describe('native Host entry with existing authorization', () => {
       registered.deviceId,
     )
   })
+
+  it('omits chat-room backing sessions from unverified native snapshots instead of stripping roomOf into Code', async () => {
+    const host = await startTestHost({ native: { host: '127.0.0.1', port: 0 }, demo: true })
+    cleanup.push(() => host.close())
+    const owner = await host.enroll({ listener: 'unix' })
+    const registered = await pair(host)
+    expect((await owner.confirmed(`devices/${registered.deviceId}`, { method: 'PATCH', body: { dataScope: 'all' } })).status).toBe(200)
+
+    // Create a visible Code session and an Agent Chat Room with a live backing session.
+    const { sessionId: codeSessionId } = await host.host.bridge.createTask({
+      prompt: '普通代码会话',
+      requestId: randomUUID(),
+      mode: 'chat',
+    })
+    const createdAgent = await owner.json<{ id?: string; agent?: { id: string } }>('custom-agents', {
+      method: 'POST',
+      body: {
+        requestId: randomUUID(),
+        name: '专业评分王',
+        description: '算法评审',
+        harnessId: 'standard',
+        mode: 'agent',
+        instructions: '你是专业评分王',
+        skills: [],
+      },
+    })
+    const agentId = createdAgent.id ?? createdAgent.agent!.id
+    const createdRoom = await owner.json<{ room: { room: { id: string } } }>('agent-rooms', {
+      method: 'POST',
+      body: { requestId: randomUUID(), title: 'Eval 算法讨论交流群', memberIds: [agentId] },
+    })
+    const roomId = createdRoom.room.room.id
+    expect(
+      (
+        await owner.request(`agent-rooms/${roomId}/messages`, {
+          method: 'POST',
+          body: { requestId: randomUUID(), text: '请给出评测结论' },
+        })
+      ).status,
+    ).toBe(201)
+    await expect
+      .poll(async () => {
+        const detail = await owner.json<{ members: { agentId: string; sessionId?: string }[] }>(`agent-rooms/${roomId}`)
+        return detail.members.find(m => m.agentId === agentId)?.sessionId
+      })
+      .toBeTruthy()
+    const roomDetail = await owner.json<{ members: { agentId: string; sessionId?: string }[] }>(`agent-rooms/${roomId}`)
+    const roomSessionId = roomDetail.members.find(m => m.agentId === agentId)!.sessionId!
+
+    // Before native body window verification, room backing sessions must NOT leak into snapshot.tasks with stripped roomOf.
+    const locked = body<AppSnapshot>(await registered.client.request('GET', '/link/api/snapshot'))
+    expect(locked.tasks.some(t => t.id === codeSessionId)).toBe(true)
+    expect(locked.tasks.some(t => t.id === roomSessionId)).toBe(false)
+    expect(locked.agentRooms).toBeUndefined()
+
+    // Once the body window opens, agentRooms and the backing session (with intact roomOf) are both present.
+    await verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
+    const unlocked = body<AppSnapshot>(await registered.client.request('GET', '/link/api/snapshot'))
+    expect(unlocked.tasks.some(t => t.id === codeSessionId)).toBe(true)
+    expect(unlocked.tasks.find(t => t.id === roomSessionId)?.roomOf).toEqual({ roomId, agentId })
+    expect(unlocked.agentRooms?.some(r => r.id === roomId)).toBe(true)
+
+    // Native GET /agent-rooms/:id returns the room detail bounded under the native payload cap.
+    const firstRoom = await registered.client.request('GET', `/link/api/agent-rooms/${roomId}?limit=20`)
+    expect(firstRoom.status).toBe(200)
+    expect(Buffer.byteLength(JSON.stringify(firstRoom.body))).toBeLessThanOrEqual(380 * 1024)
+    expect((firstRoom.body as { room: { id: string } }).room.id).toBe(roomId)
+  })
 })
