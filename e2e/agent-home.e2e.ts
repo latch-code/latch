@@ -99,7 +99,7 @@ it('talks to a kept 通用 with no folder yet, sets its deleted home up again, a
     await send('第二句')
     await expect.poll(() => userTexts(sessionId)).toEqual(['第一句', '第二句'])
     await expect.poll(async () => (await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle')
-    expect(await chat()).toEqual({
+    await expect.poll(chat).toEqual({
       state: 'ready',
       sessionId,
       lastMessage: { at: expect.any(String), role: 'assistant', preview: expect.stringMatching(/演示模式/u) },

@@ -6,9 +6,10 @@ import { defineCopy, plural, useLocale } from '../core/i18n.ts'
 import { useMinuteClock } from '../core/hostClock.ts'
 import { relativeTime } from '../format.ts'
 import type { ShellState } from '../shell/useShellLayout.tsx'
-import { ownerName, topicOwner } from './chat.ts'
+import { agentIndex } from './agentIndex.ts'
+import { topicOwner } from './chat.ts'
 import { AgentAvatar } from './AgentAvatar.tsx'
-import { findAgent, listedAgents } from './model.ts'
+import { findAgent, listedAgentMap, readsAgents } from './model.ts'
 import { OVERVIEW_ROWS } from './roster.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
@@ -55,17 +56,20 @@ const COPY = defineCopy(
   },
 )
 
-export function externalTopics(tasks: TaskSummary[], topics: AppSnapshot['pluginTopics'], owner?: string) {
-  if (!topics?.length) return []
-  const byId = new Map(tasks.map(task => [task.id, task]))
-  return topics
-    .flatMap(({ sessionId, receivedAt }) => {
-      const task = byId.get(sessionId)
-      const agentId = topicOwner(task)
-      if (!task || task.archived || !agentId || (owner && agentId !== owner)) return []
-      return [{ task, receivedAt, agentId }]
-    })
-    .toSorted((a, b) => b.receivedAt.localeCompare(a.receivedAt) || a.task.id.localeCompare(b.task.id))
+// History keeps its original owner. Only a current recipient has an inbox.
+export function externalTopics(snapshot: AppSnapshot) {
+  const topics: { task: TaskSummary; receivedAt: string; agentId: string }[] = []
+  if (!snapshot.pluginTopics?.length || !readsAgents(snapshot) || !snapshot.device.scopes.includes('view')) return topics
+  const agents = listedAgentMap(snapshot)
+  if (!agents?.size) return topics
+  const { tasks } = agentIndex(snapshot)
+  for (const { sessionId, receivedAt } of snapshot.pluginTopics) {
+    const task = tasks.get(sessionId)
+    if (!task || task.archived) continue
+    const agentId = topicOwner(task)
+    if (agentId && agents.has(agentId)) topics.push({ task, receivedAt, agentId })
+  }
+  return topics.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt) || a.task.id.localeCompare(b.task.id))
 }
 
 type Topics = ReturnType<typeof externalTopics>
@@ -121,7 +125,6 @@ export function ExternalMessages({ shell, owner: agentId, showOwner = false }: {
   if (!groups?.length) return null
   const { loading, failed, reload } = inbox
   const heading = !loading && groups.every(group => group.topics[0]?.preview) ? COPY.lark : COPY.heading
-  const agents = listedAgents(shell.snapshot)
   return (
     <section className="agents-external-section" aria-label={heading}>
       <header className="work-overview-group-heading">
@@ -138,7 +141,8 @@ export function ExternalMessages({ shell, owner: agentId, showOwner = false }: {
         {(expanded ? groups : groups.slice(0, OVERVIEW_ROWS)).map(group => {
           const { agentId, title } = group
           const { task, receivedAt, preview: row } = group.topics[0]!
-          const owner = showOwner ? findAgent(shell.snapshot, agentId) : undefined
+          const owner = findAgent(shell.snapshot, agentId)
+          if (!owner) return null
           const kind = channel(group.kind)
           const by = row?.outgoing ? COPY.reply : row?.kind === 'group' ? row.sender : undefined
           return (
@@ -148,7 +152,7 @@ export function ExternalMessages({ shell, owner: agentId, showOwner = false }: {
                 className="agent-wb-row agent-wb-row-main agent-inbox-row"
                 data-workbench-topic={task.id}
                 onClick={() => shell.choose(task.id)}>
-                {showOwner && <AgentAvatar avatar={owner?.avatar ?? 'unknown'} size={24} />}
+                {showOwner && <AgentAvatar avatar={owner.avatar} size={24} />}
                 <span className="agent-wb-row-text">
                   <span className="agent-inbox-row-head">
                     <span className="agent-wb-row-title">
@@ -158,7 +162,7 @@ export function ExternalMessages({ shell, owner: agentId, showOwner = false }: {
                       {kind && kind !== title && <span>{kind}</span>}
                       {showOwner && (
                         <span>
-                          <VisibleText text={ownerName(agents, agentId)} />
+                          <VisibleText text={owner.name} />
                         </span>
                       )}
                       {group.topics.length > 1 && <span>{COPY.topics(group.topics.length)}</span>}
@@ -207,7 +211,8 @@ export function ExternalConversationHeader({ shell, sessionId }: { shell: ShellS
   if (!group || !snapshot.device.scopes.includes('view') || snapshot.device.dataScope !== 'all') return null
   const { failed, reload } = external
   const kind = channel(group.kind) ?? (group.topics[0]?.preview ? COPY.lark : COPY.heading)
-  const owner = ownerName(listedAgents(snapshot), group.agentId)
+  const owner = findAgent(snapshot, group.agentId)
+  if (!owner) return null
   return (
     <section className="external-conversation" aria-label={kind}>
       <Icon icon={MessageGlyph} size={16} />
@@ -216,7 +221,7 @@ export function ExternalConversationHeader({ shell, sessionId }: { shell: ShellS
           <VisibleText text={group.title} />
         </strong>
         <span>
-          <VisibleText text={`${kind} · ${COPY.receivedBy(owner)}`} />
+          <VisibleText text={`${kind} · ${COPY.receivedBy(owner.name)}`} />
         </span>
       </div>
       {failed && (

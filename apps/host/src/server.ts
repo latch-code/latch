@@ -112,7 +112,7 @@ import { AgentRoomStore, summarizeAttachmentsPreview, summarizeImPreview } from 
 import { AgentPlans, canPropose } from './agent-plans.ts'
 import { workProposalInputSchema, workProposalKey } from './routes/work-proposals.ts'
 import { agentDigest } from './agent-digest.ts'
-import { resultContent } from './agent-activity.ts'
+import { resultContent, sessionOwner as taskOwner } from './agent-activity.ts'
 import { agentPluginRevision } from './agent-revisions.ts'
 import { executionBuildRevision } from './execution-build.ts'
 import {
@@ -3560,15 +3560,16 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (!privateAgentView(caller)) return {}
       // Absent, as on a Host without them, while a write is being confirmed: the rest of the app has nothing to wait for.
       if (customAgents.hasPending() || automations.hasPending()) return {}
-      const generalSummary = agentPlans.generalSummary(tasks)
+      const general = customAgents.general()
+      const listedAgents = customAgents.list()
+      const summaries = agentPlans.summaries(general ? [general, ...listedAgents] : listedAgents, tasks)
       // Counts only. Undefined, and nothing more read, while no Agent holds an outside request.
       const reach = pluginTriggers?.reachStates()
-      const listedAgents = customAgents.list()
-      const liveOwners = new Set([...(generalSummary ? [GENERAL_AGENT_ID] : []), ...listedAgents.map(agent => agent.id)])
+      const liveOwners = new Set(summaries.map(agent => agent.id))
       const agentResults = Object.fromEntries(Object.entries(automations.resultStates()).filter(([owner]) => liveOwners.has(owner)))
       return {
-        customAgents: listedAgents.map(agent => agentPlans.summary(agent, tasks)),
-        ...(generalSummary ? { generalAgent: generalSummary } : {}),
+        customAgents: general ? summaries.slice(1) : summaries,
+        ...(general ? { generalAgent: { ...summaries[0]!, id: GENERAL_AGENT_ID } } : {}),
         automations: automations.list().map(automationSummary),
         agentProposals: customAgents.proposalStates(),
         ...(reach ? { agentReach: reach } : {}),
@@ -4035,14 +4036,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         return waiting.providerId === undefined ? {} : { service: effectiveProvider(waiting.providerId)?.name ?? '模型服务' }
       },
       // The Host's own counts, never the driver's: questions from the question store, approvals from the Host's list.
-      board: (summary, record) =>
-        boardPlace(summary, {
+      board: (summary, record) => {
+        const owner = taskOwner(summary)
+        return boardPlace(summary, {
+          agentDeleted: !!owner && customAgents.isDeleted(owner),
           questions: questions.view(summary.id).length,
           approval: approvalSessions().has(summary.id),
           ...(record.attended ? { attended: record.attended } : {}),
           ...(record.pr ? { pr: { ...(boardDelivery.prState(summary.id) ? { state: boardDelivery.prState(summary.id)! } : {}) } } : {}),
           delivery: boardDelivery.local(summary.id),
-        }),
+        })
+      },
       itemOf: sessionId => {
         const item = workItems.itemOf(sessionId)
         if (!item || !hub) return undefined
@@ -17806,11 +17810,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             return record ? teamRoutes.isPrivate(record) : false
           },
           automations: automations.hasPending() ? [] : automations.list().map(automationSummary),
-          customAgents: customAgents.hasPending()
-            ? []
-            : [...(customAgents.general() ? [customAgents.general()!] : []), ...customAgents.list()].map(agent =>
-                agentPlans.summary(agent, listedTasks),
-              ),
+          customAgents: customAgents.hasPending() ? undefined : customAgents.notificationSettings(),
           workspaces: config.settings().workspaces.map(item => ({ id: item.id, name: item.name })),
           harnesses: harnessHub.drivers().map(item => ({ id: item.id, name: item.capabilities.display.label })),
           prNotices,
@@ -23669,6 +23669,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
               }
             : { ready: true }
         const snapshotDevice = currentDevice(caller)
+        // A locked list read cannot inherit a window opened while it waits. Renewal keeps the same window identity.
+        const windowHash = nativeOpening && nativeRoutes.verifiedUntil(nativeOpening) > now() ? nativeOpening.windowHash : undefined
+        const hasBodyWindow = () =>
+          !nativeOpening || (!!windowHash && nativeOpening.windowHash === windowHash && nativeRoutes.verifiedUntil(nativeOpening) > now())
+        const canReadAgents = () => hasBodyWindow() && fullData(caller)
         const [
           {
             reads: [listing, hostInfo, appSummaries],
@@ -23677,12 +23682,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           hostCatalog,
         ] = await Promise.all([sharedSnapshotReads(snapshotRevision), attentionOnly ? undefined : catalog(caller, offers)])
         const shortCatalog = attentionOnly ? attentionCatalog(caller) : undefined
-        if (privateAgentView(caller) && !customAgents.hasPending())
+        if (canReadAgents() && !customAgents.hasPending())
           await migrateAgentChats(caller, listing).catch(error => log(`Agent 聊天未能核对：${errorText(error)}`))
-        const hasBodyWindow = () => !nativeOpening || nativeRoutes.verifiedUntil(nativeOpening) > now()
         const itemRecords = attentionOnly
           ? []
-          : workItems.list().filter(record => privateAgentView(caller) || !itemIsPrivate(record, id => hub!.agentPrivate(id)))
+          : workItems.list().filter(record => canReadAgents() || !itemIsPrivate(record, id => hub!.agentPrivate(id)))
         const tasks = listing.tasks.filter(task => privateVisible(caller, task)).map(questionSummary)
         const visibleTaskIds = new Set(tasks.map(task => task.id))
         const [postAttention, approvals] = await Promise.all([
@@ -23715,7 +23719,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           },
           execution,
           ...(hostCatalog ? { catalog: hostCatalog } : {}),
-          ...agentSummaries(caller, tasks),
+          ...(hasBodyWindow() ? agentSummaries(caller, tasks) : {}),
           version: LATCH_VERSION,
           ...(uiBuild ? { build: uiBuild } : {}),
           hostTime: hostTime(),
@@ -23735,7 +23739,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         recheck(caller, 'view')
         if (snapshot.device.dataScope !== currentDevice(caller).dataScope)
           throw new AppError(403, 'device-scope-changed', '设备的数据范围已变化，请重新读取。')
-        if (!attentionOnly && privateAgentView(caller) && !customAgents.hasPending()) {
+        if (!attentionOnly && canReadAgents() && !customAgents.hasPending()) {
           const chats = customAgents.chats()
           if (hasBodyWindow()) {
             const taskMap = new Map(snapshot.tasks.map(t => [t.id, t]))
@@ -23827,7 +23831,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           })
         }
         if (!attentionOnly && canReadPrivateItems()) {
-          const topics = pluginTriggers?.topics(snapshot.tasks)
+          const topics = pluginTriggers?.topics(taskById, owner => customAgents.isDeleted(owner))
           if (topics?.length) snapshot.pluginTopics = topics
         }
         if (scope === 'all' && hasBodyWindow()) {
@@ -23853,14 +23857,19 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             .map(({ teamOf: _team, ...task }) => task)
         }
         if (await reconcileNotifications(listing.tasks.map(questionSummary))) schedulePush()
-        recheck(caller, 'view')
-        const current = currentDevice(caller)
-        if (
-          scope !== current.dataScope
-          || caller.device.scopes.length !== current.scopes.length
-          || current.scopes.some(scope => !caller.device.scopes.includes(scope))
-        )
-          throw new AppError(403, 'device-scope-changed', '设备权限已变化，请重新读取。')
+        // Private previews, notification reconciliation and compression can each outlive the original authority.
+        const beforeSend = () => {
+          recheck(caller, 'view')
+          const current = currentDevice(caller)
+          if (
+            snapshotDevice.dataScope !== current.dataScope
+            || scope !== current.dataScope
+            || caller.device.scopes.length !== current.scopes.length
+            || current.scopes.some(scope => !caller.device.scopes.includes(scope))
+          )
+            throw new AppError(403, 'device-scope-changed', '设备权限已变化，请重新读取。')
+          if (windowHash && !hasBodyWindow()) throw new AppError(403, 'native-verification-required', '请先在手机上完成身份验证')
+        }
         snapshot.notifications = notifications.viewFor({
           dataScope: scope,
           nativeWithoutWindow: !hasBodyWindow(),
@@ -23871,6 +23880,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           'snapshot',
           await jsonTextAsync(res, JSON.stringify(attentionOnly ? attentionSnapshot(snapshot, shortCatalog) : snapshot), 200, {
             skipCompression: isLocalListener(listener.listener) || listener.listener === 'loopback-tcp',
+            beforeSend,
           }),
         )
         return
@@ -24110,7 +24120,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const access = agentAccess(caller)
         const conversations = pluginReplies.conversations(
           pluginTriggers!.latestPayloads(),
-          (id, owner) => hub!.sessionRecord(id)?.archived === false && sessionOwner(id) === owner && !removingSessions.has(id),
+          (id, owner) =>
+            !customAgents.isDeleted(owner)
+            && hub!.sessionRecord(id)?.archived === false
+            && sessionOwner(id) === owner
+            && !removingSessions.has(id),
         )
         access.authorize()
         json(res, { conversations })

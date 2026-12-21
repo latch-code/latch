@@ -9,7 +9,7 @@ import { FAKE_ACP_AGENT, seedLegacyAgents } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { noHorizontalOverflow } from './helpers/layout.ts'
 import { startTestHost } from './helpers/host.ts'
-import { promptValue } from './helpers/prompt.ts'
+import { promptValue, setPromptSelection } from './helpers/prompt.ts'
 
 const OUTPUT = join('test-results', 'agent-helper')
 
@@ -115,7 +115,9 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
     expect((await owner.json<AppSnapshot>('snapshot')).tasks).toHaveLength(0)
 
     // Its first turn carries what the person confirmed in 通用 (the fake agent echoes what it received).
-    await input.fill('今晚吃什么')
+    await setPromptSelection(input, 0, (await promptValue(input)).length)
+    await page.keyboard.insertText('今晚吃什么')
+    await expect.poll(() => promptValue(input)).toBe('今晚吃什么')
     await page.getByRole('button', { name: '发送', exact: true }).filter({ visible: true }).click()
     const chatOf = async () => (await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]
     await expect.poll(async () => (await chatOf())?.state, { timeout: 15_000 }).toBe('ready')
@@ -177,7 +179,19 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
     await resume.waitFor()
     const personal = await owner.json<TaskDetail>('tasks/' + sessionId)
     expect(await resume.locator('.work-overview-row-title').textContent()).toBe(personal.summary.title)
-    await resume.click()
+    // Reduced motion suppresses the button's press animation. This row must fill its card even with motion on.
+    await page.emulateMedia({ reducedMotion: 'no-preference', colorScheme: 'dark' })
+    await resume.hover()
+    const beforePress = await resume.boundingBox()
+    await page.mouse.down()
+    await resume.evaluate(async button => {
+      await Promise.allSettled(button.getAnimations().map(animation => animation.finished))
+    })
+    await home.getByRole('region', { name: '上次聊到' }).screenshot({ path: join(OUTPUT, 'resume-pressed--1440-dark.png') })
+    expect(await resume.evaluate(button => button.matches(':active'))).toBe(true)
+    expect(await resume.boundingBox()).toEqual(beforePress)
+    await page.mouse.up()
+    await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' })
     await page.locator('.transcript-shell').getByText('今晚吃什么', { exact: true }).waitFor()
     const slot = await chatOf()
     expect(slot).toEqual({
@@ -193,6 +207,7 @@ it('an Agent speaks first, knows what you told 通用, and knows what its schedu
     await page.setViewportSize({ width: 390, height: 844 })
     const row = page.locator(`.agents-root [data-agent-id="${agent.id}"]`)
     await row.locator('time').waitFor()
+    expect(await row.locator('time').getAttribute('datetime')).toBe(slot.lastMessage!.at)
     expect(await row.locator('.unified-im-preview').textContent()).toBe(slot.lastMessage!.preview)
     expect(await row.getByText('继续聊天', { exact: true }).isVisible()).toBe(true)
     expect(await page.locator('.agents-root').getByText(slot.lastMessage!.preview, { exact: true }).count()).toBe(1)

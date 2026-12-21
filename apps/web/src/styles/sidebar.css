@@ -938,7 +938,7 @@
   position: relative;
   display: flex;
   flex: none;
-  align-self: center;
+  align-self: stretch;
   align-items: center;
 }
 .session-tail:has(> .team-fold) {
@@ -951,14 +951,16 @@
  */
 .session-actions {
   position: absolute;
-  top: 50%;
+  /* Cover both lines of worktree rows, leaving the title button's focus outline clear. */
+  inset-block: var(--sp-2);
   right: 100%;
   display: flex;
+  align-items: center;
   gap: var(--sp-2);
   margin-inline-end: var(--sp-6);
   isolation: isolate;
   opacity: 0;
-  translate: 0 -50%;
+  pointer-events: none;
   transition: opacity var(--m-micro) var(--e-micro);
 }
 .session-actions::before {
@@ -977,6 +979,10 @@
 .session-actions .ui-icon-button {
   min-width: 0;
   min-height: 0;
+}
+/* Only the fade lets clicks through. The menu also lives inside this layer. */
+.session-actions > :not([role='tooltip']) {
+  pointer-events: auto;
 }
 /* Hover, keyboard focus or an open menu shows 置顶, 归档 and ⋯ in place of the status; a click leaves the status in view. */
 .session-item:hover .session-actions,
@@ -1062,7 +1068,6 @@
     position: static;
     margin-inline-end: 0;
     opacity: 1;
-    translate: none;
   }
   .session-actions::before {
     content: none;

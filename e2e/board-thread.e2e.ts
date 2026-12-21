@@ -182,7 +182,13 @@ it('posts in a 待办’s thread: @ a session gets what was added since, its rep
     await thread.locator('.item-thread-post').filter({ hasText: '帮我记一下' }).getByText('已交给 助理').waitFor()
     await settled(chat)
     expect((await userTexts(chat)).at(-1)).toMatch(/^帮我记一下这条待办的进展\n\n> /u)
-    expect((await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id]).toEqual({ state: 'ready', sessionId: chat })
+    await expect
+      .poll(async () => (await owner.json<AppSnapshot>('snapshot')).agentChats?.[agent.id])
+      .toEqual({
+        state: 'ready',
+        sessionId: chat,
+        lastMessage: { role: 'assistant', at: expect.any(String), preview: expect.stringMatching(/\S/u) },
+      })
     // Its reply opens the Agent's one chat.
     const toAgent = thread.locator('.item-thread-post').filter({ hasText: '帮我记一下' })
     await toAgent.locator('.item-thread-reply').click()

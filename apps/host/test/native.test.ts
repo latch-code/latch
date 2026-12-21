@@ -49,6 +49,7 @@ import { RelayProfiles } from '../src/relay/profiles.ts'
 import { FileDirectoryReader } from '../src/files/directory.ts'
 import { buildFilesHelper } from '../scripts/build-files.ts'
 import { GitDelivery } from '../src/git-delivery.ts'
+import { HarnessHub } from '../src/hub.ts'
 import { REFERENCE_TOOL } from '../src/conversation-references.ts'
 import { messageCarrierFixture } from './helpers/message-carrier.ts'
 import { connectPluginTransport } from '../src/native-transports.ts'
@@ -3141,6 +3142,54 @@ describe('native Host entry with existing authorization', () => {
     await verifyDevice(host, registered.client, registered.deviceId, registered.verification.privateKey)
     const renewed = body<{ device: { scopes: string[] } }>(await registered.client.request('GET', '/link/api/snapshot'))
     expect(renewed.device.scopes).toContain('run')
+  })
+  it.each([
+    { change: 'window expiry', error: 'native-verification-required' },
+    { change: 'a data scope reduction', error: 'device-scope-changed' },
+  ])('withholds a snapshot after $change during a private chat preview read', async ({ error }) => {
+    let now = Date.now()
+    const seed = seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } })
+    const host = await startTestHost({ demo: true, native: { host: '127.0.0.1', port: 0 }, now: () => now, seed })
+    cleanup.push(() => host.close())
+    const owner = await desktopOf(host)
+    const { client, deviceId, verification } = await pair(host, owner)
+    const { sessionId } = await owner.json<{ sessionId: string }>('tasks', {
+      method: 'POST',
+      body: { requestId: randomUUID(), customAgentId: 'general', prompt: '你好' },
+    })
+    await vi.waitFor(async () => expect((await owner.json<TaskDetail>(`tasks/${sessionId}`)).summary.status).toBe('idle'))
+    const receipt = await verifyDevice(host, client, deviceId, verification.privateKey)
+    const original = HarnessHub.prototype.transcriptMessage
+    const read = vi.spyOn(HarnessHub.prototype, 'transcriptMessage').mockImplementationOnce(async function (this: HarnessHub, id, index) {
+      if (error === 'native-verification-required') now = Date.parse(receipt.verifiedUntil) + 1
+      else await host.host.security.devices.setScopes(deviceId, { dataScope: 'work' }, { listener: 'host' }, 'none')
+      return original.call(this, id, index)
+    })
+    const refused = await client.request('GET', '/link/api/snapshot')
+    expect(read).toHaveBeenCalledWith(sessionId, 'latest')
+    expect(body(refused, 403)).toMatchObject({ error })
+    expect(refused.body).not.toHaveProperty('agentChats')
+    expect(refused.body).not.toHaveProperty('generalAgent')
+    const locked = body<AppSnapshot>(await client.request('GET', '/link/api/snapshot'))
+    expect(locked.agentChats).toBeUndefined()
+    expect(locked.generalAgent).toBeUndefined()
+  })
+  it('keeps a locked snapshot readable and redacted when verification finishes during its listing', async () => {
+    const seed = seedLegacyAgents({ general: { instructions: '先说结论', skills: [] } })
+    const host = await startTestHost({ demo: true, native: { host: '127.0.0.1', port: 0 }, seed })
+    cleanup.push(() => host.close())
+    const { client, deviceId, verification } = await pair(host)
+    const original = HarnessHub.prototype.listTasksProven
+    vi.spyOn(HarnessHub.prototype, 'listTasksProven').mockImplementationOnce(async function (this: HarnessHub, scope) {
+      const listing = await original.call(this, scope)
+      await verifyDevice(host, client, deviceId, verification.privateKey)
+      return listing
+    })
+    const locked = body<AppSnapshot>(await client.request('GET', '/link/api/snapshot'))
+    expect(locked.generalAgent).toBeUndefined()
+    expect(locked.agentChats).toBeUndefined()
+    const unlocked = body<AppSnapshot>(await client.request('GET', '/link/api/snapshot'))
+    expect(unlocked.generalAgent?.id).toBe('general')
   })
   it('renews a reading window in place near its end, keeping its token, its app opening and other connections', async () => {
     let now = Date.now()

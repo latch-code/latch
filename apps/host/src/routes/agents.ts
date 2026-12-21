@@ -181,7 +181,6 @@ function generalPatch(body: unknown, agent: CustomAgent): unknown {
 /** 我的 Agent and 通用. `/link/api/agents` keeps meaning engine definitions. */
 export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): RouteModule {
   const { agents } = deps
-  const plans = { summary: (...args: Parameters<AgentPlans['summary']>) => deps.plans().summary(...args) }
   let store: Promise<AvatarImages> | undefined
   const images = () => (store ??= AvatarImages.open(context.dataDir))
   // One at a time: a picture just stored is named by its Agent before anything looks for pictures no Agent names.
@@ -344,7 +343,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
             ...(generalList
               ? { general: { ...generalList, id: GENERAL_AGENT_ID, memoryCount: agents.memories(GENERAL_AGENT_ID).length } }
               : {}),
-            agents: agents.list().map(agent => plans.summary(agent, tasks)),
+            agents: deps.plans().summaries(agents.list(), tasks),
             plugins: deps.plugins(),
           }
           json(res, list)
@@ -757,7 +756,7 @@ export function createAgentRoutes(context: RouteContext, deps: AgentRouteDeps): 
           { instructions, skills, ownSkills, tools, createdAt, updatedAt } = agent
         const detail: CustomAgentDetail & Partial<GeneralAgentDetail> = {
           agent: {
-            ...plans.summary(agent, tasks),
+            ...deps.plans().summary(agent, tasks),
             instructions,
             skills,
             ...(ownSkills?.length ? { ownSkills } : {}),

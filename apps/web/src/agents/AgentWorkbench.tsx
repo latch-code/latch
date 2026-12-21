@@ -44,6 +44,7 @@ import { snapshotAuthority } from '../core/useHarness.ts'
 import { AgentSessions } from './AgentSessions.tsx'
 import { DelegatedAttention } from './DelegatedAttention.tsx'
 import { AgentTeams } from './AgentTeams.tsx'
+import { agentIndex } from './agentIndex.ts'
 import { ExternalMessages } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
 import { SourceReplyDialog, type SourceReplyTarget } from './SourceReplies.tsx'
@@ -366,7 +367,8 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
   const work = useMemo(() => agentWork(snapshot, owner), [snapshot, owner])
   const view = shell.route.myAgent?.work ?? 'overview'
   const overview = view === 'overview'
-  const otherTopics = data.otherTopics.filter(task => !shell.external?.bySession.has(task.id))
+  const external = shell.external?.bySession
+  const otherTopics = useMemo(() => data.otherTopics.filter(task => !external?.has(task.id)), [data.otherTopics, external])
   const { read: proposalRead, reload: reloadProposals } = useProposals(snapshot, !overview || locked || missing ? null : owner)
   // 「谁能找它」: asked for only while the snapshot says this Agent holds an outside request for its owner.
   const reach = useReachRequests(snapshot, !overview || locked || missing ? null : owner)
@@ -640,7 +642,7 @@ export function AgentWorkbench({ shell, owner, onBack }: { shell: ShellState; ow
                                   <span className="agent-wb-row-title">{COPY.replyDraft}</span>
                                   <span className="agent-wb-row-meta">
                                     {topicSourceChip(shell, item.sessionId)}
-                                    <VisibleText text={snapshot.tasks.find(task => task.id === item.sessionId)?.title ?? COPY.untitled} />
+                                    <VisibleText text={agentIndex(snapshot).tasks.get(item.sessionId)?.title ?? COPY.untitled} />
                                   </span>
                                 </span>
                                 <ChevronRightGlyph size={14} aria-hidden="true" />

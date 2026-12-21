@@ -570,6 +570,30 @@ export function mergeCustomAgentSnapshot(snapshot: AppSnapshot, agent: CustomAge
   }
 }
 
+type AgentList = Pick<AppSnapshot, 'customAgents' | 'generalAgent'>
+const listedById = new WeakMap<AgentList, ReadonlyMap<string, CustomAgentSummary>>()
+
+/** Only a published roster can establish that an owner is gone. Never reuse one across snapshot identities. */
+export function listedAgentMap(snapshot: AgentList): ReadonlyMap<string, CustomAgentSummary> | undefined {
+  if (snapshot.customAgents === undefined) return undefined
+  const cached = listedById.get(snapshot)
+  if (cached) return cached
+  const index = new Map<string, CustomAgentSummary>()
+  for (const agent of snapshot.customAgents) index.set(agent.id, agent)
+  if (snapshot.generalAgent) index.set(snapshot.generalAgent.id, snapshot.generalAgent)
+  listedById.set(snapshot, index)
+  return index
+}
+
+/** Manual history stays readable. Only a known, settled, standalone chat can leave everyday shortcuts. */
+export function retiredAgentChat(task: TaskSummary, agents: { has(id: string): boolean } | undefined): boolean {
+  if (!agents || task.status === 'running' || task.status === 'waiting-approval') return false
+  if (task.automationId || task.itemId || task.teamOf || task.roomOf || task.reviewOf || task.personal) return false
+  if (task.board?.group === 'attention' && task.board.reason !== 'failed') return false
+  const owner = task.agent?.customAgentId ?? (task.generalChat ? GENERAL_AGENT_ID : undefined)
+  return !!owner && !agents.has(owner)
+}
+
 function omitRecordKey<T>(record: Record<string, T> | undefined, key: string): Record<string, T> | undefined {
   if (!record || !(key in record)) return record
   const next = { ...record }

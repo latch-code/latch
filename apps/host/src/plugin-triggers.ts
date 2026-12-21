@@ -26,6 +26,7 @@ import {
   type ReplyGrantTicket,
 } from './plugin-replies.ts'
 import { AgentJournal } from './agent-journal.ts'
+import { sessionOwner } from './agent-activity.ts'
 import type { AuditLog } from './audit.ts'
 
 const MAX_RECEIPTS = 2048
@@ -128,6 +129,10 @@ const stateSchema = z.strictObject({
   declined: z.record(hash, z.strictObject({ hash, at })).optional(),
 })
 type State = z.infer<typeof stateSchema>
+interface TopicIndex {
+  received: Map<string, string | undefined>
+  payloads: Map<string, string>
+}
 type TriggerInput = z.infer<typeof pluginTriggerInputSchema>
 /** What a let-through trigger and an accepted held one both carry into `deliver`. */
 interface TriggerBinding {
@@ -232,6 +237,7 @@ export interface PluginTriggersOptions {
 }
 
 export class PluginTriggers {
+  private readonly topicIndices = new WeakMap<Readonly<State>, TopicIndex>()
   private readonly recentCalls = new Map<string, number[]>()
   private readonly queues = new Map<string, Promise<unknown>>()
   /** Triggers in each thread's line, the one under way included. */
@@ -261,55 +267,61 @@ export class PluginTriggers {
 
   /** Whether any thread of a plugin still names this Agent, so a migration must keep its record. */
   namesAgent(agentId: string): boolean {
-    return Object.values(this.journal.read().threads).some(item => item.agentId === agentId)
+    return this.journal.read(state => Object.values(state.threads).some(item => item.agentId === agentId))
   }
 
   /** Whether `sessionId` was created as a dedicated plugin-triggered topic thread (distinct from retired historical chats). */
   ownsSession(sessionId: string): boolean {
-    const state = this.journal.read()
-    return (
-      state.sessions.includes(sessionId)
-      || Object.values(state.threads).some(item => item.sessionId === sessionId)
-      || Object.values(state.receipts).some(item => item.sessionId === sessionId)
-    )
+    return this.journal.read(state => this.topicIndex(state).received.has(sessionId))
   }
 
-  topics(visible: readonly TaskSummary[]): NonNullable<AppSnapshot['pluginTopics']> {
+  /** Cache only journal facts. Publication replaces the state, and each reader checks its own visible sessions and owners. */
+  private topicIndex(state: Readonly<State>): TopicIndex {
+    const cached = this.topicIndices.get(state)
+    if (cached) return cached
+    const received = new Map<string, string | undefined>()
+    for (const id of state.sessions) received.set(id, undefined)
+    const payloads = new Map<string, string>()
+    const lastReceipt = new Map<string, string>()
+    const note = (sessionId: string, at: string) => {
+      if (at > (received.get(sessionId) ?? '')) received.set(sessionId, at)
+    }
+    // Receipt insertion order, including tied timestamps, determines which reply belongs to the latest inbound.
+    for (const receipt of Object.values(state.receipts)) {
+      note(receipt.sessionId, receipt.at)
+      if (receipt.orderUnknown) payloads.delete(receipt.sessionId)
+      else payloads.set(receipt.sessionId, receipt.hash)
+      lastReceipt.set(receipt.sessionId, receipt.at)
+    }
+    for (const thread of Object.values(state.threads)) {
+      note(thread.sessionId, thread.updatedAt)
+      if (thread.latestHash) payloads.set(thread.sessionId, thread.latestHash)
+      // A legacy thread and its latest surviving receipt must still agree before displaying a preview.
+      else if (thread.latestHash === null || lastReceipt.get(thread.sessionId) !== thread.updatedAt) payloads.delete(thread.sessionId)
+    }
+    const index = { received, payloads }
+    this.topicIndices.set(state, index)
+    return index
+  }
+
+  topics(visible: ReadonlyMap<string, TaskSummary>, deleted: (id: string) => boolean): NonNullable<AppSnapshot['pluginTopics']> {
     return this.journal.read(state => {
-      const known = new Set(state.sessions)
-      const latest = new Map<string, string>()
-      const note = (sessionId: string, at: string) => {
-        if (at > (latest.get(sessionId) ?? '')) latest.set(sessionId, at)
-      }
-      for (const thread of Object.values(state.threads)) note(thread.sessionId, thread.updatedAt)
-      for (const receipt of Object.values(state.receipts)) note(receipt.sessionId, receipt.at)
-      return visible.flatMap(task => {
-        if (task.archived || !(task.agent || task.generalChat)) return []
+      const topics: NonNullable<AppSnapshot['pluginTopics']> = []
+      for (const [sessionId, at] of this.topicIndex(state).received) {
+        const task = visible.get(sessionId)
+        if (!task || task.archived) continue
+        const owner = sessionOwner(task)
         // A legacy topic may outlive both bounded indices. Only its creation can still date an inbound turn.
-        const receivedAt = latest.get(task.id) ?? (known.has(task.id) ? task.createdAt : undefined)
-        return receivedAt ? [{ sessionId: task.id, receivedAt }] : []
-      })
+        const receivedAt = at ?? task.createdAt
+        if (receivedAt && owner && !deleted(owner)) topics.push({ sessionId, receivedAt })
+      }
+      return topics
     })
   }
 
   /** Join reply rows to the actual latest accepted input, including inputs that did not bind a reply. */
   latestPayloads(): Map<string, string> {
-    return this.journal.read(state => {
-      const latest = new Map<string, string>()
-      const at = new Map<string, string>()
-      // Receipts are inserted in acceptance order, including when two inputs share a timestamp.
-      for (const receipt of Object.values(state.receipts)) {
-        if (receipt.orderUnknown) latest.delete(receipt.sessionId)
-        else latest.set(receipt.sessionId, receipt.hash)
-        at.set(receipt.sessionId, receipt.at)
-      }
-      for (const thread of Object.values(state.threads)) {
-        if (thread.latestHash) latest.set(thread.sessionId, thread.latestHash)
-        // A legacy thread and its latest surviving receipt must still agree before displaying a preview.
-        else if (thread.latestHash === null || at.get(thread.sessionId) !== thread.updatedAt) latest.delete(thread.sessionId)
-      }
-      return latest
-    })
+    return this.journal.read(state => this.topicIndex(state).payloads)
   }
 
   bridgeFor(pluginId: string): PluginAgentBridge {

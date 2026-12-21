@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { CustomAgent, HarnessInfo, ModelRef } from '@latch-code/protocol'
+import type { CustomAgent, HarnessInfo, ModelRef, TaskSummary } from '@latch-code/protocol'
 import { testHarness } from '@latch-code/testkit'
 import { AgentPlans } from '../src/agent-plans.ts'
 
@@ -53,6 +53,33 @@ function plans(saved: CustomAgent) {
 
 const run = (saved: CustomAgent, change: Record<string, unknown> = {}) =>
   plans(saved).automation({ customAgentId: saved.id, projectId: 'project', ...change } as never, 'manual')
+
+it('counts a whole roster in one pass over the visible sessions, including archives but excluding room and review children', () => {
+  const agents = Array.from({ length: 16 }, (_, i) => agent({ id: `owner-${i}` }))
+  let reads = 0
+  const tasks: TaskSummary[] = agents.flatMap(({ id, updatedAt }) =>
+    [
+      {},
+      { archived: true },
+      { roomOf: { agentId: id, roomId: 'room' } },
+      { reviewOf: { reviewId: 'review', sourceSessionId: 'source' } },
+    ].map((extra, index) => ({
+      id: `${id}/${index}`,
+      title: 'Session',
+      status: 'idle' as const,
+      harnessId: 'standard',
+      updatedAt,
+      get agent() {
+        reads++
+        return { customAgentId: id }
+      },
+      ...extra,
+    })),
+  )
+  const summaries = plans(agents[0]!).summaries(agents, tasks)
+  expect(summaries.map(row => row.sessionCount)).toEqual(agents.map(() => 2))
+  expect(reads).toBeLessThanOrEqual(tasks.length)
+})
 
 describe("the model of an Agent's scheduled run", () => {
   it("takes the run's own, then the Agent's, then the project's default, then the Host's where the Harness has none", () => {

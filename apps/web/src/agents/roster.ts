@@ -1,8 +1,9 @@
 import type { AgentAvatar, AppSnapshot, TaskSummary } from '@latch-code/protocol'
+import { retiredAgentChat } from '../core/projection.ts'
 import { rowStatus, spaceOf, waitsOnYou } from '../sessions.ts'
 import { topicOwner } from './chat.ts'
-import { agentIndex, newestFirst } from './agentIndex.ts'
-import { dutyLine, listedAgents } from './model.ts'
+import { agentIndex, isLive, newestFirst } from './agentIndex.ts'
+import { dutyLine, listedAgentMap } from './model.ts'
 import { personActivity, WAITS_ON_YOU, type PersonWord } from './personWords.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
@@ -27,8 +28,10 @@ export interface RosterRow {
   /** Why a new topic cannot start on it now (its Harness is missing or too old); its topics stay readable. */
   unavailable?: string
   workComputer?: true
-  /** Deleted, and kept only because topics of it remain. */
+  /** Deleted, and kept only while one of its topics is waiting or running. */
   gone: boolean
+  /** The live topic a deleted Agent's row opens, even when a settled topic changed more recently. */
+  liveTopic?: TaskSummary
   /**
    * The Host is withholding the list of Agents (a write is being confirmed), so whose these topics are is not known yet:
    * they stay in sight under a neutral row, never called deleted.
@@ -52,21 +55,29 @@ function rowOf(
   topics: TaskSummary[],
   asking: ReadonlySet<string>,
 ): RosterRow {
-  const states = topics.map(task => topicState(task, asking))
-  const waiting = states.includes('waiting')
-  const runningAt = states.indexOf('running')
+  let running: TaskSummary | undefined
+  let waiting: TaskSummary | undefined
+  for (const task of topics) {
+    if (!isLive(task)) continue
+    if (topicState(task, asking) === 'waiting') {
+      waiting = task
+      break
+    }
+    running ??= task
+  }
   // A failure is said only of the newest topic: an older one that failed has been moved on from.
-  const state: RosterState = waiting ? 'waiting' : runningAt >= 0 ? 'running' : states[0] === 'failed' ? 'failed' : 'idle'
-  const word =
-    state === 'waiting'
-      ? WAITS_ON_YOU
-      : state === 'running'
-        ? (personActivity(topics[runningAt].live) ?? { words: AGENT_SPACE_COPY.running, tone: 'running' as const })
-        : undefined
+  const state: RosterState = waiting ? 'waiting' : running ? 'running' : topics[0] ? topicState(topics[0], asking) : 'idle'
+  const word = waiting
+    ? WAITS_ON_YOU
+    : running
+      ? (personActivity(running.live) ?? { words: AGENT_SPACE_COPY.running, tone: 'running' as const })
+      : undefined
+  const liveTopic = who.gone ? (waiting ?? running) : undefined
   const { unavailable, ...rest } = who
   return {
     ...rest,
     state,
+    ...(liveTopic ? { liveTopic } : {}),
     ...(word ? { word } : {}),
     ...(unavailable ? { unavailable } : {}),
     ...(topics[0] ? { updatedAt: topics[0].updatedAt } : {}),
@@ -80,9 +91,8 @@ function rowOf(
  */
 export function rosterRows(snapshot: Pick<AppSnapshot, 'tasks' | 'approvals' | 'customAgents' | 'generalAgent'>): RosterRow[] {
   const { asking, topics: byOwner } = agentIndex(snapshot)
-  const agents = listedAgents(snapshot) ?? []
-  const known = new Set<string>(agents.map(agent => agent.id))
-  const rows = agents.map(agent =>
+  const agents = listedAgentMap(snapshot)
+  const rows = Array.from(agents?.values() ?? [], agent =>
     rowOf(
       {
         id: agent.id,
@@ -99,9 +109,9 @@ export function rosterRows(snapshot: Pick<AppSnapshot, 'tasks' | 'approvals' | '
   )
   // While the Host withholds the list nobody is known to be deleted: the topics keep a neutral row each, so one that
   // waits for you is still drawn and still reachable.
-  const listed = snapshot.customAgents !== undefined
+  const listed = agents !== undefined
   for (const [owner, topics] of byOwner) {
-    if (known.has(owner)) continue
+    if (agents?.has(owner)) continue
     const row = rowOf(
       { id: owner, name: listed ? AGENT_SPACE_COPY.deletedAgent : 'Agent', avatar: 'unknown', duty: '', gone: listed },
       topics,
@@ -109,7 +119,7 @@ export function rosterRows(snapshot: Pick<AppSnapshot, 'tasks' | 'approvals' | '
     )
     // A deleted Agent leaves the roster. It is listed only while a topic of it still runs or waits for you, so that
     // one stays reachable and can be answered or stopped; its settled topics are history, found by search.
-    if (listed && row.state !== 'waiting' && row.state !== 'running') continue
+    if (listed && !row.liveTopic) continue
     rows.push({ ...row, ...(listed ? {} : { confirming: true as const }) })
   }
   return rows
@@ -131,19 +141,23 @@ export function agentsOverview(
   tasks: readonly TaskSummary[],
   cancelling: ReadonlySet<string> = new Set(),
   delegated?: { has(id: string): boolean },
+  agents?: { has(id: string): boolean },
 ): { attention: TaskSummary[]; running: TaskSummary[] } {
   const attention: TaskSummary[] = []
   const running: TaskSummary[] = []
-  const live = (task: TaskSummary) => task.status === 'running' || task.status === 'waiting-approval'
-  for (const task of tasks
-    .filter(task => !task.archived && !task.roomOf && (spaceOf(task) === 'agents' || delegated?.has(task.id)))
-    .toSorted(newestFirst)) {
-    if (cancelling.has(task.id) && live(task)) running.push(task)
-    else if (task.board?.group === 'attention') attention.push(task)
-    else if (task.board?.group === 'running') running.push(task)
+  for (const task of tasks) {
+    if (task.archived || task.roomOf || (spaceOf(task) !== 'agents' && !delegated?.has(task.id))) continue
+    if (cancelling.has(task.id) && isLive(task)) running.push(task)
+    else if (task.board?.group === 'attention') {
+      // A deletion can reach this device before the next board placement. Keep independently tracked work.
+      if (task.board.reason === 'failed' && retiredAgentChat(task, agents)) continue
+      attention.push(task)
+    } else if (task.board?.group === 'running') running.push(task)
   }
   const rank = (task: TaskSummary) => (task.board?.reason === 'approval' ? 0 : waitsOnYou(task) ? 1 : 2)
-  return { attention: attention.toSorted((a, b) => rank(a) - rank(b)), running }
+  attention.sort((a, b) => rank(a) - rank(b) || newestFirst(a, b))
+  running.sort(newestFirst)
+  return { attention, running }
 }
 
 /**

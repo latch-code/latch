@@ -69,6 +69,22 @@ it('shows settled scheduled runs and enabled next times from the Host', () => {
   ])
 })
 
+it('omits deleted owners from daily schedules while keeping unknown outcomes and legacy schedules without an owner', () => {
+  const nextRunAt = '2026-11-19T01:00:00.000Z'
+  const legacy = automation({ id: 'legacy', lastRun: run('completed'), nextRunAt })
+  delete legacy.customAgentId
+  const schedules = [
+    automation({ id: 'mine', lastRun: run('completed'), nextRunAt }),
+    legacy,
+    automation({ id: 'retired', customAgentId: 'gone', lastRun: run('failed'), nextRunAt }),
+    automation({ id: 'check', customAgentId: 'gone', lastRun: run('unknown'), nextRunAt }),
+  ]
+  const { results, upcoming } = scheduleOverview(schedules, [], new Set(['agt_1']))
+  expect(results.map(item => item.automation.id)).toEqual(['mine', 'legacy', 'check'])
+  expect(upcoming.map(item => item.automation.id)).toEqual(['mine', 'legacy'])
+  expect(scheduleOverview(schedules).results).toHaveLength(4)
+})
+
 describe('the 定时 form', () => {
   it('needs a name, a time, an available work location and an input', () => {
     expect(scheduleProblem(NEW_SCHEDULE)).toBe('先填名称')

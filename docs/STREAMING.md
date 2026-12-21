@@ -231,6 +231,8 @@ Host 从启动起在内存里计数自己发出的字节（[traffic.ts](../apps/
 
 源码：[useHarness.ts](../apps/web/src/core/useHarness.ts)、[eventStream.ts](../apps/web/src/core/eventStream.ts)、[credentials.ts](../apps/web/src/core/credentials.ts)、[api.ts](../apps/web/src/core/api.ts)、[projection.ts](../apps/web/src/core/projection.ts)。
 
+网页恢复上次选择时，先用首份快照核对会话和 Agent 名单。已确认删除的 Agent 名下，普通已结束聊天不再自动读取正文或订阅会话流。保留手动打开历史、恢复运行中会话和处理未决事项的能力。名单暂缺时不推断删除。
+
 ### 基于 fetch 的事件流
 
 客户端不用 `EventSource`：`eventStream.ts` 用 `fetch` 读同一个 `text/event-stream` 响应并自己解析，所以能看到 HTTP 状态，`401` 交给认证处理而不是无限重试。
@@ -332,6 +334,8 @@ Host 从启动起在内存里计数自己发出的字节（[traffic.ts](../apps/
 「替换并发送」只对确认时那张卡的请求 ID 生效。若首问仍在启动，收到迟到的回执后只清理首问的分叉。首问结果未知时，可保留它并用原请求重试。确认替换时不会重发首问，若它已开始但回执丢失，其分叉仍可在会话列表里找到。第二问按自身的回执或失败状态更新旁支卡。
 
 ## 原生客户端的流
+
+Host 以快照请求开始时的正文窗口为准。开始时已锁的请求只返回摘要，即使在读取期间完成验证，也要用下一次请求读取正文。读取聊天预览、核对通知或压缩期间若设备权限收窄、原窗口失效或被替换，Host 在发送响应前拒绝这份快照。原窗口正常续期不影响读取。
 
 源码：[native-replay.ts](../apps/host/src/native-replay.ts)、`native/ios/Sources/LatchNativeCore/` 的 `Workspace.swift`、`BodyReading.swift`、`BodyPublication.swift`、`TaskStreamProjection.swift`、`Events.swift`。
 

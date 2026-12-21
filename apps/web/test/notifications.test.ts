@@ -512,6 +512,46 @@ describe('notification center model', () => {
     ...overrides,
   })
 
+  it('drops stale and locally inferred completions for removed Agents only after receiving their roster', () => {
+    const agent = { customAgentId: 'gone' }
+    const tasks = [
+      makeTask({ id: 'from-host', agent, runOutcome: 'completed' }),
+      makeTask({ id: 'inferred', generalChat: true, runOutcome: 'completed' }),
+      makeTask({ id: 'work', agent, itemId: 'item', runOutcome: 'completed' }),
+      makeTask({ id: 'scheduled', agent, automationId: 'schedule', runOutcome: 'completed' }),
+      makeTask({ id: 'asking', agent, status: 'running', pendingQuestions: 1 }),
+      makeTask({
+        id: 'unknown',
+        agent,
+        status: 'interrupted',
+        board: { group: 'attention', reason: 'unknown' },
+        runEnd: { reason: 'forced-stop', at: '2026-12-01T12:00:00Z', unknownResultCount: 1 },
+      }),
+    ]
+    const notifications: HostNotificationsView = {
+      sequence: 1,
+      activeIds: ['rdy:from-host:run'],
+      items: [
+        {
+          seq: 1,
+          eventId: 'rdy:from-host:run',
+          category: 'ready',
+          kind: 'completed',
+          sessionId: 'from-host',
+          at: tasks[0]!.updatedAt,
+          active: true,
+        },
+      ],
+    }
+    const options = { ledger: emptyNotificationLedger(), isSessionUnread: () => true }
+    const snapshot = { tasks, approvals: [], notifications }
+    expect(buildNotificationCenter(snapshot, options).readyUnreadCount).toBe(4)
+    const after = buildNotificationCenter({ ...snapshot, customAgents: [] }, options)
+    expect(after.entries.map(entry => entry.sessionId).sort()).toEqual(['asking', 'scheduled', 'unknown', 'work'])
+    expect(after.readyUnreadCount).toBe(2)
+    expect(after.badgeCount).toBe(4)
+  })
+
   it('merges Host feed with live pending decisions/failures/unread completions, computes exact counts, and respects read/dismiss state', () => {
     const tasks: TaskSummary[] = [
       makeTask({ id: 't-apr', title: 'Approve deploy', status: 'waiting-approval', updatedAt: '2026-12-01T12:01:00.000Z' }),

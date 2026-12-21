@@ -20,6 +20,7 @@ async function setup(
   prior?: Pick<TestHost, 'dataDir' | 'workspaceRoot'>,
   beforePlatformWrite?: () => Promise<void>,
   pluginId = 'connector-fixture',
+  seed?: ReturnType<typeof seedLegacyAgents>,
 ) {
   const sent: Array<{ operationId: string; target: Readonly<Record<string, string>>; text: string }> = []
   const offered: string[][] = []
@@ -36,6 +37,7 @@ async function setup(
     async *stream({ messages, tools }) {
       offered.push(tools.map(tool => tool.name))
       const last = messages.at(-1)!
+      if (last.role === 'user' && last.content.includes('FAIL_TOPIC')) throw new Error('Fixture failure')
       if (last.role === 'user' && last.content.includes('HOLD') && gate.held) await gate.held
       if (last.role === 'user' && last.content.includes('WRITE')) {
         yield {
@@ -56,6 +58,7 @@ async function setup(
   }
   const host = await startTestHost({
     ...(prior ? { dataDir: prior.dataDir, workspaceRoot: prior.workspaceRoot } : {}),
+    ...(seed ? { seed } : {}),
     now: () => Date.now() + clock.offset,
     providerId: provider.id,
     plugins: [
@@ -344,6 +347,63 @@ test('a trigger waits at most 30 minutes behind a turn that does not end', async
   await expect.poll(() => statusOf(owner, first.sessionId), { timeout: 20_000 }).toBe('idle')
   expect((await owner.json<TaskDetail>(`tasks/${first.sessionId}`)).messages.filter(message => message.role === 'user')).toHaveLength(1)
 }, 60_000)
+
+test('deleted owners leave the active inbox without erasing private history, trigger receipts or draft decisions', async () => {
+  const seed = seedLegacyAgents({ general: { instructions: 'Shared notes', skills: [] } })
+  const { host, bridge } = await setup(true, undefined, undefined, 'lark', seed)
+  const { owner, agent } = await agentOf(host)
+  const inbound = (agentId: string, requestId: string, prompt: string) => ({
+    agentId,
+    requestId,
+    prompt,
+    threadKey: requestId,
+    reply: { account: 'bot', destination: 'private chat', message: prompt, target: { message: requestId } },
+  })
+  const draft = inbound(agent.id, 'deleted_draft', 'DRAFT')
+  const { sessionId } = await bridge().trigger(draft)
+  const failed = await bridge().trigger({ agentId: agent.id, requestId: 'deleted_failed', prompt: 'FAIL_TOPIC' })
+  const kept = await bridge().trigger(inbound('general', 'kept_topic', 'Keep this topic'))
+  await expect.poll(() => statusOf(owner, failed.sessionId)).toBe('failed')
+  await expect.poll(() => statusOf(owner, kept.sessionId)).toBe('idle')
+  const snapshot = () => owner.json<AppSnapshot>('snapshot')
+  await expect.poll(async () => (await snapshot()).sourceReplyAttention?.[0]?.sessionId).toBe(sessionId)
+  const before = await snapshot()
+  expect(before.pluginTopics?.map(topic => topic.sessionId).sort()).toEqual([sessionId, kept.sessionId, failed.sessionId].sort())
+  const failure = before.tasks.find(task => task.id === failed.sessionId)!
+  expect(failure.board).toMatchObject({ group: 'attention', reason: 'failed' })
+  const inbox = async () => (await owner.json<{ conversations: { sessionId: string }[] }>('lark-conversations')).conversations
+  expect((await inbox()).map(row => row.sessionId).sort()).toEqual([sessionId, kept.sessionId].sort())
+
+  await owner.json(`custom-agents/${agent.id}`, { method: 'DELETE', body: { requestId: randomUUID() } })
+  const after = await snapshot()
+  expect(after.pluginTopics?.map(topic => topic.sessionId)).toEqual([kept.sessionId])
+  expect((await inbox()).map(row => row.sessionId)).toEqual([kept.sessionId])
+  expect(after.tasks.find(task => task.id === failed.sessionId)).toMatchObject({
+    status: 'failed',
+    board: { group: 'done', settle: failure.board!.settle },
+  })
+  expect(after.sourceReplyAttention).toEqual(before.sourceReplyAttention)
+  expect((await owner.json<TaskDetail>(`tasks/${failed.sessionId}`)).summary.board).toEqual({
+    group: 'done',
+    settle: failure.board!.settle,
+  })
+
+  await owner.json('custom-agents/general', { method: 'DELETE', body: { requestId: randomUUID() } })
+  expect((await snapshot()).pluginTopics).toBeUndefined()
+  expect(await inbox()).toEqual([])
+  await host.host.close()
+  const restored = await setup(true, host, undefined, 'lark')
+  const reader = await restored.host.enroll({ listener: 'unix', dataScope: 'all' })
+  const current = await reader.json<AppSnapshot>('snapshot')
+  expect(current.pluginTopics).toBeUndefined()
+  expect(current.sourceReplyAttention).toEqual(before.sourceReplyAttention)
+  expect(await reader.json('lark-conversations')).toEqual({ conversations: [] })
+  const history = await reader.json<TaskDetail>(`tasks/${sessionId}`)
+  expect(history.messages.some(message => message.text.includes('DRAFT'))).toBe(true)
+  expect(await reader.json(`tasks/${sessionId}/source-replies`)).toMatchObject({ replies: [{ status: 'draft' }] })
+  expect(await restored.bridge().trigger(draft)).toMatchObject({ sessionId, replayed: true })
+  expect(restored.sent).toEqual([])
+}, 30_000)
 
 test('a later receive-only input hides the previous sent Lark reply on the same topic', async () => {
   const { host, bridge, sent } = await setup(true, undefined, undefined, 'lark')

@@ -27,7 +27,7 @@ import { ItemJoinDialog } from '../board/ItemPageJoin.tsx'
 import { triggerNotificationCenter } from './NotificationCenter.tsx'
 import type { ShellState } from './useShellLayout.tsx'
 import { spaceOf } from '../sessions.ts'
-import { canDelegate } from '../agents/model.ts'
+import { canDelegate, listedAgentMap } from '../agents/model.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const TOAST_COPY = defineCopy(
@@ -250,7 +250,7 @@ export function Overlays({ shell }: { shell: ShellState }) {
     && approvalToast !== null
     && (!shell.phone || homeDelegated?.has(approvalToast.sessionId))
     && ((approvalToast.category === 'ready' && toastSpace === 'agents')
-      || agentsOverview(snapshot.tasks, shell.stopping, homeDelegated)
+      || agentsOverview(snapshot.tasks, shell.stopping, homeDelegated, listedAgentMap(snapshot))
         .attention.slice(0, OVERVIEW_ROWS)
         .some(task => task.id === approvalToast.sessionId))
   // While watching an Agent chat room, member backing sessions settle right into the live timeline and approvals render inline.

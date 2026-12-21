@@ -1,4 +1,4 @@
-import type { AppSnapshot, LarkConversationPreview, PluginReplyView } from '@latch-code/protocol'
+import type { LarkConversationPreview, PluginReplyView } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -36,11 +36,11 @@ export interface SourceChip {
 /** Undefined for a topic no outside conversation opened. Only what the snapshot and the inbox previews already say. */
 export function sourceChip(
   sessionId: string,
-  topics: AppSnapshot['pluginTopics'],
-  previews: readonly LarkConversationPreview[],
+  topics: { has(id: string): boolean },
+  previews: ReadonlyMap<string, LarkConversationPreview>,
 ): SourceChip | undefined {
-  if (!topics?.some(row => row.sessionId === sessionId)) return undefined
-  const preview = previews.find(row => row.sessionId === sessionId)
+  if (!topics.has(sessionId)) return undefined
+  const preview = previews.get(sessionId)
   if (!preview) return { service: 'plugin' }
   const name = (preview.title ?? (preview.kind === 'private' ? preview.sender : undefined))?.trim()
   return { service: 'lark', ...(name ? { name } : {}), ...(preview.kind ? { kind: preview.kind } : {}) }

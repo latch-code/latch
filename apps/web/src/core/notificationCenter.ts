@@ -12,6 +12,7 @@ import {
 } from '@latch-code/protocol'
 import { harnessName } from './harnessName.ts'
 import { defineCopy, plural } from './i18n.ts'
+import { listedAgentMap, retiredAgentChat } from './projection.ts'
 import { readStorage } from './storageKeys.ts'
 
 export type NotificationFilter = 'all' | 'decision' | 'problem' | 'ready'
@@ -294,9 +295,8 @@ export function buildNotificationCenter(
   const harnessNames = new Map(
     (snapshot.catalog?.harnesses ?? []).map(item => [item.id, item.capabilities?.display?.label ? harnessName(item) : item.id]),
   )
-  const allAgents = [...(snapshot.customAgents ?? []), ...(snapshot.generalAgent ? [snapshot.generalAgent] : [])]
-  const agentNames = new Map(allAgents.map(item => [item.id, item.name]))
-  const agentPrefs = new Map(allAgents.filter(item => item.notifications).map(item => [item.id, item.notifications!]))
+  const agents = listedAgentMap(snapshot)
+  const agentOf = (id: string) => agents?.get(id) ?? (id === GENERAL_AGENT_ID ? snapshot.generalAgent : undefined)
   const automationOwners = new Map(
     (snapshot.automations ?? [])
       .filter((item): item is typeof item & { customAgentId: string } => typeof item.customAgentId === 'string')
@@ -309,7 +309,7 @@ export function buildNotificationCenter(
       task.agent?.customAgentId
       ?? (task.generalChat ? GENERAL_AGENT_ID : undefined)
       ?? (task.automationId ? automationOwners.get(task.automationId) : undefined)
-    const pref = ownerId ? agentPrefs.get(ownerId) : undefined
+    const pref = ownerId ? agentOf(ownerId)?.notifications : undefined
     if (!pref) return false
     return kind === 'failure' ? pref.failed === false : pref.completed === false
   }
@@ -317,7 +317,7 @@ export function buildNotificationCenter(
   const resolveContext = (task: TaskSummary | undefined) => {
     const projectRaw = task?.workspaceId && task.workspaceId !== 'default' ? workspaceNames.get(task.workspaceId) : undefined
     const ownerId = task?.agent?.customAgentId ?? (task?.generalChat ? GENERAL_AGENT_ID : undefined) ?? task?.roomOf?.agentId
-    const agentRaw = ownerId ? agentNames.get(ownerId) : task?.harnessId ? harnessNames.get(task.harnessId) : undefined
+    const agentRaw = ownerId ? agentOf(ownerId)?.name : task?.harnessId ? harnessNames.get(task.harnessId) : undefined
     const projectName = cleanNotificationTitle(projectRaw, 60) || undefined
     const agentName = cleanNotificationTitle(agentRaw, 60) || undefined
     return {
@@ -346,6 +346,7 @@ export function buildNotificationCenter(
     if (item.sessionId && (task?.archived || task?.reviewOf !== undefined || task?.personal !== undefined)) continue
     if (task?.roomOf !== undefined && (item.category !== 'decision' || item.kind === 'stuck')) continue
     if (task?.teamOf !== undefined && item.category !== 'decision') continue
+    if (task && item.kind === 'completed' && !item.itemId && !item.teamId && !item.automationId && retiredAgentChat(task, agents)) continue
     const active = activeFeedIds ? activeFeedIds.has(item.eventId) : item.active
     const readyTracked = item.category !== 'ready' || ACTIVE_TRACKED_READY.test(item.eventId)
     if (item.sessionId && !task && !active && readyTracked && !REMOTE_WORK_EVENT.test(item.eventId) && item.kind !== 'schedule-paused')
@@ -547,7 +548,13 @@ export function buildNotificationCenter(
       task.runOutcome === 'completed'
       || task.runId !== undefined
       || (task.runOutcome === undefined && task.imported === undefined && snapshot.notifications === undefined)
-    if (task.status === 'idle' && hasSettledRun && options.isSessionUnread(task) && !hasEntryForSessionCategory(task.id, 'ready')) {
+    if (
+      task.status === 'idle'
+      && hasSettledRun
+      && !retiredAgentChat(task, agents)
+      && options.isSessionUnread(task)
+      && !hasEntryForSessionCategory(task.id, 'ready')
+    ) {
       const settle = task.board?.settle ?? task.runId ?? task.updatedAt
       const eventId = `rdy:${task.id}:${settle}`
       if (!dismissedSet.has(eventId) && !readSet.has(eventId) && !isMuted(task, 'completion')) {

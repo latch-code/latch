@@ -5,7 +5,6 @@ import {
   cleanNotificationTitle,
   notificationCategoryOf,
   waitKindOf,
-  type AgentNotifications,
   type Approval,
   type AutomationSummary,
   type CustomAgentSummary,
@@ -21,6 +20,7 @@ import {
   type WorkPostRemote,
   type WorkProposalSummary,
 } from '@latch-code/protocol'
+import { standaloneAgentOwner } from './board.ts'
 
 export const readyNotificationId = (sessionId: string, settle: string) => 'rdy:' + sessionId + ':' + settle
 
@@ -79,7 +79,8 @@ export interface HostNotificationInput {
   teams: readonly TeamSummary[]
   isTeamPrivate: (teamId: string) => boolean
   automations: readonly AutomationSummary[]
-  customAgents: readonly (Pick<CustomAgentSummary, 'id' | 'notifications'> & { name?: string })[]
+  /** A pending write withholds the roster. Only a published roster can confirm a removal. */
+  customAgents: readonly (Pick<CustomAgentSummary, 'id' | 'notifications'> & { name?: string })[] | undefined
   workspaces?: readonly { id: string; name: string }[]
   harnesses?: readonly { id: string; name: string }[]
   prNotices: readonly PrFollowNoticeInput[]
@@ -259,12 +260,7 @@ export class HostNotificationHub {
     const automationsById = new Map(input.automations.map(item => [item.id, item]))
     const workspaceNames = new Map((input.workspaces ?? []).map(item => [item.id, item.name]))
     const harnessNames = new Map((input.harnesses ?? []).map(item => [item.id, item.name]))
-    const agentPrefs = new Map<string, AgentNotifications>()
-    const agentNames = new Map<string, string>()
-    for (const agent of input.customAgents) {
-      if (agent.notifications) agentPrefs.set(agent.id, agent.notifications)
-      if (agent.name) agentNames.set(agent.id, agent.name)
-    }
+    const agents = input.customAgents && new Map(input.customAgents.map(agent => [agent.id, agent]))
 
     const contextOf = (task: TaskSummary | undefined, automationId?: string): { projectName?: string; agentName?: string } => {
       const workspaceId = task?.workspaceId
@@ -272,7 +268,7 @@ export class HostNotificationHub {
       const ownerId =
         task?.agent?.customAgentId ?? task?.roomOf?.agentId ?? (automationId ? automationsById.get(automationId)?.customAgentId : undefined)
       const agentName = sanitizedTitle(
-        ownerId ? agentNames.get(ownerId) : task?.harnessId ? harnessNames.get(task.harnessId) : undefined,
+        ownerId ? agents?.get(ownerId)?.name : task?.harnessId ? harnessNames.get(task.harnessId) : undefined,
         60,
       )
       return {
@@ -284,7 +280,7 @@ export class HostNotificationHub {
     const silenced = (task: TaskSummary | undefined, automationId: string | undefined, category: NotificationCategory): boolean => {
       const ownerId =
         task?.agent?.customAgentId ?? task?.roomOf?.agentId ?? (automationId ? automationsById.get(automationId)?.customAgentId : undefined)
-      const pref = ownerId ? agentPrefs.get(ownerId) : undefined
+      const pref = ownerId ? agents?.get(ownerId)?.notifications : undefined
       if (!pref) return false
       if (category === 'decision') return pref.waiting === false
       if (category === 'ready') return pref.completed === false
@@ -628,9 +624,13 @@ export class HostNotificationHub {
       const readyEventId = settle ? readyNotificationId(task.id, settle) : undefined
       const trackedReadyEventId = activeReadySettle ? readyNotificationId(task.id, activeReadySettle) : undefined
       const readyAutomation = task.automationId ? automationsById.get(task.automationId) : undefined
-      const readyAllowed = (readyAutomation === undefined || readyAutomation.notify === true) && !silenced(task, task.automationId, 'ready')
       const readyAttendedOpened = activeReadySettle !== undefined && input.isAttendedOpened?.(task.id, activeReadySettle) === true
       const trackedReady = trackedReadyEventId ? this.byEventId.get(trackedReadyEventId) : undefined
+      const owner = standaloneAgentOwner(task)
+      const readyAllowed =
+        (!owner || !agents || agents.has(owner) || teamReturnedLeads.has(task.id) || trackedReady?.kind === 'team-ready')
+        && (readyAutomation === undefined || readyAutomation.notify === true)
+        && !silenced(task, task.automationId, 'ready')
       if (!hasPendingContinuation && readyAllowed && trackedReadyEventId && trackedReady?.active) {
         stillActive.add(trackedReadyEventId)
         if (readyAttendedOpened && !trackedReady.opened) {
@@ -742,15 +742,15 @@ export class HostNotificationHub {
           // is still running/returning, and suppress individual team-member or review-child completions.
           if (!hasPendingContinuation && task.teamOf === undefined && task.reviewOf === undefined && task.roomOf === undefined) {
             nextObserved.completedSettle = settle
-            const automation = task.automationId ? automationsById.get(task.automationId) : undefined
-            const allowAutomation = automation === undefined || automation.notify === true
-            if (allowAutomation && !silenced(task, task.automationId, 'ready')) {
+            if (readyAllowed) {
               const kind: NotificationKind = task.automationId
                 ? 'schedule-result'
                 : teamReturnedLeads.has(task.id)
                   ? 'team-ready'
                   : 'completed'
-              const title = automation ? (sanitizedTitle(automation.name) ?? sanitizedTitle(task.title)) : sanitizedTitle(task.title)
+              const title = readyAutomation
+                ? (sanitizedTitle(readyAutomation.name) ?? sanitizedTitle(task.title))
+                : sanitizedTitle(task.title)
               this.append({
                 eventId: readyEventId,
                 category: 'ready',

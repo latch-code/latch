@@ -171,18 +171,26 @@ export function whenWords(at: string, now = Date.now()): string {
 }
 
 /** The Host's run records and next times, with waiting sessions already represented by decision cards. */
-export function scheduleOverview(automations: readonly AutomationSummary[] = [], attention: readonly Pick<TaskSummary, 'id'>[] = []) {
+export function scheduleOverview(
+  automations: readonly AutomationSummary[] = [],
+  attention: readonly Pick<TaskSummary, 'id'>[] = [],
+  agents?: { has(id: string): boolean },
+) {
   const waiting = new Set(attention.map(task => task.id))
+  const removed = (row: AutomationSummary) => agents && row.customAgentId && !agents.has(row.customAgentId)
   const results = automations
     .flatMap(automation => {
       const run = automation.lastRun
       if (!run || run.trigger !== 'schedule' || (run.sessionId && waiting.has(run.sessionId))) return []
+      if (removed(automation) && run.state !== 'unknown') return []
       if (run.state === 'running' || run.state === 'waiting' || run.state === 'missed' || run.state === 'skipped') return []
       return [{ automation, run }]
     })
     .toSorted((a, b) => b.run.at.localeCompare(a.run.at))
   const upcoming = automations
-    .flatMap(automation => (automation.enabled && automation.nextRunAt ? [{ automation, at: automation.nextRunAt }] : []))
+    .flatMap(automation =>
+      automation.enabled && automation.nextRunAt && !removed(automation) ? [{ automation, at: automation.nextRunAt }] : [],
+    )
     .toSorted((a, b) => a.at.localeCompare(b.at))
   return { results, upcoming }
 }

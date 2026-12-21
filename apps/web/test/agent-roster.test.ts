@@ -288,6 +288,25 @@ describe('the space’s own 总览', () => {
     expect(agentsOverview([...tasks, opened]).attention.map(task => task.id)).toEqual(['wait', 'ask', 'fail'])
   })
 
+  it('keeps decisions, unchecked results and active work after deletion but drops settled failures from the overview', () => {
+    const records = [
+      topic('failed', 'gone', 8, { status: 'failed' }),
+      topic('unknown', 'gone', 7, { board: { group: 'attention', reason: 'unknown' } }),
+      topic('active', 'gone', 6, { status: 'running' }),
+      topic('approval', 'gone', 5, { status: 'waiting-approval' }),
+      topic('question', 'gone', 4, { status: 'running', pendingQuestions: 1 }),
+      topic('other', 'kept', 3, { status: 'failed' }),
+      topic('scheduled', 'gone', 2, { status: 'failed', automationId: 'a1' }),
+      topic('linked', 'gone', 1, { status: 'failed', itemId: 'i1' }),
+    ]
+    const overview = (agents: CustomAgentSummary[] | undefined) =>
+      agentsHomeData({ snapshot: snapshot(records, agents) as AppSnapshot, stopping: new Set<string>() })
+    const after = overview([agent('kept', '小满')])
+    expect(after.attention.map(task => task.id)).toEqual(['approval', 'question', 'unknown', 'other', 'scheduled', 'linked'])
+    expect(after.running.map(task => task.id)).toEqual(['active'])
+    expect(overview(undefined).attention.map(task => task.id)).toContain('failed')
+  })
+
   it('keeps the chip where it was put: activity elsewhere never changes who the input addresses', () => {
     const agents = [agent('man', '小满'), agent('zhou', '老周')]
     const before = rosterRows(snapshot([topic('m1', 'man', 9), topic('z1', 'zhou', 3)], agents))
@@ -397,10 +416,10 @@ describe('what the rows draw', () => {
       { sessionId: 'm1', receivedAt: at(8) },
       { sessionId: 'm2', receivedAt: at(9) },
     ]
-    const snapshot = { ...base.snapshot, pluginTopics }
+    const snapshot: AppSnapshot = { ...base.snapshot, device: { ...base.snapshot.device, scopes: ['view'] }, pluginTopics }
     const index = indexConversations(
       groupExternalTopics(
-        externalTopics(tasks, pluginTopics),
+        externalTopics(snapshot),
         pluginTopics.map(({ sessionId }) => ({
           sessionId,
           conversationId: 'room',
@@ -421,7 +440,6 @@ describe('what the rows draw', () => {
       ...index,
       markVisible: undefined,
       seen: { baseline: at(0), seen: { m1: at(8) } },
-      conversations: [],
       loading: false,
       failed: false,
       reload: () => {},
@@ -482,6 +500,27 @@ describe('what the rows draw', () => {
     expect(html).toContain('工作电脑')
     expect(html).not.toContain('data-unavailable=')
     expect(html).toContain('等你点头')
+  })
+
+  it('points the deleted owner’s row and prefetch at the pending topic even after a later chat settled', () => {
+    const wait = topic('wait', 'gone', 1, { status: 'waiting-approval' })
+    const running = topic('run', 'gone', 2, { status: 'running' })
+    const old = topic('old', 'gone', 3)
+    const state = {
+      ...shell().snapshot,
+      tasks: [old, running, wait],
+      customAgents: [],
+      agentChats: {
+        gone: { state: 'ready', sessionId: old.id, lastMessage: { at: at(3), role: 'assistant', preview: '旧聊天的预览' } },
+      },
+    } as AppSnapshot
+    const html = list({ snapshot: state })
+    expect(html).toContain('data-prefetch-task-id="wait"')
+    expect(html).toContain(wait.title)
+    expect(html).not.toContain('旧聊天的预览')
+    expect(html).not.toContain('data-label="删除 Agent"')
+    expect(list({ snapshot: { ...state, tasks: [old, running] } })).toContain('data-prefetch-task-id="run"')
+    expect(list({ snapshot: { ...state, tasks: [old] } })).not.toContain('data-agent-id="gone"')
   })
 
   it('lists nothing on first use, when this Host has no Agent at all', () => {
@@ -630,9 +669,13 @@ describe('the topic header', () => {
 
 describe('the 总览 while the Host withholds the list of Agents', () => {
   // A device that only looks: the input is not drawn, so the page is the groups alone.
-  const home = (agents: CustomAgentSummary[] | undefined, tasks: TaskSummary[]) => {
+  const home = (
+    agents: CustomAgentSummary[] | undefined,
+    tasks: TaskSummary[],
+    replies: Pick<AppSnapshot, 'sourceReplyAttention' | 'pluginTopics'> = {},
+  ) => {
     const shell = {
-      snapshot: { ...snapshot(tasks, agents), device: { id: 'd1', dataScope: 'all', scopes: ['view'] } },
+      snapshot: { ...snapshot(tasks, agents), ...replies, device: { id: 'd1', dataScope: 'all', scopes: ['view'] } },
       catalog: undefined,
       connection: 'offline',
       route: { entry: 'agents' },
@@ -650,6 +693,30 @@ describe('the 总览 while the Host withholds the list of Agents', () => {
     return renderToStaticMarkup(createElement(AgentsHome, { shell }))
   }
   const waiting = topic('m1', 'man', 3, { status: 'waiting-approval', live: live('approval') })
+
+  it('keeps one review entry per original topic after deletion without restoring the external inbox', () => {
+    const tasks = [topic('source', 'gone', 3), topic('archived', 'gone', 2, { archived: true }), topic('other', 'another', 1)]
+    const draft = { id: 'r1', agentId: 'gone', sessionId: 'source', turnRequestId: 't1', revision: 1 }
+    const replies = {
+      pluginTopics: [{ sessionId: 'source', receivedAt: at(2) }],
+      sourceReplyAttention: [
+        draft,
+        { ...draft, revision: 2 },
+        { ...draft, id: 'r2', turnRequestId: 't2' },
+        { ...draft, id: 'r3', sessionId: 'archived' },
+        { ...draft, id: 'r4', sessionId: 'other' },
+      ],
+    }
+    const html = home([], tasks, replies)
+    expect(html).toContain('aria-label="等你处理"')
+    expect(html.match(/条待审回复/gu)).toHaveLength(1)
+    expect(html).toContain('2 条待审回复')
+    expect(html).toContain('话题 source')
+    expect(html).toContain('去对话')
+    expect(html).not.toMatch(/已删除的 Agent|agents-external-section|data-empty="agents"/u)
+    expect(home(undefined, tasks, replies)).not.toContain('待审回复')
+    expect(home([], tasks)).not.toContain('待审回复')
+  })
 
   it('still draws what waits for you, instead of a skeleton', () => {
     const html = home(undefined, [waiting])
@@ -708,7 +775,7 @@ it('resumes only the latest chat selected by the Host, ignoring newer retired, a
   ]
   const state = {
     snapshot: {
-      ...snapshot(tasks, [agent('a', 'A'), agent('b', 'B')]),
+      ...snapshot(tasks, [agent('a', 'A'), agent('b', 'B')], [], kept()),
       catalog: { features: { singleAgentChat: true } },
       agentChats: {
         a: { state: 'ready', sessionId: 'mine' },
@@ -719,6 +786,9 @@ it('resumes only the latest chat selected by the Host, ignoring newer retired, a
     stopping: new Set<string>(),
   } as unknown as Pick<ShellState, 'snapshot' | 'stopping'>
   expect(agentsHomeData(state).recent?.id).toBe('gen')
+  const { generalAgent: _general, ...withoutGeneral } = state.snapshot
+  expect(agentsHomeData({ ...state, snapshot: withoutGeneral }).recent?.id).toBe('mine')
+  expect(agentsHomeData({ ...state, snapshot: { ...withoutGeneral, customAgents: [] } }).recent).toBeUndefined()
   expect(agentsHomeData({ ...state, snapshot: { ...state.snapshot, agentChats: {} } }).recent).toBeUndefined()
 })
 
@@ -731,6 +801,8 @@ describe('the phone root’s 全部聊天', () => {
     // A Code session is not a chat.
     expect(hasAgentTopics(shell([{ ...topic('code', 'man', 1), agent: undefined }]))).toBe(false)
     expect(hasAgentTopics(shell([topic('m1', 'man', 1)]))).toBe(true)
+    expect(hasAgentTopics(shell([topic('gone', 'agt_gone', 1)], []))).toBe(false)
+    expect(hasAgentTopics(shell([topic('active', 'agt_gone', 1, { status: 'running' })], []))).toBe(true)
     expect(hasAgentTopics(shell([topic('g1', 'general', 1, { archived: true })]))).toBe(true)
     // The archived chat of an Agent since deleted is still listed.
     expect(hasAgentTopics(shell([topic('gone', 'agt_gone', 1, { archived: true })], []))).toBe(true)

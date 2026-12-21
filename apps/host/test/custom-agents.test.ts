@@ -55,6 +55,10 @@ test('keeps agents and memories private on disk and audits ids and hashes only',
   expect(created.id).toMatch(/^agt_/u)
   expect(created.avatar).toEqual({ kind: 'matrix', bracket: 'round', eyes: 'dot', hue: 'ink', icon: 'cat', tone: 'spark' })
   const memory = (await store.createMemory(created.id, { requestId: randomUUID(), content: 'SECRET MEMORY' }, actor)).value
+  store.list()[0]!.name = 'Changed in the returned copy'
+  store.memories(created.id)[0]!.content = 'Changed in the returned copy'
+  expect(store.notificationSettings()[0]?.name).toBe(created.name)
+  expect(store.memories(created.id)).toEqual([memory])
   expect((await stat(join(dataDir, 'agents'))).mode & 0o777).toBe(0o700)
   expect((await stat(join(dataDir, 'agents/custom.json'))).mode & 0o777).toBe(0o600)
   const details = JSON.stringify(audit.append.mock.calls)
@@ -91,10 +95,13 @@ test('an unknown write stays one record and blocks other work until it is retrie
   })
   const request = definition()
   await expect(store.create(request, actor)).rejects.toMatchObject({ code: 'agent-write-unknown' })
+  expect(store.isDeleted('agt_00000000-0000-4000-8000-000000000000')).toBe(false)
   await expect(store.create(definition(), actor)).rejects.toMatchObject({ code: 'agent-write-unknown' })
   fail = false
   const created = (await store.create(request, actor)).value
   expect(store.list().map(agent => agent.id)).toEqual([created.id])
+  expect(store.isDeleted(created.id)).toBe(false)
+  expect(store.isDeleted('agt_00000000-0000-4000-8000-000000000000')).toBe(true)
   expect(await readFile(join(dataDir, 'agents/custom.json'), 'utf8')).toContain(created.id)
 })
 
@@ -299,7 +306,9 @@ test('a new Agent takes the face chosen while creating it, and the Host assigns 
 
 test('a 通用 kept from an earlier version takes instructions, skills and memories as any Agent does', async () => {
   const { store } = await fixture({}, LEGACY)
+  expect(store.isDeleted(GENERAL_AGENT_ID)).toBe(false)
   await keepGeneral(store)
+  expect(store.isDeleted(GENERAL_AGENT_ID)).toBe(false)
   expect(store.general()).toMatchObject({ id: GENERAL_AGENT_ID, name: '通用', instructions: '', skills: [], revision: 2 })
   const hash = store.definitionHash(GENERAL_AGENT_ID)
   await store.patch(GENERAL_AGENT_ID, { requestId: randomUUID(), baseRevision: 2, instructions: '先说结论' }, actor)
@@ -310,6 +319,7 @@ test('a 通用 kept from an earlier version takes instructions, skills and memor
   // A new data directory has none of this, and nothing makes one.
   const fresh = await fixture()
   expect(fresh.store.general()).toBeUndefined()
+  expect(fresh.store.isDeleted(GENERAL_AGENT_ID)).toBe(true)
   await expect(fresh.store.createMemory(GENERAL_AGENT_ID, { requestId: randomUUID(), content: '用中文' }, actor)).rejects.toMatchObject({
     code: 'agent-not-found',
   })

@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import type { LarkConversationPreview, TaskSummary } from '@latch-code/protocol'
+import type { AppSnapshot, LarkConversationPreview, TaskSummary } from '@latch-code/protocol'
 import { decidedLine, deciderControl, sourceChip, sourceChipLabel } from '../src/agents/conversationSource.ts'
 import { externalTopics, groupExternalTopics } from '../src/agents/ExternalMessages.tsx'
 import { setLocale } from '../src/core/i18n.ts'
 
 afterEach(() => setLocale('zh-CN'))
 
-const topics = [{ sessionId: 'topic', receivedAt: '2026-12-01T08:00:00.000Z' }]
+const topics = new Set(['topic'])
+const inbox = (row: LarkConversationPreview) => new Map([[row.sessionId, row]])
 const preview = (changed: Partial<LarkConversationPreview> = {}): LarkConversationPreview => ({
   sessionId: 'topic',
   preview: '请发周报',
@@ -17,24 +18,23 @@ const preview = (changed: Partial<LarkConversationPreview> = {}): LarkConversati
 
 describe('the chip that says where a topic came from', () => {
   it('is absent for a session no outside conversation opened, whatever the inbox holds', () => {
-    expect(sourceChip('chat', topics, [preview({ sessionId: 'chat', title: '周报群' })])).toBeUndefined()
-    expect(sourceChip('topic', undefined, [preview()])).toBeUndefined()
-    expect(sourceChip('topic', [], [preview()])).toBeUndefined()
+    expect(sourceChip('chat', topics, inbox(preview({ sessionId: 'chat', title: '周报群' })))).toBeUndefined()
+    expect(sourceChip('topic', new Set(), inbox(preview()))).toBeUndefined()
   })
 
   it('names the conversation with what the inbox already shows, and falls back when it shows less', () => {
-    const named = sourceChip('topic', topics, [preview({ kind: 'group', title: ' 周报群 ', sender: '周敏' })])
+    const named = sourceChip('topic', topics, inbox(preview({ kind: 'group', title: ' 周报群 ', sender: '周敏' })))
     expect(named).toEqual({ service: 'lark', name: '周报群', kind: 'group' })
     expect(sourceChipLabel(named!)).toBe('飞书 · 周报群')
     // A private conversation has no title of its own: it is known by the person.
-    const personal = sourceChip('topic', topics, [preview({ kind: 'private', sender: '周敏' })])
+    const personal = sourceChip('topic', topics, inbox(preview({ kind: 'private', sender: '周敏' })))
     expect(sourceChipLabel(personal!)).toBe('飞书 · 周敏')
     // A group is never named after whoever spoke last.
-    expect(sourceChipLabel(sourceChip('topic', topics, [preview({ kind: 'group', sender: '周敏' })])!)).toBe('飞书群')
-    expect(sourceChipLabel(sourceChip('topic', topics, [preview({ kind: 'private' })])!)).toBe('飞书私聊')
-    expect(sourceChipLabel(sourceChip('topic', topics, [preview({ title: '   ' })])!)).toBe('飞书')
+    expect(sourceChipLabel(sourceChip('topic', topics, inbox(preview({ kind: 'group', sender: '周敏' })))!)).toBe('飞书群')
+    expect(sourceChipLabel(sourceChip('topic', topics, inbox(preview({ kind: 'private' })))!)).toBe('飞书私聊')
+    expect(sourceChipLabel(sourceChip('topic', topics, inbox(preview({ title: '   ' })))!)).toBe('飞书')
     // A topic of another connector, or one the inbox has not read yet.
-    expect(sourceChip('topic', topics, [])).toEqual({ service: 'plugin' })
+    expect(sourceChip('topic', topics, new Map())).toEqual({ service: 'plugin' })
     expect(sourceChipLabel({ service: 'plugin' })).toBe('外部消息')
   })
 
@@ -125,6 +125,14 @@ describe('external conversation navigation', () => {
     return { id, status: 'idle', title: '同名', agent: { customAgentId: owner }, harnessId: 'standard', updatedAt: '' }
   }
 
+  const inboxTopics = (tasks: TaskSummary[]) =>
+    externalTopics({
+      tasks,
+      customAgents: [{ id: 'a' }, { id: 'b' }],
+      device: { dataScope: 'all', scopes: ['view'] },
+      pluginTopics: tasks.map(({ id }, index) => ({ sessionId: id, receivedAt: String(index) })),
+    } as unknown as AppSnapshot)
+
   it('groups by the Host display key and recipient, preserves pending replies and keeps the latest inbound first', () => {
     const tasks = [
       topic('old'),
@@ -134,10 +142,7 @@ describe('external conversation navigation', () => {
       topic('receive-only'),
       { ...topic('archived'), archived: true },
     ]
-    const rows = externalTopics(
-      tasks,
-      tasks.map(({ id }, index) => ({ sessionId: id, receivedAt: String(index) })),
-    )
+    const rows = inboxTopics(tasks)
     const groups = groupExternalTopics(
       rows,
       [
@@ -172,13 +177,38 @@ describe('external conversation navigation', () => {
   })
 
   it('uses a peer name only for direct conversations, never for a group, and keeps unidentified peers separate', () => {
-    const rows = externalTopics(
-      [topic('p1'), topic('p2'), topic('group')],
-      ['p1', 'p2', 'group'].map((sessionId, i) => ({ sessionId, receivedAt: String(i) })),
-    )
+    const rows = inboxTopics([topic('p1'), topic('p2'), topic('group')])
     const previews = rows.map(({ task }) =>
       preview({ sessionId: task.id, sender: '周敏', kind: task.id === 'group' ? 'group' : 'private' }),
     )
     expect(groupExternalTopics(rows, previews).map(item => item.title)).toEqual(['同名', '周敏', '周敏'])
+  })
+})
+
+describe('external inbox recipients', () => {
+  const tasks = [
+    { id: 'mine', agent: { customAgentId: 'writer' } },
+    { id: 'gone', agent: { customAgentId: 'removed' } },
+    { id: 'general', generalChat: true },
+    { id: 'archived', agent: { customAgentId: 'writer' }, archived: true },
+    { id: 'aux', agent: { customAgentId: 'writer' }, roomOf: { roomId: 'room' } },
+  ]
+  const snapshot = {
+    device: { dataScope: 'all', scopes: ['view'] },
+    customAgents: [{ id: 'writer', name: 'Writer', available: false }],
+    generalAgent: { id: 'general', name: '通用' },
+    tasks: tasks.map(task => ({ ...task, status: 'idle', updatedAt: '2026-12-01T08:00:00.000Z' })),
+    pluginTopics: [...tasks, { id: 'missing' }].map(({ id }, i) => ({ sessionId: id, receivedAt: `2026-12-01T08:0${i}:00.000Z` })),
+  } as unknown as AppSnapshot
+
+  it('filters before counting and sorting, keeps unavailable recipients and invalidates on a roster-only change', () => {
+    expect(externalTopics(snapshot).map(row => row.task.id)).toEqual(['general', 'mine'])
+    const { generalAgent: _general, ...withoutGeneral } = snapshot
+    expect(externalTopics(withoutGeneral).map(row => row.task.id)).toEqual(['mine'])
+    expect(externalTopics({ ...withoutGeneral, customAgents: [] })).toEqual([])
+    const { customAgents: _agents, ...pending } = snapshot
+    expect(externalTopics(pending)).toEqual([])
+    expect(externalTopics({ ...snapshot, device: { ...snapshot.device, dataScope: 'work' } })).toEqual([])
+    expect(externalTopics({ ...snapshot, device: { ...snapshot.device, scopes: [] } })).toEqual([])
   })
 })

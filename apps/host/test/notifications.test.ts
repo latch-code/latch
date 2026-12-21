@@ -774,6 +774,53 @@ describe('HostNotificationHub and notification protocol helpers', () => {
     expect(hub.viewFor({ dataScope: 'all' }).activeIds).not.toContain('err:sess-mute:run-m1')
   })
 
+  it('retracts ordinary completions on confirmed Agent removal while keeping linked work, decisions and unknown outcomes', () => {
+    const hub = new HostNotificationHub(() => true)
+    const agent = { customAgentId: 'owner' }
+    const all = () => hub.viewFor({ dataScope: 'all' })
+    const running = [
+      makeTask({ id: 'chat', agent }),
+      makeTask({ id: 'general', generalChat: true }),
+      makeTask({ id: 'work', agent, itemId: 'work-item' }),
+      makeTask({ id: 'scheduled', agent, automationId: 'schedule' }),
+      makeTask({ id: 'late', agent }),
+      makeTask({ id: 'unknown', agent }),
+      makeTask({ id: 'asking', agent }),
+    ]
+    const customAgents = [{ id: 'owner' }, { id: 'general' }]
+    hub.reconcile(makeInput({ tasks: running, customAgents }))
+    const tasks = running.map((task): TaskSummary => {
+      if (task.id === 'late' || task.id === 'asking') return task
+      if (task.id === 'unknown')
+        return {
+          ...task,
+          status: 'interrupted',
+          board: { group: 'attention', reason: 'unknown' },
+          runEnd: { reason: 'forced-stop', at: task.updatedAt, unknownResultCount: 1 },
+        }
+      return { ...task, status: 'idle', runOutcome: 'completed' }
+    })
+    const questions = (id: string) => (id === 'asking' ? [{ id: 'question', state: 'pending' }] : [])
+    hub.reconcile(makeInput({ tasks, customAgents, questions }))
+    const before = all()
+    expect(before.activeIds).toEqual(expect.arrayContaining(['rdy:chat:run-1', 'rdy:general:run-1']))
+    hub.reconcile(makeInput({ tasks, customAgents: undefined, questions }))
+    expect(all().activeIds).toEqual(before.activeIds)
+
+    const ended = tasks.map((task): TaskSummary => (task.id === 'late' ? { ...task, status: 'idle', runOutcome: 'completed' } : task))
+    hub.reconcile(makeInput({ tasks: ended, customAgents: [], questions }))
+    const after = all()
+    expect(
+      after.items
+        .filter(item => item.active)
+        .map(item => item.sessionId)
+        .sort(),
+    ).toEqual(['asking', 'scheduled', 'unknown', 'work'])
+    expect(after.items.find(item => item.sessionId === 'chat')).toMatchObject({ active: false, private: true })
+    expect(after.items.some(item => item.sessionId === 'late')).toBe(false)
+    expect(hub.viewFor({ dataScope: 'work' }).items).toEqual([])
+  })
+
   it('propagates cross-device opened state on ready settlements without dropping them from notification history', () => {
     const hub = new HostNotificationHub(() => false)
     const running = makeTask({ id: 'sess-ready', title: 'Fix iOS notifications', status: 'running', runId: 'run-r1', workspaceId: 'ws-1' })

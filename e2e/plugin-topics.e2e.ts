@@ -307,6 +307,47 @@ it('groups Lark topics by chat, opens the original exchange, and keeps edited de
     await page.locator('.agent-chat-composer').getByRole('textbox').waitFor()
     expect(await page.locator('.external-conversation:visible').count()).toBe(0)
     expect(sent).toEqual([answer])
+    await page.getByRole('button', { name: '总览', exact: true }).filter({ visible: true }).first().click()
+    await topic.getByText('2 个话题', { exact: true }).waitFor()
+
+    // Deletion on another device must retire even a warm inbox, without losing the original receipt.
+    await owner.json(`custom-agents/${agent.id}`, { method: 'DELETE', body: { requestId: randomUUID() } })
+    const home = page.locator('.agents-home')
+    await topic.waitFor({ state: 'hidden' })
+    await home.getByRole('button', { name: /1 条待审回复/u }).waitFor()
+    expect(await home.locator('.agents-external-section').count()).toBe(0)
+    expect(await side.count()).toBe(0)
+    expect(await home.getByText('已删除的 Agent', { exact: true }).count()).toBe(0)
+    expect((await read())?.status).toBe('sent')
+    // The older topic's draft is still actionable even though the grouped conversation is gone.
+    const previousBase = `tasks/${previous.sessionId}/source-replies`
+    const pending = (await owner.json<{ replies: PluginReplySummary[] }>(previousBase + '?summary=1')).replies[0]!
+    expect(pending.status).toBe('draft')
+    await owner.json(previousBase + '/' + pending.id + '/decision', {
+      method: 'POST',
+      body: { requestId: randomUUID(), baseRevision: pending.revision, decision: 'reject' },
+    })
+    await home.locator('[data-empty="agents"]').waitFor()
+    expect(sent).toEqual([answer])
+
+    const readsBeforeReload = inboxReads
+    let historyReads = 0
+    page.on('request', request => {
+      const { pathname } = new URL(request.url())
+      if (pathname === '/link/api/tasks/' + sessionId || pathname === '/link/api/tasks/' + previous.sessionId) historyReads++
+    })
+    await page.reload()
+    await connected(page)
+    await page.getByRole('radio', { name: '我的 Agent', exact: true }).filter({ visible: true }).first().click()
+    for (const viewport of VISUAL_VIEWPORTS) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height })
+      await home.locator('[data-empty="agents"]').waitFor()
+      expect(await home.locator('.agents-external-section').count()).toBe(0)
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: `${shots}/deleted--${viewport.name}--dark.png`, animations: 'disabled' })
+    }
+    expect(inboxReads).toBe(readsBeforeReload)
+    expect(historyReads).toBe(0)
   } finally {
     await browser.close()
     await host.close()

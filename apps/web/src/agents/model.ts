@@ -1,5 +1,4 @@
 import {
-  GENERAL_AGENT_ID,
   LADDER_MODE,
   consultationScope,
   type AgentAvatar,
@@ -19,6 +18,7 @@ import {
   type WorktreeStart,
 } from '@latch-code/protocol'
 import { ApiError, ApiTimeoutError, ClientError, isUncertain, type PendingSubmission } from '../core/api.ts'
+import { listedAgentMap } from '../core/projection.ts'
 import { defineCopy } from '../core/i18n.ts'
 import { findProvider, servicePick, withServicePick, type ComposerChoice } from '../composerChoice.ts'
 import { projectName } from '../projects.tsx'
@@ -59,19 +59,21 @@ const COPY = defineCopy(
   },
 )
 
+export { listedAgentMap }
+
+type AgentList = Pick<AppSnapshot, 'customAgents' | 'generalAgent'>
 /**
  * The Host's Agents as one list: yours, then a 通用 an earlier version left, which the Host sends apart
  * (`generalAgent`) but which is an ordinary Agent in every other way. Absent while the Host withholds the list.
  */
-export function listedAgents(snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>): readonly CustomAgentSummary[] | undefined {
+export function listedAgents(snapshot: AgentList): readonly CustomAgentSummary[] | undefined {
   if (snapshot.customAgents === undefined || !snapshot.generalAgent) return snapshot.customAgents
   return [...snapshot.customAgents, snapshot.generalAgent]
 }
 
 /** One of the Host's Agents by ID, a kept 通用 included; undefined once it is gone or while the list is withheld. */
-export function findAgent(snapshot: Pick<AppSnapshot, 'customAgents' | 'generalAgent'>, id: string): CustomAgentSummary | undefined {
-  if (id === GENERAL_AGENT_ID) return snapshot.customAgents === undefined ? undefined : snapshot.generalAgent
-  return snapshot.customAgents?.find(agent => agent.id === id)
+export function findAgent(snapshot: AgentList, id: string): CustomAgentSummary | undefined {
+  return listedAgentMap(snapshot)?.get(id)
 }
 
 /** The Harnesses an Agent can run on now: ready, saved, and able to receive an Agent's instructions. */

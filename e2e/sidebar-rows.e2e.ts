@@ -56,6 +56,13 @@ describe('sidebar rows', () => {
     { ...base, id: 'returning', title: '等待交回的会话', status: 'idle' },
     { ...base, id: 'unreported', title: '还没报告模型的会话', harnessId: 'qwen', status: 'idle' },
     { ...base, id: 'long', title: '模型名很长的会话，包含完整的服务与实验分支名称', status: 'idle', model: LONG_MODEL },
+    {
+      ...base,
+      id: 'worktree',
+      title: '调研 review 我们当前方案的可行性和性能表现',
+      status: 'idle',
+      worktree: { branch: 'latch/20261221-b71d-review-sidebar' },
+    },
     { ...base, id: 'lead', title: '带成员的会话，标题同样很长需要在行尾截断', status: 'idle' },
     { ...base, id: 'member-a', title: '成员甲', status: 'idle', teamOf: { teamId: 'tem_rows', leadSessionId: 'lead' } },
     { ...base, id: 'member-b', title: '成员乙', status: 'idle', teamOf: { teamId: 'tem_rows', leadSessionId: 'lead' } },
@@ -338,6 +345,38 @@ describe('sidebar rows', () => {
       expect(right).toBeLessThanOrEqual(list)
       expect(await page.locator('nav.session-list').evaluate(item => item.scrollWidth <= item.clientWidth)).toBe(true)
       await page.locator('#session-navigation').screenshot({ path: `${OUT}/narrow--1440--light.png`, animations: 'disabled' })
+    } finally {
+      await page.context().close()
+    }
+  })
+
+  it('covers both worktree lines behind the actions without moving the text or blocking row clicks', async () => {
+    const page = await open(1440, 900, 'dark')
+    try {
+      const item = row(page, 'worktree')
+      const main = item.locator('.session-item-main')
+      const actions = item.locator('.session-actions')
+      const branch = item.locator('.session-branch-line')
+      await item.scrollIntoViewIfNeeded()
+      const before = await geometry(item)
+      const second = (await branch.boundingBox())!
+      expect(before.clipped).toBe(true)
+      await main.hover({ position: { x: 12, y: 12 } })
+      await expect.poll(() => actions.evaluate(el => getComputedStyle(el).opacity)).toBe('1')
+      await item.screenshot({ path: `${OUT}/worktree-hover--dark.png`, animations: 'disabled' })
+      expect(await geometry(item)).toEqual(before)
+      expect(await branch.boundingBox()).toEqual(second)
+      const overlay = (await actions.boundingBox())!
+      expect(overlay.y).toBeLessThanOrEqual(before.title.top)
+      expect(overlay.y + overlay.height).toBeGreaterThanOrEqual(second.y + second.height)
+      expect(await reachable(item)).toEqual(['session-item-pin', 'session-item-archive', 'session-item-more'])
+      // Outside the actual buttons, the row still receives a click through the fade.
+      expect(
+        await main.evaluate((button, { x, y }) => button.contains(document.elementFromPoint(x, y)), {
+          x: overlay.x + 8,
+          y: before.title.top + 2,
+        }),
+      ).toBe(true)
     } finally {
       await page.context().close()
     }

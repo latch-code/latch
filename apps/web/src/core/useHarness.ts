@@ -22,6 +22,8 @@ import { observeHostTime } from './hostClock.ts'
 import {
   detailOwnsSummary,
   dropCustomAgentSnapshot,
+  listedAgentMap,
+  retiredAgentChat,
   mergeCustomAgentSnapshot,
   mergeTaskSnapshot,
   ProjectionGuard,
@@ -551,10 +553,10 @@ export function useHarness(startAtHome = false) {
               const restored = skip ? null : readStorage('sessionStorage', `latch.selected.${location.origin}.${next.device.id}`)
               const saved = restored ? next.tasks.find(task => task.id === restored) : undefined
               // Older clients could select a member's private backing session. Never fetch it as a conversation.
-              const initial = saved && !saved.roomOf ? saved.id : null
+              const initial = saved && !saved.roomOf && !retiredAgentChat(saved, listedAgentMap(next)) ? saved.id : null
               const roomId = saved?.roomOf?.roomId
               setRestoredRoomId(roomId && next.agentRooms?.some(room => room.id === roomId && !room.archived) ? roomId : undefined)
-              if (roomId) storeSelection(null)
+              if (saved && !initial) storeSelection(null)
               guard.current.select(initial)
               setSelectedId(initial)
               publishDetail(null)

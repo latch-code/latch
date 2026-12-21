@@ -118,6 +118,22 @@ export class AgentPlans {
   }
 
   summary(agent: CustomAgent, tasks: readonly TaskSummary[]): CustomAgentSummary {
+    return this.summaries([agent], tasks)[0]!
+  }
+
+  /** Count sessions and read shared facts once for the entire listing. */
+  summaries(agents: readonly CustomAgent[], tasks: readonly TaskSummary[]): CustomAgentSummary[] {
+    if (!agents.length) return []
+    const counts = new Map<string, number>()
+    for (const task of tasks) {
+      const owner = task.agent?.customAgentId
+      if (owner && !task.roomOf && !task.reviewOf) counts.set(owner, (counts.get(owner) ?? 0) + 1)
+    }
+    const { facts, total } = generalFacts(this.generalMemories())
+    return agents.map(agent => this.describe(agent, counts.get(agent.id) ?? 0, { sent: agent.generalFactsOff ? 0 : facts.length, total }))
+  }
+
+  private describe(agent: CustomAgent, sessionCount: number, sharedFacts: { sent: number; total: number }): CustomAgentSummary {
     const { instructions: _i, skills, ownSkills, tools: _t, createdAt: _c, updatedAt: _u, ...rest } = agent
     const unavailableReason = this.unavailable(agent)
     const memories = this.options.agents.memories(agent.id)
@@ -136,29 +152,17 @@ export class AgentPlans {
       skillCount: skills.length + (ownSkills?.length ?? 0),
       memoryCount: memories.length,
       ...(memoryStamp ? { memoryStamp } : {}),
-      sessionCount: tasks.filter(task => !task.roomOf && !task.reviewOf && task.agent?.customAgentId === agent.id).length,
+      sessionCount,
       available: unavailableReason === undefined,
       ...(unavailableReason ? { unavailableReason } : {}),
       canAutomate: unavailableReason === undefined && this.options.automationAllowed(agent.harnessId),
-      generalFacts: this.factCounts(agent),
+      generalFacts: sharedFacts,
     }
-  }
-
-  /** 「认识你」 as the Agent's page shows it: how many of 通用's confirmed memories its turns carry now, of how many. */
-  private factCounts(agent: CustomAgent): { sent: number; total: number } {
-    const { facts, total } = generalFacts(this.generalMemories())
-    return { sent: agent.generalFactsOff ? 0 : facts.length, total }
   }
 
   /** 通用's own memories while that Agent is here; none once it is gone. */
   private generalMemories(): readonly AgentMemory[] {
     return this.options.agents.general() ? this.options.agents.memories(GENERAL_AGENT_ID) : []
-  }
-
-  /** Summary of the 通用 kept from an earlier version, for clients that read it apart from the list; absent without it. */
-  generalSummary(tasks: readonly TaskSummary[]): (CustomAgentSummary & { id: typeof GENERAL_AGENT_ID }) | undefined {
-    const general = this.options.agents.general()
-    return general ? { ...this.summary(general, tasks), id: GENERAL_AGENT_ID } : undefined
   }
 
   /** The request's choices on top of the agent's defaults: changing them affects only this session. */

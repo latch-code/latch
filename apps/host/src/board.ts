@@ -1,5 +1,6 @@
 import {
   boardSettleOf,
+  GENERAL_AGENT_ID,
   waitKindOf,
   type BoardPlace,
   type BoardReason,
@@ -23,6 +24,8 @@ export interface BoardFacts {
   questions: number
   /** An approval of this session is pending in the Host's list. */
   approval: boolean
+  /** Only a confirmed removal can retire an ordinary Agent conversation's settled failure. */
+  agentDeleted?: boolean
   attended?: BoardAttended
   /** Present when a pull request is bound to the session; `state` as last read by a device or a person's delivery action. */
   pr?: { state?: GitPrStatus }
@@ -37,6 +40,12 @@ function isCard(task: TaskSummary): boolean {
   if (task.archived || task.personal || task.reviewOf || task.roomOf) return false
   if (task.agent || task.generalChat) return task.automationId !== undefined
   return true
+}
+
+/** Linked work keeps its own settlement notifications even after its Agent is removed. */
+export function standaloneAgentOwner(task: TaskSummary): string | undefined {
+  if (task.automationId || task.itemId || task.teamOf || task.reviewOf || task.roomOf || task.personal) return undefined
+  return task.agent?.customAgentId ?? (task.generalChat ? GENERAL_AGENT_ID : undefined)
 }
 
 /** How many results of the latest run nobody can vouch for, in the list's outline or the detail's full form. */
@@ -57,7 +66,8 @@ export function boardPlace(task: TaskSummary, facts: BoardFacts): BoardPlace {
     const marked = settle !== undefined && facts.attended?.settle === settle ? facts.attended : undefined
     if (unknownCount(task) > 0 && !marked?.checked) return { group: 'attention', reason: 'unknown', ...base }
     const failed = task.status === 'failed' || (task.status === 'idle' && task.runOutcome === 'failed')
-    if (failed && !marked?.opened) return { group: 'attention', reason: 'failed', ...base }
+    if (failed && !marked?.opened && !(facts.agentDeleted && standaloneAgentOwner(task)))
+      return { group: 'attention', reason: 'failed', ...base }
   }
   if (live(task)) return { group: 'running', ...base }
   if (facts.pr?.state === 'merged' || facts.pr?.state === 'closed') return { group: 'done', ...base }

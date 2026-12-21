@@ -215,6 +215,7 @@ describe('unified IM pinned grid & real-IM recent-reply feed', () => {
       'room:rm_1': '2026-12-19T02:00:00.000Z',
     })
     expect(activeChatReplyAt(snapshot, [r1], 'agent:agt_a')).toBe('2026-12-19T04:00:00.000Z')
+    expect(activeChatReplyAt({ ...snapshot, customAgents: [] }, [r1], 'agent:agt_a')).toBeUndefined()
     expect(activeChatReplyAt(snapshot, [r1], 'room:rm_1')).toBe('2026-12-19T03:00:00.000Z')
     expect(activeChatReplyAt(snapshot, [r1], undefined)).toBeUndefined()
   })
@@ -391,6 +392,7 @@ describe('unified IM pinned grid & real-IM recent-reply feed', () => {
 
     // Gone rows never render as pinned even with a lingering optimistic pin override.
     expect(pinned).toEqual([])
+    expect(feed.map(item => item.key)).toEqual(['room:rm_mix'])
     // Room 2x2 collage omits deleted member IDs when snapshot.customAgents is known.
     const roomItem = feed.find(item => item.key === 'room:rm_mix')!
     expect(roomItem.memberAvatars).toEqual([liveA.avatar])

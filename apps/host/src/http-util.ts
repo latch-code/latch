@@ -182,7 +182,7 @@ export async function jsonTextAsync(
   res: ServerResponse,
   body: string,
   status = 200,
-  options: { skipCompression?: boolean } = {},
+  options: { skipCompression?: boolean; beforeSend?: () => void } = {},
 ): Promise<number> {
   const bytes = Buffer.byteLength(body, 'utf8')
   const req = res.req
@@ -200,6 +200,7 @@ export async function jsonTextAsync(
       const compressed = await compressBufferAsync(Buffer.from(body, 'utf8'), encoding)
       if (res.destroyed || res.writableEnded) return 0
       if (compressed.length + 32 < bytes) {
+        options.beforeSend?.()
         res.writeHead(status, {
           'content-type': 'application/json; charset=utf-8',
           'cache-control': 'no-store',
@@ -213,6 +214,7 @@ export async function jsonTextAsync(
     }
   }
   if (res.destroyed || res.writableEnded) return 0
+  options.beforeSend?.()
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
   res.end(body)
   return bytes

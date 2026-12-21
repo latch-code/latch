@@ -86,7 +86,8 @@ export function TopicFrame({
   // The Host warms no kept 通用's chat: its chat carries no Agent of the shape a warm-up binds.
   const warmable =
     owner !== GENERAL_AGENT_ID
-    && !found?.workComputer
+    && !!found
+    && !found.workComputer
     && current !== null
     && chatSession?.state === 'ready'
     && chatSession.sessionId === current

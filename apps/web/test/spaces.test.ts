@@ -241,6 +241,25 @@ describe("every delegation in exactly one of 我的 Agent's lists", () => {
 describe('going between the places', () => {
   const tasks = [task('c1'), delegated('a2'), delegated('a3', { archived: true })]
 
+  it('skips retired chats on return without losing a live session or an unresolved decision', () => {
+    const resume = (extra: Partial<TaskSummary>, agentIds: ReadonlySet<string> | undefined = new Set()) =>
+      spaceMove({
+        target: 'agents',
+        left: { kind: 'session', id: 'a2' },
+        selected: undefined,
+        selectedId: null,
+        tasks: [delegated('a2', extra)],
+        agentIds,
+      })
+    expect(resume({})).toEqual({ route: { entry: 'agents' } })
+    expect(resume({ status: 'failed', board: { group: 'attention', reason: 'failed' } }).choose).toBeUndefined()
+    expect(resume({}, new Set(['review'])).choose).toBe('a2')
+    expect(resume({ status: 'running' }).choose).toBe('a2')
+    expect(resume({ status: 'waiting-approval' }).choose).toBe('a2')
+    expect(resume({ board: { group: 'attention', reason: 'unknown' } }).choose).toBe('a2')
+    expect(resume({ automationId: 'scheduled' }).choose).toBe('a2')
+  })
+
   it("goes back to the session a place was left on, while it is still that place's", () => {
     const move = (target: 'code' | 'agents', left: Parameters<typeof spaceMove>[0]['left'], selectedId: string | null = null) =>
       spaceMove({ target, left, selected: tasks.find(item => item.id === selectedId), selectedId, tasks })

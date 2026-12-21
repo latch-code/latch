@@ -635,6 +635,20 @@ describe('tool rows and command blocks', () => {
           for (let i = 0; i < 8; i++) await earlier.click()
           await expect.poll(() => cards.count()).toBe(216)
           await cards.first().getByText('item-1.ts', { exact: false }).first().waitFor()
+          // The wide inspector shares its top row with the window controls even deep in the tool history.
+          const step = cards.nth(100)
+          await step.evaluate(card => card.scrollIntoView({ block: 'start' }))
+          await page.screenshot({ path: `${OUTPUT}/b2-scrolled-subagent--${width}--${theme}.png`, animations: 'disabled' })
+          const controls = (await page.locator('.titlebar-views').boundingBox())!
+          const nav = (await child.locator('.subagent-inspector-nav').boundingBox())!
+          const pager = (await child.locator('.subagent-inspector-pager').boundingBox())!
+          const target = (await step.boundingBox())!
+          expect(target.y).toBeGreaterThanOrEqual(controls.y + controls.height)
+          expect(target.y + target.height).toBeLessThanOrEqual(height)
+          expect(nav.y).toBe(controls.y)
+          expect(pager.x + pager.width).toBeLessThanOrEqual(controls.x)
+          await reachable(child.getByRole('button', { name: '返回', exact: true }))
+          await reachable(page.locator('.titlebar-views [data-notification-bell]'))
           await tools.getByRole('button', { name: '收起更早的记录', exact: true }).click()
           await expect.poll(() => cards.count()).toBe(8)
         }

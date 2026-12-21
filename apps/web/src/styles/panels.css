@@ -406,10 +406,20 @@
   overscroll-behavior: contain;
 }
 
-/* The window controls share the first row with the right column on wide screens. */
+/* Keep the shared title row clear while reading or focusing steps deep in the history. */
 @media (min-width: 1280px) {
-  .app-shell:not([data-inspector='sheet']) .inspector-column .subagent-inspector-nav {
+  .app-shell[data-inspector='open'] .subagent-reader {
+    scroll-padding-block-start: var(--title-row);
+  }
+  .app-shell[data-inspector='open'] .subagent-inspector-nav {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    height: var(--title-row);
+    margin-block-start: calc(-1 * var(--sp-16));
     padding-inline-end: var(--window-controls);
+    background: var(--canvas);
+    border-bottom: 1px solid var(--line);
   }
   .inspector-column .subagent-inspector-nav button {
     -webkit-app-region: no-drag;

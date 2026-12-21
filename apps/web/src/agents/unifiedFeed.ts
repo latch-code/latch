@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { AgentAvatar, AgentRoomDetail, AgentRoomSummary, AppSnapshot, CustomAgent, CustomAgentSummary } from '@latch-code/protocol'
+import type { AgentAvatar, AgentRoomDetail, AgentRoomSummary, AppSnapshot, CustomAgent } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
 import { currentLocale, defineCopy, plural } from '../core/i18n.ts'
 import type { FoldSummary } from '../components/ProjectNavigation.tsx'
-import { listedAgents } from './model.ts'
+import { listedAgentMap } from './model.ts'
 import type { RosterRow, RosterState } from './roster.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
 
@@ -190,9 +190,7 @@ export function buildUnifiedChats({
   activeKey,
   pinOrder,
 }: BuildUnifiedChatsInput): { pinned: UnifiedChatItem[]; feed: UnifiedChatItem[] } {
-  const agents = listedAgents(snapshot) ?? []
-  const agentById = new Map<string, CustomAgentSummary>()
-  for (const a of agents) agentById.set(a.id, a)
+  const agentById = listedAgentMap(snapshot)
 
   const chats = snapshot.agentChats ?? {}
   const items: UnifiedChatItem[] = []
@@ -200,16 +198,20 @@ export function buildUnifiedChats({
 
   for (const row of rows) {
     const key = `agent:${row.id}`
-    const summary = agentById.get(row.id)
+    if (row.gone && !row.liveTopic) continue
+    const summary = agentById?.get(row.id)
     const optPin = optimisticPins[key]
     const pinnedAt = row.gone ? undefined : optPin !== undefined ? (optPin ?? undefined) : summary?.pinnedAt
-    const slot = chats[row.id]
+    const slot = row.gone ? undefined : chats[row.id]
     const last = slot?.state === 'ready' ? slot.lastMessage : undefined
-    const personalTask = slot?.state === 'ready' ? row.topics.find(t => t.id === slot.sessionId) : undefined
     // When the Host confirms an Agent's 1:1 chat is empty (`state === 'empty'`), never show a timestamp borrowed from
     // unrelated background/retired topics; when ready, prefer the real message timestamp over any non-message touch.
     const activityAt =
-      slot?.state === 'empty' ? undefined : slot?.state === 'ready' ? (last?.at ?? personalTask?.updatedAt) : (last?.at ?? row.updatedAt)
+      slot?.state === 'empty'
+        ? undefined
+        : slot?.state === 'ready'
+          ? (last?.at ?? row.topics.find(t => t.id === slot.sessionId)?.updatedAt)
+          : (row.liveTopic?.updatedAt ?? row.updatedAt)
     const lastReplyFromOther = last ? last.role === 'assistant' : false
 
     let previewPrefix: string | undefined
@@ -218,6 +220,8 @@ export function buildUnifiedChats({
     if (row.state === 'running' && !frozen) {
       previewText = row.word?.words ?? AGENT_SPACE_COPY.running
       previewTone = 'running'
+    } else if (row.gone && row.liveTopic) {
+      previewText = row.liveTopic.title
     } else if (row.state === 'failed' && !frozen && !last) {
       previewText = UNIFIED_COPY.roomFailed
       previewTone = 'failed'
@@ -288,7 +292,7 @@ export function buildUnifiedChats({
       if (speakers.length > 1) {
         previewText = UNIFIED_COPY.roomRunningMulti(speakers.length)
       } else {
-        const who = speakers[0] ? (agentById.get(speakers[0].agentId)?.name ?? 'Agent') : 'Agent'
+        const who = speakers[0] ? (agentById?.get(speakers[0].agentId)?.name ?? 'Agent') : 'Agent'
         previewText = UNIFIED_COPY.roomRunningSingle(who)
       }
       previewTone = 'running'
@@ -299,19 +303,19 @@ export function buildUnifiedChats({
       if (last.authorKind === 'person') {
         previewPrefix = UNIFIED_COPY.you
       } else if (last.authorKind === 'agent') {
-        previewPrefix = (last.authorAgentId ? agentById.get(last.authorAgentId)?.name : undefined) ?? last.authorName ?? 'Agent'
+        previewPrefix = (last.authorAgentId ? agentById?.get(last.authorAgentId)?.name : undefined) ?? last.authorName ?? 'Agent'
       }
       previewText = last.preview
     } else {
       previewText = UNIFIED_COPY.roomEmpty
     }
 
-    const knownAgents = snapshot.customAgents !== undefined
-    const liveMemberIds = knownAgents ? room.memberIds.filter(id => agentById.has(id)) : room.memberIds
     const memberAvatars: Array<AgentAvatar | 'unknown'> = []
     const sigParts: string[] = []
-    for (let i = 0; i < liveMemberIds.length && memberAvatars.length < 4; i++) {
-      const m = agentById.get(liveMemberIds[i]!)
+    for (const id of room.memberIds) {
+      if (memberAvatars.length === 4) break
+      const m = agentById?.get(id)
+      if (agentById && !m) continue
       const av: AgentAvatar | 'unknown' = m?.avatar ?? 'unknown'
       memberAvatars.push(av)
       sigParts.push(avatarSig(av))
@@ -438,9 +442,9 @@ export function serverPinsMap(
   rooms: readonly AgentRoomSummary[],
 ): Record<string, string | undefined> {
   const map: Record<string, string | undefined> = {}
-  const agents = listedAgents(snapshot)
+  const agents = listedAgentMap(snapshot)
   if (agents) {
-    for (const a of agents) {
+    for (const a of agents.values()) {
       if (a.pinnedAt) map[`agent:${a.id}`] = a.pinnedAt
     }
   }
@@ -452,13 +456,14 @@ export function serverPinsMap(
 
 /** O(1) lookup of the currently viewed chat's latest reply timestamp (avoids running `buildUnifiedChats` twice). */
 export function activeChatReplyAt(
-  snapshot: Pick<AppSnapshot, 'agentChats'>,
+  snapshot: Pick<AppSnapshot, 'agentChats' | 'customAgents' | 'generalAgent'>,
   rooms: readonly AgentRoomSummary[],
   activeKey: string | undefined,
 ): string | undefined {
   if (!activeKey) return undefined
   if (activeKey.startsWith('agent:')) {
     const id = activeKey.slice(6)
+    if (listedAgentMap(snapshot)?.has(id) === false) return undefined
     const slot = snapshot.agentChats?.[id]
     if (slot?.state === 'ready' && slot.lastMessage?.role === 'assistant') return slot.lastMessage.at
     return undefined

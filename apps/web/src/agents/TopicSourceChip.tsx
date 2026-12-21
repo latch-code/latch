@@ -5,8 +5,9 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import { sourceChip, sourceChipLabel } from './conversationSource.ts'
 
 /** A chip reads only the shell's private inbox. Even a long attention list costs no additional preview requests. */
-export function topicSourceChip(shell: Pick<ShellState, 'snapshot' | 'external'>, sessionId: string): ReactNode {
-  const chip = sourceChip(sessionId, shell.snapshot.pluginTopics, shell.external?.conversations ?? [])
+export function topicSourceChip(shell: Pick<ShellState, 'external'>, sessionId: string): ReactNode {
+  if (!shell.external) return undefined
+  const chip = sourceChip(sessionId, shell.external.bySession, shell.external.previews)
   if (!chip) return undefined
   return (
     <span className="source-chip" data-source-chip={chip.service}>

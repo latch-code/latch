@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
-import type { AppSnapshot, TaskSummary } from '@latch-code/protocol'
+import type { AppSnapshot, LarkConversationPreview, TaskSummary } from '@latch-code/protocol'
 import { externalTopics, groupExternalTopics } from './ExternalMessages.tsx'
 import { useLarkConversations } from './useAgentData.ts'
 import { useUnifiedSeen } from './unifiedFeed.ts'
@@ -10,24 +10,28 @@ export type ExternalGroup = ReturnType<typeof groupExternalTopics>[number]
 export function indexConversations(groups: ExternalGroup[]) {
   const byOwner = new Map<string, ExternalGroup[]>()
   const bySession = new Map<string, ExternalGroup>()
+  const previews = new Map<string, LarkConversationPreview>()
   for (const group of groups) {
     const siblings = byOwner.get(group.agentId)
     if (siblings) siblings.push(group)
     else byOwner.set(group.agentId, [group])
-    for (const topic of group.topics) bySession.set(topic.task.id, group)
+    for (const topic of group.topics) {
+      bySession.set(topic.task.id, group)
+      if (topic.preview) previews.set(topic.task.id, topic.preview)
+    }
   }
-  return { groups, byOwner, bySession }
+  return { groups, byOwner, bySession, previews }
 }
 
 /** Panel, overview, keyboard navigation and the open topic share one private read per Host revision. */
 export function useExternalNavigation(snapshot: AppSnapshot, enabled: boolean, visibleId: string | undefined) {
   const allowed = snapshot.device.dataScope === 'all' && snapshot.device.scopes.includes('view')
   const { tasks, pluginTopics, sourceReplyAttention } = snapshot
-  const inbox = useLarkConversations(snapshot, enabled && allowed)
-  const topics = useMemo(() => (allowed ? externalTopics(tasks, pluginTopics) : []), [allowed, tasks, pluginTopics])
+  const topics = useMemo(() => externalTopics(snapshot), [allowed, tasks, pluginTopics, snapshot.customAgents, snapshot.generalAgent])
+  const { conversations, loading, failed, reload } = useLarkConversations(snapshot, enabled && topics.length > 0)
   const index = useMemo(
-    () => indexConversations(groupExternalTopics(topics, inbox.conversations, sourceReplyAttention)),
-    [topics, inbox.conversations, sourceReplyAttention],
+    () => indexConversations(groupExternalTopics(topics, conversations, sourceReplyAttention)),
+    [topics, conversations, sourceReplyAttention],
   )
   const active = visibleId && allowed ? index.bySession.get(visibleId)?.topics.find(item => item.task.id === visibleId) : undefined
   const host = snapshot.host?.hostId
@@ -49,7 +53,7 @@ export function useExternalNavigation(snapshot: AppSnapshot, enabled: boolean, v
     'external',
   )
   const markVisible = active && active.receivedAt > (seen.seen[active.task.id] ?? seen.baseline) ? confirm : undefined
-  return { external: { ...inbox, ...index, seen, markVisible }, markExternalUnread }
+  return { external: { loading, failed, reload, ...index, seen, markVisible }, markExternalUnread }
 }
 
 /** Search hits keep their exact message. Sequential navigation visits each conversation once. */

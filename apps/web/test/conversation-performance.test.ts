@@ -12,6 +12,8 @@ import type {
   TaskDetail,
   TurnChanges,
 } from '@latch-code/protocol'
+import { useExternalNavigation } from '../src/agents/externalNavigation.ts'
+import { topicSourceChip } from '../src/agents/TopicSourceChip.tsx'
 import { useAgentDetail, bindAgentDataAuthority } from '../src/agents/useAgentData.ts'
 import { Transcript } from '../src/components/Transcript.tsx'
 import { commandLine, sameData, type TranscriptProjection } from '../src/conversation.ts'
@@ -456,4 +458,66 @@ describe('authority-scoped SWR caches', () => {
       container.remove()
     }
   })
+})
+
+it('shares one preview read across a large inbox and drops stale rows on deletion and authority changes', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  bindAgentDataAuthority('host-a')
+  const tasks = Array.from({ length: 1000 }, (_, i) => ({
+    id: 'topic-' + i,
+    updatedAt: TIME,
+    status: 'idle',
+    agent: { customAgentId: i < 20 ? 'current' : 'gone' },
+  }))
+  const snapshot = {
+    device: { dataScope: 'all', scopes: ['view'] },
+    catalog: { features: { larkConversations: true } },
+    customAgents: [{ id: 'current' }],
+    tasks,
+    pluginTopics: tasks.map(task => ({ sessionId: task.id, receivedAt: TIME })),
+  } as unknown as AppSnapshot
+  let finishOld!: (value: unknown) => void
+  const old = new Promise(resolve => {
+    finishOld = resolve
+  })
+  const previews = { conversations: tasks.map(task => ({ sessionId: task.id, title: 'Original ' + task.id })) }
+  vi.mocked(api).mockResolvedValueOnce(previews).mockReturnValueOnce(old).mockResolvedValue({ conversations: [] })
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  function Probe({ value }: { value: AppSnapshot }) {
+    const { external } = useExternalNavigation(value, true, undefined)
+    return createElement(
+      'div',
+      { 'data-previews': external.previews.size },
+      ...Array.from(external.bySession.keys(), id => createElement('div', { key: id }, topicSourceChip({ external }, id))),
+    )
+  }
+  const show = (value: AppSnapshot) => act(async () => root.render(createElement(Probe, { value })))
+  try {
+    const deleted = { ...snapshot, customAgents: [] }
+    await show(deleted)
+    expect(api).not.toHaveBeenCalled()
+    await show(snapshot)
+    expect(container.querySelectorAll('[data-source-chip="lark"]')).toHaveLength(20)
+    expect(container.firstElementChild?.getAttribute('data-previews')).toBe('20')
+    await show({ ...snapshot })
+    expect(api).toHaveBeenCalledTimes(1)
+    await show({ ...snapshot, sourceReplyRevision: 'next' })
+    expect(api).toHaveBeenCalledTimes(2)
+    await show(deleted)
+    await act(async () => finishOld(previews))
+    expect(container.textContent).toBe('')
+    expect(api).toHaveBeenCalledTimes(2)
+    await show(snapshot)
+    expect(container.textContent).toContain('Original')
+    bindAgentDataAuthority('host-b')
+    await show({ ...snapshot })
+    expect(api).toHaveBeenCalledTimes(3)
+    expect(container.textContent).not.toContain('Original')
+    await show({ ...snapshot, device: { ...snapshot.device, dataScope: 'work' } })
+    expect(container.textContent).toBe('')
+    expect(api).toHaveBeenCalledTimes(3)
+  } finally {
+    await act(async () => root.unmount())
+  }
 })

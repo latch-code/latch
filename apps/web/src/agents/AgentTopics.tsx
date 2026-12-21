@@ -21,8 +21,9 @@ import type { ShellState } from '../shell/useShellLayout.tsx'
 import { AgentAvatar } from './AgentAvatar.tsx'
 import { RosterMark, shellRoster } from './AgentsSpaceList.tsx'
 import { conversationRows, type ExternalGroup } from './externalNavigation.ts'
+import { isLive, newestFirst } from './agentIndex.ts'
 import { topicOwner, topicWords } from './chat.ts'
-import { readsAgents } from './model.ts'
+import { listedAgentMap, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { topicState, type RosterRow } from './roster.ts'
 import { AGENT_SPACE_COPY } from './spaceCopy.ts'
@@ -135,36 +136,31 @@ function TopicRow({
 
 /** The rows 全部聊天 lists: each Agent's topics (or archived ones), and archived topics of Agents since deleted. */
 function topicGroups(shell: Pick<ShellState, 'snapshot' | 'catalog'>, archived: boolean) {
-  const { snapshot } = shell
-  const byOwner = new Map<string, TaskSummary[]>()
-  if (archived)
-    for (const task of snapshot.tasks) {
-      if (!task.archived) continue
-      const owner = topicOwner(task)
-      if (!owner) continue
-      const list = byOwner.get(owner)
-      if (list) list.push(task)
-      else byOwner.set(owner, [task])
-    }
-  const groups: Array<{ row: RosterRow; topics: TaskSummary[] }> = shellRoster(shell)
-    .map(row => ({
-      row,
-      topics: archived ? (byOwner.get(row.id) ?? []).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) : row.topics,
-    }))
-    .filter(group => group.topics.length > 0)
-  // An Agent deleted after its last open topic was archived has no roster row: its archived topics are still listed.
-  const listed = new Set(groups.flatMap(group => group.topics.map(task => task.id)))
-  const orphans = archived ? snapshot.tasks.filter(task => task.archived && topicOwner(task) !== undefined && !listed.has(task.id)) : []
+  const rows = shellRoster(shell)
+  const orphans: TaskSummary[] = []
+  if (!archived) return { groups: rows.filter(row => row.topics.length).map(row => ({ row, topics: row.topics })), orphans }
+  const byOwner = new Map<string, { row: RosterRow; topics: TaskSummary[] }>(rows.map(row => [row.id, { row, topics: [] }]))
+  for (const task of shell.snapshot.tasks) {
+    if (!task.archived) continue
+    const owner = topicOwner(task)
+    if (!owner) continue
+    const group = byOwner.get(owner)
+    if (group) group.topics.push(task)
+    else orphans.push(task)
+  }
+  const groups = [...byOwner.values()].filter(group => group.topics.length)
+  for (const group of groups) group.topics.sort(newestFirst)
   return { groups, orphans }
 }
 
 /** Whether 全部聊天 has anything to list, open or archived. */
 export function hasAgentTopics(shell: Pick<ShellState, 'snapshot' | 'catalog'>): boolean {
   if (!readsAgents(shell.snapshot)) return false
-  return (
-    shell.snapshot.tasks.some(task => task.archived && topicOwner(task) !== undefined)
-    || shellRoster(shell).some(row => row.topics.length > 0)
-  )
+  const agents = listedAgentMap(shell.snapshot)
+  return shell.snapshot.tasks.some(task => {
+    const owner = topicOwner(task)
+    return owner !== undefined && (task.archived || !agents || agents.has(owner) || isLive(task))
+  })
 }
 
 /**

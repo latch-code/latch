@@ -3,13 +3,7 @@ import '../styles/lazy/external-messages.css'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMinuteClock } from '../core/hostClock.ts'
 import { Laptop, Pin, PinOff, Users } from 'lucide-react'
-import {
-  AGENT_ROOM_LIMITS,
-  type AgentRoomSummary,
-  type AutomationSummary,
-  type CustomAgentSummary,
-  type TaskSummary,
-} from '@latch-code/protocol'
+import { AGENT_ROOM_LIMITS, type AgentRoomSummary, type CustomAgentSummary, type TaskSummary } from '@latch-code/protocol'
 import {
   AlertGlyph,
   ArchiveGlyph,
@@ -47,10 +41,11 @@ import { AgentDeleteDialog } from './AgentDeleteDialog.tsx'
 import { WriteNotice } from './AgentForm.tsx'
 import { RoomAvatarCollage } from './RoomAvatarCollage.tsx'
 import { UnifiedPinnedGrid } from './UnifiedPinnedGrid.tsx'
+import { agentIndex } from './agentIndex.ts'
 import type { AvatarState } from './avatarFace.ts'
 import { ownerName, personalChat, topicOwner } from './chat.ts'
 import { reachesHost } from './connection.ts'
-import { listedAgents, readsAgents } from './model.ts'
+import { listedAgentMap, readsAgents } from './model.ts'
 import { LockedAgents } from './parts.tsx'
 import { AgentRoomCreateDialog } from './rooms/AgentRoomCreateDialog.tsx'
 import {
@@ -127,7 +122,7 @@ export function currentAgent(shell: Pick<ShellState, 'route' | 'snapshot' | 'sel
   if (route.entry === 'agents') return route.myAgent && route.myAgent.id !== 'new' ? route.myAgent.id : undefined
   if (route.entry !== 'sessions' || route.start) return undefined
   if (snapshot.pluginTopics?.some(topic => topic.sessionId === selectedId)) return undefined
-  return topicOwner(snapshot.tasks.find(task => task.id === selectedId))
+  return selectedId ? topicOwner(agentIndex(snapshot).tasks.get(selectedId)) : undefined
 }
 
 /** A face's state from a row's: an Agent that cannot start rests; with the connection down nothing live is drawn. */
@@ -178,10 +173,17 @@ export function RosterMark({
   )
 }
 
+function rowSession(snapshot: ShellState['snapshot'], row: RosterRow) {
+  if (row.gone) return row.liveTopic?.id
+  if (row.confirming) return row.topics[0]?.id
+  const chat = personalChat(snapshot, row.id)
+  return chat?.state === 'ready' ? chat.sessionId : undefined
+}
+
 function openRow(shell: ShellState, row: RosterRow) {
   if (row.gone || row.confirming) {
-    const topic = row.topics[0]
-    if (topic) shell.choose(topic.id, () => shell.setRoute({ entry: 'sessions' }))
+    const id = rowSession(shell.snapshot, row)
+    if (id) shell.choose(id, () => shell.setRoute({ entry: 'sessions' }))
     return
   }
   shell.openMyAgent({ id: row.id })
@@ -203,11 +205,12 @@ export function helperLine(row: Pick<RosterRow, 'state' | 'word' | 'unavailable'
 }
 
 /** The next time one of this helper's schedules that is on will run, when any will. */
-function nextRun(automations: readonly AutomationSummary[] | undefined, owner: string): string | undefined {
-  return (automations ?? [])
-    .filter(item => item.enabled && item.nextRunAt && item.customAgentId === owner)
-    .map(item => item.nextRunAt!)
-    .toSorted()[0]
+function nextRun(snapshot: ShellState['snapshot'], owner: string): string | undefined {
+  let next: string | undefined
+  for (const item of agentIndex(snapshot).schedules.get(owner) ?? []) {
+    if (item.enabled && item.nextRunAt && (!next || item.nextRunAt < next)) next = item.nextRunAt
+  }
+  return next
 }
 
 /** The row itself opens the Agent's chat. A waiting run has its own destination. */
@@ -762,7 +765,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
 
   const writes = shell.agentRemovals
   const removing = removal
-  const removingGone = Boolean(removal && listedAgents(snapshot)?.every(agent => agent.id !== removal.id) === true)
+  const removingGone = Boolean(removal && listedAgentMap(snapshot)?.has(removal.id) === false)
 
   const activeAgentId = page ? undefined : currentAgent(shell)
   const sourceId = !page && route.entry === 'sessions' && !route.start ? shell.selectedId : null
@@ -776,10 +779,10 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   })
   const serverPins = useMemo(() => serverPinsMap(snapshot, rooms), [snapshot.customAgents, snapshot.generalAgent, rooms])
   const livePinKeys = useMemo<ReadonlySet<string> | undefined>(() => {
-    const agents = listedAgents(snapshot)
+    const agents = listedAgentMap(snapshot)
     if (!agents) return undefined
     const keys = new Set<string>()
-    for (const agent of agents) keys.add(`agent:${agent.id}`)
+    for (const id of agents.keys()) keys.add(`agent:${id}`)
     for (const room of rooms) keys.add(`room:${room.id}`)
     return keys
   }, [snapshot.customAgents, snapshot.generalAgent, rooms])
@@ -790,7 +793,10 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   // Single O(A + R) pass: O(1) active reply timestamp drives `useUnifiedSeen`, then `buildUnifiedChats` runs ONCE.
   const fixed = activeAgentId ? snapshot.agentChats?.[activeAgentId] : undefined
   const readingKey = activeRoomId || (sourceId && fixed?.state === 'ready' && fixed.sessionId === sourceId) ? activeKey : undefined
-  const activeReplyAt = useMemo(() => activeChatReplyAt(snapshot, rooms, readingKey), [snapshot.agentChats, rooms, readingKey])
+  const activeReplyAt = useMemo(
+    () => activeChatReplyAt(snapshot, rooms, readingKey),
+    [snapshot.agentChats, snapshot.customAgents, snapshot.generalAgent, rooms, readingKey],
+  )
   const seenState = useUnifiedSeen(snapshot.host?.hostId, readingKey, activeReplyAt)
   const { pinned, feed } = useMemo(
     () =>
@@ -813,7 +819,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
     if (!resume) return feed
     const ownerId = topicOwner(resume)
     if (!ownerId) return feed
-    const hit = feed.find(item => item.kind === 'agent' && item.id === ownerId)
+    const hit = feed.find(item => item.kind === 'agent' && item.id === ownerId && !item.row?.gone)
     return hit ? [hit, ...feed.filter(item => item !== hit)] : feed
   }, [feed, resume])
 
@@ -851,8 +857,7 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
     if (item.kind === 'room' && item.room) {
       prefetchAgentRoom(snapshot.device.id, item.id, item.room)
     } else if (item.kind === 'agent' && item.row) {
-      const chat = personalChat(snapshot, item.row.id)
-      const sid = item.row.gone || item.row.confirming ? item.row.topics[0]?.id : chat?.state === 'ready' ? chat.sessionId : undefined
+      const sid = rowSession(snapshot, item.row)
       if (sid) shell.prefetchSession(sid)
     }
   })
@@ -964,13 +969,10 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
                     const selected = activeAgentId === item.id
                     const sources = !page && !locked ? shell.external?.byOwner.get(row.id) : undefined
                     const showLiveTasks = selected && !row.gone && !row.confirming && !row.workComputer && !shell.phone && !page
-                    const continuing = resume && topicOwner(resume) === item.id ? resume : undefined
+                    const continuing = !row.gone && resume && topicOwner(resume) === item.id ? resume : undefined
                     const active = agentActiveCode(snapshot, row.id)
-                    const chat = personalChat(snapshot, row.id)
-                    const prefetchTaskId =
-                      continuing?.id
-                      ?? (row.gone || row.confirming ? row.topics[0]?.id : chat?.state === 'ready' ? chat.sessionId : undefined)
-                    const nextAt = page ? nextRun(snapshot.automations, row.id) : undefined
+                    const prefetchTaskId = continuing?.id ?? rowSession(snapshot, row)
+                    const nextAt = page && !row.gone ? nextRun(snapshot, row.id) : undefined
                     const nextText = nextAt ? COPY.next(whenWords(nextAt, now)) : undefined
                     return (
                       <UnifiedAgentRow

@@ -110,6 +110,29 @@ describe('the board rule table', () => {
     expect(place(unknown, { attended: { settle: 'run-0', checked: true } }).reason).toBe('unknown')
   })
 
+  it('retires only a deleted Agent’s own settled failure, keeping live decisions, unknown results and linked work', () => {
+    const gone = { agentDeleted: true }
+    const agent = { customAgentId: 'agt_1' }
+    for (const owner of [{ agent }, { generalChat: true }] as const) {
+      expect(place(task('failed', owner), gone)).toEqual({ group: 'done', settle: 'run-1' })
+      expect(place(task('idle', { ...owner, runOutcome: 'failed' }), gone).group).toBe('done')
+      expect(place(task('failed', owner)).reason).toBe('failed')
+      expect(place(task('running', owner), gone).group).toBe('running')
+      expect(place(task('waiting-approval', owner), gone).reason).toBe('approval')
+      expect(place(task('running', owner), { ...gone, questions: 1 }).reason).toBe('question')
+      expect(place(task('failed', { ...owner, runEnd: { reason: 'process-exited', at: T1, unknownResultCount: 1 } }), gone).reason).toBe(
+        'unknown',
+      )
+      expect(place(task('failed', owner), { ...gone, delivery: true }).group).toBe('deliver')
+      expect(place(task('failed', { ...owner, itemId: 'item' }), gone).reason).toBe('failed')
+      expect(place(task('failed', { ...owner, automationId: 'auto' }), gone)).toMatchObject({ reason: 'failed', card: true })
+    }
+    expect(place(task('failed'), gone).reason).toBe('failed')
+    expect(place(task('failed', { agent, teamOf: { teamId: 't', leadSessionId: 's' } }), gone).reason).toBe('failed')
+    expect(place(task('failed', { agent, reviewOf: { reviewId: 'r', sourceSessionId: 's' } }), gone).reason).toBe('failed')
+    expect(place(task('failed', { agent, roomOf: { roomId: 'r', agentId: agent.customAgentId } }), gone).reason).toBe('failed')
+  })
+
   it('names the settlement by the run, else by when it ended, else by the last change', () => {
     expect(place(task('failed')).settle).toBe('run-1')
     expect(place(task('failed', { runId: undefined, runEnd: { reason: 'process-exited', at: T1 } })).settle).toBe(T1)

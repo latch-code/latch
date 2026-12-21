@@ -360,5 +360,6 @@ export const AgentsPage = memo(
     !prev.active
     && !next.active
     && prev.shell.snapshot.customAgents === next.shell.snapshot.customAgents
+    && prev.shell.snapshot.generalAgent === next.shell.snapshot.generalAgent
     && prev.shell.snapshot.agentRooms === next.shell.snapshot.agentRooms,
 )

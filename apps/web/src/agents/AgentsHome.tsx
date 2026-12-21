@@ -39,9 +39,9 @@ import { BotWords } from './BotWords.tsx'
 import { ExternalMessages } from './ExternalMessages.tsx'
 import { agentOpening } from './AgentChat.tsx'
 import { AgentsSpaceList, shellRoster } from './AgentsSpaceList.tsx'
-import { agentIndex } from './agentIndex.ts'
-import { AGENT_DELIVERY_COPY, findAgent, readsAgents, RUN_WORDS } from './model.ts'
-import { isPersonalChat, personalChat, topicOwner } from './chat.ts'
+import { agentIndex, newestFirst } from './agentIndex.ts'
+import { AGENT_DELIVERY_COPY, findAgent, listedAgentMap, readsAgents, RUN_WORDS } from './model.ts'
+import { personalChat, topicOwner } from './chat.ts'
 import { askDelegateFocus } from './delegateFocus.ts'
 import { LockedAgents } from './parts.tsx'
 import { addressable, agentsOverview, defaultAddressee, OVERVIEW_ROWS, rowFor, type RosterRow } from './roster.ts'
@@ -174,12 +174,37 @@ function WorkRow({
 /** Only the Host's current chat can be resumed. A recent scheduled run or retired chat has its own destination. */
 export function agentsHomeData({ snapshot, stopping }: Pick<ShellState, 'snapshot' | 'stopping'>) {
   const delegated = delegatedAttention(snapshot, stopping)
-  const { attention, running } = agentsOverview(snapshot.tasks, stopping, delegated)
-  const { results, upcoming } = scheduleOverview(snapshot.automations, attention)
-  const recent = snapshot.tasks
-    .filter(task => !task.archived && !task.automationId && isPersonalChat(snapshot, task))
-    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))[0]
-  return { attention, delegated, running, results, upcoming, recent }
+  const agents = listedAgentMap(snapshot)
+  const { attention, running } = agentsOverview(snapshot.tasks, stopping, delegated, agents)
+  const { results, upcoming } = scheduleOverview(snapshot.automations, attention, agents)
+  let recent: TaskSummary | undefined
+  if (agents && snapshot.agentChats) {
+    const { tasks } = agentIndex(snapshot)
+    for (const owner of agents.keys()) {
+      const chat = personalChat(snapshot, owner)
+      if (chat?.state !== 'ready') continue
+      const task = tasks.get(chat.sessionId)
+      if (!task || task.archived || task.automationId || topicOwner(task) !== owner) continue
+      if (!recent || newestFirst(task, recent) < 0) recent = task
+    }
+  }
+  // An outstanding draft outlives its Agent's home and inbox. Its original topic still owns the review.
+  const drafts = new Map<TaskSummary, Set<string>>()
+  if (agents && snapshot.sourceReplyAttention?.length && readsAgents(snapshot) && snapshot.device.scopes.includes('view')) {
+    const { tasks, replies } = agentIndex(snapshot)
+    for (const [owner, items] of replies) {
+      if (agents.has(owner)) continue
+      for (const item of items) {
+        const task = tasks.get(item.sessionId)
+        if (!task) continue
+        const ids = drafts.get(task)
+        if (ids) ids.add(item.id)
+        else drafts.set(task, new Set([item.id]))
+      }
+    }
+  }
+  const orphanReplies = Array.from(drafts, ([task, ids]) => ({ task, count: ids.size }))
+  return { attention, delegated, running, results, upcoming, recent, orphanReplies }
 }
 
 /** The empty state offers the first few roles as pills; the creation page's gallery has every template. */
@@ -323,7 +348,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
   const { snapshot } = shell
   const now = useMinuteClock()
   const online = shell.connection === 'connected' && shell.access.scopes.has('run')
-  const { attention, delegated, running, results, upcoming, recent } = useMemo(
+  const { attention, delegated, running, results, upcoming, recent, orphanReplies } = useMemo(
     () => agentsHomeData({ snapshot, stopping: shell.stopping }),
     [snapshot, shell.stopping],
   )
@@ -399,6 +424,7 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
   const attentionTotal =
     attention.length
     + roomInbox.length
+    + orphanReplies.length
     + extraAttention.proposals.length
     + extraAttention.deliveries.length
     + extraAttention.failedStarts.length
@@ -512,6 +538,19 @@ export function AgentsHome({ shell, compact = false }: { shell: ShellState; comp
                       <Icon icon={ChevronRightGlyph} size={14} />
                     </span>
                   </Button>
+                </li>
+              ))}
+              {orphanReplies.map(({ task, count }) => (
+                <li key={`replies:${task.id}`}>
+                  <WorkRow
+                    title={task.title || COPY.untitled}
+                    agent={undefined}
+                    at={task.updatedAt}
+                    now={now}
+                    action={() => shell.choose(task.id)}
+                    status={<StatusWord tone="warn">{HOME_COPY.pendingReplies(count)}</StatusWord>}
+                    link={HOME_COPY.goChat}
+                  />
                 </li>
               ))}
               {roomInbox.map(item => {

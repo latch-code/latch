@@ -59,6 +59,7 @@ registerAuthorityHandler(bindAgentDataAuthority)
 export function evictAgentData(agentId: string): void {
   const prefix = `custom-agents/${encodeURIComponent(agentId)}`
   agentReadCache.delete('custom-agents')
+  agentReadCache.delete('lark-conversations')
   for (const key of agentReadCache.keys()) {
     if (key === prefix || key.startsWith(`${prefix}/`)) agentReadCache.delete(key)
   }

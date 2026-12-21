@@ -813,6 +813,8 @@ function keep<K extends string>(receipts: Record<K, unknown>): void {
 
 /** 通用 and 我的 Agent with their memories, in `agents/custom.json`. Every mutation is audited first and answered by its receipt on a retry. */
 export class CustomAgents {
+  private readonly ownerIndex = new WeakMap<Readonly<State>, ReadonlySet<string>>()
+
   private constructor(
     private readonly options: Options,
     private readonly journal: AgentJournal<State>,
@@ -868,7 +870,28 @@ export class CustomAgents {
   }
 
   list(): CustomAgent[] {
-    return this.journal.read().agents as CustomAgent[]
+    return this.journal.read(state => state.agents) as CustomAgent[]
+  }
+
+  /** A historical session still names its Agent. An unresolved write or migration cannot prove that the Agent is gone. */
+  isDeleted(id: string): boolean {
+    if (this.journal.hasPending()) return false
+    return this.journal.read(state => {
+      if (id === GENERAL_AGENT_ID) return !state.general && !state.pendingGeneral
+      // Each publication replaces the state. A listing can check every session without copying the roster per row.
+      let owners = this.ownerIndex.get(state)
+      if (!owners) {
+        owners = new Set(state.agents.map(agent => agent.id))
+        this.ownerIndex.set(state, owners)
+      }
+      return !owners.has(id)
+    })
+  }
+
+  notificationSettings(): Pick<CustomAgent, 'id' | 'name' | 'notifications'>[] {
+    return this.journal.read(state =>
+      [...(state.general ? [state.general] : []), ...state.agents].map(({ id, name, notifications }) => ({ id, name, notifications })),
+    )
   }
   worksElsewhere(id: string | undefined): boolean {
     return id !== undefined && this.journal.read().agents.some(agent => agent.id === id && agent.workComputer)
@@ -884,7 +907,7 @@ export class CustomAgents {
   }
   /** 通用 kept from an earlier version as an ordinary Agent; absent in a new data directory and once deleted. */
   general(): CustomAgent | undefined {
-    return this.journal.read().general as CustomAgent | undefined
+    return this.journal.read(state => state.general) as CustomAgent | undefined
   }
   /** One of 我的 Agent by ID, 通用 included while it exists. */
   find(id: string): CustomAgent | undefined {
@@ -926,9 +949,10 @@ export class CustomAgents {
     )
   }
   memories(owner: string): AgentMemory[] {
-    const state = this.journal.read()
-    if (!ownerExists(state, owner)) throw missing()
-    return state.memories[owner] ?? []
+    return this.journal.read(state => {
+      if (!ownerExists(state, owner)) throw missing()
+      return state.memories[owner] ?? []
+    })
   }
   /**
    * 「导出」: this Agent as a file, from the Host's own records. Only its definition's portable part, its confirmed
@@ -1613,11 +1637,12 @@ export class CustomAgents {
 
   /** Each memory's last edit or delete that can still be undone, newest first. */
   memoryChanges(owner: string): AgentMemoryChange[] {
-    const state = this.journal.read()
-    if (!ownerExists(state, owner)) throw missing()
-    // A delete past the undo window is not shown, even before the next write purges it.
-    const cutoff = (this.options.now ?? Date.now)() - UNDO_MS
-    return (state.changes[owner] ?? []).filter(row => row.operation !== 'delete' || Date.parse(row.at) > cutoff).toReversed()
+    return this.journal.read(state => {
+      if (!ownerExists(state, owner)) throw missing()
+      // A delete past the undo window is not shown, even before the next write purges it.
+      const cutoff = (this.options.now ?? Date.now)() - UNDO_MS
+      return (state.changes[owner] ?? []).filter(row => row.operation !== 'delete' || Date.parse(row.at) > cutoff).toReversed()
+    })
   }
 
   /** An owner's proposals, oldest first. */
@@ -1630,17 +1655,18 @@ export class CustomAgents {
 
   /** For the snapshot: how many wait for the person, and when any last changed. Counts only, never the text. */
   proposalStates(): Record<string, { pending: number; at: string }> {
-    const state = this.journal.read()
-    return Object.fromEntries(
-      Object.entries(state.proposals)
-        .filter(([, rows]) => rows.length > 0)
-        .map(([owner, rows]) => [
-          owner,
-          {
-            pending: rows.filter(row => row.state === 'pending').length,
-            at: rows.reduce((latest, row) => (row.updatedAt > latest ? row.updatedAt : latest), ''),
-          },
-        ]),
+    return this.journal.read(state =>
+      Object.fromEntries(
+        Object.entries(state.proposals)
+          .filter(([, rows]) => rows.length > 0)
+          .map(([owner, rows]) => [
+            owner,
+            {
+              pending: rows.filter(row => row.state === 'pending').length,
+              at: rows.reduce((latest, row) => (row.updatedAt > latest ? row.updatedAt : latest), ''),
+            },
+          ]),
+      ),
     )
   }
 
@@ -1935,7 +1961,7 @@ export class CustomAgents {
   /** Only the public part of a private chat slot. Its first request is never sent to a client. */
   chats(): Record<string, PersonalAgentChat> {
     return Object.fromEntries(
-      Object.entries(this.journal.read().chats).map(([owner, slot]) => [
+      Object.entries(this.journal.read(state => state.chats)).map(([owner, slot]) => [
         owner,
         slot.state === 'ready' ? { state: 'ready', sessionId: slot.sessionId } : { state: slot.state },
       ]),
@@ -1943,8 +1969,7 @@ export class CustomAgents {
   }
 
   needsChatMigration(): boolean {
-    const { agents, general, chats } = this.journal.read()
-    return [...agents, ...(general ? [general] : [])].some(agent => !chats[agent.id])
+    return this.journal.read(({ agents, general, chats }) => agents.some(agent => !chats[agent.id]) || (!!general && !chats[general.id]))
   }
 
   knowsChatStart(owner: string, deviceId: string, id: string): boolean {
