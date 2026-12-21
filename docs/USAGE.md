@@ -70,7 +70,7 @@ Latch 不下载、不安装 Agent，也不代为登录。在运行 Host 的电�
 
 ## 安装与首次运行
 
-**下载的 Mac 应用**（第一个版本发布后提供）：从 [Releases](https://github.com/latch-code/latch/releases) 下载 `Latch-arm64.dmg`，把 Latch 拖入「应用程序」后打开。应用自动启动自带的 Host，数据在 `~/.latch/host`。
+**下载的 Mac 应用**：[下载 `Latch-arm64.dmg`](https://github.com/latch-code/latch/releases/latest/download/Latch-arm64.dmg)（或从 [Releases](https://github.com/latch-code/latch/releases) 选版本），把 Latch 拖入「应用程序」后打开。应用自动启动自带的 Host，数据在 `~/.latch/host`。
 
 - 本文的 `pnpm latch <命令>` 与 `pnpm stop` 在应用里是 `latch <命令>` 与 `latch stop`：先在「设置 › 通用 › 命令行」点「链接 latch」，它在 `~/.local/bin` 创建链接，不修改 shell 配置。
 - 这台 Mac 之前从源码运行过 Latch 时，两者共用 `~/.latch/host`，本机确认要迁移一次：在仓库里 `pnpm stop`，运行 `/Applications/Latch.app/Contents/Resources/bin/latch presence repin`，再打开应用。
@@ -451,7 +451,7 @@ pnpm stop -- --reason restart           # 告诉手机与浏览器原因：resta
 
 - **Linux**：默认以无界面模式运行（启动时自动绑定 `PATH` 上的官方 Harness 预设），使用命令行本机确认（`pnpm latch confirm`，旧数据目录可在停止 Host 后运行 `pnpm latch presence enable` 启用），尚未提供 polkit 图形确认弹窗；Mac 桌面端可直接经 SSH 免证书连接 Linux Host，并在界面内经 SSH 控制面浏览/克隆远端项目、启用官方 CLI、添加只写模型服务与启停远端 Host，也可部署和使用「我的 Agent」、安装飞书等插件（涉及本机确认的操作在 Linux 的独立 SSH 终端运行 `latch confirm` 批准）。
 - **Windows**：Host 依赖的每用户运行目录（`host.sock`）尚未实现，Host 无法启动。
-- **安装包与自动更新**：安装包只有 Apple 芯片版本，需要 macOS 15 或更新版本，自带 Node.js。Developer ID 签名、公证与应用内更新的代码和发布步骤已有（见「正式签名与公证」），但所有者尚未实际发布过一个签名版本，从一个签名版本更新到下一个也尚未验证。
+- **安装包与自动更新**：安装包只有 Apple 芯片版本，需要 macOS 15 或更新版本，自带 Node.js。Developer ID 签名、公证与应用内更新的代码和发布步骤已有（见「正式签名与公证」），签名版本已发布在 GitHub Releases；从一个签名版本更新到下一个尚未验证。
 - **中继**：没有官方中继，用[自己的中继](RELAY.md)（Linux 服务器或自己的 Cloudflare 账户）。
 - **插件**：市场默认从官方仓库 `latch-code/plugin-market` 动态获取全部官方插件（当前含 5 个，包括飞书 / Lark），离线或首次不可达时回退到随附的 4 个副本。添加第三方插件支持 npm 包名、HTTPS 或 SSH Git 仓库地址、本机目录或 `.latch-plugin.json` 插件包（见「插件市场」）。
 - **iPhone 与 iPad**：从源码签名安装。为 Host 配置 APNs 后，可在已配对设备上开启待处理、完成与异常提醒及灵动岛实时活动。签名真机的投递、锁屏与灵动岛交互待验收。[配置和验收步骤](IOS-NOTIFICATIONS.md)

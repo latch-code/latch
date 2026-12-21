@@ -99,7 +99,7 @@ In the picture above, Codex has reviewed draft storage and the built-in agent ha
 ## Quick start
 
 > [!IMPORTANT]
-> The signed Mac app is built, but its first release isn’t published yet. Until it is, run Latch from source. The iPhone and iPad app is not on the App Store. See [Status](#status).
+> The Mac app is a signed download for Apple silicon; Linux runs from source. The iPhone and iPad app is not on the App Store. See [Status](#status).
 
 **1. Install an agent and sign in.** Any supported agent works. With Codex, for example:
 
@@ -112,7 +112,7 @@ codex login
 
 **2. Get Latch.**
 
-- **Mac app** (Apple silicon, macOS 15 or later; once the first release is published). Download `Latch-arm64.dmg` from [Releases](https://github.com/latch-code/latch/releases), drag Latch to Applications, and open it. The app brings its own Node.js and starts the Host for you, so there is nothing else to install. To run the `pnpm latch …` and `pnpm stop` commands in this README, link the command in **Settings → General → Command line** and use `latch …` and `latch stop`.
+- **Mac app** (Apple silicon, macOS 15 or later). [Download `Latch-arm64.dmg`](https://github.com/latch-code/latch/releases/latest/download/Latch-arm64.dmg), drag Latch to Applications, and open it. The app brings its own Node.js and starts the Host for you, so there is nothing else to install. To run the `pnpm latch …` and `pnpm stop` commands in this README, link the command in **Settings → General → Command line** and use `latch …` and `latch stop`.
 - **From source** (Mac or Linux). You’ll need Node.js 24.22.1, pnpm (any recent version; inside this repository it switches to the pinned 11.28.6), Go 1.26.10, and on macOS the Xcode Command Line Tools. From the root of this repository:
 
   ```sh
@@ -148,7 +148,7 @@ More in [Security boundary](docs/USAGE.md#安全边界) and [Security model](doc
 
 | | Status |
 | --- | --- |
-| Mac | Runs from source. The signed, notarized app (Apple silicon, macOS 15 or later, with in-app updates) builds and passes its release checks, but no release is published yet; updating from one release to the next is unverified. |
+| Mac | Signed, notarized app for Apple silicon (macOS 15 or later) on [Releases](https://github.com/latch-code/latch/releases), with in-app updates; updating from one release to the next is unverified until the second release. Also runs from source. |
 | Linux | Runs the full Host from source with CLI local confirmation (`pnpm latch confirm`). Mac Desktop pairs directly over SSH with automatic managed SSH tunnels (no HTTPS certificate required); browsers and phones connect over HTTPS with `pnpm latch confirm`. Polkit GUI prompts are not yet implemented. |
 | iPhone and iPad | Builds from source and pairs with your Mac. Includes the unified Kanban board (`Sessions \| Board`), read-only subagent view, video attachments with metadata stripping, Notification Center, on-device dictation, and [lock screen alerts and rich Live Activities](docs/IOS-NOTIFICATIONS.md) when Apple push credentials are configured. App Store distribution and physical-device verification are pending. |
 | Other devices | Any browser, over HTTPS with a certificate you provide. Latch doesn’t create certificates or offer plain-HTTP access. |

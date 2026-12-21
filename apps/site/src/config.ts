@@ -3,7 +3,7 @@
 const pluginMarket = 'https://github.com/latch-code/plugin-market'
 
 export const LINKS = {
-  mac: '',
+  mac: 'https://github.com/latch-code/latch/releases/latest/download/Latch-arm64.dmg',
   ios: '',
   github: 'https://github.com/latch-code/latch',
   pluginGuide: 'https://github.com/latch-code/latch/blob/main/docs/PLUGIN-DEVELOPMENT.md',

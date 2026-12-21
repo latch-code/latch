@@ -350,7 +350,7 @@ const en = {
   film: { play: 'Play the film', pause: 'Pause the film' },
   close: {
     title: 'Run your agents on every device.',
-    note: 'Open source under the MIT License. Mac & Linux Hosts from source; Windows and Android are coming.',
+    note: 'Open source under the MIT License. Mac app for Apple silicon, Linux Host from source; Windows and Android are coming.',
   },
   foot: {
     line: 'Agents on your Mac and Linux hosts, in reach of every device you own.',
@@ -377,7 +377,8 @@ const en = {
     cards: 'Mac, iPhone and iPad',
     this: 'This device',
     macTitle: 'Latch for Mac',
-    macBody: 'The Host and desktop app. Pair Linux servers or other Macs over SSH without HTTPS certificates, and keep keys on this Mac.',
+    macBody:
+      'The Host and desktop app, for Apple silicon on macOS 15 or later. Pair Linux servers or other Macs over SSH without HTTPS certificates, and keep keys on this Mac.',
     macCta: 'Download for Mac',
     iosTitle: 'Latch for iPhone and iPad',
     iosBody: 'Show the QR code in Settings › Devices on your Mac, scan it with the app, then confirm on the Mac.',
@@ -739,7 +740,7 @@ const zh: Copy = {
   film: { play: '播放影片', pause: '暂停影片' },
   close: {
     title: '让 Agent 在你的\u200b每台设备上运行。',
-    note: '以 MIT 许可证开源。Mac 与 Linux Host 支持源码运行；Windows 与 Android 版即将推出。',
+    note: '以 MIT 许可证开源。Mac 版支持 Apple 芯片，Linux Host 从源码运行；Windows 与 Android 版即将推出。',
   },
   foot: {
     line: 'Agent 在你的 Mac 与 Linux 主机上运行，每台设备都能接上。',
@@ -766,7 +767,7 @@ const zh: Copy = {
     cards: 'Mac、iPhone 与 iPad',
     this: '这台设备',
     macTitle: 'Latch Mac 版',
-    macBody: 'Host 与桌面端。可经 SSH 免证书连接 Linux 服务器或其他 Mac，会话与密钥都留在本机。',
+    macBody: 'Host 与桌面端，支持 Apple 芯片与 macOS 15 及以上。可经 SSH 免证书连接 Linux 服务器或其他 Mac，会话与密钥都留在本机。',
     macCta: '下载 Mac 版',
     iosTitle: 'Latch iPhone 与 iPad 版',
     iosBody: '在 Mac 的「设置 › 设备」显示二维码，用 App 扫码，再在 Mac 上确认。',
