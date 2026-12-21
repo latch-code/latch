@@ -94,8 +94,14 @@ esac
         await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true)
         await field.fill(target)
         expect(await field.inputValue()).toBe(target)
-        if (theme === 'light') await field.press('Enter')
-        else await connect.click()
+        if (theme === 'light') {
+          // CDP's page.keyboard can dispatch DOM events without the native activation main requires.
+          await app.evaluate(({ BrowserWindow }) => {
+            const view = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().startsWith('latch://app/'))!.webContents
+            view.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
+            view.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
+          })
+        } else await connect.click()
         const refused = settings.locator('[data-add-failed]').first()
         await accept.or(refused).first().waitFor()
         expect((await refused.count()) ? await refused.getAttribute('data-add-failed') : null).toBeNull()

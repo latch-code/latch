@@ -226,7 +226,9 @@ function sshBaseFlags(port, { interactive = false, controlMaster = false, contro
     'ConnectTimeout=10',
     '-o',
     controlMaster && controlPath ? 'ControlMaster=auto' : 'ControlMaster=no',
-    ...(controlPath ? ['-o', `ControlPath=${controlPath}`, ...(controlMaster ? ['-o', 'ControlPersist=600'] : [])] : []),
+    ...(controlPath
+      ? ['-o', `ControlPath=${controlPath}`, ...(controlMaster ? ['-o', 'ControlPersist=600', '-o', 'StreamLocalBindMask=0177'] : [])]
+      : []),
     ...(identityFile ? ['-i', identityFile] : []),
     '-o',
     'ClearAllForwardings=yes',
@@ -1071,44 +1073,44 @@ function fetchInvitation({
   return runSshCapture({ args: sshArguments(alias), multiLine: false, signal, sshPath, timeoutMs, env, spawnProcess })
 }
 
-function closeSshControlMaster({ target, controlPath, sshPath = settings.sshPath, env = process.env, spawnProcess = spawn }) {
-  const parsed = parseSshTarget(target)
-  if (!parsed || !controlPath) return Promise.resolve()
+// A multiplex client exits after the master acknowledges a forward. The master owns the
+// listener until cancellation, independently of the short-lived client's lifetime.
+/** @param {'forward'|'cancel'|'exit'} operation
+ * @param {{ sshPath: string, env: NodeJS.ProcessEnv, spawnProcess: typeof spawn, forward?: string, signal?: AbortSignal, timeoutMs?: number }} options
+ */
+function masterOperation(parsed, controlPath, operation, options) {
+  const { sshPath, env, spawnProcess, forward, signal, timeoutMs = 1_500 } = options
+  const args = [
+    '-O',
+    operation,
+    '-S',
+    controlPath,
+    '-F',
+    '/dev/null',
+    '-o',
+    'ProxyCommand=/usr/bin/false',
+    ...(parsed.port !== undefined ? ['-p', String(parsed.port)] : []),
+    ...(forward ? ['-o', 'ExitOnForwardFailure=yes', '-o', 'StreamLocalBindMask=0177', '-L', forward] : []),
+    '--',
+    parsed.destination,
+  ]
   return new Promise(resolve => {
     let child
     try {
-      child = spawnProcess(
-        sshPath,
-        [
-          '-O',
-          'exit',
-          '-o',
-          `ControlPath=${controlPath}`,
-          ...(parsed.port !== undefined ? ['-p', String(parsed.port)] : []),
-          '--',
-          parsed.destination,
-        ],
-        { stdio: 'ignore', env: sshEnvironment(env), windowsHide: true },
-      )
+      child = spawnProcess(sshPath, args, {
+        stdio: 'ignore',
+        env: sshEnvironment(env),
+        windowsHide: true,
+        timeout: timeoutMs,
+        killSignal: 'SIGKILL',
+        signal,
+      })
     } catch {
-      resolve(undefined)
+      resolve(false)
       return
     }
-    const timer = setTimeout(() => {
-      try {
-        child.kill('SIGKILL')
-      } catch {}
-      resolve(undefined)
-    }, 1_500)
-    timer.unref?.()
-    child.once('error', () => {
-      clearTimeout(timer)
-      resolve(undefined)
-    })
-    child.once('close', () => {
-      clearTimeout(timer)
-      resolve(undefined)
-    })
+    child.once('error', () => resolve(false))
+    child.once('close', code => resolve(code === 0))
   })
 }
 
@@ -1223,7 +1225,7 @@ async function fetchSshInvitations({
   const closeControlMaster = async () => {
     const info = await lstat(controlPath).catch(() => undefined)
     if (info?.isSocket()) {
-      await closeSshControlMaster({ target: parsed.display, controlPath, sshPath, env, spawnProcess }).catch(() => {})
+      await masterOperation(parsed, controlPath, 'exit', { sshPath, env, spawnProcess })
     }
     await rm(ctlDir, { recursive: true, force: true }).catch(() => {})
   }
@@ -1431,9 +1433,9 @@ async function fetchSshInvitations({
  * @param {string} target
  * @param {string} socketPath
  * @param {number} remotePort
- * @param {{ identityFile?: string, controlPath?: string, interactive?: boolean }} [options]
+ * @param {{ identityFile?: string, interactive?: boolean }} [options]
  */
-function tunnelArguments(target, socketPath, remotePort, { identityFile = undefined, controlPath = undefined, interactive = false } = {}) {
+function tunnelArguments(target, socketPath, remotePort, { identityFile = undefined, interactive = false } = {}) {
   const parsed = parseSshTarget(target)
   if (!parsed) throw new TypeError('invalid ssh target')
   if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) throw new TypeError('invalid remote port')
@@ -1453,7 +1455,8 @@ function tunnelArguments(target, socketPath, remotePort, { identityFile = undefi
     'ServerAliveCountMax=3',
     '-o',
     'ControlMaster=no',
-    ...(controlPath ? ['-o', `ControlPath=${controlPath}`] : []),
+    '-o',
+    'ControlPath=none',
     ...(identityFile ? ['-i', identityFile] : []),
     // OpenSSH ClearAllForwardings=yes also drops command-line `-L`, which would prevent the tunnel socket from binding.
     '-o',
@@ -1505,6 +1508,7 @@ function createSshTunnel({
   if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) throw new TypeError('invalid remote port')
   let closed = false
   let activeChild
+  let activeMaster
   let activeDir
   let activeSocket
   let connecting
@@ -1512,6 +1516,8 @@ function createSshTunnel({
   async function cleanupCurrent() {
     const child = activeChild
     const dir = activeDir
+    const shared = activeMaster
+    activeMaster = undefined
     activeChild = undefined
     activeDir = undefined
     activeSocket = undefined
@@ -1520,12 +1526,37 @@ function createSshTunnel({
         child.kill('SIGKILL')
       } catch {}
     }
+    if (shared) await shared.cancel()
     if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
+
+  async function onMaster(path, signal) {
+    if (!(await lstat(path).catch(() => undefined))?.isSocket()) throw fail('ssh-unreachable')
+    const dir = await mkdtemp('/tmp/latch-ssh-')
+    const socket = join(dir, 't.sock')
+    const options = { sshPath, env, spawnProcess, forward: `${socket}:127.0.0.1:${remotePort}` }
+    const cancel = () => masterOperation(parsed, path, 'cancel', options)
+    try {
+      const ok = await masterOperation(parsed, path, 'forward', { ...options, signal, timeoutMs: readyTimeoutMs })
+      const info = ok && (await lstat(socket).catch(() => undefined))
+      if (signal?.aborted) throw new SshError('add-cancelled', '已取消添加', 499)
+      if (closed || !info?.isSocket() || info.mode & 0o077) throw fail('ssh-forward-failed')
+      activeMaster = { path, cancel }
+      activeSocket = socket
+      activeDir = dir
+      return socket
+    } catch (error) {
+      await cancel()
+      await rm(dir, { recursive: true, force: true }).catch(() => {})
+      throw error
+    }
   }
 
   async function startOnce(signal) {
     if (closed) throw fail('ssh-unreachable')
     if (signal?.aborted) throw new SshError('add-cancelled', '已取消添加', 499)
+    const shared = typeof controlPath === 'function' ? controlPath() : controlPath
+    if (shared) return onMaster(shared, signal)
     let effectiveIdentity = identityFile
     let effectivePassphrase = passphraseProvider
     if (!effectiveIdentity && managedSsh) {
@@ -1546,7 +1577,6 @@ function createSshTunnel({
         : undefined
     const args = tunnelArguments(targetDisplay, socketPath, remotePort, {
       identityFile: effectiveIdentity,
-      controlPath: typeof controlPath === 'function' ? controlPath() : controlPath,
       interactive: Boolean(bridge),
     })
     let child
@@ -1615,9 +1645,12 @@ function createSshTunnel({
     remotePort,
     async connect(signal) {
       if (closed) throw fail('ssh-unreachable')
-      if (activeSocket && activeChild) {
+      if (activeSocket && (activeChild || activeMaster)) {
+        const shared = activeMaster
+        const socket = activeSocket
         const info = await lstat(activeSocket).catch(() => undefined)
-        if (info?.isSocket()) return activeSocket
+        const live = !shared || (await lstat(shared.path).catch(() => undefined))?.isSocket()
+        if (!closed && live && info?.isSocket() && activeSocket === socket) return socket
       }
       if (!connecting) {
         connecting = (async () => {
@@ -1629,7 +1662,7 @@ function createSshTunnel({
       }
       return connecting
     },
-    isOpen: () => Boolean(activeChild && activeSocket && !closed),
+    isOpen: () => Boolean((activeChild || activeMaster) && activeSocket && !closed),
     close() {
       closed = true
       void cleanupCurrent()

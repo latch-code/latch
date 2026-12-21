@@ -88,7 +88,9 @@ const proxy = require('../src/proxy.cjs') as {
   createDialogGate(): { enter(): boolean; leave(): void }
   createExternalGesture(now?: () => number): {
     mouse(input: { type: string; button?: string }): void
-    key(input: { type: string; key: string; isAutoRepeat?: boolean }): void
+    key(input: { type: string; key: string; code?: string; meta?: boolean; alt?: boolean; isAutoRepeat?: boolean }): void
+    setPanelChord(chord: string | undefined): void
+    takePanelShortcut(): boolean
     take(): boolean
     clear(): void
   }
@@ -612,6 +614,32 @@ describe('desktop shell policy', () => {
     gesture.key({ type: 'keyDown', key: ' ' })
     gesture.clear()
     expect(gesture.take()).toBe(false)
+  })
+
+  it('accepts the current SSH panel shortcut once without granting a general-purpose gesture', () => {
+    let time = 1000
+    const gesture = proxy.createExternalGesture(() => time)
+    const press = { type: 'keyDown', key: 'j', code: 'KeyJ', meta: true }
+    gesture.key(press)
+    expect(gesture.takePanelShortcut()).toBe(false)
+    gesture.setPanelChord('Mod+KeyJ')
+    gesture.key(press)
+    expect(gesture.take()).toBe(false)
+    expect(gesture.takePanelShortcut()).toBe(true)
+    expect(gesture.takePanelShortcut()).toBe(false)
+    gesture.key(press)
+    gesture.setPanelChord('Mod+Alt+KeyJ')
+    expect(gesture.takePanelShortcut()).toBe(false)
+    gesture.key(press)
+    expect(gesture.takePanelShortcut()).toBe(false)
+    gesture.key({ ...press, alt: true, isAutoRepeat: true })
+    expect(gesture.takePanelShortcut()).toBe(false)
+    gesture.key({ ...press, alt: true })
+    time += 1000
+    expect(gesture.takePanelShortcut()).toBe(false)
+    gesture.key({ ...press, alt: true })
+    gesture.clear()
+    expect(gesture.takePanelShortcut()).toBe(false)
   })
 
   it('opens a requested web or mail link directly and never delegates a dangerous scheme to the system', async () => {

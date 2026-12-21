@@ -220,6 +220,7 @@ const spacesApi = Object.freeze({
     ipcRenderer.send('latch:space:keys', {
       code: chord(keys.code),
       agents: chord(keys.agents),
+      ...(SSH_MANAGED ? { terminal: chord(keys.terminal) } : {}),
       pastePlainTextConflict: keys.pastePlainTextConflict === true,
     })
   },

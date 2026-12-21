@@ -760,8 +760,8 @@ export interface LatchShell {
   /** Code or 我的 Agent chosen in the menu bar. Shells from before the two places do not have it. */
   spaces?: {
     onShow(callback: (space: 'code' | 'agents') => void): () => void
-    /** The menu bar's keys for Code and 我的 Agent in this window; main checks them again. Absent in older desktop apps. */
-    setKeys?(keys: { code: string | null; agents: string | null; pastePlainTextConflict?: boolean }): void
+    /** This window's menu keys and SSH panel shortcut. Main checks them again. Absent in older desktop apps. */
+    setKeys?(keys: { code: string | null; agents: string | null; terminal?: string | null; pastePlainTextConflict?: boolean }): void
   }
 }
 

@@ -2387,7 +2387,7 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
     const sender = senderCheck(event)
     const hostId = sender?.kind === 'full' ? requestedId : sender?.hostId
     if (!sender || !hostId || !computers.sshToolsBinding(hostId, projectId) || !isDisplayedPage(event.sender)) return refused
-    if (!gestureOf(event)) return noGesture
+    if (!gestureOf(event) && !(sender.kind === 'remote' && gestures.get(event.sender)?.takePanelShortcut())) return noGesture
     const window = mainWindow
     if (!window || window.isDestroyed()) return refused
     if (workbenchView && !isStageEmbedded()) revealLocalWorkbench()
@@ -2517,7 +2517,9 @@ function startComputers({ localHostId, localState, localSnapshot, localRequest, 
   })
   // The page's keys for Code and 我的 Agent and whether a binding already uses ⌘⇧V.
   ipcMain.on('latch:space:keys', (event, keys) => {
-    if (!senderOf(event)) return
+    const sender = senderOf(event)
+    if (!sender) return
+    if (sender === 'remote') gestures.get(event.sender)?.setPanelChord(menus.spaceAccelerator(keys?.terminal) ? keys.terminal : undefined)
     spaceMenu.keys(event.sender, keys)
   })
   app.on('browser-window-blur', (_event, window) => {
