@@ -99,9 +99,7 @@ Latch 在你的 Mac 或 Linux 电脑上运行一个 Host。Host 通过各 CLI �
 ## 快速开始
 
 > [!IMPORTANT]
-> 目前在 macOS 与 Linux 上从源码运行。签名安装包尚未提供，iPhone 与 iPad App 也还没有上架。见[现状](#现状)。
-
-需要 Node.js 24.22.1、pnpm（已装较新版本即可，在仓库里会自动切换到固定的 11.28.6）、Go 1.26.10，macOS 上还需 Xcode 命令行工具。
+> 签名的 Mac 应用已能构建，但第一个版本还没有发布；在那之前请从源码运行。iPhone 与 iPad App 还没有上架。见[现状](#现状)。
 
 **1. 装好一个 Agent 并登录。** 任选一个支持的 Agent，以 Codex 为例：
 
@@ -112,17 +110,20 @@ codex login
 
 其他 Agent 的命令见[各 Agent 的安装方式](docs/USAGE.md#先装好一个-harness)。
 
-**2. 构建并打开 Latch。** 在本仓库根目录运行：
+**2. 获取 Latch。**
 
-```sh
-pnpm install
-pnpm build
-pnpm desktop    # macOS 桌面端（Linux 服务器可运行 `pnpm start`）
-```
+- **Mac 应用**（Apple 芯片，macOS 15 及以上；第一个版本发布后提供）。从 [Releases](https://github.com/latch-code/latch/releases) 下载 `Latch-arm64.dmg`，把 Latch 拖入「应用程序」后打开。应用自带 Node.js，并自动启动 Host，不需要另外安装任何东西。要运行本文的 `pnpm latch …` 与 `pnpm stop`，先在「设置 › 通用 › 命令行」链接命令，再改用 `latch …` 与 `latch stop`。
+- **从源码**（Mac 或 Linux）。需要 Node.js 24.22.1、pnpm（已装较新版本即可，在仓库里会自动切换到固定的 11.28.6）、Go 1.26.10，macOS 上还需 Xcode 命令行工具。在本仓库根目录运行：
+
+  ```sh
+  pnpm install
+  pnpm build
+  pnpm desktop    # macOS 桌面端（Linux 服务器可运行 `pnpm start`）
+  ```
 
 **3. 开始一个会话。** 打开「新会话」，选择 Agent（或直接选用保存好的**团队编制** / 切换到「**我的 Agent**」），添加项目文件夹。可以先问一句：「这个项目在哪里处理错误？举一个例子。」
 
-想先看看界面，可以跳过第 1 步，直接启动演示模式。它使用模拟模型，文件工具仍会读写你选择的文件夹。
+想先看看界面，可以跳过第 1 步，从源码启动演示模式。它使用模拟模型，文件工具仍会读写你选择的文件夹。
 
 ```sh
 pnpm desktop -- --demo
@@ -147,7 +148,7 @@ pnpm desktop -- --demo
 
 | | 现状 |
 | --- | --- |
-| Mac | 从源码运行。签名并公证的版本还没有实际构建过，所以没有安装包和自动更新。 |
+| Mac | 从源码运行。签名并公证的应用（Apple 芯片，macOS 15 及以上，带应用内更新）已能构建并通过发布校验，但还没有发布版本；从一个版本更新到下一个尚未验证。 |
 | Linux | 从源码完整运行 Host，默认启用命令行本机确认（`pnpm latch confirm`）。Mac 桌面端可直接经 SSH 一键配对并自动建立托管 SSH 隧道（无需 HTTPS 证书）；浏览器与手机经 HTTPS 配合 `pnpm latch confirm` 接入。暂未提供 polkit 图形确认弹窗。 |
 | iPhone 与 iPad | 从源码构建并与 Mac 配对。已支持统一原生看板（「会话 \| 看板」）、子 Agent 只读会话、视频附件（自动去除共享元数据）、通知中心、本机语音听写，以及配置 Apple 推送凭据后的[锁屏提醒和实时活动](docs/IOS-NOTIFICATIONS.md)。尚未上架，真机投递与交互待验收。 |
 | 其他设备 | 任何浏览器，经你自己提供证书的 HTTPS。Latch 不生成证书，也没有明文 HTTP 接入。 |
@@ -163,7 +164,7 @@ pnpm desktop -- --demo
 
 **需要账号或云服务吗？** 不需要。设备、权限和会话都由 Mac 或 Linux 上的 Host 决定。中继只转发端到端加密的连接，运营方仍能看到 IP、时间和填充后的大小。
 
-**关掉窗口会怎样？** Host 和 Agent 继续运行。`pnpm stop` 停止 Host；有会话正在运行或等待审批时它会拒绝，加 `--force` 才继续。
+**关掉窗口会怎样？** Host 和 Agent 继续运行。`pnpm stop`（Mac 应用用 `latch stop`）停止 Host；有会话正在运行或等待审批时它会拒绝，加 `--force` 才继续。
 
 **手机要和 Mac 在同一网络吗？** 只有 App 第一次配对时需要，或者用数据线连接 Mac 并打开个人热点。之后能直连就直连，否则经你的中继。
 

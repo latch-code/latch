@@ -25,6 +25,8 @@ Latch 在你的电脑上运行一个 Host。Host 持有会话、执行权限、�
 
 ## 要求
 
+下载的 Mac 应用只要求 Apple 芯片与 macOS 15 及以上，自带 Node.js 与原生组件；下表的 Node.js、pnpm、Xcode 与 Go 只在从源码运行时需要。
+
 | 项目 | 要求 |
 | --- | --- |
 | 系统 | macOS（完整功能）；Linux 可完整运行 Host、经 SSH 接入桌面端并用 `latch confirm` 完成本机确认；Windows 不能运行 Host（见「平台限制与尚未实现」） |
@@ -68,7 +70,12 @@ Latch 不下载、不安装 Agent，也不代为登录。在运行 Host 的电�
 
 ## 安装与首次运行
 
-在仓库根目录安装、构建，然后从终端启动桌面端。
+**下载的 Mac 应用**（第一个版本发布后提供）：从 [Releases](https://github.com/latch-code/latch/releases) 下载 `Latch-arm64.dmg`，把 Latch 拖入「应用程序」后打开。应用自动启动自带的 Host，数据在 `~/.latch/host`。
+
+- 本文的 `pnpm latch <命令>` 与 `pnpm stop` 在应用里是 `latch <命令>` 与 `latch stop`：先在「设置 › 通用 › 命令行」点「链接 latch」，它在 `~/.local/bin` 创建链接，不修改 shell 配置。
+- 这台 Mac 之前从源码运行过 Latch 时，两者共用 `~/.latch/host`，本机确认要迁移一次：在仓库里 `pnpm stop`，运行 `/Applications/Latch.app/Contents/Resources/bin/latch presence repin`，再打开应用。
+
+**从源码**：在仓库根目录安装、构建，然后从终端启动桌面端。
 
 ```sh
 pnpm install
