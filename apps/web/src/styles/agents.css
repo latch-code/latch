@@ -827,16 +827,20 @@ button.agent-memory-topic:hover {
 .agent-autosave-status[data-state='saved'] {
   color: var(--ink-2);
 }
+/* Beside 「正在保存」, in the words' own colour; it breathes only where motion is welcome. */
 .agent-autosave-dot {
   width: 6px;
   height: 6px;
   border-radius: var(--r-full);
-  background: var(--accent);
-  animation: agent-autosave-pulse 1.1s ease-in-out infinite;
+  background: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .agent-autosave-dot {
+    animation: agent-autosave-pulse 1.1s ease-in-out infinite;
+  }
 }
 @keyframes agent-autosave-pulse {
-  0%,
-  100% {
+  0% {
     opacity: 0.35;
     transform: scale(0.85);
   }
@@ -844,11 +848,9 @@ button.agent-memory-topic:hover {
     opacity: 1;
     transform: scale(1);
   }
-}
-@media (prefers-reduced-motion: reduce) {
-  .agent-autosave-dot {
-    animation: none;
-    opacity: 0.8;
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
   }
 }
 /* GitHub: the switch, what gh needs on this Mac, then the repositories read without asking. */

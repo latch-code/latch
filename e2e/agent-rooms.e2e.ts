@@ -266,7 +266,7 @@ it(
         paneToggle: document.querySelectorAll('.workbench-pane-controls button[aria-label="收起侧栏"]').length,
       }))
       expect(roomTitlebar).toEqual({ leadToggle: 1, paneToggle: 0 })
-      const roomRightPanel = page.getByRole('button', { name: '群聊侧边面板', exact: true })
+      const roomRightPanel = page.getByRole('button', { name: '展开侧边面板', exact: true })
       await roomRightPanel.waitFor({ state: 'visible', timeout: 5_000 })
       await roomRightPanel.click()
       await page.locator('.agent-room-drawer').waitFor({ state: 'visible', timeout: 5_000 })
