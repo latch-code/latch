@@ -34,6 +34,8 @@ export interface ShellRoute {
   pluginId?: string
   /** The model service whose details should open in 设置 › 模型服务. */
   providerId?: string
+  addComputer?: boolean
+  manageComputer?: string
   /** The page an Agent section opens on. */
   agent?: AgentPageTarget
   /** 我的 Agent: the Agent whose page is open, and its tab; absent, the space's own 总览 (a phone's roster). */

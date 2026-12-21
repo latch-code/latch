@@ -38,6 +38,50 @@ export interface AttentionItem {
 /** Where a session of another computer stands, in one word: as the sidebar's row would say it. */
 export type ComputerSessionStatus = 'waiting' | 'running' | 'failed' | 'idle'
 
+/** Navigation stays within one authenticated computer. No path, message or command crosses the sidebar. */
+export type ComputerDestination =
+  | { kind: 'session'; taskId: string }
+  | { kind: 'new-session'; workspaceId?: string }
+  | { kind: 'agent'; agentId: string; tab?: 'home' | 'memory' | 'settings' | 'code' }
+  | { kind: 'new-agent' }
+  | { kind: 'room'; roomId: string }
+  | { kind: 'settings'; section: 'workspaces' | 'engines' | 'providers' }
+  | { kind: 'add-project' }
+  | { kind: 'space'; space: 'code' | 'agents' }
+
+/** The visible right stage. Settings and other transient surfaces keep the underlying location. */
+export interface ComputerPosition {
+  space: 'code' | 'agents'
+  taskId?: string
+  agentId?: string
+  roomId?: string
+}
+
+export interface ComputerProject {
+  id: string
+  name: string
+}
+
+export interface ComputerAgent {
+  id: string
+  name: string
+  status: ComputerSessionStatus
+  available: boolean
+  activeCodeCount?: number
+  updatedAt?: string
+  lastReplyAt?: string
+  /** Vector appearance only. Uploaded images never cross origins. */
+  avatar?: Exclude<import('./custom-agents.ts').AgentAvatar, { kind: 'image' }>
+}
+
+export interface ComputerRoom {
+  id: string
+  title: string
+  status: ComputerSessionStatus
+  updatedAt: string
+  lastReplyAt?: string
+}
+
 /**
  * One session of another computer for this Mac's unified list, as main read it from that Host's authenticated snapshot
  * through that Host's own connection. Only these fields cross: no message, path, folder, argument or model.
@@ -67,12 +111,25 @@ export interface ComputerSummary {
   reason?: 'restart' | 'update' | 'sleep' | 'shutdown'
   /** Only on this Mac's own page. */
   origin?: string
-  /** Only on this Mac's own page, when reached through a managed SSH tunnel. */
+  /** Only on this Mac's own page. A verified SSH management binding can coexist with HTTPS. */
   sshTarget?: string
+  /** This session needs another login after it disconnects. Visible only on this Mac. */
+  sshAuth?: 'temporary' | 'key-unverified'
+  /** A verified management binding, full data access and permission to run. This Mac only. */
+  sshAllowed?: true
   /** The newest 50 sessions that wait on the person there. */
   waiting?: AttentionItem[]
   /** Sessions running there without waiting on the person. */
   running?: number
   /** Only on this Mac's own page: its newest Code sessions as main last read them (stale unless `state` is `online`). */
   sessions?: ComputerSession[]
+  /** Only on this Mac. Missing means unavailable or outside the device's authorized scope. */
+  projects?: ComputerProject[]
+  agents?: ComputerAgent[]
+  rooms?: ComputerRoom[]
+  canRun?: boolean
+  hasMoreSessions?: true
+  directoryVersion?: 1
+  /** Invalidates currently displayed older pages after an identity or access change. */
+  generation?: number
 }

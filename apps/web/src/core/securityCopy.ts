@@ -2689,7 +2689,7 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
     'add-denied': { label: '对方拒绝', detail: '那台电脑拒绝了这台设备。' },
     'presence-unavailable': {
       label: '不能确认新设备',
-      detail: '那台电脑没有启用确认功能。在那台电脑上启用确认，或直接通过下方的 SSH 主机添加。',
+      detail: '那台电脑没有启用确认功能。在那台电脑上启用确认，或直接通过 SSH 主机添加。',
     },
     'presence-busy': { label: '那边正在确认', detail: '那台电脑上另一个确认还没完成。先在那里完成或取消它，再试一次。' },
     'presence-blocked': { label: '那边暂时不能确认', detail: '那台电脑上有外部 Harness 的会话正在运行或等你处理，结束后再试。' },
@@ -2725,7 +2725,7 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
     },
     'ssh-host-unavailable': {
       label: 'Latch 没有运行',
-      detail: '那台电脑上的 Latch 没有运行。可以点「启动远端 Latch」直接启动，或在那边运行 latch host start。',
+      detail: '请重新连接或在远端运行 latch host start。启动失败时检查端口和远端的 host.log。',
     },
     'ssh-no-https': {
       label: '没有 HTTPS 地址',
@@ -2736,6 +2736,26 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
       detail: `那台电脑的 Latch 拒绝生成链接。在那台电脑上运行 ${LATCH_COMMAND} device invite --code-file <文件> 查看原因。`,
     },
     'ssh-failed': { label: '没有取回链接', detail: '没能经 SSH 取得那台电脑的链接。在那台电脑上复制链接，再回来粘贴。' },
+    'ssh-unsupported': {
+      label: '需手动安装',
+      detail: '自动安装支持 x64 和 arm64 的 Linux。请检查 tar、gzip、sha256sum 和账号的目录权限，或手动安装 Host。',
+    },
+    'ssh-package': { label: '安装包不可用', detail: '请更新这台 Mac 上的 Latch，或在 Linux 上手动安装对应版本的 CLI。' },
+    'ssh-runtime': { label: 'Node.js 准备失败', detail: '请检查这台 Mac 到 nodejs.org 的网络，或先在远端安装兼容版本的 Node.js。' },
+    'ssh-install-conflict': {
+      label: '已有其他安装',
+      detail: '请用原来的方式更新远端 latch 命令，然后运行 latch host restart。原有文件已保留。',
+    },
+    'ssh-integrity': { label: '安装包校验失败', detail: '传输的文件不完整，未启用此版本。检查网络后重试。' },
+    'ssh-install-failed': { label: '未能安装', detail: '检查远端用户目录的可用空间和执行权限，然后重新连接。' },
+    'ssh-host-busy': { label: '远端仍在工作', detail: '等任务和审批完成，关闭终端和端口转发后再更新。' },
+    'ssh-newer-version': { label: '已保留远端版本', detail: '远端版本较新，或无法安全比较版本。请先更新这台 Mac 的 Latch。' },
+    'ssh-port-changed': {
+      label: '远端端口已变更',
+      detail: '配对已保留。等任务结束后，在远端执行 latch stop，再在这里点“重新登录”，即可使用原端口。',
+    },
+    'ssh-restart-required': { label: '远端需重启', detail: '请先在远端运行 latch host restart，等启动完成后重新连接。' },
+    'ssh-paired-offline': { label: '已配对，待重连', detail: '请在电脑列表中点“重新登录”，无需再次添加电脑。' },
     'ssh-host-unknown': { label: '主机已不在配置里', detail: '这个 SSH 主机已不在 ~/.ssh/config 里。' },
   },
   {
@@ -2834,7 +2854,7 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
     },
     'ssh-host-unavailable': {
       label: 'Latch isn’t running',
-      detail: 'Latch isn’t running on that computer. Select Start remote Latch, or run latch host start there.',
+      detail: 'Reconnect or run latch host start on that computer. If it fails, check the port and the remote host.log.',
     },
     'ssh-no-https': {
       label: 'No HTTPS address',
@@ -2848,6 +2868,43 @@ const ADD_FAILURES = defineCopy<AddFailureCopy>(
       label: 'No link returned',
       detail: 'Couldn’t get a link from that computer over SSH. Copy a link on that computer, then come back and paste.',
     },
+    'ssh-unsupported': {
+      label: 'Install manually',
+      detail: 'Automatic setup requires x64 or arm64 Linux, tar, gzip, sha256sum and a writable home directory.',
+    },
+    'ssh-package': { label: 'Package unavailable', detail: 'Update Latch on this Mac or manually install the matching CLI on Linux.' },
+    'ssh-runtime': {
+      label: 'Node.js setup failed',
+      detail: 'Check access to nodejs.org on this Mac or install a compatible Node.js on Linux.',
+    },
+    'ssh-install-conflict': {
+      label: 'Existing installation',
+      detail:
+        'Update the remote latch command with its original installation method, then run latch host restart. Existing files were kept.',
+    },
+    'ssh-integrity': {
+      label: 'Package check failed',
+      detail: 'The transferred package failed verification and was not activated. Check the connection and retry.',
+    },
+    'ssh-install-failed': {
+      label: 'Install failed',
+      detail: 'Check available space and execute permissions in the remote home directory, then reconnect.',
+    },
+    'ssh-newer-version': {
+      label: 'Kept the remote version',
+      detail: 'The remote version is newer or can’t be compared safely. Update Latch on this Mac first.',
+    },
+    'ssh-host-busy': {
+      label: 'Host is busy',
+      detail: 'Finish pending work and approvals, then close terminals and port forwards before updating.',
+    },
+    'ssh-port-changed': {
+      label: 'Remote port changed',
+      detail:
+        'Pairing was kept. Finish pending work, run latch stop on the remote computer, then choose Sign in again here to use the original port.',
+    },
+    'ssh-restart-required': { label: 'Restart needed', detail: 'Run latch host restart on the remote computer, then reconnect.' },
+    'ssh-paired-offline': { label: 'Paired, offline', detail: 'Choose Sign in again for this computer. You do not need to pair it again.' },
     'ssh-host-unknown': { label: 'No longer in config', detail: 'This SSH host is no longer in ~/.ssh/config.' },
   },
 )

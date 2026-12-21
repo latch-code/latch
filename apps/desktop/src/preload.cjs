@@ -433,11 +433,35 @@ const ADD_STAGES = new Set(['ssh', 'checking', 'waiting'])
 const SSH_PROMPT_ID = /^ask_[1-9][0-9]{0,5}$/
 const SSH_KEY_FINGERPRINT = /^(?:[A-Z0-9-]+ )?(?:SHA256:[A-Za-z0-9+/=]{20,64}|(?:MD5:)?[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){15})$/
 const SSH_AUTH_KINDS = new Set(['password', 'passphrase', 'otp'])
+const SSH_PHASES = new Set(['runtime', 'transfer', 'starting', 'key', 'pairing'])
+const HOST_RELEASE = /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9a-zA-Z.-]{1,32})?$/u
 function sshPromptView(value) {
   if (!value || typeof value !== 'object' || typeof value.id !== 'string' || !SSH_PROMPT_ID.test(value.id)) return undefined
   if (value.kind === 'host-key') {
     if (typeof value.keyFingerprint !== 'string' || !SSH_KEY_FINGERPRINT.test(value.keyFingerprint)) return undefined
     return { id: value.id, kind: 'host-key', keyFingerprint: value.keyFingerprint }
+  }
+  if (value.kind === 'start-host' || value.kind === 'restart-host') return { id: value.id, kind: value.kind }
+  if (value.kind === 'install' || value.kind === 'update') {
+    if (
+      !['x64', 'arm64'].includes(value.arch)
+      || !matches(value.version, HOST_RELEASE)
+      || (value.previousVersion !== undefined && (value.kind !== 'update' || !matches(value.previousVersion, HOST_RELEASE)))
+      || (value.runtime !== undefined && !matches(value.runtime, HOST_RELEASE))
+      || !Number.isSafeInteger(value.bytes)
+      || value.bytes <= 0
+      || value.bytes > 96 * 1024 * 1024
+    )
+      return undefined
+    return {
+      id: value.id,
+      kind: value.kind,
+      arch: value.arch,
+      version: value.version,
+      bytes: value.bytes,
+      ...(value.previousVersion ? { previousVersion: value.previousVersion } : {}),
+      ...(value.runtime ? { runtime: value.runtime } : {}),
+    }
   }
   if (!SSH_AUTH_KINDS.has(value.kind)) return undefined
   if (value.retry !== undefined && typeof value.retry !== 'boolean') return undefined
@@ -489,6 +513,40 @@ const httpsOriginText = value => {
 const SESSION_STATUSES = new Set(['waiting', 'running', 'failed', 'idle'])
 const SESSION_LIMIT = 60
 const oneLine = (value, limit) => shortText(value, limit * 2) && [...value].length <= limit && !/[\p{C}]/u.test(value)
+const ROOM_ID = /^rm_[A-Za-z0-9_-]{22}$/
+const matches = (value, pattern) => typeof value === 'string' && pattern.test(value)
+const positionOf = value => {
+  if (value?.space === 'code') return { space: 'code', ...(matches(value.taskId, SESSION_ID) ? { taskId: value.taskId } : {}) }
+  if (value?.space !== 'agents') return undefined
+  if (matches(value.roomId, ROOM_ID)) return { space: 'agents', roomId: value.roomId }
+  return { space: 'agents', ...(matches(value.agentId, AGENT_ID) ? { agentId: value.agentId } : {}) }
+}
+function destinationOf(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const { kind } = value
+  switch (kind) {
+    case 'session':
+      return matches(value.taskId, SESSION_ID) ? { kind, taskId: value.taskId } : undefined
+    case 'agent':
+      if (!matches(value.agentId, AGENT_ID)) return
+      if (value.tab === undefined) return { kind, agentId: value.agentId }
+      if (['home', 'code', 'memory', 'settings'].includes(value.tab)) return { kind, agentId: value.agentId, tab: value.tab }
+      return
+    case 'room':
+      return matches(value.roomId, ROOM_ID) ? { kind, roomId: value.roomId } : undefined
+    case 'new-session':
+      if (value.workspaceId === undefined) return { kind }
+      return matches(value.workspaceId, PROJECT_ID) ? { kind, workspaceId: value.workspaceId } : undefined
+    case 'new-agent':
+    case 'add-project':
+      return { kind }
+    case 'settings':
+      if (['workspaces', 'engines', 'providers'].includes(value.section)) return { kind, section: value.section }
+      return
+    case 'space':
+      if (value.space === 'code' || value.space === 'agents') return { kind, space: value.space }
+  }
+}
 /** One session of another computer for this Mac's unified list: its ID, title, status word, time and project only. */
 function sessionItem(value) {
   if (!value || typeof value !== 'object' || typeof value.taskId !== 'string' || !SESSION_ID.test(value.taskId)) return undefined
@@ -503,7 +561,96 @@ function sessionItem(value) {
   }
   return item
 }
-function computerItem(value) {
+const directoryTime = value => shortText(value, 40) && Number.isFinite(Date.parse(value))
+function directoryAvatar(value) {
+  if (
+    !value
+    || !['round', 'curly', 'square', 'angle'].includes(value.bracket)
+    || !['dot', 'arc', 'oval', 'sleepy'].includes(value.eyes)
+    || !['ink', 'slate', 'pine', 'plum', 'wisteria', 'cocoa', 'sand', 'moss', 'mist', 'cobalt', 'teal', 'rose', 'coral'].includes(value.hue)
+  )
+    return
+  const face = { bracket: value.bracket, eyes: value.eyes, hue: value.hue }
+  if (
+    value.kind === 'matrix'
+    && [
+      'cat',
+      'shiba',
+      'bear',
+      'rabbit',
+      'panda',
+      'orca',
+      'owl',
+      'fox',
+      'duck',
+      'penguin',
+      'octo',
+      'ghost',
+      'sprout',
+      'cloud',
+      'heart',
+      'invader',
+      'mech',
+      'visor',
+      'astro',
+      'brackets',
+      'terminal',
+      'shield',
+      'radar',
+      'branch',
+      'bug',
+      'rocket',
+      'book',
+      'compass',
+      'spark',
+      'bell',
+      'globe',
+      'bolt',
+    ].includes(value.icon)
+  )
+    return { kind: 'matrix', ...face, icon: value.icon, tone: value.tone === 'tint' ? 'tint' : 'spark' }
+  if (value.kind === 'face') return { kind: 'face', ...face }
+}
+function directoryItems(value, kind) {
+  if (!Array.isArray(value) || value.length > 256) return
+  const result = []
+  const seen = new Set()
+  for (const row of value) {
+    const id = row?.id
+    if (!matches(id, kind === 'projects' ? PROJECT_ID : kind === 'rooms' ? ROOM_ID : AGENT_ID) || seen.has(id)) return
+    seen.add(id)
+    const name = kind === 'rooms' ? row.title : row.name
+    if (!oneLine(name, 80) || !name) return
+    if (kind === 'projects') {
+      if (id !== 'default') result.push({ id, name })
+      continue
+    }
+    if (!SESSION_STATUSES.has(row.status)) return
+    const status = {
+      status: row.status,
+      ...(directoryTime(row.lastReplyAt) ? { lastReplyAt: row.lastReplyAt } : {}),
+      ...(directoryTime(row.updatedAt) ? { updatedAt: row.updatedAt } : {}),
+    }
+    if (kind === 'rooms') {
+      if (!status.updatedAt) return
+      result.push({ id, title: name, ...status })
+      continue
+    }
+    if (typeof row.available !== 'boolean') return
+    const avatar = directoryAvatar(row.avatar)
+    const count = row.activeCodeCount
+    result.push({
+      id,
+      name,
+      ...status,
+      available: row.available,
+      ...(avatar ? { avatar } : {}),
+      ...(Number.isSafeInteger(count) && count >= 0 && count <= 100_000 ? { activeCodeCount: count } : {}),
+    })
+  }
+  return result
+}
+function computerItem(value, full) {
   if (!value || typeof value !== 'object' || typeof value.hostId !== 'string' || !HOST_ID.test(value.hostId)) return undefined
   if (!shortText(value.name, 90) || value.name.length === 0 || typeof value.local !== 'boolean' || !COMPUTER_STATES.has(value.state))
     return undefined
@@ -527,6 +674,8 @@ function computerItem(value) {
   if (value.sshTarget !== undefined) {
     if (!sshTargetText(value.sshTarget)) return undefined
     item.sshTarget = value.sshTarget
+    if (full && value.sshAllowed === true && value.state === 'online') item.sshAllowed = true
+    if (full && ['temporary', 'key-unverified'].includes(value.sshAuth)) item.sshAuth = value.sshAuth
   }
   // What waits there comes from that computer's Host: anything malformed drops it for that computer alone, never the list.
   const waiting =
@@ -542,16 +691,27 @@ function computerItem(value) {
   const sessions =
     !value.local && Array.isArray(value.sessions) && value.sessions.length <= SESSION_LIMIT ? value.sessions.map(sessionItem) : undefined
   if (sessions && !sessions.some(entry => entry === undefined)) item.sessions = sessions
+  if (full && !value.local && value.directoryVersion === 1 && value.state !== 'revoked') {
+    item.directoryVersion = 1
+    if (Number.isSafeInteger(value.generation) && value.generation > 0) item.generation = value.generation
+    item.canRun = value.canRun === true
+    if (value.hasMoreSessions === true) item.hasMoreSessions = true
+    for (const key of ['projects', 'agents', 'rooms']) {
+      const rows = directoryItems(value[key], key)
+      if (rows) item[key] = rows
+    }
+  }
   return item
 }
 function computersView(value, full) {
   if (!value || typeof value !== 'object' || !Array.isArray(value.computers) || value.computers.length > 17) return undefined
-  const computers = value.computers.map(computerItem)
+  const computers = value.computers.map(item => computerItem(item, full))
   if (computers.some(item => item === undefined)) return undefined
   // Another computer's page never holds what waits elsewhere, whatever arrives.
   if (!full)
     for (const item of computers) {
       delete item.sshTarget
+      delete item.origin
       delete item.waiting
       delete item.running
       delete item.sessions
@@ -560,6 +720,8 @@ function computersView(value, full) {
   if (full && value.activeHostId !== undefined) {
     if (typeof value.activeHostId !== 'string' || !HOST_ID.test(value.activeHostId)) return undefined
     view.activeHostId = value.activeHostId
+    const position = positionOf(value.position)
+    if (position) view.position = position
   }
   if (value.problem !== undefined) {
     if (value.problem !== 'credentials') return undefined
@@ -589,6 +751,9 @@ function computersView(value, full) {
         ...(adding.origin ? { origin: adding.origin } : {}),
         ...(adding.alias ? { alias: adding.alias } : {}),
         ...(adding.sshTarget ? { sshTarget: adding.sshTarget } : {}),
+        ...(matches(adding.managing, HOST_ID) ? { managing: adding.managing } : {}),
+        ...(SSH_PHASES.has(adding.step) ? { step: adding.step } : {}),
+        ...(Number.isInteger(adding.percent) && adding.percent >= 0 && adding.percent <= 100 ? { percent: adding.percent } : {}),
         ...(adding.fingerprint ? { fingerprint: adding.fingerprint } : {}),
         ...(prompt ? { prompt } : {}),
       }
@@ -622,6 +787,7 @@ function computerResult(value) {
       ok: true,
       ...(typeof value.hostId === 'string' && HOST_ID.test(value.hostId) ? { hostId: value.hostId } : {}),
       ...(typeof value.revokedThere === 'boolean' ? { revokedThere: value.revokedThere } : {}),
+      ...(['current', 'installed'].includes(value.update) ? { update: value.update } : {}),
     }
   return {
     ok: false,
@@ -629,6 +795,58 @@ function computerResult(value) {
     message: shortText(value.message, 200) ? value.message : '',
   }
 }
+function sshToolsApi() {
+  const port = n => Number.isSafeInteger(n) && n >= 1 && n <= 65535
+  const terminal = /^[0-9a-f-]{36}$/u
+  const project = value => value === undefined || matches(value, /^[a-zA-Z0-9_-]{1,64}$/u)
+  const reject = () => Promise.resolve({ ok: false, error: 'invalid-input', message: '' })
+  const call = async request => {
+    const response = await ipcRenderer.invoke('latch:computers:ssh-action', request)
+    if (!response?.ok || !response.ports) return computerResult(response)
+    if (
+      !Array.isArray(response.ports)
+      || response.ports.length > 8
+      || !response.ports.every(p => port(p?.localPort) && port(p?.remotePort))
+    )
+      return reject()
+    return { ok: true, ports: response.ports.map(({ localPort, remotePort }) => ({ localPort, remotePort })) }
+  }
+  return Object.freeze({
+    show: (hostId, projectId) =>
+      matches(hostId, HOST_ID) && project(projectId)
+        ? ipcRenderer.invoke('latch:computers:ssh-show', hostId, projectId).then(computerResult)
+        : reject(),
+    start: (id, hostId, projectId, cols, rows) =>
+      matches(id, terminal) && matches(hostId, HOST_ID) && project(projectId) && Number.isInteger(cols) && Number.isInteger(rows)
+        ? call({ op: 'start', id, hostId, projectId, cols, rows })
+        : reject(),
+    close: id => (matches(id, terminal) ? call({ op: 'close', id }) : reject()),
+    input: (id, bytes) =>
+      matches(id, terminal) && bytes instanceof Uint8Array && bytes.length <= 65536 ? call({ op: 'input', id, bytes }) : reject(),
+    size: (id, cols, rows) =>
+      matches(id, terminal) && Number.isInteger(cols) && Number.isInteger(rows) ? call({ op: 'size', id, cols, rows }) : reject(),
+    ack: (id, sequence) => (matches(id, terminal) && Number.isSafeInteger(sequence) ? call({ op: 'ack', id, sequence }) : reject()),
+    ports: (op, hostId, remotePort) =>
+      matches(hostId, HOST_ID) && (op === 'list' || (['forward', 'remove', 'visit'].includes(op) && port(remotePort)))
+        ? call({ op, hostId, remotePort })
+        : reject(),
+    subscribe: callback => {
+      if (typeof callback !== 'function') return () => {}
+      const listener = (_event, value) => {
+        if (!value || !matches(value.hostId, HOST_ID)) return
+        const { type, hostId, projectId, id, bytes, sequence, code } = value
+        if (type === 'show' && project(projectId)) callback({ type, hostId, projectId })
+        if (!matches(id, terminal)) return
+        if (type === 'output' && bytes instanceof Uint8Array && bytes.length <= 65536 && Number.isSafeInteger(sequence))
+          callback({ type, hostId, id, bytes, sequence })
+        if (type === 'exit' && Number.isInteger(code)) callback({ type, hostId, id, code })
+      }
+      ipcRenderer.on('latch:computers:ssh-tool-event', listener)
+      return () => ipcRenderer.removeListener('latch:computers:ssh-tool-event', listener)
+    },
+  })
+}
+
 function computersApi(full) {
   const api = {
     list: () => ipcRenderer.invoke('latch:computers:list').then(value => computersView(value, full)),
@@ -672,7 +890,35 @@ function computersApi(full) {
   if (!full && process.argv.includes('--latch-switch-in-main-window')) api.switchesInMainWindow = true
   if (!full && process.argv.includes('--latch-embedded-stage')) {
     api.embeddedStage = true
-    api.reportStageReady = () => ipcRenderer.send('latch:computers:stage-ready')
+    api.reportStageReady = version =>
+      version === 1 ? ipcRenderer.send('latch:computers:stage-ready', 1) : ipcRenderer.send('latch:computers:stage-ready')
+    // A cold view may finish its document before the authenticated React tree mounts.
+    let early
+    let subscriber
+    ipcRenderer.on('latch:computers:destination', (_event, id, value) => {
+      const target = destinationOf(value)
+      if (!target || !Number.isSafeInteger(id) || id <= 0) return
+      if (subscriber) subscriber(id, target)
+      else early = { id, target }
+    })
+    api.subscribeDestination = callback => {
+      if (typeof callback !== 'function') return () => {}
+      subscriber = callback
+      const held = early
+      early = undefined
+      if (held) callback(held.id, held.target)
+      return () => {
+        if (subscriber === callback) subscriber = undefined
+      }
+    }
+    api.reportParked = taskId => {
+      if (matches(taskId, SESSION_ID)) ipcRenderer.send('latch:computers:parked', taskId)
+    }
+    api.reportPosition = (id, result, position) => {
+      if (!Number.isSafeInteger(id) || id < 0 || !['opened', 'unavailable', 'draft', 'busy'].includes(result)) return
+      const checked = positionOf(position)
+      if (checked) ipcRenderer.send('latch:computers:position', id, result, checked)
+    }
     api.getStageMode = () =>
       ipcRenderer.invoke('latch:computers:stage-mode').then(value => (value === 'embedded' || value === 'full' ? value : undefined))
     api.subscribeStageMode = callback => {
@@ -738,6 +984,18 @@ function computersApi(full) {
     }
   if (full) {
     /** Reports the main window's right-stage insets (or null for full window) for an embedded remote computer view. */
+    api.navigate = (hostId, value) => {
+      const target = destinationOf(value)
+      if (!target || !matches(hostId, HOST_ID)) return Promise.resolve(computerResult(undefined))
+      return ipcRenderer.invoke('latch:computers:navigate', hostId, target).then(computerResult)
+    }
+    api.olderSessions = async (hostId, after) => {
+      if (!matches(hostId, HOST_ID) || !matches(after, SESSION_ID)) return
+      const page = await ipcRenderer.invoke('latch:computers:older', hostId, after)
+      if (!page || !Array.isArray(page.items) || page.items.length > SESSION_LIMIT || typeof page.hasMore !== 'boolean') return
+      const items = page.items.map(sessionItem)
+      if (items.every(Boolean)) return { items, hasMore: page.hasMore }
+    }
     api.setStageInsets = insets => {
       if (insets === null) {
         ipcRenderer.send('latch:computers:stage-insets', null)
@@ -832,10 +1090,15 @@ function computersApi(full) {
       }
       return ipcRenderer.invoke('latch:computers:ssh-prompt', promptId, payload).then(computerResult)
     }
-    /** Starts a stopped remote Latch Host over SSH (by listed SSH hostId or raw SSH target). */
+    api.sshTools = sshToolsApi()
+    api.manageSsh = (hostId, mode) =>
+      matches(hostId, HOST_ID) && (mode === 'reconnect' || mode === 'update')
+        ? ipcRenderer.invoke('latch:computers:manage-ssh', hostId, mode).then(computerResult)
+        : Promise.resolve(computerResult(undefined))
+    /** Starts a stopped remote Latch Host over SSH for a verified binding only. */
     api.startSshHost = targetOrHostId => {
       const trimmed = typeof targetOrHostId === 'string' ? targetOrHostId.trim() : ''
-      if (!HOST_ID.test(trimmed) && !sshTargetText(trimmed)) {
+      if (!HOST_ID.test(trimmed)) {
         return Promise.resolve({ ok: false, error: 'ssh-target-invalid', message: '' })
       }
       return ipcRenderer.invoke('latch:computers:start-ssh-host', trimmed).then(value => {
@@ -887,6 +1150,7 @@ const remoteControlResult = value => {
 }
 const remoteControlApi = SSH_MANAGED
   ? Object.freeze({
+      showTools: projectId => ipcRenderer.invoke('latch:computers:ssh-show', undefined, projectId).then(computerResult),
       browse: input => {
         if (input !== undefined && (!input || typeof input !== 'object' || Array.isArray(input))) {
           return Promise.resolve(REMOTE_CONTROL_INVALID)

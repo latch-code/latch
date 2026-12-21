@@ -2,12 +2,12 @@
 
 | 路径 | 用途 |
 | --- | --- |
-| `src/{server,task-delta,task-content}.ts`、`routes/` | HTTP/SSE、认证、投影、限速 |
-| `src/native*.ts`、`relay/` | 连接、发现、地址目录与撤销通知（RELAY.md） |
+| `src/{server,task-*,computer-directory}.ts`、`routes/` | HTTP/SSE、认证、按设备投影、限速 |
+| `src/native*.ts`、`relay/` | 连接、发现、目录、撤销（RELAY.md） |
 | `src/{auth,presence*,agent-probes,audit,policy,egress,model-*,risk,paths}.ts`、`model-gateway/` | 登记、确认、审计、策略、网关、风险、路径 |
-| `src/{host-state,crypto,identity,hub,session-meta,session-reviews,history-import,prompt-queues,questions,config,providers,agent-*}.ts` | 状态/锁/回执/审查 |
+| `src/{host-state,crypto,identity,hub,session-*,history-import,prompt-queues,questions,config,providers,agent-*}.ts` | 状态/锁/回执/审查 |
 | `src/plugins/` | `providers/`、`tools/`、`standard`、`workspace/marketplace` |
-| `scripts/` | 启停、CLI、桌面与构建 |
+| `scripts/` | 启停、CLI、桌面及 Linux npm 包 |
 
 不变量：
 - [账号目录](../../docs/HARNESSES.md#同一个-harness-的多个账号)仅 Host 可见，本机确认，解绑仍私有。

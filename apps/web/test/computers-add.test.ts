@@ -44,6 +44,17 @@ const MAIN_CODES = [
   'ssh-forward-failed',
   'ssh-target-invalid',
   'ssh-failed',
+  'ssh-unsupported',
+  'ssh-package',
+  'ssh-runtime',
+  'ssh-install-conflict',
+  'ssh-integrity',
+  'ssh-install-failed',
+  'ssh-host-busy',
+  'ssh-newer-version',
+  'ssh-port-changed',
+  'ssh-restart-required',
+  'ssh-paired-offline',
   'ssh-host-unknown',
 ]
 

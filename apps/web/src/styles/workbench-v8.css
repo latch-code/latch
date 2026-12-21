@@ -1029,7 +1029,7 @@ button.overview-agent-line:hover {
   display: none;
 }
 /* Use the available height before asking the user to scroll through detected Harnesses. Other notices keep their own height. */
-.code-home-input:has(.harness-found[data-open]) {
+.code-home-input:has(.harness-found[data-open], .remote-setup-card) {
   max-height: 100%;
 }
 .code-home-notices:has(> .harness-found) {

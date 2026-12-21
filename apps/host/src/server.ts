@@ -109,6 +109,7 @@ import { QuotaResetReceipts, quotaResetIdempotencyKey, type QuotaResetRecord } f
 import { ReviewNotes } from './review-notes.ts'
 import { SessionReviews } from './session-reviews.ts'
 import { AgentRoomStore, summarizeAttachmentsPreview, summarizeImPreview } from './agent-rooms.ts'
+import { computerDirectory } from './computer-directory.ts'
 import { AgentPlans, canPropose } from './agent-plans.ts'
 import { workProposalInputSchema, workProposalKey } from './routes/work-proposals.ts'
 import { agentDigest } from './agent-digest.ts'
@@ -1625,6 +1626,7 @@ interface EventStream {
   historyTail?: true
   queuePreview?: true
   activityUpdates?: true
+  directoryOnly?: true
   scope: string
 }
 
@@ -14813,8 +14815,12 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
      * `GET /link/api/snapshot?part=attention`: what the desktop app's notifications, tray and computer list read of a
      * snapshot. The catalog keeps only its features and each project's ID and name.
      */
-    function attentionSnapshot(snapshot: AppSnapshot, catalog: AttentionCatalog | undefined) {
-      return {
+    function attentionSnapshot(
+      snapshot: AppSnapshot,
+      catalog: AttentionCatalog | undefined,
+      directory?: ReturnType<typeof computerDirectory>,
+    ) {
+      const common = {
         instanceId: snapshot.instanceId,
         revision: snapshot.revision,
         device: snapshot.device,
@@ -14823,16 +14829,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         version: snapshot.version,
         hostTime: snapshot.hostTime,
         demo: snapshot.demo,
+        ...(snapshot.notifications ? { notifications: snapshot.notifications } : {}),
+        ...(catalog ? { catalog } : {}),
+      }
+      if (directory) return { ...common, ...directory }
+      return {
+        ...common,
         tasks: snapshot.tasks,
         ...(snapshot.tasksComplete ? { tasksComplete: snapshot.tasksComplete, tasksAsOf: snapshot.tasksAsOf } : {}),
         approvals: snapshot.approvals,
-        ...(snapshot.notifications ? { notifications: snapshot.notifications } : {}),
         ...(snapshot.sourceReplyRevision ? { sourceReplyRevision: snapshot.sourceReplyRevision } : {}),
         ...(snapshot.sourceReplyAttention ? { sourceReplyAttention: snapshot.sourceReplyAttention } : {}),
         ...(snapshot.customAgents ? { customAgents: snapshot.customAgents } : {}),
         ...(snapshot.generalAgent ? { generalAgent: snapshot.generalAgent } : {}),
         ...(snapshot.automations ? { automations: snapshot.automations } : {}),
-        ...(catalog ? { catalog } : {}),
       }
     }
 
@@ -17108,6 +17118,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // A connection can join while an older batch awaits an external Bridge.
       // Equal revisions are valid for different events in the same batch.
       if (event.revision < stream.lastSentRevision) return
+      // Tool/model phase changes and live room text do not change the desktop directory.
+      if (stream.directoryOnly && event.type === 'tasks-invalidated' && (webInvalidations.has(event) || event.roomLive)) return
       // Disconnect lagging readers; native readers accept windowed frames up to ~400 KiB.
       // Relay connections pace through 25–400 KiB/s padding grids, so grant a longer drain grace within the 4 MiB hard cap.
       const isRelayStream = stream.nativeOpening?.listener.listener === 'native-relay'
@@ -23654,6 +23666,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         // What waits for someone, for the desktop app's notifications, tray and computer list: the same sessions,
         // approvals and notifications with the same checks, without presets, 待办, proposals, teams or plugin pages.
         const attentionOnly = part === 'attention'
+        // Older Hosts ignore this opt-in and still serve the original attention snapshot.
+        const wantsDirectory = attentionOnly && !nativeOpening && req.headers['x-latch-directory'] === 'v1'
+        const after = wantsDirectory ? req.headers['x-latch-directory-after'] : undefined
+        if (after !== undefined && (typeof after !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(after)))
+          throw new AppError(400, 'snapshot-part-invalid', '无法识别这一页会话。')
         const snapshotRevision = revision
         const mayDefine = !attentionOnly && caller.device.scopes.includes('admin') && isLocalListener(caller.connection.listener)
         const offers = mayDefine ? presetsToOffer() : []
@@ -23874,11 +23891,24 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           dataScope: scope,
           nativeWithoutWindow: !hasBodyWindow(),
           attentionOnly,
-          allowAttentionExcerpt: attentionOnly && isLocalListener(caller.connection.listener) && hasBodyWindow(),
+          allowAttentionExcerpt: attentionOnly && !wantsDirectory && isLocalListener(caller.connection.listener) && hasBodyWindow(),
         })
+        const directory = wantsDirectory
+          ? computerDirectory(snapshot, {
+              ...(after ? { after } : {}),
+              ...(privateAgentView(caller) && snapshot.customAgents && !customAgents.hasPending()
+                ? {
+                    chats: customAgents.chats(),
+                    rooms: agentRoomRoutes.summaries(snapshot.tasks, snapshot.approvals),
+                    handoffs: handoffs.summaries(new Set(snapshot.tasks.map(task => task.id))) ?? [],
+                    teams: teamRoutes.summaries(scope),
+                  }
+                : {}),
+            })
+          : undefined
         traffic.response(
           'snapshot',
-          await jsonTextAsync(res, JSON.stringify(attentionOnly ? attentionSnapshot(snapshot, shortCatalog) : snapshot), 200, {
+          await jsonTextAsync(res, JSON.stringify(attentionOnly ? attentionSnapshot(snapshot, shortCatalog, directory) : snapshot), 200, {
             skipCompression: isLocalListener(listener.listener) || listener.listener === 'loopback-tcp',
             beforeSend,
           }),
@@ -23960,6 +23990,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           lastSentRevision: nativeOpening && resume?.kind === 'events' ? 0 : revision,
           meter,
           scope: JSON.stringify([caller.device.dataScope, caller.device.scopes.toSorted()]),
+          ...(!sessionId && !nativeOpening && query.get('directory') === '1' ? { directoryOnly: true as const } : {}),
           ...(!nativeOpening && !isNativeListener(listener.listener) && query.get('activity') === '1'
             ? { activityUpdates: true as const }
             : {}),

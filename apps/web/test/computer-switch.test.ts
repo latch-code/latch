@@ -7,7 +7,8 @@ import { ComputerChip, LocalComputerBar, OtherComputersSessions, OtherComputersW
 import { useProjectReorder, type ProjectReorder } from '../src/components/useProjectReorder.ts'
 import { cutRemoteSessions, orderComputerLists, otherComputerLists, otherWaiting, REMOTE_SHELF_LIMIT } from '../src/core/computers.ts'
 import { useOpenedMark } from '../src/core/attend.ts'
-import type { ComputerResult, ComputersView, LatchShell } from '../src/core/shell.ts'
+import type { ComputerResult, ComputersView, LatchShell, SshToolEvent } from '../src/core/shell.ts'
+import { useSshPanels } from '../src/shell/useSshPanels.tsx'
 
 const localId = 'a'.repeat(52)
 const remoteId = 'b'.repeat(52)
@@ -40,6 +41,73 @@ const snapshot: AppSnapshot = {
   approvals: [],
   demo: false,
 }
+
+it('unmounts a minimized SSH panel on scope loss and never resurrects its output when access returns', () => {
+  const second = 'c'.repeat(52)
+  let send!: (event: SshToolEvent) => void
+  const ok = async () => ({ ok: true }) as const
+  const allowed: ComputersView = {
+    computers: [remoteId, second].map(hostId => ({
+      hostId,
+      name: hostId,
+      state: 'online',
+      local: false,
+      sshTarget: 'worker',
+      sshAllowed: true,
+    })),
+  }
+  window.latchShell = {
+    kind: 'electron',
+    platform: 'darwin',
+    devMode: true,
+    computers: {
+      list: async () => allowed,
+      subscribe: () => () => {},
+      open: ok,
+      sshTools: {
+        subscribe: callback => {
+          send = callback
+          return () => {}
+        },
+        input: ok,
+        show: ok,
+        start: ok,
+        size: ok,
+        close: ok,
+        ack: ok,
+        ports: async () => ({ ok: true, ports: [] }),
+      },
+    },
+  }
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  const Stage = (props: ComputersView) => {
+    const { dialogs, minimized } = useSshPanels(props)
+    return createElement('div', { 'data-panels': dialogs?.length }, minimized)
+  }
+  const display = (state: ComputersView) => act(() => root.render(createElement(Stage, state)))
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  try {
+    display(allowed)
+    act(() => send({ type: 'show', hostId: remoteId }))
+    act(() => send({ type: 'show', hostId: second }))
+    expect(container.querySelector('[data-panels="2"] button')?.textContent).toContain(remoteId)
+    display({
+      computers: [{ hostId: remoteId, name: remoteId, state: 'online', local: false, sshTarget: 'worker' }, allowed.computers[1]!],
+    })
+    expect(container.querySelector('[data-panels="1"]')).toBeTruthy()
+    expect(container.querySelector('button')).toBeNull()
+    display(allowed)
+    expect(container.querySelector('[data-panels="1"]')).toBeTruthy()
+    display(view)
+    expect(container.querySelector('[data-panels="0"]')).toBeTruthy()
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    delete window.latchShell
+    vi.unstubAllGlobals()
+  }
+})
 
 it('keeps a failed switch open so the same control can retry it', async () => {
   // The menu focuses its first row, whose hover is a tooltip: happy-dom has no popover layer to show it in.

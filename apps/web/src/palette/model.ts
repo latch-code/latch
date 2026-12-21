@@ -13,6 +13,7 @@ const COPY = defineCopy(
     recent: '最近会话',
     commands: '命令',
     sessions: '会话',
+    remote: '其他电脑',
     partialSessions: '只显示了部分会话，请缩小搜索范围。',
     agents: '我的 Agent',
     settings: '设置',
@@ -31,6 +32,7 @@ const COPY = defineCopy(
     recent: 'Recent sessions',
     commands: 'Commands',
     sessions: 'Sessions',
+    remote: 'Other computers',
     partialSessions: 'Showing some sessions. Narrow your search.',
     agents: 'My Agents',
     settings: 'Settings',
@@ -42,7 +44,7 @@ const COPY = defineCopy(
   },
 )
 
-export type PaletteLevel = 'root' | 'files'
+export type PaletteLevel = 'root' | 'files' | 'computers'
 
 export interface PaletteEntry {
   id: string
@@ -228,6 +230,7 @@ export function paletteGroups({
   files,
   agents,
   myAgents = [],
+  remote = [],
   settings,
   commands,
   messages,
@@ -240,11 +243,24 @@ export function paletteGroups({
   agents: readonly PaletteEntry[]
   /** 我的 Agent, each opening its page. */
   myAgents?: readonly PaletteEntry[]
+  remote?: readonly PaletteEntry[]
   settings: readonly PaletteEntry[]
   commands: readonly PaletteEntry[]
   messages?: PaletteSearchState | undefined
 }): PaletteGroup[] {
   const typed = query.trim()
+  if (level === 'computers') {
+    const rows = matchEntries(remote, typed)
+    return rows.length
+      ? [
+          {
+            label: COPY.remote,
+            rows: rows.slice(0, SESSION_ROWS),
+            notes: rows.length > SESSION_ROWS ? [{ text: COPY.partialSessions }] : [],
+          },
+        ]
+      : []
+  }
   if (level === 'files') {
     const state = files ?? { rows: [], loading: false, error: '', truncated: false }
     return [{ label: COPY.files, rows: state.rows, notes: searchNotes(state, { ...FILE_WORDS, none: COPY.noFiles }) }]
@@ -252,6 +268,7 @@ export function paletteGroups({
   if (!typed)
     return [sessionGroup(COPY.recent, [...recent]), { label: COPY.commands, rows: commands.filter(command => command.root) }].filter(shown)
   const matchedSessions = matchEntries(sessions, typed)
+  const elsewhere = matchEntries(remote, typed)
   const settingsGroup = { label: COPY.settings, rows: matchEntries(settings, typed) }
   const commandsGroup = { label: COPY.commands, rows: matchEntries(commands, typed) }
   // A section found only by a word on its page (密度 under 外观) stays below a command named by the words.
@@ -261,6 +278,11 @@ export function paletteGroups({
     {
       ...sessionGroup(COPY.sessions, matchedSessions.slice(0, SESSION_ROWS)),
       notes: matchedSessions.length > SESSION_ROWS ? [{ text: COPY.partialSessions }] : [],
+    },
+    {
+      label: COPY.remote,
+      rows: elsewhere.slice(0, SESSION_ROWS),
+      notes: elsewhere.length > SESSION_ROWS ? [{ text: COPY.partialSessions }] : [],
     },
     { label: COPY.files, rows: files?.rows ?? [], notes: files ? searchNotes({ ...files, loading: false }, FILE_WORDS) : [] },
     { label: COPY.agents, rows: matchEntries(myAgents, typed) },

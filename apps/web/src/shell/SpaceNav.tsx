@@ -418,11 +418,17 @@ export function NavFoot({
 }
 
 /** The switch's state and way, where the Host has 我的 Agent. */
-export function shellSpaces(shell: Pick<ShellState, 'entries' | 'space' | 'goSpace' | 'waits' | 'route'>): SpacesProps | undefined {
+export function shellSpaces(
+  shell: Pick<ShellState, 'entries' | 'space' | 'goSpace' | 'waits' | 'route'> & { remoteStageActive?: boolean },
+): SpacesProps | undefined {
   if (!shell.entries.includes('agents')) return undefined
   // 应用 belongs to both places: either segment goes back to its own place.
   const shared = shell.route.entry === 'apps'
-  return { space: shared ? null : shell.route.start ? 'code' : shell.space, onSpace: shell.goSpace, waits: shell.waits }
+  return {
+    space: shared ? null : shell.route.start && !shell.remoteStageActive ? 'code' : shell.space,
+    onSpace: shell.goSpace,
+    waits: shell.waits,
+  }
 }
 
 /** 新建 Agent as the shell draws it: the sidebar's compact action, or an icon button in the title row / tablet rail. */
@@ -454,13 +460,17 @@ export function ShellNewAgent({
 
 /** 总览 in the sidebar's top rows: 我的 Agent's own; Code has none (新会话 is its start screen). */
 export function shellOverview(
-  shell: Pick<ShellState, 'space' | 'route' | 'entries' | 'openMyAgent'> & { marketplace?: boolean | undefined },
+  shell: Pick<ShellState, 'space' | 'route' | 'entries' | 'openMyAgent'> & {
+    marketplace?: boolean | undefined
+    remoteStageActive?: boolean
+  },
 ): { active: boolean; open: () => void } | undefined {
   const { route } = shell
-  if (!shell.entries.includes('agents') || shell.space !== 'agents' || route.start) return undefined
+  if (!shell.entries.includes('agents') || shell.space !== 'agents' || (route.start && !shell.remoteStageActive)) return undefined
   return {
     active:
-      route.entry === 'agents'
+      !shell.remoteStageActive
+      && route.entry === 'agents'
       && route.myAgent === undefined
       && !route.topics
       && !route.schedules

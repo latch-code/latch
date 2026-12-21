@@ -56,7 +56,7 @@ import { harnessCommandSource } from '../composer/SlashCommands.tsx'
 import { sentPrompts } from '../composer/promptHistory.ts'
 import { loadOlderHistory } from '../core/sessionHistory.ts'
 import { FORK_CONTINUATION_PROMPT, forkSource } from '../forkChoice.ts'
-import { APPROVAL_COPY, CODE_ROOT_COPY, computerName } from '../core/securityCopy.ts'
+import { APPROVAL_COPY, CODE_ROOT_COPY } from '../core/securityCopy.ts'
 import { CONNECTION_COPY } from '../core/hostState.ts'
 import { projectOf } from '../sessions.ts'
 import { seedWaiting } from '../history/model.ts'
@@ -565,7 +565,7 @@ export function SessionComposer({
         || COMPOSER_COPY.service(runningInfo ? harnessName(runningInfo) : 'Harness')
       : undefined
   // Latch's own sentences name the computer on any page but the Latch app on it.
-  const computer = access.local ? undefined : computerName(shell.snapshot.hostName)
+  const computer = access.local ? undefined : shell.computer
   const lastMessage = current?.summary.id === selectedId ? current?.messages.at(-1) : undefined
   // Sessions this page handed to the terminal, each with the message that was last then: the caption under the input
   // goes by itself once the conversation has a newer one, sent from here or anywhere else.
@@ -1153,7 +1153,7 @@ export function SessionComposer({
         onTransferredDraft={() => {
           if (!attachmentDraft.items.length) setSubmissionDraft('')
         }}
-        onAddComputer={canAddComputer ? () => openSettings('computers') : undefined}
+        onAddComputer={canAddComputer ? () => openSettings('computers', { addComputer: true }) : undefined}
       />
       {(teamAvailable || base.creatorAvailable || base.creator || base.teamMode) && !submission.fork && !base.board && (
         <span>

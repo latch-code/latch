@@ -189,7 +189,7 @@ export function ShellComputer({
         settings: settings ? () => shell.openSettings('computers') : undefined,
         devices: devices ? { open: () => shell.openSettings('devices'), count: shell.access.admin } : undefined,
         connect: pair ? () => shell.openSettings('devices') : undefined,
-        addComputer: settings && shellComputers()?.add ? () => shell.openSettings('computers') : undefined,
+        addComputer: settings && shellComputers()?.add ? () => shell.openSettings('computers', { addComputer: true }) : undefined,
       }}
       trigger={trigger}
     />
@@ -215,7 +215,7 @@ export function WorkbenchConnection({ shell, inert }: { shell: ShellState; inert
   const activeComputer = typeof window !== 'undefined' ? activeDesktopComputer(computers, window.location) : undefined
   const viewingRemote = Boolean(shell.remoteStageActive && activeComputer && !activeComputer.local)
   const connected = viewingRemote ? activeComputer!.state === 'online' : shell.connection === 'connected'
-  const transport = viewingRemote ? '' : shellTransport(shell)
+  const transport = viewingRemote ? (activeComputer?.origin ? 'HTTPS' : activeComputer?.sshTarget ? 'SSH' : '') : shellTransport(shell)
   const statusText = viewingRemote ? computerState(activeComputer!).text : CONNECTION_WORDS[shell.connection]
   const online =
     (viewingRemote || shell.connection === 'connected') && computers && !computers.problem

@@ -144,7 +144,7 @@ const BROWSER_SCOPES: readonly DeviceScope[] = ['view', 'run', 'approve:standard
 const COMMANDS = `  version                                  查看 Latch 版本
   status [--json]                          查看本机 Host 状态
   stop [--force]                           停止已核对身份的 Host；忙时需要 --force
-  host start [--daemon] [--json]           后台启动本机 Host 并等待就绪
+  host start [--daemon] [--port <端口>] [--json]  后台启动本机 Host 并等待就绪
   host restart [--force] [--json]          平滑重启运行中的 Host；有活跃会话时需要 --force
   fs browse [--path <目录>] [--show-hidden] [--json]
                                            列出本机目录（Host 运行中）
@@ -170,6 +170,7 @@ const COMMANDS = `  version                                  查看 Latch 版本
                                            列出并确认模型服务的地址，本机或局域网地址同时允许 Host 访问（Host 已停止）。
                                            在终端上输入 y 确认；非交互环境用 --expect-url 写出要确认的地址
   project list [--json]                    列出项目与其中的文件夹（Host 运行中或已停止）
+  project path <项目 ID>                   输出可用项目的主目录（Host 运行中）
   project add <路径…> [--name <名称>] [--yes] [--json]
                                            用这些文件夹新建项目，第一个是主文件夹（Host 运行中或已停止）
   project add-folder <项目 ID> <路径…> [--yes] [--json]
@@ -203,6 +204,7 @@ function parseArgs(argv: string[]): { positional: string[]; flags: Map<string, s
     '--name',
     '--workspace',
     '--expect-url',
+    '--expect-host',
     '--out',
     '--file',
     '--path',
@@ -268,13 +270,18 @@ async function hostMatchesInstalledBuild(info: HostInfo): Promise<boolean> {
   return build !== undefined && info.build === build
 }
 
-async function compatibleHost(dataDir: string): Promise<{ state: HostState; info: HostInfo } | undefined> {
+async function verifiedHost(dataDir: string): Promise<{ state: HostState; info: HostInfo } | undefined> {
   const state = await readHostState(dataDir)
   const info = state && (await verifyHostState(state))
   if (!state || !info) return undefined
-  if (PACKAGED && !(await hostMatchesInstalledBuild(info)))
-    throw new CliError('运行中的 Host 与此 Latch 应用版本不一致，请重启 Latch 后重试。')
   return { state, info }
+}
+
+async function compatibleHost(dataDir: string): Promise<{ state: HostState; info: HostInfo } | undefined> {
+  const host = await verifiedHost(dataDir)
+  if (host && PACKAGED && !(await hostMatchesInstalledBuild(host.info)))
+    throw new CliError('运行中的 Host 与此 Latch 应用版本不一致，请重启 Latch 后重试。')
+  return host
 }
 
 async function runningHost(dataDir: string): Promise<{ state: HostState; info: HostInfo }> {
@@ -802,6 +809,28 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       legacyRuntime: program !== 'latch',
     })
     const key = `${group} ${command ?? ''}`
+    // A configured SSH alias may later resolve to a different machine. Check its running Host
+    // before reading stdin or changing anything, including an explicitly requested restart.
+    const expectedHost = flags.get('--expect-host')
+    if (expectedHost !== undefined) {
+      const mismatch = 'SSH 目标与已配对的 Host 不符。请核对 SSH 配置。'
+      if (typeof expectedHost !== 'string' || !/^[a-z2-7]{52}$/u.test(expectedHost)) throw new CliError(mismatch)
+      const running = await verifiedHost(dataDir)
+      // Reconnecting a stopped Host must never create a fresh identity on a different machine.
+      const actual =
+        running?.info.hostId
+        ?? (key === 'host start'
+          ? (await loadOrCreateHostIdentity(dataDir, { existingOnly: true }).catch(() => undefined))?.hostId
+          : undefined)
+      if (actual !== expectedHost) throw new CliError(mismatch)
+    }
+    const port = flags.get('--port')
+    if (
+      (key === 'host start' || key === 'host restart')
+      && port !== undefined
+      && (typeof port !== 'string' || !/^\d{1,5}$/u.test(port) || Number(port) > 65535)
+    )
+      throw new CliError('端口须为 0 到 65535 之间的整数。')
 
     if (group === 'stop' && command === undefined) {
       return await runStop(['--data-dir', dataDir, ...(flags.has('--force') ? ['--force'] : [])], {
@@ -831,6 +860,8 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
               ...(info
                 ? {
                     version: info.version,
+                    hostId: info.hostId,
+                    loopbackPort: Number(new URL(info.loopbackOrigin).port),
                     pid: info.pid,
                     needsRestart,
                     ...(info.runtime ? { runtime: info.runtime } : {}),
@@ -857,6 +888,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       const workspaceFlag = flags.get('--workspace')
       const started = await startHostDaemon({
         dataDir,
+        ...(typeof port === 'string' ? { port } : {}),
         ...(typeof workspaceFlag === 'string' ? { workspace: resolve(io.cwd, workspaceFlag) } : {}),
         env: io.env,
         cwd: io.cwd,
@@ -868,7 +900,8 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
 
     if (key === 'host restart') {
       const force = flags.has('--force')
-      const existing = await compatibleHost(dataDir)
+      // Restart is the way out after a package upgrade. Only the socket-verified process can be stopped.
+      const existing = await verifiedHost(dataDir)
       if (existing) {
         const running = existing.info.activity?.running ?? existing.info.activeSessions
         const waiting = existing.info.activity?.waiting ?? 0
@@ -904,6 +937,7 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       const workspaceFlag = flags.get('--workspace')
       const restarted = await startHostDaemon({
         dataDir,
+        ...(typeof port === 'string' ? { port } : existing ? { port: new URL(existing.info.loopbackOrigin).port } : {}),
         ...(typeof workspaceFlag === 'string' ? { workspace: resolve(io.cwd, workspaceFlag) } : {}),
         env: io.env,
         cwd: io.cwd,
@@ -1273,6 +1307,14 @@ export async function runLatch(argv: string[], io: CliIO): Promise<number> {
       } finally {
         await lock.release()
       }
+      return 0
+    }
+    if (key === 'project path') {
+      const { state } = await runningHost(dataDir)
+      const { workspaces } = (await api(state, 'GET', 'cli/projects')) as { workspaces: WorkspaceInfo[] }
+      const selected = workspaces.find(item => item.id === rest[0] && item.id !== 'default')
+      if (!selected || selected.unavailable || !isPrintableText(selected.path)) throw new CliError('项目不可用，请检查目录。')
+      out(selected.path)
       return 0
     }
     if (key === 'project list') {
@@ -1999,6 +2041,7 @@ async function readStdinJsonObject(io: CliIO): Promise<Record<string, unknown>> 
  */
 async function startHostDaemon(options: {
   dataDir: string
+  port?: string
   workspace?: string
   env: NodeJS.ProcessEnv
   cwd: string
@@ -2011,6 +2054,7 @@ async function startHostDaemon(options: {
 
   const recorded = await readProjectContext(options.dataDir)
   const args = ['--disable-sigusr1', entry, '--data-dir', options.dataDir]
+  if (options.port) args.push('--port', options.port)
   const workspace = options.workspace ?? recorded?.workspaceRoot
   if (workspace) args.push('--workspace', workspace)
   if (process.platform === 'linux') args.push('--headless')

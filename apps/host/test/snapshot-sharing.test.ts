@@ -175,6 +175,43 @@ describe('snapshot reads shared across revisions', () => {
 })
 
 describe('the attention part of a snapshot', () => {
+  it('pages remote Code at the Host while retaining live attention outside the page, without sending private detail', async () => {
+    const { device, sessions, notify } = await fixture()
+    for (let i = 0; i < 3000; i++) {
+      sessions.push({
+        ...sessions[0]!,
+        id: `code-${String(i).padStart(7, '0')}`,
+        title: 'Review integration results for data import and sync',
+        updatedAt: new Date(Date.now() - i * 1_000).toISOString(),
+      })
+    }
+    sessions.at(-1)!.status = 'waiting-approval'
+    notify()
+    const read = async (after?: string) => {
+      const res = await device.request('snapshot?part=attention', {
+        headers: { 'x-latch-directory': 'v1', ...(after ? { 'x-latch-directory-after': after } : {}) },
+      })
+      expect(res.status).toBe(200)
+      const body = await res.text()
+      expect(Buffer.byteLength(body)).toBeLessThan(32 * 1024)
+      return JSON.parse(body) as { directory: { version: number; sessionIds: string[]; hasMore: boolean }; tasks: TaskSummary[] }
+    }
+    const first = await read()
+    expect(first.directory).toMatchObject({ version: 1, hasMore: true })
+    expect(first.directory.sessionIds).toHaveLength(60)
+    expect(first.tasks).toHaveLength(61)
+    expect(first.tasks.find(item => item.id === sessions.at(-1)!.id)).toMatchObject({ status: 'waiting-approval' })
+    expect(first.tasks[0]).not.toHaveProperty('harnessId')
+    expect(first).not.toHaveProperty('tasksComplete')
+    const second = await read(first.directory.sessionIds.at(-1))
+    expect(second.directory.sessionIds).toHaveLength(60)
+    expect(new Set([...first.directory.sessionIds, ...second.directory.sessionIds]).size).toBe(120)
+    expect(
+      (await device.request('snapshot?part=attention', { headers: { 'x-latch-directory': 'v1', 'x-latch-directory-after': '../invalid' } }))
+        .status,
+    ).toBe(400)
+  })
+
   it('holds what the desktop app reads, with the same sessions, and leaves the rest out', async () => {
     const { device } = await fixture()
     const full = await device.json<AppSnapshot>('snapshot')

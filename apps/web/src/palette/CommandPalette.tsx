@@ -27,6 +27,8 @@ const COPY = defineCopy(
     untitled: '未命名会话',
     archived: ' · 已归档',
     searchFiles: '搜索文件',
+    computers: '搜索其他电脑',
+    computerPlaceholder: '仅在此窗口筛选电脑、项目、Agent 和最近会话…',
     palette: '命令面板',
     fileLabel: '搜索文件名',
     label: '搜索会话、文件、Harness 和命令',
@@ -44,6 +46,8 @@ const COPY = defineCopy(
     untitled: 'Untitled session',
     archived: ' · Archived',
     searchFiles: 'Search files',
+    computers: 'Search other computers',
+    computerPlaceholder: 'Filter computers, projects, agents and recent sessions in this window…',
     palette: 'Command palette',
     fileLabel: 'Search by filename',
     label: 'Search sessions, files, Harnesses, and commands',
@@ -133,6 +137,7 @@ export function CommandPalette({
   sessions,
   agents,
   myAgents = NO_ENTRIES,
+  remote = NO_ENTRIES,
   settings,
   commands,
   searchMessages,
@@ -147,6 +152,7 @@ export function CommandPalette({
   sessions: readonly PaletteEntry[]
   agents: readonly PaletteEntry[]
   myAgents?: readonly PaletteEntry[]
+  remote?: readonly PaletteEntry[]
   settings: readonly PaletteEntry[]
   commands: readonly PaletteEntry[]
   searchMessages: boolean
@@ -163,7 +169,7 @@ export function CommandPalette({
   const level = levels.at(-1)!
   const typed = query.trim().length > 0
   const message = useSessionSearch(query, level === 'root' && searchMessages)
-  const file = useFileSearch(query, fileContext && (level === 'files' || typed) ? fileContext : undefined)
+  const file = useFileSearch(query, fileContext && (level === 'files' || (level === 'root' && typed)) ? fileContext : undefined)
   const list = useRef<HTMLDivElement>(null)
   const moved = useRef(false)
   const seat = useRef<{ id: string | undefined; at: number }>({ id: undefined, at: -1 })
@@ -230,6 +236,7 @@ export function CommandPalette({
       files,
       agents,
       myAgents,
+      remote,
       settings,
       commands,
       messages,
@@ -242,6 +249,7 @@ export function CommandPalette({
     stableSessions,
     agents,
     myAgents,
+    remote,
     settings,
     commands,
     file,
@@ -309,7 +317,8 @@ export function CommandPalette({
   }
   const rowIndices = useMemo(() => new Map(rows.map((row, index) => [row, index])), [rows])
   const files = level === 'files'
-  const name = files ? COPY.searchFiles : COPY.palette
+  const computers = level === 'computers'
+  const name = files ? COPY.searchFiles : computers ? COPY.computers : COPY.palette
   return (
     <Modal
       label={name}
@@ -321,8 +330,8 @@ export function CommandPalette({
       <SearchField
         autoFocus
         variant="ghost"
-        label={files ? COPY.fileLabel : COPY.label}
-        placeholder={files ? COPY.filePlaceholder : COPY.placeholder}
+        label={files ? COPY.fileLabel : computers ? COPY.computers : COPY.label}
+        placeholder={files ? COPY.filePlaceholder : computers ? COPY.computerPlaceholder : COPY.placeholder}
         aria-controls="palette-results"
         aria-activedescendant={selected ? `palette-${selected.id}` : undefined}
         value={query}

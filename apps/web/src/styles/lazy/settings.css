@@ -2708,6 +2708,7 @@
   /* 设置 › 电脑: a row's 打开 and 移除, and the code compared while adding. */
   .computers-actions {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-4);
   }
@@ -2799,13 +2800,20 @@
     gap: var(--sp-8);
   }
 
-  @media (max-width: 599px) {
-    .computers-ssh-custom {
+  @media (max-width: 959.98px) {
+    .computers-ssh-custom,
+    .settings-row[data-computer]:has(.computers-actions:not(:empty)) {
       flex-wrap: wrap;
     }
-    .computers-ssh-custom > .settings-row-end {
+    .computers-ssh-custom > .settings-row-end,
+    .settings-row[data-computer]:has(.computers-actions:not(:empty)) > .settings-row-end {
       flex: 1 0 100%;
+      min-width: 0;
       margin-inline-start: 0;
+    }
+    .settings-row[data-computer] .computers-actions {
+      justify-content: flex-end;
+      max-width: 100%;
     }
     .computers-ssh-input-row {
       display: flex;

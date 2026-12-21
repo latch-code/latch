@@ -30,6 +30,7 @@ import { RELAY_NAME } from '@latch-code/link-client/relay-files'
 import { authFailure } from '../access.ts'
 import { parseP256Spki, randomNonce, verifyP256 } from '../crypto.ts'
 import type { NativeCloseLog } from '../diagnostics.ts'
+import { PACKAGED } from '../distribution.ts'
 import { createRelayEgress, type LookupFunction } from '../egress.ts'
 import { json, jsonBody, KIB, optionalJsonBody, safeDecode } from '../http-util.ts'
 import type { HostIdentity } from '../identity.ts'
@@ -1034,7 +1035,11 @@ export function createNativeRoutes(context: RouteContext, deps: NativeRouteDeps)
 
   async function start({ handle, fail, cleanup }: NativeStart): Promise<void> {
     nativeHost = await startNativeHost({
-      tlsBinary: join(codeRoot, 'dist/native/latch-native-tls'),
+      tlsBinary: join(
+        codeRoot,
+        'dist/native',
+        PACKAGED && process.platform === 'linux' ? `latch-native-tls-${process.arch}` : 'latch-native-tls',
+      ),
       identity,
       devices,
       enrollments,

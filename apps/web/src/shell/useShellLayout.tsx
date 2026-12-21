@@ -130,8 +130,8 @@ import { computerLabel } from '../core/securityCopy.ts'
 import { deviceAccess, hostView, isHeadlessHost } from '../core/permissions.ts'
 import { hostIsOlder, oldHostWords } from '../core/build.ts'
 import { hostLine, useShellLifecycle } from '../core/shellLifecycle.ts'
-import { currentShell, shellBrowser, shellComputers, shellFolders, shellRemoteControl, useEmbeddedStage } from '../core/shell.ts'
-import { useComputers } from '../core/computers.ts'
+import { currentShell, shellBrowser, shellFolders, shellRemoteControl, useEmbeddedStage } from '../core/shell.ts'
+import { useComputerNavigation, useEmbeddedNavigation } from './useComputerNavigation.ts'
 import { browserNotificationsFor } from '../core/browserNotifications.ts'
 import { useDrawer } from '../hooks/useDrawer.ts'
 import { useEndedSessionTabs } from '../panel/browser/useBrowserTabs.ts'
@@ -177,6 +177,7 @@ const COPY = defineCopy(
   {
     roomUnavailable: '聊天室已不可用，请刷新列表。',
     missingFolder: '找不到所选项目的文件夹',
+    sshToolsFailed: '无法打开 SSH 终端与端口。请在电脑设置中检查连接和项目权限。',
     openFolderFailed: '没有打开文件夹。请在设置 › 项目中重试。',
     dialogBusy: '另一个系统对话框还没结束。',
     folderRefused: (name: string, message: string) => `没有打开 ${name}：${message}`,
@@ -191,6 +192,7 @@ const COPY = defineCopy(
   },
   {
     missingFolder: 'Can’t find the selected project’s folder',
+    sshToolsFailed: 'Could not open SSH terminal and ports. Check the connection and project access in Computers.',
     openFolderFailed: 'Couldn’t open the folder. Try again in Settings › Projects.',
     dialogBusy: 'Another system dialog is still open.',
     folderRefused: (name: string, message: string) => `Couldn’t open ${name}: ${message}`,
@@ -302,49 +304,8 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   // An embedded right-stage view inside a desktop main window keeps desktop chrome rather than dropping into phone/tablet rail.
   const viewport = embeddedStage && (rawViewport === 'phone' || rawViewport === 'tablet') ? 'laptop' : rawViewport
   const phone = viewport === 'phone'
-  const desktopComputers = useComputers()
-  const localHostId = hostView(snapshot)?.hostId
-  const activeHostId = !currentShell()?.remote ? (desktopComputers?.activeHostId ?? localHostId) : localHostId
-  const remoteStageActive = Boolean(!currentShell()?.remote && localHostId && activeHostId && activeHostId !== localHostId)
-  const [activeRemoteSession, setActiveRemoteSession] = useState<{ hostId: string; taskId: string } | null>(null)
-  useEffect(() => {
-    if (!remoteStageActive) {
-      setActiveRemoteSession(null)
-      return
-    }
-    setActiveRemoteSession(previous => (previous && previous.hostId === activeHostId ? previous : null))
-  }, [activeHostId, remoteStageActive])
-  const returnToLocalStage = useStableCallback(() => {
-    setActiveRemoteSession(null)
-    if (remoteStageActive && localHostId) void shellComputers()?.switchTo?.(localHostId)
-  })
-  const switchToComputer = useStableCallback((targetHostId: string) => {
-    setActiveRemoteSession(null)
-    const api = shellComputers()
-    if (!api) return
-    void (api.switchTo ? api.switchTo(targetHostId) : api.open(targetHostId))
-  })
-  const openRemoteSession = useStableCallback((targetHostId: string, taskId: string, separateWindow = false) => {
-    const api = shellComputers()
-    if (!api) return
-    if (separateWindow || !api.switchTo) {
-      void api.open(targetHostId, taskId)
-      return
-    }
-    setActiveRemoteSession({ hostId: targetHostId, taskId })
-    void api.switchTo(targetHostId, taskId).then(result => {
-      if (!result.ok)
-        setActiveRemoteSession(previous => (previous?.hostId === targetHostId && previous.taskId === taskId ? null : previous))
-    })
-  })
-  const startOnComputer = useStableCallback((targetHostId: string) => {
-    const api = shellComputers()
-    if (!api) return
-    setActiveRemoteSession(null)
-    if (api.start) void api.start(targetHostId)
-    else if (api.switchTo) void api.switchTo(targetHostId)
-    else void api.open(targetHostId)
-  })
+  const computers = useComputerNavigation(hostView(snapshot)?.hostId)
+  const { desktopComputers, activeHostId, remoteStageActive, returnToLocalStage, navigateComputer } = computers
   const canBrowseMarketplace = marketplaceAvailable(snapshot, navigator)
   const marketAccess = deviceAccess(snapshot, currentShell())
   const canAddPlugins =
@@ -399,7 +360,10 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const route: ShellRoute = marketplace ? { entry: 'marketplace' } : pageUnderMarket
   const hasStart = pageUnderMarket.start === true
   const routeRef = useRef(route)
-  const [settings, setSettings] = useState<Pick<ShellRoute, 'section' | 'pluginId' | 'providerId' | 'agent'> | null>(null)
+  const [settings, setSettings] = useState<Pick<
+    ShellRoute,
+    'section' | 'pluginId' | 'providerId' | 'agent' | 'addComputer' | 'manageComputer'
+  > | null>(null)
   const closeSettings = useCallback(() => setSettings(null), [])
   const [projectEditor, setProjectEditor] = useState<{ id: string } | null>(null)
   /** The panel as a page in the conversation's place: on phones, and on tablets too narrow for the column. */
@@ -461,7 +425,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     closeSettings()
     closeMarketplace()
     leaveBoard()
-    if (routeRef.current.entry !== 'sessions') setRoute({ entry: 'sessions' })
+    if (routeRef.current.entry !== 'sessions' && routeRef.current.entry !== 'agents') setRoute({ entry: 'sessions' })
   }, [remoteStageActive, closeSettings, closeMarketplace, setRoute])
   const [appFocused, setAppFocused] = useState(
     () => typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus(),
@@ -480,7 +444,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     }
   }, [])
   const [notificationsOpen, setNotificationsOpen] = useState(false)
-  const sessionInFront = route.entry === 'sessions' && !hasStart && !board && settings === null && !infoPage
+  const sessionInFront = !remoteStageActive && route.entry === 'sessions' && !hasStart && !board && settings === null && !infoPage
   const session = useSessionController({
     board: keepBoard,
     harness,
@@ -1293,11 +1257,13 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       }),
     [choose, closeSettings],
   )
-  const openSettings = useStableCallback((section?: SettingsSection, extra?: Pick<ShellRoute, 'providerId' | 'pluginId' | 'agent'>) => {
-    returnToLocalStage()
-    if (!marketplace) leaveBoard()
-    setSettings(section ? { section, ...extra } : {})
-  })
+  const openSettings = useStableCallback(
+    (section?: SettingsSection, extra?: Pick<ShellRoute, 'providerId' | 'pluginId' | 'agent' | 'addComputer' | 'manageComputer'>) => {
+      returnToLocalStage()
+      if (!marketplace) leaveBoard()
+      setSettings(section ? { section, ...extra } : {})
+    },
+  )
   /** 会话 returns to the last open session. 设置 covers the current route without changing it. */
   const goEntry = useStableCallback((entry: ShellEntry) => {
     returnToLocalStage()
@@ -1314,7 +1280,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   })
   /** Code and 我的 Agent: which one the shell is in, and the way to the other. */
   const {
-    space,
+    space: localSpace,
     goSpace: moveSpace,
     waits,
   } = useSpaces({
@@ -1329,6 +1295,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       drawer.setOpen(false)
     },
   })
+  const space = remoteStageActive ? (computers.position?.space ?? 'code') : localSpace
   const { external, markExternalUnread } = useExternalNavigation(
     snapshot,
     space === 'agents' && connection === 'connected',
@@ -1337,6 +1304,14 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       : undefined,
   )
   const goSpace = useStableCallback((target: 'code' | 'agents') => {
+    if (
+      remoteStageActive
+      && activeHostId
+      && desktopComputers?.computers.some(item => item.hostId === activeHostId && item.directoryVersion && item.agents)
+    ) {
+      navigateComputer(activeHostId, { kind: 'space', space: target })
+      return
+    }
     returnToLocalStage()
     const refocus = keepSwitchFocus(document.activeElement)
     moveSpace(target)
@@ -1464,6 +1439,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
    * 我的 Agent opens its Host-selected chat. The first-message page also holds this device's unconfirmed receipt.
    */
   const openMyAgent = (target?: MyAgentTarget) => {
+    returnToLocalStage()
     drawer.setOpen(false)
     const opening = openAgent(target, snapshot)
     const owner = opening.kind === 'topic' ? opening.owner : opening.target?.id !== 'new' ? opening.target?.id : undefined
@@ -1856,6 +1832,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const openAgentRoom = (roomId: string, roomDecision?: ShellRoute['roomDecision']) => {
     returnToLocalStage()
     closeSettings()
+    leaveBoard()
     drawer.setOpen(false)
     setInfoPage(false)
     if (
@@ -2143,6 +2120,24 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   }
   const folders = shellFolders()
   const remoteControl = shellRemoteControl()
+  const openSshTools =
+    remoteControl?.showTools && access.scopes.has('run') && snapshot.device.dataScope === 'all'
+      ? () => {
+          // An existing session owns its project even when the next draft points somewhere else.
+          const id =
+            !hasStart && summary && summary.id === selectedId
+              ? (projectOf(summary, catalog?.workspaces ?? [])?.id ?? summary.workspaceId)
+              : hasStart || selectedId === null
+                ? workspaceId
+                : undefined
+          void remoteControl
+            .showTools?.(id === 'default' ? undefined : id)
+            .catch(() => undefined)
+            .then(result => {
+              if (!result?.ok) setToast({ text: COPY.sshToolsFailed, tone: 'error' })
+            })
+        }
+      : undefined
   const headless = isHeadlessHost(snapshot)
   const [remoteFolderDialog, setRemoteFolderDialog] = useState<{ start: boolean } | null>(null)
   const [remoteRestarting, setRemoteRestarting] = useState(false)
@@ -2798,6 +2793,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     }
     if (action === 'terminal') {
       if (canTerminal) toggleTerminal()
+      else openSshTools?.()
       return
     }
     if (action === 'browser') {
@@ -3376,6 +3372,124 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   })
   const startIn = canStart ? startInProject : undefined
   const startWithoutProject = canStart ? startUnassigned : undefined
+  const activeTask = conversationVisible && selectedId ? selectedId : undefined
+  const activeRoom = route.entry === 'agents' ? route.roomId : undefined
+  const interacted = useRef(false)
+  useEffect(() => {
+    if (!currentShell()?.computers?.reportParked) return
+    // IME input, drops or a paste from a system menu need not produce a key event in main.
+    const mark = () => {
+      interacted.current = true
+    }
+    const events = ['input', 'beforeinput', 'compositionstart', 'paste', 'drop', 'pointerdown', 'wheel', 'keydown']
+    for (const type of events) window.addEventListener(type, mark, { once: true, capture: true, passive: true })
+    return () => {
+      for (const type of events) window.removeEventListener(type, mark, true)
+    }
+  }, [])
+  const releaseInactive = useStableCallback((id: string) => {
+    if (
+      interacted.current
+      || localSpace !== 'code'
+      || activeTask !== id
+      || current?.summary.id !== id
+      || connection !== 'connected'
+      || submission.pending
+      || submission.sending
+      || session.hasStartDraft()
+      || session.hasSessionDraft()
+      || settings
+      || remoteFolderDialog
+      || projectEditor
+      || document.querySelector('dialog:modal')
+    )
+      return
+    currentShell()?.computers?.reportParked?.(id)
+  })
+  useEffect(() => {
+    if (harness.parkedSession) releaseInactive(harness.parkedSession)
+  }, [harness.parkedSession, releaseInactive])
+  useEmbeddedNavigation(
+    {
+      space: localSpace,
+      ...(activeTask ? { taskId: activeTask } : {}),
+      ...(profileOwner && !route.start ? { agentId: profileOwner } : {}),
+      ...(activeRoom ? { roomId: activeRoom } : {}),
+    },
+    refresh,
+    target => {
+      if (document.querySelector('dialog:modal:not(.settings-overlay)') || remoteRestarting) return 'busy'
+      if (!access.scopes.has('view') || connection === 'offline') return 'unavailable'
+      if (target.kind === 'settings') {
+        if (!remoteControl || !settingsSections(snapshot, access).includes(target.section)) return 'unavailable'
+        openSettings(target.section)
+        return 'opened'
+      }
+      if (target.kind === 'new-session' && target.workspaceId) {
+        if (!catalog?.workspaces.some(item => item.id === target.workspaceId && !item.unavailable)) return 'unavailable'
+        if (workspaceId !== target.workspaceId && session.hasStartDraft()) return 'draft'
+      }
+      if (target.kind === 'new-session' && (!canStart || session.homeComposerState.newChoicesLocked)) return 'busy'
+      if (target.kind === 'session' && !snapshot.tasks.some(task => task.id === target.taskId && !task.archived)) return 'unavailable'
+      if (target.kind === 'agent' && !findAgent(snapshot, target.agentId)) return 'unavailable'
+      if (target.kind === 'new-agent' && (!readsAgents(snapshot) || !access.scopes.has('run'))) return 'unavailable'
+      if (target.kind === 'room' && !snapshot.agentRooms?.some(room => room.id === target.roomId && !room.archived)) return 'unavailable'
+      if (target.kind === 'add-project' && !remoteControl) return 'unavailable'
+      if (target.kind === 'space' && target.space === 'agents' && !readsAgents(snapshot)) return 'unavailable'
+      closeSettings()
+      closeMarketplace()
+      leaveBoard()
+      setProfile(null)
+      switch (target.kind) {
+        case 'new-session':
+          if (target.workspaceId) startInProject(target.workspaceId)
+          else startNew()
+          break
+        case 'session':
+          openNotified(target.taskId, true)
+          break
+        case 'new-agent':
+          openMyAgent({ id: 'new' })
+          break
+        case 'agent':
+          openMyAgent({
+            id: target.agentId,
+            ...(target.tab === 'code' ? ({ tab: 'home', work: 'code' } as const) : target.tab ? { tab: target.tab } : {}),
+          })
+          break
+        case 'room':
+          openAgentRoom(target.roomId)
+          break
+        case 'add-project':
+          openRemoteProjectPicker(true)
+          break
+        case 'space':
+          moveSpace(target.space)
+          break
+      }
+      return 'opened'
+    },
+    target => {
+      switch (target.kind) {
+        case 'session':
+          return activeTask === target.taskId
+        case 'new-session':
+          return !!route.start && (!target.workspaceId || workspaceId === target.workspaceId)
+        case 'agent':
+          return !route.start && profileOwner === target.agentId
+        case 'new-agent':
+          return route.entry === 'agents' && route.myAgent?.id === 'new'
+        case 'room':
+          return activeRoom === target.roomId
+        case 'settings':
+          return settings?.section === target.section
+        case 'add-project':
+          return remoteFolderDialog !== null
+        case 'space':
+          return localSpace === target.space
+      }
+    },
+  )
   const connectionTrouble = Boolean(harness.error) || connection === 'reconnecting' || connection === 'offline'
   // What is known about why the Host does not answer: main's own view on the desktop, else the Host's announcement.
   const shellHost = lifecycle.view?.host
@@ -3402,7 +3516,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const connectionShown: ConnectionStatus = connectionProblem ? troubleShown : connectionTrouble ? 'connected' : connection
   // Live parts freeze at the last time known up, only once the page says the connection is down.
   const frozenAt = connectionProblem ? downSince : undefined
-  const computer = computerLabel(access.local, snapshot.hostName)
+  const computer = currentShell()?.remote
+    ? (desktopComputers?.computers.find(item => item.hostId === activeHostId)?.name ?? computerLabel(false, snapshot.hostName))
+    : computerLabel(access.local, snapshot.hostName)
   useEffect(() => {
     setErrorComputer(computer)
   }, [computer])
@@ -3589,14 +3705,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     appShell,
     titlebar,
     embeddedStage,
-    desktopComputers,
-    activeHostId,
-    remoteStageActive,
-    activeRemoteSession,
-    returnToLocalStage,
-    switchToComputer,
-    openRemoteSession,
-    startOnComputer,
+    ...computers,
     sidebarColumn,
     sidebarToggle,
     resetInspector,
@@ -3860,6 +3969,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     manageProviders,
     folders,
     remoteControl,
+    openSshTools,
     headless,
     remoteFolderDialog,
     closeRemoteFolderDialog,

@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react'
 import type {
+  ComputerDestination,
+  ComputerPosition,
+  ComputerSession,
   ComputerSummary,
   ProviderKind,
   RemoteBrowseResult,
@@ -263,6 +266,16 @@ export type { ComputerState } from '@latch-code/protocol'
 export type ComputerView = ComputerSummary
 
 export type SshPromptView =
+  | { id: string; kind: 'start-host' | 'restart-host' }
+  | {
+      id: string
+      kind: 'install' | 'update'
+      arch: 'x64' | 'arm64'
+      version: string
+      previousVersion?: string
+      bytes: number
+      runtime?: string
+    }
   | { id: string; kind: 'host-key'; keyFingerprint: string }
   | { id: string; kind: 'password' | 'passphrase' | 'otp'; retry?: boolean; canBootstrapKey?: boolean }
 
@@ -273,12 +286,16 @@ export interface ComputersView {
   computers: ComputerView[]
   /** Only on this Mac's own page: which computer is currently displayed in the main window's stage. */
   activeHostId?: string
+  position?: ComputerPosition
   /**
    * Only on this Mac's own page: an addition in progress, and the code to compare once it waits on the other computer.
    * Over SSH (`alias` or `sshTarget`) it first fetches that computer's link (`ssh`, no address yet).
    */
   adding?: {
     stage: 'ssh' | 'checking' | 'waiting'
+    managing?: string
+    step?: 'runtime' | 'transfer' | 'starting' | 'key' | 'pairing'
+    percent?: number
     origin?: string
     alias?: string
     sshTarget?: string
@@ -300,30 +317,35 @@ export interface SshHostView {
   hidden?: true
 }
 
-export type ComputerResult = { ok: true; hostId?: string; revokedThere?: boolean } | { ok: false; error: string; message: string }
+export type ComputerResult =
+  | { ok: true; hostId?: string; revokedThere?: boolean; update?: 'current' | 'installed' }
+  | { ok: false; error: string; message: string }
 
 /** Envelope returned by Electron main-process SSH control-plane operations. */
 export type RemoteControlResult<T> = { ok: true; data: T } | { ok: false; error: string; message: string }
 
 export interface RemoteProjectMutationResult {
   workspace: { id: string; name: string; path: string }
-  added: Array<{ workspaceId: string; path: string }>
+  added?: Array<{ workspaceId: string; path: string }>
   refused: Array<{ path: string; status: number; code: string; message?: string }>
 }
 
 export interface RemoteCloneResult {
-  workspace?: { id: string; name: string; path: string }
+  workspace?: { id: string; name?: string; path?: string }
+  clone?: { workspaceId?: string }
   id?: string
   name?: string
   status?: string
 }
 
 /**
- * Main-process-only SSH control plane exposed exclusively to `kind === 'ssh'` remote computer views.
+ * SSH control plane for computer views with a verified management binding.
  * Every call maps to a fixed remote `latch` command over an isolated ControlMaster with validated JSON stdin;
  * never raw shell execution, and API keys are write-only.
  */
 export interface ShellRemoteControl {
+  /** Ask the Mac to show its local SSH sheet. The caller has no terminal access. */
+  showTools?(projectId?: string): Promise<ComputerResult>
   browse(input?: { path?: string; showHidden?: boolean; limit?: number }): Promise<RemoteControlResult<RemoteBrowseResult>>
   addProject(input: { paths: string[]; name?: string }): Promise<RemoteControlResult<RemoteProjectMutationResult>>
   addProjectFolders(input: { projectId: string; paths: string[] }): Promise<RemoteControlResult<RemoteProjectMutationResult>>
@@ -359,11 +381,34 @@ export interface ShellRemoteControl {
  * The computers this desktop app reaches (apps/desktop/src/computers.cjs). Every page may list and open them; only this
  * Mac's own page adds (main reads the link from the clipboard or a code file, never the page) and removes.
  */
+export type SshToolEvent =
+  | { type: 'show'; hostId: string; projectId?: string }
+  | { type: 'output'; hostId: string; id: string; bytes: Uint8Array; sequence: number }
+  | { type: 'exit'; hostId: string; id: string; code: number }
+export type SshPort = { remotePort: number; localPort: number }
+export interface SshTools {
+  show(hostId: string, projectId?: string): Promise<ComputerResult>
+  start(id: string, hostId: string, projectId: string | undefined, cols: number, rows: number): Promise<ComputerResult>
+  close(id: string): Promise<ComputerResult>
+  input(id: string, bytes: Uint8Array): Promise<ComputerResult>
+  size(id: string, cols: number, rows: number): Promise<ComputerResult>
+  ack(id: string, sequence: number): Promise<ComputerResult>
+  subscribe(callback: (event: SshToolEvent) => void): () => void
+  ports(
+    op: 'list' | 'forward' | 'remove' | 'visit',
+    hostId: string,
+    port?: number,
+  ): Promise<{ ok: true; ports: SshPort[] } | { ok: false; error: string }>
+}
 export interface ShellComputers {
+  /** Mac main window only. */
+  sshTools?: SshTools
   list(): Promise<ComputersView | undefined>
   subscribe(callback: (view: ComputersView) => void): () => void
   /** Select a computer in the primary workbench without opening a separate window; on this Mac's page `taskId` opens a listed session. */
   switchTo?(hostId: string, taskId?: string): Promise<ComputerResult>
+  navigate?(hostId: string, destination: ComputerDestination): Promise<ComputerResult>
+  olderSessions?(hostId: string, after: string): Promise<{ items: ComputerSession[]; hasMore: boolean } | undefined>
   /** A separate computer window switches in the primary workbench. */
   switchesInMainWindow?: true
   /** This Mac's page: sets right-stage insets inside the main window (or null for full window). */
@@ -372,7 +417,10 @@ export interface ShellComputers {
   setStageOccluded?(occluded: boolean): void
   /** An embedded remote computer view inside the main window's right stage. */
   embeddedStage?: true
-  reportStageReady?(): void
+  reportStageReady?(version?: 1): void
+  subscribeDestination?(callback: (navigationId: number, target: ComputerDestination) => void): () => void
+  reportPosition?(navigationId: number, result: 'opened' | 'unavailable' | 'draft' | 'busy', position: ComputerPosition): void
+  reportParked?(taskId: string): void
   getStageMode?(): Promise<StageMode | undefined>
   subscribeStageMode?(callback: (mode: StageMode) => void): () => void
   /** Whether this page is selected in its window. A covered workspace can still be visible to Chromium. */
@@ -407,6 +455,7 @@ export interface ShellComputers {
   sshHosts?(): Promise<SshHostView[]>
   /** This Mac's page: main runs ssh to that alias or `user@host[:port]`, gets a one-time link and connects via HTTPS or SSH tunnel. */
   addOverSsh?(target: string): Promise<ComputerResult>
+  manageSsh?(hostId: string, mode: 'reconnect' | 'update'): Promise<ComputerResult>
   /** This Mac's page: answers an interactive SSH prompt (unknown host key, password, passphrase or 2FA OTP) during `addOverSsh`. */
   answerSshPrompt?(promptId: string, input: { accept?: boolean; secret?: string; installKey?: boolean }): Promise<ComputerResult>
   /** This Mac's page: starts a stopped Latch Host on an SSH target or listed SSH computer over SSH. */

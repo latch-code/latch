@@ -15,6 +15,7 @@ import {
   WarningGlyph,
 } from '@latch-code/ui'
 import { api, inlineError } from '../core/api.ts'
+import { useSurfaceVisibility } from '../core/attend.ts'
 import { foundWithoutAdapter, presetsFound } from '../core/agentDetection.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 import type { ShellRemoteControl } from '../core/shell.ts'
@@ -61,7 +62,8 @@ const COPY = defineCopy(
     remoteEnable: '启用',
     remoteEnabling: '启用中…',
     remoteAddService: '添加模型服务',
-    remoteInstallHint: (computer: string) => `在 ${computer} 上安装以下任意 CLI，或直接添加模型服务使用 Latch 内置：`,
+    remoteInstallHint: (computer: string) => `在 ${computer} 上安装并登录 CLI，或添加模型服务使用 Latch 内置。`,
+    remoteReady: '启用后可在新会话里选择它。',
   },
   {
     filesOnly: 'Latch built-in reads and writes files. It cannot run commands.',
@@ -92,7 +94,8 @@ const COPY = defineCopy(
     remoteEnable: 'Enable',
     remoteEnabling: 'Enabling…',
     remoteAddService: 'Add model service',
-    remoteInstallHint: (computer: string) => `Install any CLI on ${computer}, or add a model service for Latch built-in:`,
+    remoteInstallHint: (computer: string) => `Install and sign in to a CLI on ${computer}, or add a model service for Latch built-in.`,
+    remoteReady: 'Enable it to use it in a new session.',
   },
 )
 
@@ -247,15 +250,19 @@ export function RemoteSetupCard({
     try {
       const res = await remote.listHarnesses(recheck)
       if (res.ok) setHarnesses(res.data.harnesses)
-      else setHarnesses([])
+      else {
+        setError(res.message)
+        setHarnesses([])
+      }
     } finally {
       setChecking(false)
     }
   }
 
+  const { workspace } = useSurfaceVisibility()
   useEffect(() => {
-    void loadHarnesses(false)
-  }, [remote])
+    if (workspace.active) void loadHarnesses(false)
+  }, [remote, workspace])
 
   const readyToEnable = (harnesses ?? []).filter(item => item.presetId && !item.enabled && item.status === 'available')
   const missingPresets = AGENT_PRESETS.filter(
@@ -292,7 +299,7 @@ export function RemoteSetupCard({
         </span>
         <div className="setup-card-text">
           <strong>{readyToEnable.length > 0 ? COPY.remoteDetectedTitle(computer) : block.message}</strong>
-          <p>{COPY.remoteInstallHint(computer)}</p>
+          <p>{readyToEnable.length ? COPY.remoteReady : COPY.remoteInstallHint(computer)}</p>
         </div>
         {!addingProvider && (
           <Button size="sm" variant={readyToEnable.length > 0 ? 'secondary' : 'primary'} onClick={() => setAddingProvider(true)}>

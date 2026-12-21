@@ -1,4 +1,5 @@
 import '../styles/lazy/agents.css'
+import { ComputerAgents } from './ComputerAgents.tsx'
 import '../styles/lazy/external-messages.css'
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMinuteClock } from '../core/hostClock.ts'
@@ -767,10 +768,10 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
   const removing = removal
   const removingGone = Boolean(removal && listedAgentMap(snapshot)?.has(removal.id) === false)
 
-  const activeAgentId = page ? undefined : currentAgent(shell)
-  const sourceId = !page && route.entry === 'sessions' && !route.start ? shell.selectedId : null
+  const activeAgentId = page || shell.remoteStageActive ? undefined : currentAgent(shell)
+  const sourceId = !page && !shell.remoteStageActive && route.entry === 'sessions' && !route.start ? shell.selectedId : null
   const sourceOwner = sourceId ? shell.external?.bySession.get(sourceId)?.agentId : undefined
-  const activeRoomId = route.entry === 'agents' ? route.roomId : undefined
+  const activeRoomId = !shell.remoteStageActive && route.entry === 'agents' ? route.roomId : undefined
   const activeKey = activeRoomId ? `room:${activeRoomId}` : activeAgentId ? `agent:${activeAgentId}` : undefined
 
   const refreshShell = useStableCallback(() => shell.refresh())
@@ -825,10 +826,12 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
 
   const handleOpenTopic = useStableCallback((id: string) => shell.choose(id))
   const handleOpenItem = useStableCallback((item: UnifiedChatItem) => {
+    shell.returnToLocalStage()
     if (item.kind === 'room') shell.openAgentRoom(item.id)
     else if (item.row) openRow(shell, item.row)
   })
   const handleOpenAgent = useStableCallback((row: RosterRow, continuing?: TaskSummary) => {
+    shell.returnToLocalStage()
     if (continuing && shell.delegation.pendingFor(row.id) === null) shell.choose(continuing.id)
     else openRow(shell, row)
   })
@@ -1047,6 +1050,8 @@ export function AgentsSpaceList({ shell, page = false, resume }: { shell: ShellS
           )}
         </section>
       )}
+
+      {!page && !locked && shell.desktopComputers?.activeHostId && <ComputerAgents shell={shell} now={now} />}
 
       {!locked && archived > 0 && (
         <button

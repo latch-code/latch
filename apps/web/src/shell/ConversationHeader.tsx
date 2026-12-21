@@ -898,7 +898,7 @@ export function ConversationHeader({
           project: place?.name,
           branch: startingBranch,
           worktree: Boolean(worktree),
-          computer: computerName(snapshot.hostName),
+          computer: shell.access.local ? computerName(snapshot.hostName) : shell.computer,
         }}
         cancelling={false}
         demo={usesDemoModel(snapshot, harnessId, model?.providerId)}
@@ -923,7 +923,7 @@ export function ConversationHeader({
       projectSummary={
         !shell.route.start && shell.savedProject && !summary?.personal && !summary?.agent && shell.renderProjectSummary(shell.savedProject)
       }
-      computer={computerName(snapshot.hostName)}
+      computer={shell.access.local ? computerName(snapshot.hostName) : shell.computer}
       cancelling={selectedId !== null && stopping.has(selectedId)}
       demo={demo}
       phone={phone}

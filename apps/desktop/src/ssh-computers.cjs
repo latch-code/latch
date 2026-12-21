@@ -7,6 +7,9 @@
 // The page sees alias names, users and host names only: never a key path, another directive, the link or anything ssh
 // printed.
 const { spawn } = require('node:child_process')
+const { createReadStream } = require('node:fs')
+const { pipeline } = require('node:stream/promises')
+const { prepareRemote, installLinuxHost } = require('./linux-host.cjs')
 const { randomBytes } = require('node:crypto')
 const { constants } = require('node:fs')
 const { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } = require('node:fs/promises')
@@ -125,7 +128,9 @@ function buildSshInviteCommand(publicKey) {
       + ' exit 7;'
       + ' fi;'
       + ' else'
-      + ' latch status --json </dev/null 2>/dev/null | grep -q status.:.running || exit 5;'
+      + ' state=$(latch status --json </dev/null 2>/dev/null) || exit 7;'
+      + ' echo "$state" | grep -q status.:.running || exit 5;'
+      + ' echo "$state" | grep -q needsRestart.:true && exit 9;'
       + ' grep -q "完全访问会话" "$d/e" && exit 8;'
       + ' grep -q HTTPS "$d/e" && exit 6;'
       + ' exit 7;'
@@ -221,7 +226,7 @@ function sshBaseFlags(port, { interactive = false, controlMaster = false, contro
     'ConnectTimeout=10',
     '-o',
     controlMaster && controlPath ? 'ControlMaster=auto' : 'ControlMaster=no',
-    ...(controlPath ? ['-o', `ControlPath=${controlPath}`, ...(controlMaster ? ['-o', 'ControlPersist=60'] : [])] : []),
+    ...(controlPath ? ['-o', `ControlPath=${controlPath}`, ...(controlMaster ? ['-o', 'ControlPersist=600'] : [])] : []),
     ...(identityFile ? ['-i', identityFile] : []),
     '-o',
     'ClearAllForwardings=yes',
@@ -570,6 +575,9 @@ const FAILURES = {
   'ssh-target-invalid': '请输入有效的 SSH 主机别名或 user@host[:端口]。',
   'ssh-latch-missing': '那台电脑上找不到 latch 命令。',
   'ssh-host-unavailable': '那台电脑的 Latch 没有运行。',
+  'ssh-port-changed': '远端 Host 端口已改变，原配对已保留。',
+  'ssh-restart-required': '那台电脑上的命令已升级，需重启 Host。',
+  'wrong-host': 'SSH 目标与已配对的 Host 不符。请核对 SSH 配置。',
   'ssh-no-https': '那台电脑的 Latch 没有 HTTPS 入口。',
   'ssh-invite-failed': '那台电脑的 Latch 没能生成链接。',
   'presence-blocked': '那台电脑上有外部 Harness 会话正在运行，请结束后再试。',
@@ -615,6 +623,8 @@ function outcome(code, stdout, errors, { multiLine = false } = {}) {
   if (code === 6) return { error: 'ssh-no-https' }
   if (code === 7) return { error: 'ssh-invite-failed' }
   if (code === 8) return { error: 'presence-blocked' }
+  if (code === 9) return { error: 'ssh-restart-required' }
+  if (code === 10) return { error: 'wrong-host' }
   return { error: 'ssh-failed' }
 }
 
@@ -1102,17 +1112,86 @@ function closeSshControlMaster({ target, controlPath, sshPath = settings.sshPath
   })
 }
 
+// The login that reported a missing or stopped Host owns every following setup step. Refuse
+// to fall back to a new connection if the multiplexed socket disappeared during confirmation.
+function setupCommand({ parsed, controlPath, signal, sshPath, env, spawnProcess }) {
+  return async (command, files = [], progress = _percent => {}) => {
+    if (signal?.aborted) throw new SshError('add-cancelled', '已取消添加', 499)
+    const args = [...sshBaseFlags(parsed.port, { controlPath }), '-o', 'ProxyCommand=/usr/bin/false', '--', parsed.destination, command]
+    const total = files.reduce((sum, file) => sum + file.bytes, 0)
+    let sent = 0
+    let last = 0
+    async function* chunks() {
+      for (const file of files) {
+        for await (const chunk of createReadStream(file.path, { signal })) {
+          yield chunk
+          sent += chunk.length
+          const percent = Math.min(100, Math.floor((100 * sent) / total))
+          if (percent === 100 || percent >= last + 2) {
+            last = percent
+            progress(percent)
+          }
+        }
+      }
+    }
+    let child
+    try {
+      child = spawnProcess(sshPath, args, { stdio: ['pipe', 'pipe', 'ignore'], env: sshEnvironment(env), windowsHide: true })
+    } catch {
+      throw fail('ssh-unreachable')
+    }
+    const done = new Promise((resolve, reject) => {
+      let output = ''
+      let stopped
+      const stop = error => {
+        stopped = error
+        try {
+          child.kill('SIGKILL')
+        } catch {}
+      }
+      const abort = () => stop(new SshError('add-cancelled', '已取消添加', 499))
+      const timer = setTimeout(() => stop(fail('ssh-timeout')), total ? 600000 : 50000)
+      signal?.addEventListener('abort', abort, { once: true })
+      child.stdout.setEncoding('utf8')
+      child.stdout.on('data', chunk => {
+        if (output.length + chunk.length > OUTPUT_LIMIT) stop(fail('ssh-failed'))
+        else output += chunk
+      })
+      child.once('error', () => {
+        stopped = fail('ssh-unreachable')
+      })
+      child.once('close', code => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', abort)
+        if (stopped || code === 255) reject(stopped ?? fail('ssh-unreachable'))
+        else resolve({ code, output: output.trim() })
+      })
+    })
+    // An early rejection may close stdin with EPIPE. Report the remote exit code in that case.
+    const upload = pipeline(chunks(), child.stdin).then(
+      () => true,
+      () => false,
+    )
+    const result = await done
+    if (!(await upload) && result.code === 0) throw fail('ssh-failed')
+    return result
+  }
+}
+
 /**
  * Runs ssh once to `target` (`alias` or `[user@]host[:port]`) with optional key-bound `--ssh --public-key`, resolving
  * `{ primary, tunnel? }` links. When `onPrompt` is provided, OpenSSH prompts (unknown host key, password, passphrase or
  * 2FA OTP) are bridged to `onPrompt`, and a temporary `0600` ControlMaster socket is returned so key bootstrap and
  * tunnel enrollment reuse the authenticated connection without asking a second time.
- * @param {{ target: string, publicKey?: string, onPrompt?: (prompt: any) => Promise<{ accept?: boolean, secret?: string, installKey?: boolean } | null | undefined>, managedSsh?: { directory: string, safeStorage: any }, signal?: AbortSignal, sshPath?: string, timeoutMs?: number, env?: NodeJS.ProcessEnv, spawnProcess?: typeof spawn }} options
+ * @param {{ target: string, publicKey?: string, setup?: {cache: string, directory?: string}, onStep?: (phase: string, progress?: number) => void, existing?: {hostId:string, mode:string, managedKey?:boolean, requireIdentity?:boolean,loopbackPort?:number}, onPrompt?: (prompt: any) => Promise<{ accept?: boolean, secret?: string, installKey?: boolean } | null | undefined>, managedSsh?: { directory: string, safeStorage: any }, signal?: AbortSignal, sshPath?: string, timeoutMs?: number, env?: NodeJS.ProcessEnv, spawnProcess?: typeof spawn }} options
  */
 async function fetchSshInvitations({
   target,
   publicKey,
   onPrompt,
+  onStep = () => {},
+  setup,
+  existing,
   managedSsh,
   signal,
   sshPath = settings.sshPath,
@@ -1153,13 +1232,16 @@ async function fetchSshInvitations({
     managedSsh?.directory && isAbsolute(managedSsh.directory) && managedSsh?.safeStorage?.isEncryptionAvailable?.(),
   )
   const seenPrompts = {}
+  let neededLogin = false
   let requestedKeyBootstrap = false
+  const known = existing?.managedKey && managedSsh ? await managedSshCredentials(managedSsh) : undefined
   let cancelledByPrompt = false
   const timerControl = { pauseForPrompt: () => {}, resumeNetwork: () => {} }
 
   const bridge = await createAskpassBridge(async rawPrompt => {
     const classified = classifySshPrompt(rawPrompt, seenPrompts)
     if (!classified) return null
+    if (known && classified.kind === 'passphrase' && rawPrompt.includes(known.identityFile)) return known.passphraseProvider()
     timerControl.pauseForPrompt()
     try {
       const promptPayload =
@@ -1167,7 +1249,9 @@ async function fetchSshInvitations({
           ? classified
           : {
               ...classified,
-              ...(classified.kind === 'password' && canBootstrapKey ? { canBootstrapKey: true } : {}),
+              ...((classified.kind === 'password' || classified.kind === 'otp') && canBootstrapKey && !requestedKeyBootstrap
+                ? { canBootstrapKey: true }
+                : {}),
             }
       const response = await onPrompt(promptPayload)
       if (!response || signal?.aborted) {
@@ -1185,9 +1269,8 @@ async function fetchSshInvitations({
         cancelledByPrompt = true
         return null
       }
-      if (classified.kind === 'password' && canBootstrapKey) {
-        requestedKeyBootstrap = response.installKey === true
-      }
+      neededLogin = true
+      if ('canBootstrapKey' in promptPayload && promptPayload.canBootstrapKey && response.installKey === true) requestedKeyBootstrap = true
       return response.secret
     } finally {
       timerControl.resumeNetwork()
@@ -1196,7 +1279,16 @@ async function fetchSshInvitations({
 
   let args
   try {
-    args = sshTargetArguments(target, { publicKey, interactive: true, controlMaster: true, controlPath })
+    args = sshTargetArguments(target, { publicKey, interactive: true, controlMaster: true, controlPath, identityFile: known?.identityFile })
+    if (existing) {
+      if (!/^[a-z2-7]{52}$/u.test(existing.hostId)) throw fail('wrong-host')
+      // The only value returned is the loopback port of the already bound, socket-verified Host.
+      const check = existing.requireIdentity
+        ? `latch status --json --expect-host=${existing.hostId} </dev/null >/dev/null 2>&1 || exit 10; echo "$state" | grep -o "loopbackPort.:[0-9]*" | cut -d: -f2; echo ready`
+        : 'echo ready'
+      args[args.length - 1] =
+        `sh -c '${PATH_PROBE}; command -v latch >/dev/null 2>&1 || exit 3; state=$(latch status --json </dev/null 2>/dev/null) || exit 7; echo "$state" | grep -q status.:.running || exit 5; ${check}'`
+    }
   } catch {
     await bridge.stop()
     await closeControlMaster()
@@ -1209,8 +1301,9 @@ async function fetchSshInvitations({
   signal?.addEventListener('abort', onAbort, { once: true })
 
   let links
-  try {
-    links = await runSshCapture({
+  let update
+  const capture = args =>
+    runSshCapture({
       args,
       multiLine: true,
       signal,
@@ -1221,6 +1314,44 @@ async function fetchSshInvitations({
       timerControl,
       spawnProcess,
     })
+  try {
+    const execute = setupCommand({ parsed, controlPath, signal, sshPath, env, spawnProcess })
+    try {
+      links = await capture(args)
+    } catch (error) {
+      const reason = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined
+      if (
+        !setup
+        || !['ssh-latch-missing', 'ssh-host-unavailable', 'ssh-restart-required'].includes(reason)
+        || (existing && reason !== 'ssh-host-unavailable')
+      )
+        throw error
+      await prepareRemote({
+        reason,
+        execute,
+        pathProbe: PATH_PROBE,
+        onPrompt,
+        onStep,
+        signal,
+        expectedHost: existing?.hostId,
+        loopbackPort: existing?.loopbackPort,
+        ...setup,
+      })
+      const reuse = [
+        ...sshBaseFlags(parsed.port, { controlPath }),
+        '-o',
+        'ProxyCommand=/usr/bin/false',
+        '--',
+        parsed.destination,
+        args.at(-1),
+      ]
+      links = await capture(reuse)
+    }
+    if (existing?.loopbackPort && existing.requireIdentity && (links.tunnel !== 'ready' || Number(links.primary) !== existing.loopbackPort))
+      throw fail('ssh-port-changed')
+    if (existing?.mode === 'update' && setup) {
+      update = await installLinuxHost({ execute, pathProbe: PATH_PROBE, onPrompt, onStep, signal, expectedHost: existing.hostId, ...setup })
+    }
   } catch (error) {
     signal?.removeEventListener('abort', onAbort)
     await bridge.stop()
@@ -1234,7 +1365,9 @@ async function fetchSshInvitations({
   await bridge.stop()
 
   let managedKeyInstalled = false
+  let independentLogin = !neededLogin
   if (requestedKeyBootstrap && canBootstrapKey && managedSsh && !signal?.aborted) {
+    onStep('key')
     try {
       const managed = await ensureManagedSshKey({
         directory: managedSsh.directory,
@@ -1253,14 +1386,42 @@ async function fetchSshInvitations({
         spawnProcess,
       })
       managedKeyInstalled = true
+      // An SSH service can require MFA even after accepting a key. Verify without the
+      // temporary master. Never answer a password or OTP with the key's passphrase.
+      const unlock = await createAskpassBridge(async raw =>
+        /enter passphrase for key/iu.test(raw) && raw.includes(managed.identityFile) ? managed.passphraseProvider() : null,
+      )
+      try {
+        const check = await runSshCapture({
+          args: [
+            ...sshBaseFlags(parsed.port, { interactive: true, controlPath: 'none', identityFile: managed.identityFile }),
+            '--',
+            parsed.destination,
+            'echo latch-ready',
+          ],
+          signal,
+          sshPath,
+          timeoutMs: 10000,
+          env,
+          envExtra: unlock.env,
+          spawnProcess,
+        })
+        independentLogin = check === 'latch-ready'
+      } finally {
+        await unlock.stop()
+      }
     } catch {
-      managedKeyInstalled = false
+      independentLogin = false
     }
   }
 
   return {
-    ...links,
+    ...(existing
+      ? { primary: 'ready', ...(links?.tunnel === 'ready' && /^\d{1,5}$/u.test(links.primary) ? { port: Number(links.primary) } : {}) }
+      : links),
     ...(managedKeyInstalled ? { managedKeyInstalled: true } : {}),
+    ...(update ? { update } : {}),
+    ...(!independentLogin ? { temporaryAuth: requestedKeyBootstrap ? 'key-unverified' : 'temporary' } : {}),
     controlPath,
     closeControlMaster,
   }
@@ -1324,7 +1485,7 @@ function tunnelArguments(target, socketPath, remotePort, { identityFile = undefi
  * `127.0.0.1:<remotePort>` on `target`. No local TCP port is opened on this Mac; every pooled HTTP keep-alive request
  * and SSE stream multiplexes inside OpenSSH over a single SSH connection, reconnecting automatically on demand if dropped.
  * When `managedSsh` is provided (`managedKey: true`), it unlocks Latch's `safeStorage`-encrypted Ed25519 key on demand.
- * @param {{ target: string, remotePort: number, controlPath?: string, identityFile?: string, passphraseProvider?: () => string, managedSsh?: { directory: string, safeStorage: any }, sshPath?: string, env?: NodeJS.ProcessEnv, spawnProcess?: typeof spawn, readyTimeoutMs?: number }} options
+ * @param {{ target: string, remotePort: number, controlPath?: string | (()=>string | undefined), identityFile?: string, passphraseProvider?: () => string, managedSsh?: { directory: string, safeStorage: any }, sshPath?: string, env?: NodeJS.ProcessEnv, spawnProcess?: typeof spawn, readyTimeoutMs?: number }} options
  */
 function createSshTunnel({
   target,
@@ -1385,7 +1546,7 @@ function createSshTunnel({
         : undefined
     const args = tunnelArguments(targetDisplay, socketPath, remotePort, {
       identityFile: effectiveIdentity,
-      controlPath,
+      controlPath: typeof controlPath === 'function' ? controlPath() : controlPath,
       interactive: Boolean(bridge),
     })
     let child

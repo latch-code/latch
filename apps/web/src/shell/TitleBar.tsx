@@ -14,6 +14,7 @@ import {
   LaptopGlyph,
   FolderGlyph,
   SettingsGlyph,
+  TerminalGlyph,
 } from '@latch-code/ui'
 import { currentShell, lightsStyle, shellComputers, useTrafficLights } from '../core/shell.ts'
 import { hostView } from '../core/permissions.ts'
@@ -36,10 +37,14 @@ const COPY = defineCopy(
   {
     waiting: (count: number) => `${count} 项等你处理`,
     openSeparateWindow: '在单独窗口打开',
+    remoteSettings: (name: string) => `设置 ${name}`,
+    sshTools: 'SSH 终端与端口',
   },
   {
     waiting: (count: number) => plural(count, { one: '{n} item needs your attention', other: '{n} items need your attention' }),
     openSeparateWindow: 'Open in separate window',
+    remoteSettings: (name: string) => `Settings for ${name}`,
+    sshTools: 'SSH terminal and ports',
   },
 )
 
@@ -215,7 +220,7 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
                     {!embedded && (
                       <span>
                         <Icon icon={LaptopGlyph} size={12} />
-                        {computerName(snapshot.hostName)}
+                        {desktop?.remote ? shell.computer : computerName(snapshot.hostName)}
                       </span>
                     )}
                     {project && (
@@ -243,7 +248,7 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
               )}
               {shell.entries.includes('settings') && (
                 <IconButton
-                  label={SHELL_COPY.settings}
+                  label={desktop?.remote ? COPY.remoteSettings(shell.computer) : SHELL_COPY.settings}
                   data-testid="open-settings"
                   icon={SettingsGlyph}
                   shortcut={shortcutKeys('settings', desktop !== null) ?? undefined}
@@ -257,6 +262,15 @@ export function TitleBar({ shell, draftSummary, boardWaiting }: { shell: ShellSt
           <div className="titlebar-views">
             {draftSummary}
             <NotificationCenter shell={shell} />
+            {shell.openSshTools && (
+              <IconButton
+                label={COPY.sshTools}
+                tooltip={COPY.sshTools}
+                icon={TerminalGlyph}
+                shortcut={shortcutKeys('terminal', true) ?? undefined}
+                onClick={shell.openSshTools}
+              />
+            )}
             <WorkbenchPanes shell={shell} />
             {embedded && hostId && (
               <IconButton

@@ -114,6 +114,22 @@ describe('installed CLI', () => {
     const stop = cli({ program: 'latch' })
     expect(await stop.latch('stop', '--data-dir', dataDir)).toBe(0)
     expect(stop.output.stdout).toContain('没有正在运行的 Host')
+    const start = cli({ program: 'latch' })
+    expect(
+      await start.latch(
+        'host',
+        'start',
+        '--daemon',
+        '--data-dir',
+        dataDir,
+        '--workspace',
+        join(dataDir, 'project'),
+        '--port',
+        '0',
+        '--expect-host=' + 'b'.repeat(52),
+      ),
+    ).toBe(1)
+    expect(start.output.stderr).toContain('SSH 目标与已配对的 Host 不符')
     await expect(stat(dataDir)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
@@ -121,7 +137,12 @@ describe('installed CLI', () => {
     const host = await runningHost()
     const status = cli({ program: 'latch' })
     expect(await status.latch('status', '--json', '--data-dir', host.dataDir)).toBe(0)
-    expect(JSON.parse(status.output.stdout)).toMatchObject({ status: 'running', pid: process.pid })
+    expect(JSON.parse(status.output.stdout)).toMatchObject({ status: 'running', pid: process.pid, hostId: host.host.hostId })
+    const wrong = cli({ program: 'latch' })
+    expect(await wrong.latch('project', 'list', '--json', '--data-dir', host.dataDir, '--expect-host=' + 'b'.repeat(52))).toBe(1)
+    expect(wrong.output.stderr).toContain('SSH 目标与已配对的 Host 不符')
+    const match = cli({ program: 'latch' })
+    expect(await match.latch('project', 'list', '--json', '--data-dir', host.dataDir, '--expect-host=' + host.host.hostId)).toBe(0)
   })
 })
 

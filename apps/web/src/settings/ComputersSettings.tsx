@@ -82,9 +82,46 @@ const COPY = defineCopy(
     sshBootstrapKey: '同时配置免密公钥，用于后台隧道与断线自动重连（不保存密码）',
     sshHostKeyLead: '这台 Mac 尚未记录该主机密钥，核对无误后再继续：',
     sshTrustHost: '信任并继续',
-    sshStartHost: '启动远端 Latch',
-    sshStartingHost: '正在启动…',
+    sshTools: '终端与端口',
+    currentVersion: '与这台 Mac 的安装包一致，无需更新。',
+    updatedVersion: '远端 Host 已更新并重新连接。',
+    fromVersion: (value: string) => `已安装 ${value}。`,
+    sameVersion: '版本号相同，安装包内容有变化。',
     sshStartAndConnect: '启动并连接',
+    installTitle: '此电脑还没有安装 Latch',
+    updateTitle: '更新 Linux Host',
+    restartTitle: '需要重启远端 Host',
+    startTitle: '远端 Host 未运行',
+    installAction: '安装并连接',
+    updateAction: '更新并重启',
+    restartAction: '重启并连接',
+    retry: '重新登录',
+    update: '检查更新',
+    reconnecting: '正在重新连接',
+    temporary: '仅本次 SSH 登录有效，断开后需要重新登录。',
+    keyUnverified: '免密登录未通过验证。当前连接仍可使用，断开后请重新登录。',
+    artifact: (arch: string, version: string, size: string) => `Linux ${arch} · @latch-code/cli ${version} · ${size} MB`,
+    installPath: '安装到 ~/.local/share/latch/ssh，命令放在 ~/.local/bin/latch。仅当前用户可用，保留项目和现有配置。',
+    installRuntime: (version: string) => `还需要 Node.js ${version}。这台 Mac 会从 nodejs.org 下载并校验，放在 Latch 目录内。`,
+    installation: '使用这台 Mac 的安装包，在远端启动后台服务并配对。',
+    updateNote: '只更新由桌面端安装的 Host，连接会短暂中断。请先结束任务、处理审批，关闭终端和端口转发。',
+    restartNote: '重启会短暂断开其他设备。有任务、待审批或终端时会取消重启。',
+    startNote: '以你的 SSH 账号在后台运行 Latch，沿用这台电脑上的数据和项目。',
+    working: {
+      runtime: '正在准备 Node.js',
+      transfer: '正在传输安装包',
+      starting: '正在启动远端 Host',
+      pairing: '正在核对身份',
+      key: '正在验证免密登录',
+    },
+    actionFailed: '操作没有完成，请重试。',
+    project: '添加项目',
+    harnesses: '配置 Harness',
+    connected: '已连接',
+    next: '下一步',
+    verified: '通过 SSH 管理',
+    manage: '管理',
+    projectCount: (count: number) => `${count} 个项目`,
   },
   {
     removed: 'That computer removed this device. Remove the connection to add it again.',
@@ -139,9 +176,48 @@ const COPY = defineCopy(
     sshBootstrapKey: 'Also install a passwordless SSH key for background tunnel reconnects (password isn’t saved)',
     sshHostKeyLead: 'This Mac hasn’t recorded that computer’s host key yet. Verify its fingerprint before continuing:',
     sshTrustHost: 'Trust & continue',
-    sshStartHost: 'Start remote Latch',
-    sshStartingHost: 'Starting…',
+    sshTools: 'Terminal & ports',
+    currentVersion: 'Already matches the package on this Mac.',
+    updatedVersion: 'The remote Host was updated and reconnected.',
+    fromVersion: (value: string) => `Installed version ${value}.`,
+    sameVersion: 'Same version number, different package contents.',
     sshStartAndConnect: 'Start & connect',
+    installTitle: 'Latch is missing on this computer',
+    updateTitle: 'Update the Linux Host',
+    restartTitle: 'The remote Host needs a restart',
+    startTitle: 'Remote Host is stopped',
+    installAction: 'Install & connect',
+    updateAction: 'Update & restart',
+    restartAction: 'Restart & connect',
+    retry: 'Sign in again',
+    update: 'Check for updates',
+    reconnecting: 'Reconnecting',
+    temporary: 'This SSH login lasts until you disconnect. Sign in again to reconnect.',
+    keyUnverified: 'Automatic SSH sign-in could not be verified. Keep working now and sign in again after you disconnect.',
+    artifact: (arch: string, version: string, size: string) => `Linux ${arch} · @latch-code/cli ${version} · ${size} MB`,
+    installPath: 'Installs in ~/.local/share/latch/ssh and adds ~/.local/bin/latch for your account. Keeps existing projects and settings.',
+    installRuntime: (version: string) =>
+      `Node.js ${version} is also required. This Mac will download it from nodejs.org, verify it and install it inside Latch.`,
+    installation: 'Use the package from this Mac, start the background service and pair.',
+    updateNote:
+      'Only Hosts installed by the desktop app can update here. Expect a brief interruption. Finish work and approvals, then close terminals and port forwards.',
+    restartNote: 'Other devices will disconnect briefly. Active work, approvals or terminals will prevent the restart.',
+    startNote: 'Runs Latch in the background under your SSH account, using existing data and projects on this computer.',
+    working: {
+      runtime: 'Preparing Node.js',
+      transfer: 'Transferring the package',
+      starting: 'Starting the remote Host',
+      pairing: 'Checking identity',
+      key: 'Checking SSH sign-in',
+    },
+    actionFailed: 'The action did not finish. Try again.',
+    project: 'Add project',
+    harnesses: 'Set up Harness',
+    connected: 'Connected',
+    next: 'Next',
+    verified: 'Managed over SSH',
+    manage: 'Manage',
+    projectCount: (count: number) => `${count} projects`,
   },
 )
 
@@ -156,9 +232,9 @@ function host(origin: string): string {
 
 type Adding = NonNullable<ComputersView['adding']>
 /** Where an add started: 粘贴链接, 选择文件…, the custom SSH address field or an SSH host's 添加. */
-type Source = 'clipboard' | 'file' | 'ssh-custom' | `ssh:${string}`
+type Source = 'clipboard' | 'file' | 'ssh-custom' | `ssh:${string}` | `manage:${string}`
 /** How an add that started on a row ended, shown on that row until the next add there. */
-type Outcome = { kind: 'added' } | { kind: 'failed'; code: string }
+type Outcome = { kind: 'added' } | { kind: 'current' | 'installed' } | { kind: 'failed'; code: string }
 
 /** Refusals the person caused and already sees: nothing to report on the row. */
 const QUIET = new Set(['canceled', 'add-cancelled'])
@@ -184,7 +260,23 @@ function AddStatus({ adding, outcome }: { adding: Adding | null; outcome: Outcom
     if (adding.prompt.kind === 'host-key') {
       return <StatusWord tone="waiting">{COPY.sshHostKeyPending}</StatusWord>
     }
-    if (adding.prompt.retry) {
+    if (
+      adding.prompt.kind === 'install'
+      || adding.prompt.kind === 'update'
+      || adding.prompt.kind === 'start-host'
+      || adding.prompt.kind === 'restart-host'
+    ) {
+      const text =
+        adding.prompt.kind === 'install'
+          ? COPY.installTitle
+          : adding.prompt.kind === 'update'
+            ? COPY.updateTitle
+            : adding.prompt.kind === 'restart-host'
+              ? COPY.restartTitle
+              : COPY.startTitle
+      return <StatusWord tone="waiting">{text}</StatusWord>
+    }
+    if ('retry' in adding.prompt && adding.prompt.retry) {
       return (
         <StatusWord tone="failed" role="alert">
           {COPY.sshAuthRetry}
@@ -202,7 +294,10 @@ function AddStatus({ adding, outcome }: { adding: Adding | null; outcome: Outcom
   if (adding)
     return (
       <>
-        <StatusWord tone="running">{COPY.connecting}</StatusWord>
+        <StatusWord tone="running">
+          {adding.step ? COPY.working[adding.step] : adding.managing ? COPY.reconnecting : COPY.connecting}
+          {adding.step === 'transfer' && adding.percent !== undefined ? ` · ${adding.percent}%` : ''}
+        </StatusWord>
         {adding.origin ? (
           <span> · {host(adding.origin)}</span>
         ) : adding.sshTarget ? (
@@ -226,30 +321,82 @@ function AddStatus({ adding, outcome }: { adding: Adding | null; outcome: Outcom
 
 function SshPromptPanel({ prompt, api }: { prompt: SshPromptView; api: ShellComputers }) {
   const [secret, setSecret] = useState('')
-  const [installKey, setInstallKey] = useState(true)
+  const [installKey, setInstallKey] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
-  if (prompt.kind === 'host-key') {
-    const accept = () => {
-      if (submitting || !api.answerSshPrompt) return
-      setSubmitting(true)
-      void api.answerSshPrompt(prompt.id, { accept: true })
-    }
+  const [failed, setFailed] = useState(false)
+  const answer = (input: { accept?: boolean; secret?: string; installKey?: boolean }) => {
+    if (submitting || !api.answerSshPrompt) return
+    setFailed(false)
+    setSubmitting(true)
+    void api.answerSshPrompt(prompt.id, input).then(
+      result => {
+        if (!result.ok) {
+          setFailed(true)
+          setSubmitting(false)
+        }
+      },
+      () => {
+        setFailed(true)
+        setSubmitting(false)
+      },
+    )
+  }
+  const feedback = failed ? <InlineNotice tone="error">{COPY.actionFailed}</InlineNotice> : null
+  if (
+    prompt.kind === 'install'
+    || prompt.kind === 'update'
+    || prompt.kind === 'start-host'
+    || prompt.kind === 'restart-host'
+    || prompt.kind === 'host-key'
+  ) {
+    const label =
+      prompt.kind === 'install'
+        ? COPY.installAction
+        : prompt.kind === 'update'
+          ? COPY.updateAction
+          : prompt.kind === 'restart-host'
+            ? COPY.restartAction
+            : prompt.kind === 'host-key'
+              ? COPY.sshTrustHost
+              : COPY.sshStartAndConnect
     return (
-      <div className="computers-ssh-prompt" data-ssh-prompt="host-key">
-        <div className="computers-ssh-host-key">
-          <span>{COPY.sshHostKeyLead}</span>
-          <code className="computers-code">{prompt.keyFingerprint}</code>
+      <div className="computers-ssh-prompt" data-ssh-prompt={prompt.kind}>
+        <div className="computers-ssh-host-key" role="status">
+          {prompt.kind === 'host-key' ? (
+            <>
+              <span>{COPY.sshHostKeyLead}</span>
+              <code dir="ltr">{prompt.keyFingerprint}</code>
+            </>
+          ) : 'arch' in prompt ? (
+            <>
+              <strong>{COPY.artifact(prompt.arch, prompt.version, (prompt.bytes / 1000000).toFixed(1))}</strong>
+              {prompt.previousVersion && (
+                <span>{prompt.previousVersion === prompt.version ? COPY.sameVersion : COPY.fromVersion(prompt.previousVersion)}</span>
+              )}
+              <span>{prompt.kind === 'install' ? COPY.installation : COPY.updateNote}</span>
+              <span>{COPY.installPath}</span>
+              {prompt.runtime && <span>{COPY.installRuntime(prompt.runtime)}</span>}
+            </>
+          ) : (
+            <span>{prompt.kind === 'restart-host' ? COPY.restartNote : COPY.startNote}</span>
+          )}
         </div>
         <div className="computers-ssh-prompt-actions">
-          <Button size="sm" variant="primary" data-ssh-trust-host="" disabled={submitting} onClick={accept}>
-            {COPY.sshTrustHost}
+          <Button
+            size="sm"
+            variant="primary"
+            data-ssh-trust-host={prompt.kind === 'host-key' ? '' : undefined}
+            data-ssh-accept={prompt.kind}
+            disabled={submitting}
+            onClick={() => answer({ accept: true })}>
+            {label}
           </Button>
         </div>
+        {feedback}
       </div>
     )
   }
-
   const placeholder =
     prompt.kind === 'passphrase'
       ? COPY.sshPassphrasePlaceholder
@@ -260,10 +407,9 @@ function SshPromptPanel({ prompt, api }: { prompt: SshPromptView; api: ShellComp
     if (submitting || secret.length === 0 || !api.answerSshPrompt) return
     const value = secret
     setSecret('')
-    setSubmitting(true)
-    void api.answerSshPrompt(prompt.id, {
+    answer({
       secret: value,
-      ...(prompt.kind === 'password' && prompt.canBootstrapKey ? { installKey } : {}),
+      ...('canBootstrapKey' in prompt && prompt.canBootstrapKey ? { installKey } : {}),
     })
   }
 
@@ -271,7 +417,7 @@ function SshPromptPanel({ prompt, api }: { prompt: SshPromptView; api: ShellComp
     <div className="computers-ssh-prompt" data-ssh-prompt={prompt.kind}>
       <div className="computers-ssh-prompt-row">
         <input
-          type={prompt.kind === 'otp' ? 'text' : 'password'}
+          type="password"
           inputMode={prompt.kind === 'otp' ? 'numeric' : undefined}
           className="ui-input computers-ssh-secret"
           aria-label={placeholder}
@@ -293,7 +439,8 @@ function SshPromptPanel({ prompt, api }: { prompt: SshPromptView; api: ShellComp
           {COPY.sshContinue}
         </Button>
       </div>
-      {prompt.kind === 'password' && prompt.canBootstrapKey && (
+      {feedback}
+      {'canBootstrapKey' in prompt && prompt.canBootstrapKey && (
         <Checkbox
           className="computers-ssh-bootstrap"
           label={COPY.sshBootstrapKey}
@@ -322,7 +469,9 @@ function SshHosts({
   adding,
   outcomes,
   start,
+  focus,
 }: {
+  focus: boolean
   api: ShellComputers
   adding: Adding | null
   outcomes: Partial<Record<Source, Outcome>>
@@ -330,8 +479,8 @@ function SshHosts({
 }) {
   const [hosts, setHosts] = useState<SshHostView[]>([])
   const [customTarget, setCustomTarget] = useState('')
+  const [typedTarget, setTypedTarget] = useState(false)
   const [showAll, setShowAll] = useState(false)
-  const [startingTarget, setStartingTarget] = useState<string | null>(null)
   const hiddenId = useId()
   useEffect(() => {
     if (!api.sshHosts) return undefined
@@ -348,32 +497,19 @@ function SshHosts({
   }, [api])
   if (!api.addOverSsh) return null
   const addOverSsh = api.addOverSsh
-  const activeTarget = adding?.sshTarget ?? adding?.alias
-  const matchesAlias = activeTarget !== undefined && hosts.some(item => item.alias === activeTarget)
+  const activeTarget = adding?.managing ? undefined : (adding?.sshTarget ?? adding?.alias)
+  const matchesAlias = !typedTarget && activeTarget !== undefined && hosts.some(item => item.alias === activeTarget)
   const customRunning = adding && activeTarget !== undefined && !matchesAlias ? adding : null
   const trimmedCustom = customTarget.trim()
   const submitCustom = () => {
     if (!trimmedCustom || adding !== null) return
+    setTypedTarget(true)
     start('ssh-custom', () => addOverSsh(trimmedCustom))
-  }
-  const startHostAndConnect = (source: Source, target: string) => {
-    if (!api.startSshHost || startingTarget !== null || adding !== null) return
-    setStartingTarget(source)
-    start(source, async () => {
-      try {
-        const started = await api.startSshHost!(target)
-        if (!started.ok) return { ok: false, error: started.error || 'ssh-host-unavailable' }
-        return await addOverSsh(target)
-      } finally {
-        setStartingTarget(null)
-      }
-    })
   }
   const row = (item: SshHostView) => {
     const source: Source = `ssh:${item.alias}`
-    const running = activeTarget === item.alias ? adding : null
+    const running = matchesAlias && activeTarget === item.alias ? adding : null
     const outcome = outcomes[source]
-    const canStartHost = Boolean(api.startSshHost && outcome?.kind === 'failed' && outcome.code === 'ssh-host-unavailable')
     const status = <AddStatus adding={running} outcome={outcome} />
     const target = sshTarget(item)
     return (
@@ -392,21 +528,14 @@ function SshHosts({
               </Button>
             ) : (
               <span className="computers-actions">
-                {canStartHost && (
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    loading={startingTarget === source}
-                    disabled={adding !== null || startingTarget !== null}
-                    onClick={() => startHostAndConnect(source, item.alias)}>
-                    {COPY.sshStartAndConnect}
-                  </Button>
-                )}
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={adding !== null || startingTarget !== null}
-                  onClick={() => start(source, () => addOverSsh(item.alias))}>
+                  disabled={adding !== null}
+                  onClick={() => {
+                    setTypedTarget(false)
+                    start(source, () => addOverSsh(item.alias))
+                  }}>
                   {COPY.sshAdd}
                 </Button>
               </span>
@@ -420,7 +549,7 @@ function SshHosts({
   const shown = hosts.filter(item => !item.hidden)
   const hidden = hosts.filter(item => item.hidden)
   // A hidden host that is being added stays in sight.
-  const open = showAll || hidden.some(item => item.alias === activeTarget)
+  const open = showAll || (matchesAlias && hidden.some(item => item.alias === activeTarget))
   return (
     <SettingsGroup title={COPY.sshHosts}>
       <SettingsRow
@@ -436,15 +565,18 @@ function SshHosts({
               type="text"
               className="ui-input computers-ssh-field"
               aria-label={COPY.sshCustomTitle}
-              value={customTarget}
+              autoFocus={focus}
+              value={customRunning?.sshTarget ?? customTarget}
               placeholder={COPY.sshCustomPlaceholder}
               spellCheck={false}
               autoCapitalize="off"
               autoCorrect="off"
-              disabled={adding !== null}
+              readOnly={!!customRunning}
+              disabled={adding !== null && !customRunning}
+              title={customRunning?.sshTarget}
               onChange={event => setCustomTarget(event.currentTarget.value)}
               onKeyDown={event => {
-                if (event.key === 'Enter') {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                   event.preventDefault()
                   submitCustom()
                 }
@@ -456,24 +588,11 @@ function SshHosts({
               </Button>
             ) : (
               <>
-                {api.startSshHost
-                  && outcomes['ssh-custom']?.kind === 'failed'
-                  && outcomes['ssh-custom'].code === 'ssh-host-unavailable'
-                  && trimmedCustom.length > 0 && (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      loading={startingTarget === 'ssh-custom'}
-                      disabled={adding !== null || startingTarget !== null}
-                      onClick={() => startHostAndConnect('ssh-custom', trimmedCustom)}>
-                      {COPY.sshStartAndConnect}
-                    </Button>
-                  )}
                 <Button
                   size="sm"
                   variant="secondary"
                   data-ssh-custom-connect=""
-                  disabled={adding !== null || startingTarget !== null || trimmedCustom.length === 0}
+                  disabled={adding !== null || trimmedCustom.length === 0}
                   onClick={submitCustom}>
                   {COPY.sshConnect}
                 </Button>
@@ -520,15 +639,23 @@ const STATE_DETAIL: Partial<Record<ComputerView['state'], 'removed' | 'identityC
  * link), 选择文件… (a connection file, read by main) and the SSH hosts. Each way shows its progress, the code to compare
  * and how it ended on its own row. Another computer's page lists and opens them only.
  */
-export function ComputersSettings({ onSwitched }: { onSwitched?: (() => void) | undefined }) {
+export function ComputersSettings({
+  onSwitched,
+  initialAdd = false,
+  initialComputer,
+}: {
+  onSwitched?: (() => void) | undefined
+  initialAdd?: boolean | undefined
+  initialComputer?: string | undefined
+}) {
   useLocale()
   const api = shellComputers()
   const [view, setView] = useSectionRead('computers')
   const [listFailed, setListFailed] = useState(false)
   const [removedComputer, setNotice] = useState('')
   const [switchingHostId, setSwitchingHostId] = useState<string>()
-  const [startingHostId, setStartingHostId] = useState<string>()
-  const [panel, setPanel] = useState(false)
+  const [expanded, setExpanded] = useState(initialComputer)
+  const [panel, setPanel] = useState(initialAdd)
   /** The row a link or file add started on: main's progress names an SSH alias, but not these two. */
   const [started, setStarted] = useState<'clipboard' | 'file' | null>(null)
   const [outcomes, setOutcomes] = useState<Partial<Record<Source, Outcome>>>({})
@@ -536,6 +663,16 @@ export function ComputersSettings({ onSwitched }: { onSwitched?: (() => void) | 
   const panelId = useId()
   const notice = removedComputer ? COPY.removeThere(removedComputer) : ''
   const [removing, setRemoving] = useState<ComputerView | null>(null)
+  const targetReady = !!initialComputer && view?.computers.some(item => item.hostId === initialComputer)
+  useEffect(() => {
+    if (!targetReady) return
+    const row = Array.from(document.querySelectorAll<HTMLElement>('.settings-page [data-computer]')).find(
+      node => node.dataset.computer === initialComputer,
+    )
+    const action = row?.querySelector<HTMLElement>('[data-ssh-reconnect],[data-ssh-tools]') ?? row?.querySelector<HTMLElement>('button')
+    action?.focus({ preventScroll: true })
+    row?.scrollIntoView({ block: 'center' })
+  }, [initialComputer, targetReady])
   useEffect(() => {
     if (!api) return undefined
     let active = true
@@ -558,7 +695,10 @@ export function ComputersSettings({ onSwitched }: { onSwitched?: (() => void) | 
   }, [api, setView])
   if (!api) return null
   if (!view && listFailed) return <InlineNotice tone="error">{COPY.readFailed}</InlineNotice>
-  const start = (source: Source, run: () => Promise<{ ok: boolean; error?: string }>) => {
+  const start = (
+    source: Source,
+    run: () => Promise<{ ok: boolean; error?: string; hostId?: string; update?: 'current' | 'installed' }>,
+  ) => {
     setNotice('')
     setOutcomes(({ [source]: _, ...rest }) => rest)
     if (source === 'clipboard' || source === 'file') setStarted(source)
@@ -567,14 +707,25 @@ export function ComputersSettings({ onSwitched }: { onSwitched?: (() => void) | 
       if (outcome) setOutcomes(current => ({ ...current, [source]: outcome }))
     }
     void run().then(
-      result =>
+      result => {
+        if (result.ok && result.hostId && source.startsWith('ssh')) {
+          setExpanded(result.hostId)
+          const hostId = result.hostId
+          void api
+            .list()
+            .then(latest => {
+              if (latest?.computers.some(item => item.hostId === hostId && item.sshTarget)) setPanel(false)
+            })
+            .catch(() => {})
+        }
         settle(
           result.ok
-            ? { kind: 'added' }
+            ? { kind: result.update ?? 'added' }
             : QUIET.has(result.error ?? '')
               ? undefined
               : { kind: 'failed', code: result.error || (source.startsWith('ssh') ? 'ssh-failed' : 'add-failed') },
-        ),
+        )
+      },
       () => settle({ kind: 'failed', code: source.startsWith('ssh') ? 'ssh-failed' : 'add-failed' }),
     )
   }
@@ -582,7 +733,7 @@ export function ComputersSettings({ onSwitched }: { onSwitched?: (() => void) | 
   // An add of a link or file in progress: on the row it started on, or 粘贴链接's after a reload.
   const linkAdding = adding && !adding.alias && !adding.sshTarget ? adding : null
   const linkRow = linkAdding ? (started ?? 'clipboard') : started
-  const panelOpen = panel || adding !== null
+  const panelOpen = panel || (adding !== null && !adding.managing)
   const remote = view?.computers.filter(computer => !computer.local) ?? []
   const statusOf = (source: 'clipboard' | 'file'): ReactNode =>
     (linkRow === source && linkAdding) || outcomes[source] ? (
@@ -637,122 +788,193 @@ export function ComputersSettings({ onSwitched }: { onSwitched?: (() => void) | 
           const parts = computer.local
             ? [COPY.updateWithApp]
             : [
-                computer.origin ? host(computer.origin) : computer.sshTarget ? COPY.sshLabel(computer.sshTarget) : undefined,
-                computer.version,
+                computer.origin ? `HTTPS · ${host(computer.origin)}` : undefined,
+                computer.sshTarget ? COPY.sshLabel(computer.sshTarget) : undefined,
+                computer.version ? `Host API ${computer.version}` : undefined,
               ].filter((part): part is string => Boolean(part))
           const trustFailure = trustFailures[computer.hostId]
+          const manage = `manage:${computer.hostId}` as const
+          const busy = adding?.managing === computer.hostId ? adding : null
+          const toolsOpen = expanded === computer.hostId || !!busy
+          const canManage = computer.sshTarget && api.manageSsh
+          const reconnect = () => {
+            if (!api.manageSsh || adding) return
+            setExpanded(computer.hostId)
+            start(manage, () => api.manageSsh!(computer.hostId, 'reconnect'))
+          }
+          const navigate = (target: Parameters<NonNullable<ShellComputers['navigate']>>[1]) => {
+            if (!api.navigate) return
+            start(manage, async () => {
+              const result = await api.navigate!(computer.hostId, target)
+              if (result.ok) onSwitched?.()
+              return result
+            })
+          }
           return (
-            <ObjectRow
-              key={computer.hostId}
-              data={{ 'data-computer': computer.hostId }}
-              leading={<IconTile icon={LaptopGlyph} />}
-              title={computer.local ? COPY.thisMac : computer.name}
-              description={
-                trustFailure ? (
-                  <Tooltip content={describeFailure(0, trustFailure)}>
-                    <StatusWord tone="failed" role="alert" tabIndex={0}>
-                      {COPY.trustFailed}
-                    </StatusWord>
-                  </Tooltip>
-                ) : (
-                  <>
-                    <StatusWord tone={state.tone}>{state.text}</StatusWord>
-                    {parts.length > 0 && <span> · {parts.join(' · ')}</span>}
-                  </>
-                )
-              }
-              dim={!computer.local && computer.state !== 'online' && computer.state !== 'connecting'}
-              label={computer.local ? COPY.thisMac : computer.name}
-              trailing={
-                <span className="computers-actions">
-                  {(!computer.local || location.hostname !== 'app') && api.switchTo && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      data-computer-switch=""
-                      disabled={switchingHostId !== undefined}
-                      onClick={() => {
-                        setSwitchingHostId(computer.hostId)
-                        void api.switchTo!(computer.hostId)
-                          .then(result => {
-                            if (result.ok) onSwitched?.()
+            <Fragment key={computer.hostId}>
+              <ObjectRow
+                data={{ 'data-computer': computer.hostId }}
+                leading={<IconTile icon={LaptopGlyph} />}
+                title={computer.local ? COPY.thisMac : computer.name}
+                description={
+                  trustFailure ? (
+                    <Tooltip content={describeFailure(0, trustFailure)}>
+                      <StatusWord tone="failed" role="alert" tabIndex={0}>
+                        {COPY.trustFailed}
+                      </StatusWord>
+                    </Tooltip>
+                  ) : (
+                    <>
+                      <StatusWord tone={state.tone}>{state.text}</StatusWord>
+                      {parts.length > 0 && <span> · {parts.join(' · ')}</span>}
+                    </>
+                  )
+                }
+                dim={!computer.local && computer.state !== 'online' && computer.state !== 'connecting'}
+                label={computer.local ? COPY.thisMac : computer.name}
+                trailing={
+                  <span className="computers-actions">
+                    {canManage && computer.state === 'offline' && (
+                      <Button size="sm" variant="primary" data-ssh-reconnect="" disabled={!!adding} onClick={reconnect}>
+                        {COPY.retry}
+                      </Button>
+                    )}
+                    {canManage && computer.state !== 'offline' && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-expanded={toolsOpen}
+                        data-ssh-tools=""
+                        onClick={() => setExpanded(toolsOpen ? undefined : computer.hostId)}>
+                        {COPY.manage}
+                      </Button>
+                    )}
+                    {(!computer.local || location.hostname !== 'app') && api.switchTo && (computer.state !== 'offline' || !canManage) && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        data-computer-switch=""
+                        disabled={switchingHostId !== undefined}
+                        onClick={() => {
+                          setSwitchingHostId(computer.hostId)
+                          void api.switchTo!(computer.hostId)
+                            .then(result => {
+                              if (result.ok) onSwitched?.()
+                            })
+                            .finally(() => {
+                              setSwitchingHostId(undefined)
+                            })
+                        }}>
+                        {COPY.switchTo}
+                      </Button>
+                    )}
+                    {(!computer.local || location.hostname !== 'app') && (
+                      <Button size="sm" variant="ghost" data-computer-open-window="" onClick={() => void api.open(computer.hostId)}>
+                        {COPY.open}
+                      </Button>
+                    )}
+                    {computer.state === 'cert-changed' && api.trustCertificate && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setTrustFailures(({ [computer.hostId]: _, ...rest }) => rest)
+                          void api.trustCertificate!(computer.hostId).then(result => {
+                            if (!result.ok)
+                              setTrustFailures(current => ({ ...current, [computer.hostId]: result.error || 'certificate-refused' }))
                           })
-                          .finally(() => {
-                            setSwitchingHostId(undefined)
-                          })
-                      }}>
-                      {COPY.switchTo}
-                    </Button>
+                        }}>
+                        {COPY.trust}
+                      </Button>
+                    )}
+                    {!computer.local && api.remove && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setNotice('')
+                          setRemoving(computer)
+                        }}>
+                        {COPY.remove}
+                      </Button>
+                    )}
+                  </span>
+                }
+              />
+              {canManage && toolsOpen && (
+                <div className="computers-ssh-prompt" data-computer-tools={computer.hostId}>
+                  {computer.sshAuth && (
+                    <InlineNotice>{computer.sshAuth === 'temporary' ? COPY.temporary : COPY.keyUnverified}</InlineNotice>
                   )}
-                  {(!computer.local || location.hostname !== 'app') && (
-                    <Button size="sm" variant="ghost" data-computer-open-window="" onClick={() => void api.open(computer.hostId)}>
-                      {COPY.open}
-                    </Button>
+                  {busy ? (
+                    <>
+                      <div className="computers-actions" role="status">
+                        <AddStatus adding={busy} outcome={undefined} />
+                        <Button size="sm" variant="ghost" onClick={() => void api.cancelAdd?.()}>
+                          {COPY.cancel}
+                        </Button>
+                      </div>
+                      {busy.prompt && <SshPromptPanel key={busy.prompt.id} prompt={busy.prompt} api={api} />}
+                    </>
+                  ) : (
+                    <>
+                      {outcomes[manage]?.kind === 'failed' && (
+                        <InlineNotice tone="error">{describeAddFailure(outcomes[manage].code).detail}</InlineNotice>
+                      )}
+                      {computer.state === 'online' && (
+                        <div className="computers-actions">
+                          {computer.sshAllowed && api.navigate && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant={computer.projects?.length ? 'secondary' : 'primary'}
+                                data-ssh-project=""
+                                onClick={() => navigate({ kind: 'add-project' })}>
+                                {COPY.project}
+                              </Button>
+                              <Button size="sm" variant="secondary" onClick={() => navigate({ kind: 'settings', section: 'engines' })}>
+                                {COPY.harnesses}
+                              </Button>
+                              {api.sshTools && (
+                                <Button size="sm" variant="secondary" onClick={() => void api.sshTools?.show(computer.hostId)}>
+                                  {COPY.sshTools}
+                                </Button>
+                              )}
+                            </>
+                          )}
+                          {computer.sshAuth && (
+                            <Button size="sm" variant="ghost" disabled={!!adding} onClick={reconnect}>
+                              {COPY.retry}
+                            </Button>
+                          )}
+                          {(!computer.directoryVersion || computer.sshAllowed) && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={!!adding}
+                              onClick={() => start(manage, () => api.manageSsh!(computer.hostId, 'update'))}>
+                              {COPY.update}
+                            </Button>
+                          )}
+                          {outcomes[manage]?.kind === 'current' && <span role="status">{COPY.currentVersion}</span>}
+                          {outcomes[manage]?.kind === 'installed' && <span role="status">{COPY.updatedVersion}</span>}
+                        </div>
+                      )}
+                    </>
                   )}
-                  {!computer.local && computer.sshTarget && computer.state === 'offline' && api.startSshHost && (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      loading={startingHostId === computer.hostId}
-                      loadingLabel={COPY.sshStartingHost}
-                      disabled={startingHostId !== undefined}
-                      onClick={() => {
-                        setStartingHostId(computer.hostId)
-                        setTrustFailures(({ [computer.hostId]: _, ...rest }) => rest)
-                        void api.startSshHost!(computer.hostId)
-                          .then(result => {
-                            if (!result.ok) {
-                              setTrustFailures(current => ({
-                                ...current,
-                                [computer.hostId]: result.error || 'ssh-host-unavailable',
-                              }))
-                            }
-                          })
-                          .finally(() => {
-                            setStartingHostId(undefined)
-                          })
-                      }}>
-                      {COPY.sshStartHost}
-                    </Button>
-                  )}
-                  {computer.state === 'cert-changed' && api.trustCertificate && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => {
-                        setTrustFailures(({ [computer.hostId]: _, ...rest }) => rest)
-                        void api.trustCertificate!(computer.hostId).then(result => {
-                          if (!result.ok)
-                            setTrustFailures(current => ({ ...current, [computer.hostId]: result.error || 'certificate-refused' }))
-                        })
-                      }}>
-                      {COPY.trust}
-                    </Button>
-                  )}
-                  {!computer.local && api.remove && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        setNotice('')
-                        setRemoving(computer)
-                      }}>
-                      {COPY.remove}
-                    </Button>
-                  )}
-                </span>
-              }
-            />
+                </div>
+              )}
+            </Fragment>
           )
         })}
       </SettingsGroup>
       {api.add && (
         <Collapse open={panelOpen} id={panelId} lazy className="computers-add-panel" data-computers-add="">
+          <SshHosts api={api} adding={adding} outcomes={outcomes} start={start} focus={initialAdd} />
           <SettingsGroup>
             {addRow('clipboard', CopyGlyph, COPY.link, COPY.linkTip, COPY.paste)}
             {addRow('file', FileGlyph, COPY.file, COPY.fileTip(`${LATCH_COMMAND} device invite --code-file`), COPY.chooseFile)}
           </SettingsGroup>
-          <SshHosts api={api} adding={adding} outcomes={outcomes} start={start} />
         </Collapse>
       )}
       {remote.flatMap(computer => {

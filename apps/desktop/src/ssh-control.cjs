@@ -1,5 +1,5 @@
 'use strict'
-// Main-process-only SSH control plane for `kind === 'ssh'` computers.
+// Main-process-only management for computers with a verified SSH binding.
 // The renderer never receives raw SSH exec or shell strings: every operation maps to a fixed remote `latch` command
 // (reusing `PATH_PROBE`) and passes validated parameters strictly over child stdin as JSON (secrets never touch argv,
 // env, logs or error text). A per-host 0700 OpenSSH ControlMaster socket multiplexes repeated actions (e.g. browsing
@@ -221,7 +221,11 @@ function validateProviderKeyInput(raw) {
 }
 
 /** Fixed remote `latch` command wrapper with PATH_PROBE and zero shell interpolation. */
-function latchRemoteCommand(latchArgs) {
+function latchRemoteCommand(latchArgs, expectedHost) {
+  if (expectedHost !== undefined) {
+    if (typeof expectedHost !== 'string' || !/^[a-z2-7]{52}$/u.test(expectedHost)) throw new TypeError('Invalid Host identity')
+    latchArgs += ' --expect-host=' + expectedHost
+  }
   return `sh -c '${PATH_PROBE}; command -v latch >/dev/null 2>&1 || exit 3; exec latch ${latchArgs}'`
 }
 
@@ -325,6 +329,8 @@ function classifySshExecFailure(code, stderr) {
     .split(/\r?\n/u)
     .map(line => line.trim())
     .find(line => line.length > 0 && !/^Warning:/iu.test(line))
+  if (cleanLine?.includes('SSH 目标与已配对的 Host 不符'))
+    return { error: 'wrong-host', message: 'SSH 目标与已配对的 Host 不符。请核对 SSH 配置。' }
   if (cleanLine?.includes('有完全访问会话正在运行或等你处理')) {
     return { error: 'presence-blocked', message: '有完全访问会话正在运行或等你处理。请等它结束后再试。' }
   }
@@ -337,11 +343,96 @@ function classifySshExecFailure(code, stderr) {
   return { error: 'remote-command-failed', message: '远端操作未能完成。' }
 }
 
+/** The installed CLI keeps its public JSON format (lists are arrays). Normalize at the SSH
+ * boundary so all renderers receive the same validated shapes, including after an upgrade. */
+function controlResult(args, data) {
+  const invalid = () => {
+    throw new TypeError('Unexpected remote response')
+  }
+  const pick = (value, keys) => Object.fromEntries(keys.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]))
+  const provider = value => {
+    if (
+      !isPlainObject(value)
+      || !PROVIDER_ID.test(value.id)
+      || typeof value.name !== 'string'
+      || !PROVIDER_KINDS.has(value.kind)
+      || typeof value.baseURL !== 'string'
+      || !Array.isArray(value.models)
+      || !value.models.every(isPrintable)
+    )
+      return invalid()
+    return pick(value, ['id', 'name', 'kind', 'presetId', 'baseURL', 'models', 'defaultModel', 'enabled', 'hasKey', 'originConfirmed'])
+  }
+  const harness = value => {
+    if (
+      !isPlainObject(value)
+      || typeof value.id !== 'string'
+      || !HARNESS_ID.test(value.id)
+      || !isPrintable(value.name)
+      || typeof value.status !== 'string'
+    )
+      return invalid()
+    return pick(value, [
+      'id',
+      'presetId',
+      'name',
+      'saved',
+      'enabled',
+      'status',
+      'path',
+      'install',
+      'upgrade',
+      'need',
+      'missingAdapter',
+      'statusMessage',
+    ])
+  }
+  if (args.startsWith('harness list')) {
+    const entries = Array.isArray(data) ? data : data?.harnesses
+    if (!Array.isArray(entries)) return invalid()
+    return { harnesses: entries.map(harness) }
+  }
+  if (args.startsWith('provider list')) {
+    const entries = Array.isArray(data) ? data : data?.providers
+    if (!Array.isArray(entries)) return invalid()
+    return { providers: entries.map(provider) }
+  }
+  if (!isPlainObject(data)) return invalid()
+  if (args.startsWith('provider add') || args.startsWith('provider set-key')) return { provider: provider(data.provider) }
+  if (args.startsWith('project add')) {
+    const space = data.workspace
+    if (!space || typeof space.id !== 'string' || !PROJECT_ID.test(space.id) || !isPrintable(space.name) || !isRemotePath(space.path))
+      return invalid()
+    if (!Array.isArray(data.refused) || data.refused.some(item => !item || typeof item.code !== 'string')) return invalid()
+    return {
+      workspace: pick(space, ['id', 'name', 'path']),
+      refused: data.refused.map(item => pick(item, ['path', 'status', 'code', 'message'])),
+    }
+  }
+  if (args.startsWith('project clone')) {
+    const clone = data.clone ?? data
+    const id = clone.workspaceId ?? data.workspace?.id
+    if (typeof id !== 'string' || !PROJECT_ID.test(id) || (clone.status && clone.status !== 'done')) return invalid()
+    return { workspace: { id }, status: 'done' }
+  }
+  if (args.startsWith('fs browse') && (!isRemotePath(data.path) || !Array.isArray(data.entries) || !Array.isArray(data.roots)))
+    return invalid()
+  return data
+}
+
 /**
  * Manages per-host OpenSSH ControlMaster sockets and executes strictly allowlisted Latch control operations.
- * @param {{ managedSsh?: { directory: string, safeStorage: any }, sshPath?: string, env?: NodeJS.ProcessEnv, spawnProcess?: typeof spawn }} [options]
+ * @param {{ managedSsh?: { directory: string, safeStorage: any }, sshPath?: string, env?: NodeJS.ProcessEnv, spawnProcess?: typeof spawn, requireIdentity?: (hostId: string) => boolean, sharedMaster?: (hostId: string) => string | undefined, authorized?: (hostId:string,target:string)=>boolean }} [options]
  */
-function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess = spawn } = {}) {
+function createSshControl({
+  managedSsh,
+  sshPath,
+  requireIdentity = () => false,
+  authorized = () => true,
+  sharedMaster = () => undefined,
+  env = process.env,
+  spawnProcess = spawn,
+} = {}) {
   /** @type {Map<string, { dir: string, controlPath: string, target: string }>} */
   const masters = new Map()
   const resolveSshPath = () => sshPath ?? sshSettings.sshPath
@@ -418,6 +509,7 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
     sshTarget,
     managedKey,
     remoteCommand,
+    pinnedMaster = undefined,
     stdinText = '',
     timeoutMs = DEFAULT_TIMEOUT_MS,
     outputLimit = JSON_OUTPUT_LIMIT,
@@ -427,7 +519,7 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
 
     let identityFile
     let passphraseProvider
-    if (managedKey && managedSsh) {
+    if (!pinnedMaster && managedKey && managedSsh) {
       const loaded = await managedSshCredentials(managedSsh)
       if (loaded) {
         identityFile = loaded.identityFile
@@ -435,7 +527,7 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
       }
     }
 
-    const controlPath = hostId ? await ensureMaster(hostId, parsed.display) : undefined
+    const controlPath = pinnedMaster ?? (hostId ? (sharedMaster(hostId) ?? (await ensureMaster(hostId, parsed.display))) : undefined)
     const bridge =
       identityFile && typeof passphraseProvider === 'function'
         ? await createAskpassBridge(async rawPrompt =>
@@ -451,8 +543,9 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
       '-o',
       'ConnectTimeout=10',
       '-o',
-      controlPath ? 'ControlMaster=auto' : 'ControlMaster=no',
-      ...(controlPath ? ['-o', `ControlPath=${controlPath}`, '-o', `ControlPersist=${CONTROL_PERSIST_SECONDS}`] : []),
+      controlPath && !pinnedMaster ? 'ControlMaster=auto' : 'ControlMaster=no',
+      ...(controlPath ? ['-o', `ControlPath=${controlPath}`] : []),
+      ...(pinnedMaster ? ['-o', 'ProxyCommand=/usr/bin/false'] : controlPath ? ['-o', `ControlPersist=${CONTROL_PERSIST_SECONDS}`] : []),
       ...(identityFile ? ['-i', identityFile] : []),
       '-o',
       'ClearAllForwardings=yes',
@@ -518,7 +611,7 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
         child.once('error', () => finish({ ok: false, error: 'ssh-unreachable', message: '无法经 SSH 连接到那台电脑。' }))
         child.once('close', code => {
           if (settled) return
-          finish({ ok: code === 0, code, stdout, stderr })
+          finish({ ok: code === 0, code, stdout, stderr, controlPath })
         })
         child.stdin.on('error', () => {})
         child.stdin.end(stdinText, 'utf8')
@@ -529,17 +622,55 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
   }
 
   async function runLatchJson(opts) {
-    const raw = await execRemote(opts)
+    const verify = opts.hostId && requireIdentity(opts.hostId)
+    let pinnedMaster
+    // stdin is delivered as soon as ssh starts. Check the Host *before* sending a provider
+    // credential, then prohibit falling back to a new login if the verified socket disappears.
+    if (verify && opts.sensitive) {
+      const verified = await verifiedMaster(opts)
+      if (!verified || !requireIdentity(opts.hostId)) return { ok: false, error: 'wrong-host', message: '未能核对远端 Host，未发送密钥。' }
+      pinnedMaster = verified.path
+    }
+    if (opts.sensitive && !authorized(opts.hostId, opts.sshTarget)) return FORBIDDEN
+    const raw = await execRemote({
+      ...opts,
+      pinnedMaster,
+      remoteCommand: latchRemoteCommand(opts.latchArgs, verify ? opts.hostId : undefined),
+    })
     if (!raw.ok && raw.code === undefined) return raw
     if (raw.ok) {
       const trimmed = raw.stdout.trim()
       try {
-        return { ok: true, data: trimmed ? JSON.parse(trimmed) : {} }
+        return { ok: true, data: controlResult(opts.latchArgs, trimmed ? JSON.parse(trimmed) : {}) }
       } catch {
         return { ok: false, error: 'invalid-response', message: '远端返回格式无效（可能是旧版 Latch）。' }
       }
     }
-    return { ok: false, ...classifySshExecFailure(raw.code, raw.stderr), rawCode: raw.code, rawStderr: raw.stderr }
+    return { ok: false, ...classifySshExecFailure(raw.code, opts.sensitive ? '' : raw.stderr), rawCode: raw.code }
+  }
+
+  async function verifiedMaster({ hostId, sshTarget, managedKey }) {
+    if (!requireIdentity(hostId)) return
+    const raw = await execRemote({ hostId, sshTarget, managedKey, remoteCommand: latchRemoteCommand('status --json', hostId) })
+    if (!raw.ok || !raw.controlPath) return
+    let data
+    try {
+      data = JSON.parse(raw.stdout)
+    } catch {
+      return
+    }
+    if (
+      data?.hostId !== hostId
+      || data?.status !== 'running'
+      || !Number.isInteger(data.loopbackPort)
+      || data.loopbackPort < 1
+      || data.loopbackPort > 65535
+    )
+      return
+    const path = raw.controlPath
+    if (!(await lstat(path).catch(() => undefined))?.isSocket()) return
+    if (path !== (sharedMaster(hostId) ?? masters.get(hostId)?.controlPath)) return
+    return { path, port: data.loopbackPort }
   }
 
   async function browse({ hostId, sshTarget, managedKey, path, showHidden, limit }) {
@@ -547,7 +678,7 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
       hostId,
       sshTarget,
       managedKey,
-      remoteCommand: latchRemoteCommand('fs browse --stdin-json --json'),
+      latchArgs: 'fs browse --stdin-json --json',
       stdinText: JSON.stringify({
         ...(path !== undefined ? { path } : {}),
         ...(showHidden !== undefined ? { showHidden } : {}),
@@ -561,6 +692,7 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
     // Older remote Hosts lack `latch fs browse` (exits 1 with usage text): fall back cleanly to read-only POSIX listing.
     const shouldFallback =
       !primary.ok
+      && !requireIdentity(hostId)
       && primary.error !== 'ssh-login'
       && primary.error !== 'ssh-host-key-changed'
       && primary.error !== 'ssh-unreachable'
@@ -590,12 +722,15 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
     close,
     closeAll,
     browse,
+    // A terminal or preview is allowed to reuse this exact connection only. A failed master
+    // never falls through to a fresh login using an alias that may now point elsewhere.
+    verifiedMaster,
     addProject({ hostId, sshTarget, managedKey, paths, name }) {
       return runLatchJson({
         hostId,
         sshTarget,
         managedKey,
-        remoteCommand: latchRemoteCommand('project add --stdin-json --json'),
+        latchArgs: 'project add --stdin-json --json',
         stdinText: JSON.stringify({ paths, ...(name !== undefined ? { name } : {}) }),
       }).then(res => (res.ok ? res : { ok: false, error: res.error, message: res.message }))
     },
@@ -604,7 +739,7 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
         hostId,
         sshTarget,
         managedKey,
-        remoteCommand: latchRemoteCommand('project add-folder --stdin-json --json'),
+        latchArgs: 'project add-folder --stdin-json --json',
         stdinText: JSON.stringify({ projectId, paths }),
       }).then(res => (res.ok ? res : { ok: false, error: res.error, message: res.message }))
     },
@@ -613,7 +748,7 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
         hostId,
         sshTarget,
         managedKey,
-        remoteCommand: latchRemoteCommand('project remove --stdin-json --json'),
+        latchArgs: 'project remove --stdin-json --json',
         stdinText: JSON.stringify({ projectId }),
       }).then(res => (res.ok ? res : { ok: false, error: res.error, message: res.message }))
     },
@@ -622,7 +757,7 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
         hostId,
         sshTarget,
         managedKey,
-        remoteCommand: latchRemoteCommand('project clone --stdin-json --json'),
+        latchArgs: 'project clone --stdin-json --json',
         stdinText: JSON.stringify({ url, parent }),
         timeoutMs: CLONE_TIMEOUT_MS,
       }).then(res => (res.ok ? res : { ok: false, error: res.error, message: res.message }))
@@ -632,7 +767,7 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
         hostId,
         sshTarget,
         managedKey,
-        remoteCommand: latchRemoteCommand(recheck ? 'harness list --recheck --json' : 'harness list --json'),
+        latchArgs: recheck ? 'harness list --recheck --json' : 'harness list --json',
       }).then(res => (res.ok ? res : { ok: false, error: res.error, message: res.message }))
     },
     enableHarness({ hostId, sshTarget, managedKey, presetId }) {
@@ -640,7 +775,7 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
         hostId,
         sshTarget,
         managedKey,
-        remoteCommand: latchRemoteCommand('harness enable --stdin-json --json'),
+        latchArgs: 'harness enable --stdin-json --json',
         stdinText: JSON.stringify({ presetId }),
       }).then(res => (res.ok ? res : { ok: false, error: res.error, message: res.message }))
     },
@@ -649,7 +784,7 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
         hostId,
         sshTarget,
         managedKey,
-        remoteCommand: latchRemoteCommand('harness disable --stdin-json --json'),
+        latchArgs: 'harness disable --stdin-json --json',
         stdinText: JSON.stringify({ id }),
       }).then(res => (res.ok ? res : { ok: false, error: res.error, message: res.message }))
     },
@@ -658,7 +793,7 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
         hostId,
         sshTarget,
         managedKey,
-        remoteCommand: latchRemoteCommand('provider list --json'),
+        latchArgs: 'provider list --json',
       }).then(res => (res.ok ? res : { ok: false, error: res.error, message: res.message }))
     },
     addProvider({ hostId, sshTarget, managedKey, provider }) {
@@ -666,7 +801,8 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
         hostId,
         sshTarget,
         managedKey,
-        remoteCommand: latchRemoteCommand('provider add --stdin-json --json'),
+        latchArgs: 'provider add --stdin-json --json',
+        sensitive: Boolean(provider.apiKey),
         stdinText: JSON.stringify(provider),
       }).then(res => (res.ok ? res : { ok: false, error: res.error, message: res.message }))
     },
@@ -675,7 +811,8 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
         hostId,
         sshTarget,
         managedKey,
-        remoteCommand: latchRemoteCommand('provider set-key --stdin-json --json'),
+        latchArgs: 'provider set-key --stdin-json --json',
+        sensitive: true,
         stdinText: JSON.stringify({
           id,
           apiKey,
@@ -689,16 +826,19 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
         hostId,
         sshTarget,
         managedKey,
-        remoteCommand: latchRemoteCommand('provider remove --stdin-json --json'),
+        latchArgs: 'provider remove --stdin-json --json',
         stdinText: JSON.stringify({ id }),
       }).then(res => (res.ok ? res : { ok: false, error: res.error, message: res.message }))
     },
-    startHost({ hostId, sshTarget, managedKey }) {
+    /** @param {{hostId:string,sshTarget:string,managedKey:boolean,loopbackPort?:number|undefined}} input */
+    startHost({ hostId, sshTarget, managedKey, loopbackPort }) {
+      if (loopbackPort !== undefined && (!Number.isInteger(loopbackPort) || loopbackPort < 1 || loopbackPort > 65535))
+        return Promise.resolve(INVALID_INPUT)
       return runLatchJson({
         hostId,
         sshTarget,
         managedKey,
-        remoteCommand: latchRemoteCommand('host start --daemon --json'),
+        latchArgs: 'host start --daemon --json' + (loopbackPort && requireIdentity(hostId) ? ` --port=${loopbackPort}` : ''),
         timeoutMs: LIFECYCLE_TIMEOUT_MS,
       }).then(res => (res.ok ? res : { ok: false, error: res.error, message: res.message }))
     },
@@ -707,7 +847,7 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
         hostId,
         sshTarget,
         managedKey,
-        remoteCommand: latchRemoteCommand(force ? 'host restart --force --json' : 'host restart --json'),
+        latchArgs: force ? 'host restart --force --json' : 'host restart --json',
         timeoutMs: LIFECYCLE_TIMEOUT_MS,
       }).then(res => (res.ok ? res : { ok: false, error: res.error, message: res.message }))
     },
@@ -716,7 +856,7 @@ function createSshControl({ managedSsh, sshPath, env = process.env, spawnProcess
 
 /**
  * Creates strict IPC handler map for `SSH_CONTROL_CHANNELS`.
- * Every call verifies top-level remote sender belonging to a `kind === 'ssh'` computer, validates input strictly, and
+ * Every call verifies top-level remote sender belonging to an SSH-managed computer, validates input strictly, and
  * requires a real user gesture (`gestureOf`) for every state-changing action.
  */
 function createSshControlHandlers({ senderOf, gestureOf, sshBinding, control, onMutated }) {

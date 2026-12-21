@@ -685,7 +685,9 @@ LATCH_ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/desk
 - `desktop-recovery.e2e.ts` 终止隔离 Electron 的真实渲染进程，核对原窗口、原分区重新连上同一 Host，且读回已保存的草稿。主文档加载失败时检查原生重载，连续退出时检查「回到起始页」保留未确认的请求且没有重发。两台临时 Host 的用例覆盖主窗口内的远端视图、单独打开的远端窗口及恢复后的设备撤销。
 - `desktop-startup.e2e.ts` 记录主进程注册的 IPC 通道，核对首个窗口创建时已全部注册、之后没有新的；登记与持有凭据（启动续期在窗口之后）两次启动都要连上，并读到这台 Mac 在线。另一用例让 `host.json` 指向不存在的 `host.sock`，在启动失败页上展开「详情」，再以鼠标点按三个操作（剪贴板、访达、`app.relaunch` 与 `app.exit` 换成记录），最后检查页面自己发起的同一导航什么都不做。
 - `desktop-onboarding.e2e.ts` 走完首次引导的四步：Esc 不关闭、⌘↵ 前进、外观即时生效、测试通知与系统设置链接要一次真实点击、「继续」保存通知开关、末步写入记录后打开项目面板；已有会话的 Host 只写记录不显示。
-- 经 SSH 添加电脑从不运行真实 ssh（含 `ssh -G`）或读本机 `~/.ssh`：`apps/desktop/test/ssh-computers.test.ts` 用临时 home 与假 ssh 脚本（`readSshHosts` 一律传 `sshPath`），并在 `/bin/sh` 下用假 `latch` 运行远端脚本；`multi-host.e2e.ts` 的引导经 `ssh-computers.cjs` 的 `settings` 换上假 ssh 与临时 home。
+- `linux-host.e2e.ts` 用临时目录和假 SSH 检查键盘连接、安装前取消、传输校验失败、原地重试及三宽浅深色。`multi-host-list.e2e.ts` 暂缓远端首个文档验证最后点击，核对首击选中、目录更新、隐藏后释放详情流、恢复草稿、跨电脑搜索及 Agent 首聊。两者均需 `pnpm build` 及 `LATCH_ELECTRON_E2E=1`。
+- `apps/host/test/linux-cli.test.ts` 验证独立 npm 包、两种架构的 TLS 组件和 Linux 临时目录启动。`apps/desktop/test/{linux-host,computer-navigation,ssh-tools}.test.ts` 检查安装与原端口、导航权限、后台回收、终端和转发的撤销。发布前还需另验实际 Linux 登录环境、目标 CPU 架构及组织的多因素认证。
+- 自动化用例经 SSH 添加电脑从不运行真实 ssh（含 `ssh -G`）或读本机 `~/.ssh`：`apps/desktop/test/ssh-computers.test.ts` 用临时 home 与假 ssh 脚本（`readSshHosts` 一律传 `sshPath`），并在 `/bin/sh` 下用假 `latch` 运行远端脚本；`multi-host.e2e.ts` 的引导经 `ssh-computers.cjs` 的 `settings` 换上假 ssh 与临时 home。
 - `desktop-first-use.e2e.ts` 用临时的假 DeepSeek Harness 验证首次打开模型面板会添加已安装的预设，读到模型与思考档位，重开复用同一份结果。
 - `desktop.e2e.ts` 用移动后的假 Harness 验证列表取消、详情等待（手机宽度下确认详情滚入视图）、拒绝与重试后读回新路径。`shell.e2e.ts` 用两份假 pi 验证升级命令适用官方安装方式、npm 领先时官方安装只按 pi.dev 提示，以及重新检测会读同一入口的新版；另用替身的桌面更新桥走一遍「检查更新」里的应用更新：下载、安装、等待与取消、失败重试、更新日志与会停用的插件，各步都不打开设置。
 - 模型服务用例阻断外部 DNS，只用本地假服务；终端用例用假终端组件，登录用例运行夹具里的假 `codex login`，从不运行真实 CLI 的登录。

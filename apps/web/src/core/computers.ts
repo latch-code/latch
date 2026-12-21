@@ -212,13 +212,15 @@ export function useComputers(enabled = true): ComputersView | undefined {
   useEffect(() => {
     if (!api) return undefined
     let active = true
+    let pushed = false
     void api
       .list()
       .then(next => {
-        if (active && next) setView(next)
+        if (active && !pushed && next) setView(next)
       })
       .catch(() => {})
     const stop = api.subscribe(next => {
+      pushed = true
       if (active) setView(next)
     })
     return () => {
@@ -283,6 +285,10 @@ export interface OtherProject {
 /** Another computer's part of the unified list: its sessions by project, live only while it answers. */
 export interface OtherComputerList {
   hostId: string
+  canRun?: boolean
+  managed?: boolean
+  after?: string
+  generation?: number
   name: string
   state: ComputerSummary['state']
   /** 在线, or how it stands when it does not answer (离线 · 上次在线 10:42). */
@@ -383,11 +389,15 @@ export function otherComputerLists(view: ComputersView | undefined, hostId: stri
       }
       project.sessions.push(session)
     }
+    for (const { id, name } of computer.projects ?? []) {
+      if (id !== 'default' && !byProject.has(`p:${id}`)) byProject.set(`p:${id}`, { id, name, sessions: [] })
+    }
     for (const project of byProject.values()) project.sessions.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
     // Projects by their newest session; 无项目 last, as on the computer's own page.
     const projects = [...byProject.values()].sort(
       (a, b) =>
-        Number(a.id === null) - Number(b.id === null) || Date.parse(b.sessions[0]!.updatedAt) - Date.parse(a.sessions[0]!.updatedAt),
+        Number(a.id === null) - Number(b.id === null)
+        || (b.sessions[0] ? Date.parse(b.sessions[0].updatedAt) : 0) - (a.sessions[0] ? Date.parse(a.sessions[0].updatedAt) : 0),
     )
     const state = computerState(computer)
     const live = computer.state === 'online'
@@ -407,7 +417,10 @@ export function otherComputerLists(view: ComputersView | undefined, hostId: stri
         failedCount: live ? failedCount : 0,
         projects,
         count: sessions.length,
-        capped: sessions.length >= COMPUTER_SESSION_LIMIT,
+        capped: computer.directoryVersion ? !!computer.hasMoreSessions : sessions.length >= COMPUTER_SESSION_LIMIT,
+        ...(computer.directoryVersion ? { canRun: computer.canRun === true, managed: !!computer.sshTarget && !!computer.sshAllowed } : {}),
+        ...(computer.hasMoreSessions && sessions.length ? { after: sessions.at(-1)!.taskId } : {}),
+        ...(computer.generation ? { generation: computer.generation } : {}),
       },
     ]
   })

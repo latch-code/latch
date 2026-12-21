@@ -20,6 +20,7 @@ import {
 import type { ShellRemoteControl } from '../core/shell.ts'
 import { defineCopy, formatNumber } from '../core/i18n.ts'
 import { basename } from '../format.ts'
+import { useSurfaceVisibility } from '../core/attend.ts'
 import { VisibleText } from './VisibleText.tsx'
 
 const COPY = defineCopy(
@@ -35,6 +36,12 @@ const COPY = defineCopy(
     refresh: '刷新目录',
     showHidden: '显示隐藏目录',
     loading: '正在读取远端目录…',
+    readFailed: '无法读取远端目录。请检查连接后重试。',
+    loadPath: '前往目录',
+    add: '添加项目',
+    partial: (count: number) => `已保存项目，另有 ${count} 个目录未添加。`,
+    done: '完成',
+    check: '未收到完整的项目结果。请先检查项目列表，再决定是否重试。',
     empty: '这个目录下没有子文件夹。',
     truncated: '目录项过多，仅显示前 500 个文件夹。可直接在上方输入路径跳转。',
     added: '已添加',
@@ -70,6 +77,12 @@ const COPY = defineCopy(
     refresh: 'Refresh directory',
     showHidden: 'Show hidden folders',
     loading: 'Reading remote directory…',
+    readFailed: 'Cannot read the remote directory. Check the connection and try again.',
+    loadPath: 'Go to directory',
+    add: 'Add project',
+    partial: (count: number) => `Project saved. ${count} folders could not be added.`,
+    done: 'Done',
+    check: 'The project result is incomplete. Check the project list before trying again.',
     empty: 'No subfolders in this directory.',
     truncated: 'Too many items; showing the first 500 folders. Enter a path above to jump directly.',
     added: 'Added',
@@ -142,9 +155,11 @@ export function RemoteFolderDialog({
   const [error, setError] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const [customName, setCustomName] = useState('')
+  const [partial, setPartial] = useState<{ id: string; notes: string[] }>()
   const [submitting, setSubmitting] = useState(false)
   const [cloneUrl, setCloneUrl] = useState('')
   const requestSeq = useRef(0)
+  const { workspace } = useSurfaceVisibility()
 
   const navigate = useCallback(
     async (targetPath?: string, hiddenOverride?: boolean) => {
@@ -164,7 +179,7 @@ export function RemoteFolderDialog({
         setData(res.data)
         setPathInput(res.data.path)
       } catch {
-        if (seq === requestSeq.current) setError('无法读取远端目录。')
+        if (seq === requestSeq.current) setError(COPY.readFailed)
       } finally {
         if (seq === requestSeq.current) setLoading(false)
       }
@@ -173,8 +188,10 @@ export function RemoteFolderDialog({
   )
 
   useEffect(() => {
-    void navigate(undefined, false)
-  }, [navigate])
+    // A cold SSH page can mount this dialog before it is visible. Only the active frame can
+    // read files. Toggling hidden entries must also keep the current directory.
+    if (workspace.active && requestSeq.current === 0) void navigate(undefined, false)
+  }, [navigate, workspace])
 
   const crumbs = useMemo(() => (data ? buildCrumbs(data.path) : []), [data])
   const posixOnly = data?.source === 'posix-fallback'
@@ -208,14 +225,19 @@ export function RemoteFolderDialog({
         setError(res.message)
         return
       }
-      if (res.data.added.length === 0 && res.data.refused.length > 0) {
-        const first = res.data.refused[0]!
-        setError(first.message || first.code)
+      const addedId = res.data.workspace?.id ?? res.data.added?.[0]?.workspaceId
+      if (!addedId) {
+        setError(res.data.refused?.[0]?.message || COPY.check)
         return
       }
-      const addedId = res.data.workspace?.id ?? res.data.added[0]?.workspaceId ?? projectId
-      if (addedId) await onAdded(addedId)
+      if (res.data.refused?.length) {
+        setPartial({ id: addedId, notes: res.data.refused.map(item => `${item.path} · ${item.message || item.code}`) })
+        return
+      }
+      await onAdded(addedId)
       onClose()
+    } catch {
+      setError(COPY.check)
     } finally {
       setSubmitting(false)
     }
@@ -241,25 +263,62 @@ export function RemoteFolderDialog({
         setError(res.message)
         return
       }
-      const addedId = res.data.workspace?.id
-      if (addedId) await onAdded(addedId)
+      const addedId = res.data.workspace?.id ?? res.data.clone?.workspaceId
+      if (!addedId) {
+        setError(COPY.check)
+        return
+      }
+      await onAdded(addedId)
       onClose()
+    } catch {
+      setError(COPY.check)
     } finally {
       setSubmitting(false)
     }
   }
 
+  if (partial) {
+    const finish = () => {
+      void onAdded(partial.id)
+      onClose()
+    }
+    return (
+      <Dialog
+        open
+        size="lg"
+        title={COPY.partial(partial.notes.length)}
+        onClose={finish}
+        footer={
+          <Button variant="primary" onClick={finish}>
+            {COPY.done}
+          </Button>
+        }>
+        <ul>
+          {partial.notes.map((note, index) => (
+            <li key={index}>
+              <VisibleText text={note} />
+            </li>
+          ))}
+        </ul>
+      </Dialog>
+    )
+  }
   const currentName = data ? basename(data.path) || '/' : ''
+  const editPath = tab === 'browse' && !loading && pathInput.trim() !== '' && pathInput.trim() !== data?.path
   const primaryLabel =
     tab === 'clone'
       ? submitting
         ? COPY.cloning
         : COPY.cloneSubmit
-      : submitting
-        ? COPY.adding
-        : selected.length > 0
-          ? COPY.addSelected(selected.length)
-          : COPY.addCurrent(currentName)
+      : editPath
+        ? COPY.loadPath
+        : submitting
+          ? COPY.adding
+          : selected.length > 0
+            ? COPY.addSelected(selected.length)
+            : currentName
+              ? COPY.addCurrent(currentName)
+              : COPY.add
 
   return (
     <Dialog
@@ -279,8 +338,12 @@ export function RemoteFolderDialog({
             variant="primary"
             icon={FolderPlus}
             loading={submitting}
-            disabled={loading || posixOnly || !data || (tab === 'clone' && cloneUrl.trim().length === 0)}
+            disabled={loading || (!editPath && (posixOnly || !data || (tab === 'clone' && cloneUrl.trim().length === 0)))}
             onClick={() => {
+              if (editPath) {
+                void navigate(pathInput.trim())
+                return
+              }
               void (tab === 'clone' ? submitClone() : submitBrowse())
             }}>
             {primaryLabel}

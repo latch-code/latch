@@ -64,6 +64,8 @@ import { SendingBubble, SessionComposer, SetupNotices } from './SessionComposers
 import { useSideQuestionForks, withoutSideForks } from '../conversation/SideQuestion.tsx'
 import { CodeSideQuestions } from '../conversation/CodeSideQuestions.tsx'
 import { useShellLayout } from './useShellLayout.tsx'
+import { useSshPanels } from './useSshPanels.tsx'
+import { ComputerFeedback } from '../components/Computers.tsx'
 import { PhoneComputer, SidebarComputer, TabletRail, WorkbenchConnection } from './WorkbenchNav.tsx'
 import { UsageEntry } from '../usage/UsageEntry.tsx'
 import { ShellUpdateCheck } from './UpdateCheck.tsx'
@@ -115,6 +117,7 @@ type Harness = ReturnType<typeof useHarness>
 /** The signed-in shell. Mounted once per device identity, so per-device state starts fresh. */
 export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: AppSnapshot }) {
   const shell = useShellLayout({ harness, snapshot })
+  const ssh = useSshPanels(shell.desktopComputers)
   const {
     phoneSession: selectedPhoneSession,
     phoneReview,
@@ -287,7 +290,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   const sidebarSpaces = useMemo(
     () => shellSpaces(shell),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Memoize on exact fields read by shellSpaces.
-    [hasAgents, routeEntryIsApps, routeStart, shell.space, shell.goSpace, shell.waits.code, shell.waits.agents],
+    [hasAgents, routeEntryIsApps, routeStart, shell.remoteStageActive, shell.space, shell.goSpace, shell.waits.code, shell.waits.agents],
   )
   const sidebarLinks = useMemo(
     () => shellSidebarLinks(shell),
@@ -295,6 +298,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     [
       hasAgents,
       shell.space,
+      shell.remoteStageActive,
       route.entry,
       route.start,
       route.myAgent,
@@ -336,7 +340,13 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
   // instant return, while unmounting cleanly on Agent chats, phones, Settings, or Marketplace without remounting on Code clicks.
   const keepAgents = agentsActive || (!phone && agentsKeepAlive && shell.space === 'code' && !shell.marketplace && !settings)
   const canEmbedStage =
-    !shell.embeddedStage && sidebarColumn && !sidebarCollapsed && route.entry === 'sessions' && !board && !shell.marketplace && !settings
+    !shell.embeddedStage
+    && sidebarColumn
+    && !sidebarCollapsed
+    && (route.entry === 'sessions' || route.entry === 'agents')
+    && !board
+    && !shell.marketplace
+    && !settings
   const [stageInsets, setStageInsets] = useState<StageInsets | null>(null)
   const stageInsetsRef = useRef<StageInsets | null>(null)
   const [stageOccluded, setStageOccluded] = useState(false)
@@ -466,9 +476,12 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
     },
     [sendStageOccluded, sendStageInsets],
   )
-  const openComputerSettings = useCallback(() => {
-    openSettings('computers')
-  }, [openSettings])
+  const openComputerSettings = useCallback(
+    (hostId?: string) => {
+      openSettings('computers', hostId ? { manageComputer: hostId } : undefined)
+    },
+    [openSettings],
+  )
   const activeRemoteComputer = shell.remoteStageActive
     ? shell.desktopComputers?.computers.find(computer => computer.hostId === shell.activeHostId)
     : undefined
@@ -755,6 +768,19 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     clearing={shell.selectedClearing}
                     apps={sidebarApps}
                     computerChip={sidebarComputerChip}
+                    computerFeedback={
+                      <>
+                        {ssh.minimized}
+                        {shell.feedbackText && (
+                          <ComputerFeedback
+                            text={shell.feedbackText}
+                            failed={shell.feedbackFailed}
+                            retry={shell.retryComputer}
+                            close={shell.clearComputerError}
+                          />
+                        )}
+                      </>
+                    }
                     computersView={shell.desktopComputers}
                     activeHostId={shell.activeHostId}
                     activeRemoteSession={shell.activeRemoteSession}
@@ -762,6 +788,9 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     onOpenRemoteSession={shell.openRemoteSession}
                     onStartOnComputer={shell.startOnComputer}
                     onManageComputers={hasSettings ? openComputerSettings : undefined}
+                    onAddComputer={
+                      hasSettings && shellComputers()?.add ? () => openSettings('computers', { addComputer: true }) : undefined
+                    }
                     {...(sidebarKeepAwake ? { keepAwake: sidebarKeepAwake } : {})}
                   />
                 </aside>
@@ -1054,6 +1083,8 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
                     onClose={closeSettings}
                     section={settings.section}
                     initialPluginId={settings.pluginId}
+                    addComputer={settings.addComputer}
+                    manageComputer={settings.manageComputer}
                     {...(settings.providerId ? { initialProviderId: settings.providerId } : {})}
                     {...(shell.canBrowseMarketplace ? { onMarketplace: shell.openMarketplace } : {})}
                     {...(shell.canAddPlugins ? { onAddPlugin: shell.openAddPlugin } : {})}
@@ -1139,6 +1170,7 @@ export function AppShell({ harness, snapshot }: { harness: Harness; snapshot: Ap
               {hasAgents && (profileVisited || shell.profileShown) && <ProfileLayer shell={shell} />}
               {phone && <DraftFilePanel shell={shell} />}
               <Overlays shell={shell} />
+              {ssh.dialogs}
               <OnboardingLayer shell={shell} />
               <EditLeaveGuard />
               <EditorChooser />

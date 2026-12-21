@@ -1263,13 +1263,13 @@ function createRemoteProxy(options) {
    * Main's own look at the computer: when already verified and not forced, proves liveness, TLS pin and auth in a
    * single RTT via the authenticated attention snapshot and refreshes `verifiedAt`. Falls back to `verify({ force: true })`
    * when unverified, forced (e.g. on wake/reconnect), or after a connection/auth/status failure.
-   * @param {{ force?: boolean }} [probeOptions]
+   * @param {{ force?: boolean, after?: string }} [probeOptions]
    */
   async function probe(probeOptions = {}) {
-    return probeOnce(0, probeOptions?.force === true)
+    return probeOnce(0, probeOptions?.force === true, probeOptions.after)
   }
 
-  async function probeOnce(attempt, force) {
+  async function probeOnce(attempt, force, after) {
     if (revoked || !store.current()) {
       if (verifiedAt === 0 && !revoked) {
         try {
@@ -1304,10 +1304,21 @@ function createRemoteProxy(options) {
     const fastPath = !verifiedHere
     try {
       // Only what main reads of it; an older Host ignores `part` and answers in full.
-      const result = await upstream('GET', '/link/api/snapshot?part=attention', { accept: 'application/json', cookie }, undefined, {
-        timeoutMs: CONTROL_TIMEOUT_MS,
-        skipVerify: true,
-      })
+      const result = await upstream(
+        'GET',
+        '/link/api/snapshot?part=attention',
+        {
+          accept: 'application/json',
+          cookie,
+          'x-latch-directory': 'v1',
+          ...(after && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(after) ? { 'x-latch-directory-after': after } : {}),
+        },
+        undefined,
+        {
+          timeoutMs: CONTROL_TIMEOUT_MS,
+          skipVerify: true,
+        },
+      )
       let body
       try {
         body = await readBody(result.response, SNAPSHOT_LIMIT, { timeoutMs: 30_000 })
@@ -1325,7 +1336,7 @@ function createRemoteProxy(options) {
       const status = result.response.statusCode
       if (status === 401) {
         const action = await judge(401, json, cookie.slice(cookieName.length + 1))
-        if (attempt === 0 && action === 'renew' && (renewing || now() >= retryAt) && (await renew())) return probeOnce(1, false)
+        if (attempt === 0 && action === 'renew' && (renewing || now() >= retryAt) && (await renew())) return probeOnce(1, false, after)
         if (revoked) return { state: 'revoked' }
         if (fastPath) {
           verifiedAt = 0
@@ -1463,7 +1474,11 @@ function createRemoteProxy(options) {
     if (answer.status === 404) return { ok: false, reason: 'outdated' }
     if (answer.status !== 200 || !verifyCertificateProof(answer.json, hostId, nonce, candidate)) return { ok: false, reason: 'refused' }
     try {
-      await store.setBinding({ origin, certificate: candidate })
+      await store.setBinding({
+        origin,
+        certificate: candidate,
+        ...(bound?.sshTarget ? { sshTarget: bound.sshTarget, ...(bound.managedKey ? { managedKey: true } : {}) } : {}),
+      })
     } catch {
       return { ok: false, reason: 'offline' }
     }

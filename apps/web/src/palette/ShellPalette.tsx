@@ -31,6 +31,7 @@ import {
   SettingsGlyph,
   NewSessionGlyph,
   HarnessGlyph,
+  LaptopGlyph,
   ModelGlyph,
   ReasonGlyph,
 } from '@latch-code/ui'
@@ -39,7 +40,7 @@ import { harnessName } from '../composerChoice.ts'
 import { HarnessTile } from '../components/BrandTile.tsx'
 import { SessionRowGlyph, SessionStatus, statusLabel } from '../components/SessionStatus.tsx'
 import { relativeTime } from '../format.ts'
-import { currentShell } from '../core/shell.ts'
+import { currentShell, shellComputers } from '../core/shell.ts'
 import { BACKDROP_CHOICES, DENSITY_CHOICES, MOTION_CHOICES, backdropLevel, setPreference, toggleWorkView } from '../preferences.ts'
 import { movedFrom, projectOf, rowStatus, sessionBranch } from '../sessions.ts'
 import { sectionLabel, settingsSections } from '../settings/sections.ts'
@@ -62,8 +63,13 @@ const COPY = defineCopy(
     untitled: '未命名会话',
     nextAttention: '下一个等你处理的请求',
     agents: '我的 Agent',
+    addComputer: '添加电脑',
+    startProject: '在项目中新建会话',
+    room: '聊天室',
+    offline: '离线 · 管理连接',
     browser: '浏览器',
     terminal: '终端',
+    sshTools: 'SSH 终端与端口',
     sidebar: '收起或展开侧栏',
     addHarness: '添加 Harness',
     harnessKeywords: '新建 Harness',
@@ -76,6 +82,7 @@ const COPY = defineCopy(
     export: '导出当前会话为 Markdown',
     browseFiles: '浏览项目文件',
     searchFiles: '搜索项目文件',
+    searchComputers: '搜索其他电脑',
     switchFile: (name: string) => `切换文件：${name}`,
     toChat: '切换到对话',
     toBoard: '切换到看板',
@@ -96,8 +103,13 @@ const COPY = defineCopy(
     untitled: 'Untitled session',
     nextAttention: 'Next request that needs you',
     agents: 'My Agents',
+    addComputer: 'Add computer',
+    startProject: 'New session in project',
+    room: 'Chat room',
+    offline: 'Offline · Manage connection',
     browser: 'Browser',
     terminal: 'Terminal',
+    sshTools: 'SSH terminal and ports',
     sidebar: 'Toggle sidebar',
     addHarness: 'Add Harness',
     harnessKeywords: 'new harness',
@@ -110,6 +122,7 @@ const COPY = defineCopy(
     export: 'Export current session as Markdown',
     browseFiles: 'Browse project files',
     searchFiles: 'Search project files',
+    searchComputers: 'Search other computers',
     switchFile: (name: string) => `Switch file: ${name}`,
     toChat: 'Switch to chat',
     toBoard: 'Switch to board',
@@ -210,6 +223,66 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
     },
   }))
   const spaces = shell.entries.includes('agents')
+  const { desktopComputers, navigateComputer, switchToComputer, openSettings: showSettings } = shell
+  // These are already authorized, projected rows. Typing here never sends a query to other computers.
+  const remote = useMemo(() => {
+    const rows: PaletteEntry[] = []
+    if (!desktopComputers?.activeHostId) return rows
+    for (const computer of desktopComputers.computers) {
+      if (computer.local) continue
+      const { name, hostId } = computer
+      const live = computer.state === 'online'
+      const open = () => (live ? switchToComputer(hostId) : showSettings('computers', { manageComputer: hostId }))
+      rows.push({
+        id: `remote:${hostId}`,
+        label: name,
+        icon: glyph(LaptopGlyph),
+        sub: live ? (computer.sshTarget && !computer.origin ? 'SSH' : 'HTTPS') : COPY.offline,
+        run: open,
+      })
+      if (!live) continue
+      for (const agent of computer.agents ?? [])
+        rows.push({
+          id: `agent:${hostId}:${agent.id}`,
+          label: agent.name,
+          sub: `${name} · ${COPY.agents}`,
+          keywords: name,
+          icon: <AgentAvatar avatar={agent.avatar ?? 'unknown'} size={16} />,
+          run: () => navigateComputer(hostId, { kind: 'agent', agentId: agent.id }),
+        })
+      for (const room of computer.rooms ?? [])
+        rows.push({
+          id: `room:${hostId}:${room.id}`,
+          label: room.title,
+          sub: `${name} · ${COPY.room}`,
+          keywords: name,
+          icon: glyph(MessagesSquare),
+          run: () => navigateComputer(hostId, { kind: 'room', roomId: room.id }),
+        })
+      if (computer.canRun)
+        for (const project of computer.projects ?? [])
+          rows.push({
+            id: `project:${hostId}:${project.id}`,
+            label: project.name,
+            sub: `${name} · ${COPY.startProject}`,
+            keywords: name,
+            icon: glyph(FolderTree),
+            run: () => navigateComputer(hostId, { kind: 'new-session', workspaceId: project.id }),
+          })
+      for (const session of computer.sessions ?? []) {
+        const sub = [name, session.project?.name].filter(Boolean).join(' · ')
+        rows.push({
+          id: `session:${hostId}:${session.taskId}`,
+          label: session.title || COPY.untitled,
+          sub,
+          keywords: sub,
+          icon: glyph(MessageCircle),
+          run: () => navigateComputer(hostId, { kind: 'session', taskId: session.taskId }),
+        })
+      }
+    }
+    return rows
+  }, [desktopComputers, navigateComputer, switchToComputer, showSettings])
   const frozen = connection === 'reconnecting' || connection === 'offline'
   const sessionEntry = useMemo(() => {
     const workspaces = catalog?.workspaces ?? []
@@ -312,6 +385,29 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
   }))
 
   const commands: PaletteEntry[] = [
+    ...(remote.length
+      ? [
+          {
+            id: 'computer:search',
+            label: COPY.searchComputers,
+            icon: glyph(LaptopGlyph),
+            level: 'computers' as const,
+            root: true,
+            run: () => {},
+          },
+        ]
+      : []),
+    ...(shellComputers()?.add && allowed.includes('computers')
+      ? [
+          {
+            id: 'computer:add',
+            label: COPY.addComputer,
+            keywords: 'ssh linux',
+            icon: glyph(LaptopGlyph),
+            run: () => showSettings('computers', { addComputer: true }),
+          },
+        ]
+      : []),
     ...(hasVisibleApprovals
       ? [
           {
@@ -389,7 +485,9 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       : []),
     ...(shell.canTerminal
       ? [{ id: 'terminal', label: COPY.terminal, icon: glyph(TerminalGlyph), root: true, ...keys('terminal'), run: shell.toggleTerminal }]
-      : []),
+      : shell.openSshTools
+        ? [{ id: 'terminal', label: COPY.sshTools, icon: glyph(TerminalGlyph), root: true, ...keys('terminal'), run: shell.openSshTools }]
+        : []),
     ...(drawerMode && route.entry !== 'sessions'
       ? []
       : [{ id: 'sidebar', label: COPY.sidebar, icon: glyph(PanelLeftGlyph), root: true, ...keys('sidebar'), run: toggleSidebar }]),
@@ -561,6 +659,7 @@ export function ShellPalette({ shell }: { shell: ShellState }) {
       sessions={sessions}
       agents={agents}
       myAgents={myAgents}
+      remote={remote}
       settings={settings}
       commands={commands}
       searchMessages={catalog?.features?.search === true}

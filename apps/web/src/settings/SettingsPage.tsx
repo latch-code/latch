@@ -209,6 +209,8 @@ export function SettingsPage({
   snapshot,
   access: given,
   section: chosen = null,
+  addComputer,
+  manageComputer,
   initialPluginId,
   initialProviderId,
   initialPluginBundle,
@@ -227,6 +229,8 @@ export function SettingsPage({
   access?: DeviceAccess
   /** The chosen section; absent, a wide window shows the first and a phone shows the list. */
   section?: SettingsSection | null
+  addComputer?: boolean | undefined
+  manageComputer?: string | undefined
   initialPluginId?: string | undefined
   initialProviderId?: string | undefined
   initialPluginBundle?: PluginPackageBundle | undefined
@@ -642,7 +646,9 @@ export function SettingsPage({
                         />
                       )}
                       {panel === 'data' && <DataSettings />}
-                      {panel === 'computers' && <ComputersSettings onSwitched={onClose} />}
+                      {panel === 'computers' && (
+                        <ComputersSettings onSwitched={onClose} initialAdd={addComputer} initialComputer={manageComputer} />
+                      )}
                       {panel === 'about' && (
                         <AboutSettings
                           snapshot={snapshot}

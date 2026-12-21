@@ -1,4 +1,64 @@
 @layer app.feature {
+  .ssh-tools-body,
+  .ssh-tools-body section {
+    display: grid;
+    min-width: 0;
+    gap: var(--sp-12);
+  }
+  .ssh-tools-body section + section {
+    border-top: 1px solid var(--line);
+    padding-top: var(--sp-16);
+  }
+  .ssh-tools-body p {
+    margin: 0;
+    font-size: var(--fs-caption);
+    color: var(--ink-2);
+  }
+  .ssh-tools-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-8);
+    min-width: 0;
+  }
+  .ssh-tools-bar :is(strong, code) {
+    margin-inline-end: auto;
+    overflow-wrap: anywhere;
+  }
+  .ssh-tools-bar code {
+    font-size: var(--fs-caption);
+    font-family: var(--mono);
+  }
+  .ssh-tools-bar .ui-input {
+    width: min(210px, 42vw);
+  }
+  .ssh-tools-bar input.ui-input {
+    width: 116px;
+  }
+  .ssh-tools-body .ssh-terminal {
+    position: relative;
+    height: min(42dvh, 360px);
+  }
+  .ssh-tools-body .ssh-terminal[hidden] {
+    display: none;
+  }
+  .ssh-tools.ui-sheet > .ui-sheet-surface {
+    max-height: 92dvh;
+  }
+  .ssh-tools.ui-sheet .ssh-terminal {
+    height: min(36dvh, 300px);
+  }
+  .ssh-tools.ui-sheet .ssh-tools-bar:has(select) strong {
+    flex-basis: 100%;
+  }
+  .ssh-tools.ui-sheet .ssh-tools-bar select {
+    flex: 1;
+    min-width: 0;
+  }
+  .ssh-tools.ui-sheet .ssh-tools-bar code {
+    flex: 1;
+    min-width: 0;
+  }
   /*
  * Terminals have their own row below the conversation, beside the sidebar and inspector.
  */

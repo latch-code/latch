@@ -350,7 +350,7 @@ function withoutAliasesSync(path: string): string {
 let cachedCodeRoot: string | undefined
 
 /** The root package's name, and the one it had before the rename, which an older checkout still carries. */
-const CODE_ROOT_NAMES: ReadonlySet<unknown> = new Set(['latch', 'harness-link'])
+const CODE_ROOT_NAMES: ReadonlySet<unknown> = new Set(['latch', 'harness-link', '@latch-code/cli'])
 
 /** Realpath of the nearest ancestor of this module whose package.json is the root package's, in its on-disk spelling. */
 export function latchCodeRoot(): string {

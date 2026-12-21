@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { ExternalLink } from 'lucide-react'
+import { ExternalLink, FolderPlus, Network, SquareTerminal } from 'lucide-react'
 import {
   AlertGlyph,
   ChevronRightGlyph,
@@ -40,7 +40,7 @@ import {
   type OtherProject,
   type OtherWaiting,
 } from '../core/computers.ts'
-import type { ComputerSession } from '@latch-code/protocol'
+import type { ComputerDestination, ComputerSession } from '@latch-code/protocol'
 import { FoldMark, type FoldSummary } from './ProjectNavigation.tsx'
 import { useSidebarReorder, type ProjectReorder } from './useProjectReorder.ts'
 import type { SessionLayout } from '../preferences.ts'
@@ -60,6 +60,19 @@ const COPY = defineCopy(
     connect: '连接新设备',
     addComputer: '添加电脑',
     settings: '设置',
+    connectionSettings: '管理电脑连接…',
+    remoteProjects: '项目设置',
+    remoteHarnesses: 'Harness 设置',
+    sshTools: 'SSH 终端与端口…',
+    remoteProviders: '模型服务',
+    noProjects: '还没有项目',
+    noProject: '无项目',
+    older: '更早的会话',
+    latest: '收起历史会话',
+    loadFailed: '读取失败，重试',
+    retry: '重试',
+    dismiss: '关闭提示',
+    projectStart: (project: string, host: string) => `在 ${host} 的「${project}」中新建会话`,
     oldBuild: '版本较旧',
     actions: (value1: string | number) => `${value1} 的操作`,
     openComputerWindow: '打开电脑窗口',
@@ -103,6 +116,19 @@ const COPY = defineCopy(
     connect: 'Connect a device',
     addComputer: 'Add computer',
     settings: 'Settings',
+    connectionSettings: 'Manage connections…',
+    remoteProjects: 'Project settings',
+    remoteHarnesses: 'Harness settings',
+    sshTools: 'SSH terminal and ports…',
+    remoteProviders: 'Model services',
+    noProjects: 'No projects yet',
+    noProject: 'No project',
+    older: 'Older sessions',
+    latest: 'Collapse history',
+    loadFailed: 'Couldn’t load. Retry',
+    retry: 'Retry',
+    dismiss: 'Dismiss',
+    projectStart: (project: string, host: string) => `New session in ${project} on ${host}`,
     oldBuild: 'Outdated version',
     actions: (value1: string | number) => `Actions for ${value1}`,
     openComputerWindow: 'Open computer window',
@@ -505,7 +531,7 @@ export const OtherComputersWaiting = memo(function OtherComputersWaiting({
  * computers): fold chevron, click-to-switch main target with status dot, laptop glyph, name, optional status text,
  * activity summary mark, total session count and hover actions.
  */
-function DeviceHeader({
+export function DeviceHeader({
   name,
   hint,
   state,
@@ -615,7 +641,7 @@ export const LocalComputerBar = memo(function LocalComputerBar({
   onNew: () => void
   onCreateProject?: (() => void) | undefined
   onBrowseProjects?: (() => void) | undefined
-  onManageComputers?: (() => void) | undefined
+  onManageComputers?: ((hostId?: string) => void) | undefined
   children?: ReactNode
 }) {
   const state = connection === 'connected' ? 'online' : connection === 'offline' ? 'offline' : 'connecting'
@@ -844,6 +870,135 @@ const RemoteSessionRow = memo(function RemoteSessionRow({
   )
 })
 
+export type StartOnComputer = (hostId: string, destination?: ComputerDestination) => void
+
+export function remoteSettingsItems(
+  hostId: string,
+  managed: boolean,
+  navigate: (hostId: string, destination: ComputerDestination) => void,
+) {
+  if (!managed) return []
+  return [
+    {
+      id: 'project-add',
+      label: COPY.addProject,
+      leading: <Icon icon={FolderPlus} size={14} />,
+      onSelect: () => navigate(hostId, { kind: 'add-project' }),
+    },
+    {
+      id: 'workspaces',
+      label: COPY.remoteProjects,
+      leading: <Icon icon={FolderGlyph} size={14} />,
+      onSelect: () => navigate(hostId, { kind: 'settings', section: 'workspaces' }),
+    },
+    {
+      id: 'engines',
+      label: COPY.remoteHarnesses,
+      leading: <Icon icon={SquareTerminal} size={14} />,
+      onSelect: () => navigate(hostId, { kind: 'settings', section: 'engines' }),
+    },
+    {
+      id: 'providers',
+      label: COPY.remoteProviders,
+      leading: <Icon icon={Network} size={14} />,
+      onSelect: () => navigate(hostId, { kind: 'settings', section: 'providers' }),
+    },
+    ...(shellComputers()?.sshTools
+      ? [
+          {
+            id: 'ssh-tools',
+            label: COPY.sshTools,
+            leading: <Icon icon={SquareTerminal} size={14} />,
+            onSelect: () => {
+              void shellComputers()?.sshTools?.show(hostId)
+            },
+          },
+        ]
+      : []),
+  ]
+}
+
+export function ComputerFeedback({ text, failed, retry, close }: { text: string; failed: boolean; retry: () => void; close: () => void }) {
+  return (
+    <div className="computer-feedback" role={failed ? 'alert' : 'status'} data-failed={failed ? '' : undefined}>
+      <span>{text}</span>
+      {failed && (
+        <div>
+          <button type="button" className="other-computer-empty-action" onClick={retry}>
+            {COPY.retry}
+          </button>
+          <button type="button" className="other-computer-empty-action" onClick={close}>
+            {COPY.dismiss}
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function RemoteHistory({
+  list,
+  after,
+  now,
+  activeTaskId,
+  onOpenSession,
+}: {
+  list: OtherComputerList
+  after: string
+  now: number | undefined
+  activeTaskId: string | undefined
+  onOpenSession: (hostId: string, taskId: string, separateWindow: boolean) => void
+}) {
+  const [page, setPage] = useState<{ items: ComputerSession[]; hasMore: boolean }>()
+  const [state, setState] = useState<'ready' | 'busy' | 'failed'>('ready')
+  const more = async () => {
+    setState('busy')
+    const next = await shellComputers()
+      ?.olderSessions?.(list.hostId, page?.items.at(-1)?.taskId ?? after)
+      .catch(() => undefined)
+    setState(next ? 'ready' : 'failed')
+    if (next) setPage(next)
+  }
+  return (
+    <>
+      {page && (
+        <ul className="other-computer-flat" aria-label={COPY.older}>
+          {page.items.map(session => (
+            <RemoteSessionRow
+              key={session.taskId}
+              hostId={list.hostId}
+              hostName={list.name}
+              projectName={session.project?.name ?? COPY.noProject}
+              session={session}
+              live={list.live}
+              selected={activeTaskId === session.taskId}
+              now={now}
+              onOpenSession={onOpenSession}
+            />
+          ))}
+        </ul>
+      )}
+      {(!page || page.hasMore) && (
+        <button type="button" className="other-computer-more" data-other-more="" disabled={state === 'busy'} onClick={() => void more()}>
+          {state === 'busy' ? COPY.opening : state === 'failed' ? COPY.loadFailed : COPY.older}
+        </button>
+      )}
+      {page && (
+        <button
+          type="button"
+          className="other-computer-more"
+          disabled={state === 'busy'}
+          onClick={() => {
+            setPage(undefined)
+            setState('ready')
+          }}>
+          {COPY.latest}
+        </button>
+      )}
+    </>
+  )
+}
+
 const RemoteProjectNode = memo(function RemoteProjectNode({
   hostId,
   hostName,
@@ -858,6 +1013,7 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
   now,
   onFold,
   onOpenSession,
+  start,
   reorder,
 }: {
   hostId: string
@@ -866,6 +1022,7 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
   projectKey: string
   moreKey: string
   projectShut: boolean
+  start?: StartOnComputer | undefined
   whole: boolean
   limited: boolean
   live: boolean
@@ -919,6 +1076,17 @@ const RemoteProjectNode = memo(function RemoteProjectNode({
         <span className="shelf-tail">
           {projectShut && projectActivity && <FoldMark mark={projectActivity.mark} />}
           {projectShut && <span className="shelf-count">{project.sessions.length}</span>}
+          {live && start && project.id && (
+            <span className="shelf-actions">
+              <IconButton
+                size="xs"
+                label={COPY.projectStart(project.name, hostName)}
+                tooltip={COPY.newSession}
+                icon={PlusGlyph}
+                onClick={() => start(hostId, { kind: 'new-session', workspaceId: project.id! })}
+              />
+            </span>
+          )}
         </span>
       </div>
       <Collapse open={!projectShut} lazy className="other-project-collapse">
@@ -997,8 +1165,8 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
   onFold: (id: string) => void
   onSwitchComputer: (hostId: string, separateWindow?: boolean) => void
   onOpenSession: (hostId: string, taskId: string, separateWindow: boolean) => void
-  onStartOnComputer: (hostId: string) => void
-  onManageComputers?: (() => void) | undefined
+  onStartOnComputer: StartOnComputer
+  onManageComputers?: ((hostId?: string) => void) | undefined
   reorder?: ProjectReorder
   onReorderRemoteProjects?: ((hostId: string, ids: string[]) => void) | undefined
 }) {
@@ -1033,7 +1201,7 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
             leading: <Icon icon={LaptopGlyph} size={14} />,
             onSelect: () => onSwitchComputer(list.hostId, false),
           },
-          ...(list.live
+          ...(list.live && list.canRun !== false
             ? [
                 {
                   id: 'new',
@@ -1049,20 +1217,21 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
             leading: <Icon icon={ExternalLink} size={14} />,
             onSelect: () => onSwitchComputer(list.hostId, true),
           },
+          ...remoteSettingsItems(list.hostId, list.live && list.managed === true, onStartOnComputer),
           ...(onManageComputers
             ? [
                 {
                   id: 'manage',
-                  label: COPY.settings,
+                  label: COPY.connectionSettings,
                   leading: <Icon icon={SettingsGlyph} size={14} />,
-                  onSelect: onManageComputers,
+                  onSelect: () => onManageComputers(list.hostId),
                 },
               ]
             : []),
         ],
       },
     ],
-    [list.hostId, list.live, onSwitchComputer, onStartOnComputer, onManageComputers],
+    [list.hostId, list.live, list.canRun, list.managed, onSwitchComputer, onStartOnComputer, onManageComputers],
   )
   const handleFold = useCallback(() => onFold(id), [onFold, id])
   const handleSelect = useCallback(
@@ -1072,7 +1241,7 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
   const handleStart = useCallback(() => onStartOnComputer(list.hostId), [onStartOnComputer, list.hostId])
   const actions = (
     <>
-      {list.live && (
+      {list.live && list.canRun !== false && (
         <IconButton
           size="xs"
           label={COPY.newSessionOn(list.name)}
@@ -1125,7 +1294,16 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
       />
       <Collapse open={!shut} lazy>
         <div className="device-body other-computer-body">
-          {!list.live && list.count > 0 && <p className="other-computer-note">{COPY.notLive}</p>}
+          {!list.live && (
+            <div className="other-computer-empty">
+              <span className="other-computer-note">{list.count > 0 ? COPY.notLive : list.stateText}</span>
+              {onManageComputers && (
+                <button type="button" className="other-computer-empty-action" onClick={() => onManageComputers(list.hostId)}>
+                  {COPY.connectionSettings}
+                </button>
+              )}
+            </div>
+          )}
           {flatSessions ? (
             <ul className="other-computer-flat">
               {flatSessions.map(({ project, session }) => (
@@ -1155,6 +1333,7 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
                   projectKey={projectKey}
                   moreKey={moreKey}
                   projectShut={folded.has(projectKey)}
+                  start={list.canRun ? onStartOnComputer : undefined}
                   whole={folded.has(moreKey)}
                   limited={limited}
                   live={list.live}
@@ -1167,24 +1346,44 @@ const RemoteComputerSection = memo(function RemoteComputerSection({
               )
             })
           )}
-          {list.count === 0 && (
+          {list.live && list.count === 0 && (flatSessions || !list.projects.length) && (
             <div className="other-computer-empty">
-              <span className="other-computer-note">{list.live ? COPY.noSessions : list.stateText}</span>
-              {list.live && (
-                <button type="button" className="other-computer-empty-action" onClick={handleStart}>
-                  {COPY.newSession}
+              <span className="other-computer-note">{list.managed && !list.projects.length ? COPY.noProjects : COPY.noSessions}</span>
+              {list.managed && !list.projects.length ? (
+                <button
+                  type="button"
+                  className="other-computer-empty-action"
+                  onClick={() => onStartOnComputer(list.hostId, { kind: 'add-project' })}>
+                  {COPY.addProject}
                 </button>
+              ) : (
+                list.canRun !== false && (
+                  <button type="button" className="other-computer-empty-action" onClick={handleStart}>
+                    {COPY.newSession}
+                  </button>
+                )
               )}
             </div>
           )}
-          {list.capped && (
-            <button
-              type="button"
-              className="other-computer-more"
-              data-other-more=""
-              onClick={event => onSwitchComputer(list.hostId, event.metaKey)}>
-              {COPY.recent(list.count, list.name)}
-            </button>
+          {list.capped && list.live && list.after ? (
+            <RemoteHistory
+              key={list.generation}
+              list={list}
+              after={list.after}
+              activeTaskId={activeTaskId}
+              now={now}
+              onOpenSession={onOpenSession}
+            />
+          ) : (
+            list.capped && (
+              <button
+                type="button"
+                className="other-computer-more"
+                data-other-more=""
+                onClick={event => onSwitchComputer(list.hostId, event.metaKey)}>
+                {COPY.recent(list.count, list.name)}
+              </button>
+            )
           )}
         </div>
       </Collapse>
@@ -1224,8 +1423,8 @@ export const OtherComputersSessions = memo(function OtherComputersSessions({
   activeRemoteSession?: { hostId: string; taskId: string } | null | undefined
   onSwitchComputer?: ((hostId: string) => void) | undefined
   onOpenSession?: ((hostId: string, taskId: string, separateWindow?: boolean) => void) | undefined
-  onStartOnComputer?: ((hostId: string) => void) | undefined
-  onManageComputers?: (() => void) | undefined
+  onStartOnComputer?: StartOnComputer | undefined
+  onManageComputers?: ((hostId?: string) => void) | undefined
   onReorderComputers?: ((ids: string[]) => void) | undefined
   onReorderRemoteProjects?: ((hostId: string, ids: string[]) => void) | undefined
 }) {
@@ -1268,10 +1467,14 @@ export const OtherComputersSessions = memo(function OtherComputersSessions({
     [api, onOpenSession],
   )
   const startSession = useCallback(
-    (hostId: string) => {
+    (hostId: string, destination?: ComputerDestination) => {
       if (!api) return
       if (onStartOnComputer) {
-        onStartOnComputer(hostId)
+        onStartOnComputer(hostId, destination)
+        return
+      }
+      if (destination) {
+        void api.navigate?.(hostId, destination)
         return
       }
       void (api.start ? api.start(hostId) : api.switchTo ? api.switchTo(hostId) : api.open(hostId))
