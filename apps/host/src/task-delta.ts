@@ -19,6 +19,7 @@ import {
 import { isDeepFrozen } from './task-content.ts'
 
 const frozenMessageDigest = new WeakMap<Message, string>()
+const frozenArrayHistory = new WeakMap<readonly Message[], { ids: ReadonlySet<string>; signature: string }>()
 
 /**
  * Hashes one message's full JSON shape, caching only deep-frozen immutable messages so streaming chunks do not
@@ -33,6 +34,29 @@ function messageDigest(message: Message): string {
     return digest
   }
   return createHash('sha256').update(JSON.stringify(message)).digest('hex')
+}
+
+/**
+ * Cached digest chain for a frozen array whose every element is deep-frozen (such as a cached native tail window).
+ * Returns `null` when `liveMessageId` appears in `rows`, or `undefined` when the array cannot be cached.
+ */
+function frozenArraySignature(rows: readonly Message[], liveMessageId: string): string | null | undefined {
+  if (!Object.isFrozen(rows)) return undefined
+  let cached = frozenArrayHistory.get(rows)
+  if (!cached) {
+    const ids = new Set<string>()
+    const hash = createHash('sha256')
+    hash.update(String(rows.length))
+    for (const row of rows) {
+      if (!isDeepFrozen(row)) return undefined
+      ids.add(row.id)
+      hash.update('\0')
+      hash.update(messageDigest(row))
+    }
+    cached = { ids, signature: rows.length === 0 ? '' : hash.digest('hex') }
+    frozenArrayHistory.set(rows, cached)
+  }
+  return cached.ids.has(liveMessageId) ? null : cached.signature
 }
 
 /** Use the same digest chain for either row table or a text-only scan. */
@@ -157,11 +181,17 @@ function capture(event: TaskStateEvent, rows?: RowTable): Projection | undefined
   )
     return
   const liveMessageId = detail.liveMessageId
-  const history = rows
-    ? rows.ids.includes(liveMessageId)
-      ? undefined
-      : (rows.signature ??= messagesSignature(rows.digests, digest => digest)!)
-    : messagesSignature(messages, message => (message.id === liveMessageId ? undefined : messageDigest(message)))
+  let history: string | undefined
+  if (rows) {
+    history = rows.ids.includes(liveMessageId) ? undefined : (rows.signature ??= messagesSignature(rows.digests, digest => digest)!)
+  } else {
+    const fast = frozenArraySignature(messages, liveMessageId)
+    if (fast === null) return
+    history =
+      fast !== undefined
+        ? fast
+        : messagesSignature(messages, message => (message.id === liveMessageId ? undefined : messageDigest(message)))
+  }
   if (history === undefined) return
   const { lastEventAt: _event, lastOutputAt: _liveOutput, ...liveFacts } = live ?? {}
   const { instanceId: _instance, revision: _revision, hostTime: _time, ...syncFacts } = sync ?? {}

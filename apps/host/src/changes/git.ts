@@ -131,8 +131,16 @@ interface TrackedCacheEntry {
   value: TrackedListing | undefined
 }
 
+interface IndexCacheEntry {
+  sig: string
+  at: number
+  value: IndexListing | undefined
+}
+
 const TRACKED_CACHE_LIMIT = 64
 const TRACKED_CACHE_MAX_AGE_MS = 15_000
+const INDEX_CACHE_LIMIT = 64
+const INDEX_CACHE_MAX_AGE_MS = 2_000
 
 /**
  * Commands no hook event fires for: only these reuse a recent listing of the configured hooks (`GitReader.configHooks`),
@@ -200,6 +208,18 @@ async function indexSignature(gitdir: string): Promise<string | undefined> {
   }
 }
 
+async function indexListingSignature(layout: GitLayout): Promise<string | undefined> {
+  const [idx, root] = await Promise.all([
+    indexSignature(layout.gitdir),
+    lstat(layout.root, { bigint: true }).then(
+      info => (info.isDirectory() ? `${info.dev}:${info.ino}:${info.mtimeNs}:${info.ctimeNs}` : undefined),
+      () => undefined,
+    ),
+  ])
+  if (idx === undefined || root === undefined) return undefined
+  return `${idx}\0${root}`
+}
+
 export interface GitReaderOptions {
   binary: string
   timeoutMs?: number
@@ -226,6 +246,8 @@ export class GitReader {
   private readonly timeoutMs: number
   private readonly trackedCache = new Map<string, TrackedCacheEntry>()
   private readonly trackedInflight = new Map<string, Promise<TrackedListing | undefined>>()
+  private readonly indexCache = new Map<string, IndexCacheEntry>()
+  private readonly indexInflight = new Map<string, Promise<IndexListing | undefined>>()
   private readonly hookCache = new Map<string, HookCacheEntry>()
   constructor(private readonly options: GitReaderOptions) {
     this.timeoutMs = options.timeoutMs ?? 10_000
@@ -530,25 +552,80 @@ export class GitReader {
     }
   }
 
-  /** The index and the untracked files, in one listing. Undefined past `limit` paths. */
-  async index(layout: GitLayout, limit: number): Promise<IndexListing | undefined> {
-    const out = await this.run(layout, ['ls-files', '-z', '-t', '--cached', '--others', '--exclude-standard'], { maxBytes: limit * 300 })
-    const listing: IndexListing = { tracked: new Set(), skipped: new Set(), untracked: new Set(), unmerged: new Set() }
-    let count = 0
-    for (const record of splitRecords(out)) {
-      if (record.length < 3 || record[1] !== 0x20) continue
-      const tag = String.fromCharCode(record[0]!),
-        path = utf8(record.subarray(2))
-      if (!path) continue
-      if (++count > limit) return undefined
-      if (tag === '?') listing.untracked.add(path)
-      else if (tag === 'S') listing.skipped.add(path)
-      else {
-        listing.tracked.add(path)
-        if (tag === 'M') listing.unmerged.add(path)
+  /** Drops cached `index()` listings (for example after Latch modifies or removes work-tree files). */
+  invalidateIndex(gitdir?: string): void {
+    if (gitdir === undefined) {
+      this.indexCache.clear()
+      return
+    }
+    const prefix = `${gitdir}\0`
+    for (const key of this.indexCache.keys()) if (key.startsWith(prefix)) this.indexCache.delete(key)
+  }
+
+  /**
+   * The index and the untracked files, in one listing. Undefined past `limit` paths. Cached briefly against
+   * `.git/index` and the work-tree root's stat signature with in-flight deduplication so concurrent or rapid change
+   * queries do not spawn redundant `git ls-files` processes.
+   */
+  async index(layout: GitLayout, limit: number, options?: { fresh?: boolean }): Promise<IndexListing | undefined> {
+    const key = `${layout.gitdir}\0${limit}`
+    const sig = options?.fresh ? undefined : await indexListingSignature(layout)
+    const now = Date.now()
+    if (sig !== undefined) {
+      const cached = this.indexCache.get(key)
+      if (cached && cached.sig === sig && now - cached.at < INDEX_CACHE_MAX_AGE_MS) {
+        this.indexCache.delete(key)
+        this.indexCache.set(key, cached)
+        return cached.value
       }
     }
-    return listing
+    const inflightKey = sig !== undefined ? `${key}\0${sig}` : undefined
+    if (inflightKey) {
+      const existing = this.indexInflight.get(inflightKey)
+      if (existing) return existing
+    }
+    const load = (async (): Promise<IndexListing | undefined> => {
+      const out = await this.run(layout, ['ls-files', '-z', '-t', '--cached', '--others', '--exclude-standard'], {
+        maxBytes: limit * 300,
+      })
+      const listing: IndexListing = { tracked: new Set(), skipped: new Set(), untracked: new Set(), unmerged: new Set() }
+      let count = 0
+      for (const record of splitRecords(out)) {
+        if (record.length < 3 || record[1] !== 0x20) continue
+        const tag = String.fromCharCode(record[0]!),
+          path = utf8(record.subarray(2))
+        if (!path) continue
+        if (++count > limit) {
+          if (sig !== undefined) this.rememberIndex(key, sig, undefined)
+          return undefined
+        }
+        if (tag === '?') listing.untracked.add(path)
+        else if (tag === 'S') listing.skipped.add(path)
+        else {
+          listing.tracked.add(path)
+          if (tag === 'M') listing.unmerged.add(path)
+        }
+      }
+      if (sig !== undefined) this.rememberIndex(key, sig, listing)
+      return listing
+    })()
+    if (inflightKey) {
+      this.indexInflight.set(inflightKey, load)
+      void load.finally(() => {
+        if (this.indexInflight.get(inflightKey) === load) this.indexInflight.delete(inflightKey)
+      })
+    }
+    return load
+  }
+
+  private rememberIndex(key: string, sig: string, value: IndexListing | undefined): void {
+    this.indexCache.delete(key)
+    this.indexCache.set(key, { sig, at: Date.now(), value })
+    while (this.indexCache.size > INDEX_CACHE_LIMIT) {
+      const oldest = this.indexCache.keys().next().value
+      if (oldest === undefined) break
+      this.indexCache.delete(oldest)
+    }
   }
 
   /** Blob contents by object ID; one over `maxSize`, missing or not a blob is left out. */

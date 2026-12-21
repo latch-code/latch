@@ -474,12 +474,23 @@ function shapedState(shown: TaskDetail, total: number, sync: object) {
   }
   // Still over: what must stay may grow the window up to what the phone decodes, the newest message keeping its room.
   if (used > maxState) tooLarge()
-  return { state, clipped: [...new Set(clipped)], used, budget: Math.max(WINDOW_BYTES, used + MESSAGE_BYTES) }
+  return { state, clipped: [...new Set(clipped)], used, stateBudget: budget, budget: Math.max(WINDOW_BYTES, used + MESSAGE_BYTES) }
 }
 
-function tailWindowParts(shown: TaskDetail, sync: { instanceId: string; revision: number; hostTime?: string }): Record<string, unknown> {
+interface TailWindowResult {
+  parts: Record<string, unknown>
+  state: Record<string, unknown>
+  clipped: string[]
+  stateUsed: number
+  stateBudget: number
+  taken: Message[]
+  messagesBytes: number
+  messageWindow: { start: number; total: number; clipped?: string[] }
+}
+
+function buildTailWindow(shown: TaskDetail, sync: { instanceId: string; revision: number; hostTime?: string }): TailWindowResult {
   const total = shown.messages.length
-  const { state, clipped, used: base, budget } = shapedState(shown, total, sync)
+  const { state, clipped, used: base, stateBudget, budget } = shapedState(shown, total, sync)
   delete state.sync
   let used = base
   const taken: Message[] = []
@@ -491,7 +502,20 @@ function tailWindowParts(shown: TaskDetail, sync: { instanceId: string; revision
   }
   taken.reverse()
   const messageWindow = { start: total - taken.length, total, ...(clipped.length ? { clipped } : {}) }
-  return { ...state, messages: taken, messageWindow }
+  return {
+    parts: { ...state, messages: taken, messageWindow },
+    state,
+    clipped,
+    stateUsed: base,
+    stateBudget,
+    taken,
+    messagesBytes: used - base,
+    messageWindow,
+  }
+}
+
+function tailWindowParts(shown: TaskDetail, sync: { instanceId: string; revision: number; hostTime?: string }): Record<string, unknown> {
+  return buildTailWindow(shown, sync).parts
 }
 
 /**
@@ -617,17 +641,251 @@ export function taskDetailEntity(
   return appendSyncWithEtag(withoutSync, sync, variant)
 }
 
+const NATIVE_VOLATILE_FIELDS = [
+  'summary',
+  'liveText',
+  'liveReasoning',
+  'liveMessageId',
+  'cursor',
+  'lastOutputAt',
+  'activity',
+  'runActiveMs',
+  'runWaitingSince',
+  'reasoningMs',
+  'reasoningSince',
+] as const
+const NATIVE_VOLATILE_SET: ReadonlySet<string> = new Set([...NATIVE_VOLATILE_FIELDS, 'messages', 'sync'])
+
+interface CachedNativeShape {
+  inputMessages: readonly Message[]
+  nonVolatileKeys: readonly string[]
+  nonVolatileValues: readonly unknown[]
+  nonVolatilePrints: Map<string, string>
+  presentVolatileKeys: readonly string[]
+  baseState: Record<string, unknown>
+  clipped: readonly string[]
+  stateUsed: number
+  stateBudget: number
+  liveText: string
+  liveTextJsonBytes: number
+  liveTextUtf8: number
+  liveReasoning: string | undefined
+  liveReasoningJsonBytes: number
+  liveReasoningUtf8: number
+  otherVolatileBytes: number
+  taken: readonly Message[]
+  messagesBytes: number
+  messageWindow: { start: number; total: number; clipped?: string[] }
+}
+
+const NATIVE_SHAPE_CACHE = new Map<string, CachedNativeShape>()
+const NATIVE_SHAPE_CACHE_LIMIT = 32
+
+function isStaticSame(prev: unknown, next: unknown, key: string, prints: Map<string, string>): boolean {
+  if (prev === next) {
+    if (prev === null || typeof prev !== 'object' || isDeepFrozen(prev)) return true
+  }
+  if (Array.isArray(prev) && Array.isArray(next) && prev.length === 0 && next.length === 0) return true
+  let prevPrint = prints.get(key)
+  if (prevPrint === undefined) {
+    prevPrint = JSON.stringify(prev) ?? ''
+    prints.set(key, prevPrint)
+  }
+  return (JSON.stringify(next) ?? '') === prevPrint
+}
+
+function tryFastShapeNative(
+  cached: CachedNativeShape,
+  shown: TaskDetail,
+  sync: { instanceId: string; revision: number; hostTime?: string },
+): TaskDetail | undefined {
+  if (!sameMessageRefs(cached.inputMessages, shown.messages)) return undefined
+  const record = shown as unknown as Record<string, unknown>
+  const keys = Object.keys(record)
+  if (keys.length > NATIVE_JSON.keys - 2) return undefined
+  let nonVolatileIndex = 0
+  let presentVolatileCount = 0
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!
+    const value = record[key]
+    if (value === undefined) continue
+    if (NATIVE_VOLATILE_SET.has(key)) {
+      if (key !== 'messages' && key !== 'sync') presentVolatileCount++
+      continue
+    }
+    if (nonVolatileIndex >= cached.nonVolatileKeys.length || cached.nonVolatileKeys[nonVolatileIndex] !== key) return undefined
+    if (!isStaticSame(cached.nonVolatileValues[nonVolatileIndex], value, key, cached.nonVolatilePrints)) return undefined
+    nonVolatileIndex++
+  }
+  if (nonVolatileIndex !== cached.nonVolatileKeys.length || presentVolatileCount !== cached.presentVolatileKeys.length) return undefined
+  for (let i = 0; i < cached.presentVolatileKeys.length; i++) {
+    if (record[cached.presentVolatileKeys[i]!] === undefined) return undefined
+  }
+  const nextLiveText = shown.liveText
+  if (typeof nextLiveText !== 'string') return undefined
+  let nextLiveTextJsonBytes = cached.liveTextJsonBytes
+  let nextLiveTextUtf8 = cached.liveTextUtf8
+  if (nextLiveText !== cached.liveText) {
+    if (!nextLiveText.startsWith(cached.liveText)) return undefined
+    const suffix = nextLiveText.slice(cached.liveText.length)
+    if (/\p{Surrogate}/u.test(suffix)) return undefined
+    nextLiveTextUtf8 = cached.liveTextUtf8 + Buffer.byteLength(suffix)
+    if (nextLiveTextUtf8 > NATIVE_JSON.stringBytes) return undefined
+    nextLiveTextJsonBytes = cached.liveTextJsonBytes + Buffer.byteLength(JSON.stringify(suffix)) - 2
+  }
+  const nextLiveReasoning = shown.liveReasoning
+  let nextLiveReasoningJsonBytes = cached.liveReasoningJsonBytes
+  let nextLiveReasoningUtf8 = cached.liveReasoningUtf8
+  if (cached.liveReasoning !== undefined) {
+    if (typeof nextLiveReasoning !== 'string') return undefined
+    if (nextLiveReasoning !== cached.liveReasoning) {
+      if (!nextLiveReasoning.startsWith(cached.liveReasoning)) return undefined
+      const suffix = nextLiveReasoning.slice(cached.liveReasoning.length)
+      if (/\p{Surrogate}/u.test(suffix)) return undefined
+      nextLiveReasoningUtf8 = cached.liveReasoningUtf8 + Buffer.byteLength(suffix)
+      if (nextLiveReasoningUtf8 > NATIVE_JSON.stringBytes) return undefined
+      nextLiveReasoningJsonBytes = cached.liveReasoningJsonBytes + Buffer.byteLength(JSON.stringify(suffix)) - 2
+    }
+  } else if (nextLiveReasoning !== undefined) return undefined
+  if (!nativeJsonFits(sync, 1)) return undefined
+  let nextOtherBytes = bytes(sync)
+  for (let i = 0; i < cached.presentVolatileKeys.length; i++) {
+    const key = cached.presentVolatileKeys[i]!
+    if (key === 'liveText' || key === 'liveReasoning') continue
+    const value = record[key]
+    if (!nativeJsonFits(value, 1)) return undefined
+    nextOtherBytes += bytes(value)
+  }
+  const delta =
+    nextLiveTextJsonBytes
+    - cached.liveTextJsonBytes
+    + (nextLiveReasoningJsonBytes - cached.liveReasoningJsonBytes)
+    + (nextOtherBytes - cached.otherVolatileBytes)
+  const nextStateUsed = cached.stateUsed + delta
+  if (nextStateUsed > cached.stateBudget) return undefined
+  if (delta < 0 && (cached.clipped.length > 0 || cached.messageWindow.start > 0)) return undefined
+  const nextWindowBudget = Math.max(WINDOW_BYTES, nextStateUsed + MESSAGE_BYTES)
+  if (nextStateUsed + cached.messagesBytes > nextWindowBudget) return undefined
+  // Advance the cached live baseline so subsequent streaming ticks only measure the new suffix.
+  cached.liveText = nextLiveText
+  cached.liveTextJsonBytes = nextLiveTextJsonBytes
+  cached.liveTextUtf8 = nextLiveTextUtf8
+  cached.liveReasoning = nextLiveReasoning
+  cached.liveReasoningJsonBytes = nextLiveReasoningJsonBytes
+  cached.liveReasoningUtf8 = nextLiveReasoningUtf8
+  cached.otherVolatileBytes = nextOtherBytes
+  cached.stateUsed = nextStateUsed
+  const out: Record<string, unknown> = { ...cached.baseState }
+  for (let i = 0; i < cached.presentVolatileKeys.length; i++) {
+    const key = cached.presentVolatileKeys[i]!
+    out[key] = record[key]
+  }
+  out.messages = cached.taken
+  out.messageWindow = cached.messageWindow
+  out.sync = sync
+  return out as unknown as TaskDetail
+}
+
 /**
  * Shapes an already-projected detail into a bounded native window for SSE streaming of long sessions without
  * JSON.stringify/JSON.parse round-trips so frozen messages keep their delta digest cache warm. Returns `undefined`
  * when required fields (such as large approvals) exceed the native decoder budget.
+ *
+ * Caches the shaped window keyed by `(instanceId, sessionId, cacheScope)` so pure live-text/reasoning SSE ticks reuse
+ * the frozen message window in O(suffix) time without re-measuring unchanged state or messages.
  */
 export function shapeNativeTaskDetail(
   shown: TaskDetail,
   sync: { instanceId: string; revision: number; hostTime?: string },
+  cacheScope = '',
 ): TaskDetail | undefined {
+  const sessionId = shown.summary?.id
+  const cacheKey = sessionId !== undefined ? `${sync.instanceId}\0${sessionId}\0${cacheScope}` : undefined
+  if (cacheKey !== undefined) {
+    const cached = NATIVE_SHAPE_CACHE.get(cacheKey)
+    if (cached) {
+      const fast = tryFastShapeNative(cached, shown, sync)
+      if (fast !== undefined) {
+        NATIVE_SHAPE_CACHE.delete(cacheKey)
+        NATIVE_SHAPE_CACHE.set(cacheKey, cached)
+        return fast
+      }
+    }
+  }
   try {
-    return { ...tailWindowParts(shown, sync), sync } as unknown as TaskDetail
+    const built = buildTailWindow(shown, sync)
+    const canCache =
+      cacheKey !== undefined
+      && typeof shown.liveText === 'string'
+      && !/\p{Surrogate}/u.test(shown.liveText)
+      && (shown.liveReasoning === undefined || (typeof shown.liveReasoning === 'string' && !/\p{Surrogate}/u.test(shown.liveReasoning)))
+      && built.clipped.every(key => !NATIVE_VOLATILE_SET.has(key))
+      && shown.messages.every(message => isDeepFrozen(message))
+    if (canCache) {
+      const record = shown as unknown as Record<string, unknown>
+      const nonVolatileKeys: string[] = []
+      const nonVolatileValues: unknown[] = []
+      const nonVolatilePrints = new Map<string, string>()
+      const presentVolatileKeys: string[] = []
+      let otherVolatileBytes = bytes(sync)
+      let volatileIntact = true
+      for (const key of Object.keys(record)) {
+        const value = record[key]
+        if (value === undefined) continue
+        if (NATIVE_VOLATILE_SET.has(key)) {
+          if (key === 'messages' || key === 'sync') continue
+          if (built.state[key] !== value) {
+            volatileIntact = false
+            break
+          }
+          presentVolatileKeys.push(key)
+          if (key !== 'liveText' && key !== 'liveReasoning') otherVolatileBytes += bytes(value)
+        } else {
+          nonVolatileKeys.push(key)
+          nonVolatileValues.push(value)
+          if (value !== null && typeof value === 'object' && !isDeepFrozen(value) && !(Array.isArray(value) && value.length === 0)) {
+            nonVolatilePrints.set(key, JSON.stringify(value) ?? '')
+          }
+        }
+      }
+      if (volatileIntact) {
+        const baseState: Record<string, unknown> = {}
+        for (const [key, value] of Object.entries(built.state)) {
+          if (!NATIVE_VOLATILE_SET.has(key)) baseState[key] = value
+        }
+        const frozenTaken = Object.freeze(built.taken)
+        const entry: CachedNativeShape = {
+          inputMessages: shown.messages.slice(),
+          nonVolatileKeys,
+          nonVolatileValues,
+          nonVolatilePrints,
+          presentVolatileKeys,
+          baseState,
+          clipped: built.clipped,
+          stateUsed: built.stateUsed,
+          stateBudget: built.stateBudget,
+          liveText: shown.liveText,
+          liveTextJsonBytes: Buffer.byteLength(JSON.stringify(shown.liveText)),
+          liveTextUtf8: Buffer.byteLength(shown.liveText),
+          liveReasoning: shown.liveReasoning,
+          liveReasoningJsonBytes: shown.liveReasoning === undefined ? 0 : Buffer.byteLength(JSON.stringify(shown.liveReasoning)),
+          liveReasoningUtf8: shown.liveReasoning === undefined ? 0 : Buffer.byteLength(shown.liveReasoning),
+          otherVolatileBytes,
+          taken: frozenTaken,
+          messagesBytes: built.messagesBytes,
+          messageWindow: built.messageWindow,
+        }
+        NATIVE_SHAPE_CACHE.delete(cacheKey)
+        NATIVE_SHAPE_CACHE.set(cacheKey, entry)
+        while (NATIVE_SHAPE_CACHE.size > NATIVE_SHAPE_CACHE_LIMIT) {
+          const oldest = NATIVE_SHAPE_CACHE.keys().next().value
+          if (oldest === undefined) break
+          NATIVE_SHAPE_CACHE.delete(oldest)
+        }
+        return { ...built.parts, messages: frozenTaken, sync } as unknown as TaskDetail
+      }
+    }
+    return { ...built.parts, sync } as unknown as TaskDetail
   } catch {
     return undefined
   }

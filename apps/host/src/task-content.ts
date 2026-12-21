@@ -488,17 +488,38 @@ function toolPaths(tool: ToolDetail | undefined): { paths: readonly string[]; in
   return found
 }
 
+const FILES_MESSAGE_CACHE = new WeakMap<Message, { scope: string; projected: Message }>()
+
 /**
  * For a device of data scope `files`: a tool's file bytes only when every path it names is inside the session's folders
  * (`inside` resolves symlinks); otherwise what `work` gets, the row without content.
+ *
+ * When `cacheScope` is provided (resolved roots fingerprint + validation epoch), deep-frozen messages reuse their
+ * projected result in O(1) without re-running `inside` or recursing into subagent steps.
  */
-export function filesTaskContent(detail: TaskDetail, inside: (path: string) => boolean): TaskDetail {
+export function filesTaskContent(detail: TaskDetail, inside: (path: string) => boolean, cacheScope?: string): TaskDetail {
   const message = (value: Message): Message => {
+    const frozen = isDeepFrozen(value)
+    if (cacheScope !== undefined && frozen) {
+      const hit = FILES_MESSAGE_CACHE.get(value)
+      if (hit && hit.scope === cacheScope) return hit.projected
+    }
     const outside = bytesOutside(value.tool, value.toolName, inside)
     // Without subagent steps the row depends on this decision alone, so the shared rows (the same object each time a
     // frozen message is shown) serve. Steps are decided one by one.
-    if (!value.subagent) return outside ? shownMessage(value) : allMessage(value)
-    return outside ? shownMessage(value, message) : allMessage(value, message)
+    const next = !value.subagent
+      ? outside
+        ? shownMessage(value)
+        : allMessage(value)
+      : outside
+        ? shownMessage(value, message)
+        : allMessage(value, message)
+    if (cacheScope !== undefined && frozen) {
+      const stored = next === value ? value : deepFreezePlain(next)
+      FILES_MESSAGE_CACHE.set(value, { scope: cacheScope, projected: stored })
+      return stored
+    }
+    return next
   }
   return projectedDetail(detail, message, approval => filesApproval(approval, inside))
 }

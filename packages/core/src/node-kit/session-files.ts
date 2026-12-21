@@ -119,6 +119,8 @@ export class SessionFilesError extends Error {
 export interface SessionFiles {
   open<H, S>(parsers: SessionFilesParsers<H, S>): Promise<SessionFilesLoaded<H, S>>
   commit(commit: SessionFilesCommit): Promise<void>
+  /** Writes a single already-listed session file atomically without serializing behind unrelated sessions or `index.json`. */
+  commitSession(id: string, state: string): Promise<void>
 }
 
 /**
@@ -219,6 +221,33 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
   let headerPending = false
   let sessionsDirReady = false
   let opened = false
+  let dirSyncActive: Promise<void> | undefined
+  let dirSyncQueued: Promise<void> | undefined
+
+  /**
+   * Group-commit directory fsync for `sessions/`: concurrent renames share a single follow-up `syncDirectory` that
+   * starts strictly after each caller's rename completed, preserving full crash durability while avoiding serial fsync
+   * pileups across parallel sessions.
+   */
+  function syncSessionsDir(): Promise<void> {
+    if (!dirSyncActive) {
+      const run = syncDirectory(sessionsDir).finally(() => {
+        if (dirSyncActive === run) dirSyncActive = undefined
+      })
+      dirSyncActive = run
+      return run
+    }
+    if (!dirSyncQueued) {
+      const queued = dirSyncActive
+        .catch(() => {})
+        .then(() => {
+          dirSyncQueued = undefined
+          return syncSessionsDir()
+        })
+      dirSyncQueued = queued
+    }
+    return dirSyncQueued
+  }
 
   async function ensureSessionsDir(): Promise<void> {
     if (sessionsDirReady) return
@@ -262,7 +291,7 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
       await replaceSession(id, bytes)
       written.set(id, digest)
     }
-    if (small.length || written.size) await syncDirectory(sessionsDir)
+    if (small.length || written.size) await syncSessionsDir()
     return written
   }
 
@@ -503,6 +532,29 @@ export function sessionFiles(options: SessionFilesOptions): SessionFiles {
         )
           unlinked.add(id)
       }
+    },
+
+    async commitSession(id, state) {
+      if (!opened) throw new Error('Session files are not open')
+      if (held.has(id)) throw new Error('A held session is never written')
+      if (!listed.includes(id)) throw new Error('A written session must be listed')
+      const text = sessionText(id, state)
+      if (text.length >= LARGE_SESSION_LENGTH) {
+        const bytes = Buffer.from(text, 'utf8')
+        const digest = Buffer.from(await webcrypto.subtle.digest('SHA-256', bytes)).toString('hex')
+        if (digests.get(id) === digest) return
+        await ensureSessionsDir()
+        await replaceSession(id, bytes)
+        await syncSessionsDir()
+        digests.set(id, digest)
+        return
+      }
+      const digest = sha256Hex(text)
+      if (digests.get(id) === digest) return
+      await ensureSessionsDir()
+      await replaceSession(id, text)
+      await syncSessionsDir()
+      digests.set(id, digest)
     },
   }
 }

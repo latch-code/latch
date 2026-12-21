@@ -540,3 +540,72 @@ it('masks a secret a command prints across deltas, inside it or at a line break,
   output('and-the-next end')
   expect(texts().at(-1)).toMatch(/\nlast\n\[redacted\] end$/u)
 })
+
+it('reuses frozen historical Message references in O(1) across metadata-only and tail updates in detail()', async () => {
+  const { bridge, id } = await running()
+  const send = agentOf(bridge, id)
+
+  // Seed 120 completed tool rows to simulate a long session transcript.
+  for (let i = 0; i < 120; i++) {
+    send({ sessionUpdate: 'tool_call', toolCallId: `hist_${i}`, title: `Step ${i}`, kind: 'read', status: 'in_progress' })
+    send({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `hist_${i}`,
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: `result-${i}` } }],
+    })
+  }
+  const baseline = await bridge.detail(id)
+  expect(baseline.messages.length).toBeGreaterThanOrEqual(120)
+  for (const row of baseline.messages) expect(Object.isFrozen(row)).toBe(true)
+
+  // Pure metadata-only updates (commands, session info, cost-only usage) must NOT bump messagesRevisions and must
+  // preserve every frozen historical Message reference in O(1).
+  const msgRevBefore = (bridge as unknown as { messagesRevisions: Map<string, number> }).messagesRevisions.get(id)
+  send({
+    sessionUpdate: 'available_commands_update',
+    availableCommands: [{ name: 'test', description: 'Run tests' }],
+  })
+  send({ sessionUpdate: 'session_info_update', title: 'Renamed session' })
+  send({ sessionUpdate: 'usage_update', cost: { amount: 0.02, currency: 'USD' } })
+  const msgRevAfterMeta = (bridge as unknown as { messagesRevisions: Map<string, number> }).messagesRevisions.get(id)
+  expect(msgRevAfterMeta).toBe(msgRevBefore)
+  const afterMeta = await bridge.detail(id)
+  expect(afterMeta.summary.title).toBe('Renamed session')
+  expect(afterMeta.commands).toEqual([{ name: 'test', description: 'Run tests' }])
+  expect(afterMeta.usageReport?.cost).toEqual({ amount: 0.02, currency: 'USD' })
+  expect(afterMeta.messages.length).toBe(baseline.messages.length)
+  for (let i = 0; i < baseline.messages.length; i++) expect(afterMeta.messages[i]).toBe(baseline.messages[i])
+
+  // Context usage update annotates the active user prompt at index 0 while preserving all 120+ historical rows.
+  send({ sessionUpdate: 'usage_update', used: 4200, size: 128000 })
+  const afterUsage = await bridge.detail(id)
+  expect(afterUsage.usageReport).toMatchObject({ contextUsed: 4200, contextSize: 128000 })
+  expect(afterUsage.messages.length).toBe(baseline.messages.length)
+  for (let i = 1; i < baseline.messages.length; i++) expect(afterUsage.messages[i]).toBe(baseline.messages[i])
+
+  // A tail tool update re-freezes ONLY the changed tail row while preserving every earlier frozen Message reference.
+  send({ sessionUpdate: 'tool_call', toolCallId: 'tail_call', title: 'Tail', kind: 'execute', status: 'in_progress' })
+  const withTail = await bridge.detail(id)
+  expect(withTail.messages.length).toBe(afterUsage.messages.length + 1)
+  for (let i = 0; i < afterUsage.messages.length; i++) expect(withTail.messages[i]).toBe(afterUsage.messages[i])
+
+  send({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'tail_call',
+    status: 'completed',
+    content: [{ type: 'content', content: { type: 'text', text: 'tail done' } }],
+  })
+  const afterTail = await bridge.detail(id)
+  expect(afterTail.messages.length).toBe(withTail.messages.length)
+  for (let i = 0; i < withTail.messages.length - 1; i++) expect(afterTail.messages[i]).toBe(withTail.messages[i])
+  expect(afterTail.messages.at(-1)).not.toBe(withTail.messages.at(-1))
+  expect(afterTail.messages.at(-1)).toMatchObject({ state: 'completed', tool: { output: 'tail done' } })
+  expect(Object.isFrozen(afterTail.messages.at(-1))).toBe(true)
+
+  // Cancelling settles cleanly and never serves stale cached messages.
+  await bridge.cancel(id)
+  const ended = await settled(bridge, id)
+  expect(ended.messages.some(m => m.tool?.output === 'tail done')).toBe(true)
+  for (const row of ended.messages) expect(Object.isFrozen(row)).toBe(true)
+})

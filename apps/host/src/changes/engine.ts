@@ -36,8 +36,9 @@ import { RUN_ID } from '../session-meta.ts'
 import { attributeChange, editsByFile, uncoveredEdits, type FolderSpellings } from './attribution.ts'
 import { capture, compare, sameState, stateOf } from './capture.ts'
 import { EMPTY_TEXT, TEXT_LIMIT } from './diff.ts'
-import { BlobIdCache, gitPairs, type GitScope } from './git-scope.ts'
-import { GitReader, blobId, findGit } from './git.ts'
+import { GitIndexCache } from './git-index.ts'
+import { BlobIdCache, gitPairs, streamBlobId, type GitScope } from './git-scope.ts'
+import { GitReader, findGit } from './git.ts'
 import { ObjectStore, hashHandle, type CloneFile } from './objects.ts'
 import {
   NAMED_FILE_LIMIT,
@@ -312,6 +313,7 @@ export class ChangesEngine {
   private readonly log: (text: string) => void
   private readonly git: GitReader | undefined
   private readonly blobIds = new BlobIdCache()
+  private readonly gitIndexes = new GitIndexCache()
   private readonly projects = new Map<string, Promise<ProjectState>>()
   private readonly busy = new Set<Promise<unknown>>()
   private closed = false
@@ -979,14 +981,16 @@ export class ChangesEngine {
     }
   }
 
-  private async gitScope(session: ChangesSession, scope: 'uncommitted' | 'base'): Promise<GitScope> {
+  private async gitScope(session: ChangesSession, scope: 'uncommitted' | 'base', freshIndex = false): Promise<GitScope> {
     if (!this.git) return { pairs: [], repositories: new Map(), workIds: new Map(), notGit: [], partial: false, unavailable: 'git-missing' }
     const roots = await realRoots(session.folders, await this.protectedIndex(session.id, session.folders))
     return gitPairs(roots, scope, {
       reader: this.git,
       ids: this.blobIds,
+      gitIndex: this.gitIndexes,
       entryLimit: this.limits.gitEntries,
       hashLimit: this.limits.cloneLimit,
+      ...(freshIndex ? { freshIndex: true } : {}),
     })
   }
 
@@ -1342,14 +1346,18 @@ export class ChangesEngine {
     const guard = await this.protectedIndex(plan.sessionId, roots)
     let restored = 0,
       removed = 0
-    for (const step of steps) {
-      if (step.to) {
-        await writeInto(step.root, step.path, step.to.source, step.to.mode, guard)
-        restored++
-      } else {
-        await removeFrom(step.root, step.path, guard, (handle, info) => step.expect?.(handle, info) ?? Promise.resolve(false))
-        removed++
+    try {
+      for (const step of steps) {
+        if (step.to) {
+          await writeInto(step.root, step.path, step.to.source, step.to.mode, guard)
+          restored++
+        } else {
+          await removeFrom(step.root, step.path, guard, (handle, info) => step.expect?.(handle, info) ?? Promise.resolve(false))
+          removed++
+        }
       }
+    } finally {
+      if (steps.length) this.git?.invalidateIndex()
     }
     return { restored, removed }
   }
@@ -1704,7 +1712,7 @@ export class ChangesEngine {
   }
 
   private async planUncommitted(session: ChangesSession, files: readonly FileMention[] | undefined): Promise<Plan> {
-    const git = await this.gitScope(session, 'uncommitted')
+    const git = await this.gitScope(session, 'uncommitted', true)
     if (git.unavailable) throw new AppError(409, 'change-not-git', '这些文件夹没有可以撤销的未提交改动。')
     // Writing HEAD's content over a file mid-merge would drop what the merge brought in and the person's resolutions.
     if (git.conflict) throw new AppError(409, 'change-git-conflict', '仓库正在合并或有未解决的冲突，不能撤销未提交的改动。')
@@ -1743,7 +1751,12 @@ export class ChangesEngine {
           continue
         }
         const format = id.length === 64 ? 'sha256' : 'sha1'
-        steps.push({ root, path: pair.path, seen: id, expect: async handle => blobId(await handle.readFile(), format) === id })
+        steps.push({
+          root,
+          path: pair.path,
+          seen: id,
+          expect: async (handle, info) => (await streamBlobId(handle, Number(info.size), format)) === id,
+        })
       }
       // A file too large to hash is still bound to what the plan saw, by its signature.
       const seen =

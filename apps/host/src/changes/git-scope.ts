@@ -1,13 +1,15 @@
 // The 未提交 and 与 main 比较 scopes: each session folder at the top of a Git work tree, compared with HEAD or with the
 // commit where its branch left main. Git lists the tree and the index; the Host compares the files.
+import { createHash } from 'node:crypto'
 import { constants, type BigIntStats } from 'node:fs'
-import { lstat, open } from 'node:fs/promises'
+import { lstat, open, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isFileMention } from '@latch-code/protocol'
 import { readGitLayout, type GitLayout } from '../branch-reader.ts'
 import { isIgnoredPath } from '../files/ignore.ts'
 import type { FileRoot } from '../files/resolve.ts'
-import { GitError, blobId, gitOperation, type GitReader, type IndexListing, type TreeEntry } from './git.ts'
+import { GitIndexCache, matchesIndexStat, type ParsedGitIndex } from './git-index.ts'
+import { GitError, gitOperation, type GitReader, type IndexListing, type TreeEntry } from './git.ts'
 import type { Pair, Side, WorkSide } from './sides.ts'
 import type { ChangeUnavailable, GitConflict } from '@latch-code/protocol'
 import { signature } from './walk.ts'
@@ -16,6 +18,28 @@ const NOFOLLOW = constants.O_NOFOLLOW ?? 0
 /** Branches 与 main 比较 compares with, in order: the first that exists, locally or as origin's. */
 const BASES = ['main', 'master'] as const
 const PARALLEL = 16
+const HASH_CHUNK_BYTES = 64 * 1024
+const defaultIndexCache = new GitIndexCache()
+
+/**
+ * Computes a Git blob object ID by streaming `handle` in bounded 64 KiB chunks so hashing large files never buffers
+ * up to 128 MiB into the V8 heap. Returns `undefined` when the file changes or truncates mid-read.
+ */
+export async function streamBlobId(handle: FileHandle, size: number, format: 'sha1' | 'sha256'): Promise<string | undefined> {
+  const hash = createHash(format)
+  hash.update(`blob ${size}\0`)
+  if (size > 0) {
+    const buffer = Buffer.allocUnsafe(Math.min(HASH_CHUNK_BYTES, size))
+    let position = 0
+    while (position < size) {
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - position), position)
+      if (!bytesRead) return undefined
+      hash.update(buffer.subarray(0, bytesRead))
+      position += bytesRead
+    }
+  }
+  return hash.digest('hex')
+}
 
 export interface GitScope {
   pairs: Pair[]
@@ -40,20 +64,22 @@ export class BlobIdCache {
       known = this.ids.get(path)
     if (known?.sig === sig) return known.id
     if (info.size > BigInt(maxSize)) return undefined
-    let bytes: Buffer
+    let id: string | undefined
     try {
       const handle = await open(path, constants.O_RDONLY | NOFOLLOW | constants.O_NONBLOCK)
       try {
         const opened = await handle.stat({ bigint: true })
         if (!opened.isFile() || signature(opened) !== signature(info)) return undefined
-        bytes = await handle.readFile()
+        id = await streamBlobId(handle, Number(opened.size), format)
+        if (!id) return undefined
+        const after = await handle.stat({ bigint: true })
+        if (!after.isFile() || signature(after) !== signature(info)) return undefined
       } finally {
         await handle.close()
       }
     } catch {
       return undefined
     }
-    const id = blobId(bytes, format)
     this.ids.delete(path)
     this.ids.set(path, { sig, id })
     if (this.ids.size > this.limit) this.ids.delete(this.ids.keys().next().value!)
@@ -84,11 +110,16 @@ export interface GitScopeOptions {
   entryLimit: number
   /** Files larger than this are compared by size only. */
   hashLimit: number
+  /** Optional `.git/index` binary cache for stat-clean OID short-circuiting. */
+  gitIndex?: GitIndexCache
+  /** Bypass `GitReader.index()` short-TTL cache (used before destructive discard previews/writes). */
+  freshIndex?: boolean
 }
 
 /** The scope's pairs for every folder at the top of a Git work tree; `before` is a blob, `after` the file now. */
 export async function gitPairs(folders: readonly FileRoot[], scope: 'uncommitted' | 'base', options: GitScopeOptions): Promise<GitScope> {
   const result: GitScope = { pairs: [], repositories: new Map(), workIds: new Map(), notGit: [], partial: false }
+  const indexCache = options.gitIndex ?? defaultIndexCache
   let compared = 0,
     noBase = false,
     noHead = false
@@ -111,8 +142,12 @@ export async function gitPairs(folders: readonly FileRoot[], scope: 'uncommitted
         commit = base.commit
       } else if (head) commit = head
       else noHead = true
-      const tree = commit ? await options.reader.tree(layout, commit, options.entryLimit) : new Map<string, TreeEntry>()
-      const index = await options.reader.index(layout, options.entryLimit)
+      const format: 'sha1' | 'sha256' = commit?.length === 64 ? 'sha256' : 'sha1'
+      const [tree, index, parsedIndex] = await Promise.all([
+        commit ? options.reader.tree(layout, commit, options.entryLimit) : Promise.resolve(new Map<string, TreeEntry>()),
+        options.reader.index(layout, options.entryLimit, options.freshIndex ? { fresh: true } : undefined),
+        indexCache.read(layout.gitdir, format, options.entryLimit),
+      ])
       if (!tree || !index) {
         result.partial = true
         continue
@@ -125,7 +160,7 @@ export async function gitPairs(folders: readonly FileRoot[], scope: 'uncommitted
         }
       result.repositories.set(folder.id, layout)
       compared++
-      await compareFolder(folder, tree, index, commit?.length === 64 ? 'sha256' : 'sha1', options, result)
+      await compareFolder(folder, tree, index, parsedIndex, format, options, result)
     } catch (error) {
       if (!(error instanceof GitError)) throw error
       result.partial = true
@@ -140,6 +175,7 @@ async function compareFolder(
   folder: FileRoot,
   tree: Map<string, TreeEntry>,
   index: IndexListing,
+  parsedIndex: ParsedGitIndex | undefined,
   format: 'sha1' | 'sha256',
   options: GitScopeOptions,
   result: GitScope,
@@ -154,6 +190,11 @@ async function compareFolder(
     dev: info.dev,
     ino: info.ino,
   })
+  const blobIdOf = (path: string, info: BigIntStats): Promise<string | undefined> | string => {
+    const entry = parsedIndex?.entries.get(path)
+    if (entry && matchesIndexStat(entry, info, parsedIndex!.mtimeNs, format)) return entry.oid
+    return options.ids.of(absolute(path), info, format, options.hashLimit)
+  }
   const deleted: Pair[] = [],
     added: Pair[] = []
   // Symlinks are left out as in the snapshots, and so are paths the Host cannot name and sparse-checkout gaps.
@@ -179,7 +220,7 @@ async function compareFolder(
         }
         if (!info.isFile()) continue
         const after = work(path, info)
-        const id = await options.ids.of(absolute(path), info, format, options.hashLimit)
+        const id = await blobIdOf(path, info)
         if (id) result.workIds.set(after, id)
         const executable = (info.mode & 0o111n) !== 0n
         // A conflicted file stays listed even when its content matches: it is what the person has to resolve.
@@ -204,7 +245,7 @@ async function compareFolder(
     const info = await lstat(absolute(path), { bigint: true }).catch(() => undefined)
     if (!info?.isFile()) continue
     const after = work(path, info)
-    const id = await options.ids.of(absolute(path), info, format, options.hashLimit)
+    const id = await (index.tracked.has(path) ? blobIdOf(path, info) : options.ids.of(absolute(path), info, format, options.hashLimit))
     if (id) result.workIds.set(after, id)
     const pair: Pair = { root: folder.id, path, after, ...(index.unmerged.has(path) ? { conflicted: true as const } : {}) }
     added.push(pair)

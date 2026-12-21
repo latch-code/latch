@@ -123,7 +123,7 @@ describe('HTTP response compression invariants', () => {
     expect(canCompressPath('/link/api/tasks/t1/changes')).toBe(true)
   })
 
-  it('property: compresses eligible >=1KiB JSON payloads losslessly for br and gzip while leaving <1KiB uncompressed', () => {
+  it('property: compresses eligible >=1KiB JSON payloads losslessly for br and gzip while leaving <1KiB uncompressed', async () => {
     let seed = 0x12345678
     const next = () => {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
@@ -144,18 +144,34 @@ describe('HTTP response compression invariants', () => {
         text: `${words[next() % words.length]}-${words[next() % words.length]}-${idx}`,
       }))
       const payload = JSON.stringify({ revision: i + 1, messages: items })
+      const rawBytes = Buffer.byteLength(payload, 'utf8')
       const encoding = i % 2 === 0 ? 'br' : 'gzip'
       const { res, result } = fakeResponse('/link/api/tasks/s1', encoding)
+      let ended!: () => void
+      const done = new Promise<void>(resolve => (ended = resolve))
+      const end = res.end.bind(res)
+      res.end = ((chunk?: Buffer | string) => {
+        end(chunk)
+        ended()
+        return res
+      }) as typeof res.end
       const written = jsonText(res, payload, 200)
+      if (rawBytes >= 8 * 1024) {
+        expect(result().body).toBe('')
+        expect(written).toBe(rawBytes)
+        await done
+      }
       const out = result()
       expect(out.status).toBe(200)
       expect(out.headers['content-encoding']).toBe(encoding)
       expect(out.headers.vary).toBe('accept-encoding')
       expect(Buffer.isBuffer(out.body)).toBe(true)
       const buf = out.body as Buffer
-      expect(out.headers['content-length']).toBe(buf.length)
-      expect(written).toBe(buf.length)
-      expect(buf.length).toBeLessThan(Buffer.byteLength(payload, 'utf8'))
+      if (rawBytes < 8 * 1024) {
+        expect(out.headers['content-length']).toBe(buf.length)
+        expect(written).toBe(buf.length)
+      }
+      expect(buf.length).toBeLessThan(rawBytes)
       const roundTripped = (encoding === 'br' ? brotliDecompressSync(buf) : gunzipSync(buf)).toString('utf8')
       expect(roundTripped).toBe(payload)
     }
@@ -163,34 +179,41 @@ describe('HTTP response compression invariants', () => {
 })
 
 describe('HTTP response compression of large bodies off the event loop', () => {
-  it('answers at once with the encoding and sends a lossless chunked body once the thread pool has compressed it', async () => {
-    const payload = JSON.stringify({
+  it('offloads >=8KiB JSON bodies to the thread pool and answers at once with chunked headers', async () => {
+    const medium = JSON.stringify({
+      messages: Array.from({ length: 240 }, (_, index) => ({ id: `m-${index}`, text: `streamed text ${index % 97} 工具调用` })),
+    })
+    expect(Buffer.byteLength(medium, 'utf8')).toBeGreaterThan(8 * 1024)
+    expect(Buffer.byteLength(medium, 'utf8')).toBeLessThan(64 * 1024)
+    const large = JSON.stringify({
       messages: Array.from({ length: 4000 }, (_, index) => ({ id: `m-${index}`, text: `streamed text ${index % 97} 工具调用` })),
     })
-    expect(Buffer.byteLength(payload, 'utf8')).toBeGreaterThan(64 * 1024)
-    for (const encoding of ['br', 'gzip'] as const) {
-      const { res, result } = fakeResponse('/link/api/tasks/s1/changes', encoding)
-      let ended!: () => void
-      const done = new Promise<void>(resolve => (ended = resolve))
-      const end = res.end.bind(res)
-      res.end = ((chunk?: Buffer) => {
-        end(chunk)
-        ended()
-        return res
-      }) as typeof res.end
-      expect(jsonText(res, payload, 200)).toBe(Buffer.byteLength(payload, 'utf8'))
-      // The status and headers are written before the call returns; the body is not, yet.
-      expect(result().status).toBe(200)
-      expect(result().headers).toEqual({
-        'content-type': 'application/json; charset=utf-8',
-        'cache-control': 'no-store',
-        'content-encoding': encoding,
-        vary: 'accept-encoding',
-      })
-      expect(result().body).toBe('')
-      await done
-      const buf = result().body as Buffer
-      expect((encoding === 'br' ? brotliDecompressSync(buf) : gunzipSync(buf)).toString('utf8')).toBe(payload)
+    expect(Buffer.byteLength(large, 'utf8')).toBeGreaterThan(64 * 1024)
+    for (const payload of [medium, large]) {
+      for (const encoding of ['br', 'gzip'] as const) {
+        const { res, result } = fakeResponse('/link/api/tasks/s1/changes', encoding)
+        let ended!: () => void
+        const done = new Promise<void>(resolve => (ended = resolve))
+        const end = res.end.bind(res)
+        res.end = ((chunk?: Buffer) => {
+          end(chunk)
+          ended()
+          return res
+        }) as typeof res.end
+        expect(jsonText(res, payload, 200)).toBe(Buffer.byteLength(payload, 'utf8'))
+        // The status and headers are written before the call returns; the body is not, yet.
+        expect(result().status).toBe(200)
+        expect(result().headers).toEqual({
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-encoding': encoding,
+          vary: 'accept-encoding',
+        })
+        expect(result().body).toBe('')
+        await done
+        const buf = result().body as Buffer
+        expect((encoding === 'br' ? brotliDecompressSync(buf) : gunzipSync(buf)).toString('utf8')).toBe(payload)
+      }
     }
   })
 

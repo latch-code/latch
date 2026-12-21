@@ -61,7 +61,7 @@ export function chooseEncoding(req: IncomingMessage | undefined): ResponseEncodi
  * Below this size a body is compressed on the event loop; from it on, every other request would wait for it as it
  * grows, so `jsonText` compresses it off the loop.
  */
-const SYNC_MAX_BYTES = 64 * KIB
+const SYNC_MAX_BYTES = 8 * KIB
 
 function compressBuffer(raw: Buffer, encoding: ResponseEncoding): Buffer {
   if (encoding === 'br') {

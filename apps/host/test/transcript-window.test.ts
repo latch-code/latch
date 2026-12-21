@@ -466,4 +466,83 @@ describe('native reader window', () => {
     const out = value.messages.find(message => message.id === 'child-extreme')
     expect(out?.subagent).toMatchObject({ title: 'Galileo', status: 'done', role: 'explorer', truncated: true })
   })
+
+  it('short-circuits live-only streaming ticks in shapeNativeTaskDetail with bit-for-bit parity and invalidates on boundaries', () => {
+    const frozenMessages = Array.from({ length: 180 }, (_, index) => deepFreezePlain(reply(index, `message-${index} ${'x'.repeat(2_600)}`)))
+    const base = source(frozenMessages, {
+      liveText: 'Start: ',
+      liveReasoning: 'Think: ',
+      cursor: 10,
+      lastOutputAt: '2026-12-07T00:00:00.000Z',
+    })
+    const scope = 'all\0test-fast-path'
+    const first = shapeNativeTaskDetail(base, { instanceId: 'host', revision: 1 }, scope)!
+    expect(first).toBeDefined()
+    expect(first.messageWindow!.start).toBeGreaterThan(0)
+    expect(Object.isFrozen(first.messages)).toBe(true)
+
+    // 40 pure liveText / liveReasoning append ticks (including Unicode, quotes, and newlines) reuse the exact frozen
+    // message window array and match an uncached cold shape identically.
+    let liveText = base.liveText
+    let liveReasoning = base.liveReasoning!
+    for (let tick = 1; tick <= 40; tick++) {
+      liveText += `chunk-${tick} "quoted"\n🚀 `
+      liveReasoning += `step-${tick}… `
+      const next: TaskDetail = {
+        ...base,
+        summary: { ...base.summary, updatedAt: `2026-12-07T00:00:${String(tick).padStart(2, '0')}.000Z` },
+        liveText,
+        liveReasoning,
+        cursor: 10 + tick,
+        lastOutputAt: `2026-12-07T00:00:${String(tick).padStart(2, '0')}.000Z`,
+      }
+      const sync = { instanceId: 'host', revision: 1 + tick }
+      const fast = shapeNativeTaskDetail(next, sync, scope)!
+      expect(fast.messages).toBe(first.messages)
+      expect(fast.messageWindow).toBe(first.messageWindow)
+      if (tick === 1 || tick === 20 || tick === 40) {
+        const cold = shapeNativeTaskDetail(next, sync, `cold-${tick}`)!
+        expect(fast).toEqual(cold)
+      }
+    }
+
+    // Shrinking or resetting liveText invalidates and matches a cold shape.
+    const resetDetail: TaskDetail = { ...base, liveText: '', liveReasoning: '', cursor: 60 }
+    const resetFast = shapeNativeTaskDetail(resetDetail, { instanceId: 'host', revision: 60 }, scope)!
+    const resetCold = shapeNativeTaskDetail(resetDetail, { instanceId: 'host', revision: 60 }, 'cold-reset')!
+    expect(resetFast).toEqual(resetCold)
+
+    // Appending an unpaired surrogate bypasses the fast path and clips/sanitizes identically to cold shaping.
+    const badSurrogate: TaskDetail = { ...base, liveText: 'Start: ' + String.fromCharCode(0xd800), cursor: 61 }
+    const badFast = shapeNativeTaskDetail(badSurrogate, { instanceId: 'host', revision: 61 }, scope)!
+    const badCold = shapeNativeTaskDetail(badSurrogate, { instanceId: 'host', revision: 61 }, 'cold-surrogate')!
+    expect(badFast).toEqual(badCold)
+
+    // Growing liveText past the remaining window room falls back to evicting older window messages.
+    const warmAgain = shapeNativeTaskDetail(base, { instanceId: 'host', revision: 62 }, scope)!
+    const bigLive: TaskDetail = { ...base, liveText: base.liveText + 'L'.repeat(120_000), cursor: 63 }
+    const evictedFast = shapeNativeTaskDetail(bigLive, { instanceId: 'host', revision: 63 }, scope)!
+    const evictedCold = shapeNativeTaskDetail(bigLive, { instanceId: 'host', revision: 63 }, 'cold-evict')!
+    expect(evictedFast.messages).not.toBe(warmAgain.messages)
+    expect(evictedFast.messageWindow!.start).toBeGreaterThan(warmAgain.messageWindow!.start)
+    expect(evictedFast).toEqual(evictedCold)
+
+    // Changing a message reference or a non-volatile field invalidates immediately.
+    const withNewMessage: TaskDetail = {
+      ...base,
+      messages: [...frozenMessages, deepFreezePlain(reply(180, 'new message'))],
+      cursor: 64,
+    }
+    const updatedMsg = shapeNativeTaskDetail(withNewMessage, { instanceId: 'host', revision: 64 }, scope)!
+    expect(updatedMsg.messages.at(-1)?.id).toBe('m180')
+    expect(updatedMsg.messageWindow!.total).toBe(181)
+
+    const withPlan: TaskDetail = {
+      ...base,
+      plan: [{ content: 'Check cache invalidation', status: 'in_progress' }],
+      cursor: 65,
+    }
+    const updatedPlan = shapeNativeTaskDetail(withPlan, { instanceId: 'host', revision: 65 }, scope)!
+    expect(updatedPlan.plan).toEqual(withPlan.plan)
+  })
 })

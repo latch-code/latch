@@ -385,7 +385,9 @@ import {
   PROJECT_FOLDER_LIMIT,
   canonicalPath,
   pathKey,
-  insideRootsSync,
+  createInsideRootsChecker,
+  rootsStatFingerprintSync,
+  type InsideRootsChecker,
   checkFolderCandidate,
   checkPrivateFile,
   checkProjectFolders,
@@ -576,7 +578,7 @@ import {
   overlaps,
   safeDecode,
 } from './http-util.ts'
-import { compressedAsset, compressedKind } from './static-assets.ts'
+import { compressedAsset, compressedKind, verifiedCompressedFrame } from './static-assets.ts'
 import {
   FOLDER_ID,
   HostConfig,
@@ -14868,15 +14870,45 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     const fullData = (caller: Caller) => !!caller.device && devices.get(caller.device.id)?.dataScope === 'all'
     /** The files and changes of the sessions' project folders: a device of scope `files` or `all`. */
     const projectFiles = (caller: Caller) => !!caller.device && readsProjectFiles(devices.get(caller.device.id)?.dataScope)
+    /**
+     * Short-lived cache of resolved workspace roots for `files`-scope SSE broadcasts (25 Hz streaming). Re-resolves
+     * whenever the folder list changes, any root directory's stat changes (top-level symlink/entry change), or the TTL
+     * expires (1 s, bounding deeply nested symlink changes while keeping 24/25 ticks O(1) via `filesTaskContent`'s
+     * WeakMap). HTTP detail reads still create a fresh checker per request for immediate symlink visibility.
+     */
+    const SSE_ROOTS_TTL_MS = 1_000
+    const SSE_ROOTS_CACHE_LIMIT = 64
+    let sseRootsEpoch = 0
+    const sseRootsCache = new Map<string, { checker: InsideRootsChecker; stats: string; at: number; cacheScope: string }>()
+    const insideSessionForStream = (summary: SessionScope): { inside: (path: string) => boolean; cacheScope: string } => {
+      const roots = scopeFolders(summary, workspaceRoot).map(folder => folder.path)
+      const rootsKey = roots.join('\0')
+      const currentAt = now()
+      const currentStats = rootsStatFingerprintSync(roots)
+      let entry = sseRootsCache.get(rootsKey)
+      if (!entry || entry.stats !== currentStats || currentAt - entry.at >= SSE_ROOTS_TTL_MS) {
+        const checker = createInsideRootsChecker(roots)
+        entry = {
+          checker,
+          stats: currentStats,
+          at: currentAt,
+          cacheScope: `${checker.fingerprint}#${++sseRootsEpoch}`,
+        }
+        sseRootsCache.delete(rootsKey)
+        sseRootsCache.set(rootsKey, entry)
+        while (sseRootsCache.size > SSE_ROOTS_CACHE_LIMIT) {
+          const oldest = sseRootsCache.keys().next().value
+          if (oldest === undefined) break
+          sseRootsCache.delete(oldest)
+        }
+      }
+      // Fresh per-broadcast path/prefix memoization for any newly added messages; unchanged frozen messages hit WeakMap.
+      return { inside: entry.checker.freshCheck(), cacheScope: entry.cacheScope }
+    }
     /** Whether a path a session's tool names lies in that session's folders, symlinks resolved. */
     const insideSession = (summary: SessionScope) => {
       const roots = scopeFolders(summary, workspaceRoot).map(folder => folder.path)
-      const seen = new Map<string, boolean>()
-      return (path: string) => {
-        let known = seen.get(path)
-        if (known === undefined) seen.set(path, (known = insideRootsSync(path, roots)))
-        return known
-      }
+      return createInsideRootsChecker(roots).check
     }
     const scopedDetail = (scope: DataScope | undefined, detail: TaskDetail): TaskDetail => {
       if (scope === 'all') return allTaskContent(detail)
@@ -17492,8 +17524,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             const workEvent = project(workTaskContent(source))
             workEvents.set(event, workEvent)
           }
+          let streamFilesRoots: { inside: (path: string) => boolean; cacheScope: string } | undefined
+          const getStreamFilesRoots = () => (streamFilesRoots ??= insideSessionForStream(source.summary))
           if (needsProjection('files')) {
-            const filesEvent = project(filesTaskContent(source, insideSession(source.summary)))
+            const { inside, cacheScope } = getStreamFilesRoots()
+            const filesEvent = project(filesTaskContent(source, inside, cacheScope))
             filesEvents.set(event, filesEvent)
           }
           const invalidated = summaryChanged ? publishInvalidation(sessionId, globalRevision, isPrivate, activityUpdate) : undefined
@@ -17505,13 +17540,18 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           const windowedNativeEvent = (deviceScope: string | undefined, preview: boolean): TaskStateEvent | undefined => {
             const key = (deviceScope ?? 'work') + (preview ? ':preview' : '')
             if (windowedByScope.has(key)) return windowedByScope.get(key) ?? undefined
-            const scoped =
-              deviceScope === 'all'
-                ? full.detail
-                : deviceScope === 'files'
-                  ? (filesEvents.get(event)?.detail ?? filesTaskContent(source, insideSession(source.summary)))
-                  : (workEvents.get(event)?.detail ?? workTaskContent(source))
-            const shaped = shapeNativeTaskDetail(preview ? queuePreviewDetail(scoped) : scoped, source.sync)
+            let cacheKey = key
+            let scoped: TaskDetail
+            if (deviceScope === 'all') {
+              scoped = full.detail
+            } else if (deviceScope === 'files') {
+              const { inside, cacheScope } = getStreamFilesRoots()
+              cacheKey = `${key}\0${cacheScope}`
+              scoped = filesEvents.get(event)?.detail ?? filesTaskContent(source, inside, cacheScope)
+            } else {
+              scoped = workEvents.get(event)?.detail ?? workTaskContent(source)
+            }
+            const shaped = shapeNativeTaskDetail(preview ? queuePreviewDetail(scoped) : scoped, source.sync, cacheKey)
             const wrapped: TaskStateEvent | null = shaped ? { ...full, detail: shaped } : null
             windowedByScope.set(key, wrapped)
             return wrapped ?? undefined
@@ -24598,6 +24638,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       // A navigation to an address that is no page (a file name in a reply opened as a link) gets a page, not JSON.
       if (!path.startsWith('/link/')) return sendNotFoundPage(res, method)
       const relativePath = safeDecode(path.slice('/link/'.length)) || 'index.html'
+      const etagMatches = (header: string | undefined, etag: string): boolean => {
+        if (!header) return false
+        for (const part of header.split(',')) {
+          const token = part.trim()
+          if (token === '*' || token === etag || token === `W/${etag}`) return true
+        }
+        return false
+      }
       if (relativePath.startsWith('preview-frame/')) {
         const match = /^preview-frame\/(office|diagram|html|html-script)\.html$/u.exec(relativePath)
         if (!match) throw new AppError(404, 'not-found', '页面不存在')
@@ -24605,13 +24653,30 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           throw new AppError(403, 'preview-refused', '请在文档预览中打开这个文件')
         const frame = await readPreviewFrame(resolve(options.uiDir), match[1]!)
         res.removeHeader('x-frame-options')
+        if (etagMatches(req.headers['if-none-match'], frame.etag)) {
+          res.writeHead(304, {
+            'content-security-policy': frame.csp,
+            'x-latch-frame-hash': frame.hash,
+            etag: frame.etag,
+            'cache-control': 'private, no-cache',
+            vary: 'accept-encoding',
+          })
+          res.end()
+          return
+        }
+        const compressed = await verifiedCompressedFrame(req, frame.file, frame.data, frame.etag)
+        const payload = compressed?.data ?? frame.data
         res.writeHead(200, {
           'content-type': 'text/html; charset=utf-8',
           'content-security-policy': frame.csp,
           'x-latch-frame-hash': frame.hash,
-          'cache-control': 'no-store',
+          etag: frame.etag,
+          'cache-control': 'private, no-cache',
+          'content-length': payload.length,
+          vary: 'accept-encoding',
+          ...(compressed ? { 'content-encoding': compressed.encoding } : {}),
         })
-        res.end(method === 'HEAD' ? undefined : frame.data)
+        res.end(method === 'HEAD' ? undefined : payload)
         return
       }
       if (relativePath.startsWith('app-frame/')) {
@@ -24621,13 +24686,30 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           throw new AppError(403, 'preview-refused', '请在插件页面中打开')
         const frame = await readAppFrame(resolve(options.uiDir))
         res.removeHeader('x-frame-options')
+        if (etagMatches(req.headers['if-none-match'], frame.etag)) {
+          res.writeHead(304, {
+            'content-security-policy': frame.csp,
+            'x-latch-frame-hash': frame.hash,
+            etag: frame.etag,
+            'cache-control': 'private, no-cache',
+            vary: 'accept-encoding',
+          })
+          res.end()
+          return
+        }
+        const compressed = await verifiedCompressedFrame(req, frame.file, frame.data, frame.etag)
+        const payload = compressed?.data ?? frame.data
         res.writeHead(200, {
           'content-type': 'text/html; charset=utf-8',
           'content-security-policy': frame.csp,
           'x-latch-frame-hash': frame.hash,
-          'cache-control': 'no-store',
+          etag: frame.etag,
+          'cache-control': 'private, no-cache',
+          'content-length': payload.length,
+          vary: 'accept-encoding',
+          ...(compressed ? { 'content-encoding': compressed.encoding } : {}),
         })
-        res.end(method === 'HEAD' ? undefined : frame.data)
+        res.end(method === 'HEAD' ? undefined : payload)
         return
       }
       const root = resolve(options.uiDir)

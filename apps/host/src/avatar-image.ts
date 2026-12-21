@@ -33,7 +33,10 @@ export function sniffImage(bytes: Uint8Array): 'png' | 'jpeg' | 'webp' | undefin
  * stdout: no metadata, no other chunk, nothing after the end. Anything else exits with a reason on stderr.
  */
 const CODEC_SOURCE = String.raw`
-const { crc32, deflateSync, inflateSync } = require('node:zlib')
+const { promisify } = require('node:util')
+const { crc32, deflate, inflate } = require('node:zlib')
+const inflateAsync = promisify(inflate)
+const deflateAsync = promisify(deflate)
 const LIMITS = ${JSON.stringify(AGENT_AVATAR_IMAGE)}
 const fail = reason => {
   process.stderr.write(reason)
@@ -47,16 +50,18 @@ process.stdin.on('data', chunk => {
   chunks.push(chunk)
 })
 process.stdin.on('end', () => {
-  try {
-    process.stdout.write(encode(decode(Buffer.concat(chunks))), () => process.exit(0))
-  } catch (error) {
-    fail(error && typeof error.reason === 'string' ? error.reason : 'unreadable')
-  }
+  Promise.resolve()
+    .then(() => decode(Buffer.concat(chunks)))
+    .then(encode)
+    .then(
+      out => process.stdout.write(out, () => process.exit(0)),
+      error => fail(error && typeof error.reason === 'string' ? error.reason : 'unreadable'),
+    )
 })
 const refuse = reason => {
   throw Object.assign(new Error(reason), { reason })
 }
-function decode(file) {
+async function decode(file) {
   const magic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
   if (file.length < 8 || magic.some((byte, index) => file[index] !== byte)) refuse('unreadable')
   let offset = 8
@@ -100,7 +105,7 @@ function decode(file) {
   const expected = header.height * (stride + 1)
   let raw
   try {
-    raw = inflateSync(Buffer.concat(data), { maxOutputLength: expected })
+    raw = await inflateAsync(Buffer.concat(data), { maxOutputLength: expected })
   } catch {
     refuse('unreadable')
   }
@@ -139,7 +144,7 @@ function decode(file) {
   }
   return { width: header.width, height: header.height, pixels }
 }
-function encode(image) {
+async function encode(image) {
   const size = LIMITS.size
   const side = Math.min(image.width, image.height)
   const left = (image.width - side) >> 1
@@ -191,7 +196,7 @@ function encode(image) {
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk('IHDR', head),
-    chunk('IDAT', deflateSync(raw, { level: 9 })),
+    chunk('IDAT', await deflateAsync(raw, { level: 6 })),
     chunk('IEND', Buffer.alloc(0)),
   ])
 }

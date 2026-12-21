@@ -91,6 +91,25 @@ export interface RuntimeStore {
   close(): Promise<void>
 }
 
+/**
+ * Internal per-session persistence channel registered only for an unwrapped `createSnapshotStore`, keyed on its exact
+ * `commit` function reference so custom/wrapped test stores always continue routing through `store.commit`.
+ */
+export interface SnapshotSessionCommitter {
+  /** Writes a single already-listed session file without serializing behind other sessions or `index.json`. */
+  commitSession(sessionId: string, task: StoredTask, addedReceipts?: Readonly<Record<string, RequestReceipt>>): Promise<boolean>
+  /** Publishes a newly created session (or an updated index creation receipt) via the serialized index channel. */
+  commitCreate(sessionId: string | undefined, task: StoredTask | undefined, receiptKey: string, receipt: RequestReceipt): Promise<void>
+  /** Removes a session from `index.json`, records its tombstone, and unlinks its file via the serialized index channel. */
+  commitRemove(sessionId: string, deletedAt: string): Promise<void>
+}
+
+const SESSION_COMMITTERS = new WeakMap<RuntimeStore['commit'], SnapshotSessionCommitter>()
+
+export function sessionCommitterOf(store: RuntimeStore): SnapshotSessionCommitter | undefined {
+  return SESSION_COMMITTERS.get(store.commit)
+}
+
 export const teamPlanningRequestSchema = z.strictObject({
   deviceId: z.string().regex(/^dev_[A-Za-z0-9_-]{22}$/u),
   bodyHash: z.string().regex(/^[a-f0-9]{64}$/u),
@@ -453,9 +472,21 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
    */
   let lastTasks: Record<string, StoredTask> = {}
   let lastReceipts: RuntimeState['receipts'] = {}
+  let lastReceiptsRef: RuntimeState['receipts'] | undefined
   let lastTombstones: RuntimeState['tombstones']
-  /** Each session's receipts as its file has them. */
+  /** Each session's receipts as its file has them (parsed object + serialized JSON). */
+  const ownReceipts = new Map<string, RuntimeState['receipts']>()
   const receiptGroups = new Map<string, string>()
+  /** Serializes `index.json` mutations (`commit`, `commitCreate`, `commitRemove`) without blocking independent `commitSession` calls. */
+  let indexQueue: Promise<void> = Promise.resolve()
+  const serializedIndex = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = indexQueue.then(work, work)
+    indexQueue = next.then(
+      () => {},
+      () => {},
+    )
+    return next
+  }
   /** Keys of the creation receipts of sessions on record, which the index keeps (`createKeyOf` finds new ones). */
   const createKeys = new Set<string>()
   /** Sessions whose file had their creation receipt (written before the index kept them): the next commit moves it. */
@@ -527,6 +558,158 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
     throw new AppError(409, 'store-in-use', '无法取得运行数据目录的写入锁')
   }
 
+  async function commit(state: RuntimeState, commitOptions?: { immutableTasks?: boolean }): Promise<void> {
+    return serializedIndex(async () => {
+      if (!owned || !loaded || closed) throw new Error('Runtime store is not open')
+      const immutable = commitOptions?.immutableTasks === true
+      const ids = Object.keys(state.tasks)
+      const previousIds = Object.keys(lastTasks)
+      const reordered = ids.length !== previousIds.length || ids.some((id, i) => previousIds[i] !== id)
+      const changed = new Set<string>()
+      for (const id of ids) if (!immutable || lastTasks[id] !== state.tasks[id]) changed.add(id)
+      // Receipts whose session changed hands (a new one, or one whose session is gone) and the index's own share.
+      let indexChanged = reordered || !immutable || state.tombstones !== lastTombstones || misplaced.size > 0
+      const moving = misplaced
+      const regroup = new Set<string>(misplaced)
+      misplaced = new Set()
+      const mark = (key: string, receipt: RequestReceipt) => {
+        if (inIndex(state, key, receipt)) indexChanged = true
+        else regroup.add(receipt.taskId)
+      }
+      if (!immutable || state.receipts !== lastReceiptsRef) {
+        for (const [key, receipt] of Object.entries(state.receipts)) {
+          const before = Object.hasOwn(lastReceipts, key) ? lastReceipts[key] : undefined
+          if (immutable && before === receipt) continue
+          mark(key, receipt)
+          if (before) mark(key, before)
+        }
+        for (const key of Object.keys(lastReceipts)) if (!Object.hasOwn(state.receipts, key)) mark(key, lastReceipts[key]!)
+      }
+      for (const id of regroup) if (!Object.hasOwn(state.tasks, id)) indexChanged = true
+      const index: RuntimeState['receipts'] = {}
+      const own = new Map<string, RuntimeState['receipts']>()
+      if (regroup.size || indexChanged) {
+        // One assignment per receipt: a session's receipts are never copied as they are gathered.
+        for (const [key, receipt] of Object.entries(state.receipts)) {
+          if (inIndex(state, key, receipt)) {
+            index[key] = receipt
+            // Moving out of a session's file: the file keeps it until an index that has it is on disk, since the index
+            // is written after the sessions and a crash between them would otherwise lose it from both.
+            if (moving.has(receipt.taskId) && !durableIndex.has(key) && Object.hasOwn(state.tasks, receipt.taskId)) {
+              groupOf(own, receipt.taskId)[key] = receipt
+              misplaced.add(receipt.taskId)
+            }
+          } else if (regroup.has(receipt.taskId)) groupOf(own, receipt.taskId)[key] = receipt
+        }
+      }
+      for (const id of regroup) {
+        if (!Object.hasOwn(state.tasks, id)) continue
+        const receipts = own.get(id)
+        const json = receipts && JSON.stringify(receipts)
+        if (json === receiptGroups.get(id)) continue
+        if (json === undefined) {
+          receiptGroups.delete(id)
+          ownReceipts.delete(id)
+        } else {
+          receiptGroups.set(id, json)
+          ownReceipts.set(id, receipts!)
+        }
+        changed.add(id)
+      }
+      for (const id of receiptGroups.keys()) {
+        if (!Object.hasOwn(state.tasks, id)) {
+          receiptGroups.delete(id)
+          ownReceipts.delete(id)
+        }
+      }
+      for (const key of createKeys) if (!Object.hasOwn(state.receipts, key)) createKeys.delete(key)
+      const sessions = [...changed].map(id => [id, sessionStateText(state.tasks[id]!, receiptGroups.get(id))] as const)
+      const header = indexChanged ? headerText(index, state.tombstones) : undefined
+      lastTasks = { ...state.tasks }
+      lastReceipts = { ...state.receipts }
+      lastReceiptsRef = state.receipts
+      lastTombstones = state.tombstones ? { ...state.tombstones } : undefined
+      await files.commit({ sessions, order: ids, ...(header === undefined ? {} : { header }) })
+      if (header !== undefined) durableIndex = new Set(Object.keys(index))
+    })
+  }
+
+  function currentIndexReceipts(): RuntimeState['receipts'] {
+    const index: RuntimeState['receipts'] = {}
+    for (const [key, receipt] of Object.entries(lastReceipts)) {
+      if (!Object.hasOwn(lastTasks, receipt.taskId) || createKeys.has(key)) index[key] = receipt
+    }
+    return index
+  }
+
+  const committer: SnapshotSessionCommitter = {
+    async commitSession(sessionId, task, addedReceipts) {
+      if (!owned || !loaded || closed) throw new Error('Runtime store is not open')
+      if (!Object.hasOwn(lastTasks, sessionId) || misplaced.has(sessionId)) return false
+      let nextOwn: RuntimeState['receipts'] | undefined
+      let receiptsJson = receiptGroups.get(sessionId)
+      if (addedReceipts) {
+        const entries = Object.entries(addedReceipts)
+        if (entries.length) {
+          const createdKey = createKeyOf(task)
+          for (const [key, receipt] of entries) {
+            if (receipt.taskId !== sessionId || createKeys.has(key) || key === createdKey) return false
+          }
+          nextOwn = { ...(ownReceipts.get(sessionId) ?? {}), ...addedReceipts }
+          receiptsJson = JSON.stringify(nextOwn)
+        }
+      }
+      await files.commitSession(sessionId, sessionStateText(task, receiptsJson))
+      lastTasks[sessionId] = task
+      if (nextOwn && receiptsJson !== undefined) {
+        ownReceipts.set(sessionId, nextOwn)
+        receiptGroups.set(sessionId, receiptsJson)
+        for (const [key, receipt] of Object.entries(addedReceipts!)) lastReceipts[key] = receipt
+        lastReceiptsRef = undefined
+      }
+      return true
+    },
+
+    async commitCreate(sessionId, task, receiptKey, receipt) {
+      await serializedIndex(async () => {
+        if (!owned || !loaded || closed) throw new Error('Runtime store is not open')
+        if (sessionId !== undefined && task !== undefined) {
+          lastTasks[sessionId] = task
+          createKeys.add(receiptKey)
+        } else if (!Object.hasOwn(lastTasks, receipt.taskId) || createKeys.has(receiptKey)) {
+          createKeys.add(receiptKey)
+        }
+        lastReceipts[receiptKey] = receipt
+        lastReceiptsRef = undefined
+        const index = currentIndexReceipts()
+        const header = headerText(index, lastTombstones)
+        const sessions =
+          sessionId !== undefined && task !== undefined
+            ? ([[sessionId, sessionStateText(task, receiptGroups.get(sessionId))]] as const)
+            : ([] as const)
+        await files.commit({ sessions, order: Object.keys(lastTasks), header })
+        durableIndex = new Set(Object.keys(index))
+      })
+    },
+
+    async commitRemove(sessionId, deletedAt) {
+      await serializedIndex(async () => {
+        if (!owned || !loaded || closed) throw new Error('Runtime store is not open')
+        delete lastTasks[sessionId]
+        ownReceipts.delete(sessionId)
+        receiptGroups.delete(sessionId)
+        lastTombstones = { ...(lastTombstones ?? {}), [sessionId]: { deletedAt } }
+        lastReceiptsRef = undefined
+        const index = currentIndexReceipts()
+        const header = headerText(index, lastTombstones)
+        await files.commit({ sessions: [], order: Object.keys(lastTasks), header })
+        durableIndex = new Set(Object.keys(index))
+      })
+    },
+  }
+
+  SESSION_COMMITTERS.set(commit, committer)
+
   return {
     async load() {
       if (closed) throw new Error('Runtime store is closed')
@@ -581,6 +764,7 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
               assembled.tasks[id] = session.task
               if (!session.receipts) continue
               Object.assign(assembled.receipts, session.receipts)
+              ownReceipts.set(id, { ...session.receipts })
               receiptGroups.set(id, JSON.stringify(session.receipts))
               for (const [key, receipt] of Object.entries(session.receipts)) keepUnidentified(session.task, key, receipt)
             }
@@ -598,8 +782,9 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
         for (const path of read.unlisted) log(`会话存储里有一个没有登记的会话文件，已移到 ${path}，没有载入`)
         if (read.migrated) log('会话数据已改为每个会话一个文件，核对无误后已删除原来的单个文件')
         lastTasks = { ...state.tasks }
-        lastReceipts = state.receipts
-        lastTombstones = state.tombstones
+        lastReceipts = { ...state.receipts }
+        lastReceiptsRef = state.receipts
+        lastTombstones = state.tombstones ? { ...state.tombstones } : undefined
         loaded = true
         return state
       } catch (error) {
@@ -613,68 +798,7 @@ export function createSnapshotStore(dataDir: string, options: SnapshotStoreOptio
         )
       }
     },
-    async commit(state, commitOptions) {
-      if (!owned || !loaded || closed) throw new Error('Runtime store is not open')
-      const immutable = commitOptions?.immutableTasks === true
-      const ids = Object.keys(state.tasks)
-      const previousIds = Object.keys(lastTasks)
-      const reordered = ids.length !== previousIds.length || ids.some((id, i) => previousIds[i] !== id)
-      const changed = new Set<string>()
-      for (const id of ids) if (!immutable || lastTasks[id] !== state.tasks[id]) changed.add(id)
-      // Receipts whose session changed hands (a new one, or one whose session is gone) and the index's own share.
-      let indexChanged = reordered || !immutable || state.tombstones !== lastTombstones || misplaced.size > 0
-      const moving = misplaced
-      const regroup = new Set<string>(misplaced)
-      misplaced = new Set()
-      const mark = (key: string, receipt: RequestReceipt) => {
-        if (inIndex(state, key, receipt)) indexChanged = true
-        else regroup.add(receipt.taskId)
-      }
-      if (!immutable || state.receipts !== lastReceipts) {
-        for (const [key, receipt] of Object.entries(state.receipts)) {
-          const before = Object.hasOwn(lastReceipts, key) ? lastReceipts[key] : undefined
-          if (immutable && before === receipt) continue
-          mark(key, receipt)
-          if (before) mark(key, before)
-        }
-        for (const key of Object.keys(lastReceipts)) if (!Object.hasOwn(state.receipts, key)) mark(key, lastReceipts[key]!)
-      }
-      for (const id of regroup) if (!Object.hasOwn(state.tasks, id)) indexChanged = true
-      const index: RuntimeState['receipts'] = {}
-      const own = new Map<string, RuntimeState['receipts']>()
-      if (regroup.size || indexChanged) {
-        // One assignment per receipt: a session's receipts are never copied as they are gathered.
-        for (const [key, receipt] of Object.entries(state.receipts)) {
-          if (inIndex(state, key, receipt)) {
-            index[key] = receipt
-            // Moving out of a session's file: the file keeps it until an index that has it is on disk, since the index
-            // is written after the sessions and a crash between them would otherwise lose it from both.
-            if (moving.has(receipt.taskId) && !durableIndex.has(key) && Object.hasOwn(state.tasks, receipt.taskId)) {
-              groupOf(own, receipt.taskId)[key] = receipt
-              misplaced.add(receipt.taskId)
-            }
-          } else if (regroup.has(receipt.taskId)) groupOf(own, receipt.taskId)[key] = receipt
-        }
-      }
-      for (const id of regroup) {
-        if (!Object.hasOwn(state.tasks, id)) continue
-        const receipts = own.get(id)
-        const json = receipts && JSON.stringify(receipts)
-        if (json === receiptGroups.get(id)) continue
-        if (json === undefined) receiptGroups.delete(id)
-        else receiptGroups.set(id, json)
-        changed.add(id)
-      }
-      for (const id of receiptGroups.keys()) if (!Object.hasOwn(state.tasks, id)) receiptGroups.delete(id)
-      for (const key of createKeys) if (!Object.hasOwn(state.receipts, key)) createKeys.delete(key)
-      const sessions = [...changed].map(id => [id, sessionStateText(state.tasks[id]!, receiptGroups.get(id))] as const)
-      const header = indexChanged ? headerText(index, state.tombstones) : undefined
-      lastTasks = { ...state.tasks }
-      lastReceipts = state.receipts
-      lastTombstones = state.tombstones
-      await files.commit({ sessions, order: ids, ...(header === undefined ? {} : { header }) })
-      if (header !== undefined) durableIndex = new Set(Object.keys(index))
-    },
+    commit,
     held() {
       return heldIds
     },

@@ -447,6 +447,100 @@ export function isInsidePath(child: string, parent: string): boolean {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
+export interface InsideRootsChecker {
+  /** Stable fingerprint of the resolved roots (changes whenever any root or its realpath changes). */
+  readonly fingerprint: string
+  /** Checks whether `path` lies inside one of the checker's roots, memoizing prefixes within this checker. */
+  check(path: string): boolean
+  /** Returns a fresh per-broadcast checker sharing the already-resolved roots without carrying path/prefix memoization. */
+  freshCheck(): (path: string) => boolean
+}
+
+function realPathNoAliasSync(target: string): string | undefined {
+  try {
+    return withoutAliasesSync(realpathSync.native(target))
+  } catch {
+    return undefined
+  }
+}
+
+/** Compact stat fingerprint of `roots` so symlink or entry changes directly under a workspace root invalidate at once. */
+export function rootsStatFingerprintSync(roots: readonly string[]): string {
+  let out = ''
+  for (let i = 0; i < roots.length; i++) {
+    if (i > 0) out += '|'
+    try {
+      const info = statSync(roots[i]!, { bigint: true })
+      out += `${info.dev}:${info.ino}:${info.mtimeNs}:${info.ctimeNs}`
+    } catch {
+      out += '-'
+    }
+  }
+  return out
+}
+
+function makeRootsCheck(rootSep: string | undefined, firstRoot: string | undefined, bases: readonly string[]): (path: string) => boolean {
+  const seen = new Map<string, boolean>()
+  const prefixReal = new Map<string, string>()
+  return (path: string): boolean => {
+    const known = seen.get(path)
+    if (known !== undefined) return known
+    if (!bases.length || path.includes('\0') || path.startsWith('~')) {
+      seen.set(path, false)
+      return false
+    }
+    const start = isAbsolute(path) ? rootSep : firstRoot
+    if (start === undefined) {
+      seen.set(path, false)
+      return false
+    }
+    let current = start
+    for (const part of path.split(/[\\/]+/u)) {
+      if (part === '' || part === '.') continue
+      if (part === '..') {
+        current = dirname(current)
+        continue
+      }
+      const next = join(current, part)
+      let resolved = prefixReal.get(next)
+      if (resolved === undefined) {
+        const real = realPathNoAliasSync(next)
+        if (real !== undefined) {
+          prefixReal.set(next, real)
+          resolved = real
+        } else {
+          resolved = next
+        }
+      }
+      current = resolved
+    }
+    const result = bases.some(base => isInsidePath(current, base))
+    seen.set(path, result)
+    return result
+  }
+}
+
+/**
+ * Resolves `roots` once and returns a reusable path checker with prefix-level realpath memoization.
+ */
+export function createInsideRootsChecker(roots: readonly string[]): InsideRootsChecker {
+  if (!roots.length) {
+    const nope = () => false
+    return { fingerprint: '', check: nope, freshCheck: () => nope }
+  }
+  const rootSep = realPathNoAliasSync(sep)
+  const resolvedRoots = roots.map(root => realPathNoAliasSync(resolve(root)))
+  const firstRoot = resolvedRoots[0]
+  const bases = resolvedRoots.filter((base): base is string => base !== undefined)
+  const fingerprint = `${roots.join('\0')}\x01${resolvedRoots.map(base => base ?? '').join('\0')}`
+  const check = makeRootsCheck(rootSep, firstRoot, bases)
+  return {
+    fingerprint,
+    check,
+    freshCheck: () => makeRootsCheck(rootSep, firstRoot, bases),
+  }
+}
+
 /**
  * Whether `path` (relative paths against the first root) lies in one of `roots` as the file system resolves it: each
  * component in turn, a symlink to its target before the next, so `link/..` and links out of a folder count as outside.
@@ -454,14 +548,7 @@ export function isInsidePath(child: string, parent: string): boolean {
  */
 export function insideRootsSync(path: string, roots: readonly string[]): boolean {
   if (!roots.length || path.includes('\0') || path.startsWith('~')) return false
-  const real = (target: string): string | undefined => {
-    try {
-      return withoutAliasesSync(realpathSync.native(target))
-    } catch {
-      return undefined
-    }
-  }
-  const start = isAbsolute(path) ? real(sep) : real(resolve(roots[0]!))
+  const start = isAbsolute(path) ? realPathNoAliasSync(sep) : realPathNoAliasSync(resolve(roots[0]!))
   if (start === undefined) return false
   let current = start
   for (const part of path.split(/[\\/]+/u)) {
@@ -471,10 +558,10 @@ export function insideRootsSync(path: string, roots: readonly string[]): boolean
       continue
     }
     const next = join(current, part)
-    current = real(next) ?? next
+    current = realPathNoAliasSync(next) ?? next
   }
   return roots.some(root => {
-    const base = real(resolve(root))
+    const base = realPathNoAliasSync(resolve(root))
     return base !== undefined && isInsidePath(current, base)
   })
 }

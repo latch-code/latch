@@ -1347,12 +1347,21 @@ export class AgentRuntime implements Bridge {
    * Sessions whose rows took running output in place: their revision, snapshot and notice wait for `OUTPUT_NOTIFY_MS`.
    * `dirty` is false when the output changed nothing (the notice still reports the session alive).
    */
-  private readonly lagging = new Map<string, { task: AcpTask; timer: ReturnType<typeof setTimeout>; dirty: boolean }>()
-  private readonly detailMessagesCache = new Map<string, { revision: number; stopsKey: string; messages: Message[] }>()
+  private readonly lagging = new Map<
+    string,
+    { task: AcpTask; timer: ReturnType<typeof setTimeout>; dirty: boolean; dirtyFrom: number; dirtyIndices: Set<number> }
+  >()
+  /** Per-session message and static revisions so metadata-only updates never rescan or refreeze `task.messages`. */
+  private readonly messagesRevisions = new Map<string, number>()
+  private readonly staticRevisions = new Map<string, number>()
+  private readonly detailMessagesCache = new Map<
+    string,
+    { messagesRevision: number; stopsKey: string; messages: Message[]; dirtyFrom: number; dirtyIndices: Set<number> }
+  >()
   private readonly detailStaticCache = new Map<
     string,
     {
-      revision: number
+      staticRevision: number
       fields: Pick<
         DriverTaskDetail,
         'usageReport' | 'contextEvents' | 'commands' | 'skills' | 'skillsTruncated' | 'plan' | 'config' | 'startChoices' | 'contextCleared'
@@ -1675,30 +1684,78 @@ export class AgentRuntime implements Bridge {
     const fileChanges = this.fileTracking.projection(sessionId, task.summary.runId)
     const stopsKey = this.stopsKey(sessionId)
     let cached = this.detailMessagesCache.get(sessionId)
-    if (!cached || cached.revision !== task.revision || cached.stopsKey !== stopsKey) {
+    const msgRev = this.messagesRevisions.get(sessionId) ?? 0
+    if (!cached || cached.messagesRevision !== msgRev || cached.stopsKey !== stopsKey) {
       // Rows are changed in place as well as replaced, so only a row equal to its last frozen copy keeps that copy: the
       // same object, whose digest and projection the Host already holds, instead of all of them anew per revision. A
       // copy marked stoppable never equals its row; under the same `stopsKey` an equal row would be marked the same.
-      const earlier = cached?.stopsKey === stopsKey ? cached.messages : undefined
-      let byId: Map<string, Message> | undefined
-      const fresh: number[] = []
-      const messages = task.messages.map((message, index) => {
-        let kept = earlier?.[index]
-        if (earlier && kept && kept.id !== message.id) {
-          // Appended and in-place changes keep their index. Build the lookup only when the order changed.
-          byId ??= new Map(earlier.map(row => [row.id, row]))
-          kept = byId.get(message.id)
-        } else if (!kept && byId) kept = byId.get(message.id)
-        if (kept && isDeepStrictEqual(message, kept)) return kept
-        fresh.push(index)
-        return structuredClone(message)
-      })
-      this.markStops(
-        sessionId,
-        fresh.map(index => messages[index]!),
-      )
-      for (const index of fresh) deepFreeze(messages[index])
-      cached = { revision: task.revision, stopsKey, messages }
+      // Clean prefixes tracked via `dirtyFrom`/`dirtyIndices` skip unchanged frozen historical rows in O(1).
+      const prior = cached && cached.stopsKey === stopsKey ? cached : undefined
+      const earlier = prior?.messages
+      const total = task.messages.length
+      if (prior && earlier && prior.dirtyFrom >= total && earlier.length === total && prior.dirtyIndices.size === 0) {
+        prior.messagesRevision = msgRev
+        prior.dirtyFrom = Infinity
+        cached = prior
+      } else if (prior && earlier && prior.dirtyFrom >= total && earlier.length === total && prior.dirtyIndices.size > 0) {
+        const messages = earlier.slice()
+        const fresh: number[] = []
+        for (const index of prior.dirtyIndices) {
+          if (index < 0 || index >= total) continue
+          const message = task.messages[index]!
+          const kept = earlier[index]
+          if (kept && kept.id === message.id && isDeepStrictEqual(message, kept)) continue
+          fresh.push(index)
+          messages[index] = structuredClone(message)
+        }
+        if (fresh.length) {
+          this.markStops(
+            sessionId,
+            fresh.map(index => messages[index]!),
+          )
+          for (const index of fresh) deepFreeze(messages[index])
+        }
+        cached = { messagesRevision: msgRev, stopsKey, messages, dirtyFrom: Infinity, dirtyIndices: new Set() }
+      } else {
+        const cleanPrefix = prior && earlier ? Math.min(prior.dirtyFrom, earlier.length, total) : 0
+        let byId: Map<string, Message> | undefined
+        const fresh: number[] = []
+        const messages = new Array<Message>(total)
+        for (let i = 0; i < cleanPrefix; i++) messages[i] = earlier![i]!
+        if (prior && earlier && prior.dirtyIndices.size > 0) {
+          for (const index of prior.dirtyIndices) {
+            if (index < 0 || index >= cleanPrefix) continue
+            const message = task.messages[index]!
+            const kept = earlier[index]
+            if (kept && kept.id === message.id && isDeepStrictEqual(message, kept)) continue
+            fresh.push(index)
+            messages[index] = structuredClone(message)
+          }
+        }
+        for (let index = cleanPrefix; index < total; index++) {
+          const message = task.messages[index]!
+          let kept = earlier?.[index]
+          if (earlier && kept && kept.id !== message.id) {
+            // Appended and in-place changes keep their index. Build the lookup only when the order changed.
+            byId ??= new Map(earlier.map(row => [row.id, row]))
+            kept = byId.get(message.id)
+          } else if (!kept && byId) kept = byId.get(message.id)
+          if (kept && isDeepStrictEqual(message, kept)) {
+            messages[index] = kept
+            continue
+          }
+          fresh.push(index)
+          messages[index] = structuredClone(message)
+        }
+        if (fresh.length) {
+          this.markStops(
+            sessionId,
+            fresh.map(index => messages[index]!),
+          )
+          for (const index of fresh) deepFreeze(messages[index])
+        }
+        cached = { messagesRevision: msgRev, stopsKey, messages, dirtyFrom: Infinity, dirtyIndices: new Set() }
+      }
       this.detailMessagesCache.delete(sessionId)
       this.detailMessagesCache.set(sessionId, cached)
       while (this.detailMessagesCache.size > 32) this.detailMessagesCache.delete(this.detailMessagesCache.keys().next().value!)
@@ -1707,7 +1764,8 @@ export class AgentRuntime implements Bridge {
       this.detailMessagesCache.set(sessionId, cached)
     }
     let staticFields = this.detailStaticCache.get(sessionId)
-    if (!staticFields || staticFields.revision !== task.revision) {
+    const staticRev = this.staticRevisions.get(sessionId) ?? 0
+    if (!staticFields || staticFields.staticRevision !== staticRev) {
       const plan = currentTurnPlan(task.messages, task.plan)
       const fields = deepFreeze(
         structuredClone({
@@ -1722,7 +1780,7 @@ export class AgentRuntime implements Bridge {
           ...(task.acp.contextCleared ? { contextCleared: true as const } : {}),
         }),
       )
-      staticFields = { revision: task.revision, fields }
+      staticFields = { staticRevision: staticRev, fields }
       this.detailStaticCache.delete(sessionId)
       this.detailStaticCache.set(sessionId, staticFields)
       while (this.detailStaticCache.size > 32) this.detailStaticCache.delete(this.detailStaticCache.keys().next().value!)
@@ -4623,6 +4681,8 @@ export class AgentRuntime implements Bridge {
     for (const key of this.compactions.keys()) if (key.startsWith(compactionPrefix)) this.compactions.delete(key)
     this.detailMessagesCache.delete(sessionId)
     this.detailStaticCache.delete(sessionId)
+    this.messagesRevisions.delete(sessionId)
+    this.staticRevisions.delete(sessionId)
     this.mark(sessionId)
     await this.flush()
     this.notify(sessionId)
@@ -6129,19 +6189,64 @@ export class AgentRuntime implements Bridge {
     return task
   }
 
-  private touch(task: AcpTask, write: 'soon' | 'progress' = 'soon', options?: { preserveUpdatedAt?: boolean }): void {
+  private dirtyMessages(
+    taskId: string,
+    dirty: 'unchanged' | 'all' | { index: number } | { from: number; indices?: readonly number[] } = 'all',
+  ): void {
+    if (dirty === 'unchanged') return
+    this.messagesRevisions.set(taskId, (this.messagesRevisions.get(taskId) ?? 0) + 1)
+    const cached = this.detailMessagesCache.get(taskId)
+    if (!cached) return
+    if (dirty === 'all') {
+      cached.dirtyFrom = 0
+      cached.dirtyIndices.clear()
+      return
+    }
+    if ('index' in dirty) {
+      if (dirty.index < cached.dirtyFrom) {
+        cached.dirtyIndices.add(dirty.index)
+        if (cached.dirtyIndices.size > 32) {
+          let min = cached.dirtyFrom
+          for (const idx of cached.dirtyIndices) if (idx < min) min = idx
+          cached.dirtyFrom = min
+          cached.dirtyIndices.clear()
+        }
+      }
+      return
+    }
+    if (dirty.from < cached.dirtyFrom) cached.dirtyFrom = dirty.from
+    if (dirty.indices) {
+      for (const idx of dirty.indices) {
+        if (idx < cached.dirtyFrom) cached.dirtyIndices.add(idx)
+      }
+      if (cached.dirtyIndices.size > 32) {
+        let min = cached.dirtyFrom
+        for (const idx of cached.dirtyIndices) if (idx < min) min = idx
+        cached.dirtyFrom = min
+        cached.dirtyIndices.clear()
+      }
+    }
+  }
+
+  private dirtyStatic(taskId: string): void {
+    this.staticRevisions.set(taskId, (this.staticRevisions.get(taskId) ?? 0) + 1)
+    this.detailStaticCache.delete(taskId)
+  }
+
+  private touch(
+    task: AcpTask,
+    write: 'soon' | 'progress' = 'soon',
+    options?: {
+      preserveUpdatedAt?: boolean
+      messages?: 'unchanged' | 'all' | { index: number } | { from: number; indices?: readonly number[] }
+      staticUnchanged?: boolean
+    },
+  ): void {
     task.revision++
     if (!options?.preserveUpdatedAt) task.summary.updatedAt = this.now()
     if (write === 'soon') this.unwritten.add(task.summary.id)
-    this.staleDetailMessages(task.summary.id)
-    this.detailStaticCache.delete(task.summary.id)
-  }
-
-  /** The session's detail is built again on its next read, from the frozen rows of this one where they are unchanged. */
-  private staleDetailMessages(taskId: string): void {
-    const cached = this.detailMessagesCache.get(taskId)
-    // No revision is negative.
-    if (cached) cached.revision = -1
+    this.dirtyMessages(task.summary.id, options?.messages ?? 'all')
+    if (!options?.staticUnchanged) this.dirtyStatic(task.summary.id)
   }
 
   /** A turn whose running output may wait for `lag`: nothing about it is being stopped, woken or queued. */
@@ -6153,16 +6258,26 @@ export class AgentRuntime implements Bridge {
    * Running output reached the session's rows in place, so whatever reads or settles them next sees it; the session's
    * revision, snapshot and notice follow within `OUTPUT_NOTIFY_MS`. `dirty` is false when the output changed nothing.
    */
-  private lag(task: AcpTask, dirty: boolean): void {
+  private lag(task: AcpTask, dirty: boolean, dirtyIndex?: number): void {
     const taskId = task.summary.id
     const pending = this.lagging.get(taskId)
     if (pending) {
-      pending.dirty ||= dirty
+      if (dirty) {
+        pending.dirty = true
+        if (dirtyIndex === undefined) pending.dirtyFrom = 0
+        else if (dirtyIndex < pending.dirtyFrom) pending.dirtyIndices.add(dirtyIndex)
+      }
       return
+    }
+    const dirtyIndices = new Set<number>()
+    let dirtyFrom = Infinity
+    if (dirty) {
+      if (dirtyIndex === undefined) dirtyFrom = 0
+      else dirtyIndices.add(dirtyIndex)
     }
     const timer = setTimeout(() => this.catchUp(taskId), OUTPUT_NOTIFY_MS)
     timer.unref()
-    this.lagging.set(taskId, { task, timer, dirty })
+    this.lagging.set(taskId, { task, timer, dirty, dirtyFrom, dirtyIndices })
   }
 
   private catchUp(taskId: string): void {
@@ -6172,18 +6287,27 @@ export class AgentRuntime implements Bridge {
     this.lagging.delete(taskId)
     if (this.state.tasks[taskId] !== pending.task) return
     if (pending.dirty) {
-      this.touch(pending.task, 'progress')
+      this.touch(pending.task, 'progress', {
+        messages: { from: pending.dirtyFrom, ...(pending.dirtyIndices.size ? { indices: [...pending.dirtyIndices] } : {}) },
+        staticUnchanged: true,
+      })
       this.markProgress(taskId)
     }
     this.notify(taskId)
   }
 
-  /** For a caller that records and announces the session itself. */
+  /** For a caller that records and announces the session itself. Preserves any lagged dirty indices for `detail()`. */
   private dropLag(taskId: string): void {
     const pending = this.lagging.get(taskId)
     if (!pending) return
     clearTimeout(pending.timer)
     this.lagging.delete(taskId)
+    if (pending.dirty) {
+      this.dirtyMessages(taskId, {
+        from: pending.dirtyFrom,
+        ...(pending.dirtyIndices.size ? { indices: [...pending.dirtyIndices] } : {}),
+      })
+    }
   }
 
   private openApprovals(taskId: string): Approval[] {
@@ -7428,12 +7552,14 @@ export class AgentRuntime implements Bridge {
   private invalidateCaches(taskId?: string): void {
     if (taskId !== undefined) {
       this.unwritten.add(taskId)
-      this.staleDetailMessages(taskId)
-      this.detailStaticCache.delete(taskId)
+      this.dirtyMessages(taskId, 'all')
+      this.dirtyStatic(taskId)
     } else {
       this.allUnwritten = true
       this.detailMessagesCache.clear()
       this.detailStaticCache.clear()
+      this.messagesRevisions.clear()
+      this.staticRevisions.clear()
     }
   }
 
@@ -7451,9 +7577,10 @@ export class AgentRuntime implements Bridge {
     this.writeTimer.unref()
   }
 
-  /** One task's record changed (`taskId`), or, without one, any task's: only those caches are dropped. */
-  private mark(taskId?: string): void {
-    this.invalidateCaches(taskId)
+  /** One task's record changed (`taskId`), or, without one, any task's: only those caches are dropped unless `keepCaches` is set. */
+  private mark(taskId?: string, options?: { keepCaches?: boolean }): void {
+    if (taskId !== undefined && options?.keepCaches) this.unwritten.add(taskId)
+    else this.invalidateCaches(taskId)
     this.markWrite()
   }
 
@@ -7512,6 +7639,8 @@ export class AgentRuntime implements Bridge {
       if (Object.hasOwn(this.state.tasks, id)) continue
       this.detailMessagesCache.delete(id)
       this.detailStaticCache.delete(id)
+      this.messagesRevisions.delete(id)
+      this.staticRevisions.delete(id)
     }
     return this.store.write(this.state, { sessions, header, receipts })
   }
@@ -7664,7 +7793,7 @@ export class AgentRuntime implements Bridge {
     reported: TurnTokens,
     scope: 'session' | 'turn',
     stream?: { outputTokens: number; ms: number },
-  ): void {
+  ): number | undefined {
     const usage = tokenUsage(reported)
     if (scope === 'session') {
       const unmeasuredOrigin = this.hasUnmeasuredOrigin(task)
@@ -7687,26 +7816,30 @@ export class AgentRuntime implements Bridge {
       if (run) run.tokens = { ...run.tokens, turn: usage, scope }
     }
     if (run && stream) run.tokens = { ...run.tokens, stream }
-    this.showTurnTokens(task, run)
+    return this.showTurnTokens(task, run)
   }
 
-  private showTurnTokens(task: AcpTask, run: Run | undefined): void {
-    const prompt = run?.userMessageId === undefined ? undefined : task.messages.find(item => item.id === run.userMessageId)
-    if (prompt?.role === 'user' && run?.tokens?.turn)
+  private showTurnTokens(task: AcpTask, run: Run | undefined): number | undefined {
+    const index = run?.userMessageId === undefined ? -1 : task.messages.findIndex(item => item.id === run.userMessageId)
+    const prompt = index >= 0 ? task.messages[index] : undefined
+    if (prompt?.role === 'user' && run?.tokens?.turn) {
       prompt.turn = { ...prompt.turn, usage: run.tokens.turn, ...(run.tokens.stream ? { stream: run.tokens.stream } : {}) }
+      return index
+    }
+    return undefined
   }
 
   /** An identified previous turn may refine the baseline independently of the session's newer cumulative sample. */
-  private rebaseCodexTokens(task: AcpTask, run: Run, previous: TokenUsage): boolean {
+  private rebaseCodexTokens(task: AcpTask, run: Run, previous: TokenUsage): { rebased: boolean; dirtyIndex?: number } {
     const { sessionBase, total } = run.tokens ?? {}
-    if ((sessionBase && !precedesTokens(sessionBase, previous)) || (total && !precedesTokens(previous, total))) return false
+    if ((sessionBase && !precedesTokens(sessionBase, previous)) || (total && !precedesTokens(previous, total))) return { rebased: false }
     run.tokens = { ...run.tokens, sessionBase: previous, ...(total ? { turn: subtractTokens(total, previous) } : {}) }
     const index = run.userMessageId === undefined ? -1 : task.messages.findIndex(item => item.id === run.userMessageId)
     const earlier = index > 0 ? task.messages.slice(0, index).findLast(item => item.role === 'user' && !item.steered) : undefined
     if (earlier && task.acp.turnSessionTotals?.[earlier.id])
       task.acp.turnSessionTotals[earlier.id] = { ...task.acp.turnSessionTotals[earlier.id], usage: structuredClone(previous) }
-    this.showTurnTokens(task, run)
-    return true
+    const dirtyIndex = this.showTurnTokens(task, run)
+    return { rebased: true, ...(dirtyIndex !== undefined ? { dirtyIndex } : {}) }
   }
 
   /**
@@ -11094,8 +11227,8 @@ export class AgentRuntime implements Bridge {
         this.configReported(task.summary.id)
         this.unconfirmed.delete(task.summary.id)
         this.observeMode(task, before, processMode.mode)
-        this.touch(task, 'soon', { preserveUpdatedAt: !this.runs.has(task.summary.id) })
-        this.mark(task.summary.id)
+        this.touch(task, 'soon', { preserveUpdatedAt: !this.runs.has(task.summary.id), messages: 'unchanged' })
+        this.mark(task.summary.id, { keepCaches: true })
         this.notify(task.summary.id)
       }
       return
@@ -11204,13 +11337,20 @@ export class AgentRuntime implements Bridge {
       const active = current?.sent && current.live === live ? current : undefined
       const owner = turnId && active?.userMessageId === turnId ? active : undefined
       const total = this.effectiveSessionUsage(task)
-      const rebased = beforeTurnId && active?.userMessageId === beforeTurnId && this.rebaseCodexTokens(task, active, tokenUsage(reported))
+      const rebase =
+        beforeTurnId && active?.userMessageId === beforeTurnId
+          ? this.rebaseCodexTokens(task, active, tokenUsage(reported))
+          : { rebased: false }
       const olderTotal =
         !owner && scope === 'session' && total && (reported.inputTokens < total.inputTokens || reported.outputTokens < total.outputTokens)
-      if (olderTotal && !rebased) return
-      if (!olderTotal) this.noteTokens(task, owner, reported, scope, stream)
-      this.touch(task)
-      this.mark(task.summary.id)
+      if (olderTotal && !rebase.rebased) return
+      const notedIndex = !olderTotal ? this.noteTokens(task, owner, reported, scope, stream) : undefined
+      const dirtyIndex = notedIndex ?? rebase.dirtyIndex
+      this.touch(task, 'soon', {
+        messages: dirtyIndex !== undefined ? { index: dirtyIndex } : 'unchanged',
+        staticUnchanged: true,
+      })
+      this.mark(task.summary.id, { keepCaches: true })
       this.notify(taskId)
       return
     }
@@ -11226,12 +11366,16 @@ export class AgentRuntime implements Bridge {
     if (run && call && run.calls !== 'unknown') run.calls = addCallTokens(run.calls, call) ?? 'unknown'
     // Anything the turn writes means its request left the queue.
     if (run?.queue && QUEUE_ENDS.has(update.sessionUpdate)) run.queue = undefined
+    let dirtyMessages: 'unchanged' | 'all' | { index: number } | { from: number; indices?: readonly number[] } = 'all'
+    let staticUnchanged = false
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
       case 'agent_thought_chunk': {
         const retry = this.selection.profile?.readRetry?.(update)
         if (retry && retry.kind !== 'restart') {
-          this.showRetry(task, run, this.accountName(live.account), retry)
+          const retryIndex = this.showRetry(task, run, this.accountName(live.account), retry)
+          dirtyMessages = retryIndex === undefined ? 'unchanged' : { index: retryIndex }
+          staticUnchanged = true
           break
         }
         if (run && update.content && typeof update.content === 'object' && Reflect.get(update.content, 'type') === 'image')
@@ -11263,6 +11407,7 @@ export class AgentRuntime implements Bridge {
               return
             }
             if (this.state.tasks[taskId] !== task) return
+            const pushedAt = task.messages.length
             task.messages.push({
               id,
               role: 'assistant',
@@ -11271,8 +11416,8 @@ export class AgentRuntime implements Bridge {
               createdAt,
               attachments: [ref],
             })
-            this.touch(task)
-            this.mark(taskId)
+            this.touch(task, 'soon', { messages: { from: pushedAt }, staticUnchanged: true })
+            this.mark(taskId, { keepCaches: true })
             this.notify(taskId)
           })
           if (!queued) run.notes.push(`一张 Agent ${IMAGE_BACKLOG}。`)
@@ -11322,7 +11467,9 @@ export class AgentRuntime implements Bridge {
       case 'plan': {
         const parsed = planUpdate.safeParse(update)
         if (!parsed.success) return
-        if (!this.recordPlan(task, run, planEntries(parsed.data.entries))) return
+        const planResult = this.recordPlan(task, run, planEntries(parsed.data.entries))
+        if (!planResult.changed) return
+        dirtyMessages = planResult.dirtyIndex !== undefined ? { index: planResult.dirtyIndex } : 'unchanged'
         if (run) this.recordOutput(run)
         break
       }
@@ -11336,6 +11483,8 @@ export class AgentRuntime implements Bridge {
           return
         }
         task.summary.title = clip(title, 200)
+        dirtyMessages = 'unchanged'
+        staticUnchanged = true
         break
       }
       case 'current_mode_update': {
@@ -11356,12 +11505,14 @@ export class AgentRuntime implements Bridge {
           this.unconfirmed.delete(taskId)
         }
         this.observeMode(task, before, reported)
+        dirtyMessages = 'unchanged'
         break
       }
       case 'config_option_update': {
         const parsed = configUpdate.safeParse(update)
         if (!parsed.success) return
         this.reportConfig(task, parsed.data.configOptions)
+        dirtyMessages = 'unchanged'
         break
       }
       case 'usage_update': {
@@ -11401,9 +11552,11 @@ export class AgentRuntime implements Bridge {
           at: this.now(),
         }
         // Idle/session-wide reports have no turn to attribute. A cost-only update carries no new window measurement.
+        dirtyMessages = 'unchanged'
         const activeUserMessageId = run?.userMessageId
         if (used !== undefined && activeUserMessageId && ((!nativeClaude && !nativeCodex) || attributedTurn === activeUserMessageId)) {
-          const prompt = task.messages.findLast(message => message.id === activeUserMessageId)
+          const promptIndex = task.messages.findLastIndex(message => message.id === activeUserMessageId)
+          const prompt = promptIndex >= 0 ? task.messages[promptIndex] : undefined
           if (prompt) {
             prompt.turn = {
               ...prompt.turn,
@@ -11416,6 +11569,7 @@ export class AgentRuntime implements Bridge {
                 ...(claude?.breakdown ? { breakdown: claude.breakdown } : {}),
               },
             }
+            dirtyMessages = { index: promptIndex }
           }
         }
         break
@@ -11425,6 +11579,7 @@ export class AgentRuntime implements Bridge {
         if (!commands) return
         task.commands = commands
         this.noteCommandCatalogue(live, task)
+        dirtyMessages = 'unchanged'
         break
       }
       case SESSION_SKILLS_UPDATE: {
@@ -11432,6 +11587,7 @@ export class AgentRuntime implements Bridge {
         if (!parsedSkills) return
         this.applySkillsUpdate(live, task, parsedSkills)
         this.noteCommandCatalogue(live, task)
+        dirtyMessages = 'unchanged'
         break
       }
       case 'notice': {
@@ -11440,12 +11596,15 @@ export class AgentRuntime implements Bridge {
         if (run?.segment) this.settleSegment(run, task, 'completed')
         const { severity, title, description } = parsed.data
         const said = severity === 'error' ? '报告错误' : severity === 'warning' ? '警告' : '提示'
+        const pushedAt = task.messages.length
         task.messages.push({
           id: randomUUID(),
           role: 'system',
           text: `${this.accountName(live.account)} ${said}：${clip(this.redact(title), 300)}${description ? `\n${clip(this.redact(description), 2000)}` : ''}`,
           createdAt: this.now(),
         })
+        dirtyMessages = { from: pushedAt }
+        staticUnchanged = true
         break
       }
       case 'subagent_update': {
@@ -11454,6 +11613,7 @@ export class AgentRuntime implements Bridge {
         this.announceChild(live, task, run, undefined, parsed.data)
         run?.wakeReactiveWait?.()
         if (parsed.data.team && !run) this.scheduleIdle(taskId)
+        staticUnchanged = true
         break
       }
       case 'latch/codex-message-completed': {
@@ -11470,29 +11630,36 @@ export class AgentRuntime implements Bridge {
       case 'latch/codex-team-root-completed':
         if (this.selection.profile?.wire !== 'codex' || !run?.segment) return
         this.settleSegment(run, task, 'completed')
+        dirtyMessages = 'unchanged'
+        staticUnchanged = true
         break
       case 'latch/codex-team-availability':
         if (this.selection.profile?.wire !== 'codex') return
+        dirtyMessages = 'unchanged'
+        staticUnchanged = true
         break
       case 'compaction_update': {
         const parsed = compactionUpdate.safeParse(update)
         if (!parsed.success) return
         this.recordCompaction(task, run, envelope.data.sessionId, parsed.data)
-        this.applyCompaction(task, run, this.accountName(live.account), parsed.data)
+        const compactionIdx = this.applyCompaction(task, run, this.accountName(live.account), parsed.data)
+        dirtyMessages = { index: compactionIdx }
         break
       }
       case 'compaction_summary_chunk': {
         const parsed = compactionChunk.safeParse(update)
         if (!parsed.success) return
-        this.applyCompaction(task, run, this.accountName(live.account), parsed.data)
+        const compactionIdx = this.applyCompaction(task, run, this.accountName(live.account), parsed.data)
+        dirtyMessages = { index: compactionIdx }
+        staticUnchanged = true
         break
       }
       // user_message_chunk and unknown kinds carry nothing Latch shows.
       default:
         return
     }
-    this.touch(task)
-    this.mark(task.summary.id)
+    this.touch(task, 'soon', { messages: dirtyMessages, staticUnchanged })
+    this.mark(task.summary.id, { keepCaches: true })
     this.notify(taskId)
   }
 
@@ -11534,7 +11701,12 @@ export class AgentRuntime implements Bridge {
    * One row for a run of retries, patched in place while nothing follows it. A reply that broke off loses the text that
    * arrived of it, since it is generated again from the start under the same ID; its thinking stays, as it happened.
    */
-  private showRetry(task: AcpTask, run: Run | undefined, accountName: string, report: Exclude<RetryReport, { kind: 'restart' }>): void {
+  private showRetry(
+    task: AcpTask,
+    run: Run | undefined,
+    accountName: string,
+    report: Exclude<RetryReport, { kind: 'restart' }>,
+  ): number | undefined {
     const last = task.messages.at(-1)
     const state: NonNullable<Run['retry']> =
       run?.retry && (run.retry.pending || last?.id === run.retry.id)
@@ -11551,10 +11723,15 @@ export class AgentRuntime implements Bridge {
       state.attempt = { attempt: report.attempt, of: report.of }
     }
     if (run) run.retry = state
-    if (state.pending) return
+    if (state.pending) return undefined
     const text = this.retryText(state, accountName)
-    if (last?.id === state.id) last.text = text
-    else task.messages.push({ id: state.id, role: 'system', text, createdAt: this.now() })
+    if (last?.id === state.id) {
+      last.text = text
+      return task.messages.length - 1
+    }
+    const index = task.messages.length
+    task.messages.push({ id: state.id, role: 'system', text, createdAt: this.now() })
+    return index
   }
 
   private retryText(state: NonNullable<Run['retry']>, accountName: string): string {
@@ -11602,12 +11779,14 @@ export class AgentRuntime implements Bridge {
     run: Run | undefined,
     name: string,
     report: { compactionId: string; status?: string; summary?: unknown[] | null; error?: string | null; content?: ContentBlock },
-  ): void {
+  ): number {
     const id = `compaction:${report.compactionId}`
-    let message = task.messages.find(item => item.id === id)
+    let index = task.messages.findIndex(item => item.id === id)
+    let message = index >= 0 ? task.messages[index] : undefined
     if (!message) {
       if (run?.segment) this.settleSegment(run, task, 'completed')
       message = { id, role: 'system', text: '', createdAt: this.now() }
+      index = task.messages.length
       task.messages.push(message)
     }
     const key = `${task.summary.id}\0${id}`
@@ -11640,6 +11819,7 @@ export class AgentRuntime implements Bridge {
     const summary = state.status === 'failed' ? this.redact(state.summary) : state.summary
     message.text = summary ? `${head}\n${clip(summary, TOOL_TEXT_LIMIT)}` : head
     if (state.status !== 'in_progress') this.compactions.delete(key)
+    return index
   }
 
   private messageId(task: AcpTask, acpMessageId: string | undefined): string {
@@ -11686,6 +11866,7 @@ export class AgentRuntime implements Bridge {
   private settleSegment(run: Run, task: AcpTask, state: NonNullable<Message['state']>): void {
     const segment = run.segment
     run.segment = undefined
+    const from = task.messages.length
     if (segment && (segment.text || segment.reasoning)) {
       const reasoningMs = segment.reasoningTimer.end()
       const model = modelName(task.config)
@@ -11713,8 +11894,8 @@ export class AgentRuntime implements Bridge {
         createdAt: this.now(),
       })
     }
-    this.touch(task)
-    this.mark(task.summary.id)
+    this.touch(task, 'soon', { messages: { from }, staticUnchanged: true })
+    this.mark(task.summary.id, { keepCaches: true })
   }
 
   /** Text outside a turn is settled at once, extending the previous stray message while it stays last. */
@@ -11724,16 +11905,18 @@ export class AgentRuntime implements Bridge {
     const last = task.messages.at(-1)
     let target =
       open && last?.id === open.id && (!acpMessageId || !open.acpMessageId || open.acpMessageId === acpMessageId) ? last : undefined
+    let index = task.messages.length - 1
     if (!target) {
       target = { id: this.messageId(task, acpMessageId), role: 'assistant', text: '', state: 'completed', createdAt: this.now() }
       if (this.selection.profile?.wire === 'codex') target.codexPhase = 'unconfirmed'
+      index = task.messages.length
       task.messages.push(target)
       this.stray.set(taskId, { id: target.id, ...(acpMessageId ? { acpMessageId } : {}) })
     }
     if (kind === 'text') target.text = append(target.text, piece)
     else target.reasoning = append(target.reasoning ?? '', piece)
-    this.touch(task)
-    this.mark(task.summary.id)
+    this.touch(task, 'soon', { messages: { index }, staticUnchanged: true })
+    this.mark(task.summary.id, { keepCaches: true })
     this.notify(taskId)
   }
 
@@ -11753,16 +11936,21 @@ export class AgentRuntime implements Bridge {
     return state
   }
 
-  /** Replaces the row with the same ID (rows are appended, so it is searched from the end) and returns the one replaced. */
-  private upsert(task: AcpTask, item: Message): Message | undefined {
+  /** Replaces the row with the same ID (rows are appended, so it is searched from the end) and returns the one replaced and its index. */
+  private upsertAt(task: AcpTask, item: Message): { replaced: Message | undefined; index: number } {
     const index = task.messages.findLastIndex(existing => existing.id === item.id)
     if (index < 0) {
+      const pushed = task.messages.length
       task.messages.push(item)
-      return undefined
+      return { replaced: undefined, index: pushed }
     }
     const replaced = task.messages[index]
     task.messages[index] = item
-    return replaced
+    return { replaced, index }
+  }
+
+  private upsert(task: AcpTask, item: Message): Message | undefined {
+    return this.upsertAt(task, item).replaced
   }
 
   /** ACP replies and Codex image rows share the same pending bytes and write order. */
@@ -11843,32 +12031,33 @@ export class AgentRuntime implements Bridge {
     previous.turn = { ...previous.turn, plan: structuredClone(task.plan) }
   }
 
-  private recordPlan(task: AcpTask, run: Run | undefined, entries: PlanEntry[]): boolean {
+  private recordPlan(task: AcpTask, run: Run | undefined, entries: PlanEntry[]): { changed: boolean; dirtyIndex?: number } {
     if (!run) {
       // A stray plan update while the next turn is being attached or flushed must never attach to the unsent turn.
       const pending = this.runs.get(task.summary.id)
-      if (pending && !pending.sent) return false
+      if (pending && !pending.sent) return { changed: false }
     }
-    const prompt = run?.userMessageId
-      ? task.messages.findLast(message => message.id === run.userMessageId)
-      : task.messages.findLast(message => message.role === 'user' && !message.steered)
+    const promptIndex = run?.userMessageId
+      ? task.messages.findLastIndex(message => message.id === run.userMessageId)
+      : task.messages.findLastIndex(message => message.role === 'user' && !message.steered)
+    const prompt = promptIndex >= 0 ? task.messages[promptIndex] : undefined
     if (prompt && !prompt.turn?.plan?.length && entries.length && entries.every(isSettledPlanStep)) {
       const priorPlan = previousTurnPlan(task.messages, prompt.id)
-      if (priorPlan && isDeepStrictEqual(entries, priorPlan)) return false
+      if (priorPlan && isDeepStrictEqual(entries, priorPlan)) return { changed: false }
     }
     const sameTask = entries.length ? isDeepStrictEqual(task.plan, entries) : task.plan === undefined
     const sameTurn = !prompt || (entries.length ? isDeepStrictEqual(prompt.turn?.plan, entries) : prompt.turn?.plan === undefined)
-    if (sameTask && sameTurn) return false
+    if (sameTask && sameTurn) return { changed: false }
     if (entries.length) task.plan = entries
     else delete task.plan
-    if (!prompt) return true
+    if (!prompt) return { changed: true }
     if (entries.length) prompt.turn = { ...prompt.turn, plan: structuredClone(entries) }
     else if (prompt.turn?.plan) {
       const { plan: _removed, ...rest } = prompt.turn
       if (Object.keys(rest).length) prompt.turn = rest
       else delete prompt.turn
     }
-    return true
+    return { changed: true, dirtyIndex: promptIndex }
   }
 
   private applyTool(
@@ -11887,12 +12076,20 @@ export class AgentRuntime implements Bridge {
     const activity = run?.activity
     let replaced: Message | undefined
     let row: Message | undefined
+    let dirtyFrom = Infinity
+    const dirtyIndices: number[] = []
+    let staticUnchanged = true
+    let progressIndex: number | undefined
     mergeTool(state, fields, this.now())
     this.judge(task, state, fields.toolCallId, denial)
     if (!state.checklistReported && !state.blocked && state.status !== 'failed' && state.awaiting === 0) {
       const plan = toolPlanEntries(state.name, state.rawInput)
       if (plan !== undefined) {
-        this.recordPlan(task, run, plan)
+        const planResult = this.recordPlan(task, run, plan)
+        if (planResult.changed) {
+          staticUnchanged = false
+          if (planResult.dirtyIndex !== undefined) dirtyIndices.push(planResult.dirtyIndex)
+        }
         state.checklistReported = true
       }
     }
@@ -11909,12 +12106,17 @@ export class AgentRuntime implements Bridge {
     const subCall = !state.blocked && live && rawUpdate ? this.selection.profile?.readSubagentCall?.(mergedFields, rawUpdate) : undefined
     const askedOnParent = state.awaiting > 0 || state.decision !== undefined
     if (subCall && live && this.applySubagentCall(live, task, run, undefined, mergedFields, subCall)) {
+      dirtyFrom = 0
       if (!askedOnParent) state.coalescedSubagent = true
       else this.upsert(task, toolMessage(state))
     } else if (!state.coalescedSubagent || askedOnParent) {
       if (run && !run.reactivePhase) this.noteParentPromptOutput(run, 'tool')
       row = toolMessage(state)
-      replaced = this.upsert(task, row)
+      const upserted = this.upsertAt(task, row)
+      replaced = upserted.replaced
+      progressIndex = upserted.index
+      if (replaced === undefined) dirtyFrom = Math.min(dirtyFrom, upserted.index)
+      else dirtyIndices.push(upserted.index)
     }
     if (
       this.selection.profile?.reactiveSubagentWakeup
@@ -11953,13 +12155,19 @@ export class AgentRuntime implements Bridge {
     }
     // Still running, still the turn's phase, nobody asked: the row is current, the notice waits.
     if (progress && row && !subCall && !denial && !asked && streaming(state) && run?.activity === activity) {
-      this.lag(task, !isDeepStrictEqual(replaced, row))
+      this.lag(task, !isDeepStrictEqual(replaced, row), progressIndex)
       return
     }
     // Recorded and announced now, with any output that was waiting.
     this.dropLag(task.summary.id)
-    this.touch(task)
-    this.mark(task.summary.id)
+    this.touch(task, 'soon', {
+      messages:
+        dirtyFrom === Infinity && dirtyIndices.length === 0
+          ? 'unchanged'
+          : { from: dirtyFrom, ...(dirtyIndices.length ? { indices: dirtyIndices } : {}) },
+      staticUnchanged,
+    })
+    this.mark(task.summary.id, { keepCaches: true })
     this.notify(task.summary.id)
   }
 
@@ -12472,11 +12680,20 @@ export class AgentRuntime implements Bridge {
     return rows[child.rowIndex]
   }
 
+  /** Top-level index in `task.messages` containing `child`'s subagent tree, or undefined if not resolved. */
+  private topChildIndex(task: AcpTask, child: Child): number | undefined {
+    let top = child
+    while (top.parent && top.depth <= MAX_DEPTH) top = top.parent
+    const row = this.childRow(task, top)
+    return row && top.rowIndex !== undefined && task.messages[top.rowIndex] === row ? top.rowIndex : undefined
+  }
+
   /** What a subagent reports on its own session: its reply, its calls and its own subagents. Its reasoning is not kept. */
   private onChildUpdate(live: Live, child: Child, raw: { sessionUpdate: string }): void {
     const task = this.state.tasks[child.taskId]
     if (!task) return
     const row = this.childRow(task, child)
+    const beforeLen = task.messages.length
     // Masked as the session's own updates are (`onUpdate`): a subagent may echo a Latch MCP server's secret too.
     const update = maskKnownSecretsIn(this.selection.profile?.normalizeUpdate?.(raw) ?? raw)
     const candidate = this.runs.get(child.taskId)
@@ -12542,13 +12759,20 @@ export class AgentRuntime implements Bridge {
         return
     }
     if (run) this.recordOutput(run)
+    const topIndex = this.topChildIndex(task, child)
     if (progress !== undefined) {
-      this.lag(task, progress)
+      this.lag(task, progress, task.messages.length === beforeLen ? topIndex : undefined)
       return
     }
     this.dropLag(task.summary.id)
-    this.touch(task)
-    this.mark(task.summary.id)
+    const dirty: 'all' | { index: number } | { from: number; indices?: readonly number[] } =
+      task.messages.length !== beforeLen
+        ? { from: beforeLen, ...(topIndex !== undefined && topIndex < beforeLen ? { indices: [topIndex] } : {}) }
+        : topIndex !== undefined
+          ? { index: topIndex }
+          : 'all'
+    this.touch(task, 'soon', { messages: dirty, staticUnchanged: true })
+    this.mark(task.summary.id, { keepCaches: true })
     this.notify(task.summary.id)
   }
 

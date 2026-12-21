@@ -72,4 +72,29 @@ describe('the page build’s compressed copies', () => {
     expect(page.headers.get('content-encoding')).toBeNull()
     expect(page.headers.get('vary')).toBeNull()
   })
+
+  it('also precompresses preview-frame and app-frame HTML files while skipping their JSON manifests', async () => {
+    const root = await build()
+    await mkdir(join(root, 'preview-frame'))
+    await mkdir(join(root, 'app-frame'))
+    const html = `<!doctype html><html><body><script>${'const x = 1;\n'.repeat(200)}</script></body></html>`
+    for (const name of ['office', 'diagram', 'html', 'html-script']) {
+      await writeFile(join(root, `preview-frame/${name}.html`), html)
+      await writeFile(join(root, `preview-frame/${name}.json`), JSON.stringify({ file: `${name}.html`, scriptHash: 'sha256-abc' }))
+    }
+    await writeFile(join(root, 'app-frame/runtime.html'), html)
+    await writeFile(join(root, 'app-frame/runtime.json'), JSON.stringify({ file: 'runtime.html', scriptHash: 'sha256-abc' }))
+
+    const totals = await precompressAssets(root)
+    expect(totals.files).toBe(6)
+    const previewFiles = (await readdir(join(root, 'preview-frame'))).sort()
+    expect(previewFiles).toContain('diagram.html.br')
+    expect(previewFiles).toContain('diagram.html.gz')
+    expect(previewFiles).toContain('office.html.br')
+    expect(previewFiles).not.toContain('office.json.br')
+    const appFiles = (await readdir(join(root, 'app-frame'))).sort()
+    expect(appFiles).toEqual(['runtime.html', 'runtime.html.br', 'runtime.html.gz', 'runtime.json'])
+    expect(brotliDecompressSync(await readFile(join(root, 'preview-frame/diagram.html.br'))).toString()).toBe(html)
+    expect(gunzipSync(await readFile(join(root, 'app-frame/runtime.html.gz'))).toString()).toBe(html)
+  })
 })

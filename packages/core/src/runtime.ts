@@ -103,7 +103,15 @@ import { errorCodeOf, HOST_STOPPED, interruptedNote, runEndRecord } from './run-
 import { isoTime, ReasoningTimer, RunClock } from './node-kit/timing.ts'
 import { redactKnownSecrets } from './node-kit/redact.ts'
 import { RECALL_LIMITS, recallText } from './node-kit/recall.ts'
-import { createReceiptKey, createSnapshotStore, emptyRuntimeState, teamPlanningRequestSchema } from './store.ts'
+import {
+  createReceiptKey,
+  createSnapshotStore,
+  emptyRuntimeState,
+  sessionCommitterOf,
+  teamPlanningRequestSchema,
+  type RequestReceipt,
+  type SnapshotSessionCommitter,
+} from './store.ts'
 import { latestRequest, measureInput, withContextStep } from './request-context.ts'
 import {
   JUDGE_ANSWER_LIMIT,
@@ -766,19 +774,23 @@ class HarnessRuntime implements Bridge {
   private readonly clock: () => number
   private state = emptyRuntimeState()
   private readonly store: RuntimeStore
+  private readonly committer: SnapshotSessionCommitter | undefined
   private readonly workspaceRoot: string
   private readonly maxSteps?: number
   private readonly runs = new Map<string, Run>()
   private readonly pending = new Map<string, PendingApproval>()
   private readonly live = new Map<string, LiveStep>()
   private readonly listeners = new Set<(sessionId?: string) => void>()
-  private queue: Promise<void> = Promise.resolve()
+  /** Per-session commit queues so concurrent sessions serialize independently without blocking each other. */
+  private readonly sessionQueues = new Map<string, Promise<void>>()
+  /** Serializes index-level mutations (`createTask`, `remove`) and custom-store commits. */
+  private globalQueue: Promise<void> = Promise.resolve()
   private starting?: Promise<void>
   private closing?: Promise<void>
   private closed = false
   private storageFailure?: unknown
-  /** `state` holds changes made with `changeSoon` that no write has taken yet. */
-  private unwritten = false
+  /** Sessions holding `changeSoon` updates not yet persisted to disk. */
+  private readonly unwrittenSessions = new Set<string>()
   private writeTimer?: ReturnType<typeof setTimeout>
 
   constructor(options: RuntimeOptions) {
@@ -790,6 +802,7 @@ class HarnessRuntime implements Bridge {
     })
     this.clock = options.clock ?? Date.now
     this.store = options.store ?? createSnapshotStore(options.dataDir)
+    this.committer = sessionCommitterOf(this.store)
     this.workspaceRoot = resolve(options.workspaceRoot)
     this.maxSteps = options.maxSteps
     if (this.maxSteps !== undefined && (!Number.isSafeInteger(this.maxSteps) || this.maxSteps < 1))
@@ -930,7 +943,7 @@ class HarnessRuntime implements Bridge {
       await Promise.all([...this.runs.values()].map(run => run.done))
       await this.fileTracking.close()
       await this.flushSoon().catch(() => {})
-      await this.queue
+      await Promise.all([this.globalQueue, ...this.sessionQueues.values()])
       await this.store.close()
       this.listeners.clear()
     })())
@@ -942,63 +955,226 @@ class HarnessRuntime implements Bridge {
     if (this.storageFailure) throw new AppError(503, 'storage-unavailable', '持久化失败，Latch 服务已停止接收新操作。请检查数据存储。')
   }
 
-  private commit<T>(operation: (draft: RuntimeState) => T | Promise<T>, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
-    return this.persist<T>(
-      () => {
-        // Structural sharing keeps untouched tasks' object identity intact, so `store.ts` writes only the changed ones.
-        const tasks: Record<string, StoredTask> = { ...this.state.tasks }
-        if (sessionId !== undefined && Object.hasOwn(tasks, sessionId)) {
-          tasks[sessionId] = structuredClone(tasks[sessionId]!)
-        }
-        const draft: RuntimeState = {
-          version: this.state.version,
-          tasks,
-          receipts: { ...this.state.receipts },
-          ...(this.state.tombstones ? { tombstones: { ...this.state.tombstones } } : {}),
-        }
-        return { draft, value: operation(draft) }
-      },
-      sessionId,
-      authorize,
+  private enqueueSession<T>(sessionId: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.sessionQueues.get(sessionId) ?? Promise.resolve()
+    const result = previous.then(work)
+    const tail = result.then(
+      () => {},
+      () => {},
     )
+    this.sessionQueues.set(sessionId, tail)
+    void tail.finally(() => {
+      if (this.sessionQueues.get(sessionId) === tail) this.sessionQueues.delete(sessionId)
+    })
+    return result
   }
 
-  /**
-   * Serializes state commits and their final authorization checks, never model calls, tools, or waiting approvals. A
-   * change made `soon` is the state at once and is written with the next write, or after `SOON_WRITE_MS`: it is for a
-   * change that nothing outside this runtime acts on before a later write (a run's next record, its settlement) takes it.
-   * Every write takes each session that differs from the last one written, so it carries those changes too.
-   */
-  private persist<T>(
-    update: () => { draft?: RuntimeState; value: T | Promise<T> },
-    sessionId?: string,
-    authorize?: () => Promise<void>,
-    when: 'now' | 'soon' = 'now',
-  ): Promise<T> {
-    const result = this.queue.then(async () => {
-      if (this.storageFailure) throw this.storageFailure
-      if (authorize) await authorize()
-      const { draft, value } = update()
-      // A new session can need Host authorization after its receipt and model have been checked, before publication.
-      if (value instanceof Promise) await value
-      if (!draft) return value
-      if (when === 'soon') {
-        this.state = draft
-        this.unwritten = true
-        this.writeSoon()
-        this.notify(sessionId)
-        return value
-      }
-      await this.write(draft)
-      this.state = draft
-      this.notify(sessionId)
-      return value
-    })
-    this.queue = result.then(
+  private enqueueGlobal<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.globalQueue.then(work)
+    this.globalQueue = result.then(
       () => {},
       () => {},
     )
     return result
+  }
+
+  private onWriteFailure(error: unknown): never {
+    this.storageFailure = error
+    this.fileTracking.dispose()
+    for (const run of this.runs.values()) run.controller.abort(error)
+    throw error
+  }
+
+  private clearUnwritten(sessionId?: string): void {
+    if (sessionId === undefined) this.unwrittenSessions.clear()
+    else this.unwrittenSessions.delete(sessionId)
+    if (!this.unwrittenSessions.size && this.writeTimer !== undefined) {
+      clearTimeout(this.writeTimer)
+      this.writeTimer = undefined
+    }
+  }
+
+  private applySessionPatch(sessionId: string, task: StoredTask, addedReceipts?: Readonly<Record<string, RequestReceipt>>): void {
+    this.state = {
+      ...this.state,
+      tasks: { ...this.state.tasks, [sessionId]: task },
+      ...(addedReceipts && Object.keys(addedReceipts).length ? { receipts: { ...this.state.receipts, ...addedReceipts } } : {}),
+    }
+  }
+
+  private commit<T>(operation: (draft: RuntimeState) => T | Promise<T>, sessionId?: string, authorize?: () => Promise<void>): Promise<T> {
+    if (sessionId !== undefined) {
+      return this.persistSession<T>(
+        sessionId,
+        () => {
+          const baseReceipts = this.state.receipts
+          const tasks: Record<string, StoredTask> = { ...this.state.tasks }
+          const hadTask = Object.hasOwn(tasks, sessionId)
+          const cloned = hadTask ? structuredClone(tasks[sessionId]!) : undefined
+          if (cloned) tasks[sessionId] = cloned
+          const draft: RuntimeState = {
+            version: this.state.version,
+            tasks,
+            receipts: { ...baseReceipts },
+            ...(this.state.tombstones ? { tombstones: { ...this.state.tombstones } } : {}),
+          }
+          const value = operation(draft)
+          const collect = () => {
+            let addedReceipts: Record<string, RequestReceipt> | undefined
+            for (const [key, receipt] of Object.entries(draft.receipts)) {
+              if (baseReceipts[key] !== receipt) (addedReceipts ??= {})[key] = receipt
+            }
+            const nextTask = Object.hasOwn(draft.tasks, sessionId) ? draft.tasks[sessionId] : undefined
+            return { task: nextTask, addedReceipts }
+          }
+          if (value instanceof Promise) {
+            return {
+              value: value.then(resolved => ({ resolved, ...collect() })),
+              deferredPatch: true,
+            }
+          }
+          return { ...collect(), value }
+        },
+        authorize,
+        'now',
+      )
+    }
+    return this.enqueueGlobal(async () => {
+      if (this.storageFailure) throw this.storageFailure
+      if (authorize) await authorize()
+      const baseTasks = this.state.tasks
+      const baseReceipts = this.state.receipts
+      const draft: RuntimeState = {
+        version: this.state.version,
+        tasks: { ...baseTasks },
+        receipts: { ...baseReceipts },
+        ...(this.state.tombstones ? { tombstones: { ...this.state.tombstones } } : {}),
+      }
+      const raw = operation(draft)
+      const value = raw instanceof Promise ? await raw : raw
+      let addedTaskId: string | undefined
+      let addedTaskCount = 0
+      for (const id of Object.keys(draft.tasks)) {
+        if (!Object.hasOwn(baseTasks, id)) {
+          addedTaskId = id
+          addedTaskCount++
+        }
+      }
+      const addedReceipts: Array<[string, RequestReceipt]> = []
+      for (const [key, receipt] of Object.entries(draft.receipts)) {
+        if (baseReceipts[key] !== receipt) addedReceipts.push([key, receipt])
+      }
+      if (
+        this.committer
+        && addedTaskCount <= 1
+        && addedReceipts.length === 1
+        && Object.keys(draft.tasks).length === Object.keys(baseTasks).length + addedTaskCount
+      ) {
+        const [receiptKey, receipt] = addedReceipts[0]!
+        const newTask = addedTaskId ? draft.tasks[addedTaskId] : undefined
+        try {
+          await this.committer.commitCreate(addedTaskId, newTask, receiptKey, receipt)
+        } catch (error) {
+          this.onWriteFailure(error)
+        }
+        this.state = {
+          ...this.state,
+          ...(addedTaskId && newTask ? { tasks: { ...this.state.tasks, [addedTaskId]: newTask } } : {}),
+          receipts: { ...this.state.receipts, [receiptKey]: receipt },
+        }
+        this.notify(addedTaskId)
+        return value
+      }
+      // Custom/wrapped store fallback: rebase only the global delta onto live `this.state` so concurrent session writes survive.
+      const nextTasks = { ...this.state.tasks }
+      for (const id of Object.keys(draft.tasks)) {
+        if (!Object.hasOwn(baseTasks, id) || draft.tasks[id] !== baseTasks[id]) nextTasks[id] = draft.tasks[id]!
+      }
+      for (const id of Object.keys(baseTasks)) {
+        if (!Object.hasOwn(draft.tasks, id)) delete nextTasks[id]
+      }
+      const nextReceipts = { ...this.state.receipts }
+      for (const [key, receipt] of addedReceipts) nextReceipts[key] = receipt
+      const merged: RuntimeState = {
+        version: this.state.version,
+        tasks: nextTasks,
+        receipts: nextReceipts,
+        ...(draft.tombstones ? { tombstones: { ...this.state.tombstones, ...draft.tombstones } } : {}),
+      }
+      await this.write(merged)
+      this.state = merged
+      this.notify(addedTaskId)
+      return value
+    })
+  }
+
+  /**
+   * Serializes state commits per session (never blocking unrelated sessions' model dispatches, tools, or writes).
+   * A change made `soon` updates in-memory state at once and is flushed with the session's next durable write, or after
+   * `SOON_WRITE_MS`.
+   */
+  private persistSession<T>(
+    sessionId: string,
+    update: () =>
+      | { task?: StoredTask; addedReceipts?: Record<string, RequestReceipt>; value: T; deferredPatch?: false }
+      | { value: Promise<{ resolved: T; task?: StoredTask; addedReceipts?: Record<string, RequestReceipt> }>; deferredPatch: true },
+    authorize?: () => Promise<void>,
+    when: 'now' | 'soon' = 'now',
+  ): Promise<T> {
+    return this.enqueueSession(sessionId, async () => {
+      if (this.storageFailure) throw this.storageFailure
+      if (authorize) await authorize()
+      const result = update()
+      let task: StoredTask | undefined
+      let addedReceipts: Record<string, RequestReceipt> | undefined
+      let value: T
+      if (result.deferredPatch) {
+        const settled = await result.value
+        task = settled.task
+        addedReceipts = settled.addedReceipts
+        value = settled.resolved
+      } else {
+        task = result.task
+        addedReceipts = result.addedReceipts
+        value = result.value
+      }
+      if (!task && (!addedReceipts || !Object.keys(addedReceipts).length)) return value
+      const nextTask = task ?? this.task(this.state, sessionId)
+      if (when === 'soon') {
+        this.applySessionPatch(sessionId, nextTask, addedReceipts)
+        this.unwrittenSessions.add(sessionId)
+        this.writeSoon()
+        this.notify(sessionId)
+        return value
+      }
+      if (this.committer) {
+        let committed: boolean
+        try {
+          committed = await this.committer.commitSession(sessionId, nextTask, addedReceipts)
+        } catch (error) {
+          this.onWriteFailure(error)
+        }
+        if (committed) {
+          this.applySessionPatch(sessionId, nextTask, addedReceipts)
+          this.clearUnwritten(sessionId)
+          this.notify(sessionId)
+          return value
+        }
+      }
+      // Custom/wrapped store or legacy misplaced-receipt migration: serialize through `globalQueue` using live `this.state`.
+      await this.enqueueGlobal(async () => {
+        if (this.storageFailure) throw this.storageFailure
+        const draft: RuntimeState = {
+          ...this.state,
+          tasks: { ...this.state.tasks, [sessionId]: nextTask },
+          ...(addedReceipts && Object.keys(addedReceipts).length ? { receipts: { ...this.state.receipts, ...addedReceipts } } : {}),
+        }
+        await this.write(draft)
+        this.state = draft
+      })
+      this.notify(sessionId)
+      return value
+    })
   }
 
   /** Writes `state`, which holds whatever `changeSoon` left in memory; a failed write stops every run. */
@@ -1010,12 +1186,9 @@ class HarnessRuntime implements Bridge {
     try {
       await this.store.commit(state, { immutableTasks: true })
     } catch (error) {
-      this.storageFailure = error
-      this.fileTracking.dispose()
-      for (const run of this.runs.values()) run.controller.abort(error)
-      throw error
+      this.onWriteFailure(error)
     }
-    this.unwritten = false
+    this.clearUnwritten()
   }
 
   private writeSoon(): void {
@@ -1027,17 +1200,43 @@ class HarnessRuntime implements Bridge {
     this.writeTimer.unref()
   }
 
-  /** Writes what `changeSoon` left in memory, in turn with every other commit. */
-  private flushSoon(): Promise<void> {
-    const result = this.queue.then(async () => {
-      if (this.storageFailure || !this.unwritten) return
+  /** Flushes all sessions holding `changeSoon` updates, each on its own per-session queue in parallel. */
+  private async flushSoon(): Promise<void> {
+    const pending = [...this.unwrittenSessions]
+    if (!pending.length) return
+    if (this.committer) {
+      await Promise.all(
+        pending.map(id =>
+          this.enqueueSession(id, async () => {
+            if (this.storageFailure || !this.unwrittenSessions.has(id)) return
+            const task = Object.hasOwn(this.state.tasks, id) ? this.state.tasks[id] : undefined
+            if (!task) {
+              this.clearUnwritten(id)
+              return
+            }
+            let committed: boolean
+            try {
+              committed = await this.committer!.commitSession(id, task)
+            } catch (error) {
+              this.onWriteFailure(error)
+            }
+            if (committed) {
+              this.clearUnwritten(id)
+              return
+            }
+            await this.enqueueGlobal(async () => {
+              if (this.storageFailure || !this.unwrittenSessions.has(id)) return
+              await this.write(this.state)
+            })
+          }),
+        ),
+      )
+      return
+    }
+    await this.enqueueGlobal(async () => {
+      if (this.storageFailure || !this.unwrittenSessions.size) return
       await this.write(this.state)
     })
-    this.queue = result.then(
-      () => {},
-      () => {},
-    )
-    return result
   }
 
   private task(state: RuntimeState, id: string): StoredTask {
@@ -1052,7 +1251,8 @@ class HarnessRuntime implements Bridge {
     needed?: (current: StoredTask) => boolean,
     when: 'now' | 'soon' = 'now',
   ): Promise<void> {
-    return this.persist(
+    return this.persistSession(
+      id,
       () => {
         const current = this.task(this.state, id)
         if (needed && !needed(current)) return { value: undefined }
@@ -1060,9 +1260,8 @@ class HarnessRuntime implements Bridge {
         operation(task)
         task.revision++
         task.summary.updatedAt = this.now()
-        return { draft: { ...this.state, tasks: { ...this.state.tasks, [id]: task } }, value: undefined }
+        return { task, value: undefined }
       },
-      id,
       undefined,
       when,
     )
@@ -1818,14 +2017,44 @@ class HarnessRuntime implements Bridge {
 
   async remove(sessionId: string): Promise<void> {
     await this.ready()
-    await this.commit(draft => {
-      const task = this.task(draft, sessionId)
-      if (this.runs.has(sessionId) || task.summary.status === 'running' || task.summary.status === 'waiting-approval') {
-        throw new AppError(409, 'task-running', '任务仍在运行，请先取消或等待完成后再删除')
-      }
-      delete draft.tasks[sessionId]
-      draft.tombstones = { ...draft.tombstones, [sessionId]: { deletedAt: this.now() } }
-    })
+    await this.enqueueSession(sessionId, () =>
+      this.enqueueGlobal(async () => {
+        if (this.storageFailure) throw this.storageFailure
+        const task = this.task(this.state, sessionId)
+        if (this.runs.has(sessionId) || task.summary.status === 'running' || task.summary.status === 'waiting-approval') {
+          throw new AppError(409, 'task-running', '任务仍在运行，请先取消或等待完成后再删除')
+        }
+        const deletedAt = this.now()
+        if (this.committer) {
+          try {
+            await this.committer.commitRemove(sessionId, deletedAt)
+          } catch (error) {
+            this.onWriteFailure(error)
+          }
+          const nextTasks = { ...this.state.tasks }
+          delete nextTasks[sessionId]
+          this.state = {
+            ...this.state,
+            tasks: nextTasks,
+            tombstones: { ...this.state.tombstones, [sessionId]: { deletedAt } },
+          }
+          this.clearUnwritten(sessionId)
+          this.notify()
+          return
+        }
+        const nextTasks = { ...this.state.tasks }
+        delete nextTasks[sessionId]
+        const draft: RuntimeState = {
+          version: this.state.version,
+          tasks: nextTasks,
+          receipts: { ...this.state.receipts },
+          tombstones: { ...this.state.tombstones, [sessionId]: { deletedAt } },
+        }
+        await this.write(draft)
+        this.state = draft
+        this.notify()
+      }),
+    )
     this.fileTracking.dispose(sessionId)
     this.live.delete(sessionId)
   }
@@ -2673,8 +2902,8 @@ class HarnessRuntime implements Bridge {
       for (let step = 0; this.maxSteps === undefined || step < this.maxSteps; step++) {
         if (step + 1 === this.maxSteps && run.acceptsSteers) {
           run.acceptsSteers = false
-          // A steer already being committed can still go with this request.
-          await this.queue
+          // A steer already being committed on this session can still go with this request.
+          await (this.sessionQueues.get(run.sessionId) ?? Promise.resolve())
         }
         signal.throwIfAborted()
         const live: LiveStep = {

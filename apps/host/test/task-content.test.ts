@@ -1,9 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { mkdir, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message, TaskDetail } from '@latch-code/protocol'
+import { createInsideRootsChecker, insideRootsSync, rootsStatFingerprintSync } from '../src/paths.ts'
 import {
   allApproval,
   allTaskContent,
+  deepFreezePlain,
   filesTaskContent,
+  isDeepFrozen,
   replayProjectionSource,
   workApproval,
   workTaskContent,
@@ -322,5 +328,103 @@ describe('restricted tool presentation', () => {
     })
     expect(projected.subagent!.steps[0]!.tool!.diffs).toBeUndefined()
     expect(JSON.stringify(projected)).not.toContain(secret)
+  })
+})
+
+describe('filesTaskContent memoization and insideRoots checker', () => {
+  const clean: Array<() => Promise<void>> = []
+  afterEach(async () => {
+    for (const step of clean.splice(0).reverse()) await step()
+  })
+
+  it('memoizes deep-frozen messages (including nested subagents) per cacheScope and invalidates when scope changes', () => {
+    const insideMsg = deepFreezePlain(edit({ id: 'edit-in' }))
+    const outsideMsg = deepFreezePlain(
+      edit({
+        id: 'edit-out',
+        tool: {
+          ...edit().tool!,
+          locations: ['/outside/secret.txt'],
+          diffs: [{ path: '/outside/secret.txt', oldText: secret, newText: secret }],
+        },
+      }),
+    )
+    const parentMsg = deepFreezePlain<Message>({
+      id: 'parent-frozen',
+      role: 'tool',
+      text: 'Parent',
+      subagent: { title: 'Worker', status: 'done', steps: [insideMsg, outsideMsg] },
+    })
+    const detail = source([insideMsg, outsideMsg, parentMsg])
+    const insideSpy = vi.fn((path: string) => path === 'notes.txt')
+
+    // First call populates WeakMap under scope-1.
+    const first = filesTaskContent(detail, insideSpy, 'scope-1')
+    const callsAfterFirst = insideSpy.mock.calls.length
+    expect(callsAfterFirst).toBeGreaterThan(0)
+    expect(first.messages[0]!.tool!.diffs).toBeDefined()
+    expect(first.messages[1]!.tool!.diffs).toBeUndefined()
+    expect(first.messages[2]!.subagent!.steps[0]!.tool!.diffs).toBeDefined()
+    expect(first.messages[2]!.subagent!.steps[1]!.tool!.diffs).toBeUndefined()
+    expect(isDeepFrozen(first.messages[2])).toBe(true)
+
+    // Repeated SSE ticks under the same scope hit the WeakMap in O(1) with ZERO inside() calls and identical refs.
+    const second = filesTaskContent({ ...detail, liveText: 'streaming...' }, insideSpy, 'scope-1')
+    expect(insideSpy).toHaveBeenCalledTimes(callsAfterFirst)
+    expect(second.messages[0]).toBe(first.messages[0])
+    expect(second.messages[1]).toBe(first.messages[1])
+    expect(second.messages[2]).toBe(first.messages[2])
+
+    // Without cacheScope (direct HTTP GET), inside() always evaluates fresh.
+    const uncached = filesTaskContent(detail, insideSpy)
+    expect(insideSpy.mock.calls.length).toBeGreaterThan(callsAfterFirst)
+    expect(uncached.messages[0]!.tool!.diffs).toBeDefined()
+
+    // Changing cacheScope (e.g. after root stat fingerprint changes or TTL expires) invalidates and catches escapes.
+    const denyAll = vi.fn(() => false)
+    const afterRootChange = filesTaskContent(detail, denyAll, 'scope-2')
+    expect(denyAll).toHaveBeenCalled()
+    expect(afterRootChange.messages[0]!.tool!.diffs).toBeUndefined()
+    expect(afterRootChange.messages[2]!.subagent!.steps[0]!.tool!.diffs).toBeUndefined()
+    expect(JSON.stringify(afterRootChange)).not.toContain(secret)
+  })
+
+  it('matches insideRootsSync semantics in createInsideRootsChecker and changes root stat fingerprint on symlink swap', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'latch-roots-check-'))
+    clean.push(() => rm(base, { recursive: true, force: true }))
+    const workspace = join(base, 'workspace')
+    const outside = join(base, 'outside')
+    await mkdir(join(workspace, 'src'), { recursive: true })
+    await mkdir(outside, { recursive: true })
+    await writeFile(join(workspace, 'src', 'ok.ts'), 'ok\n')
+    await writeFile(join(outside, 'secret.txt'), 'secret\n')
+    await symlink(join(outside, 'secret.txt'), join(workspace, 'escape-link'))
+
+    const checker = createInsideRootsChecker([workspace])
+    const cases = [
+      'src/ok.ts',
+      'src/missing.ts',
+      '../outside/secret.txt',
+      'escape-link',
+      '~/secret.txt',
+      join(workspace, 'src', 'ok.ts'),
+      join(outside, 'secret.txt'),
+      'src/\0bad',
+    ]
+    for (const candidate of cases) {
+      expect(checker.check(candidate), candidate).toBe(insideRootsSync(candidate, [workspace]))
+      expect(checker.freshCheck()(candidate), `fresh:${candidate}`).toBe(insideRootsSync(candidate, [workspace]))
+    }
+
+    // Creating/repointing a symlink directly under the workspace root mutates the root stat fingerprint immediately.
+    const fpBefore = rootsStatFingerprintSync([workspace])
+    const link = join(workspace, 'dynamic.txt')
+    await writeFile(link, 'inside\n')
+    expect(checker.freshCheck()('dynamic.txt')).toBe(true)
+    await unlink(link)
+    await symlink(join(outside, 'secret.txt'), link)
+    const fpAfter = rootsStatFingerprintSync([workspace])
+    expect(fpAfter).not.toBe(fpBefore)
+    expect(checker.freshCheck()('dynamic.txt')).toBe(false)
   })
 })

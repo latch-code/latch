@@ -525,3 +525,88 @@ describe('a Standard session whose file does not read back', () => {
     expect((await loaded(dataDir)).receipts[key]).toEqual(receipt)
   })
 })
+
+describe('per-session commit concurrency', () => {
+  it('lets another session commit and finish turns while one session file write is blocked, preserving both on reload', async () => {
+    const dataDir = await directory()
+    let blockedTarget: string | undefined
+    let enteredBlockedRename!: () => void
+    const blockedEntered = new Promise<void>(resolve => {
+      enteredBlockedRename = resolve
+    })
+    let releaseBlockedRename!: () => void
+    const blockedGate = new Promise<void>(resolve => {
+      releaseBlockedRename = resolve
+    })
+    const fs: AtomicWriteFs = {
+      open: (path, flags, mode) => open(path, flags, mode),
+      async rename(from, to) {
+        const target = relative(join(dataDir, 'runtime-store'), to)
+        if (blockedTarget && target === blockedTarget) {
+          enteredBlockedRename()
+          await blockedGate
+        }
+        await rename(from, to)
+      },
+    }
+    const store = createSnapshotStore(dataDir, { fs })
+    const calls = { count: 0 }
+    const runtime = createRuntime({
+      dataDir,
+      workspaceRoot: dataDir,
+      store,
+      registry: { acquire: () => ({ provider: provider(calls), tools: [], release: () => {} }) },
+      providerId: 'fixture',
+    })
+    let sessionA = ''
+    let sessionB = ''
+    try {
+      sessionA = (await runtime.createTask({ prompt: 'init A', requestId: 'create-a' })).sessionId
+      sessionB = (await runtime.createTask({ prompt: 'init B', requestId: 'create-b' })).sessionId
+      await vi.waitFor(async () => expect((await runtime.detail(sessionA)).summary.status).toBe('idle'), { timeout: 5_000 })
+      await vi.waitFor(async () => expect((await runtime.detail(sessionB)).summary.status).toBe('idle'), { timeout: 5_000 })
+
+      // Block Session A's next session-file rename while sending follow-up prompts to both sessions.
+      blockedTarget = sessionPath(sessionA)
+      const promptA = runtime.prompt(sessionA, 'second A', 'prompt-a-2')
+      await blockedEntered
+
+      // Session B must NOT be blocked by Session A's in-flight file write: it accepts its prompt, runs its turn,
+      // and persists to disk while Session A is still paused inside rename().
+      await runtime.prompt(sessionB, 'second B', 'prompt-b-2')
+      await vi.waitFor(
+        async () => {
+          const detailB = await runtime.detail(sessionB)
+          expect(detailB.summary.status).toBe('idle')
+          expect(detailB.messages.some(m => m.text === 'second B')).toBe(true)
+          const onDiskB = await readFile(join(dataDir, 'runtime-store', sessionPath(sessionB)), 'utf8')
+          expect(onDiskB).toContain('second B')
+        },
+        { timeout: 5_000 },
+      )
+
+      // Release Session A and verify both sessions settle cleanly without clobbering each other.
+      blockedTarget = undefined
+      releaseBlockedRename()
+      await promptA
+      await vi.waitFor(
+        async () => {
+          const detailA = await runtime.detail(sessionA)
+          expect(detailA.summary.status).toBe('idle')
+          expect(detailA.messages.some(m => m.text === 'second A')).toBe(true)
+        },
+        { timeout: 5_000 },
+      )
+    } finally {
+      releaseBlockedRename()
+      await runtime.close()
+    }
+
+    const back = await loaded(dataDir)
+    expect(back.tasks[sessionA]?.messages.some(m => m.text === 'second A')).toBe(true)
+    expect(back.tasks[sessionB]?.messages.some(m => m.text === 'second B')).toBe(true)
+    expect(Object.keys(back.receipts)).toEqual(expect.arrayContaining([createReceiptKey('create-a'), createReceiptKey('create-b')]))
+    expect(Object.values(back.receipts).filter(r => r.taskId === sessionA)).toHaveLength(2)
+    expect(Object.values(back.receipts).filter(r => r.taskId === sessionB)).toHaveLength(2)
+  })
+})
