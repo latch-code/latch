@@ -13,6 +13,17 @@ Official product marks (separate from source code licenses)
 - Antigravity: Google. https://antigravity.google/press
 - Grok Build / SpaceXAI: SpaceX Super Intelligence LLC. https://x.ai/legal/brand-guidelines
 - GitHub Copilot: GitHub, Inc. https://github.com/logos
+- Kiro: Amazon Web Services, Inc. https://kiro.dev/
+- Mistral Vibe: Mistral AI. https://mistral.ai/
+- Kimi Code: Moonshot AI. https://github.com/MoonshotAI/kimi-code
+- Kilo: Kilo Code. https://kilo.ai/
+- Cline: Cline Bot Inc. https://cline.bot/
+- Auggie: Augment Code. https://www.augmentcode.com/
+- Factory Droid: Factory AI. https://factory.ai/
+- Devin: Cognition. https://docs.devin.ai/
+- CodeBuddy: Tencent Cloud. https://www.codebuddy.cn/
+- Qoder CLI: Qoder AI. https://qoder.com/
+- MiMo Code: Xiaomi Corporation. https://mimo.xiaomi.com/
 
 These assets identify their respective products. No endorsement is implied. Their trademark rights are reserved by
 the respective owners; the software licenses below do not grant trademark rights.
@@ -27,6 +38,11 @@ Apache License 2.0 (full text in LICENSE-Apache-2.0.txt)
   https://github.com/QwenLM/qwen-code/blob/e4eb0183ff56becfc6913ccb67cad8587e8ba6b0/LICENSE
   Copyright 2025 Google LLC
   Copyright 2025 Qwen
+  NOTICE: none at that commit.
+- Agent Client Protocol Registry (kimi-code.svg, kilo.svg, cline.svg, auggie.svg, factory-droid.svg, devin.svg,
+  codebuddy.svg, qoder.svg; read on 2026-12-21)
+  https://github.com/agentclientprotocol/registry/blob/205f2ffc67be68fb1be04ba7a65f6437a275d8c5/LICENSE
+  Apache License 2.0 (no copyright header in LICENSE).
   NOTICE: none at that commit.
 
 MIT License (terms below)
@@ -43,10 +59,21 @@ MIT License (terms below)
   https://github.com/deepseek-ai/deepseek-harness/blob/22ddee3792402c3e70ec5f86a63c3e3e895a2f60/LICENSE
   Copyright (c) 2026 DeepSeek
   NOTICE: none at that commit (the repository has a THIRD_PARTY_NOTICES.md about its own dependencies).
-- LobeHub Icons (the model-service icon-set marks listed in SOURCES.txt)
+- Hermes (hermes-light.png, hermes-dark.png; read on 2026-12-21)
+  https://github.com/NousResearch/hermes-agent/blob/db230aed6d41b1bd3e48133980a7b491474c0bee/LICENSE
+  Copyright (c) 2025 Nous Research
+  NOTICE: none at that commit.
+- OMP (omp.svg; read on 2026-12-21)
+  https://github.com/can1357/oh-my-pi/blob/aa4def4c570313f162540e15458b32a68793014e/LICENSE
+  Copyright (c) 2025 Mario Zechner
+  Copyright (c) 2025-2026 Can Bölük
+  Copyright (c) 2026 Stencil Labs, Inc.
+  NOTICE: none at that commit.
+- LobeHub Icons (the model-service icon-set marks and MiMo Code PNGs listed in SOURCES.txt)
   https://github.com/lobehub/lobe-icons/blob/8a1b2821bb768c484fe8da20c5e1838b6bf551a9/LICENSE
+  https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/LICENSE
   Copyright (c) 2023 LobeHub
-  NOTICE: none at that commit. Full licence in LICENSE-lobe-icons.txt.
+  NOTICE: none at those commits. Full licence in LICENSE-lobe-icons.txt.
 - Primer Octicons (copilot.svg; read on 2026-12-06)
   https://github.com/primer/octicons/blob/35b70b19ae02abf88ae6d91af1e523ac44b9d9eb/LICENSE
   Copyright (c) 2026 GitHub Inc.

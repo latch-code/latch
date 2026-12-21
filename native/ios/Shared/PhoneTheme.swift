@@ -206,6 +206,19 @@ struct EngineTile: View {
         "grok": ("brand-grok-dark", "brand-grok-light", false),
         "antigravity": ("brand-antigravity", "brand-antigravity", false),
         "copilot": ("brand-copilot", "brand-copilot", true),
+        "kimi": ("brand-kimi-code", "brand-kimi-code", true),
+        "kiro": ("brand-kiro", "brand-kiro", false),
+        "kilo": ("brand-kilo", "brand-kilo", true),
+        "cline": ("brand-cline", "brand-cline", true),
+        "auggie": ("brand-auggie", "brand-auggie", true),
+        "droid": ("brand-factory-droid", "brand-factory-droid", true),
+        "devin": ("brand-devin", "brand-devin", true),
+        "codebuddy": ("brand-codebuddy", "brand-codebuddy", true),
+        "hermes": ("brand-hermes-light", "brand-hermes-dark", false),
+        "mimo": ("brand-mimo-light", "brand-mimo-dark", false),
+        "qoder": ("brand-qoder", "brand-qoder", true),
+        "omp": ("brand-omp", "brand-omp", false),
+        "mistral-vibe": ("brand-mistral-vibe", "brand-mistral-vibe", false),
     ]
     /** Native menus require an Image label, not the tile's composed View. */
     static func menuImage(_ mark: String?, scheme: ColorScheme) -> Image {

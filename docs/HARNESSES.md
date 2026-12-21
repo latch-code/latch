@@ -115,6 +115,19 @@ OpenCode 的后备规则（适配器与预设是同一个程序，按参数区�
 | Antigravity | `agy acp --disable-telemetry --process-per-session` | 专有（Google Antigravity 条款） | `curl -fsSL https://antigravity.google/cli/install.sh \| bash`，1.5.8 起 | `agy acp --login` |
 | Grok Build | `grok --no-auto-update --permission-mode default agent stdio` | 发布版条款；源码 Apache-2.0 | `npm i -g @xai-official/grok`，1.0.77 起 | `grok login` |
 | GitHub Copilot | `copilot --no-auto-update --acp --stdio`（ACP 是公开预览） | 专有（GitHub Copilot CLI License） | `npm install -g @github/copilot`（Node.js 22 起），1.0.120 起 | `copilot login` |
+| Kimi Code | `kimi acp` | MIT | `curl -fsSL https://code.kimi.com/kimi-code/install.sh \| bash` | `kimi login` |
+| Kiro | `kiro-cli acp` | 专有（Kiro 服务条款） | `curl -fsSL https://cli.kiro.dev/install \| bash` | `kiro-cli login` |
+| Kilo | `kilo acp` | MIT | `curl -fsSL https://kilo.ai/cli/install \| bash` | `kilo auth login` |
+| Cline | `cline --acp` | Apache-2.0 | `npm install -g cline` | `cline auth` |
+| Auggie | `auggie --acp` | 专有（Augment Code 服务条款） | `npm install -g @augmentcode/auggie`（Node.js 22 起） | `auggie login` |
+| Factory Droid | `droid exec --output-format acp` | 专有（Factory AI 服务条款） | `curl -fsSL https://app.factory.ai/cli \| sh` | 进入后 `/login` |
+| Devin | `devin acp` | 专有（Cognition 平台服务条款） | `curl -fsSL https://cli.devin.ai/install.sh \| bash` | `devin auth login` |
+| CodeBuddy | `codebuddy --acp` | 专有（腾讯云 CodeBuddy 协议） | `npm install -g @tencent-ai/codebuddy-code` | 进入后 `/login` |
+| Hermes | `hermes acp` | MIT | `curl -fsSL https://hermes-agent.nousresearch.com/install.sh \| bash` | `hermes model` |
+| MiMo Code | `mimo acp` | MIT | `curl -fsSL https://mimo.xiaomi.com/install \| bash` | `mimo auth login` |
+| Qoder CLI | `qodercli --acp` | 专有（Qoder 服务协议） | `npm install -g @qoder-ai/qodercli` | 进入后 `/login` |
+| OMP | `omp acp` | MIT | `curl -fsSL https://omp.sh/install \| sh` | 进入后 `/login` |
+| Mistral Vibe | `vibe-acp` | Apache-2.0 | `curl -LsSf https://mistral.ai/vibe/install.sh \| bash` | 进入 `vibe` 后按提示登录 |
 
 - Cursor 的安装脚本同时建 `agent` 与 `cursor-agent` 两个链接，预设用后者：`agent` 这个名字可能属于别的程序。
 - Claude Agent 与 Cursor 不是开源软件。Latch 不读取、保存或转交任何一家的凭据，不调用私有接口。对外宣传「可用 Claude 订阅」之前要先取得 Anthropic 的书面确认；个人在自己电脑上使用不受影响。
@@ -123,7 +136,7 @@ OpenCode 的后备规则（适配器与预设是同一个程序，按参数区�
 **查找命令。**
 
 - Host 启动时、开始监听前用账户的 shell 跑一次 `-ilc`，读出 `PATH` 与「进程与环境」点名的变量；8 秒没结束就杀掉整个进程组。登录 shell 的 PATH 排在 Host 自己的之前。
-- 不经 shell，在 PATH 以及 `/opt/homebrew/bin`、`/usr/local/bin`、`~/.npm-global/bin`、`~/.local/bin`、`~/.bun/bin`、`~/.grok/bin` 中查找；含 `/` 的相对路径按找不到处理。
+- 不经 shell，在 PATH 以及 `/opt/homebrew/bin`、`/usr/local/bin`、`~/.npm-global/bin`、`~/.local/bin`、`~/.bun/bin`、`~/.grok/bin`、`~/.kimi-code/bin`、`~/.kilo/bin`、`~/.mimocode/bin`、`~/.hermes/bin`、`~/.qoder/bin` 中查找；含 `/` 的相对路径按找不到处理。
 - 另查用户目录里版本与包管理器的全局目录：fnm（`$FNM_DIR` 或 `~/.local/share/fnm` 下的 `aliases/default/bin`）、nvm 的默认别名指向的 `bin`、`~/.volta/bin`、`~/.asdf/shims`、`~/.local/share/mise/shims`、`$PNPM_HOME` 与 `~/Library/pnpm`、`~/.yarn/bin`。来自环境变量的目录只在是绝对路径时使用。
 - 只接受可执行的普通文件；查到的绝对路径计入启动指纹，这些目录也追加到 Agent 进程的 PATH。找不到时 Harness 显示为不可用并给出安装提示。
 - 保存在适配器上的定义由 `fallback.drives` 说出它驱动的程序：只装了程序时写「已安装 codex，还差让 Latch 连接它的适配器 codex-acp」。
@@ -213,6 +226,8 @@ Latch 只在人按下「检查更新」里的「更新」或「全部更新」�
 | Antigravity | 「不再询问」用启动参数 `--dangerously-skip-permissions` | `default` | `default`、`accept-edits`、`auto`、`turbo` | — | 原生模式可读回；`turbo` 只标为启动设置 |
 | Grok Build | 预设参数 `--permission-mode default` | 无 | 无 | — | 不报告模式（`readback: 'none'`），不生成档位；`/always-approve` 不列出、不转发（`modeCommands`） |
 | GitHub Copilot | — | 无 | 无 | — | 报告 `agent`、`plan`、`autopilot`（它自己说「enables allow-all」），不能如实对应 Latch 的档位，所以 `mode` 与 `allow_all` 两项都不提供（`hiddenConfig`），会话停在 Copilot 自己开始时的模式，不读回（`readback: 'none'`）；`/allow-all`、`/yolo`、`/permissions`、`/autopilot` 不列出、不转发（`modeCommands`）；定义不能设置 `COPILOT_ALLOW_ALL` |
+| Kimi Code、Auggie、Factory Droid | 分别设置 `KIMI_CODE_NO_AUTO_UPDATE=1`、`AUGMENT_DISABLE_AUTO_UPDATE=1`、`DROID_DISABLE_AUTO_UPDATE=true` 与 `FACTORY_DROID_AUTO_UPDATE_ENABLED=false` | 无 | 无 | — | 尚未在真实二进制上核对模式与读回（`readback: 'none'`、`catalogueRead.when: 'request'`、`usageScope: 'none'`），按各自 CLI 权限规则运行 |
+| Kiro、Kilo、Cline、Devin、CodeBuddy、Hermes、MiMo Code、Qoder CLI、OMP、Mistral Vibe | — | 无 | 无 | — | 尚未在真实二进制上核对模式与读回（`readback: 'none'`、`catalogueRead.when: 'request'`、`usageScope: 'none'`），按各自 CLI 权限规则运行 |
 
 **DeepSeek Harness。**
 
@@ -290,6 +305,19 @@ OpenCode 2.x 的核对依据是它的源码与按源码手写的回放（`replay
 | GitHub Copilot | `.github/` 下的 `copilot/`、`hooks/`、`agents/`、`skills/`、`prompts/`、`extensions/`、`mcp.json`、`lsp.json`，以及它兼容读取的 `.claude/`、`.agents/skills/`、`.mcp.json`、`.vscode/mcp.json` | `.claude/worktrees` |
 | goose | `.goose/`、`.agents/recipes/`、`.agents/agents/`（`summon` 读的配方与 agent 源，能把子 Agent 换到别的 provider）；同样会读的 `.claude/agents/` 是 Claude 的设置，不读 | — |
 | DeepSeek Harness | 无 | — |
+| Kimi Code | `.kimi/`、`.kimi-code/`、`.agents/skills/`、`.mcp.json` | — |
+| Kiro | `.kiro/`、`.mcp.json` | — |
+| Kilo | `kilo.json`、`kilo.jsonc`、`.kilo/`、`.kilocode/`、`opencode.json`、`opencode.jsonc`、`.opencode/` | — |
+| Cline | `.cline/`、`.clinerules`、`.mcp.json` | — |
+| Auggie | `.augment/`、`.augment-guidelines`、`.mcp.json` | — |
+| Factory Droid | `.factory/`、`.mcp.json` | — |
+| Devin | `.devin/`、`.mcp.json` | — |
+| CodeBuddy | `.codebuddy/`、`CODEBUDDY.md`、`CODEBUDDY.local.md`、`.mcp.json` | — |
+| Hermes | `.hermes/`、`.agents/skills/`、`.mcp.json` | — |
+| MiMo Code | `mimocode.json`、`mimocode.jsonc`、`.mimocode/` | — |
+| Qoder CLI | `.qoder/`、`.mcp.json` | — |
+| OMP | `.omp/`、`.pi/`、`.mcp.json` | — |
+| Mistral Vibe | `.vibe/`、`.mcp.json` | — |
 
 - **查找范围。** 从会话目录逐级向上到根目录，分别沿 Agent 收到的路径（可能经过符号链接）与它的真实路径；同一目录只查一次。主目录本身跳过，因为那里是 Agent 的用户级数据。范围比各 Agent 自己的（通常到 Git 仓库根）更宽。
 - **其他文件夹。** Agent 收到的其他文件夹（见下节）同样从它们开始向上查找，与会话目录共用上限。

@@ -40,8 +40,27 @@ From the project's own repository, site or signed application:
 - GitHub Copilot: copilot.svg, GitHub's own icon set github.com/primer/octicons (MIT) at commit
   35b70b19ae02abf88ae6d91af1e523ac44b9d9eb (release @primer/octicons@19.43.0), icons/copilot-24.svg, retrieved
   2026-12-06. Brand terms: https://github.com/logos. The icon set's licence does not license the GitHub Copilot mark.
+- Kiro: kiro.svg, https://kiro.dev/icon.svg, retrieved 2026-12-21.
+- Hermes: hermes-light.png and hermes-dark.png, github.com/NousResearch/hermes-agent (MIT) at commit
+  db230aed6d41b1bd3e48133980a7b491474c0bee, apps/bootstrap-installer/src-tauri/icons/icon.icon/Assets/art-light.png and
+  art-dark.png, retrieved 2026-12-21.
+- OMP: omp.svg, github.com/can1357/oh-my-pi (MIT) at commit aa4def4c570313f162540e15458b32a68793014e,
+  site/public/favicon.svg, retrieved 2026-12-21.
+- Mistral Vibe: mistral-vibe.svg, https://mistral.ai/favicon.svg, retrieved 2026-12-21.
 - Ollama: ollama.svg, github.com/ollama/ollama (MIT) at commit 675150d6ad2747df1e218ef59de9194bc4a7e538,
   docs/favicon.svg.
+
+From the Agent Client Protocol Registry, github.com/agentclientprotocol/registry (Apache-2.0) at commit
+205f2ffc67be68fb1be04ba7a65f6437a275d8c5, retrieved 2026-12-21 (each project's trademark rights remain with its owner):
+
+- Kimi Code: kimi-code.svg (kimi-code/icon.svg)
+- Kilo: kilo.svg (kilo/icon.svg)
+- Cline: cline.svg (cline/icon.svg)
+- Auggie: auggie.svg (auggie/icon.svg)
+- Factory Droid: factory-droid.svg (factory-droid/icon.svg)
+- Devin: devin.svg (devin/icon.svg)
+- CodeBuddy: codebuddy.svg (codebuddy-code/icon.svg)
+- Qoder CLI: qoder.svg (qoder/icon.svg)
 
 From the icon set LobeHub Icons, github.com/lobehub/lobe-icons at commit 8a1b2821bb768c484fe8da20c5e1838b6bf551a9,
 packages/static-svg/icons/:
@@ -56,6 +75,11 @@ packages/static-svg/icons/:
 - Volcengine: volcengine.svg (volcengine-color.svg)
 - SiliconFlow: siliconcloud.svg (siliconcloud-color.svg)
 - LM Studio: lmstudio.svg (lmstudio.svg)
+
+And from github.com/lobehub/lobe-icons at commit c71762f85b4eb965f369de91a1063cd5cebbd623,
+packages/static-png/, retrieved 2026-12-21:
+
+- MiMo Code: mimo-light.png (light/xiaomimimo.png) and mimo-dark.png (dark/xiaomimimo.png)
 
 The icon set is distributed under the MIT License, reproduced in LICENSE-lobe-icons.txt beside this file.
 

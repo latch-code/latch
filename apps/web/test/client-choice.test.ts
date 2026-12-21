@@ -552,6 +552,19 @@ describe('composer choice', () => {
       'antigravity',
       'grok',
       'copilot',
+      'kimi',
+      'kiro',
+      'kilo',
+      'cline',
+      'auggie',
+      'droid',
+      'devin',
+      'codebuddy',
+      'hermes',
+      'mimo',
+      'qoder',
+      'omp',
+      'mistral-vibe',
     ])
   })
 
@@ -927,6 +940,19 @@ describe('harness entries', () => {
       'antigravity',
       'grok',
       'copilot',
+      'kimi',
+      'kiro',
+      'kilo',
+      'cline',
+      'auggie',
+      'droid',
+      'devin',
+      'codebuddy',
+      'hermes',
+      'mimo',
+      'qoder',
+      'omp',
+      'mistral-vibe',
     ])
     expect(presetsToAdd(undefined)).toHaveLength(AGENT_PRESETS.length)
   })

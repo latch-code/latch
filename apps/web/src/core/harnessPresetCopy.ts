@@ -54,6 +54,52 @@ const ENGLISH: Readonly<
     license: 'Proprietary (GitHub Copilot CLI License)',
     installNote: 'Node.js 22 or later; version 1.0.120 or later',
   },
+  kimi: {
+    description: 'Uses the models and login of the Kimi Code CLI on this computer.',
+  },
+  kiro: {
+    description: 'Uses the models and login of the Kiro CLI on this computer.',
+    license: 'Proprietary (Kiro Terms of Service)',
+  },
+  kilo: {
+    description: 'Uses the models and login of the Kilo CLI on this computer.',
+  },
+  cline: {
+    description: 'Uses the models and login of the Cline CLI on this computer.',
+  },
+  auggie: {
+    description: 'Uses the models and login of the Auggie CLI on this computer.',
+    license: 'Proprietary (Augment Code Terms of Service)',
+    installNote: 'Node.js 22 or later',
+  },
+  droid: {
+    description: 'Uses the models and login of the Factory Droid CLI on this computer.',
+    license: 'Proprietary (Factory AI Terms of Service)',
+  },
+  devin: {
+    description: 'Uses the models and login of the Devin CLI on this computer.',
+    license: 'Proprietary (Cognition Platform Terms of Service)',
+  },
+  codebuddy: {
+    description: 'Uses the models and login of the CodeBuddy Code CLI on this computer.',
+    license: 'Proprietary (Tencent Cloud CodeBuddy Agreement)',
+  },
+  hermes: {
+    description: 'Hermes manages models and sign-in.',
+  },
+  mimo: {
+    description: 'Uses the models and login of the MiMo Code CLI on this computer.',
+  },
+  qoder: {
+    description: 'Uses the models and login of the Qoder CLI on this computer.',
+    license: 'Proprietary (Qoder Terms of Service)',
+  },
+  omp: {
+    description: 'OMP manages models and sign-in.',
+  },
+  'mistral-vibe': {
+    description: 'Uses the models and login of Mistral Vibe on this computer.',
+  },
 }
 
 /** These are Latch’s preset descriptions. A Host may return the adapter as its effective route. */

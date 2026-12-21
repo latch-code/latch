@@ -3,26 +3,41 @@ import { PluginsGlyph, HarnessGlyph } from '@latch-code/ui'
 import type { ProviderSummary } from '@latch-code/protocol'
 import type { IconComponent, TileMark } from '@latch-code/ui'
 import anthropic from './assets/brands/anthropic.svg?no-inline'
+import auggie from './assets/brands/auggie.svg?no-inline'
 import bailian from './assets/brands/bailian.svg?no-inline'
 import antigravity from './assets/brands/antigravity.svg?no-inline'
 import claude from './assets/brands/claude.svg?no-inline'
+import cline from './assets/brands/cline.svg?no-inline'
+import codebuddy from './assets/brands/codebuddy.svg?no-inline'
 import codex from './assets/brands/codex.png?no-inline'
 import copilot from './assets/brands/copilot.svg?no-inline'
 import cursorDark from './assets/brands/cursor-dark.svg?no-inline'
 import cursorLight from './assets/brands/cursor-light.svg?no-inline'
 import deepseekHarness from './assets/brands/deepseek-harness.svg?no-inline'
 import deepseek from './assets/brands/deepseek.svg?no-inline'
+import devin from './assets/brands/devin.svg?no-inline'
+import factoryDroid from './assets/brands/factory-droid.svg?no-inline'
 import grokDark from './assets/brands/grok-dark.svg?no-inline'
 import grokLight from './assets/brands/grok-light.svg?no-inline'
 import goose from './assets/brands/goose.svg?no-inline'
+import hermesDark from './assets/brands/hermes-dark.png?no-inline'
+import hermesLight from './assets/brands/hermes-light.png?no-inline'
+import kilo from './assets/brands/kilo.svg?no-inline'
+import kimiCode from './assets/brands/kimi-code.svg?no-inline'
+import kiro from './assets/brands/kiro.svg?no-inline'
 import lmstudio from './assets/brands/lmstudio.svg?no-inline'
+import mimoDark from './assets/brands/mimo-dark.png?no-inline'
+import mimoLight from './assets/brands/mimo-light.png?no-inline'
+import mistralVibe from './assets/brands/mistral-vibe.svg?no-inline'
 import moonshot from './assets/brands/moonshot.svg?no-inline'
 import ollama from './assets/brands/ollama.svg?no-inline'
+import omp from './assets/brands/omp.svg?no-inline'
 import openai from './assets/brands/openai.svg?no-inline'
 import opencodeDark from './assets/brands/opencode-dark.svg?no-inline'
 import opencodeLight from './assets/brands/opencode-light.svg?no-inline'
 import openrouter from './assets/brands/openrouter.svg?no-inline'
 import pi from './assets/brands/pi.svg?no-inline'
+import qoder from './assets/brands/qoder.svg?no-inline'
 import qwenCode from './assets/brands/qwen-code.svg?no-inline'
 import siliconcloud from './assets/brands/siliconcloud.svg?no-inline'
 import volcengine from './assets/brands/volcengine.svg?no-inline'
@@ -48,6 +63,19 @@ export const HARNESS_MARKS: Record<string, TileMark> = {
   goose: { src: goose, mono: true },
   grok: { src: grokDark, dark: grokLight, margin: true },
   copilot: { src: copilot, mono: true },
+  kimi: { src: kimiCode, mono: true },
+  kiro: { src: kiro, tile: true },
+  kilo: { src: kilo, mono: true },
+  cline: { src: cline, mono: true },
+  auggie: { src: auggie, mono: true },
+  droid: { src: factoryDroid, mono: true },
+  devin: { src: devin, mono: true },
+  codebuddy: { src: codebuddy, mono: true },
+  hermes: { src: hermesLight, dark: hermesDark },
+  mimo: { src: mimoLight, dark: mimoDark },
+  qoder: { src: qoder, mono: true },
+  omp: { src: omp, tile: true },
+  'mistral-vibe': { src: mistralVibe },
 }
 
 /**

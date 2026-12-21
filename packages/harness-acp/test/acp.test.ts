@@ -4543,6 +4543,35 @@ describe('ACP sessions across processes', () => {
     expect(read.minimum).toBe('1.0.120')
   })
 
+  it('keeps the extended ACP presets conservative on readback, auto-update flags, and inherited homes', async () => {
+    hostEnv({
+      KIMI_CODE_HOME: '/home/kimi',
+      KIRO_HOME: '/home/kiro',
+      AUGMENT_CACHE_DIR: '/home/augment',
+      FACTORY_HOME_OVERRIDE: '/home/factory',
+      FACTORY_API_KEY: 'fk-secret-never-inherited',
+      AUGMENT_API_TOKEN: 'aug-secret-never-inherited',
+    })
+    for (const [presetId, expectedEnv] of [
+      ['kimi', { KIMI_CODE_NO_AUTO_UPDATE: '1', KIMI_CODE_HOME: '/home/kimi' }],
+      ['auggie', { AUGMENT_DISABLE_AUTO_UPDATE: '1', AUGMENT_CACHE_DIR: '/home/augment' }],
+      ['droid', { DROID_DISABLE_AUTO_UPDATE: 'true', FACTORY_DROID_AUTO_UPDATE_ENABLED: 'false', FACTORY_HOME_OVERRIDE: '/home/factory' }],
+    ] as const) {
+      const fixture = await preset(presetId, { FAKE_ACP_CONFIG: 'options', FAKE_ACP_DUMP_ENV: '1' })
+      const bridge = await fixture.open()
+      expect(bridge.catalogueRead!(), presetId).toEqual({ when: 'request', modes: true })
+      const { sessionId } = await bridge.createTask({ prompt: `echo ${presetId}`, requestId: rid() })
+      const detail = await settled(bridge, sessionId)
+      expect(detail.summary.status, presetId).toBe('idle')
+      expect(detail.permission, presetId).toMatchObject({ readback: 'none', approvals: 'prompts' })
+      const env = (await fixture.log()).find(entry => entry.event === 'env')!.env as Record<string, string>
+      expect(env, presetId).toMatchObject(expectedEnv)
+      expect(env.FACTORY_API_KEY, presetId).toBeUndefined()
+      expect(env.AUGMENT_API_TOKEN, presetId).toBeUndefined()
+      await bridge.close()
+    }
+  })
+
   it('deletes a removed Grok session with its own delete, also one recorded before that was known', async () => {
     const env = { FAKE_ACP_CONFIG: 'options', FAKE_ACP_CAPS: 'resume', FAKE_ACP_XAI_DELETE: '1' }
     const fixture = await preset('grok', env)

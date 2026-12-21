@@ -2,7 +2,7 @@
 
 <p align="center"><strong>把电脑上的 Agent 放进同一个工作台，连接你的所有设备。</strong></p>
 
-<p align="center">在 Mac 或 Linux 服务器上运行个人 Agent、可复用团队编制，以及 Codex、Claude Code 等 11+ 编程 Agent——<br>用先审阅后运行的插件与连接器扩展工作台，并在 iPhone 与 iPad 上随时跟进。</p>
+<p align="center">在 Mac 或 Linux 服务器上运行个人 Agent、可复用团队编制，以及 Codex、Claude Code 等 24+ 编程 Agent——<br>用先审阅后运行的插件与连接器扩展工作台，并在 iPhone 与 iPad 上随时跟进。</p>
 
 <p align="center">
   <a href="README.md" lang="en">English</a> · 简体中文 · <a href="#快速开始">快速开始</a> · <a href="#文档">文档</a> · <a href="#参与贡献">参与贡献</a>
@@ -22,7 +22,7 @@
   </picture>
 </p>
 
-<p align="center"><sub>支持 Codex、Claude Code、OpenCode、pi、DeepSeek Harness、Qwen Code、goose、Cursor、Antigravity、Grok Build、GitHub Copilot，以及任何 <a href="docs/USAGE.md#先装好一个-harness">ACP Agent</a>。</sub></p>
+<p align="center"><sub>支持 Codex、Claude Code、OpenCode、pi、DeepSeek Harness、Qwen Code、goose、Cursor、Antigravity、Grok Build、GitHub Copilot、Kimi Code、Kiro、Kilo、Cline、Auggie、Factory Droid、Devin、CodeBuddy、Hermes、MiMo Code、Qoder CLI、OMP、Mistral Vibe，以及任何 <a href="docs/USAGE.md#先装好一个-harness">ACP Agent</a>。</sub></p>
 
 Latch 在你的 Mac 或 Linux 电脑上运行一个 Host。Host 通过各 CLI 原生协议（`codex app-server`、Claude Agent SDK、`opencode serve`、`pi --mode rpc`）或 ACP 启动你已经装好、登录好的 Agent，并统一保存所有会话、记忆、定时与插件，因此 Mac 桌面端、浏览器与 iPhone/iPad 看到的是同一份实时状态。关掉窗口，Agent 会继续运行。
 

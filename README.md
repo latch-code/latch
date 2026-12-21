@@ -2,7 +2,7 @@
 
 <p align="center"><strong>One workbench for the agents on your computers, open on every device you own.</strong></p>
 
-<p align="center">Run Personal Agents, reusable Agent Teams, and Codex, Claude Code, and 9+ other coding agents on your Mac or Linux servers —<br>extend the workbench with reviewed plugins and chat connectors, and keep up from your iPhone or iPad.</p>
+<p align="center">Run Personal Agents, reusable Agent Teams, and Codex, Claude Code, and 22+ other coding agents on your Mac or Linux servers —<br>extend the workbench with reviewed plugins and chat connectors, and keep up from your iPhone or iPad.</p>
 
 <p align="center">
   English · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a> · <a href="#quick-start">Quick start</a> · <a href="#documentation">Docs</a> · <a href="#contributing">Contributing</a>
@@ -22,7 +22,7 @@
   </picture>
 </p>
 
-<p align="center"><sub>Works with Codex, Claude Code, OpenCode, pi, DeepSeek Harness, Qwen Code, goose, Cursor, Antigravity, Grok Build, GitHub Copilot, and any <a href="docs/USAGE.md#先装好一个-harness">ACP agent</a>.</sub></p>
+<p align="center"><sub>Works with Codex, Claude Code, OpenCode, pi, DeepSeek Harness, Qwen Code, goose, Cursor, Antigravity, Grok Build, GitHub Copilot, Kimi Code, Kiro, Kilo, Cline, Auggie, Factory Droid, Devin, CodeBuddy, Hermes, MiMo Code, Qoder CLI, OMP, Mistral Vibe, and any <a href="docs/USAGE.md#先装好一个-harness">ACP agent</a>.</sub></p>
 
 Latch keeps a Host running on your Mac or Linux machine. The Host drives the agent CLIs you already use — over their native protocols where supported (`codex app-server`, Claude Agent SDK, `opencode serve`, `pi --mode rpc`) or ACP — with their own sign-in, and holds every session, memory, schedule, and plugin so the Mac desktop app, a browser, and your iPhone or iPad all share the same live state. Closing the window leaves the agents working.
 

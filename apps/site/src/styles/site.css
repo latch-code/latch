@@ -776,6 +776,38 @@ html:lang(zh-CN) .hero__joint {
   -webkit-mask-image: url('/brands/copilot.svg');
   mask-image: url('/brands/copilot.svg');
 }
+.mark--kimi span {
+  -webkit-mask-image: url('/brands/kimi-code.svg');
+  mask-image: url('/brands/kimi-code.svg');
+}
+.mark--kilo span {
+  -webkit-mask-image: url('/brands/kilo.svg');
+  mask-image: url('/brands/kilo.svg');
+}
+.mark--cline span {
+  -webkit-mask-image: url('/brands/cline.svg');
+  mask-image: url('/brands/cline.svg');
+}
+.mark--auggie span {
+  -webkit-mask-image: url('/brands/auggie.svg');
+  mask-image: url('/brands/auggie.svg');
+}
+.mark--droid span {
+  -webkit-mask-image: url('/brands/factory-droid.svg');
+  mask-image: url('/brands/factory-droid.svg');
+}
+.mark--devin span {
+  -webkit-mask-image: url('/brands/devin.svg');
+  mask-image: url('/brands/devin.svg');
+}
+.mark--codebuddy span {
+  -webkit-mask-image: url('/brands/codebuddy.svg');
+  mask-image: url('/brands/codebuddy.svg');
+}
+.mark--qoder span {
+  -webkit-mask-image: url('/brands/qoder.svg');
+  mask-image: url('/brands/qoder.svg');
+}
 .mark--tile img {
   width: 24px;
   height: 24px;

@@ -88,8 +88,24 @@ describe("when a draft reads a Harness's lists by itself", () => {
     for (const presetId of ['dsh', 'cursor', 'opencode', 'goose', 'qwen', 'pi', 'claude-agent', 'antigravity'])
       expect(rule(presetId)).toEqual({ when: 'select', modes: true })
     expect(catalogueReadOf(FALLBACK_PROFILES.get('claude-agent'))).toEqual({ when: 'select', modes: true })
-    // Copilot's empty session loads the person's own MCP servers, plugins and hooks: read only when asked.
-    expect(rule('copilot')).toEqual({ when: 'request', modes: true })
+    // Copilot and presets not yet checked on live binaries read only when asked.
+    for (const presetId of [
+      'copilot',
+      'kimi',
+      'kiro',
+      'kilo',
+      'cline',
+      'auggie',
+      'droid',
+      'devin',
+      'codebuddy',
+      'hermes',
+      'mimo',
+      'qoder',
+      'omp',
+      'mistral-vibe',
+    ])
+      expect(rule(presetId), presetId).toEqual({ when: 'request', modes: true })
     // An explicit request-only profile still stays manual until requested.
     expect(catalogueReadOf({ catalogueRead: { when: 'request' } })).toEqual({ when: 'request', modes: true })
     // A command with no profile was confirmed as the program to run, and its empty session runs no turn either.
@@ -97,15 +113,28 @@ describe("when a draft reads a Harness's lists by itself", () => {
     // Every preset decides; none is left to the default.
     expect([...HARNESS_PROFILES.keys()].sort()).toEqual([
       'antigravity',
+      'auggie',
       'claude-agent',
+      'cline',
+      'codebuddy',
       'codex',
       'copilot',
       'cursor',
+      'devin',
+      'droid',
       'dsh',
       'goose',
       'grok',
+      'hermes',
+      'kilo',
+      'kimi',
+      'kiro',
+      'mimo',
+      'mistral-vibe',
+      'omp',
       'opencode',
       'pi',
+      'qoder',
       'qwen',
     ])
   })

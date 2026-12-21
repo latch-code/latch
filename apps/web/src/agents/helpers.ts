@@ -67,6 +67,19 @@ const ENGLISH_CARD_LINES: Readonly<Record<string, string>> = {
   antigravity: 'Uses your existing Antigravity login.',
   grok: 'Reads and writes files and runs commands.',
   copilot: 'Reads and writes files and runs commands.',
+  kimi: 'Moonshot AI’s open-source command-line Agent.',
+  kiro: 'Kiro’s official command-line Agent.',
+  kilo: 'Kilo’s open-source command-line Agent.',
+  cline: 'Cline’s open-source command-line Agent.',
+  auggie: 'Augment Code’s command-line Agent.',
+  droid: 'Factory AI’s command-line Agent.',
+  devin: 'Cognition’s Devin command-line Agent.',
+  codebuddy: 'Tencent Cloud’s CodeBuddy command-line Agent.',
+  hermes: 'Nous Research’s open-source Agent.',
+  mimo: 'Xiaomi MiMo’s open-source command-line Agent.',
+  qoder: 'Qoder’s official command-line Agent.',
+  omp: 'Community-extended open-source command-line Agent.',
+  'mistral-vibe': 'Mistral AI’s open-source command-line Agent.',
 }
 
 /** Translate the known preset card at display time, preserving the protocol card and its defaults. */

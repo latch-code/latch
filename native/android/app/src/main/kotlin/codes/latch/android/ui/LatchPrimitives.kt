@@ -127,6 +127,19 @@ private fun normalizeEngineMarkKey(harnessId: String?): String {
     h.startsWith("qwen") -> "qwen"
     h.startsWith("goose") -> "goose"
     h.startsWith("grok") -> "grok"
+    h.startsWith("kimi") -> "kimi"
+    h.startsWith("kiro") -> "kiro"
+    h.startsWith("kilo") -> "kilo"
+    h.startsWith("cline") -> "cline"
+    h.startsWith("auggie") -> "auggie"
+    h.startsWith("droid") -> "droid"
+    h.startsWith("devin") -> "devin"
+    h.startsWith("codebuddy") -> "codebuddy"
+    h.startsWith("hermes") -> "hermes"
+    h.startsWith("mimo") -> "mimo"
+    h.startsWith("qoder") -> "qoder"
+    h == "omp" || h.startsWith("omp-") -> "omp"
+    h.startsWith("mistral") || h.startsWith("vibe") -> "mistral-vibe"
     h == "pi" || h.startsWith("pi-") -> "pi"
     else -> h
   }
@@ -145,6 +158,19 @@ private fun engineDrawableOf(mark: String, dark: Boolean): Pair<Int, Boolean>? =
   "goose" -> R.drawable.brand_goose to true
   "grok" -> (if (dark) R.drawable.brand_grok_light else R.drawable.brand_grok_dark) to false
   "pi" -> R.drawable.brand_pi to false
+  "kimi" -> R.drawable.brand_kimi to true
+  "kiro" -> R.drawable.brand_kiro to false
+  "kilo" -> R.drawable.brand_kilo to true
+  "cline" -> R.drawable.brand_cline to true
+  "auggie" -> R.drawable.brand_auggie to true
+  "droid" -> R.drawable.brand_droid to true
+  "devin" -> R.drawable.brand_devin to true
+  "codebuddy" -> R.drawable.brand_codebuddy to true
+  "hermes" -> (if (dark) R.drawable.brand_hermes_dark else R.drawable.brand_hermes_light) to false
+  "mimo" -> (if (dark) R.drawable.brand_mimo_dark else R.drawable.brand_mimo_light) to false
+  "qoder" -> R.drawable.brand_qoder to true
+  "omp" -> R.drawable.brand_omp to false
+  "mistral-vibe" -> R.drawable.brand_mistral_vibe to false
   else -> null
 }
 
@@ -161,6 +187,19 @@ fun engineDisplayName(harnessId: String?): String = when (normalizeEngineMarkKey
   "goose" -> "Goose"
   "grok" -> "Grok"
   "pi" -> "Pi"
+  "kimi" -> "Kimi Code"
+  "kiro" -> "Kiro"
+  "kilo" -> "Kilo"
+  "cline" -> "Cline"
+  "auggie" -> "Auggie"
+  "droid" -> "Factory Droid"
+  "devin" -> "Devin"
+  "codebuddy" -> "CodeBuddy"
+  "hermes" -> "Hermes"
+  "mimo" -> "MiMo Code"
+  "qoder" -> "Qoder CLI"
+  "omp" -> "OMP"
+  "mistral-vibe" -> "Mistral Vibe"
   else -> harnessId ?: "Harness"
 }
 

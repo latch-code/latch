@@ -53,6 +53,19 @@ Latch 不下载、不安装 Agent，也不代为登录。在运行 Host 的电�
 | [Antigravity](https://antigravity.google/download) | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | `agy acp …` | 专有（Google Antigravity 条款） |
 | [Grok Build](https://docs.x.ai/build) | `npm i -g @xai-official/grok` | `grok … agent stdio` | Grok Build 发布版条款；开源源码 Apache-2.0 |
 | [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli) | `npm install -g @github/copilot` | `copilot … --acp --stdio`（ACP 是公开预览） | 专有（GitHub Copilot CLI License） |
+| [Kimi Code](https://github.com/MoonshotAI/kimi-code) | `curl -fsSL https://code.kimi.com/kimi-code/install.sh \| bash` | `kimi acp` | MIT |
+| [Kiro](https://kiro.dev/docs/cli/acp/) | `curl -fsSL https://cli.kiro.dev/install \| bash` | `kiro-cli acp` | 专有（Kiro 服务条款） |
+| [Kilo](https://github.com/Kilo-Org/kilocode) | `curl -fsSL https://kilo.ai/cli/install \| bash` | `kilo acp` | MIT |
+| [Cline](https://cline.bot/cli) | `npm install -g cline` | `cline --acp` | Apache-2.0 |
+| [Auggie](https://github.com/augmentcode/auggie) | `npm install -g @augmentcode/auggie` | `auggie --acp` | 专有（Augment Code 服务条款） |
+| [Factory Droid](https://factory.ai/product/cli) | `curl -fsSL https://app.factory.ai/cli \| sh` | `droid exec --output-format acp` | 专有（Factory AI 服务条款） |
+| [Devin](https://docs.devin.ai/cli) | `curl -fsSL https://cli.devin.ai/install.sh \| bash` | `devin acp` | 专有（Cognition 平台服务条款） |
+| [CodeBuddy](https://www.codebuddy.cn/cli/) | `npm install -g @tencent-ai/codebuddy-code` | `codebuddy --acp` | 专有（腾讯云 CodeBuddy 协议） |
+| [Hermes](https://github.com/NousResearch/hermes-agent) | `curl -fsSL https://hermes-agent.nousresearch.com/install.sh \| bash` | `hermes acp` | MIT |
+| [MiMo Code](https://github.com/XiaomiMiMo/MiMo-Code) | `curl -fsSL https://mimo.xiaomi.com/install \| bash` | `mimo acp` | MIT |
+| [Qoder CLI](https://qoder.com) | `npm install -g @qoder-ai/qodercli` | `qodercli --acp` | 专有（Qoder 服务协议） |
+| [OMP](https://github.com/can1357/oh-my-pi) | `curl -fsSL https://omp.sh/install \| sh` | `omp acp` | MIT |
+| [Mistral Vibe](https://github.com/mistralai/mistral-vibe) | `curl -LsSf https://mistral.ai/vibe/install.sh \| bash` | `vibe-acp` | Apache-2.0 |
 
 - 每个预设的最低版本、登录命令、权限模式与已知限制见 [HARNESSES.md](HARNESSES.md)。预设定义在 `packages/protocol/src/agent-presets.ts`。
 - 若用 pi 官方安装器安装，运行 `pi update --self` 更新这份安装，然后在「设置 › Harness › pi」按「重新检测」。[Pi 命令行文档](https://docs.pi.dev/latest/cli#update-pi-or-packages)
