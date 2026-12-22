@@ -203,6 +203,68 @@ describe('heavy multi-step transcript rendering and memoization', () => {
     expect(cmdA?.command).toBe('git status')
     expect(cmdB).toBe(cmdA)
   })
+
+  it('preserves object identity of unchanged subagent steps across live 100+-step updates', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    const makeStep = (idx: number): Message => ({
+      id: `sub-step-${idx}`,
+      role: 'tool',
+      toolName: 'Bash',
+      state: 'completed',
+      text: `output ${idx}`,
+      tool: { kind: 'execute', input: JSON.stringify({ command: `echo ${idx}` }), output: `output ${idx}` },
+      createdAt: TIME,
+    })
+    const initial: TaskDetail = {
+      summary: { id: 'sub-perf', harnessId: 'claude', title: 'Subagent perf', status: 'idle', updatedAt: TIME },
+      messages: [
+        { id: 'u-1', role: 'user', text: 'run worker', createdAt: TIME },
+        {
+          id: 'sub-1',
+          role: 'tool',
+          toolName: 'subagent',
+          state: 'running',
+          text: '',
+          createdAt: TIME,
+          subagent: {
+            title: 'general-purpose',
+            status: 'running',
+            async: true,
+            steps: Array.from({ length: 105 }, (_, i) => makeStep(i)),
+          },
+        },
+      ],
+      approvals: [],
+      liveText: '',
+      cursor: 1,
+    }
+    let latest!: TranscriptProjection
+    function Probe({ detail }: { detail: TaskDetail }) {
+      latest = useTranscriptProjection(detail)
+      return null
+    }
+    try {
+      await act(async () => root.render(createElement(Probe, { detail: initial })))
+      const beforeSteps = latest.turns[0]!.replies[0]!.subagent!.steps
+      expect(beforeSteps).toHaveLength(105)
+
+      const next: TaskDetail = structuredClone(initial)
+      next.messages[1]!.subagent!.steps.push(makeStep(105))
+      await act(async () => root.render(createElement(Probe, { detail: next })))
+      const afterSteps = latest.turns[0]!.replies[0]!.subagent!.steps
+      expect(afterSteps).toHaveLength(106)
+      for (let i = 0; i < 105; i++) {
+        expect(afterSteps[i]).toBe(beforeSteps[i])
+      }
+      expect(afterSteps[105]!.id).toBe('sub-step-105')
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+    }
+  })
 })
 
 describe('quota freshness triggers and cooldowns', () => {

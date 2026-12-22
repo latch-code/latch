@@ -1132,8 +1132,14 @@ Latch 在 `initialize` 声明 `clientCapabilities.subagents: {}`（ACP 子 Agent
 **一轮结束时。**
 
 - 停止会话时，子 Agent 挂起的请求与会话自己的一起答复为 `cancelled`。
-- 仍说自己在运行或等批准的子 Agent 记为「未回报结果」；它未完成的调用与会话自己的一样结算，之后再报告完成或失败时以报告为准。
+- 仍说自己在运行或等批准的子 Agent 记为「未回报结果」；它未完成的调用与会话自己的一样结算，之后再报告完成或失败时以报告为准。直连线若明确报告某子 Agent 仍在后台运行（如 Codex 成员或 Claude 后台子 Agent），父轮正常落回 `idle` 时保留其运行态与未完成调用，直到后台终态到达或进程退出。
 - 一轮自己结束（不是停止或失败）时仍在等批准的子 Agent 请求不取消，之后才到的也照常给人：会话显示「等你处理」直到答复，期间空闲进程不结束。答复后会话回到这一轮结束时的状态。
+
+**Claude Code** 的后台子 Agent（显式 `run_in_background: true` 或运行中被自动转后台）：
+
+- `Agent` / `Task` 启动调用返回的 `tool_result`（结构化 `async_launched` / `remote_launched`、`isAsync: true` 或 `Async agent launched successfully` 占位文本）只确认已派发，不结束子 Agent、也不把内部占位说明写入 `result`，保留 `async: true`、运行态与 `capabilities.cancel`（`stopTask`）。
+- 直连线处理 `task_started`（含 `is_backgrounded`）、`task_updated`（含转后台、说明更新与终态）、`task_progress`、`task_notification`（以脱敏后截断的 `summary` 结算 `completed` / `failed` / `stopped`）与 `background_tasks_changed`（替换维护非 `ambient` 后台任务集合），并经 `hasRunningExecution` / `hasActiveSubagent` 阻止空闲超时提前停机；后台子 Agent 落回终态后恢复空闲回收。
+- 父轮结束后的后台子 Agent 常规步骤按 `OUTPUT_NOTIFY_MS` 合并通知并按 2 秒节流落盘（审批、拒绝与生命周期终态仍立即提交），避免百步长子 Agent 高频刷盘与刷爆 SSE。
 
 **OpenCode 2.x** 不发 `subagent_update`。
 

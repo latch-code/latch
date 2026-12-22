@@ -144,21 +144,29 @@ export function isAntigravityBackgroundToolCall(fields: ToolFields): boolean {
   return false
 }
 
+const CLAUDE_ASYNC_LAUNCH_TEXT = /^Async agent launched successfully\b/iu
+
 /** Recognizes Claude Code's `Agent` / `Task` delegation call (adapter and direct SDK wire alike). */
 export function readClaudeSubagentCall(fields: ToolFields, rawUpdate: SessionUpdate): SubagentCallAction | undefined {
-  const metaTool =
-    isRecord(rawUpdate._meta) && isRecord(rawUpdate._meta.claudeCode) ? nonEmptyString(rawUpdate._meta.claudeCode.toolName) : undefined
+  const claudeMeta = isRecord(rawUpdate._meta) && isRecord(rawUpdate._meta.claudeCode) ? rawUpdate._meta.claudeCode : undefined
+  const metaTool = nonEmptyString(claudeMeta?.toolName)
   const tool = metaTool ?? nonEmptyString(fields.name)
   if (tool !== 'Agent' && tool !== 'Task') return undefined
   const input = isRecord(fields.rawInput) ? fields.rawInput : undefined
+  const rawOutput = isRecord(fields.rawOutput) ? fields.rawOutput : undefined
   const role = nonEmptyString(input?.subagent_type)
   const description = nonEmptyString(input?.description)
   const prompt = nonEmptyString(input?.prompt)
   const model = nonEmptyString(input?.model)
   const isolation = nonEmptyString(input?.isolation)
-  const background = input?.run_in_background === true
-  const resume = nonEmptyString(input?.resume)
   const output = outputTextOf(fields)
+  const background =
+    input?.run_in_background === true
+    || claudeMeta?.asyncLaunched === true
+    || (rawOutput !== undefined
+      && (rawOutput.status === 'async_launched' || rawOutput.status === 'remote_launched' || rawOutput.isAsync === true))
+    || (output !== undefined && CLAUDE_ASYNC_LAUNCH_TEXT.test(output))
+  const resume = nonEmptyString(input?.resume)
   const status: Subagent['status'] =
     fields.status === 'failed' ? 'failed' : fields.status === 'completed' ? (background ? 'running' : 'done') : 'running'
   return {

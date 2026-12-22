@@ -1642,4 +1642,181 @@ describe('Claude’s own store, read only where the Host lets the wire', () => {
     expect(error.message).toBe('You hit your limit')
     expect(error.data).toMatchObject({ errorKind: 'rate_limit' })
   })
+
+  it('tracks background and auto-backgrounded subagents until task_notification and redacts secrets before clipping', async () => {
+    const h = harness()
+    await h.wire.request('initialize', {})
+    const { sessionId } = (await h.wire.request('session/new', { cwd: '/work', mcpServers: [] })) as { sessionId: string }
+    const q = h.queries[0]!
+    const answered = h.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'research in parallel' }] })
+    await vi.waitFor(() => expect(q.prompts).toHaveLength(1))
+
+    // Agent 1: explicit run_in_background with structured async_launched output.
+    // Agent 2: foreground Agent call later auto-backgrounded mid-flight (multi-result batch with placeholder text only).
+    q.out.push({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: {
+        id: 'm-bg',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'toolu_bg1',
+            name: 'Agent',
+            input: { subagent_type: 'Explore', description: 'Check backend', prompt: 'p1', run_in_background: true },
+          },
+          {
+            type: 'tool_use',
+            id: 'toolu_bg2',
+            name: 'Agent',
+            input: { subagent_type: 'general-purpose', description: 'Check frontend', prompt: 'p2' },
+          },
+        ],
+      },
+    })
+    q.out.push({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'task-bg1',
+      tool_use_id: 'toolu_bg1',
+      description: 'Check backend',
+      is_backgrounded: true,
+    })
+    q.out.push({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'task-bg2',
+      tool_use_id: 'toolu_bg2',
+      description: 'Check frontend',
+      is_backgrounded: false,
+    })
+    q.out.push({
+      type: 'system',
+      subtype: 'task_updated',
+      task_id: 'task-bg2',
+      patch: { is_backgrounded: true, description: 'Check frontend deeply' },
+    })
+    q.out.push({
+      type: 'user',
+      parent_tool_use_id: null,
+      message: {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'toolu_bg1',
+            content: 'Async agent launched successfully.\nagentId: task-bg1 (This tool result is internal metadata)',
+          },
+          {
+            type: 'tool_result',
+            tool_use_id: 'toolu_bg2',
+            content: 'Async agent launched successfully. (This tool result is internal metadata)',
+          },
+        ],
+      },
+    })
+    q.out.push({
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      tasks: [
+        { task_id: 'task-bg1', task_type: 'local_agent', subagent_type: 'Explore', description: 'Check backend' },
+        { task_id: 'task-bg2', task_type: 'local_agent', subagent_type: 'general-purpose', description: 'Check frontend deeply' },
+        { task_id: 'task-ambient', task_type: 'local_bash', description: 'watcher', ambient: true },
+      ],
+    })
+    q.out.push({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      user_message_uuid: q.prompts[0]!.uuid,
+      usage: { input_tokens: 10, output_tokens: 5 },
+    })
+    await answered
+
+    const child1 = `${sessionId}/subagent/toolu_bg1`
+    const child2 = `${sessionId}/subagent/toolu_bg2`
+    expect(h.wire.hasActiveSubagent(child1)).toBe(true)
+    expect(h.wire.hasActiveSubagent(child2)).toBe(true)
+    expect(h.wire.hasRunningExecution).toBe(true)
+
+    const on = (id: string) => h.sent.filter(item => item.sessionId === id).map(item => item.update)
+    const rootUpdates = on(sessionId)
+    // Neither launch tool_result ended its child or forwarded the internal placeholder text.
+    expect(
+      rootUpdates.filter(u => u?.sessionUpdate === 'tool_call_update' && (u.toolCallId === 'toolu_bg1' || u.toolCallId === 'toolu_bg2')),
+    ).toEqual([
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'toolu_bg1',
+        status: 'completed',
+        content: [],
+        _meta: { claudeCode: { toolName: 'Agent', asyncLaunched: true } },
+      },
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'toolu_bg2',
+        status: 'completed',
+        content: [],
+        _meta: { claudeCode: { toolName: 'Agent', asyncLaunched: true } },
+      },
+    ])
+    expect(
+      rootUpdates.some(
+        u =>
+          u?.sessionUpdate === 'subagent_update'
+          && (u.sessionId === child1 || u.sessionId === child2)
+          && (u.state as { state?: string } | undefined)?.state === 'idle',
+      ),
+    ).toBe(false)
+
+    // Stopping child 1 still invokes stopTask while active.
+    h.wire.notify('session/cancel', { sessionId: child1 })
+    expect(q.calls).toContainEqual(['stopTask', 'task-bg1'])
+    q.out.push({
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 'task-bg1',
+      tool_use_id: 'toolu_bg1',
+      status: 'stopped',
+      output_file: '/tmp/bg1',
+      summary: 'Agent "Check backend" stopped',
+    })
+    // Child 2 gets task_updated(completed) right before task_notification(completed, summary) carrying a secret.
+    q.out.push({ type: 'system', subtype: 'task_updated', task_id: 'task-bg2', patch: { status: 'completed' } })
+    q.out.push({
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 'task-bg2',
+      tool_use_id: 'toolu_bg2',
+      status: 'completed',
+      output_file: '/tmp/bg2',
+      summary: 'Finished with key sk-proj-SECRET1234567890abcdef1234567890',
+    })
+    q.out.push({
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      tasks: [{ task_id: 'task-ambient', task_type: 'local_bash', description: 'watcher', ambient: true }],
+    })
+    await tick()
+
+    expect(h.wire.hasActiveSubagent(child1)).toBe(false)
+    expect(h.wire.hasActiveSubagent(child2)).toBe(false)
+    expect(h.wire.hasRunningExecution).toBe(false)
+    const finalUpdates = on(sessionId).filter(u => u?.sessionUpdate === 'subagent_update')
+    const stoppedUpdate = finalUpdates.findLast(u => u?.sessionId === child1)
+    expect(stoppedUpdate).toMatchObject({
+      sessionId: child1,
+      state: { state: 'idle', stopReason: 'cancelled' },
+      capabilities: null,
+    })
+    expect(stoppedUpdate).not.toHaveProperty('result')
+    const doneUpdate = finalUpdates.findLast(u => u?.sessionId === child2)
+    expect(doneUpdate).toMatchObject({
+      sessionId: child2,
+      state: { state: 'idle', stopReason: 'end_turn' },
+      capabilities: null,
+    })
+    expect(String(doneUpdate?.result ?? '')).not.toContain('sk-proj-SECRET1234567890abcdef1234567890')
+    expect(String(doneUpdate?.result ?? '')).toContain('Finished with key')
+  })
 })

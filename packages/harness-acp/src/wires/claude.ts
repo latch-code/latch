@@ -405,9 +405,30 @@ interface Child {
   sessionId: string
   /** The session whose Agent call started it: the root, or another child. */
   parentSessionId: string
-  /** Claude's task ID (`task_started`), which `stopTask` takes. */
+  /** Claude's task ID (`task_started` or `async_launched`), which `stopTask` takes. */
   taskId?: string
+  /** Running asynchronously in the background after its launching Agent tool call returned. */
+  backgrounded?: boolean
+  /** Final outcome (`tool_result` for foreground, or `task_notification` for background) already delivered. */
+  notified?: boolean
   ended?: boolean
+}
+
+const ASYNC_LAUNCH_TEXT = /^Async agent launched successfully\b/iu
+
+function isAsyncLaunchOutput(output: unknown): boolean {
+  return isRecord(output) && (output.status === 'async_launched' || output.status === 'remote_launched' || output.isAsync === true)
+}
+
+function asyncLaunchTaskId(output: unknown): string | undefined {
+  if (!isRecord(output)) return undefined
+  if (typeof output.agentId === 'string' && output.agentId) return output.agentId
+  if (typeof output.taskId === 'string' && output.taskId) return output.taskId
+  return undefined
+}
+
+function isAsyncLaunchText(value: string): boolean {
+  return ASYNC_LAUNCH_TEXT.test(value.trim())
 }
 
 /** A tool use as Claude reported it, kept until its result: what it is, and which session shows it. */
@@ -453,6 +474,8 @@ interface Session {
   /** Subagents by the Agent call that started them, and by Claude's task ID. */
   children: Map<string, Child>
   tasksById: Map<string, Child>
+  /** Active non-ambient background task IDs reported by Claude Code (`task_started`, `task_updated`, `background_tasks_changed`). */
+  backgroundTasks: Set<string>
   /** Claude's task list (Task* tools), sent whole as the session's plan. */
   tasks: TaskList
   /** The last rate limit Claude reported, which a turn refused for the limit carries. */
@@ -556,6 +579,21 @@ export class ClaudeWire implements AgentWire {
   }
   get stopping(): boolean {
     return this.info !== undefined || this.stopReason !== undefined
+  }
+  get hasRunningExecution(): boolean {
+    return (
+      !this.closed
+      && (this.turn !== undefined || this.hasActiveSubagent() || (this.session !== undefined && this.session.backgroundTasks.size > 0))
+    )
+  }
+  hasActiveSubagent(sessionId?: string): boolean {
+    const session = this.session
+    if (this.closed || !session) return false
+    for (const child of session.children.values()) {
+      if (child.ended || child.backgrounded !== true) continue
+      if (sessionId === undefined || child.sessionId === sessionId) return true
+    }
+    return false
   }
 
   /** It forks Claude's own record of a session (`FORK_METHOD`), only when it may read and write Claude's store. */
@@ -884,6 +922,7 @@ export class ClaudeWire implements AgentWire {
       toolUses: new Map<string, ToolUse>(),
       children: new Map<string, Child>(),
       tasksById: new Map<string, Child>(),
+      backgroundTasks: new Set<string>(),
       tasks: new Map() as TaskList,
       closing: false,
       opened: false,
@@ -995,6 +1034,7 @@ export class ClaudeWire implements AgentWire {
   /** Ends a session's `query()` and waits for its process; its end is Latch's, not a crash. */
   private async closeSession(session: Session): Promise<void> {
     session.closing = true
+    session.backgroundTasks.clear()
     if (this.session === session) this.session = undefined
     session.inbox.end()
     session.query.close()
@@ -1383,16 +1423,34 @@ export class ClaudeWire implements AgentWire {
     })
     if (AGENT_TOOLS.has(tool)) {
       const fields = isRecord(input) ? input : {}
-      const child: Child = { sessionId: `${session.id}/subagent/${toolCallId}`, parentSessionId: owner }
+      const background = fields.run_in_background === true
+      const child: Child = {
+        sessionId: `${session.id}/subagent/${toolCallId}`,
+        parentSessionId: owner,
+        ...(background ? { backgrounded: true } : {}),
+      }
       remember(session.children, toolCallId, child)
       this.emit(session, owner, {
         sessionUpdate: 'subagent_update',
         sessionId: child.sessionId,
         title: clip(typeof fields.subagent_type === 'string' && fields.subagent_type ? fields.subagent_type : 'Agent', 200),
         ...(typeof fields.description === 'string' ? { description: clip(fields.description, 2000) } : {}),
+        ...(background ? { async: true } : {}),
         state: { state: 'running' },
       })
     }
+  }
+
+  /** Resolves a tracked subagent by its Agent `tool_use_id` or Claude `task_id`, binding `taskId` once learned. */
+  private findChild(session: Session, toolUseId: unknown, taskId: unknown): Child | undefined {
+    const child =
+      (typeof toolUseId === 'string' ? session.children.get(toolUseId) : undefined)
+      ?? (typeof taskId === 'string' ? session.tasksById.get(taskId) : undefined)
+    if (child && typeof taskId === 'string' && taskId && !child.taskId) {
+      child.taskId = taskId
+      remember(session.tasksById, taskId, child)
+    }
+    return child
   }
 
   private onToolResults(session: Session, message: Record<string, unknown>): void {
@@ -1417,6 +1475,36 @@ export class ClaudeWire implements AgentWire {
     }
     const owner = use?.sessionId ?? session.id
     const said = resultText(block.content)
+    const child = use && AGENT_TOOLS.has(use.name) ? session.children.get(id) : undefined
+    const asyncLaunched =
+      child !== undefined && !failed && (child.backgrounded === true || isAsyncLaunchOutput(output) || isAsyncLaunchText(said))
+    if (asyncLaunched) {
+      // Background (or auto-backgrounded) subagent: its tool_result only confirms launch; real work continues until task_notification.
+      child.backgrounded = true
+      const launchedTaskId = asyncLaunchTaskId(output)
+      if (launchedTaskId && !child.taskId) {
+        child.taskId = launchedTaskId
+        remember(session.tasksById, launchedTaskId, child)
+      }
+      if (child.taskId) session.backgroundTasks.add(child.taskId)
+      this.emit(session, owner, {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: id,
+        status: 'completed',
+        content: [],
+        _meta: { claudeCode: { toolName: use!.name, asyncLaunched: true } },
+      })
+      if (!child.ended) {
+        this.emit(session, child.parentSessionId, {
+          sessionUpdate: 'subagent_update',
+          sessionId: child.sessionId,
+          async: true,
+          state: { state: 'running' },
+          ...(child.taskId ? { capabilities: { cancel: {} } } : {}),
+        })
+      }
+      return
+    }
     let fields: Record<string, unknown> = {}
     if (use?.name === 'Bash' || use?.name === 'PowerShell') {
       const printed = (shellOutput(output) ?? said).trimEnd()
@@ -1436,17 +1524,19 @@ export class ClaudeWire implements AgentWire {
       ...fields,
       ...(use ? { _meta: { claudeCode: { toolName: use.name } } } : {}),
     })
-    const child = use && AGENT_TOOLS.has(use.name) ? session.children.get(id) : undefined
     if (child && !child.ended) {
       child.ended = true
+      child.notified = true
+      if (child.taskId) session.backgroundTasks.delete(child.taskId)
       const stopped = this.turn?.cancelled === true
+      const redactedError = failed && !stopped ? clip(redactKnownSecrets(this.spec.redact(said)), 1000) : ''
       this.emit(session, child.parentSessionId, {
         sessionUpdate: 'subagent_update',
         sessionId: child.sessionId,
         state: failed
           ? stopped
             ? { state: 'idle', stopReason: 'cancelled' }
-            : { state: 'idle', stopReason: 'end_turn', error: { message: clip(said, 1000) } }
+            : { state: 'idle', stopReason: 'end_turn', error: { message: redactedError } }
           : { state: 'idle', stopReason: 'end_turn' },
         capabilities: null,
       })
@@ -1497,17 +1587,110 @@ export class ClaudeWire implements AgentWire {
       })
       return
     }
-    if (message.subtype === 'task_started' && typeof message.task_id === 'string' && typeof message.tool_use_id === 'string') {
+    if (message.subtype === 'task_started' && typeof message.task_id === 'string') {
       // Claude's ID for the subagent, which stops it alone: from now on its row can be stopped.
-      const child = session.children.get(message.tool_use_id)
+      const child = this.findChild(session, message.tool_use_id, message.task_id)
       if (!child || child.ended) return
       child.taskId = message.task_id
       remember(session.tasksById, message.task_id, child)
+      if (message.is_backgrounded === true) {
+        child.backgrounded = true
+        session.backgroundTasks.add(message.task_id)
+      }
       this.emit(session, child.parentSessionId, {
         sessionUpdate: 'subagent_update',
         sessionId: child.sessionId,
+        ...(child.backgrounded ? { async: true } : {}),
         capabilities: { cancel: {} },
       })
+      return
+    }
+    if (message.subtype === 'task_updated' && typeof message.task_id === 'string' && isRecord(message.patch)) {
+      const patch = message.patch
+      const child = session.tasksById.get(message.task_id)
+      if (patch.is_backgrounded === true) {
+        session.backgroundTasks.add(message.task_id)
+        if (child) child.backgrounded = true
+      }
+      if (patch.status === 'completed' || patch.status === 'failed' || patch.status === 'killed') {
+        session.backgroundTasks.delete(message.task_id)
+        if (child && !child.ended) {
+          child.ended = true
+          const errorText =
+            typeof patch.error === 'string' && patch.error.trim()
+              ? clip(redactKnownSecrets(this.spec.redact(patch.error)), 2000)
+              : undefined
+          this.emit(session, child.parentSessionId, {
+            sessionUpdate: 'subagent_update',
+            sessionId: child.sessionId,
+            state:
+              patch.status === 'killed'
+                ? { state: 'idle', stopReason: 'cancelled' }
+                : patch.status === 'failed'
+                  ? { state: 'idle', stopReason: 'end_turn', error: errorText ? { message: errorText } : 'failed' }
+                  : { state: 'idle', stopReason: 'end_turn' },
+            ...(errorText ? { error: errorText } : {}),
+            capabilities: null,
+          })
+        }
+        return
+      }
+      if (child && !child.ended) {
+        const description =
+          typeof patch.description === 'string' && patch.description.trim()
+            ? clip(redactKnownSecrets(this.spec.redact(patch.description)), 500)
+            : undefined
+        if (patch.is_backgrounded === true || description) {
+          this.emit(session, child.parentSessionId, {
+            sessionUpdate: 'subagent_update',
+            sessionId: child.sessionId,
+            ...(patch.is_backgrounded === true ? { async: true } : {}),
+            ...(description ? { description } : {}),
+          })
+        }
+      }
+      return
+    }
+    if (message.subtype === 'task_progress' && typeof message.task_id === 'string') {
+      this.findChild(session, message.tool_use_id, message.task_id)
+      return
+    }
+    if (message.subtype === 'task_notification' && typeof message.task_id === 'string') {
+      session.backgroundTasks.delete(message.task_id)
+      const child = this.findChild(session, message.tool_use_id, message.task_id)
+      if (!child || child.notified) return
+      child.ended = true
+      child.notified = true
+      // Redact before clipping so a secret straddling the clip boundary never slips through.
+      const redactedSummary =
+        typeof message.summary === 'string' && message.summary.trim() ? redactKnownSecrets(this.spec.redact(message.summary)) : undefined
+      const status = message.status
+      const state =
+        status === 'stopped'
+          ? { state: 'idle', stopReason: 'cancelled' }
+          : status === 'failed'
+            ? { state: 'idle', stopReason: 'end_turn', error: redactedSummary ? { message: clip(redactedSummary, 2000) } : 'failed' }
+            : { state: 'idle', stopReason: 'end_turn' }
+      const result = status === 'completed' && redactedSummary ? clip(redactedSummary, 16_000) : undefined
+      const error = status === 'failed' && redactedSummary ? clip(redactedSummary, 2000) : undefined
+      this.emit(session, child.parentSessionId, {
+        sessionUpdate: 'subagent_update',
+        sessionId: child.sessionId,
+        state,
+        ...(result ? { result } : {}),
+        ...(error ? { error } : {}),
+        capabilities: null,
+      })
+      return
+    }
+    if (message.subtype === 'background_tasks_changed' && Array.isArray(message.tasks)) {
+      session.backgroundTasks.clear()
+      for (const entry of message.tasks) {
+        if (!isRecord(entry) || typeof entry.task_id !== 'string' || !entry.task_id || entry.ambient === true) continue
+        session.backgroundTasks.add(entry.task_id)
+        const child = session.tasksById.get(entry.task_id)
+        if (child) child.backgrounded = true
+      }
       return
     }
     if (message.subtype === 'session_state_changed') return this.onState(session, message.state)

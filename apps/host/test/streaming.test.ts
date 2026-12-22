@@ -318,6 +318,88 @@ describe('streamed task state', () => {
     }
   })
 
+  it('keeps a paced delta-v2 stream connected across multi-MB subagent bursts while coalescing intermediate updates', async () => {
+    const { t, device } = await testHost({ dataDir: await directory() })
+    const bridge = t.host.bridge
+    const { sessionId } = await bridge.createTask({ prompt: 'hello', mode: 'chat', requestId: randomUUID() })
+    await expect.poll(async () => (await bridge.summary(sessionId)).status).toBe('idle')
+
+    const detail = bridge.detail.bind(bridge)
+    const stepBody = 'B'.repeat(12_000)
+    let stepCount = 100
+    const makeSteps = (count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        id: `step-${idx}`,
+        role: 'tool' as const,
+        toolName: 'Bash',
+        state: 'completed' as const,
+        text: stepBody,
+        tool: { kind: 'execute' as const, title: `step ${idx}`, output: stepBody },
+      }))
+    const spy = vi.spyOn(bridge, 'detail').mockImplementation(async id => ({
+      ...(await detail(id)),
+      messages: [
+        {
+          id: 'sub-large',
+          role: 'tool',
+          toolName: 'subagent',
+          state: 'running',
+          text: '',
+          subagent: {
+            title: 'general-purpose',
+            status: 'running',
+            async: true,
+            steps: makeSteps(stepCount),
+          },
+        },
+      ],
+    }))
+    const controller = new AbortController()
+    try {
+      const response = await device.request(`events?sessionId=${sessionId}`, {
+        signal: controller.signal,
+        headers: { 'x-latch-state': 'delta-v2' },
+      })
+      expect(response.status).toBe(200)
+      const reader = response.body!.getReader()
+      const decoder = new TextDecoder()
+      let receivedFinal = false
+      let bytesSincePause = 0
+      const consume = (async () => {
+        let tail = ''
+        while (!receivedFinal) {
+          if (bytesSincePause >= 512 * 1024) {
+            bytesSincePause = 0
+            await delay(45)
+          }
+          const next = await reader.read()
+          if (next.done) return
+          bytesSincePause += next.value.byteLength
+          const text = decoder.decode(next.value, { stream: true })
+          tail = (tail + text).slice(-200_000)
+          if (tail.includes('step-111')) receivedFinal = true
+        }
+      })()
+
+      // Trigger baseline ~2.4 MB subagent frame, then a rapid 12-step burst while the reader drains slowly.
+      await bridge.updateMeta(sessionId, { title: 'Step 100' })
+      for (let nextStep = 101; nextStep <= 112; nextStep++) {
+        stepCount = nextStep
+        await bridge.updateMeta(sessionId, { title: `Step ${nextStep}` })
+        await delay(35)
+      }
+      await vi.waitFor(() => expect(receivedFinal).toBe(true), { timeout: 10_000 })
+      await consume
+      const conn = (await device.json<TrafficSummary>('traffic')).connections[0]
+      expect(conn?.closedAt).toBeUndefined()
+      // Backpressure coalescing skips redundant intermediate multi-MB frames instead of writing all 13 updates.
+      expect(conn!.frames).toBeLessThan(12)
+    } finally {
+      controller.abort()
+      spy.mockRestore()
+    }
+  })
+
   it('coalesces a 1000-token flood, targets only the selected session, and delivers the final authoritative message with the same ID', async () => {
     const dataDir = await directory()
     const start = deferred()

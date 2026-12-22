@@ -1330,9 +1330,25 @@ function firstLine(text: string | undefined, max = 200): string | undefined {
   return line ? (line.length > max ? `${line.slice(0, max)}…` : line) : undefined
 }
 
+const ASYNC_LAUNCH_PLACEHOLDER = /^Async agent launched successfully\b/iu
+
+/** Strips Claude Code's internal async-launch placeholder text so older transcripts never show it as a report. */
+export function cleanSubagentResult(text: string | undefined): string | undefined {
+  if (!text) return undefined
+  return ASYNC_LAUNCH_PLACEHOLDER.test(text.trim()) ? undefined : text
+}
+
+/** Whether this message (or any nested child step) holds a subagent that is still running, waiting or stopping. */
+export function hasActiveSubagent(message: Message): boolean {
+  const child = message.subagent
+  if (!child) return false
+  if (child.status === 'running' || child.status === 'waiting' || child.stopping === true) return true
+  return child.steps.some(hasActiveSubagent)
+}
+
 /**
  * The one-line summary shown on a collapsed subagent row: an open approval first, then a running tool or nested child,
- * then its settled result or failure or last spoken line, or a background note when only the envelope is observable.
+ * then its settled result or failure or last spoken line, or its brief / background note when nothing has streamed yet.
  */
 export function subagentTicker(agent: Subagent, approval?: Approval): string | undefined {
   if (approval) return firstLine(COPY.subagentApproval(toolHeading(approval.tool, approval.toolName)))
@@ -1343,6 +1359,8 @@ export function subagentTicker(agent: Subagent, approval?: Approval): string | u
   )
   if (activeStep?.subagent) return firstLine(COPY.subagentChildRunning(activeStep.subagent.title))
   if (activeStep) return firstLine(toolText(activeStep))
+  const brief = agent.description?.trim()
+  const distinctBrief = brief && brief !== agent.title ? firstLine(brief) : undefined
   if (agent.status === 'running' || agent.status === 'waiting') {
     const last = agent.steps.findLast(step => step.role === 'tool' || (step.role === 'assistant' && step.text.trim()))
     if (last?.subagent) return firstLine(last.subagent.title)
@@ -1351,19 +1369,20 @@ export function subagentTicker(agent: Subagent, approval?: Approval): string | u
       return firstLine(label.verb ? `${label.verb} ${label.object}` : label.object)
     }
     if (last) return firstLine(last.text)
+    if (distinctBrief) return distinctBrief
   }
   const said =
-    agent.result
-    ?? agent.team?.result
+    cleanSubagentResult(agent.result)
+    ?? cleanSubagentResult(agent.team?.result)
     ?? agent.error
     ?? agent.team?.failure
     ?? agent.steps.findLast(step => step.role !== 'tool' && step.role !== 'user' && !step.subagent && step.text.trim())?.text
   const summary = firstLine(said)
   if (summary) return summary
-  if ((agent.status === 'running' || agent.status === 'waiting') && agent.observability === 'envelope') {
+  if ((agent.status === 'running' || agent.status === 'waiting') && (agent.observability === 'envelope' || agent.async === true)) {
     return COPY.subagentBackground
   }
-  return undefined
+  return distinctBrief
 }
 
 /** Tool and nested-delegation count for a subagent, preferring Host-computed stats when steps were truncated. */

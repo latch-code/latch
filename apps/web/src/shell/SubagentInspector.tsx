@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Approval } from '@latch-code/protocol'
 import { Badge, Button, ChevronLeftGlyph, ChevronRightGlyph, Icon, IconButton, StatusWord } from '@latch-code/ui'
-import { SUBAGENT_STATUS, SubagentConversation, workspaceModeWords } from '../components/SubagentRow.tsx'
+import {
+  asyncBackgroundBadge,
+  SUBAGENT_STATUS,
+  SubagentConversation,
+  SubagentFacts,
+  workspaceModeWords,
+} from '../components/SubagentRow.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { KindGlyph } from '../conversation/KindGlyph.tsx'
-import { runClock, subagentDuration, subagentStepCount } from '../conversation.ts'
-import { hostNow, useTicker } from '../core/hostClock.ts'
-import { defineCopy, formatNumber, plural, useLocale } from '../core/i18n.ts'
-import { formatDuration } from '../format.ts'
+import { subagentStepCount } from '../conversation.ts'
+import { defineCopy, formatNumber, useLocale } from '../core/i18n.ts'
 import type { ObservedAgent } from './overviewAgents.ts'
 
 const COPY = defineCopy(
@@ -23,7 +27,6 @@ const COPY = defineCopy(
     lastSeen: (status: string) => `上次：${status}`,
     stop: '停止',
     stopName: (name: string) => `停止子 Agent ${name}`,
-    stepsFact: (count: number) => `${formatNumber(count)} 步`,
     tokensFact: (count: number) => `${formatNumber(count)} tokens`,
     approval: '查看此成员的审批',
     reveal: '定位到对话位置',
@@ -41,7 +44,6 @@ const COPY = defineCopy(
     lastSeen: (status: string) => `Last seen: ${status}`,
     stop: 'Stop',
     stopName: (name: string) => `Stop subagent ${name}`,
-    stepsFact: (count: number) => plural(count, { one: '{n} step', other: '{n} steps' }),
     tokensFact: (count: number) => `${formatNumber(count)} tokens`,
     approval: 'Review this member’s approval',
     reveal: 'Locate in conversation',
@@ -93,26 +95,25 @@ export function SubagentInspector({
     connected
     && (agent.status === 'running' || agent.status === 'waiting')
     && Boolean(agent.stats?.startedAt || message.startedAt || message.createdAt)
-  useTicker(liveClock ? 'second' : false)
-  const now = hostNow()
-  const duration = subagentDuration(agent, message, now)
-  const durationText = duration ? (duration.live ? runClock(duration.ms) : formatDuration(duration.ms) || undefined) : undefined
   const stepsCount = useMemo(() => subagentStepCount(agent), [agent])
   const tokenTotal = agent.stats?.usage ? agent.stats.usage.inputTokens + agent.stats.usage.outputTokens : undefined
+  const tokensFact = tokenTotal && tokenTotal > 0 ? COPY.tokensFact(tokenTotal) : undefined
 
   const siblingIndex = siblingIds.indexOf(row.id)
   const hasSiblings = siblingIds.length > 1 && siblingIndex >= 0
   const roleBadge = agent.role && agent.role !== agent.title ? agent.role : undefined
   const workspaceBadge = workspaceModeWords(agent.workspaceMode)
+  const backgroundBadge = asyncBackgroundBadge(agent)
 
   const description = agent.description?.trim()
   const showDescription = description && description !== agent.prompt?.trim() && description !== agent.title
 
-  const facts = [
-    stepsCount > 0 ? COPY.stepsFact(stepsCount) : undefined,
-    durationText,
-    tokenTotal && tokenTotal > 0 ? COPY.tokensFact(tokenTotal) : undefined,
-  ].filter(Boolean)
+  const hasTiming = Boolean(
+    agent.stats?.startedAt || message.startedAt || message.createdAt
+      ? agent.stats?.completedAt || message.completedAt || agent.status === 'running' || agent.status === 'waiting'
+      : false,
+  )
+  const hasMeta = Boolean(roleBadge || workspaceBadge || backgroundBadge || agent.model || stepsCount > 0 || tokensFact || hasTiming)
 
   return (
     <section className="subagent-inspector" aria-label={COPY.region}>
@@ -190,7 +191,7 @@ export function SubagentInspector({
         </div>
       </div>
 
-      {(roleBadge || workspaceBadge || agent.model || facts.length > 0) && (
+      {hasMeta && (
         <div className="subagent-inspector-meta">
           {roleBadge && (
             <Badge>
@@ -198,12 +199,20 @@ export function SubagentInspector({
             </Badge>
           )}
           {workspaceBadge && <Badge>{workspaceBadge}</Badge>}
+          {backgroundBadge && <Badge>{backgroundBadge}</Badge>}
           {agent.model && (
             <Badge>
               <VisibleText text={agent.model} />
             </Badge>
           )}
-          {facts.length > 0 && <span className="subagent-inspector-facts">{facts.join(' · ')}</span>}
+          <SubagentFacts
+            agent={agent}
+            message={message}
+            stepsCount={stepsCount}
+            live={liveClock}
+            className="subagent-inspector-facts"
+            tokensFact={tokensFact}
+          />
         </div>
       )}
 

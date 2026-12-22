@@ -1639,6 +1639,23 @@ export interface StartedHost {
   close(): Promise<void>
 }
 
+interface DeferredStreamEvents {
+  refresh?: ChangeEvent
+  taskState?: { event: TaskStateEvent; nativeCursor?: string }
+  invalidations?: Map<string, ChangeEvent>
+}
+
+interface WritingStreamFrame {
+  buf: Buffer
+  offset: number
+}
+
+interface DeferredRawFrame {
+  kind: FrameKind
+  frame: string
+  sessionId?: string
+}
+
 interface EventStream {
   nativeOpening?: NativeOpening
   paddingObserved?: boolean
@@ -1649,8 +1666,20 @@ interface EventStream {
   lastBodyRefreshAt?: number
   /** Bytes of notifications still allowed behind an above-limit write in this synchronous broadcast. */
   noticeBytesLeft?: number
-  /** Timestamp (`now()`) when `writableLength` first stayed above `writableLimit`; cleared once it drains back below. */
+  /** Timestamp (`now()`) when pending stream bytes last stayed above `writableLimit` without forward drain progress. */
   drainingSince?: number
+  /** Observed pending bytes when `drainingSince` was recorded, so active drain progress refreshes the stall window. */
+  drainingBytes?: number
+  /** Active `'drain'` listener scheduled while this stream waits to continue a chunked frame or flush coalesced events. */
+  drainListener?: () => void
+  /** Bounded timer checking whether an above-limit stream is draining or stalled unread. */
+  stallTimer?: ReturnType<typeof setTimeout>
+  /** Large SSE frame currently being written in `writableLimit`-sized slices paced by `'drain'`. */
+  writingFrame?: WritingStreamFrame
+  /** Coalesced catch-up events deferred while the socket is backpressured or mid-frame. */
+  deferred?: DeferredStreamEvents
+  /** Bounded small non-revision frames (host-state, app.data, app.updated) queued while a large frame is mid-write. */
+  deferredRaw?: DeferredRawFrame[]
   /** Timestamp (`now()`) of the last frame written to this stream, used to space adaptive relay heartbeats cleanly. */
   lastWrittenAt?: number
   meter: StreamMeter
@@ -17310,9 +17339,210 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       return allowed
     }
 
+    function streamBackpressureLimits(stream: EventStream) {
+      const isRelayStream = stream.nativeOpening?.listener.listener === 'native-relay'
+      return {
+        // Relay connections pace through 25–400 KiB/s padding grids, so grant wider thresholds and drain grace.
+        writableLimit: isRelayStream ? 1_048_576 : stream.nativeOpening ? 524_288 : 262_144,
+        maxDrainingBytes: 4 * 1024 * 1024,
+        largeUnreadBytes: 2 * 1024 * 1024,
+        drainGraceMs: isRelayStream ? 10_000 : 2_000,
+        unreadLargeMs: isRelayStream ? 10_000 : 400,
+      }
+    }
+
+    function pendingStreamBytes(res: ServerResponse, stream: EventStream): number {
+      return res.writableLength + (stream.writingFrame ? stream.writingFrame.buf.length - stream.writingFrame.offset : 0)
+    }
+
+    function clearStreamBackpressure(res: ServerResponse, stream: EventStream): void {
+      delete stream.drainingSince
+      delete stream.drainingBytes
+      if (stream.stallTimer !== undefined) {
+        clearTimeout(stream.stallTimer)
+        delete stream.stallTimer
+      }
+      if (stream.drainListener) {
+        res.off('drain', stream.drainListener)
+        delete stream.drainListener
+      }
+    }
+
+    function recordDrainProgress(res: ServerResponse, stream: EventStream): 'clear' | 'draining' | 'stalled' {
+      const { writableLimit, largeUnreadBytes, drainGraceMs, unreadLargeMs } = streamBackpressureLimits(stream)
+      const buffered = pendingStreamBytes(res, stream)
+      if (!stream.writingFrame && buffered <= writableLimit) {
+        clearStreamBackpressure(res, stream)
+        return 'clear'
+      }
+      const at = now()
+      if (stream.drainingSince === undefined || stream.drainingBytes === undefined || buffered < stream.drainingBytes) {
+        stream.drainingSince = at
+        stream.drainingBytes = buffered
+        return 'draining'
+      }
+      const graceMs = buffered >= largeUnreadBytes ? unreadLargeMs : drainGraceMs
+      return at - stream.drainingSince >= graceMs ? 'stalled' : 'draining'
+    }
+
+    function flushDeferredRaw(res: ServerResponse, stream: EventStream): void {
+      const queued = stream.deferredRaw
+      if (!queued?.length) return
+      delete stream.deferredRaw
+      for (const item of queued) {
+        if (streams.get(res) !== stream) return
+        write(res, stream, item.kind, item.frame, item.sessionId)
+      }
+    }
+
+    function pumpWritingFrame(res: ServerResponse, stream: EventStream): boolean {
+      const { writableLimit } = streamBackpressureLimits(stream)
+      while (stream.writingFrame) {
+        if (res.destroyed || res.writableEnded || streams.get(res) !== stream) {
+          forgetStream(res)
+          return false
+        }
+        const { buf, offset } = stream.writingFrame
+        const end = Math.min(buf.length, offset + writableLimit)
+        const chunk = buf.subarray(offset, end)
+        let ok: boolean
+        try {
+          ok = res.write(chunk)
+        } catch {
+          forgetStream(res)
+          if (!res.destroyed) res.destroy()
+          return false
+        }
+        stream.writingFrame.offset = end
+        stream.lastWrittenAt = now()
+        if (end >= buf.length) {
+          delete stream.writingFrame
+          break
+        }
+        if (!ok) {
+          stream.drainingSince = now()
+          stream.drainingBytes = pendingStreamBytes(res, stream)
+          armStreamDrain(res, stream)
+          return true
+        }
+      }
+      if (res.writableLength <= writableLimit) {
+        clearStreamBackpressure(res, stream)
+        flushDeferredRaw(res, stream)
+        flushDeferredStream(res, stream)
+      } else {
+        stream.drainingSince = now()
+        stream.drainingBytes = pendingStreamBytes(res, stream)
+        armStreamDrain(res, stream)
+      }
+      return true
+    }
+
+    function deferStreamEvent(stream: EventStream, event: ChangeEvent | TaskStateEvent, nativeCursor?: string): void {
+      const deferred = (stream.deferred ??= {})
+      if (event.type === 'task-state') {
+        if (!deferred.taskState || event.revision >= deferred.taskState.event.revision) {
+          deferred.taskState = { event, ...(nativeCursor !== undefined ? { nativeCursor } : {}) }
+        }
+        return
+      }
+      if (event.type === 'refresh') {
+        if (!deferred.refresh || event.revision >= deferred.refresh.revision) deferred.refresh = event
+        return
+      }
+      const key = event.sessionId ?? (event.roomLive ? `room:${event.roomLive.roomId}` : '')
+      const map = (deferred.invalidations ??= new Map())
+      const existing = map.get(key)
+      if (!existing || event.revision >= existing.revision) map.set(key, event)
+      if (map.size > 64) {
+        let maxRevision = event.revision
+        for (const item of map.values()) if (item.revision > maxRevision) maxRevision = item.revision
+        map.clear()
+        const collapse: ChangeEvent = {
+          type: 'refresh',
+          instanceId,
+          revision: maxRevision,
+          discoveryEpoch: discoveryEpoch(),
+          directoryEpoch: relayDirectory.epoch(),
+          relayEpoch: relayEpoch(),
+        }
+        if (!deferred.refresh || collapse.revision >= deferred.refresh.revision) deferred.refresh = collapse
+      }
+    }
+
+    function flushDeferredStream(res: ServerResponse, stream: EventStream, supersededTaskRevision?: number): void {
+      const pending = stream.deferred
+      if (!pending) return
+      delete stream.deferred
+      const items: Array<{ event: ChangeEvent | TaskStateEvent; nativeCursor?: string }> = []
+      if (pending.refresh) items.push({ event: pending.refresh })
+      if (pending.invalidations) {
+        for (const item of pending.invalidations.values()) items.push({ event: item })
+      }
+      if (pending.taskState && (supersededTaskRevision === undefined || pending.taskState.event.revision > supersededTaskRevision)) {
+        items.push(pending.taskState)
+      }
+      items.sort((a, b) => a.event.revision - b.event.revision)
+      for (const item of items) {
+        if (streams.get(res) !== stream) return
+        send(res, item.event, undefined, item.nativeCursor)
+      }
+    }
+
+    function armStreamDrain(res: ServerResponse, stream: EventStream): void {
+      if (res.destroyed || res.writableEnded || streams.get(res) !== stream) return
+      if (!stream.drainListener) {
+        const onDrain = () => {
+          if (stream.drainListener !== onDrain) return
+          delete stream.drainListener
+          if (streams.get(res) !== stream) return
+          if (stream.stallTimer !== undefined) {
+            clearTimeout(stream.stallTimer)
+            delete stream.stallTimer
+          }
+          if (stream.writingFrame) {
+            pumpWritingFrame(res, stream)
+            return
+          }
+          clearStreamBackpressure(res, stream)
+          flushDeferredRaw(res, stream)
+          flushDeferredStream(res, stream)
+        }
+        stream.drainListener = onDrain
+        res.once('drain', onDrain)
+      }
+      if (stream.stallTimer === undefined) {
+        const { largeUnreadBytes, drainGraceMs, unreadLargeMs } = streamBackpressureLimits(stream)
+        const graceMs = pendingStreamBytes(res, stream) >= largeUnreadBytes ? unreadLargeMs : drainGraceMs
+        const elapsed = stream.drainingSince !== undefined ? now() - stream.drainingSince : 0
+        const waitMs = Math.max(10, graceMs - elapsed + 10)
+        stream.stallTimer = setTimeout(() => {
+          delete stream.stallTimer
+          if (streams.get(res) !== stream) return
+          const state = recordDrainProgress(res, stream)
+          if (state === 'stalled') {
+            forgetStream(res)
+            if (!res.destroyed) res.destroy()
+            return
+          }
+          if (state === 'clear') {
+            flushDeferredRaw(res, stream)
+            flushDeferredStream(res, stream)
+            return
+          }
+          armStreamDrain(res, stream)
+        }, waitMs)
+        stream.stallTimer.unref()
+      }
+    }
+
     function forgetStream(res: ServerResponse): void {
       const stream = streams.get(res)
       if (!stream) return
+      clearStreamBackpressure(res, stream)
+      delete stream.writingFrame
+      delete stream.deferred
+      delete stream.deferredRaw
       stream.delta?.clear()
       streams.delete(res)
       traffic.close(stream.meter)
@@ -17353,22 +17583,27 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (event.revision < stream.lastSentRevision) return
       // Tool/model phase changes and live room text do not change the desktop directory.
       if (stream.directoryOnly && event.type === 'tasks-invalidated' && (webInvalidations.has(event) || event.roomLive)) return
-      // Disconnect lagging readers; native readers accept windowed frames up to ~400 KiB.
-      // Relay connections pace through 25–400 KiB/s padding grids, so grant a longer drain grace within the 4 MiB hard cap.
-      const isRelayStream = stream.nativeOpening?.listener.listener === 'native-relay'
-      const writableLimit = isRelayStream ? 1_048_576 : stream.nativeOpening ? 524_288 : 262_144
-      const maxDrainingBytes = 4 * 1024 * 1024
-      const drainGraceMs = isRelayStream ? 10_000 : 2_000
-      if (res.writableLength <= writableLimit) {
-        delete stream.drainingSince
-      } else {
-        const draining =
-          stream.drainingSince !== undefined && res.writableLength < maxDrainingBytes && now() - stream.drainingSince <= drainGraceMs
-        if (!draining && (event.type === 'task-state' || !stream.noticeBytesLeft)) {
-          res.destroy()
-          forgetStream(res)
-          return
-        }
+      // Backpressure-aware coalescing: never stack another large frame onto an actively draining socket. Defer to the
+      // latest state until `'drain'`, while still disconnecting truly stalled/unread peers once their grace window lapses.
+      let progress = recordDrainProgress(res, stream)
+      if (progress === 'clear' && stream.deferred) {
+        flushDeferredStream(res, stream, event.type === 'task-state' ? event.revision : undefined)
+        if (streams.get(res) !== stream) return
+        if (event.revision < stream.lastSentRevision) return
+        progress = recordDrainProgress(res, stream)
+      }
+      if (progress === 'stalled') {
+        res.destroy()
+        forgetStream(res)
+        return
+      }
+      if (
+        progress === 'draining'
+        && (stream.writingFrame !== undefined || event.type === 'task-state' || !(stream.noticeBytesLeft && stream.noticeBytesLeft > 0))
+      ) {
+        deferStreamEvent(stream, event, nativeCursorOverride)
+        armStreamDrain(res, stream)
+        return
       }
       if (stream.nativeOpening) {
         if (event.type === 'task-state') stream.nativeOpening.padding?.activity(res, ACTIVE_STATUSES.has(event.detail.summary.status))
@@ -17440,27 +17675,43 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     }
 
     function write(res: ServerResponse, stream: EventStream, kind: FrameKind, frame: string, sessionId?: string): boolean {
-      const isRelayStream = stream.nativeOpening?.listener.listener === 'native-relay'
-      const writableLimit = isRelayStream ? 1_048_576 : stream.nativeOpening ? 524_288 : 262_144
-      const maxDrainingBytes = 4 * 1024 * 1024
-      const drainGraceMs = isRelayStream ? 10_000 : 2_000
+      const { writableLimit, maxDrainingBytes } = streamBackpressureLimits(stream)
       const bytes = Buffer.byteLength(frame)
-      if (res.writableLength <= writableLimit) {
-        delete stream.drainingSince
-      }
-      const behind = res.writableLength > writableLimit
-      const noticeBytesLeft = stream.noticeBytesLeft ?? 0
-      const withinNotice = behind && bytes <= noticeBytesLeft
-      const draining =
-        behind
-        && !withinNotice
-        && stream.drainingSince !== undefined
-        && res.writableLength + bytes <= maxDrainingBytes
-        && now() - stream.drainingSince <= drainGraceMs
-      if (res.destroyed || res.writableEnded || (behind && !withinNotice && !draining)) {
+      if (res.destroyed || res.writableEnded) {
         forgetStream(res)
         if (!res.destroyed) res.destroy()
         return false
+      }
+      if (stream.writingFrame) {
+        const progress = recordDrainProgress(res, stream)
+        if (progress === 'stalled') {
+          forgetStream(res)
+          if (!res.destroyed) res.destroy()
+          return false
+        }
+        // Never interleave another SSE frame into the middle of a chunked frame; queue small non-revision frames behind it.
+        const queued = (stream.deferredRaw ??= [])
+        if (queued.length < 32) queued.push({ kind, frame, ...(sessionId ? { sessionId } : {}) })
+        armStreamDrain(res, stream)
+        return true
+      }
+      const progress = recordDrainProgress(res, stream)
+      const behind = progress !== 'clear'
+      const noticeBytesLeft = stream.noticeBytesLeft ?? 0
+      const withinNotice = behind && bytes <= noticeBytesLeft
+      const draining = behind && !withinNotice && progress === 'draining' && res.writableLength + bytes <= maxDrainingBytes
+      if (behind && !withinNotice && !draining) {
+        forgetStream(res)
+        if (!res.destroyed) res.destroy()
+        return false
+      }
+      if (!behind && bytes > writableLimit) {
+        // Stream large frames in `writableLimit`-sized slices paced by `'drain'` so libuv does not hold one multi-MB
+        // uv_write opaque to progress checks and peak socket buffer stays bounded to one slice.
+        const buf = Buffer.from(frame)
+        stream.writingFrame = { buf, offset: 0 }
+        traffic.frame(stream.meter, kind, bytes, sessionId)
+        return pumpWritingFrame(res, stream)
       }
       try {
         res.write(frame)
@@ -17471,18 +17722,20 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       }
       stream.lastWrittenAt = now()
       if (res.writableLength <= writableLimit) {
-        delete stream.drainingSince
+        clearStreamBackpressure(res, stream)
       } else {
         stream.drainingSince ??= now()
+        stream.drainingBytes = pendingStreamBytes(res, stream)
         if (withinNotice) stream.noticeBytesLeft = noticeBytesLeft - bytes
         else if (stream.noticeBytesLeft === undefined) {
           // Node may keep the frame queued until this broadcast returns, even when the peer is reading.
-          // Allow the same batch's small trailing events; across turns the 2 s / 2 MiB drain window applies.
+          // Allow the same batch's small trailing events; subsequent bursts coalesce until `'drain'`.
           stream.noticeBytesLeft = 16 * 1024
           queueMicrotask(() => {
             delete stream.noticeBytesLeft
           })
         }
+        armStreamDrain(res, stream)
       }
       traffic.frame(stream.meter, kind, bytes, sessionId)
       return true
@@ -17540,6 +17793,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         if (!streamAllowed(stream)) continue
         if (devices.get(stream.deviceId)?.dataScope !== 'all') continue
         if (stream.nativeOpening) continue
+        // Ephemeral live preview frames yield while the socket is already draining larger session data.
+        if (stream.writingFrame !== undefined || res.writableLength > streamBackpressureLimits(stream).writableLimit) continue
         write(res, stream, 'agent-room.live', frame)
       }
     }
@@ -18314,6 +18569,17 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         const isRelayStream = stream.nativeOpening?.listener.listener === 'native-relay'
         const lastWritten = stream.lastWrittenAt ?? 0
         if (isRelayStream && adaptiveRelay && lastWritten > 0 && current - lastWritten < 28_000) continue
+        // Real data is already queued on the wire: check drain progress rather than stacking a heartbeat on top.
+        if (stream.writingFrame !== undefined || res.writableLength > streamBackpressureLimits(stream).writableLimit) {
+          const progress = recordDrainProgress(res, stream)
+          if (progress === 'stalled') {
+            forgetStream(res)
+            if (!res.destroyed) res.destroy()
+          } else if (progress === 'draining') {
+            armStreamDrain(res, stream)
+          }
+          continue
+        }
         write(res, stream, 'heartbeat', stream.nativeOpening ? `id: ${nativeReplay.cursor()}\n: heartbeat\n\n` : ': heartbeat\n\n')
       }
     }, 15_000)

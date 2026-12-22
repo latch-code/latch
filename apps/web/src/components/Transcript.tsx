@@ -27,6 +27,7 @@ import {
   capRows,
   deliveryWords,
   gatheredWork,
+  hasActiveSubagent,
   planStepActivity,
   reasoningSections,
   isBlocked,
@@ -1714,6 +1715,7 @@ export const Transcript = memo(function Transcript({
     const teamReturn = turn.user && !speaker ? returnOf(turn.user, teams) : false
     const insert = inserts?.get(turn.key)
     const turnPlan = turn.user?.turn?.plan?.length ? turn.user.turn.plan : latest ? fallbackSessionPlan : undefined
+    const hasLiveSubagent = committed.replies.some(hasActiveSubagent)
     const row = (
       <TurnView
         key={turn.key}
@@ -1735,7 +1737,7 @@ export const Transcript = memo(function Transcript({
             && !frozen
             && !detail.summary.live?.harnessQueue
             && !detail.summary.live?.queued,
-          frozen: frozen && trailingLive,
+          frozen: frozen && (trailingLive || hasLiveSubagent),
           person: speaker !== undefined,
         }}
         {...(engine ? { engine } : {})}

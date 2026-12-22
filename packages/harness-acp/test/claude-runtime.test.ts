@@ -411,6 +411,130 @@ describe('the Claude Agent SDK wire under the runtime', () => {
     expect(said(detail)).toContain('noted')
     expect(decided).toMatchObject({ behavior: 'allow', updatedInput: { answers: { 'Which colour?': 'Green' } } })
   })
+
+  it('keeps a background Claude subagent running past parent idle, batches its steps, and settles cleanly on task_notification', async () => {
+    let activeQuery: ScriptedQuery | undefined
+    const t = await computer(async (query, prompt) => {
+      activeQuery = query
+      query.send({
+        type: 'assistant',
+        parent_tool_use_id: null,
+        message: {
+          id: 'm-parent-1',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'toolu_bg',
+              name: 'Agent',
+              input: {
+                subagent_type: 'general-purpose',
+                description: 'Inspect repository',
+                prompt: 'Audit modules',
+                run_in_background: true,
+              },
+            },
+          ],
+        },
+      })
+      query.send({
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'task-bg-1',
+        tool_use_id: 'toolu_bg',
+        description: 'Inspect repository',
+        is_backgrounded: true,
+      })
+      query.send({
+        type: 'user',
+        parent_tool_use_id: null,
+        tool_use_result: {
+          status: 'async_launched',
+          isAsync: true,
+          agentId: 'task-bg-1',
+          description: 'Inspect repository',
+          prompt: 'Audit modules',
+          outputFile: '/tmp/out',
+        },
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'toolu_bg',
+              content: 'Async agent launched successfully. (This tool result is internal metadata)',
+            },
+          ],
+        },
+      })
+      query.send({
+        type: 'assistant',
+        parent_tool_use_id: null,
+        message: { id: 'm-parent-2', content: [{ type: 'text', text: 'Dispatched background agent.' }] },
+      })
+      query.send({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        user_message_uuid: prompt.uuid,
+        usage: { input_tokens: 10, output_tokens: 5 },
+      })
+    })
+    const bridge = await t.open()
+    const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
+    const { sessionId } = await bridge.createTask({ prompt: 'run bg', requestId: rid(), cwd: t.main, expectedLaunchHash: launchHash })
+    const afterTurn = await settled(bridge, sessionId)
+    expect(afterTurn.summary.status).toBe('idle')
+    const subBefore = afterTurn.messages.find(m => m.subagent)?.subagent
+    expect(subBefore).toMatchObject({
+      title: 'general-purpose',
+      description: 'Inspect repository',
+      status: 'running',
+      async: true,
+      stoppable: true,
+    })
+    expect(subBefore?.result).toBeUndefined()
+
+    // Background child emits a burst of 12 tool steps after parent turn settled; runtime batches them cleanly.
+    let notices = 0
+    const off = bridge.subscribe(changedId => {
+      if (changedId === sessionId) notices++
+    })
+    for (let i = 0; i < 12; i++) {
+      activeQuery!.send({
+        type: 'assistant',
+        parent_tool_use_id: 'toolu_bg',
+        message: {
+          id: `bg-m-${i}`,
+          content: [{ type: 'tool_use', id: `bg-t-${i}`, name: 'Read', input: { file_path: `/work/file-${i}.ts` } }],
+        },
+      })
+      activeQuery!.send({
+        type: 'user',
+        parent_tool_use_id: 'toolu_bg',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `bg-t-${i}`, content: `body ${i}` }] },
+      })
+    }
+    const mid = await until(bridge, sessionId, d => (d.messages.find(m => m.subagent)?.subagent?.steps.length ?? 0) === 12)
+    expect(notices).toBeLessThan(12)
+    expect(mid.messages.find(m => m.subagent)?.subagent?.status).toBe('running')
+    off()
+
+    // Completion notification settles the subagent cleanly and releases unsettled-child guards.
+    activeQuery!.send({
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 'task-bg-1',
+      tool_use_id: 'toolu_bg',
+      status: 'completed',
+      output_file: '/tmp/out',
+      summary: 'Audit complete: 12 files checked.',
+    })
+    const done = await until(bridge, sessionId, d => d.messages.find(m => m.subagent)?.subagent?.status === 'done')
+    const subDone = done.messages.find(m => m.subagent)!.subagent!
+    expect(subDone.stoppable).toBeUndefined()
+    expect(subDone.result).toBe('Audit complete: 12 files checked.')
+    expect(subDone.stats?.completedAt).toBeDefined()
+  })
 })
 
 describe('Claude’s own store under the runtime (a configuration directory of the test’s own)', () => {

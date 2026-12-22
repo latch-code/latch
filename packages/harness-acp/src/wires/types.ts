@@ -72,6 +72,8 @@ export interface AgentWire {
   /** It answers `CARRY_METHOD`. */
   readonly carries?: true
   readonly codexTeam?: 'available' | 'disabled' | undefined
+  /** Whether a background child subagent on this live wire is still actively running. */
+  hasActiveSubagent?(sessionId?: string): boolean
   hasActiveCodexMember?(threadId?: string): boolean
   reconcileCodexTeam?(savedMember?: (rootThreadId: string, childThreadId: string, childTurnId?: string) => boolean): void
 }

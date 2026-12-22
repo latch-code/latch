@@ -9147,11 +9147,36 @@ export class AgentRuntime implements Bridge {
         }
       }
       const stillWorking = new Set<string>()
+      const activeChildren = new Set<Child>()
+      const liveAttached = status === 'idle' && run.live !== undefined && this.lives.get(run.taskId) === run.live && !run.live.wire.stopping
+      const isLiveChild = (child: Child): boolean => {
+        if (!liveAttached || !run.live) return false
+        const row = this.childRow(task, child)
+        if (!row) return false
+        return (
+          (Boolean(row.subagent?.team) && run.live.wire.hasActiveCodexMember?.(child.acpSessionId) === true)
+          || run.live.wire.hasActiveSubagent?.(child.acpSessionId) === true
+        )
+      }
+      const hasLiveAncestor = (child: Child): boolean => {
+        for (let current: Child | undefined = child; current; current = current.parent) {
+          if (activeChildren.has(current)) return true
+        }
+        return false
+      }
+      for (const child of new Set(run.live?.children.values() ?? [])) {
+        if (child.taskId !== run.taskId) continue
+        if (isLiveChild(child)) {
+          activeChildren.add(child)
+          const row = this.childRow(task, child)
+          if (row) stillWorking.add(row.id)
+        }
+      }
       for (const child of new Set(run.live?.children.values() ?? [])) {
         if (child.taskId !== run.taskId) continue
         const row = this.childRow(task, child)
         if (!row) continue
-        if (row.subagent?.team && run.live?.wire.hasActiveCodexMember?.(child.acpSessionId)) {
+        if (hasLiveAncestor(child)) {
           stillWorking.add(row.id)
           continue
         }
@@ -9162,12 +9187,13 @@ export class AgentRuntime implements Bridge {
       // Completed children need no more polling unless the agent resumes them.
       for (const child of new Set(run.live?.children.values() ?? [])) {
         if (child.taskId !== run.taskId) continue
+        if (hasLiveAncestor(child)) continue
         // A stop it never answered is over with the turn: its row now says its state is unknown.
         delete child.stopping
         const row = this.childRow(task, child)
-        const status = row ? row.subagent?.status : child.status
-        if (status === 'done' || status === 'failed' || status === 'cancelled') child.ended = true
-        else if (status === 'unknown') child.status = 'unknown'
+        const childStatus = row ? row.subagent?.status : child.status
+        if (childStatus === 'done' || childStatus === 'failed' || childStatus === 'cancelled') child.ended = true
+        else if (childStatus === 'unknown') child.status = 'unknown'
       }
       // Output after the latest addition is the only sign the agent went on with it; without one, the person is told.
       if (status !== 'idle' && run.steersSinceOutput?.size)
@@ -11721,7 +11747,7 @@ export class AgentRuntime implements Bridge {
         if (!parsed.success) return
         this.announceChild(live, task, run, undefined, parsed.data)
         run?.wakeReactiveWait?.()
-        if (parsed.data.team && !run) this.scheduleIdle(taskId)
+        if (!run) this.scheduleIdle(taskId)
         staticUnchanged = true
         break
       }
@@ -12573,7 +12599,7 @@ export class AgentRuntime implements Bridge {
       if (meta?.parentCallId) child.parentCallId = meta.parentCallId
       if (meta?.expectedChildSuffix) child.expectedChildSuffix = meta.expectedChildSuffix
       if (meta?.nativeSessionId) child.nativeSessionId = meta.nativeSessionId
-      if (meta?.async) child.async = true
+      if (meta?.async || update.async) child.async = true
       if (meta?.spawnWave !== undefined) child.spawnWave = meta.spawnWave
       if (update.capabilities !== undefined) child.cancellable = !!update.capabilities?.cancel
       if (child.stopping && (update.state?.state === 'idle' || update.state?.state === 'unknown'))
@@ -12585,7 +12611,11 @@ export class AgentRuntime implements Bridge {
         patchSubagent(shown, effectiveUpdate, this.redact, this.now())
         this.addTeamEvidence(shown, evidence, memberId, task, run)
         child.title = shown.subagent!.title
-        if (shown.subagent!.status) child.status = shown.subagent!.status
+        const nextStatus = shown.subagent!.status
+        if (nextStatus) {
+          child.status = nextStatus
+          if (nextStatus === 'done' || nextStatus === 'failed' || nextStatus === 'cancelled') child.ended = true
+        }
         return
       }
     } else {
@@ -12603,7 +12633,7 @@ export class AgentRuntime implements Bridge {
         ...(meta?.parentCallId ? { parentCallId: meta.parentCallId } : {}),
         ...(meta?.expectedChildSuffix ? { expectedChildSuffix: meta.expectedChildSuffix } : {}),
         ...(meta?.nativeSessionId ? { nativeSessionId: meta.nativeSessionId } : {}),
-        ...(meta?.async ? { async: true } : {}),
+        ...(meta?.async || update.async ? { async: true } : {}),
         ...(meta?.spawnWave !== undefined ? { spawnWave: meta.spawnWave } : {}),
       }
       live.children.set(update.sessionId, child)
@@ -12612,13 +12642,20 @@ export class AgentRuntime implements Bridge {
       if (evidence?.recovered && existingRow.subagent?.status && existingRow.subagent.status !== 'unknown') delete update.state
       patchSubagent(existingRow, update, this.redact, this.now())
       this.addTeamEvidence(existingRow, evidence, memberId, task, run)
+      const nextStatus = existingRow.subagent?.status
+      if (nextStatus) {
+        child.status = nextStatus
+        if (nextStatus === 'done' || nextStatus === 'failed' || nextStatus === 'cancelled') child.ended = true
+      }
       return
     }
     const row = subagentRow(rowId ?? `subagent:${randomUUID()}`, update, this.redact, this.now(), child)
     this.addTeamEvidence(row, evidence, memberId, task, run)
     child.title = row.subagent!.title
-    if (row.subagent!.status) child.status = row.subagent!.status
-    else delete child.status
+    if (row.subagent!.status) {
+      child.status = row.subagent!.status
+      if (child.status === 'done' || child.status === 'failed' || child.status === 'cancelled') child.ended = true
+    } else delete child.status
     child.rowIndex = siblings.length
     child.messageId = row.id
     if (holder) {
@@ -12809,16 +12846,21 @@ export class AgentRuntime implements Bridge {
     const run = candidate?.sent && candidate.live === live ? candidate : undefined
     if (run) run.lastEventAt = this.clock()
     // Nothing is stopping the turn or this subagent: more of what it is already writing or printing may wait for `lag`.
-    const batching = this.batchable(run) && !child.stopping
-    /** Set when only such output came: whether it changed anything. */
+    // Background subagents after their parent turn ended also coalesce routine steps so long bursts stay bounded.
+    const backgroundBatch = !run && !live.wire.stopping && !child.stopping && (child.async === true || row?.subagent?.async === true)
+    const batching = (this.batchable(run) || (!run && !live.wire.stopping)) && !child.stopping
+    /** Set when only routine output came: whether it changed anything. */
     let progress: boolean | undefined
+    /** True when the update carries a lifecycle transition or security/approval change that must persist at once. */
+    let urgentWrite = false
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
         const parsed = chunkUpdate.safeParse(update)
         const piece = parsed.success && parsed.data.content.type === 'text' ? (parsed.data.content.text ?? '') : ''
         if (!piece || !row) return
-        // A new text step is announced at once; more of the one it continues waits.
-        if (batching && child.textStep !== undefined && row.subagent?.steps.at(-1)?.id === child.textStep) progress = true
+        // A new text step is announced at once during an active turn; continued text and background bursts wait.
+        if (backgroundBatch || (batching && child.textStep !== undefined && row.subagent?.steps.at(-1)?.id === child.textStep))
+          progress = true
         if (row.subagent) row.subagent.observability = 'streamed'
         childText(child, row, piece, this.now())
         break
@@ -12830,7 +12872,10 @@ export class AgentRuntime implements Bridge {
         const own = reportedToolFields(parsed.data, this.selection.profile?.wire)
         const denial = this.selection.profile?.readDenial?.(update)
         const nestedCall = !denial ? this.selection.profile?.readSubagentCall?.(own, update) : undefined
-        if (nestedCall && this.applySubagentCall(live, task, run, child, own, nestedCall)) break
+        if (nestedCall && this.applySubagentCall(live, task, run, child, own, nestedCall)) {
+          urgentWrite = true
+          break
+        }
         const prior =
           batching && !denial && !nestedCall && !child.loose.has(own.toolCallId) && outputOnly(own, update)
             ? child.tools.get(own.toolCallId)
@@ -12842,13 +12887,18 @@ export class AgentRuntime implements Bridge {
         if (!row) return
         const next = toolMessage(state)
         upsertStep(row, next)
-        if (shown && state === prior && streaming(state)) progress = !isDeepStrictEqual(shown, next)
+        const attention = Boolean(denial) || state.awaiting > 0 || Boolean(state.blocked) || state.judged?.outcome === 'denied'
+        if (attention) urgentWrite = true
+        else if (backgroundBatch) progress = true
+        else if (shown && state === prior && streaming(state)) progress = !isDeepStrictEqual(shown, next)
         break
       }
       case 'subagent_update': {
         const parsed = subagentUpdate.safeParse(update)
         if (!parsed.success) return
         this.announceChild(live, task, run, child, parsed.data)
+        if (!run) this.scheduleIdle(child.taskId)
+        urgentWrite = true
         break
       }
       case 'current_mode_update': {
@@ -12880,8 +12930,13 @@ export class AgentRuntime implements Bridge {
         : topIndex !== undefined
           ? { index: topIndex }
           : 'all'
-    this.touch(task, 'soon', { messages: dirty, staticUnchanged: true })
-    this.mark(task.summary.id, { keepCaches: true })
+    if (urgentWrite) {
+      this.touch(task, 'soon', { messages: dirty, staticUnchanged: true })
+      this.mark(task.summary.id, { keepCaches: true })
+    } else {
+      this.touch(task, 'progress', { messages: dirty, staticUnchanged: true })
+      this.markProgress(task.summary.id)
+    }
     this.notify(task.summary.id)
   }
 

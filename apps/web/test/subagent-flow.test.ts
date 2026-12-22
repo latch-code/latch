@@ -2,8 +2,24 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { Approval, Message, Subagent, TaskDetail } from '@latch-code/protocol'
-import { joinSubagentSteps, projectTurns, runStatus, subagentDuration, subagentStepCount, subagentTicker } from '../src/conversation.ts'
-import { SubagentApprovals, SubagentConversation, SubagentGroup, SubagentInspect, SubagentRow } from '../src/components/SubagentRow.tsx'
+import {
+  cleanSubagentResult,
+  hasActiveSubagent,
+  joinSubagentSteps,
+  projectTurns,
+  runStatus,
+  subagentDuration,
+  subagentStepCount,
+  subagentTicker,
+} from '../src/conversation.ts'
+import {
+  SubagentApprovals,
+  SubagentConversation,
+  SubagentGroup,
+  SubagentInspect,
+  SubagentRow,
+  SubagentStop,
+} from '../src/components/SubagentRow.tsx'
 import { Transcript } from '../src/components/Transcript.tsx'
 import { TranscriptHydrationContext } from '../src/components/transcriptHydration.ts'
 import { overviewAgents } from '../src/shell/overviewAgents.ts'
@@ -394,5 +410,82 @@ describe('subagent execution flow presentation', () => {
     expect(inspectorHtml).toContain('1 / 2')
     expect(inspectorHtml).toContain('120 tokens')
     expect(inspectorHtml).toContain('定位到对话位置')
+  })
+
+  it('filters legacy async-launch placeholders, shows background badges while running, and freezes live subagents on idle turns when offline', () => {
+    const placeholder = 'Async agent launched successfully.\nagentId: a1 (This tool result is internal metadata)'
+    expect(cleanSubagentResult(placeholder)).toBeUndefined()
+    expect(cleanSubagentResult('Real report')).toBe('Real report')
+
+    const launching: Subagent = {
+      title: 'general-purpose',
+      description: 'Compare desktop & mobile layouts',
+      status: 'running',
+      async: true,
+      stoppable: true,
+      result: placeholder,
+      steps: [],
+    }
+    expect(subagentTicker(launching)).toBe('Compare desktop & mobile layouts')
+
+    const settledLegacy: Subagent = {
+      title: 'general-purpose',
+      description: 'Compare desktop & mobile layouts',
+      status: 'done',
+      async: true,
+      result: placeholder,
+      steps: [{ id: 'a-last', role: 'assistant', text: 'Comparison finished.' }],
+    }
+    expect(subagentTicker(settledLegacy)).toBe('Comparison finished.')
+    const legacyConvoHtml = renderToStaticMarkup(
+      createElement(SubagentConversation, { agent: settledLegacy, approvals: [], frozen: false }),
+    )
+    expect(legacyConvoHtml).not.toContain('Async agent launched successfully')
+    expect(legacyConvoHtml).toContain('Comparison finished.')
+
+    const bgRow = subagentMessage('sub-bg', launching, { state: 'running', createdAt: '2026-12-01T10:00:00.000Z' })
+    expect(hasActiveSubagent(bgRow)).toBe(true)
+    const connectedRowHtml = renderToStaticMarkup(
+      createElement(SubagentStop.Provider, { value: async () => {} }, createElement(SubagentRow, { message: bgRow, frozen: false })),
+    )
+    expect(connectedRowHtml).toContain('>后台<')
+    expect(connectedRowHtml).toContain('停止')
+
+    const settledRowHtml = renderToStaticMarkup(
+      createElement(SubagentRow, { message: subagentMessage('sub-done', settledLegacy), frozen: false }),
+    )
+    expect(settledRowHtml).not.toContain('>后台<')
+
+    // On an already-idle turn with a background subagent still running, disconnecting freezes its row and hides Stop.
+    const idleDetail: TaskDetail = {
+      summary: { id: 's-bg', harnessId: 'claude', title: 'Background run', status: 'idle', updatedAt: '2026-12-01T10:00:05.000Z' },
+      messages: [
+        { id: 'u1', role: 'user', text: 'launch', createdAt: '2026-12-01T10:00:00.000Z' },
+        bgRow,
+        { id: 'a1', role: 'assistant', text: 'Waiting on worker.', createdAt: '2026-12-01T10:00:02.000Z' },
+      ],
+      approvals: [],
+      liveText: '',
+      cursor: 1,
+    }
+    const onlineTranscript = renderToStaticMarkup(
+      createElement(Transcript, {
+        detail: idleDetail,
+        approvals: [],
+        harnessName: 'Claude Agent',
+        onStopSubagent: async () => {},
+      }),
+    )
+    expect(onlineTranscript).toContain('停止子 Agent general-purpose')
+    const offlineTranscript = renderToStaticMarkup(
+      createElement(Transcript, {
+        detail: idleDetail,
+        approvals: [],
+        harnessName: 'Claude Agent',
+        frozenAt: Date.now(),
+        onStopSubagent: async () => {},
+      }),
+    )
+    expect(offlineTranscript).not.toContain('停止子 Agent general-purpose')
   })
 })

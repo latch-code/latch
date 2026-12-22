@@ -1439,6 +1439,35 @@ it('normalizes delegation calls across Claude, OpenCode, Goose and Antigravity a
     }),
   ).toMatchObject({ kind: 'spawn', title: 'linter', prompt: 'Check lint' })
 
+  // Claude auto-backgrounded / async-launched subagents stay running without exposing internal launch metadata as result.
+  const asyncMetaCall = readClaudeSubagentCall(
+    {
+      toolCallId: 'cl-async-1',
+      name: 'Agent',
+      status: 'completed',
+      rawInput: { description: 'Deep audit', subagent_type: 'general-purpose', prompt: 'Audit all' },
+      content: [
+        { type: 'content', content: { type: 'text', text: 'Async agent launched successfully. (This tool result is internal metadata)' } },
+      ],
+    },
+    { sessionUpdate: 'tool_call_update', _meta: { claudeCode: { toolName: 'Agent', asyncLaunched: true } } },
+  )
+  expect(asyncMetaCall).toMatchObject({ kind: 'spawn', title: 'general-purpose', async: true, status: 'running' })
+  expect(asyncMetaCall).not.toHaveProperty('result')
+
+  const asyncPlaceholderCall = readClaudeSubagentCall(
+    {
+      toolCallId: 'cl-async-2',
+      name: 'Agent',
+      status: 'completed',
+      rawOutput: { status: 'async_launched', isAsync: true, agentId: 'a-1' },
+      content: [{ type: 'content', content: { type: 'text', text: 'Async agent launched successfully.' } }],
+    },
+    { sessionUpdate: 'tool_call_update' },
+  )
+  expect(asyncPlaceholderCall).toMatchObject({ kind: 'spawn', async: true, status: 'running' })
+  expect(asyncPlaceholderCall).not.toHaveProperty('result')
+
   // Non-delegation tools are untouched.
   expect(
     readClaudeSubagentCall({ toolCallId: 'b1', name: 'Bash', rawInput: { command: 'ls' } }, { sessionUpdate: 'tool_call' }),
