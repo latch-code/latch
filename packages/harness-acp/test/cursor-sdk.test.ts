@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -327,6 +327,512 @@ describe('Cursor through its official SDK', () => {
     await expect(opened.wire.request('initialize', { protocolVersion: 1 }, 10_000)).rejects.toMatchObject({ code: 'cursor-key-missing' })
     expect(await calls(opened.log)).toEqual([])
   })
+
+  it('omits MCP servers and reports mcpDisabled in read-only and sandbox, enabling them only in full', async () => {
+    const opened = await openWire()
+    await opened.wire.request('initialize', { protocolVersion: 1 }, 10_000)
+    const { sessionId } = (await opened.wire.request(
+      'session/new',
+      {
+        cwd: opened.root,
+        mcpServers: [{ name: 'latch-skills', command: '/bin/true', args: [], env: [] }],
+      },
+      10_000,
+    )) as { sessionId: string }
+    expect(opened.wire.mcpDisabled).toBe(true)
+    expect((await calls(opened.log)).find(call => call.call === 'create')).toMatchObject({ mcpServers: null })
+
+    await opened.wire.request('session/set_config_option', { sessionId, configId: 'mode', value: 'sandbox' }, 10_000)
+    expect(opened.wire.mcpDisabled).toBe(true)
+    expect((await calls(opened.log)).filter(call => call.call === 'resume').at(-1)).toMatchObject({
+      sandbox: true,
+      mcpServers: null,
+    })
+
+    await opened.wire.request('session/set_config_option', { sessionId, configId: 'mode', value: 'full' }, 10_000)
+    expect(opened.wire.mcpDisabled).toBe(false)
+    expect((await calls(opened.log)).filter(call => call.call === 'resume').at(-1)).toMatchObject({
+      sandbox: false,
+      mcpServers: ['latch-skills'],
+    })
+  })
+
+  it('recovers from AgentBusyError and stale persisted active runs by retrying once with local.force', async () => {
+    const dir = await scratch()
+    const sdkPath = join(dir, 'busy-sdk.mjs')
+    await writeFile(
+      sdkPath,
+      `
+import { appendFileSync } from 'node:fs'
+const LOG = process.env.FAKE_CURSOR_LOG
+const log = entry => { if (LOG) appendFileSync(LOG, JSON.stringify(entry) + '\\n') }
+export class JsonlLocalAgentStore { constructor(root) { this.root = root } }
+class BusyRun {
+  constructor(id, text, onDelta) { this.id = id; this.text = text; this.onDelta = onDelta }
+  async *stream() { this.onDelta?.({ update: { type: 'text-delta', text: 'recovered:' + this.text } }) }
+  async wait() { return { id: this.id, status: 'finished' } }
+  async cancel() {}
+}
+class BusyAgent {
+  constructor(agentId) { this.agentId = agentId; this.attempt = 0 }
+  async send(message, options) {
+    const text = typeof message === 'string' ? message : message.text
+    const force = Boolean(options?.local?.force)
+    log({ call: 'send', agentId: this.agentId, text, force, model: options?.model })
+    if (!force && text === 'busy-error') {
+      const error = new Error('Agent is busy')
+      error.name = 'AgentBusyError'
+      throw error
+    }
+    if (!force && text === 'stale-active') {
+      const error = new Error('Agent ' + this.agentId + ' already has active run')
+      error.name = 'UnknownAgentError'
+      throw error
+    }
+    return new BusyRun('run-' + (++this.attempt), text, options?.onDelta)
+  }
+  async getUsage() { return {} }
+  close() {}
+  async [Symbol.asyncDispose]() {}
+}
+export const Agent = {
+  async create() { return new BusyAgent('agent-busy') },
+  async resume(agentId) { return new BusyAgent(agentId) },
+}
+export const Cursor = { models: { async list() { return [{ id: 'gpt-5', displayName: 'GPT-5' }] } } }
+`,
+    )
+    setCursorSdkModule(sdkPath)
+    const opened = await openWire()
+    await opened.wire.request('initialize', { protocolVersion: 1 }, 10_000)
+    const { sessionId } = (await opened.wire.request(
+      'session/resume',
+      { sessionId: 'agent-crashed', cwd: opened.root, mcpServers: [] },
+      10_000,
+    )) as { sessionId: string }
+
+    await expect(opened.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'busy-error' }] })).resolves.toEqual({
+      stopReason: 'end_turn',
+    })
+    await expect(opened.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'stale-active' }] })).resolves.toEqual({
+      stopReason: 'end_turn',
+    })
+
+    const sends = (await calls(opened.log)).filter(call => call.call === 'send')
+    expect(sends).toEqual([
+      expect.objectContaining({ agentId: 'agent-crashed', text: 'busy-error', force: false }),
+      expect.objectContaining({ agentId: 'agent-crashed', text: 'busy-error', force: true }),
+      expect.objectContaining({ agentId: 'agent-crashed', text: 'stale-active', force: false }),
+      expect.objectContaining({ agentId: 'agent-crashed', text: 'stale-active', force: true }),
+    ])
+    const chunks = opened.updates
+      .filter(update => update.sessionUpdate === 'agent_message_chunk')
+      .map(update => (update.content as { text: string }).text)
+    expect(chunks).toEqual(['recovered:busy-error', 'recovered:stale-active'])
+  })
+
+  it('cancels an in-flight send cleanly when shutting down while sending', async () => {
+    const dir = await scratch()
+    const sdkPath = join(dir, 'shutdown-sending-sdk.mjs')
+    await writeFile(
+      sdkPath,
+      `
+import { appendFileSync } from 'node:fs'
+const LOG = process.env.FAKE_CURSOR_LOG
+const log = entry => { if (LOG) appendFileSync(LOG, JSON.stringify(entry) + '\\n') }
+export class JsonlLocalAgentStore { constructor(root) { this.root = root } }
+class DelayedRun {
+  constructor() { this.id = 'run-1' }
+  async *stream() {}
+  async wait() { return { id: this.id, status: 'cancelled' } }
+  async cancel() { log({ call: 'cancel', runId: this.id }) }
+}
+class DelayedAgent {
+  constructor() { this.agentId = 'agent-1' }
+  async send() {
+    log({ call: 'send-start' })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    return new DelayedRun()
+  }
+  async getUsage() { return {} }
+  close() {}
+  async [Symbol.asyncDispose]() {
+    await new Promise(resolve => setTimeout(resolve, 150))
+    log({ call: 'dispose' })
+  }
+}
+export const Agent = { async create() { return new DelayedAgent() }, async resume() { return new DelayedAgent() } }
+export const Cursor = { models: { async list() { return [{ id: 'gpt-5', displayName: 'GPT-5' }] } } }
+`,
+    )
+    setCursorSdkModule(sdkPath)
+    const opened = await openWire()
+    const sessionId = await session(opened)
+    const turn = opened.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'slow-send' }] })
+    await expect.poll(async () => (await calls(opened.log)).some(call => call.call === 'send-start')).toBe(true)
+    const exit = await opened.wire.stop('stop', 2_000)
+    await expect(turn).resolves.toEqual({ stopReason: 'cancelled' })
+    expect(exit.code).toBe(0)
+    expect((await calls(opened.log)).some(call => call.call === 'cancel')).toBe(true)
+  })
+
+  it('resets active run cleanly when a deferred cancelSoon throws', async () => {
+    const dir = await scratch()
+    const sdkPath = join(dir, 'cancel-throw-sdk.mjs')
+    await writeFile(
+      sdkPath,
+      `
+import { appendFileSync } from 'node:fs'
+const LOG = process.env.FAKE_CURSOR_LOG
+const log = entry => { if (LOG) appendFileSync(LOG, JSON.stringify(entry) + '\\n') }
+export class JsonlLocalAgentStore { constructor(root) { this.root = root } }
+class CancelRun {
+  constructor(id, failCancel, onDelta) { this.id = id; this.failCancel = failCancel; this.onDelta = onDelta }
+  async *stream() { this.onDelta?.({ update: { type: 'text-delta', text: 'ok-' + this.id } }) }
+  async wait() { return { id: this.id, status: 'finished' } }
+  async cancel() {
+    log({ call: 'cancel', runId: this.id })
+    if (this.failCancel) throw new Error('cancel boom')
+  }
+}
+class CancelAgent {
+  constructor() { this.agentId = 'agent-1'; this.n = 0 }
+  async send(message, options) {
+    const text = typeof message === 'string' ? message : message.text
+    log({ call: 'send', text })
+    if (text === 'first') await new Promise(resolve => setTimeout(resolve, 150))
+    return new CancelRun('run-' + (++this.n), text === 'first', options?.onDelta)
+  }
+  async getUsage() { return {} }
+  close() {}
+  async [Symbol.asyncDispose]() {}
+}
+export const Agent = { async create() { return new CancelAgent() }, async resume() { return new CancelAgent() } }
+export const Cursor = { models: { async list() { return [{ id: 'gpt-5', displayName: 'GPT-5' }] } } }
+`,
+    )
+    setCursorSdkModule(sdkPath)
+    const opened = await openWire()
+    const sessionId = await session(opened)
+    const first = opened.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'first' }] })
+    await expect.poll(async () => (await calls(opened.log)).some(call => call.call === 'send' && call.text === 'first')).toBe(true)
+    opened.wire.notify('session/cancel', { sessionId })
+    await expect(first).rejects.toMatchObject({ message: 'cancel boom' })
+
+    // Neither configure nor a follow-up prompt is wedged with "A turn is running".
+    await expect(
+      opened.wire.request('session/set_config_option', { sessionId, configId: 'model', value: 'gpt-5' }, 10_000),
+    ).resolves.toMatchObject({ configOptions: expect.any(Array) })
+    await expect(opened.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'second' }] })).resolves.toEqual({
+      stopReason: 'end_turn',
+    })
+  })
+
+  it('normalizes real SDK mcp tools, preserves task subagent payloads, detects non-shell errors, and preserves causal text/tool order', async () => {
+    const secret = 'cursor-non-shell-secret-fixture'
+    setKnownSecrets('cursor-non-shell-test', [secret])
+    cleanups.push(() => setKnownSecrets('cursor-non-shell-test', []))
+    const dir = await scratch()
+    const sdkPath = join(dir, 'real-shape-sdk.mjs')
+    const uiDoc = { version: 1, kind: 'widget', title: 'Status', summary: 'All green', html: '<p>ok</p>' }
+    await writeFile(
+      sdkPath,
+      `
+export class JsonlLocalAgentStore { constructor(root) { this.root = root } }
+const SECRET = ${JSON.stringify(secret)}
+const UI_DOC = ${JSON.stringify(uiDoc)}
+const UPDATES = [
+  { type: 'text-delta', text: 'Before ' },
+  {
+    type: 'tool-call-started',
+    callId: 'mcp-ui',
+    modelCallId: 'm1',
+    toolCall: { type: 'mcp', args: { providerIdentifier: 'latch-skills', toolName: 'render_ui', args: UI_DOC } },
+  },
+  {
+    type: 'tool-call-completed',
+    callId: 'mcp-ui',
+    modelCallId: 'm1',
+    toolCall: {
+      type: 'mcp',
+      args: { providerIdentifier: 'latch-skills', toolName: 'render_ui', args: UI_DOC },
+      result: { status: 'success', value: { isError: false, content: [{ text: { text: 'rendered' } }] } },
+    },
+  },
+  {
+    type: 'tool-call-started',
+    callId: 'mcp-bare',
+    modelCallId: 'm1',
+    toolCall: { type: 'mcp', args: { toolName: 'render_ui', args: UI_DOC } },
+  },
+  {
+    type: 'tool-call-completed',
+    callId: 'mcp-bare',
+    modelCallId: 'm1',
+    toolCall: {
+      type: 'mcp',
+      args: { toolName: 'render_ui', args: UI_DOC },
+      result: { status: 'success', value: { isError: true, content: [{ text: { text: 'MCP failed ' + SECRET } }] } },
+    },
+  },
+  {
+    type: 'tool-call-started',
+    callId: 'mcp-browser',
+    modelCallId: 'm1',
+    toolCall: { type: 'mcp', args: { providerIdentifier: 'latch-browser', toolName: 'browser_open', args: { url: 'https://example.com' } } },
+  },
+  {
+    type: 'tool-call-completed',
+    callId: 'mcp-browser',
+    modelCallId: 'm1',
+    toolCall: {
+      type: 'mcp',
+      args: { providerIdentifier: 'latch-browser', toolName: 'browser_open', args: { url: 'https://example.com' } },
+      result: { status: 'success', value: { isError: false, content: [{ text: { text: 'opened' } }] } },
+    },
+  },
+  {
+    type: 'tool-call-started',
+    callId: 'edit-fail',
+    modelCallId: 'm1',
+    toolCall: { type: 'edit', args: { path: 'a.ts' } },
+  },
+  {
+    type: 'tool-call-completed',
+    callId: 'edit-fail',
+    modelCallId: 'm1',
+    toolCall: { type: 'edit', args: { path: 'a.ts' }, result: { status: 'error', error: { message: 'Patch failed ' + SECRET } } },
+  },
+  {
+    type: 'tool-call-started',
+    callId: 'task-1',
+    modelCallId: 'm1',
+    toolCall: {
+      type: 'task',
+      args: { description: 'Inspect wires', prompt: 'Audit cursor wire', subagentType: { kind: 'explore', name: 'Explorer' }, model: 'gpt-5' },
+    },
+  },
+  {
+    type: 'tool-call-completed',
+    callId: 'task-1',
+    modelCallId: 'm1',
+    toolCall: {
+      type: 'task',
+      args: { description: 'Inspect wires', prompt: 'Audit cursor wire', subagentType: { kind: 'explore', name: 'Explorer' }, model: 'gpt-5' },
+      result: { status: 'success', value: { isBackground: false, backgroundReason: 'unspecified' } },
+    },
+  },
+  { type: 'text-delta', text: 'After' },
+]
+class RealShapeRun {
+  constructor(onDelta) {
+    this.id = 'run-real-1'
+    this.onDelta = onDelta
+    this.queue = []
+    this.ready = (async () => {
+      for (const update of UPDATES) {
+        await this.onDelta?.({ update })
+        if (update.type === 'text-delta') {
+          this.queue.push({ type: 'assistant', agent_id: 'agent-1', run_id: this.id, message: { role: 'assistant', content: [{ type: 'text', text: update.text }] } })
+        } else {
+          this.queue.push({
+            type: 'tool_call',
+            agent_id: 'agent-1',
+            run_id: this.id,
+            call_id: update.callId,
+            name: update.toolCall.type,
+            status: update.type === 'tool-call-completed' ? 'completed' : 'running',
+            args: update.toolCall.args,
+            ...(update.toolCall.result !== undefined ? { result: update.toolCall.result } : {}),
+          })
+        }
+      }
+    })()
+  }
+  async *stream() {
+    // Simulate real SDK async persistence lag behind synchronous onDelta.
+    await this.ready
+    await new Promise(resolve => setTimeout(resolve, 40))
+    for (const msg of this.queue) yield msg
+  }
+  async wait() { return { id: this.id, status: 'finished' } }
+  async cancel() {}
+}
+class RealShapeAgent {
+  constructor() { this.agentId = 'agent-1' }
+  async send(_msg, options) { return new RealShapeRun(options?.onDelta) }
+  async getUsage() { return {} }
+  close() {}
+  async [Symbol.asyncDispose]() {}
+}
+export const Agent = { async create() { return new RealShapeAgent() }, async resume() { return new RealShapeAgent() } }
+export const Cursor = { models: { async list() { return [{ id: 'gpt-5', displayName: 'GPT-5' }] } } }
+`,
+    )
+    setCursorSdkModule(sdkPath)
+    const opened = await openWire()
+    const sessionId = await session(opened)
+    await expect(opened.wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'go' }] })).resolves.toEqual({
+      stopReason: 'end_turn',
+    })
+
+    // Exact causal order: Before -> 5 tool pairs -> After, with zero duplicates from delayed stream().
+    expect(opened.updates.map(update => update.sessionUpdate)).toEqual([
+      'agent_message_chunk',
+      'tool_call',
+      'tool_call_update',
+      'tool_call',
+      'tool_call_update',
+      'tool_call',
+      'tool_call_update',
+      'tool_call',
+      'tool_call_update',
+      'tool_call',
+      'tool_call_update',
+      'agent_message_chunk',
+    ])
+    expect(opened.updates[0]).toMatchObject({ content: { type: 'text', text: 'Before ' } })
+    expect(opened.updates.at(-1)).toMatchObject({ content: { type: 'text', text: 'After' } })
+    expect(opened.updates[0]!.messageId).not.toBe(opened.updates.at(-1)!.messageId)
+
+    expect(opened.updates[1]).toMatchObject({
+      toolCallId: 'mcp-ui',
+      name: 'latch-skills.render_ui',
+      title: 'latch-skills.render_ui',
+      rawInput: uiDoc,
+    })
+    expect(opened.updates[2]).toMatchObject({ toolCallId: 'mcp-ui', status: 'completed' })
+
+    expect(opened.updates[3]).toMatchObject({
+      toolCallId: 'mcp-bare',
+      name: 'render_ui',
+      title: 'render_ui',
+      rawInput: uiDoc,
+    })
+    expect(opened.updates[4]).toMatchObject({
+      toolCallId: 'mcp-bare',
+      status: 'failed',
+      content: [{ content: { text: 'MCP failed [redacted]' } }],
+    })
+
+    expect(opened.updates[5]).toMatchObject({
+      toolCallId: 'mcp-browser',
+      name: 'latch-browser.browser_open',
+      title: 'latch-browser.browser_open',
+      rawInput: { url: 'https://example.com' },
+    })
+
+    expect(opened.updates[8]).toMatchObject({
+      toolCallId: 'edit-fail',
+      status: 'failed',
+      content: [{ content: { text: 'Patch failed [redacted]' } }],
+    })
+
+    expect(opened.updates[9]).toMatchObject({
+      toolCallId: 'task-1',
+      name: 'task',
+      rawInput: {
+        description: 'Inspect wires',
+        prompt: 'Audit cursor wire',
+        subagentType: { kind: 'explore', name: 'Explorer' },
+        model: 'gpt-5',
+      },
+    })
+  })
+
+  it('calls steer onResult synchronously before post-steer text in the same chunk and starts a new assistant messageId', async () => {
+    const dir = await scratch()
+    const sdkPath = join(dir, 'steer-order-sdk.mjs')
+    await writeFile(
+      sdkPath,
+      `
+export class JsonlLocalAgentStore { constructor(root) { this.root = root } }
+class SteerRun {
+  constructor(onDelta) {
+    this.id = 'run-steer'
+    this.onDelta = onDelta
+    this.done = new Promise(resolve => { this.finish = resolve })
+  }
+  async *stream() {
+    this.onDelta?.({ update: { type: 'text-delta', text: 'Before steer' } })
+    await this.done
+  }
+  async steer(_text) {
+    // Cork stdout until both the steer result and the immediately following post-steer text are buffered, so the parent
+    // wire receives both JSON lines in a single read chunk.
+    process.stdout.cork()
+    Promise.resolve()
+      .then(() => {})
+      .then(() => {})
+      .then(() => {
+        this.onDelta?.({ update: { type: 'text-delta', text: 'After steer' } })
+        process.stdout.uncork()
+        this.finish()
+      })
+    return 'complete_delivered'
+  }
+  async wait() { await this.done; return { id: this.id, status: 'finished' } }
+  async cancel() { this.finish() }
+}
+class SteerAgent {
+  constructor() { this.agentId = 'agent-steer' }
+  async send(_msg, options) { return new SteerRun(options?.onDelta) }
+  async getUsage() { return {} }
+  close() {}
+  async [Symbol.asyncDispose]() {}
+}
+export const Agent = { async create() { return new SteerAgent() }, async resume() { return new SteerAgent() } }
+export const Cursor = { models: { async list() { return [{ id: 'gpt-5', displayName: 'GPT-5' }] } } }
+`,
+    )
+    setCursorSdkModule(sdkPath)
+    const root = await scratch()
+    const tmp = join(root, 'tmp')
+    await mkdir(tmp, { mode: 0o700 })
+    const timeline: string[] = []
+    const updates: Array<Record<string, unknown>> = []
+    const wire = CursorWire.spawn(
+      {
+        command: '/nonexistent/cursor-agent',
+        args: ['acp'],
+        cwd: root,
+        env: { PATH: process.env.PATH ?? '', HOME: root, TMPDIR: tmp, CURSOR_API_KEY: KEY },
+        maxLineBytes: 4 * 1024 * 1024,
+        redact: text => text.split(KEY).join('[redacted]'),
+      },
+      {
+        request: () => Promise.reject(new Error('no requests')),
+        notification: (_method, params) => {
+          const update = (params as { update: Record<string, unknown> }).update
+          updates.push(update)
+          if (update.sessionUpdate === 'agent_message_chunk') timeline.push(`chunk:${(update.content as { text: string }).text}`)
+        },
+        exit: () => {},
+      },
+    )
+    cleanups.push(() => wire.stop('kill', 0).then(() => undefined))
+    await wire.request('initialize', { protocolVersion: 1 }, 10_000)
+    const { sessionId } = (await wire.request('session/new', { cwd: root, mcpServers: [] }, 10_000)) as { sessionId: string }
+
+    const turn = wire.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'go' }] })
+    await expect.poll(() => timeline.includes('chunk:Before steer')).toBe(true)
+
+    const steerResult = await wire.request(
+      '_session/steering',
+      { sessionId, prompt: [{ type: 'text', text: 'change course' }] },
+      10_000,
+      undefined,
+      result => {
+        timeline.push(`onResult:${(result as { outcome?: string }).outcome}`)
+      },
+    )
+    expect(steerResult).toEqual({ outcome: 'injected' })
+    await expect(turn).resolves.toEqual({ stopReason: 'end_turn' })
+    expect(timeline).toEqual(['chunk:Before steer', 'onResult:injected', 'chunk:After steer'])
+    const chunks = updates.filter(update => update.sessionUpdate === 'agent_message_chunk')
+    expect(chunks).toHaveLength(2)
+    expect(chunks[0]!.messageId).not.toBe(chunks[1]!.messageId)
+  })
 })
 
 describe('choosing the Cursor route', () => {
@@ -418,7 +924,7 @@ describe('choosing the Cursor route', () => {
         args: record.args,
         definitionEnv: record.env,
         presetId: 'cursor',
-        profileVersion: 1,
+        profileVersion: 2,
       }),
     )
     expect(JSON.stringify(preview)).not.toContain(KEY)
@@ -449,8 +955,133 @@ describe('choosing the Cursor route', () => {
       text: expect.stringContaining('whole'),
       model: { id: 'gpt-5' },
     })
-    expect(made.filter(call => call.call === 'send').at(-1)?.text).not.toContain(GENERATIVE_UI_FENCE_HINT)
+    expect(made.filter(call => call.call === 'send').at(-1)?.text).toBe(GENERATIVE_UI_FENCE_HINT + '\n\nwhole')
     expect((await again.detail(sessionId)).permission).toMatchObject({ expectedMode: 'sandbox' })
-    expect(made.filter(call => call.call === 'resume').at(-1)).toMatchObject({ sandbox: true })
+    expect(made.filter(call => call.call === 'resume').at(-1)).toMatchObject({ sandbox: true, mcpServers: null })
+
+    // Switching to full enables MCP again and stops injecting the Markdown Generative UI fallback.
+    await again.setConfig!(sessionId, 'mode', 'full')
+    await again.prompt(sessionId, 'whole', 'third')
+    await expect.poll(async () => (await again.detail(sessionId)).summary.status, { timeout: 10_000 }).toBe('idle')
+    const afterFull = await calls(log)
+    expect(afterFull.filter(call => call.call === 'resume').at(-1)).toMatchObject({ sandbox: false })
+    expect(afterFull.filter(call => call.call === 'send').at(-1)?.text).toBe('whole')
+  })
+
+  it('extracts render_ui documents, coalesces task subagents, and splits steered bubbles end-to-end through the runtime', async () => {
+    const root = await scratch()
+    const bin = join(root, 'bin')
+    const marks = join(root, 'marks')
+    await mkdir(marks)
+    await fakePrograms(bin, marks)
+    setCommandSearch(() => [bin])
+    const workspace = join(root, 'workspace')
+    await mkdir(workspace)
+    const tmpRoot = join(root, 'run-tmp')
+    await mkdir(tmpRoot, { mode: 0o700 })
+    const sdkPath = join(root, 'runtime-e2e-sdk.mjs')
+    const uiDoc = { version: 1, kind: 'widget', title: 'Report', summary: 'One card', html: '<p>ready</p>' }
+    await writeFile(
+      sdkPath,
+      `
+export class JsonlLocalAgentStore { constructor(root) { this.root = root } }
+const UI_DOC = ${JSON.stringify(uiDoc)}
+class E2eRun {
+  constructor(text, onDelta) {
+    this.id = 'run-e2e'
+    this.text = text
+    this.onDelta = onDelta
+    this.done = new Promise(resolve => { this.finish = resolve })
+  }
+  async *stream() {
+    if (this.text.includes('tools')) {
+      this.onDelta?.({ update: { type: 'tool-call-started', callId: 'c-ui', modelCallId: 'm1', toolCall: { type: 'mcp', args: { providerIdentifier: 'latch-skills', toolName: 'render_ui', args: UI_DOC } } } })
+      this.onDelta?.({ update: { type: 'tool-call-completed', callId: 'c-ui', modelCallId: 'm1', toolCall: { type: 'mcp', args: { providerIdentifier: 'latch-skills', toolName: 'render_ui', args: UI_DOC }, result: { status: 'success', value: { isError: false, content: [{ text: { text: 'ok' } }] } } } } })
+      this.onDelta?.({ update: { type: 'tool-call-started', callId: 'c-task', modelCallId: 'm1', toolCall: { type: 'task', args: { description: 'Review diff', prompt: 'Check P1 fixes', subagentType: { kind: 'review', name: 'Reviewer' } } } } })
+      this.onDelta?.({ update: { type: 'tool-call-completed', callId: 'c-task', modelCallId: 'm1', toolCall: { type: 'task', args: { description: 'Review diff', prompt: 'Check P1 fixes', subagentType: { kind: 'review', name: 'Reviewer' } }, result: { status: 'success', value: { isBackground: false, backgroundReason: 'unspecified' } } } } })
+      return
+    }
+    this.onDelta?.({ update: { type: 'text-delta', text: 'Pre-steer reply' } })
+    await this.done
+  }
+  async steer(_text) {
+    process.stdout.cork()
+    Promise.resolve()
+      .then(() => {})
+      .then(() => {})
+      .then(() => {
+        this.onDelta?.({ update: { type: 'text-delta', text: 'Post-steer reply' } })
+        process.stdout.uncork()
+        this.finish()
+      })
+    return 'complete_delivered'
+  }
+  async wait() { if (!this.text.includes('tools')) await this.done; return { id: this.id, status: 'finished' } }
+  async cancel() { this.finish() }
+}
+class E2eAgent {
+  constructor() { this.agentId = 'agent-e2e' }
+  async send(message, options) {
+    const text = typeof message === 'string' ? message : message.text
+    return new E2eRun(text, options?.onDelta)
+  }
+  async getUsage() { return {} }
+  close() {}
+  async [Symbol.asyncDispose]() {}
+}
+export const Agent = { async create() { return new E2eAgent() }, async resume() { return new E2eAgent() } }
+export const Cursor = { models: { async list() { return [{ id: 'gpt-5', displayName: 'GPT-5' }] } } }
+`,
+    )
+    setCursorSdkModule(sdkPath)
+    const driver = await activate(
+      createAcpAgentPlugin(definition({ CURSOR_API_KEY: KEY }), {
+        stopGraceMs: 300,
+        requestTimeoutMs: 5_000,
+        restartDelayMs: 0,
+        log: () => {},
+      }),
+      cleanups,
+    )
+    const bridge = await openBridge(driver, { dataDir: join(root, 'data'), workspace, tmpRoot }, cleanups)
+    const { sessionId } = await bridge.createTask({ prompt: 'tools', requestId: 'req-tools', cwd: workspace })
+    await expect.poll(async () => (await bridge.detail(sessionId)).summary.status, { timeout: 10_000 }).toBe('idle')
+    const detail = await bridge.detail(sessionId)
+    const uiMessage = detail.messages.find(message => message.role === 'tool' && message.toolName === 'latch-skills.render_ui')
+    expect(uiMessage?.tool?.ui).toEqual({
+      version: 1,
+      kind: 'widget',
+      title: 'Report',
+      summary: 'One card',
+      html: '<p>ready</p>',
+    })
+    const subagentMessage = detail.messages.find(message => message.subagent !== undefined)
+    expect(subagentMessage?.subagent).toMatchObject({
+      role: 'Reviewer',
+      description: 'Review diff',
+      prompt: 'Check P1 fixes',
+      status: 'done',
+    })
+
+    // Mid-turn steer places the steered user bubble strictly between pre-steer and post-steer assistant messages.
+    await bridge.prompt(sessionId, 'steer-me', 'req-steer-turn')
+    await expect
+      .poll(
+        async () => {
+          const current = await bridge.detail(sessionId)
+          return current.steer === true && current.liveText === 'Pre-steer reply'
+        },
+        { timeout: 10_000 },
+      )
+      .toBe(true)
+    await expect(bridge.steer!(sessionId, 'steer input', 'req-steer-msg')).resolves.toBe('injected')
+    await expect.poll(async () => (await bridge.detail(sessionId)).summary.status, { timeout: 10_000 }).toBe('idle')
+    const afterSteer = await bridge.detail(sessionId)
+    const tail = afterSteer.messages.slice(-3).map(message => ({ role: message.role, text: message.text, steered: message.steered }))
+    expect(tail).toEqual([
+      { role: 'assistant', text: 'Pre-steer reply', steered: undefined },
+      { role: 'user', text: 'steer input', steered: true },
+      { role: 'assistant', text: 'Post-steer reply', steered: undefined },
+    ])
   })
 })

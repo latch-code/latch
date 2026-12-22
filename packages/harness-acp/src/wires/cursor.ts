@@ -117,6 +117,7 @@ const TOOL_KINDS: Readonly<Record<string, string>> = {
 }
 
 interface Pending {
+  onResult?: (result: unknown) => void
   resolve(value: unknown): void
   reject(error: Error): void
   cleanup(): void
@@ -130,6 +131,28 @@ function toolTitle(name: string, args: unknown): string {
   return clip(typeof subject === 'string' ? `${name} ${subject}` : name, 500)
 }
 
+function describeTool(rawName: string, args: unknown): { name: string; title: string; kind: string; rawInput?: unknown } {
+  if (rawName === 'mcp' && isRecord(args)) {
+    const toolName = typeof args.toolName === 'string' ? args.toolName.trim() : ''
+    if (toolName) {
+      const provider = typeof args.providerIdentifier === 'string' ? args.providerIdentifier.trim() : ''
+      const qualified = provider ? `${provider}.${toolName}` : toolName
+      return {
+        name: clip(qualified, 200),
+        title: clip(qualified, 500),
+        kind: 'other',
+        rawInput: args.args ?? args,
+      }
+    }
+  }
+  return {
+    name: rawName,
+    title: toolTitle(rawName, args),
+    kind: TOOL_KINDS[rawName] ?? 'other',
+    ...(args !== undefined ? { rawInput: args } : {}),
+  }
+}
+
 function outputText(result: unknown): string {
   if (typeof result === 'string') return result
   if (result === undefined || result === null) return ''
@@ -140,21 +163,54 @@ function outputText(result: unknown): string {
   }
 }
 
+function errorText(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (isRecord(value)) {
+    if (typeof value.message === 'string' && value.message) return value.message
+    if (typeof value.error === 'string' && value.error) return value.error
+  }
+  return outputText(value)
+}
+
+function mcpContentText(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined
+  const parts: string[] = []
+  for (const item of content) {
+    if (!isRecord(item)) continue
+    if (isRecord(item.text) && typeof item.text.text === 'string' && item.text.text) parts.push(item.text.text)
+    else if (typeof item.text === 'string' && item.text) parts.push(item.text)
+  }
+  return parts.length ? parts.join('\n') : undefined
+}
+
 function completedTool(event: Record<string, unknown>): { output: string; failed: boolean; exitCode?: number } {
   const failed = event.status === 'error'
   const shell = event.name === 'shell' ? shellResult.safeParse(event.result).data : undefined
-  if (!shell) {
-    const output = outputText(event.result)
-    return { failed, output: event.name === 'shell' ? redactKnownSecrets(output) : output }
+  if (shell) {
+    if (shell.status === 'error') return { failed: true, output: redactKnownSecrets(shell.error.message) }
+    // SDK "success" means the process ran, including a nonzero exit. Leave room for stderr after a verbose stdout.
+    const { exitCode } = shell.value
+    const stdout = redactKnownSecrets(shell.value.stdout)
+    const stderr = redactKnownSecrets(shell.value.stderr)
+    const first = stderr ? truncateUnits(stdout, TOOL_TEXT_LIMIT - 1 - Math.min(stderr.length, TOOL_TEXT_LIMIT / 2)) : stdout
+    const output = first && stderr && !first.endsWith('\n') ? `${first}\n${stderr}` : first + stderr
+    return { failed: failed || exitCode !== 0, exitCode, output }
   }
-  if (shell.status === 'error') return { failed: true, output: redactKnownSecrets(shell.error.message) }
-  // SDK "success" means the process ran, including a nonzero exit. Leave room for stderr after a verbose stdout.
-  const { exitCode } = shell.value
-  const stdout = redactKnownSecrets(shell.value.stdout)
-  const stderr = redactKnownSecrets(shell.value.stderr)
-  const first = stderr ? truncateUnits(stdout, TOOL_TEXT_LIMIT - 1 - Math.min(stderr.length, TOOL_TEXT_LIMIT / 2)) : stdout
-  const output = first && stderr && !first.endsWith('\n') ? `${first}\n${stderr}` : first + stderr
-  return { failed: failed || exitCode !== 0, exitCode, output }
+  if (isRecord(event.result)) {
+    if (event.result.status === 'error') {
+      const detail = errorText(event.result.error) || outputText(event.result)
+      return { failed: true, output: redactKnownSecrets(detail) }
+    }
+    if (isRecord(event.result.value) && event.result.value.isError === true) {
+      const detail =
+        mcpContentText(event.result.value.content)
+        || (typeof event.result.value.message === 'string' && event.result.value.message)
+        || outputText(event.result.value)
+      return { failed: true, output: redactKnownSecrets(detail) }
+    }
+  }
+  if (failed) return { failed: true, output: redactKnownSecrets(errorText(event.result)) }
+  return { failed: false, output: redactKnownSecrets(outputText(event.result)) }
 }
 
 export class CursorWire implements AgentWire {
@@ -165,7 +221,7 @@ export class CursorWire implements AgentWire {
   private readonly pending = new Map<string, Pending>()
   private sessionId?: string
   private state?: z.infer<typeof opened>
-  private turn?: { cancelled: boolean }
+  private turn?: { cancelled: boolean; tools: Set<string> }
   private reply = 0
   private replyOpen = false
 
@@ -195,7 +251,7 @@ export class CursorWire implements AgentWire {
   }
 
   get mcpDisabled(): boolean {
-    return this.state?.mode === 'read-only'
+    return this.state?.mode === 'read-only' || this.state?.mode === 'sandbox'
   }
   get closed(): boolean {
     return this.process.closed
@@ -204,7 +260,13 @@ export class CursorWire implements AgentWire {
     return this.process.stopping
   }
 
-  request(method: string, params: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
+  request(
+    method: string,
+    params: unknown,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+    onResult?: (result: unknown) => void,
+  ): Promise<unknown> {
     const exit = this.process.exit
     if (exit) return Promise.reject(new ConnectionClosed(exit))
     if (this.stopping) return Promise.reject(new ConnectionStopping())
@@ -221,7 +283,7 @@ export class CursorWire implements AgentWire {
       case 'session/prompt':
         return this.prompt(params)
       case STEER_METHOD:
-        return this.steer(params, timeoutMs, signal)
+        return this.steer(params, timeoutMs, signal, onResult)
       default:
         return Promise.reject(new RpcError(RPC.methodNotFound, `Method not found: ${clip(method, 200)}`))
     }
@@ -242,7 +304,12 @@ export class CursorWire implements AgentWire {
     return this.process.stderrTail(limit)
   }
 
-  private send(request: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
+  private send(
+    request: Record<string, unknown>,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+    onResult?: (result: unknown) => void,
+  ): Promise<unknown> {
     const exit = this.process.exit
     if (exit) return Promise.reject(new ConnectionClosed(exit))
     const id = `latch-${this.nextId++}`
@@ -264,7 +331,7 @@ export class CursorWire implements AgentWire {
         timer.unref()
       }
       signal?.addEventListener('abort', onAbort, { once: true })
-      this.pending.set(id, { resolve, reject, cleanup })
+      this.pending.set(id, { resolve, reject, cleanup, ...(onResult ? { onResult } : {}) })
       this.process.write({ ...request, id })
     })
   }
@@ -374,7 +441,7 @@ export class CursorWire implements AgentWire {
       else if (block.type === 'image' && block.data && block.mimeType) images.push({ data: block.data, mimeType: block.mimeType })
       else throw new RpcError(RPC.invalidParams, `Cursor's SDK takes no ${clip(block.type, 64)} content`)
     }
-    const turn = { cancelled: false }
+    const turn = { cancelled: false, tools: new Set<string>() }
     this.turn = turn
     this.replyOpen = false
     try {
@@ -397,14 +464,22 @@ export class CursorWire implements AgentWire {
     }
   }
 
-  private async steer(params: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
+  private async steer(params: unknown, timeoutMs?: number, signal?: AbortSignal, onResult?: (result: unknown) => void): Promise<unknown> {
     const parsed = promptParams.safeParse(params)
     if (!parsed.success) throw new RpcError(RPC.invalidParams, 'Invalid params')
     this.assertSession(parsed.data.sessionId)
-    if (!this.turn || this.turn.cancelled) return { outcome: 'promptRequired' }
+    if (!this.turn || this.turn.cancelled) {
+      const result = { outcome: 'promptRequired' }
+      onResult?.(result)
+      return result
+    }
     const said = parsed.data.prompt.flatMap(block => (block.type === 'text' && block.text !== undefined ? [block.text] : []))
-    const answer = await this.send({ type: 'steer', text: said.join('\n\n') }, timeoutMs, signal)
-    return { outcome: isRecord(answer) && answer.outcome === 'injected' ? 'injected' : 'promptRequired' }
+    const answer = await this.send({ type: 'steer', text: said.join('\n\n') }, timeoutMs, signal, raw => {
+      const formatted = steerOutcome(raw)
+      if (formatted.outcome === 'injected') this.replyOpen = false
+      onResult?.(formatted)
+    })
+    return steerOutcome(answer)
   }
 
   private update(update: Record<string, unknown> & { sessionUpdate: string }): void {
@@ -431,7 +506,14 @@ export class CursorWire implements AgentWire {
       this.pending.delete(record.id)
       entry.cleanup()
       if ('error' in record) entry.reject(runnerError(record.error))
-      else entry.resolve(record.result)
+      else {
+        try {
+          entry.onResult?.(record.result)
+        } catch {
+          this.process.noise++
+        }
+        entry.resolve(record.result)
+      }
       return
     }
     if (typeof record.event === 'string' && this.turn) this.onEvent(record)
@@ -449,22 +531,33 @@ export class CursorWire implements AgentWire {
         this.replyOpen = false
         const toolCallId = clip(event.callId, 256)
         if (event.status === 'running') {
+          const described = describeTool(event.name, event.args)
+          const seen = this.turn?.tools.has(toolCallId) ?? false
+          this.turn?.tools.add(toolCallId)
           this.update({
-            sessionUpdate: 'tool_call',
+            sessionUpdate: seen ? 'tool_call_update' : 'tool_call',
             toolCallId,
-            name: event.name,
-            title: toolTitle(event.name, event.args),
-            kind: TOOL_KINDS[event.name] ?? 'other',
+            name: described.name,
+            title: described.title,
+            kind: described.kind,
             status: 'in_progress',
-            ...(event.args !== undefined ? { rawInput: event.args } : {}),
+            ...(described.rawInput !== undefined ? { rawInput: described.rawInput } : {}),
           })
           return
         }
+        const described = event.args !== undefined ? describeTool(event.name, event.args) : undefined
         const result = completedTool(event)
         const output = clip(result.output, TOOL_TEXT_LIMIT)
         this.update({
           sessionUpdate: 'tool_call_update',
           toolCallId,
+          ...(described
+            ? {
+                name: described.name,
+                title: described.title,
+                ...(described.rawInput !== undefined ? { rawInput: described.rawInput } : {}),
+              }
+            : {}),
           status: result.failed ? 'failed' : 'completed',
           ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
           ...(output ? { content: [{ type: 'content', content: { type: 'text', text: output } }] } : {}),
@@ -502,6 +595,10 @@ function askUnavailable(): AppError {
     'permission-ask-unavailable',
     'Cursor 的 SDK 路线不能逐次问你：它只有只读、沙箱与完全访问三档。要逐次询问，请去掉定义里的 CURSOR_API_KEY，改用 cursor-agent acp。',
   )
+}
+
+function steerOutcome(raw: unknown): { outcome: 'injected' | 'promptRequired' } {
+  return { outcome: isRecord(raw) && raw.outcome === 'injected' ? 'injected' : 'promptRequired' }
 }
 
 /** The runner's refusal as the runtime reads failures: not found, not logged in, or the SDK's own words. */

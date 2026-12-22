@@ -27,11 +27,14 @@ Requests: hello, open, configure, prompt, cancel, steer. Reads the key from CURS
 
 const MAX_MODELS = 500
 
-/** Each mode's tools and sandbox. Read-only offers no shell, writes, subagents (`task`) or MCP. */
-const MODES: Readonly<Record<string, { tools?: string[]; sandbox: boolean }>> = {
-  'read-only': { tools: ['read', 'grep', 'glob', 'ls'], sandbox: false },
-  sandbox: { sandbox: true },
-  full: { sandbox: false },
+/**
+ * Each mode's tools, sandbox and MCP support. Read-only omits shell, writes, subagents (`task`) and MCP; sandbox omits
+ * MCP because `@cursor/sdk` fails closed on all MCP tools when sandboxing is enabled.
+ */
+const MODES: Readonly<Record<string, { tools?: string[]; sandbox: boolean; mcp: boolean }>> = {
+  'read-only': { tools: ['read', 'grep', 'glob', 'ls'], sandbox: false, mcp: false },
+  sandbox: { sandbox: true, mcp: false },
+  full: { sandbox: false, mcp: true },
 }
 
 const argv = process.argv.slice(2)
@@ -58,6 +61,13 @@ function write(message: Record<string, unknown>): void {
   process.stdout.write(`${line.replace(/\u2028/gu, '\\u2028').replace(/\u2029/gu, '\\u2029')}\n`)
 }
 
+function isBusyError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const { name, code, message } = error as { name?: unknown; code?: unknown; message?: unknown }
+  if (name === 'AgentBusyError' || code === 'busy' || code === 'agent_busy') return true
+  return typeof message === 'string' && /\balready has (?:an )?active run\b/iu.test(message)
+}
+
 function errorOf(error: unknown): { code: string; message: string } {
   const name = error instanceof Error ? error.name : ''
   const code =
@@ -67,7 +77,7 @@ function errorOf(error: unknown): { code: string; message: string } {
         ? 'auth'
         : name === 'ConfigurationError'
           ? 'configuration'
-          : name === 'AgentBusyError'
+          : isBusyError(error)
             ? 'busy'
             : 'failed'
   return { code, message: clip(mask(error instanceof Error ? error.message : String(error)), 2000) }
@@ -160,7 +170,7 @@ async function create(sdkModule: Sdk, next: Omit<Session, 'agent'>, agentId?: st
     model: next.model,
     name: 'Latch',
     ...(mode.tools ? { tools: mode.tools } : {}),
-    ...(mode.tools || !Object.keys(next.mcpServers).length ? {} : { mcpServers: next.mcpServers }),
+    ...(mode.mcp && Object.keys(next.mcpServers).length ? { mcpServers: next.mcpServers } : {}),
     local: {
       cwd: next.cwd,
       ...(next.dirs.length ? { dirs: next.dirs } : {}),
@@ -248,6 +258,33 @@ function toolEvent(message: Extract<SDKMessage, { type: 'tool_call' }>): Record<
   }
 }
 
+function deltaToolEvent(update: Record<string, unknown>): Record<string, unknown> | undefined {
+  const kind = update.type
+  if (kind !== 'tool-call-started' && kind !== 'partial-tool-call' && kind !== 'tool-call-completed') return undefined
+  const callId = typeof update.callId === 'string' ? update.callId : ''
+  if (!callId) return undefined
+  const call =
+    update.toolCall && typeof update.toolCall === 'object' && !Array.isArray(update.toolCall)
+      ? (update.toolCall as Record<string, unknown>)
+      : undefined
+  const name = typeof call?.name === 'string' && call.name ? call.name : typeof call?.type === 'string' && call.type ? call.type : 'unknown'
+  const rawStatus = update.status
+  const status =
+    rawStatus === 'running' || rawStatus === 'completed' || rawStatus === 'error'
+      ? rawStatus
+      : kind === 'tool-call-completed'
+        ? 'completed'
+        : 'running'
+  return {
+    event: 'tool',
+    callId: clip(callId, 256),
+    name: clip(name, 200),
+    status,
+    ...(call && 'args' in call && call.args !== undefined ? { args: call.args } : {}),
+    ...(call && 'result' in call && call.result !== undefined ? { result: call.result } : {}),
+  }
+}
+
 async function prompt(request: Record<string, unknown>): Promise<unknown> {
   if (!session) throw new Refused('no-session', 'No session is open')
   if (run || sending) throw new Refused('busy', 'A turn is running')
@@ -258,38 +295,62 @@ async function prompt(request: Record<string, unknown>): Promise<unknown> {
       : [],
   )
   let streamed = false
+  let deltaTools = false
   const agent = session.agent
+  const model = session.model
+  const payload = images.length ? { text, images } : text
+  const start = (force: boolean): Promise<Run> => {
+    streamed = false
+    deltaTools = false
+    return agent.send(payload, {
+      model,
+      ...(force ? { local: { force: true } } : {}),
+      onDelta: ({ update }) => {
+        if (!update || typeof update !== 'object') return
+        const record = update as Record<string, unknown>
+        const kind = record.type
+        if (kind === 'text-delta' || kind === 'thinking-delta') {
+          const piece = record.text
+          if (typeof piece !== 'string' || !piece) return
+          streamed = true
+          write({ event: kind === 'text-delta' ? 'text' : 'thinking', text: piece })
+          return
+        }
+        // Real `@cursor/sdk` delivers text, thinking and tool-call updates sequentially through `onDelta` before
+        // pushing them to `current.stream()`; emitting tool calls here preserves exact causal order with text deltas.
+        const tool = deltaToolEvent(record)
+        if (tool) {
+          deltaTools = true
+          write(tool)
+        }
+      },
+    })
+  }
   sending = true
   cancelSoon = false
-  const sent = agent.send(images.length ? { text, images } : text, {
-    model: session.model,
-    onDelta: ({ update }) => {
-      const kind = (update as { type?: unknown }).type
-      const piece = (update as { text?: unknown }).text
-      if (typeof piece !== 'string' || !piece) return
-      if (kind === 'text-delta') {
-        streamed = true
-        write({ event: 'text', text: piece })
-      } else if (kind === 'thinking-delta') {
-        streamed = true
-        write({ event: 'thinking', text: piece })
-      }
-    },
-  })
   let current: Run
   try {
-    current = await sent
+    try {
+      current = await start(false)
+    } catch (error) {
+      // A previous runner crash, cancel-timeout SIGKILL, or Host restart mid-turn can leave an active run persisted in
+      // this session's private store. No in-process run is active here, so recover once by expiring the stale run.
+      if (!isBusyError(error) || !session) throw error
+      if (cancelSoon) return { status: 'cancelled' }
+      current = await start(true)
+    }
   } finally {
     sending = false
   }
-  run = current
-  write({ event: 'run', runId: current.id })
-  if (cancelSoon) await current.cancel()
   try {
+    run = current
+    write({ event: 'run', runId: current.id })
+    if (cancelSoon) await current.cancel()
     try {
       for await (const message of current.stream()) {
-        if (message.type === 'tool_call') write(toolEvent(message))
-        else if (message.type === 'usage') write({ event: 'usage', usage: message.usage })
+        if (message.type === 'tool_call') {
+          if (!deltaTools) write(toolEvent(message))
+        } else if (message.type === 'usage') write({ event: 'usage', usage: message.usage })
         // Whole messages stand in only when the SDK sent no deltas for this run.
         else if (!streamed && message.type === 'assistant') {
           const said = message.message.content.flatMap(block => (block.type === 'text' ? [block.text] : [])).join('')
@@ -321,6 +382,7 @@ async function prompt(request: Record<string, unknown>): Promise<unknown> {
     }
   } finally {
     run = undefined
+    cancelSoon = false
   }
 }
 
@@ -360,6 +422,7 @@ async function handle(request: Record<string, unknown>): Promise<void> {
 async function shutdown(): Promise<void> {
   const agent = session?.agent
   session = undefined
+  if (sending) cancelSoon = true
   if (run) await run.cancel().catch(() => {})
   if (agent) await Promise.race([agent[Symbol.asyncDispose]().catch(() => {}), new Promise(resolve => setTimeout(resolve, 2_000).unref())])
   process.exit(0)

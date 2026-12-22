@@ -10,7 +10,7 @@ import type { HarnessProfile } from './types.ts'
  */
 export const cursorSdkProfile: HarnessProfile = {
   presetId: 'cursor',
-  version: 1,
+  version: 2,
   wire: 'cursor',
   ownModelsOnly: true,
   thinkingInModel: true,
@@ -34,14 +34,14 @@ export const cursorSdkProfile: HarnessProfile = {
       },
       sandbox: {
         tier: 'rule',
-        line: '命令在 Cursor 沙箱里运行，写入限工作目录与临时目录，默认不联网；不问你。',
+        line: '命令在 Cursor 沙箱里运行，写入限工作目录与临时目录，默认不联网，不提供 MCP 工具；不问你。',
         sets: 'sandboxOptions.enabled: true',
       },
-      full: { tier: 'never', line: '不加沙箱，所有工具不问你。', sets: 'sandboxOptions.enabled: false' },
+      full: { tier: 'never', line: '不加沙箱，所有工具（含 MCP）不问你。', sets: 'sandboxOptions.enabled: false' },
     },
     readback: 'mode',
     notes: [
-      'Cursor 的 SDK 没有逐次询问：只读靠工具名单，沙箱靠 Cursor 自己的沙箱，其余不问你；要逐次询问请用 cursor-agent acp 路线',
+      'Cursor 的 SDK 没有逐次询问：只读靠工具名单，沙箱靠 Cursor 自己的沙箱（且不提供 MCP 工具），其余不问你；要逐次询问请用 cursor-agent acp 路线',
       '项目里 .cursor 下的规则、钩子与沙箱设置照常生效；它们计入启动指纹',
     ],
   },
