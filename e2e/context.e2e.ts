@@ -71,7 +71,7 @@ describe('a new context in a session', () => {
     expect(new Set(steps.map(step => step.turnId)).size).toBe(2)
     expect(steps[0]?.inputTokens).toBeUndefined()
     expect(steps[3].bytes.toolResults - steps[2].bytes.toolResults).toBeGreaterThanOrEqual(Buffer.byteLength(samples))
-    expect(steps.at(-1)).toMatchObject({ userMessages: 2, skills: 1, toolResults: 5, inputTokens: 3400, outputTokens: 36 })
+    expect(steps.at(-1)).toMatchObject({ userMessages: 2, skills: 2, toolResults: 5, inputTokens: 3400, outputTokens: 36 })
     browser = await chromium.launch(browserLaunchOptions())
     await mkdir(OUTPUT, { recursive: true })
     // Only observation fields from this synthetic session enter the local interactive preview.
@@ -211,7 +211,7 @@ describe('a new context in a session', () => {
       await composition.getByText('请求明细', { exact: true }).click()
       expect(await count('用户消息').textContent()).toBe('1')
       expect(await count('工具结果').textContent()).toBe('3')
-      expect(await count('技能').textContent()).toBe('1')
+      expect(await count('技能').textContent()).toBe('2')
       expect(await count('图片').textContent()).toBe('0')
       const step = (await detail(review)).contextSteps?.find(item => item.sequence === 4)
       expect(step).toBeDefined()
