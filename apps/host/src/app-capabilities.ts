@@ -74,7 +74,7 @@ export const appEntrySchema = z.strictObject({
   entry: z.string().min(1).max(256),
   dataVersion: z.number().int().min(1).max(1_000_000),
   capabilities: appCapabilitiesSchema,
-  placement: z.literal('settings').optional(),
+  placement: z.enum(['settings', 'panel']).optional(),
   /** Sample sessions the preview shows instead of the fixed ones; never sent to the Host by a page. */
   preview: z
     .strictObject({
@@ -183,6 +183,7 @@ export function capabilityLines(
     else if (caps['plugin.settings'] === 'read') can.push('查看插件的选项与状态')
     if (caps.links) can.push(`点击后打开网页（${caps.links.join('、')}）`)
     if (app.placement === 'settings') can.push('显示在插件设置里')
+    else if (app.placement === 'panel') can.push('显示在会话侧栏里')
     return { label: `页面「${app.title}」可以`, value: can.length ? can.join('；') : '只显示，不使用任何能力' }
   })
 }

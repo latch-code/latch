@@ -373,7 +373,7 @@ context.registerSkill({ id: 'review', name: '发布检查', description: '逐项
 
 ## 界面与数据面板
 
-两种面板都挂在会话信息栏的页签。`harnessIds` 省略表示所有 Harness，空列表表示没有适用的会话。
+新插件要做会话右侧栏的交互式可视化视图，优先使用格式 2 的侧栏隔离页面（`apps[].placement: "panel"`，见 [APP-PAGES](APP-PAGES.md#清单)）：页面在隔离框中运行、经 `latch.plugin.call` 取数、由 Latch 沙箱构建且只按声明能力授权，配置与凭据留在 `placement: "settings"`。下面两种传统面板仍兼容支持，均挂在会话信息栏的页签；`harnessIds` 省略表示所有 Harness，空列表表示没有适用的会话。
 
 **React 面板。** 包的 `panels` 或 `registerClientPanel({ id, title, description?, harnessIds?, context?, source })`：
 

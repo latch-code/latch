@@ -21,6 +21,7 @@ import {
   type PluginMutationTarget,
 } from '../settings/PluginMutationReview.tsx'
 import { needsPageBuild, packageReach, pendingPluginChange } from '../settings/pluginAssets.ts'
+import { isStandaloneApp } from '../plugin-pages/model.ts'
 import { marketRequest, receiptUnsettled, useMarketWriteScope } from './marketReceipts.ts'
 
 const COPY = defineCopy(
@@ -62,7 +63,7 @@ function appliedSummary(detail: PluginPackageDetail, kind: AppliedPluginChange['
   const manifest = detail.bundle.manifest
   const apps = manifest.apps ?? []
   const hasSettingsPage = apps.some(app => app.placement === 'settings')
-  const standaloneApp = apps.find(app => app.placement !== 'settings')
+  const standaloneApp = apps.find(app => isStandaloneApp(app))
   const needsConfiguration =
     hasSettingsPage
     || (manifest.settings?.length ?? 0) > 0

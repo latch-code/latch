@@ -676,7 +676,7 @@ export interface AppliedPluginChange {
   kind: ReturnType<typeof pluginChangeCopy>['kind']
   /** True when the plugin declares a settings page, options, services, model services or Harnesses to configure. */
   needsConfiguration?: boolean
-  /** First standalone sidebar App page (`placement !== 'settings'`), when present. */
+  /** First standalone 「应用」 page (`placement` omitted), when present. */
   openApp?: { pluginId: string; appId: string; title: string }
 }
 

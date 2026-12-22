@@ -15,14 +15,19 @@ import {
   bridgeCode,
   frameShortcutAllowed,
   listedApps,
+  offersPanelApp,
   originTitle,
+  panelApps,
   settingsFrameHeight,
   SETTINGS_FRAME_MAX,
   SETTINGS_FRAME_MIN,
 } from '../src/plugin-pages/model.ts'
+import { panelChoices, parsePanelMemory } from '../src/panel/panelTabs.ts'
+import { surfaceKey, surfaceOf } from '../src/components/SessionPanels.tsx'
 import { BRIDGE_LIMITS, createParentBridge, type ParentBridgeDeps } from '../src/plugin-pages/parentBridge.ts'
 import { secureSurfaceOpen } from '../src/plugin-pages/secureCover.ts'
 import { visibleEntries } from '../src/shell/routes.ts'
+import { createAppModuleCache } from '../src/plugin-pages/moduleCache.ts'
 import { buildAppFrame } from '../vite.config.ts'
 
 const PAGE: AppSummary & { bundleHash: string } = {
@@ -494,13 +499,84 @@ describe('opening a page', () => {
 describe('the shell around pages', () => {
   it('lists only pages that are not disabled, shows 应用 only when there are some, and names where a session came from', () => {
     const disabled = { ...PAGE, appId: 'off', status: 'disabled' as const }
-    const current = snapshot([], { apps: [PAGE, disabled] })
+    const settings = { ...PAGE, appId: 'prefs', placement: 'settings' as const }
+    const panel = { ...PAGE, appId: 'sidebar', title: '侧栏视图', icon: 'gauge', placement: 'panel' as const }
+    const disabledPanel = { ...panel, appId: 'sidebar-off', status: 'disabled' as const }
+    const current = snapshot([], { apps: [PAGE, disabled, settings, panel, disabledPanel] })
     expect(listedApps(current).map(page => page.appId)).toEqual(['main'])
+    expect(panelApps(current).map(page => page.appId)).toEqual(['sidebar'])
+    expect(offersPanelApp(panel, task())).toBe(true)
+    expect(offersPanelApp(panel, task({ personal: { assistantId: 'a1' }, pluginIds: ['other'] }))).toBe(false)
+    expect(offersPanelApp(panel, task({ personal: { assistantId: 'a1' }, pluginIds: [panel.pluginId] }))).toBe(true)
+    expect(panelChoices({ apps: [{ id: 'release-check/sidebar', title: '侧栏视图', icon: 'gauge' }] })[0]).toMatchObject({
+      key: 'app:release-check/sidebar',
+      label: '侧栏视图',
+    })
+    expect(parsePanelMemory({ tabs: ['overview', 'app:release-check/sidebar'], active: 'app:release-check/sidebar' })).toEqual({
+      tabs: ['overview', 'app:release-check/sidebar'],
+      active: 'app:release-check/sidebar',
+    })
+    expect(surfaceKey(surfaceOf('app:release-check/sidebar'))).toBe('app:release-check/sidebar')
     expect(visibleEntries([], true, true, true)).toEqual(['sessions', 'agents', 'apps'])
     expect(visibleEntries([], true, false, false)).toEqual(['sessions'])
     expect(originTitle(task({ origin: { app: 'release-check/main', requestId: 'r' } }), current)).toBe('发布检查')
     expect(originTitle(task({ origin: { app: 'gone/main', requestId: 'r' } }), current)).toBe('插件页面')
     expect(originTitle(task(), current)).toBeUndefined()
     expect(appTasks(current, { mine: true }, PAGE)).toEqual([])
+  })
+
+  it('caches content-addressed page modules by bundleHash with coalescing, independent transfer buffers and LRU eviction', async () => {
+    const cache = createAppModuleCache(2, 12)
+    let fetches = 0
+    const bytesOf = (text: string) => {
+      const encoded = new TextEncoder().encode(text)
+      return encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength)
+    }
+
+    // Concurrent reads for the same hash coalesce into a single fetch and hand back independent ArrayBuffers.
+    let resolveFirst!: (buf: ArrayBuffer) => void
+    const firstFetch = () => {
+      fetches += 1
+      return new Promise<ArrayBuffer>(resolve => {
+        resolveFirst = resolve
+      })
+    }
+    const p1 = cache.load('p/a:h1', firstFetch)
+    const p2 = cache.load('p/a:h1', firstFetch)
+    resolveFirst(bytesOf('hello'))
+    const [b1, b2] = await Promise.all([p1, p2])
+    expect(fetches).toBe(1)
+    expect(b1).not.toBe(b2)
+    expect(new TextDecoder().decode(b1)).toBe('hello')
+    expect(new TextDecoder().decode(b2)).toBe('hello')
+
+    // Subsequent read hits cache with 0 fetches and stays intact even if caller mutates its copy.
+    new Uint8Array(b1)[0] = 0
+    const b3 = await cache.load('p/a:h1', async () => {
+      fetches += 1
+      return bytesOf('other')
+    })
+    expect(fetches).toBe(1)
+    expect(new TextDecoder().decode(b3)).toBe('hello')
+
+    // Failed fetches are never cached.
+    await expect(cache.load('p/a:fail', async () => Promise.reject(new Error('net')))).rejects.toThrow('net')
+    expect(cache.size()).toBe(1)
+
+    // LRU eviction respects both maxEntries and maxBytes.
+    await cache.load('p/a:h2', async () => bytesOf('123456'))
+    expect(cache.size()).toBe(2)
+    expect(cache.bytes()).toBe(11)
+    // Touch h1 so h2 becomes oldest, then load h3 (6 bytes) -> evicts h2.
+    await cache.load('p/a:h1', async () => bytesOf('unused'))
+    await cache.load('p/a:h3', async () => bytesOf('abcdef'))
+    expect(cache.size()).toBe(2)
+    expect(cache.bytes()).toBe(11)
+    let reloadedH2 = false
+    await cache.load('p/a:h2', async () => {
+      reloadedH2 = true
+      return bytesOf('123456')
+    })
+    expect(reloadedH2).toBe(true)
   })
 })

@@ -16,7 +16,7 @@ import { currentLocale, defineCopy, formatNumber, useLocale } from '../core/i18n
 import { hostView, type DeviceAccess } from '../core/permissions.ts'
 import { DiagnosticsDialog } from '../plugin-pages/AppsPage.tsx'
 import { PluginSettingsPage } from '../plugin-pages/PluginSettingsPage.tsx'
-import { appRef, settingsPage } from '../plugin-pages/model.ts'
+import { appRef, isStandaloneApp, settingsPage } from '../plugin-pages/model.ts'
 import { PluginMarketIcon } from '../plugin-marketplace/PluginArtwork.tsx'
 import { SettingsFold, SettingsGroup, SettingsRow } from './common.tsx'
 import { CreatorPluginReview, PluginFileDisclosure } from './CreatorPluginReview.tsx'
@@ -46,6 +46,7 @@ const COPY = defineCopy(
     workbenchPage: '工作台页面',
     otherKind: '其他',
     pageSurface: '页面 · 侧栏入口',
+    panelPageSurface: '页面 · 会话侧栏',
     settingsPageTitle: '插件设置',
     rawOptions: '原始选项（高级）',
     maintenance: '信息与维护',
@@ -89,6 +90,7 @@ const COPY = defineCopy(
     workbenchPage: 'Workbench pages',
     otherKind: 'Other',
     pageSurface: 'Page · Available in the sidebar',
+    panelPageSurface: 'Page · Available in session panels',
     settingsPageTitle: 'Plugin settings',
     rawOptions: 'Raw options (advanced)',
     maintenance: 'Info & maintenance',
@@ -345,8 +347,9 @@ export function PluginDetailView({
   const updateVersion = record?.catalogUpdate?.status === 'available' ? record.catalogUpdate.version : undefined
   const capabilities = record?.capabilities ?? plugin?.capabilities ?? []
   const appPages = snapshot.catalog?.features?.appPages === 1
-  const allPages = (snapshot.apps ?? []).filter(page => record !== undefined && page.pluginId === record.id)
-  const standalonePages = allPages.filter(page => page.placement !== 'settings')
+  const allPages = (snapshot.apps ?? []).filter(page => page.pluginId === pluginId)
+  const standalonePages = allPages.filter(page => isStandaloneApp(page))
+  const panelPages = allPages.filter(page => page.placement === 'panel')
   const ownPage = settingsPage(snapshot, pluginId)
   const source: PluginPackageReviewSource | undefined =
     detail && isPluginPackageReview(detail.review, detail.revision) ? detail.review.source : undefined
@@ -589,6 +592,20 @@ export function PluginDetailView({
                     {COPY.open}
                   </Button>
                 )}
+                <Button size="sm" variant="ghost" onClick={() => setDiagnostics(page)}>
+                  {COPY.diagnostics}
+                </Button>
+              </div>
+            }
+          />
+        ))}
+        {panelPages.map(page => (
+          <SettingsRow
+            key={page.appId}
+            title={page.title}
+            description={COPY.panelPageSurface}
+            trailing={
+              <div className="plugin-asset-actions">
                 <Button size="sm" variant="ghost" onClick={() => setDiagnostics(page)}>
                   {COPY.diagnostics}
                 </Button>

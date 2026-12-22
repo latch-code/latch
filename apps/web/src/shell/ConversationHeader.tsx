@@ -1,7 +1,7 @@
 import { SHELL_COPY } from './copy.ts'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { useMemo, useRef, type ReactNode, type RefObject } from 'react'
-import { appRef, listedApps, originTitle } from '../plugin-pages/model.ts'
+import { appRef, listedApps, originTitle, panelApps } from '../plugin-pages/model.ts'
 import { MessageGlyph } from '@latch-code/ui'
 import { FolderGit2, GitCompare, ListTodo } from 'lucide-react'
 import { escapeSecurityText, type ChangeTotals, type HarnessInfo, type Message, type TaskSummary } from '@latch-code/protocol'
@@ -811,9 +811,10 @@ export function ConversationHeader({
       : undefined
   // Membership is read from the 待办 the snapshot lists, never from the session's own field.
   const item = summary && snapshot.catalog?.features?.workItems ? itemOfSession(snapshot, summary.id) : undefined
-  // A session a plugin page started: 「来自 <页面名>」, the way back to the page while it is listed.
+  // A session a plugin page started: 「来自 <页面名>」, the way back to the page while it is listed or in the sidebar.
   const originApp = summary?.origin?.app
   const originPage = originApp ? listedApps(snapshot).find(page => appRef(page) === originApp) : undefined
+  const originPanel = !originPage && originApp ? panelApps(snapshot).find(page => appRef(page) === originApp) : undefined
   const pageOrigin =
     summary && originApp
       ? {
@@ -822,7 +823,11 @@ export function ConversationHeader({
             ? () => {
                 shell.openApp({ pluginId: originPage.pluginId, appId: originPage.appId })
               }
-            : undefined,
+            : originPanel
+              ? () => {
+                  shell.showSurface({ kind: 'app', id: appRef(originPanel) })
+                }
+              : undefined,
         }
       : undefined
   // A dot while the newest turn changed files nobody has opened here yet.

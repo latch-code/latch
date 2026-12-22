@@ -27,9 +27,24 @@ const COPY = defineCopy(
 /** `<pluginId>/<appId>`, as `via.app` and a session's `origin.app` name a page. */
 export const appRef = (page: Pick<AppSummary, 'pluginId' | 'appId'>) => `${page.pluginId}/${page.appId}`
 
-/** The pages the navigation lists: every applied page that is not disabled; a settings page shows in 设置 › 插件 only. */
+/** Whether a page is listed under 「应用」 (neither a plugin settings page nor a session sidebar panel page). */
+export function isStandaloneApp(page: Pick<AppSummary, 'placement'>): boolean {
+  return page.placement !== 'settings' && page.placement !== 'panel'
+}
+
+/** The pages the navigation lists: every applied standalone page that is not disabled. */
 export function listedApps(snapshot: AppSnapshot): AppSummary[] {
-  return (snapshot.apps ?? []).filter(page => page.status !== 'disabled' && page.placement !== 'settings')
+  return (snapshot.apps ?? []).filter(page => page.status !== 'disabled' && isStandaloneApp(page))
+}
+
+/** Applied pages declared with `placement: 'panel'` that are not disabled, for the session right-hand sidebar. */
+export function panelApps(snapshot: AppSnapshot): AppSummary[] {
+  return (snapshot.apps ?? []).filter(page => page.status !== 'disabled' && page.placement === 'panel')
+}
+
+/** Personal Agent sessions only offer panel pages belonging to plugins selected for that Agent. */
+export function offersPanelApp(page: Pick<AppSummary, 'pluginId'>, session: Pick<TaskSummary, 'personal' | 'pluginIds'>): boolean {
+  return !session.personal || session.pluginIds?.includes(page.pluginId) === true
 }
 
 /** A plugin's settings page, when it has one that is not disabled. */

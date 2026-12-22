@@ -60,7 +60,7 @@ import {
   type TerminalPaneAction,
   type WorkbenchAction,
 } from '../workbenchShortcuts.ts'
-import { frameShortcutAllowed, listedApps } from '../plugin-pages/model.ts'
+import { appRef, frameShortcutAllowed, listedApps, offersPanelApp, panelApps } from '../plugin-pages/model.ts'
 import { isMarketplaceLink, marketplaceAvailable, marketplaceUrl, type MarketplaceTab } from '../plugin-marketplace/route.ts'
 import { conversationShown } from '../composer/useArmed.ts'
 import {
@@ -146,7 +146,7 @@ import { usePromptTemplates } from '../hooks/usePromptTemplates.ts'
 import { useSessionSearch } from '../hooks/useSessionSearch.ts'
 import { SessionSearchResults } from '../components/SessionSearchResults.tsx'
 import { ArchiveBatch } from '../components/ArchiveBatch.tsx'
-import { offersPluginPanel, surfaceKey, type PanelSurface } from '../components/SessionPanels.tsx'
+import { offersPluginPanel, surfaceKey, surfaceOf, type PanelSurface } from '../components/SessionPanels.tsx'
 import { requestTranscriptRow } from '../components/transcriptWindow.ts'
 import { awaitingHistory, holdsMessage, loadHistoryUntil, wholeDetail } from '../core/sessionHistory.ts'
 import {
@@ -871,6 +871,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
   const sessionPanels =
     summary && access.scopes.has('view') ? (catalog?.uiPanels ?? []).filter(panel => offersPluginPanel(panel, summary)) : []
   const offeredPanels = sessionPanels.filter(panel => !isBundledContextPanel(panel))
+  const sessionAppPages = summary && access.scopes.has('view') ? panelApps(snapshot).filter(page => offersPanelApp(page, summary)) : []
   const panelAvailable = (key: PanelKey): boolean =>
     key === 'context'
       ? !!summary && access.scopes.has('view')
@@ -890,7 +891,9 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
                     ? panelTerminal
                     : key === 'files'
                       ? canBrowseFiles
-                      : offeredPanels.some(panel => `plugin:${panel.id}` === key)
+                      : key.startsWith('app:')
+                        ? sessionAppPages.some(page => `app:${appRef(page)}` === key)
+                        : offeredPanels.some(panel => `plugin:${panel.id}` === key)
   const panelChoiceList = panelChoices({
     browser: canBrowser,
     device: canDevice,
@@ -902,6 +905,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     overview: panelAvailable('overview'),
     context: panelAvailable('context'),
     plugins: offeredPanels.map(panel => ({ id: panel.id, title: panel.title })),
+    apps: sessionAppPages.map(page => ({ id: appRef(page), title: page.title, icon: page.icon })),
   })
   // The right panel's tabs and the selected one, remembered per session (or project files) on this device.
   const panelStore = usePanelTabs(snapshot.device.id, contextKey)
@@ -2385,9 +2389,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     const file = lastFile.current && fileTabs.tabs.find(tab => tab.id === lastFile.current)
     if (file) return { kind: 'file', id: file.id }
     if (panelShown.active === undefined) return { kind: 'empty' }
-    return panelShown.active.startsWith('plugin:')
-      ? { kind: 'plugin', id: panelShown.active.slice(7) }
-      : ({ kind: panelShown.active } as PanelSurface)
+    return surfaceOf(panelShown.active)
   }
   /** Shuts the panel; its tabs and the selected one stay for the next opening. */
   const closePanel = () => {
@@ -2555,7 +2557,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
       openChangesTab()
       return
     }
-    showSurface(key.startsWith('plugin:') ? { kind: 'plugin', id: key.slice(7) } : ({ kind: key } as PanelSurface))
+    showSurface(surfaceOf(key))
   }
   /** The 「+」 menu, from its key: the panel opens first when it is shut. */
   const panelAdd = useRef<HTMLButtonElement>(null)
@@ -3844,6 +3846,7 @@ export function useShellLayout({ harness, snapshot }: { harness: Harness; snapsh
     panelShown,
     panelSelected,
     panelVisible,
+    sessionAppPages,
     panelChoiceList,
     panelAvailable,
     choosePanel,

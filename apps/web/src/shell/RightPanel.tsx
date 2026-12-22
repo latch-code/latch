@@ -1,3 +1,4 @@
+import { useCallback } from 'react'
 import { MOTION, usePresence } from '@latch-code/ui'
 import { useShortcutBindings } from '../core/shortcutBindings.ts'
 import { fileContextKey } from '../preview/fileContext.ts'
@@ -7,6 +8,8 @@ import { SessionPanels } from '../components/SessionPanels.tsx'
 import { harnessName } from '../composerChoice.ts'
 import type { useStagingWrites } from '../panel/changes/useStaging.ts'
 import { AppDraftEntry } from '../plugin-pages/AppDraftEntry.tsx'
+import { PluginPanelPage } from '../plugin-pages/PluginPanelPage.tsx'
+import { appRef } from '../plugin-pages/model.ts'
 import { FillPlace } from '../panel/terminal/fills.ts'
 import {
   LazyBrowserPanel as BrowserPanel,
@@ -183,6 +186,26 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
     if (shell.placement?.kind === 'sheet') shell.closePanel()
     else if (pageMode) shell.closeInfoPage()
   }
+  const onPanelEscape = useCallback(() => {
+    if (pageMode && !document.querySelector('dialog[open], :popover-open')) shell.closeInfoPage()
+  }, [pageMode, shell.closeInfoPage])
+  const renderAppPage = useCallback(
+    (page: (typeof shell.sessionAppPages)[number], shown: boolean) => (
+      <PluginPanelPage
+        key={appRef(page)}
+        page={page}
+        snapshot={snapshot}
+        online={!offline}
+        shown={shown}
+        access={access}
+        onOpenSession={choose}
+        onShortcut={shell.frameShortcut}
+        onEscape={onPanelEscape}
+        onRefresh={shell.refresh}
+      />
+    ),
+    [snapshot, offline, access, choose, shell.frameShortcut, onPanelEscape, shell.refresh],
+  )
   return (
     <SessionPanels
       key={contextKey}
@@ -402,6 +425,8 @@ function WorkspacePanel({ shell, stagingWrites }: { shell: ShellState; stagingWr
       folders={workspaceForFiles?.folders}
       cwd={workspaceForFiles?.path}
       panels={access.scopes.has('view') ? (catalog?.uiPanels ?? []) : []}
+      appPages={shell.sessionAppPages}
+      renderAppPage={renderAppPage}
       panelsVisible={panelVisible && !shell.marketplace && !shell.board && shell.route.entry === 'sessions'}
       files={fileTabs.tabs}
       activeFile={fileTabs.active}

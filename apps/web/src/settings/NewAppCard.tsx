@@ -13,6 +13,7 @@ import { api, inlineError, isUncertain, newRequestId, type ApiOptions } from '..
 import { withConfirmation } from '../core/confirmations.ts'
 import { handDraft } from '../core/draftHandoff.ts'
 import { AppFrame, hostInfo } from '../plugin-pages/AppFrame.tsx'
+import { isStandaloneApp } from '../plugin-pages/model.ts'
 import { useSecureCover } from '../plugin-pages/secureCover.ts'
 import { useShellTheme } from '../hooks/useShellTheme.ts'
 import { useMounted } from '../hooks/useMounted.ts'
@@ -355,7 +356,7 @@ export function AppDraftCard({
           <strong>{COPY.applied}</strong>
           <span className="new-app-meta">{`· ${record.id} ${record.version}`}</span>
           <span className="new-app-spacer" />
-          {app && app.placement !== 'settings' && onOpenApp && record.enabled && (
+          {app && isStandaloneApp(app) && onOpenApp && record.enabled && (
             <Button variant="ghost" onClick={() => onOpenApp({ pluginId: record.id, appId: app.id })}>
               {COPY.open}
             </Button>

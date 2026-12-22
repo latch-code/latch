@@ -4,10 +4,10 @@ import type { AppSnapshot, AppSummary } from '@latch-code/protocol'
 import { Button, EmptyState, ErrorState, Loading } from '@latch-code/ui'
 import type { DeviceAccess } from '../core/permissions.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
-import { useShellTheme } from '../hooks/useShellTheme.ts'
-import { AppFrame, hostInfo, type FrameOutcome } from './AppFrame.tsx'
+import { AppFrame, type FrameOutcome } from './AppFrame.tsx'
 import { openStep, settingsFrameHeight } from './model.ts'
 import { useSecureCover } from './secureCover.ts'
+import { usePluginHostInfo } from './usePluginPageLifecycle.ts'
 
 const COPY = defineCopy(
   {
@@ -46,7 +46,7 @@ export function PluginSettingsPage({
   useLocale()
   const surface = useRef<HTMLDivElement>(null)
   const covered = useSecureCover(surface)
-  const theme = useShellTheme()
+  const info = usePluginHostInfo(snapshot, true, access.scopes.has('run'), { local: access.local })
   const [attempt, setAttempt] = useState(0)
   const failures = useRef(0)
   const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -107,10 +107,7 @@ export function PluginSettingsPage({
           page={{ ...page, bundleHash: page.bundleHash }}
           snapshot={snapshot}
           online
-          info={hostInfo(theme, true, access.scopes.has('run'), {
-            local: access.local,
-            harnesses: (snapshot.catalog?.harnesses ?? []).map(harness => ({ id: harness.id, name: harness.capabilities.display.label })),
-          })}
+          info={info}
           covered={covered}
           onOutcome={outcome}
           onOpenSession={id => onOpenSession?.(id)}

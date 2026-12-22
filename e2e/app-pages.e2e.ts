@@ -638,6 +638,148 @@ export default defineApp({ page: Page })
     }
   })
 
+  it('mounts placement=panel pages inside the session right-hand sidebar instead of 应用', async () => {
+    const PANEL_PLUGIN = 'sidebar-panel-check'
+    const PANEL_TITLE = '侧栏仪表盘'
+    const PANEL_CODE = String.raw`
+const { createElement: h, useState } = globalThis.__latchModules.react
+const { defineApp } = globalThis.__latchModules['@latch-code/app-sdk']
+function PanelPage({ ui }) {
+  const [clicks, setClicks] = useState(0)
+  return h('div', { id: 'panel-root', style: { display: 'grid', gap: '12px' } },
+    h('header', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+      h('strong', { id: 'panel-heading' }, '侧栏仪表盘'),
+      h(ui.Badge, null, '已就绪'),
+    ),
+    h('p', { id: 'panel-clicks' }, '点击次数：' + clicks),
+    h(ui.Button, { variant: 'primary', onClick: () => setClicks(n => n + 1) }, '刷新指标'),
+  )
+}
+export default defineApp({ page: PanelPage })
+`
+    const panelBundle: PluginPackageBundle = {
+      manifest: {
+        formatVersion: 2,
+        id: PANEL_PLUGIN,
+        name: '侧栏扩展',
+        version: '1.0.0',
+        description: '验证 placement=panel 直接在会话右侧栏渲染隔离页面。',
+        requires: { appSdk: '^1' },
+        apps: [
+          {
+            id: 'dashboard',
+            title: PANEL_TITLE,
+            icon: 'gauge',
+            entry: 'panel.js',
+            placement: 'panel',
+            dataVersion: 1,
+            capabilities: {},
+          },
+        ],
+      } as PluginPackageBundle['manifest'],
+      files: [{ path: 'panel.js', content: PANEL_CODE }],
+    }
+    const draft = (
+      await owner.json<{ package: PluginPackageDetail }>('plugin-packages', { body: { requestId: randomUUID(), bundle: panelBundle } })
+    ).package
+    const applied = await owner.confirmed(`plugin-packages/${PANEL_PLUGIN}/apply`, {
+      body: { requestId: randomUUID(), revision: draft.revision },
+    })
+    expect(applied.status).toBe(200)
+
+    try {
+      const started = await host.host.bridge.createTask({ prompt: '查看侧栏面板', requestId: randomUUID(), mode: 'agent' })
+      await expect.poll(async () => (await host.host.bridge.detail(started.sessionId)).summary.status, { timeout: 15_000 }).toBe('idle')
+
+      const context = await browser.newContext({ viewport: { width: 1440, height: 960 } })
+      contexts.push(context)
+      const page = await context.newPage()
+      await enrollBrowser(page, host, { scopes: ['view', 'run', 'admin'] })
+      // The panel page must NOT appear under 「应用」.
+      await page.getByRole('navigation', { name: '主导航', exact: true }).getByRole('button', { name: '应用', exact: true }).click()
+      await expect.poll(() => page.locator('.sidebar-apps').getByRole('button', { name: TITLE }).count()).toBe(1)
+      expect(await page.locator('.sidebar-apps').getByRole('button', { name: PANEL_TITLE }).count()).toBe(0)
+
+      // Return to Code, open the session, and open the plugin page inside the right-hand sidebar.
+      await page.locator('.apps-nav-top').getByRole('radio', { name: 'Code', exact: true }).click()
+      const sessionRow = page.locator(`[data-task-id="${started.sessionId}"]`)
+      await sessionRow.waitFor({ timeout: 15_000 })
+      await sessionRow.click()
+      const toggle = page.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true })
+      if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click()
+      const add = page.getByRole('button', { name: '打开面板', exact: true }).filter({ visible: true })
+      await add.waitFor({ timeout: 15_000 })
+      await add.click()
+      const menu = page.getByRole('menu', { name: '打开面板', exact: true })
+      await menu.getByRole('menuitem', { name: PANEL_TITLE }).click()
+
+      const tabs = page.getByRole('tablist', { name: '会话面板', exact: true })
+      await expect.poll(() => tabs.getByRole('tab', { name: PANEL_TITLE }).getAttribute('aria-selected')).toBe('true')
+      const panelBox = page.locator('.session-panel-app:not([hidden])')
+      const iframe = panelBox.locator('iframe.app-frame')
+      await iframe.waitFor({ timeout: 15_000 })
+      expect(await iframe.getAttribute('sandbox')).toBe('allow-scripts')
+      let panelFrame: Frame | null = null
+      await expect
+        .poll(
+          async () => {
+            const handle = await iframe.elementHandle({ timeout: 1_000 }).catch(() => null)
+            panelFrame = (await handle?.contentFrame()) ?? null
+            return panelFrame
+              ? await panelFrame
+                  .locator('#panel-heading')
+                  .textContent()
+                  .catch(() => null)
+              : null
+          },
+          { timeout: 20_000 },
+        )
+        .toBe(PANEL_TITLE)
+
+      await panelFrame!.getByRole('button', { name: '刷新指标', exact: true }).click()
+      await expect.poll(() => panelFrame!.locator('#panel-clicks').textContent()).toBe('点击次数：1')
+      await page.screenshot({ path: `${OUTPUT}/panel-page-1440-light.png`, animations: 'disabled' })
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await expect.poll(() => panelFrame!.evaluate(() => document.documentElement.dataset.theme)).toBe('dark')
+      await page.screenshot({ path: `${OUTPUT}/panel-page-1440-dark.png`, animations: 'disabled' })
+      await page.emulateMedia({ colorScheme: 'light' })
+
+      // Verify plugin detail lists it under maintenance as 「页面 · 会话侧栏」 without a standalone open button.
+      const settings = await openSettings(page)
+      await openSection(settings, '插件')
+      await settings.locator('.plugin-nav-row').filter({ hasText: '侧栏扩展' }).click()
+      await expect.poll(() => settings.textContent()).toContain('页面 · 会话侧栏')
+
+      // Phone width (390px): opens as full-bleed info panel cleanly without overflow.
+      const phone = await connectedPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
+      const phoneRow = phone.locator(`[data-task-id="${started.sessionId}"]`)
+      await phoneRow.waitFor({ timeout: 15_000 })
+      await phoneRow.click()
+      await phone.getByRole('button', { name: '侧边面板', exact: true }).filter({ visible: true }).click()
+      const phoneAdd = phone.getByRole('button', { name: '打开面板', exact: true }).filter({ visible: true })
+      await phoneAdd.waitFor({ timeout: 15_000 })
+      await phoneAdd.click()
+      await phone.getByRole('menu', { name: '打开面板', exact: true }).getByRole('menuitem', { name: PANEL_TITLE }).click()
+      const phoneIframe = phone.locator('.session-panel-app:not([hidden]) iframe.app-frame')
+      await phoneIframe.waitFor({ timeout: 15_000 })
+      await expect
+        .poll(async () => {
+          const handle = await phoneIframe.elementHandle({ timeout: 1_000 }).catch(() => null)
+          const f = (await handle?.contentFrame()) ?? null
+          return f
+            ? await f
+                .locator('#panel-heading')
+                .textContent()
+                .catch(() => null)
+            : null
+        })
+        .toBe(PANEL_TITLE)
+      await phone.screenshot({ path: `${OUTPUT}/panel-page-390-light.png`, animations: 'disabled' })
+    } finally {
+      await owner.request(`plugin-packages/${PANEL_PLUGIN}/enabled`, { body: { requestId: randomUUID(), enabled: false } })
+    }
+  })
+
   it('takes the page away everywhere when the plugin is disabled', async () => {
     const page = await connectedPage()
     await page.getByRole('navigation', { name: '主导航', exact: true }).getByRole('button', { name: '应用', exact: true }).click()

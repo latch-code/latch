@@ -146,6 +146,7 @@ const query = (via: { app: string; revision: string }) => `app=${encodeURICompon
 describe('plugin page manifests', () => {
   it('accepts format 2 pages, keeps format 1 unchanged, and refuses unknown capabilities, limits and SDK ranges', () => {
     expect(checkedPluginBundle(appBundle()).bundle.manifest.apps).toHaveLength(1)
+    expect(checkedPluginBundle(appBundle({ extra: { placement: 'panel' } })).bundle.manifest.apps?.[0]?.placement).toBe('panel')
     expect(checkedPluginBundle(appBundle()).executionHash).toBeUndefined()
     const legacy = {
       manifest: { formatVersion: 1, id: 'old', name: 'Old', version: '1', description: '' },
@@ -157,6 +158,7 @@ describe('plugin page manifests', () => {
       change(bundle)
       return () => checkedPluginBundle(bundle)
     }
+    expect(refused(bundle => ((bundle.manifest.apps![0]! as unknown as Record<string, unknown>).placement = 'footer'))).toThrow()
     expect(refused(bundle => ((bundle.manifest.apps![0]!.capabilities as Record<string, unknown>)['tasks.approve'] = true))).toThrow()
     expect(
       refused(bundle => ((bundle.manifest.apps![0]!.capabilities as Record<string, unknown>).storage = ['plugin', 'device'])),

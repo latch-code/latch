@@ -1,29 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  AppWindow,
-  BookOpen,
-  Bug,
-  Calendar,
-  ChartColumn,
-  ClipboardList,
-  Gauge,
-  GitPullRequest,
-  LayoutDashboard,
-  ListChecks,
-  MessagesSquare,
-  NotebookPen,
-  Package,
-  Rocket,
-  ShieldCheck,
-  Star,
-  SquareCheckBig,
-  SquareKanban,
-  Table,
-  TestTubeDiagonal,
-  Wrench,
-} from 'lucide-react'
-import {
   ActionMenu,
   Button,
   EmptyState,
@@ -35,17 +12,13 @@ import {
   Modal,
   ModalHeader,
   type ActionMenuSection,
-  type IconComponent,
   ChevronLeftGlyph,
   ChevronRightGlyph,
   CodeGlyph,
   MoreGlyph,
-  FileGlyph,
-  InboxGlyph,
-  SearchGlyph,
   OfflineGlyph,
 } from '@latch-code/ui'
-import type { AppDiagnostic, AppMigrationLease, AppSummary, PluginPackageDetail } from '@latch-code/protocol'
+import type { AppDiagnostic, AppSummary, PluginPackageDetail } from '@latch-code/protocol'
 import { api, inlineError, isUncertain, newRequestId, type ApiOptions } from '../core/api.ts'
 import { withConfirmation } from '../core/confirmations.ts'
 import { computerName } from '../core/securityCopy.ts'
@@ -62,10 +35,11 @@ import {
 } from '../settings/PluginMutationReview.tsx'
 import type { ShellState } from '../shell/useShellLayout.tsx'
 import type { AppTarget } from '../shell/routes.ts'
-import { AppFrame, hostInfo, reportDiagnostic, type FrameOutcome } from './AppFrame.tsx'
-import { appRef, fallbackVersion, findApp, listedApps, openStep, type PageVersion } from './model.ts'
-import { useShellTheme } from '../hooks/useShellTheme.ts'
+import { appIconComponent } from './appIcons.ts'
+import { AppFrame } from './AppFrame.tsx'
+import { appRef, findApp, listedApps } from './model.ts'
 import { useSecureCover } from './secureCover.ts'
+import { usePluginHostInfo, usePluginPageLifecycle } from './usePluginPageLifecycle.ts'
 import { defineCopy } from '../core/i18n.ts'
 
 const COPY = defineCopy(
@@ -133,35 +107,9 @@ const COPY = defineCopy(
   },
 )
 
-const ICONS: Record<string, IconComponent> = {
-  'list-checks': ListChecks,
-  'clipboard-list': ClipboardList,
-  'layout-dashboard': LayoutDashboard,
-  'chart-column': ChartColumn,
-  'file-text': FileGlyph,
-  'git-pull-request': GitPullRequest,
-  bug: Bug,
-  rocket: Rocket,
-  calendar: Calendar,
-  'notebook-pen': NotebookPen,
-  table: Table,
-  gauge: Gauge,
-  'square-kanban': SquareKanban,
-  search: SearchGlyph,
-  sparkles: Star,
-  'flask-conical': TestTubeDiagonal,
-  'shield-check': ShieldCheck,
-  package: Package,
-  wrench: Wrench,
-  'square-check-big': SquareCheckBig,
-  'messages-square': MessagesSquare,
-  inbox: InboxGlyph,
-  'book-open': BookOpen,
-}
-
 /** A page's icon from its manifest when Latch carries it, otherwise the neutral window. */
 function AppIcon({ name, size = 16 }: { name: string | undefined; size?: 14 | 16 | 20 }) {
-  const Glyph = (name && ICONS[name]) || AppWindow
+  const Glyph = appIconComponent(name)
   return <Glyph size={size} nonScalingStroke strokeWidth={ICON_STROKE[size]} aria-hidden="true" />
 }
 
@@ -314,8 +262,6 @@ export function AppsPage({ shell }: { shell: ShellState }) {
   )
 }
 
-type Phase = { kind: 'loading' } | { kind: 'ready' } | { kind: 'failed' } | { kind: 'migrating' } | { kind: 'migration-failed' }
-
 /** Pending management changes keep their request ID until the Host has answered. */
 interface PendingChange {
   path: string
@@ -329,32 +275,19 @@ function AppView({ shell, page, onBack }: { shell: ShellState; page: AppSummary;
   const canRun = access.scopes.has('run')
   // Managing plugins is this Mac's: the same devices that see 设置 › 插件.
   const manager = settingsSections(snapshot, access).includes('plugins') && access.local
-  const theme = useShellTheme()
   const covered = useSecureCover()
-  const [attempt, setAttempt] = useState(0)
-  /** Failed opens since mount, a new version or 重新加载; a page drawing in between does not reset them. */
-  const failures = useRef(0)
-  const [phase, setPhase] = useState<Phase>({ kind: 'loading' })
   const [diagnostics, setDiagnostics] = useState(false)
-  const [lease, setLease] = useState<AppMigrationLease | undefined>()
   const [detail, setDetail] = useState<PluginPackageDetail | undefined>()
   const [pending, setPending] = useState<PendingChange | null>(null)
   const [reviewTarget, setReviewTarget] = useState<PluginMutationTarget | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const version = `${page.revision}:${page.bundleHash ?? ''}:${page.status}`
-  /** The version last drawn here, and the earlier one shown after a new version would not open. */
-  const lastDrawn = useRef<PageVersion | null>(null)
-  const [fallback, setFallback] = useState<PageVersion | null>(null)
-  // A new version, or a page that came back, starts fresh: three more tries.
-  useEffect(() => {
-    failures.current = 0
-    setPhase({ kind: 'loading' })
-    setLease(undefined)
-    setFallback(null)
-  }, [version])
-  useEffect(() => () => clearTimeout(retry.current), [])
+  const { attempt, phase, lease, fallback, version, reload, outcome } = usePluginPageLifecycle({
+    page,
+    online,
+    canRun,
+    onRefresh: shell.refresh,
+  })
   useEffect(() => {
     if (!manager) return
     let live = true
@@ -368,97 +301,6 @@ function AppView({ shell, page, onBack }: { shell: ShellState; page: AppSummary;
       live = false
     }
   }, [manager, page.pluginId, page.revision])
-
-  const reload = () => {
-    clearTimeout(retry.current)
-    setFallback(null)
-    failures.current = 0
-    setPhase({ kind: 'loading' })
-    setLease(undefined)
-    setAttempt(value => value + 1)
-  }
-  const outcome = (result: FrameOutcome) => {
-    if (result.kind === 'ready') {
-      if (!fallback && page.bundleHash) lastDrawn.current = { revision: page.revision, bundleHash: page.bundleHash }
-      setPhase({ kind: 'ready' })
-      return
-    }
-    if (result.kind === 'migrated') {
-      void commitMigration(result.documents)
-      return
-    }
-    if (result.kind === 'migrate-failed') {
-      reportDiagnostic(page, 'runtime', `数据更新失败：${result.message}`)
-      setPhase({ kind: 'migration-failed' })
-      return
-    }
-    // A new version that will not open: back to the one this tab last drew, which the Host still serves.
-    const back = fallbackVersion(lastDrawn.current, page, fallback !== null)
-    if (back && result.kind === 'failed') {
-      if (online) reportDiagnostic(page, result.source, `新版本没有打开，回到上一个版本：${result.message}`)
-      setFallback(back)
-      failures.current = 0
-      setPhase({ kind: 'loading' })
-      setAttempt(value => value + 1)
-      return
-    }
-    const step = openStep(failures.current, 'failed')
-    failures.current = step.failures
-    if (step.next === 'give-up') setPhase({ kind: 'failed' })
-    else {
-      setPhase({ kind: 'loading' })
-      retry.current = setTimeout(() => {
-        setAttempt(value => value + 1)
-      }, 600)
-    }
-  }
-  const commitMigration = async (documents: Array<{ scope: string; key: string; value: unknown }>) => {
-    if (!lease) return
-    try {
-      await api(`apps/${encodeURIComponent(page.pluginId)}/data/migrate`, {
-        method: 'POST',
-        timeoutMs: 60_000,
-        body: {
-          via: { app: appRef(page), revision: page.revision },
-          requestId: newRequestId(),
-          lease: lease.lease,
-          fromGeneration: lease.fromGeneration,
-          toVersion: lease.toVersion,
-          documents,
-        },
-      })
-      setLease(undefined)
-      await shell.refresh()
-    } catch {
-      setPhase({ kind: 'migration-failed' })
-    }
-  }
-  // Data older than the code: this device takes the lease once per try and runs the page's migrate in a hidden frame.
-  const asked = useRef('')
-  const alive = useRef(true)
-  useEffect(
-    () => () => {
-      alive.current = false
-    },
-    [],
-  )
-  useEffect(() => {
-    const ask = `${version}:${attempt}`
-    if (page.status !== 'needs-migration' || !canRun || !online || !page.bundleHash || asked.current === ask) return
-    asked.current = ask
-    setPhase({ kind: 'migrating' })
-    void api<AppMigrationLease>(`apps/${encodeURIComponent(page.pluginId)}/data/migrate/lease`, {
-      method: 'POST',
-      body: { via: { app: appRef(page), revision: page.revision } },
-    }).then(
-      granted => {
-        if (alive.current && asked.current === ask) setLease(granted)
-      },
-      () => {
-        if (alive.current && asked.current === ask) setPhase({ kind: 'migration-failed' })
-      },
-    )
-  }, [version, attempt, page.status, canRun, online, page.bundleHash])
 
   const change = async (next: PendingChange) => {
     if (busy || (pending && next !== pending) || !manager || !online) return
@@ -523,10 +365,7 @@ function AppView({ shell, page, onBack }: { shell: ShellState; page: AppSummary;
           },
         ]),
   ]
-  const info = hostInfo(theme, online, canRun, {
-    local: access.local,
-    harnesses: (snapshot.catalog?.harnesses ?? []).map(harness => ({ id: harness.id, name: harness.capabilities.display.label })),
-  })
+  const info = usePluginHostInfo(snapshot, online, canRun, { local: access.local })
   // Esc in the frame is the page's way back on a phone, and nothing else.
   const escapeFrame = () => {
     if (onBack && !document.querySelector('dialog[open], :popover-open')) onBack()
@@ -575,7 +414,7 @@ function AppView({ shell, page, onBack }: { shell: ShellState; page: AppSummary;
     )
   else if (!page.bundleHash) body = <EmptyState title={COPY.unbuilt} />
   else if (page.status === 'needs-migration' && !canRun) body = <EmptyState title={COPY.migrationNeeded} description={COPY.viewOnly} />
-  else if (phase.kind === 'migration-failed')
+  else if (phase === 'migration-failed')
     body = (
       <ErrorState
         title={COPY.migrationFailed}
@@ -591,7 +430,7 @@ function AppView({ shell, page, onBack }: { shell: ShellState; page: AppSummary;
         }
       />
     )
-  else if (phase.kind === 'failed')
+  else if (phase === 'failed')
     body = (
       <ErrorState
         title={COPY.openFailed}
@@ -632,7 +471,7 @@ function AppView({ shell, page, onBack }: { shell: ShellState; page: AppSummary;
   else
     body = (
       <>
-        {phase.kind !== 'ready' && <Loading variant="page" label={COPY.opening} />}
+        {phase !== 'ready' && <Loading variant="page" label={COPY.opening} />}
         <AppFrame
           key={`${version}:${attempt}`}
           page={{ ...page, bundleHash: page.bundleHash, ...(fallback ?? {}) }}
@@ -652,7 +491,7 @@ function AppView({ shell, page, onBack }: { shell: ShellState; page: AppSummary;
     )
 
   return (
-    <div className="app-page" data-phase={phase.kind} data-covered={covered ? '' : undefined}>
+    <div className="app-page" data-phase={phase} data-covered={covered ? '' : undefined}>
       <header className="app-page-head">
         {onBack && <IconButton size="lg" label={COPY.back} icon={ChevronLeftGlyph} onClick={onBack} />}
         <span className="app-page-icon">

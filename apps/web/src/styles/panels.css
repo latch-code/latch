@@ -112,6 +112,57 @@
 .session-panel-terminal[hidden] {
   display: none;
 }
+/* Format-2 isolated plugin page (`placement: 'panel'`) filling the right-hand sidebar without outer padding. */
+.session-panel-app {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.session-panel-app[hidden] {
+  display: none;
+}
+.info-page-body:has(> .session-panel-host:not([hidden]) > .session-panels > .session-panel-app:not([hidden])) {
+  padding: 0;
+  overflow: hidden;
+  background: var(--canvas);
+}
+.info-page-body > .session-panel-host:not([hidden]) > .session-panels:has(> .session-panel-app:not([hidden])) {
+  max-width: none;
+  margin: 0;
+}
+.plugin-panel-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--canvas);
+}
+.plugin-panel-page-notice {
+  margin: var(--sp-10) var(--sp-12) 0;
+}
+.plugin-panel-page-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.plugin-panel-page-body > .ui-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+}
+.plugin-panel-page-body > .ui-empty,
+.plugin-panel-page-body > .ui-error-state {
+  margin: auto;
+  padding: var(--sp-24);
+}
+.plugin-panel-page:not([data-phase='ready']) .app-frame {
+  opacity: 0;
+}
 .plugin-panel {
   display: grid;
   gap: var(--sp-16);

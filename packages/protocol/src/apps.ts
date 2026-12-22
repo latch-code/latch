@@ -31,8 +31,8 @@ export interface AppCapabilities {
 }
 export type AppCapabilityName = keyof AppCapabilities
 
-/** Where Latch shows a page besides 「应用」: `settings` is the plugin's own options page under 设置 › 插件. */
-export type AppPlacement = 'settings'
+/** Where Latch shows a page besides 「应用」: `settings` in 设置 › 插件, `panel` in the session right-hand sidebar. */
+export type AppPlacement = 'settings' | 'panel'
 
 export interface AppManifestEntry {
   id: string
@@ -41,7 +41,11 @@ export interface AppManifestEntry {
   entry: string
   dataVersion: number
   capabilities: AppCapabilities
-  /** At most one page of a plugin; it is shown at the top of the plugin's settings and not listed under 「应用」. */
+  /**
+   * Where this page appears instead of 「应用」:
+   * - `settings`: at most one per plugin, shown at the top of the plugin's settings.
+   * - `panel`: shown in the session right-hand panel (`＋` menu and tabs).
+   */
   placement?: AppPlacement
   /** Sample sessions for the preview (`tasks.list` there); the applied page never uses them. */
   preview?: { tasks: AppPreviewTask[] }

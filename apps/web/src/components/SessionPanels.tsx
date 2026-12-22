@@ -12,6 +12,7 @@ import { memo, useEffect, useId, useMemo, useState, type ReactNode, type RefObje
 import {
   escapeSecurityText,
   isUiPanelDocument,
+  type AppSummary,
   type TaskDetail,
   type TaskSummary,
   type UiPanelBlock,
@@ -29,6 +30,7 @@ import { isBundledContextPanel, panelFace, type PanelChoice, type PanelKey } fro
 import { referenceIcon } from '../fileReference.ts'
 import { SessionContextPanel } from '../panel/SessionContextPanel.tsx'
 import { useSessionContext } from '../panel/sessionContext.ts'
+import { appRef, offersPanelApp } from '../plugin-pages/model.ts'
 import { useWholeHistory } from '../core/sessionHistory.ts'
 
 /** The preview stack (editors, documents, sheets) loads on first use; the shell warms it when idle. */
@@ -87,14 +89,19 @@ export type PanelSurface =
   | { kind: 'files' }
   | { kind: 'file'; id: string }
   | { kind: 'plugin'; id: string }
+  | { kind: 'app'; id: string }
 
 export function surfaceKey(surface: PanelSurface): PanelKey | undefined {
   if (surface.kind === 'empty' || surface.kind === 'file') return undefined
-  return surface.kind === 'plugin' ? `plugin:${surface.id}` : surface.kind
+  if (surface.kind === 'plugin') return `plugin:${surface.id}`
+  if (surface.kind === 'app') return `app:${surface.id}`
+  return surface.kind
 }
 
-function surfaceOf(key: PanelKey): PanelSurface {
-  return key.startsWith('plugin:') ? { kind: 'plugin', id: key.slice(7) } : ({ kind: key } as PanelSurface)
+export function surfaceOf(key: PanelKey): PanelSurface {
+  if (key.startsWith('plugin:')) return { kind: 'plugin', id: key.slice(7) }
+  if (key.startsWith('app:')) return { kind: 'app', id: key.slice(4) }
+  return { kind: key } as PanelSurface
 }
 
 export function offersPluginPanel(panel: UiPanelInfo, session: TaskSummary): boolean {
@@ -126,6 +133,8 @@ export const SessionPanels = memo(function SessionPanels({
   addTrigger,
   addShortcut,
   panels = [],
+  appPages = [],
+  renderAppPage,
   panelsVisible = true,
   summary,
   canCompose = false,
@@ -213,6 +222,9 @@ export const SessionPanels = memo(function SessionPanels({
   onRevealTool?: (messageId: string) => void
   onFileView?(id: string, view: 'preview' | 'changes'): void
   panels?: UiPanelInfo[]
+  /** Format-2 isolated pages (`placement: 'panel'`) eligible for the session sidebar. */
+  appPages?: AppSummary[]
+  renderAppPage?(page: AppSummary, shown: boolean): ReactNode
   panelsVisible?: boolean
   fileContext?: FileContext
   fileRevision?: string
@@ -236,6 +248,7 @@ export const SessionPanels = memo(function SessionPanels({
   const eligible = summary ? panels.filter(panel => offersPluginPanel(panel, summary)) : []
   const bundledContext = eligible.find(panel => isBundledContextPanel(panel))
   const offered = eligible.filter(panel => panel !== bundledContext)
+  const offeredApps = summary && renderAppPage ? appPages.filter(page => offersPanelApp(page, summary)) : []
   const content = (key: PanelKey): boolean =>
     key === 'context'
       ? !!summary
@@ -255,10 +268,27 @@ export const SessionPanels = memo(function SessionPanels({
                     ? !!terminal
                     : key === 'files'
                       ? !!fileContext
-                      : offered.some(panel => `plugin:${panel.id}` === key)
+                      : key.startsWith('app:')
+                        ? offeredApps.some(page => `app:${appRef(page)}` === key)
+                        : offered.some(panel => `plugin:${panel.id}` === key)
   const tabsOpen = open.filter(content)
   const selected = activeFile ? undefined : active !== undefined && tabsOpen.includes(active) ? active : tabsOpen[0]
   const showing = (key: PanelKey) => selected === key
+  // Keep each opened `placement: 'panel'` frame mounted across tab switches until its tab closes.
+  const [startedApps, setStartedApps] = useState<string[]>(() => (selected?.startsWith('app:') ? [selected.slice(4)] : []))
+  useEffect(() => {
+    const openAppIds = new Set(tabsOpen.filter(key => key.startsWith('app:')).map(key => key.slice(4)))
+    const activeAppId = selected?.startsWith('app:') ? selected.slice(4) : undefined
+    setStartedApps(previous => {
+      const kept = previous.filter(ref => openAppIds.has(ref))
+      if (activeAppId && openAppIds.has(activeAppId) && !kept.includes(activeAppId)) kept.push(activeAppId)
+      return kept.length === previous.length && kept.every((ref, index) => ref === previous[index]) ? previous : kept
+    })
+  }, [tabsOpen.join('\0'), selected])
+  const mountedApps = offeredApps.filter(page => {
+    const ref = appRef(page)
+    return tabsOpen.includes(`app:${ref}`) && (startedApps.includes(ref) || selected === `app:${ref}`)
+  })
   const changesStarted = useStarted(showing('changes'))
   const outputsStarted = useStarted(showing('outputs'))
   const deliveryStarted = useStarted(showing('delivery'))
@@ -319,7 +349,8 @@ export const SessionPanels = memo(function SessionPanels({
   const tabs: Array<PanelTab<string>> = [
     ...tabsOpen.map(key => {
       const panel = key.startsWith('plugin:') ? offered.find(item => `plugin:${item.id}` === key) : undefined
-      const face = panelFace(key, panel ? escapeSecurityText(panel.title) : '')
+      const appPage = key.startsWith('app:') ? offeredApps.find(item => `app:${appRef(item)}` === key) : undefined
+      const face = panelFace(key, panel ? escapeSecurityText(panel.title) : appPage ? escapeSecurityText(appPage.title) : '', appPage?.icon)
       const label = face.label
       return {
         value: key,
@@ -349,6 +380,7 @@ export const SessionPanels = memo(function SessionPanels({
   ]
   const value = activeFile ? `file:${activeFile.id}` : (selected ?? '')
   const choose = (key: PanelKey) => onChoose?.(key)
+  const showingApp = selected !== undefined && selected.startsWith('app:')
   const inBody =
     !showing('changes')
     && !showing('outputs')
@@ -357,6 +389,7 @@ export const SessionPanels = memo(function SessionPanels({
     && !showing('device')
     && !showing('terminal')
     && !showing('files')
+    && !showingApp
   return (
     <div className="session-panels">
       <PanelTabs
@@ -427,6 +460,15 @@ export const SessionPanels = memo(function SessionPanels({
           />
         </div>
       )}
+      {mountedApps.map(page => {
+        const ref = appRef(page)
+        const visible = showing(`app:${ref}`)
+        return (
+          <div key={ref} className="session-panel-app" role="tabpanel" hidden={!visible} aria-label={page.title}>
+            {renderAppPage?.(page, visible && panelsVisible)}
+          </div>
+        )
+      })}
       <div
         className="session-panel-body"
         hidden={!inBody}

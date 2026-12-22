@@ -309,7 +309,8 @@ export default defineApp({ page: Page })
 只声明需要的能力；能力变多时，应用要在这台 Mac 上确认一次。
 
 - 写请求失败码是 \`AppBridgeError.code\`：\`capability-denied\`、\`forbidden\`、\`offline\`、\`unknown\`（用同一个 \`requestId\` 重试）、\`rate-limited\`、\`invalid-input\`、\`not-found\`；插件方法抛错是 \`failed\`（\`message\` 是方法自己的话），超时是 \`timeout\`；预览里开始或继续会话、调用插件得到 \`preview\`。
-- \`apps[].placement: "settings"\` 让页面显示在「设置 › 插件」这个插件的详情顶部，不出现在「应用」里；每个插件最多一个。
+- \`apps[].placement: "settings"\` 让页面显示在「设置 › 插件」这个插件的详情顶部，不出现在「应用」里；每个插件最多一个，用于集中承载配置、凭据引导与诊断。
+- \`apps[].placement: "panel"\` 让页面显示在会话右侧栏的「＋」菜单与页签中，不出现在「应用」里；面向会话内可视化与只读/交互伴随视图，遵循最小权限原则，配置与凭据编辑留在设置页。
 - \`latch.view.setState\` 保存滚动、展开等界面状态（≤ 64 KiB），重新加载与新版本会带过去。
 - \`apps[].preview.tasks\` 可以给预览写几条样例会话：\`[{ "title": "…", "status": "idle" }]\`。
 

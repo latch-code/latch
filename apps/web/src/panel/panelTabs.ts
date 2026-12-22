@@ -13,6 +13,7 @@ import {
 } from '@latch-code/ui'
 import type { UiPanelInfo } from '@latch-code/protocol'
 import { defineCopy } from '../core/i18n.ts'
+import { appIconComponent } from '../plugin-pages/appIcons.ts'
 import { storageGet, storageSet } from '../preferences.ts'
 
 /**
@@ -31,6 +32,7 @@ export type PanelKey =
   | 'terminal'
   | 'delivery'
   | `plugin:${string}`
+  | `app:${string}`
 
 declare const __LATCH_CONTEXT_PANEL_HASH__: string
 const bundledContextHash = typeof __LATCH_CONTEXT_PANEL_HASH__ === 'string' ? __LATCH_CONTEXT_PANEL_HASH__ : ''
@@ -69,7 +71,7 @@ const MAX_CONTEXTS = 40
 function isPanelKey(value: unknown): value is PanelKey {
   if (typeof value !== 'string') return false
   if (FIXED.has(value)) return true
-  const id = value.startsWith('plugin:') ? value.slice(7) : ''
+  const id = value.startsWith('plugin:') ? value.slice(7) : value.startsWith('app:') ? value.slice(4) : ''
   return id.length > 0 && id.length <= 200 && ![...id].some(char => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)
 }
 
@@ -186,7 +188,7 @@ const LABELS = defineCopy(
   },
 )
 
-const FACES: Record<Exclude<PanelKey, `plugin:${string}`>, Pick<PanelChoice, 'icon' | 'letter'>> = {
+const FACES: Record<Exclude<PanelKey, `plugin:${string}` | `app:${string}`>, Pick<PanelChoice, 'icon' | 'letter'>> = {
   browser: { icon: GlobeGlyph, letter: 'B' },
   device: { icon: Smartphone, letter: 'V' },
   terminal: { icon: TerminalGlyph, letter: 'T' },
@@ -198,9 +200,10 @@ const FACES: Record<Exclude<PanelKey, `plugin:${string}`>, Pick<PanelChoice, 'ic
   context: { icon: Layers, letter: 'C' },
 }
 
-/** A tab's name and glyph; a plugin panel's name is its own title. */
-export function panelFace(key: PanelKey, title = ''): Omit<PanelChoice, 'key'> {
+/** A tab's name and glyph; a plugin panel or panel app page uses its own title (and icon when declared). */
+export function panelFace(key: PanelKey, title = '', icon?: string): Omit<PanelChoice, 'key'> {
   if (key.startsWith('plugin:')) return { label: title, icon: PluginsGlyph }
+  if (key.startsWith('app:')) return { label: title, icon: appIconComponent(icon) }
   const builtin = key as keyof typeof FACES
   return { label: LABELS[builtin], ...FACES[builtin] }
 }
@@ -217,10 +220,12 @@ export function panelChoices(input: {
   overview?: boolean
   context?: boolean
   plugins?: ReadonlyArray<{ id: string; title: string }>
+  apps?: ReadonlyArray<{ id: string; title: string; icon?: string | undefined }>
 }): PanelChoice[] {
   const order = ['browser', 'device', 'terminal', 'files', 'changes', 'outputs', 'delivery', 'overview', 'context'] as const
   return [
     ...order.filter(key => input[key]).map(key => ({ key, ...panelFace(key) })),
     ...(input.plugins ?? []).map(plugin => ({ key: `plugin:${plugin.id}` as const, ...panelFace(`plugin:${plugin.id}`, plugin.title) })),
+    ...(input.apps ?? []).map(app => ({ key: `app:${app.id}` as const, ...panelFace(`app:${app.id}`, app.title, app.icon) })),
   ]
 }

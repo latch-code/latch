@@ -22,6 +22,7 @@ import { onAppData } from '../core/appEvents.ts'
 import { currentShell, shellFrameUrl } from '../core/shell.ts'
 import { useShellAppearance } from '../hooks/useShellTheme.ts'
 import { acceptFrameKey, appRef, storageDocument } from './model.ts'
+import { appModuleCache } from './moduleCache.ts'
 import { createParentBridge, type ParentBridge } from './parentBridge.ts'
 import { createPreviewBridge } from './previewBridge.ts'
 
@@ -177,10 +178,12 @@ export function AppFrame({
     const channel = new MessageChannel()
     const element = frame.current
     const previewing = latest.current.preview
-    const module = api<ArrayBuffer>(
-      previewing?.moduleUrl ?? `app-modules/${encodeURIComponent(page.pluginId)}/${encodeURIComponent(page.appId)}/${page.bundleHash}.js`,
-      { response: 'bytes', timeoutMs: 30_000 },
-    )
+    const fetchModule = () =>
+      api<ArrayBuffer>(
+        previewing?.moduleUrl ?? `app-modules/${encodeURIComponent(page.pluginId)}/${encodeURIComponent(page.appId)}/${page.bundleHash}.js`,
+        { response: 'bytes', timeoutMs: 30_000 },
+      )
+    const module = previewing ? fetchModule() : appModuleCache.load(`${appRef(page)}:${page.bundleHash}`, fetchModule)
     module.catch(() => {})
     const close = () => {
       disposed = true
@@ -369,9 +372,10 @@ export function AppFrame({
       }),
     [],
   )
+  const harnessesKey = info.harnesses.map(harness => `${harness.id}\0${harness.name}`).join('\n')
   useEffect(() => {
     bridge.current?.hostChanged()
-  }, [info.theme, info.offline, info.canRun, info.local, JSON.stringify(info.harnesses), info.preview])
+  }, [info.theme, info.offline, info.canRun, info.local, harnessesKey, info.preview])
   useEffect(() => {
     portRef.current?.postMessage({ t: 'event', name: 'appearance', appearance })
   }, [appearance.palette, appearance.accent, appearance.density, appearance.motion, appearance.workbench])
