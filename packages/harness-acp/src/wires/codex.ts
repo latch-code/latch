@@ -125,6 +125,18 @@ const isMode = (value: string): value is Mode => Object.hasOwn(MODES, value)
 export const CODEX_CHILD_META = 'latch/codexChild'
 /** Codex's own words for a thread it has no record of; any other refusal keeps its reason. */
 const NOT_FOUND = /^(?:no rollout found for thread id|invalid session id)\b/u
+/** `turn/steer` refusals that specifically mean the targeted turn ended or changed before the steer arrived. */
+const STEER_TURN_ENDED =
+  /\b(?:no (?:running|active|in[- ]progress) turn|expected (?:active )?turn|expectedTurnId|turn(?: id)? mismatch|turn (?:is )?not (?:active|running)|turn (?:has |already )?(?:ended|completed|finished|interrupted)|not an active turn|does not match(?: the)? active turn)\b/iu
+/** Notifications that prove Codex recovered and moved forward after a `systemError` (not trailing completions/output of a dying item). */
+const SYSTEM_ERROR_RECOVERY = new Set([
+  'turn/started',
+  'item/started',
+  'item/agentMessage/delta',
+  'item/reasoning/summaryTextDelta',
+  'item/reasoning/textDelta',
+  'item/reasoning/summaryPartAdded',
+])
 /** A thread `thread/delete` or `thread/read` no longer finds: already gone, as far as a deletion is concerned. */
 const GONE = /^(?:no rollout found for thread id|invalid session id|thread not found|thread not loaded)\b|\bnot found\b/iu
 /**
@@ -448,6 +460,7 @@ function changesText(changes: unknown): { text: string; paths: string[] } {
 }
 
 interface Pending {
+  onResult?: (result: unknown) => void
   resolve(value: unknown): void
   reject(error: Error): void
   cleanup(): void
@@ -643,12 +656,17 @@ export class CodexWire implements AgentWire {
   /** A person picked 速度: from then on each turn names the tier, so the thread follows the pick, not the configuration. */
   private tierPicked = false
   private routeEffort?: string
+  private openingTurn?: { cancelled: boolean }
   private turn?: Turn
   private previousNativeTurnId?: string
   private lastTokenUsage?: TurnTokens
   private attributedContext = false
   /** Items whose text arrived in pieces, so their completion does not repeat it. */
   private readonly streamed = new Set<string>()
+  /** Non-command tool items whose opening `tool_call` was already emitted (`item/started`). */
+  private readonly startedItems = new Set<string>()
+  /** Open approval and user-input requests sent to the runtime, tracked by Codex's RPC ID. */
+  private readonly openApprovals = new Map<RpcId, { threadId: string; turnId?: unknown; withdrawn: boolean }>()
   /** Some model backends supply a phase when the item starts but omit it when it completes. */
   private readonly progressItems = new Map<string, 'commentary' | 'partial_answer'>()
   /** The summary part a reasoning item last streamed: a new part is a new section of the thought. */
@@ -656,7 +674,7 @@ export class CodexWire implements AgentWire {
   /** Command output so far, per item. */
   private readonly output = new Map<
     string,
-    { text: string; redacted?: AppendedRedaction; turnId?: string; phase: 'delta' | 'started' | 'settled' }
+    { text: string; redacted?: AppendedRedaction; turnId?: string; phase: 'delta' | 'started' | 'settled'; hasOutput?: true }
   >()
   /** Calls a person answered: what Codex then reports declined was their choice, not Codex's refusal. */
   private readonly answered = new Set<string>()
@@ -709,7 +727,7 @@ export class CodexWire implements AgentWire {
     params: unknown,
     timeoutMs?: number,
     signal?: AbortSignal,
-    _onResult?: (result: unknown) => void,
+    onResult?: (result: unknown) => void,
     context?: PromptContext,
   ): Promise<unknown> {
     const exit = this.process.exit
@@ -737,14 +755,20 @@ export class CodexWire implements AgentWire {
         return this.prompt(params, timeoutMs, context)
       case 'session/set_config_option':
         try {
-          return Promise.resolve(this.setOption(params))
+          const result = this.setOption(params)
+          try {
+            onResult?.(result)
+          } catch {
+            this.process.noise++
+          }
+          return Promise.resolve(result)
         } catch (error) {
           return Promise.reject(error instanceof Error ? error : new RpcError(RPC.internal, 'Internal error'))
         }
       case STEER_METHOD:
-        return this.steer(params, timeoutMs, signal, context)
+        return this.steer(params, timeoutMs, signal, onResult, context)
       case 'logout':
-        return this.send('account/logout', undefined, timeoutMs, signal)
+        return this.send('account/logout', undefined, timeoutMs, signal, onResult)
       case MCP_STATUS_METHOD:
         return this.mcpStatus(params, timeoutMs, signal)
       case QUOTA_READ_METHOD:
@@ -758,8 +782,13 @@ export class CodexWire implements AgentWire {
 
   /** `session/cancel`: interrupts the running turn, which ends once Codex reports it completed and its commands ended. */
   notify(method: string): void {
+    if (method !== 'session/cancel') return
+    if (this.openingTurn) {
+      this.openingTurn.cancelled = true
+      return
+    }
     const turn = this.turn
-    if (method !== 'session/cancel' || !turn || turn.cancelled) return
+    if (!turn || turn.cancelled) return
     turn.cancelled = true
     // A turn whose ID is not known yet is interrupted as soon as `turn/start` answers.
     this.interrupt(turn)
@@ -778,6 +807,7 @@ export class CodexWire implements AgentWire {
       turn.interrupted = true
       void this.send('turn/interrupt', { threadId: this.threadId, turnId: turn.id }).catch(() => {})
     }
+    this.team?.cancelPending()
     for (const { threadId, turnId } of this.team?.activeMembers() ?? []) {
       if (turn.memberStops?.get(threadId) === turnId || turn.memberInterruptions?.get(threadId) === turnId) continue
       turn.memberStops ??= new Map()
@@ -787,7 +817,13 @@ export class CodexWire implements AgentWire {
     this.finishWhenSettled(turn)
   }
 
-  private send(method: string, params: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
+  private send(
+    method: string,
+    params: unknown,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+    onResult?: (result: unknown) => void,
+  ): Promise<unknown> {
     const exit = this.process.exit
     if (exit) return Promise.reject(new ConnectionClosed(exit))
     const id = this.nextId++
@@ -808,7 +844,7 @@ export class CodexWire implements AgentWire {
         timer.unref()
       }
       signal?.addEventListener('abort', onAbort, { once: true })
-      this.pending.set(id, { resolve, reject, cleanup })
+      this.pending.set(id, { resolve, reject, cleanup, ...(onResult ? { onResult } : {}) })
       this.process.write({ id, method, params })
     })
   }
@@ -1782,7 +1818,7 @@ export class CodexWire implements AgentWire {
       this.model = value
       const entry = this.models.models.find(item => item.id === value)
       const efforts = entry?.supportedReasoningEfforts?.map(item => item.reasoningEffort) ?? []
-      if (this.effort && efforts.length && !efforts.includes(this.effort)) this.effort = entry?.defaultReasoningEffort ?? efforts[0]
+      if (!efforts.length || (this.effort && !efforts.includes(this.effort))) this.effort = undefined
     } else if (configId === CODEX_TIER_ID) {
       const entry = this.route ? undefined : this.models.models.find(item => item.id === this.model)
       const offered = entry && speedOption(entry, this.tier)
@@ -1797,7 +1833,7 @@ export class CodexWire implements AgentWire {
         if (effort !== null && !this.route.modelCapabilities?.[this.model]?.thinking?.includes(effort))
           throw new RpcError(RPC.invalidParams, '这个模型服务没有声明所请求的思考档位')
         this.routeEffort = effort ?? undefined
-        if (effort !== null) this.effort = effort
+        this.effort = effort ?? undefined
       } else this.effort = value
     } else throw new RpcError(RPC.invalidParams, 'Unknown option')
     return { configOptions: this.options() }
@@ -1840,14 +1876,21 @@ export class CodexWire implements AgentWire {
     const parsed = promptParams.safeParse(params)
     if (!parsed.success) throw new RpcError(RPC.invalidParams, 'Invalid params')
     this.assertSession(parsed.data.sessionId)
-    if (this.turn) throw new RpcError(RPC.internal, 'A turn is already running')
+    if (this.turn || this.openingTurn) throw new RpcError(RPC.internal, 'A turn is already running')
     if (this.listedFor !== this.threadId) {
-      await this.initialSkillRead
+      const opening = { cancelled: false }
+      this.openingTurn = opening
+      try {
+        await this.initialSkillRead
+      } finally {
+        if (this.openingTurn === opening) this.openingTurn = undefined
+      }
       if (this.stopping) throw new ConnectionStopping()
       this.assertSession(parsed.data.sessionId)
       if (this.turn) throw new RpcError(RPC.internal, 'A turn is already running')
       this.listedFor = this.threadId
       this.reportSkills()
+      if (opening.cancelled) return { stopReason: 'cancelled' }
     }
     const command = nativeCommand(parsed.data.prompt)
     if (command === 'review') throw new RpcError(RPC.invalidParams, REVIEW_UNAVAILABLE)
@@ -1906,7 +1949,7 @@ export class CodexWire implements AgentWire {
         timeoutMs,
       )
     } catch (error) {
-      if (this.turn === turn) this.turn = undefined
+      if (this.turn === turn) this.resetTurnState(turn)
       // A policy Latch could not read refused the settings: said as Codex's policy, the turn never started.
       if (error instanceof RpcError && /^invalid thread settings override\b/iu.test(error.message))
         throw new RpcError(
@@ -1917,7 +1960,7 @@ export class CodexWire implements AgentWire {
     }
     const read = started.safeParse(answer)
     if (!read.success) {
-      if (this.turn === turn) this.turn = undefined
+      if (this.turn === turn) this.resetTurnState(turn)
       throw new RpcError(RPC.internal, 'Codex answered turn/start in a shape Latch does not read')
     }
     // A completion may have arrived before this answer was read; it named the turn then.
@@ -1950,7 +1993,13 @@ export class CodexWire implements AgentWire {
       throw new RpcError(RPC.invalidParams, 'Codex 当前上下文的模型、思考或权限与选择不一致。请先发送普通消息应用设置，再运行 /compact。')
   }
 
-  private async steer(params: unknown, timeoutMs?: number, signal?: AbortSignal, context?: PromptContext): Promise<unknown> {
+  private async steer(
+    params: unknown,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+    onResult?: (result: unknown) => void,
+    context?: PromptContext,
+  ): Promise<unknown> {
     const parsed = promptParams.safeParse(params)
     if (!parsed.success) throw new RpcError(RPC.invalidParams, 'Invalid params')
     this.assertSession(parsed.data.sessionId)
@@ -1958,16 +2007,28 @@ export class CodexWire implements AgentWire {
     if (command === 'review') throw new RpcError(RPC.invalidParams, REVIEW_UNAVAILABLE)
     if (command === 'compact') throw new RpcError(RPC.invalidParams, '/compact 只能在本轮结束后运行。')
     const turn = this.turn
-    if (!turn?.id || turn.cancelled || turn.rootResult) return { outcome: 'promptRequired' }
+    if (!turn?.id || turn.cancelled || turn.rootResult || turn.compact) return { outcome: 'promptRequired' }
     const input = this.input(parsed.data.prompt, context)
+    const injected = { outcome: 'injected' }
     try {
-      await this.send('turn/steer', { threadId: this.threadId, expectedTurnId: turn.id, input }, timeoutMs, signal)
+      await this.send(
+        'turn/steer',
+        { threadId: this.threadId, expectedTurnId: turn.id, input },
+        timeoutMs,
+        signal,
+        onResult ? () => onResult(injected) : undefined,
+      )
     } catch (error) {
-      // The turn ended meanwhile: the addition becomes the next prompt.
-      if (error instanceof RpcError && error.code !== RPC.cancelled) return { outcome: 'promptRequired' }
+      // Only turn-ended / turn-mismatch refusals become the next prompt; auth, unsupported, or input errors stay errors.
+      if (
+        error instanceof RpcError
+        && (error.code === RPC.invalidRequest || error.code === RPC.invalidParams)
+        && STEER_TURN_ENDED.test(error.message)
+      )
+        return { outcome: 'promptRequired' }
       throw error
     }
-    return { outcome: 'injected' }
+    return injected
   }
 
   /** The turn is over for Codex: its answer, kept back while a command a stop left running has not ended. */
@@ -2004,9 +2065,9 @@ export class CodexWire implements AgentWire {
       turn.delegated = true
       if (turn.memberInterruptions?.get(threadId) !== turnId) return
     }
-    const stopping = turn.cancelled || root.status === 'interrupted'
-    if (turn.commands.size && (stopping || turn.delegated)) {
-      if (stopping && !turn.endingCommands) {
+    const stopping = turn.cancelled || root.status === 'interrupted' || Boolean(turn.memberInterruptions?.size)
+    if (turn.commands.size && stopping) {
+      if (!turn.endingCommands) {
         turn.endingCommands = true
         void this.endCommands(turn)
       }
@@ -2021,16 +2082,13 @@ export class CodexWire implements AgentWire {
     })
   }
 
-  private finish(turn: Turn, answer: () => void): void {
-    // A turn Latch is ending by force ends with the process (`onClosed`), interrupted, whatever settled meanwhile.
-    if (this.turn !== turn || this.process.killing) return
+  private resetTurnState(turn: Turn): void {
     clearTimeout(turn.systemError)
-    if (!turn.commands.size && turn.memberInterruptions)
-      for (const [child, childTurnId] of turn.memberInterruptions) this.team?.finish(child, childTurnId, 'interrupted')
-    if (turn.id !== undefined) this.previousNativeTurnId = turn.id
-    this.turn = undefined
+    turn.systemError = undefined
+    if (this.turn === turn) this.turn = undefined
     this.teamItems.clear()
     this.streamed.clear()
+    this.startedItems.clear()
     this.progressItems.clear()
     this.summaryPart.clear()
     this.output.clear()
@@ -2039,6 +2097,26 @@ export class CodexWire implements AgentWire {
     this.notRun.clear()
     this.mcpCalls.clear()
     this.denied.clear()
+  }
+
+  private clearThreadState(threadId: string): void {
+    const prefix = `[${JSON.stringify(threadId)},`
+    for (const key of [...this.output.keys()]) if (key.startsWith(prefix)) this.output.delete(key)
+    for (const key of [...this.startedItems]) if (key.startsWith(prefix)) this.startedItems.delete(key)
+    for (const key of [...this.answered]) if (key.startsWith(prefix)) this.answered.delete(key)
+    for (const key of [...this.allowed]) if (key.startsWith(prefix)) this.allowed.delete(key)
+    for (const key of [...this.notRun]) if (key.startsWith(prefix)) this.notRun.delete(key)
+    for (const key of [...this.denied.keys()]) if (key.startsWith(prefix)) this.denied.delete(key)
+    for (const [key, call] of [...this.mcpCalls]) if (call.thread === threadId) this.mcpCalls.delete(key)
+  }
+
+  private finish(turn: Turn, answer: () => void): void {
+    // A turn Latch is ending by force ends with the process (`onClosed`), interrupted, whatever settled meanwhile.
+    if (this.turn !== turn || this.process.killing) return
+    if (!turn.commands.size && turn.memberInterruptions)
+      for (const [child, childTurnId] of turn.memberInterruptions) this.team?.finish(child, childTurnId, 'interrupted')
+    if (turn.id !== undefined) this.previousNativeTurnId = turn.id
+    this.resetTurnState(turn)
     answer()
   }
 
@@ -2151,21 +2229,30 @@ export class CodexWire implements AgentWire {
     const call = commandKey(child ?? this.threadId, toolCallId)
     const previous = this.output.get(call)
     const turnId = typeof params.turnId === 'string' ? params.turnId : undefined
-    if (!this.turn || previous?.phase === 'settled' || (child && !previous)) return
-    const current = child ? previous?.turnId : this.turn.id
+    const activeChild = child !== undefined && this.team?.hasActiveMember(child) === true
+    if ((!this.turn && !activeChild) || previous?.phase === 'settled' || (child && !previous)) return
+    const current = child ? previous?.turnId : this.turn?.id
     if (turnId && (turnId === this.previousNativeTurnId || (current && turnId !== current))) return
     // Past the limit the kept text is its redacted head, which more output no longer changes and which was sent with
     // the delta that passed it: the turn still hears that the command runs, without 64 KB more to mask, parse and
     // compare per delta. (Under the limit the lines still open are redacted again each time, with the ones before as
     // they were redacted: a secret's shape can run on without bound within a line, so no part of a line is redacted alone.)
+    const hasOutput = previous?.hasOutput || params.delta.length > 0 ? (true as const) : undefined
     const full = previous !== undefined && previous.text.length > TOOL_TEXT_LIMIT
     if (full) {
-      if (previous.turnId === undefined && turnId !== undefined) this.output.set(call, { ...previous, turnId })
+      if (previous.turnId === undefined && turnId !== undefined)
+        this.output.set(call, { ...previous, turnId, ...(hasOutput ? { hasOutput } : {}) })
+      else if (hasOutput && !previous.hasOutput) this.output.set(call, { ...previous, hasOutput })
       this.update(this.marked({ sessionUpdate: 'tool_call_update', toolCallId, status: 'in_progress' }, child))
       return
     }
     const { shown: text, ...output } = bufferCommandOutput((previous?.text ?? '') + params.delta, previous?.redacted)
-    this.output.set(call, { ...output, turnId: previous?.turnId ?? turnId, phase: previous?.phase ?? 'delta' })
+    this.output.set(call, {
+      ...output,
+      turnId: previous?.turnId ?? turnId,
+      phase: previous?.phase ?? 'delta',
+      ...(hasOutput ? { hasOutput } : {}),
+    })
     this.update(
       this.marked(
         {
@@ -2277,6 +2364,7 @@ export class CodexWire implements AgentWire {
           this.output.set(call, {
             text: prior?.text ?? '',
             ...(prior?.redacted ? { redacted: prior.redacted } : {}),
+            ...(prior?.hasOutput ? { hasOutput: true } : {}),
             turnId: turnId ?? prior?.turnId,
             phase: 'started',
           })
@@ -2284,7 +2372,14 @@ export class CodexWire implements AgentWire {
         }
         const reported = typeof item.aggregatedOutput === 'string' && item.aggregatedOutput ? item.aggregatedOutput : (prior?.text ?? '')
         const output = clip(redactKnownSecrets(reported), TOOL_TEXT_LIMIT)
-        if (this.turn) this.output.set(call, { text: output, turnId: turnId ?? prior?.turnId, phase: 'settled' })
+        if (this.turn)
+          this.output.set(call, {
+            text: output,
+            ...(prior?.hasOutput ? { hasOutput: true } : {}),
+            turnId: turnId ?? prior?.turnId,
+            phase: 'settled',
+          })
+        else if (child) this.output.delete(call)
         const exitCode = typeof item.exitCode === 'number' && Number.isSafeInteger(item.exitCode) ? item.exitCode : undefined
         const status = itemStatus(item.status, exitCode) ?? 'completed'
         if (item.status === 'completed' || (item.status === 'failed' && (output || exitCode !== undefined)))
@@ -2305,8 +2400,9 @@ export class CodexWire implements AgentWire {
       case 'fileChange': {
         const { text: diff, paths } = changesText(item.changes)
         const content = diff ? [{ type: 'content', content: { type: 'text', text: diff } }] : []
-        if (!done)
-          return emit({
+        const started = this.startedItems.has(call)
+        if (!done || !started)
+          emit({
             sessionUpdate: 'tool_call',
             toolCallId: id,
             title: clip(paths.length ? `edit ${paths.join(', ')}` : 'edit', 500),
@@ -2316,6 +2412,11 @@ export class CodexWire implements AgentWire {
             content,
             outputWithoutFiles: '',
           })
+        if (!done) {
+          if (this.turn || child) this.startedItems.add(call)
+          return
+        }
+        this.startedItems.delete(call)
         if (item.status === 'completed') emit({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'in_progress' })
         return emit({
           sessionUpdate: 'tool_call_update',
@@ -2330,8 +2431,9 @@ export class CodexWire implements AgentWire {
         const title = `${typeof item.server === 'string' ? item.server : 'mcp'}.${typeof item.tool === 'string' ? item.tool : 'tool'}`
         // Codex starts an MCP call before it asks about it: pending until it is seen to have run.
         const input = nativeSimulatorInputName(item.server, item.tool)
-        if (!done)
-          return emit({
+        const started = this.startedItems.has(call)
+        if (!done || !started)
+          emit({
             sessionUpdate: 'tool_call',
             toolCallId: id,
             title: clip(title, 500),
@@ -2340,6 +2442,11 @@ export class CodexWire implements AgentWire {
             status: 'pending',
             ...(item.arguments !== undefined ? { rawInput: item.arguments } : {}),
           })
+        if (!done) {
+          if (this.turn || child) this.startedItems.add(call)
+          return
+        }
+        this.startedItems.delete(call)
         const ran = item.result != null || (item.error != null && item.status !== 'declined')
         if (ran && item.status !== 'declined') emit({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'in_progress' })
         const asked = mcp?.answered
@@ -2359,13 +2466,14 @@ export class CodexWire implements AgentWire {
           status: item.error || uiRefused ? 'failed' : (itemStatus(item.status) ?? 'completed'),
           ...(renderUi && !uiRefused && item.status === 'completed' ? { title, rawInput: mcp.arguments } : {}),
           ...(mcpText ? { content: [{ type: 'content', content: { type: 'text', text: clip(mcpText, TOOL_TEXT_LIMIT) } }] } : {}),
-          ...(asked ? {} : this.refusal(id, item.status)),
+          ...(asked ? {} : this.refusal(call, item.status)),
         })
       }
       case 'webSearch': {
         const view = webSearchView(item, done)
-        if (!done)
-          return emit({
+        const started = this.startedItems.has(call)
+        if (!done || !started)
+          emit({
             sessionUpdate: 'tool_call',
             toolCallId: id,
             title: clip(view.title, 500),
@@ -2373,6 +2481,11 @@ export class CodexWire implements AgentWire {
             status: 'pending',
             ...(view.rawInput ? { rawInput: view.rawInput } : {}),
           })
+        if (!done) {
+          if (this.turn || child) this.startedItems.add(call)
+          return
+        }
+        this.startedItems.delete(call)
         if (item.status !== 'declined') emit({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'in_progress' })
         return emit({
           sessionUpdate: 'tool_call_update',
@@ -2381,7 +2494,7 @@ export class CodexWire implements AgentWire {
           status: item.error ? 'failed' : (itemStatus(item.status) ?? 'completed'),
           ...(view.rawInput ? { rawInput: view.rawInput } : {}),
           ...(view.output ? { content: [{ type: 'content', content: { type: 'text', text: clip(view.output, TOOL_TEXT_LIMIT) } }] } : {}),
-          ...this.refusal(id, item.status),
+          ...this.refusal(call, item.status),
         })
       }
       case 'imageGeneration':
@@ -2522,7 +2635,7 @@ export class CodexWire implements AgentWire {
   }
 
   private trackMcp(method: string, params: Record<string, unknown>): McpCall | undefined {
-    if (!this.turn || (method !== 'item/started' && method !== 'item/completed')) return undefined
+    if (method !== 'item/started' && method !== 'item/completed') return undefined
     const item = params.item
     if (!isRecord(item) || item.type !== 'mcpToolCall') return undefined
     if (typeof item.server !== 'string' || !item.server || typeof item.tool !== 'string' || !item.tool || !isRecord(item.arguments))
@@ -2531,7 +2644,11 @@ export class CodexWire implements AgentWire {
       turn = params.turnId,
       id = item.id
     if ([thread, turn, id].some(value => typeof value !== 'string' || !value || value.length > 512)) return undefined
-    if (thread === this.threadId && turn !== this.turn.id) return undefined
+    if (thread === this.threadId) {
+      if (!this.turn || turn !== this.turn.id) return undefined
+    } else if (!this.turn && !this.team?.hasActiveMember(thread as string)) {
+      return undefined
+    }
     const key = JSON.stringify([thread, turn, id])
     const known = this.mcpCalls.get(key)
     if (method === 'item/started') {
@@ -2638,7 +2755,15 @@ export class CodexWire implements AgentWire {
         command.output = bufferCommandOutput((command.output ?? '') + params.delta).text
       return
     }
-    if (method !== 'item/started' && method !== 'item/completed' && method !== 'turn/started' && method !== 'turn/completed') return
+    if (
+      method !== 'item/started'
+      && method !== 'item/completed'
+      && method !== 'turn/started'
+      && method !== 'turn/completed'
+      && method !== 'item/autoApprovalReview/started'
+      && method !== 'item/autoApprovalReview/completed'
+    )
+      return
     if (!queued) {
       if (source.length > 512) return
       const events: ChildEvent[] = [{ method, params }]
@@ -2665,7 +2790,7 @@ export class CodexWire implements AgentWire {
       return
     }
     if (queued.length >= UNVERIFIED_PROGRESS) {
-      // Keep the latest lifecycle and result, and settle every command whose start was kept.
+      // Keep the latest lifecycle and result, and settle every command or review whose start was kept.
       const item = isRecord(params.item) ? params.item : undefined
       if (method === 'turn/started' || method === 'turn/completed') {
         const prior = queued.findLastIndex(event => event.method === method)
@@ -2680,15 +2805,45 @@ export class CodexWire implements AgentWire {
           ({ params: event }) => event.turnId === params.turnId && isRecord(event.item) && event.item.id === item.id,
         )
         if (command?.method !== 'item/started') return
+      } else if (method === 'item/autoApprovalReview/completed') {
+        const started = queued.findLast(
+          event => event.method === 'item/autoApprovalReview/started' && event.params.reviewId === params.reviewId,
+        )
+        if (!started) return
       } else return
     }
     queued.push({ method, params })
+  }
+
+  private withdrawApproval(requestId: RpcId): void {
+    const open = this.openApprovals.get(requestId)
+    if (!open) return
+    open.withdrawn = true
+    this.openApprovals.delete(requestId)
+    try {
+      this.handlers.notification('$/cancel_request', { requestId })
+    } catch {
+      this.process.noise++
+    }
+  }
+
+  private withdrawThreadApprovals(threadId: string, turnId?: string): void {
+    for (const [requestId, open] of [...this.openApprovals]) {
+      if (open.threadId !== threadId) continue
+      if (turnId !== undefined && open.turnId !== undefined && open.turnId !== turnId) continue
+      this.withdrawApproval(requestId)
+    }
   }
 
   private onNotification(method: string, params: Record<string, unknown>): void {
     // Once Latch is ending the process by force, a command it reports ended may be one the kill ended: its result stays
     // unknown, as for every call the forced end leaves.
     if (this.process.killing) return
+    if (method === 'serverRequest/resolved' || method === '$/cancel_request') {
+      const requestId = params.requestId
+      if (typeof requestId === 'string' || typeof requestId === 'number') this.withdrawApproval(requestId)
+      return
+    }
     if (method === 'skills/changed') {
       void this.readSkills()
       return
@@ -2711,13 +2866,23 @@ export class CodexWire implements AgentWire {
     if (child) {
       if (!this.threadId) return
       if (method === 'turn/started' && isRecord(params.turn) && typeof params.turn.id === 'string') {
+        const shouldInterrupt = this.team?.consumePendingCancel(child) === true
         this.team?.start(child, params.turn.id)
-        if (this.turn && this.team?.hasActiveMember(child)) this.turn.delegated = true
-        if (this.turn?.cancelled) this.interrupt(this.turn)
+        if (shouldInterrupt) {
+          if (this.turn) {
+            this.turn.memberStops ??= new Map()
+            this.turn.memberStops.set(child, params.turn.id)
+          }
+          void this.send('turn/interrupt', { threadId: child, turnId: params.turn.id }).catch(() => {})
+        } else {
+          if (this.turn && this.team?.hasActiveMember(child)) this.turn.delegated = true
+          if (this.turn?.cancelled) this.interrupt(this.turn)
+        }
       }
       if (method === 'turn/completed') {
         const parsed = codexTeamTurn.safeParse(params.turn)
         if (parsed.success) {
+          this.withdrawThreadApprovals(child, parsed.data.id)
           const result = isRecord(params.turn) && Array.isArray(params.turn.items) ? teamHistoryResult(params.turn.items) : undefined
           if (result) this.team?.output(child, parsed.data.id, result)
           const { id, status, error } = parsed.data
@@ -2729,6 +2894,7 @@ export class CodexWire implements AgentWire {
               this.turn.memberInterruptions.set(child, id)
             }
           } else this.team?.finish(child, id, 'unknown')
+          if (!this.turn) this.clearThreadState(child)
           if (this.turn) this.finishWhenSettled(this.turn)
         }
       }
@@ -2751,7 +2917,7 @@ export class CodexWire implements AgentWire {
     }
     const turn = this.turn
     // Work on the turn after a `systemError`: Codex went on with it, so it is not failed for that.
-    if (turn?.systemError && (method === 'turn/started' || method.startsWith('item/'))) {
+    if (turn?.systemError && SYSTEM_ERROR_RECOVERY.has(method)) {
       clearTimeout(turn.systemError)
       turn.systemError = undefined
     }
@@ -2783,6 +2949,7 @@ export class CodexWire implements AgentWire {
             turn.id = done.id
             this.flushTeamItems(turn.id)
           }
+          if (this.threadId) this.withdrawThreadApprovals(this.threadId, typeof done.id === 'string' ? done.id : undefined)
           this.settle(done.status, done.error)
         }
         return
@@ -2951,7 +3118,13 @@ export class CodexWire implements AgentWire {
    * the words written. A question marked secret is never asked through Latch, whose answers stay in the session's record:
    * Codex gets no answers and the session says why. No answer (stopped, or a card Latch cannot show) is no answers.
    */
-  private async userInput(params: Record<string, unknown>, id: RpcId): Promise<unknown> {
+  private async userInput(
+    params: Record<string, unknown>,
+    id: RpcId,
+    approval: { threadId: string; turnId?: unknown; withdrawn: boolean } | undefined,
+    active: Turn | undefined,
+    child: string | undefined,
+  ): Promise<unknown> {
     // Read before the shape is checked: a request Latch cannot read is written into the session as an unknown one, and a
     // secret question's words must never be.
     const secret = Array.isArray(params.questions) && params.questions.some(item => isRecord(item) && item.isSecret === true)
@@ -2998,6 +3171,15 @@ export class CodexWire implements AgentWire {
         id,
       )
       .catch(() => undefined)
+    if (
+      approval?.withdrawn
+      || this.process.stopping
+      || this.closed
+      || (child === undefined
+        ? active !== undefined && (active.cancelled || this.turn !== active)
+        : (active !== undefined && (active.cancelled || this.turn !== active)) || !this.team?.acceptsTurn(child, params.turnId))
+    )
+      return NO_ANSWERS
     if (!isRecord(answer) || answer.action !== 'accept' || !isRecord(answer.content)) return NO_ANSWERS
     const content = answer.content
     return {
@@ -3016,46 +3198,77 @@ export class CodexWire implements AgentWire {
     const thread = typeof params.threadId === 'string' ? params.threadId : undefined
     const child = thread !== undefined && thread !== this.threadId ? thread : undefined
     const permission = method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval'
-    if (
-      child
-      && (!(await this.codexChild(child)) || this.turn !== active || active?.cancelled || !this.team?.acceptsTurn(child, params.turnId))
-    ) {
-      if (permission) return { decision: 'cancel' }
-      throw new RpcError(RPC.invalidParams, 'Codex 请求没有可确认的会话来源。')
+    const tracked = permission || method === 'item/tool/requestUserInput'
+    const approval = tracked ? { threadId: thread ?? this.threadId ?? '', turnId: params.turnId, withdrawn: false } : undefined
+    if (approval) this.openApprovals.set(id, approval)
+    try {
+      if (
+        child
+        && (!(await this.codexChild(child))
+          || approval?.withdrawn
+          || this.process.stopping
+          || this.closed
+          || (active !== undefined && (active.cancelled || this.turn !== active))
+          || !this.team?.acceptsTurn(child, params.turnId))
+      ) {
+        if (permission) return { decision: 'cancel' }
+        throw new RpcError(RPC.invalidParams, 'Codex 请求没有可确认的会话来源。')
+      }
+      if (method === 'item/tool/requestUserInput') return await this.userInput(params, id, approval, active, child)
+      if (!permission) return await this.handlers.request(method, { ...params, ...(this.threadId ? { sessionId: this.threadId } : {}) }, id)
+      const command = method === 'item/commandExecution/requestApproval'
+      const itemId = typeof params.itemId === 'string' ? clip(params.itemId, 512) : `ask-${String(id)}`
+      const { title, rawInput } = this.asked(command, params)
+      const answer = await this.handlers
+        .request(
+          'session/request_permission',
+          {
+            sessionId: this.threadId,
+            toolCall: this.marked({ toolCallId: itemId, title, kind: command ? 'execute' : 'edit', status: 'pending', rawInput }, child),
+            options: ASK_OPTIONS,
+          },
+          id,
+        )
+        .catch(() => undefined)
+      const outcome = isRecord(answer) && isRecord(answer.outcome) ? answer.outcome : {}
+      const chosen = outcome.outcome === 'selected' ? outcome.optionId : undefined
+      const call = commandKey(thread ?? this.threadId, itemId)
+      const sameActiveTurn = active !== undefined && this.turn === active
+      const alreadyRunning =
+        this.allowed.has(call) || this.output.get(call)?.hasOutput === true || params.networkApprovalContext !== undefined
+      const stale =
+        approval?.withdrawn === true
+        || this.process.stopping
+        || this.closed
+        || (child === undefined
+          ? !sameActiveTurn || active.cancelled
+          : (active !== undefined && (!sameActiveTurn || active.cancelled)) || !this.team?.acceptsTurn(child, params.turnId))
+      if (stale) {
+        if (command && params.kind !== 'writeStdin' && sameActiveTurn && active.cancelled && !alreadyRunning) {
+          this.notRun.add(call)
+          this.commandEnded(call)
+        }
+        return { decision: 'cancel' }
+      }
+      if (chosen === 'accept' || chosen === 'decline') this.answered.add(call)
+      if (chosen === 'accept' && command && params.kind !== 'writeStdin') {
+        this.allowed.add(call)
+        this.notRun.delete(call)
+        // An accepted quiet command can run without item/started or any output. It belongs to the turn's stop either way.
+        if (sameActiveTurn) {
+          active.commands.add(call)
+          if (child) active.threads.add(child)
+        }
+        this.update(this.marked({ sessionUpdate: 'tool_call_update', toolCallId: itemId, status: 'in_progress' }, child))
+      } else if (command && params.kind !== 'writeStdin' && !alreadyRunning) {
+        // Declined or unanswered before starting, it never runs, whether or not Codex reports it ended.
+        this.notRun.add(call)
+        this.commandEnded(call)
+      }
+      return { decision: chosen === 'accept' ? 'accept' : chosen === 'decline' ? 'decline' : 'cancel' }
+    } finally {
+      if (approval && this.openApprovals.get(id) === approval) this.openApprovals.delete(id)
     }
-    if (method === 'item/tool/requestUserInput') return this.userInput(params, id)
-    if (!permission) return this.handlers.request(method, { ...params, ...(this.threadId ? { sessionId: this.threadId } : {}) }, id)
-    const command = method === 'item/commandExecution/requestApproval'
-    const itemId = typeof params.itemId === 'string' ? clip(params.itemId, 512) : `ask-${String(id)}`
-    const { title, rawInput } = this.asked(command, params)
-    const answer = await this.handlers
-      .request(
-        'session/request_permission',
-        {
-          sessionId: this.threadId,
-          toolCall: this.marked({ toolCallId: itemId, title, kind: command ? 'execute' : 'edit', status: 'pending', rawInput }, child),
-          options: ASK_OPTIONS,
-        },
-        id,
-      )
-      .catch(() => undefined)
-    const outcome = isRecord(answer) && isRecord(answer.outcome) ? answer.outcome : {}
-    const chosen = outcome.outcome === 'selected' ? outcome.optionId : undefined
-    const call = commandKey(thread ?? this.threadId, itemId)
-    if (chosen === 'accept' || chosen === 'decline') this.answered.add(call)
-    if (chosen === 'accept' && command && params.kind !== 'writeStdin') {
-      this.allowed.add(call)
-      this.notRun.delete(call)
-      // An accepted quiet command can run without item/started or any output. It belongs to the turn's stop either way.
-      this.turn?.commands.add(call)
-      if (child) this.turn?.threads.add(child)
-      this.update(this.marked({ sessionUpdate: 'tool_call_update', toolCallId: itemId, status: 'in_progress' }, child))
-    } else if (command && params.kind !== 'writeStdin') {
-      // Declined or unanswered, it never runs, whether or not Codex reports it ended.
-      this.notRun.add(call)
-      this.commandEnded(call)
-    }
-    return { decision: chosen === 'accept' ? 'accept' : chosen === 'decline' ? 'decline' : 'cancel' }
   }
 
   /**
@@ -3067,66 +3280,85 @@ export class CodexWire implements AgentWire {
     const meta = isRecord(params._meta) ? params._meta : {}
     const thread = typeof params.threadId === 'string' ? params.threadId : undefined
     const child = thread !== undefined && thread !== this.threadId ? thread : undefined
-    if (
-      child
-      && (!(await this.codexChild(child)) || this.turn !== active || active?.cancelled || !this.team?.acceptsTurn(child, params.turnId))
-    )
-      return { action: 'cancel' }
-    // App-server 0.167 omits the native call ID here. Reuse only one complete, unclaimed in-flight match;
-    // neither server/tool alone nor the end of a model turn proves which parallel call the person answered.
-    const matches =
-      meta.tool_params === undefined
-        ? []
-        : [...this.mcpCalls.values()].filter(
-            call =>
-              !call.ended
-              && !call.claimed
-              && call.thread === thread
-              && call.turn === params.turnId
-              && call.server === params.serverName
-              && call.tool === meta.tool_name
-              && isDeepStrictEqual(call.arguments, meta.tool_params),
-          )
-    const call = matches.length === 1 ? matches[0] : undefined
-    if (call) call.claimed = true
-    const safe = (value: unknown, limit: number) =>
-      typeof value === 'string' && value ? escapeSecurityText(clip(value, limit)) : undefined
-    const server = safe(params.serverName, 200) ?? 'MCP'
-    const tool = safe(meta.tool_name, 200) ?? '工具'
-    const input = nativeSimulatorInputName(params.serverName, meta.tool_name)
-    const args = meta.tool_params === undefined ? undefined : escapeSecurityText(clip(JSON.stringify(meta.tool_params), 2000))
-    const answer = await this.handlers
-      .request(
-        'session/request_permission',
-        {
-          sessionId: this.threadId,
-          toolCall: this.marked(
-            {
-              toolCallId: call?.id ?? `mcp-approval-${String(id)}`,
-              title: clip(`调用 ${server}.${tool}`, 500),
-              ...(input ? { name: input } : {}),
-              kind: 'other',
-              status: 'pending',
-              rawInput: {
-                grants: [`允许后，Codex 调用 MCP 服务器「${server}」的工具「${tool}」一次`],
-                server,
-                tool,
-                ...(args ? { arguments: args } : {}),
-                ...(safe(params.message, 1000) ? { reason: safe(params.message, 1000) } : {}),
-              },
-            },
-            child,
-          ),
-          options: ASK_OPTIONS,
-        },
-        id,
+    const approval = { threadId: thread ?? this.threadId ?? '', turnId: params.turnId, withdrawn: false }
+    this.openApprovals.set(id, approval)
+    try {
+      if (
+        child
+        && (!(await this.codexChild(child))
+          || approval.withdrawn
+          || this.process.stopping
+          || this.closed
+          || (active !== undefined && (active.cancelled || this.turn !== active))
+          || !this.team?.acceptsTurn(child, params.turnId))
       )
-      .catch(() => undefined)
-    if (!active || active.cancelled || this.turn !== active) return { action: 'cancel' }
-    const outcome = isRecord(answer) && isRecord(answer.outcome) ? answer.outcome : {}
-    const chosen = outcome.outcome === 'selected' ? outcome.optionId : undefined
-    if (call && (chosen === 'accept' || chosen === 'decline')) call.answered = true
-    return chosen === 'accept' ? { action: 'accept', content: {} } : { action: chosen === 'decline' ? 'decline' : 'cancel' }
+        return { action: 'cancel' }
+      // App-server 0.167 omits the native call ID here. Reuse only one complete, unclaimed in-flight match;
+      // neither server/tool alone nor the end of a model turn proves which parallel call the person answered.
+      const matches =
+        meta.tool_params === undefined
+          ? []
+          : [...this.mcpCalls.values()].filter(
+              call =>
+                !call.ended
+                && !call.claimed
+                && call.thread === thread
+                && call.turn === params.turnId
+                && call.server === params.serverName
+                && call.tool === meta.tool_name
+                && isDeepStrictEqual(call.arguments, meta.tool_params),
+            )
+      const call = matches.length === 1 ? matches[0] : undefined
+      if (call) call.claimed = true
+      const safe = (value: unknown, limit: number) =>
+        typeof value === 'string' && value ? escapeSecurityText(clip(value, limit)) : undefined
+      const server = safe(params.serverName, 200) ?? 'MCP'
+      const tool = safe(meta.tool_name, 200) ?? '工具'
+      const input = nativeSimulatorInputName(params.serverName, meta.tool_name)
+      const args = meta.tool_params === undefined ? undefined : escapeSecurityText(clip(JSON.stringify(meta.tool_params), 2000))
+      const answer = await this.handlers
+        .request(
+          'session/request_permission',
+          {
+            sessionId: this.threadId,
+            toolCall: this.marked(
+              {
+                toolCallId: call?.id ?? `mcp-approval-${String(id)}`,
+                title: clip(`调用 ${server}.${tool}`, 500),
+                ...(input ? { name: input } : {}),
+                kind: 'other',
+                status: 'pending',
+                rawInput: {
+                  grants: [`允许后，Codex 调用 MCP 服务器「${server}」的工具「${tool}」一次`],
+                  server,
+                  tool,
+                  ...(args ? { arguments: args } : {}),
+                  ...(safe(params.message, 1000) ? { reason: safe(params.message, 1000) } : {}),
+                },
+              },
+              child,
+            ),
+            options: ASK_OPTIONS,
+          },
+          id,
+        )
+        .catch(() => undefined)
+      if (
+        approval.withdrawn
+        || this.process.stopping
+        || this.closed
+        || (child === undefined
+          ? !active || active.cancelled || this.turn !== active
+          : (active !== undefined && (active.cancelled || this.turn !== active)) || !this.team?.acceptsTurn(child, params.turnId))
+      )
+        return { action: 'cancel' }
+      const outcome = isRecord(answer) && isRecord(answer.outcome) ? answer.outcome : {}
+      const chosen = outcome.outcome === 'selected' ? outcome.optionId : undefined
+      if (call && (chosen === 'accept' || chosen === 'decline')) call.answered = true
+      return chosen === 'accept' ? { action: 'accept', content: {} } : { action: chosen === 'decline' ? 'decline' : 'cancel' }
+    } finally {
+      if (this.openApprovals.get(id) === approval) this.openApprovals.delete(id)
+    }
   }
 
   private onMessage(message: Record<string, unknown>): void {
@@ -3168,7 +3400,14 @@ export class CodexWire implements AgentWire {
       const code = typeof message.error.code === 'number' ? message.error.code : RPC.internal
       const said = typeof message.error.message === 'string' ? message.error.message : 'Codex error'
       entry.reject(new RpcError(code, clip(said, 4000)))
-    } else entry.resolve(message.result)
+    } else {
+      try {
+        entry.onResult?.(message.result)
+      } catch {
+        this.process.noise++
+      }
+      entry.resolve(message.result)
+    }
   }
 
   private onClosed(info: ExitInfo): void {
@@ -3176,6 +3415,8 @@ export class CodexWire implements AgentWire {
     this.skillPaths.clear()
     this.ambiguousSkills.clear()
     this.skillCatalogue = undefined
+    this.openingTurn = undefined
+    this.openApprovals.clear()
     const closed = new ConnectionClosed(info)
     for (const entry of this.pending.values()) {
       entry.cleanup()
@@ -3183,7 +3424,12 @@ export class CodexWire implements AgentWire {
     }
     this.pending.clear()
     const turn = this.turn
-    this.turn = undefined
+    if (turn) this.resetTurnState(turn)
+    else {
+      this.startedItems.clear()
+      this.output.clear()
+      this.mcpCalls.clear()
+    }
     turn?.reject(closed)
     this.handlers.exit(info)
   }

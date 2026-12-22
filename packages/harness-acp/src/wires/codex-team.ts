@@ -105,6 +105,8 @@ interface Member {
 export class CodexTeam {
   private readonly members = new Map<string, Member>()
   private readonly running = new Set<string>()
+  private readonly pendingStart = new Set<string>()
+  private readonly cancelledPending = new Set<string>()
 
   constructor(
     readonly rootId: string,
@@ -122,14 +124,24 @@ export class CodexTeam {
   hasActiveMember(id?: string): boolean {
     if (id === undefined) {
       for (const child of this.running) if (this.hasActiveMember(child)) return true
+      for (const child of this.pendingStart) if (this.hasActiveMember(child)) return true
       return false
     }
-    if (!this.running.has(id)) return false
+    if (!this.running.has(id) && !this.pendingStart.has(id)) return false
     // A child can keep working after its direct Team ancestor has ended.
     for (let ancestor = this.members.get(id); ancestor; ancestor = this.members.get(ancestor.parentId)) {
       if (ancestor.parentId === this.rootId) return ancestor.parentTurnId !== undefined || ancestor.restored === true
     }
     return false
+  }
+
+  cancelPending(): void {
+    for (const id of this.pendingStart) this.cancelledPending.add(id)
+    this.pendingStart.clear()
+  }
+
+  consumePendingCancel(id: string): boolean {
+    return this.cancelledPending.delete(id)
   }
 
   *activeMembers(): Iterable<{ threadId: string; turnId: string }> {
@@ -171,13 +183,17 @@ export class CodexTeam {
 
   observeItem(threadId: string, turnId: string, item: CodexTeamItem): void {
     if (threadId !== this.rootId) return
-    for (const id of this.spawnTargets(item))
+    for (const id of this.spawnTargets(item)) {
+      const status = item.type === 'collabAgentToolCall' ? item.agentsStates[id]?.status : 'running'
+      const pending = status === 'pendingInit' || status === 'running'
       this.spawn(
         id,
         turnId,
         item.type === 'subAgentActivity' ? item.agentPath : undefined,
         item.type === 'collabAgentToolCall' ? (item.prompt ?? undefined) : undefined,
+        pending,
       )
+    }
   }
 
   start(id: string, turnId: string): void {
@@ -192,6 +208,7 @@ export class CodexTeam {
       member.previousTurns.add(member.childTurnId)
     }
     member.childTurnId = turnId
+    this.pendingStart.delete(id)
     this.running.add(id)
     delete member.terminal
     delete member.result
@@ -211,6 +228,8 @@ export class CodexTeam {
     if (!state) return
     member.childTurnId = turnId
     member.terminal = state
+    this.pendingStart.delete(id)
+    this.cancelledPending.delete(id)
     this.running.delete(id)
     if (status === 'failed' && failure) member.failure = failure
     this.publish(id, {
@@ -275,11 +294,12 @@ export class CodexTeam {
     return member
   }
 
-  private spawn(id: string, turnId: string, title: string | undefined, description: string | undefined): void {
+  private spawn(id: string, turnId: string, title: string | undefined, description: string | undefined, pending = false): void {
     const member = this.members.get(id)
     if (member?.parentId !== this.rootId || member.parentTurnId) return
     member.parentTurnId = turnId
     if (title) member.title ??= title
+    if (pending && !member.terminal && !member.childTurnId && !this.running.has(id)) this.pendingStart.add(id)
     this.publish(id, {
       parentTurnId: turnId,
       ...(member.childTurnId ? { childTurnId: member.childTurnId } : {}),
