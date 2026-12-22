@@ -16,7 +16,7 @@ export type {
   UiPanelBlock,
   UiPanelDocument,
 } from './ui.ts'
-export type * from './generative-ui.ts'
+export type * from './generative-ui-types.ts'
 export type * from './plugin-panels.ts'
 export type { BundledWorkspacePage, HostFeatures, SearchHit, SearchResults, SessionBatchResult } from './features.ts'
 export type * from './agent-dispatch.ts'

@@ -743,11 +743,12 @@ export default {activate(ctx) {ctx.registerHarness({id:'custom-harness',name:'Cu
       bundle = createPluginPackageTemplate('skill', 'my-guide')
     const draft = await create(owner, bundle)
     expect(draft).toMatchObject({ state: 'draft', enabled: false, trusted: true, capabilities: [] })
-    expect(host.host.registry.skills().some(skill => skill.pluginId === draft.id)).toBe(false)
+    const packageSkills = () => host.host.registry.skills().filter(skill => skill.pluginId === draft.id)
+    expect(packageSkills()).toEqual([])
     const applied = await apply(owner, draft)
     expect(applied.status).toBe(200)
     expect(host.host.registry.revisionSnapshot([draft.id])).toEqual({ persistent: true, revisions: { [draft.id]: draft.revision } })
-    expect(host.host.registry.skills()).toMatchObject([expect.objectContaining({ id: 'my-guide:guide' })])
+    expect(packageSkills()).toMatchObject([{ id: 'my-guide:guide' }])
     expect((await owner.json<{ plugins: PluginInfo[] }>('plugins')).plugins.find(plugin => plugin.id === draft.id)?.editable).toBe(true)
     const exported = await owner.json<{ bundle: PluginPackageBundle }>(`plugin-packages/${draft.id}/export`)
     expect(exported.bundle.manifest.id).toBe(draft.id)
@@ -765,7 +766,7 @@ export default {activate(ctx) {ctx.registerHarness({id:'custom-harness',name:'Cu
     expect(host.presence.requests.filter(request => request.preview.action === 'plugin.package.apply')).toHaveLength(0)
     const disabled = await owner.request(`plugin-packages/${draft.id}/enabled`, { body: { requestId: randomUUID(), enabled: false } })
     expect(disabled.status).toBe(200)
-    expect(host.host.registry.skills()).not.toContainEqual(expect.objectContaining({ id: 'my-guide:guide' }))
+    expect(packageSkills()).toEqual([])
     expect((await owner.request(`plugin-packages/${draft.id}/enabled`, { body: { requestId: randomUUID(), enabled: true } })).status).toBe(
       200,
     )

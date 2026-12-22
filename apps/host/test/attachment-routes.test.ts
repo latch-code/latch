@@ -67,7 +67,9 @@ describe('authenticated attachment routes', () => {
     })
     expect(replay).toEqual(created)
     expect(seen).toHaveLength(1)
-    expect(seen[0]![1]!.attachments).toEqual([{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }])
+    const first = seen[0]?.findLast(message => message.role === 'user')
+    expect(first?.content).toBe('look')
+    expect(first?.attachments).toEqual([{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }])
     // Already bound in this session: two subsequent queued requests can reuse the picture independently.
     // Replaying either original request must never send the same turn twice.
     for (const prompt of ['compare this screenshot', 'check the same screenshot again']) {

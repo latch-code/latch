@@ -1,5 +1,5 @@
 import type { TaskHistory } from './task-history.ts'
-import type { LatchUiDocument, McpAppMeta } from './generative-ui.ts'
+import type { LatchUiDocument, McpAppMeta } from './generative-ui-types.ts'
 import type { SessionOrigin } from './apps.ts'
 import type { FileChange, FileObservationReason } from './files.ts'
 import type { FileMention } from './file-refs.ts'
