@@ -535,11 +535,12 @@ it('keeps a catalog request after an unknown write and a busy retry, only on the
   function Market({ editable, keyForDevice }: { editable: boolean; keyForDevice: string }) {
     const catalog = usePluginCatalog({
       selectedId: id,
-      localRevision: undefined,
+      local: undefined,
       active: true,
       editable,
       connected: true,
       storageKey: keyForDevice,
+      audience: keyForDevice,
       onStage,
     })
     return createElement(

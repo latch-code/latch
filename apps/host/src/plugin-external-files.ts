@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, opendir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -137,10 +136,6 @@ export function githubRequest(options: ExternalReaderOptions) {
       await reader.cancel().catch(() => {})
     }
   }
-}
-
-export function gitBlobId(bytes: Buffer): string {
-  return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex')
 }
 
 type LocalStat = Awaited<ReturnType<typeof regularStat>>

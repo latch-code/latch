@@ -280,7 +280,10 @@ export interface PluginCatalogEntryResult {
 export const OFFICIAL_PLUGIN_CATALOG_REPOSITORY = 'https://github.com/latch-code/plugin-market'
 
 export interface PluginCatalogCheckResult {
+  /** The catalog the Host goes by now: the last one it verified, or its bundled copies before the first. */
   plugins: PluginCatalogEntryResult[]
+  /** Why this check did not read the official repository; `plugins` is then what the Host had already. */
+  failure?: { status: number; code: string }
 }
 
 export interface PluginCatalogPreview {

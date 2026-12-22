@@ -1,9 +1,17 @@
-import type { AppSnapshot, PluginInfo, PluginPackageDetail, PluginPackageSummary } from '@latch-code/protocol'
+import type {
+  AppSnapshot,
+  PluginCatalogCheckResult,
+  PluginCatalogPreview,
+  PluginInfo,
+  PluginPackageDetail,
+  PluginPackageSummary,
+} from '@latch-code/protocol'
 import { api } from '../core/api.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 
 /**
- * In-memory, audience-scoped read cache for plugin lists, package summaries and package details.
+ * In-memory, audience-scoped read cache for plugin lists, package summaries, package details, the last answer about the
+ * official catalog and the catalog previews opened or pointed at.
  *
  * Keeps transitions between the marketplace, installed grid and plugin detail pages instant (0 ms first paint via
  * stale-while-revalidate) while deduplicating concurrent requests and isolating every Host / device / permission scope.
@@ -11,6 +19,16 @@ import type { DeviceAccess } from '../core/permissions.ts'
  */
 
 const MAX_DETAILS = 24
+const MAX_PREVIEWS = 16
+
+/** The last answer to a check of the official catalog: what the Host goes by, and why a read of GitHub did not happen. */
+export interface CatalogCheckMemo {
+  result?: PluginCatalogCheckResult
+  failed: boolean
+  failure?: 'connection' | { status: number; code: string }
+  /** `performance.now()` when the answer arrived. */
+  at: number
+}
 
 interface AudienceStore {
   packages?: PluginPackageSummary[]
@@ -19,13 +37,16 @@ interface AudienceStore {
   inFlightPackages?: Promise<PluginPackageSummary[]>
   inFlightPlugins?: Promise<PluginInfo[]>
   inFlightDetails: Map<string, Promise<PluginPackageDetail>>
+  catalogCheck?: CatalogCheckMemo
+  previews: Map<string, PluginCatalogPreview>
+  inFlightPreviews: Map<string, Promise<PluginCatalogPreview>>
 }
 
 let currentAudience = ''
 let store: AudienceStore = emptyStore()
 
 function emptyStore(): AudienceStore {
-  return { details: new Map(), inFlightDetails: new Map() }
+  return { details: new Map(), inFlightDetails: new Map(), previews: new Map(), inFlightPreviews: new Map() }
 }
 
 function storeFor(audience: string): AudienceStore {
@@ -126,6 +147,10 @@ export function invalidatePluginCache(audience?: string, id?: string): void {
       store.details.clear()
       store.inFlightDetails.clear()
     }
+    // A preview says what is installed here, so any change to a package makes them all doubtful. The catalog answer
+    // stays: it is about the official repository, and the package list carries the fresher installation status.
+    store.previews.clear()
+    store.inFlightPreviews.clear()
     store.packages = undefined
     store.plugins = undefined
     store.inFlightPackages = undefined
@@ -196,6 +221,59 @@ export async function readPluginDetail(
     })
   }
   return await withSignal(request, options.signal)
+}
+
+export function peekCatalogCheck(audience: string): CatalogCheckMemo | undefined {
+  return audience === currentAudience ? store.catalogCheck : undefined
+}
+
+export function seedCatalogCheck(audience: string, memo: CatalogCheckMemo): void {
+  storeFor(audience).catalogCheck = memo
+}
+
+export function peekCatalogPreview(audience: string, key: string): PluginCatalogPreview | undefined {
+  return audience === currentAudience ? store.previews.get(key) : undefined
+}
+
+export function dropCatalogPreview(audience: string, key: string): void {
+  if (audience !== currentAudience) return
+  store.previews.delete(key)
+  store.inFlightPreviews.delete(key)
+}
+
+/**
+ * Reads one catalog preview with `load`, sharing a read already under way for the same key (a card pointed at, then
+ * opened). The answer is kept unless the cache was invalidated while it was read.
+ */
+export async function readCatalogPreview(
+  audience: string,
+  key: string,
+  load: () => Promise<PluginCatalogPreview>,
+  signal?: AbortSignal,
+): Promise<PluginCatalogPreview> {
+  const bucket = storeFor(audience)
+  let request = bucket.inFlightPreviews.get(key)
+  if (!request) {
+    const started: Promise<PluginCatalogPreview> = load().then(preview => {
+      if (bucket.inFlightPreviews.get(key) === started) {
+        bucket.previews.delete(key)
+        bucket.previews.set(key, preview)
+        if (bucket.previews.size > MAX_PREVIEWS) {
+          const oldest = bucket.previews.keys().next().value
+          if (oldest !== undefined) bucket.previews.delete(oldest)
+        }
+      }
+      return preview
+    })
+    request = started
+    bucket.inFlightPreviews.set(key, started)
+    void started
+      .catch(() => {})
+      .finally(() => {
+        if (bucket.inFlightPreviews.get(key) === started) bucket.inFlightPreviews.delete(key)
+      })
+  }
+  return await withSignal(request, signal)
 }
 
 /** Fire-and-forget prefetch on card hover/focus so drilling into plugin detail paints at 0 ms. */

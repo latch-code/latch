@@ -42,7 +42,7 @@ export function gitArchiveFixture(commit: string, files: ReadonlyMap<string, str
 
 const pkt = (line: string) => (4 + Buffer.byteLength(line)).toString(16).padStart(4, '0') + line
 
-/** Read-only public Git advertisement, pinned archive and raw responses for one snapshot. */
+/** Read-only public Git advertisement and pinned archive for one snapshot. */
 export function officialGithubResponse(input: string, commit: string, files: ReadonlyMap<string, string>): Response {
   if (input === `https://github.com/${officialRepo}.git/info/refs?service=git-upload-pack`) {
     const refs = [
@@ -57,7 +57,5 @@ export function officialGithubResponse(input: string, commit: string, files: Rea
   if (input === `https://codeload.github.com/${officialRepo}/tar.gz/${commit}`) {
     return new Response(Uint8Array.from(gitArchiveFixture(commit, files)), { headers: { 'content-type': 'application/x-gzip' } })
   }
-  const raw = `https://raw.githubusercontent.com/${officialRepo}/${commit}/`
-  const content = input.startsWith(raw) ? files.get(input.slice(raw.length)) : undefined
-  return content === undefined ? new Response(null, { status: 404 }) : new Response(content)
+  return new Response(null, { status: 404 })
 }

@@ -108,7 +108,7 @@ sources:
 
 插件市场可以按任务、名称或贡献搜索。每个条目给出使用位置、适用的 Agent、来源和执行权限。进入安装或更新审阅时，Host 先暂存文件；只有人确认对应修订并完成所需的本机确认，插件才会生效。
 
-官方目录的来源为 `https://github.com/latch-code/plugin-market` 的 `main`。本机管理端打开官方目录时，Host 经出站策略读取公开 Git HTTPS 的 `info/refs`，取得 `refs/heads/main` 的提交 SHA。Host 从 `codeload.github.com` 读取该提交的限量归档，核对归档记录的提交和文件条目，再从 `raw.githubusercontent.com` 按同一提交读取 `latch.catalog.json` 中的全部官方插件声明、双语目录说明和文件，逐个与归档中的文件摘要比对。检查官方目录无需个人 GitHub 凭据，也不占用 GitHub REST API 的匿名请求配额。成功结果在这次 Host 运行期间缓存五分钟，手动「检查更新」会重新查询分支。首次检查失败或只读设备浏览时回退到随附的五个官方插件副本（`examples/latch.catalog.json`，含 `lark`），后续失败保留上次核对的目录。
+官方目录的来源为 `https://github.com/latch-code/plugin-market` 的 `main`。本机管理端打开官方目录时，Host 经出站策略读取公开 Git HTTPS 的 `info/refs`，取得 `refs/heads/main` 的提交 SHA。Host 从 `codeload.github.com` 读取该提交的限量归档，核对归档记录的提交和文件条目，再直接从归档里读取 `latch.catalog.json` 列出的全部官方插件声明、双语目录说明和文件，不落盘解压；一次检查只有这两个请求。检查官方目录无需个人 GitHub 凭据，也不占用 GitHub REST API 的匿名请求配额。成功结果在这次 Host 运行期间缓存五分钟，手动「检查更新」会重新查询分支。检查失败后一分钟内的自动检查不再访问 GitHub，直接给出同一原因；手动检查照常查询。一分钟过后，下一次自动检查重新读取，失败之前核对的结果即使未满五分钟也不当作这次的回答。首次检查失败或只读设备浏览时回退到随附的五个官方插件副本（`examples/latch.catalog.json`，含 `lark`），后续失败保留上次核对的目录；失败的检查仍给出这份正在使用的目录，并附原因。同时到达的检查共用一次读取，每一步都在某个调用方自己的出站许可下进行，Host 不在启动或定时时自行读取。
 
 已有的官方目录安装继续使用原安装身份。采用这个来源的记录可检查新版本，Host 核对安装身份、当前草稿与发行修订，并要求更新版的 SemVer 严格高于已下载和已应用的版本。下载或更新只写草稿；已应用版本继续运行。旧版中无来源记录的插件、从其他来源取得的同名包和改过的本机草稿都保留，可打开已有资产管理。对工作台随版本附带的公开目录，浏览不需要 Host 管理操作。桌面的离线随附副本从 `examples/latch.catalog.json` 选择包内文件；官网市场在构建时优先读取 `SITE_PLUGIN_MARKET` 或相邻的 `plugin-market` 检出目录（缺失时回退 `examples/latch.catalog.json`），源码按文本读取。官网的 `/plugins/` 和 `/zh/plugins/` 提供下载，`/plugins/catalog.json` 保留原有下载索引。同一批包生成 `/plugins/latch.catalog.json` 作为安装清单，使用相对包路径与 SHA-256。这个摘要核对下载字节，Host 应用时另行校验规范化包、修订和能力。
 
@@ -261,7 +261,7 @@ Host 声明可选能力 `catalog.features.pluginPackages`。资产是 `{ manifes
 | `POST /plugin-packages/:id/rollback` | `{ requestId, revision }` 重新应用最近 5 个应用过的快照之一；桌面确认绑定 `baseAppliedRevision` 和 `reviewedInstallId` |
 | `DELETE /plugin-packages/:id` | `{ requestId, baseRevision, deleteData? }` 撤下并移除；`deleteData: true` 才删页面数据 |
 | `POST /plugin-packages/import`、`GET …/session-draft`、`POST`/`GET …/:id/build`、`GET …/:id/builds/:bundleHash.js`、`POST …/:id/dev` | 页面草稿的导入、构建、预览产物与开发中，见 [APP-PAGES.md](APP-PAGES.md#草稿构建与预览) |
-| `POST /plugin-packages/catalog/check` | `{}` 使用近期核对结果，`{ force: true }` 重新查 GitHub；返回官方仓库 `latch-code/plugin-market` 列出的全部官方包（离线回退到随附的五个副本）的版本、修订、双语目录说明、可用时的提交号及本机安装状态 |
+| `POST /plugin-packages/catalog/check` | `{}` 使用近期核对结果，`{ force: true }` 重新查 GitHub；返回官方仓库 `latch-code/plugin-market` 列出的全部官方包（离线回退到随附的五个副本）的版本、修订、双语目录说明、可用时的提交号及本机安装状态。GitHub 读不到时仍回 200：`plugins` 是 Host 正在使用的目录，`failure: { status, code }` 是原因。客户端断开时这个请求立即让出读取名额，已开始的读取照常完成并留给下一次检查 |
 | `POST /plugin-packages/catalog/preview` | 凭 `{ pluginId }` 读当前已核对的官方包或随附副本、审阅及现有草稿的版本状态 |
 | `POST /plugin-packages/catalog/stage` | 凭 `{ requestId, pluginId, revision, update? }` 暂存精确发行内容；同源更新还核对 `update: { installId, baseRevision }` |
 | `GET` / `PUT /plugin-packages/npm/registry` | 读取 `{ registry, revision }` 或凭 `{ registry, baseRegistry, baseRevision, requestId }` 更新。`null` 停用，新增或换源经 `policy.change` 确认；每次切换写入新修订，选回旧地址也不接受过期的请求 |

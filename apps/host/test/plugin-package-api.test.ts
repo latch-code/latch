@@ -209,6 +209,46 @@ it('checks the official catalog and updates an existing bundled installation thr
   expect((await read()).catalogUpdate).toEqual({ version: '9.1.0', status: 'available' })
 })
 
+it('answers a refused check with the catalog in use and frees the place of a check nobody waits for', async () => {
+  const github = officialCatalogFixture()
+  const commit = github.publishContext('9.0.0')
+  let mode: 'refuse' | 'hang' | 'reach' = 'refuse'
+  const held: Array<() => void> = []
+  const { owner } = await fixture({
+    pluginRegistryFetch: async (url, init) => {
+      if (mode === 'refuse') return new Response(null, { status: 429, headers: { 'retry-after': '1' } })
+      if (mode === 'hang') await new Promise<void>(resolve => held.push(resolve))
+      return github.fetch(url, init)
+    },
+  })
+  const route = 'plugin-packages/catalog/check'
+  const refused = await owner.json<PluginCatalogCheckResult>(route, { body: {} })
+  expect(refused.failure).toEqual({ status: 429, code: 'plugin-external-github-rate-limit' })
+  expect(refused.plugins.map(plugin => plugin.id)).toEqual(expect.arrayContaining(['context-insights', 'lark']))
+  expect(refused.plugins.every(plugin => plugin.commit === undefined)).toBe(true)
+
+  // GitHub stops answering. Eight forced checks share one read and fill this device's places in the read pool.
+  mode = 'hang'
+  const aborts = Array.from({ length: 8 }, () => new AbortController())
+  const abandoned = aborts.map(abort => owner.request(route, { body: { force: true }, signal: abort.signal }).catch(() => undefined))
+  await vi.waitFor(() => expect(held).toHaveLength(1))
+  await expect.poll(async () => (await owner.request('plugin-packages')).status).toBe(429)
+  // The page that asked goes away: its places come back at once, though GitHub has still not answered.
+  for (const abort of aborts) abort.abort()
+  await Promise.all(abandoned)
+  await expect.poll(async () => (await owner.request('plugin-packages')).status).toBe(200)
+  expect(held).toHaveLength(1)
+  // The read itself goes on and serves whoever asks next.
+  mode = 'reach'
+  for (const release of held.splice(0)) release()
+  await expect
+    .poll(async () =>
+      (await owner.json<PluginCatalogCheckResult>(route, { body: {} })).plugins.find(plugin => plugin.id === 'context-insights'),
+    )
+    .toMatchObject({ version: '9.0.0', commit })
+  expect((await owner.json<PluginCatalogCheckResult>(route, { body: {} })).failure).toBeUndefined()
+})
+
 it('projects actual contents and permission changes while rejecting stale reviewed activation', async () => {
   const { host, owner } = await fixture()
   const id = 'review-scope'

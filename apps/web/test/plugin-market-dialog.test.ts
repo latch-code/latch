@@ -74,6 +74,7 @@ const render = (props: {
   snapshot: AppSnapshot
   access: Parameters<typeof PluginMarketplace>[0]['access']
   connected?: boolean
+  open?: boolean
   source?: Parameters<typeof PluginMarketplace>[0]['source']
   onManage?: (id: string) => void
   managingPluginId?: string | null
@@ -83,7 +84,7 @@ const render = (props: {
   act(async () =>
     root.render(
       createElement(PluginMarketplace, {
-        open: true,
+        open: props.open ?? true,
         showBundled: true,
         connected: props.connected ?? true,
         source: props.source ?? 'bundled',
@@ -324,6 +325,149 @@ it('keeps the bundled review after a failed check, then refreshes all four cards
   expect(stage).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ pluginId: id, revision: remoteRevision, update: { installId, baseRevision: revision } }),
   )
+})
+
+it('lets a plugin be installed while the first automatic check is still out, and holds it only for a check a person asked for', async () => {
+  const requests: Array<{ force?: true }> = []
+  const answers: Array<(value: Response) => void> = []
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/catalog/check')) {
+      requests.push(JSON.parse(String(init?.body)) as { force?: true })
+      return new Promise<Response>(resolve => answers.push(resolve))
+    }
+    if (url.endsWith('/plugin-packages')) return Response.json({ packages: [] })
+    if (url.endsWith('/catalog/preview')) return Response.json({ bundle, review } satisfies PluginCatalogPreview)
+    return new Response(null, { status: 404 })
+  })
+  await render(admin('waiting'))
+  await settle()
+  // GitHub has not answered. The page says so beside an ordinary button, and the bundled cards are already there.
+  const check = () => buttons(element.querySelector('.plugin-market-check')!, '检查更新')[0]!
+  expect(element.querySelector('.plugin-market-check-status')?.textContent).toBe('正在检查官方插件目录…')
+  expect(element.querySelector('.plugin-market-check-status .ui-spinner')).not.toBeNull()
+  expect(check().getAttribute('aria-busy')).toBeNull()
+  expect(enabled(check())).toBe(true)
+  expect(element.querySelectorAll('.plugin-market-card')).toHaveLength(5)
+  await act(async () => card('交接清单').click())
+  await settle()
+  expect(requests).toEqual([{}])
+  expect(enabled(buttons(dialog(), '审阅并安装')[0]!)).toBe(true)
+
+  // The person asks: that check is waited for, on the button, and installing waits with it.
+  await act(async () => buttons(dialog(), '检查更新')[0]!.click())
+  expect(requests).toEqual([{}, { force: true }])
+  expect(buttons(dialog(), '检查更新')[0]!.getAttribute('aria-busy')).toBe('true')
+  expect(dialog().querySelector('.plugin-market-check-status .ui-spinner')).toBeNull()
+  expect(enabled(buttons(dialog(), '审阅并安装')[0]!)).toBe(false)
+  await act(async () => answers[1]!(Response.json(checkedCatalog('1.0.0'))))
+  await settle()
+  expect(buttons(dialog(), '检查更新')[0]!.getAttribute('aria-busy')).toBeNull()
+  expect(enabled(buttons(dialog(), '审阅并安装')[0]!)).toBe(true)
+})
+
+it('shows the catalog it already has when the market is opened again, and asks the Host again after a minute or a lost connection', async () => {
+  let checks = 0
+  let previews = 0
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/catalog/check')) {
+      checks++
+      return Response.json(checkedCatalog('2.0.0'))
+    }
+    if (url.endsWith('/plugin-packages')) return Response.json({ packages: [] })
+    if (url.endsWith('/catalog/preview')) {
+      previews++
+      return Response.json({ bundle, review } satisfies PluginCatalogPreview)
+    }
+    return new Response(null, { status: 404 })
+  })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+  try {
+    const owner = admin('again')
+    await render(owner)
+    await pass(0)
+    expect(checks).toBe(1)
+    expect(element.querySelector('.plugin-market-gallery')?.textContent).toContain('v2.0.0')
+    // Passing over a card reads nothing. Resting on it reads its review, so the dialog opens with it, ready to act on.
+    act(() => void card('发布清单面板').dispatchEvent(new PointerEvent('pointerover', { bubbles: true })))
+    act(() => void card('发布清单面板').dispatchEvent(new PointerEvent('pointerout', { bubbles: true })))
+    act(() => void card('交接清单').dispatchEvent(new PointerEvent('pointerover', { bubbles: true })))
+    await pass(100)
+    expect(previews).toBe(1)
+    act(() => card('交接清单').click())
+    expect(dialog().textContent).toContain('运行权限与风险')
+    expect(dialog().textContent).not.toContain('正在读取插件审阅信息')
+    expect(enabled(buttons(dialog(), '审阅并安装')[0]!)).toBe(true)
+    await pass(0)
+    await act(async () => buttons(dialog(), '取消')[0]!.click())
+
+    // Hidden and shown again, then a whole new page of the market: the same catalog at once, and no second question.
+    await render({ ...owner, open: false })
+    await render(owner)
+    act(() => root.unmount())
+    root = createRoot(element)
+    act(() =>
+      root.render(
+        createElement(PluginMarketplace, { open: true, showBundled: true, source: 'bundled', onSourceChange: vi.fn(), ...owner }),
+      ),
+    )
+    expect(element.querySelector('.plugin-market-gallery')?.textContent).toContain('v2.0.0')
+    expect(element.querySelector('.plugin-market-check-status')?.textContent).toBe('已检查官方目录。')
+    await pass(59_000)
+    await render({ ...owner, open: false })
+    await render(owner)
+    await pass(0)
+    expect(checks).toBe(1)
+
+    await pass(2_000)
+    await render({ ...owner, open: false })
+    await render(owner)
+    await pass(0)
+    expect(checks).toBe(2)
+    // That second answer is the same catalog: nothing was announced and the status never left.
+    expect(element.querySelector('.plugin-market-check-status')?.textContent).toBe('已检查官方目录。')
+
+    // The Host may have changed while it could not be reached: a connection that returns asks at once, however recent
+    // the last answer, and as quietly.
+    await render({ ...owner, connected: false })
+    await render(owner)
+    expect(element.querySelector('.plugin-market-check-status')?.textContent).toBe('已检查官方目录。')
+    await pass(0)
+    expect(checks).toBe(3)
+    expect(element.querySelector('.plugin-market-check-status')?.textContent).toBe('已检查官方目录。')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('goes by the catalog the Host still uses when GitHub refuses, and keeps that failure in place through a retry', async () => {
+  const answers: Array<(value: Response) => void> = []
+  let checks = 0
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/catalog/check')) {
+      checks++
+      if (checks === 1)
+        return Response.json({ ...checkedCatalog('3.0.0'), failure: { status: 429, code: 'plugin-external-github-rate-limit' } })
+      return new Promise<Response>(resolve => answers.push(resolve))
+    }
+    if (url.endsWith('/plugin-packages')) return Response.json({ packages: [] })
+    return new Response(null, { status: 404 })
+  })
+  await render(admin('refused'))
+  await settle()
+  // The Host verified 3.0.0 earlier: the cards show what it will preview and install, not the copies bundled here.
+  expect(element.querySelector('.plugin-market-gallery')?.textContent).toContain('v3.0.0')
+  const notice = () => element.querySelector('.plugin-market-list .ui-notice')
+  expect(notice()?.textContent).toContain('未能检查官方目录')
+  expect(notice()?.textContent).toContain('GitHub 暂时限制匿名读取')
+  const check = buttons(element.querySelector('.plugin-market-check')!, '检查更新')[0]!
+  await act(async () => check.click())
+  expect(check.getAttribute('aria-busy')).toBe('true')
+  expect(notice()?.textContent).toContain('GitHub 暂时限制匿名读取')
+  await act(async () => answers[0]!(Response.json(checkedCatalog('3.0.0'))))
+  await settle()
+  expect(notice()).toBeNull()
+  expect(element.querySelector('.plugin-market-check-status')?.textContent).toBe('已检查官方目录。')
 })
 
 it('discards a late catalog from another Host, including a response that arrives after abort', async () => {
@@ -625,15 +769,18 @@ it('keeps the open dialog steady across update checks, draft review transitions 
     appliedRevision: revision,
     state: 'update-available',
   }
+  let published = commit
   const checked = (): PluginCatalogCheckResult => ({
     plugins: Object.keys(catalogManifests).map(pluginId => ({
       id: pluginId,
       version: pluginId === id ? draftVersion : '1.0.0',
       revision: pluginId === id ? draftRevision : revision,
-      commit,
+      commit: published,
       ...(pluginId === id ? { updateStatus: 'current' as const } : {}),
     })),
   })
+  let previewReads = 0
+  let packageReads = 0
   let holdPreview = false
   let releasePreview!: () => void
   let holdDraft = false
@@ -645,8 +792,12 @@ it('keeps the open dialog steady across update checks, draft review transitions 
   vi.stubGlobal('fetch', async (url: string) => {
     const path = new URL(url, 'http://host.test').pathname.replace(/^.*\/plugin-packages/u, 'plugin-packages')
     if (path === 'plugin-packages/catalog/check') return Response.json(checked())
-    if (path === 'plugin-packages') return Response.json({ packages: [record] })
+    if (path === 'plugin-packages') {
+      packageReads++
+      return Response.json({ packages: [record] })
+    }
     if (path === 'plugin-packages/catalog/preview') {
+      previewReads++
       if (holdPreview) {
         await new Promise<void>(resolve => {
           releasePreview = resolve
@@ -688,10 +839,19 @@ it('keeps the open dialog steady across update checks, draft review transitions 
   expect(dialog().textContent).toContain('文件与源码')
   expect(dialog().textContent).toContain('运行权限与风险')
 
-  // Clicking 检查更新 refreshes the catalog and preview without dropping the existing preview to a loading spinner.
+  // A check that finds the same catalog reads neither the preview nor the package list again.
+  const reads = { previewReads, packageReads }
+  await act(async () => buttons(dialog(), '检查更新')[0]!.click())
+  await settle()
+  expect({ previewReads, packageReads }).toEqual(reads)
+  expect(enabled(buttons(dialog(), '审阅更新')[0]!)).toBe(true)
+
+  // A check that finds another release refreshes the preview without dropping the existing one to a loading spinner.
+  published = 'c'.repeat(40)
   holdPreview = true
   await act(async () => buttons(dialog(), '检查更新')[0]!.click())
   await settle()
+  expect(previewReads).toBe(reads.previewReads + 1)
   expect(dialog().textContent).toContain('文件与源码')
   expect(dialog().textContent).toContain('运行权限与风险')
   expect(dialog().textContent).not.toContain('正在读取插件审阅信息')

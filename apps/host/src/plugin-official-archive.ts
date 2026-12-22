@@ -1,8 +1,7 @@
 import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
 import { AppError } from '@latch-code/sdk'
-import { externalLimit, gitBlobId, safeSourcePath, type ExternalPluginFiles, type ExternalReaderOptions } from './plugin-external-files.ts'
-import { readOfficialRaw } from './plugin-official-source.ts'
+import { externalLimit, safeSourcePath, type ExternalPluginFiles, type ExternalReaderOptions } from './plugin-external-files.ts'
 import { PLUGIN_PACKAGE_BYTES } from './plugin-package-bundle.ts'
 import { tarEntries, tarPath } from './plugin-tar.ts'
 
@@ -23,7 +22,7 @@ function extendedPath(bytes: Buffer): string {
 
 function archiveIndex(tar: Buffer, commit: string) {
   const root = `plugin-market-${commit}`
-  const files = new Map<string, { size: number; hash: string }>()
+  const files = new Map<string, Buffer>()
   const dirs = new Set<string>()
   const paths = new Set<string>()
   let pinned = false
@@ -48,7 +47,7 @@ function archiveIndex(tar: Buffer, commit: string) {
     if (paths.has(key)) throw invalid()
     paths.add(key)
     if (directory) dirs.add(path)
-    else files.set(path, { size: bytes.length, hash: gitBlobId(bytes) })
+    else files.set(path, bytes)
   }
   if (!pinned || nextPath !== undefined || !dirs.has(root)) throw invalid()
   for (const path of [...dirs, ...files.keys()]) {
@@ -57,11 +56,14 @@ function archiveIndex(tar: Buffer, commit: string) {
   return { root, files }
 }
 
-/** No extraction to disk. Use the archive as an index, then verify each raw file against its pinned entry. */
+/**
+ * No extraction to disk, and no second read: the archive GitHub serves for the pinned commit holds every file, so they
+ * are read straight from it.
+ */
 export async function officialArchiveFiles(
   commit: string,
   archive: Buffer,
-  options: ExternalReaderOptions,
+  options: Pick<ExternalReaderOptions, 'check'>,
 ): Promise<Pick<ExternalPluginFiles, 'read'>> {
   if (!/^[a-f0-9]{40}$/u.test(commit)) throw invalid()
   options.check?.()
@@ -74,11 +76,9 @@ export async function officialArchiveFiles(
     async read(path, limit) {
       options.check?.()
       if (!safeSourcePath(path)) throw invalid()
-      const file = files.get(`${root}/${path}`)
-      if (!file) return undefined
-      if (file.size > limit) throw externalLimit()
-      const bytes = await readOfficialRaw(commit, path, file.size, options)
-      if (bytes.length !== file.size || gitBlobId(bytes) !== file.hash) throw invalid()
+      const bytes = files.get(`${root}/${path}`)
+      if (!bytes) return undefined
+      if (bytes.length > limit) throw externalLimit()
       return bytes
     },
   }

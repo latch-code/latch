@@ -1050,14 +1050,15 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
     let application: ElectronApplication | undefined
     try {
       const owner = await host.enroll({ listener: 'unix' })
-      const ids = ['shift-handoff', 'release-review', 'release-check', CONTEXT_ID]
+      // The official repository lists every bundled plugin; only some of them are saved or applied here.
+      const ids = ['shift-handoff', 'release-review', 'release-check', CONTEXT_ID, 'lark']
       const catalog = []
       for (const pluginId of ids) {
         const { bundle, review } = await owner.json<PluginCatalogPreview>('plugin-packages/catalog/preview', { body: { pluginId } })
         const folder = `plugins/${pluginId}`
         const manifest = pluginId === 'release-check' ? 'latch-app.json' : 'latch-plugin.json'
         catalog.push({ id: pluginId, folder, manifest, files: bundle.files.map(file => file.path) })
-        if (pluginId !== 'release-check')
+        if (pluginId !== 'release-check' && pluginId !== 'lark')
           await owner.json('plugin-packages/catalog/stage', { body: { pluginId, revision: review.revision, requestId: randomUUID() } })
         if (pluginId === 'shift-handoff' || pluginId === CONTEXT_ID)
           await owner.confirmedJson(`plugin-packages/${pluginId}/apply`, { body: { revision: review.revision, requestId: randomUUID() } })
@@ -1209,7 +1210,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(await update.count()).toBe(0)
       const { catalog: live } = await owner.json<AppSnapshot>('snapshot')
       expect(live?.uiPanels?.find(panel => panel.id === 'context-insights:insights')?.officialContext).toBe(true)
-      expect(fetched).toEqual(new Set(['github.com', 'codeload.github.com', 'raw.githubusercontent.com']))
+      expect(fetched).toEqual(new Set(['github.com', 'codeload.github.com']))
     } finally {
       await application?.close()
       await host.close()
@@ -1369,6 +1370,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         '发布清单面板',
         '发布检查记录',
         CONTEXT_TITLE,
+        '飞书 / Lark',
       ])
       const panels = categories.getByRole('button', { name: '会话面板', exact: true })
       await panels.click()
@@ -1412,14 +1414,14 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
       expect(await gallery.getByText(/随附 v/u).count()).toBe(0)
       await bundledArtwork(gallery)
       const lightColors = await coverColors()
-      expect(new Set(lightColors).size).toBe(4)
+      expect(new Set(lightColors).size).toBe(5)
       await page.emulateMedia({ colorScheme: 'dark' })
       await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe('dark')
       await capture('bundled-1440-dark')
       await gallery.screenshot({ path: `${OUTPUT}/bundled-gallery-1440-dark.png`, animations: 'disabled', scale: 'css' })
       await bundledArtwork(gallery)
       const darkColors = await coverColors()
-      expect(new Set(darkColors).size).toBe(4)
+      expect(new Set(darkColors).size).toBe(5)
       expect(darkColors.every((color, index) => color !== lightColors[index])).toBe(true)
       await panels.click()
       await expect.poll(() => gallery.locator('.plugin-market-card').count()).toBe(2)

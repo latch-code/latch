@@ -1,5 +1,5 @@
 import { OFFICIAL_PLUGIN_CATALOG_REPOSITORY } from '@latch-code/protocol'
-import { githubInvalid, githubRequest, safeSourcePath, type ExternalReaderOptions } from './plugin-external-files.ts'
+import { githubInvalid, githubRequest, type ExternalReaderOptions } from './plugin-external-files.ts'
 
 const repository = new URL(OFFICIAL_PLUGIN_CATALOG_REPOSITORY).pathname
 const sha = /^[0-9a-f]{40}$/u
@@ -48,10 +48,4 @@ export async function resolveOfficialMain(options: ExternalReaderOptions): Promi
 export async function getOfficialArchive(commit: string, options: ExternalReaderOptions): Promise<Buffer> {
   if (!validCommit(commit)) throw githubInvalid()
   return githubRequest(options)(`https://codeload.github.com${repository}/tar.gz/${commit}`, 16 * 1024 * 1024, 'application/octet-stream')
-}
-
-export async function readOfficialRaw(commit: string, path: string, limit: number, options: ExternalReaderOptions): Promise<Buffer> {
-  if (!validCommit(commit) || !safeSourcePath(path)) throw githubInvalid()
-  const file = path.split('/').map(encodeURIComponent).join('/')
-  return githubRequest(options)(`https://raw.githubusercontent.com${repository}/${commit}/${file}`, limit, 'application/octet-stream')
 }

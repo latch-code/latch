@@ -231,6 +231,55 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .plugin-market-list-title {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-8);
+    min-width: 0;
+  }
+
+  /* The catalog's state and the one action on it, at the end of the heading row; in the dialog a row of its own. */
+  .plugin-market-check {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex: 1 1 auto;
+    gap: var(--sp-12);
+    min-width: 0;
+    min-height: 28px;
+  }
+
+  .plugin-market-check > .ui-button {
+    flex: none;
+  }
+
+  .plugin-market-check-status {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-6);
+    min-width: 0;
+    color: var(--ink-2);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* One line at any width, so the row keeps its height whatever the state says. */
+  .plugin-market-check-status > span:last-child {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .plugin-market-list-heading + .ui-notice {
+    margin-bottom: var(--sp-12);
+  }
+
+  .plugin-market-dialog-body > .plugin-market-check {
+    justify-content: space-between;
+  }
+
   .plugin-market-list .ui-empty {
     border: 1px solid var(--line);
     border-radius: var(--r-12);

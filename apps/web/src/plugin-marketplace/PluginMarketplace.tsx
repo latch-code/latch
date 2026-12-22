@@ -19,7 +19,9 @@ import {
   InlineNotice,
   MOTION,
   PlusGlyph,
+  RefreshGlyph,
   SearchField,
+  Spinner,
   Tabs,
   usePresence,
 } from '@latch-code/ui'
@@ -38,6 +40,7 @@ import { PluginAppliedResult, PluginRiskFacts, type AppliedPluginChange } from '
 import { canEditPluginPackages, pendingPluginChange } from '../settings/pluginAssets.ts'
 import {
   invalidatePluginCache,
+  peekCatalogCheck,
   peekPluginPackages,
   pluginAudienceKey,
   pluginSnapshotKey,
@@ -53,7 +56,7 @@ import type { MarketplaceTab } from './route.ts'
 import { PluginMarketIcon } from './PluginArtwork.tsx'
 import { usePluginAddMarketplace } from './PluginAddMarketplace.tsx'
 import { usePluginInstallReview } from './PluginInstallReview.tsx'
-import { useOfficialPluginCheck, usePluginCatalog } from './usePluginCatalog.ts'
+import { catalogPreviewKey, prefetchCatalogPreview, useOfficialPluginCheck, usePluginCatalog } from './usePluginCatalog.ts'
 
 declare const LATCH_CATALOG_MANIFESTS: Record<string, { name: string; version: string }>
 
@@ -462,7 +465,7 @@ export function PluginMarketplace({
   const storageKey = JSON.stringify([snapshot.host?.hostId, snapshot.device.id])
   const audience = pluginAudienceKey(snapshot, access)
   const structureKey = pluginSnapshotKey(snapshot)
-  const official = useOfficialPluginCheck(open && showBundled && !showAdd && canEdit && connected, storageKey, catalogIds)
+  const official = useOfficialPluginCheck(open && showBundled && !showAdd && canEdit, connected, audience, catalogIds)
   const checkedCatalog = canEdit ? official.check?.result : undefined
   const activeCatalog = useMemo<OfficialCatalogListing[]>(() => {
     if (!checkedCatalog) return bundledCatalog
@@ -480,8 +483,10 @@ export function PluginMarketplace({
     catalog: PluginCatalogCheckResult | undefined
     packages: PluginPackageSummary[]
   } | null>(() => {
+    // A list still held was read after the last change to any package, so it is fresher than the catalog answer held
+    // beside it: the page opens again on the same statuses it showed last.
     const cached = canEdit ? peekPluginPackages(audience) : undefined
-    return cached ? { scope: storageKey, catalog: undefined, packages: cached } : null
+    return cached ? { scope: storageKey, catalog: peekCatalogCheck(audience)?.result, packages: cached } : null
   })
   const records = canEdit && installationList?.scope === storageKey ? installationList.packages : null
   const [recordsError, setRecordsError] = useState('')
@@ -553,11 +558,12 @@ export function PluginMarketplace({
   const bundledView = usePluginCatalog({
     active: open && showBundled && !showAdd,
     selectedId: selected?.id,
-    localRevision: local?.revision,
+    local,
     checkedCatalog,
     editable: canEdit,
     connected,
     storageKey: `latch:catalog-market:${storageKey}`,
+    audience,
     onStage: (id, revision) => {
       reloadRecords()
       // Only the dialog that asked moves on to the draft; a retry from the list stays on the list.
@@ -733,10 +739,26 @@ export function PluginMarketplace({
     })
   }, [activeCatalog, checkedCatalog, records, reread])
   const releaseById = useMemo(() => new Map(releases.map(entry => [entry.id, entry])), [releases])
+  // A card the pointer rests on, or the keyboard reaches, has its review read before it is opened. Passing over the
+  // gallery reads nothing: each read takes one of this device's places in the Host's plugin read pool.
+  const intent = useRef<number | undefined>(undefined)
+  const forget = () => window.clearTimeout(intent.current)
+  const intend = (id: string, record: PluginPackageSummary | undefined) => {
+    forget()
+    if (!canEdit || !connected) return
+    intent.current = window.setTimeout(() => {
+      prefetchCatalogPreview(audience, id, catalogPreviewKey(id, checkedCatalog, record))
+      if (record) prefetchPluginDetail(audience, record.id, record.revision, record.appliedRevision)
+    }, 80)
+  }
+  useEffect(() => () => window.clearTimeout(intent.current), [])
   const selectedRelease = shownSelected ? releaseById.get(shownSelected.id) : undefined
   const selectedInstallId = catalogPreview?.installed?.id ?? shownLocal?.id
   const status = catalogStatus(shownLocal, catalogPreview?.updateStatus ?? selectedRelease?.status)
+  // Something is being waited for: the first answer about the catalog, or a check a person asked for.
   const checking = connected && official.check?.status === 'checking'
+  // Only a person's own check holds the install and update actions back; an automatic one never does.
+  const waitingCheck = connected && official.waiting
   const canStage = catalogPreview && status !== 'different-source' && (!catalogPreview.installed || catalogPreview.updateAvailable === true)
   // This catalog version is already saved as a draft: the dialog reviews that draft instead of saving another.
   const savedDraft =
@@ -752,16 +774,16 @@ export function PluginMarketplace({
   const updateCount = releases.filter(release => release.status === 'available').length
   let checkStatus = ''
   let checkFailure: string | undefined
-  if (!connected) checkStatus = COPY.checkOffline
-  else if (checking) checkStatus = COPY.checking
-  else if (official.check?.status === 'failed') {
-    const failure = official.check.failure
+  if (official.outcome === 'failed') {
+    const failure = official.check?.failure
     if (failure === 'connection') checkFailure = COPY.checkConnection
     else if (failure)
       checkFailure =
         failure.code === 'plugin-external-github-rate-limit' ? COPY.githubRateLimit : describeFailure(failure.status, failure.code)
-    checkStatus = [COPY.checkFailed(), checkFailure].filter(Boolean).join(' ')
-  } else if (official.check?.status === 'checked') {
+  }
+  if (!connected) checkStatus = COPY.checkOffline
+  else if (checking) checkStatus = COPY.checking
+  else if (official.check?.status === 'checked') {
     checkStatus = COPY.checked
     if (updateCount) checkStatus = COPY.available(updateCount)
     else if (checkedRecords.some(entry => entry.status === 'current' && entry.record?.revision !== entry.record?.appliedRevision))
@@ -769,16 +791,20 @@ export function PluginMarketplace({
     else if (checkedRecords.length > 0 && checkedRecords.every(entry => entry.status === 'current' || entry.status === 'older'))
       checkStatus = COPY.noUpdates
   }
-  const checkButton = (
-    <Button disabled={!connected || checking || dialogLocked} loading={checking} onClick={official.refresh}>
-      {COPY.check}
-    </Button>
-  )
   const checkControls = canEdit && (
-    <div className="plugin-market-list-heading">
-      <span role="status">{checkStatus}</span>
-      {checkButton}
+    <div className="plugin-market-check">
+      <span className="plugin-market-check-status" role="status">
+        {checking && !waitingCheck && <Spinner size={12} />}
+        <span>{checkStatus}</span>
+      </span>
+      <Button icon={RefreshGlyph} disabled={!connected || waitingCheck || dialogLocked} loading={waitingCheck} onClick={official.refresh}>
+        {COPY.check}
+      </Button>
     </div>
+  )
+  // The last failure stays where it is while a check runs again, so retrying does not move the list.
+  const checkNotice = canEdit && connected && official.outcome === 'failed' && (
+    <InlineNotice tone="warn">{[COPY.checkFailed(), checkFailure].filter(Boolean).join(' ')}</InlineNotice>
   )
   const closeDialog = () => {
     if (dialogLocked) return
@@ -857,7 +883,7 @@ export function PluginMarketplace({
             size="md"
             variant="primary"
             loading={bundledView.stageBusy || preparingReview}
-            disabled={!connected || checking || !bundledView.previewReady || bundledView.stagePending !== null || preparingReview}
+            disabled={!connected || waitingCheck || !bundledView.previewReady || bundledView.stagePending !== null || preparingReview}
             onClick={bundledView.stageSelected}>
             {shownLocal?.appliedRevision ? COPY.reviewUpdate : COPY.review}
           </Button>
@@ -975,7 +1001,14 @@ export function PluginMarketplace({
           version={targetManifest?.version ?? selectedRelease?.version}
           manifestName={targetManifest?.name ?? selectedRelease?.manifestName}
           installedView={showInstalled}
-          checkControls={showInstalled ? null : checkControls}>
+          checkControls={
+            showInstalled ? null : (
+              <>
+                {checkControls}
+                {checkNotice}
+              </>
+            )
+          }>
           {bundledView.previewError && (
             <InlineNotice tone="error" action={<Button onClick={bundledView.retryPreview}>{COPY.retry}</Button>}>
               {bundledView.previewError}
@@ -1016,14 +1049,20 @@ export function PluginMarketplace({
   const detailUpdateActions = detailRecord ? (
     detailOfficial && detailRelease ? (
       <>
-        <Button size="sm" variant="ghost" disabled={!connected || checking || dialogLocked} loading={checking} onClick={official.refresh}>
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={RefreshGlyph}
+          disabled={!connected || waitingCheck || dialogLocked}
+          loading={waitingCheck}
+          onClick={official.refresh}>
           {COPY.check}
         </Button>
         {detailRelease.status === 'available' && (
           <Button
             size="sm"
             variant="primary"
-            disabled={!connected || checking || dialogLocked}
+            disabled={!connected || waitingCheck || dialogLocked}
             onClick={() => setSelected(detailRelease.entry)}>
             {COPY.reviewUpdate}
           </Button>
@@ -1045,7 +1084,7 @@ export function PluginMarketplace({
     <InlineNotice tone="warn">{COPY.detailSameVersionChanged}</InlineNotice>
   ) : detailExtraUpdate?.status === 'local-changes' ? (
     <InlineNotice tone="warn">{COPY.detailLocalChanges}</InlineNotice>
-  ) : detailOfficial && official.check?.status === 'failed' && checkFailure ? (
+  ) : detailOfficial && official.outcome === 'failed' && checkFailure ? (
     <InlineNotice tone="error">{checkFailure}</InlineNotice>
   ) : null
 
@@ -1166,10 +1205,13 @@ export function PluginMarketplace({
                 bundledPosition.current = event.currentTarget.scrollTop
               }}>
               <div className="plugin-market-list-heading">
-                <h2 id={titleId + '-featured'}>{COPY.featured}</h2>
-                <span role="status">{filtered ? COPY.results(matches.length) : ''}</span>
+                <div className="plugin-market-list-title">
+                  <h2 id={titleId + '-featured'}>{COPY.featured}</h2>
+                  <span role="status">{filtered ? COPY.results(matches.length) : ''}</span>
+                </div>
+                {checkControls}
               </div>
-              {checkControls}
+              {checkNotice}
               {step === null && stageNotice}
               {matches.length > 0 ? (
                 <ul className="plugin-market-gallery">
@@ -1187,10 +1229,10 @@ export function PluginMarketplace({
                               data-review-return={item.id}
                               aria-describedby={`${titleId}${item.id}-description ${titleId}${item.id}-kind`}
                               aria-haspopup="dialog"
-                              onMouseEnter={() => {
-                                if (release.record)
-                                  prefetchPluginDetail(audience, release.record.id, release.record.revision, release.record.appliedRevision)
-                              }}
+                              onPointerEnter={() => intend(item.id, release.record)}
+                              onPointerLeave={forget}
+                              onFocus={() => intend(item.id, release.record)}
+                              onBlur={forget}
                               onClick={() => {
                                 setReview(null)
                                 setSelected(item)
@@ -1264,7 +1306,7 @@ export function PluginMarketplace({
                     lang={lang}
                     connected={connected}
                     locked={installedSwitch.locked}
-                    officialStatus={official.check?.status}
+                    officialStatus={waitingCheck ? 'checking' : (official.outcome ?? undefined)}
                     failure={checkFailure ?? COPY.checkPluginFailed}
                     onCheck={official.refresh}
                     switchControl={installedSwitch.control}

@@ -11,6 +11,14 @@ import { api, ApiError, ApiTimeoutError, inlineError, newRequestId, NoAnswerErro
 import { defineCopy } from '../core/i18n.ts'
 import { isPluginPackageReview } from '../settings/PluginMutationReview.tsx'
 import {
+  dropCatalogPreview,
+  peekCatalogCheck,
+  peekCatalogPreview,
+  readCatalogPreview,
+  seedCatalogCheck,
+  type CatalogCheckMemo,
+} from '../settings/pluginCache.ts'
+import {
   dataObject,
   digest,
   forgetReceipt,
@@ -28,12 +36,14 @@ const COPY = defineCopy(
   { reviewUnavailable: 'The workbench did not provide a complete plugin review. Update Latch on the computer running it and try again.' },
 )
 
-type OfficialCheck = {
-  scope: string
+interface OfficialCheck {
+  /** `checking` only while there is something to wait for: a person's own check, or the first answer. */
   status: 'checking' | 'checked' | 'failed'
   result?: PluginCatalogCheckResult
   failure?: 'connection' | { status: number; code: string }
 }
+/** A catalog answer this recent is shown as it is; an older one is asked again, quietly, when the market is shown. */
+const AUTO_CHECK_AFTER = 60_000
 const updateStatuses = ['available', 'current', 'older', 'different-source', 'local-changes', 'same-version-changed']
 const catalogErrors = new Set([
   'plugin-external-github-rate-limit',
@@ -77,6 +87,8 @@ function validCatalogListing(value: unknown): value is PluginCatalogListing {
 
 function completeCatalog(value: unknown, ids: readonly string[]): value is PluginCatalogCheckResult {
   if (!dataObject(value) || !Array.isArray(value.plugins) || value.plugins.length < ids.length || value.plugins.length > 64) return false
+  const { failure } = value
+  if (failure !== undefined && (!dataObject(failure) || !Number.isInteger(failure.status) || typeof failure.code !== 'string')) return false
   const required = new Set(ids)
   const unseen = new Set(ids)
   const seen = new Set<string>()
@@ -103,51 +115,141 @@ function completeCatalog(value: unknown, ids: readonly string[]): value is Plugi
   )
 }
 
-/** The automatic check uses the Host's cache. Only a person's explicit refresh asks it to bypass the cache. */
-export function useOfficialPluginCheck(active: boolean, scope: string, ids: readonly string[]) {
-  const [check, setCheck] = useState<OfficialCheck | null>(null)
+/** The same catalog keeps the same object, so nothing that depends on it reads again after a check that found no change. */
+function settledCatalog(previous: PluginCatalogCheckResult | undefined, plugins: PluginCatalogCheckResult['plugins']) {
+  return previous && JSON.stringify(previous.plugins) === JSON.stringify(plugins) ? previous : { plugins }
+}
+
+/**
+ * The official catalog as the Host goes by it. An automatic check runs when the market is shown without a recent
+ * answer, and whenever the connection has returned; it never holds anything back, and after the first answer it is
+ * not shown at all. Only a person's own 「检查更新」 asks GitHub regardless (`force`) and is waited for (`waiting`).
+ */
+export function useOfficialPluginCheck(shown: boolean, connected: boolean, audience: string, ids: readonly string[]) {
+  const active = shown && connected
+  const [settled, setSettled] = useState<{ audience: string; memo: CatalogCheckMemo } | null>(() => {
+    const memo = peekCatalogCheck(audience)
+    return memo ? { audience, memo } : null
+  })
+  const [running, setRunning] = useState<{ audience: string; manual: boolean } | null>(null)
   const manual = useRef<(() => void) | null>(null)
+  // A check cut short by leaving the page has no answer: the next visit asks again whatever the last answer's age.
+  const interrupted = useRef(false)
+  // What the Host goes by may have changed while it could not be reached, and a check may have died with the
+  // connection: the first check after it returns always asks. The Host answers from memory unless its own answer is old.
+  const dropped = useRef(false)
+  useEffect(() => {
+    if (!connected) dropped.current = true
+  }, [connected])
   useEffect(() => {
     if (!active) return
     let request: AbortController | undefined
     const run = async (force: boolean) => {
       request?.abort()
-      request = new AbortController()
-      const { signal } = request
-      setCheck(previous => ({ ...(previous?.scope === scope ? previous : undefined), scope, status: 'checking' }))
-      let failure: OfficialCheck['failure']
+      const own = new AbortController()
+      request = own
+      const { signal } = own
+      setRunning({ audience, manual: force })
+      let memo: CatalogCheckMemo
       try {
-        const result = await api<unknown>(ROUTE + '/check', {
+        const answer = await api<unknown>(ROUTE + '/check', {
           method: 'POST',
           body: force ? { force: true } : {},
           signal,
           timeoutMs: 60_000,
         })
         if (signal.aborted) return
-        if (completeCatalog(result, ids)) {
-          setCheck({ scope, status: 'checked', result })
-          return
-        }
+        const previous = peekCatalogCheck(audience)?.result
+        if (completeCatalog(answer, ids)) {
+          const { failure } = answer
+          memo = {
+            result: settledCatalog(previous, answer.plugins),
+            failed: failure !== undefined,
+            ...(failure && catalogErrors.has(failure.code) ? { failure: { status: failure.status, code: failure.code } } : {}),
+            at: performance.now(),
+          }
+        } else memo = { ...(previous ? { result: previous } : {}), failed: true, at: performance.now() }
       } catch (cause) {
         if (signal.aborted) return
+        const previous = peekCatalogCheck(audience)?.result
+        let failure: CatalogCheckMemo['failure']
         if (cause instanceof ApiError && catalogErrors.has(cause.code)) failure = { status: cause.status, code: cause.code }
         if (cause instanceof NoAnswerError || cause instanceof ApiTimeoutError) failure = 'connection'
+        memo = { ...(previous ? { result: previous } : {}), failed: true, ...(failure ? { failure } : {}), at: performance.now() }
       }
-      setCheck(previous => ({
-        ...(previous?.scope === scope && previous.result ? { result: previous.result } : undefined),
-        scope,
-        status: 'failed',
-        ...(failure ? { failure } : {}),
-      }))
+      request = undefined
+      seedCatalogCheck(audience, memo)
+      setSettled({ audience, memo })
+      setRunning(null)
     }
     manual.current = () => void run(true)
-    void run(false)
+    const known = peekCatalogCheck(audience)
+    if (dropped.current || interrupted.current || !known || performance.now() - known.at >= AUTO_CHECK_AFTER) void run(false)
+    dropped.current = false
+    interrupted.current = false
     return () => {
       manual.current = null
-      request?.abort()
+      if (request) {
+        interrupted.current = true
+        request.abort()
+      }
+      setRunning(null)
     }
-  }, [active, ids, scope])
-  return { check: check?.scope === scope ? check : null, refresh: () => manual.current?.() }
+  }, [active, audience, ids])
+  const memo = settled?.audience === audience ? settled.memo : null
+  const current = running?.audience === audience ? running : null
+  const waiting = current?.manual === true
+  /** How the last check ended, also while another one runs. */
+  const outcome: 'checked' | 'failed' | null = memo ? (memo.failed ? 'failed' : 'checked') : null
+  const status: OfficialCheck['status'] | null = waiting || (current && !memo) ? 'checking' : outcome
+  const check: OfficialCheck | null = status
+    ? { status, ...(memo?.result ? { result: memo.result } : {}), ...(memo?.failure ? { failure: memo.failure } : {}) }
+    : null
+  return { check, outcome, waiting, refresh: () => manual.current?.() }
+}
+
+/** What a catalog preview depends on: the release the Host goes by for this plugin, and what is saved and applied here. */
+export function catalogPreviewKey(
+  pluginId: string,
+  checkedCatalog: PluginCatalogCheckResult | undefined,
+  local: Pick<PluginPackageSummary, 'revision' | 'appliedRevision'> | undefined,
+): string {
+  const release = checkedCatalog?.plugins.find(plugin => plugin.id === pluginId)
+  return JSON.stringify([
+    pluginId,
+    release?.revision ?? '',
+    release?.commit ?? '',
+    release?.updateStatus ?? '',
+    local?.revision ?? '',
+    local?.appliedRevision ?? '',
+  ])
+}
+
+class IncompleteReview extends Error {}
+
+/** The bundle follows from the review's revision, so two previews that agree on the rest say the same thing. */
+function samePreview(a: PluginCatalogPreview, b: PluginCatalogPreview): boolean {
+  const facts = (value: PluginCatalogPreview) => JSON.stringify([value.review, value.installed, value.updateStatus, value.updateAvailable])
+  return a === b || facts(a) === facts(b)
+}
+
+async function loadCatalogPreview(pluginId: string): Promise<PluginCatalogPreview> {
+  const value = await api<PluginCatalogPreview>(ROUTE + '/preview', { method: 'POST', body: { pluginId } })
+  if (
+    !isPluginPackageReview(value?.review)
+    || value.review.source.kind !== 'catalog'
+    || !digest(value.review.revision)
+    || value.bundle?.manifest?.id !== pluginId
+    || value.bundle.manifest.version !== value.review.version
+  )
+    throw new IncompleteReview()
+  return value
+}
+
+/** Reads a card's preview before it is opened (pointer or keyboard focus), so the dialog opens with its review. */
+export function prefetchCatalogPreview(audience: string, pluginId: string, key: string): void {
+  if (peekCatalogPreview(audience, key)) return
+  void readCatalogPreview(audience, key, () => loadCatalogPreview(pluginId)).catch(() => {})
 }
 
 function validStage(value: unknown): value is PluginCatalogStage {
@@ -172,28 +274,31 @@ function validStage(value: unknown): value is PluginCatalogStage {
 
 export function usePluginCatalog({
   selectedId,
-  localRevision,
+  local,
   checkedCatalog,
   active,
   editable,
   connected,
   storageKey,
+  audience,
   onStage,
 }: {
   selectedId: string | undefined
-  localRevision: string | undefined
+  /** The package saved here under the selected ID, as the package list last read it. */
+  local: Pick<PluginPackageSummary, 'revision' | 'appliedRevision'> | undefined
   checkedCatalog?: PluginCatalogCheckResult | undefined
   active: boolean
   editable: boolean
   connected: boolean
   storageKey: string
+  audience: string
   onStage: (pluginId: string, revision: string) => void
 }) {
+  const previewKey = selectedId ? catalogPreviewKey(selectedId, checkedCatalog, local) : ''
   const [previewData, setPreviewData] = useState<{
     scope: string
     pluginId: string
-    catalog: PluginCatalogCheckResult | undefined
-    localRevision: string | undefined
+    key: string
     value: PluginCatalogPreview
   } | null>(null)
   const [previewBusy, setPreviewBusy] = useState(false)
@@ -223,43 +328,45 @@ export function usePluginCatalog({
       setPreviewBusy(false)
       return
     }
-    // Keep the open plugin's last verified preview on screen while a catalog check or stage refreshes it in place.
-    setPreviewData(previous => (previous?.scope === storageKey && previous.pluginId === selectedId ? previous : null))
-    setPreviewBusy(true)
+    // A preview already read for this release and this saved state is shown at once. Otherwise the open plugin's last
+    // verified preview stays on screen while a catalog check or stage refreshes it in place.
+    const known = peekCatalogPreview(audience, previewKey)
+    setPreviewData(previous => {
+      if (!known) return previous?.scope === storageKey && previous.pluginId === selectedId ? previous : null
+      if (previous?.scope === storageKey && previous.pluginId === selectedId && samePreview(previous.value, known))
+        return previous.key === previewKey ? previous : { ...previous, key: previewKey }
+      return { scope: storageKey, pluginId: selectedId, key: previewKey, value: known }
+    })
+    setPreviewBusy(!known)
     const abort = new AbortController()
-    void api<PluginCatalogPreview>(ROUTE + '/preview', {
-      method: 'POST',
-      body: { pluginId: selectedId },
-      signal: abort.signal,
-    }).then(
+    // Read again even when one is shown: the Host answers from memory, and what it holds now is what a stage must match.
+    void readCatalogPreview(audience, previewKey, () => loadCatalogPreview(selectedId), abort.signal).then(
       value => {
         if (abort.signal.aborted) return
         setPreviewBusy(false)
-        if (
-          !isPluginPackageReview(value?.review)
-          || value.review.source.kind !== 'catalog'
-          || !digest(value.review.revision)
-          || value.bundle?.manifest?.id !== selectedId
-          || value.bundle.manifest.version !== value.review.version
-        ) {
-          setPreviewData(null)
-          setPreviewError(COPY.reviewUnavailable)
-          return
-        }
-        setPreviewData({ scope: storageKey, pluginId: selectedId, catalog: checkedCatalog, localRevision, value })
+        // The same review keeps the object on screen: nothing below it draws again for an answer that changed nothing.
+        setPreviewData(previous =>
+          previous?.scope === storageKey && previous.pluginId === selectedId && samePreview(previous.value, value)
+            ? previous.key === previewKey
+              ? previous
+              : { ...previous, key: previewKey }
+            : { scope: storageKey, pluginId: selectedId, key: previewKey, value },
+        )
       },
       cause => {
-        if (!abort.signal.aborted) {
-          setPreviewBusy(false)
-          setPreviewData(null)
-          setPreviewError(inlineError(cause))
-        }
+        if (abort.signal.aborted) return
+        setPreviewBusy(false)
+        setPreviewData(null)
+        setPreviewError(cause instanceof IncompleteReview ? COPY.reviewUnavailable : inlineError(cause))
       },
     )
     return () => abort.abort()
-  }, [active, connected, editable, localRevision, read, selectedId, storageKey, checkedCatalog])
+  }, [active, audience, connected, editable, previewKey, read, selectedId, storageKey])
 
-  const retryPreview = () => setRead(current => current + 1)
+  const retryPreview = () => {
+    dropCatalogPreview(audience, previewKey)
+    setRead(current => current + 1)
+  }
   const stage = async (input: PluginCatalogStage) => {
     const signal = writeSignal()
     if (!active || !signal || stageRunning.current) return
@@ -294,12 +401,7 @@ export function usePluginCatalog({
 
   const preview =
     active && editable && connected && previewData?.scope === storageKey && previewData.pluginId === selectedId ? previewData.value : null
-  const previewReady =
-    preview !== null
-    && previewData !== null
-    && !previewBusy
-    && previewData.catalog === checkedCatalog
-    && previewData.localRevision === localRevision
+  const previewReady = preview !== null && previewData !== null && !previewBusy && previewData.key === previewKey
   return {
     preview,
     previewReady,

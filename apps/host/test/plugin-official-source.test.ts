@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { FetchLike } from '../src/egress.ts'
-import { getOfficialArchive, readOfficialRaw, resolveOfficialMain } from '../src/plugin-official-source.ts'
+import { getOfficialArchive, resolveOfficialMain } from '../src/plugin-official-source.ts'
 
 const main = 'a'.repeat(40)
 const tag = 'b'.repeat(40)
@@ -27,10 +27,10 @@ it.each([
   await expect(found(bytes)).rejects.toMatchObject({ code: 'plugin-external-github-invalid' })
 })
 
-it('checks the commit and relative file path before a pinned request', async () => {
+it('checks the commit before a pinned request', async () => {
   const fetch = vi.fn<FetchLike>()
   const options = { dataDir: '', fetch }
   await expect(getOfficialArchive('refs/heads/main', options)).rejects.toMatchObject({ code: 'plugin-external-github-invalid' })
-  await expect(readOfficialRaw(main, '../README.md', 256, options)).rejects.toMatchObject({ code: 'plugin-external-github-invalid' })
+  await expect(getOfficialArchive('0'.repeat(40), options)).rejects.toMatchObject({ code: 'plugin-external-github-invalid' })
   expect(fetch).not.toHaveBeenCalled()
 })

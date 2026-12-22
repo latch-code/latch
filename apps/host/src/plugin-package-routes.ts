@@ -243,6 +243,29 @@ const marketplaceInstalled = (
   modified: !origin || origin.revision !== record.revision,
 })
 
+/**
+ * Stops waiting once the client has gone, so a read nobody is waiting for gives its place in the pool back at once.
+ * The work itself goes on: a catalog read that finishes later still serves the next caller.
+ */
+function whileConnected<T>(res: ServerResponse, work: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const gone = () => {
+      if (!res.writableFinished) reject(new Error('Client disconnected'))
+    }
+    res.once('close', gone)
+    work.then(
+      value => {
+        res.off('close', gone)
+        resolve(value)
+      },
+      (error: unknown) => {
+        res.off('close', gone)
+        reject(error)
+      },
+    )
+  })
+}
+
 export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
   const { assets, registry } = options
   const officialCatalog = createOfficialCatalog(options.external)
@@ -611,10 +634,14 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
           if (method !== 'POST') throw new AppError(404, 'not-found', '接口不存在。')
           if (catalogRoute[1] === 'check') {
             const { force } = catalogCheckSchema.parse(await jsonBody(req))
-            const releases = await officialCatalog.checkAll(() => actor.authorize(), force)
+            const { releases, failure } = await whileConnected(
+              res,
+              officialCatalog.checkAll(() => actor.authorize(), force),
+            )
             actor.authorize()
             const installed = new Map(assets.descriptors().map(record => [record.id, record]))
             json(res, {
+              ...(failure ? { failure: { status: failure.status, code: failure.code } } : {}),
               plugins: releases.map(({ checked, commit, listing }) => {
                 const { id, name, version } = checked.bundle.manifest
                 const record = installed.get(id)
