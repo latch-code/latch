@@ -601,6 +601,36 @@ describe('a turn through Latch shows what the service said it used', () => {
       const view = await open(width, theme)
       await openSession(view, task!.id)
       await turn(view, 1).locator('.assistant-meta-chosen').waitFor()
+      const alignment = await turn(view, 1)
+        .locator('.assistant-meta')
+        .evaluate(meta => {
+          const name = meta.querySelector('.assistant-meta-name')
+          const model = meta.querySelector('.assistant-meta-model')
+          const chosen = meta.querySelector('.assistant-meta-chosen')
+          const tile = meta.querySelector('.assistant-meta-who > :is(.ui-tile, .brand-tile)')
+          const [nameBaseline = Number.NaN, modelBaseline = Number.NaN, chosenBaseline = Number.NaN] = [name, model, chosen].map(
+            element => {
+              if (!element) return Number.NaN
+              const probe = document.createElement('span')
+              probe.style.cssText = 'display:inline-block;width:0;height:0;overflow:hidden;vertical-align:baseline'
+              element.append(probe)
+              const y = probe.getBoundingClientRect().bottom
+              probe.remove()
+              return y
+            },
+          )
+          const nameRect = name?.getBoundingClientRect()
+          const tileRect = tile?.getBoundingClientRect()
+          return {
+            modelDelta: Math.abs(modelBaseline - nameBaseline),
+            chosenDelta: Math.abs(chosenBaseline - nameBaseline),
+            tileMidDelta:
+              nameRect && tileRect ? Math.abs((tileRect.top + tileRect.bottom) / 2 - (nameRect.top + nameRect.bottom) / 2) : Number.NaN,
+          }
+        })
+      expect(alignment.modelDelta).toBeLessThanOrEqual(0.5)
+      expect(alignment.tileMidDelta).toBeLessThanOrEqual(1)
+      if (width >= 768) expect(alignment.chosenDelta).toBeLessThanOrEqual(0.5)
       await turn(view, 1).click({ position: { x: 4, y: 4 } })
       await noHorizontalOverflow(view)
       await shot(view, `usage-${width}-${theme}`)
