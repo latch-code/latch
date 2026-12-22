@@ -11,6 +11,21 @@ import org.junit.Test
 
 class GenerativeUiTest {
   @Test
+  fun acceptsUntitledCardsAndLegacyExpressionDelimiters() {
+    val source = """{"state":{"rate":3},"blocks":[{"type":"text","text":"Hi"}]}"""
+    val doc = LatchUiParser.parseFence("latch-ui", source) as LatchUiDocument.Declarative
+    assertNull(doc.title)
+    assertEquals(doc, LatchUiParser.parseStreaming("latch-ui", source).document)
+    val msg = Json.parseToJsonElement("""{"id":"tool:ui1","role":"tool","tool":{"ui":$source}}""") as JsonObject
+    assertEquals(doc, TranscriptTurnProjector.projectMessages(listOf(msg)).single().uiCards.single().document)
+    assertEquals(6.0, LatchUiExpression.resolveChartNumber(0.0, "{{ rate * 2 }}", doc.state), 0.001)
+    assertTrue(LatchUiExpression.evaluateCondition(" {{ rate < 5 }} ", doc.state))
+    assertFalse(LatchUiExpression.evaluateCondition("{{ rate > 5 }}", doc.state))
+    assertNull(LatchUiExpression.evaluate("{{rate}} {{rate}}", doc.state))
+    assertNull(LatchUiParser.parseFence("latch-widget", """{"summary":"Hi","html":"Hello"}"""))
+  }
+
+  @Test
   fun parsesDeclarativeDocumentAndEvaluatesReactiveExpressions() {
     val json = """
       {

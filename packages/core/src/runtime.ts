@@ -4,6 +4,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import {
+  GENERATIVE_UI_FENCE_HINT,
+  GENERATIVE_UI_STANDARD_HINT,
+  RENDER_UI_TOOL_NAME,
   isLatchUiDocument,
   isMcpAppMeta,
   type LatchUiDocument,
@@ -455,7 +458,9 @@ function recordContextStep(task: StoredTask, step: RequestContextStep): void {
 
 /** Snapshot once per run, then persist it with the input before making any model call. */
 function skillContext(lease: CapabilityLease): string | undefined {
-  return lease.skills?.length ? lease.skills.map(skill => `# ${skill.name} (${skill.id})\n${skill.content}`).join('\n\n') : undefined
+  const hasRenderUi = lease.tools.some(tool => tool.name === RENDER_UI_TOOL_NAME)
+  const skills = lease.skills?.filter(skill => hasRenderUi || skill.id !== 'generative-ui:latch-generative-ui')
+  return skills?.length ? skills.map(skill => `# ${skill.name} (${skill.id})\n${skill.content}`).join('\n\n') : undefined
 }
 function assertPrompt(prompt: string, requestId: string, attachments?: AttachmentRef[]): void {
   if ((!prompt.trim() && !attachments?.length) || prompt.length > 1_000_000)
@@ -2760,7 +2765,7 @@ class HarnessRuntime implements Bridge {
         }
       }
       const ui = risk === 'R0' && isLatchUiDocument(result.ui) ? result.ui : undefined
-      const mcpApp = isMcpAppMeta(result.mcpApp) ? result.mcpApp : undefined
+      const mcpApp = run.hostTools?.includes(tool) && isMcpAppMeta(result.mcpApp) ? result.mcpApp : undefined
       recordResult(
         task,
         call,
@@ -2971,7 +2976,13 @@ class HarnessRuntime implements Bridge {
         if (run.instructions) messages.unshift({ role: 'system', content: run.instructions })
         if (run.mode === 'text-only')
           messages.unshift({ role: 'system', content: '本轮是另一位 Agent 发来的委托。请根据已有资料回复文字。' })
-        messages.unshift({ role: 'system', content: BASE_PROMPT })
+        const hasRenderUiTool = availableTools.some(tool => tool.name === RENDER_UI_TOOL_NAME)
+        const hasGuide = hasRenderUiTool && run.lease.skills?.some(skill => skill.id === 'generative-ui:latch-generative-ui')
+        const basePrompt =
+          hasGuide || run.mode === 'text-only' || run.teamPlanningFrom !== undefined
+            ? BASE_PROMPT
+            : `${BASE_PROMPT}\n\n${hasRenderUiTool ? GENERATIVE_UI_STANDARD_HINT : GENERATIVE_UI_FENCE_HINT}`
+        messages.unshift({ role: 'system', content: basePrompt })
         const calls: ToolCall[] = []
         let finished = false
         const sequence = (task.contextSteps?.at(-1)?.sequence ?? 0) + 1

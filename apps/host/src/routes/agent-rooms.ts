@@ -17,6 +17,8 @@ import {
   type AgentRoomRemoteDispatchRef,
   type AgentRoomRemoteStatus,
   type AgentRoomSummary,
+  type AgentRoomUi,
+  validateLatchUiDocument,
   type AgentRoomWorktreesSummary,
   type Approval,
   type AttachmentRef,
@@ -185,6 +187,7 @@ const ROOMS_REMOTE_TURNS = '/link/api/agent-rooms/remote-turns'
 const ROOM_PATH = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})$/u
 const ROOM_FILES = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/files$/u
 const ROOM_MESSAGES = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/messages$/u
+const ROOM_MESSAGE_UI = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/messages\/(rmsg_[A-Za-z0-9_-]{16,32})\/ui$/u
 const ROOM_MESSAGE_REMOTE = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/messages\/(rmsg_[A-Za-z0-9_-]{16,32})\/remote$/u
 const ROOM_CONTROL = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/control$/u
 const ROOM_ATTEND = /^\/link\/api\/agent-rooms\/(rm_[A-Za-z0-9_-]{22})\/attend$/u
@@ -393,6 +396,23 @@ interface ActiveRun {
   lastSyncedAt: number
   throttleTimer?: ReturnType<typeof setTimeout>
   watchdog?: ReturnType<typeof setTimeout>
+}
+
+/** A shared backing session can contain other room submissions and private follow-ups. */
+function roomCards(detail: TaskDetail, requestId: string): AgentRoomUi['cards'] {
+  const start = detail.messages.findLastIndex(m => m.role === 'user' && m.requestId === requestId)
+  const cards: AgentRoomUi['cards'] = []
+  if (start < 0) return cards
+  for (let i = start + 1; i < detail.messages.length; i++) {
+    const row = detail.messages[i]!
+    if (row.role === 'user' && !row.steered) break
+    if (row.role !== 'tool' || row.state !== 'completed' || !row.tool?.ui) continue
+    const checked = validateLatchUiDocument(row.tool.ui)
+    if (!checked.ok) continue
+    const encoded = JSON.stringify(checked.document)
+    if (redactKnownSecrets(encoded) === encoded) cards.push({ messageId: row.id, document: checked.document })
+  }
+  return cards
 }
 
 interface TurnTelemetry {
@@ -911,6 +931,10 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
       // Steering and queued turns can share this session. Only the exact room submission anchors generated files.
       const requestId = derivedUuid(['agent-room-turn', run.roomId, run.messageId])
       const turnId = detail.messages.findLast(m => m.role === 'user' && m.requestId === requestId)?.turnId
+      const cards = msgStatus === 'completed' ? roomCards(detail, requestId) : []
+      const fallback = cards.length
+        ? cleanRoomReply(cards.map(({ document }) => document.summary?.trim() || document.title || '交互视图').join('\n'))
+        : ''
       const elapsedMs = now() - Date.parse(run.startedAt)
       const durationMs = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? Math.min(86_400_000, Math.round(elapsedMs)) : undefined
       const delivery =
@@ -918,37 +942,43 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
           ? await deps.sessionDeliverySummary(run.sessionId).catch(() => undefined)
           : undefined
 
-      const updated = await store.update(run.roomId, current => {
-        const msgIdx = current.messages.findIndex(m => m.id === run.messageId)
-        let lastPersonIdx = -1
-        for (let i = current.messages.length - 1; i >= 0; i -= 1) {
-          if (current.messages[i]!.author.kind === 'person') {
-            lastPersonIdx = i
-            break
+      const updated = await store.update(
+        run.roomId,
+        current => {
+          const msgIdx = current.messages.findIndex(m => m.id === run.messageId)
+          let lastPersonIdx = -1
+          for (let i = current.messages.length - 1; i >= 0; i -= 1) {
+            if (current.messages[i]!.author.kind === 'person') {
+              lastPersonIdx = i
+              break
+            }
           }
-        }
-        const inCurrentRound = msgIdx > lastPersonIdx
-        return {
-          ...current,
-          ...(msgStatus === 'failed' && inCurrentRound ? { pausedReason: 'error' as const } : {}),
-          members: current.members.map(m => (m.agentId === run.agentId ? { ...m, lastSeenMessageId: run.messageId } : m)),
-          messages: current.messages.map(msg =>
-            msg.id === run.messageId
-              ? {
-                  ...msg,
-                  ...(turnId && msg.author.kind === 'agent' ? { author: { ...msg.author, runId: turnId } } : {}),
-                  status: msgStatus,
-                  letter,
-                  text: cleaned || (msgStatus === 'completed' ? '（本轮已完成，无文字输出）' : `（本轮未完成：${msgStatus}）`),
-                  ...(telemetry.toolCount > 0 ? { toolCount: telemetry.toolCount } : {}),
-                  ...(mentions.length ? { mentions } : {}),
-                  ...(delivery && delivery.files > 0 ? { delivery } : {}),
-                  ...(durationMs !== undefined ? { durationMs } : {}),
-                }
-              : msg,
-          ),
-        }
-      })
+          const inCurrentRound = msgIdx > lastPersonIdx
+          return {
+            ...current,
+            ...(msgStatus === 'failed' && inCurrentRound ? { pausedReason: 'error' as const } : {}),
+            members: current.members.map(m => (m.agentId === run.agentId ? { ...m, lastSeenMessageId: run.messageId } : m)),
+            messages: current.messages.map(msg =>
+              msg.id === run.messageId
+                ? {
+                    ...msg,
+                    ...(turnId && msg.author.kind === 'agent' ? { author: { ...msg.author, runId: turnId } } : {}),
+                    status: msgStatus,
+                    letter,
+                    ...(cards.length ? { hasUi: true as const } : {}),
+                    text:
+                      cleaned || fallback || (msgStatus === 'completed' ? '（本轮已完成，无文字输出）' : `（本轮未完成：${msgStatus}）`),
+                    ...(telemetry.toolCount > 0 ? { toolCount: telemetry.toolCount } : {}),
+                    ...(mentions.length ? { mentions } : {}),
+                    ...(delivery && delivery.files > 0 ? { delivery } : {}),
+                    ...(durationMs !== undefined ? { durationMs } : {}),
+                  }
+                : msg,
+            ),
+          }
+        },
+        cards.length ? { ui: { messageId: run.messageId, cards } } : undefined,
+      )
       const pendingLiveTimer = roomLiveTimers.get(run.roomId)
       if (pendingLiveTimer) {
         clearTimeout(pendingLiveTimer)
@@ -1714,6 +1744,32 @@ export function createAgentRoomRoutes(context: RouteContext, deps: AgentRoomRout
         })
         deps.notifyChanged()
         json(res, { room: projectRoomDetail(created, liveOf(created)) }, 201)
+        return true
+      }
+
+      const uiMatch = ROOM_MESSAGE_UI.exec(pathname)
+      if (uiMatch && method === 'GET') {
+        context.requireScope(caller, 'view')
+        deps.agentAccess(caller, false)
+        const roomId = uiMatch[1]!
+        const messageId = uiMatch[2]!
+        const current = () => store.get(roomId)?.messages.find(m => m.id === messageId)
+        const msg = current()
+        const missing = () => new AppError(404, 'room-ui-missing', '找不到这条消息的交互视图，请查看原会话。')
+        if (!msg?.hasUi || msg.remote || msg.author.kind !== 'agent' || msg.status !== 'completed') throw missing()
+        const ui = await store.readUi(roomId, messageId).catch(() => undefined)
+        recheck(caller, 'view')
+        deps.agentAccess(caller, false)
+        const latest = current()
+        if (
+          !latest?.hasUi
+          || latest.author.kind !== 'agent'
+          || latest.author.sessionId !== msg.author.sessionId
+          || latest.author.agentId !== msg.author.agentId
+          || !ui
+        )
+          throw missing()
+        json(res, ui)
         return true
       }
 

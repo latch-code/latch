@@ -11,7 +11,7 @@ import {
   setCommandSearch,
   type AgentRecord,
 } from '../src/index.ts'
-import { MAX_SESSION_SKILLS_BYTES, readSessionSkills } from '@latch-code/protocol'
+import { GENERATIVE_UI_FENCE_HINT, MAX_SESSION_SKILLS_BYTES, readSessionSkills } from '@latch-code/protocol'
 import type { HarnessHostOptions } from '@latch-code/sdk'
 import { forkPlan, stopsRetry } from '../src/wires/pi.ts'
 import { activate, fakePrograms, openBridge, replayTranscript } from './helpers/replay.ts'
@@ -202,6 +202,21 @@ describe('pi over its own RPC', () => {
     const message = detail.messages.find(item => item.tool?.kind === 'edit')!
     expect(message).toMatchObject({ state: 'completed', text: diff, tool: { output: diff, outputWithoutFiles: '' } })
     expect(message.tool!.input).toContain('PI_NEW_FILE_BODY')
+  })
+
+  it('offers pi only fence guidance, leaving native commands and stored user text intact', async () => {
+    const entries = [
+      ...openedWith([{ name: 'inspect', source: 'extension' }]),
+      ...commandReply('/inspect'),
+      ...commandReply(GENERATIVE_UI_FENCE_HINT + '\n\nChart'),
+    ]
+    const { bridge, root, status, settledDetail } = await piFixture(entries)
+    const { sessionId } = await bridge.createTask({ prompt: '/inspect', requestId: 'first', cwd: root, generativeUi: true })
+    await settledDetail(sessionId)
+    await bridge.prompt(sessionId, 'Chart', 'next', { generativeUi: true })
+    const done = await settledDetail(sessionId)
+    expect(done.messages.filter(row => row.role === 'user').map(row => row.text)).toEqual(['/inspect', 'Chart'])
+    expect(readReplayStatus(status)).toMatchObject({ cursor: entries.length, total: entries.length })
   })
 
   it('lists a project command when a session warms before the first message', async () => {

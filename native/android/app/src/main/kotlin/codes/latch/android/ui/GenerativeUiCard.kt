@@ -77,6 +77,7 @@ import codes.latch.core.LatchUiFormFieldKind
 import codes.latch.core.LatchUiMcpApp
 import codes.latch.core.LatchUiParser
 import codes.latch.core.LatchUiStateValue
+import codes.latch.core.LatchUiStreamResult
 import codes.latch.core.LatchUiTableCell
 import codes.latch.core.LatchUiTone
 import codes.latch.core.LatchUiTrend
@@ -102,52 +103,42 @@ fun GenerativeUiFenceCard(
   val colors = LocalLatchColors.current
   val isWidget = block.language == "latch-widget"
 
-  if (!block.closed) {
-    val streamed = remember(block.language, block.source) {
+  val result = remember(block.language, block.source, block.closed) {
+    if (block.closed) {
+      LatchUiStreamResult(LatchUiParser.parseFence(block.language, block.source), null)
+    } else {
       LatchUiParser.parseStreaming(block.language, block.source)
     }
-    if (streamed.document != null) {
-      GenerativeUiCardBody(
-        document = streamed.document,
-        mcpApp = null,
-        rawSource = block.source,
-        streaming = true,
-        isZh = isZh,
-        onFillPrompt = onFillPrompt,
-        onSendPrompt = onSendPrompt,
-        onOpenFile = onOpenFile,
-      )
-    } else {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .clip(RoundedCornerShape(12.dp))
-          .background(colors.card)
-          .border(1.dp, colors.line, RoundedCornerShape(12.dp))
-          .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.muted)
-          Text(
-            text = streamed.title ?: if (isWidget) {
-              if (isZh) "正在生成交互画布…" else "Generating interactive canvas…"
-            } else {
-              if (isZh) "正在生成交互视图…" else "Generating interactive view…"
-            },
-            style = MaterialTheme.typography.titleSmall,
-            color = colors.ink,
-            modifier = Modifier.weight(1f),
-          )
-        }
-        Box(modifier = Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(4.dp)).background(colors.sunken))
-        Box(modifier = Modifier.fillMaxWidth(0.6f).height(14.dp).clip(RoundedCornerShape(4.dp)).background(colors.sunken))
+  }
+  val parsed = result.document
+  if (parsed == null && !block.closed) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(12.dp))
+        .background(colors.card)
+        .border(1.dp, colors.line, RoundedCornerShape(12.dp))
+        .padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.muted)
+        Text(
+          text = result.title ?: if (isWidget) {
+            if (isZh) "正在生成交互画布…" else "Generating interactive canvas…"
+          } else {
+            if (isZh) "正在生成交互视图…" else "Generating interactive view…"
+          },
+          style = MaterialTheme.typography.titleSmall,
+          color = colors.ink,
+          modifier = Modifier.weight(1f),
+        )
       }
+      Box(modifier = Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(4.dp)).background(colors.sunken))
+      Box(modifier = Modifier.fillMaxWidth(0.6f).height(14.dp).clip(RoundedCornerShape(4.dp)).background(colors.sunken))
     }
     return
   }
-
-  val parsed = remember(block.language, block.source) { LatchUiParser.parseFence(block.language, block.source) }
   if (parsed == null) {
     Column(
       modifier = Modifier
@@ -183,7 +174,7 @@ fun GenerativeUiFenceCard(
     document = parsed,
     mcpApp = null,
     rawSource = block.source,
-    streaming = false,
+    streaming = !block.closed,
     isZh = isZh,
     onFillPrompt = onFillPrompt,
     onSendPrompt = onSendPrompt,
@@ -252,16 +243,18 @@ private fun GenerativeUiCardBody(
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.ink)
-          Text(
-            text = badge,
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.muted,
-            modifier = Modifier
-              .clip(RoundedCornerShape(999.dp))
-              .background(colors.raised)
-              .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
-              .padding(horizontal = 7.dp, vertical = 2.dp),
-          )
+          if (title != badge) {
+            Text(
+              text = badge,
+              style = MaterialTheme.typography.labelSmall,
+              color = colors.muted,
+              modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(colors.raised)
+                .border(0.5.dp, colors.line, RoundedCornerShape(999.dp))
+                .padding(horizontal = 7.dp, vertical = 2.dp),
+            )
+          }
           if (streaming) {
             CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = colors.muted)
           }
@@ -313,9 +306,9 @@ private fun GenerativeUiCardBody(
         WidgetFallbackBlock(summary = document.summary, rawHtml = document.html, isZh = isZh)
       } else if (mcpApp != null) {
         val summary = if (isZh) {
-          "来自 ${mcpApp.serverName} 的 MCP 交互视图（${mcpApp.resourceUri}）。"
+          "来自 ${mcpApp.serverName} 的 MCP 交互视图。"
         } else {
-          "MCP interactive view from ${mcpApp.serverName} (${mcpApp.resourceUri})."
+          "MCP interactive view from ${mcpApp.serverName}."
         }
         WidgetFallbackBlock(summary = summary, rawHtml = rawSource.orEmpty(), isZh = isZh)
       }
@@ -427,7 +420,7 @@ private fun DeclarativeUiView(
         }
         if (onFillPrompt != null) {
           onFillPrompt(prompt)
-          feedback = if (isZh) "已填入输入框" else "Filled into composer"
+          feedback = null
         } else {
           copyPlain(context, prompt)
           feedback = if (isZh) "当前只读，已复制到剪贴板" else "Read-only; copied instead"
@@ -486,7 +479,7 @@ private fun DeclarativeUiView(
               onClick = {
                 onSendPrompt(prompt)
                 pendingSend = null
-                feedback = if (isZh) "已发送" else "Sent"
+                feedback = null
               },
               colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
             ) {
@@ -497,7 +490,7 @@ private fun DeclarativeUiView(
             OutlinedButton(onClick = {
               onFillPrompt(prompt)
               pendingSend = null
-              feedback = if (isZh) "已填入输入框" else "Filled into composer"
+              feedback = null
             }) {
               Text(if (isZh) "填入输入框" else "Put in composer")
             }
@@ -889,7 +882,7 @@ private fun ComposeDiffBlock(
   val colors = LocalLatchColors.current
   val context = LocalContext.current
   val computed = remember(block.oldText, block.newText) {
-    val a = if (block.oldText == null) emptyList() else block.oldText.split("\n")
+    val a = block.oldText?.split("\n").orEmpty()
     val b = block.newText.split("\n")
     var start = 0
     while (start < a.size && start < b.size && a[start] == b[start]) start++
@@ -919,15 +912,16 @@ private fun ComposeDiffBlock(
       horizontalArrangement = Arrangement.spacedBy(8.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      if (block.path != null) {
+      val path = block.path
+      if (path != null) {
         Text(
-          text = block.path,
+          text = path,
           fontFamily = FontFamily.Monospace,
           fontSize = 12.sp,
           color = colors.ink,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f).clickable { onOpenFile(block.path) },
+          modifier = Modifier.weight(1f).clickable { onOpenFile(path) },
         )
       } else {
         Text("diff", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = colors.muted, modifier = Modifier.weight(1f))

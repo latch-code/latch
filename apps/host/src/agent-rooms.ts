@@ -8,6 +8,9 @@ import {
   AGENT_ROOM_LIMITS,
   containsSecret,
   isAttachmentRef,
+  isLatchUiDocument,
+  type LatchUiDocument,
+  type AgentRoomUi,
   type AgentRoomActiveSpeaker,
   type AgentRoomAttention,
   type AgentRoomDetail,
@@ -79,6 +82,10 @@ const deliverySummarySchema = z.strictObject({
   paths: z.array(z.string().min(1).max(512)).max(8).optional(),
 })
 
+const roomUiSchema = z.strictObject({
+  cards: z.array(z.strictObject({ messageId: z.string().min(1), document: z.custom<LatchUiDocument>(isLatchUiDocument) })).min(1),
+})
+
 const messageSchema = z.strictObject({
   id: z.string().regex(MSG_ID_RE),
   at: z.string().regex(ISO_RE),
@@ -93,6 +100,7 @@ const messageSchema = z.strictObject({
   sideSessionId: z.string().min(1).max(256).optional(),
   status: z.enum(['sending', 'running', 'waiting-approval', 'completed', 'failed', 'cancelled', 'unknown']).optional(),
   toolCount: z.number().int().min(0).max(10_000).optional(),
+  hasUi: z.literal(true).optional(),
   error: z.string().max(400).optional(),
   requestId: z.string().regex(REQ_ID_RE).optional(),
   relayDepth: z
@@ -803,6 +811,20 @@ export class AgentRoomStore {
     return [...ids]
   }
 
+  /** Handing a member to a different Harness retires its old session. Keep the displayed cards with the room. */
+  private uiPath(roomId: string, messageId: string): string {
+    if (!ROOM_ID_RE.test(roomId) || !MSG_ID_RE.test(messageId)) throw new AppError(400, 'room-ui-invalid', '房间或消息标识无效。')
+    return join(this.dir, `${roomId}.${messageId}.ui.json`)
+  }
+
+  async readUi(roomId: string, messageId: string): Promise<AgentRoomUi> {
+    const raw = await readFile(this.uiPath(roomId, messageId), 'utf8')
+    const data = roomUiSchema.parse(JSON.parse(raw))
+    const canonical = JSON.stringify(data)
+    if (redactKnownSecrets(canonical) !== canonical) throw new AppError(409, 'room-ui-unavailable', '交互视图包含无法显示的内容。')
+    return data
+  }
+
   private async persist(record: AgentRoomRecord): Promise<void> {
     const validated = roomFileSchema.parse(record)
     await mkdir(this.dir, { recursive: true, mode: 0o700 })
@@ -864,7 +886,7 @@ export class AgentRoomStore {
   update(
     id: string,
     mutate: (current: AgentRoomRecord, at: string) => AgentRoomRecord | undefined,
-    options?: { touchUpdatedAt?: boolean },
+    options?: { touchUpdatedAt?: boolean; ui?: { messageId: string; cards: AgentRoomUi['cards'] } },
   ): Promise<AgentRoomRecord> {
     return this.serial(async () => {
       const current = this.rooms.get(id)
@@ -884,17 +906,32 @@ export class AgentRoomStore {
         revision: current.revision + 1,
         updatedAt: options?.touchUpdatedAt === false ? current.updatedAt : at,
       }
+      const ui = options?.ui
+      if (ui && boundedMessages.some(m => m.id === ui.messageId && m.hasUi)) {
+        const data = roomUiSchema.parse({ cards: ui.cards })
+        await writeFileAtomic(this.uiPath(id, ui.messageId), JSON.stringify(data))
+      }
       await this.persist(final)
+      if (current.messages.some(m => m.hasUi)) {
+        const retained = new Set(boundedMessages.filter(m => m.hasUi).map(m => m.id))
+        for (const old of current.messages) {
+          if (old.hasUi && !retained.has(old.id)) await rm(this.uiPath(id, old.id), { force: true }).catch(() => {})
+        }
+      }
       return final
     })
   }
 
   delete(id: string): Promise<boolean> {
     return this.serial(async () => {
-      if (!this.rooms.has(id)) return false
+      const room = this.rooms.get(id)
+      if (!room) return false
       await rm(join(this.dir, `${id}.json`), { force: true })
       this.rooms.delete(id)
       this.rebuildSessionIndex()
+      for (const msg of room.messages) {
+        if (msg.hasUi) await rm(this.uiPath(id, msg.id), { force: true })
+      }
       return true
     })
   }

@@ -1,11 +1,14 @@
 import { constants } from 'node:fs'
-import { chmod, mkdir, open, rm } from 'node:fs/promises'
+import { chmod, mkdir, open, rm, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { writeFileAtomic } from '@latch-code/core/node-kit'
 import type { WorkCardProposal, WorkTodoProposal } from '@latch-code/sdk'
 import {
+  GENERATIVE_UI_INPUT_SCHEMA,
+  GENERATIVE_UI_LIMITS,
+  GENERATIVE_UI_PROMPT_HINT,
   LIST_MEMBERS_GUIDE,
   PROPOSE_CARD_GUIDE,
   PROPOSE_TODO_GUIDE,
@@ -40,11 +43,22 @@ const ROUND_ANSWERS_FILE = 'round-answers.jsonl'
 /** Per session start: lines in the rounds file and bytes of one line and of the file; a line holds one prompt of 4000 characters. */
 const ROUND_LIMITS = { count: 64, line: 16 * 1024, bytes: 512 * 1024 } as const
 
+// Do not resolve modules against the agent's cwd. The Host runs from the sources, dist/, or dist/host/.
+const hostUrl = new URL(import.meta.url)
+const validatorUrl = new URL(
+  hostUrl.pathname.endsWith('.ts')
+    ? './ui-validator.ts'
+    : hostUrl.pathname.endsWith('/host/index.js')
+      ? '../harness/ui-validator.js'
+      : './harness/ui-validator.js',
+  hostUrl,
+).href
+
 /**
  * MCP over stdio for one session: it lists an agent's skills and returns their text, and, started with `propose`, has two
  * write tools, `propose_memory` and `propose_schedule`, which append a line to `proposals.jsonl` in the same directory and
- * nothing else. The Host turns each line into a proposal the person decides on. No other writes, no network. Passed to `node -e` so the
- * agent starts it without any file of Latch's being on its path.
+ * nothing else. The Host turns each line into a proposal the person decides on. The optional render_ui tool loads
+ * the same validator as the Host on demand so its code stays out of the bounded command arguments.
  */
 const SERVER_SOURCE = String.raw`
 const { closeSync, constants, fstatSync, openSync, readFileSync, writeSync } = require('node:fs')
@@ -103,7 +117,8 @@ const groupItemProperties = {
     description: 'An optional specialist alias (such as s1) when the user offered specialist options for this turn.',
   },
 }
-const MAX_LINE = 1024 * 1024
+// JSON may escape each UTF-16 unit in a widget as six characters.
+const MAX_LINE = generativeUi ? ${GENERATIVE_UI_LIMITS.maxWidgetBytes * 6 + 16_384} : 1024 * 1024
 const sessionRead = { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
 const tools = [
   { name: 'list_skills', description: 'List the skills this agent may use.', annotations: sessionRead, inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
@@ -205,23 +220,9 @@ const tools = [
         {
           name: 'render_ui',
           description:
-            'Render inline Latch Generative UI in the conversation (declarative metrics/charts/tables/reactive controls/forms or a self-contained HTML widget). Read-only display only; never include secrets or fake approval dialogs. Read the latch-generative-ui skill for the full schema.',
+            'Validate and display a Latch card or offline HTML widget in this conversation. Read latch-generative-ui and latch-generative-ui-examples via read_skill for syntax and examples. Skip for short prose. No secrets or imitations of login and approval prompts.',
           annotations: sessionRead,
-          inputSchema: {
-            type: 'object',
-            properties: {
-              version: { type: 'integer', enum: [1] },
-              kind: { type: 'string', enum: ['declarative', 'widget'] },
-              title: { type: 'string', maxLength: 120 },
-              subtitle: { type: 'string', maxLength: 240 },
-              summary: { type: 'string', maxLength: 400 },
-              state: { type: 'object', additionalProperties: true },
-              blocks: { type: 'array', maxItems: 48, items: { type: 'object' } },
-              html: { type: 'string', maxLength: 262144 },
-              height: { type: 'integer', minimum: 120, maximum: 720 },
-            },
-            additionalProperties: false,
-          },
+          inputSchema: ${JSON.stringify(GENERATIVE_UI_INPUT_SCHEMA)},
         },
       ]
     : []),
@@ -626,22 +627,16 @@ function roundAnswer(first, unanswered = 'Written for the team; if it is taken, 
     look()
   })
 }
-function renderUiCall(args) {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return refused('render_ui arguments must be an object.')
-  const kind = args.kind || (typeof args.html === 'string' ? 'widget' : Array.isArray(args.blocks) ? 'declarative' : '')
-  if (kind === 'widget') {
-    if (typeof args.title !== 'string' || !args.title.trim()) return refused('widget requires a non-empty title.')
-    if (typeof args.summary !== 'string' || !args.summary.trim()) return refused('widget requires a non-empty summary.')
-    if (typeof args.html !== 'string' || !args.html.trim() || args.html.length > 262144) return refused('widget html must be 1 to 262144 characters.')
-    return text('Rendered interactive widget: ' + args.title.trim())
+async function renderUiCall(args) {
+  try {
+    const { validateLatchUiDocument } = await import(${JSON.stringify(validatorUrl)})
+    const checked = validateLatchUiDocument(args)
+    if (!checked.ok) return refused(checked.error + ' Check latch-generative-ui-examples and correct the document.')
+    const doc = checked.document
+    return text((doc.kind === 'widget' ? 'Rendered interactive widget: ' : 'Rendered interactive UI: ') + (doc.title || 'Interactive UI'))
+  } catch {
+    return refused('The UI validator is unavailable. Use a latch-ui or latch-widget Markdown fence instead.')
   }
-  if (kind === 'declarative') {
-    if (!Array.isArray(args.blocks) || args.blocks.length < 1 || args.blocks.length > 48) return refused('declarative UI requires 1 to 48 blocks.')
-    if (JSON.stringify(args).length > 65536) return refused('declarative UI exceeds 65536 bytes.')
-    const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : 'Interactive UI'
-    return text('Rendered interactive UI: ' + title)
-  }
-  return refused('Specify kind "declarative" (with blocks) or "widget" (with title, summary, html).')
 }
 function call(params) {
   if (params?.name === 'list_skills') return text(JSON.stringify(skills.map(({ id, name, description }) => ({ id, name, description }))))
@@ -668,6 +663,7 @@ function answer(method, params) {
       protocolVersion: params?.protocolVersion ?? '2025-06-18',
       capabilities: { tools: team ? { listChanged: true } : {} },
       serverInfo: { name: 'latch-skills', version: '1' },
+      ...(generativeUi ? { instructions: ${JSON.stringify(GENERATIVE_UI_PROMPT_HINT)} } : {}),
     }
   }
   if (method === 'ping') return {}
@@ -729,6 +725,16 @@ export async function writeSessionSkills(directory: string, skills: readonly Age
   await mkdir(directory, { recursive: true, mode: 0o700 })
   await chmod(directory, 0o700)
   await writeFileAtomic(join(directory, 'skills.json'), JSON.stringify(skills))
+}
+
+// A session predating render_ui may not have had any MCP server. Never replace a saved skill snapshot on resume.
+export async function ensureSessionSkills(directory: string): Promise<void> {
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  try {
+    await writeFile(join(directory, 'skills.json'), '[]', { flag: 'wx', mode: 0o600 })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+  }
 }
 
 /**

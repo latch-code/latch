@@ -1355,15 +1355,16 @@ function queuedReply() {
   return typeof entry === 'string' ? { text: entry } : entry
 }
 
-function replying({ text, until, error, code }) {
-  return async ({ say }) => {
+function replying({ text, until, error, code, ui }) {
+  return async ({ say, tool }) => {
     while (until && !existsSync(until)) await delay(50)
     if (error && code === -32603) {
       if (text) say(text)
       throw rpcError(code, `Internal error: ${error}`)
     }
     if (error) throw rpcError(-32000, error)
-    say(text)
+    if (ui) tool({ toolCallId: randomUUID(), title: 'latch-skills.render_ui', kind: 'other', status: 'completed', rawInput: ui })
+    if (text !== undefined) say(text)
     return END
   }
 }

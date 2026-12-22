@@ -1,14 +1,17 @@
-import { Fragment, memo, useMemo, type KeyboardEvent, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { FileText, Hash, UserRound } from 'lucide-react'
-import type { AgentRoomFileRef, CustomAgentSummary } from '@latch-code/protocol'
-import { Icon } from '@latch-code/ui'
+import type { AgentRoomFileRef, AgentRoomUi, CustomAgentSummary } from '@latch-code/protocol'
+import { Button, Icon, InlineNotice } from '@latch-code/ui'
+import { api } from '../../core/api.ts'
+import { GenerativeUiCard } from '../../generative-ui/GenerativeUiCard.tsx'
+import { useSeen } from '../../preview/viewportGate.ts'
 import { VisibleText } from '../../components/VisibleText.tsx'
 import { fencedParts } from '../../conversation/fencedParts.ts'
 import { usePacedText } from '../../hooks/usePacedText.ts'
 import { MessageContent, MessageInlineTextContext } from '../../MessageContent.tsx'
 import { webLinks } from '../../webLinks.ts'
 import { AgentAvatar } from '../AgentAvatar.tsx'
-import { splitRoomMentions } from './roomsModel.ts'
+import { ROOM_COPY, splitRoomMentions } from './roomsModel.ts'
 
 function renderLinkedText(text: string): ReactNode {
   const links = webLinks(text)
@@ -224,12 +227,74 @@ export const RoomSystemText = memo(function RoomSystemText({
   return <span className="agent-room-sys-text">{renderMentionSegments(text, agents, undefined, onMentionClick)}</span>
 })
 
+/** Keep large UI documents out of the room history. Fetch only rows near the viewport. */
+const RoomToolCards = memo(function RoomToolCards({
+  roomId,
+  messageId,
+  messageAt,
+}: {
+  roomId: string
+  messageId: string
+  messageAt: string
+}) {
+  const container = useRef<HTMLDivElement>(null)
+  const visible = useSeen(container)
+  const [retry, setRetry] = useState(0)
+  const [cards, setCards] = useState<AgentRoomUi['cards'] | null>()
+  useEffect(() => {
+    if (!visible) return
+    const request = new AbortController()
+    const path = `agent-rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(messageId)}/ui`
+    void api<AgentRoomUi>(path, { signal: request.signal }).then(
+      data => {
+        if (!request.signal.aborted) setCards(data.cards.length ? data.cards : null)
+      },
+      () => {
+        if (!request.signal.aborted) setCards(null)
+      },
+    )
+    return () => request.abort()
+  }, [visible, roomId, messageId, retry])
+  return (
+    <div ref={container} aria-busy={visible && cards === undefined}>
+      {cards === null ? (
+        <InlineNotice tone="warn" secure={false}>
+          {ROOM_COPY.loadUiFailed}
+          <Button
+            size="xs"
+            variant="secondary"
+            onClick={() => {
+              setCards(undefined)
+              setRetry(n => n + 1)
+            }}>
+            {ROOM_COPY.retry}
+          </Button>
+        </InlineNotice>
+      ) : (
+        cards?.map(card => (
+          <GenerativeUiCard
+            key={card.messageId}
+            revisionId={JSON.stringify([messageId, card.messageId])}
+            messageAt={messageAt}
+            document={card.document}
+            rawSource={JSON.stringify(card.document, null, 2)}
+          />
+        ))
+      )}
+    </div>
+  )
+})
+
 /**
  * Agent reply text: always reuses Code session's full `<MessageContent>` pipeline (file chips & icons, KaTeX math,
  * Mermaid diagrams, syntax-highlighted code cards, copy/fold, media preview, block streaming cache, and paced reveal),
  * layering inline `@Agent` / `#session` chips through `MessageInlineTextContext`.
  */
 export const RoomAgentText = memo(function RoomAgentText({
+  roomId,
+  messageId,
+  messageAt,
+  hasUi,
   text,
   agents,
   streaming = false,
@@ -239,6 +304,10 @@ export const RoomAgentText = memo(function RoomAgentText({
   onMentionClick,
   onSessionClick,
 }: {
+  roomId: string
+  messageId: string
+  messageAt: string
+  hasUi?: boolean
   text: string
   agents: readonly CustomAgentSummary[]
   streaming?: boolean
@@ -259,16 +328,17 @@ export const RoomAgentText = memo(function RoomAgentText({
   const body = hasVisibleText ? (
     decorate ? (
       <MessageInlineTextContext.Provider value={decorate}>
-        <MessageContent text={paced} streaming={streaming} />
+        <MessageContent text={paced} streaming={streaming} messageId={messageId} messageAt={messageAt} />
       </MessageInlineTextContext.Provider>
     ) : (
-      <MessageContent text={paced} streaming={streaming} />
+      <MessageContent text={paced} streaming={streaming} messageId={messageId} messageAt={messageAt} />
     )
   ) : null
 
   return (
     <>
       {body}
+      {hasUi && !streaming && <RoomToolCards key={messageId} roomId={roomId} messageId={messageId} messageAt={messageAt} />}
       {liveStatus
         ?? (liveStatusText ? (
           <div className="agent-room-live-status" role="status">

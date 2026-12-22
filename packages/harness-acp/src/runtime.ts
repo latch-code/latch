@@ -4,6 +4,8 @@ import {
   CONTEXT_WINDOW_HISTORY_LIMIT,
   currentTurnPlan,
   fileMentionContext,
+  GENERATIVE_UI_EXAMPLES,
+  GENERATIVE_UI_FENCE_HINT,
   GENERATIVE_UI_GUIDE,
   PLUGIN_CREATION_GUIDE,
   LADDER_MODE,
@@ -26,6 +28,7 @@ import {
 import { checkedAttachments, promptBlocks } from './attachments.ts'
 import {
   clearTakenProposals,
+  ensureSessionSkills,
   readProposals,
   removeSessionSkills,
   skillsDirectory,
@@ -380,6 +383,8 @@ interface Live {
   account?: string
   /** Started by `warm` and not yet used by a turn: its failures do not count toward the Harness's crash pause. */
   warmOnly?: true
+  /** The ACP session that actually received render_ui when it bound on this process. */
+  uiSession?: string
   wire: AgentWire
   commandCache?: { directory: string; confirmed: Confirmed; ordinal: number; plugins?: HarnessPluginReport }
   initialized: boolean
@@ -3812,7 +3817,8 @@ export class AgentRuntime implements Bridge {
       throw new AppError(400, 'file-reference-invalid', '文件引用无效。')
     }
     const skills =
-      agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals || create.generativeUi
+      this.takesMcpServers()
+      && (agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals || create.generativeUi)
         ? skillsDirectory(this.options.dataDir, sessionId)
         : undefined
     if (skills) await writeSessionSkills(skills, agentContext?.skillBodies ?? [])
@@ -3990,7 +3996,8 @@ export class AgentRuntime implements Bridge {
       this.assertOpen()
     }
     const skills =
-      agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals || create.generativeUi
+      this.takesMcpServers()
+      && (agentContext?.skillBodies?.length || this.proposing(agentContext) || create.workProposals || create.generativeUi)
         ? skillsDirectory(this.options.dataDir, sessionId)
         : undefined
     const at = this.now()
@@ -4177,6 +4184,7 @@ export class AgentRuntime implements Bridge {
           if (agent && agent.customAgentId === current.summary.agent?.customAgentId && options.agentContext?.brief)
             current.acp.brief = options.agentContext.brief
         }
+        if (options.generativeUi && !options.consultation) await this.enableGenerativeUi(sessionId)
         // The digest as it stands now; a turn sends it only when it differs from the last one this context carried.
         const owner = options.agentContext?.agent
         if (owner && owner.customAgentId === this.state.tasks[sessionId]?.summary.agent?.customAgentId && options.agentContext?.note)
@@ -7988,6 +7996,14 @@ export class AgentRuntime implements Bridge {
       const lead = [brief, note].flatMap(block =>
         block ? [{ type: 'text', text: block.segments.map(segment => segment.text).join('\n') }] : [],
       )
+      if (
+        !nativeCommand
+        && !run.recordConsultationGuard
+        && task.acp.generativeUi
+        && (binding.live.uiSession !== binding.acpSessionId || binding.live.wire.mcpDisabled)
+      ) {
+        lead.push({ type: 'text', text: GENERATIVE_UI_FENCE_HINT })
+      }
       if (task.acp.pluginCreation && !nativeCommand) lead.push({ type: 'text', text: PLUGIN_CREATION_GUIDE })
       const tail = run.turnGuide && !nativeCommand ? [{ type: 'text' as const, text: `\n\n${run.turnGuide}` }] : []
       const blocks = lead.length || tail.length ? [...lead, ...content, ...tail] : content
@@ -9800,6 +9816,36 @@ export class AgentRuntime implements Bridge {
     }
   }
 
+  /** Older sessions did not mount render_ui. Rebind a restorable idle session once, keeping the original skills. */
+  private async enableGenerativeUi(id: string): Promise<void> {
+    const { acp } = this.task(id)
+    if (!this.takesMcpServers()) {
+      acp.generativeUi = true
+      return
+    }
+    if (!acp.generativeUi) {
+      await ensureSessionSkills(skillsDirectory(this.options.dataDir, id))
+      acp.generativeUi = true
+    }
+    // A warm binding may have been opened with the previous tool list. Do not interrupt an execution or lose
+    // a session the harness cannot restore. That binding can still use the Markdown fence hint.
+    const pending = this.attaching.get(id)
+    if (pending) await pending.promise.catch(() => {})
+    const live = this.lives.get(id)
+    const current = acp.acpSessionId
+    if (
+      current
+      && live?.sessions.get(current) === id
+      && live.uiSession !== current
+      && (live.capabilities.resume || live.capabilities.load)
+      && !live.wire.stopping
+      && !live.wire.hasRunningExecution
+      && !live.wire.hasActiveCodexMember?.()
+      && !hasUnsettledChildren(live, id)
+    )
+      await live.wire.stop('stop', this.limits.stopGraceMs)
+  }
+
   /**
    * Whether this harness takes MCP servers in `session/new`: every ACP agent does, except where its preset says it does
    * not (pi, whose RPC mode takes none).
@@ -9977,8 +10023,10 @@ export class AgentRuntime implements Bridge {
           this.limits.log(`${this.agent.name} 会话 ${taskId} 的团队名单没有写入：${clip(this.redact(message(error)), 200)}`),
       )
     }
-    const generativeUi = task.acp.generativeUi === true
-    const skilled = !live.consultationRun && (task.acp.skills === true || task.acp.proposals === true || board || team || generativeUi)
+    const canServeSkills = this.takesMcpServers()
+    const generativeUi = !live.consultationRun && canServeSkills && task.acp.generativeUi === true
+    const skilled =
+      !live.consultationRun && canServeSkills && (task.acp.skills === true || task.acp.proposals === true || board || team || generativeUi)
     const mcpServers: unknown[] = skilled
       ? [
           skillsServer(
@@ -10015,6 +10063,13 @@ export class AgentRuntime implements Bridge {
                 name: 'Latch Generative UI',
                 description: 'How to render inline interactive metrics, charts, tables, controls, forms, and HTML widgets in Latch.',
                 content: GENERATIVE_UI_GUIDE,
+              },
+              {
+                id: 'latch-generative-ui-examples',
+                name: 'Latch UI examples',
+                description:
+                  'Validated JSON for controls, charts, tables, forms and an offline canvas. Read for the exact field shapes before rendering.',
+                content: GENERATIVE_UI_EXAMPLES,
               },
             ]
           : []),
@@ -10062,6 +10117,8 @@ export class AgentRuntime implements Bridge {
     const target = this.state.tasks[taskId]
     if (!target) throw new AppError(404, 'task-not-found', '找不到该任务')
     live.sessions.set(acpSessionId, taskId)
+    if (generativeUi) live.uiSession = acpSessionId
+    else delete live.uiSession
     this.noteLatchMcp(live, acpSessionId, mcpServers)
     if (live.wire.reconcileCodexTeam) {
       const memberIds = new Set(target.messages.flatMap(message => (message.subagent?.team ? [message.subagent.team.memberId] : [])))
@@ -13242,8 +13299,9 @@ const OWN_TOOLS: ReadonlySet<string> = new Set([
   // Read-only inline UI rendering tool.
   'render_ui',
 ])
-/** How agents name an MCP tool of `latch-skills`: Claude Code's `mcp__latch-skills__x`, others' `latch-skills: x` and similar. */
-const SERVER_PREFIX = /^(?:mcp__latch[-_]skills__|latch[-_]skills(?:\s*[:/.]\s*|__))/u
+/** How agents name an MCP tool of `latch-skills`: Claude Code's `mcp__latch-skills__x`, OpenCode's `latch-skills_x`, others' `latch-skills: x` and similar. */
+const SERVER_PREFIX = /^(?:mcp__latch[-_]skills__|latch[-_]skills(?:\s*[:/.]\s*|__|_(?=[a-z])))/u
+
 /** What a member's `team_contract` says before the Host has the session on record as the member. */
 const TEAM_STARTING = '团队正在开始，Latch 还没有记下你是哪个成员：过几秒再读一次。'
 /** Kinds that name what they touch in `locations`; any other kind (fetch, search, execute, think, other) may read anything. */

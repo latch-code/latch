@@ -575,7 +575,7 @@ function AssistantMessage({
           data-surface={surfaceKind}
           data-streaming={personalBubble && isStreaming ? 'true' : undefined}
           data-settled-flash={personalBubble && justSettled ? 'true' : undefined}>
-          <MessageContent text={text} streaming={streaming} />
+          <MessageContent text={text} streaming={streaming} messageId={message.id} messageAt={message.createdAt} />
         </div>
       )}
       {message.text && <CodeSideTextQuestion kind="message" messageId={message.id} raw={message.text} source={stream} ask={!frozen} />}

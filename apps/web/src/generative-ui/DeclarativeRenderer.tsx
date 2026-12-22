@@ -53,7 +53,7 @@ import { diffLines } from '../diff.ts'
 import { useStableCallback } from '../hooks/useStableCallback.ts'
 import { FileOpenContext } from '../preview/fileContext.ts'
 import { defineCopy, useLocale } from '../core/i18n.ts'
-import { useGenerativeUiActions } from './actionContext.tsx'
+import { PromptConfirmation, useGenerativeUiActions } from './actionContext.tsx'
 
 const COPY = defineCopy(
   {
@@ -65,12 +65,7 @@ const COPY = defineCopy(
     copied: '已复制',
     copyFailed: '复制失败',
     filledDraft: '已填入输入框',
-    sentPrompt: '已发送',
     readOnlyHint: '当前上下文只读，已改为复制到剪贴板',
-    confirmTitle: '确认发送以下内容',
-    confirmSend: '发送',
-    confirmFill: '改填到输入框',
-    cancel: '取消',
     secretBlocked: '请勿在此表单中填写密钥或凭据。',
     requiredMissing: (label: string) => `请填写「${label}」`,
     submitDefault: '提交',
@@ -95,12 +90,7 @@ const COPY = defineCopy(
     copied: 'Copied',
     copyFailed: 'Copy failed',
     filledDraft: 'Filled into composer',
-    sentPrompt: 'Sent',
     readOnlyHint: 'Read-only view; copied instead',
-    confirmTitle: 'Review message before sending',
-    confirmSend: 'Send',
-    confirmFill: 'Put in composer',
-    cancel: 'Cancel',
     secretBlocked: 'Do not enter secrets or credentials in this form.',
     requiredMissing: (label: string) => `Please fill in "${label}"`,
     submitDefault: 'Submit',
@@ -205,10 +195,6 @@ function useReactiveState(defaults: LatchUiStateMap | undefined): [LatchUiStateM
   return [state, update]
 }
 
-interface PendingPrompt {
-  prompt: string
-}
-
 export function DeclarativeRenderer({ document }: { document: LatchUiDeclarativeDocument }) {
   useLocale()
   const [state, setStateValue] = useReactiveState(document.state)
@@ -216,7 +202,7 @@ export function DeclarativeRenderer({ document }: { document: LatchUiDeclarative
   const session = useContext(FileSession)
   const rootId = useContext(FileRootContext)
   const openFile = useContext(FileOpenContext)
-  const [pendingSend, setPendingSend] = useState<PendingPrompt | null>(null)
+  const [pendingSend, setPendingSend] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<string | null>(null)
   const feedbackTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
 
@@ -228,7 +214,7 @@ export function DeclarativeRenderer({ document }: { document: LatchUiDeclarative
     feedbackTimer.current = setTimeout(() => setFeedback(null), 2600)
   }, [])
 
-  const runAction = useStableCallback(async (action: LatchUiAction, label?: string) => {
+  const runAction = useStableCallback(async (action: LatchUiAction) => {
     if (action.type === 'copy') {
       try {
         await writeClipboard(resolveUiTemplate(action.text, state))
@@ -276,55 +262,14 @@ export function DeclarativeRenderer({ document }: { document: LatchUiDeclarative
       announce(COPY.filledDraft)
       return
     }
-    // Anti-prompt-injection guard: always show exact message review when prompt text differs from a short button label.
-    if (label && prompt === label.trim() && prompt.length <= 60 && actions.sendPrompt) {
-      actions.sendPrompt(prompt)
-      announce(COPY.sentPrompt)
-      return
-    }
-    setPendingSend({ prompt })
+    setFeedback(null)
+    setPendingSend(prompt)
   })
 
   return (
     <div className="genui-declarative">
       <BlockList blocks={document.blocks} prefix="root" state={state} onStateChange={setStateValue} onAction={runAction} />
-      {pendingSend && (
-        <div className="genui-confirm-strip" role="region" aria-label={COPY.confirmTitle}>
-          <p className="genui-confirm-title">{COPY.confirmTitle}</p>
-          <pre className="genui-confirm-preview">
-            <VisibleText text={pendingSend.prompt} />
-          </pre>
-          <div className="genui-confirm-actions">
-            {actions.sendPrompt && (
-              <Button
-                size="xs"
-                variant="primary"
-                onClick={() => {
-                  actions.sendPrompt?.(pendingSend.prompt)
-                  setPendingSend(null)
-                  announce(COPY.sentPrompt)
-                }}>
-                {COPY.confirmSend}
-              </Button>
-            )}
-            {actions.fillPrompt && (
-              <Button
-                size="xs"
-                variant="secondary"
-                onClick={() => {
-                  actions.fillPrompt?.(pendingSend.prompt)
-                  setPendingSend(null)
-                  announce(COPY.filledDraft)
-                }}>
-                {COPY.confirmFill}
-              </Button>
-            )}
-            <Button size="xs" variant="ghost" onClick={() => setPendingSend(null)}>
-              {COPY.cancel}
-            </Button>
-          </div>
-        </div>
-      )}
+      {pendingSend && <PromptConfirmation prompt={pendingSend} dismiss={() => setPendingSend(null)} announce={announce} />}
       {feedback && (
         <p className="genui-feedback" role="status" aria-live="polite">
           {feedback}
@@ -339,7 +284,7 @@ interface BlockRenderProps {
   prefix: string
   state: LatchUiStateMap
   onStateChange: (key: string, value: LatchUiStateValue) => void
-  onAction: (action: LatchUiAction, label?: string) => Promise<void>
+  onAction: (action: LatchUiAction) => Promise<void>
 }
 
 function BlockList({
@@ -353,7 +298,7 @@ function BlockList({
   prefix: string
   state: LatchUiStateMap
   onStateChange: (key: string, value: LatchUiStateValue) => void
-  onAction: (action: LatchUiAction, label?: string) => Promise<void>
+  onAction: (action: LatchUiAction) => Promise<void>
 }) {
   return (
     <div className="genui-blocks">
@@ -546,13 +491,7 @@ function BlockView({ block, prefix, state, onStateChange, onAction }: BlockRende
   }
 }
 
-function DiffBlockView({
-  block,
-  onAction,
-}: {
-  block: LatchUiDiffBlock
-  onAction: (action: LatchUiAction, label?: string) => Promise<void>
-}) {
+function DiffBlockView({ block, onAction }: { block: LatchUiDiffBlock; onAction: (action: LatchUiAction) => Promise<void> }) {
   const diff = useMemo(() => diffLines(block.oldText, block.newText, 2), [block.oldText, block.newText])
   const hasHunks = diff.hunks.length > 0
 
@@ -1181,7 +1120,7 @@ function TabsView({
   prefix: string
   state: LatchUiStateMap
   onStateChange: (key: string, value: LatchUiStateValue) => void
-  onAction: (action: LatchUiAction, label?: string) => Promise<void>
+  onAction: (action: LatchUiAction) => Promise<void>
 }) {
   const [selected, setSelected] = useState(() => items[0]?.id ?? '')
   const current = items.find(item => item.id === selected) ?? items[0]
@@ -1223,7 +1162,7 @@ function CollapseView({
   prefix: string
   state: LatchUiStateMap
   onStateChange: (key: string, value: LatchUiStateValue) => void
-  onAction: (action: LatchUiAction, label?: string) => Promise<void>
+  onAction: (action: LatchUiAction) => Promise<void>
 }) {
   const [open, setOpen] = useState(defaultOpen)
   const panelId = useId()
@@ -1244,13 +1183,7 @@ function CollapseView({
   )
 }
 
-function ActionsView({
-  items,
-  onAction,
-}: {
-  items: readonly LatchUiActionItem[]
-  onAction: (action: LatchUiAction, label?: string) => Promise<void>
-}) {
+function ActionsView({ items, onAction }: { items: readonly LatchUiActionItem[]; onAction: (action: LatchUiAction) => Promise<void> }) {
   return (
     <div className="genui-actions">
       {items.map(item => {
@@ -1273,12 +1206,7 @@ function ActionsView({
                 ? item.action.path
                 : item.label
         return (
-          <Button
-            key={item.id}
-            size="sm"
-            variant={item.variant ?? 'secondary'}
-            title={title}
-            onClick={() => void onAction(item.action, item.label)}>
+          <Button key={item.id} size="sm" variant={item.variant ?? 'secondary'} title={title} onClick={() => void onAction(item.action)}>
             {item.action.type === 'open-file' && <FileText size={14} strokeWidth={ICON_STROKE[14]} aria-hidden="true" />}
             {item.action.type === 'open-url' && <ExternalLink size={14} strokeWidth={ICON_STROKE[14]} aria-hidden="true" />}
             {item.action.type === 'send-prompt' && <Send size={14} strokeWidth={ICON_STROKE[14]} aria-hidden="true" />}
@@ -1290,7 +1218,7 @@ function ActionsView({
   )
 }
 
-function FormView({ block, onAction }: { block: LatchUiFormBlock; onAction: (action: LatchUiAction, label?: string) => Promise<void> }) {
+function FormView({ block, onAction }: { block: LatchUiFormBlock; onAction: (action: LatchUiAction) => Promise<void> }) {
   const [values, setValues] = useState<Record<string, string | number | boolean | string[]>>(() => {
     const initial: Record<string, string | number | boolean | string[]> = {}
     for (const field of block.fields) {

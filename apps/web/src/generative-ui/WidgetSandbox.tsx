@@ -11,7 +11,7 @@ import { FileSandbox } from '../preview/FileSandbox.tsx'
 import { openDocumentLink } from '../preview/openLink.ts'
 import { isFrameEvent, type FrameCommand } from '../preview/types.ts'
 import { ReplyViewport, useSeen } from '../preview/viewportGate.ts'
-import { useGenerativeUiActions } from './actionContext.tsx'
+import { PromptConfirmation, useGenerativeUiActions } from './actionContext.tsx'
 import { useWidgetPoolSlot } from './widgetPool.ts'
 
 const COPY = defineCopy(
@@ -23,19 +23,20 @@ const COPY = defineCopy(
     staticPreview: '仅查看静态内容',
     hibernated: '已休眠以节省内存，点击恢复交互。',
     frozen: '交互画布长时间无响应，已停止脚本。',
+    loadingWidget: '正在载入交互画布…',
+    widgetTitle: '交互画布',
+    stoppedWidget: '交互画布已停止运行，可重新加载、切换静态预览或查看源码。',
+    shellNeedsRestart: '请重启 Latch 桌面端以运行交互画布脚本；当前可查看静态预览或源码。',
+    exported: (name: string) => `已导出 ${name}`,
     macOnly: '交互脚本仅在 Mac 桌面端运行；当前可查看静态预览或源码。',
     loadingMcp: '正在载入 MCP 交互视图…',
     loadMcp: '载入 MCP 交互视图',
-    mcpLoadFailed: '无法载入该 MCP 交互视图。',
+    legacyMcp: '旧视图无法核对来源，请在当前会话重新生成。',
+    mcpLoadFailed: '无法载入该 MCP 交互视图，请重试或在当前会话重新生成。',
     renderFailed: '画布无法显示，可切换源码查看。',
     applyContext: '带入当前状态到输入框',
-    confirmTitle: '画布请求发送以下内容',
-    confirmSend: '发送',
-    confirmFill: '填入输入框',
-    cancel: '取消',
     copied: '已复制',
     filled: '已填入输入框',
-    sent: '已发送',
     secretBlocked: '内容疑似包含密钥，已阻止发送。',
     readOnly: '当前只读，已复制到剪贴板。',
   },
@@ -47,19 +48,20 @@ const COPY = defineCopy(
     staticPreview: 'Static preview only',
     hibernated: 'Paused in the background to save memory. Resume to interact.',
     frozen: 'The interactive canvas stopped responding and its scripts were terminated.',
+    loadingWidget: 'Loading interactive canvas…',
+    widgetTitle: 'Interactive canvas',
+    stoppedWidget: 'The interactive canvas stopped. Reload it, open a static preview, or inspect the source.',
+    shellNeedsRestart: 'Restart the Latch desktop app to run interactive canvas scripts. Static preview and source remain available.',
+    exported: (name: string) => `Exported ${name}`,
     macOnly: 'Interactive scripts run only in Latch on this Mac. Static preview and source remain available.',
     loadingMcp: 'Loading MCP interactive view…',
     loadMcp: 'Load MCP interactive view',
-    mcpLoadFailed: 'Could not load this MCP interactive view.',
+    legacyMcp: 'This older view has no verified source. Generate it again in this conversation.',
+    mcpLoadFailed: 'Could not load this MCP interactive view. Retry or generate it again.',
     renderFailed: 'The canvas could not be rendered. Switch to source view to inspect it.',
     applyContext: 'Use canvas state in composer',
-    confirmTitle: 'Canvas requested sending this message',
-    confirmSend: 'Send',
-    confirmFill: 'Put in composer',
-    cancel: 'Cancel',
     copied: 'Copied',
     filled: 'Filled into composer',
-    sent: 'Sent',
     secretBlocked: 'Blocked because the message looks like a secret.',
     readOnly: 'Read-only view; copied instead.',
   },
@@ -111,12 +113,14 @@ export function WidgetSandbox({
   mcpOutput,
   expanded = false,
   staged = false,
+  expanding = false,
 }: {
   widget?: LatchUiWidgetDocument
   mcpApp?: McpAppMeta
   mcpOutput?: string
   expanded?: boolean
   staged?: boolean
+  expanding?: boolean
 }) {
   useLocale()
   const slotId = useId()
@@ -130,14 +134,21 @@ export function WidgetSandbox({
   const channelRef = useRef<((cmd: FrameCommand) => void) | undefined>(undefined)
   const pingSeqRef = useRef(0)
   const pendingPingAtRef = useRef<number | null>(null)
+  const lastDownloadAtRef = useRef(0)
 
   const [wanted, setWanted] = useState(false)
   const [staticMode, setStaticMode] = useState(false)
-  const [mcpHtml, setMcpHtml] = useState<string | null>(null)
-  const [mcpLoading, setMcpLoading] = useState(false)
-  const [mcpError, setMcpError] = useState(false)
-  const [height, setHeight] = useState<number>(widget?.height ?? 320)
+  const [resource, setResource] = useState<{ url: string; html?: string | null }>()
+  const resourceUrl =
+    mcpApp?.viewId && actions.sessionId
+      ? `mcp/servers/${encodeURIComponent(mcpApp.serverId)}/ui-resource?${new URLSearchParams({ sessionId: actions.sessionId, viewId: mcpApp.viewId })}`
+      : undefined
+  const reading = resource?.url === resourceUrl ? resource : undefined
+  const mcpHtml = reading?.html
+  const mcpLoading = reading !== undefined && mcpHtml === undefined
+  const [height, setHeight] = useState<number>(widget?.height ?? 120)
   const [failed, setFailed] = useState(false)
+  const [stopped, setStopped] = useState(false)
   const [frozen, setFrozen] = useState(false)
   const [resetNonce, setResetNonce] = useState(0)
   const [widgetContext, setWidgetContext] = useState<string | null>(null)
@@ -147,31 +158,30 @@ export function WidgetSandbox({
   const html = widget?.html ?? mcpHtml
   const canRunScripts = actions.canRunWidgetScripts && !staticMode
 
-  // Auto-activate inline widgets on local Mac desktop when scrolled into view, respecting the 4-frame LRU pool.
+  // Opening a modal creates another slot. Keep the inline source (and its state) ahead of older idle frames.
   useEffect(() => {
-    if (!widget || !seen || !actions.canRunWidgetScripts || wanted) return
+    if (expanding && slot.active) slot.activate()
+  }, [expanding, slot.active, slot.activate])
+
+  // A pending resource load and a static preview awaiting confirmation do not consume live slots.
+  useEffect(() => {
+    if (!((widget && seen) || mcpHtml) || !actions.canRunWidgetScripts || wanted) return
     setWanted(true)
     slot.activate()
-  }, [widget, seen, actions.canRunWidgetScripts, wanted])
+  }, [widget, seen, mcpHtml, actions.canRunWidgetScripts, wanted, slot.activate])
 
-  const loadMcp = useCallback(async () => {
-    if (!mcpApp || !actions.sessionId) return
-    setMcpLoading(true)
-    setMcpError(false)
-    try {
-      const qs = new URLSearchParams({ sessionId: actions.sessionId, uri: mcpApp.resourceUri }).toString()
-      const res = await api<{ uri: string; mimeType: string; html: string }>(
-        `mcp/servers/${encodeURIComponent(mcpApp.serverId)}/ui-resource?${qs}`,
-      )
-      setMcpHtml(res.html)
-      setWanted(true)
-      slot.activate()
-    } catch {
-      setMcpError(true)
-    } finally {
-      setMcpLoading(false)
+  useEffect(() => {
+    if (!mcpLoading || !resourceUrl) return
+    const request = new AbortController()
+    const settle = (html: string | null) => {
+      if (!request.signal.aborted) setResource({ url: resourceUrl, html })
     }
-  }, [mcpApp, actions.sessionId, slot])
+    void api<{ html: string }>(resourceUrl, { signal: request.signal }).then(
+      result => settle(result.html || null),
+      () => settle(null),
+    )
+    return () => request.abort()
+  }, [mcpLoading, resourceUrl])
 
   // Sync live theme tokens into an active widget iframe whenever theme changes.
   useEffect(() => {
@@ -181,7 +191,7 @@ export function WidgetSandbox({
 
   // Heartbeat watchdog: detects runaway infinite loops inside a widget script and terminates the frame cleanly.
   useEffect(() => {
-    if (!wanted || !slot.active || !canRunScripts || failed || frozen) {
+    if (!wanted || !slot.active || !canRunScripts || failed || stopped || frozen) {
       pendingPingAtRef.current = null
       return undefined
     }
@@ -203,21 +213,22 @@ export function WidgetSandbox({
       clearInterval(timer)
       pendingPingAtRef.current = null
     }
-  }, [wanted, slot.active, canRunScripts, failed, frozen])
+  }, [wanted, slot.active, canRunScripts, failed, stopped, frozen])
 
   const restartWidget = useCallback(() => {
     pendingPingAtRef.current = null
     setFailed(false)
+    setStopped(false)
     setFrozen(false)
     setWidgetContext(null)
     setResetNonce(n => n + 1)
     slot.activate()
-  }, [slot])
+  }, [slot.activate])
 
   const bytes = useMemo(() => (html ? new TextEncoder().encode(html).buffer : undefined), [html])
   const versionKey = useMemo(
-    () => `${widget?.title ?? mcpApp?.resourceUri ?? ''}:${html?.length ?? 0}:${canRunScripts}:${resetNonce}`,
-    [widget?.title, mcpApp?.resourceUri, html?.length, canRunScripts, resetNonce],
+    () => `${widget?.title ?? mcpApp?.viewId ?? ''}:${html?.length ?? 0}:${canRunScripts}:${resetNonce}`,
+    [widget?.title, mcpApp?.viewId, html?.length, canRunScripts, resetNonce],
   )
 
   const onMessage = useCallback(
@@ -242,6 +253,40 @@ export function WidgetSandbox({
       if (value.type === 'widget-context') {
         const clean = value.summary.trim()
         setWidgetContext(clean && !containsSecret(clean) ? clean : null)
+        return
+      }
+      if (value.type === 'widget-download') {
+        // The opaque sandbox already gated on iframe `userActivation.isActive`; parent cooldown prevents burst abuse.
+        const now = Date.now()
+        if (now - lastDownloadAtRef.current < 1000) return
+        lastDownloadAtRef.current = now
+        try {
+          const comma = value.dataUrl.indexOf(',')
+          if (comma < 0) return
+          const header = value.dataUrl.slice(0, comma)
+          const body = value.dataUrl.slice(comma + 1)
+          let blob: Blob
+          if (/;base64$/iu.test(header)) {
+            const binary = atob(body)
+            const bytes = new Uint8Array(binary.length)
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+            blob = new Blob([bytes], { type: 'application/octet-stream' })
+          } else {
+            blob = new Blob([decodeURIComponent(body)], { type: 'application/octet-stream' })
+          }
+          const url = URL.createObjectURL(blob)
+          const anchor = document.createElement('a')
+          anchor.href = url
+          anchor.download = value.filename
+          anchor.rel = 'noopener'
+          document.body.appendChild(anchor)
+          anchor.click()
+          anchor.remove()
+          setTimeout(() => URL.revokeObjectURL(url), 60_000)
+          setFeedback(COPY.exported(value.filename))
+        } catch {
+          /* Download declined or unsupported in this environment. */
+        }
         return
       }
       if (value.type === 'widget-action') {
@@ -269,24 +314,29 @@ export function WidgetSandbox({
           return
         }
         // Widget send-prompt ALWAYS requires explicit visible confirmation outside the sandbox.
-        setPendingPrompt(value.text)
+        setFeedback(null)
+        setPendingPrompt(existing => existing ?? value.text)
         return
       }
-      if (value.type === 'mcp-call' && mcpApp && actions.sessionId && actions.canRunWidgetScripts) {
+      if (value.type === 'mcp-call' && mcpApp?.viewId && actions.sessionId && actions.canRunWidgetScripts) {
+        // A restarted frame reuses m1, m2, ... . Only the channel that made the call may receive its reply.
+        const reply = channelRef.current
+        if (!reply) return
         let parsedArgs: Record<string, unknown> = {}
         try {
           const decoded = JSON.parse(value.argsJson) as unknown
           if (decoded && typeof decoded === 'object' && !Array.isArray(decoded)) parsedArgs = decoded as Record<string, unknown>
         } catch {
-          channelRef.current?.({ type: 'mcp-result', id: value.id, text: 'Invalid arguments', isError: true })
+          reply({ type: 'mcp-result', id: value.id, text: 'Invalid arguments', isError: true })
           return
         }
         void api<{ text: string; isError?: boolean }>(`mcp/servers/${encodeURIComponent(mcpApp.serverId)}/ui-call`, {
           method: 'POST',
-          body: { sessionId: actions.sessionId, tool: value.tool, arguments: parsedArgs },
+          body: { sessionId: actions.sessionId, viewId: mcpApp.viewId, tool: value.tool, arguments: parsedArgs },
         }).then(
           result => {
-            channelRef.current?.({
+            if (channelRef.current !== reply) return
+            reply({
               type: 'mcp-result',
               id: value.id,
               text: result.text,
@@ -294,7 +344,8 @@ export function WidgetSandbox({
             })
           },
           () => {
-            channelRef.current?.({ type: 'mcp-result', id: value.id, text: 'MCP call refused or failed.', isError: true })
+            if (channelRef.current !== reply) return
+            reply({ type: 'mcp-result', id: value.id, text: 'MCP call refused or failed.', isError: true })
           },
         )
       }
@@ -305,6 +356,11 @@ export function WidgetSandbox({
   const onChannel = useCallback((send: ((cmd: FrameCommand) => void) | undefined) => {
     channelRef.current = send
     if (!send) pendingPingAtRef.current = null
+  }, [])
+
+  const onStopped = useCallback(() => {
+    pendingPingAtRef.current = null
+    setStopped(true)
   }, [])
 
   const frameOptions = useMemo(
@@ -320,16 +376,32 @@ export function WidgetSandbox({
     <div ref={containerRef} className="genui-widget">
       {mcpApp && !mcpHtml && (
         <div className="genui-widget-gate">
-          {mcpLoading ? (
+          {!mcpApp.viewId ? (
+            <>
+              <InlineNotice tone="warn" secure={false}>
+                {COPY.legacyMcp}
+              </InlineNotice>
+              {mcpOutput && (
+                <pre className="genui-raw-source">
+                  <VisibleText text={mcpOutput} />
+                </pre>
+              )}
+            </>
+          ) : mcpLoading ? (
             <Loading label={COPY.loadingMcp} />
           ) : (
             <>
-              {mcpError && (
+              {mcpHtml === null && (
                 <InlineNotice tone="error" secure={false}>
                   {COPY.mcpLoadFailed}
                 </InlineNotice>
               )}
-              <Button size="sm" variant="secondary" icon={Play} onClick={() => void loadMcp()} disabled={!actions.sessionId}>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={Play}
+                onClick={() => resourceUrl && setResource({ url: resourceUrl })}
+                disabled={!resourceUrl}>
                 {COPY.loadMcp}
               </Button>
             </>
@@ -345,7 +417,7 @@ export function WidgetSandbox({
             </p>
           )}
           <InlineNotice tone="neutral" secure={false}>
-            {COPY.macOnly}
+            {actions.widgetShellNeedsRestart ? COPY.shellNeedsRestart : COPY.macOnly}
           </InlineNotice>
           <Button
             size="sm"
@@ -405,6 +477,29 @@ export function WidgetSandbox({
                 {COPY.restartWidget}
               </Button>
             </div>
+          ) : stopped ? (
+            <div className="genui-widget-gate">
+              <InlineNotice tone="error" secure={false}>
+                {COPY.stoppedWidget}
+              </InlineNotice>
+              <div className="genui-widget-gate-actions">
+                <Button size="sm" variant="secondary" icon={RotateCcw} onClick={restartWidget}>
+                  {COPY.restartWidget}
+                </Button>
+                {canRunScripts && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setStopped(false)
+                      setFailed(false)
+                      setStaticMode(true)
+                    }}>
+                    {COPY.staticPreview}
+                  </Button>
+                )}
+              </div>
+            </div>
           ) : failed ? (
             <div className="genui-widget-gate">
               <InlineNotice tone="error" secure={false}>
@@ -418,7 +513,13 @@ export function WidgetSandbox({
             <>
               <div
                 className="genui-widget-frame"
-                style={{ height: expanded ? '70vh' : staged ? 'max(420px, calc(100vh - 200px))' : `${height}px` }}
+                style={{
+                  height: expanded
+                    ? '70vh'
+                    : staged
+                      ? 'max(420px, calc(100vh - 200px))'
+                      : `${staticMode ? (widget?.height ?? 320) : height}px`,
+                }}
                 inert={covered || undefined}>
                 <FileSandbox
                   kind={canRunScripts ? 'widget' : 'html'}
@@ -427,6 +528,10 @@ export function WidgetSandbox({
                   options={frameOptions}
                   onMessage={onMessage}
                   onChannel={onChannel}
+                  onStopped={onStopped}
+                  frameTitle={widget?.title ?? mcpApp?.title ?? COPY.widgetTitle}
+                  loadingLabel={COPY.loadingWidget}
+                  stoppedLabel={COPY.stoppedWidget}
                 />
               </div>
               {canRunScripts && (
@@ -452,44 +557,7 @@ export function WidgetSandbox({
         </>
       )}
 
-      {pendingPrompt && (
-        <div className="genui-confirm-strip" role="region" aria-label={COPY.confirmTitle}>
-          <p className="genui-confirm-title">{COPY.confirmTitle}</p>
-          <pre className="genui-confirm-preview">
-            <VisibleText text={pendingPrompt} />
-          </pre>
-          <div className="genui-confirm-actions">
-            {actions.sendPrompt && (
-              <Button
-                size="xs"
-                variant="primary"
-                onClick={() => {
-                  actions.sendPrompt?.(pendingPrompt)
-                  setPendingPrompt(null)
-                  setFeedback(COPY.sent)
-                }}>
-                {COPY.confirmSend}
-              </Button>
-            )}
-            {actions.fillPrompt && (
-              <Button
-                size="xs"
-                variant="secondary"
-                onClick={() => {
-                  actions.fillPrompt?.(pendingPrompt)
-                  setPendingPrompt(null)
-                  setFeedback(COPY.filled)
-                }}>
-                {COPY.confirmFill}
-              </Button>
-            )}
-            <Button size="xs" variant="ghost" onClick={() => setPendingPrompt(null)}>
-              {COPY.cancel}
-            </Button>
-          </div>
-        </div>
-      )}
-
+      {pendingPrompt && <PromptConfirmation prompt={pendingPrompt} dismiss={() => setPendingPrompt(null)} announce={setFeedback} />}
       {feedback && (
         <p className="genui-feedback" role="status" aria-live="polite">
           {feedback}

@@ -1,13 +1,12 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
 import type { LatchUiDocument, McpAppMeta } from '@latch-code/protocol'
 
 export interface StageArtifact {
-  /** Unique identity of the inline card instance that registered this artifact. */
+  /** Message ID, plus the fence offset for Markdown. Stable across transcript virtualization. */
   instanceId: string
+  messageAt?: string
   /** Logical artifact key: semantic `document.id`, or `instanceId` when unversioned. */
   key: string
-  /** True when the artifact declares a stable semantic `id` supporting v1 -> v2 live updates. */
-  versioned: boolean
   title: string
   subtitle?: string
   badge: string
@@ -55,8 +54,8 @@ export function useGenerativeUiStage(): GenerativeUiStageContextValue {
 function sameArtifact(a: StageArtifact, b: StageArtifact): boolean {
   return (
     a.instanceId === b.instanceId
+    && a.messageAt === b.messageAt
     && a.key === b.key
-    && a.versioned === b.versioned
     && a.title === b.title
     && a.subtitle === b.subtitle
     && a.badge === b.badge
@@ -67,107 +66,75 @@ function sameArtifact(a: StageArtifact, b: StageArtifact): boolean {
   )
 }
 
-/**
- * Provides a Split Interactive Stage for a conversation or room.
- * Artifacts that share a stable `document.id` accumulate revisions (`v1`, `v2`, ...) and auto-advance when pinned so
- * the docked side pane updates live across follow-up turns without losing history.
- */
-export function GenerativeUiStageProvider({ children }: { children: ReactNode }) {
-  const [versionsByKey, setVersionsByKey] = useState<ReadonlyMap<string, StageArtifact[]>>(() => new Map())
-  const [pinnedKey, setPinnedKey] = useState<string | null>(null)
-  const [selectedVersion, setSelectedVersion] = useState<number>(0)
-  const pinnedKeyRef = useRef<string | null>(null)
-  pinnedKeyRef.current = pinnedKey
+interface StageState {
+  versions: ReadonlyMap<string, readonly StageArtifact[]>
+  pinnedKey: string | null
+  selectedId: string | null
+}
 
-  const registerArtifact = useCallback((artifact: StageArtifact) => {
-    let advanceToIndex: number | undefined
-    setVersionsByKey(prev => {
-      const existing = prev.get(artifact.key)
-      if (!existing) {
-        const next = new Map(prev)
-        next.set(artifact.key, [artifact])
-        return next
-      }
-      const idx = existing.findIndex(item => item.instanceId === artifact.instanceId)
-      if (idx >= 0) {
-        if (sameArtifact(existing[idx]!, artifact)) return prev
-        const updated = existing.slice()
-        updated[idx] = artifact
-        const next = new Map(prev)
-        next.set(artifact.key, updated)
-        return next
-      }
-      const updated = artifact.versioned ? [...existing, artifact] : [artifact]
-      if (pinnedKeyRef.current === artifact.key) advanceToIndex = updated.length - 1
-      const next = new Map(prev)
-      next.set(artifact.key, updated)
-      return next
-    })
-    if (advanceToIndex !== undefined) setSelectedVersion(advanceToIndex)
-  }, [])
+const EMPTY: readonly StageArtifact[] = []
 
-  const pin = useCallback((artifact: StageArtifact) => {
-    let targetIndex = 0
-    setVersionsByKey(prev => {
-      const existing = prev.get(artifact.key)
-      if (!existing) {
-        const next = new Map(prev)
-        next.set(artifact.key, [artifact])
-        targetIndex = 0
-        return next
-      }
-      const idx = existing.findIndex(item => item.instanceId === artifact.instanceId)
-      if (idx >= 0) {
-        targetIndex = idx
-        if (sameArtifact(existing[idx]!, artifact)) return prev
-        const updated = existing.slice()
-        updated[idx] = artifact
-        const next = new Map(prev)
-        next.set(artifact.key, updated)
-        return next
-      }
-      const updated = artifact.versioned ? [...existing, artifact] : [artifact]
-      targetIndex = updated.length - 1
-      const next = new Map(prev)
-      next.set(artifact.key, updated)
-      return next
-    })
-    setPinnedKey(artifact.key)
-    setSelectedVersion(targetIndex)
-  }, [])
+/** Backfilling older transcript rows must neither duplicate a version nor move the selected revision. */
+function register(state: StageState, artifact: StageArtifact, pin = false): StageState {
+  const existing = state.versions.get(artifact.key) ?? EMPTY
+  const index = existing.findIndex(item => item.instanceId === artifact.instanceId)
+  const unchanged = index >= 0 && sameArtifact(existing[index]!, artifact)
+  if (unchanged && !pin) return state
 
-  const unpin = useCallback(() => {
-    setPinnedKey(null)
-  }, [])
-
-  const activeVersions = useMemo<readonly StageArtifact[]>(() => {
-    if (!pinnedKey) return []
-    return versionsByKey.get(pinnedKey) ?? []
-  }, [pinnedKey, versionsByKey])
-
-  const clampedIndex = activeVersions.length > 0 ? Math.max(0, Math.min(selectedVersion, activeVersions.length - 1)) : 0
-  const activeEntry = activeVersions[clampedIndex] ?? null
-
-  useEffect(() => {
-    if (pinnedKey && activeVersions.length > 0 && selectedVersion >= activeVersions.length) {
-      setSelectedVersion(activeVersions.length - 1)
+  let versions = state.versions
+  let newest = false
+  if (!unchanged) {
+    const updated = [...existing]
+    if (index >= 0) updated[index] = artifact
+    else {
+      const at = artifact.messageAt ? Date.parse(artifact.messageAt) : undefined
+      const before = at === undefined ? -1 : updated.findIndex(item => item.messageAt && Date.parse(item.messageAt) > at)
+      if (before < 0) {
+        updated.push(artifact)
+        newest = true
+      } else updated.splice(before, 0, artifact)
     }
-  }, [pinnedKey, activeVersions.length, selectedVersion])
+    versions = new Map(versions).set(artifact.key, updated)
+  }
+  return {
+    versions,
+    pinnedKey: pin ? artifact.key : state.pinnedKey,
+    selectedId: pin || (newest && state.pinnedKey === artifact.key) ? artifact.instanceId : state.selectedId,
+  }
+}
 
+export function GenerativeUiStageProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<StageState>(() => ({ versions: new Map(), pinnedKey: null, selectedId: null }))
+  const registerArtifact = useCallback((artifact: StageArtifact) => setState(prev => register(prev, artifact)), [])
+  const pin = useCallback((artifact: StageArtifact) => setState(prev => register(prev, artifact, true)), [])
+  const unpin = useCallback(() => setState(prev => ({ ...prev, pinnedKey: null, selectedId: null })), [])
+  const selectVersion = useCallback(
+    (index: number) =>
+      setState(prev => {
+        const entry = prev.pinnedKey && prev.versions.get(prev.pinnedKey)?.[index]
+        return entry ? { ...prev, selectedId: entry.instanceId } : prev
+      }),
+    [],
+  )
+  const { pinnedKey, selectedId } = state
+  const activeVersions = pinnedKey ? (state.versions.get(pinnedKey) ?? EMPTY) : EMPTY
+  const activeVersionIndex = Math.max(
+    0,
+    activeVersions.findIndex(entry => entry.instanceId === selectedId),
+  )
   const value = useMemo<GenerativeUiStageContextValue>(
     () => ({
       available: true,
       pinnedKey,
       activeVersions,
-      activeVersionIndex: clampedIndex,
-      activeEntry,
+      activeVersionIndex,
+      activeEntry: activeVersions[activeVersionIndex] ?? null,
       registerArtifact,
       pin,
       unpin,
-      selectVersion: setSelectedVersion,
+      selectVersion,
     }),
-    [pinnedKey, activeVersions, clampedIndex, activeEntry, registerArtifact, pin, unpin],
+    [pinnedKey, activeVersions, activeVersionIndex, registerArtifact, pin, unpin, selectVersion],
   )
-
   return <GenerativeUiStageContext.Provider value={value}>{children}</GenerativeUiStageContext.Provider>
 }

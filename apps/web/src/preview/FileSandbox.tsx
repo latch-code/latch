@@ -18,15 +18,28 @@ const COPY = defineCopy(
 )
 
 /** Untrusted document bytes have no access to Host objects or trusted demand-package React panels. */
-export function FileSandbox({ kind, data, versionKey, options, onMessage, onChannel, canvas, focusOnReady }: FrameInput) {
+export function FileSandbox({
+  kind,
+  data,
+  versionKey,
+  options,
+  onMessage,
+  onChannel,
+  onStopped,
+  frameTitle,
+  loadingLabel,
+  stoppedLabel,
+  canvas,
+  focusOnReady,
+}: FrameInput) {
   const frame = useRef<HTMLIFrameElement>(null)
   const locale = useLocale()
   const notesPort = useRef<MessagePort>(undefined)
   useEffect(() => {
     notesPort.current?.postMessage({ type: 'language', locale })
   }, [locale])
-  const latest = useRef({ onMessage, onChannel })
-  latest.current = { onMessage, onChannel }
+  const latest = useRef({ onMessage, onChannel, onStopped, options })
+  latest.current = { onMessage, onChannel, onStopped, options }
   const [stopped, setStopped] = useState(false)
   const [ready, setReady] = useState(false)
   const box = useRef<HTMLDivElement>(null)
@@ -51,7 +64,9 @@ export function FileSandbox({ kind, data, versionKey, options, onMessage, onChan
     }
   }, [fitted])
   const scale = canvas && room ? Math.min(room.width / canvas.width, room.height / canvas.height) : 0
-  const nonce = useMemo(() => crypto.randomUUID().replaceAll('-', ''), [kind, data, versionKey, options?.theme, options?.showChanges])
+  // Widgets receive live theme token updates over MessagePort, so theme switches must not tear down widget state.
+  const themeReloadKey = kind === 'widget' ? undefined : options?.theme
+  const nonce = useMemo(() => crypto.randomUUID().replaceAll('-', ''), [kind, data, versionKey, themeReloadKey, options?.showChanges])
   const name =
     kind === 'html' || kind === 'html-script' || kind === 'widget' ? kind : kind === 'mermaid' || kind === 'svg' ? 'diagram' : 'office'
   const src = currentShell()
@@ -73,6 +88,7 @@ export function FileSandbox({ kind, data, versionKey, options, onMessage, onChan
       notesPort.current = undefined
       latest.current.onChannel?.(undefined)
       setStopped(true)
+      latest.current.onStopped?.()
     }
     const timer = setTimeout(fail, 15_000)
     const receive = (event: MessageEvent<unknown>) => {
@@ -90,21 +106,28 @@ export function FileSandbox({ kind, data, versionKey, options, onMessage, onChan
       const message = value as Record<string, unknown>
       if (Object.keys(message).length !== 3 || message.type !== 'ready' || message.protocol !== 1 || message.nonce !== nonce) return
       initialized = true
+      const currentOptions = latest.current.options
       const buffer = data.slice(0)
       const safeOptions = {
-        theme: options?.theme === 'dark' ? 'dark' : 'light',
+        theme: currentOptions?.theme === 'dark' ? 'dark' : 'light',
         ...(kind === 'pptx' ? { locale: currentLocale() } : {}),
-        showChanges: options?.showChanges === true,
-        ...(Number.isInteger(options?.pageIndex) && Number(options?.pageIndex) >= 0 && Number(options?.pageIndex) <= 9999
-          ? { pageIndex: options!.pageIndex }
+        showChanges: currentOptions?.showChanges === true,
+        ...(Number.isInteger(currentOptions?.pageIndex)
+        && Number(currentOptions?.pageIndex) >= 0
+        && Number(currentOptions?.pageIndex) <= 9999
+          ? { pageIndex: currentOptions!.pageIndex }
           : {}),
-        fit: options?.fit !== false,
-        ...(Number.isInteger(options?.zoomPercent) && Number(options?.zoomPercent) >= 10 && Number(options?.zoomPercent) <= 400
-          ? { zoomPercent: options!.zoomPercent }
+        fit: currentOptions?.fit !== false,
+        ...(Number.isInteger(currentOptions?.zoomPercent)
+        && Number(currentOptions?.zoomPercent) >= 10
+        && Number(currentOptions?.zoomPercent) <= 400
+          ? { zoomPercent: currentOptions!.zoomPercent }
           : {}),
-        ...(kind === 'widget' && options?.tokens && typeof options.tokens === 'object' ? { tokens: options.tokens } : {}),
-        ...(kind === 'widget' && typeof options?.mcpTool === 'string' ? { mcpTool: options.mcpTool } : {}),
-        ...(kind === 'widget' && typeof options?.mcpOutput === 'string' ? { mcpOutput: options.mcpOutput } : {}),
+        ...(kind === 'widget' && currentOptions?.tokens && typeof currentOptions.tokens === 'object'
+          ? { tokens: currentOptions.tokens }
+          : {}),
+        ...(kind === 'widget' && typeof currentOptions?.mcpTool === 'string' ? { mcpTool: currentOptions.mcpTool } : {}),
+        ...(kind === 'widget' && typeof currentOptions?.mcpOutput === 'string' ? { mcpOutput: currentOptions.mcpOutput } : {}),
       }
       channel.port1.onmessage = message => {
         if (disposed) return
@@ -116,7 +139,7 @@ export function FileSandbox({ kind, data, versionKey, options, onMessage, onChan
         if (value.type === 'rendered' || value.type === 'diagram' || value.type === 'html') {
           // A page's scripts run after its first report and can hang, so only the last one ends the watch.
           if (value.type !== 'html' || value.settled) clearTimeout(timer)
-          setReady(true)
+          if (kind !== 'widget' || (value.type === 'html' && value.settled)) setReady(true)
         }
         if (value.type === 'error') clearTimeout(timer)
         latest.current.onMessage?.(value, { versionKey, data })
@@ -137,8 +160,11 @@ export function FileSandbox({ kind, data, versionKey, options, onMessage, onChan
       else loaded = true
     }
     const element = frame.current
-    element?.addEventListener('load', load)
+    // Attach listeners before navigating the iframe so fast cached bootstraps (like 16 KiB `widget.html`) can never
+    // post `ready` before `receive` is listening.
     window.addEventListener('message', receive)
+    element?.addEventListener('load', load)
+    if (element) element.src = src
     return () => {
       disposed = true
       clearTimeout(timer)
@@ -149,18 +175,19 @@ export function FileSandbox({ kind, data, versionKey, options, onMessage, onChan
       notesPort.current = undefined
       latest.current.onChannel?.(undefined)
     }
-  }, [kind, data, nonce, versionKey, options?.theme, options?.showChanges])
+  }, [kind, data, nonce, src, versionKey, themeReloadKey, options?.showChanges])
   return (
     <div ref={box} className={canvas ? 'file-sandbox fitted' : 'file-sandbox'} onClick={canvas ? () => frame.current?.focus() : undefined}>
       {stopped ? (
-        <InlineNotice tone="error">{COPY.stopped}</InlineNotice>
+        <InlineNotice tone="error">{stoppedLabel ?? COPY.stopped}</InlineNotice>
       ) : (
         <>
-          {!ready && <Loading label={COPY.showing} />}
+          {!ready && <Loading label={loadingLabel ?? COPY.showing} />}
           <iframe
             key={nonce}
+            inert={kind === 'widget' && !ready ? true : undefined}
             ref={frame}
-            title={COPY.preview}
+            title={frameTitle ?? COPY.preview}
             // The frame keeps a real viewport, so its own layout, pointer targets and resize events all stay true.
             style={
               canvas && room
@@ -171,7 +198,6 @@ export function FileSandbox({ kind, data, versionKey, options, onMessage, onChan
                   }
                 : undefined
             }
-            src={src}
             sandbox="allow-scripts"
             referrerPolicy="no-referrer"
             allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'"

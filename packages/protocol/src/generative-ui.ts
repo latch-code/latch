@@ -51,6 +51,40 @@ export const GENERATIVE_UI_LIMITS = {
   maxMcpUriChars: 512,
 } as const
 
+export const GENERATIVE_UI_INPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    version: { type: 'integer', enum: [1] },
+    kind: { type: 'string', enum: ['declarative', 'widget'] },
+    id: {
+      type: 'string',
+      description: 'Reuse this ID when revising the same view across turns.',
+      maxLength: GENERATIVE_UI_LIMITS.maxIdChars,
+    },
+    title: { type: 'string', maxLength: GENERATIVE_UI_LIMITS.maxTitleChars },
+    subtitle: { type: 'string', maxLength: GENERATIVE_UI_LIMITS.maxSubtitleChars },
+    summary: { type: 'string', maxLength: GENERATIVE_UI_LIMITS.maxSummaryChars },
+    state: { type: 'object', additionalProperties: true },
+    blocks: {
+      type: 'array',
+      minItems: 1,
+      maxItems: GENERATIVE_UI_LIMITS.maxBlocks,
+      items: {
+        type: 'object',
+        description:
+          'One typed block. Example: {"type":"metrics","items":[{"label":"p95","value":"42 ms"}]}. For bar charts supply series and columns, for line supply series and points.',
+      },
+    },
+    html: {
+      type: 'string',
+      description: 'Self-contained offline HTML. Also provide title and a useful text summary for devices without scripts.',
+      maxLength: GENERATIVE_UI_LIMITS.maxWidgetBytes,
+    },
+    height: { type: 'integer', minimum: GENERATIVE_UI_LIMITS.minWidgetHeight, maximum: GENERATIVE_UI_LIMITS.maxWidgetHeight },
+  },
+}
+
 export const RENDER_UI_TOOL_NAME = 'render_ui'
 
 const TONES = new Set<string>(['neutral', 'ok', 'warn', 'error'])
@@ -1251,7 +1285,9 @@ function tokenizeExpr(source: string): ExprToken[] | undefined {
 }
 
 function compileUiExpression(source: string): CompiledExpr | null {
-  const key = source.trim()
+  // Older guides used template delimiters in numeric expressions and conditions too.
+  const trimmed = source.trim()
+  const key = trimmed.startsWith('{{') && trimmed.endsWith('}}') ? trimmed.slice(2, -2).trim() : trimmed
   const hit = EXPR_AST_CACHE.get(key)
   if (hit !== undefined) {
     EXPR_AST_CACHE.delete(key)
@@ -1717,12 +1753,17 @@ export function isSafeMcpUiUri(uri: unknown): uri is string {
 
 export function isMcpAppMeta(value: unknown): value is McpAppMeta {
   if (!isRecord(value)) return false
-  const bad = unknownKey(value, ['serverId', 'serverName', 'toolName', 'resourceUri', 'title'])
+  const bad = unknownKey(value, ['serverId', 'serverName', 'toolName', 'resourceUri', 'title', 'viewId', 'specHash'])
   if (bad) return false
   if (typeof value.serverId !== 'string' || !/^mcp_[A-Za-z0-9_-]{22}$/u.test(value.serverId)) return false
   if (typeof value.serverName !== 'string' || value.serverName.length === 0 || value.serverName.length > 64) return false
   if (typeof value.toolName !== 'string' || value.toolName.length === 0 || value.toolName.length > 128) return false
   if (!isSafeMcpUiUri(value.resourceUri)) return false
+  if (value.viewId !== undefined || value.specHash !== undefined) {
+    if (typeof value.viewId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value.viewId))
+      return false
+    if (typeof value.specHash !== 'string' || !/^[0-9a-f]{64}$/u.test(value.specHash)) return false
+  }
   if (value.title !== undefined && (typeof value.title !== 'string' || value.title.length > 120 || ONE_LINE_CONTROL.test(value.title))) {
     return false
   }
@@ -1787,45 +1828,3 @@ export function summarizeLatchUi(doc: LatchUiDocument): string {
   }
   return parts.filter(Boolean).join('\n')
 }
-
-/**
- * Concise guidance given to Agents (built-in and external Harnesses) so they use Generative UI tastefully and emit
- * valid schemas across every Harness, including ones without MCP.
- */
-export const GENERATIVE_UI_GUIDE = [
-  '# Latch Generative UI',
-  '',
-  'When structured visual output genuinely improves clarity (KPI comparisons, sortable tables, charts, interactive sliders/calculators, structured forms, or custom simulations), render inline Generative UI in Latch conversations.',
-  'Skip Generative UI for short, plain prose answers.',
-  '',
-  '## How to emit',
-  '1. Preferred when available: call the `render_ui` tool with a validated `declarative` or `widget` document.',
-  '2. Universal fallback (works on every Harness including ones without MCP, and streams progressively block-by-block): emit a fenced Markdown block:',
-  '   - ```` ```latch-ui ```` containing compact JSON (`{ title, summary?, state?, blocks }`).',
-  '   - ```` ```latch-widget ```` containing either `{ title, summary, height?, html }` or self-contained HTML/CSS/JS (no external scripts/CDN/network calls).',
-  '',
-  '## Declarative blocks (`blocks[]`, max 48 blocks, max depth 4, <= 64 KiB)',
-  '- Strong defaults: never specify CSS, margins, or colors; Latch maps blocks to native desktop/web/iOS/Android views.',
-  '- Reuse a stable `id` (e.g. `"perf-budget"`) across turns when updating an interactive view pinned to the side stage.',
-  '- Reactive local state: declare `state: { rate: 4.5, years: 30, selected: "us" }`, add a `controls` block (`slider`/`switch`/`segmented`/`select` with `bind`), and reference `{{ expr }}` in `metrics`, `facts`, `text`, `callout`, table cells, `progress.valueExpr`, live chart `valueExpr`/`valuesExpr`/`cellsExpr`, or conditional `when` (supports `+ - * / ^ == != < <= > >= && || ? :` and `min, max, round, floor, ceil, abs, clamp, pow, fmt`).',
-  '- `metrics`: `{ type: "metrics", items: [{ label, value, delta?, trend?: "up"|"down"|"neutral", detail? }] }`',
-  '- `controls`: `{ type: "controls", items: [{ type: "slider", bind, label, min, max, step?, unit? } | { type: "switch", bind, label, description? } | { type: "segmented"|"select", bind, label, options: [{ value, label }] }] }`',
-  '- `facts`: `{ type: "facts", items: [{ label, value, mono?, tone?: "neutral"|"ok"|"warn"|"error" }] }`',
-  '- `table`: `{ type: "table", caption?, sortable?: true, searchable?: true, selectBind?, selectKey?, columns: [{ key, label, align?, numeric? }], rows: [{ ... }] }` (setting `selectBind` lets clicking a row update `state` for cross-block details)',
-  '- `chart`: `variant` in `"bar"`, `"bar-rows"`, `"line"`, `"share"`, or `"heat"` (max 4 series). Supports live reactive `valueExpr` / `valuesExpr` / `cellsExpr` bound to `state`.',
-  '- `progress`: `{ type: "progress", items: [{ label, value, valueExpr?, max?, detail?, tone? }] }`',
-  '- `list`: `{ type: "list", items: [{ title, detail?, badge?, tone? }] }`',
-  '- `diff`: `{ type: "diff", path?, oldText?, newText }` (inline before/after code diff)',
-  '- `tabs`: `{ type: "tabs", items: [{ id?, label, blocks }] }`',
-  '- `collapse`: `{ type: "collapse", title, defaultOpen?, blocks }`',
-  '- `callout`: `{ type: "callout", tone?: "neutral"|"warn"|"error", title?, text }`',
-  '- `code`: `{ type: "code", language?, text }`',
-  '- `text`: `{ type: "text", text }` (supports safe inline `**bold**` and `` `code` ``)',
-  '- `actions`: `{ type: "actions", items: [{ id?, label, variant?: "primary"|"secondary"|"ghost", action: { type: "fill-prompt"|"send-prompt", prompt } | { type: "copy", text } | { type: "open-file", path } | { type: "open-url", url } }] }` (max 1 primary)',
-  '- `form`: `{ type: "form", id?, title?, submitLabel?, submitMode?: "fill-prompt"|"send-prompt", promptPrefix?, fields: [{ id, label, type: "text"|"textarea"|"number"|"select"|"multiselect"|"boolean"|"range", required?, defaultValue?, min?, max?, step?, options?: [{ value, label }] }] }`',
-  '',
-  '## Interactive widget (`kind: "widget"`, <= 256 KiB)',
-  '- Use only when declarative blocks + reactive `controls` cannot express the visualization (custom Canvas/SVG physics, interactive diagrams).',
-  '- Always provide `title` and `summary` (mobile and fallback views show them). No external URLs/CDNs (`connect-src none`). Built-in Latch tokens (`--canvas`, `--ink`, `--muted`, `--line`, `--accent`, `--chart-1..4`), utility classes (`.card`, `.grid`, `.row`, `.stack`, `.kpi`, `.badge`, `.btn`, `.btn-primary`, `.table`), and `window.latchUi` helpers (`fmt`, `sparkline`, `bars`) are preloaded.',
-  '- Never put secrets, tokens, or fake approval/login dialogs in any UI.',
-].join('\n')

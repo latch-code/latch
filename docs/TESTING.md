@@ -156,6 +156,8 @@ exit "$check_rc"
 
 ## 按改动选择回归
 
+交互视图用 `tests/generative-ui*.test.ts` 验证示例、协议、部分 JSON 和表达式。样例来自固定夹具，不能用于估算模型触发率。Host 的 `generative-ui`、`agent-rooms`、`mcp-remote` 覆盖提示、房间投影与来源核对。外部 Harness 用 `generative-ui`、`codex`、`pi`、`cursor-sdk` 的假进程检查审批、旧会话和无工具提示。构建后用 `ELECTRON_E2E=1 pnpm exec vitest run --config e2e/vitest.config.ts e2e/generative-ui.e2e.ts` 验证浏览器和隔离桌面的实际交互。
+
 群文件、原地预览和审批回群用 `e2e/agent-rooms.e2e.ts`。检查打开群文件不预读成员记录，切换生成文件后才读取来源。飞书对话用 `e2e/plugin-topics.e2e.ts` 检查收件箱请求数、同群多话题、待审和发送回执，`e2e/source-replies.e2e.ts` 检查送达未知时只查询原发送。
 
 附件上传与交付用 `apps/host/test/attachment-uploads.test.ts` 检查分片、重启续传、磁盘余量和校验，用 `e2e/attachments.e2e.ts` 检查大录屏丢回执后只补传缺片、原样交付动图和消息不预取，用 `e2e/desktop-attachments.e2e.ts` 比对原件、Agent 副本与下载文件的摘要。手机端在 `native-swift.test.ts`、`native-android.test.ts` 核对大附件占位。

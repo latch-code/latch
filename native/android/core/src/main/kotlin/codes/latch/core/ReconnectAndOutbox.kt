@@ -511,7 +511,7 @@ object EventCursorCodec {
 @Serializable
 data class PendingWriteRecord(
   val requestId: String,
-  val kind: String, // "prompt" | "create-session" | "answer-question" | "work-item"
+  val kind: String, // "prompt" | "card-prompt" | "create-session" | "answer-question" | "work-item"
   val method: String,
   val path: String,
   val sessionId: String? = null,
@@ -525,6 +525,11 @@ data class PendingWriteRecord(
   val createdAtMs: Long = System.currentTimeMillis(),
 ) {
   fun metadataIndexCopy(): PendingWriteRecord = copy(bodyJson = null, promptPreview = null)
+
+  // A card confirms its own text only. Retries must never borrow the current composer's attachments.
+  val isCardPrompt: Boolean get() = kind == "card-prompt"
+  fun promptAttachmentIds(uploaded: List<String>): List<String>? =
+    if (isCardPrompt) null else uploaded.ifEmpty { null }
 }
 
 /**
@@ -590,7 +595,7 @@ object OutboxCodec {
       val matchedMsg = messages.any { el ->
         val m = el as? JsonObject ?: return@any false
         m["requestId"]?.strOrNull() == record.requestId ||
-          (record.promptPreview != null && m["role"]?.strOrNull() == "user" && m["text"]?.strOrNull()?.trim() == record.promptPreview.trim())
+          (!record.isCardPrompt && record.promptPreview != null && m["role"]?.strOrNull() == "user" && m["text"]?.strOrNull()?.trim() == record.promptPreview.trim())
       }
       if (matchedMsg) return true
     }
@@ -599,7 +604,7 @@ object OutboxCodec {
       val matchedQueue = queue.any { el ->
         val q = el as? JsonObject ?: return@any false
         q["requestId"]?.strOrNull() == record.requestId ||
-          (record.promptPreview != null && (q["text"]?.strOrNull() ?: q["prompt"]?.strOrNull())?.trim() == record.promptPreview.trim())
+          (!record.isCardPrompt && record.promptPreview != null && (q["text"]?.strOrNull() ?: q["prompt"]?.strOrNull())?.trim() == record.promptPreview.trim())
       }
       if (matchedQueue) return true
     }

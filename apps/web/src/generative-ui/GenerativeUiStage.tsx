@@ -65,7 +65,15 @@ export function GenerativeUiStage() {
       return <DeclarativeRenderer key={active.instanceId} document={active.document} />
     }
     if (active.document?.kind === 'widget') {
-      return <WidgetSandbox key={active.instanceId} widget={active.document} expanded={isExpanded} staged={!isExpanded} />
+      return (
+        <WidgetSandbox
+          key={active.instanceId}
+          widget={active.document}
+          expanded={isExpanded}
+          expanding={expanded && !isExpanded}
+          staged={!isExpanded}
+        />
+      )
     }
     if (active.mcpApp) {
       return (
@@ -74,6 +82,7 @@ export function GenerativeUiStage() {
           mcpApp={active.mcpApp}
           mcpOutput={active.mcpOutput}
           expanded={isExpanded}
+          expanding={expanded && !isExpanded}
           staged={!isExpanded}
         />
       )

@@ -35,7 +35,7 @@ export interface StreamingMarkdown {
  */
 export function createStreamingMarkdown(
   render: (source: string, settled: boolean) => ReactNode | null,
-  wrap: (source: string, child: ReactNode, index: number, settled: boolean) => ReactNode,
+  wrap: (source: string, child: ReactNode, index: number, settled: boolean, sourceOffset: number) => ReactNode,
   now: () => number = () => performance.now(),
 ): StreamingMarkdown {
   let cache = new Map<number, CachedBlock>()
@@ -78,7 +78,10 @@ export function createStreamingMarkdown(
     for (const [index, block] of blocks.entries()) {
       const settled = index < blocks.length - 1
       // A definition is drawn as written: completing its text for display could turn it into a link.
-      const text = blockSource(block, settled || block.definitions ? block.text : closeInline(block.text), context)
+      const displayed = settled || block.definitions ? block.text : closeInline(block.text)
+      const text = blockSource(block, displayed, context)
+      // Reference definitions prepended for Markdown resolution are not part of the original message here.
+      const sourceOffset = block.start - (text.length - displayed.length)
       let entry = cache.get(block.start)
       if (entry?.source !== text) {
         const rendered = render(text, false)
@@ -91,14 +94,14 @@ export function createStreamingMarkdown(
         cache = next
         return undefined
       }
-      if (entry.children.length && result.length) result.push(wrap('', '\n', result.length, true))
+      if (entry.children.length && result.length) result.push(wrap('', '\n', result.length, true, block.start))
       if (entry.from !== result.length || entry.settled !== settled) {
         const from = result.length
         entry = {
           ...entry,
           from,
           settled,
-          wrapped: entry.children.map((child, offset) => wrap(text, child, from + offset, settled)),
+          wrapped: entry.children.map((child, offset) => wrap(text, child, from + offset, settled, sourceOffset)),
         }
       }
       result.push(...entry.wrapped)
@@ -128,7 +131,7 @@ export function createStreamingMarkdown(
     }
     if (!blocks) cache = new Map()
     const rendered = render(source, !streaming)
-    const result = rendered === null ? null : childrenOf(rendered).map((child, index) => wrap(source, child, index, true))
+    const result = rendered === null ? null : childrenOf(rendered).map((child, index) => wrap(source, child, index, true, 0))
     whole = streaming ? { source, result, at } : undefined
     return result
   }

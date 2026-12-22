@@ -160,6 +160,7 @@ export const ROOM_COPY = defineCopy(
     unknownSendDiscard: '放弃',
     sendingUnknownHint: '结果未知 · 等待确认',
     retry: '重试',
+    loadUiFailed: '交互视图载入失败。',
     replyAction: '引用',
     replyingTo: (name: string) => `引用 ${name}`,
     jumpToQuoted: '跳转到原消息',
@@ -334,6 +335,7 @@ export const ROOM_COPY = defineCopy(
     unknownSendDiscard: 'Discard',
     sendingUnknownHint: 'Outcome unknown · waiting to confirm',
     retry: 'Retry',
+    loadUiFailed: 'Could not load the interactive view.',
     replyAction: 'Reply',
     replyingTo: (name: string) => `Replying to ${name}`,
     jumpToQuoted: 'Jump to original message',
@@ -684,6 +686,7 @@ function sameRoomMessage(existing: AgentRoomMessage, updated: AgentRoomMessage):
     && existing.text === updated.text
     && existing.status === updated.status
     && existing.liveActivity === updated.liveActivity
+    && existing.hasUi === updated.hasUi
     && existing.toolCount === updated.toolCount
     && existing.error === updated.error
     && existing.durationMs === updated.durationMs

@@ -336,15 +336,39 @@ export function toolDetail(state: ToolState): ToolDetail {
   }
 }
 
-const RENDER_UI_PATTERN = new RegExp(`^(?:mcp__latch[-_]skills__|latch[-_]skills(?:\\s*[:/.]\\s*|__))?${RENDER_UI_TOOL_NAME}$`, 'u')
+const RENDER_UI_PATTERN = new RegExp(
+  `^(?:mcp__latch[-_]skills__|latch[-_]skills(?:\\s*[:/.]\\s*|__|_)|generative[-_]ui:)?${RENDER_UI_TOOL_NAME}$`,
+  'u',
+)
+
+// Some adapters serialize either the document or its arguments wrapper. Bound decoding work on malformed input.
+function unwrapRenderUiInput(raw: unknown): unknown {
+  let value = raw
+  for (let depth = 0; depth < 4; depth++) {
+    if (typeof value === 'string') {
+      try {
+        value = JSON.parse(value)
+        continue
+      } catch {
+        return undefined
+      }
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+    if ('blocks' in value || 'html' in value || 'kind' in value) return value
+    if ('arguments' in value) value = value.arguments
+    else if ('input' in value) value = value.input
+    else return undefined
+  }
+  return value
+}
 
 function extractToolUi(state: ToolState): LatchUiDocument | undefined {
   if (state.status !== 'completed' || state.final?.state === 'failed' || state.final?.state === 'cancelled') return undefined
-  const label = (state.title ?? '').trim()
-  if (!RENDER_UI_PATTERN.test(label) && !label.endsWith(`:${RENDER_UI_TOOL_NAME}`) && !label.endsWith(`__${RENDER_UI_TOOL_NAME}`)) {
-    return undefined
-  }
-  const checked = validateLatchUiDocument(state.rawInput)
+  // A localized display title cannot override a different, explicit tool name.
+  const label = state.name?.trim() || state.title?.trim()?.replace(/^调用\s+/u, '')
+  if (!label || !RENDER_UI_PATTERN.test(label)) return undefined
+  const candidate = unwrapRenderUiInput(state.rawInput)
+  const checked = validateLatchUiDocument(candidate)
   return checked.ok ? checked.document : undefined
 }
 

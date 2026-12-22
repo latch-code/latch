@@ -1072,7 +1072,7 @@ if (!REMOTE)
       }),
       ...(LIGHTS ? { lights: LIGHTS } : {}),
       platform: process.platform,
-      previews: Object.freeze({ protocolVersion: 1, htmlScripts: true }),
+      previews: Object.freeze({ protocolVersion: 1, htmlScripts: true, widgets: true }),
       ...(HOME === 'app' && APP_PAGE_URL?.pathname.startsWith('/link/') && process.isMainFrame
         ? {
             ...(process.platform === 'darwin' ? { dictation: dictationApi } : {}),

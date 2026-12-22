@@ -309,7 +309,7 @@ export class McpRemoteSession {
     const entry = parsed.data.contents.find(item => typeof item.text === 'string' && (!item.uri || item.uri === uri))
     if (!entry || typeof entry.text !== 'string') throw failed('protocol')
     const mimeType = (entry.mimeType ?? 'text/html').toLowerCase().trim()
-    if (!mimeType.startsWith('text/html')) throw failed('refused')
+    if (mimeType.split(';', 1)[0]?.trim() !== 'text/html') throw failed('refused')
     if (Buffer.byteLength(entry.text, 'utf8') > MAX_MCP_UI_RESOURCE_BYTES) throw failed('output-too-large')
     return { uri, mimeType, html: entry.text }
   }

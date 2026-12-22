@@ -613,7 +613,7 @@ export interface LatchShell {
   /** Present only on remote views backed by an SSH-managed computer. */
   remoteControl?: ShellRemoteControl
   /** Opaque HTML frames with main-process network and WebRTC restrictions. */
-  previews?: { protocolVersion: 1; htmlScripts: true }
+  previews?: { protocolVersion: 1; htmlScripts: true; widgets?: true }
   notifications?: {
     get(): Promise<NotificationPreferences | undefined>
     set(

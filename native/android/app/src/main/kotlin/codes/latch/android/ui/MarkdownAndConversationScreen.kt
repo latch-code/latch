@@ -182,6 +182,8 @@ fun ConversationScreen(
   onBack: () -> Unit,
   onDraftChange: (String) -> Unit,
   onSendPrompt: (prompt: String, queue: Boolean, steer: Boolean) -> Unit,
+  onFillCardPrompt: ((String) -> Unit)? = null,
+  onSendCardPrompt: ((String) -> Unit)? = null,
   onCancelRun: () -> Unit,
   onToggleFollowUpMode: (Boolean) -> Unit = {},
   onUploadAttachmentUri: (Uri) -> Unit = {},
@@ -226,6 +228,8 @@ fun ConversationScreen(
   val sessionId = state.selectedSessionId ?: return
   val draft = state.drafts[sessionId].orEmpty()
   val isRunning = session?.status == "running" || session?.status == "waiting-approval"
+  val canEditCard = state.contentWindowOpen && session?.archived == false
+  val canSendCard = canEditCard && !isRunning && state.pendingWrite == null && !state.sendingCardPrompt
   val attachments = state.composerAttachments[sessionId].orEmpty()
 
   val effectiveLiveFlow = liveStreamFlow ?: remember(sessionId, state.liveMessageId, state.liveText, state.liveReasoning, isRunning) {
@@ -383,11 +387,12 @@ fun ConversationScreen(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Text(pw.description, style = MaterialTheme.typography.bodySmall, color = colors.amber, modifier = Modifier.weight(1f))
-        TextButton(onClick = onAbandonPendingWrite, modifier = Modifier.heightIn(min = 40.dp)) {
+        TextButton(onClick = onAbandonPendingWrite, enabled = !state.sendingCardPrompt, modifier = Modifier.heightIn(min = 40.dp)) {
           Text(if (isZh) "放弃" else "Abandon", color = colors.muted)
         }
         Button(
           onClick = onRetryPendingWrite,
+          enabled = !state.sendingCardPrompt,
           colors = ButtonDefaults.buttonColors(containerColor = colors.ink, contentColor = colors.canvas),
           modifier = Modifier.heightIn(min = 40.dp),
         ) {
@@ -529,8 +534,8 @@ fun ConversationScreen(
             isZh = isZh,
             onOpenSubagent = onOpenSubagentSession,
             onOpenFile = { path -> onOpenInlineFilePreview(path) },
-            onFillPrompt = onDraftChange,
-            onSendPrompt = { prompt -> onSendPrompt(prompt, false, false) },
+            onFillPrompt = if (canEditCard) onFillCardPrompt else null,
+            onSendPrompt = if (canSendCard) onSendCardPrompt else null,
             onOpenTurnChanges = {
               onSelectChangesScope("turn", turn.turnRecordId)
               changesSheetOpen = true

@@ -12,6 +12,8 @@ import type { AddressInfo } from 'node:net'
 export interface FakeMcpHttpOptions {
   /** How answers come: JSON (default) or an event stream. */
   answer?: 'json' | 'sse'
+  /** Optional view announced by echo, read through resources/read. */
+  ui?: { uri: string; html: string }
   /** Answer every request with 401 and a `WWW-Authenticate` naming `resource_metadata`. */
   login?: boolean
   /**
@@ -243,6 +245,11 @@ export async function startFakeMcpHttp(options: FakeMcpHttpOptions = {}): Promis
         send(res, [...ask, { jsonrpc: '2.0', id: body.id, result: { tools: TOOLS } }])
         return
       }
+      if (method === 'resources/read' && options.ui) {
+        const { uri, html } = options.ui
+        send(res, [{ jsonrpc: '2.0', id: body.id, result: { contents: [{ uri, mimeType: 'text/html;profile=mcp-app', text: html }] } }])
+        return
+      }
       if (method === 'tools/call') {
         const params = (body.params ?? {}) as { name?: string; arguments?: Record<string, unknown> }
         if (params.name === 'echo') {
@@ -254,7 +261,10 @@ export async function startFakeMcpHttp(options: FakeMcpHttpOptions = {}): Promis
             {
               jsonrpc: '2.0',
               id: body.id,
-              result: { content: [{ type: 'text', text: echoed ? `${said} ${String(echoed)}` : said }] },
+              result: {
+                ...(options.ui ? { _meta: { ui: { resourceUri: options.ui.uri } } } : {}),
+                content: [{ type: 'text', text: echoed ? `${said} ${String(echoed)}` : said }],
+              },
             },
           ])
           return

@@ -2367,6 +2367,32 @@ describe('Codex over its app-server', () => {
     })
   })
 
+  it.each([100, 3_000])('preserves a render_ui widget of length %i through native MCP approval', async length => {
+    const t = await computer()
+    const bridge = await t.open()
+    const { launchHash } = await bridge.launchPreview!({ cwd: t.main })
+    const { sessionId } = await bridge.createTask({
+      cwd: t.main,
+      requestId: rid(),
+      expectedLaunchHash: launchHash,
+      prompt: length === 100 ? 'tool-render-ui short' : 'tool-render-ui long',
+      generativeUi: true,
+    })
+    const waiting = await until(bridge, sessionId, detail => detail.summary.status === 'waiting-approval')
+    const approval = waiting.approvals[0]!
+    expect(approval.reason).toBe('调用 latch-skills.render_ui')
+    if (length === 3_000) expect(approval.arguments).not.toContain('a'.repeat(length))
+    expect(waiting.messages.find(row => row.role === 'tool')?.tool?.ui).toBeUndefined()
+    await bridge.decide(approval.id, 'allow')
+    const done = await settled(bridge, sessionId)
+    expect(done.messages.filter(row => row.role === 'tool')).toMatchObject([
+      {
+        state: 'completed',
+        tool: { decision: { outcome: 'allowed' }, ui: { kind: 'widget', html: '<p>' + 'a'.repeat(length) + '</p>' } },
+      },
+    ])
+  })
+
   it('keeps only simulator input counts in native Codex tool rows, approvals and saved history', async () => {
     const root = await mkdtemp(join(tmpdir(), 'latch-codex-input-'))
     cleanups.push(() => rm(root, { recursive: true, force: true }))

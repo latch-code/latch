@@ -26,33 +26,31 @@ struct GenerativeUIFenceView: View {
 
     var body: some View {
         let isWidget = language.lowercased() == "latch-widget"
-        if open {
-            let streamed = LatchUIParser.parseStreaming(language: language, partialSource: source)
-            if let doc = streamed.document {
-                GenerativeUICardView(document: doc, mcpApp: nil, rawSource: source, streaming: true, inert: inert)
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        ProgressView().scaleEffect(0.8)
-                        Text(streamed.title ?? (isWidget ? "正在生成交互画布…" : "正在生成交互视图…"))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(PhoneTheme.ink)
-                        Spacer()
-                        Text(isWidget ? "交互画布" : "交互视图")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(PhoneTheme.muted)
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(PhoneTheme.sunken, in: Capsule())
-                    }
-                    RoundedRectangle(cornerRadius: 6).fill(PhoneTheme.sunken).frame(height: 16)
-                    RoundedRectangle(cornerRadius: 6).fill(PhoneTheme.sunken).frame(width: 160, height: 16)
+        let streamed = open ? LatchUIParser.parseStreaming(language: language, partialSource: source) : nil
+        let doc = open ? streamed?.document : LatchUIParser.parseFence(language: language, source: source)
+        // One structural identity keeps controls and local edits alive when the fence closes.
+        if let doc {
+            GenerativeUICardView(document: doc, mcpApp: nil, rawSource: source, streaming: open, inert: inert)
+        } else if let streamed {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    ProgressView().scaleEffect(0.8)
+                    Text(streamed.title ?? (isWidget ? "正在生成交互画布…" : "正在生成交互视图…"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(PhoneTheme.ink)
+                    Spacer()
+                    Text(isWidget ? "交互画布" : "交互视图")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(PhoneTheme.muted)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(PhoneTheme.sunken, in: Capsule())
                 }
-                .padding(12)
-                .background(PhoneTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line, lineWidth: 0.75))
+                RoundedRectangle(cornerRadius: 6).fill(PhoneTheme.sunken).frame(height: 16)
+                RoundedRectangle(cornerRadius: 6).fill(PhoneTheme.sunken).frame(width: 160, height: 16)
             }
-        } else if let doc = LatchUIParser.parseFence(language: language, source: source) {
-            GenerativeUICardView(document: doc, mcpApp: nil, rawSource: source, streaming: false, inert: inert)
+            .padding(12)
+            .background(PhoneTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(PhoneTheme.line, lineWidth: 0.75))
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 Text("交互视图格式无效，已显示原始源码。")
@@ -75,6 +73,11 @@ struct GenerativeUIToolRowView: View {
             GenerativeUICardView(document: doc, mcpApp: nil, rawSource: raw, streaming: false, inert: inert)
         } else if let mcp = LatchUIParser.decodeMcpApp(from: message["tool"]["mcpApp"]) {
             GenerativeUICardView(document: nil, mcpApp: mcp, rawSource: message["tool"]["output"].string, streaming: false, inert: inert)
+        } else {
+            let output = message["tool"]["output"].string ?? message["text"].string ?? ""
+            Text(output.isEmpty ? "无法显示此交互视图，请在电脑上查看。" : output)
+                .font(PhoneTheme.caption)
+                .foregroundStyle(PhoneTheme.muted)
         }
     }
 }
@@ -112,12 +115,14 @@ private struct GenerativeUICardView: View {
                         Text(title)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(PhoneTheme.ink)
-                        Text(badge)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(PhoneTheme.muted)
-                            .padding(.horizontal, 7).padding(.vertical, 2)
-                            .background(PhoneTheme.raised, in: Capsule())
-                            .overlay(Capsule().stroke(PhoneTheme.line, lineWidth: 0.5))
+                        if title != badge {
+                            Text(badge)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(PhoneTheme.muted)
+                                .padding(.horizontal, 7).padding(.vertical, 2)
+                                .background(PhoneTheme.raised, in: Capsule())
+                                .overlay(Capsule().stroke(PhoneTheme.line, lineWidth: 0.5))
+                        }
                         if streaming {
                             ProgressView().scaleEffect(0.7)
                         }
@@ -170,7 +175,7 @@ private struct GenerativeUICardView: View {
                 } else if let mcpApp {
                     WidgetFallbackView(
                         title: mcpApp.title ?? mcpApp.toolName,
-                        summary: "来自 \(mcpApp.serverName) 的 MCP 交互视图（\(mcpApp.resourceUri)）。",
+                        summary: "来自 \(mcpApp.serverName) 的 MCP 交互视图。",
                         rawHTML: rawSource ?? ""
                     )
                     .padding(12)

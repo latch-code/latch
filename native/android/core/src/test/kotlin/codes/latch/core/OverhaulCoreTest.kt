@@ -15,6 +15,37 @@ import java.time.Instant
 class OverhaulCoreTest {
 
   @Test
+  fun cardRetryDoesNotBorrowAttachmentsOrAcceptAnotherCardsReceipt() {
+    val record = PendingWriteRecord(
+      requestId = "confirmed-card",
+      kind = "card-prompt",
+      method = "POST",
+      path = "/link/api/tasks/s1/prompt",
+      sessionId = "s1",
+      description = "待确认",
+      promptPreview = "Run",
+    )
+    val index = OutboxCodec.decodePendingIndex(OutboxCodec.encodePendingIndex(listOf(record))).single()
+    val retry = OutboxCodec.decodePendingBody(OutboxCodec.encodePendingBody(record))!!
+    val uploads = listOf("unsent")
+    assertTrue(index.isCardPrompt)
+    assertEquals(null, index.promptPreview)
+    assertEquals(null, retry.promptAttachmentIds(uploads))
+    assertEquals(uploads, retry.copy(kind = "prompt").promptAttachmentIds(uploads))
+    fun receipt(id: String) = buildJsonObject {
+      put("messages", buildJsonArray {
+        add(buildJsonObject {
+          put("role", "user")
+          put("requestId", id)
+          put("text", "Run")
+        })
+      })
+    }
+    assertFalse(OutboxCodec.wasDeliveredOnHost(retry, receipt("older-card")))
+    assertTrue(OutboxCodec.wasDeliveredOnHost(retry, receipt(record.requestId)))
+  }
+
+  @Test
   fun fastTimeParsesIso8601ToExactEpochMillis() {
     val samples = listOf(
       "2026-12-17T09:23:52Z",

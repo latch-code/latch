@@ -1,3 +1,4 @@
+import type { LatchUiDocument } from './generative-ui-types.ts'
 import type { AttachmentRef } from './attachments.ts'
 import type { ModelRef, WorktreeCleanupTier, WorktreeInventory } from './settings.ts'
 
@@ -94,7 +95,13 @@ export type AgentRoomMessageAuthor =
   | { kind: 'agent'; agentId: string; agentName?: string; harnessId: string; sessionId: string; runId?: string }
   | { kind: 'system' }
 
+/** Loaded only while a settled message is visible. The room retains these separately from its message list. */
+export interface AgentRoomUi {
+  cards: Array<{ messageId: string; document: LatchUiDocument }>
+}
+
 export interface AgentRoomMessage {
+  hasUi?: true
   id: string
   at: string
   author: AgentRoomMessageAuthor

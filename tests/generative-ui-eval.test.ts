@@ -536,7 +536,7 @@ const SECURITY_REJECTION_SCENARIOS: Array<{ name: string; language: 'latch-ui' |
   },
 ]
 
-describe('30-scenario cross-model Generative UI evaluation and fuzzing suite', () => {
+describe('Generative UI document fixtures and partial JSON parsing', () => {
   for (const scenario of VALID_SCENARIOS) {
     it(scenario.name, () => {
       const parsed = parseLatchUiFence(scenario.language, scenario.source)

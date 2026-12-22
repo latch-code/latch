@@ -259,11 +259,11 @@ sealed interface LatchUiBlock {
 }
 
 sealed interface LatchUiDocument {
-  val title: String
+  val title: String?
 
   data class Declarative(
     val id: String?,
-    override val title: String,
+    override val title: String?,
     val subtitle: String?,
     val state: Map<String, LatchUiStateValue>,
     val blocks: List<LatchUiBlock>,
@@ -493,7 +493,7 @@ object LatchUiParser {
       return LatchUiDocument.Widget(id, title, summary, html, height)
     }
     if (kind != "declarative") return null
-    val title = nonEmpty(obj["title"]) ?: return null
+    val title = nonEmpty(obj["title"])
     val rawBlocks = obj["blocks"] as? JsonArray ?: return null
     val subtitle = nonEmpty(obj["subtitle"])
     val state = LinkedHashMap<String, LatchUiStateValue>()
@@ -958,7 +958,7 @@ object LatchUiExpression {
 
   fun evaluate(expression: String, state: Map<String, LatchUiStateValue>): LatchUiStateValue? {
     if (expression.length > MAX_LEN) return null
-    val tokens = tokenize(expression) ?: return null
+    val tokens = tokenize(expression.trim().removeSurrounding("{{", "}}")) ?: return null
     if (tokens.isEmpty()) return null
     val parser = Parser(tokens, state)
     val value = parser.parseTernary() ?: return null

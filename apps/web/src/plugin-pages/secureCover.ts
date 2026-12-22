@@ -11,14 +11,14 @@ interface Surface {
 
 /**
  * Whether the shell shows a security surface, a dialog or a toast right now. One behind an inert part of the shell (the
- * conversation under a page, say) is not on screen and does not count. A settings preview is inside its settings dialog,
+ * conversation under a page, say) is not on screen and does not count. A settings preview or expanded canvas is inside its own dialog,
  * which is already its focus boundary. Other open dialogs and security surfaces still cover the preview.
  */
 export function secureSurfaceOpen(root: { querySelectorAll(selector: string): Iterable<Surface> }, preview?: Surface | null): boolean {
   if (preview?.closest('[inert]')) return true
-  const settings = preview?.closest('dialog.settings-overlay[open]:not([data-secure])')
+  const ownDialog = preview?.closest('dialog.settings-overlay[open]:not([data-secure]),dialog.genui-modal[open]:not([data-secure])')
   for (const element of root.querySelectorAll(COVERS)) {
-    if (element !== settings && !element.closest('[inert]') && element.getClientRects().length > 0) return true
+    if (element !== ownDialog && !element.closest('[inert]') && element.getClientRects().length > 0) return true
   }
   return false
 }

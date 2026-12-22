@@ -411,6 +411,7 @@ data class PendingWriteBanner(
   val description: String,
   val sessionId: String?,
   val promptText: String?,
+  val fromCard: Boolean = false,
 )
 
 @Immutable
@@ -521,6 +522,7 @@ data class LatchUiState(
   val usageRange: String = "7d",
   val usageTotalTokensText: String = "—",
   val pendingWrite: PendingWriteBanner? = null,
+  val sendingCardPrompt: Boolean = false,
   val pendingControls: List<PendingControlRecord> = emptyList(),
   val undoBanner: UndoBanner? = null,
   val toastMessage: String? = null,
@@ -781,6 +783,19 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     if (hostId == _uiState.value.activeHostId) {
       connectToActiveComputer(activity, manualRetry = true)
     }
+  }
+
+  fun appendCardPrompt(sessionId: String, text: String) {
+    val state = _uiState.value
+    if (!state.contentWindowOpen || state.selectedSessionId != sessionId) return
+    val draft = state.drafts[sessionId].orEmpty()
+    val next = if (draft.isEmpty()) text else "$draft\n\n$text"
+    if (next.length > 256_000) {
+      postToast(if (state.isZh) "草稿过长，请先缩短草稿。" else "Shorten the draft before adding more text.", isError = true)
+      return
+    }
+    updateDraft(sessionId, next)
+    postToast(if (state.isZh) "已添加到草稿" else "Added to draft")
   }
 
   fun updateDraft(key: String, value: String) {
@@ -1285,7 +1300,9 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     queueExpiryJob = viewModelScope.launch {
       delay((lease.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L))
       memoryDetails.clear()
-      _uiState.update { it.copy(contentWindowOpen = false, queuedPrompts = emptyList()) }
+      _uiState.update { state ->
+        state.copy(contentWindowOpen = false, queuedPrompts = emptyList(), pendingWrite = state.pendingWrite?.takeUnless { it.fromCard })
+      }
     }
     try {
       val refreshedBook = withContext(Dispatchers.IO) { client.refreshAddressBook() }
@@ -1319,6 +1336,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       vaultStore.loadPendingWrites(hostId, lease).firstOrNull() to vaultStore.loadPendingControls(hostId)
     }
     _uiState.update { st ->
+      if (st.activeHostId != hostId || !st.contentWindowOpen) return@update st
       st.copy(
         pendingControls = controls,
         pendingWrite = pending?.let {
@@ -1327,6 +1345,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             description = it.description,
             sessionId = it.sessionId,
             promptText = it.promptPreview,
+            fromCard = it.isCardPrompt,
           )
         } ?: st.pendingWrite,
       )
@@ -1476,6 +1495,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           contentWindowOpen = false,
           contentWindowExpiresAtMs = 0L,
           queuedPrompts = emptyList(),
+          pendingWrite = it.pendingWrite?.takeUnless { pending -> pending.fromCard },
         )
       }
     }
@@ -1771,16 +1791,22 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
     steer: Boolean = false,
     freshContext: Boolean = false,
     reuseRequestId: String? = null,
+    fromCard: Boolean = false,
   ) {
     val text = prompt.trim()
-    val uploadedIds = _uiState.value.composerAttachments[sessionId].orEmpty().mapNotNull { it.uploadedAttachmentId }
-    if (text.isEmpty() && uploadedIds.isEmpty()) return
-    val client = workspaceClient ?: return
+    val state = _uiState.value
+    val client = workspaceClient
+    if (fromCard && (client == null || !state.contentWindowOpen || client.profile.hostId != state.activeHostId)) {
+      postToast(if (state.isZh) "请重新连接并打开会话后再发送。" else "Reconnect and reopen the session to send.", isError = true)
+      return
+    }
+    if (client == null || (fromCard && (state.sendingCardPrompt || state.pendingWrite?.requestId != reuseRequestId))) return
+    if (fromCard && reuseRequestId == null && state.selectedSessionId != sessionId) return
     val reqId = reuseRequestId ?: UUID.randomUUID().toString()
     val hostId = client.profile.hostId
     val outboxRecord = PendingWriteRecord(
       requestId = reqId,
-      kind = "prompt",
+      kind = if (fromCard) "card-prompt" else "prompt",
       method = "POST",
       path = "/link/api/tasks/$sessionId/prompt",
       sessionId = sessionId,
@@ -1789,11 +1815,16 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
       queue = queue,
       steer = steer,
     )
+    val uploadedIds = outboxRecord.promptAttachmentIds(
+      state.composerAttachments[sessionId].orEmpty().mapNotNull { it.uploadedAttachmentId },
+    )
+    if (text.isEmpty() && uploadedIds == null) return
     val lease = client.currentLease
+    if (fromCard) _uiState.update { it.copy(sendingCardPrompt = true) }
 
     viewModelScope.launch {
-      withContext(vaultIoDispatcher) { vaultStore.savePendingWrite(hostId, outboxRecord, lease) }
       try {
+        withContext(vaultIoDispatcher) { vaultStore.savePendingWrite(hostId, outboxRecord, lease) }
         withContext(Dispatchers.IO) {
           client.sendPrompt(
             sessionId = sessionId,
@@ -1801,17 +1832,23 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
             queue = queue,
             steer = steer,
             freshContext = freshContext,
-            attachmentIds = uploadedIds.ifEmpty { null },
+            attachmentIds = uploadedIds,
             requestId = reqId,
           )
         }
         withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, reqId) }
-        updateDraft(sessionId, "")
-        clearComposerAttachments(sessionId)
-        _uiState.update { it.copy(pendingWrite = null) }
+        if (workspaceClient !== client) return@launch
+        if (fromCard) {
+          postToast(if (_uiState.value.isZh) "已发送" else "Sent")
+        } else {
+          updateDraft(sessionId, "")
+          clearComposerAttachments(sessionId)
+        }
+        clearPendingWrite(reqId)
         loadSessionDetail(sessionId)
       } catch (e: NativeException) {
         if (e.code == NativeFailureCode.RESULT_UNKNOWN) {
+          if (workspaceClient !== client || !_uiState.value.contentWindowOpen) return@launch
           _uiState.update {
             it.copy(
               pendingWrite = PendingWriteBanner(
@@ -1819,15 +1856,24 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
                 description = outboxRecord.description,
                 sessionId = sessionId,
                 promptText = text,
+                fromCard = fromCard,
               ),
             )
           }
         } else {
           withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, reqId) }
+          if (workspaceClient !== client) return@launch
+          if (fromCard) clearPendingWrite(reqId)
           postToast(e.message, isError = true)
         }
+      } finally {
+        if (fromCard) _uiState.update { it.copy(sendingCardPrompt = false) }
       }
     }
+  }
+
+  private fun clearPendingWrite(requestId: String) {
+    _uiState.update { if (it.pendingWrite?.requestId == requestId) it.copy(pendingWrite = null) else it }
   }
 
   fun retryPendingWrite() {
@@ -1841,13 +1887,23 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         }
       } else null
       val storedPreview = stored?.promptPreview
+      if (hostId != _uiState.value.activeHostId || _uiState.value.pendingWrite != pending) return@launch
       if (pending.sessionId != null) {
+        val text = pending.promptText ?: storedPreview.orEmpty()
+        if (pending.fromCard && text.isBlank()) {
+          postToast(
+            if (_uiState.value.isZh) "缺少原消息，请先核对会话记录。" else "Original message unavailable. Check the conversation first.",
+            isError = true,
+          )
+          return@launch
+        }
         sendSessionPrompt(
           sessionId = pending.sessionId,
-          prompt = pending.promptText ?: storedPreview.orEmpty(),
+          prompt = text,
           queue = stored?.queue == true,
           steer = stored?.steer == true,
           reuseRequestId = pending.requestId,
+          fromCard = pending.fromCard || stored?.isCardPrompt == true,
         )
       } else if (stored?.kind == "create-session" && !storedPreview.isNullOrBlank()) {
         createNewSession(
@@ -1871,7 +1927,7 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
           val (detail, _) = withContext(Dispatchers.IO) { client.getTaskDetail(pending.sessionId, useConditionalEtag = false) }
           val rec = PendingWriteRecord(
             requestId = pending.requestId,
-            kind = "prompt",
+            kind = if (pending.fromCard) "card-prompt" else "prompt",
             method = "POST",
             path = "",
             sessionId = pending.sessionId,
@@ -1885,10 +1941,11 @@ class LatchAppViewModel(application: Application) : AndroidViewModel(application
         }
       }
       if (hostId != null) withContext(vaultIoDispatcher) { vaultStore.removePendingWrite(hostId, pending.requestId) }
-      _uiState.update { it.copy(pendingWrite = null) }
+      if (hostId != _uiState.value.activeHostId || _uiState.value.pendingWrite != pending) return@launch
+      clearPendingWrite(pending.requestId)
       if (alreadyDelivered) {
         postToast("核对完成：消息已送达")
-      } else if (pending.sessionId != null && !pending.promptText.isNullOrBlank()) {
+      } else if (!pending.fromCard && pending.sessionId != null && !pending.promptText.isNullOrBlank()) {
         updateDraft(pending.sessionId, pending.promptText)
         postToast("已恢复未确认草稿到输入框")
       }

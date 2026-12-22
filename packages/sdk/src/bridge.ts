@@ -302,6 +302,8 @@ export interface PromptOptions {
   teamRequest?: true
   /** Host-only execution-side guide for this turn only, never written into user message text. */
   turnGuide?: string
+  /** Host-only: upgrades an existing session to enable Latch Generative UI (`render_ui` + guide) on its next attach. */
+  generativeUi?: true
   /** Host-only. Standard plans this task without any earlier model context or tool access beyond the team split tool. */
   teamPlanning?: true
   /** With `teamPlanning`: the device and submitted request hash, atomically recorded in Standard's receipt. */

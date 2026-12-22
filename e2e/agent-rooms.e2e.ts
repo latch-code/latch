@@ -36,7 +36,13 @@ it(
         coderReplies,
         JSON.stringify([
           '架构方案已整理好，@老周 请复核并发与错误边界。',
-          '收到，已补全空值边界检查。',
+          {
+            ui: {
+              title: '边界测试结果',
+              summary: '收到，已补全空值边界检查。',
+              blocks: [{ type: 'metrics', items: [{ label: '通过用例', value: '18 / 18' }] }],
+            },
+          },
           '小满并行汇报：前端流式渲染与增量同步已就绪。',
           '单聊收到！我会优先检查流式渲染和气泡自适应布局。',
           '### 单聊优化摘要\n\n已完成自适应软气泡与流式零跳变改造：\n\n```ts\nexport const surface = "rich"\n```\n\n代码会话仍保持无边框文档流。',
@@ -188,6 +194,10 @@ it(
       await expect
         .poll(async () => (await page.locator('.agent-room-timeline').textContent()) ?? '', { timeout: 10_000 })
         .toContain('收到，已补全空值边界检查')
+      // The tool-only turn has a plain summary in the room and a separate, lazily read document.
+      const ui = page.locator('.agent-room-msg-agent .genui-card').filter({ hasText: '边界测试结果' })
+      await ui.getByText('18 / 18', { exact: true }).waitFor({ state: 'visible' })
+      await noHorizontalOverflow(page)
 
       // Verify parallel multi-agent dispatch (`@小满 @老周 各自汇报进度`) launches BOTH in parallel!
       await composer.click()
@@ -253,6 +263,8 @@ it(
       await noHorizontalOverflow(page)
       await page.screenshot({ path: join(OUT, 'desktop-dark.png') })
 
+      // The former backing session was retired by handoff. The room still owns the completed card.
+      await ui.getByText('18 / 18', { exact: true }).waitFor({ state: 'visible' })
       // Pure dark chat (close panel).
       await page.getByRole('button', { name: '关闭', exact: true }).click()
       await noHorizontalOverflow(page)

@@ -113,6 +113,51 @@ describe('agent-rooms helpers and persistence', () => {
     expect(recovered?.messages[0]?.status).toBe('unknown')
   })
 
+  it('keeps room UI after reopening without a backing session, and removes it with the message or room', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'latch-room-ui-'))
+    tempDirs.push(dir)
+    const store = await AgentRoomStore.open(dir)
+    const { id } = await store.create({
+      title: '交互视图',
+      memberIds: ['general'],
+      receipt: { deviceId: 'dev_test', requestId: 'req-create-ui', payloadHash: 'a'.repeat(64) },
+    })
+    const ids = [newRoomMessageId(), newRoomMessageId()]
+    for (const messageId of ids) {
+      await store.update(
+        id,
+        (record, at) => ({
+          ...record,
+          messages: [
+            ...record.messages,
+            {
+              id: messageId,
+              at,
+              author: { kind: 'agent', agentId: 'general', harnessId: 'standard', sessionId: 'retired' },
+              text: '摘要',
+              status: 'completed',
+              hasUi: true,
+            },
+          ],
+        }),
+        {
+          ui: {
+            messageId,
+            cards: [{ messageId: 'tool:1', document: { version: 1, kind: 'declarative', blocks: [{ type: 'text', text: messageId }] } }],
+          },
+        },
+      )
+    }
+    const restored = await AgentRoomStore.open(dir)
+    const [first, second] = ids as [string, string]
+    expect(await restored.readUi(id, first)).toMatchObject({ cards: [{ document: { blocks: [{ text: first }] } }] })
+    await restored.update(id, record => ({ ...record, messages: record.messages.slice(1) }))
+    await expect(restored.readUi(id, first)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await restored.readUi(id, second)).toMatchObject({ cards: [{ document: { blocks: [{ text: second }] } }] })
+    await restored.delete(id)
+    await expect(restored.readUi(id, second)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('distinguishes parallel multi-@mentions from sequential handoff pipelines', () => {
     const candidates = [
       { id: 'agt_1', name: '小满' },
@@ -219,7 +264,10 @@ describe('Host Agent Chat Rooms integration', () => {
       await writeFile(
         coderReplies,
         JSON.stringify([
-          '我已拆解重构方案并完成第一版，@老周 请帮我审查边界条件。',
+          {
+            text: '我已拆解重构方案并完成第一版，@老周 请帮我审查边界条件。',
+            ui: { title: '工作量', blocks: [{ type: 'text', text: 'room-card-detail' }] },
+          },
           '收到补充说明，已调整边界逻辑。',
           '小满并行方案：先抽离存储层接口。',
           '小满重试结果：已重新核验通过。',
@@ -366,6 +414,14 @@ describe('Host Agent Chat Rooms integration', () => {
       const completedAgents = afterRelay.messages.filter(m => m.author.kind === 'agent' && m.status === 'completed')
       expect(completedAgents[0]?.author.kind === 'agent' && completedAgents[0].author.agentId).toBe(xiaomanId)
       expect(completedAgents[0]?.letter).toBe('handoff')
+      expect(completedAgents[0]?.hasUi).toBe(true)
+      expect(JSON.stringify(afterRelay)).not.toContain('room-card-detail')
+      const viewPath = `agent-rooms/${roomId}/messages/${completedAgents[0]!.id}/ui`
+      expect(await owner.json(viewPath)).toMatchObject({
+        cards: [{ document: { title: '工作量', blocks: [{ type: 'text', text: 'room-card-detail' }] } }],
+      })
+      expect((await workDevice.request(viewPath)).status).toBe(403)
+      expect((await owner.request(`agent-rooms/${roomId}/messages/${completedAgents[1]!.id}/ui`)).status).toBe(404)
       expect(completedAgents[1]?.author.kind === 'agent' && completedAgents[1].author.agentId).toBe(laozhouId)
       expect(completedAgents[1]?.relayDepth).toBe(1)
       expect(afterRelay.room.autoRelay).toBe(false)

@@ -1501,4 +1501,8 @@ Host 经 `HarnessInfo.extensionSupport` 给出当前适配器能报告的类别�
 
 ### Agent 专属技能
 
-会话私有的 `latch-skills` 只将 `list_skills`、`read_skill` 标为只读、无外部访问。是否逐次确认由 Harness 的监督配置决定。
+会话私有的 `latch-skills` 将 `list_skills`、`read_skill` 和启用的 `render_ui` 标为只读、无外部访问。是否逐次确认由 Harness 的监督配置决定。工具标题不授予权限。Codex 的审批预览有长度限制，完成后从同一 MCP 调用取完整参数，失败或取消不生成卡片。
+
+普通会话的 `latch-generative-ui` 指南介绍选择场景和字段，`latch-generative-ui-examples` 提供完整样例。指南写在 `guides.json`，旧会话升级仅补缺失的技能文件，不覆盖原有 `skills.json`。已绑定旧工具清单的空闲会话在能恢复时重新绑定。不接收 MCP 的 pi、只读 Cursor 和不能重绑的旧连接使用 Markdown 围栏提示。提示只随本次模型输入交付，不改 Latch 保存的用户原文或 CLI 配置。
+
+`render_ui` 通过独立入口 `src/ui-validator.ts` 使用与 Standard 一致的协议校验。源码模式按模块地址加载，Host 和桌面分发构建到 `dist/harness/ui-validator.js`。校验失败把具体字段交还模型修改，模块不可用时建议围栏。

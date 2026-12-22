@@ -254,6 +254,9 @@ export interface McpAppMeta {
   serverName: string
   toolName: string
   resourceUri: string
+  /** Absent on legacy cards, which can show saved text but cannot be relaunched. */
+  viewId?: string
+  specHash?: string
   title?: string
 }
 

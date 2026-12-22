@@ -3,6 +3,21 @@ import Testing
 @testable import LatchNativeCore
 
 struct GenerativeUITests {
+    @Test func acceptsUntitledCardsAndLegacyExpressionDelimiters() throws {
+        let source = #"{"state":{"rate":3},"blocks":[{"type":"text","text":"Hi"}]}"#
+        let document = try #require(LatchUIParser.parseFence(language: "latch-ui", source: source))
+        #expect(document.title == nil)
+        #expect(LatchUIParser.parseStreaming(language: "latch-ui", partialSource: source).document == document)
+        let tool = try NativeJSON.decode(Data(source.utf8))
+        #expect(LatchUIParser.decodeDocument(from: tool) == document)
+        let state = ["rate": LatchUIStateValue.number(3)]
+        #expect(LatchUIExpression.resolveChartNumber(fallback: 0, expr: "{{ rate * 2 }}", state: state) == 6)
+        #expect(LatchUIExpression.evaluateCondition(" {{ rate < 5 }} ", state: state))
+        #expect(!LatchUIExpression.evaluateCondition("{{ rate > 5 }}", state: state))
+        #expect(LatchUIExpression.evaluate("{{rate}} {{rate}}", state: state) == nil)
+        #expect(LatchUIParser.parseFence(language: "latch-widget", source: #"{"summary":"Hi","html":"Hello"}"#) == nil)
+    }
+
     @Test func parsesDeclarativeDocumentAndEvaluatesReactiveExpressions() throws {
         let json = """
         {

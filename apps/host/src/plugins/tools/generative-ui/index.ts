@@ -1,6 +1,6 @@
 import {
   GENERATIVE_UI_GUIDE,
-  GENERATIVE_UI_LIMITS,
+  GENERATIVE_UI_INPUT_SCHEMA,
   RENDER_UI_TOOL_NAME,
   summarizeLatchUi,
   validateLatchUiDocument,
@@ -20,22 +20,7 @@ export function createGenerativeUiPlugin(): HarnessPlugin {
     description:
       'Render inline Latch Generative UI in the conversation: either a declarative component document (`kind: "declarative"`, with optional stable `id`, `state`, `controls`, `metrics`, `facts`, `table` (supports `selectBind`), `chart` (supports reactive `valueExpr`/`valuesExpr`/`cellsExpr`), `progress`, `list`, `diff`, `tabs`, `collapse`, `callout`, `code`, `text`, `actions`, `form`) or a self-contained HTML widget (`kind: "widget"`, with optional stable `id`, `title`, `summary`, `html`, `height?`). Skip for short prose answers. Never include secrets, credentials, external network URLs, or fake approval/login UI.',
     requiresApproval: false,
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        version: { type: 'integer', enum: [1] },
-        kind: { type: 'string', enum: ['declarative', 'widget'] },
-        id: { type: 'string', maxLength: GENERATIVE_UI_LIMITS.maxIdChars },
-        title: { type: 'string', maxLength: GENERATIVE_UI_LIMITS.maxTitleChars },
-        subtitle: { type: 'string', maxLength: GENERATIVE_UI_LIMITS.maxSubtitleChars },
-        summary: { type: 'string', maxLength: GENERATIVE_UI_LIMITS.maxSummaryChars },
-        state: { type: 'object', additionalProperties: true },
-        blocks: { type: 'array', minItems: 1, maxItems: GENERATIVE_UI_LIMITS.maxBlocks, items: { type: 'object' } },
-        html: { type: 'string', maxLength: GENERATIVE_UI_LIMITS.maxWidgetBytes },
-        height: { type: 'integer', minimum: GENERATIVE_UI_LIMITS.minWidgetHeight, maximum: GENERATIVE_UI_LIMITS.maxWidgetHeight },
-      },
-    },
+    parameters: GENERATIVE_UI_INPUT_SCHEMA,
     async execute(args, context) {
       await Promise.resolve()
       context.signal.throwIfAborted()

@@ -1,5 +1,6 @@
 import { types } from 'node:util'
-import { simulatorInputDetail, simulatorInputOptions, simulatorInputTool } from '@latch-code/protocol'
+import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import { looksSecret, isSafeMcpUiUri, simulatorInputDetail, simulatorInputOptions, simulatorInputTool } from '@latch-code/protocol'
 import type { Approval, DataScope, Message, TaskDetail, ToolDetail } from '@latch-code/protocol'
 import type { ConversationText } from '@latch-code/sdk'
 
@@ -207,7 +208,25 @@ function workToolOutput(tool: ToolDetail, name: string | undefined): string | un
     : oldFileOutput(output, name)
 }
 
-function shownTool(tool: ToolDetail, name: string | undefined): ToolDetail {
+export function safeViewUri(uri: string): boolean {
+  if (!isSafeMcpUiUri(uri)) return false
+  try {
+    const decoded = decodeURIComponent(uri)
+    return !looksSecret(uri) && !looksSecret(decoded) && redactKnownSecrets(uri) === uri && redactKnownSecrets(decoded) === decoded
+  } catch {
+    return false
+  }
+}
+
+/** A saved view predating URI checks must never expose credentials, even to a full-scope device. */
+function visibleTool(tool: ToolDetail): ToolDetail {
+  if (!tool.mcpApp || safeViewUri(tool.mcpApp.resourceUri)) return tool
+  const { mcpApp: _privateView, ...visible } = tool
+  return visible
+}
+
+function shownTool(original: ToolDetail, name: string | undefined): ToolDetail {
+  const tool = visibleTool(original)
   const editing = isFileEdit(tool, name)
   if (!editing && tool.outputWithoutFiles === undefined) return tool
   const { diffs, input, output, outputWithoutFiles: _source, ...rest } = tool
@@ -332,7 +351,8 @@ function shownMessage(message: Message, child: (message: Message) => Message = s
 }
 
 /** Provenance remains Host-side even when the device may see every original file byte. */
-function allTool(tool: ToolDetail): ToolDetail {
+function allTool(original: ToolDetail): ToolDetail {
+  const tool = visibleTool(original)
   if (tool.outputWithoutFiles === undefined) return tool
   const { outputWithoutFiles: _source, ...visible } = tool
   return visible

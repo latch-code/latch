@@ -256,7 +256,7 @@ public indirect enum LatchUIBlock: Equatable, Sendable {
 
 public struct LatchUIDeclarativeDocument: Equatable, Sendable {
     public let id: String?
-    public let title: String
+    public let title: String?
     public let subtitle: String?
     public let state: [String: LatchUIStateValue]
     public let blocks: [LatchUIBlock]
@@ -274,7 +274,7 @@ public enum LatchUIDocument: Equatable, Sendable {
     case declarative(LatchUIDeclarativeDocument)
     case widget(LatchUIWidgetDocument)
 
-    public var title: String {
+    public var title: String? {
         switch self {
         case let .declarative(doc): return doc.title
         case let .widget(doc): return doc.title
@@ -533,8 +533,8 @@ public enum LatchUIParser {
             return .widget(LatchUIWidgetDocument(id: id, title: title, summary: summary, html: html, height: height))
         }
         guard kind == "declarative",
-              let title = nonEmpty(obj["title"]?.string),
               case let .array(rawBlocks) = obj["blocks"] ?? .null else { return nil }
+        let title = nonEmpty(obj["title"]?.string)
         let subtitle = nonEmpty(obj["subtitle"]?.string)
         var state: [String: LatchUIStateValue] = [:]
         if case let .object(rawState) = obj["state"] ?? .null {
@@ -1006,8 +1006,11 @@ public enum LatchUIExpression {
     private static let forbiddenIdents: Set<String> = ["__proto__", "prototype", "constructor"]
 
     public static func evaluate(_ expression: String, state: [String: LatchUIStateValue]) -> LatchUIStateValue? {
-        guard expression.count <= maxLength else { return nil }
-        guard let tokens = tokenize(expression), !tokens.isEmpty else { return nil }
+        guard expression.utf16.count <= maxLength else { return nil }
+        let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = trimmed.hasPrefix("{{") && trimmed.hasSuffix("}}")
+            ? String(trimmed.dropFirst(2).dropLast(2)) : trimmed
+        guard let tokens = tokenize(source), !tokens.isEmpty else { return nil }
         var parser = ExprParser(tokens: tokens, state: state)
         guard let value = parser.parseTernary(), parser.isAtEnd else { return nil }
         return value

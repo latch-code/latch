@@ -591,6 +591,7 @@ async function play(text) {
       'tool-missing-fields',
       'tool-not-started',
       'tool-simulator-input',
+      'tool-render-ui',
     ].includes(word)
   ) {
     // Codex starts the MCP call, then asks whether to run it, as the server's elicitation it marks as an approval.
@@ -610,6 +611,18 @@ async function play(text) {
           tool: 'search',
           arguments: { q: word === 'tool-parallel' ? `latch-${index}` : 'latch' },
         }))
+    if (word === 'tool-render-ui') {
+      tools[0] = {
+        server: 'latch-skills',
+        tool: 'render_ui',
+        arguments: {
+          kind: 'widget',
+          title: 'Demo',
+          summary: 'Sample',
+          html: '<p>' + 'a'.repeat(text.includes('long') ? 3_000 : 100) + '</p>',
+        },
+      }
+    }
     const calls = tools.map(tool => ({
       type: 'mcpToolCall',
       id: `mcp-${randomUUID()}`,

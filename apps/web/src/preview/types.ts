@@ -60,6 +60,7 @@ export type FrameEvent =
   | { type: 'widget-height'; px: number }
   | { type: 'widget-action'; kind: 'fill-prompt' | 'send-prompt' | 'copy'; text: string }
   | { type: 'widget-context'; summary: string }
+  | { type: 'widget-download'; filename: string; mimeType: string; dataUrl: string }
   | { type: 'mcp-call'; id: string; tool: string; argsJson: string }
   | { type: 'pong'; seq: number }
 export interface FrameOrigin {
@@ -73,6 +74,12 @@ export interface FrameInput {
   options?: Record<string, unknown>
   onMessage?: (data: unknown, origin: FrameOrigin) => void
   onChannel?: (send: ((message: FrameCommand) => void) | undefined) => void
+  /** Called once when the sandbox stops (handshake timeout, unexpected frame reload, or invalid message). */
+  onStopped?: () => void
+  /** Optional surface-specific accessible title and status copy (defaults to document preview wording). */
+  frameTitle?: string
+  loadingLabel?: string
+  stoppedLabel?: string
   /** Lays the frame out at this viewport and scales it to fit, centred. */
   canvas?: FrameCanvas
   /** Moves the keyboard into the frame once it shows, for a frame the person has just asked for. */
@@ -212,6 +219,20 @@ export function isFrameEvent(value: unknown): value is FrameEvent {
       )
     case 'widget-context':
       return keys(value, ['type', 'summary']) && typeof value.summary === 'string' && value.summary.length <= 2000
+    case 'widget-download': {
+      const allowedMime = new Set(['image/png', 'image/svg+xml', 'image/jpeg', 'image/webp', 'text/plain', 'text/csv', 'application/json'])
+      return (
+        keys(value, ['type', 'filename', 'mimeType', 'dataUrl'])
+        && typeof value.filename === 'string'
+        && /^[A-Za-z0-9._\u4e00-\u9fff -]{1,120}$/u.test(value.filename)
+        && !value.filename.includes('..')
+        && typeof value.mimeType === 'string'
+        && allowedMime.has(value.mimeType)
+        && typeof value.dataUrl === 'string'
+        && value.dataUrl.length <= 6_000_000
+        && value.dataUrl.toLowerCase().startsWith(`data:${value.mimeType}`)
+      )
+    }
     case 'pong':
       return keys(value, ['type', 'seq']) && integer(value.seq, 1_000_000)
     case 'mcp-call':

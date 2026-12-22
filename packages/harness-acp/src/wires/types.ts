@@ -34,6 +34,8 @@ export interface AgentWire {
   readonly stopping: boolean
   /** The process still reports work, including background sessions that outlive the parent prompt. */
   readonly hasRunningExecution?: boolean
+  /** The wire received session MCP servers, but its current mode withholds them from the model. */
+  readonly mcpDisabled?: boolean
   /**
    * A timeout or an aborted `signal` withdraws the request; a late reply is dropped. A wire that calls `onResult` does
    * so before it handles anything the agent wrote after the result, which awaiting the promise does not ensure; one that

@@ -431,6 +431,8 @@ private fun ConversationPane(
     },
     onDraftChange = { viewModel.updateDraft(sessionId, it) },
     onSendPrompt = { text, queue, steer -> viewModel.sendSessionPrompt(sessionId, text, queue, steer) },
+    onFillCardPrompt = { text -> viewModel.appendCardPrompt(sessionId, text) },
+    onSendCardPrompt = { text -> viewModel.sendSessionPrompt(sessionId, text, fromCard = true) },
     onCancelRun = { viewModel.cancelActiveRun(sessionId) },
     onToggleFollowUpMode = viewModel::toggleFollowUpSteerMode,
     onUploadAttachmentUri = { uri -> viewModel.uploadComposerAttachmentUri(sessionId, uri) },

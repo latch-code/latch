@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { setKnownSecrets } from '@latch-code/core/node-kit'
+import { GENERATIVE_UI_FENCE_HINT } from '@latch-code/protocol'
 import { AppError } from '@latch-code/sdk'
 import { createAcpAgentPlugin, forgetCommandLookups, setCommandSearch, type AgentRecord } from '../src/index.ts'
 import { authFacts } from '../src/auth.ts'
@@ -424,7 +425,7 @@ describe('choosing the Cursor route', () => {
     await expect(
       bridge.createTask({ prompt: 'hi', requestId: 'asks', cwd: workspace, config: [{ configId: 'mode', value: 'agent' }] }),
     ).rejects.toMatchObject({ status: 409, code: 'permission-ask-unavailable' })
-    const { sessionId } = await bridge.createTask({ prompt: 'hi', requestId: 'first', cwd: workspace })
+    const { sessionId } = await bridge.createTask({ prompt: 'hi', requestId: 'first', cwd: workspace, generativeUi: true })
     await expect.poll(async () => (await bridge.detail(sessionId)).summary.status, { timeout: 10_000 }).toBe('idle')
     const detail = await bridge.detail(sessionId)
     expect(detail.permission).toMatchObject({ approvals: 'none', expectedMode: 'read-only' })
@@ -433,6 +434,7 @@ describe('choosing the Cursor route', () => {
     expect(await readdir(marks)).toEqual([])
     expect((await calls(log)).find(call => call.call === 'create')).toMatchObject({ apiKey: KEY, tools: ['read', 'grep', 'glob', 'ls'] })
 
+    expect((await calls(log)).find(call => call.call === 'send')?.text).toBe(GENERATIVE_UI_FENCE_HINT + '\n\nhi')
     // The session's model and mode outlive its process: a new one resumes the agent and sets both again.
     await bridge.setConfig!(sessionId, 'model', 'gpt-5')
     await bridge.setConfig!(sessionId, 'mode', 'sandbox')
@@ -447,6 +449,7 @@ describe('choosing the Cursor route', () => {
       text: expect.stringContaining('whole'),
       model: { id: 'gpt-5' },
     })
+    expect(made.filter(call => call.call === 'send').at(-1)?.text).not.toContain(GENERATIVE_UI_FENCE_HINT)
     expect((await again.detail(sessionId)).permission).toMatchObject({ expectedMode: 'sandbox' })
     expect(made.filter(call => call.call === 'resume').at(-1)).toMatchObject({ sandbox: true })
   })

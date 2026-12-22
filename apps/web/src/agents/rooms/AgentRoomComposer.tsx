@@ -23,6 +23,7 @@ import {
 } from '../../composer/ComposerDictation.tsx'
 import { PromptEditor, type PromptInput } from '../../composer/PromptEditor.tsx'
 import type { PromptCatalogue } from '../../composer/prompt-tokens.ts'
+import { joinDraft } from '../../core/draftHandoff.ts'
 import { errorMessage, isUncertain, newRequestId } from '../../core/api.ts'
 import type { SendKey } from '../../preferences.ts'
 import { shellComputers } from '../../core/shell.ts'
@@ -49,7 +50,7 @@ import {
 
 export interface AgentRoomComposerHandle {
   insertStarterMention: (agentName: string) => void
-  setDraftText: (text: string) => void
+  setDraftText: (text: string, append?: boolean) => void
   focus: () => void
 }
 
@@ -249,8 +250,10 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         const next = current.startsWith(token) ? current : `${token}${current}`
         applyDraftEdit(next, token.length)
       },
-      setDraftText(text: string) {
-        applyDraftEdit(text, text.length)
+      setDraftText(text: string, append = false) {
+        const current = inputRef.current?.value ?? draftRef.current
+        const next = append ? joinDraft(current, text) : text
+        applyDraftEdit(next, next.length)
       },
       focus() {
         inputRef.current?.focus()
@@ -492,7 +495,8 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
         onOptimisticMessage({ ...optimisticBase, status: 'unknown' })
       } else {
         onOptimisticMessage(null)
-        setDraft(clean)
+        // Keep text inserted from a card while the previous send was in flight.
+        setDraft(current => joinDraft(clean, current))
         setSessionRefs(savedSessionRefs)
         setFileRefs(activeFiles)
         onToast({ text: errorMessage(cause), tone: 'error' })
@@ -551,7 +555,7 @@ export const AgentRoomComposer = memo(function AgentRoomComposer({
       } else {
         setPendingUnknown(null)
         onOptimisticMessage(null)
-        setDraft(payload.text)
+        setDraft(current => joinDraft(payload.text, current))
         setFileRefs(payload.fileRefs)
         onToast({ text: errorMessage(cause), tone: 'error' })
       }

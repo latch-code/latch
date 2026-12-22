@@ -1,16 +1,26 @@
-import { chromium, type Browser, type Page } from '@playwright/test'
+import { _electron, chromium, type Browser, type ElectronApplication, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { TaskDetail } from '@latch-code/protocol'
+import type { HarnessPlugin } from '@latch-code/sdk'
+import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
+import { writeHostState } from '@latch-code/host/host-state'
 import type { TestDevice } from '@latch-code/testkit'
 import { browserLaunchOptions, connected, enrollBrowser } from './helpers/browser.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
-import { noHorizontalOverflow } from './helpers/layout.ts'
+import { noHorizontalOverflow, openSession as openDesktopSession, settleShell } from './helpers/layout.ts'
 
 const OUTPUT = 'test-results/generative-ui'
+
+async function settleLayout(page: Page) {
+  await settleShell(page)
+  await page.waitForFunction(() =>
+    document.getAnimations().every(animation => animation.playState !== 'running' || animation.effect?.getTiming().iterations === Infinity),
+  )
+}
 
 const agentSource = (gatePath: string) => `
 import { readFileSync } from 'node:fs'
@@ -276,11 +286,11 @@ describe('generative UI end-to-end rendering, streaming state and visual layout'
     const stage = page.locator('[data-genui-stage]')
     await stage.waitFor({ state: 'visible', timeout: 5_000 })
     await expect.poll(async () => (await stage.textContent()) ?? '').toContain('Release Readiness')
-    await page.waitForTimeout(150)
+    await settleLayout(page)
     await noHorizontalOverflow(page)
     await page.screenshot({ path: join(OUTPUT, 'desktop-split-stage-sheet.png'), fullPage: false })
     await page.setViewportSize({ width: 1520, height: 860 })
-    await page.waitForTimeout(150)
+    await settleLayout(page)
     await noHorizontalOverflow(page)
     await page.screenshot({ path: join(OUTPUT, 'desktop-split-stage-wide.png'), fullPage: false })
     await page.setViewportSize({ width: 1280, height: 860 })
@@ -295,6 +305,7 @@ describe('generative UI end-to-end rendering, streaming state and visual layout'
       { name: 'desktop-light', width: 1280, height: 860, dark: false },
       { name: 'desktop-dark', width: 1280, height: 860, dark: true },
       { name: 'tablet-light', width: 820, height: 1024, dark: false },
+      { name: 'tablet-dark', width: 820, height: 1024, dark: true },
       { name: 'phone-light', width: 390, height: 844, dark: false },
       { name: 'phone-dark', width: 390, height: 844, dark: true },
     ] as const
@@ -305,14 +316,254 @@ describe('generative UI end-to-end rendering, streaming state and visual layout'
       await page.evaluate(dark => {
         document.documentElement.dataset.theme = dark ? 'dark' : 'light'
       }, view.dark)
-      await page.waitForTimeout(150)
+      await settleLayout(page)
       await noHorizontalOverflow(page)
       if (view.name === 'desktop-light') {
-        await cards.first().scrollIntoViewIfNeeded()
-        await page.waitForTimeout(100)
+        await cards
+          .first()
+          .locator('.genui-card-head')
+          .evaluate(node => node.scrollIntoView({ behavior: 'instant', block: 'center' }))
+        await settleLayout(page)
         await page.screenshot({ path: join(OUTPUT, 'desktop-light-top.png'), fullPage: false })
+        await cards.nth(1).scrollIntoViewIfNeeded()
+        await settleLayout(page)
       }
       await page.screenshot({ path: join(OUTPUT, `${view.name}.png`), fullPage: false })
     }
   })
+
+  it.skipIf(process.env.ELECTRON_E2E !== '1')(
+    'runs interactive latch-widget canvases in Electron with live theme preservation, body attributes, shims, PNG export, and 4-slot LRU pool',
+    async () => {
+      const drumHtml = `<!doctype html><html><body class="drum-body" style="padding:10px"><div class="row">
+        <button id="step" class="btn btn-primary">Step</button>
+        <span id="count">0</span>
+        <span id="shims"></span>
+      </div><script>
+        let n = 0;
+        document.getElementById('step').onclick = () => { document.getElementById('count').textContent = String(++n); };
+        history.replaceState({}, '', '#beat-1');
+        document.cookie = 'kit=808';
+        document.write('<p>ignored</p>');
+        document.getElementById('shims').textContent = document.cookie.includes('kit=808') ? 'shims-ok' : 'shims-bad';
+      </script></body></html>`
+
+      const posterHtml = `<!doctype html><html><body><div class="stack">
+        <canvas id="cv" width="240" height="120"></canvas>
+        <button id="export-png" class="btn btn-primary">导出 PNG</button>
+      </div><script>
+        const cv = document.getElementById('cv');
+        const ctx = cv.getContext('2d');
+        ctx.fillStyle = '#1f2937'; ctx.fillRect(0, 0, 240, 120);
+        document.getElementById('export-png').onclick = () => {
+          const a = document.createElement('a');
+          a.href = cv.toDataURL('image/png');
+          a.download = 'poster.png';
+          a.click();
+        };
+      </script></body></html>`
+
+      const fillerHtml = (label: string) =>
+        `<div class="card"><p id="tag">${label}</p></div><script>document.getElementById('tag').textContent='${label}-live';</script>`
+
+      let turns = 0
+      const widgetPlugin: HarnessPlugin = {
+        id: 'e2e-widget-provider',
+        name: 'E2E Widget Provider',
+        version: '1.0.0',
+        description: '',
+        activate(ctx) {
+          ctx.registerProvider({
+            id: 'widget-e2e',
+            name: 'Widget E2E',
+            model: 'widget-e2e',
+            async *stream() {
+              turns++
+              if (turns === 1) {
+                yield {
+                  type: 'tool-call',
+                  call: {
+                    id: 'w1',
+                    name: 'render_ui',
+                    arguments: { kind: 'widget', title: '01 填充卡片 A', summary: 'filler a', html: fillerHtml('a') },
+                  },
+                }
+                yield {
+                  type: 'tool-call',
+                  call: {
+                    id: 'w2',
+                    name: 'render_ui',
+                    arguments: { kind: 'widget', title: '02 填充卡片 B', summary: 'filler b', html: fillerHtml('b') },
+                  },
+                }
+                yield {
+                  type: 'tool-call',
+                  call: {
+                    id: 'w3',
+                    name: 'render_ui',
+                    arguments: { kind: 'widget', title: '03 八步鼓机', summary: 'drum', html: drumHtml },
+                  },
+                }
+                yield {
+                  type: 'tool-call',
+                  call: {
+                    id: 'w4',
+                    name: 'render_ui',
+                    arguments: { kind: 'widget', title: '04 日落回声海报', summary: 'poster', html: posterHtml },
+                  },
+                }
+                yield {
+                  type: 'tool-call',
+                  call: {
+                    id: 'w5',
+                    name: 'render_ui',
+                    arguments: { kind: 'widget', title: '05 填充卡片 C', summary: 'filler c', html: fillerHtml('c') },
+                  },
+                }
+                yield { type: 'finish', reason: 'tool-calls' }
+              } else {
+                yield { type: 'text', text: '五张交互画布已生成。' }
+                yield { type: 'finish', reason: 'stop' }
+              }
+            },
+          })
+        },
+      }
+
+      const desktopHost = await startTestHost({ demo: false, plugins: [widgetPlugin], presenceMode: 'manual' })
+      const electronDir = await mkdtemp(join(tmpdir(), 'latch-genui-electron-'))
+      let app: ElectronApplication | undefined
+      try {
+        const { sessionId } = await desktopHost.host.bridge.createTask({
+          prompt: 'Render 5 interactive widgets',
+          requestId: randomUUID(),
+          mode: 'agent',
+          model: { providerId: 'widget-e2e', model: 'widget-e2e' },
+        })
+        await poll(async () => (await desktopHost.host.bridge.detail(sessionId)).summary.status === 'idle', 'widget turn to settle')
+        await writeHostState(desktopHost.dataDir, {
+          version: 2,
+          pid: process.pid,
+          hostId: desktopHost.host.hostId,
+          instanceId: desktopHost.host.instanceId,
+          socketPath: desktopHost.host.socketPath,
+          loopbackOrigin: desktopHost.host.loopbackOrigin,
+          tlsOrigin: desktopHost.host.tlsOrigin ?? null,
+          startedAt: new Date().toISOString(),
+          dataDir: desktopHost.dataDir,
+        })
+        app = await _electron.launch({
+          args: [
+            resolve('apps/desktop/src/main.cjs'),
+            `--latch-host-state=${join(desktopHost.dataDir, 'host.json')}`,
+            `--latch-user-data=${join(electronDir, 'user-data')}`,
+            '--latch-onboarding=done',
+            '--use-mock-keychain',
+          ],
+          cwd: process.cwd(),
+          env: Object.fromEntries(
+            Object.entries(desktopShellEnvironment(process.env)).filter((entry): entry is [string, string] => entry[1] !== undefined),
+          ),
+        })
+        const win = await app.firstWindow()
+        win.setDefaultTimeout(20_000)
+        await win.getByRole('button', { name: '继续', exact: true }).click()
+        await win.locator('.app-shell[data-connection="connected"]').waitFor()
+        await openDesktopSession(win, sessionId)
+        await win.locator('.genui-card').nth(4).waitFor({ state: 'visible' })
+        await expect.poll(() => win.frames().filter(f => f.url().includes('widget.html')).length, { timeout: 10_000 }).toBe(4)
+
+        // Never show stopped document-preview errors.
+        expect(await win.getByText('文档预览已停止').count()).toBe(0)
+        // First card hibernated cleanly because 4-frame LRU pool is full.
+        expect(await win.getByRole('button', { name: '恢复画布' }).count()).toBe(1)
+
+        // Locate drum frame, verify body attributes + shims + click state, then toggle theme and assert state survives!
+        const drumFrame = await (async () => {
+          for (const frame of win.frames()) {
+            if (frame.url().includes('widget.html') && (await frame.locator('#step').count()) > 0) return frame
+          }
+          return undefined
+        })()
+        expect(drumFrame).toBeDefined()
+        await expect.poll(async () => await drumFrame!.locator('#shims').textContent(), { timeout: 5_000 }).toBe('shims-ok')
+        expect(await drumFrame!.evaluate(() => document.body.className)).toBe('drum-body')
+        // Compact drum widget must shrink below the old 320px minimum once settled.
+        await expect
+          .poll(async () => (await win.locator('.genui-card').nth(2).locator('.genui-widget-frame').boundingBox())?.height ?? 999, {
+            timeout: 5_000,
+          })
+          .toBeLessThan(260)
+        await settleShell(win)
+        // Frame-relative coordinates become stable only after the shell has positioned the transcript.
+        await win.locator('.genui-card').nth(2).scrollIntoViewIfNeeded()
+        await settleShell(win)
+        await drumFrame!.locator('#step').click()
+        await expect.poll(async () => await drumFrame!.locator('#count').textContent(), { timeout: 3_000 }).toBe('1')
+        await drumFrame!.locator('#step').click()
+        await expect.poll(async () => await drumFrame!.locator('#count').textContent(), { timeout: 3_000 }).toBe('2')
+
+        const nonceBefore = new URL(drumFrame!.url()).hash
+        await win.evaluate(() => {
+          document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'
+        })
+        await expect.poll(() => drumFrame!.evaluate(() => document.documentElement.dataset.theme)).toBe('dark')
+        expect(new URL(drumFrame!.url()).hash).toBe(nonceBefore)
+        expect(await drumFrame!.locator('#count').textContent()).toBe('2')
+        expect(await drumFrame!.evaluate(() => document.documentElement.dataset.theme)).toBe('dark')
+
+        // Poster PNG export button sends validated widget-download event and shows exported feedback.
+        await win.locator('.genui-card').nth(3).scrollIntoViewIfNeeded()
+        await settleShell(win)
+        const posterFrame = await (async () => {
+          for (const frame of win.frames()) {
+            if (frame.url().includes('widget.html') && (await frame.locator('#export-png').count()) > 0) return frame
+          }
+          return undefined
+        })()
+        expect(posterFrame).toBeDefined()
+        await posterFrame!.locator('#export-png').click()
+        await expect
+          .poll(async () => (await win.locator('.genui-card').nth(3).textContent()) ?? '', { timeout: 5_000 })
+          .toContain('已导出 poster.png')
+
+        // Resume hibernated slot 1 and verify it loads cleanly.
+        await win.locator('.genui-card').nth(0).scrollIntoViewIfNeeded()
+        await win.getByRole('button', { name: '恢复画布' }).first().click()
+        await expect
+          .poll(async () => await win.locator('.genui-card').nth(0).getByRole('button', { name: '重置画布' }).count(), {
+            timeout: 8_000,
+          })
+          .toBe(1)
+        expect(await win.getByText('文档预览已停止').count()).toBe(0)
+        // Resuming the first card evicts the next oldest one. Expanding the drum must then keep its inline state.
+        await expect.poll(() => win.locator('.genui-card').nth(1).getByRole('button', { name: '恢复画布' }).count()).toBe(1)
+        const drum = win.locator('.genui-card').nth(2)
+        await drum.getByRole('button', { name: '展开视图' }).click()
+        const modal = win.locator('dialog.genui-modal[open]')
+        const expanded = modal.locator('.genui-widget-frame')
+        await expanded.waitFor({ state: 'visible' })
+        const child = expanded.frameLocator('iframe')
+        await child.locator('#step').waitFor({ state: 'visible' })
+        await expect.poll(() => expanded.evaluate(element => element.hasAttribute('inert'))).toBe(false)
+        await expect.poll(() => drum.locator('.genui-widget-frame').evaluate(element => element.hasAttribute('inert'))).toBe(true)
+        await modal.evaluate(async el => {
+          await Promise.allSettled(el.getAnimations().map(animation => animation.finished))
+        })
+        await settleShell(win)
+        await child.locator('#step').click()
+        await expect.poll(() => child.locator('#count').textContent()).toBe('1')
+        await expect.poll(() => win.frames().filter(f => f.url().includes('widget.html')).length).toBe(4)
+        await modal.locator('[data-layer-close]').click()
+        await modal.waitFor({ state: 'hidden' })
+        await expect.poll(() => drum.locator('.genui-widget-frame').evaluate(element => element.hasAttribute('inert'))).toBe(false)
+        expect(await drumFrame!.locator('#count').textContent()).toBe('2')
+      } finally {
+        await app?.close()
+        await desktopHost.close()
+        await rm(electronDir, { recursive: true, force: true })
+      }
+    },
+    60_000,
+  )
 })

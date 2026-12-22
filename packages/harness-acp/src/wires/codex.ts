@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
   escapeSecurityText,
+  RENDER_UI_TOOL_NAME,
   readSessionSkills,
   boundSessionSkills,
   simulatorInputName,
@@ -2342,6 +2343,10 @@ export class CodexWire implements AgentWire {
         const ran = item.result != null || (item.error != null && item.status !== 'declined')
         if (ran && item.status !== 'declined') emit({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'in_progress' })
         const asked = mcp?.answered
+        // The bounded, escaped approval preview replaced the original input. Restore only the complete,
+        // matching call for rendering, never a preview or another call's arguments.
+        const renderUi = mcp?.server === 'latch-skills' && mcp.tool === RENDER_UI_TOOL_NAME
+        const uiRefused = renderUi && isRecord(item.result) && item.result.isError === true
         const mcpText =
           typeof item.error === 'string'
             ? item.error
@@ -2351,7 +2356,8 @@ export class CodexWire implements AgentWire {
         return emit({
           sessionUpdate: 'tool_call_update',
           toolCallId: id,
-          status: item.error ? 'failed' : (itemStatus(item.status) ?? 'completed'),
+          status: item.error || uiRefused ? 'failed' : (itemStatus(item.status) ?? 'completed'),
+          ...(renderUi && !uiRefused && item.status === 'completed' ? { title, rawInput: mcp.arguments } : {}),
           ...(mcpText ? { content: [{ type: 'content', content: { type: 'text', text: clip(mcpText, TOOL_TEXT_LIMIT) } }] } : {}),
           ...(asked ? {} : this.refusal(id, item.status)),
         })

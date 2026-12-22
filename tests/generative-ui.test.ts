@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   GENERATIVE_UI_LIMITS,
+  GENERATIVE_UI_EXAMPLES,
+  GENERATIVE_UI_GUIDE,
+  GENERATIVE_UI_FENCE_HINT,
+  GENERATIVE_UI_STANDARD_HINT,
+  collectBlockStateKeys,
+  resolveChartNumber,
   autoClosePartialJson,
   evaluateUiCondition,
   evaluateUiExpression,
@@ -17,6 +23,28 @@ import {
 } from '@latch-code/protocol'
 
 describe('generative-ui protocol', () => {
+  it('renders complete documents supplied to models, including the examples for all five chart variants', () => {
+    const examples = [GENERATIVE_UI_EXAMPLES, GENERATIVE_UI_GUIDE, GENERATIVE_UI_STANDARD_HINT, GENERATIVE_UI_FENCE_HINT].flatMap(guide =>
+      guide.split('\n').filter(line => line.startsWith('{')),
+    )
+    const variants = new Set<string>()
+    for (const source of examples) {
+      const checked = validateLatchUiDocument(JSON.parse(source))
+      if (!checked.ok) throw new Error(checked.error)
+      if (checked.document.kind === 'declarative')
+        for (const block of checked.document.blocks) if (block.type === 'chart') variants.add(block.variant)
+    }
+    expect(variants.size).toBe(5)
+  })
+
+  it('resolves expressions from older skill templates and tracks their state dependencies', () => {
+    for (const expr of ['rate * 2', '{{ rate * 2 }}']) {
+      expect(resolveChartNumber(0, expr, { rate: 3 })).toBe(6)
+      expect(collectBlockStateKeys({ type: 'progress', items: [{ label: 'usage', value: 0, valueExpr: expr }] })).toEqual(new Set(['rate']))
+    }
+    expect(evaluateUiCondition('{{ rate > 5 }}', { rate: 3 })).toBe(false)
+  })
+
   it('validates a full declarative document with reactive state, controls, charts, table, tabs, actions and form', () => {
     const result = validateLatchUiDocument({
       title: 'Release Performance Summary',

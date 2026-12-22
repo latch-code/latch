@@ -11,7 +11,13 @@ import { GenerativeUiCard, GenerativeUiFence } from '../src/generative-ui/Genera
 import { GenerativeUiStage } from '../src/generative-ui/GenerativeUiStage.tsx'
 import { GenerativeUiStageProvider } from '../src/generative-ui/stageContext.tsx'
 import { activateWidgetSlot, clearWidgetPool, isWidgetSlotActive } from '../src/generative-ui/widgetPool.ts'
+import { isFrameEvent, type FrameInput } from '../src/preview/types.ts'
+import * as frames from '../src/preview/FileSandbox.tsx'
 import { MessageContent } from '../src/MessageContent.tsx'
+import { RoomAgentText } from '../src/agents/rooms/RoomMessageText.tsx'
+import * as roomApi from '../src/core/api.ts'
+import * as viewport from '../src/preview/viewportGate.ts'
+import { secureSurfaceOpen } from '../src/plugin-pages/secureCover.ts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -36,6 +42,7 @@ afterEach(() => {
     item.host.remove()
   }
   clearWidgetPool()
+  vi.restoreAllMocks()
 })
 
 const calculatorDoc: LatchUiDeclarativeDocument = {
@@ -147,9 +154,9 @@ describe('DeclarativeRenderer reactive state and streaming reconciliation', () =
     expect(filtered).toEqual(['gamma'])
   })
 
-  it('requires visible confirmation for send-prompt, fills draft for fill-prompt, and blocks secret-like form input', () => {
+  it('requires visible confirmation for send-prompt, fills draft for fill-prompt, and blocks secret-like form input', async () => {
     const fillPrompt = vi.fn()
-    const sendPrompt = vi.fn()
+    const sendPrompt = vi.fn().mockResolvedValue(true)
     const actions: GenerativeUiActions = { canWrite: true, canRunWidgetScripts: false, fillPrompt, sendPrompt }
     const doc: LatchUiDeclarativeDocument = {
       version: 1,
@@ -198,10 +205,11 @@ describe('DeclarativeRenderer reactive state and streaming reconciliation', () =
     expect(host.querySelector('.genui-confirm-strip')?.textContent).toContain('Run full production rollout with verification')
 
     const confirmSend = [...host.querySelectorAll('.genui-confirm-actions button')][0] as HTMLButtonElement
-    act(() => {
+    await act(async () => {
       confirmSend.click()
     })
     expect(sendPrompt).toHaveBeenCalledWith('Run full production rollout with verification')
+    expect(host.querySelector('.genui-feedback')?.textContent).toMatch(/已发送|Sent/u)
 
     // Form blocks secret-looking tokens
     const input = host.querySelector('form input') as HTMLInputElement
@@ -410,5 +418,245 @@ describe('widgetPool LRU cap and conversation/export integration', () => {
       ;(versionBtns[0] as HTMLButtonElement).click()
     })
     expect(host.querySelector('[data-genui-stage]')?.textContent).toContain('120 ms')
+  })
+
+  it('shows a restart notice instead of mounting a broken widget iframe when running on an older desktop shell', () => {
+    const widgetDoc = {
+      version: 1 as const,
+      kind: 'widget' as const,
+      title: '03 八步鼓机',
+      summary: '8-step beat box',
+      html: '<p>beats</p>',
+    }
+    const actions: GenerativeUiActions = {
+      canWrite: true,
+      canRunWidgetScripts: false,
+      widgetShellNeedsRestart: true,
+    }
+    const { host } = mount(
+      createElement(
+        GenerativeUiActionContext.Provider,
+        { value: actions },
+        createElement(GenerativeUiCard, { document: widgetDoc, rawSource: JSON.stringify(widgetDoc) }),
+      ),
+    )
+    expect(host.textContent).toContain('重启 Latch 桌面端')
+    expect(host.querySelector('iframe')).toBeNull()
+  })
+
+  it('validates widget-download events strictly and rejects unsafe MIME types or path traversal', () => {
+    expect(
+      isFrameEvent({
+        type: 'widget-download',
+        filename: 'poster-01.png',
+        mimeType: 'image/png',
+        dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      }),
+    ).toBe(true)
+    expect(
+      isFrameEvent({
+        type: 'widget-download',
+        filename: '../evil.png',
+        mimeType: 'image/png',
+        dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      }),
+    ).toBe(false)
+    expect(
+      isFrameEvent({
+        type: 'widget-download',
+        filename: 'run.html',
+        mimeType: 'text/html',
+        dataUrl: 'data:text/html,<script>alert(1)</script>',
+      }),
+    ).toBe(false)
+    expect(
+      isFrameEvent({
+        type: 'widget-download',
+        filename: 'mismatch.png',
+        mimeType: 'image/png',
+        dataUrl: 'https://evil.example/a.png',
+      }),
+    ).toBe(false)
+  })
+})
+
+describe('Generative UI delivery and revision boundaries', () => {
+  it('requires confirmation for matching button labels and never reports an unconfirmed request as sent', async () => {
+    let resolve!: (ok: boolean) => void
+    const sendPrompt = vi.fn(
+      () =>
+        new Promise<boolean>(done => {
+          resolve = done
+        }),
+    )
+    const actions: GenerativeUiActions = { canWrite: true, canRunWidgetScripts: false, sendPrompt }
+    const doc: LatchUiDeclarativeDocument = {
+      version: 1,
+      kind: 'declarative',
+      blocks: [{ type: 'actions', items: [{ id: 'continue', label: 'Continue', action: { type: 'send-prompt', prompt: 'Continue' } }] }],
+    }
+    const { host } = mount(
+      createElement(GenerativeUiActionContext.Provider, { value: actions }, createElement(DeclarativeRenderer, { document: doc })),
+    )
+    act(() => host.querySelector('button')!.click())
+    expect(sendPrompt).not.toHaveBeenCalled()
+    const send = host.querySelector<HTMLButtonElement>('.genui-confirm-strip[data-secure] button')!
+    act(() => {
+      send.click()
+      send.click()
+    })
+    expect(sendPrompt).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('.genui-feedback')).toBeNull()
+    await act(async () => resolve(false))
+    expect(host.querySelector('.genui-feedback')?.textContent).toMatch(/发送状态|delivery status/u)
+    expect(host.querySelector('.genui-confirm-strip')).toBeNull()
+  })
+
+  it('only exempts the canvas’s own non-secure dialog', () => {
+    const own = document.createElement('dialog')
+    own.className = 'genui-modal'
+    own.open = true
+    const frame = document.createElement('div')
+    own.append(frame)
+    const other = document.createElement('dialog')
+    other.open = true
+    for (const d of [own, other]) Object.defineProperty(d, 'getClientRects', { value: () => [new DOMRect()] })
+    const root = { querySelectorAll: () => [own] }
+    expect(secureSurfaceOpen(root, frame)).toBe(false)
+    expect(secureSurfaceOpen({ querySelectorAll: () => [own, other] }, frame)).toBe(true)
+    own.dataset.secure = ''
+    expect(secureSurfaceOpen(root, frame)).toBe(true)
+  })
+
+  it('keeps a stable revision when older Markdown history loads or remounts', () => {
+    const render = (ids: string[]) =>
+      createElement(
+        GenerativeUiStageProvider,
+        null,
+        ...ids.map(id =>
+          createElement(MessageContent, {
+            key: id,
+            messageId: id,
+            messageAt: `2026-01-0${id}T00:00:00Z`,
+            text: [
+              'before',
+              '',
+              '```latch-ui',
+              JSON.stringify({ id: 'demo', title: 'rev ' + id, blocks: [{ type: 'text', text: 'Body' }] }),
+              '```',
+            ].join('\n'),
+          }),
+        ),
+        createElement(GenerativeUiStage, { key: 'stage' }),
+      )
+    const { host, root } = mount(render(['2']))
+    act(() => host.querySelector<HTMLButtonElement>('.genui-pin-btn')!.click())
+    act(() => root.render(render(['1', '2'])))
+    expect(host.querySelector('[data-genui-stage]')?.textContent).toContain('rev 2')
+    act(() => root.render(render(['1'])))
+    act(() => root.render(render(['1', '2'])))
+    expect(host.querySelectorAll('.genui-version-pill')).toHaveLength(2)
+    expect(host.querySelector('.genui-version-pill[aria-pressed=true]')?.textContent).toBe('v2')
+  })
+
+  it('fetches tool cards only near the room viewport and cancels obsolete loads', async () => {
+    const seen = vi.spyOn(viewport, 'useSeen').mockReturnValue(false)
+    const load = vi.spyOn(roomApi, 'api').mockResolvedValue({ cards: [{ messageId: 'tool1', document: calculatorDoc }] })
+    const message = (id: string) =>
+      createElement(RoomAgentText, {
+        key: id,
+        roomId: 'r1',
+        messageId: id,
+        messageAt: '2026-12-01T00:00:00Z',
+        text: 'Results',
+        agents: [],
+        hasUi: true,
+      })
+    const { host, root } = mount(message('m1'))
+    expect(load).not.toHaveBeenCalled()
+    seen.mockReturnValue(true)
+    await act(async () => root.render(message('m2')))
+    expect(load).toHaveBeenCalledWith('agent-rooms/r1/messages/m2/ui', expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(host.querySelector('.genui-card')?.textContent).toContain(calculatorDoc.title!)
+    act(() => root.render(null))
+    expect(load.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+  })
+})
+
+describe('MCP view lifetimes', () => {
+  const card = (canRunWidgetScripts: boolean) =>
+    createElement(
+      GenerativeUiActionContext.Provider,
+      { value: { sessionId: 's1', canWrite: true, canRunWidgetScripts } },
+      createElement(GenerativeUiCard, {
+        mcpApp: {
+          viewId: 'view1',
+          serverId: 'server1',
+          serverName: 'Preview',
+          toolName: 'chart',
+          resourceUri: 'ui://preview/chart',
+        },
+      }),
+    )
+
+  it('does not evict live widgets for a late resource after unmount or an unopened static preview', async () => {
+    vi.spyOn(viewport, 'useSeen').mockReturnValue(true)
+    let resolve!: (value: { html: string }) => void
+    const load = vi
+      .spyOn(roomApi, 'api')
+      .mockReturnValueOnce(
+        new Promise(done => {
+          resolve = done
+        }),
+      )
+      .mockResolvedValueOnce({ html: '<p>ready</p>' })
+    for (const id of ['s1', 's2', 's3', 's4']) activateWidgetSlot(id)
+    const first = mount(card(true))
+    act(() => first.host.querySelector<HTMLButtonElement>('.genui-widget-gate button')!.click())
+    expect(load).toHaveBeenCalledTimes(1)
+    act(() => first.root.render(null))
+    expect(load.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+    await act(async () => resolve({ html: '<p>late</p>' }))
+    expect(isWidgetSlotActive('s1')).toBe(true)
+
+    const second = mount(card(false))
+    await act(async () => second.host.querySelector<HTMLButtonElement>('.genui-widget-gate button')!.click())
+    expect(second.host.textContent).toMatch(/静态|Static preview/u)
+    expect(second.host.querySelector('iframe')).toBeNull()
+    expect(isWidgetSlotActive('s1')).toBe(true)
+  })
+
+  it('does not deliver an old UI tool response to a replacement frame reusing the same request ID', async () => {
+    vi.spyOn(viewport, 'useSeen').mockReturnValue(true)
+    let frame!: FrameInput
+    vi.spyOn(frames, 'FileSandbox').mockImplementation(props => {
+      frame = props
+      return createElement('div')
+    })
+    let resolve!: (value: { text: string }) => void
+    const load = vi
+      .spyOn(roomApi, 'api')
+      .mockResolvedValueOnce({ html: '<p>ready</p>' })
+      .mockReturnValueOnce(
+        new Promise(done => {
+          resolve = done
+        }),
+      )
+      .mockResolvedValueOnce({ text: 'current' })
+    const { host } = mount(card(true))
+    await act(async () => host.querySelector<HTMLButtonElement>('.genui-widget-gate button')!.click())
+    const send = () =>
+      frame.onMessage!({ type: 'mcp-call', id: 'm1', tool: 'read', argsJson: '{}' }, { versionKey: frame.versionKey, data: frame.data })
+    const old = vi.fn()
+    const current = vi.fn()
+    frame.onChannel!(old)
+    send()
+    expect(load).toHaveBeenCalledTimes(2)
+    frame.onChannel!(undefined)
+    frame.onChannel!(current)
+    await act(async () => resolve({ text: 'obsolete' }))
+    expect(current).not.toHaveBeenCalled()
+    await act(async () => send())
+    expect(current).toHaveBeenCalledExactlyOnceWith({ type: 'mcp-result', id: 'm1', text: 'current' })
   })
 })

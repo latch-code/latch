@@ -30,12 +30,91 @@ document.addEventListener('securitypolicyviolation', event => {
   send({ type: 'html', blocked: Math.min(blocked, 100_000), ...(settled ? { settled: true } : {}) })
 })
 
+const ALLOWED_EXPORT_MIMES = new Set([
+  'image/png',
+  'image/svg+xml',
+  'image/jpeg',
+  'image/webp',
+  'text/plain',
+  'text/csv',
+  'application/json',
+])
+
+const MAX_EXPORT_DATA_URL = 6_000_000
+
+function sanitizeExportFilename(raw: string | null, mimeType: string): string {
+  const ext =
+    mimeType === 'image/png'
+      ? 'png'
+      : mimeType === 'image/svg+xml'
+        ? 'svg'
+        : mimeType === 'image/jpeg'
+          ? 'jpg'
+          : mimeType === 'image/webp'
+            ? 'webp'
+            : mimeType === 'text/csv'
+              ? 'csv'
+              : mimeType === 'application/json'
+                ? 'json'
+                : 'txt'
+  const cleaned = (raw ?? '')
+    .trim()
+    .replaceAll('..', '')
+    .replace(/[^A-Za-z0-9._\u4e00-\u9fff -]/gu, '_')
+    .slice(0, 110)
+    .trim()
+  return cleaned || `latch-export.${ext}`
+}
+
+const trackedBlobs = new Map<string, Blob>()
+const MAX_TRACKED_BLOBS = 32
+
+function handleAnchorDownload(anchor: HTMLAnchorElement): boolean {
+  if (!anchor.hasAttribute('download') || !hasUserActivation()) return false
+  const href = (anchor.getAttribute('href') ?? '').trim()
+  if (!href) return false
+  if (href.startsWith('data:')) {
+    const match = /^data:([A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+)(?:;[^,]*)?,/iu.exec(href)
+    const mimeType = match?.[1]?.toLowerCase()
+    if (!mimeType || !ALLOWED_EXPORT_MIMES.has(mimeType) || href.length > MAX_EXPORT_DATA_URL) return true
+    send({
+      type: 'widget-download',
+      filename: sanitizeExportFilename(anchor.getAttribute('download'), mimeType),
+      mimeType,
+      dataUrl: href,
+    })
+    return true
+  }
+  if (href.startsWith('blob:')) {
+    const blob = trackedBlobs.get(href)
+    if (!blob) return true
+    const downloadName = anchor.getAttribute('download')
+    const mimeType = (blob.type || 'text/plain').split(';')[0]!.trim().toLowerCase()
+    if (!ALLOWED_EXPORT_MIMES.has(mimeType) || blob.size > 4_200_000) return true
+    const reader = new FileReader()
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : ''
+      if (!dataUrl || dataUrl.length > MAX_EXPORT_DATA_URL) return
+      send({
+        type: 'widget-download',
+        filename: sanitizeExportFilename(downloadName, mimeType),
+        mimeType,
+        dataUrl,
+      })
+    }
+    reader.readAsDataURL(blob)
+    return true
+  }
+  return false
+}
+
 document.addEventListener(
   'click',
   event => {
     const anchor = event.target instanceof Element ? event.target.closest('a') : null
     if (!anchor) return
     event.preventDefault()
+    if (anchor instanceof HTMLAnchorElement && handleAnchorDownload(anchor)) return
     if (!event.isTrusted) return
     const href = anchor.getAttribute('href') ?? anchor.getAttribute('xlink:href') ?? ''
     if (href.startsWith('#')) {
@@ -104,11 +183,15 @@ function applyTheme(theme: 'light' | 'dark', tokens?: Record<string, string>) {
 }
 
 function reportHeight(forced?: number) {
-  const raw =
-    typeof forced === 'number' && Number.isFinite(forced)
-      ? forced
-      : Math.max(document.body?.scrollHeight ?? 0, document.documentElement?.scrollHeight ?? 0)
-  const px = Math.max(120, Math.min(720, Math.ceil(raw)))
+  let measured = 0
+  if (typeof forced === 'number' && Number.isFinite(forced)) {
+    measured = forced
+  } else if (document.body) {
+    // Measure body content height without clamping to the iframe's current viewport height so widgets both grow and shrink.
+    const bodyRect = document.body.getBoundingClientRect().height
+    measured = Math.max(document.body.scrollHeight, bodyRect)
+  }
+  const px = Math.max(120, Math.min(720, Math.ceil(measured)))
   if (px === lastHeight) return
   lastHeight = px
   send({ type: 'widget-height', px })
@@ -179,6 +262,8 @@ function createMemoryStorage(): Storage {
   })
 }
 
+const MAX_COOKIES = 100
+
 function installSandboxShims() {
   for (const name of ['localStorage', 'sessionStorage'] as const) {
     try {
@@ -189,6 +274,96 @@ function installSandboxShims() {
       } catch {
         /* Disallowed by browser. */
       }
+    }
+  }
+  try {
+    void document.cookie
+  } catch {
+    try {
+      const jar = new Map<string, string>()
+      Object.defineProperty(document, 'cookie', {
+        configurable: true,
+        get: () => [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; '),
+        set: (raw: string) => {
+          const parts = String(raw).split(';')
+          const pair = parts[0]?.trim()
+          if (!pair) return
+          const eq = pair.indexOf('=')
+          const key = (eq === -1 ? '' : pair.slice(0, eq)).trim()
+          const value = (eq === -1 ? pair : pair.slice(eq + 1)).trim()
+          const expired = parts.slice(1).some(attr => {
+            const trimmed = attr.trim()
+            if (/^max-age\s*=\s*(?:0|-)/iu.test(trimmed)) return true
+            const expires = /^expires\s*=\s*(.+)$/iu.exec(trimmed)
+            if (!expires) return false
+            const time = Date.parse(expires[1]!)
+            return Number.isFinite(time) && time <= Date.now()
+          })
+          if (expired) {
+            jar.delete(key)
+            return
+          }
+          if (!jar.has(key) && jar.size >= MAX_COOKIES) return
+          jar.set(key, value)
+        },
+      })
+    } catch {
+      /* Disallowed by browser. */
+    }
+  }
+  for (const method of ['replaceState', 'pushState'] as const) {
+    const original = history[method]
+    if (typeof original !== 'function') continue
+    history[method] = function (state: unknown, unused: string, url?: string | URL | null) {
+      try {
+        return url === undefined ? original.call(this, state, unused) : original.call(this, state, unused, url)
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'SecurityError' && url !== undefined) {
+          try {
+            return original.call(this, state, unused)
+          } catch {
+            return undefined
+          }
+        }
+        throw error
+      }
+    }
+  }
+  // Track Blob URLs created inside the sandbox so `<a download>` works under `connect-src 'none'` without `fetch()`.
+  const nativeCreateObjectURL = URL.createObjectURL.bind(URL)
+  const nativeRevokeObjectURL = URL.revokeObjectURL.bind(URL)
+  URL.createObjectURL = (obj: Blob | MediaSource) => {
+    const url = nativeCreateObjectURL(obj)
+    if (obj instanceof Blob) {
+      trackedBlobs.delete(url)
+      trackedBlobs.set(url, obj)
+      while (trackedBlobs.size > MAX_TRACKED_BLOBS) {
+        const oldest = trackedBlobs.keys().next().value
+        if (oldest === undefined) break
+        trackedBlobs.delete(oldest)
+      }
+    }
+    return url
+  }
+  URL.revokeObjectURL = (url: string) => {
+    trackedBlobs.delete(url)
+    nativeRevokeObjectURL(url)
+  }
+  // Detached `<a download>` anchors (e.g. canvas PNG export) never reach document click listeners.
+  const nativeAnchorClick = HTMLAnchorElement.prototype.click
+  HTMLAnchorElement.prototype.click = function () {
+    if (this.hasAttribute('download') && handleAnchorDownload(this)) return
+    return nativeAnchorClick.call(this)
+  }
+  // Prevent untrusted widget scripts from calling document open/write which would clear the frame and fire a second load.
+  for (const name of ['open', 'write', 'writeln'] as const) {
+    try {
+      Object.defineProperty(document, name, {
+        configurable: true,
+        value: name === 'open' ? () => document : () => {},
+      })
+    } catch {
+      /* Disallowed by browser. */
     }
   }
 }
@@ -494,7 +669,7 @@ async function runScripts(scripts: HTMLScriptElement[]) {
 }
 
 const BASE_CSS = [
-  'html,body{margin:0;padding:0;background:transparent;color:var(--ink,#17171a);font-family:var(--font,system-ui,-apple-system,sans-serif);font-size:13.5px;line-height:1.5;box-sizing:border-box}',
+  'html,body{margin:0;padding:0;height:auto;min-height:0;background:transparent;color:var(--ink,#17171a);font-family:var(--font,system-ui,-apple-system,sans-serif);font-size:13.5px;line-height:1.5;box-sizing:border-box}',
   '*,*::before,*::after{box-sizing:border-box}',
   'body{padding:12px 14px;overflow-x:auto}',
   '.stack{display:flex;flex-direction:column;gap:10px}',
@@ -559,6 +734,16 @@ async function render(data: ArrayBuffer, mcpInitial?: { toolName: string; output
       }
     }
   }
+  // Preserve sanitized root/body attributes (classes, inline styles, lang, data-*) without clobbering Latch's data-theme.
+  for (const [from, to] of [
+    [parsed.documentElement, document.documentElement],
+    [parsed.body, document.body],
+  ] as const) {
+    for (const attribute of from.attributes) {
+      if (to === document.documentElement && attribute.name.toLowerCase() === 'data-theme') continue
+      to.setAttributeNode(attribute.cloneNode() as Attr)
+    }
+  }
   const baseStyle = document.createElement('style')
   baseStyle.textContent = BASE_CSS
   const head = [baseStyle, ...parsed.head.childNodes]
@@ -577,7 +762,15 @@ async function render(data: ArrayBuffer, mcpInitial?: { toolName: string; output
   if (typeof ResizeObserver === 'function') {
     const observer = new ResizeObserver(scheduleHeight)
     observer.observe(document.body)
-    observer.observe(document.documentElement)
+  }
+}
+
+const READY_RETRY_MS = [50, 150, 400, 1000] as const
+let readyRetryTimer: ReturnType<typeof setTimeout> | undefined
+function clearReadyRetry() {
+  if (readyRetryTimer !== undefined) {
+    clearTimeout(readyRetryTimer)
+    readyRetryTimer = undefined
   }
 }
 
@@ -595,6 +788,7 @@ const initialize = (event: MessageEvent<unknown>) => {
     || event.ports.length !== 1
   )
     return
+  clearReadyRetry()
   window.removeEventListener('message', initialize)
   port = event.ports[0]
   port!.onmessage = message => {
@@ -634,6 +828,15 @@ const initialize = (event: MessageEvent<unknown>) => {
 
 if (nonce && /^[A-Za-z0-9_-]{20,128}$/u.test(nonce)) {
   window.addEventListener('message', initialize)
-  parent.postMessage({ type: 'ready', protocol: 1, nonce }, '*')
+  const announceReady = (attempt: number) => {
+    if (port) return
+    parent.postMessage({ type: 'ready', protocol: 1, nonce }, '*')
+    const delay = READY_RETRY_MS[attempt]
+    if (delay !== undefined) readyRetryTimer = setTimeout(() => announceReady(attempt + 1), delay)
+  }
+  announceReady(0)
 }
-window.addEventListener('pagehide', () => port?.close())
+window.addEventListener('pagehide', () => {
+  clearReadyRetry()
+  port?.close()
+})

@@ -88,10 +88,12 @@ function useStreamingDocument(language: string, source: string, closed: boolean)
     return () => clearTimeout(timer)
   }, [source, closed])
 
+  const input = closed ? source : sampled
   return useMemo(() => {
-    if (closed) return { closed: true as const, parsed: parseLatchUiCached(language, source) }
-    return { closed: false as const, streaming: parseLatchUiStreaming(language, sampled) }
-  }, [language, source, sampled, closed])
+    if (closed) return { closed: true as const, parsed: parseLatchUiCached(language, input) }
+    const streaming = parseLatchUiStreaming(language, input)
+    return { closed: false as const, streaming, title: streaming.title ?? peekLatchUiTitle(language, input), input }
+  }, [language, input, closed])
 }
 
 /**
@@ -103,7 +105,11 @@ export const GenerativeUiFence = memo(function GenerativeUiFence({
   language,
   source,
   closed,
+  revisionId,
+  messageAt,
 }: {
+  revisionId?: string
+  messageAt?: string
   language: string
   source: string
   closed: boolean
@@ -114,9 +120,9 @@ export const GenerativeUiFence = memo(function GenerativeUiFence({
 
   if (!state.closed) {
     const partialDoc = state.streaming.document
-    const title = state.streaming.title ?? peekLatchUiTitle(language, source)
+    const title = state.title
     if (partialDoc) {
-      return <GenerativeUiCard document={partialDoc} rawSource={source} streaming />
+      return <GenerativeUiCard document={partialDoc} rawSource={state.input} streaming revisionId={revisionId} messageAt={messageAt} />
     }
     return (
       <section className="genui-card is-streaming" aria-busy="true">
@@ -150,7 +156,7 @@ export const GenerativeUiFence = memo(function GenerativeUiFence({
     )
   }
 
-  return <GenerativeUiCard document={state.parsed.document} rawSource={source} />
+  return <GenerativeUiCard document={state.parsed.document} rawSource={source} revisionId={revisionId} messageAt={messageAt} />
 })
 
 /** Renders a standalone tool row carrying `ToolDetail.ui` (from `render_ui`) or `ToolDetail.mcpApp` (SEP-1865). */
@@ -158,8 +164,9 @@ export const GenerativeUiToolRow = memo(function GenerativeUiToolRow({ message }
   const ui = message.tool?.ui
   const mcpApp = message.tool?.mcpApp
   const raw = useMemo(() => (ui ? JSON.stringify(ui, null, 2) : undefined), [ui])
-  if (ui) return <GenerativeUiCard document={ui} rawSource={raw} />
-  if (mcpApp) return <GenerativeUiCard mcpApp={mcpApp} mcpOutput={message.tool?.output} />
+  if (ui) return <GenerativeUiCard document={ui} rawSource={raw} revisionId={message.id} messageAt={message.createdAt} />
+  if (mcpApp)
+    return <GenerativeUiCard revisionId={message.id} messageAt={message.createdAt} mcpApp={mcpApp} mcpOutput={message.tool?.output} />
   return null
 })
 
@@ -168,16 +175,21 @@ export function GenerativeUiCard({
   mcpApp,
   mcpOutput,
   rawSource,
+  revisionId,
+  messageAt,
   streaming = false,
 }: {
   document?: LatchUiDocument
   mcpApp?: McpAppMeta
   mcpOutput?: string
   rawSource?: string
+  revisionId?: string
+  messageAt?: string
   streaming?: boolean
 }) {
   useLocale()
-  const instanceId = useId()
+  const localId = useId()
+  const instanceId = revisionId ?? localId
   const stage = useGenerativeUiStage()
   const [showSource, setShowSource] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -188,12 +200,12 @@ export function GenerativeUiCard({
   const badgeLabel = mcpApp ? COPY.mcpBadge(mcpApp.serverName) : document?.kind === 'widget' ? COPY.widgetBadge : COPY.uiBadge
 
   const semanticId = document?.id
-  const artifactKey = semanticId ?? instanceId
+  const artifactKey = semanticId ? `doc:${semanticId}` : `card:${instanceId}`
   const stageArtifact = useMemo<StageArtifact>(
     () => ({
       instanceId,
+      messageAt,
       key: artifactKey,
-      versioned: Boolean(semanticId),
       title,
       ...(subtitle ? { subtitle } : {}),
       badge: badgeLabel,
@@ -202,7 +214,7 @@ export function GenerativeUiCard({
       ...(mcpOutput !== undefined ? { mcpOutput } : {}),
       ...(rawSource !== undefined ? { rawSource } : {}),
     }),
-    [instanceId, artifactKey, semanticId, title, subtitle, badgeLabel, document, mcpApp, mcpOutput, rawSource],
+    [instanceId, messageAt, artifactKey, title, subtitle, badgeLabel, document, mcpApp, mcpOutput, rawSource],
   )
 
   // Keep versioned artifacts registered in the Split Stage so follow-up turns sharing `document.id` auto-advance.
@@ -245,10 +257,10 @@ export function GenerativeUiCard({
       return <DeclarativeRenderer document={document} />
     }
     if (document?.kind === 'widget') {
-      return <WidgetSandbox widget={document} expanded={isExpanded} />
+      return <WidgetSandbox widget={document} expanded={isExpanded} expanding={expanded && !isExpanded} />
     }
     if (mcpApp) {
-      return <WidgetSandbox mcpApp={mcpApp} mcpOutput={mcpOutput} expanded={isExpanded} />
+      return <WidgetSandbox mcpApp={mcpApp} mcpOutput={mcpOutput} expanded={isExpanded} expanding={expanded && !isExpanded} />
     }
     return null
   }

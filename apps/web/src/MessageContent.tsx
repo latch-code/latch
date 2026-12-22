@@ -118,6 +118,8 @@ export interface MarkdownFiles {
 export interface MessageContentProps extends MarkdownFiles {
   text: string
   streaming?: boolean
+  messageId?: string
+  messageAt?: string
   renderFrame?: (input: FrameInput) => ReactNode
 }
 
@@ -387,7 +389,13 @@ function textOf(node: { type: string; value?: string; children?: unknown[] } | u
   return (node.children ?? []).map(child => textOf(child as Parameters<typeof textOf>[0])).join('')
 }
 
-const SourceText = createContext('')
+const SourceText = createContext<{
+  source: string
+  offset: number
+  messageId?: string
+  messageAt?: string
+  file?: boolean
+}>({ source: '', offset: 0 })
 /** Whether this Markdown block is already closed before the active streaming tail, allowing media to load mid-stream. */
 const BlockSettled = createContext(true)
 const FrameRenderer = createContext<((input: FrameInput) => ReactNode) | undefined>(undefined)
@@ -407,11 +415,20 @@ function codeClosed(source: string, start: number, end: number): boolean {
 }
 function ClosedCode({ code, language, start, end }: { code: string; language?: string; start?: number; end?: number }) {
   const renderFrame = useContext(FrameRenderer)
-  const source = useContext(SourceText),
+  const { source, offset, messageId, messageAt, file } = useContext(SourceText),
     settled = useContext(ReplySettled)
   const delimited = start !== undefined && end !== undefined && codeClosed(source, start, end)
   const closed = settled || delimited
-  if (language && isGenerativeUiFenceLanguage(language)) return <GenerativeUiFence language={language} source={code} closed={closed} />
+  if (!file && language && isGenerativeUiFenceLanguage(language))
+    return (
+      <GenerativeUiFence
+        language={language}
+        source={code}
+        closed={closed}
+        revisionId={messageId && start !== undefined ? JSON.stringify([messageId, offset + start]) : undefined}
+        messageAt={messageAt}
+      />
+    )
   if (language === 'mermaid' && delimited && renderFrame) return <Diagram key={code} source={code} renderFrame={renderFrame} />
   if (language === 'svg' && delimited && renderFrame)
     return (
@@ -427,7 +444,7 @@ function ClosedCode({ code, language, start, end }: { code: string; language?: s
 }
 
 function ClosedMath({ code, start, end }: { code: string; start?: number; end?: number }) {
-  const source = useContext(SourceText)
+  const { source } = useContext(SourceText)
   const block = start === undefined || end === undefined ? '' : source.slice(start, end)
   const marker = /^\${2,}/u.exec(block)?.[0]
   const ending = /\n[^\S\n]*(?:>[^\S\n]*)*(\${2,})[^\S\n]*$/u.exec(block.trimEnd())?.[1]
@@ -1090,6 +1107,8 @@ export function renderReplyMarkdown(
 export const MessageContent = memo(function MessageContent({
   text,
   streaming = false,
+  messageId,
+  messageAt,
   renderFrame,
   path,
   onOpenFile,
@@ -1139,15 +1158,15 @@ export const MessageContent = memo(function MessageContent({
             ? settledDrawing(`${path === undefined ? 'reply' : 'document'}\n${footnoteLabel}\n${source}`, draw)
             : draw()
         },
-        (source, child, index, blockSettled) => (
+        (source, child, index, blockSettled, offset) => (
           <BlockSettled.Provider key={index} value={blockSettled}>
-            <SourceText.Provider value={source}>
+            <SourceText.Provider value={{ source, offset, messageId, messageAt, file: path !== undefined }}>
               {isValidElement(child) ? cloneElement(child, { key: 'content' }) : child}
             </SourceText.Provider>
           </BlockSettled.Provider>
         ),
       ),
-    [path, remarkRehypeOptions, messageComponents, onOpenFile, footnoteLabel],
+    [path, remarkRehypeOptions, messageComponents, onOpenFile, footnoteLabel, messageId, messageAt],
   )
   const tooDeep = useMemo(() => exceedsMarkdownNesting(normalized), [normalized])
   const rendered = useStreamingMarkdown(renderer, normalized, streaming && path === undefined, tooDeep)
@@ -1256,7 +1275,7 @@ export const renderReasoning = (source: string): ReactNode | null =>
 const drawReasoning = (source: string, settled: boolean) =>
   settled ? settledDrawing(`reasoning\n${source}`, () => renderReasoning(source)) : renderReasoning(source)
 const reasoningChild = (source: string, child: ReactNode, index: number) => (
-  <SourceText.Provider key={index} value={source}>
+  <SourceText.Provider key={index} value={{ source, offset: 0 }}>
     {isValidElement(child) ? cloneElement(child, { key: 'content' }) : child}
   </SourceText.Provider>
 )

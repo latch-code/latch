@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { registerAuthorityCleanup } from '../core/authorityRegistry.ts'
 
 /** Maximum live widget / MCP App iframes mounted at once across the conversation transcript. */
@@ -53,9 +53,7 @@ export function useWidgetPoolSlot(id: string): { active: boolean; activate: () =
       releaseWidgetSlot(id)
     }
   }, [id])
-  return {
-    active: live,
-    activate: () => activateWidgetSlot(id),
-    release: () => releaseWidgetSlot(id),
-  }
+  const activate = useCallback(() => activateWidgetSlot(id), [id])
+  const release = useCallback(() => releaseWidgetSlot(id), [id])
+  return { active: live, activate, release }
 }

@@ -194,6 +194,9 @@ export class CursorWire implements AgentWire {
     return new CursorWire(spec, handlers)
   }
 
+  get mcpDisabled(): boolean {
+    return this.state?.mode === 'read-only'
+  }
   get closed(): boolean {
     return this.process.closed
   }

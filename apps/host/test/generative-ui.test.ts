@@ -1,9 +1,10 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import type { ToolDefinition } from '@latch-code/sdk'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { HarnessPlugin, ModelMessage, ToolDefinition } from '@latch-code/sdk'
+import { startTestHost } from './helpers/host.ts'
 import { createGenerativeUiPlugin } from '../src/plugins/tools/generative-ui/index.ts'
 import { MAX_MCP_UI_RESOURCE_BYTES, McpRemoteSession, extractMcpUiUri } from '../src/mcp-remote.ts'
 import { readPreviewFrame } from '../src/preview-frames.ts'
@@ -97,12 +98,16 @@ describe('Host generative-ui support', () => {
             { status: 200, headers: { 'content-type': 'application/json' } },
           )
         }
-        if (uri === 'ui://demo/bad-mime') {
+        if (uri === 'ui://demo/bad-mime' || uri === 'ui://demo/bad-html') {
           return new Response(
             JSON.stringify({
               jsonrpc: '2.0',
               id: body.id,
-              result: { contents: [{ uri, mimeType: 'application/javascript', text: 'alert(1)' }] },
+              result: {
+                contents: [
+                  { uri, mimeType: uri.endsWith('bad-html') ? 'text/htmlx' : 'application/javascript', text: '<p>invalid subtype</p>' },
+                ],
+              },
             }),
             { status: 200, headers: { 'content-type': 'application/json' } },
           )
@@ -129,6 +134,85 @@ describe('Host generative-ui support', () => {
     expect(loaded).toEqual({ uri: 'ui://demo/chart', mimeType: 'text/html;profile=mcp-app', html: '<div>ok</div>' })
     await expect(session.readUiResource('https://mcp.example/evil')).rejects.toMatchObject({ reason: 'refused' })
     await expect(session.readUiResource('ui://demo/bad-mime')).rejects.toMatchObject({ reason: 'refused' })
+    await expect(session.readUiResource('ui://demo/bad-html')).rejects.toMatchObject({ reason: 'refused' })
     await expect(session.readUiResource('ui://demo/huge')).rejects.toMatchObject({ reason: 'output-too-large' })
+  })
+
+  it('delivers tool-aware Generative UI guidance in standard agent mode and fence-only guidance in chat mode', async () => {
+    const seen: Array<{ messages: ModelMessage[]; tools: string[] }> = []
+    const spyPlugin: HarnessPlugin = {
+      id: 'genui-prompt-spy',
+      name: 'GenUI Prompt Spy',
+      version: '1.0.0',
+      description: '',
+      activate(ctx) {
+        ctx.registerProvider({
+          id: 'spy',
+          name: 'Spy',
+          model: 'spy-1',
+          async *stream(request) {
+            seen.push({
+              messages: structuredClone(request.messages),
+              tools: request.tools.map(t => t.name),
+            })
+            yield { type: 'text', text: 'ok' }
+            yield { type: 'finish', reason: 'stop' }
+          },
+        })
+      },
+    }
+    const host = await startTestHost({ demo: false, plugins: [spyPlugin] })
+    try {
+      const agentSession = await host.host.bridge.createTask({
+        prompt: 'Compare latency options',
+        requestId: randomUUID(),
+        mode: 'agent',
+        model: { providerId: 'spy', model: 'spy-1' },
+      })
+      while ((await host.host.bridge.detail(agentSession.sessionId)).summary.status !== 'idle') {
+        await new Promise(resolve => setTimeout(resolve, 25))
+      }
+      const agentCall = seen[0]!
+      expect(agentCall.tools).toContain('render_ui')
+      expect(agentCall.messages[0]?.role).toBe('system')
+      const guidance = agentCall.messages
+        .filter(m => m.role === 'system')
+        .map(m => m.content)
+        .join('\n')
+      expect(guidance).toContain('render_ui')
+      expect(guidance).toContain('```latch-ui')
+      expect(guidance).not.toContain('read_skill')
+
+      const chatSession = await host.host.bridge.createTask({
+        prompt: 'Compare latency options',
+        requestId: randomUUID(),
+        mode: 'chat',
+        model: { providerId: 'spy', model: 'spy-1' },
+      })
+      while ((await host.host.bridge.detail(chatSession.sessionId)).summary.status !== 'idle') {
+        await new Promise(resolve => setTimeout(resolve, 25))
+      }
+      const chatCall = seen[1]!
+      expect(chatCall.tools).toEqual([])
+      expect(chatCall.messages[0]?.role).toBe('system')
+      expect(chatCall.messages[0]?.content).toContain('```latch-ui')
+      expect(chatCall.messages[0]?.content).not.toContain('render_ui')
+      // Chat mode must not inject the tool-preferring skill into system messages.
+      expect(chatCall.messages.filter(m => m.role === 'system')).toHaveLength(1)
+
+      await host.host.bridge.createTask({
+        prompt: 'Compare latency options',
+        requestId: randomUUID(),
+        mode: 'agent',
+        agentContext: { agent: { customAgentId: 'agt_' + randomUUID() }, instructions: '', revision: 'a'.repeat(64), skillIds: [] },
+        model: { providerId: 'spy', model: 'spy-1' },
+      })
+      await vi.waitFor(() => expect(seen).toHaveLength(3))
+      expect(seen[2]!.tools).toContain('render_ui')
+      expect(seen[2]!.messages[0]?.content).toContain('render_ui')
+      expect(seen[2]!.messages[0]?.content).not.toContain('read_skill')
+    } finally {
+      await host.close()
+    }
   })
 })

@@ -5,6 +5,7 @@ import { useStableCallback } from '../hooks/useStableCallback.ts'
 
 import { firstUserForked, holdsOlder, readsProjectFiles, type HarnessInfo } from '@latch-code/protocol'
 import { errorMessage } from '../core/api.ts'
+import { joinDraft } from '../core/draftHandoff.ts'
 import { sessionReadOnly } from '../core/permissions.ts'
 import { draftConfig, findHarness, harnessName as harnessLabel, projectFor } from '../composerChoice.ts'
 import { ownModelName } from '../composer/modelReasoning.ts'
@@ -395,26 +396,45 @@ export function ConversationView({
     || sessionReviews.reviews.some(item => item.status === 'starting' || item.status === 'running')
   const defaultReviewer = useMemo(() => defaultReviewerFor(snapshot, catalog, current?.summary), [snapshot, catalog, current?.summary])
   const fillGenerativeUiPrompt = useStableCallback((prompt: string) => {
-    submission.setDraft(prompt)
+    submission.setDraft(previous => joinDraft(previous, prompt))
     requestAnimationFrame(() => composerRef.current?.focus())
   })
-  const sendGenerativeUiPrompt = useStableCallback((prompt: string) => {
-    void submission.send({ prompt })
-  })
+  const sendGenerativeUiPrompt = useStableCallback((prompt: string) => submission.send({ prompt }))
   const canFillGenUi =
-    gate.kind === 'open' && !current?.summary.archived && connection === 'connected' && !submission.pending && !submission.sending
+    visible
+    && !starting
+    && current !== null
+    && shell.inputId === current.summary.id
+    && access.scopes.has('run')
+    && !sessionReadOnly(current.summary)
+    && gate.kind === 'open'
+    && !current.summary.archived
+    && connection === 'connected'
+    && !submission.pending
+    && !submission.sending
   const canSendGenUi = canFillGenUi && !active
-  const canRunWidgetScripts =
-    access.local && currentShell()?.previews?.protocolVersion === 1 && currentShell()?.previews?.htmlScripts === true
+  const shellPreviews = currentShell()?.previews
+  const canRunWidgetScripts = access.local && shellPreviews?.protocolVersion === 1 && shellPreviews?.widgets === true
+  const widgetShellNeedsRestart =
+    access.local && shellPreviews?.protocolVersion === 1 && shellPreviews?.htmlScripts === true && !shellPreviews?.widgets
   const generativeUiActions = useMemo<GenerativeUiActions>(
     () => ({
       ...(current?.summary.id ? { sessionId: current.summary.id } : {}),
       canWrite: canFillGenUi,
       canRunWidgetScripts,
+      ...(widgetShellNeedsRestart ? { widgetShellNeedsRestart: true } : {}),
       ...(canFillGenUi ? { fillPrompt: fillGenerativeUiPrompt } : {}),
       ...(canSendGenUi ? { sendPrompt: sendGenerativeUiPrompt } : {}),
     }),
-    [current?.summary.id, canFillGenUi, canSendGenUi, canRunWidgetScripts, fillGenerativeUiPrompt, sendGenerativeUiPrompt],
+    [
+      current?.summary.id,
+      canFillGenUi,
+      canSendGenUi,
+      canRunWidgetScripts,
+      widgetShellNeedsRestart,
+      fillGenerativeUiPrompt,
+      sendGenerativeUiPrompt,
+    ],
   )
   const latestTurnKey = projection.turns.at(-1)?.key
   const turnReviewControl = useMemo<TurnReviewActions | null>(() => {

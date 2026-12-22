@@ -16,6 +16,7 @@ import { EventEmitter } from 'node:events'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { redactKnownSecrets } from '@latch-code/core/node-kit'
+import { GENERATIVE_UI_PROMPT_HINT } from '@latch-code/protocol'
 import { clip, truncateUnits } from '../mapping.ts'
 import { ClaudeStore, type ClaudeSettings } from '../claude-store.ts'
 import { CAPTURE_BYTES } from '../history.ts'
@@ -767,6 +768,14 @@ export class ClaudeWire implements AgentWire {
         ? parsed._meta.claudeCode.options
         : {}
     const settings = isRecord(meta.settings) ? meta.settings : undefined
+    const hasGenerativeUi = (parsed.mcpServers ?? []).some(
+      server =>
+        server.name === 'latch-skills'
+        && 'args' in server
+        && Array.isArray(server.args)
+        && typeof server.args[4] === 'string'
+        && server.args[4].split(',').includes('ui'),
+    )
     return {
       cwd: parsed.cwd,
       // The runtime's environment, never the Host's: the SDK otherwise starts from `process.env`. Claude says when a turn
@@ -778,7 +787,9 @@ export class ClaudeWire implements AgentWire {
       abortController: abort,
       // The person's settings, CLAUDE.md, skills, hooks, plugins and MCP servers, as in a terminal (and the adapter).
       settingSources: ['user', 'project', 'local'],
-      systemPrompt: { type: 'preset', preset: 'claude_code' },
+      systemPrompt: hasGenerativeUi
+        ? { type: 'preset', preset: 'claude_code', append: GENERATIVE_UI_PROMPT_HINT }
+        : { type: 'preset', preset: 'claude_code' },
       tools: { type: 'preset', preset: 'claude_code' },
       // As the adapter: Claude's questions only to a client that shows forms; without one the tool is off.
       ...(this.asks ? { onElicitation: this.onElicitation(session as Session) } : { disallowedTools: ['AskUserQuestion'] }),

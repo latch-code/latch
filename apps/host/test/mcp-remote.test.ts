@@ -403,7 +403,8 @@ describe('remote servers in sessions', () => {
   })
 
   it('gives the built-in Harness each remote tool as mcp__<server>__<tool>, asked every time (R2) with no 始终允许', async () => {
-    const server = await fake()
+    const ui = { uri: 'ui://remote/dashboard', html: '<p>Demo</p>' }
+    const server = await fake({ ui })
     const provider: ModelProvider = {
       id: 'scripted',
       name: 'Scripted',
@@ -457,6 +458,52 @@ describe('remote servers in sessions', () => {
     ])
     // Only remote addresses reach the built-in Harness: a local command is never run by the Host for it.
     expect(JSON.stringify(records)).not.toContain(RAW)
+    const app = detail.messages.find(row => row.tool?.mcpApp)?.tool?.mcpApp
+    expect(app?.resourceUri).toBe(ui.uri)
+    const viewId = app!.viewId!
+    const sessionId = created.sessionId
+    const view = `mcp/servers/${added.id}/ui-resource?sessionId=${sessionId}`
+    expect((await desktop.request(`${view}&uri=${encodeURIComponent(ui.uri)}`)).status).toBe(400)
+    expect((await desktop.request(`${view}&viewId=${randomUUID()}`)).status).toBe(409)
+    expect(server.requests.filter(r => r.rpc === 'resources/read')).toHaveLength(0)
+    expect(await desktop.json(`${view}&viewId=${viewId}`)).toMatchObject({ html: ui.html })
+    const callUi = (id: string) =>
+      desktop.request(`mcp/servers/${added.id}/ui-call`, {
+        method: 'POST',
+        body: { sessionId, viewId: id, tool: 'echo', arguments: { text: 'OK' } },
+      })
+    expect((await callUi(randomUUID())).status).toBe(409)
+    expect((await callUi(viewId)).status).toBe(200)
+    expect(server.requests.filter(r => r.rpc === 'tools/call')).toHaveLength(2)
+    ui.uri = `ui://remote/dashboard?value=${RAW}`
+    const next = await desktop.confirmedJson<{ sessionId: string }>('tasks', {
+      body: { prompt: 'call again', requestId: randomUUID(), mode: 'agent', harnessId: 'standard' },
+    })
+    const pending = await waitFor(
+      async () => (await desktop.json<AppSnapshot>('snapshot')).approvals.find(item => item.sessionId === next.sessionId),
+      found => found !== undefined,
+    )
+    await desktop.json(`approvals/${pending!.id}`, { method: 'POST', body: { decision: 'allow' } })
+    const other = await settled(desktop, next.sessionId)
+    expect(JSON.stringify(other)).not.toContain(RAW)
+    expect(other.messages.some(row => row.tool?.mcpApp)).toBe(false)
+    expect((await desktop.request(`mcp/servers/${added.id}/ui-resource?sessionId=${next.sessionId}&viewId=${viewId}`)).status).toBe(409)
+    // Reconfiguring a server keeps its ID but must never grant the new endpoint access to an old view.
+    const replacement = await fake()
+    const list = await desktop.json<McpServersResponse>('mcp/servers')
+    const moved = await desktop.confirmed(`mcp/servers/${added.id}`, {
+      method: 'PATCH',
+      body: {
+        requestId: randomUUID(),
+        baseRevision: list.servers[0]!.revision,
+        url: replacement.url,
+        headers: { Authorization: 'Bearer replacement-header-for-test' },
+      },
+    })
+    expect(moved.status).toBe(200)
+    expect((await callUi(viewId)).status).toBe(409)
+    expect((await desktop.request(`${view}&viewId=${viewId}`)).status).toBe(409)
+    expect(replacement.requests).toEqual([])
   })
 })
 

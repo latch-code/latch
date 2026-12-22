@@ -611,6 +611,9 @@ describe('agent rooms web model', () => {
 
     const agentHtml = renderToStaticMarkup(
       createElement(RoomAgentText, {
+        roomId: 'r1',
+        messageId: 'm1',
+        messageAt: '2026-12-01T00:00:00.000Z',
         text: '请 @专业 Reviewer 查看 [文档](https://example.com/doc) 与 [忽略](javascript:alert(1))',
         agents: [reviewer],
         onMentionClick: () => {},

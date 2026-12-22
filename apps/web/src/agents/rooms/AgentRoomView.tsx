@@ -589,6 +589,7 @@ function sameRoomMessage(a: AgentRoomMessage, b: AgentRoomMessage): boolean {
     && a.at === b.at
     && a.replyToId === b.replyToId
     && a.sideSessionId === b.sideSessionId
+    && a.hasUi === b.hasUi
     && a.toolCount === b.toolCount
     && a.liveActivity === b.liveActivity
     && a.durationMs === b.durationMs
@@ -612,7 +613,7 @@ const replyExcerptCache = new WeakMap<AgentRoomMessage, { text: string; attCount
 export function cachedRoomSurfaceKind(msg: AgentRoomMessage): RoomAgentSurfaceKind {
   const hit = surfaceKindCache.get(msg)
   if (hit && hit.text === msg.text) return hit.kind
-  const kind = roomAgentSurfaceKind(msg.text)
+  const kind = msg.hasUi ? 'rich' : roomAgentSurfaceKind(msg.text)
   surfaceKindCache.set(msg, { text: msg.text, kind })
   return kind
 }
@@ -1067,6 +1068,10 @@ const AgentRoomMessageRow = memo(function AgentRoomMessageRow({
 
   const renderedReply = (
     <RoomAgentText
+      roomId={roomId}
+      messageId={message.id}
+      messageAt={message.at}
+      hasUi={message.hasUi}
       text={message.text}
       agents={agents}
       streaming={running}
@@ -1868,18 +1873,21 @@ export function AgentRoomView({
   })
 
   const fillGenerativeUiPrompt = useStableCallback((prompt: string) => {
-    composerRef.current?.setDraftText(prompt)
+    composerRef.current?.setDraftText(prompt, true)
     requestAnimationFrame(() => composerRef.current?.focus())
   })
-  const canRunWidgetScripts =
-    shell.access.local && currentShell()?.previews?.protocolVersion === 1 && currentShell()?.previews?.htmlScripts === true
+  const shellPreviews = currentShell()?.previews
+  const canRunWidgetScripts = shell.access.local && shellPreviews?.protocolVersion === 1 && shellPreviews?.widgets === true
+  const widgetShellNeedsRestart =
+    shell.access.local && shellPreviews?.protocolVersion === 1 && shellPreviews?.htmlScripts === true && !shellPreviews?.widgets
   const generativeUiActions = useMemo<GenerativeUiActions>(
     () => ({
       canWrite,
       canRunWidgetScripts,
+      ...(widgetShellNeedsRestart ? { widgetShellNeedsRestart: true } : {}),
       ...(canWrite ? { fillPrompt: fillGenerativeUiPrompt } : {}),
     }),
-    [canWrite, canRunWidgetScripts, fillGenerativeUiPrompt],
+    [canWrite, canRunWidgetScripts, widgetShellNeedsRestart, fillGenerativeUiPrompt],
   )
 
   const handleClearReply = useStableCallback(() => {

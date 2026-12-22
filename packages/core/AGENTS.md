@@ -8,7 +8,7 @@
 
 - 只有 `src/registry.ts` 和 `tests/registry.test.ts` 导入 `cordis`。升级前用该契约测试验证逆序清理、失败汇总、租约与替换。
 - `src/node-kit/` 只导入 `node:` 模块与本目录文件（`.oxlintrc.json`）：`apps/web/vite.config.ts` 经 `host-state.ts` 让 Node 只剥离类型加载它，导入它也不会带出注册表或 Cordis。
-- 技能在激活时复制、在运行租约中固定，并随输入持久化；替换不改变已开始的一轮。技能与两种界面共享包生命周期，客户端模块只发布元数据与摘要，源码经认证单独读取（`tests/skills.test.ts`、`tests/ui-panels.test.ts`）。
+- 交互视图只提示本轮可用的工具。技能在激活时复制、在运行租约中固定，并随输入持久化；替换不改变已开始的一轮。技能与两种界面共享包生命周期，客户端模块只发布元数据与摘要，源码经认证单独读取（`tests/skills.test.ts`、`tests/ui-panels.test.ts`）。
 - Host 分级，抛错按 R2（`tests/runtime.test.ts`）。
 - 会话创建时固定文件夹，`cwd` 必须是项目主文件夹，其余也须属于项目。输入、审批前重验，否则 409 `workspace-changed`。
 - 新秘密格式补 `redactSecrets`。凭据格式供 `containsSecret` 检查，携带它的 Cookie、头、URL 参数与 userinfo 规则只用于日志。改 `canonicalJson` 前读根「共享安全编码」。

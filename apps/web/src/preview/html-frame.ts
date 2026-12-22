@@ -391,6 +391,15 @@ async function runScripts(scripts: HTMLScriptElement[]) {
   window.dispatchEvent(new Event('load'))
   Reflect.deleteProperty(document, 'readyState')
 }
+const READY_RETRY_MS = [50, 150, 400, 1000] as const
+let readyRetryTimer: ReturnType<typeof setTimeout> | undefined
+function clearReadyRetry() {
+  if (readyRetryTimer !== undefined) {
+    clearTimeout(readyRetryTimer)
+    readyRetryTimer = undefined
+  }
+}
+
 const initialize = (event: MessageEvent<unknown>) => {
   const value = event.data
   if (event.source !== parent || port || !value || typeof value !== 'object' || Array.isArray(value)) return
@@ -405,6 +414,7 @@ const initialize = (event: MessageEvent<unknown>) => {
     || event.ports.length !== 1
   )
     return
+  clearReadyRetry()
   window.removeEventListener('message', initialize)
   port = event.ports[0]
   port!.onmessage = message => {
@@ -418,6 +428,15 @@ const initialize = (event: MessageEvent<unknown>) => {
 }
 if (nonce && /^[A-Za-z0-9_-]{20,128}$/u.test(nonce)) {
   window.addEventListener('message', initialize)
-  parent.postMessage({ type: 'ready', protocol: 1, nonce }, '*')
+  const announceReady = (attempt: number) => {
+    if (port) return
+    parent.postMessage({ type: 'ready', protocol: 1, nonce }, '*')
+    const delay = READY_RETRY_MS[attempt]
+    if (delay !== undefined) readyRetryTimer = setTimeout(() => announceReady(attempt + 1), delay)
+  }
+  announceReady(0)
 }
-window.addEventListener('pagehide', () => port?.close())
+window.addEventListener('pagehide', () => {
+  clearReadyRetry()
+  port?.close()
+})

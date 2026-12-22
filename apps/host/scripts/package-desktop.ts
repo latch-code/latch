@@ -234,6 +234,7 @@ async function packageDesktop(): Promise<void> {
         'host/index': 'apps/host/src/server.ts',
         'core/plugins': 'src/plugin-sdk.ts',
         'core/harness': 'src/harness-sdk.ts',
+        'harness/ui-validator': 'packages/harness-acp/src/ui-validator.ts',
       },
       outdir: join(root, 'dist'),
       sourcemap: false,

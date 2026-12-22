@@ -108,7 +108,7 @@ Latch 的服务器有两种：
 | `GET /mcp/import?project=<项目 ID>` | `host.sock` 的 `admin` | 见[从项目导入](#从项目导入) |
 | `GET /mcp/computer` | `host.sock` 的 `admin` | 见[操控这台 Mac](#操控这台-mac)；Host 没有指定位置时 404 |
 | `GET /mcp/xcode` | `host.sock` 的 `admin` | 「Xcode」预设的状态，见 [Xcode](#xcode)；Host 不找 Xcode 时 404 |
-| `GET /mcp/servers/:id/ui-resource` | `view` | 读取远程 MCP 服务器声明的 `ui://` HTML 视图资源（仅限 `text/html*`、上限 512 KiB、先记 `mcp.resource.read` 审计并经 `redactKnownSecrets` 脱敏） |
+| `GET /mcp/servers/:id/ui-resource` | `view` | 按 `sessionId` 与 `viewId` 读取原工具声明的 HTML 视图资源（仅限 `text/html*`、上限 512 KiB、先记 `mcp.resource.read` 审计并经 `redactKnownSecrets` 脱敏） |
 | `POST /mcp/servers/:id/ui-call` | `host.sock` 的 `run` | 仅限本机桌面端，经 Host 代理执行 MCP 交互视图发出的工具调用（核对会话可见范围与已启用的服务器/工具、先记 `mcp.tool.called` 审计并脱敏返回） |
 | `POST /agents/:id/mcp` | `run` | 「读取」这个 Harness 自己的 MCP |
 
@@ -330,6 +330,12 @@ detail 只有服务器 ID 与类别。令牌、code、state、verifier、Client 
 - 动态注册在授权服务器那边留下的客户端不会被删除：每次登录注册一个，Latch 不调用注册管理接口（RFC 7592）。
 - 运行中 403 的 `scope` 挑战不被记下：重新登录时按服务器当时说的范围，比确认过的宽就再确认。
 - 只在假授权服务器上验证过，真实的授权服务器没有逐一验证。
+
+## 交互视图与来源
+
+Standard 只接受来自 Host 远程工具的 `mcpApp`。先校验 `ui://` 格式和长度，原值或解码后含已知秘密或凭据形状时只保留脱敏文本。工具消息记录调用标识 `viewId` 与来源服务器的 `specHash`。读取视图和在本机从视图调用工具都必须带 `sessionId`、`viewId`，客户端不把资源地址放入请求 URL。
+
+Host 从会话中定位已完成的原调用，核对设备权限、服务器标识和原配置摘要、会话项目或 Agent 的可用范围、Agent 的插件选择及工具开关。先审计再复核，读取使用原消息中的地址。更改来源后拒绝旧卡片，缺少来源标识的旧记录保留可读文本，需要重新生成才能运行。会话删除时一并关闭对应的远程连接。
 
 ## 用在哪些会话
 

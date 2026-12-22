@@ -45,6 +45,27 @@ const edit = (changes: Partial<Message> = {}): Message => ({
 })
 
 describe('restricted tool presentation', () => {
+  it('retains text without disclosing unsafe legacy MCP view addresses in any projection', () => {
+    const row = edit({
+      state: 'completed',
+      text: 'Readable result',
+      tool: {
+        title: 'View',
+        mcpApp: {
+          serverId: 'mcp_' + 'A'.repeat(22),
+          serverName: 'Example',
+          toolName: 'view',
+          resourceUri: 'ui://example/report?%74oken=fixture',
+        },
+      },
+    })
+    const detail = source([row])
+    for (const projected of [allTaskContent(detail), filesTaskContent(detail, () => true), workTaskContent(detail)]) {
+      expect(projected.messages[0]?.tool?.mcpApp).toBeUndefined()
+      expect(projected.messages[0]?.text).toBe('Readable result')
+    }
+    expect(row.tool?.mcpApp).toBeDefined()
+  })
   it('pages the current device projection including the earliest message, all metadata and surrogate boundaries', () => {
     const older = 'a'.repeat(11_999) + '😀' + 'z'.repeat(40_000)
     const original = source([{ id: 'first', role: 'user', text: older }, edit()])

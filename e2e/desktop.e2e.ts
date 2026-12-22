@@ -664,7 +664,7 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
         kind: 'electron',
         devMode: true,
         platform: 'darwin',
-        previews: { protocolVersion: 1, htmlScripts: true },
+        previews: { protocolVersion: 1, htmlScripts: true, widgets: true },
         about: ['setAppearance'],
         locale: ['set'],
         cli: ['get', 'install'],

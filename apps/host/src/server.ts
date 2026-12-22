@@ -653,6 +653,7 @@ import {
   filesTaskContent,
   referenceOutputRows,
   replayProjectionSource,
+  safeViewUri,
   workApproval,
   workTaskContent,
 } from './task-content.ts'
@@ -1975,6 +1976,10 @@ function runsPresetCommand(agent: Pick<AgentRecord, 'presetId' | 'command' | 'ar
   const same = (route: { command: string; args: readonly string[] }) =>
     route.command === agent.command && canonicalJson(route.args) === canonicalJson(agent.args)
   return same(preset) || (preset.fallback !== undefined && same(preset.fallback))
+}
+
+function supportsGenerativeUi(harness: HarnessInfo): boolean {
+  return harness.agentContext === 'private' || harness.agentContext === 'first-turn' || harness.skills === 'server'
 }
 
 /** The first Harness, in the presets' order, that can start now, runs commands and brings its own models. */
@@ -6645,20 +6650,8 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
         },
         ...(options.computerDriver ? { computer: options.computerDriver } : {}),
         ...(options.xcodeBridge ? { xcode: options.xcodeBridge } : {}),
-        async readUiResource(caller, serverId, sessionId, uri, signal) {
-          requireScope(caller, 'view')
-          checkPrivateSession(caller, sessionId)
-          const detail = await hub!.detail(sessionId)
-          recheck(caller, 'view')
-          privateAccess(caller, detail.summary)
-          const record = mcpStore.get(serverId)
-          const where = {
-            ...(detail.summary.agent ? { agentId: detail.summary.agent.customAgentId } : {}),
-            projectId: projectIdOf(detail.summary),
-          }
-          if (!record || record.transport !== 'http' || !record.enabled || !mcpConfirmed(record) || !mcpUsedIn(record.scope, where)) {
-            throw new AppError(404, 'mcp-not-found', '找不到该会话可用的远程 MCP 服务器')
-          }
+        async readUiResource(caller, serverId, sessionId, viewId, signal) {
+          const { record, uri } = await mcpView(caller, serverId, sessionId, viewId)
           try {
             await audit.append({
               action: 'mcp.resource.read',
@@ -6670,10 +6663,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             throw new AppError(503, 'audit-failed', '审计记录写入失败，未读取该交互视图')
           }
           const key = `ui:${sessionId}:${record.id}`
+          await mcpView(caller, serverId, sessionId, viewId)
           const { session, signal: stop } = remoteSession(key, record)
           try {
             const loaded = await session.readUiResource(uri, AbortSignal.any([signal, stop, AbortSignal.timeout(BUILTIN_LIST_MS)]))
-            return { uri: loaded.uri, mimeType: loaded.mimeType, html: redactKnownSecrets(loaded.html) }
+            return { mimeType: loaded.mimeType, html: redactKnownSecrets(loaded.html) }
           } catch (error) {
             if (signal.aborted) throw error
             throw new AppError(
@@ -6683,23 +6677,11 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             )
           }
         },
-        async callUiTool(caller, serverId, sessionId, toolName, args, signal) {
-          requireScope(caller, 'run')
+        async callUiTool(caller, serverId, sessionId, viewId, toolName, args, signal) {
           requireLocal(caller)
-          checkPrivateSession(caller, sessionId)
-          const detail = await hub!.detail(sessionId)
-          recheck(caller, 'run')
-          privateAccess(caller, detail.summary)
-          const record = mcpStore.get(serverId)
-          const where = {
-            ...(detail.summary.agent ? { agentId: detail.summary.agent.customAgentId } : {}),
-            projectId: projectIdOf(detail.summary),
-          }
-          if (!record || record.transport !== 'http' || !record.enabled || !mcpConfirmed(record) || !mcpUsedIn(record.scope, where)) {
-            throw new AppError(409, 'mcp-server-gone', '这个 MCP 服务器已在 Latch 里移除、停用或修改')
-          }
-          if (!isMcpToolOn(record, toolName)) throw new AppError(403, 'mcp-tool-disabled', '这个 MCP 工具已在 Latch 里停用')
+          const { record } = await mcpView(caller, serverId, sessionId, viewId, toolName)
           const callId = await recordCall(record, sessionId, toolName)
+          await mcpView(caller, serverId, sessionId, viewId, toolName)
           const key = `ui:${sessionId}:${record.id}`
           let answer: RemoteAnswer
           try {
@@ -8314,6 +8296,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           ...(plan.agentContext ? { agentContext: plan.agentContext } : {}),
           // Only where memory and schedule proposals are already allowed (an Agent's schedule): all it proposes is external.
           ...(plan.agentContext?.proposals && canPropose(harness) ? { workProposals: true as const } : {}),
+          ...(!pluginTopic && supportsGenerativeUi(harness) ? { generativeUi: true as const } : {}),
         }
         const folders = chosen?.folders.map(({ id, path }) => ({ id, path }))
         const own = !chosen
@@ -12107,6 +12090,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
     lifecycleListeners.on('sessionDeleted', ({ sessionId }) => {
       mcpSets.delete(sessionId)
       mcpRemote.closeWhere(`std:${sessionId}:`)
+      mcpRemote.closeWhere(`ui:${sessionId}:`)
     })
 
     /**
@@ -12132,7 +12116,43 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       )
     }
 
-    /** The Host's session with a remote server for `key`: to its confirmed address, with its headers, through egress. */
+    /** Re-resolve the original card after waits. A new server definition cannot inherit an old view. */
+    async function mcpView(caller: Caller, serverId: string, sessionId: string, viewId: string, tool?: string) {
+      const scope = tool === undefined ? 'view' : 'run'
+      requireScope(caller, scope)
+      checkPrivateSession(caller, sessionId, tool !== undefined)
+      const { summary, messages } = await hub!.detail(sessionId)
+      recheck(caller, scope)
+      privateAccess(caller, summary)
+      if (tool !== undefined) {
+        assertWritable(sessionId)
+        if (summary.archived) throw new AppError(409, 'session-read-only', '归档会话只能查看。')
+      }
+      const source = messages.find(m => m.role === 'tool' && m.state === 'completed' && m.tool?.mcpApp?.viewId === viewId)
+      const app = source?.tool?.mcpApp
+      const record = mcpStore.get(serverId)
+      const where = { ...(summary.agent ? { agentId: summary.agent.customAgentId } : {}), projectId: projectIdOf(summary) }
+      if (
+        !app
+        || app.serverId !== serverId
+        || !app.specHash
+        || !record
+        || record.transport !== 'http'
+        || !record.enabled
+        || record.specHash !== app.specHash
+        || !mcpConfirmed(record)
+        || !mcpUsedIn(record.scope, where)
+        || (summary.agent && summary.pluginIds && !summary.pluginIds.includes('mcp:' + serverId))
+        || !isMcpToolOn(record, app.toolName)
+        || !safeViewUri(app.resourceUri)
+      ) {
+        throw new AppError(409, 'mcp-view-unavailable', '该视图或来源工具已不可用，请在当前会话重新生成。')
+      }
+      if (tool !== undefined && (!keptToolName(tool) || !isMcpToolOn(record, tool)))
+        throw new AppError(403, 'mcp-tool-disabled', '这个 MCP 工具已在 Latch 里停用。')
+      return { record, uri: app.resourceUri }
+    }
+
     /**
      * Where a remote server's session goes and what it carries, from one reading of the definition as it stands now: the
      * same definition the caller checked (`specHash`) and confirmed, so a header saved with another address never goes to
@@ -13608,13 +13628,15 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                 const resourceUri = extractMcpUiUri(result?._meta) ?? extractMcpUiUri(tool._meta)
                 return {
                   text: masked,
-                  ...(resourceUri
+                  ...(resourceUri && safeViewUri(resourceUri)
                     ? {
                         mcpApp: {
                           serverId: latest.id,
                           serverName: latest.name,
                           toolName: tool.name,
                           resourceUri,
+                          viewId: callId,
+                          specHash: latest.specHash,
                           title: redactKnownSecrets(`${latest.name} · ${tool.name}`).slice(0, 120),
                         },
                       }
@@ -19630,7 +19652,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
             ? { workProposals: true as const, ...(teamMember ? { teamMember: true as const } : {}) }
             : {}),
           // Enable inline Generative UI guide & `render_ui` on Code, Agent, and Room sessions (never plugin pages or reviews).
-          ...(!pageStart && !reviewStart && canPropose(harness) ? { generativeUi: true as const } : {}),
+          ...(!pageStart && !reviewStart && supportsGenerativeUi(harness) ? { generativeUi: true as const } : {}),
           // A fork's first message holds the source's record: outside content when that record carries any tool output,
           // or when the source itself ran unwatched or started from outside content.
           ...(outsideStart
@@ -20375,6 +20397,7 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
           && !unattended
         if (directPersonalInput && historyOwner && !auto && !attachments.length && !fileRefs.length)
           consultationTurns.allowProjectRead(historyOwner, input.requestId)
+        const sessionHarnessInfo = hub!.info(harnessId)
         await withSimulatorPrompt(
           [caller.device.id, ...coauthors],
           reference || codeContext !== undefined || withoutPrivateContext || caller.device.dataScope !== 'all' || writers.narrower === true,
@@ -20405,6 +20428,9 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
                   ...(input.teamRequest ? { teamRequest: true } : {}),
                   ...(historyOwner ? { personalChatInput: directPersonalInput ? ('direct' as const) : ('other' as const) } : {}),
                   ...(turnGuide ? { turnGuide } : {}),
+                  ...(!withoutPrivateContext && !writers.agentConsultation && sessionHarnessInfo && supportsGenerativeUi(sessionHarnessInfo)
+                    ? { generativeUi: true as const }
+                    : {}),
                   ...(auto && harnessId === STANDARD
                     ? { teamPlanning: true as const, teamPlanningRequest: { deviceId: caller.device.id, bodyHash: turnBodyHash(input) } }
                     : {}),

@@ -12,7 +12,6 @@ import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import {
   isMcpServerName,
-  isSafeMcpUiUri,
   type McpComputerCheck,
   type McpXcodeCheck,
   type McpFailure,
@@ -162,6 +161,7 @@ const UI_RESOURCE_PATH = /^\/link\/api\/mcp\/servers\/([^/]+)\/ui-resource$/u
 const UI_CALL_PATH = /^\/link\/api\/mcp\/servers\/([^/]+)\/ui-call$/u
 const IMPORT_PATH = '/link/api/mcp/import'
 const uiCallSchema = z.strictObject({
+  viewId: z.uuidv4(),
   sessionId: z.string().min(1).max(128),
   tool: toolName,
   arguments: z.record(z.string(), z.unknown()).optional(),
@@ -222,14 +222,15 @@ export interface McpRouteDeps {
     caller: Caller,
     serverId: string,
     sessionId: string,
-    uri: string,
+    viewId: string,
     signal: AbortSignal,
-  ) => Promise<{ uri: string; mimeType: string; html: string }>
+  ) => Promise<{ mimeType: string; html: string }>
   /** Invokes a confirmed remote MCP server's tool on behalf of an active MCP App view on this Mac (audited first). */
   callUiTool?: (
     caller: Caller,
     serverId: string,
     sessionId: string,
+    viewId: string,
     tool: string,
     args: Record<string, unknown>,
     signal: AbortSignal,
@@ -1615,13 +1616,13 @@ export function createMcpRoutes(context: RouteContext, deps: McpRouteDeps): Rout
         if (!MCP_ID.test(id)) throw missing()
         const params = new URL(req.url ?? '/', 'http://localhost').searchParams
         const sessionId = params.get('sessionId')?.trim() ?? ''
-        const uri = params.get('uri')?.trim() ?? ''
-        if (!sessionId || sessionId.length > 128 || !isSafeMcpUiUri(uri)) {
-          throw new AppError(400, 'invalid-input', '缺少有效的会话标识或 ui:// 资源地址')
+        const viewId = params.get('viewId') ?? ''
+        if (!sessionId || sessionId.length > 128 || !z.uuidv4().safeParse(viewId).success) {
+          throw new AppError(400, 'invalid-input', '缺少有效的会话或交互视图标识。')
         }
         const controller = new AbortController()
-        req.once('close', () => controller.abort())
-        const resource = await deps.readUiResource(caller, id, sessionId, uri, controller.signal)
+        res.once('close', () => controller.abort())
+        const resource = await deps.readUiResource(caller, id, sessionId, viewId, controller.signal)
         context.recheck(caller, 'view')
         json(res, resource)
         return true
@@ -1636,8 +1637,16 @@ export function createMcpRoutes(context: RouteContext, deps: McpRouteDeps): Rout
         const input = uiCallSchema.parse(await jsonBody(req, CONFIG_BODY_LIMIT))
         context.recheck(caller, 'run')
         const controller = new AbortController()
-        req.once('close', () => controller.abort())
-        const result = await deps.callUiTool(caller, id, input.sessionId, input.tool, input.arguments ?? {}, controller.signal)
+        res.once('close', () => controller.abort())
+        const result = await deps.callUiTool(
+          caller,
+          id,
+          input.sessionId,
+          input.viewId,
+          input.tool,
+          input.arguments ?? {},
+          controller.signal,
+        )
         context.recheck(caller, 'run')
         json(res, result)
         return true
