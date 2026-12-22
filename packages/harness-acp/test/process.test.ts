@@ -99,3 +99,61 @@ it('does not signal PIDs from a process listing that finishes after the owned le
     await agent.stop('kill', 0)
   }
 })
+
+it.skipIf(process.platform === 'win32')(
+  'marks killing and clears detached descendants before SIGKILL when a graceful stop escalates',
+  async () => {
+    let reportCommand!: (pid: number) => void
+    const ready = new Promise<number>(resolve => {
+      reportCommand = resolve
+    })
+    const agent = AgentProcess.spawn(
+      {
+        command: process.execPath,
+        args: [
+          '-e',
+          `
+          const { spawn } = require('node:child_process')
+          process.on('SIGTERM', () => {})
+          const child = spawn('/bin/sleep', ['10'], { detached: true, stdio: 'ignore' })
+          child.once('spawn', () => console.log(JSON.stringify({ pid: child.pid })))
+          setInterval(() => {}, 1000)
+        `,
+        ],
+        cwd: process.cwd(),
+        env: {},
+        maxLineBytes: 1024,
+        redact: value => value,
+      },
+      {
+        record: row => {
+          if (typeof row.pid === 'number') reportCommand(row.pid)
+        },
+        closed() {},
+      },
+    )
+    let command: number | undefined
+    let killingDuringList: boolean | undefined
+    try {
+      command = await ready
+      setProcessLister(async () => {
+        killingDuringList = agent.killing
+        return `${command} ${agent.pid} ${command}`
+      })
+      await agent.stop('stop', 50)
+      expect(killingDuringList).toBe(true)
+      expect(agent.killing).toBe(true)
+      await vi.waitFor(() => expect(() => process.kill(command!, 0)).toThrowError(expect.objectContaining({ code: 'ESRCH' })))
+    } finally {
+      setProcessLister(undefined)
+      if (command !== undefined) {
+        try {
+          process.kill(command, 'SIGKILL')
+        } catch {
+          /* Already gone. */
+        }
+      }
+      await agent.stop('kill', 0)
+    }
+  },
+)

@@ -35,7 +35,7 @@ const MINIMUM_VERSION = {
 
 export const dshProfile: HarnessProfile = {
   presetId: 'dsh',
-  version: 4,
+  version: 5,
   processMode: { prepare: prepareDshMode, read: readDshMode },
   // dsh has no way to delete a session, and even the empty one of a list read is written to its history.
   removesOwnSessions: true,
@@ -122,6 +122,7 @@ export const dshProfile: HarnessProfile = {
     },
     readback: 'mode',
     inheritEnv: ['DSH_HOME'],
+    configEnv: ['DSH_HOME'],
     notes: ['Latch 的私有插件通过 DeepSeek Harness 的权限服务设置和读回档位；空闲时换档会重启并恢复会话'],
   },
   // DeepSeek Harness refuses additionalDirectories and keeps to the session directory.

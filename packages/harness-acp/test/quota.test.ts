@@ -349,7 +349,7 @@ async function agy(root: string, output: string, env: Record<string, string> = {
     [
       '#!/bin/sh',
       `if [ "$1" = --version ]; then printf '1.5.20\\n'; exit 0; fi`,
-      `if [ "$1" = -p ]; then printf '%s|%s\\n' "$*" "$AGY_CLI_DISABLE_AUTO_UPDATE" >> '${seen}'; printf 'a notice on stderr\\n' >&2; cat '${payload}'; exit ${exitCode}; fi`,
+      `if [ "$1" = -p ] || [ "$1" = usage ]; then printf '%s|%s\\n' "$*" "$AGY_CLI_DISABLE_AUTO_UPDATE" >> '${seen}'; printf 'a notice on stderr\\n' >&2; cat '${payload}'; exit ${exitCode}; fi`,
       exports,
       `exec '${process.execPath}' '${FAKE_ACP_AGENT}' "$@"`,
       '',
@@ -375,9 +375,22 @@ describe('Antigravity', () => {
     expect(JSON.stringify(readAntigravityUsage(agyUsage(NOW), NOW))).not.toContain('98')
   })
 
-  it('leaves out a window it does not know, and is nothing when no known group is left', () => {
+  it('leaves out a window it does not know, skips buckets omitting remaining_fraction (1.5.28+), and is nothing when no known group is left', () => {
     const odd = agyUsage(NOW, groups => [{ ...groups[0], buckets: [{ window: 'monthly', remaining_fraction: 0.5 }] }])
     expect(readAntigravityUsage(odd, NOW)).toBeUndefined()
+    const partial = agyUsage(NOW, groups => [
+      {
+        ...groups[0],
+        buckets: [
+          { window: '5h', reset_time: iso(NOW + HOUR) } as unknown as { window: string; remaining_fraction: number; reset_time: string },
+          { window: 'weekly', remaining_fraction: 0.6, reset_time: iso(NOW + 2 * HOUR) },
+        ],
+      },
+    ])
+    expect(readAntigravityUsage(partial, NOW)).toEqual({
+      windows: [{ kind: 'weekly', group: 'gemini', usedPercent: 40, resetsAt: iso(NOW + 2 * HOUR) }],
+      whole: true,
+    })
     expect(
       readAntigravityUsage(
         agyUsage(NOW, groups => [groups[2]]),
@@ -439,6 +452,9 @@ describe('Antigravity', () => {
     const outcome = await readQuotaCommand(record, antigravityQuotaCommand, now)
     expect(outcome && outcome !== 'login' ? outcome.windows : []).toHaveLength(4)
     expect(await readFile(seen, 'utf8')).toBe('-p /usage --output-format json|true\n')
+    const modern = await readQuotaCommand(record, antigravityQuotaCommand, now, { version: '1.6.2' })
+    expect(modern && modern !== 'login' ? modern.windows : []).toHaveLength(4)
+    expect(await readFile(seen, 'utf8')).toBe('-p /usage --output-format json|true\nusage --output-format json|true\n')
     expect(antigravityQuotaCommand.timeoutMs).toBe(20_000)
   })
 

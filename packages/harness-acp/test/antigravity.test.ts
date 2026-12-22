@@ -102,6 +102,7 @@ if (process.argv[2] === '-p' || process.argv[2] === 'conversations') {
 const send = message => process.stdout.write(JSON.stringify(message) + '\\n')
 let mode = 'default'
 let active = null
+let pendingCancelRace = null
 let openPermId = null
 let nextServerId = 100
 const pendingServer = new Map()
@@ -190,6 +191,14 @@ rl.on('line', line => {
     return
   }
   if (msg.method === 'session/cancel') {
+    if (pendingCancelRace) {
+      const race = pendingCancelRace
+      pendingCancelRace = null
+      active = null
+      send({ jsonrpc: '2.0', id: race.prev.id, result: { stopReason: 'cancelled' } })
+      send({ jsonrpc: '2.0', id: race.next.id, result: { stopReason: 'cancelled' } })
+      return
+    }
     finishActive('cancelled', { inputTokens: 10, cachedReadTokens: 0, cachedWriteTokens: 0, outputTokens: 1, thoughtTokens: 0 })
     return
   }
@@ -197,6 +206,10 @@ rl.on('line', line => {
     const blocks = msg.params.prompt || []
     const text = blocks.map(b => b.text || (b.type === 'image' ? '[image]' : '')).join(' ')
     if (active) {
+      if (text.includes('cancel-race')) {
+        pendingCancelRace = { prev: active, next: { id: msg.id, step: active.step + 1 } }
+        return
+      }
       if (openPermId !== null || text.includes('refuse-steer')) {
         send({
           jsonrpc: '2.0',
@@ -978,9 +991,43 @@ it('records an addition agy took after the steer timed out, so the same request 
   expect(await bridge.steer!(sessionId, 'slow-handoff finish-now', 'late-2')).toBe('injected')
 })
 
+it('treats a concurrent prompt steer racing with session/cancel as steer-unknown instead of prompt-required', async () => {
+  const { bridge } = await openFakeAntigravity()
+  const { sessionId } = await bridge.createTask({ prompt: 'start work', requestId: 'race-1' })
+  const running = await waitForDetail(bridge, sessionId, detail => detail.steer === true && detail.liveText.includes('Working.'))
+  const steering = bridge.steerQueued!(sessionId, 'cancel-race', 'race-2', {
+    runId: running.summary.runId!,
+    queuedAt: '2026-11-27T10:00:00.000Z',
+    authorize: async () => {},
+  })
+  // Cancel while the concurrent session/prompt is already in flight on the wire: withdrawal is unconfirmed.
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const cancelling = bridge.cancel(sessionId, { runId: running.summary.runId! })
+  await expect(steering).rejects.toMatchObject({ status: 409, code: 'steer-unknown' })
+  await cancelling
+  const done = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'cancelled')
+  expect(done.messages.filter(m => m.steered)).toEqual([])
+})
+
 it('reads Antigravity MCP servers via `agy mcp list` and enabled plugins via `agy plugin list --json` without leaking commands, paths or URL credentials', async () => {
   expect(readAntigravityMcpList('No MCP servers configured.\n')).toEqual({ servers: [] })
   expect(readAntigravityMcpList('unexpected output')).toBeUndefined()
+  expect(
+    readAntigravityMcpList(
+      [
+        'NAME  TYPE  STATUS  COMMAND/URL',
+        'stream-api  streamable-http  enabled  https://user:pw@mcp.example.com/rpc?token=1',
+        'malformed row without enough fields',
+        'local-tool  stdio  disabled  node tool.js',
+      ].join('\n'),
+    ),
+  ).toEqual({
+    servers: [
+      { name: 'stream-api', state: 'not-started', origin: 'https://mcp.example.com' },
+      { name: 'local-tool', state: 'disabled' },
+    ],
+    truncated: true,
+  })
   expect(
     readAntigravityPluginList(
       JSON.stringify([
@@ -2081,4 +2128,75 @@ it('avoids awaitingSubagents flicker during intermittent parent thinking, settle
   await writeFile(finishGate, '1')
   const settled = await waitForDetail(bridge, sessionId, detail => detail.summary.status === 'idle')
   expect(settled.summary.runOutcome).toBe('completed')
+})
+
+it('tolerates interleaved SYSTEM_MESSAGE lines in Antigravity transcripts and only flags run_command exit errors', async () => {
+  const cliHome = await mkdtemp(join(tmpdir(), 'latch-agy-interleave-'))
+  cleanups.push(() => rm(cliHome, { recursive: true, force: true }))
+  const parentId = '11111111-1111-4111-8111-111111111111'
+  const childId = '22222222-2222-4222-8222-222222222222'
+  const parentDir = join(cliHome, '.gemini', 'antigravity-cli', 'brain', parentId, '.system_generated', 'logs')
+  const childDir = join(cliHome, '.gemini', 'antigravity-cli', 'brain', childId, '.system_generated', 'logs')
+  await mkdir(parentDir, { recursive: true })
+  await mkdir(childDir, { recursive: true })
+  await writeFile(
+    join(parentDir, 'transcript.jsonl'),
+    [
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        tool_calls: [{ name: 'invoke_subagent', args: { Role: 'Auditor', TypeName: 'research', Prompt: 'Check logs' } }],
+      }),
+      JSON.stringify({ type: 'SYSTEM_MESSAGE', step_index: 2, content: 'background heartbeat' }),
+      JSON.stringify({ type: 'GENERIC', step_index: 3, status: 'DONE', content: `{"conversationId":"${childId}"}` }),
+    ].join('\n') + '\n',
+  )
+  await writeFile(
+    join(childDir, 'transcript.jsonl'),
+    [
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        tool_calls: [
+          { name: 'read_file', args: { Path: '/repo/failure.log' } },
+          { name: 'run_command', args: { CommandLine: 'false' } },
+        ],
+      }),
+      JSON.stringify({ type: 'SYSTEM_MESSAGE', step_index: 2, content: 'interleaved system event' }),
+      JSON.stringify({ type: 'GENERIC', step_index: 3, status: 'DONE', content: 'Command exited with code 1.\nfrom log file' }),
+      JSON.stringify({ type: 'GENERIC', step_index: 4, status: 'DONE', content: 'Command exited with code 2.\nreal command failure' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 5, status: 'DONE', content: 'Done inspecting.' }),
+    ].join('\n') + '\n',
+  )
+  const place = { home: cliHome, uid: process.getuid!(), args: [] as string[], redact: (text: string) => text }
+  const spawned = await readAntigravityParentSubagents(place, parentId)
+  expect(spawned).toEqual([{ conversationId: childId, role: 'Auditor', typeName: 'research', prompt: 'Check logs' }])
+  const snap = await readAntigravitySubagent(place, childId)
+  expect(snap?.status).toBe('done')
+  const toolSteps = snap?.steps.filter(step => step.role === 'tool') ?? []
+  expect(toolSteps).toHaveLength(2)
+  expect(toolSteps[0]?.state).toBe('completed')
+  expect(toolSteps[1]?.state).toBe('failed')
+})
+
+it('recognizes lowercase task subagent calls with structured subagentType (Cursor SDK)', () => {
+  expect(
+    readStandardSubagentCall({
+      toolCallId: 'call-1',
+      name: 'task',
+      status: 'in_progress',
+      rawInput: {
+        description: 'Inspect code',
+        prompt: 'Read src/index.ts',
+        subagentType: { kind: 'explore', name: 'Explorer' },
+      },
+    }),
+  ).toMatchObject({
+    kind: 'spawn',
+    title: 'Explorer',
+    role: 'Explorer',
+    description: 'Inspect code',
+    prompt: 'Read src/index.ts',
+    status: 'running',
+  })
 })

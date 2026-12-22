@@ -173,7 +173,7 @@ import { hooksReport } from './wires/codex-hooks.ts'
 import { GENERATED_IMAGE_BYTES } from './wires/codex-images.ts'
 import { COMPACT as CODEX_COMPACT } from './wires/codex.ts'
 import { buildGatewayCatalog } from './gateway-catalog.ts'
-import { readQuotaCommand, runPresetProgram } from './login.ts'
+import { locateProgram, readQuotaCommand, runPresetProgram } from './login.ts'
 import type { QuotaCommandOutcome } from './profiles/index.ts'
 import { commandMoved, commandUnconfirmed, harnessRetired, redactor, resolveCommand } from './command.ts'
 import { openWire, wireLaunch } from './wires/index.ts'
@@ -540,8 +540,8 @@ interface Run {
   runningTool?: ToolState
   /** Why the turn ended, when its process did. */
   end?: RunEnd['reason']
-  /** Questions this turn has put to the person and still waits on: a stop or the turn's end withdraws them. */
-  asking?: Set<AbortController>
+  /** Questions this turn has put to the person and still waits on: a stop, cancel_request, or the turn's end withdraws them. */
+  asking?: Set<{ controller: AbortController; rpcId?: RpcId }>
   /** The note that says why the turn failed, and the error's code, so a client offers the next step that fits. */
   failure?: { note: string; code: string }
   unrecognized?: UnrecognizedRequests
@@ -2408,7 +2408,7 @@ export class AgentRuntime implements Bridge {
     const { request, command } = quota!
     const asked = request
       ? live.wire.request(request.method, {}, QUOTA_ASK_TIMEOUT_MS, this.lifetime.signal).then(result => request.read(result, this.clock()))
-      : readQuotaCommand(this.agent, command!, this.clock(), { signal: this.lifetime.signal })
+      : readQuotaCommand(this.agent, command!, this.clock(), { signal: this.lifetime.signal, version: live.agentVersion })
     void asked.then(
       report => {
         if (this.closed) return
@@ -2619,7 +2619,16 @@ export class AgentRuntime implements Bridge {
     if (this.agent.accountDirectory !== undefined) accountEnvironment(this.agent)
     const quota = this.selection.profile?.quota
     if (route === 'host') return this.limits.readQuota!({ signal })
-    if (route === 'command') return readQuotaCommand(this.agent, quota!.command!, this.clock(), { signal })
+    if (route === 'command') {
+      const running = [...this.lives.values()].find(live => live.initialized && !live.wire.stopping && live.agentVersion)
+      const presetCommand = this.selection.preset?.command
+      const located = presetCommand ? locateProgram(presetCommand) : undefined
+      const version = running?.agentVersion ?? (located ? knownVersion(this.agent, located)?.version : undefined)
+      return readQuotaCommand(this.agent, quota!.command!, this.clock(), {
+        signal,
+        ...(version ? { version } : {}),
+      })
+    }
     const codex = this.selection.profile?.wire === 'codex'
     const method = codex ? QUOTA_READ_METHOD : quota!.request!.method
     const read = (answer: unknown): QuotaReport | null | undefined => {
@@ -5090,6 +5099,7 @@ export class AgentRuntime implements Bridge {
       throw new AppError(409, 'task-running', '会话空闲后才能切换这个权限档位。')
     if (live?.initialized && !live.capabilities.resume && !live.capabilities.load)
       throw new AppError(409, 'harness-session-lost', '这个 Harness 不能恢复会话，请在新会话中选择权限。')
+    const beforeConfig = structuredClone(task.config)
     this.processModeChanges.set(id, { value, ...(options.authorize ? { authorize: options.authorize } : {}) })
     this.enter(this.holds, id)
     try {
@@ -5110,10 +5120,13 @@ export class AgentRuntime implements Bridge {
       await this.rememberProcessMode(task, value, options)
       this.notify(id)
     } catch (error) {
-      // A failed restart must not leave an uncommitted flag running for the next prompt.
+      // A failed restart must not leave an uncommitted flag or mutated config option running for the next prompt.
       const replacement = this.lives.get(id)
       if (replacement && replacement !== live) await replacement.wire.stop('stop', this.limits.stopGraceMs)
-      if (this.restoreLaunchFlag(task)) {
+      const restored = this.restoreLaunchFlag(task)
+      const configChanged = !restored && !isDeepStrictEqual(task.config, beforeConfig)
+      if (configChanged) task.config = beforeConfig
+      if (restored || configChanged) {
         this.touch(task)
         this.mark(task.summary.id)
         this.notify(id)
@@ -8827,6 +8840,7 @@ export class AgentRuntime implements Bridge {
     }
     state.superseded = value => {
       state.superseded = undefined
+      if (run.cancelRequested && promptResult.safeParse(value).data?.stopReason === 'cancelled') return
       take({ ok: true, value })
     }
     const next: Promise<unknown> = live.wire.request(
@@ -8860,9 +8874,11 @@ export class AgentRuntime implements Bridge {
         // The process went away: whether agy took the addition, nobody can say.
         if (!prior.ok && (prior.error instanceof ConnectionClosed || prior.error instanceof ConnectionStopping)) throw prior.error
         state.usage = addTurnTokens(state.usage, prior.ok ? this.promptAnswerTokens(prior.value) : this.promptErrorTokens(prior.error))
-        take(prior)
+        const priorCancelled = run.cancelRequested && (!prior.ok || promptResult.safeParse(prior.value).data?.stopReason === 'cancelled')
+        if (!priorCancelled) take(prior)
         state.current = next
         if (run.cancelRequested && run.acpSessionId) live.wire.notify('session/cancel', { sessionId: run.acpSessionId })
+        if (priorCancelled && !taken) return { outcome: 'unknown' }
         return injected
       } finally {
         if (state.handoff === handoff) state.handoff = undefined
@@ -9116,7 +9132,7 @@ export class AgentRuntime implements Bridge {
     delete run.awaitingBackgroundTools
     // The end records and announces the session with every row as it now stands.
     this.dropLag(run.taskId)
-    for (const asking of run.asking ?? []) asking.abort()
+    for (const asking of run.asking ?? []) asking.controller.abort()
     // A subagent that outlives a turn that ended by itself still waits on its answer; any other end answers everything.
     const kept: Permission[] = []
     for (const permission of [...this.permissions.values()]) {
@@ -9302,7 +9318,7 @@ export class AgentRuntime implements Bridge {
       for (const permission of [...this.permissions.values()]) {
         if (permission.taskId === run.taskId) this.closePermission(permission, CANCELLED_OUTCOME, this.unanswered())
       }
-      for (const asking of run.asking ?? []) asking.abort()
+      for (const asking of run.asking ?? []) asking.controller.abort()
       // The browser calls its server has in flight stop too; the Host settles each with the desktop app.
       run.live?.tools?.cancel()
       this.stopInPromptSubagentPoll(run)
@@ -9712,7 +9728,12 @@ export class AgentRuntime implements Bridge {
         ...(method.description ? { description: clip(this.redact(method.description), 500) } : {}),
       }))
       if (reported) live.agentVersion = clip(reported, 100)
-      if (result.data._meta?.modelState !== undefined) live.startMeta = { modelState: result.data._meta.modelState }
+      if (result.data._meta?.modelState !== undefined || result.data._meta?.availableCommands !== undefined) {
+        live.startMeta = {
+          ...(result.data._meta.modelState !== undefined ? { modelState: result.data._meta.modelState } : {}),
+          ...(result.data._meta.availableCommands !== undefined ? { availableCommands: result.data._meta.availableCommands } : {}),
+        }
+      }
       if (gateway && this.selection.profile?.gateway?.via === 'providers')
         await this.setProvider(wire, capabilities?.providers !== undefined, gateway)
       live.initialized = true
@@ -10105,10 +10126,10 @@ export class AgentRuntime implements Bridge {
     if (tools) mcpServers.push(browserServer(tools))
     const leases = live.consultationRun ? [] : await this.openMcp(taskId, live)
     for (const lease of leases) mcpServers.push(mcpBridgeServer(lease))
-    // An ACP agent may start the servers it is given with its whole environment, the gateway's token included (Grok
-    // does): Latch's own servers never use it, so each gets it blanked. Latch's own wires start them themselves.
+    // Any harness launched with a gateway token in its environment may pass that environment to Latch's local MCP
+    // servers (Grok, OpenCode, Claude, etc.): Latch's own servers never use it, so each gets it blanked.
     const routed = this.selection.profile?.gateway
-    if (live.gateway && routed?.via === 'launch' && this.selection.profile?.wire === undefined) {
+    if (live.gateway && routed?.via === 'launch') {
       const names = [...new Set([routed.tokenEnv, ...Object.values(routed.tokenEnvByWire ?? {})])]
       for (const server of mcpServers as Array<{ env: Array<{ name: string; value: string }> }>)
         server.env = [...server.env.filter(item => !names.includes(item.name)), ...names.map(name => ({ name, value: '' }))]
@@ -11099,7 +11120,7 @@ export class AgentRuntime implements Bridge {
     if (method === 'session/request_permission') return this.onPermission(live, params, id)
     if (method === ELICITATION_METHOD && this.options.askUser) {
       const ask = elicitationAsk(params)
-      if (ask) return this.askPerson(live, ask)
+      if (ask) return this.askPerson(live, ask, id)
       // URL mode, or a field or length Latch cannot ask: invalid params, as ACP answers a mode the client did not offer.
       // A URL-mode request's link is never written into the session.
       const url = isObject(params) && ((params as { mode?: unknown }).mode !== 'form' || 'url' in (params as object))
@@ -11113,7 +11134,7 @@ export class AgentRuntime implements Bridge {
         this.noteUnrecognized(live, method, params, '这个提问超出 Latch 能显示的长度')
         return Promise.reject(new RpcError(RPC.invalidParams, 'Invalid params'))
       }
-      if (read?.ask && this.options.askUser) return this.askPerson(live, read.ask)
+      if (read?.ask && this.options.askUser) return this.askPerson(live, read.ask, id)
       if (read) return Promise.resolve(this.declineQuestion(live, cursorDeclineNote(read.parsed, this.agent.name)))
     }
     const requests = this.selection.profile?.extensions?.requests
@@ -11189,7 +11210,7 @@ export class AgentRuntime implements Bridge {
    * agent once the answer is in the session's record. Outside a turn that is still going, or once it stops, the agent
    * is answered that nobody did.
    */
-  private async askPerson(live: Live, ask: AgentAsk): Promise<unknown> {
+  private async askPerson(live: Live, ask: AgentAsk, rpcId?: RpcId): Promise<unknown> {
     const taskId = live.key
     const task = this.state.tasks[taskId]
     const run = this.runs.get(taskId)
@@ -11220,7 +11241,8 @@ export class AgentRuntime implements Bridge {
     )
     this.upsert(task, toolMessage(state))
     const controller = new AbortController()
-    ;(run.asking ??= new Set()).add(controller)
+    const entry = { controller, ...(rpcId !== undefined ? { rpcId } : {}) }
+    ;(run.asking ??= new Set()).add(entry)
     task.summary.status = 'waiting-approval'
     run.clock.openWait(state.id)
     this.phase(run, 'approval', 'ask_user', run.clock.live().runWaitingSince)
@@ -11235,7 +11257,7 @@ export class AgentRuntime implements Bridge {
     } catch {
       answer = undefined
     } finally {
-      run.asking.delete(controller)
+      run.asking.delete(entry)
     }
     const current = this.state.tasks[taskId]
     let result: QuestionResult | undefined
@@ -11264,8 +11286,10 @@ export class AgentRuntime implements Bridge {
       this.upsert(current, this.closed && !result ? { ...toolMessage(state), interrupted: true } : toolMessage(state))
       if (this.runs.get(taskId) === run) {
         run.clock.closeWait(state.id)
-        if (current.summary.status === 'waiting-approval' && !this.openApprovals(taskId).length) current.summary.status = 'running'
-        this.working(run)
+        if (!this.openApprovals(taskId).length && !run.asking.size) {
+          if (current.summary.status === 'waiting-approval') current.summary.status = 'running'
+          this.working(run)
+        }
       }
       this.touch(current)
       this.mark(current.summary.id)
@@ -11365,6 +11389,15 @@ export class AgentRuntime implements Bridge {
         this.touch(task, 'soon', { preserveUpdatedAt: !this.runs.has(task.summary.id), messages: 'unchanged' })
         this.mark(task.summary.id, { keepCaches: true })
         this.notify(task.summary.id)
+      } else {
+        const child = live.children.get(processMode.sessionId)
+        const childTask = child && this.state.tasks[child.taskId]
+        if (child && childTask) {
+          this.childMode(childTask, child, processMode.mode)
+          this.touch(childTask, 'soon', { preserveUpdatedAt: !this.runs.has(childTask.summary.id), messages: 'unchanged' })
+          this.mark(childTask.summary.id, { keepCaches: true })
+          this.notify(childTask.summary.id)
+        }
       }
       return
     }
@@ -11396,6 +11429,12 @@ export class AgentRuntime implements Bridge {
       for (const permission of [...this.permissions.values()]) {
         if (permission.live === live && permission.rpcId === parsed.data.requestId)
           this.closePermission(permission, new RpcError(RPC.cancelled, 'Request cancelled'))
+      }
+      const run = this.runs.get(live.key)
+      if (run?.live === live && run.asking?.size) {
+        for (const asking of [...run.asking]) {
+          if (asking.rpcId === parsed.data.requestId) asking.controller.abort()
+        }
       }
     }
   }
@@ -13110,7 +13149,7 @@ export class AgentRuntime implements Bridge {
       if (row) upsertStep(row, toolMessage(permission.tool))
       else if (!permission.child) this.upsert(task, toolMessage(permission.tool))
       const run = this.runs.get(permission.taskId)
-      if (!this.openApprovals(permission.taskId).length) {
+      if (!this.openApprovals(permission.taskId).length && !run?.asking?.size) {
         if (task.summary.status === 'waiting-approval') task.summary.status = run ? 'running' : (permission.statusAfter ?? 'idle')
         if (run && !run.cancelRequested) this.working(run)
         if (!run) this.scheduleIdle(permission.taskId)

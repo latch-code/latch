@@ -125,7 +125,8 @@ export const qwenProfile: HarnessProfile = {
   // 2: a model choice is marked as the session's alone, and a session on a model service gets private system settings
   // that leave it no subagents.
   // 3: the project's `.agents/skills` and `.mcp.json` count in the launch fingerprint.
-  version: 3,
+  // 4: configEnv guards redirected Qwen Code home and system settings variables.
+  version: 4,
   // It advertises no `session/delete`; its own extension method removes the record and what hangs off it, as its VS Code
   // companion does (0.27.4 `acpAgent.ts`, `SessionService.removeSession`). The folder picks the project directory.
   deleteMethod: 'deleteSession',
@@ -182,6 +183,7 @@ export const qwenProfile: HarnessProfile = {
     },
     readback: 'mode',
     inheritEnv: ['QWEN_HOME', 'QWEN_RUNTIME_DIR'],
+    configEnv: ['QWEN_*'],
     notes: ['恢复会话会恢复旧模式，Latch 每轮前重新设置'],
   },
   // The process arguments apply to its ACP sessions, and the value is split on commas.
@@ -207,7 +209,7 @@ export const QWEN_ACCOUNT_MINIMUM = '0.27.4'
 
 export const qwenAccountProfile: HarnessProfile = {
   ...qwenProfile,
-  version: 5,
+  version: 6,
   minimumVersion: {
     args: ['--version'],
     read: bareVersion,

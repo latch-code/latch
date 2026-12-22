@@ -256,6 +256,10 @@ export class AgentProcess {
       this.signalGroup('SIGTERM')
       if (await this.waitFor(graceMs)) return this.exited
     }
+    // A graceful stop that escalates to SIGKILL must still collect detached descendants before the leader is killed,
+    // and mark `forced` so wires ignore post-kill completions while `killStrays` runs.
+    if (!this.info) this.forced = true
+    if (!this.info && !this.leaderExited) await this.killStrays()
     if (!this.info) this.signalGroup('SIGKILL')
     return this.exited
   }

@@ -14,6 +14,7 @@ import { commandName, routeCommand, selectProfile } from './permission.ts'
 import type { HarnessProfile, LoginCheck, QuotaCommand, QuotaCommandOutcome } from './profiles/index.ts'
 import { QWEN_ACCOUNT_MINIMUM } from './profiles/qwen.ts'
 import { clientCapabilities, initializeResult, PROTOCOL_VERSION, RPC, RpcError } from './protocol.ts'
+import { compareVersions } from './semver.ts'
 import { openWire } from './wires/index.ts'
 
 const STATUS_TIMEOUT_MS = 10_000
@@ -451,12 +452,14 @@ export async function readQuotaCommand(
   record: AgentRecord,
   command: QuotaCommand,
   now: number,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; version?: string } = {},
 ): Promise<QuotaCommandOutcome> {
   const preset = selectProfile(record).preset
   const path = preset && locate?.(preset.command)
   if (!path) return undefined
-  const result = await runProgram(record, path, command.args, {
+  const compared = command.sinceVersion && options.version ? compareVersions(options.version, command.sinceVersion.minimum) : undefined
+  const args = compared !== undefined && compared >= 0 ? command.sinceVersion!.args : command.args
+  const result = await runProgram(record, path, args, {
     ...(options.signal ? { signal: options.signal } : {}),
     limits: { timeoutMs: command.timeoutMs, maxOutput: QUOTA_MAX_OUTPUT, ...(command.env ? { env: command.env } : {}) },
   })

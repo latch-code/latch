@@ -245,15 +245,26 @@ export function readGooseSubagentCall(fields: ToolFields): SubagentCallAction | 
   }
 }
 
-const STANDARD_AGENT_TOOLS = new Set(['Agent', 'Task', 'subagent', 'spawn_agent'])
+const STANDARD_AGENT_TOOLS = new Set(['Agent', 'Task', 'task', 'subagent', 'spawn_agent'])
 
-/** Recognizes explicit `Agent` / `Task` / `subagent` delegation tools in Qwen Code, Grok Build and Cursor. */
+function subagentTypeRole(value: unknown): string | undefined {
+  const direct = nonEmptyString(value)
+  if (direct) return direct
+  if (!isRecord(value)) return undefined
+  return nonEmptyString(value.name) ?? nonEmptyString(value.kind)
+}
+
+/** Recognizes explicit `Agent` / `Task` / `task` / `subagent` delegation tools in Qwen Code, Grok Build and Cursor. */
 export function readStandardSubagentCall(fields: ToolFields): SubagentCallAction | undefined {
   const tool = nonEmptyString(fields.name)
   if (!tool || !STANDARD_AGENT_TOOLS.has(tool)) return undefined
   const input = isRecord(fields.rawInput) ? fields.rawInput : undefined
   const prompt = nonEmptyString(input?.prompt) ?? nonEmptyString(input?.instructions) ?? nonEmptyString(input?.task)
-  const role = nonEmptyString(input?.subagent_type) ?? nonEmptyString(input?.agent_type) ?? nonEmptyString(input?.role)
+  const role =
+    nonEmptyString(input?.subagent_type)
+    ?? subagentTypeRole(input?.subagentType)
+    ?? nonEmptyString(input?.agent_type)
+    ?? nonEmptyString(input?.role)
   const description = nonEmptyString(input?.description)
   if (fields.rawInput !== undefined && !prompt && !role && !description) return undefined
   const model = nonEmptyString(input?.model)

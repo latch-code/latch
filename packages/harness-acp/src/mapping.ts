@@ -579,7 +579,8 @@ export function foldConfig(state: SessionState, latchMarks = false, hidden: read
       })),
     })
   }
-  return options.length ? { source: 'legacy', options } : undefined
+  const visible = hidden.length ? options.filter(option => !hidden.includes(option.id)) : options
+  return visible.length ? { source: 'legacy', options: visible } : undefined
 }
 
 /** Display name of the current value of the `model` category. */

@@ -23,7 +23,8 @@ export const gooseProfile: HarnessProfile = {
   // 2: a session on a model service is pointed at the gateway through goose's own variables.
   // 3: Latch's MCP servers are removed from goose's record of a session before its process stops, and the project's
   // recipes and agent sources count in the launch fingerprint.
-  version: 3,
+  // 4: configEnv guards redirected goose/XDG config directories.
+  version: 4,
   /**
    * goose has no `session/resume`, and its `session/load` goes on with a turn that stopped on a tool confirmation, as a
    * run of its own: it asks the question again, or applies an answer it already holds, and calls the model after
@@ -125,6 +126,7 @@ export const gooseProfile: HarnessProfile = {
     },
     readback: 'mode',
     inheritEnv: ['GOOSE_PATH_ROOT', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME'],
+    configEnv: ['GOOSE_PATH_ROOT', 'GOOSE_CONFIG_*', 'XDG_*'],
     notes: [],
   },
   // goose has no other folders to receive and does not limit the paths its tools use.

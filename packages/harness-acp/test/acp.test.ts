@@ -746,10 +746,22 @@ describe('ACP driver registration and readiness', () => {
     expect(selectProfile({ ...record, env: { XDG_DATA_HOME: '/a', XDG_CONFIG_HOME: '/b' } }).notes?.[0]).toContain(
       'XDG_CONFIG_HOME、XDG_DATA_HOME',
     )
-    // A custom definition running the OpenCode command gets the same notes; other presets do not read these variables for permissions.
+    // A custom definition running the OpenCode command gets the same notes; other presets that do not read XDG_CONFIG_HOME stay verified.
     expect(
       selectProfile({ ...record, presetId: undefined, args: ['acp', '--print-logs'], env: { XDG_CONFIG_HOME: '/b' } }).notes,
     ).toHaveLength(1)
+    expect(
+      selectProfile({
+        id: 'c',
+        name: 'Claude Agent',
+        presetId: 'claude-agent',
+        command: 'claude',
+        args: [],
+        env: { XDG_CONFIG_HOME: '/b' },
+        enabled: true,
+      }),
+    ).toMatchObject({ verified: true })
+    // goose, qwen, dsh and cursor guard their own config-home variables via configEnv.
     expect(
       selectProfile({
         id: 'g',
@@ -760,7 +772,40 @@ describe('ACP driver registration and readiness', () => {
         env: { XDG_CONFIG_HOME: '/b' },
         enabled: true,
       }),
-    ).toMatchObject({ verified: true })
+    ).toMatchObject({ verified: false })
+    expect(
+      selectProfile({
+        id: 'q',
+        name: 'Qwen Code',
+        presetId: 'qwen',
+        command: 'qwen',
+        args: ['--acp'],
+        env: { QWEN_CODE_SYSTEM_SETTINGS_PATH: '/b/settings.json' },
+        enabled: true,
+      }),
+    ).toMatchObject({ verified: false })
+    expect(
+      selectProfile({
+        id: 'd',
+        name: 'DeepSeek Harness',
+        presetId: 'dsh',
+        command: 'dsh',
+        args: ['--profile', 'acp'],
+        env: { DSH_HOME: '/b' },
+        enabled: true,
+      }),
+    ).toMatchObject({ verified: false })
+    expect(
+      selectProfile({
+        id: 'cu',
+        name: 'Cursor',
+        presetId: 'cursor',
+        command: 'cursor-agent',
+        args: ['acp'],
+        env: { CURSOR_CONFIG_DIR: '/b' },
+        enabled: true,
+      }),
+    ).toMatchObject({ verified: false })
   })
 
   it('fingerprints the command, arguments, variable names and values, preset and profile version', () => {

@@ -270,7 +270,7 @@ export const grokProfile: HarnessProfile = {
   // leaving out ones with no message, and session/load replays the session's recorded updates, each marked
   // `_meta.isReplay` (1.0.89, checked 2026-11-20 against hand-written sessions in a temporary GROK_HOME, not its
   // source). It reports no session as open elsewhere and keeps no lock Latch can see.
-  historyImport: { version: '^1\\.0\\.89$', useUnknown: true },
+  historyImport: { version: '^1\\.0\\.(?:89|9\\d|[1-9]\\d{2,})$', useUnknown: true },
   // Its answer to initialize lists the models and their thinking; that process opens no session and starts none of the
   // person's MCP servers or hooks (1.0.89, checked 2026-11-20), so a draft reads it by itself.
   catalogueRead: { fromInitialize: grokStartCatalogue },

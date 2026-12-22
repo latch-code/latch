@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { planEntries, toolPlanEntries } from '../src/mapping.ts'
+import { foldConfig, planEntries, toolPlanEntries } from '../src/mapping.ts'
 import { cursorProfile } from '../src/profiles/cursor.ts'
 
 describe('checklist plan mapping', () => {
@@ -80,5 +80,27 @@ describe('checklist plan mapping', () => {
     ])
 
     expect(toolPlanEntries('read_file', { steps: [{ title: 'x', status: 'pending' }] })).toBeUndefined()
+  })
+
+  it('applies hiddenConfig filtering on the legacy modes/models branch of foldConfig', () => {
+    const folded = foldConfig(
+      {
+        models: {
+          currentModelId: 'gpt-5',
+          availableModels: [{ modelId: 'gpt-5', name: 'GPT-5' }],
+        },
+        modes: {
+          currentModeId: 'agent',
+          availableModes: [
+            { id: 'agent', name: 'Agent' },
+            { id: 'autopilot', name: 'Autopilot' },
+          ],
+        },
+      },
+      false,
+      ['allow_all', 'mode'],
+    )
+    expect(folded?.source).toBe('legacy')
+    expect(folded?.options.map(option => option.id)).toEqual(['model'])
   })
 })

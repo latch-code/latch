@@ -142,4 +142,48 @@ describe('initialize-only Agent probes', () => {
       await close()
     }
   })
+  it('reads _meta.agentVersion when agentInfo is omitted on profiles with versionInMeta', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'latch-probe-meta-')))
+    roots.push(root)
+    const dataDir = join(root, 'data')
+    await mkdir(dataDir)
+    const fakeGrok = join(root, 'grok-acp.mjs')
+    await writeFile(
+      fakeGrok,
+      `
+      import { createInterface } from 'node:readline'
+      const rl = createInterface({ input: process.stdin })
+      rl.on('line', line => {
+        if (!line.trim()) return
+        const msg = JSON.parse(line)
+        if (msg.method === 'initialize') {
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { protocolVersion: 1, agentCapabilities: {}, _meta: { agentVersion: '1.0.95' } },
+          }) + '\\n')
+        } else if (msg.method === '_x.ai/billing') {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\\n')
+        }
+      })
+      `,
+    )
+    const agent: AgentRecord = {
+      id: 'grok',
+      name: 'Grok Build',
+      presetId: 'grok',
+      command: process.execPath,
+      args: [fakeGrok],
+      env: {},
+      enabled: true,
+    }
+    const options = { dataDir, cwd: root }
+    const preview = await agentProbePreview(agent, options)
+    const result = await probeAgent(agent, { ...options, expectedLaunchHash: preview.launchHash })
+    expect(result).toMatchObject({
+      status: 'ready',
+      agent: { version: '1.0.95' },
+      login: 'authenticated',
+    })
+  })
 })

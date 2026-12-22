@@ -471,12 +471,19 @@ export async function readAntigravityParentSubagents(
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!
     if (entry.type !== 'PLANNER_RESPONSE' || !Array.isArray(entry.tool_calls)) continue
-    let genericCursor = i + 1
+    // Collect GENERIC outputs belonging to this PLANNER_RESPONSE, tolerating interleaved SYSTEM_MESSAGE/NOTIFICATION lines.
+    const generics: Record<string, unknown>[] = []
+    let scan = i + 1
+    while (scan < entries.length && generics.length < entry.tool_calls.length) {
+      const next = entries[scan]!
+      if (next.type === 'PLANNER_RESPONSE' || next.type === 'USER_INPUT') break
+      if (next.type === 'GENERIC') generics.push(next)
+      scan++
+    }
+    let genericIdx = 0
     for (const rawCall of entry.tool_calls) {
       if (!isRecord(rawCall)) continue
-      const nextEntry = entries[genericCursor]
-      const generic = nextEntry && nextEntry.type === 'GENERIC' ? nextEntry : undefined
-      if (generic) genericCursor++
+      const generic = generics[genericIdx++]
       if (rawCall.name !== 'invoke_subagent' || !generic || typeof generic.content !== 'string') continue
       const parsedGeneric = stripGenericHeader(generic.content)
       const childId = extractAntigravityConversationId(parsedGeneric.body, normalizedParent)
@@ -489,7 +496,6 @@ export async function readAntigravityParentSubagents(
         ...(typeof args.Prompt === 'string' && args.Prompt.trim() ? { prompt: args.Prompt.trim() } : {}),
       })
     }
-    i = genericCursor - 1
   }
   place.parentSubagents?.set(cacheKey, { revision, refs })
   return refs
@@ -761,15 +767,20 @@ export async function readAntigravitySubagent(
           ...(at ? { createdAt: at } : {}),
         })
       }
-      // Consume positional GENERIC lines immediately following this PLANNER_RESPONSE.
-      let genericCursor = i + 1
+      // Collect GENERIC results for this PLANNER_RESPONSE while tolerating interleaved SYSTEM_MESSAGE/NOTIFICATION entries.
+      // Leave `i` at this PLANNER_RESPONSE so any interleaved SYSTEM_MESSAGE entries are still processed on subsequent iterations
+      // (and GENERIC entries are simply skipped by the `if (type !== 'PLANNER_RESPONSE') continue` guard).
+      const generics: Record<string, unknown>[] = []
+      for (let scan = i + 1; scan < entries.length && generics.length < rawCalls.length; scan++) {
+        const nextEntry = entries[scan]!
+        if (nextEntry.type === 'PLANNER_RESPONSE' || nextEntry.type === 'USER_INPUT') break
+        if (nextEntry.type === 'GENERIC') generics.push(nextEntry)
+      }
       for (let callIdx = 0; callIdx < rawCalls.length; callIdx++) {
         const call = rawCalls[callIdx]!
         const toolName = typeof call.name === 'string' && call.name.trim() ? call.name.trim() : 'tool'
         const decodedArgs = decodeToolArgs(call.args)
-        const nextEntry = entries[genericCursor]
-        const generic = nextEntry && nextEntry.type === 'GENERIC' ? nextEntry : undefined
-        if (generic) genericCursor++
+        const generic = generics[callIdx]
 
         // `update_steps` is Antigravity's internal UI checklist, not an execution step of the subagent.
         if (toolName === 'update_steps') continue
@@ -842,7 +853,7 @@ export async function readAntigravitySubagent(
         const outputBody = parsedGeneric ? redact(parsedGeneric.body.trimEnd()) : undefined
         const failed =
           (generic && typeof generic.status === 'string' && generic.status !== 'DONE')
-          || (outputBody !== undefined && /^Command exited with code [1-9]\d*\./mu.test(outputBody))
+          || (toolName === 'run_command' && outputBody !== undefined && /^Command exited with code [1-9]\d*\./mu.test(outputBody))
         const contentItems: unknown[] = []
         if (display.diff) {
           contentItems.push({
@@ -874,7 +885,6 @@ export async function readAntigravitySubagent(
         }
         pushStep(toolMessage(state))
       }
-      i = genericCursor - 1
       continue
     }
 

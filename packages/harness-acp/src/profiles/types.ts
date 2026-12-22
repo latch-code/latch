@@ -375,6 +375,8 @@ export type QuotaCommandOutcome = QuotaReport | null | 'login' | undefined
 export interface QuotaCommand {
   /** After the preset's command. Never a secret: arguments are visible to every process of this person. */
   readonly args: readonly string[]
+  /** Preferred arguments when the installed program's known version meets `minimum`. */
+  readonly sinceVersion?: { readonly minimum: string; readonly args: readonly string[] }
   /** Set for this run only, over the harness's environment. */
   readonly env?: Readonly<Record<string, string>>
   readonly timeoutMs: number

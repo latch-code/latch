@@ -161,7 +161,7 @@ export async function probeAgent(
     if (!parsed.success || parsed.data.protocolVersion !== PROTOCOL_VERSION)
       throw new Error('Agent 的 ACP initialize 响应无效或版本不兼容。')
     const data = parsed.data
-    const reported = data.agentInfo?.version
+    const reported = data.agentInfo?.version ?? (profile?.versionInMeta ? data._meta?.agentVersion : undefined)
     const rule = profile?.permission.versionRule
     if (rule && (typeof reported !== 'string' || !new RegExp(rule.pattern).test(reported))) throw new Error('Agent 版本未经此预设验证。')
     const caps = data.agentCapabilities
@@ -208,10 +208,10 @@ export async function probeAgent(
         load: caps?.loadSession === true,
         additionalDirectories: isObject(caps?.sessionCapabilities?.additionalDirectories),
       },
-      ...(data.agentInfo
+      ...(data.agentInfo || reported
         ? {
             agent: {
-              ...(data.agentInfo.name ? { name: bounded(data.agentInfo.name, 200) } : {}),
+              ...(data.agentInfo?.name ? { name: bounded(data.agentInfo.name, 200) } : {}),
               ...(reported ? { version: bounded(reported, 100) } : {}),
             },
           }

@@ -31,7 +31,8 @@ const usage = z.object({
               .array(
                 z.object({
                   window: z.string().max(32),
-                  remaining_fraction: z.number().min(0).max(1),
+                  // agy 1.5.28+ omits `remaining_fraction` when a bucket's remaining quota is unavailable.
+                  remaining_fraction: z.number().min(0).max(1).optional(),
                   reset_time: z.iso.datetime().optional(),
                 }),
               )
@@ -69,6 +70,7 @@ export function readAntigravityUsage(stdout: string, now: number): QuotaReport |
     const group = Object.hasOwn(GROUPS, listed.name) ? GROUPS[listed.name] : undefined
     if (!group) continue
     for (const bucket of listed.buckets) {
+      if (bucket.remaining_fraction === undefined) continue
       const kind = Object.hasOwn(KINDS, bucket.window) ? KINDS[bucket.window] : undefined
       if (!kind) continue
       const resets = bucket.reset_time === undefined ? Number.NaN : Date.parse(bucket.reset_time)
@@ -104,6 +106,9 @@ export function readAntigravityUsageError(result: { code: number | null; stdout:
 
 export const antigravityQuotaCommand: QuotaCommand = {
   args: ['-p', '/usage', '--output-format', 'json'],
+  // 1.5.22+ ships `agy usage --output-format json`, which exits promptly when signed out instead of starting an
+  // interactive OAuth prompt (observed on 1.6.2).
+  sinceVersion: { minimum: '1.5.22', args: ['usage', '--output-format', 'json'] },
   // A status read must not start an update of the program; the value is the lower-case word.
   env: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
   timeoutMs: 20_000,

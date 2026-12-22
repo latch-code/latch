@@ -15,7 +15,8 @@ import type { OwnMcpCommand, PluginReportCommand } from './types.ts'
 
 const MAX_MCP_SERVERS = 200
 const MCP_HEADER = /^NAME\s+TYPE\s+STATUS\s+COMMAND\/URL\s*$/u
-const MCP_ROW = /^(\S+)\s+(stdio|http|sse)\s+(enabled|disabled)\s+(.+)$/u
+const MCP_ROW = /^(\S+)\s+(\S+)\s+(enabled|disabled)\s+(.+)$/u
+const REMOTE_TRANSPORTS = new Set(['http', 'sse', 'streamable-http', 'streamable_http'])
 
 function remoteOrigin(target: string): string | undefined {
   try {
@@ -37,7 +38,10 @@ export function readAntigravityMcpList(stdout: string): { servers: HarnessMcpSer
   let truncated = false
   for (const line of lines.slice(1)) {
     const match = MCP_ROW.exec(line.trim())
-    if (!match) return undefined
+    if (!match) {
+      truncated = true
+      continue
+    }
     const [, name, transport, status, target] = match
     if (!name || name.toLowerCase().startsWith('latch')) continue
     if (name.length > 128 || looksSecret(name)) {
@@ -50,7 +54,7 @@ export function readAntigravityMcpList(stdout: string): { servers: HarnessMcpSer
       continue
     }
     seen.add(name)
-    const origin = transport === 'http' || transport === 'sse' ? remoteOrigin(target!) : undefined
+    const origin = REMOTE_TRANSPORTS.has(transport!.toLowerCase()) ? remoteOrigin(target!) : undefined
     servers.push({
       name,
       state: status === 'disabled' ? 'disabled' : 'not-started',

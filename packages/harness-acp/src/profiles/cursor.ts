@@ -73,8 +73,7 @@ export function readCursorStatus(output: string): LoginCheck {
 
 export const cursorProfile: HarnessProfile = {
   presetId: 'cursor',
-  // Removing a deleted session's folder changes nothing a session runs, so the version stays.
-  version: 3,
+  version: 4,
   processMode: {
     prepare(_directory, mode) {
       const args = mode === 'agent-force' ? ['--force'] : mode === 'ask' || mode === 'plan' ? ['--mode', mode] : []
@@ -137,6 +136,7 @@ export const cursorProfile: HarnessProfile = {
     // Cursor's documented option IDs; the one that stores a rule is hidden whatever kind it reports.
     hiddenOptionIds: ['allow-always'],
     readback: 'mode',
+    configEnv: ['CURSOR_CONFIG_DIR', 'CURSOR_DATA_DIR', 'XDG_*'],
     notes: ['Cursor 的 --sandbox 与权限规则在 ACP 模式下的边界没有官方说明，Latch 不把它当作隔离'],
   },
   // `cursor/create_plan` arrives as an ask of its own (below), its plan the call's input.
