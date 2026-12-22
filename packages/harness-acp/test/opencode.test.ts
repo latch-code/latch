@@ -9,7 +9,7 @@ import { PERMISSION_FACTS, RELEASE_CLAIM, RPC, RpcError } from '../src/protocol.
 import { opencodeProfile } from '../src/profiles/opencode.ts'
 import { openWire } from '../src/wires/index.ts'
 import { latchConfig, messageId, opencodeArgs } from '../src/wires/opencode.ts'
-import { ConnectionClosed, type ExitInfo } from '../src/wires/process.ts'
+import { ConnectionClosed, ConnectionStopping, RequestTimeout, type ExitInfo } from '../src/wires/process.ts'
 import type { AgentWire } from '../src/wires/types.ts'
 
 /**
@@ -185,7 +185,12 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function open(fake: Fake, answer?: (method: string, params: unknown) => Promise<unknown>, extraEnv: Record<string, string> = {}) {
+async function open(
+  fake: Fake,
+  answer?: (method: string, params: unknown) => Promise<unknown>,
+  extraEnv: Record<string, string> = {},
+  options: { maxLineBytes?: number } = {},
+) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'latch-opencode-wire-')))
   const tmp = join(cwd, 'tmp')
   await mkdir(tmp, { mode: 0o700 })
@@ -210,7 +215,7 @@ async function open(fake: Fake, answer?: (method: string, params: unknown) => Pr
         OPENCODE_CONFIG_CONTENT: opencodeProfile.permission.defaultEnv.OPENCODE_CONFIG_CONTENT!,
         ...extraEnv,
       },
-      maxLineBytes: 1024 * 1024,
+      maxLineBytes: options.maxLineBytes ?? 1024 * 1024,
       redact: text => text,
     },
     {
@@ -331,7 +336,7 @@ describe('OpenCode server wire', () => {
         config: {
           type: 'local',
           command: ['/bin/echo', 'x'],
-          environment: { A: 'b', OPENCODE_PASSWORD: '', OPENCODE_SERVER_PASSWORD: '' },
+          environment: { A: 'b', OPENCODE_PASSWORD: '', OPENCODE_SERVER_PASSWORD: '', LMG_TOKEN: '' },
         },
       },
     })
@@ -1209,7 +1214,7 @@ describe('OpenCode server wire', () => {
     const { fake, wire, created, updates } = await started()
     const sessionId = created.sessionId
     const { turn } = await beginSteerableTurn(fake, wire, sessionId, 'plan work')
-    fake.emit('session.created', { id: 'ses_child', parentID: sessionId, title: 'Researcher' })
+    fake.emit('session.created', { sessionID: 'ses_child', parentID: sessionId, title: 'Researcher' })
     fake.emit('todo.updated', {
       sessionID: 'ses_child',
       todos: [{ content: 'Child step', status: 'in_progress' }],
@@ -1236,5 +1241,518 @@ describe('OpenCode server wire', () => {
         },
       },
     ])
+  })
+
+  it('blanks LMG_TOKEN and gateway token variables in local MCP server environments', async () => {
+    const fake = await startFake()
+    cleanups.push(fake.close)
+    const { wire, cwd } = await open(fake, undefined, {
+      LMG_TOKEN: 'lmg1.secret-gateway-token',
+      CUSTOM_GW_TOKEN: 'lmg1.secondary-token',
+    })
+    await wire.request('initialize', { protocolVersion: 1 }, 10_000)
+    await wire.request(
+      'session/new',
+      {
+        cwd,
+        mcpServers: [
+          {
+            name: 'local-tool',
+            command: '/bin/echo',
+            args: [],
+            env: [
+              { name: 'KEEP_ME', value: 'yes' },
+              { name: 'lmg_token', value: 'should-not-leak' },
+            ],
+          },
+        ],
+      },
+      10_000,
+    )
+    const put = fake.seen.find(item => item.method === 'PUT' && item.path.startsWith('/api/experimental/mcp/local-tool'))
+    expect(put?.body).toEqual({
+      config: {
+        type: 'local',
+        command: ['/bin/echo'],
+        environment: {
+          KEEP_ME: 'yes',
+          OPENCODE_PASSWORD: '',
+          OPENCODE_SERVER_PASSWORD: '',
+          LMG_TOKEN: '',
+          CUSTOM_GW_TOKEN: '',
+        },
+      },
+    })
+  })
+
+  it('settles terminal execution events arriving before session.inbox.delivered and refuses false cancel on active check failure', async () => {
+    const { fake, wire, created } = await started()
+    const sessionID = created.sessionId
+
+    // 1. Pre-delivery failure must reject cleanly instead of hanging.
+    const failedTurn = wire.request('session/prompt', { sessionId: sessionID, prompt: [{ type: 'text', text: 'fail-early' }] })
+    await vi.waitFor(() => expect(promptOf(fake)).toBeDefined())
+    fake.emit('session.execution.started', { sessionID })
+    fake.emit('session.execution.failed', { sessionID, error: { type: 'provider.error', message: 'failed before inbox' } })
+    await expect(failedTurn).rejects.toThrow(/failed before inbox/u)
+
+    // 2. Pre-delivery interruption must resolve cancelled cleanly instead of hanging.
+    fake.seen.length = 0
+    const interruptedTurn = wire.request('session/prompt', { sessionId: sessionID, prompt: [{ type: 'text', text: 'interrupt-early' }] })
+    await vi.waitFor(() => expect(promptOf(fake)).toBeDefined())
+    fake.emit('session.execution.started', { sessionID })
+    fake.emit('session.execution.interrupted', { sessionID, reason: 'user' })
+    await expect(interruptedTurn).resolves.toMatchObject({ stopReason: 'cancelled' })
+
+    // 3. Stale succeeded before delivery when NOT cancelled must be ignored; once cancelled, succeeded settles as cancelled.
+    fake.seen.length = 0
+    fake.routes.set('GET /api/session/active', () => ({ status: 503, body: { message: 'active check unavailable' } }))
+    const cancelledTurn = wire.request('session/prompt', { sessionId: sessionID, prompt: [{ type: 'text', text: 'cancel-early' }] })
+    let settled = false
+    void cancelledTurn.then(
+      () => (settled = true),
+      () => (settled = true),
+    )
+    await vi.waitFor(() => expect(promptOf(fake)).toBeDefined())
+    fake.emit('session.execution.succeeded', { sessionID })
+    await sleep(50)
+    expect(settled).toBe(false)
+
+    // Cancel while GET /api/session/active returns 503: must NOT falsely resolve cancelled without evidence.
+    wire.notify('session/cancel', { sessionId: sessionID })
+    await vi.waitFor(() => expect(fake.seen.some(item => item.path === '/api/session/active')).toBe(true))
+    await sleep(50)
+    expect(settled).toBe(false)
+
+    // Server ends the execution after inbox deletion: settles cleanly as cancelled.
+    fake.emit('session.execution.succeeded', { sessionID })
+    await expect(cancelledTurn).resolves.toMatchObject({ stopReason: 'cancelled' })
+
+    // 4. Cancelling a slash command before session.inbox.enqueued does not prematurely settle before enqueue is observed.
+    fake.seen.length = 0
+    fake.routes.delete('GET /api/session/active')
+    const cmdTurn = wire.request('session/prompt', { sessionId: sessionID, prompt: [{ type: 'text', text: '/review' }] })
+    let cmdSettled = false
+    void cmdTurn.then(
+      () => (cmdSettled = true),
+      () => (cmdSettled = true),
+    )
+    await vi.waitFor(() => expect(fake.seen.some(item => item.path === `/api/session/${sessionID}/command`)).toBe(true))
+    wire.notify('session/cancel', { sessionId: sessionID })
+    await vi.waitFor(() => expect(fake.seen.some(item => item.path === `/api/session/${sessionID}/interrupt`)).toBe(true))
+    await sleep(50)
+    expect(cmdSettled).toBe(false)
+    fake.emit('session.inbox.enqueued', { sessionID, inboxID: 'inb_cmd_1', item: { type: 'user' } })
+    await expect(cmdTurn).resolves.toMatchObject({ stopReason: 'cancelled' })
+    expect(fake.seen.some(item => item.method === 'DELETE' && item.path === `/api/session/${sessionID}/inbox/inb_cmd_1`)).toBe(true)
+  })
+
+  it('marks stopping synchronously, skips interruptAll on kill, and deduplicates concurrent stop calls while preserving cause', async () => {
+    const { fake, wire, created } = await started()
+    fake.emit('session.execution.started', { sessionID: created.sessionId })
+    await vi.waitFor(() => expect(wire.hasRunningExecution).toBe(true))
+
+    // Graceful stop enters draining synchronously and rejects new requests immediately before interruptAll finishes.
+    const graceful = wire.stop('stop', 5_000)
+    expect(wire.stopping).toBe(true)
+    await expect(wire.request('session/list', {}, 1_000)).rejects.toBeInstanceOf(ConnectionStopping)
+
+    // Escalating to kill aborts the up-to-2s interruptAll wait immediately and preserves the kill cause.
+    const beforeKill = Date.now()
+    const escalated = wire.stop('kill', 1_000, 'task-escalated')
+    const [firstInfo, secondInfo] = await Promise.all([graceful, escalated])
+    expect(Date.now() - beforeKill).toBeLessThan(1_500)
+    expect(firstInfo).toEqual(secondInfo)
+    expect(firstInfo.reason).toBe('kill')
+    expect(firstInfo.cause).toBe('task-escalated')
+
+    // Direct kill skips interruptAll completely even when a session is running.
+    const second = await started()
+    second.fake.emit('session.execution.started', { sessionID: second.created.sessionId })
+    await vi.waitFor(() => expect(second.wire.hasRunningExecution).toBe(true))
+    const killStart = Date.now()
+    const killed = await second.wire.stop('kill', 1_000, 'direct-kill')
+    expect(Date.now() - killStart).toBeLessThan(1_500)
+    expect(killed.reason).toBe('kill')
+    expect(killed.cause).toBe('direct-kill')
+    expect(second.fake.seen.some(item => item.path.endsWith('/interrupt'))).toBe(false)
+  })
+
+  it('tracks active subagents, emits subagent_update on background child completion, and cleans up children on close and delete', async () => {
+    const { fake, wire, created, updates } = await started()
+    const sessionID = created.sessionId
+
+    const { turn } = await beginSteerableTurn(fake, wire, sessionID, 'delegate')
+    fake.emit('session.created', { sessionID: 'ses_child_ok', parentID: sessionID, title: 'Explorer' })
+    fake.emit('session.created', { sessionID: 'ses_child_fail', parentID: sessionID, title: 'Checker' })
+    fake.emit('session.created', { sessionID: 'ses_grandchild', parentID: 'ses_child_ok', title: 'Nested' })
+    fake.emit('session.execution.started', { sessionID: 'ses_child_ok' })
+    fake.emit('session.execution.started', { sessionID: 'ses_child_fail' })
+    fake.emit('session.execution.started', { sessionID: 'ses_grandchild' })
+    fake.emit('session.execution.succeeded', { sessionID })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+
+    expect(wire.hasActiveSubagent?.()).toBe(true)
+    expect(wire.hasActiveSubagent?.('ses_child_ok')).toBe(true)
+    expect(wire.hasActiveSubagent?.('ses_unknown')).toBe(false)
+
+    // Background child completion after parent turn settled must emit subagent_update idle.
+    fake.emit('session.execution.succeeded', { sessionID: 'ses_grandchild' })
+    fake.emit('session.execution.succeeded', { sessionID: 'ses_child_ok' })
+    fake.emit('session.execution.failed', { sessionID: 'ses_child_fail', error: { type: 'provider.error', message: 'boom' } })
+    await vi.waitFor(() => expect(wire.hasActiveSubagent?.()).toBe(false))
+
+    const subagentUpdates = updates.filter(item => item.update.sessionUpdate === 'subagent_update').map(item => item.update)
+    expect(subagentUpdates).toContainEqual({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'ses_grandchild',
+      title: 'Nested',
+      state: { state: 'idle', stopReason: 'end_turn' },
+      _meta: { 'opencode/child-session': { id: 'ses_child_ok', parentID: sessionID, depth: 1, title: 'Explorer' } },
+    })
+    expect(subagentUpdates).toContainEqual({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'ses_child_ok',
+      title: 'Explorer',
+      state: { state: 'idle', stopReason: 'end_turn' },
+    })
+    expect(subagentUpdates).toContainEqual({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'ses_child_fail',
+      title: 'Checker',
+      state: { state: 'idle', stopReason: 'end_turn', error: { message: 'boom' } },
+      error: 'boom',
+    })
+
+    // session/close interrupts still-running child sessions and drops them from tracking.
+    fake.emit('session.created', { sessionID: 'ses_child_close', parentID: sessionID, title: 'BgClose' })
+    fake.emit('session.execution.started', { sessionID: 'ses_child_close' })
+    await vi.waitFor(() => expect(wire.hasActiveSubagent?.('ses_child_close')).toBe(true))
+    await wire.request('session/close', { sessionId: sessionID }, 5_000)
+    expect(wire.hasActiveSubagent?.('ses_child_close')).toBe(false)
+    expect(fake.seen.some(item => item.path === '/api/session/ses_child_close/interrupt')).toBe(true)
+
+    // session/delete also interrupts still-running child sessions and cleans them up.
+    const second = (await wire.request(
+      'session/new',
+      {
+        cwd: fake.sessions.get(sessionID)!.location ? (fake.sessions.get(sessionID)!.location as { directory: string }).directory : '',
+        mcpServers: [],
+      },
+      5_000,
+    )) as {
+      sessionId: string
+    }
+    fake.emit('session.created', { sessionID: 'ses_child_del', parentID: second.sessionId, title: 'BgDel' })
+    fake.emit('session.execution.started', { sessionID: 'ses_child_del' })
+    await vi.waitFor(() => expect(wire.hasActiveSubagent?.('ses_child_del')).toBe(true))
+    await wire.request('session/delete', { sessionId: second.sessionId }, 5_000)
+    expect(wire.hasActiveSubagent?.('ses_child_del')).toBe(false)
+    expect(fake.seen.some(item => item.path === '/api/session/ses_child_del/interrupt')).toBe(true)
+  })
+
+  it('recovers continued child permissions and forms on a resumed process via bounded parent lookup', async () => {
+    const fake = await startFake()
+    cleanups.push(fake.close)
+    const opened = await open(fake, async method =>
+      method === 'session/request_permission'
+        ? { outcome: { outcome: 'selected', optionId: 'once' } }
+        : { action: 'accept', content: { choice: 'a' } },
+    )
+    await opened.wire.request(
+      'initialize',
+      { protocolVersion: 1, clientCapabilities: { elicitation: { form: {} }, session: { compaction: {} } } },
+      10_000,
+    )
+    const created = (await opened.wire.request('session/new', { cwd: opened.cwd, mcpServers: [] }, 10_000)) as { sessionId: string }
+    const rootId = created.sessionId
+
+    // Register a pre-existing child session on the server without emitting session.created.
+    fake.sessions.set('ses_resumed_child', {
+      id: 'ses_resumed_child',
+      parentID: rootId,
+      title: 'Continued',
+      location: { directory: opened.cwd },
+    })
+    fake.sessions.set('ses_foreign', {
+      id: 'ses_foreign',
+      location: { directory: opened.cwd },
+    })
+
+    fake.emit('permission.asked', { id: 'per_resumed', sessionID: 'ses_resumed_child', action: 'shell', resources: ['ls'] })
+    fake.emit('form.created', {
+      form: {
+        id: 'frm_resumed',
+        sessionID: 'ses_resumed_child',
+        title: 'Pick one',
+        metadata: { kind: 'question' },
+        fields: [{ key: 'choice', type: 'string', title: 'Choice', options: [{ value: 'a', label: 'A' }] }],
+      },
+    })
+    // Foreign session events should be looked up once and cached as non-owned.
+    fake.emit('permission.asked', { id: 'per_foreign_1', sessionID: 'ses_foreign', action: 'shell', resources: ['ls'] })
+    fake.emit('permission.asked', { id: 'per_foreign_2', sessionID: 'ses_foreign', action: 'shell', resources: ['ls'] })
+
+    await vi.waitFor(() => {
+      expect(fake.seen.some(item => item.path === '/api/session/ses_resumed_child/permission/per_resumed/reply')).toBe(true)
+      expect(fake.seen.some(item => item.path === '/api/session/ses_resumed_child/form/frm_resumed/reply')).toBe(true)
+    })
+    expect(opened.requests.map(item => item.method)).toEqual(['session/request_permission', 'elicitation/create'])
+    expect(fake.seen.filter(item => item.method === 'GET' && item.path === '/api/session/ses_resumed_child')).toHaveLength(1)
+    expect(fake.seen.filter(item => item.method === 'GET' && item.path === '/api/session/ses_foreign')).toHaveLength(1)
+  })
+
+  it('propagates request timeout and AbortSignal, shares one deadline in steer, and suppresses late onResult', async () => {
+    const { fake, wire, created } = await started()
+    const sessionID = created.sessionId
+    const path = `/api/session/${sessionID}`
+
+    // AbortSignal cancels an in-flight session/list request.
+    let releaseList!: () => void
+    const listGate = new Promise<void>(resolve => (releaseList = resolve))
+    fake.routes.set('GET /api/session', () => ({ body: { data: [], cursor: {} }, replyAfter: listGate }))
+    const controller = new AbortController()
+    const listing = wire.request('session/list', {}, 5_000, controller.signal)
+    await vi.waitFor(() => expect(fake.seen.some(item => item.method === 'GET' && item.path.startsWith('/api/session?'))).toBe(true))
+    controller.abort()
+    await expect(listing).rejects.toMatchObject({ code: RPC.cancelled })
+    releaseList()
+
+    // Steer shares ONE deadline across GET /api/session/active and POST /prompt, and suppresses late onResult after timeout.
+    const { turn } = await beginSteerableTurn(fake, wire, sessionID, 'work')
+    let releasePrompt!: () => void
+    const promptGate = new Promise<void>(resolve => (releasePrompt = resolve))
+    fake.routes.set('GET /api/session/active', () => ({
+      body: { data: { [sessionID]: { status: 'running' } } },
+      replyAfter: sleep(120),
+    }))
+    fake.routes.set(`POST ${path}/prompt`, body => ({
+      body: { data: { id: (body as { id: string }).id, sessionID, type: 'user' } },
+      replyAfter: promptGate,
+    }))
+    const onResult = vi.fn()
+    const steering = wire.request(
+      '_session/steering',
+      { sessionId: sessionID, prompt: [{ type: 'text', text: 'late' }] },
+      180,
+      undefined,
+      onResult,
+    )
+    await expect(steering).rejects.toBeInstanceOf(RequestTimeout)
+    releasePrompt()
+    await sleep(50)
+    expect(onResult).not.toHaveBeenCalled()
+
+    fake.routes.delete(`POST ${path}/prompt`)
+    fake.emit('session.execution.succeeded', { sessionID })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  it('commits setOption selection only after the server accepts the change', async () => {
+    const { fake, wire, created } = await started()
+    const sessionID = created.sessionId
+
+    fake.routes.set(`POST /api/session/${sessionID}/model`, () => ({ status: 500, body: { message: 'model rejected' } }))
+    await expect(
+      wire.request('session/set_config_option', { sessionId: sessionID, configId: 'model', value: 'latch/fake-two' }, 5_000),
+    ).rejects.toThrow(/OpenCode answered 500/u)
+
+    fake.routes.set(`POST /api/session/${sessionID}/agent`, () => ({ status: 500, body: { message: 'mode rejected' } }))
+    await expect(
+      wire.request('session/set_config_option', { sessionId: sessionID, configId: 'mode', value: 'plan' }, 5_000),
+    ).rejects.toThrow(/OpenCode answered 500/u)
+
+    // Selection is still latch/fake-model (which has variants) and build, so setting effort still succeeds and reports both.
+    fake.routes.delete(`POST /api/session/${sessionID}/model`)
+    fake.routes.delete(`POST /api/session/${sessionID}/agent`)
+    const result = (await wire.request(
+      'session/set_config_option',
+      { sessionId: sessionID, configId: 'effort', value: 'high' },
+      5_000,
+    )) as { configOptions: Array<{ id: string; currentValue: string }> }
+    expect(result.configOptions.map(option => [option.id, option.currentValue])).toEqual([
+      ['model', 'latch/fake-model'],
+      ['effort', 'high'],
+      ['mode', 'build'],
+    ])
+  })
+
+  it('exposes idleCommands and commandsWithoutContext and rejects /compact during steer', async () => {
+    const { fake, wire, created } = await started()
+    const sessionID = created.sessionId
+
+    expect(wire.idleCommands?.has('compact')).toBe(true)
+    expect(wire.commandsWithoutContext?.has('compact')).toBe(true)
+    expect(wire.commandsWithoutContext?.has('review')).toBe(true)
+
+    const { turn } = await beginSteerableTurn(fake, wire, sessionID, 'busy')
+    const promptCountBefore = fake.seen.filter(item => item.path === `/api/session/${sessionID}/prompt`).length
+    await expect(
+      wire.request('_session/steering', { sessionId: sessionID, prompt: [{ type: 'text', text: '/compact' }] }, 5_000),
+    ).rejects.toMatchObject({ code: RPC.invalidParams })
+    await expect(
+      wire.request('_session/steering', { sessionId: sessionID, prompt: [{ type: 'text', text: '/compact focus' }] }, 5_000),
+    ).rejects.toMatchObject({ code: RPC.invalidParams })
+    expect(fake.seen.filter(item => item.path === `/api/session/${sessionID}/prompt`)).toHaveLength(promptCountBefore)
+
+    fake.emit('session.execution.succeeded', { sessionID })
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  it('detects multi-line SSE data overflow with reason overflow and keeps unexpected stream drops unmasked', async () => {
+    const fake = await startFake()
+    cleanups.push(fake.close)
+    const opened = await open(fake, undefined, {}, { maxLineBytes: 512 })
+    await opened.wire.request('initialize', { protocolVersion: 1 }, 10_000)
+
+    // Send many short `data:` lines without a blank line terminator to exceed maxLineBytes across `data[]`.
+    const piece = `data: ${'x'.repeat(64)}\n`
+    for (let i = 0; i < 16; i++) fake.write(piece)
+    const info = await opened.wire.exited
+    expect(info.reason).toBe('overflow')
+    expect(opened.exit()?.reason).toBe('overflow')
+
+    // Unexpected SSE drop leaves reason undefined (so runtime treats it as unexpected and logs stderr),
+    // unless an explicit stop('kill', ..., cause) wins the race.
+    const second = await started()
+    second.fake.dropStreams()
+    const dropped = await second.wire.exited
+    expect(dropped.reason).toBeUndefined()
+    expect(dropped.stderr).toContain('debug: password is')
+
+    // Stream drop raced with explicit stop('kill', ..., cause) preserves cause.
+    const third = await started()
+    third.fake.dropStreams()
+    const raced = await third.wire.stop('kill', 1_000, 'cancel-raced')
+    expect(raced.reason).toBe('kill')
+    expect(raced.cause).toBe('cancel-raced')
+  })
+
+  it('falls back to the first enabled model when default is disabled and ignores stale reloadCatalog results', async () => {
+    const fake = await startFake()
+    cleanups.push(fake.close)
+    fake.routes.set('GET /api/model/default', () => ({ body: { data: MODELS[2] } }))
+    const opened = await open(fake)
+    await opened.wire.request('initialize', { protocolVersion: 1 }, 10_000)
+    const before = Date.now()
+    const created = (await opened.wire.request('session/new', { cwd: opened.cwd, mcpServers: [] }, 10_000)) as {
+      sessionId: string
+      configOptions: Array<{ id: string; currentValue: string }>
+    }
+    expect(Date.now() - before).toBeLessThan(2_000)
+    expect(created.configOptions.find(option => option.id === 'model')?.currentValue).toBe('latch/fake-model')
+
+    // Overlap two catalog reloads: the first (stale) finishes/fails AFTER the second (fresh) succeeds.
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>(resolve => (releaseFirst = resolve))
+    let releaseFailing!: () => void
+    const failingGate = new Promise<void>(resolve => (releaseFailing = resolve))
+    let reloadCall = 0
+    fake.routes.set('GET /api/command', () => {
+      reloadCall++
+      if (reloadCall === 1) return { body: { data: [{ name: 'stale-cmd', description: 'old' }] }, replyAfter: firstGate }
+      if (reloadCall === 2) return { body: { data: [{ name: 'fresh-cmd', description: 'new' }] } }
+      if (reloadCall === 3) return { status: 500, body: { message: 'stale fail' }, replyAfter: failingGate }
+      return { body: { data: [{ name: 'latest-cmd', description: 'newest' }] } }
+    })
+    fake.emit('command.updated', { location: { directory: opened.cwd } })
+    await vi.waitFor(() => expect(reloadCall).toBe(1))
+    fake.emit('command.updated', { location: { directory: opened.cwd } })
+    await vi.waitFor(() => expect(opened.wire.commandsWithoutContext?.has('fresh-cmd')).toBe(true))
+    releaseFirst()
+    await sleep(50)
+    expect(opened.wire.commandsWithoutContext?.has('fresh-cmd')).toBe(true)
+    expect(opened.wire.commandsWithoutContext?.has('stale-cmd')).toBe(false)
+    const lastCommands = opened.updates.findLast(item => item.update.sessionUpdate === 'available_commands_update')?.update
+      .availableCommands
+    expect(lastCommands).toEqual([
+      { name: 'fresh-cmd', description: 'new' },
+      { name: 'compact', description: 'Compact the session' },
+    ])
+
+    // Stale failing reload must not delete the newer cached catalog entry.
+    fake.emit('command.updated', { location: { directory: opened.cwd } })
+    await vi.waitFor(() => expect(reloadCall).toBe(3))
+    fake.emit('command.updated', { location: { directory: opened.cwd } })
+    await vi.waitFor(() => expect(opened.wire.commandsWithoutContext?.has('latest-cmd')).toBe(true))
+    releaseFailing()
+    await sleep(50)
+    const beforeCached = reloadCall
+    await opened.wire.request('session/set_config_option', { sessionId: created.sessionId, configId: 'effort', value: 'high' }, 5_000)
+    expect(reloadCall).toBe(beforeCached)
+  })
+
+  it('emits usage_update without size when model context is absent, bounds stalled cost reads, and redacts basic auth token', async () => {
+    const fake = await startFake()
+    cleanups.push(fake.close)
+    fake.routes.set('GET /api/model', () => ({
+      body: {
+        data: [{ id: 'no-limit', modelID: 'no-limit', providerID: 'latch', name: 'no-limit', enabled: true, variants: [] }],
+      },
+    }))
+    fake.routes.set('GET /api/model/default', () => ({
+      body: { data: { id: 'no-limit', providerID: 'latch' } },
+    }))
+    const opened = await open(fake)
+    await opened.wire.request('initialize', { protocolVersion: 1 }, 10_000)
+    const created = (await opened.wire.request('session/new', { cwd: opened.cwd, mcpServers: [] }, 10_000)) as { sessionId: string }
+    const sessionID = created.sessionId
+    const child = await fake.child
+    const basicToken = Buffer.from(`opencode:${child.password}`).toString('base64')
+
+    // 1. Model without limit.context still emits usage_update with used & cost (no size).
+    const first = opened.wire.request('session/prompt', { sessionId: sessionID, prompt: [{ type: 'text', text: 'usage' }] })
+    await vi.waitFor(() => expect(promptOf(fake)).toBeDefined())
+    fake.emit('session.execution.started', { sessionID })
+    fake.emit('session.inbox.delivered', { sessionID, inboxID: (promptOf(fake).body as { id: string }).id })
+    fake.emit('session.step.ended', {
+      sessionID,
+      finish: 'stop',
+      tokens: { input: 40, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+    })
+    fake.emit('session.execution.succeeded', { sessionID })
+    await expect(first).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(opened.updates.findLast(item => item.update.sessionUpdate === 'usage_update')?.update).toEqual({
+      sessionUpdate: 'usage_update',
+      used: 50,
+      cost: { amount: 0.25, currency: 'USD' },
+    })
+
+    // 2. Redacts Basic-auth base64 token from error messages.
+    fake.seen.length = 0
+    const second = opened.wire.request('session/prompt', { sessionId: sessionID, prompt: [{ type: 'text', text: 'auth-leak' }] })
+    await vi.waitFor(() => expect(promptOf(fake)).toBeDefined())
+    fake.emit('session.inbox.delivered', { sessionID, inboxID: (promptOf(fake).body as { id: string }).id })
+    fake.emit('session.execution.failed', {
+      sessionID,
+      error: { type: 'provider.error', message: `Authorization: Basic ${basicToken}` },
+    })
+    const err = (await second.catch((caught: unknown) => caught)) as Error
+    expect(err.message).toContain('[redacted]')
+    expect(err.message).not.toContain(basicToken)
+
+    // 3. Stalled GET /api/session/:id in sendUsage times out within ~2s without hanging settle().
+    fake.seen.length = 0
+    let releaseSession!: () => void
+    const sessionGate = new Promise<void>(resolve => (releaseSession = resolve))
+    fake.routes.set(`GET /api/session/${sessionID}`, () => ({ body: { data: { cost: 1 } }, replyAfter: sessionGate }))
+    const third = opened.wire.request('session/prompt', { sessionId: sessionID, prompt: [{ type: 'text', text: 'stalled-cost' }] })
+    await vi.waitFor(() => expect(promptOf(fake)).toBeDefined())
+    fake.emit('session.execution.started', { sessionID })
+    fake.emit('session.inbox.delivered', { sessionID, inboxID: (promptOf(fake).body as { id: string }).id })
+    fake.emit('session.step.ended', {
+      sessionID,
+      finish: 'stop',
+      tokens: { input: 20, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+    })
+    const settleStart = Date.now()
+    fake.emit('session.execution.succeeded', { sessionID })
+    await expect(third).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(Date.now() - settleStart).toBeLessThan(3_500)
+    expect(opened.updates.findLast(item => item.update.sessionUpdate === 'usage_update')?.update).toEqual({
+      sessionUpdate: 'usage_update',
+      used: 25,
+    })
+    releaseSession()
   })
 })

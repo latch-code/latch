@@ -118,6 +118,8 @@ export function opencodeArgs(args: readonly string[]): string[] {
 
 /** The variables 2.x reads its server password from (`OPENCODE_PASSWORD` first, the documented legacy name after it). */
 const PASSWORD_ENV = ['OPENCODE_PASSWORD', 'OPENCODE_SERVER_PASSWORD']
+/** Gateway token environment variable that OpenCode's Latch provider reads (`profiles/opencode.ts`). */
+const GATEWAY_TOKEN_ENV = 'LMG_TOKEN'
 /**
  * A plugin of Latch's own that blanks the password in the environment of the commands OpenCode's shell tool runs: 2.2.6
  * passes its whole environment to them, password included, although its own clients' code means to leave it out. A
@@ -199,6 +201,16 @@ const PERMISSION_OPTIONS = [
 const COMMAND_QUEUE_MS = 5_000
 /** Bound inbox cleanup so a stalled local server cannot hold a stop or terminal event open. */
 const WITHDRAW_STEER_MS = 5_000
+/** Default steering deadline when the caller passes no timeout. */
+const DEFAULT_STEER_TIMEOUT_MS = 30_000
+/** Bound usage/cost reads on settle so a stalled local HTTP call cannot hold a turn open. */
+const USAGE_TIMEOUT_MS = 2_000
+/** Bound parent lookup for a continued child session on a resumed process. */
+const CHILD_LOOKUP_MS = 5_000
+const MAX_CHILD_DEPTH = 8
+const MAX_CHILD_LOOKUPS = 64
+const MAX_PENDING_CHILD_EVENTS = 256
+const MAX_FOREIGN_SESSIONS = 512
 /** A location's catalog may be empty while it starts its plugins and providers. */
 const CATALOG_POLL_MS = 25
 const CATALOG_WAIT_MS = 5_000
@@ -213,7 +225,40 @@ const GATEWAY_PROVIDER = 'latch'
 
 const str = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
 const rec = (value: unknown): Json => (isRecord(value) ? value : {})
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
+  return new Promise(resolvePromise => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolvePromise()
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolvePromise()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(new RpcError(RPC.cancelled, 'Request cancelled'))
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    const onAbort = () => rejectPromise(new RpcError(RPC.cancelled, 'Request cancelled'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort)
+        resolvePromise(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        rejectPromise(error)
+      },
+    )
+  })
+}
 
 /** OpenCode's own IDs: 48 bits of time and a counter, then random base62, so they sort by when they were made. */
 let idTime = 0
@@ -291,6 +336,8 @@ interface Turn {
   cwd: string
   /** The inbox item that starts the run: Latch's own ID, or for a command the one the server queued for it. */
   startId?: string
+  /** For a slash command, true once `awaitCommand` finished waiting for a queued inbox item. */
+  commandDone?: boolean
   /** Track delivery events even when they arrive before the HTTP reply. */
   steerItems?: Map<string, SteerItem>
   /** Each accepted addition includes its synthetic context. In-flight writes settle their own receipt. */
@@ -367,7 +414,7 @@ function storedDirectories(session: Json): string[] {
   return Array.isArray(stored) ? stored.filter((item): item is string => typeof item === 'string') : []
 }
 
-function mcpConfig(server: Json): Json {
+function mcpConfig(server: Json, blanked: readonly string[] = [...PASSWORD_ENV, GATEWAY_TOKEN_ENV]): Json {
   if (server.type === 'http') {
     const headers = Array.isArray(server.headers) ? server.headers.filter(isRecord) : []
     return {
@@ -380,13 +427,18 @@ function mcpConfig(server: Json): Json {
   if (server.type !== undefined) throw new RpcError(RPC.invalidParams, 'Only stdio and HTTP MCP servers are supported')
   const env = Array.isArray(server.env) ? server.env.filter(isRecord) : []
   const args = Array.isArray(server.args) ? server.args : []
-  // The server starts these with its own environment underneath: the password is blanked for them too.
+  const blocked = new Set(blanked.map(name => name.toUpperCase()))
+  // The server starts these with its own environment underneath: the password and gateway token are blanked for them too.
   return {
     type: 'local',
     command: [server.command, ...args],
     environment: {
-      ...Object.fromEntries(env.map(entry => [entry.name, entry.value])),
-      ...Object.fromEntries(PASSWORD_ENV.map(name => [name, ''])),
+      ...Object.fromEntries(
+        env
+          .filter(entry => typeof entry.name === 'string' && !blocked.has(entry.name.toUpperCase()))
+          .map(entry => [entry.name, entry.value]),
+      ),
+      ...Object.fromEntries(blanked.map(name => [name, ''])),
     },
   }
 }
@@ -516,14 +568,26 @@ class ServerAnswer extends RpcError {
 
 export class OpencodeWire implements AgentWire {
   readonly exited: Promise<ExitInfo>
+  readonly idleCommands = new Set<string>(BUILTIN_COMMANDS.keys())
+  readonly commandsWithoutContext = new Set<string>(BUILTIN_COMMANDS.keys())
   private readonly process: AgentProcess
   private readonly password = randomBytes(32).toString('base64url')
   private readonly authorization: string
   private readonly agent = new http.Agent({ keepAlive: true, maxSockets: 32 })
   private readonly redact: (text: string) => string
   private readonly maxLineBytes: number
+  private readonly blankedMcpEnv: readonly string[]
   /** On Latch's model service: the configuration adds its provider. */
   private readonly routed: boolean
+  private resolveExited!: (info: ExitInfo) => void
+  private exitInfo?: ExitInfo
+  private draining = false
+  private stoppingPromise?: Promise<ExitInfo>
+  private killPromise?: Promise<ExitInfo>
+  private stopReason?: 'stop' | 'kill'
+  private stopCause?: string
+  private streamLoss?: 'lost' | 'overflow'
+  private interruptAbort?: AbortController
   private port?: number
   private readonly listening: Promise<number>
   private onListening!: (port: number) => void
@@ -534,9 +598,12 @@ export class OpencodeWire implements AgentWire {
   private formElicitation = false
   private standardCompaction = false
   private readonly catalogs = new Map<string, Promise<Catalog>>()
+  private readonly catalogCommands = new Map<string, string[]>()
   private readonly sessions = new Map<string, Attached>()
   private readonly unprompted = new Set<string>()
   private readonly children = new Map<string, Child>()
+  private readonly pendingChildEvents = new Map<string, Json[]>()
+  private readonly foreignSessions = new Set<string>()
   private readonly turns = new Map<string, Turn>()
   private readonly asks = new Map<string, Ask>()
   /** Sessions the server is running, by its execution events. */
@@ -547,11 +614,20 @@ export class OpencodeWire implements AgentWire {
     private readonly handlers: WireHandlers,
   ) {
     const password = this.password
-    this.redact = (text: string) => spec.redact(text.split(password).join('[redacted]'))
+    const basicToken = Buffer.from(`${USER}:${password}`).toString('base64')
+    this.redact = (text: string) => spec.redact(text.split(password).join('[redacted]').split(basicToken).join('[redacted]'))
     this.maxLineBytes = spec.maxLineBytes
-    this.authorization = `Basic ${Buffer.from(`${USER}:${password}`).toString('base64')}`
-    this.listening = new Promise(resolve => {
-      this.onListening = resolve
+    this.authorization = `Basic ${basicToken}`
+    const blanked = new Set<string>([...PASSWORD_ENV, GATEWAY_TOKEN_ENV])
+    for (const [name, value] of Object.entries(spec.env)) {
+      if (name.toUpperCase() === GATEWAY_TOKEN_ENV || (typeof value === 'string' && value.startsWith('lmg1.'))) blanked.add(name)
+    }
+    this.blankedMcpEnv = [...blanked]
+    this.exited = new Promise(resolvePromise => {
+      this.resolveExited = resolvePromise
+    })
+    this.listening = new Promise(resolvePromise => {
+      this.onListening = resolvePromise
     })
     const env: NodeJS.ProcessEnv = {}
     for (const [name, value] of Object.entries(spec.env)) {
@@ -574,7 +650,6 @@ export class OpencodeWire implements AgentWire {
       // `--stdio` ends with its standard input: a stop closes it first, and SIGTERM only follows the grace.
       { endsWithStdin: true },
     )
-    this.exited = this.process.exited
   }
 
   /** Throws for arguments OpenCode must not get; launch failures such as ENOENT arrive as an exit with `reason: 'spawn'`. */
@@ -583,13 +658,19 @@ export class OpencodeWire implements AgentWire {
   }
 
   get closed(): boolean {
-    return this.process.closed
+    return this.exitInfo !== undefined || this.process.closed
   }
   get stopping(): boolean {
-    return this.process.stopping
+    return this.draining || this.process.stopping
   }
   get hasRunningExecution(): boolean {
-    return this.running.size > 0
+    return !this.closed && this.running.size > 0
+  }
+  hasActiveSubagent(sessionId?: string): boolean {
+    if (this.closed) return false
+    if (sessionId !== undefined) return this.children.has(sessionId) && this.running.has(sessionId)
+    for (const id of this.children.keys()) if (this.running.has(id)) return true
+    return false
   }
 
   request(
@@ -599,38 +680,46 @@ export class OpencodeWire implements AgentWire {
     signal?: AbortSignal,
     onResult?: (result: unknown) => void,
   ): Promise<unknown> {
-    const exit = this.process.exit
+    const exit = this.exitInfo ?? this.process.exit
     if (exit) return Promise.reject(new ConnectionClosed(exit))
     if (this.stopping) return Promise.reject(new ConnectionStopping())
     if (signal?.aborted) return Promise.reject(new RpcError(RPC.cancelled, 'Request cancelled'))
+    const controller = method === 'session/prompt' ? undefined : new AbortController()
+    const requestSignal = controller?.signal
+    let settled = false
+    const guardedOnResult = onResult
+      ? (result: unknown) => {
+          if (!settled) onResult(result)
+        }
+      : undefined
     const run = (): Promise<unknown> => {
       const p = rec(params)
       switch (method) {
         case 'initialize':
-          return this.initialize(p, timeoutMs)
+          return this.initialize(p, requestSignal)
         case 'authenticate':
           if (p.methodId !== AUTH_METHOD) throw new RpcError(RPC.invalidParams, 'unknown auth method')
           return Promise.resolve({})
         case 'session/new':
-          return this.newSession(p)
+          return this.newSession(p, requestSignal)
         case 'session/resume':
-          return this.resume(p, false)
+          return this.resume(p, false, requestSignal)
         case 'session/load':
-          return this.resume(p, true)
+          return this.resume(p, true, requestSignal)
         case 'session/list':
-          return this.list(p)
+          return this.list(p, requestSignal)
         case 'session/close':
-          return this.close(p)
+          return this.close(p, requestSignal)
         case 'session/delete':
-          return this.remove(p)
+          return this.remove(p, requestSignal)
         case 'session/set_config_option':
-          return this.setOption(p)
+          return this.setOption(p, requestSignal)
         case 'session/set_mode':
-          return this.setOption({ sessionId: p.sessionId, configId: 'mode', value: p.modeId }).then(() => ({}))
+          return this.setOption({ sessionId: p.sessionId, configId: 'mode', value: p.modeId }, requestSignal).then(() => ({}))
         case 'session/prompt':
           return this.prompt(p)
         case STEER_METHOD:
-          return this.steer(p, onResult, timeoutMs)
+          return this.steer(p, guardedOnResult, requestSignal, timeoutMs !== undefined)
         default:
           throw new RpcError(RPC.methodNotFound, `Method not found: ${clip(method, 200)}`)
       }
@@ -650,12 +739,18 @@ export class OpencodeWire implements AgentWire {
         signal?.removeEventListener('abort', onAbort)
       }
       const onAbort = () => {
+        if (settled) return
+        settled = true
         done()
+        controller?.abort()
         rejectPromise(new RpcError(RPC.cancelled, 'Request cancelled'))
       }
       if (timeoutMs) {
         timer = setTimeout(() => {
+          if (settled) return
+          settled = true
           done()
+          controller?.abort()
           rejectPromise(new RequestTimeout(method))
         }, timeoutMs)
         timer.unref()
@@ -663,10 +758,14 @@ export class OpencodeWire implements AgentWire {
       signal?.addEventListener('abort', onAbort, { once: true })
       operation.then(
         value => {
+          if (settled) return
+          settled = true
           done()
           resolvePromise(value)
         },
         (error: unknown) => {
+          if (settled) return
+          settled = true
           done()
           rejectPromise(error)
         },
@@ -680,15 +779,45 @@ export class OpencodeWire implements AgentWire {
     if (sessionId) void this.cancel(sessionId)
   }
 
-  async stop(reason: 'stop' | 'kill', graceMs: number, cause?: string): Promise<ExitInfo> {
-    // A run the server is still in when it shuts down keeps its claim on purpose, and the person's background service
-    // (`opencode serve --service`) carries such a run on at its next start, unseen. Interrupted by Latch first, it ends
-    // as a person's stop, which lets the claim go.
-    if (this.running.size && this.port !== undefined && !this.process.exit) await this.interruptAll(Math.min(graceMs, STOP_INTERRUPT_MS))
-    this.events?.destroy()
-    const info = await this.process.stop(reason, graceMs, cause)
-    this.agent.destroy()
-    return info
+  stop(reason: 'stop' | 'kill', graceMs: number, cause?: string): Promise<ExitInfo> {
+    if (this.exitInfo) return Promise.resolve(this.exitInfo)
+    this.draining = true
+    if (!this.stopReason || reason === 'kill') this.stopReason = reason
+    if (cause && !this.stopCause) this.stopCause = cause
+    if (reason === 'kill') {
+      this.interruptAbort?.abort()
+      this.events?.destroy()
+      if (!this.killPromise) {
+        this.killPromise = this.process.stop('kill', graceMs, this.stopCause).then(() => {
+          this.agent.destroy()
+          return this.exited
+        })
+        this.stoppingPromise ??= this.killPromise
+      }
+      return this.killPromise
+    }
+    if (this.stoppingPromise) return this.stoppingPromise
+    const stopping = (async () => {
+      // A run the server is still in when it shuts down keeps its claim on purpose, and the person's background service
+      // (`opencode serve --service`) carries such a run on at its next start, unseen. Interrupted by Latch first, it ends
+      // as a person's stop, which lets the claim go.
+      if (this.running.size && this.port !== undefined && !this.process.exit) {
+        const abort = new AbortController()
+        this.interruptAbort = abort
+        try {
+          await this.interruptAll(Math.min(graceMs, STOP_INTERRUPT_MS), abort.signal)
+        } finally {
+          if (this.interruptAbort === abort) this.interruptAbort = undefined
+        }
+      }
+      if (this.killPromise) return this.killPromise
+      this.events?.destroy()
+      await this.process.stop(this.stopReason ?? reason, graceMs, this.stopCause)
+      this.agent.destroy()
+      return this.exited
+    })()
+    this.stoppingPromise = stopping
+    return stopping
   }
 
   stderrTail(limit?: number): string {
@@ -696,13 +825,13 @@ export class OpencodeWire implements AgentWire {
   }
 
   /** Every session the server runs, interrupted; settled once its events say so, or after `ms`. */
-  private async interruptAll(ms: number): Promise<void> {
+  private async interruptAll(ms: number, signal: AbortSignal): Promise<void> {
     const deadline = Date.now() + ms
     await Promise.race([
-      Promise.allSettled([...this.running].map(id => this.post(`/api/session/${encodeURIComponent(id)}/interrupt`))),
-      sleep(ms),
+      Promise.allSettled([...this.running].map(id => this.post(`/api/session/${encodeURIComponent(id)}/interrupt`, {}, signal))),
+      sleep(ms, signal),
     ])
-    while (this.running.size && Date.now() < deadline && !this.process.exit) await sleep(CATALOG_POLL_MS)
+    while (this.running.size && Date.now() < deadline && !this.process.exit && !signal.aborted) await sleep(CATALOG_POLL_MS, signal)
   }
 
   /**
@@ -712,7 +841,7 @@ export class OpencodeWire implements AgentWire {
    * wakes the session then) finds nothing to do and ends the run as succeeded, which lets the claim go; no model is
    * asked. Anything else is left as it is.
    */
-  private async releaseClaim(session: Json): Promise<void> {
+  private async releaseClaim(session: Json, signal?: AbortSignal): Promise<void> {
     const id = str(session.id)
     const time = rec(session.time)
     const busy = typeof time.busy === 'number' ? time.busy : undefined
@@ -720,14 +849,14 @@ export class OpencodeWire implements AgentWire {
     if (!id || busy === undefined || (idle !== undefined && idle >= busy) || session.revert != null || this.running.has(id)) return
     const path = `/api/session/${encodeURIComponent(id)}`
     try {
-      const inbox = rec(await this.get(`${path}/inbox`)).data
+      const inbox = rec(await this.get(`${path}/inbox`, signal)).data
       if (!Array.isArray(inbox) || inbox.length) return
-      await this.call('DELETE', `${path}/revert`)
+      await this.call('DELETE', `${path}/revert`, undefined, signal)
       const deadline = Date.now() + CLAIM_RELEASE_MS
-      while (Date.now() < deadline) {
-        const now = rec(rec(rec(await this.get(path)).data).time)
+      while (Date.now() < deadline && !signal?.aborted) {
+        const now = rec(rec(rec(await this.get(path, signal)).data).time)
         if (typeof now.idle === 'number' && typeof now.busy === 'number' && now.idle >= now.busy) return
-        await sleep(CATALOG_POLL_MS)
+        await sleep(CATALOG_POLL_MS, signal)
       }
     } catch {
       /* Left as it was; the session itself still opens. */
@@ -739,8 +868,8 @@ export class OpencodeWire implements AgentWire {
    * every agent, the hidden `compaction`, `summary` and `title` among them, name its own), whose requests do not go
    * through Latch. Said, not changed.
    */
-  private async pinnedElsewhere(cwd: string): Promise<string[]> {
-    const listed = rec(await this.get(`/api/agent?${OpencodeWire.location(cwd)}`).catch(() => undefined)).data
+  private async pinnedElsewhere(cwd: string, signal?: AbortSignal): Promise<string[]> {
+    const listed = rec(await this.get(`/api/agent?${OpencodeWire.location(cwd)}`, signal).catch(() => undefined)).data
     if (!Array.isArray(listed)) return []
     return listed
       .flatMap(item => {
@@ -757,8 +886,8 @@ export class OpencodeWire implements AgentWire {
    * The project's 「总是允许」 OpenCode saved (its TUI's Always), which it adds after every rule as allow, so they are
    * not asked here either unless the mode denies them. Read for display only; nothing is changed.
    */
-  private async savedRules(cwd: string): Promise<string[]> {
-    const listed = rec(await this.get(`/api/permission/saved?${OpencodeWire.location(cwd)}`).catch(() => undefined)).data
+  private async savedRules(cwd: string, signal?: AbortSignal): Promise<string[]> {
+    const listed = rec(await this.get(`/api/permission/saved?${OpencodeWire.location(cwd)}`, signal).catch(() => undefined)).data
     if (!Array.isArray(listed)) return []
     return listed
       .flatMap(item => {
@@ -784,12 +913,14 @@ export class OpencodeWire implements AgentWire {
 
   /** One request to the server; its answer's JSON, or an error that never carries the password. */
   private call(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
-    const exit = this.process.exit
+    const exit = this.exitInfo ?? this.process.exit
     if (exit) return Promise.reject(new ConnectionClosed(exit))
+    if (signal?.aborted) return Promise.reject(new RpcError(RPC.cancelled, 'Request cancelled'))
     const port = this.port
     if (port === undefined) return Promise.reject(new RpcError(RPC.internal, 'OpenCode server is not listening yet'))
     const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
     return new Promise((resolvePromise, rejectPromise) => {
+      const onError = () => rejectPromise(signal?.aborted ? new RpcError(RPC.cancelled, 'Request cancelled') : this.unavailable())
       const request = http.request(
         {
           host: '127.0.0.1',
@@ -816,7 +947,7 @@ export class OpencodeWire implements AgentWire {
             }
             parts.push(chunk)
           })
-          response.on('error', () => rejectPromise(this.unavailable()))
+          response.on('error', onError)
           response.on('end', () => {
             const text = Buffer.concat(parts).toString('utf8')
             let value: unknown
@@ -831,13 +962,13 @@ export class OpencodeWire implements AgentWire {
           })
         },
       )
-      request.on('error', () => rejectPromise(this.unavailable()))
+      request.on('error', onError)
       request.end(payload)
     })
   }
 
   private unavailable(): Error {
-    const exit = this.process.exit
+    const exit = this.exitInfo ?? this.process.exit
     return exit ? new ConnectionClosed(exit) : new RpcError(RPC.internal, 'OpenCode server is unavailable')
   }
 
@@ -851,8 +982,8 @@ export class OpencodeWire implements AgentWire {
     return new ServerAnswer(status, tag, RPC.internal, said ? `OpenCode answered ${status}: ${said}` : `OpenCode answered ${status}`)
   }
 
-  private get = (path: string) => this.call('GET', path)
-  private post = (path: string, body: unknown = {}) => this.call('POST', path, body)
+  private get = (path: string, signal?: AbortSignal) => this.call('GET', path, undefined, signal)
+  private post = (path: string, body: unknown = {}, signal?: AbortSignal) => this.call('POST', path, body, signal)
 
   private static location(cwd: string): string {
     return `location%5Bdirectory%5D=${encodeURIComponent(cwd)}`
@@ -863,6 +994,7 @@ export class OpencodeWire implements AgentWire {
     const connected = new Promise<void>(resolvePromise => {
       this.onConnected = resolvePromise
     })
+    let overflowed = false
     const request = http.request(
       {
         host: '127.0.0.1',
@@ -874,47 +1006,75 @@ export class OpencodeWire implements AgentWire {
       response => {
         if (response.statusCode !== 200) {
           response.resume()
-          this.streamLost()
+          this.streamLost('lost')
           return
         }
         let buffer = ''
         let data: string[] = []
+        let dataBytes = 0
+        const overflow = () => {
+          overflowed = true
+          buffer = ''
+          data = []
+          dataBytes = 0
+          response.destroy()
+          this.streamLost('overflow')
+        }
         response.setEncoding('utf8')
         response.on('data', (chunk: string) => {
+          if (overflowed) return
           buffer += chunk
-          if (buffer.length > this.maxLineBytes) {
-            buffer = ''
-            this.streamLost()
-            return
-          }
           // Lines are read in place and the rest kept once per chunk, not cut off line by line.
           let start = 0
           let newline = buffer.indexOf('\n')
           while (newline >= 0) {
             const end = newline > start && buffer.charCodeAt(newline - 1) === 13 ? newline - 1 : newline
+            const line = buffer.slice(start, end)
+            if (Buffer.byteLength(line, 'utf8') > this.maxLineBytes) return overflow()
             if (end === start) {
               if (data.length) this.onEventText(data.join('\n'))
               data = []
-            } else if (buffer.startsWith('data:', start)) data.push(buffer.slice(start + (buffer.startsWith('data: ', start) ? 6 : 5), end))
+              dataBytes = 0
+            } else if (line.startsWith('data:')) {
+              const piece = line.slice(line.startsWith('data: ') ? 6 : 5)
+              dataBytes += Buffer.byteLength(piece, 'utf8') + (data.length ? 1 : 0)
+              if (dataBytes > this.maxLineBytes) return overflow()
+              data.push(piece)
+            }
             start = newline + 1
             newline = buffer.indexOf('\n', start)
           }
           if (start) buffer = buffer.slice(start)
+          if (Buffer.byteLength(buffer, 'utf8') > this.maxLineBytes) return overflow()
         })
-        response.on('end', () => this.streamLost())
-        response.on('error', () => this.streamLost())
+        response.on('end', () => {
+          if (!overflowed) this.streamLost('lost')
+        })
+        response.on('error', () => {
+          if (!overflowed) this.streamLost('lost')
+        })
       },
     )
-    request.on('error', () => this.streamLost())
+    request.on('error', () => {
+      if (!overflowed) this.streamLost('lost')
+    })
     request.end()
     this.events = request
     return connected
   }
 
-  private streamLost(): void {
-    if (this.process.stopping || this.process.closed) return
+  private streamLost(kind: 'lost' | 'overflow' = 'lost'): void {
+    this.interruptAbort?.abort()
+    if (this.draining || this.process.stopping || this.process.closed) return
+    this.draining = true
+    this.streamLoss = kind
+    this.events?.destroy()
     // Without its events nothing that runs can be read or answered: the server is ended, and the runtime sees the exit.
-    void this.process.stop('kill', 0, undefined)
+    this.killPromise = this.process.stop('kill', 0, undefined).then(() => {
+      this.agent.destroy()
+      return this.exited
+    })
+    this.stoppingPromise ??= this.killPromise
   }
 
   private onEventText(text: string): void {
@@ -932,18 +1092,15 @@ export class OpencodeWire implements AgentWire {
     }
   }
 
-  private async initialize(params: Json, timeoutMs?: number): Promise<unknown> {
-    const exit = this.process.exited.then(info => {
+  private async initialize(params: Json, signal?: AbortSignal): Promise<unknown> {
+    const exit = this.exited.then(info => {
       throw new ConnectionClosed(info)
     })
     exit.catch(() => {})
-    const timeout = timeoutMs
-      ? new Promise<never>((_, rejectPromise) => setTimeout(() => rejectPromise(new RequestTimeout('initialize')), timeoutMs).unref())
-      : undefined
-    await Promise.race([this.listening, exit, ...(timeout ? [timeout] : [])])
+    await raceAbort(Promise.race([this.listening, exit]), signal)
     // 1.x has no `/api` routes: it is answered as a version this wire does not speak.
     const info = rec(
-      await this.get('/api/info').catch((error: unknown) => {
+      await this.get('/api/info', signal).catch((error: unknown) => {
         if (error instanceof ServerAnswer && error.status === 404) return {}
         throw error
       }),
@@ -960,7 +1117,7 @@ export class OpencodeWire implements AgentWire {
     if (this.process.pid !== undefined && info.pid !== this.process.pid)
       throw new RpcError(RPC.internal, 'Another program answered on the port OpenCode reported')
     this.connected ??= this.openEvents()
-    await Promise.race([this.connected, exit, ...(timeout ? [timeout] : [])])
+    await raceAbort(Promise.race([this.connected, exit]), signal)
     const client = rec(params.clientCapabilities)
     this.formElicitation = isRecord(rec(client.elicitation).form)
     this.standardCompaction = isRecord(rec(client.session).compaction)
@@ -981,15 +1138,25 @@ export class OpencodeWire implements AgentWire {
 
   // --- Catalog ---
 
-  private catalog(cwd: string): Promise<Catalog> {
+  private catalog(cwd: string, signal?: AbortSignal): Promise<Catalog> {
     const key = resolve(cwd)
     let known = this.catalogs.get(key)
     if (!known) {
-      known = this.loadCatalog(cwd)
-      this.catalogs.set(key, known)
-      known.catch(() => this.catalogs.delete(key))
+      const loading = this.loadCatalog(cwd).then(
+        catalog => {
+          if (this.catalogs.get(key) === loading) this.syncCommands(key, catalog)
+          return catalog
+        },
+        (error: unknown) => {
+          if (this.catalogs.get(key) === loading) this.catalogs.delete(key)
+          throw error
+        },
+      )
+      loading.catch(() => {})
+      known = loading
+      this.catalogs.set(key, loading)
     }
-    return known
+    return raceAbort(known, signal)
   }
 
   private async loadCatalog(cwd: string): Promise<Catalog> {
@@ -1027,7 +1194,7 @@ export class OpencodeWire implements AgentWire {
         ]
       })
       const wanted = modelRef(rec(preferred).data)
-      const found = wanted ? list.find(item => item.providerID === wanted.providerID && item.id === wanted.id) : list[0]
+      const found = (wanted ? list.find(item => item.providerID === wanted.providerID && item.id === wanted.id) : undefined) ?? list[0]
       const modes = (Array.isArray(rec(agents).data) ? (rec(agents).data as unknown[]) : []).flatMap(item => {
         const agent = rec(item)
         if (typeof agent.id !== 'string' || agent.mode === 'subagent' || agent.hidden === true) return []
@@ -1069,11 +1236,26 @@ export class OpencodeWire implements AgentWire {
       this.catalogs.set(key, loading)
       loading.then(
         catalog => {
+          if (this.catalogs.get(key) !== loading) return
+          this.syncCommands(key, catalog)
           for (const attached of this.sessions.values()) if (resolve(attached.cwd) === key) this.showChanges(attached, catalog)
         },
-        () => this.catalogs.delete(key),
+        () => {
+          if (this.catalogs.get(key) !== loading) return
+          this.catalogs.delete(key)
+        },
       )
     }
+  }
+
+  private syncCommands(cwd: string, catalog: Catalog): void {
+    this.catalogCommands.set(
+      resolve(cwd),
+      catalog.commands.map(command => command.name),
+    )
+    this.commandsWithoutContext.clear()
+    for (const name of BUILTIN_COMMANDS.keys()) this.commandsWithoutContext.add(name)
+    for (const names of this.catalogCommands.values()) for (const name of names) this.commandsWithoutContext.add(name)
   }
 
   /** Command changes from attach onward, and option changes after the first turn. */
@@ -1099,13 +1281,20 @@ export class OpencodeWire implements AgentWire {
     return attached
   }
 
-  private async attach(session: Json, cwd: string, mcpServers: unknown): Promise<{ attached: Attached; configOptions: Json[] }> {
+  private async attach(
+    session: Json,
+    cwd: string,
+    mcpServers: unknown,
+    signal?: AbortSignal,
+  ): Promise<{ attached: Attached; configOptions: Json[] }> {
     const id = String(session.id)
-    const catalog = await this.catalog(cwd)
+    const catalog = await this.catalog(cwd, signal)
     const servers = (Array.isArray(mcpServers) ? mcpServers : []).filter(isRecord)
-    const configs = servers.map(server => [String(server.name), mcpConfig(server)] as const)
+    const configs = servers.map(server => [String(server.name), mcpConfig(server, this.blankedMcpEnv)] as const)
     const previous = this.sessions.get(id)
     const commands = availableCommands(catalog)
+    this.syncCommands(cwd, catalog)
+    this.foreignSessions.clear()
     const attached: Attached = {
       id,
       cwd,
@@ -1121,47 +1310,51 @@ export class OpencodeWire implements AgentWire {
     for (const [name, config] of configs) {
       const text = JSON.stringify(config)
       if (attached.mcp.get(name) === text) continue
-      await this.call('PUT', `/api/experimental/mcp/${encodeURIComponent(name)}?${OpencodeWire.location(cwd)}`, { config })
+      await this.call('PUT', `/api/experimental/mcp/${encodeURIComponent(name)}?${OpencodeWire.location(cwd)}`, { config }, signal)
       attached.mcp.set(name, text)
     }
     return { attached, configOptions: configOptions(catalog, attached.selection) }
   }
 
-  private async newSession(params: Json): Promise<unknown> {
+  private async newSession(params: Json, signal?: AbortSignal): Promise<unknown> {
     const cwd = str(params.cwd) ?? ''
     const directories = parseDirectories(cwd, params.additionalDirectories)
     // A catalog that cannot be read leaves no session behind.
-    await this.catalog(cwd)
+    await this.catalog(cwd, signal)
     const created = rec(
       rec(
-        await this.post('/api/session', {
-          location: { directory: cwd },
-          ...(directories.length ? { permissions: directoryRules(directories), metadata: { [DIRECTORIES_KEY]: directories } } : {}),
-        }),
+        await this.post(
+          '/api/session',
+          {
+            location: { directory: cwd },
+            ...(directories.length ? { permissions: directoryRules(directories), metadata: { [DIRECTORIES_KEY]: directories } } : {}),
+          },
+          signal,
+        ),
       ).data,
     )
     if (typeof created.id !== 'string') throw new RpcError(RPC.internal, 'OpenCode did not name the new session')
-    const { attached, configOptions: options } = await this.attach(created, cwd, params.mcpServers)
+    const { attached, configOptions: options } = await this.attach(created, cwd, params.mcpServers, signal)
     this.unprompted.add(attached.id)
-    return { sessionId: attached.id, configOptions: options, ...(await this.facts(cwd)) }
+    return { sessionId: attached.id, configOptions: options, ...(await this.facts(cwd, signal)) }
   }
 
   /** What OpenCode's own settings decide beside the mode, for the setup answer (`PERMISSION_FACTS`). */
-  private async facts(cwd: string): Promise<{ _meta?: Record<string, unknown> }> {
-    const lines = [...(await this.savedRules(cwd)), ...(this.routed ? await this.pinnedElsewhere(cwd) : [])]
+  private async facts(cwd: string, signal?: AbortSignal): Promise<{ _meta?: Record<string, unknown> }> {
+    const lines = [...(await this.savedRules(cwd, signal)), ...(this.routed ? await this.pinnedElsewhere(cwd, signal) : [])]
     return lines.length ? { _meta: { [PERMISSION_FACTS]: lines } } : {}
   }
 
-  private async session(sessionId: unknown, cwd: string): Promise<Json> {
+  private async session(sessionId: unknown, cwd: string, signal?: AbortSignal): Promise<Json> {
     if (typeof sessionId !== 'string' || !sessionId.startsWith('ses')) throw new RpcError(RPC.notFound, 'Session not found')
-    const session = rec(rec(await this.get(`/api/session/${encodeURIComponent(sessionId)}`)).data)
+    const session = rec(rec(await this.get(`/api/session/${encodeURIComponent(sessionId)}`, signal)).data)
     const directory = str(rec(session.location).directory)
     if (!directory || !sameDirectory(directory, cwd)) throw new RpcError(RPC.invalidParams, `session ${sessionId} does not belong to cwd`)
     return session
   }
 
   /** The session's grants for other folders become the ones asked for now, as `opencode acp` keeps them. */
-  private async activate(session: Json, directories: string[]): Promise<void> {
+  private async activate(session: Json, directories: string[], signal?: AbortSignal): Promise<void> {
     const previous = storedDirectories(session)
     const owned = directoryRules(previous).map(rule => JSON.stringify(rule))
     const current = Array.isArray(session.permissions) ? session.permissions.filter(isRecord) : []
@@ -1173,28 +1366,34 @@ export class OpencodeWire implements AgentWire {
     const permissionsChanged = JSON.stringify(permissions) !== JSON.stringify(current)
     const metadataChanged = JSON.stringify(previous) !== JSON.stringify(directories)
     if (!permissionsChanged && !metadataChanged) return
-    await this.call('PATCH', `/api/session/${encodeURIComponent(String(session.id))}`, {
-      ...(permissionsChanged ? { permissions } : {}),
-      ...(metadataChanged ? { metadata } : {}),
-    })
+    await this.call(
+      'PATCH',
+      `/api/session/${encodeURIComponent(String(session.id))}`,
+      {
+        ...(permissionsChanged ? { permissions } : {}),
+        ...(metadataChanged ? { metadata } : {}),
+      },
+      signal,
+    )
   }
 
-  private async resume(params: Json, replay: boolean): Promise<unknown> {
+  private async resume(params: Json, replay: boolean, signal?: AbortSignal): Promise<unknown> {
     const cwd = str(params.cwd) ?? ''
     const directories = parseDirectories(cwd, params.additionalDirectories)
-    const session = await this.session(params.sessionId, cwd)
+    const session = await this.session(params.sessionId, cwd, signal)
     // Only for a session Latch started (the runtime says so): one brought in, or read for a preview, may be running in
     // the person's own OpenCode right now, and is left as it is.
-    if (!replay && params[RELEASE_CLAIM] === true) await this.releaseClaim(session)
-    await this.activate(session, directories)
+    if (!replay && params[RELEASE_CLAIM] === true) await this.releaseClaim(session, signal)
+    await this.activate(session, directories, signal)
     const directory = str(rec(session.location).directory) ?? cwd
-    const { attached, configOptions: options } = await this.attach(session, directory, params.mcpServers)
-    if (!replay) return { configOptions: options, ...(await this.facts(directory)) }
+    const { attached, configOptions: options } = await this.attach(session, directory, params.mcpServers, signal)
+    if (!replay) return { configOptions: options, ...(await this.facts(directory, signal)) }
     try {
       let cursor: string | undefined
       for (;;) {
         const path = `/api/session/${encodeURIComponent(attached.id)}/message?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : '&order=asc'}`
-        const page = rec(await this.get(path))
+        const page = rec(await this.get(path, signal))
+        if (signal?.aborted) throw new RpcError(RPC.cancelled, 'Request cancelled')
         for (const message of Array.isArray(page.data) ? page.data : [])
           for (const update of replayUpdates(rec(message), directory)) this.send(attached.id, update)
         cursor = str(rec(page.cursor).next)
@@ -1204,10 +1403,10 @@ export class OpencodeWire implements AgentWire {
       this.sessions.delete(attached.id)
       throw error
     }
-    return { configOptions: configOptions(await this.catalog(attached.cwd), attached.selection) }
+    return { configOptions: configOptions(await this.catalog(attached.cwd, signal), attached.selection) }
   }
 
-  private async list(params: Json): Promise<unknown> {
+  private async list(params: Json, signal?: AbortSignal): Promise<unknown> {
     const cwd = str(params.cwd)
     if (cwd !== undefined && !isAbsolute(cwd)) throw new RpcError(RPC.invalidParams, 'cwd must be an absolute path')
     const query = [
@@ -1216,7 +1415,7 @@ export class OpencodeWire implements AgentWire {
       'limit=100',
       ...(typeof params.cursor === 'string' && params.cursor ? [`cursor=${encodeURIComponent(params.cursor)}`] : []),
     ].join('&')
-    const page = rec(await this.get(`/api/session?${query}`))
+    const page = rec(await this.get(`/api/session?${query}`, signal))
     const rows = (Array.isArray(page.data) ? page.data : []).filter(isRecord)
     const next = str(rec(page.cursor).next)
     return {
@@ -1241,29 +1440,34 @@ export class OpencodeWire implements AgentWire {
     }
   }
 
-  private async close(params: Json): Promise<unknown> {
+  private async close(params: Json, signal?: AbortSignal): Promise<unknown> {
     const sessionId = str(params.sessionId)
     if (!sessionId) return {}
     // Work the server goes on with after a turn, such as a background subagent, stops with the session.
     if (this.turns.has(sessionId)) await this.cancel(sessionId)
-    else if (sessionId.startsWith('ses')) await this.post(`/api/session/${encodeURIComponent(sessionId)}/interrupt`).catch(() => {})
+    else if (sessionId.startsWith('ses'))
+      await this.post(`/api/session/${encodeURIComponent(sessionId)}/interrupt`, {}, signal).catch(() => {})
+    await this.cleanupChildren(sessionId, signal)
     this.sessions.delete(sessionId)
     // Opened and closed without a prompt: removed rather than kept as an empty session, unless another client used it.
     if (this.unprompted.delete(sessionId)) {
-      const messages = rec(await this.get(`/api/session/${encodeURIComponent(sessionId)}/message?limit=1`).catch(() => undefined)).data
+      const messages = rec(
+        await this.get(`/api/session/${encodeURIComponent(sessionId)}/message?limit=1`, signal).catch(() => undefined),
+      ).data
       if (Array.isArray(messages) && !messages.length)
-        await this.call('DELETE', `/api/session/${encodeURIComponent(sessionId)}`).catch(() => {})
+        await this.call('DELETE', `/api/session/${encodeURIComponent(sessionId)}`, undefined, signal).catch(() => {})
     }
     return {}
   }
 
-  private async remove(params: Json): Promise<unknown> {
+  private async remove(params: Json, signal?: AbortSignal): Promise<unknown> {
     const sessionId = str(params.sessionId)
     if (!sessionId) return {}
     this.unprompted.delete(sessionId)
     if (this.turns.has(sessionId)) await this.cancel(sessionId)
+    await this.cleanupChildren(sessionId, signal)
     if (sessionId.startsWith('ses'))
-      await this.call('DELETE', `/api/session/${encodeURIComponent(sessionId)}`).catch((error: unknown) => {
+      await this.call('DELETE', `/api/session/${encodeURIComponent(sessionId)}`, undefined, signal).catch((error: unknown) => {
         if (error instanceof ServerAnswer && (error.status === 404 || error.status === 400)) return
         throw error
       })
@@ -1271,12 +1475,33 @@ export class OpencodeWire implements AgentWire {
     return {}
   }
 
-  private async setOption(params: Json): Promise<unknown> {
+  private async cleanupChildren(rootSessionId: string, signal?: AbortSignal): Promise<void> {
+    const owned: string[] = []
+    for (const [id, child] of this.children) {
+      if (child.root !== rootSessionId) continue
+      owned.push(id)
+      this.children.delete(id)
+      this.pendingChildEvents.delete(id)
+      this.noteForeignSession(id)
+    }
+    for (const [askId, ask] of this.asks) {
+      if (ask.root !== rootSessionId || ask.settled) continue
+      ask.settled = true
+      this.asks.delete(askId)
+      void this.settleAsk(askId, ask, undefined)
+    }
+    const running = owned.filter(id => this.running.has(id))
+    if (running.length) {
+      await Promise.allSettled(running.map(id => this.post(`/api/session/${encodeURIComponent(id)}/interrupt`, {}, signal).catch(() => {})))
+    }
+  }
+
+  private async setOption(params: Json, signal?: AbortSignal): Promise<unknown> {
     const attached = this.require(params.sessionId)
     const configId = str(params.configId) ?? ''
     if (typeof params.value !== 'string') throw new RpcError(RPC.invalidParams, `unknown config option: ${clip(configId, 200)}`)
     const value = params.value
-    let catalog = await this.catalog(attached.cwd)
+    let catalog = await this.catalog(attached.cwd, signal)
     let change: ReturnType<typeof resolveChange>
     try {
       change = resolveChange(catalog, attached.selection, configId, value)
@@ -1284,13 +1509,12 @@ export class OpencodeWire implements AgentWire {
       // A model, agent or effort the cached catalog does not know yet may be in a fresh read.
       if (!(error instanceof RpcError) || !/^(model|effort|mode) not found/u.test(error.message)) throw error
       this.catalogs.delete(resolve(attached.cwd))
-      catalog = await this.catalog(attached.cwd)
+      catalog = await this.catalog(attached.cwd, signal)
       change = resolveChange(catalog, attached.selection, configId, value)
     }
-    // Recorded before the switch, so the server's echo of it changes nothing.
+    if ('model' in change) await this.post(`/api/session/${encodeURIComponent(attached.id)}/model`, { model: change.model }, signal)
+    else await this.post(`/api/session/${encodeURIComponent(attached.id)}/agent`, { agent: change.modeID }, signal)
     attached.selection = { ...attached.selection, ...change }
-    if ('model' in change) await this.post(`/api/session/${encodeURIComponent(attached.id)}/model`, { model: change.model })
-    else await this.post(`/api/session/${encodeURIComponent(attached.id)}/agent`, { agent: change.modeID })
     const options = configOptions(catalog, attached.selection)
     if (attached.shownOptions !== undefined) attached.shownOptions = JSON.stringify(options)
     return { configOptions: options }
@@ -1367,7 +1591,7 @@ export class OpencodeWire implements AgentWire {
    * Adds input to a running turn (`delivery: 'steer', resume: false`), as `opencode acp` does: when the server reports no
    * active run, or every submitted item was confirmed withdrawn, the caller can queue the input (`promptRequired`).
    */
-  private async steer(params: Json, onResult?: (result: unknown) => void, timeoutMs = 30_000): Promise<unknown> {
+  private async steer(params: Json, onResult?: (result: unknown) => void, signal?: AbortSignal, hasTimeout = false): Promise<unknown> {
     const attached = this.require(params.sessionId)
     const idleBehavior = rec(rec(params._meta).steering).idleBehavior
     if (idleBehavior !== undefined && idleBehavior !== 'promptRequired')
@@ -1376,13 +1600,22 @@ export class OpencodeWire implements AgentWire {
     const blocks = params.prompt.filter(isRecord)
     if (blocks.some(block => block.type === 'image' && !block.data && !block.uri))
       throw new RpcError(RPC.invalidParams, 'image content has no data or uri')
+    const prepared = preparePrompt(blocks)
+    if (prepared.slash && this.idleCommands.has(prepared.slash.name))
+      throw new RpcError(RPC.invalidParams, `/${prepared.slash.name} runs only between turns`)
     const turn = this.turns.get(attached.id)
     if (!turn || turn.cancelled || turn.ending) return { outcome: 'promptRequired' }
-    const active = rec(rec(await this.get('/api/session/active')).data)
+    const steerSignal =
+      hasTimeout && signal
+        ? signal
+        : signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(DEFAULT_STEER_TIMEOUT_MS)])
+          : AbortSignal.timeout(DEFAULT_STEER_TIMEOUT_MS)
+    const active = rec(rec(await this.get('/api/session/active', steerSignal)).data)
     if (this.turns.get(attached.id) !== turn || turn.cancelled || turn.ending || !Object.hasOwn(active, attached.id))
       return { outcome: 'promptRequired' }
     const sending = (turn.sendingSteers ??= new Set())
-    const operation = this.submitSteer(turn, preparePrompt(blocks), AbortSignal.timeout(timeoutMs), onResult)
+    const operation = this.submitSteer(turn, prepared, steerSignal, onResult)
     sending.add(operation)
     try {
       return await operation
@@ -1414,9 +1647,9 @@ export class OpencodeWire implements AgentWire {
     try {
       if (prepared.synthetic.length) {
         await postItem('synthetic', { text: prepared.synthetic.join('\n\n'), description: 'ACP embedded context' })
-        if (ended()) {
+        if (ended() || signal.aborted) {
           const context = await this.withdrawSteer(path, items)
-          return { outcome: context === 'withdrawn' ? 'promptRequired' : 'unknown' }
+          return { outcome: !signal.aborted && context === 'withdrawn' ? 'promptRequired' : 'unknown' }
         }
       }
       await postItem('user', { text: prepared.text, files: prepared.files })
@@ -1433,6 +1666,7 @@ export class OpencodeWire implements AgentWire {
     } else {
       ;(turn.injectedSteers ??= []).push(items)
     }
+    if (signal.aborted) return { outcome: 'unknown' }
     const answer = { outcome: 'injected' as const }
     onResult?.(answer)
     return answer
@@ -1440,10 +1674,14 @@ export class OpencodeWire implements AgentWire {
 
   private async awaitCommand(turn: Turn): Promise<void> {
     await sleep(COMMAND_QUEUE_MS)
-    if (turn.startId === undefined && this.turns.get(turn.sessionId) === turn && !turn.ending) {
-      await this.finishSteers(turn)
-      turn.resolve({ stopReason: turn.cancelled ? 'cancelled' : 'end_turn', _meta: {} })
+    turn.commandDone = true
+    if (turn.startId !== undefined || this.turns.get(turn.sessionId) !== turn || turn.ending) return
+    if (turn.cancelled) {
+      await this.confirmPreStartCancel(turn)
+      return
     }
+    await this.finishSteers(turn)
+    turn.resolve({ stopReason: 'end_turn', _meta: {} })
   }
 
   /**
@@ -1457,6 +1695,7 @@ export class OpencodeWire implements AgentWire {
     for (const [id, ask] of this.asks)
       if (ask.root === sessionId && !ask.settled) {
         ask.settled = true
+        this.asks.delete(id)
         void this.settleAsk(id, ask, undefined)
       }
     // A prompt still being handed over would otherwise be queued after the stop.
@@ -1468,19 +1707,40 @@ export class OpencodeWire implements AgentWire {
     await this.withdrawSteers(turn)
     if (turn.ending || this.turns.get(sessionId) !== turn) return
     await this.interrupt(turn)
-    if (turn.started || this.turns.get(sessionId) !== turn) return
-    // Nothing of this turn started: ended once the server says the session runs nothing.
-    const active = rec(rec(await this.get('/api/session/active').catch(() => undefined)).data)
-    if (
-      !turn.started
-      && !turn.ending
-      && this.turns.get(sessionId) === turn
-      && !Object.hasOwn(active, sessionId)
-      && !this.running.has(sessionId)
-    ) {
-      await this.finishSteers(turn)
-      turn.resolve({ stopReason: 'cancelled', _meta: {} })
+    await this.confirmPreStartCancel(turn)
+  }
+
+  private async cancelLateEnqueued(turn: Turn): Promise<void> {
+    if (turn.started || turn.ending || this.turns.get(turn.sessionId) !== turn) return
+    const path = `/api/session/${encodeURIComponent(turn.sessionId)}`
+    if (turn.startId) await this.call('DELETE', `${path}/inbox/${encodeURIComponent(turn.startId)}`).catch(() => {})
+    if (turn.started || turn.ending || this.turns.get(turn.sessionId) !== turn) return
+    await this.interrupt(turn)
+    await this.confirmPreStartCancel(turn)
+  }
+
+  private async confirmPreStartCancel(turn: Turn): Promise<void> {
+    if (turn.started || turn.ending || this.turns.get(turn.sessionId) !== turn) return
+    // A slash command queues its prompt asynchronously after `POST /command`; wait until its inbox item or timeout is observed.
+    if (turn.startId === undefined && !turn.commandDone) return
+    let activeResponse: unknown
+    try {
+      activeResponse = await this.get('/api/session/active')
+    } catch {
+      return
     }
+    const active = rec(activeResponse).data
+    if (
+      !isRecord(active)
+      || turn.started
+      || turn.ending
+      || this.turns.get(turn.sessionId) !== turn
+      || Object.hasOwn(active, turn.sessionId)
+      || this.running.has(turn.sessionId)
+    )
+      return
+    await this.finishSteers(turn)
+    turn.resolve({ stopReason: 'cancelled', _meta: {} })
   }
 
   private async withdrawSteer(path: string, items: SteerItem[]): Promise<Withdrawal> {
@@ -1575,16 +1835,25 @@ export class OpencodeWire implements AgentWire {
 
   /** The context the last model call used, its window, and the session's cost, as the ACP route reports them. */
   private async sendUsage(turn: Turn): Promise<void> {
-    const used = turn.usage?.last ? totalTokens(turn.usage.last) : 0
+    const used = turn.usage?.last ? totalTokens(turn.usage.last) : undefined
     const attached = this.sessions.get(turn.sessionId)
-    if (!used || !attached) return
-    const catalog = await this.catalog(attached.cwd)
-    const current = attached.selection.model ?? catalog.defaultModel
-    const size = catalog.models.find(item => item.providerID === current.providerID && item.id === current.id)?.context
-    if (!size) return
-    const info = rec(rec(await this.get(`/api/session/${encodeURIComponent(turn.sessionId)}`)).data)
-    const cost = typeof info.cost === 'number' && Number.isFinite(info.cost) && info.cost >= 0 ? info.cost : 0
-    this.send(turn.sessionId, { sessionUpdate: 'usage_update', used, size, cost: { amount: cost, currency: 'USD' } })
+    if (!attached || !used) return
+    const signal = AbortSignal.timeout(USAGE_TIMEOUT_MS)
+    const catalog = await this.catalog(attached.cwd, signal).catch(() => undefined)
+    const current = attached.selection.model ?? catalog?.defaultModel
+    const size =
+      current && catalog
+        ? catalog.models.find(item => item.providerID === current.providerID && item.id === current.id)?.context
+        : undefined
+    const info = rec(rec(await this.get(`/api/session/${encodeURIComponent(turn.sessionId)}`, signal).catch(() => undefined)).data)
+    const cost = typeof info.cost === 'number' && Number.isFinite(info.cost) && info.cost >= 0 ? info.cost : undefined
+    if (used === undefined && cost === undefined) return
+    this.send(turn.sessionId, {
+      sessionUpdate: 'usage_update',
+      ...(used !== undefined ? { used } : {}),
+      ...(size !== undefined ? { size } : {}),
+      ...(cost !== undefined ? { cost: { amount: cost, currency: 'USD' } } : {}),
+    })
   }
 
   // --- Events ---
@@ -1606,6 +1875,10 @@ export class OpencodeWire implements AgentWire {
   }
 
   private onEvent(event: Json): void {
+    this.dispatchEvent(event, false)
+  }
+
+  private dispatchEvent(event: Json, replayed: boolean): void {
     const type = String(event.type)
     const data = rec(event.data)
     switch (type) {
@@ -1634,8 +1907,12 @@ export class OpencodeWire implements AgentWire {
       case 'session.created': {
         const parentID = str(data.parentID)
         const id = str(data.sessionID)
+        if (!id || !parentID) return
         const parent = this.rootOf(parentID)
-        if (!parent || !id || !parentID) return
+        if (!parent) {
+          if (!replayed) this.queueUnknownChild(parentID, event)
+          return
+        }
         this.children.set(id, {
           id,
           parentID,
@@ -1643,22 +1920,45 @@ export class OpencodeWire implements AgentWire {
           ...(typeof data.title === 'string' ? { title: data.title } : {}),
           root: parent.root,
         })
+        const pending = this.pendingChildEvents.get(id)
+        if (pending) {
+          this.pendingChildEvents.delete(id)
+          for (const queued of pending) this.dispatchEvent(queued, true)
+        }
         return
       }
-      case 'permission.asked':
+      case 'permission.asked': {
+        const sessionID = str(data.sessionID)
+        if (sessionID && !this.rootOf(sessionID)) {
+          if (!replayed) this.queueUnknownChild(sessionID, event)
+          return
+        }
         this.onPermission(data)
         return
-      case 'form.created':
-        this.onForm(rec(data.form))
+      }
+      case 'form.created': {
+        const form = rec(data.form)
+        const sessionID = str(form.sessionID)
+        if (sessionID && !this.rootOf(sessionID)) {
+          if (!replayed) this.queueUnknownChild(sessionID, event)
+          return
+        }
+        this.onForm(form)
         return
+      }
       case 'permission.replied':
       case 'form.replied':
       case 'form.cancelled': {
         const id = str(type === 'permission.replied' ? data.requestID : data.id) ?? ''
         const ask = this.asks.get(id)
-        if (!ask || ask.settled) return
+        if (!ask || ask.settled) {
+          const sessionID = str(data.sessionID) ?? str(rec(data.form).sessionID)
+          if (!replayed && sessionID && this.pendingChildEvents.has(sessionID)) this.queueUnknownChild(sessionID, event)
+          return
+        }
         // Answered elsewhere, or no longer asked: the card the person sees is withdrawn.
         ask.settled = true
+        this.asks.delete(id)
         try {
           this.handlers.notification('$/cancel_request', { requestId: `opencode-${id}` })
         } catch {
@@ -1670,10 +1970,21 @@ export class OpencodeWire implements AgentWire {
         break
     }
     const sessionID = str(data.sessionID)
-    if (sessionID && type === 'session.execution.started') this.running.add(sessionID)
-    if (sessionID && type.startsWith('session.execution.') && type !== 'session.execution.started') this.running.delete(sessionID)
+    if (!replayed) {
+      if (sessionID && type === 'session.execution.started') this.running.add(sessionID)
+      if (sessionID && type.startsWith('session.execution.') && type !== 'session.execution.started') this.running.delete(sessionID)
+    }
     const owner = this.rootOf(sessionID)
-    if (!owner) return
+    if (!owner) {
+      if (!replayed && sessionID) this.queueUnknownChild(sessionID, event)
+      return
+    }
+    if (owner.child && type.startsWith('session.execution.')) {
+      if (type === 'session.execution.succeeded' || type === 'session.execution.failed' || type === 'session.execution.interrupted') {
+        this.emitChildEnded(owner.root, owner.child, type, data)
+      }
+      return
+    }
     const turn = this.turns.get(owner.root)
     if (!turn) return
     if (!owner.child && type === 'session.inbox.delivered' && typeof data.inboxID === 'string') {
@@ -1686,6 +1997,7 @@ export class OpencodeWire implements AgentWire {
     if (turn.ending) return
     if (!owner.child && type === 'session.inbox.enqueued' && turn.startId === undefined && rec(data.item).type === 'user') {
       turn.startId = str(data.inboxID)
+      if (turn.cancelled && turn.startId) void this.cancelLateEnqueued(turn)
       return
     }
     if (!owner.child && type === 'session.inbox.delivered' && turn.startId !== undefined && data.inboxID === turn.startId) {
@@ -1694,7 +2006,19 @@ export class OpencodeWire implements AgentWire {
       if (turn.cancelled) void this.interrupt(turn)
       return
     }
-    if (!turn.started) return
+    if (!turn.started) {
+      if (!owner.child) {
+        if (type === 'session.execution.started' && turn.cancelled) {
+          void this.interrupt(turn)
+        } else if (type === 'session.execution.failed') {
+          turn.executionError = rec(data.error)
+          void this.settle(turn, 'failed')
+        } else if (type === 'session.execution.interrupted' || (type === 'session.execution.succeeded' && turn.cancelled)) {
+          void this.settle(turn, 'interrupted')
+        }
+      }
+      return
+    }
     if (owner.child) {
       if (type === 'session.step.ended' || type === 'session.step.failed') {
         const tokens = readTokens(data.tokens)
@@ -1885,6 +2209,123 @@ export class OpencodeWire implements AgentWire {
     }
   }
 
+  private emitChildEnded(
+    root: string,
+    child: Child,
+    type: 'session.execution.succeeded' | 'session.execution.failed' | 'session.execution.interrupted',
+    data: Json,
+  ): void {
+    const error = type === 'session.execution.failed' ? rec(data.error) : undefined
+    const errorType = str(error?.type)
+    const errorMessage = error && str(error.message) ? clip(this.redact(redactKnownSecrets(str(error.message)!)), 2000) : undefined
+    const state =
+      type === 'session.execution.interrupted' || errorType === 'aborted'
+        ? { state: 'idle', stopReason: 'cancelled' }
+        : type === 'session.execution.failed'
+          ? { state: 'idle', stopReason: 'end_turn', error: errorMessage ? { message: errorMessage } : 'failed' }
+          : { state: 'idle', stopReason: 'end_turn' }
+    const update: Update = {
+      sessionUpdate: 'subagent_update',
+      sessionId: child.id,
+      ...(child.title ? { title: child.title } : {}),
+      state,
+      ...(type === 'session.execution.failed' && errorType !== 'aborted' && errorMessage ? { error: errorMessage } : {}),
+    }
+    const parentChild = child.parentID === root ? undefined : this.children.get(child.parentID)
+    this.send(root, projectChild(update, parentChild))
+  }
+
+  private queueUnknownChild(sessionID: string, event: Json): void {
+    if (!this.sessions.size || !sessionID.startsWith('ses') || this.foreignSessions.has(sessionID) || this.draining || this.closed) return
+    let queue = this.pendingChildEvents.get(sessionID)
+    if (!queue) {
+      if (this.pendingChildEvents.size >= MAX_CHILD_LOOKUPS) return
+      queue = []
+      this.pendingChildEvents.set(sessionID, queue)
+      void this.resolveChild(sessionID)
+    }
+    const type = String(event.type)
+    const critical =
+      type === 'permission.asked'
+      || type === 'form.created'
+      || type === 'permission.replied'
+      || type === 'form.replied'
+      || type === 'form.cancelled'
+      || type.startsWith('session.execution.')
+    if (queue.length < MAX_PENDING_CHILD_EVENTS || critical) queue.push(event)
+  }
+
+  private async resolveChild(sessionID: string): Promise<void> {
+    try {
+      const child = await this.lookupChild(sessionID)
+      const queued = this.pendingChildEvents.get(sessionID)
+      this.pendingChildEvents.delete(sessionID)
+      if (!child || !queued?.length || this.draining || this.closed) return
+      for (const event of queued) this.dispatchEvent(event, true)
+    } catch {
+      this.pendingChildEvents.delete(sessionID)
+    }
+  }
+
+  private async lookupChild(sessionID: string): Promise<Child | undefined> {
+    const existing = this.children.get(sessionID)
+    if (existing) return existing
+    const chain: Array<{ id: string; parentID: string; title?: string }> = []
+    const visited = new Set<string>()
+    let current = sessionID
+    for (let hop = 0; hop < MAX_CHILD_DEPTH; hop++) {
+      if (visited.has(current)) return undefined
+      visited.add(current)
+      let data: Json
+      try {
+        data = rec(
+          rec(await this.call('GET', `/api/session/${encodeURIComponent(current)}`, undefined, AbortSignal.timeout(CHILD_LOOKUP_MS))).data,
+        )
+      } catch (error) {
+        if (error instanceof ServerAnswer && error.status === 404) this.noteForeignSession(sessionID)
+        return undefined
+      }
+      const parentID = str(data.parentID)
+      if (!parentID) {
+        this.noteForeignSession(sessionID)
+        return undefined
+      }
+      const title = typeof data.title === 'string' ? data.title : undefined
+      chain.push({ id: current, parentID, ...(title ? { title } : {}) })
+      const parent = this.rootOf(parentID)
+      if (parent) {
+        let depth = parent.child ? parent.child.depth : 0
+        for (let index = chain.length - 1; index >= 0; index--) {
+          const link = chain[index]!
+          depth++
+          this.children.set(link.id, {
+            id: link.id,
+            parentID: link.parentID,
+            depth,
+            ...(link.title ? { title: link.title } : {}),
+            root: parent.root,
+          })
+        }
+        return this.children.get(sessionID)
+      }
+      if (this.foreignSessions.has(parentID)) {
+        this.noteForeignSession(sessionID)
+        return undefined
+      }
+      current = parentID
+    }
+    this.noteForeignSession(sessionID)
+    return undefined
+  }
+
+  private noteForeignSession(sessionID: string): void {
+    if (this.foreignSessions.size >= MAX_FOREIGN_SESSIONS) {
+      const oldest = this.foreignSessions.values().next().value
+      if (oldest !== undefined) this.foreignSessions.delete(oldest)
+    }
+    this.foreignSessions.add(sessionID)
+  }
+
   /** An approval OpenCode asks for, put to the person on the session it belongs to; the answer goes back as given. */
   private onPermission(data: Json): void {
     const id = str(data.id)
@@ -1892,13 +2333,13 @@ export class OpencodeWire implements AgentWire {
     const owner = this.rootOf(sessionID)
     if (!id || !sessionID || !owner || this.asks.has(id)) return
     const ask: Ask = { root: owner.root, sessionID, kind: 'permission', settled: false }
-    this.asks.set(id, ask)
     const turn = this.turns.get(owner.root)
     if (turn?.cancelled) {
       ask.settled = true
       void this.settleAsk(id, ask, undefined)
       return
     }
+    this.asks.set(id, ask)
     const attached = this.sessions.get(owner.root)
     const cwd = turn?.cwd ?? attached?.cwd ?? ''
     const source = rec(data.source)
@@ -1939,11 +2380,13 @@ export class OpencodeWire implements AgentWire {
         const chosen = outcome.outcome === 'selected' ? outcome.optionId : undefined
         if (ask.settled) return
         ask.settled = true
+        this.asks.delete(id)
         void this.settleAsk(id, ask, chosen === 'once' || chosen === 'always' ? chosen : 'reject')
       },
       () => {
         if (ask.settled) return
         ask.settled = true
+        this.asks.delete(id)
         void this.settleAsk(id, ask, 'reject')
       },
     )
@@ -1955,15 +2398,14 @@ export class OpencodeWire implements AgentWire {
     const sessionID = str(form.sessionID)
     const owner = this.rootOf(sessionID)
     if (!id || !sessionID || !owner || this.asks.has(id)) return
-    const ask: Ask = { root: owner.root, sessionID, kind: 'form', settled: false }
-    this.asks.set(id, ask)
     const schema = this.formElicitation ? formSchema(form) : undefined
     const turn = this.turns.get(owner.root)
     if (!schema || turn?.cancelled) {
-      ask.settled = true
       void this.cancelForm(sessionID, id, rec(form.metadata).kind === 'question' && !turn?.cancelled ? UNSHOWN_QUESTION : undefined)
       return
     }
+    const ask: Ask = { root: owner.root, sessionID, kind: 'form', settled: false }
+    this.asks.set(id, ask)
     const toolId = str(rec(rec(form.metadata).tool).id)
     let answer: Promise<unknown>
     try {
@@ -1985,6 +2427,7 @@ export class OpencodeWire implements AgentWire {
       result => {
         if (ask.settled) return
         ask.settled = true
+        this.asks.delete(id)
         const reply = formAnswer(form, result)
         if (!reply) return void this.cancelForm(sessionID, id)
         void this.post(`/api/session/${encodeURIComponent(sessionID)}/form/${encodeURIComponent(id)}/reply`, { answer: reply }).catch(() =>
@@ -1994,6 +2437,7 @@ export class OpencodeWire implements AgentWire {
       () => {
         if (ask.settled) return
         ask.settled = true
+        this.asks.delete(id)
         void this.cancelForm(sessionID, id)
       },
     )
@@ -2015,12 +2459,39 @@ export class OpencodeWire implements AgentWire {
     })
   }
 
-  private onClosed(info: ExitInfo): void {
+  private adjustedExit(raw: ExitInfo): ExitInfo {
+    if (this.exitInfo) return this.exitInfo
+    const info: ExitInfo = { ...raw }
+    if (this.stopReason && (this.streamLoss !== 'overflow' || this.stopCause)) {
+      info.reason = this.stopReason
+      if (this.stopCause) info.cause = this.stopCause
+    } else if (this.streamLoss === 'overflow') {
+      info.reason = 'overflow'
+    } else if (this.streamLoss === 'lost') {
+      delete info.reason
+      delete info.cause
+    }
+    this.exitInfo = info
+    return info
+  }
+
+  private onClosed(raw: ExitInfo): void {
+    const info = this.adjustedExit(raw)
+    this.interruptAbort?.abort()
     this.events?.destroy()
     this.agent.destroy()
+    this.running.clear()
+    this.pendingChildEvents.clear()
+    this.foreignSessions.clear()
+    for (const ask of this.asks.values()) ask.settled = true
+    this.asks.clear()
     const closed = new ConnectionClosed(info)
     for (const turn of this.turns.values()) turn.reject(closed)
     this.turns.clear()
-    this.handlers.exit(info)
+    try {
+      this.handlers.exit(info)
+    } finally {
+      this.resolveExited(info)
+    }
   }
 }
