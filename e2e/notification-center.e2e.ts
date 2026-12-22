@@ -240,8 +240,34 @@ describe('Notification Center and floating session reminders', () => {
     await page.getByText('提醒提示音', { exact: true }).waitFor()
     const titleToggle = page.getByText('系统通知中显示会话标题与消息预览', { exact: true })
     await titleToggle.waitFor()
-    await titleToggle.scrollIntoViewIfNeeded()
+    const tools = page.locator('[data-settings-anchor="notifications"] .settings-card > .notification-tools')
+    await tools.waitFor({ state: 'visible' })
+    await tools.scrollIntoViewIfNeeded()
+    const testButton = tools.getByRole('button', { name: '发送测试通知', exact: true })
+    await testButton.click()
+    const statusWord = tools.locator('.ui-status-word')
+    await statusWord.waitFor({ state: 'visible' })
     await settleAnimations()
+    const layout = await tools.evaluate(element => {
+      const style = getComputedStyle(element)
+      const card = element.closest('.settings-card')!.getBoundingClientRect()
+      const button = element.querySelector('button')!.getBoundingClientRect()
+      const status = element.querySelector('.ui-status-word')!.getBoundingClientRect()
+      return {
+        display: style.display,
+        borderTopWidth: parseFloat(style.borderTopWidth),
+        paddingTop: parseFloat(style.paddingTop),
+        paddingBottom: parseFloat(style.paddingBottom),
+        gap: status.left - button.right,
+        bottomInset: card.bottom - button.bottom,
+      }
+    })
+    expect(layout.display).toBe('flex')
+    expect(layout.borderTopWidth).toBeGreaterThanOrEqual(1)
+    expect(layout.paddingTop).toBeGreaterThanOrEqual(12)
+    expect(layout.paddingBottom).toBeGreaterThanOrEqual(12)
+    expect(layout.gap).toBeGreaterThanOrEqual(6)
+    expect(layout.bottomInset).toBeGreaterThanOrEqual(10)
     await page.screenshot({ path: `${OUTPUT}/desktop-dark-settings.png` })
 
     // Verify phone viewport sheet layout & zero overflow.
