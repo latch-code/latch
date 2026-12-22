@@ -366,37 +366,21 @@ export async function readCatalogFolders(files: ReadableFiles, folders: Readonly
   return Promise.all(official.map(entry => readCatalogEntry(files, entry)))
 }
 
-/** Read every official plugin declared in `latch-code/plugin-market`, requiring listing copy for non-bundled entries. */
-export async function readOfficialCatalog(
-  files: ReadableFiles,
-  requiredIds: ReadonlySet<string>,
-): Promise<Array<{ checked: CheckedBundle; listing?: PluginCatalogListing }>> {
+/** Read every official plugin declared in `latch-code/plugin-market`, each with the listing copy the market shows. */
+export async function readOfficialCatalog(files: ReadableFiles): Promise<Array<{ checked: CheckedBundle; listing: PluginCatalogListing }>> {
   const bytes = await requiredFile(files, CATALOG, MAX_CATALOG)
   const raw = catalogSchema.safeParse(encodedJson(bytes))
   if (!raw.success) throw invalidContent()
-  const entries = parseCatalog(bytes)
-  const seen = new Set<string>()
-  const official = entries.map((entry, index) => {
+  const official = parseCatalog(bytes).map((entry, index) => {
     const item = raw.data.plugins[index]!
     if (!('folder' in entry) || !/^[a-z0-9-]{1,64}$/u.test(entry.id) || entry.folder !== `plugins/${entry.id}`) throw invalidContent()
     if (Object.keys(item).some(key => !officialEntryKeys.has(key))) throw invalidContent()
-    seen.add(entry.id)
-    const hasListing = Object.hasOwn(item, 'facets') || Object.hasOwn(item, 'zh') || Object.hasOwn(item, 'en')
-    if (!hasListing) {
-      if (!requiredIds.has(entry.id)) throw invalidContent()
-      return { entry }
-    }
-    const parsedListing = officialListingSchema.safeParse({ facets: item.facets, zh: item.zh, en: item.en })
-    if (!parsedListing.success) throw invalidContent()
-    return { entry, listing: parsedListing.data }
+    // The market shows every entry from this copy alone: one without it has nothing to show.
+    const listing = officialListingSchema.safeParse({ facets: item.facets, zh: item.zh, en: item.en })
+    if (!listing.success) throw invalidContent()
+    return { entry, listing: listing.data }
   })
-  for (const id of requiredIds) if (!seen.has(id)) throw invalidContent()
-  return Promise.all(
-    official.map(async ({ entry, listing }) => ({
-      checked: await readCatalogEntry(files, entry),
-      ...(listing ? { listing } : {}),
-    })),
-  )
+  return Promise.all(official.map(async ({ entry, listing }) => ({ checked: await readCatalogEntry(files, entry), listing })))
 }
 
 export async function readExternalPlugin(

@@ -220,9 +220,6 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
   return {
     define: {
       __LATCH_BUILD__: JSON.stringify(build),
-      LATCH_CATALOG_MANIFESTS: JSON.stringify(
-        Object.fromEntries(Object.entries(packages).map(([id, { manifest }]) => [id, { name: manifest.name, version: manifest.version }])),
-      ),
       __LATCH_CONTEXT_PANEL_HASH__: JSON.stringify(contextPanel ? createHash('sha256').update(contextPanel.content).digest('hex') : ''),
     },
     // The page lives in this directory, whichever working directory Vite starts in; the Host serves the build from the

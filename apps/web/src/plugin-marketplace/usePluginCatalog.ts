@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type {
   PluginCatalogCheckResult,
+  PluginCatalogList,
+  PluginCatalogListEntry,
   PluginCatalogListing,
   PluginCatalogLocaleListing,
   PluginCatalogPreview,
@@ -13,10 +15,13 @@ import { isPluginPackageReview } from '../settings/PluginMutationReview.tsx'
 import {
   dropCatalogPreview,
   peekCatalogCheck,
+  peekCatalogList,
   peekCatalogPreview,
   readCatalogPreview,
   seedCatalogCheck,
+  seedCatalogList,
   type CatalogCheckMemo,
+  type CatalogListMemo,
 } from '../settings/pluginCache.ts'
 import {
   dataObject,
@@ -31,9 +36,17 @@ import {
 } from './marketReceipts.ts'
 
 const ROUTE = 'plugin-packages/catalog'
+const LIST_ROUTE = 'plugin-catalog'
 const COPY = defineCopy(
-  { reviewUnavailable: '工作台未提供完整的插件审阅信息。更新运行工作台的 Latch 后重试。' },
-  { reviewUnavailable: 'The workbench did not provide a complete plugin review. Update Latch on the computer running it and try again.' },
+  {
+    reviewUnavailable: '工作台未提供完整的插件审阅信息。更新运行工作台的 Latch 后重试。',
+    listUnavailable: '工作台未提供完整的官方插件目录。更新运行工作台的 Latch 后重试。',
+  },
+  {
+    reviewUnavailable: 'The workbench did not provide a complete plugin review. Update Latch on the computer running it and try again.',
+    listUnavailable:
+      'The workbench did not provide a complete official plugin catalog. Update Latch on the computer running it and try again.',
+  },
 )
 
 interface OfficialCheck {
@@ -85,33 +98,45 @@ function validCatalogListing(value: unknown): value is PluginCatalogListing {
   )
 }
 
-function completeCatalog(value: unknown, ids: readonly string[]): value is PluginCatalogCheckResult {
-  if (!dataObject(value) || !Array.isArray(value.plugins) || value.plugins.length < ids.length || value.plugins.length > 64) return false
+/** What every device sees of one entry: the checks a device that may install adds its own fields to. */
+function listedEntry(entry: unknown): entry is Record<string, unknown> & PluginCatalogListEntry {
+  return (
+    dataObject(entry)
+    && typeof entry.id === 'string'
+    && /^[a-z0-9-]{1,64}$/u.test(entry.id)
+    && (entry.name === undefined || (typeof entry.name === 'string' && entry.name.trim().length > 0))
+    && typeof entry.version === 'string'
+    && entry.version.length > 0
+    && validCatalogListing(entry.listing)
+  )
+}
+
+const distinct = (plugins: ReadonlyArray<{ id: string }>) => new Set(plugins.map(plugin => plugin.id)).size === plugins.length
+
+/** An empty list is an answer too: a Host that has never read the official repository has nothing to list. */
+function completeList(value: unknown): value is PluginCatalogList {
+  return (
+    dataObject(value)
+    && Array.isArray(value.plugins)
+    && value.plugins.length <= 64
+    && value.plugins.every(entry => listedEntry(entry) && Object.keys(entry).length === (entry.name === undefined ? 3 : 4))
+    && distinct(value.plugins)
+  )
+}
+
+function completeCatalog(value: unknown): value is PluginCatalogCheckResult {
+  if (!dataObject(value) || !Array.isArray(value.plugins) || value.plugins.length > 64) return false
   const { failure } = value
   if (failure !== undefined && (!dataObject(failure) || !Number.isInteger(failure.status) || typeof failure.code !== 'string')) return false
-  const required = new Set(ids)
-  const unseen = new Set(ids)
-  const seen = new Set<string>()
   return (
-    value.plugins.every(entry => {
-      if (
-        !dataObject(entry)
-        || typeof entry.id !== 'string'
-        || !/^[a-z0-9-]{1,64}$/u.test(entry.id)
-        || seen.has(entry.id)
-        || (entry.name !== undefined && (typeof entry.name !== 'string' || entry.name.trim().length === 0))
-        || typeof entry.version !== 'string'
-        || entry.version.length === 0
-        || !digest(entry.revision)
-        || (entry.commit !== undefined && (typeof entry.commit !== 'string' || !/^[a-f0-9]{40}$/u.test(entry.commit)))
-        || (entry.updateStatus !== undefined && (typeof entry.updateStatus !== 'string' || !updateStatuses.includes(entry.updateStatus)))
-        || (entry.listing === undefined ? !required.has(entry.id) : !validCatalogListing(entry.listing))
-      )
-        return false
-      seen.add(entry.id)
-      unseen.delete(entry.id)
-      return true
-    }) && unseen.size === 0
+    value.plugins.every(
+      entry =>
+        listedEntry(entry)
+        && digest(entry.revision)
+        && typeof entry.commit === 'string'
+        && /^[a-f0-9]{40}$/u.test(entry.commit)
+        && (entry.updateStatus === undefined || (typeof entry.updateStatus === 'string' && updateStatuses.includes(entry.updateStatus))),
+    ) && distinct(value.plugins)
   )
 }
 
@@ -121,11 +146,78 @@ function settledCatalog(previous: PluginCatalogCheckResult | undefined, plugins:
 }
 
 /**
+ * The official catalog as the Host holds it, for every device that may view it. Reading it asks GitHub nothing, so it is
+ * what the market shows first; a device that may install checks on top of it (`useOfficialPluginCheck`). It is read when
+ * the market is shown without a recent answer, and whenever the connection has returned.
+ */
+export function useOfficialPluginList(shown: boolean, connected: boolean, audience: string) {
+  const active = shown && connected
+  const [settled, setSettled] = useState<{ audience: string; memo?: CatalogListMemo; error?: string } | null>(() => {
+    const memo = peekCatalogList(audience)
+    return memo ? { audience, memo } : null
+  })
+  const [attempt, setAttempt] = useState(0)
+  const forced = useRef(false)
+  const dropped = useRef(false)
+  useEffect(() => {
+    if (!connected) dropped.current = true
+  }, [connected])
+  useEffect(() => {
+    if (!active) return
+    const known = peekCatalogList(audience)
+    const asked = dropped.current || forced.current
+    dropped.current = false
+    forced.current = false
+    if (known && !asked && performance.now() - known.at < AUTO_CHECK_AFTER) {
+      setSettled(current =>
+        current?.audience === audience && current.memo === known && !current.error ? current : { audience, memo: known },
+      )
+      return
+    }
+    const abort = new AbortController()
+    void api<unknown>(LIST_ROUTE, { signal: abort.signal }).then(
+      answer => {
+        if (abort.signal.aborted) return
+        const previous = peekCatalogList(audience)
+        if (!completeList(answer)) {
+          setSettled({ audience, ...(previous ? { memo: previous } : {}), error: COPY.listUnavailable })
+          return
+        }
+        // The same list keeps the same object, so the cards on screen are not drawn again for an answer that changed nothing.
+        const plugins = previous && JSON.stringify(previous.plugins) === JSON.stringify(answer.plugins) ? previous.plugins : answer.plugins
+        const memo = { plugins, at: performance.now() }
+        seedCatalogList(audience, memo)
+        setSettled({ audience, memo })
+      },
+      cause => {
+        if (abort.signal.aborted) return
+        const previous = peekCatalogList(audience)
+        setSettled({ audience, ...(previous ? { memo: previous } : {}), error: inlineError(cause) })
+      },
+    )
+    return () => abort.abort()
+  }, [active, attempt, audience])
+  const current = settled?.audience === audience ? settled : null
+  return {
+    /** `undefined` until the Host has answered once; an empty list is the Host saying it holds no catalog. */
+    plugins: current?.memo?.plugins,
+    error: current?.error,
+    /** Nothing has answered yet, and something is being asked. */
+    loading: active && !current,
+    retry: () => {
+      forced.current = true
+      setSettled(previous => (previous?.memo ? { audience: previous.audience, memo: previous.memo } : null))
+      setAttempt(value => value + 1)
+    },
+  }
+}
+
+/**
  * The official catalog as the Host goes by it. An automatic check runs when the market is shown without a recent
  * answer, and whenever the connection has returned; it never holds anything back, and after the first answer it is
  * not shown at all. Only a person's own 「检查更新」 asks GitHub regardless (`force`) and is waited for (`waiting`).
  */
-export function useOfficialPluginCheck(shown: boolean, connected: boolean, audience: string, ids: readonly string[]) {
+export function useOfficialPluginCheck(shown: boolean, connected: boolean, audience: string) {
   const active = shown && connected
   const [settled, setSettled] = useState<{ audience: string; memo: CatalogCheckMemo } | null>(() => {
     const memo = peekCatalogCheck(audience)
@@ -160,7 +252,7 @@ export function useOfficialPluginCheck(shown: boolean, connected: boolean, audie
         })
         if (signal.aborted) return
         const previous = peekCatalogCheck(audience)?.result
-        if (completeCatalog(answer, ids)) {
+        if (completeCatalog(answer)) {
           const { failure } = answer
           memo = {
             result: settledCatalog(previous, answer.plugins),
@@ -195,7 +287,7 @@ export function useOfficialPluginCheck(shown: boolean, connected: boolean, audie
       }
       setRunning(null)
     }
-  }, [active, audience, ids])
+  }, [active, audience])
   const memo = settled?.audience === audience ? settled.memo : null
   const current = running?.audience === audience ? running : null
   const waiting = current?.manual === true

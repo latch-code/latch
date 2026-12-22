@@ -18,7 +18,7 @@ import {
 import { desktopShellEnvironment } from '@latch-code/host/desktop-host'
 import { latchEnv } from '@latch-code/host/env'
 import { writeHostState } from '@latch-code/host/host-state'
-import { FAKE_ACP_AGENT, officialGithubResponse, serveGitHttp, type TestDevice } from '@latch-code/testkit'
+import { exampleOfficialPackages, FAKE_ACP_AGENT, officialGithubResponse, serveGitHttp, type TestDevice } from '@latch-code/testkit'
 import { describe, expect, it, vi } from 'vitest'
 import { jumpToLargestResult, openContextPanel, reviewPlugin, reviewSession, selectFourthRequest } from './helpers/context.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
@@ -1050,14 +1050,15 @@ describe.skipIf(latchEnv(process.env, 'ELECTRON_E2E') !== '1' || process.platfor
     let application: ElectronApplication | undefined
     try {
       const owner = await host.enroll({ listener: 'unix' })
-      // The official repository lists every bundled plugin; only some of them are saved or applied here.
+      // The official repository lists every plugin with its copy; only some of them are saved or applied here.
       const ids = ['shift-handoff', 'release-review', 'release-check', CONTEXT_ID, 'lark']
+      const listings = new Map(exampleOfficialPackages().map(entry => [entry.id, entry.listing]))
       const catalog = []
       for (const pluginId of ids) {
         const { bundle, review } = await owner.json<PluginCatalogPreview>('plugin-packages/catalog/preview', { body: { pluginId } })
         const folder = `plugins/${pluginId}`
         const manifest = pluginId === 'release-check' ? 'latch-app.json' : 'latch-plugin.json'
-        catalog.push({ id: pluginId, folder, manifest, files: bundle.files.map(file => file.path) })
+        catalog.push({ id: pluginId, folder, manifest, files: bundle.files.map(file => file.path), ...listings.get(pluginId)! })
         if (pluginId !== 'release-check' && pluginId !== 'lark')
           await owner.json('plugin-packages/catalog/stage', { body: { pluginId, revision: review.revision, requestId: randomUUID() } })
         if (pluginId === 'shift-handoff' || pluginId === CONTEXT_ID)

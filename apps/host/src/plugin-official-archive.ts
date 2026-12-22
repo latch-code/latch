@@ -20,17 +20,22 @@ function extendedPath(bytes: Buffer): string {
   }
 }
 
-function archiveIndex(tar: Buffer, commit: string) {
-  const root = `plugin-market-${commit}`
+const globalHeader = /^52 comment=([a-f0-9]{40})\n$/u
+
+/** `commit` pins the archive to the commit that was asked for; without it the archive names its own. */
+function archiveIndex(tar: Buffer, commit?: string) {
+  let root = ''
   const files = new Map<string, Buffer>()
   const dirs = new Set<string>()
   const paths = new Set<string>()
-  let pinned = false
+  let pinned: string | undefined
   let nextPath: string | undefined
   for (const { name, type, bytes } of tarEntries(tar, 20_000, invalid)) {
     if (!pinned) {
-      if (type !== 'g' || name !== 'pax_global_header' || !bytes.equals(Buffer.from(`52 comment=${commit}\n`))) throw invalid()
-      pinned = true
+      const named = type === 'g' && name === 'pax_global_header' && bytes.length === 52 ? globalHeader.exec(bytes.toString('latin1')) : null
+      if (!named || (commit !== undefined && named[1] !== commit)) throw invalid()
+      pinned = named[1]!
+      root = `plugin-market-${pinned}`
       continue
     }
     if (type === 'x') {
@@ -53,7 +58,27 @@ function archiveIndex(tar: Buffer, commit: string) {
   for (const path of [...dirs, ...files.keys()]) {
     if (path !== root && !dirs.has(path.slice(0, path.lastIndexOf('/')))) throw invalid()
   }
-  return { root, files }
+  return { commit: pinned, root, files }
+}
+
+async function archiveFiles(commit: string | undefined, archive: Buffer, options: Pick<ExternalReaderOptions, 'check'>) {
+  options.check?.()
+  const tar = await inflate(archive, { maxOutputLength: 5 * PLUGIN_PACKAGE_BYTES }).catch(() => {
+    throw invalid()
+  })
+  options.check?.()
+  const index = archiveIndex(tar, commit)
+  const files: Pick<ExternalPluginFiles, 'read'> = {
+    async read(path, limit) {
+      options.check?.()
+      if (!safeSourcePath(path)) throw invalid()
+      const bytes = index.files.get(`${index.root}/${path}`)
+      if (!bytes) return undefined
+      if (bytes.length > limit) throw externalLimit()
+      return bytes
+    },
+  }
+  return { commit: index.commit, files }
 }
 
 /**
@@ -66,20 +91,10 @@ export async function officialArchiveFiles(
   options: Pick<ExternalReaderOptions, 'check'>,
 ): Promise<Pick<ExternalPluginFiles, 'read'>> {
   if (!/^[a-f0-9]{40}$/u.test(commit)) throw invalid()
-  options.check?.()
-  const tar = await inflate(archive, { maxOutputLength: 5 * PLUGIN_PACKAGE_BYTES }).catch(() => {
-    throw invalid()
-  })
-  options.check?.()
-  const { root, files } = archiveIndex(tar, commit)
-  return {
-    async read(path, limit) {
-      options.check?.()
-      if (!safeSourcePath(path)) throw invalid()
-      const bytes = files.get(`${root}/${path}`)
-      if (!bytes) return undefined
-      if (bytes.length > limit) throw externalLimit()
-      return bytes
-    },
-  }
+  return (await archiveFiles(commit, archive, options)).files
+}
+
+/** An archive this Host verified and kept: the commit is the one the archive itself names. */
+export async function keptArchiveFiles(archive: Buffer): Promise<{ commit: string; files: Pick<ExternalPluginFiles, 'read'> }> {
+  return archiveFiles(undefined, archive, {})
 }

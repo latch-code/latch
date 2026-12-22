@@ -1,10 +1,12 @@
 import type { PluginCatalogListing } from '@latch-code/protocol'
-import { createHash } from 'node:crypto'
 import { vi } from 'vitest'
-import { officialGithubResponse } from '@latch-code/testkit'
-import bundledCatalog from '../../../../examples/latch.catalog.json' with { type: 'json' }
+import {
+  exampleOfficialPackages,
+  officialGithubResponse,
+  officialRepositoryFixture,
+  type OfficialRepositoryPackage,
+} from '@latch-code/testkit'
 import type { FetchLike } from '../../src/egress.ts'
-import { requireBundledPlugin } from '../../src/plugin-catalog.ts'
 
 const id = 'context-insights'
 
@@ -13,42 +15,36 @@ interface ExtraOfficialPlugin {
   manifest: Record<string, unknown>
   files: Array<{ path: string; content: string }>
   listing?: PluginCatalogListing
+  /** A catalog entry without the copy the market shows, which no Host accepts. */
+  unlisted?: true
 }
+
+const copy = (name: string) => ({ name, kind: 'Tool', summary: name, use: name, agent: name, access: name })
 
 function snapshot(version?: string, suffix = '', extra?: ExtraOfficialPlugin) {
-  const files = new Map<string, string>()
-  const catalog: Array<Record<string, unknown>> = bundledCatalog.plugins.map(entry => {
-    const pluginId = entry.id
-    const { manifest, files: contents } = requireBundledPlugin(pluginId).bundle
-    const folder = `plugins/${pluginId}`
-    const declaration = entry.manifest
-    files.set(`${folder}/${declaration}`, JSON.stringify(pluginId === id && version ? { ...manifest, version } : manifest))
-    for (const file of contents) files.set(`${folder}/${file.path}`, file.content + (pluginId === id ? suffix : ''))
-    return { id: pluginId, folder, manifest: declaration, files: contents.map(file => file.path) }
-  })
-  if (extra) {
-    const folder = `plugins/${extra.id}`
-    const declaration = extra.manifest.formatVersion === 2 ? 'latch-app.json' : 'latch-plugin.json'
-    files.set(`${folder}/${declaration}`, JSON.stringify(extra.manifest))
-    for (const file of extra.files) files.set(`${folder}/${file.path}`, file.content)
-    catalog.push({
+  const packages = exampleOfficialPackages().map(entry =>
+    entry.id === id
+      ? {
+          ...entry,
+          manifest: version ? { ...entry.manifest, version } : entry.manifest,
+          files: entry.files.map(file => ({ ...file, content: file.content + suffix })),
+        }
+      : entry,
+  )
+  if (extra)
+    packages.push({
       id: extra.id,
-      folder,
-      manifest: declaration,
-      files: extra.files.map(file => file.path),
-      ...(extra.listing ?? {}),
+      declaration: extra.manifest.formatVersion === 2 ? 'latch-app.json' : 'latch-plugin.json',
+      manifest: extra.manifest,
+      files: extra.files,
+      listing: extra.unlisted
+        ? ({} as OfficialRepositoryPackage['listing'])
+        : (extra.listing ?? { facets: ['tool'], zh: copy(extra.id), en: copy(extra.id) }),
     })
-  }
-  files.set('latch.catalog.json', JSON.stringify({ formatVersion: 1, plugins: catalog }))
-  return {
-    files,
-    commit: createHash('sha1')
-      .update(JSON.stringify([...files]))
-      .digest('hex'),
-  }
+  return officialRepositoryFixture(packages)
 }
 
-/** A public GitHub main branch whose four bundled packages start as the Host's own bundled release. */
+/** A public GitHub main branch that starts as the examples: the catalog a test Host has kept from its last check. */
 export function officialCatalogFixture() {
   let head = snapshot()
   const commits = new Map([[head.commit, head]])

@@ -108,9 +108,9 @@ sources:
 
 插件市场可以按任务、名称或贡献搜索。每个条目给出使用位置、适用的 Agent、来源和执行权限。进入安装或更新审阅时，Host 先暂存文件；只有人确认对应修订并完成所需的本机确认，插件才会生效。
 
-官方目录的来源为 `https://github.com/latch-code/plugin-market` 的 `main`。本机管理端打开官方目录时，Host 经出站策略读取公开 Git HTTPS 的 `info/refs`，取得 `refs/heads/main` 的提交 SHA。Host 从 `codeload.github.com` 读取该提交的限量归档，核对归档记录的提交和文件条目，再直接从归档里读取 `latch.catalog.json` 列出的全部官方插件声明、双语目录说明和文件，不落盘解压；一次检查只有这两个请求。检查官方目录无需个人 GitHub 凭据，也不占用 GitHub REST API 的匿名请求配额。成功结果在这次 Host 运行期间缓存五分钟，手动「检查更新」会重新查询分支。检查失败后一分钟内的自动检查不再访问 GitHub，直接给出同一原因；手动检查照常查询。一分钟过后，下一次自动检查重新读取，失败之前核对的结果即使未满五分钟也不当作这次的回答。首次检查失败或只读设备浏览时回退到随附的五个官方插件副本（`examples/latch.catalog.json`，含 `lark`），后续失败保留上次核对的目录；失败的检查仍给出这份正在使用的目录，并附原因。同时到达的检查共用一次读取，每一步都在某个调用方自己的出站许可下进行，Host 不在启动或定时时自行读取。
+官方目录的来源为 `https://github.com/latch-code/plugin-market` 的 `main`。本机管理端打开官方目录时，Host 经出站策略读取公开 Git HTTPS 的 `info/refs`，取得 `refs/heads/main` 的提交 SHA。Host 从 `codeload.github.com` 读取该提交的限量归档，核对归档记录的提交和文件条目，再直接从归档里读取 `latch.catalog.json` 列出的全部官方插件声明、双语目录说明和文件，不落盘解压；一次检查只有这两个请求。检查官方目录无需个人 GitHub 凭据，也不占用 GitHub REST API 的匿名请求配额。成功结果在这次 Host 运行期间缓存五分钟，手动「检查更新」会重新查询分支。检查失败后一分钟内的自动检查不再访问 GitHub，直接给出同一原因；手动检查照常查询。一分钟过后，下一次自动检查重新读取，失败之前核对的结果即使未满五分钟也不当作这次的回答。安装包不附带官方插件：目录的每个条目都必须带双语目录说明，Host 只按核对过的归档行事。核对通过的归档原样保存在数据目录的 `plugin-packages/official-catalog.tar.gz`（0600）；Host 启动后只读这份文件，按与网络归档相同的规则重新核对后列出，不访问 GitHub，文件缺失或核对不过时没有目录，直到下一次检查成功。启动后的第一次检查仍会查询分支，提交没变就不再读归档。相对正在使用的目录（包括重启后恢复的那份），某个官方包版本更旧或同版本内容不同时，整次检查失败。检查失败时保留上次核对的目录；失败的检查仍给出这份正在使用的目录（从未读到时为空），并附原因。`GET /plugin-catalog` 向有 `view` 权限的设备返回这份目录的标识、名称、版本与双语说明，不含本机安装状态，也不访问 GitHub：只读设备据此浏览，管理端先用它显示卡片，再做检查。同时到达的检查共用一次读取，每一步都在某个调用方自己的出站许可下进行，Host 不在启动或定时时自行读取。
 
-已有的官方目录安装继续使用原安装身份。采用这个来源的记录可检查新版本，Host 核对安装身份、当前草稿与发行修订，并要求更新版的 SemVer 严格高于已下载和已应用的版本。下载或更新只写草稿；已应用版本继续运行。旧版中无来源记录的插件、从其他来源取得的同名包和改过的本机草稿都保留，可打开已有资产管理。对工作台随版本附带的公开目录，浏览不需要 Host 管理操作。桌面的离线随附副本从 `examples/latch.catalog.json` 选择包内文件；官网市场在构建时优先读取 `SITE_PLUGIN_MARKET` 或相邻的 `plugin-market` 检出目录（缺失时回退 `examples/latch.catalog.json`），源码按文本读取。官网的 `/plugins/` 和 `/zh/plugins/` 提供下载，`/plugins/catalog.json` 保留原有下载索引。同一批包生成 `/plugins/latch.catalog.json` 作为安装清单，使用相对包路径与 SHA-256。这个摘要核对下载字节，Host 应用时另行校验规范化包、修订和能力。
+已有的官方目录安装继续使用原安装身份。采用这个来源的记录可检查新版本，Host 核对安装身份、当前草稿与发行修订，并要求更新版的 SemVer 严格高于已下载和已应用的版本。下载或更新只写草稿；已应用版本继续运行。旧版中无来源记录的插件、从其他来源取得的同名包和改过的本机草稿都保留，可打开已有资产管理。只读设备浏览目录只需 `view` 权限，不需要 Host 管理操作。`examples/` 是官方仓库内容在本仓库的样例，供测试夹具与官网构建使用，Host 与页面的构建产物不含插件包；官网市场在构建时优先读取 `SITE_PLUGIN_MARKET` 或相邻的 `plugin-market` 检出目录（缺失时回退 `examples/latch.catalog.json`），源码按文本读取。官网的 `/plugins/` 和 `/zh/plugins/` 提供下载，`/plugins/catalog.json` 保留原有下载索引。同一批包生成 `/plugins/latch.catalog.json` 作为安装清单，使用相对包路径与 SHA-256。这个摘要核对下载字节，Host 应用时另行校验规范化包、修订和能力。
 
 **分享与收录。** 从保存后的插件详情导出 `.latch-plugin.json`，接收者在 Mac 的「设置 › 插件 › 导入文件…」审阅并应用。导出包含保存的声明和文件，不包含运行数据或本机批准。加入随发行版提供的精选目录时，将可运行的示例包、准确的中英说明和许可提交给仓库维护者审阅，同时在市场文件列表中列出允许分发的普通文件。构建发布时拒绝符号链接和硬链接。新版本须更新版本号，并验证从市场导入到首次使用。第三方插件通过下文的外部来源由管理员手动添加和更新。
 
@@ -261,9 +261,10 @@ Host 声明可选能力 `catalog.features.pluginPackages`。资产是 `{ manifes
 | `POST /plugin-packages/:id/rollback` | `{ requestId, revision }` 重新应用最近 5 个应用过的快照之一；桌面确认绑定 `baseAppliedRevision` 和 `reviewedInstallId` |
 | `DELETE /plugin-packages/:id` | `{ requestId, baseRevision, deleteData? }` 撤下并移除；`deleteData: true` 才删页面数据 |
 | `POST /plugin-packages/import`、`GET …/session-draft`、`POST`/`GET …/:id/build`、`GET …/:id/builds/:bundleHash.js`、`POST …/:id/dev` | 页面草稿的导入、构建、预览产物与开发中，见 [APP-PAGES.md](APP-PAGES.md#草稿构建与预览) |
-| `POST /plugin-packages/catalog/check` | `{}` 使用近期核对结果，`{ force: true }` 重新查 GitHub；返回官方仓库 `latch-code/plugin-market` 列出的全部官方包（离线回退到随附的五个副本）的版本、修订、双语目录说明、可用时的提交号及本机安装状态。GitHub 读不到时仍回 200：`plugins` 是 Host 正在使用的目录，`failure: { status, code }` 是原因。客户端断开时这个请求立即让出读取名额，已开始的读取照常完成并留给下一次检查 |
-| `POST /plugin-packages/catalog/preview` | 凭 `{ pluginId }` 读当前已核对的官方包或随附副本、审阅及现有草稿的版本状态 |
-| `POST /plugin-packages/catalog/stage` | 凭 `{ requestId, pluginId, revision, update? }` 暂存精确发行内容；同源更新还核对 `update: { installId, baseRevision }` |
+| `POST /plugin-packages/catalog/check` | `{}` 使用近期核对结果，`{ force: true }` 重新查 GitHub；返回 Host 正在使用的官方目录（上次核对 `latch-code/plugin-market` 得到的归档，从未读到时为空）里全部官方包的版本、修订、提交号、双语目录说明及本机安装状态。GitHub 读不到时仍回 200：`plugins` 是 Host 正在使用的目录，`failure: { status, code }` 是原因。客户端断开时这个请求立即让出读取名额，已开始的读取照常完成并留给下一次检查 |
+| `GET /plugin-catalog` | `view` 权限。Host 正在使用的官方目录：每个官方包的 `id`、`name`、`version` 与双语目录说明，从未读到时为空；只读内存，不访问 GitHub，不含安装状态 |
+| `POST /plugin-packages/catalog/preview` | 凭 `{ pluginId }` 读当前已核对的官方包、审阅及现有草稿的版本状态；Host 还没有目录时先在调用者的出站许可下读一次 GitHub，读不到则返回那次失败的原因 |
+| `POST /plugin-packages/catalog/stage` | 凭 `{ requestId, pluginId, revision, update? }` 暂存精确发行内容，只用 Host 已核对的目录，不访问 GitHub；修订对不上或 Host 没有目录时回 409 `plugin-package-changed`。同源更新还核对 `update: { installId, baseRevision }` |
 | `GET` / `PUT /plugin-packages/npm/registry` | 读取 `{ registry, revision }` 或凭 `{ registry, baseRegistry, baseRevision, requestId }` 更新。`null` 停用，新增或换源经 `policy.change` 确认；每次切换写入新修订，选回旧地址也不接受过期的请求 |
 | `POST /plugin-packages/npm/preview` | `{ name, version?, pluginId?, registry? }` 返回精确来源 `release`、`revision`、资产内容、审阅和已有安装信息，省略 `version` 使用 `latest` |
 | `POST /plugin-packages/npm/stage` | `{ requestId, release, revision, update? }` 下载预览内容为草稿。更新须有 `update: { pluginId, installId, baseRevision, replaceLocalDraft? }`，明确替换本机草稿才送 `replaceLocalDraft: true` |
@@ -389,7 +390,7 @@ context.registerSkill({ id: 'review', name: '发布检查', description: '逐项
 - `context.kind` 区分 Standard 请求记录与外部 Harness。Standard 的请求可带 `toolContributions`，分别列出本次输入里最大的工具结果和本次首次观测纳入的最大结果，每组最多 5 条。条目给出 UTF-8 字节数和纳入类型。能唯一对应原始工具行时，附上固定名称或工具类别和临时 `toolRef`。
 - `window` 与 `windows` 保留报告过的窗口占用、容量与来源。Claude 的完整组成和上一响应的用量各自保留，并归属原来的采样时刻。相邻两轮的来源、容量和上下文区段都可比较时，`windows` 才给出已用 token 的 `delta`。`events` 记录显式清空和观测到的压缩，未知数据留空。
 - `revealTurn(ref)` 定位统计中的用户回合，`revealTool(ref)` 展开必要的折叠并定位统计中的具体工具行。同一面板显示期间，仍在统计中的目标保留引用。面板关闭、会话切换、停用或卸载时引用失效。两种引用各自绑定目标类型。接口只提供有限统计、固定标签、回合序号和临时引用，模块仍以工作台的可信代码运行。
-- 随 Latch 的「上下文」面板使用原来的「上下文」页签与记忆。面板从同一份窗口报告计算已用比例和剩余 tokens，用可比轮次的正 `delta` 找出增长最多的一轮。工作台核对随附模块摘要，或使用 Host 已核对的官方模块。Host 只标记与已应用的原版官方包来源和模块摘要一致的「上下文」面板。插件停用或卸载时，同一页签使用内置视图。
+- 官方的「上下文」面板使用原来的「上下文」页签与记忆。面板从同一份窗口报告计算已用比例和剩余 tokens，用可比轮次的正 `delta` 找出增长最多的一轮。工作台核对构建时记下的模块摘要，或使用 Host 已核对的官方模块。Host 只标记与已应用的原版官方包来源和模块摘要一致的「上下文」面板。插件停用或卸载时，同一页签使用内置视图。
 
 **数据面板。** `registerUiPanel({ id, title, description?, harnessIds?, listed?, render })`：
 

@@ -18,6 +18,14 @@ export * from './fake-mcp-http.ts'
 export * from './fake-oauth.ts'
 export * from './fake-cua-driver.ts'
 export * from './fake-simulator.ts'
-export { gitArchiveFixture, officialGithubResponse } from './official-github.ts'
+export {
+  exampleOfficialPackages,
+  gitArchiveFixture,
+  keepOfficialCatalog,
+  officialGithubResponse,
+  officialRepositoryFixture,
+  type OfficialRepositoryFixture,
+  type OfficialRepositoryPackage,
+} from './official-github.ts'
 export { serveGitHttp } from './git-http.ts'
 export { forAll, gen, type Arbitrary, type Rng } from './property.ts'

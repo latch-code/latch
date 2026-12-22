@@ -281,6 +281,7 @@
   }
 
   .plugin-market-list .ui-empty {
+    padding: var(--sp-16);
     border: 1px solid var(--line);
     border-radius: var(--r-12);
     background: var(--card);
@@ -318,6 +319,16 @@
   .plugin-market-card:is(:hover, :has(.plugin-market-card-heading:focus-visible)) {
     border-color: var(--ink-2);
     box-shadow: var(--sh-1);
+  }
+
+  /* A card still being read keeps the size of a real one, so the gallery does not move when the catalog arrives. */
+  .plugin-market-card[data-loading] {
+    pointer-events: none;
+  }
+
+  .plugin-market-card[data-loading] .plugin-market-card-body {
+    gap: var(--sp-10);
+    min-block-size: 132px;
   }
 
   .plugin-market-card-body {

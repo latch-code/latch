@@ -1,4 +1,9 @@
+import { createHash } from 'node:crypto'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
+import catalog from '../../../examples/latch.catalog.json' with { type: 'json' }
+import { catalogPackages } from '../../../examples/marketplace/build.ts'
 
 const officialRepo = 'latch-code/plugin-market'
 
@@ -58,4 +63,63 @@ export function officialGithubResponse(input: string, commit: string, files: Rea
     return new Response(Uint8Array.from(gitArchiveFixture(commit, files)), { headers: { 'content-type': 'application/x-gzip' } })
   }
   return new Response(null, { status: 404 })
+}
+
+/** One package of an official repository: its declaration, the files it names and the copy its catalog entry shows. */
+export interface OfficialRepositoryPackage {
+  id: string
+  /** `latch-plugin.json` or `latch-app.json`. */
+  declaration: string
+  manifest: Record<string, unknown>
+  files: Array<{ path: string; content: string }>
+  listing: { facets: string[]; zh: Record<string, string>; en: Record<string, string> }
+}
+
+export interface OfficialRepositoryFixture {
+  commit: string
+  files: Map<string, string>
+}
+
+/** The packages of this repository's examples, with the listing copy their catalog entries carry. */
+export function exampleOfficialPackages(): OfficialRepositoryPackage[] {
+  const packages = catalogPackages()
+  return catalog.plugins.map(({ id, manifest: declaration, facets, zh, en }) => {
+    const { manifest, files } = packages[id]!
+    return { id, declaration, manifest, files, listing: { facets, zh, en } }
+  })
+}
+
+/** An official repository holding `packages` under `plugins/<id>/`, its catalog, and a commit that names exactly this content. */
+export function officialRepositoryFixture(packages = exampleOfficialPackages()): OfficialRepositoryFixture {
+  const files = new Map<string, string>()
+  const plugins = packages.map(({ id, declaration, manifest, files: contents, listing }) => {
+    const folder = `plugins/${id}`
+    files.set(`${folder}/${declaration}`, JSON.stringify(manifest))
+    for (const file of contents) files.set(`${folder}/${file.path}`, file.content)
+    return { id, folder, manifest: declaration, files: contents.map(file => file.path), ...listing }
+  })
+  files.set('latch.catalog.json', JSON.stringify({ formatVersion: 1, plugins }))
+  return {
+    files,
+    commit: createHash('sha1')
+      .update(JSON.stringify([...files]))
+      .digest('hex'),
+  }
+}
+
+let examples: Buffer | undefined
+
+/**
+ * Leaves the archive of `repository` (the examples, by default) where a Host keeps the catalog it verified last, so the
+ * Host starts as one that has read the official repository before. An archive already there stays.
+ */
+export async function keepOfficialCatalog(dataDir: string, repository?: OfficialRepositoryFixture): Promise<void> {
+  const archive = repository
+    ? gitArchiveFixture(repository.commit, repository.files)
+    : (examples ??= (({ commit, files }) => gitArchiveFixture(commit, files))(officialRepositoryFixture()))
+  const directory = join(dataDir, 'plugin-packages')
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  await writeFile(join(directory, 'official-catalog.tar.gz'), archive, { flag: 'wx', mode: 0o600 }).catch((error: unknown) => {
+    if ((error as { code?: unknown }).code !== 'EEXIST') throw error
+  })
 }

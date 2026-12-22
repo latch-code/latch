@@ -1,7 +1,7 @@
 import { PLUGIN_MARKETPLACE_PAGE, type BundledWorkspacePage } from '@latch-code/protocol'
 import type { LatchPlugin } from '@latch-code/sdk'
 
-const DESCRIPTION = '浏览随 Latch 提供的插件，并从此电脑批准的 npm 源查看和下载插件。'
+const DESCRIPTION = '浏览 Latch 官方插件，并从此电脑批准的 npm 源查看和下载插件。'
 
 export function createMarketplacePlugin(publish: (page: BundledWorkspacePage) => () => void): LatchPlugin {
   return {

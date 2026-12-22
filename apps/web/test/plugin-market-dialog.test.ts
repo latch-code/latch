@@ -6,6 +6,8 @@ import {
   createPluginPackageTemplate,
   type AppSnapshot,
   type PluginCatalogCheckResult,
+  type PluginCatalogList,
+  type PluginCatalogListing,
   type PluginCatalogPreview,
   type PluginPackageDetail,
   type PluginPackageReview,
@@ -15,6 +17,7 @@ import { PluginMarketplace } from '../src/plugin-marketplace/PluginMarketplace.t
 import { useInstalledPluginSwitch } from '../src/plugin-marketplace/InstalledPluginSwitch.tsx'
 import { provideSessionLinks } from '../src/core/sessionLinks.ts'
 import { resetPluginCache } from '../src/settings/pluginCache.ts'
+import catalogSource from '../../../examples/latch.catalog.json' with { type: 'json' }
 
 const catalogManifests = {
   'shift-handoff': { name: 'Shift handoff', version: '1.0.0' },
@@ -22,6 +25,20 @@ const catalogManifests = {
   'release-check': { name: 'Release check history', version: '1.0.0' },
   'context-insights': { name: 'Context', version: '1.0.0' },
   lark: { name: '飞书 / Lark', version: '1.5.0' },
+}
+type OfficialId = keyof typeof catalogManifests
+/** The copy the official repository carries for each plugin: the page has none of its own. */
+const listings = Object.fromEntries(
+  catalogSource.plugins.map(({ id: pluginId, facets, zh, en }) => [pluginId, { facets, zh, en } as PluginCatalogListing]),
+) as Record<OfficialId, PluginCatalogListing>
+const officialIds = Object.keys(catalogManifests) as OfficialId[]
+/** What a Host that has read the official repository lists to any device that may view it. */
+const catalogList = (): PluginCatalogList => ({
+  plugins: officialIds.map(pluginId => ({ id: pluginId, ...catalogManifests[pluginId], listing: listings[pluginId] })),
+})
+/** Stubs `fetch` with a test's own routes behind the Host's catalog list, which every market page reads first. */
+function stubHost(routes: (url: string, init: RequestInit) => unknown, list: () => unknown = () => Response.json(catalogList())) {
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => (url.endsWith('/plugin-catalog') ? list() : routes(url, init ?? {})))
 }
 const id = 'shift-handoff'
 const revision = '7'.repeat(64)
@@ -58,7 +75,6 @@ let element: HTMLDivElement
 let root: ReturnType<typeof createRoot>
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  vi.stubGlobal('LATCH_CATALOG_MANIFESTS', catalogManifests)
   element = document.createElement('div')
   document.body.append(element)
   root = createRoot(element)
@@ -113,11 +129,13 @@ const admin = (hostId: string) => {
 }
 function checkedCatalog(version: string): PluginCatalogCheckResult {
   return {
-    plugins: Object.keys(catalogManifests).map(pluginId => ({
+    plugins: officialIds.map(pluginId => ({
       id: pluginId,
+      name: catalogManifests[pluginId].name,
       version,
       revision,
       commit: 'a'.repeat(40),
+      listing: listings[pluginId],
       ...(pluginId === id ? { updateStatus: 'available' as const } : {}),
     })),
   }
@@ -142,7 +160,7 @@ it('locks an in-use installed switch, retries its original write, and enables on
     state = body.enabled
     return Response.json({ package: { id, enabled: state } })
   })
-  vi.stubGlobal('fetch', fetch)
+  stubHost(fetch)
   function Card({ storageKey, editable, snapshotRevision }: { storageKey: string; editable: boolean; snapshotRevision: number }) {
     const controls = useInstalledPluginSwitch({
       active: true,
@@ -191,9 +209,9 @@ it('locks an in-use installed switch, retries its original write, and enables on
   expect(onChanged).toHaveBeenCalledTimes(2)
 })
 
-it('opens a bundled plugin in a dialog without install actions or package reads on a view-only device', async () => {
+it('opens an official plugin in a dialog without install actions or package reads on a view-only device', async () => {
   const fetch = vi.fn(async () => new Response(null, { status: 404 }))
-  vi.stubGlobal('fetch', fetch)
+  stubHost(fetch)
   await render({
     snapshot: { revision: 0, device: { id: 'viewer' } } as AppSnapshot,
     access: { legacy: false, local: false, admin: false, scopes: new Set(['view'] as const), device: null },
@@ -217,6 +235,100 @@ it('opens a bundled plugin in a dialog without install actions or package reads 
   expect(fetch).not.toHaveBeenCalled()
 })
 
+it('says the Host has not read the catalog on a view-only device, and offers to read the list again when it fails', async () => {
+  let listed!: (value: Response) => void
+  let answer: () => Response | Promise<Response> = () => new Promise<Response>(resolve => (listed = resolve))
+  let reads = 0
+  const fetch = vi.fn(async () => new Response(null, { status: 404 }))
+  stubHost(fetch, () => {
+    reads++
+    return answer()
+  })
+  const viewer = {
+    snapshot: { revision: 0, device: { id: 'viewer' }, hostName: '工作电脑' } as AppSnapshot,
+    access: { legacy: false, local: false, admin: false, scopes: new Set(['view'] as const), device: null },
+  }
+  await render(viewer)
+  // Until the Host answers, the gallery holds placeholder cards of the size the real ones take.
+  expect(element.querySelector('[role="status"][aria-label="正在读取官方插件目录…"]')).not.toBeNull()
+  expect(element.querySelectorAll('.plugin-market-card[data-loading]')).toHaveLength(6)
+  await act(async () => listed(Response.json({ plugins: [] } satisfies PluginCatalogList)))
+  await settle()
+  expect(element.querySelectorAll('.plugin-market-card')).toHaveLength(0)
+  expect(element.querySelector('.ui-empty-title')?.textContent).toBe('工作电脑 尚未读取官方目录')
+  expect(buttons(element, '重试')).toHaveLength(0)
+  expect(buttons(element, '检查更新')).toHaveLength(0)
+
+  // A list the page cannot read is an error with a way to ask again, not an empty market.
+  resetPluginCache()
+  answer = () => Response.json({ error: 'not-found', message: '接口不存在。' }, { status: 404 })
+  await render({ ...viewer, snapshot: { ...viewer.snapshot, device: { id: 'other-viewer' } } as AppSnapshot })
+  await settle()
+  expect(element.querySelector('.ui-empty-title')).toBeNull()
+  expect(element.querySelector('.plugin-market-list .ui-notice')).not.toBeNull()
+  answer = () => Response.json(catalogList())
+  await act(async () => buttons(element, '重试')[0]!.click())
+  await settle()
+  expect(element.querySelectorAll('.plugin-market-card')).toHaveLength(5)
+  expect(element.querySelector('.plugin-market-list .ui-notice')).toBeNull()
+  expect(reads).toBe(3)
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it('shows placeholder cards while a Host without a catalog reads GitHub for the first time, then the failure or the catalog', async () => {
+  const requests: Array<{ force?: true }> = []
+  const answers: Array<(value: Response) => void> = []
+  stubHost(
+    async (url: string, init: RequestInit) => {
+      if (url.endsWith('/catalog/check')) {
+        requests.push(JSON.parse(String(init.body)) as { force?: true })
+        return new Promise<Response>(resolve => answers.push(resolve))
+      }
+      if (url.endsWith('/plugin-packages')) return Response.json({ packages: [] })
+      return new Response(null, { status: 404 })
+    },
+    () => Response.json({ plugins: [] } satisfies PluginCatalogList),
+  )
+  await render(admin('first-read'))
+  await settle()
+  expect(requests).toEqual([{}])
+  expect(element.querySelectorAll('.plugin-market-card[data-loading]')).toHaveLength(6)
+  expect(element.querySelector('.plugin-market-check-status')?.textContent).toBe('正在检查官方插件目录…')
+  expect(element.querySelector('.ui-empty-title')).toBeNull()
+
+  // GitHub refused and the Host has nothing from before: the page says so, with nothing invented in its place.
+  const refusal = { status: 429, code: 'plugin-external-github-rate-limit' }
+  await act(async () => answers[0]!(Response.json({ plugins: [], failure: refusal } satisfies PluginCatalogCheckResult)))
+  await settle()
+  expect(element.querySelectorAll('.plugin-market-card')).toHaveLength(0)
+  const notice = () => element.querySelector('.plugin-market-list .ui-notice')
+  expect(notice()?.textContent).toContain('未能读取官方目录。')
+  expect(notice()?.textContent).toContain('GitHub 暂时限制匿名读取')
+  expect(notice()?.textContent).not.toContain('已有的版本')
+  // The notice is the whole state: one reason and one way to try again, with no second line saying the same.
+  expect(element.querySelector('.ui-empty')).toBeNull()
+  expect(buttons(notice()!, '重试')).toHaveLength(1)
+
+  // Asking again from the empty market is the person's own check: the placeholder cards return while it is read.
+  await act(async () => buttons(notice()!, '重试')[0]!.click())
+  expect(requests).toEqual([{}, { force: true }])
+  expect(notice()).toBeNull()
+  expect(element.querySelectorAll('.plugin-market-card[data-loading]')).toHaveLength(6)
+
+  // Refused again: the same notice, and the next try reads again.
+  await act(async () => answers[1]!(Response.json({ plugins: [], failure: refusal } satisfies PluginCatalogCheckResult)))
+  await settle()
+  expect(element.querySelectorAll('.plugin-market-card')).toHaveLength(0)
+  expect(notice()?.textContent).toContain('未能读取官方目录。')
+  await act(async () => buttons(notice()!, '重试')[0]!.click())
+  expect(requests).toEqual([{}, { force: true }, { force: true }])
+  await act(async () => answers[2]!(Response.json(checkedCatalog('1.0.0'))))
+  await settle()
+  expect(element.querySelectorAll('.plugin-market-card:not([data-loading])')).toHaveLength(5)
+  expect(notice()).toBeNull()
+  expect(element.querySelector('.ui-empty')).toBeNull()
+})
+
 it('manages an applied package with no release source by its local identity and hides it when access is revoked', async () => {
   const owner = admin('inventory')
   const { catalog: _catalog, ...local } = summary
@@ -225,7 +337,7 @@ it('manages an applied package with no release source by its local identity and 
   const fetch = vi.fn(async (url: string) =>
     url.endsWith('/plugin-packages') ? Response.json({ packages: [record, official] }) : Response.json(checkedCatalog('2.0.0')),
   )
-  vi.stubGlobal('fetch', fetch)
+  stubHost(fetch)
   const onManage = vi.fn()
   await render({ ...owner, source: 'installed', onManage })
   await settle()
@@ -248,13 +360,16 @@ it('manages an applied package with no release source by its local identity and 
   expect(fetch).not.toHaveBeenCalled()
 })
 
-it('keeps the bundled review after a failed check, then refreshes all four cards and the open update dialog on a manual retry', async () => {
+it('keeps the listed catalog after a failed check, then refreshes every card and the open update dialog on a manual retry', async () => {
   const version = '2.0.0'
   const newBundle = { ...bundle, manifest: { ...bundle.manifest, version, description: '官方新版本的说明' } }
   const remoteRevision = '8'.repeat(64)
   const commit = 'a'.repeat(40)
   const checked = checkedCatalog(version)
-  checked.plugins.find(plugin => plugin.id === id)!.revision = remoteRevision
+  const published = checked.plugins.find(plugin => plugin.id === id)!
+  published.revision = remoteRevision
+  // The copy on the card and in the dialog is the catalog's own, so a new release brings its own words.
+  published.listing = { ...published.listing, zh: { ...published.listing.zh, summary: '官方新版本的说明' } }
   const current = { ...summary, state: 'applied' as const, enabled: true, appliedVersion: summary.version, appliedRevision: revision }
   const requests: Array<{ force?: true }> = []
   const stage = vi.fn()
@@ -263,7 +378,7 @@ it('keeps the bundled review after a failed check, then refreshes all four cards
     release = done
   })
   let online = false
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+  stubHost(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/catalog/check')) {
       requests.push(JSON.parse(String(init?.body)) as { force?: true })
       if (requests.length === 1)
@@ -303,7 +418,7 @@ it('keeps the bundled review after a failed check, then refreshes all four cards
   expect(element.textContent).not.toContain('没有可用更新')
   await act(async () => card('交接清单').click())
   expect(dialog().textContent).toContain('已安装 v1.0.0')
-  expect(dialog().textContent).not.toContain('已保存此随附版本')
+  expect(dialog().textContent).not.toContain('已保存此官方版本')
   expect(dialog().textContent).toContain('运行权限与风险')
   await act(async () => buttons(dialog(), '检查更新')[0]!.click())
   expect(requests).toEqual([{}, { force: true }])
@@ -330,7 +445,7 @@ it('keeps the bundled review after a failed check, then refreshes all four cards
 it('lets a plugin be installed while the first automatic check is still out, and holds it only for a check a person asked for', async () => {
   const requests: Array<{ force?: true }> = []
   const answers: Array<(value: Response) => void> = []
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+  stubHost(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/catalog/check')) {
       requests.push(JSON.parse(String(init?.body)) as { force?: true })
       return new Promise<Response>(resolve => answers.push(resolve))
@@ -341,7 +456,7 @@ it('lets a plugin be installed while the first automatic check is still out, and
   })
   await render(admin('waiting'))
   await settle()
-  // GitHub has not answered. The page says so beside an ordinary button, and the bundled cards are already there.
+  // GitHub has not answered. The page says so beside an ordinary button, and the cards the Host listed are already there.
   const check = () => buttons(element.querySelector('.plugin-market-check')!, '检查更新')[0]!
   expect(element.querySelector('.plugin-market-check-status')?.textContent).toBe('正在检查官方插件目录…')
   expect(element.querySelector('.plugin-market-check-status .ui-spinner')).not.toBeNull()
@@ -368,7 +483,7 @@ it('lets a plugin be installed while the first automatic check is still out, and
 it('shows the catalog it already has when the market is opened again, and asks the Host again after a minute or a lost connection', async () => {
   let checks = 0
   let previews = 0
-  vi.stubGlobal('fetch', async (url: string) => {
+  stubHost(async (url: string) => {
     if (url.endsWith('/catalog/check')) {
       checks++
       return Response.json(checkedCatalog('2.0.0'))
@@ -443,7 +558,7 @@ it('shows the catalog it already has when the market is opened again, and asks t
 it('goes by the catalog the Host still uses when GitHub refuses, and keeps that failure in place through a retry', async () => {
   const answers: Array<(value: Response) => void> = []
   let checks = 0
-  vi.stubGlobal('fetch', async (url: string) => {
+  stubHost(async (url: string) => {
     if (url.endsWith('/catalog/check')) {
       checks++
       if (checks === 1)
@@ -455,7 +570,7 @@ it('goes by the catalog the Host still uses when GitHub refuses, and keeps that 
   })
   await render(admin('refused'))
   await settle()
-  // The Host verified 3.0.0 earlier: the cards show what it will preview and install, not the copies bundled here.
+  // The Host verified 3.0.0 earlier: the cards show what it will preview and install, in place of what it listed first.
   expect(element.querySelector('.plugin-market-gallery')?.textContent).toContain('v3.0.0')
   const notice = () => element.querySelector('.plugin-market-list .ui-notice')
   expect(notice()?.textContent).toContain('未能检查官方目录')
@@ -473,7 +588,7 @@ it('goes by the catalog the Host still uses when GitHub refuses, and keeps that 
 it('discards a late catalog from another Host, including a response that arrives after abort', async () => {
   let finish!: (value: Response) => void
   let count = 0
-  vi.stubGlobal('fetch', async (url: string) => {
+  stubHost(async (url: string) => {
     if (url.endsWith('/catalog/check')) {
       count++
       if (count === 1)
@@ -510,7 +625,7 @@ it.each([true, false])(
       appliedRevision: applied ? revision : previous,
       state: applied ? 'applied' : 'update-available',
     }
-    vi.stubGlobal('fetch', async (url: string) => {
+    stubHost(async (url: string) => {
       if (url.endsWith('/catalog/check')) return Response.json(result)
       if (url.endsWith('/plugin-packages')) return Response.json({ packages: [record] })
       if (url.endsWith('/catalog/preview'))
@@ -580,7 +695,7 @@ it('keeps the installation review open through Mac confirmation, refusal and a l
     }
     return new Response(null, { status: 404 })
   })
-  vi.stubGlobal('fetch', fetch)
+  stubHost(fetch)
   const onManage = vi.fn()
   const device = { id: 'owner', dataScope: 'all' } as AppSnapshot['device']
   await render({
@@ -687,7 +802,7 @@ it('holds a confirmation back while a full-access session runs without moving or
     }
     return new Response(null, { status: 404 })
   })
-  vi.stubGlobal('fetch', fetch)
+  stubHost(fetch)
   const stop = vi.fn(async () => undefined)
   const links = (tasks: unknown[]) => act(async () => provideSessionLinks({ snapshot: { tasks } as AppSnapshot, open: vi.fn(), stop }))
   try {
@@ -771,11 +886,12 @@ it('keeps the open dialog steady across update checks, draft review transitions 
   }
   let published = commit
   const checked = (): PluginCatalogCheckResult => ({
-    plugins: Object.keys(catalogManifests).map(pluginId => ({
+    plugins: officialIds.map(pluginId => ({
       id: pluginId,
       version: pluginId === id ? draftVersion : '1.0.0',
       revision: pluginId === id ? draftRevision : revision,
       commit: published,
+      listing: listings[pluginId],
       ...(pluginId === id ? { updateStatus: 'current' as const } : {}),
     })),
   })
@@ -789,7 +905,7 @@ it('keeps the open dialog steady across update checks, draft review transitions 
   let releaseMutationReview!: () => void
   let draftReads = 0
   let mutationReads = 0
-  vi.stubGlobal('fetch', async (url: string) => {
+  stubHost(async (url: string) => {
     const path = new URL(url, 'http://host.test').pathname.replace(/^.*\/plugin-packages/u, 'plugin-packages')
     if (path === 'plugin-packages/catalog/check') return Response.json(checked())
     if (path === 'plugin-packages') {
@@ -891,7 +1007,7 @@ it('keeps the open dialog steady across update checks, draft review transitions 
 
 it('can explicitly stop checking a lost installation receipt while offline without resending it', async () => {
   let writes = 0
-  vi.stubGlobal('fetch', async (url: string) => {
+  stubHost(async (url: string) => {
     if (url.endsWith('/plugin-packages')) return Response.json({ packages: [summary] })
     if (url.endsWith('/catalog/preview'))
       return Response.json({
@@ -998,7 +1114,7 @@ it('checks installed external plugin updates in place without loading banners, d
       },
     },
   })
-  vi.stubGlobal('fetch', async (url: string) => {
+  stubHost(async (url: string) => {
     const path = new URL(url, 'http://host.test').pathname.replace(/^.*\/(plugin-packages|plugins)/u, '$1')
     if (path === 'plugins') return Response.json({ plugins: [{ id: extId, enabled: true, activeRuns: 0 }] })
     if (path === 'plugin-packages')
@@ -1087,7 +1203,7 @@ it('checks installed external plugin updates in place without loading banners, d
   expect(buttons(dialog(), '确认更新')).toHaveLength(1)
 })
 
-it('lists and stages a non-bundled official plugin returned by the remote catalog check', async () => {
+it('lists and stages an official plugin that a catalog check added', async () => {
   const extraRevision = 'c'.repeat(64)
   const commit = 'd'.repeat(40)
   const stage = vi.fn()
@@ -1136,7 +1252,7 @@ it('lists and stages a non-bundled official plugin returned by the remote catalo
     },
     files: [{ path: 'SKILL.md', content: '# Connector\n' }],
   }
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+  stubHost(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/catalog/check')) return Response.json(remoteCatalog)
     if (url.endsWith('/plugin-packages')) return Response.json({ packages: [] })
     if (url.endsWith('/catalog/preview')) {
@@ -1237,7 +1353,7 @@ it('auto-builds a settings-page TSX plugin inside install review and routes stra
     },
   }
   const settingsReview: PluginPackageReview = settingsDetail.review
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+  stubHost(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/catalog/check')) return Response.json(checkedCatalog('1.0.0'))
     if (url.endsWith('/catalog/preview')) {
       return Response.json({ bundle: settingsDetail.bundle, review: settingsReview } satisfies PluginCatalogPreview)
@@ -1333,7 +1449,7 @@ it('renders plugin detail and configuration directly inside the marketplace work
     capabilities: ['setting:mode'],
   }
   const appliedDetail: PluginPackageDetail = { ...appliedRecord, bundle, review: { ...review, baseAppliedRevision: revision } }
-  vi.stubGlobal('fetch', async (url: string) => {
+  stubHost(async (url: string) => {
     if (url.endsWith('/catalog/check')) return Response.json(checkedCatalog('1.0.0'))
     if (url.endsWith('/plugin-packages')) return Response.json({ packages: [appliedRecord] })
     if (url.endsWith('/plugin-packages/' + id)) return Response.json({ package: appliedDetail })
@@ -1435,7 +1551,7 @@ it('shows external update failures and up-to-date status inline on each Add-tab 
   }
   let traeMissing = false
   const onManagingPluginChange = vi.fn()
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+  stubHost(async (url: string, init?: RequestInit) => {
     const path = new URL(url, 'http://host.test').pathname.replace(/^.*\/(plugin-packages|plugins)/u, '$1')
     if (path === 'plugins') return Response.json({ plugins: [{ id: traeId, enabled: true, activeRuns: 0 }] })
     if (path === 'plugin-packages') return Response.json({ packages: [traeRecord, cueRecord] })

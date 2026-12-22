@@ -699,6 +699,7 @@ import type {
   PluginPackageManifest,
   PluginProvidedHarness,
   PluginProvidedModel,
+  PluginCatalogList,
   PluginProvidesView,
 } from '@latch-code/protocol'
 import { PromptTemplateStore } from './prompt-templates.ts'
@@ -24849,6 +24850,14 @@ export async function startServer(options: ServerOptions): Promise<StartedHost> 
       if (await modelUsageRoutes.handle(req, res, caller, path, method)) return
       if (await attachmentRoutes.handle(req, res, caller, path, method)) return
       if (await fileRoutes.handle(req, res, caller, path, method)) return
+      if (path === '/link/api/plugin-catalog' && method === 'GET') {
+        // The listing is the public repository's own; installing from it stays with the plugin-packages routes.
+        requireScope(caller, 'view')
+        const listing = await pluginPackageRoutes.officialListing()
+        recheck(caller, 'view')
+        json(res, listing satisfies PluginCatalogList)
+        return
+      }
       if (await pluginPackageRoutes.handle(req, res, caller, path, method)) return
       const clientPanel = path.match(/^\/link\/api\/ui-modules\/([^/]+)\/([a-f0-9]{64})\.mjs$/u)
       if (clientPanel && method === 'GET') {

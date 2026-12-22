@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   createPluginPackageTemplate,
   type AppSnapshot,
+  type PluginCatalogList,
+  type PluginCatalogListing,
   type PluginCatalogPreview,
   type PluginCatalogStage,
   type PluginNpmStage,
@@ -28,6 +30,7 @@ import { usePluginAssets } from '../src/settings/PluginAssetsSettings.tsx'
 import { usePluginAddMarketplace } from '../src/plugin-marketplace/PluginAddMarketplace.tsx'
 import { PluginMarketplace } from '../src/plugin-marketplace/PluginMarketplace.tsx'
 import { usePluginCatalog } from '../src/plugin-marketplace/usePluginCatalog.ts'
+import catalogSource from '../../../examples/latch.catalog.json' with { type: 'json' }
 
 describe('editable plugin imports', () => {
   it('preserves an exported format-2 page and routes TypeScript to the Host builder', () => {
@@ -233,10 +236,20 @@ const catalogManifests = {
   'context-insights': { name: 'Context', version: '1.0.0' },
   lark: { name: '飞书 / Lark', version: '1.5.0' },
 }
+/** What a Host that has read the official repository lists: the page carries no catalog of its own. */
+const catalogList = (): PluginCatalogList => ({
+  plugins: catalogSource.plugins.map(({ id, facets, zh, en }) => ({
+    id,
+    ...catalogManifests[id as keyof typeof catalogManifests],
+    listing: { facets, zh, en } as PluginCatalogListing,
+  })),
+})
 
-it('finds bundled plugins by their displayed English filter labels', async () => {
+it('finds official plugins by their displayed English filter labels', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  vi.stubGlobal('LATCH_CATALOG_MANIFESTS', catalogManifests)
+  vi.stubGlobal('fetch', async (url: string) =>
+    url.endsWith('/plugin-catalog') ? Response.json(catalogList()) : new Response(null, { status: 404 }),
+  )
   const element = document.createElement('div')
   document.body.append(element)
   const root = createRoot(element)
@@ -275,7 +288,7 @@ it('finds bundled plugins by their displayed English filter labels', async () =>
   }
 })
 
-it('separates locally installed plugins sharing a bundled ID from confirmed bundled installations', async () => {
+it('separates locally installed plugins sharing an official ID from confirmed official installations', async () => {
   const local: Omit<PluginPackageSummary, 'id'> = {
     name: 'Local copy',
     description: '',
@@ -298,10 +311,15 @@ it('separates locally installed plugins sharing a bundled ID from confirmed bund
   document.body.append(element)
   const root = createRoot(element)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  vi.stubGlobal('LATCH_CATALOG_MANIFESTS', catalogManifests)
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (url: string) => (url.endsWith('/plugin-packages') ? Response.json({ packages }) : new Response(null, { status: 404 }))),
+    vi.fn(async (url: string) =>
+      url.endsWith('/plugin-packages')
+        ? Response.json({ packages })
+        : url.endsWith('/plugin-catalog')
+          ? Response.json(catalogList())
+          : new Response(null, { status: 404 }),
+    ),
   )
   try {
     await act(async () =>

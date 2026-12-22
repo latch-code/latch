@@ -679,7 +679,7 @@ export class PluginAssets {
     const { bundle, revision, executionHash } = candidate
     const id = input.pluginId
     if (input.revision !== revision || bundle.manifest.id !== id)
-      throw new AppError(409, 'plugin-package-changed', '随附插件内容已变化，请重新预览。')
+      throw new AppError(409, 'plugin-package-changed', '官方插件内容已变化，请重新预览。')
     return this.change(id, 'catalog-stage', input.requestId, catalogPayload(input), actor, state => {
       const existing = state.packages.find(record => record.id === id)
       const catalog = { revision, version: bundle.manifest.version, ...(commit ? { commit } : {}) }

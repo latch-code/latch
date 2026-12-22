@@ -10,6 +10,7 @@ import {
   type CustomAgent,
   type PluginInfo,
   type PluginCatalogCheckResult,
+  type PluginCatalogList,
   type PluginCatalogPreview,
   type PluginCatalogStage,
   type PluginPackageReview,
@@ -25,7 +26,7 @@ import { checkedPluginBundle } from '../src/plugin-package-bundle.ts'
 import { reviewPluginPackage } from '../src/plugin-package-review.ts'
 import { startTestHost, type TestHost } from './helpers/host.ts'
 import { officialCatalogFixture } from './helpers/official-catalog.ts'
-import type { TestDevice } from '@latch-code/testkit'
+import { officialRepositoryFixture, type TestDevice } from '@latch-code/testkit'
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
@@ -224,8 +225,10 @@ it('answers a refused check with the catalog in use and frees the place of a che
   const route = 'plugin-packages/catalog/check'
   const refused = await owner.json<PluginCatalogCheckResult>(route, { body: {} })
   expect(refused.failure).toEqual({ status: 429, code: 'plugin-external-github-rate-limit' })
+  // The catalog in use is the one this Host kept from its last verified read.
+  const kept = officialRepositoryFixture().commit
   expect(refused.plugins.map(plugin => plugin.id)).toEqual(expect.arrayContaining(['context-insights', 'lark']))
-  expect(refused.plugins.every(plugin => plugin.commit === undefined)).toBe(true)
+  expect(refused.plugins.every(plugin => plugin.commit === kept)).toBe(true)
 
   // GitHub stops answering. Eight forced checks share one read and fill this device's places in the read pool.
   mode = 'hang'
@@ -247,6 +250,104 @@ it('answers a refused check with the catalog in use and frees the place of a che
     )
     .toMatchObject({ version: '9.0.0', commit })
   expect((await owner.json<PluginCatalogCheckResult>(route, { body: {} })).failure).toBeUndefined()
+})
+
+it('lists the kept catalog to a device that may only view, without asking GitHub or naming installations', async () => {
+  const asked: string[] = []
+  const { host, owner } = await fixture({
+    pluginRegistryFetch: async url => {
+      asked.push(url)
+      throw new Error('Unexpected registry request')
+    },
+  })
+  const pluginId = 'shift-handoff'
+  const preview = await owner.json<PluginCatalogPreview>('plugin-packages/catalog/preview', { body: { pluginId } })
+  await owner.json('plugin-packages/catalog/stage', { body: { pluginId, revision: preview.review.revision, requestId: randomUUID() } })
+  const viewer = await host.enroll({ scopes: ['view'] })
+  const { plugins } = await viewer.json<PluginCatalogList>('plugin-catalog')
+  expect(plugins.map(plugin => plugin.id)).toEqual(['shift-handoff', 'release-review', 'release-check', 'context-insights', 'lark'])
+  // What the public repository says about each plugin, and nothing about this computer.
+  expect(plugins[0]).toEqual({
+    id: pluginId,
+    name: preview.bundle.manifest.name,
+    version: preview.bundle.manifest.version,
+    listing: expect.objectContaining({ facets: ['skill'], zh: expect.objectContaining({ name: '交接清单' }) }),
+  })
+  expect((await viewer.request('plugin-packages/catalog/check', { body: {} })).status).toBe(403)
+  expect((await viewer.request('plugin-packages/catalog/preview', { body: { pluginId } })).status).toBe(403)
+  expect((await viewer.request('plugin-catalog', { method: 'POST', body: {} })).status).toBe(404)
+  // Every enrolled device may view; only an enrolled one reads the list.
+  expect((await host.raw('loopback-tcp', 'api/plugin-catalog')).status).toBe(401)
+  expect(asked).toEqual([])
+})
+
+it('starts with no official plugins, reads the catalog for a preview and keeps it for the next start', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'latch-catalog-restart-'))
+  cleanup.push(() => rm(root, { recursive: true, force: true }))
+  const workspaceRoot = join(root, 'workspace')
+  const dataDir = join(root, 'data')
+  await mkdir(workspaceRoot)
+  const github = officialCatalogFixture()
+  const commit = github.publishContext('9.0.0')
+  let refuse = true
+  const first = await fixture({
+    workspaceRoot,
+    dataDir,
+    officialCatalog: false,
+    pluginRegistryFetch: async (url, init) =>
+      refuse ? new Response(null, { status: 429, headers: { 'retry-after': '1' } }) : github.fetch(url, init),
+  })
+  const pluginId = 'context-insights'
+  const route = 'plugin-packages/catalog'
+  expect(await first.owner.json<PluginCatalogList>('plugin-catalog')).toEqual({ plugins: [] })
+  expect(github.fetch).not.toHaveBeenCalled()
+  // Nothing was previewed, so there is nothing to stage, and staging itself never reads GitHub.
+  const unknown = await first.owner.request(`${route}/stage`, { body: { pluginId, revision: 'f'.repeat(64), requestId: randomUUID() } })
+  expect(unknown.status).toBe(409)
+  expect(await unknown.json()).toMatchObject({ error: 'plugin-package-changed' })
+  // A preview reads the catalog under the permission of the person asking, and says why when GitHub refuses.
+  const refused = await first.owner.request(`${route}/preview`, { body: { pluginId } })
+  expect(refused.status).toBe(429)
+  expect(await refused.json()).toMatchObject({ error: 'plugin-external-github-rate-limit' })
+  refuse = false
+  const check = await first.owner.json<PluginCatalogCheckResult>(`${route}/check`, { body: { force: true } })
+  expect(check.failure).toBeUndefined()
+  const preview = await first.owner.json<PluginCatalogPreview>(`${route}/preview`, { body: { pluginId } })
+  expect(preview.review.source).toEqual({ kind: 'catalog', version: '9.0.0', commit })
+  expect((await first.owner.request(`${route}/preview`, { body: { pluginId: 'not-in-market' } })).status).toBe(404)
+  await first.host.close()
+  cleanup.pop()
+
+  // The next start reads only its own disk: the catalog is listed, and installable, with GitHub out of reach.
+  const second = await fixture({
+    workspaceRoot,
+    dataDir,
+    officialCatalog: false,
+    pluginRegistryFetch: async () => {
+      throw new Error('offline')
+    },
+  })
+  const listed = (await second.owner.json<PluginCatalogList>('plugin-catalog')).plugins
+  expect(listed.find(plugin => plugin.id === pluginId)).toMatchObject({ version: '9.0.0' })
+  const offline = await second.owner.json<PluginCatalogCheckResult>(`${route}/check`, { body: {} })
+  expect(offline.failure).toEqual({ status: 502, code: 'plugin-external-github-unreachable' })
+  expect(offline.plugins.find(plugin => plugin.id === pluginId)).toMatchObject({ version: '9.0.0', commit })
+  const again = await second.owner.json<PluginCatalogPreview>(`${route}/preview`, { body: { pluginId } })
+  const staged = await second.owner.json<{ package: PluginPackageDetail }>(`${route}/stage`, {
+    body: { pluginId, revision: again.review.revision, requestId: randomUUID() },
+  })
+  expect(staged.package).toMatchObject({ catalog: { revision: preview.review.revision, version: '9.0.0', commit } })
+})
+
+it('reads the catalog once for a preview on a Host that has none', async () => {
+  const github = officialCatalogFixture()
+  const commit = github.publishContext('9.0.0')
+  const { owner } = await fixture({ officialCatalog: false, pluginRegistryFetch: github.fetch })
+  const preview = await owner.json<PluginCatalogPreview>('plugin-packages/catalog/preview', { body: { pluginId: 'context-insights' } })
+  expect(preview.review.source).toEqual({ kind: 'catalog', version: '9.0.0', commit })
+  expect(github.fetch).toHaveBeenCalledTimes(2)
+  await owner.json<PluginCatalogPreview>('plugin-packages/catalog/preview', { body: { pluginId: 'lark' } })
+  expect(github.fetch).toHaveBeenCalledTimes(2)
 })
 
 it('projects actual contents and permission changes while rejecting stale reviewed activation', async () => {

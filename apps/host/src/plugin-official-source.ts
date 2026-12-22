@@ -4,6 +4,8 @@ import { githubInvalid, githubRequest, type ExternalReaderOptions } from './plug
 const repository = new URL(OFFICIAL_PLUGIN_CATALOG_REPOSITORY).pathname
 const sha = /^[0-9a-f]{40}$/u
 const validCommit = (commit: string) => sha.test(commit) && commit !== '0'.repeat(40)
+/** The most one archive of the official repository may weigh, on the wire and where the Host keeps it. */
+export const ARCHIVE_BYTES = 16 * 1024 * 1024
 
 /** Git's smart HTTP v0 advertisement starts with a service announcement, then length-prefixed refs between two flushes. */
 export async function resolveOfficialMain(options: ExternalReaderOptions): Promise<string> {
@@ -47,5 +49,5 @@ export async function resolveOfficialMain(options: ExternalReaderOptions): Promi
 
 export async function getOfficialArchive(commit: string, options: ExternalReaderOptions): Promise<Buffer> {
   if (!validCommit(commit)) throw githubInvalid()
-  return githubRequest(options)(`https://codeload.github.com${repository}/tar.gz/${commit}`, 16 * 1024 * 1024, 'application/octet-stream')
+  return githubRequest(options)(`https://codeload.github.com${repository}/tar.gz/${commit}`, ARCHIVE_BYTES, 'application/octet-stream')
 }

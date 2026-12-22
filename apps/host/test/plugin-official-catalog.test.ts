@@ -1,4 +1,7 @@
-import { expect, it, vi } from 'vitest'
+import { chmod, link, lstat, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, expect, it, vi } from 'vitest'
 import type { FetchLike } from '../src/egress.ts'
 import { createOfficialCatalog } from '../src/plugin-official-catalog.ts'
 import { officialCatalogFixture } from './helpers/official-catalog.ts'
@@ -8,13 +11,24 @@ const authorize = () => {}
 const refs = 'https://github.com/latch-code/plugin-market.git/info/refs?service=git-upload-pack'
 const codeload = 'https://codeload.github.com/latch-code/plugin-market/tar.gz/'
 
-it('checks all bundled packages in one anonymous, commit-pinned read and rechecks only main when it has not changed', async () => {
+const folders: string[] = []
+afterEach(async () => {
+  await Promise.all(folders.splice(0).map(folder => rm(folder, { recursive: true, force: true })))
+})
+/** Where a Host keeps the archive it verified last: a private folder of its own. */
+async function keptFile() {
+  const folder = await mkdtemp(join(tmpdir(), 'lt-catalog-'))
+  folders.push(folder)
+  return join(folder, 'official-catalog.tar.gz')
+}
+
+it('reads the whole catalog in one anonymous, commit-pinned read and rechecks only main when it has not changed', async () => {
   const github = officialCatalogFixture()
   const catalog = createOfficialCatalog({ fetch: github.fetch, dataDir: '' })
-  const bundled = catalog.get(id)!
-  expect(bundled.commit).toBeUndefined()
-  expect(catalog.get('lark')?.checked.bundle.manifest.version).toBe('1.5.0')
-  expect(catalog.get('not-in-market')).toBeUndefined()
+  // Nothing ships with the Host: before its first read it lists nothing.
+  await catalog.ready()
+  expect(catalog.list()).toEqual([])
+  expect(catalog.get(id)).toBeUndefined()
   const commit = github.publishContext('9.0.0')
   const [snapshot, same] = await Promise.all([catalog.checkAll(authorize), catalog.checkAll(authorize)])
   expect(snapshot).toEqual(same)
@@ -22,7 +36,10 @@ it('checks all bundled packages in one anonymous, commit-pinned read and recheck
   expect(snapshot.releases).toHaveLength(5)
   const candidate = catalog.get(id)!
   expect(candidate).toMatchObject({ commit, checked: { bundle: { manifest: { id, version: '9.0.0' } } } })
-  expect(catalog.at(id, bundled.checked.revision)).toBeUndefined()
+  expect(candidate.listing.zh.name).toBe('上下文')
+  expect(snapshot.releases.every(release => release.commit === commit)).toBe(true)
+  expect(catalog.get('not-in-market')).toBeUndefined()
+  expect(catalog.at(id, 'f'.repeat(64))).toBeUndefined()
   expect(catalog.at(id, candidate.checked.revision)).toEqual(candidate)
   const calls = github.fetch.mock.calls
   // The whole catalog is two requests: where main is, then that commit's archive, which holds every file.
@@ -99,14 +116,12 @@ it.each(['archive corruption', 'revoked permission'])(
 it('keeps the last good snapshot on read failures, same-version changes and remote downgrades', async () => {
   const github = officialCatalogFixture()
   const catalog = createOfficialCatalog({ fetch: github.fetch, dataDir: '' })
-  const original = catalog.get(id)
   github.fetch.mockRejectedValueOnce(new Error('offline'))
-  // Before the first verified read, a failed check answers with the bundled copies it still goes by.
+  // Before the first verified read there is no catalog to go by: the failed check says so with an empty one.
   const offline = await catalog.checkAll(authorize, true)
   expect(offline.failure).toMatchObject({ status: 502, code: 'plugin-external-github-unreachable' })
-  expect(offline.releases.map(release => release.checked.bundle.manifest.id)).toContain('lark')
-  expect(offline.releases.every(release => release.commit === undefined)).toBe(true)
-  expect(catalog.get(id)).toEqual(original)
+  expect(offline.releases).toEqual([])
+  expect(catalog.get(id)).toBeUndefined()
   github.publishContext('9.0.0')
   const good = (await catalog.checkAll(authorize, true)).releases
   const candidate = catalog.get(id)
@@ -121,20 +136,119 @@ it('keeps the last good snapshot on read failures, same-version changes and remo
   expect(catalog.get(id)).toEqual(candidate)
 })
 
-it('keeps a newer bundled release and rechecks permission even when serving a cached result', async () => {
+it('rechecks permission even when serving a cached result', async () => {
   const github = officialCatalogFixture()
   const catalog = createOfficialCatalog({ fetch: github.fetch, dataDir: '' })
-  const bundled = catalog.get(id)
-  github.publishContext('0.9.0')
   await catalog.checkAll(authorize)
-  expect(catalog.get(id)).toEqual(bundled)
+  const asked = github.fetch.mock.calls.length
   const denied = vi.fn(() => {
     throw new Error('Permission revoked')
   })
   await expect(catalog.checkAll(denied)).rejects.toThrow('Permission revoked')
+  expect(github.fetch).toHaveBeenCalledTimes(asked)
 })
 
-it('includes non-bundled official plugins from plugin-market and requires their bilingual listing copy', async () => {
+it('keeps the verified archive, lists it after a restart without asking GitHub, and holds later reads to it', async () => {
+  const github = officialCatalogFixture()
+  const file = await keptFile()
+  const first = createOfficialCatalog({ fetch: github.fetch, dataDir: '' }, { file })
+  const commit = github.publishContext('9.0.0')
+  const checked = await first.checkAll(authorize)
+  expect((await stat(file)).mode & 0o777).toBe(0o600)
+
+  // A restarted Host reads its own disk only, and what it lists is what it had verified.
+  const asked = github.fetch.mock.calls.length
+  const restarted = createOfficialCatalog({ fetch: github.fetch, dataDir: '' }, { file })
+  await restarted.ready()
+  expect(github.fetch).toHaveBeenCalledTimes(asked)
+  expect(restarted.list()).toEqual(checked.releases)
+  expect(restarted.get(id)).toMatchObject({ commit, checked: { bundle: { manifest: { version: '9.0.0' } } } })
+  // Its first check still asks where main is, and reads no archive while main has not moved.
+  expect((await restarted.checkAll(authorize)).failure).toBeUndefined()
+  expect(github.fetch.mock.calls.slice(asked).map(([url]) => url)).toEqual([refs])
+
+  // A version does not go back across a restart either, and the archive kept stays the verified one.
+  const kept = await readFile(file)
+  github.publishContext('8.0.0')
+  const later = createOfficialCatalog({ fetch: github.fetch, dataDir: '' }, { file })
+  await expect(later.checkAll(authorize)).resolves.toMatchObject({ releases: checked.releases, failure: { code: 'plugin-catalog-older' } })
+  expect((await readFile(file)).equals(kept)).toBe(true)
+  const newer = github.publishContext('9.1.0')
+  expect((await later.checkAll(authorize, true)).failure).toBeUndefined()
+  const reopened = createOfficialCatalog({ fetch: github.fetch, dataDir: '' }, { file })
+  await reopened.ready()
+  expect(reopened.get(id)).toMatchObject({ commit: newer, checked: { bundle: { manifest: { version: '9.1.0' } } } })
+})
+
+it.each(['not an archive', 'a cut-off archive', 'an archive others can read', 'a symbolic link', 'a file with a second name'] as const)(
+  'starts without a catalog when the kept file is %s, and replaces it at the next check',
+  async kind => {
+    const github = officialCatalogFixture()
+    const file = await keptFile()
+    const commit = github.publishContext('9.0.0')
+    await createOfficialCatalog({ fetch: github.fetch, dataDir: '' }, { file }).checkAll(authorize)
+    const good = await readFile(file)
+    if (kind === 'not an archive') await writeFile(file, 'not a catalog')
+    else if (kind === 'a cut-off archive') await writeFile(file, good.subarray(0, good.length >> 1))
+    else if (kind === 'an archive others can read') await chmod(file, 0o644)
+    else if (kind === 'a symbolic link') {
+      await rename(file, `${file}.elsewhere`)
+      await symlink(`${file}.elsewhere`, file)
+    } else await link(file, `${file}.elsewhere`)
+
+    const asked = github.fetch.mock.calls.length
+    const catalog = createOfficialCatalog({ fetch: github.fetch, dataDir: '' }, { file })
+    await catalog.ready()
+    expect(catalog.list()).toEqual([])
+    expect(github.fetch).toHaveBeenCalledTimes(asked)
+    expect((await catalog.checkAll(authorize)).releases).toHaveLength(5)
+    expect(github.fetch.mock.calls.slice(asked).map(([url]) => url)).toEqual([refs, codeload + commit])
+    expect((await readFile(file)).equals(good)).toBe(true)
+    const kept = await lstat(file)
+    expect([kept.isFile(), kept.nlink, kept.mode & 0o777]).toEqual([true, 1, 0o600])
+  },
+)
+
+it('never answers with a new catalog and the failure it has just put right, even while the archive is being kept', async () => {
+  const github = officialCatalogFixture()
+  const commit = github.publishContext('9.0.0')
+  let refuse = true
+  const fetch: FetchLike = async (url, init) =>
+    refuse ? new Response(null, { status: 429, headers: { 'retry-after': '1' } }) : github.fetch(url, init)
+  const catalog = createOfficialCatalog({ fetch, dataDir: '' }, { file: await keptFile() })
+  expect((await catalog.checkAll(authorize)).failure).toMatchObject({ code: 'plugin-external-github-rate-limit' })
+
+  refuse = false
+  let done = false
+  const forced = catalog.checkAll(authorize, true).finally(() => {
+    done = true
+  })
+  // Automatic checks answer from memory, so one lands on every turn of the event loop, the ones that write the file included.
+  let early = 0
+  while (!done) {
+    const { releases, failure } = await catalog.checkAll(authorize)
+    if (releases.some(release => release.commit === commit)) {
+      expect(failure).toBeUndefined()
+      if (!done) early++
+    }
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  expect((await forced).failure).toBeUndefined()
+  expect(early).toBeGreaterThan(0)
+})
+
+it('answers a check that verified the catalog even when the archive could not be kept', async () => {
+  const github = officialCatalogFixture()
+  const log = vi.fn()
+  const file = join(await keptFile(), 'missing-folder', 'official-catalog.tar.gz')
+  const catalog = createOfficialCatalog({ fetch: github.fetch, dataDir: '' }, { file, log })
+  const checked = await catalog.checkAll(authorize)
+  expect(checked.failure).toBeUndefined()
+  expect(checked.releases).toHaveLength(5)
+  expect(log).toHaveBeenCalledTimes(1)
+})
+
+it('lists every plugin of plugin-market with its bilingual listing copy and refuses a catalog that leaves one out', async () => {
   const github = officialCatalogFixture()
   const catalog = createOfficialCatalog({ fetch: github.fetch, dataDir: '' })
   const listing = {
@@ -185,6 +299,7 @@ it('includes non-bundled official plugins from plugin-market and requires their 
     id: 'unlisted-plugin',
     manifest: { ...extraManifest, id: 'unlisted-plugin' },
     files: [{ path: 'SKILL.md', content: '# Unlisted\n' }],
+    unlisted: true,
   })
   await expect(catalog.checkAll(authorize, true)).resolves.toMatchObject({ failure: { code: 'plugin-external-content-invalid' } })
   expect(catalog.get('extra-workflow')).toEqual(extra)

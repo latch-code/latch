@@ -147,8 +147,8 @@ const BUILTIN_NAMES: Readonly<Record<string, { name: string; englishName: string
   [PLUGIN_MARKETPLACE_PAGE.pluginId]: {
     name: '插件市场',
     englishName: 'Plugin Marketplace',
-    description: '浏览随 Latch 提供的插件，并从此电脑批准的 npm 源查看和下载插件。',
-    englishDescription: 'Browse plugins shipped with Latch and preview or download plugins from this computer’s approved npm source.',
+    description: '浏览 Latch 官方插件，并从此电脑批准的 npm 源查看和下载插件。',
+    englishDescription: 'Browse Latch official plugins and preview or download plugins from this computer’s approved npm source.',
   },
   'user-questions': {
     name: '向你提问',

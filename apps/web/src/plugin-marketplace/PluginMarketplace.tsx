@@ -5,6 +5,7 @@ import { OFFICIAL_PLUGIN_CATALOG_REPOSITORY } from '@latch-code/protocol'
 import type {
   AppSnapshot,
   PluginCatalogCheckResult,
+  PluginCatalogListEntry,
   PluginCatalogPreview,
   PluginCatalogUpdateStatus,
   PluginPackageSummary,
@@ -21,12 +22,12 @@ import {
   PlusGlyph,
   RefreshGlyph,
   SearchField,
+  Skeleton,
   Spinner,
   Tabs,
   usePresence,
 } from '@latch-code/ui'
 import { ArrowRight, LibraryBig, ListChecks, Package } from 'lucide-react'
-import { plugins as bundledCatalog } from '../../../../examples/latch.catalog.json'
 import releasePreview from '../../../../examples/marketplace/release-check-preview.webp?url'
 import { inlineError } from '../core/api.ts'
 import { onAppUpdated } from '../core/appEvents.ts'
@@ -56,9 +57,13 @@ import type { MarketplaceTab } from './route.ts'
 import { PluginMarketIcon } from './PluginArtwork.tsx'
 import { usePluginAddMarketplace } from './PluginAddMarketplace.tsx'
 import { usePluginInstallReview } from './PluginInstallReview.tsx'
-import { catalogPreviewKey, prefetchCatalogPreview, useOfficialPluginCheck, usePluginCatalog } from './usePluginCatalog.ts'
-
-declare const LATCH_CATALOG_MANIFESTS: Record<string, { name: string; version: string }>
+import {
+  catalogPreviewKey,
+  prefetchCatalogPreview,
+  useOfficialPluginCheck,
+  useOfficialPluginList,
+  usePluginCatalog,
+} from './usePluginCatalog.ts'
 
 const COPY = defineCopy(
   {
@@ -68,10 +73,13 @@ const COPY = defineCopy(
     check: '检查更新',
     checking: '正在检查官方插件目录…',
     checkFailed: () => `未能检查官方目录，目前显示${beforeHan(hereComputer())}已有的版本。`,
+    catalogUnread: '未能读取官方目录。',
+    catalogLoading: '正在读取官方插件目录…',
+    /** By the Host computer's name; without one, the computer that runs Latch. */
+    catalogEmpty: (computer: string) => (computer ? `${computer} 尚未读取官方目录` : '尚未读取官方目录'),
     checkOffline: '连上工作台所在的电脑后即可检查更新。',
     checkConnection: '未收到工作台的回应，请检查连接后重试。',
     githubRateLimit: 'GitHub 暂时限制匿名读取，请稍后再点「检查更新」。',
-    bundledGuide: '随附版使用说明',
     checked: '已检查官方目录。',
     noUpdates: '已检查官方目录，已添加的插件没有可用更新。',
     checkPluginFailed: '检查更新失败，请重试。',
@@ -116,11 +124,11 @@ const COPY = defineCopy(
     localMatchVersion: (version: string) => `${beforeHan(hereComputer())}上的同标识插件 · v${version}`,
     /** Made when read: the computer is named by the system the Latch app runs on. */
     updateStatus: () => ({
-      current: '已保存此随附版本，可在插件设置中管理。',
-      older: `${beforeHan(hereComputer())}已保存更新的随附版本。`,
+      current: '已保存此官方版本，可在插件设置中管理。',
+      older: `${beforeHan(hereComputer())}已保存更新的官方版本。`,
       'local-changes': '此插件有本地改动，请在插件设置中审阅。',
       'different-source': `${beforeHan(hereComputer())}上已有插件使用此标识。`,
-      'same-version-changed': '当前版本的随附内容已经改变，请在插件设置中查看已有插件。',
+      'same-version-changed': '当前版本的官方内容已经改变，请在插件设置中查看已有插件。',
     }),
     uncertain: '暂时不知道这次操作是否完成。可重试同一请求。',
     retrySame: '重试同一请求',
@@ -144,10 +152,13 @@ const COPY = defineCopy(
     check: 'Check for updates',
     checking: 'Checking the official plugin catalog…',
     checkFailed: () => `Couldn’t check the official catalog. Showing versions already available on ${hereComputer()}.`,
+    catalogUnread: 'Couldn’t read the official catalog.',
+    catalogLoading: 'Reading the official plugin catalog…',
+    catalogEmpty: (computer: string) =>
+      computer ? `${computer} hasn’t read the official catalog yet` : 'The official catalog hasn’t been read yet',
     checkOffline: 'Connect to the computer running Latch to check for updates.',
     checkConnection: 'The workbench did not respond. Check the connection and try again.',
     githubRateLimit: 'GitHub has temporarily limited anonymous requests. Try checking again later.',
-    bundledGuide: 'Guide for the bundled version',
     checked: 'Official catalog checked.',
     noUpdates: 'Official catalog checked. No updates are available for your plugins.',
     checkPluginFailed: 'Update check failed. Try again.',
@@ -191,11 +202,11 @@ const COPY = defineCopy(
     localMatch: () => 'Local plugin with the same ID',
     localMatchVersion: (version: string) => `Local plugin with the same ID · v${version}`,
     updateStatus: () => ({
-      current: 'This bundled version is already saved. Manage it in plugin settings.',
-      older: `${thisComputer()} already has a newer bundled version.`,
+      current: 'This official version is already saved. Manage it in plugin settings.',
+      older: `${thisComputer()} already has a newer official version.`,
       'local-changes': 'This plugin has local changes. Review it in plugin settings.',
       'different-source': `A local plugin already uses this ID on ${hereComputer()}.`,
-      'same-version-changed': 'The bundled content changed within this version. View your existing plugin in settings.',
+      'same-version-changed': 'The official content changed within this version. View your existing plugin in settings.',
     }),
     uncertain: 'The outcome is unknown. You can retry the same request.',
     retrySame: 'Retry same request',
@@ -225,26 +236,18 @@ const FILTER_NAMES = defineCopy(
   { all: 'All', skill: 'Skills', panel: 'Session panels', app: 'App pages', tool: 'Tools' },
 )
 const FACETS = ['skill', 'panel', 'app', 'tool'] as const
-const catalogIds = bundledCatalog.map(entry => entry.id)
-const bundledById = new Map<string, OfficialCatalogListing>(bundledCatalog.map(entry => [entry.id, entry]))
+/** Placeholder cards while the catalog is read: about one screen of them, whatever the catalog turns out to hold. */
+const LOADING_CARDS = [0, 1, 2, 3, 4, 5]
 type Facet = 'all' | (typeof FACETS)[number]
 
 function pluginFacets(entry: OfficialCatalogListing) {
   return FACETS.filter(value => entry.facets.includes(value))
 }
 
-function PluginTags({ entry, review }: { entry: OfficialCatalogListing; review?: PluginCatalogPreview['review'] | undefined }) {
-  const shown = review
-    ? {
-        skill: review.skills.length,
-        panel: review.panels.length + review.dataPanels.length,
-        app: review.pages.length,
-        tool: review.toolNames.length,
-      }
-    : null
+function PluginTags({ entry }: { entry: OfficialCatalogListing }) {
   return (
     <ul className="plugin-market-tags" role="list" aria-label={COPY.filter}>
-      {(shown ? FACETS.filter(facet => shown[facet] > 0) : pluginFacets(entry)).map(value => (
+      {pluginFacets(entry).map(value => (
         <li key={value}>{FACET_NAMES[value]}</li>
       ))}
     </ul>
@@ -288,7 +291,7 @@ function CatalogVersions({
 }
 
 /**
- * A bundled plugin before anything is saved: what it is for, its cover, what it does and can access, its files, and — on
+ * An official plugin before anything is saved: what it is for, its cover, what it does and can access, its files, and — on
  * a device that may install it — the Host's risk facts for the exact catalog revision.
  */
 function CatalogOverview({
@@ -320,8 +323,6 @@ function CatalogOverview({
   const filesId = useId()
   const source = preview?.review.source
   const commit = source?.kind === 'catalog' ? source.commit : undefined
-  const bundledVersion = LATCH_CATALOG_MANIFESTS[entry.id]?.version
-  const updated = !entry.remoteListing && !!commit && bundledVersion !== undefined && preview?.bundle.manifest.version !== bundledVersion
   return (
     <div className="plugin-market-dialog-body">
       <div className="plugin-market-dialog-identity">
@@ -333,9 +334,9 @@ function CatalogOverview({
       </div>
       {!installedView && (
         <>
-          <PluginTags entry={entry} review={updated ? preview?.review : undefined} />
+          <PluginTags entry={entry} />
           <p className="plugin-market-dialog-summary">
-            <VisibleText text={(updated && preview?.bundle.manifest.description) || listing.summary} />
+            <VisibleText text={listing.summary} />
           </p>
         </>
       )}
@@ -352,7 +353,7 @@ function CatalogOverview({
       {!installedView && (
         <div className="plugin-market-dialog-fold">
           <FoldHeader open={about} onOpenChange={setAbout} aria-controls={aboutId}>
-            {updated ? COPY.bundledGuide : COPY.about}
+            {COPY.about}
           </FoldHeader>
           <Collapse open={about} id={aboutId}>
             <dl className="plugin-market-facts">
@@ -465,14 +466,15 @@ export function PluginMarketplace({
   const storageKey = JSON.stringify([snapshot.host?.hostId, snapshot.device.id])
   const audience = pluginAudienceKey(snapshot, access)
   const structureKey = pluginSnapshotKey(snapshot)
-  const official = useOfficialPluginCheck(open && showBundled && !showAdd && canEdit, connected, audience, catalogIds)
+  const official = useOfficialPluginCheck(open && showBundled && !showAdd && canEdit, connected, audience)
   const checkedCatalog = canEdit ? official.check?.result : undefined
-  const activeCatalog = useMemo<OfficialCatalogListing[]>(() => {
-    if (!checkedCatalog) return bundledCatalog
-    return checkedCatalog.plugins.map(plugin =>
-      plugin.listing ? { id: plugin.id, ...plugin.listing, remoteListing: true } : bundledById.get(plugin.id)!,
-    )
-  }, [checkedCatalog])
+  // Nothing ships with the page: the cards are what the Host holds, shown at once, then what its check of GitHub says.
+  const listed = useOfficialPluginList(open && showBundled && !showAdd && !checkedCatalog, connected, audience)
+  const catalogEntries: readonly PluginCatalogListEntry[] | undefined = checkedCatalog?.plugins ?? listed.plugins
+  const activeCatalog = useMemo<OfficialCatalogListing[]>(
+    () => (catalogEntries ?? []).map(({ id, listing }) => ({ id, ...listing })),
+    [catalogEntries],
+  )
   const filters = useMemo<Facet[]>(
     () => ['all', ...FACETS.filter(value => activeCatalog.some(entry => entry.facets.includes(value)))],
     [activeCatalog],
@@ -720,6 +722,7 @@ export function PluginMarketplace({
   const releases = useMemo(() => {
     const recordById = new Map((records ?? []).map(item => [item.id, item]))
     const knownById = new Map((checkedCatalog?.plugins ?? []).map(item => [item.id, item]))
+    const listedById = new Map((catalogEntries ?? []).map(item => [item.id, item]))
     return activeCatalog.map(entry => {
       const { id } = entry
       const record = recordById.get(id)
@@ -729,15 +732,15 @@ export function PluginMarketplace({
         entry,
         id,
         record,
-        manifestName: known?.name ?? LATCH_CATALOG_MANIFESTS[id]?.name,
-        version: known?.version ?? record?.catalogUpdate?.version ?? LATCH_CATALOG_MANIFESTS[id]?.version ?? '',
+        manifestName: listedById.get(id)?.name,
+        version: listedById.get(id)?.version ?? '',
         status: catalogStatus(
           record,
           reread && (!known || !record || latest?.version === known.version) ? latest?.status : known?.updateStatus,
         ),
       }
     })
-  }, [activeCatalog, checkedCatalog, records, reread])
+  }, [activeCatalog, catalogEntries, checkedCatalog, records, reread])
   const releaseById = useMemo(() => new Map(releases.map(entry => [entry.id, entry])), [releases])
   // A card the pointer rests on, or the keyboard reaches, has its review read before it is opened. Passing over the
   // gallery reads nothing: each read takes one of this device's places in the Host's plugin read pool.
@@ -802,9 +805,15 @@ export function PluginMarketplace({
       </Button>
     </div>
   )
-  // The last failure stays where it is while a check runs again, so retrying does not move the list.
-  const checkNotice = canEdit && connected && official.outcome === 'failed' && (
-    <InlineNotice tone="warn">{[COPY.checkFailed(), checkFailure].filter(Boolean).join(' ')}</InlineNotice>
+  // The first answer about the catalog is still on its way: the Host's own list, or, when the Host has nothing to list
+  // on a device that may install, the check that reads GitHub for the first time or again after a refusal.
+  const catalogLoading = connected && activeCatalog.length === 0 && (canEdit ? official.outcome === null || waitingCheck : listed.loading)
+  // With a list, the last failure stays where it is while a check runs again, so retrying does not move the list.
+  // Without one, the notice is all there is to show, so it carries the way to try again.
+  const checkNotice = canEdit && connected && official.outcome === 'failed' && !catalogLoading && (
+    <InlineNotice tone="warn" {...(activeCatalog.length ? {} : { action: <Button onClick={official.refresh}>{COPY.retry}</Button> })}>
+      {[activeCatalog.length ? COPY.checkFailed() : COPY.catalogUnread, checkFailure].filter(Boolean).join(' ')}
+    </InlineNotice>
   )
   const closeDialog = () => {
     if (dialogLocked) return
@@ -1256,6 +1265,27 @@ export function PluginMarketplace({
                     )
                   })}
                 </ul>
+              ) : catalogLoading ? (
+                <div className="plugin-market-gallery" role="status" aria-label={COPY.catalogLoading}>
+                  {LOADING_CARDS.map(index => (
+                    <div key={index} className="plugin-market-card" data-loading="" aria-hidden="true">
+                      <div className="plugin-market-preview" />
+                      <div className="plugin-market-card-body">
+                        <Skeleton width="48%" height={14} />
+                        <Skeleton width="92%" height={10} />
+                        <Skeleton width="64%" height={10} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : activeCatalog.length === 0 ? (
+                !canEdit && listed.error ? (
+                  <InlineNotice tone="error" action={<Button onClick={listed.retry}>{COPY.retry}</Button>}>
+                    {listed.error}
+                  </InlineNotice>
+                ) : checkNotice ? null : (
+                  <EmptyState title={COPY.catalogEmpty(canEdit ? '' : computerName(snapshot.hostName, ''))} />
+                )
               ) : (
                 <EmptyState
                   title={COPY.empty}

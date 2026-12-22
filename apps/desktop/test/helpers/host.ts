@@ -10,6 +10,8 @@ export interface TestHostOptions extends Omit<Partial<ServerOptions>, 'tls'> {
   tls?: boolean | TlsListenerOptions
   /** Writes into the data directory before the Host starts, as `legacyAgentsFile` does for an older `custom.json`. */
   seed?: (setup: { dataDir: string; workspaceRoot: string }) => Promise<void>
+  /** `false`: a Host that has never read the official plugin repository; by default it has kept the examples. */
+  officialCatalog?: boolean
 }
 
 export type TestHost = HostFixture<StartedHost>
@@ -20,7 +22,7 @@ export type TestHost = HostFixture<StartedHost>
  * `ServerOptions` pass through; `presence` is always the fixture's test backend.
  */
 export function startTestHost(options: TestHostOptions = {}): Promise<TestHost> {
-  const { presenceMode, tls, seed, presence: _presence, ...rest } = options
+  const { presenceMode, tls, seed, officialCatalog, presence: _presence, ...rest } = options
   return startHostFixture(
     setup =>
       startServer({
@@ -41,6 +43,13 @@ export function startTestHost(options: TestHostOptions = {}): Promise<TestHost> 
         presence: setup.presence,
         ...(setup.tls ? { tls: setup.tls } : {}),
       }),
-    { presenceMode, tls, dataDir: rest.dataDir, workspaceRoot: rest.workspaceRoot, ...(seed ? { seed } : {}) },
+    {
+      presenceMode,
+      tls,
+      dataDir: rest.dataDir,
+      workspaceRoot: rest.workspaceRoot,
+      ...(seed ? { seed } : {}),
+      ...(officialCatalog === undefined ? {} : { officialCatalog }),
+    },
   )
 }

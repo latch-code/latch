@@ -272,18 +272,27 @@ export interface PluginCatalogEntryResult {
   name?: string
   version: string
   revision: string
-  commit?: string
+  /** The commit of the official repository this entry was verified at. */
+  commit: string
   updateStatus?: PluginCatalogUpdateStatus
-  listing?: PluginCatalogListing
+  listing: PluginCatalogListing
 }
 
 export const OFFICIAL_PLUGIN_CATALOG_REPOSITORY = 'https://github.com/latch-code/plugin-market'
 
 export interface PluginCatalogCheckResult {
-  /** The catalog the Host goes by now: the last one it verified, or its bundled copies before the first. */
+  /** The catalog the Host goes by now: the last one it verified, empty before the first. */
   plugins: PluginCatalogEntryResult[]
   /** Why this check did not read the official repository; `plugins` is then what the Host had already. */
   failure?: { status: number; code: string }
+}
+
+/** One entry of the official catalog as any device that may view the Host sees it: what it is, not whether it is installed. */
+export type PluginCatalogListEntry = Pick<PluginCatalogEntryResult, 'id' | 'name' | 'version' | 'listing'>
+
+/** `GET /plugin-catalog`: the catalog the Host verified last, empty before the first. Reading it asks GitHub nothing. */
+export interface PluginCatalogList {
+  plugins: PluginCatalogListEntry[]
 }
 
 export interface PluginCatalogPreview {

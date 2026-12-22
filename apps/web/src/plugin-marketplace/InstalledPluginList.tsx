@@ -63,7 +63,6 @@ export interface OfficialCatalogListing {
   facets: readonly string[]
   zh: PluginCatalogLocaleListing
   en: PluginCatalogLocaleListing
-  remoteListing?: boolean
 }
 
 interface OfficialRelease {

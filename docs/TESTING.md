@@ -144,15 +144,15 @@ exit "$check_rc"
 
 `apps/host/test/plugin-npm.test.ts` 用注入的 npm 版本响应与 USTAR 压缩包覆盖来源、出站限制、压缩包与修订校验、精确更新和改动冲突。`apps/host/test/plugin-assets.test.ts` 验证未知结果的下载只凭原设备和原请求结算。测试不登录或发布到仓库。
 
-`apps/host/test/plugin-package-api.test.ts` 验证 Host 审阅随附包、本机权限、精确暂存、草稿冲突、已应用基版过期时的拒绝与恢复。资产用例用两个随附版本验证 SemVer、来源与本机改稿保护，以及下载后已应用版本继续运行。
+`apps/host/test/plugin-package-api.test.ts` 验证 Host 审阅官方包、本机权限、精确暂存、草稿冲突、已应用基版过期时的拒绝与恢复，以及只读设备读取目录、没有目录的 Host 首次读取与重启后从本机归档恢复。资产用例用两个官方版本验证 SemVer、来源与本机改稿保护，以及下载后已应用版本继续运行。
 
 `apps/host/test/plugin-external-api.test.ts` 用临时插件文件验证外部来源只限本机完整管理权限、预览与暂存之间的内容复查、来源和安装冲突、持久化回执及带内容摘要文件名的目录更新。
 
 `e2e/app-build.e2e.ts` 验证只读电脑与 Android 浏览器的工作区市场、关键词和贡献类型筛选、在对话框里查看详情后关闭以及未发送草稿保留。用 iPhone 与桌面模式的 iPad 浏览器身份检查导航、输入框、设置和市场深链接均不提供入口，仍可接续会话。`e2e/desktop-plugin-registry.e2e.ts` 从桌面侧栏打开完整市场页，验证左栏可继续操作，停用和重新启用工作区插件可撤回和恢复入口，再经测试确认设置带路径的 HTTPS npm 源，下载并应用草稿，然后用已安装条目检查更新。测试在临时目录生成版本归档，经 `ServerOptions.pluginRegistryFetch` 提供 npm 元数据和归档。更新草稿保存后模拟回执丢失，重载页面并原样重试，请求沿用原编号和 Host 的回执。测试也检查窄窗预览的版本与下载按钮，以及本地草稿有改动时的导出入口和替换确认。下载和重试期间旧版继续运行，收到 Host 的更新回执后才显示完成。精选插件、npm 和文件夹来源保存后自动进入确认窗，用例检查默认收起的源码、展开后的语法着色与 Host 的修订审阅；`apps/web/test/plugin-market-dialog.test.ts` 检查对话框在 Host 审阅返回前不发应用请求、应用请求与设置里的相同，只读设备没有安装操作。
 
-官方更新用例先应用随附的「上下文」，模拟 GitHub 首次限流，再从已安装卡片和详情手动检查。注入的响应覆盖公开 Git 分支查询与固定提交归档，检查请求只访问这两个来源且不带凭据。用例核对卡片开关与 Host 的启停状态、纯草稿不会列入、新版先暂存后应用，并在不同窗口宽度检查更新按钮可达。外部 Git 来源另用临时仓库和 Git 自带的 HTTP 服务验证。用例核对确认前没有请求、查找访问的是输入地址、暂存记录绑定实际提交。更新技能时用键盘展开文件，核对旧版删除行与新版增加行，三种宽度的截图在 `test-results/plugin-registry/plugin-update-diff-*.png`。
+官方更新用例先应用目录里的「上下文」，模拟 GitHub 首次限流，再从已安装卡片和详情手动检查。注入的响应覆盖公开 Git 分支查询与固定提交归档，检查请求只访问这两个来源且不带凭据。用例核对卡片开关与 Host 的启停状态、纯草稿不会列入、新版先暂存后应用，并在不同窗口宽度检查更新按钮可达。外部 Git 来源另用临时仓库和 Git 自带的 HTTP 服务验证。用例核对确认前没有请求、查找访问的是输入地址、暂存记录绑定实际提交。更新技能时用键盘展开文件，核对旧版删除行与新版增加行，三种宽度的截图在 `test-results/plugin-registry/plugin-update-diff-*.png`。
 
-同一组桌面用例还会安装并应用随附的「上下文」，用假 ACP 的单轮窗口报告和测试工具记录核对已用比例、剩余容量、各工具的调用占比与回合跳转。手机、平板和桌面宽度的深浅色插件截图保存在 `test-results/plugin-registry/context-window-installed-*.png`。
+同一组桌面用例还会安装并应用官方目录里的「上下文」，用假 ACP 的单轮窗口报告和测试工具记录核对已用比例、剩余容量、各工具的调用占比与回合跳转。手机、平板和桌面宽度的深浅色插件截图保存在 `test-results/plugin-registry/context-window-installed-*.png`。
 
 ## 按改动选择回归
 
@@ -217,7 +217,7 @@ exit "$check_rc"
 | 插件设置与秘密 | `plugin-settings.test.ts`（声明校验、本机才能写的字段、秘密不出 Host、审计、再激活、更新与删除）、`tests/registry.test.ts`、`apps/web/test/plugin-settings-group.test.ts` |
 | 插件托管服务 | `plugin-services.test.ts`（声明校验、执行摘要、固定端口与家、端口被占用与换端口、崩溃退避、停用与 Host 关闭后无残留进程、秘密文件、审计先行、日志遮蔽与权限、经网关的提供）、`tests/registry.test.ts`、`apps/web/test/plugin-services-group.test.ts` |
 | 插件提供的 Harness | `harness-offers.test.ts`（声明校验、找到命令、只在本机添加、确认单的命令与登录行、一致性与每个提供一个、客户端不能设关联、改命令解除关联、用假 ACP 开会话、登录终端）、`tests/registry.test.ts`、`apps/web/test/components-settings.test.ts` |
-| 插件包的规范化与哈希、插件工程（`latch-plugin`、`--plugin-watch`、暂存的 SDK 与 CLI） | `plugin-bundle-hashes.test.ts`（随附示例的 `revision` 与 `executionHash` 固定，改了即作废已有批准）、`plugin-cli.test.ts`、`plugin-dev-reload.test.ts`、`plugin-npm-staging.test.ts`（较慢：离线 `npm pack` 与安装、仓库外类型检查、每个模板的构建与自带测试、从脚手架到测试 Host 注册）；SDK 的测试与 Node 辅助在 `tests/plugin-sdk-testing.test.ts`、`tests/plugin-sdk-node.test.ts` |
+| 插件包的规范化与哈希、插件工程（`latch-plugin`、`--plugin-watch`、暂存的 SDK 与 CLI） | `plugin-bundle-hashes.test.ts`（`examples/` 示例的 `revision` 与 `executionHash` 固定，改了即作废已有批准）、`plugin-cli.test.ts`、`plugin-dev-reload.test.ts`、`plugin-npm-staging.test.ts`（较慢：离线 `npm pack` 与安装、仓库外类型检查、每个模板的构建与自带测试、从脚手架到测试 Host 注册）；SDK 的测试与 Node 辅助在 `tests/plugin-sdk-testing.test.ts`、`tests/plugin-sdk-node.test.ts` |
 | Harness 扩展报告 | `extensions.test.ts`、`packages/harness-acp/test/pi-plugins.test.ts`、`command-cache.test.ts`（ACP）和 `e2e/harness-extensions.e2e.ts` |
 | 账号的共用会话记录 | `shared-sessions.test.ts` 用临时的默认目录（`HOME`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`）验证 Latch 新建或自选目录的链接、确认与审计，并用真实的 `latch-home` 删除共用账号的目录，只删链接与登录。`harness-account-dialog.test.ts` 验证先选共用或独立才能添加、文件夹选择器只回填表单。 |
 | MCP 与工具网关 | `mcp-remote.test.ts`、`mcp-oauth.test.ts`、`tool-gateway.test.ts`、`browser-broker.test.ts` |
@@ -443,7 +443,7 @@ Android 工程（`native/android/`）共享同一套协议向量、Host 互操�
 
 ## 测试辅助
 
-测试辅助在 `packages/testkit`（`@latch-code/testkit`，只供测试，见[构建产物检查](#构建产物检查)）。它不导入 Host：Host 夹具经参数拿到启动函数。
+测试辅助在 `packages/testkit`（`@latch-code/testkit`，只供测试，见[构建产物检查](#构建产物检查)）。它不导入 Host：Host 夹具经参数拿到启动函数。夹具默认把 `examples/` 生成的官方仓库归档放进数据目录（`keepOfficialCatalog`），测试 Host 因此像读过一次官方仓库，市场与 `catalog/*` 不需要用例提供 GitHub；`officialCatalog: false` 得到从未读过目录的 Host。
 
 `startTestHost` 的绑定 `host.ts` 有三份，除导入方式外相同，改一份时同步另两份：
 

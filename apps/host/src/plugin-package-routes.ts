@@ -1,11 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import { defaultPluginNpmRegistry, pluginNpmRegistryAvailable } from '@latch-code/protocol'
 import type {
   AppManifestEntry,
   PluginBuild,
   PluginCatalogCheckResult,
+  PluginCatalogList,
   PluginCatalogPreview,
   PluginMarketplaceInstallation,
   PluginNpmPreview,
@@ -268,7 +270,10 @@ function whileConnected<T>(res: ServerResponse, work: Promise<T>): Promise<T> {
 
 export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
   const { assets, registry } = options
-  const officialCatalog = createOfficialCatalog(options.external)
+  const officialCatalog = createOfficialCatalog(options.external, {
+    file: join(assets.directory, 'official-catalog.tar.gz'),
+    ...(options.log ? { log: options.log } : {}),
+  })
   const installedIds = options.installedIds ?? new Set<string>()
   const namespace = (id: string) => {
     if (!installedIds.has(id) && registry.list().some(plugin => plugin.id === id))
@@ -537,6 +542,19 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
   const writePool = { active: 0, devices: new Map<string, number>(), maxTotal: 4, maxPerDevice: 2 }
   return {
     /**
+     * What the official catalog lists, for any device that may view this Host: the snapshot this Host verified last, and
+     * nothing about what is installed here. It reads memory only; asking GitHub stays with `catalog/check`.
+     */
+    async officialListing(): Promise<PluginCatalogList> {
+      await officialCatalog.ready()
+      return {
+        plugins: officialCatalog.list().map(({ checked, listing }) => {
+          const { id, name, version } = checked.bundle.manifest
+          return { id, name, version, listing }
+        }),
+      }
+    },
+    /**
      * 开发中: after a turn of a draft's source session, the draft is imported and built again when `latch-app/` changed,
      * as the device that turned it on. A failed build keeps the last good preview; nothing is applied.
      */
@@ -597,6 +615,8 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
       pool.active++
       pool.devices.set(deviceId, count + 1)
       try {
+        // Summaries compare each record with the catalog: the kept snapshot is in memory before any of them is built.
+        await officialCatalog.ready()
         /** `pages`: the plugin whose applied pages this changed (SSE `app.updated`). */
         const reply = async (result: PluginAssetMutation, status = 200, pages?: string) => {
           if (result.adoptOwner && result.record) {
@@ -650,9 +670,9 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
                   name,
                   version,
                   revision: checked.revision,
-                  ...(commit ? { commit } : {}),
+                  commit,
                   ...(record ? { updateStatus: catalogUpdate(checked, record) } : {}),
-                  ...(listing ? { listing } : {}),
+                  listing,
                 }
               }),
             } satisfies PluginCatalogCheckResult)
@@ -660,6 +680,15 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
           }
           if (catalogRoute[1] === 'preview') {
             const { pluginId } = catalogPreviewSchema.parse(await jsonBody(req))
+            // A Host that has no catalog yet reads it once for the person asking, as their own check would.
+            if (!officialCatalog.list().length) {
+              const { failure } = await whileConnected(
+                res,
+                officialCatalog.checkAll(() => actor.authorize()),
+              )
+              actor.authorize()
+              if (failure) throw failure
+            }
             const release = officialCatalog.get(pluginId)
             if (!release) throw new AppError(404, 'plugin-catalog-not-found', '官方目录没有这个插件。')
             const { checked, commit } = release
@@ -668,7 +697,7 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
             const descriptor = record ? describePluginAsset(record) : undefined
             const status = descriptor ? catalogUpdate(checked, descriptor) : undefined
             const version = checked.bundle.manifest.version
-            const result = await review(checked, { kind: 'catalog', version, ...(commit ? { commit } : {}) }, record)
+            const result = await review(checked, { kind: 'catalog', version, commit }, record)
             actor.authorize()
             json(res, {
               bundle: checked.bundle,
@@ -688,9 +717,11 @@ export function createPluginPackageRoutes<Caller>(options: Options<Caller>) {
             const previous = await assets.replayCatalog(input, actor)
             if (previous) return reply(previous, 201)
             namespace(input.pluginId)
+            // Staging never asks GitHub: it takes exactly the revision that was previewed, or asks for a new preview.
             const release = officialCatalog.at(input.pluginId, input.revision)
             if (!release) {
-              if (!officialCatalog.get(input.pluginId)) throw new AppError(404, 'plugin-catalog-not-found', '官方目录没有这个插件。')
+              if (officialCatalog.list().length && !officialCatalog.get(input.pluginId))
+                throw new AppError(404, 'plugin-catalog-not-found', '官方目录没有这个插件。')
               throw new AppError(409, 'plugin-package-changed', '官方插件内容已变化，请重新预览。')
             }
             await reply(await assets.stageCatalog(input, release.checked, actor, release.commit), 201)

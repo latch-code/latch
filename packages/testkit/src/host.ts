@@ -8,6 +8,7 @@ import { Agent, fetch as undiciFetch } from 'undici'
 import type { ConfirmationTicket, DataScope, Device, DeviceScope, EnrollmentView, InvitationView } from '@latch-code/protocol'
 import { enrollSigningText, foldersBodyHash, foldersSigningText, renewSigningText, testDeviceKey, type TestDeviceKey } from './crypto.ts'
 import { createTestPresence, type TestPresence } from './presence.ts'
+import { keepOfficialCatalog } from './official-github.ts'
 import { makeTestTls } from './tls.ts'
 
 export type TestListener = 'unix' | 'loopback-tcp' | 'tls'
@@ -44,6 +45,11 @@ export interface HostFixtureOptions {
   workspaceRoot?: string
   /** Writes into the directories before the Host starts, for tests of a file an earlier version wrote. */
   seed?: (setup: { dataDir: string; workspaceRoot: string }) => Promise<void>
+  /**
+   * `false`: a Host that has never read the official plugin repository. By default the Host starts with the examples as
+   * the catalog it verified last, so the market lists them without a test serving GitHub.
+   */
+  officialCatalog?: boolean
 }
 
 /** What the fixture prepared for the Host it is about to start, all inside its temp directory unless given. */
@@ -234,6 +240,7 @@ export async function startHostFixture<H extends FixtureHost>(
   let host: H
   try {
     await options.seed?.({ dataDir, workspaceRoot })
+    if (options.officialCatalog !== false) await keepOfficialCatalog(dataDir)
     // The HTTPS port is chosen before the Host starts, since its public origin names it; another suite can take it in
     // between, and then the Host refuses with port-in-use: choose another.
     for (let attempt = 0; ; attempt++) {

@@ -77,7 +77,7 @@ const en = {
       items: [
         {
           title: 'From Latch official',
-          body: 'Open Plugin marketplace in the Mac sidebar. Latch official syncs live from latch-code/plugin-market (including Lark / Feishu) with bundled offline fallback.',
+          body: 'Open Plugin marketplace in the Mac sidebar. Latch official syncs live from latch-code/plugin-market (including Lark / Feishu) and keeps the last catalog it read for offline use.',
         },
         {
           title: 'From npm, Git or a folder',
@@ -476,7 +476,7 @@ const zh: Copy = {
       items: [
         {
           title: '从「Latch 官方」',
-          body: '在 Mac 桌面端侧栏打开「插件市场」，直接实时同步 latch-code/plugin-market 的全部官方插件（含飞书 / Lark），离线自动回退随附副本。',
+          body: '在 Mac 桌面端侧栏打开「插件市场」，直接实时同步 latch-code/plugin-market 的全部官方插件（含飞书 / Lark），离线时使用这台 Mac 上次读到的目录。',
         },
         { title: '从 npm、Git 仓库或文件夹', body: '输入任意 npm 源的包名、HTTPS 或 SSH Git 仓库（经本机 ssh 读取），或 Mac 上的文件夹。' },
         { title: '从插件包文件', body: '下载 .latch-plugin.json 插件包，在 Mac 的「设置 › 插件 › 导入文件…」打开。' },

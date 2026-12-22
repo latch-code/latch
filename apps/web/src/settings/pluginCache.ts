@@ -1,6 +1,7 @@
 import type {
   AppSnapshot,
   PluginCatalogCheckResult,
+  PluginCatalogListEntry,
   PluginCatalogPreview,
   PluginInfo,
   PluginPackageDetail,
@@ -10,8 +11,8 @@ import { api } from '../core/api.ts'
 import type { DeviceAccess } from '../core/permissions.ts'
 
 /**
- * In-memory, audience-scoped read cache for plugin lists, package summaries, package details, the last answer about the
- * official catalog and the catalog previews opened or pointed at.
+ * In-memory, audience-scoped read cache for plugin lists, package summaries, package details, the official catalog as the
+ * Host listed and last checked it, and the catalog previews opened or pointed at.
  *
  * Keeps transitions between the marketplace, installed grid and plugin detail pages instant (0 ms first paint via
  * stale-while-revalidate) while deduplicating concurrent requests and isolating every Host / device / permission scope.
@@ -30,6 +31,13 @@ export interface CatalogCheckMemo {
   at: number
 }
 
+/** The official catalog as the Host last listed it, for a device that may view it. */
+export interface CatalogListMemo {
+  plugins: PluginCatalogListEntry[]
+  /** `performance.now()` when the answer arrived. */
+  at: number
+}
+
 interface AudienceStore {
   packages?: PluginPackageSummary[]
   plugins?: PluginInfo[]
@@ -38,6 +46,7 @@ interface AudienceStore {
   inFlightPlugins?: Promise<PluginInfo[]>
   inFlightDetails: Map<string, Promise<PluginPackageDetail>>
   catalogCheck?: CatalogCheckMemo
+  catalogList?: CatalogListMemo
   previews: Map<string, PluginCatalogPreview>
   inFlightPreviews: Map<string, Promise<PluginCatalogPreview>>
 }
@@ -229,6 +238,14 @@ export function peekCatalogCheck(audience: string): CatalogCheckMemo | undefined
 
 export function seedCatalogCheck(audience: string, memo: CatalogCheckMemo): void {
   storeFor(audience).catalogCheck = memo
+}
+
+export function peekCatalogList(audience: string): CatalogListMemo | undefined {
+  return audience === currentAudience ? store.catalogList : undefined
+}
+
+export function seedCatalogList(audience: string, memo: CatalogListMemo): void {
+  storeFor(audience).catalogList = memo
 }
 
 export function peekCatalogPreview(audience: string, key: string): PluginCatalogPreview | undefined {
