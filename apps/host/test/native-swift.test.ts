@@ -8534,6 +8534,24 @@ S4 -->|是\n继续| End["保留\\n"]`
         { session: 'ses_lead', messages },
         { session: 'ses_lead', messages: [] },
         { session: 'ses_none', messages },
+        // Windowed tail (`hasEarlier: true`): settled teams whose anchor precedes the loaded tail stay omitted,
+        // while an open team still anchors to the tail so it stays controllable.
+        { session: 'ses_lead', messages: messages.slice(4), hasEarlier: true, describeOpen: true },
+        // Full history with timestamps: missing-messageId settled teams place by timestamp (never at the latest turn),
+        // and settled historical teams mount collapsed (`defaultOpen: false`) while active ones stay open.
+        {
+          session: 'ses_lead',
+          messages: [
+            { id: 'm_lead0', role: 'assistant', text: '来源会话的内容', createdAt: '2026-11-01T08:50:00Z' },
+            { id: 'm_a1', role: 'user', text: '分一下', createdAt: '2026-11-01T09:00:00Z' },
+            { id: 'm_a2', role: 'assistant', text: '好', createdAt: '2026-11-01T09:01:00Z' },
+            { id: 'm_ret', role: 'user', text: '结果', createdAt: '2026-11-01T09:10:00Z' },
+            { id: 'm_b1', role: 'user', text: '再来', createdAt: '2026-11-01T09:50:00Z' },
+            { id: 'm_steer', role: 'user', text: '补一句', steered: true, createdAt: '2026-11-01T09:55:00Z' },
+            { id: 'm_b2', role: 'assistant', text: '派出去了', createdAt: '2026-11-01T10:00:00Z' },
+          ],
+          describeOpen: true,
+        },
       ],
       ends: [
         { state: 'running', members: ['running', 'done'] },
@@ -8548,13 +8566,26 @@ S4 -->|是\n继续| End["保留\\n"]`
     expect(result.placements).toEqual([
       {
         // An assistant message walks back to its prompt; before any prompt, the lead content's turn; a steered message
-        // stays in its turn; a message not in the record falls to the last turn; oldest first where two share one.
+        // stays in its turn; an unmatched settled team never hijacks the latest turn (falls to '' without timestamps).
+        '': [kept.id],
         m_a1: [returned.id],
         'lead:m_lead0': [lead.id],
-        m_b1: [kept.id, newest.id],
+        m_b1: [newest.id],
       },
       { '': [returned.id, lead.id, kept.id, newest.id] },
       {},
+      {
+        m_b1: [
+          { id: lead.id, defaultOpen: true, canDelete: false },
+          { id: newest.id, defaultOpen: true, canDelete: false },
+        ],
+      },
+      {
+        'lead:m_lead0': [{ id: lead.id, defaultOpen: true, canDelete: false }],
+        m_a1: [{ id: returned.id, defaultOpen: false, canDelete: true }],
+        m_ret: [{ id: kept.id, defaultOpen: false, canDelete: true }],
+        m_b1: [{ id: newest.id, defaultOpen: true, canDelete: false }],
+      },
     ])
     expect(result.cards).toEqual([
       {
@@ -8682,6 +8713,15 @@ S4 -->|是\n继续| End["保留\\n"]`
         path: `/link/api/teams/${validTeam}/stop`,
         action: 'stopTeam',
         words: '结束团队的结果待确认',
+        confirmed: true,
+        wrongTeam: false,
+        body: { requestId: '<id>' },
+      },
+      {
+        method: 'DELETE',
+        path: `/link/api/teams/${validTeam}`,
+        action: 'deleteTeam',
+        words: '删除团队记录的结果待确认',
         confirmed: true,
         wrongTeam: false,
         body: { requestId: '<id>' },

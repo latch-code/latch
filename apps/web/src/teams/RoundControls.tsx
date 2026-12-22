@@ -154,80 +154,97 @@ export function HoldResumeButton({
   return null
 }
 
-/** Card head `⋯` menu (`十一.3`): `验收要求`, `互通说明`, `存为团队编制…`, and `结束团队`. */
+/** Card head `⋯` menu (`十一.3`): `验收要求`, `互通说明`, `存为团队编制…`, `结束团队`, and `删除团队记录`. */
 export function TeamHeadMenu({
   team,
   page,
+  activeTeam = true,
+  deleting = false,
   onEditAcceptance,
   onSavePreset,
+  onDelete,
 }: {
   team: TeamSummary
   page: TeamPage
+  activeTeam?: boolean
+  deleting?: boolean
   onEditAcceptance: () => void
   onSavePreset?: (() => void) | undefined
+  onDelete?: (() => void) | undefined
 }): ReactNode {
   const { status, stop } = useTeamStop(team.id, page.refresh)
   const notes = useNotesSwitch(team.id, page.refresh)
-  // A team whose results went back may have another round: its notes switch stays; acceptance and ending need it open.
-  if (!page.canStop || team.state === 'kept' || team.state === 'stopping') return null
+  if (!page.canStop || team.state === 'stopping') return null
   const open = teamOpen(team)
   const shared = notes.sending ?? team.notesShared === true
+  const items = [
+    ...(activeTeam && open
+      ? [
+          {
+            id: 'acceptance',
+            label: TEAM_COPY.acceptance,
+            onSelect: onEditAcceptance,
+          },
+        ]
+      : []),
+    ...(activeTeam && team.state !== 'kept'
+      ? [
+          {
+            id: 'notes',
+            label: TEAM_COPY.notesShared,
+            // An action menu draws no check: the state is the row's meta, read out with it.
+            meta: <span className="team-menu-state">{shared ? TEAM_COPY.switchOn : TEAM_COPY.switchOff}</span>,
+            ...(notes.sending !== undefined ? { disabledReason: TEAM_COPY.notesShared } : {}),
+            onSelect: () => {
+              void notes.change(!shared).then(reason => {
+                if (reason) page.onError(reason)
+              })
+            },
+          },
+        ]
+      : []),
+    ...(onSavePreset
+      ? [
+          {
+            id: 'save-preset',
+            label: TEAM_COPY.saveAsPreset,
+            onSelect: onSavePreset,
+          },
+        ]
+      : []),
+    ...(activeTeam && open
+      ? [
+          {
+            id: 'stop',
+            label: status.state === 'sending' ? TEAM_COPY.endStopping : TEAM_COPY.stop,
+            danger: true,
+            ...(status.state === 'sending' ? { disabledReason: TEAM_COPY.endStopping } : {}),
+            onSelect: () => {
+              void stop().then(reason => {
+                if (reason) page.onError(reason)
+              })
+            },
+          },
+        ]
+      : []),
+    ...(!open && onDelete
+      ? [
+          {
+            id: 'delete',
+            label: deleting ? TEAM_COPY.deletingTeam : TEAM_COPY.deleteTeam,
+            danger: true,
+            ...(deleting ? { disabledReason: TEAM_COPY.deletingTeam } : {}),
+            onSelect: onDelete,
+          },
+        ]
+      : []),
+  ]
+  if (!items.length) return null
   return (
     <Menu
       label={TEAM_COPY.moreActions}
       align="end"
-      sections={[
-        {
-          id: 'team',
-          items: [
-            ...(open
-              ? [
-                  {
-                    id: 'acceptance',
-                    label: TEAM_COPY.acceptance,
-                    onSelect: onEditAcceptance,
-                  },
-                ]
-              : []),
-            {
-              id: 'notes',
-              label: TEAM_COPY.notesShared,
-              // An action menu draws no check: the state is the row's meta, read out with it.
-              meta: <span className="team-menu-state">{shared ? TEAM_COPY.switchOn : TEAM_COPY.switchOff}</span>,
-              ...(notes.sending !== undefined ? { disabledReason: TEAM_COPY.notesShared } : {}),
-              onSelect: () => {
-                void notes.change(!shared).then(reason => {
-                  if (reason) page.onError(reason)
-                })
-              },
-            },
-            ...(onSavePreset
-              ? [
-                  {
-                    id: 'save-preset',
-                    label: TEAM_COPY.saveAsPreset,
-                    onSelect: onSavePreset,
-                  },
-                ]
-              : []),
-            ...(open
-              ? [
-                  {
-                    id: 'stop',
-                    label: status.state === 'sending' ? TEAM_COPY.endStopping : TEAM_COPY.stop,
-                    danger: true,
-                    ...(status.state === 'sending' ? { disabledReason: TEAM_COPY.endStopping } : {}),
-                    onSelect: () => {
-                      void stop().then(reason => {
-                        if (reason) page.onError(reason)
-                      })
-                    },
-                  },
-                ]
-              : []),
-          ],
-        },
-      ]}
+      sections={[{ id: 'team', items }]}
       trigger={props => <IconButton {...props} size="xs" icon={MoreGlyph} label={TEAM_COPY.moreActions} className="team-head-more" />}
     />
   )

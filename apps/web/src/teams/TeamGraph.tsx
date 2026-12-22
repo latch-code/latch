@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type CSSProperties, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { ensureTeamStyles } from './loadTeamStyles.ts'
 import {
   TEAM_LIMITS,
@@ -11,8 +11,20 @@ import {
   type TeamState,
   type TeamSummary,
 } from '@latch-code/protocol'
-import { Button, IconButton, Menu, MoreGlyph, PlusGlyph, StatusWord, Tooltip } from '@latch-code/ui'
+import {
+  Button,
+  ChevronRightGlyph,
+  Collapse,
+  ICON_STROKE,
+  IconButton,
+  Menu,
+  MoreGlyph,
+  PlusGlyph,
+  StatusWord,
+  Tooltip,
+} from '@latch-code/ui'
 import { HarnessTile, MarkTile } from '../components/BrandTile.tsx'
+import { ConfirmDialog } from '../components/overlays.tsx'
 import { VisibleText } from '../components/VisibleText.tsx'
 import { ApprovalDrawer, type ApprovalDrawerProps, type ApprovalStatus } from '../composer/ApprovalDrawer.tsx'
 import { runClock } from '../conversation.ts'
@@ -22,8 +34,9 @@ import { hostNow, parseTime, useTicker } from '../core/hostClock.ts'
 import { formatNumber, useLocale } from '../core/i18n.ts'
 import type { ApprovalGate, DeviceAccess } from '../core/permissions.ts'
 import { TEAM_COPY, endWords, keptWords, memberWords } from './copy.ts'
-import { MEMBER_TONE, endMark, memberAtWork, memberEnded } from './model.ts'
+import { MEMBER_TONE, endMark, memberAtWork, memberEnded, teamOpen } from './model.ts'
 import { teamSummaryToPresetInput } from './presets.ts'
+import { useTeamDelete } from './start.ts'
 import { SaveTeamPresetDialog } from './TeamPresetBar.tsx'
 import {
   AddMembersBox,
@@ -594,7 +607,15 @@ type DrawerState =
   | { kind: 'again'; itemId: string; initial?: string }
   | { kind: 'conflicts'; itemId: string }
 
-export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: string; harness?: HarnessInfo | undefined } }): ReactNode {
+export function TeamGraph({
+  team,
+  lead,
+  defaultOpen = true,
+}: {
+  team: TeamSummary
+  lead: { name: string; harness?: HarnessInfo | undefined }
+  defaultOpen?: boolean
+}): ReactNode {
   useLocale()
   useEffect(() => {
     ensureTeamStyles()
@@ -603,14 +624,30 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
   const rounds = useContext(RoundPageContext)
   const again = useAgain(team, page)
   const { busyKey, act } = useTeamMemberOp(team.id, page?.refresh ?? (() => Promise.resolve()))
+  const deleteTeam = useTeamDelete(team.id, page?.refresh ?? (() => Promise.resolve()))
+  const [open, setOpen] = useState(defaultOpen)
   const [drawer, setDrawer] = useState<DrawerState>()
   const [continueDraft, setContinueDraft] = useState<{ itemId: string; prompt: string }>()
   const [savingPreset, setSavingPreset] = useState(false)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const isOpen = teamOpen(team)
+  const wasOpen = useRef(isOpen)
+  useEffect(() => {
+    // Auto-expand when a previously folded team opens a new round; keep mounted state on settle to prevent jumps.
+    if (!wasOpen.current && isOpen) setOpen(true)
+    wasOpen.current = isOpen
+  }, [isOpen])
   if (!page) return null
 
   const activeTeam = takesWork(team, page, rounds)
   const canAddMember = activeTeam && Boolean(page.catalog) && team.state !== 'kept' && team.members.length < TEAM_LIMITS.members
   const drawerMember = drawer && 'itemId' in drawer ? team.members.find(member => member.itemId === drawer.itemId) : undefined
+  const endSummary = endMark(team)
+  const endedCount = team.members.filter(member => memberEnded(member.state)).length
+  const collapsedEndCount =
+    endSummary.mark === 'members' || endSummary.mark === 'you' || endSummary.mark === 'held'
+      ? TEAM_COPY.ended(endedCount, team.members.length)
+      : undefined
 
   const conflictsOpen = (member: TeamMember) => drawer?.kind === 'conflicts' && drawer.itemId === member.itemId
   /** The conflict list's toggle, for a member that meets others and is not at work; it shows on every team, active or not. */
@@ -751,11 +788,27 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
       className="team-card"
       data-team={team.id}
       data-state={team.state}
+      data-open={open ? '' : undefined}
       aria-label={TEAM_COPY.said(team.members.length)}
       style={{ '--team-rows': team.members.length } as CSSProperties}>
       <header className="team-head">
-        <span className="team-goal">{team.goal ? <VisibleText text={team.goal} /> : TEAM_COPY.team}</span>
-        <span className="team-count">{TEAM_COPY.memberCount(team.members.length)}</span>
+        <button
+          type="button"
+          className="team-head-toggle"
+          aria-expanded={open}
+          onClick={() => {
+            setOpen(shown => !shown)
+          }}>
+          <ChevronRightGlyph className="process-chevron" size={12} nonScalingStroke strokeWidth={ICON_STROKE[12]} aria-hidden="true" />
+          <span className="team-goal">{team.goal ? <VisibleText text={team.goal} /> : TEAM_COPY.team}</span>
+          <span className="team-count">{TEAM_COPY.memberCount(team.members.length)}</span>
+          {!open && (
+            <StatusWord tone={endSummary.tone} className="team-head-status">
+              {endWords(endSummary.mark)}
+              {collapsedEndCount && <span className="team-end-count">{collapsedEndCount}</span>}
+            </StatusWord>
+          )}
+        </button>
         {team.presetName && (
           <span className="team-preset-tag">
             <VisibleText text={TEAM_COPY.presetSavedBadge(team.presetName)} />
@@ -763,110 +816,122 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
         )}
         <RoundMark team={team} />
         <div className="team-head-controls">
-          <DispatchSwitch team={team} page={page} />
+          {(open || team.agentDispatch === true) && <DispatchSwitch team={team} page={page} />}
           {activeTeam && (
-            <>
-              <HoldResumeButton
-                team={team}
-                page={page}
-                editedPrompt={continueDraft}
-                onResumed={() => {
-                  setContinueDraft(undefined)
-                  if (drawer?.kind === 'continue') setDrawer(undefined)
-                }}
-              />
-              <TeamHeadMenu
-                team={team}
-                page={page}
-                onEditAcceptance={() => setDrawer({ kind: 'acceptance' })}
-                onSavePreset={page.catalog?.features?.teamPresets && team.members.length > 0 ? () => setSavingPreset(true) : undefined}
-              />
-            </>
+            <HoldResumeButton
+              team={team}
+              page={page}
+              editedPrompt={continueDraft}
+              onResumed={() => {
+                setContinueDraft(undefined)
+                if (drawer?.kind === 'continue') setDrawer(undefined)
+              }}
+            />
           )}
+          <TeamHeadMenu
+            team={team}
+            page={page}
+            activeTeam={activeTeam}
+            deleting={deleteTeam.status.state === 'sending'}
+            onEditAcceptance={() => {
+              setOpen(true)
+              setDrawer({ kind: 'acceptance' })
+            }}
+            onSavePreset={page.catalog?.features?.teamPresets && team.members.length > 0 ? () => setSavingPreset(true) : undefined}
+            onDelete={!isOpen ? () => setConfirmingDelete(true) : undefined}
+          />
         </div>
       </header>
-      <div className="team-graph">
-        <span className="team-node team-lead">
-          {lead.harness ? <HarnessTile harness={lead.harness} size={16} /> : <MarkTile mark={undefined} size={16} />}
-          <span className="team-lead-name">
-            <VisibleText text={lead.name} />
-          </span>
-        </span>
-        <Fan members={team.members} side="out" team={team.state} />
-        <Rail members={team.members} end={endWire(team)} team={team.state} />
-        <ul className="team-members">
-          {team.members.map((member, index) => (
-            <MemberRow
-              key={member.itemId}
-              member={member}
-              members={team.members}
-              page={page}
-              index={index}
-              action={renderMemberAction(member)}
-              blocker={blockerOf(team, member)}
-            />
-          ))}
-        </ul>
-        <Fan members={team.members} side="in" team={team.state} />
-        <End team={team} page={page} />
-        {canAddMember && drawer?.kind !== 'add-member' && (
-          <div className="team-add-member-slot">
-            <Button
-              size="xs"
-              variant="ghost"
-              icon={PlusGlyph}
-              className="team-add-member-row"
-              onClick={() => setDrawer({ kind: 'add-member' })}>
-              {TEAM_COPY.addMember}
-            </Button>
+      <Collapse
+        open={open}
+        onReveal={() => {
+          setOpen(true)
+        }}>
+        <div className="team-body">
+          <div className="team-graph">
+            <span className="team-node team-lead">
+              {lead.harness ? <HarnessTile harness={lead.harness} size={16} /> : <MarkTile mark={undefined} size={16} />}
+              <span className="team-lead-name">
+                <VisibleText text={lead.name} />
+              </span>
+            </span>
+            <Fan members={team.members} side="out" team={team.state} />
+            <Rail members={team.members} end={endWire(team)} team={team.state} />
+            <ul className="team-members">
+              {team.members.map((member, index) => (
+                <MemberRow
+                  key={member.itemId}
+                  member={member}
+                  members={team.members}
+                  page={page}
+                  index={index}
+                  action={renderMemberAction(member)}
+                  blocker={blockerOf(team, member)}
+                />
+              ))}
+            </ul>
+            <Fan members={team.members} side="in" team={team.state} />
+            <End team={team} page={page} />
+            {canAddMember && drawer?.kind !== 'add-member' && (
+              <div className="team-add-member-slot">
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  icon={PlusGlyph}
+                  className="team-add-member-row"
+                  onClick={() => setDrawer({ kind: 'add-member' })}>
+                  {TEAM_COPY.addMember}
+                </Button>
+              </div>
+            )}
           </div>
-        )}
-      </div>
-      <UncheckedNote members={team.members} />
-      <InlineMemberApprovals team={team} page={page} />
-      {drawer?.kind === 'acceptance' && <TeamAcceptanceEditor team={team} page={page} onClose={() => setDrawer(undefined)} />}
-      {drawer?.kind === 'add-member' && page.catalog && (
-        <AddMembersBox team={team} catalog={page.catalog} page={page} onClose={() => setDrawer(undefined)} />
-      )}
-      {drawer?.kind === 'continue' && drawerMember && (
-        <MemberContinueLine
-          key={drawerMember.itemId}
-          member={drawerMember}
-          busyKey={busyKey}
-          onAct={action => act(drawerMember.itemId, action)}
-          onDraftChange={prompt => setContinueDraft({ itemId: drawerMember.itemId, prompt })}
-          onClose={() => {
-            setContinueDraft(undefined)
-            setDrawer(undefined)
-          }}
-        />
-      )}
-      {drawer?.kind === 'speak' && drawerMember && drawerMember.state === 'running' && (
-        <MemberSpeakLine
-          key={drawerMember.itemId}
-          member={drawerMember}
-          busyKey={busyKey}
-          onAct={action => act(drawerMember.itemId, action)}
-          onClose={() => setDrawer(undefined)}
-        />
-      )}
-      {drawer?.kind === 'again' && drawerMember && (
-        <AgainLine team={team} member={drawerMember} page={page} initial={drawer.initial} onClose={() => setDrawer(undefined)} />
-      )}
-      {drawer?.kind === 'conflicts' && drawerMember && (drawerMember.conflicts?.length ?? 0) > 0 && (
-        <ConflictsLine
-          key={drawerMember.itemId}
-          team={team}
-          member={drawerMember}
-          members={team.members}
-          onResolve={
-            again.offers(drawerMember)
-              ? () => setDrawer({ kind: 'again', itemId: drawerMember.itemId, initial: resolvePrompt(drawerMember, team.members) })
-              : undefined
-          }
-          onClose={() => setDrawer(undefined)}
-        />
-      )}
+          <UncheckedNote members={team.members} />
+          <InlineMemberApprovals team={team} page={page} />
+          {drawer?.kind === 'acceptance' && <TeamAcceptanceEditor team={team} page={page} onClose={() => setDrawer(undefined)} />}
+          {drawer?.kind === 'add-member' && page.catalog && (
+            <AddMembersBox team={team} catalog={page.catalog} page={page} onClose={() => setDrawer(undefined)} />
+          )}
+          {drawer?.kind === 'continue' && drawerMember && (
+            <MemberContinueLine
+              key={drawerMember.itemId}
+              member={drawerMember}
+              busyKey={busyKey}
+              onAct={action => act(drawerMember.itemId, action)}
+              onDraftChange={prompt => setContinueDraft({ itemId: drawerMember.itemId, prompt })}
+              onClose={() => {
+                setContinueDraft(undefined)
+                setDrawer(undefined)
+              }}
+            />
+          )}
+          {drawer?.kind === 'speak' && drawerMember && drawerMember.state === 'running' && (
+            <MemberSpeakLine
+              key={drawerMember.itemId}
+              member={drawerMember}
+              busyKey={busyKey}
+              onAct={action => act(drawerMember.itemId, action)}
+              onClose={() => setDrawer(undefined)}
+            />
+          )}
+          {drawer?.kind === 'again' && drawerMember && (
+            <AgainLine team={team} member={drawerMember} page={page} initial={drawer.initial} onClose={() => setDrawer(undefined)} />
+          )}
+          {drawer?.kind === 'conflicts' && drawerMember && (drawerMember.conflicts?.length ?? 0) > 0 && (
+            <ConflictsLine
+              key={drawerMember.itemId}
+              team={team}
+              member={drawerMember}
+              members={team.members}
+              onResolve={
+                again.offers(drawerMember)
+                  ? () => setDrawer({ kind: 'again', itemId: drawerMember.itemId, initial: resolvePrompt(drawerMember, team.members) })
+                  : undefined
+              }
+              onClose={() => setDrawer(undefined)}
+            />
+          )}
+        </div>
+      </Collapse>
       {savingPreset && (
         <SaveTeamPresetDialog
           open={savingPreset}
@@ -875,6 +940,22 @@ export function TeamGraph({ team, lead }: { team: TeamSummary; lead: { name: str
           initialDescription={team.goal ?? ''}
           buildInput={(name, description) => teamSummaryToPresetInput(team, name, description, page.leadHarnessId)}
           refresh={page.refresh}
+        />
+      )}
+      {confirmingDelete && (
+        <ConfirmDialog
+          title={TEAM_COPY.deleteConfirmTitle}
+          message={TEAM_COPY.deleteConfirmBody}
+          confirmLabel={deleteTeam.status.state === 'sending' ? TEAM_COPY.deletingTeam : TEAM_COPY.deleteConfirmAction}
+          danger
+          onConfirm={async () => {
+            const reason = await deleteTeam.remove()
+            if (reason) page.onError(reason)
+            else setConfirmingDelete(false)
+          }}
+          onClose={() => {
+            if (deleteTeam.status.state !== 'sending') setConfirmingDelete(false)
+          }}
         />
       )}
     </section>

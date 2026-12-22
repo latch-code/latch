@@ -11,49 +11,91 @@ import SwiftUI
 struct TeamGraphView: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.revealTurn) private var reveal
+    @Environment(\.scrollStabilizer) private var scrollStabilizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let card: PhoneTeamGraph.Card
     let leadName: String
     let leadMark: String?
 
+    @State private var open: Bool
     @State private var confirmStopTeam = false
+    @State private var confirmDeleteTeam = false
     @State private var editingAcceptance = false
     @State private var addingMember = false
     @State private var continuingMember: PhoneTeamGraph.Member?
     @State private var speakingMember: PhoneTeamGraph.Member?
     @State private var roundMember: PhoneTeamGraph.Member?
 
+    init(card: PhoneTeamGraph.Card, leadName: String, leadMark: String?) {
+        self.card = card
+        self.leadName = leadName
+        self.leadMark = leadMark
+        _open = State(initialValue: card.defaultOpen)
+    }
+
     private var canAct: Bool {
         model.canRun && model.hasContentWindow && model.privateSnapshot.confirmed && !model.busy && model.pending.isEmpty
     }
 
     private var hasHeadMenu: Bool {
-        model.canRun && (card.canToggleDispatch || card.canEditAcceptance || card.canStopTeam)
+        model.canRun && (card.canToggleDispatch || card.canEditAcceptance || card.canStopTeam || card.canDelete)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
             head
-            VStack(alignment: .leading, spacing: 0) {
-                lead.padding(.bottom, TeamRail.gap)
-                    .background { TeamRail.Stem(gap: TeamRail.gap).stroke(TeamRail.color(.idle), style: TeamRail.stroke(.idle)) }
-                ForEach(card.members) { member in
-                    row(member).padding(.leading, TeamRail.width).padding(.bottom, TeamRail.gap)
-                        .background { TeamRail.Branch(wire: member.wire, gap: TeamRail.gap, last: false) }
+            if open {
+                Rectangle().fill(PhoneTheme.line).frame(height: 0.5)
+                VStack(alignment: .leading, spacing: 10) {
+                    if card.dispatch || card.acceptance != nil || ((card.canHoldAll || card.canResumeAll) && card.byWords != nil) {
+                        HStack(spacing: 6) {
+                            if (card.canHoldAll || card.canResumeAll), let by = card.byWords {
+                                Text(by).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                            }
+                            if (card.canHoldAll || card.canResumeAll) && card.byWords != nil && (card.dispatch || card.acceptance != nil) {
+                                Text("·").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.faint)
+                            }
+                            if card.dispatch {
+                                Text("已让它自己派活").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                            }
+                            if card.dispatch && card.acceptance != nil {
+                                Text("·").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.faint)
+                            }
+                            if card.acceptance != nil {
+                                Text("已设验收要求").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
+                            }
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        lead.padding(.bottom, TeamRail.gap)
+                            .background { TeamRail.Stem(gap: TeamRail.gap).stroke(TeamRail.color(.idle), style: TeamRail.stroke(.idle)) }
+                        ForEach(card.members) { member in
+                            row(member).padding(.leading, TeamRail.width).padding(.bottom, TeamRail.gap)
+                                .background { TeamRail.Branch(wire: member.wire, gap: TeamRail.gap, last: false) }
+                        }
+                        if card.canAddMember && model.canRun {
+                            addRow.padding(.leading, TeamRail.width).padding(.bottom, TeamRail.gap)
+                                .background { TeamRail.Branch(wire: .idle, gap: TeamRail.gap, last: false) }
+                        }
+                        end.padding(.leading, TeamRail.width)
+                            .background { TeamRail.Branch(wire: card.endWire, gap: 0, last: true) }
+                    }
                 }
-                if card.canAddMember && model.canRun {
-                    addRow.padding(.leading, TeamRail.width).padding(.bottom, TeamRail.gap)
-                        .background { TeamRail.Branch(wire: .idle, gap: TeamRail.gap, last: false) }
-                }
-                end.padding(.leading, TeamRail.width)
-                    .background { TeamRail.Branch(wire: card.endWire, gap: 0, last: true) }
+                .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 14)
             }
         }
-        .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PhoneTheme.sunken, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(PhoneTheme.line))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("团队分工，\(card.members.count) 个成员")
+        .onChange(of: card.isOpen) { previous, next in
+            // Auto-expand when a previously folded team opens a new round.
+            if !previous && next && !open {
+                scrollStabilizer?.noteDisclosure(expanding: true)
+                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { open = true }
+            }
+        }
         .confirmationDialog("结束这个团队？", isPresented: $confirmStopTeam) {
             Button("结束团队", role: .destructive) {
                 let id = card.id
@@ -62,6 +104,15 @@ struct TeamGraphView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("还在运行的成员都会停下，结果留在这里不再交回。")
+        }
+        .confirmationDialog("删除这条团队分工记录？", isPresented: $confirmDeleteTeam) {
+            Button("删除团队记录", role: .destructive) {
+                let id = card.id
+                Task { await model.performTeamControl { try PhoneTeamControl.deleteTeam(id) } }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("仅删除这条团队分工记录，成员会话、对话里的交回结果和改动文件都会保留。")
         }
         .sheet(isPresented: $editingAcceptance) {
             TeamAcceptanceSheet(teamId: card.id, initial: card.acceptance ?? "")
@@ -100,51 +151,75 @@ struct TeamGraphView: View {
         }
     }
 
+    private var hasHeadControls: Bool {
+        (model.canRun && (card.canHoldAll || card.canResumeAll)) || hasHeadMenu
+    }
+
     private var head: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ViewThatFits(in: .horizontal) {
+        HStack(spacing: 4) {
+            Button {
+                let next = !open
+                scrollStabilizer?.noteDisclosure(expanding: next)
+                withAnimation(PhoneMotion.moving(.panel, reduce: reduceMotion)) { open = next }
+            } label: {
                 HStack(spacing: 8) {
-                    headTitle.fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 0)
-                    headActions.fixedSize(horizontal: true, vertical: false)
+                    Text(PhoneConversation.visible(card.title))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(PhoneTheme.ink2)
+                        .lineLimit(1)
+                    Text(card.count)
+                        .font(PhoneTheme.caption)
+                        .foregroundStyle(PhoneTheme.muted)
+                        .monospacedDigit()
+                        .fixedSize()
+                    if let round = card.roundWords {
+                        // The desktop says who sent the round on hover; keep the head roomy when 全部停下/继续 sits beside it.
+                        let inlineBy = open && !card.canHoldAll && !card.canResumeAll ? card.byWords : nil
+                        Text([round, inlineBy].compactMap { $0 }.joined(separator: " · "))
+                            .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).monospacedDigit().lineLimit(1).fixedSize()
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    Spacer(minLength: 4)
+                    if !open {
+                        collapsedStatus
+                    }
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .scaledFont(10, weight: .semibold)
+                        .foregroundStyle(PhoneTheme.muted)
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    headTitle
-                    headActions
-                }
+                .padding(.leading, 14)
+                .padding(.trailing, hasHeadControls ? 4 : 14)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            if card.dispatch || card.acceptance != nil {
-                HStack(spacing: 6) {
-                    if card.dispatch {
-                        Text("已让它自己派活").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
-                    }
-                    if card.dispatch && card.acceptance != nil {
-                        Text("·").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.faint)
-                    }
-                    if card.acceptance != nil {
-                        Text("已设验收要求").font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).lineLimit(1)
-                    }
-                }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(PhoneConversation.visible(card.title))，\(card.count)，\(card.endWords)")
+            .accessibilityValue(open ? "已展开" : "已收起")
+            if hasHeadControls {
+                headActions.padding(.trailing, 4)
             }
         }
     }
 
-    private var headTitle: some View {
-        HStack(spacing: 8) {
-            Text(PhoneConversation.visible(card.title)).font(.body.weight(.medium)).foregroundStyle(PhoneTheme.ink2)
-            Text(card.count).font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).monospacedDigit().fixedSize()
-            if let round = card.roundWords {
-                // The desktop says who sent the round on hover; a touch screen has none, so it is written out.
-                Text([round, card.byWords].compactMap { $0 }.joined(separator: " · "))
-                    .font(PhoneTheme.caption).foregroundStyle(PhoneTheme.muted).monospacedDigit().lineLimit(1).fixedSize()
-                    .padding(.horizontal, 6).padding(.vertical, 1)
-                    .background(PhoneTheme.bubble, in: RoundedRectangle(cornerRadius: 4))
+    private var collapsedStatus: some View {
+        HStack(spacing: 4) {
+            switch card.end {
+            case .members: ProgressView().controlSize(.mini).tint(PhoneTheme.accent)
+            case .returned: Image(systemName: "checkmark").scaledFont(10, weight: .semibold, relativeTo: .caption2)
+            default: EmptyView()
             }
+            Text(card.endWords)
+            if let count = card.endCount { Text(count).monospacedDigit() }
         }
+        .font(PhoneTheme.caption)
+        .foregroundStyle(endTone)
+        .lineLimit(1)
+        .fixedSize()
     }
 
     private var headActions: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             if model.canRun && card.canHoldAll {
                 Button("全部停下") {
                     let id = card.id
@@ -185,6 +260,14 @@ struct TeamGraphView: View {
                         Divider()
                         Button(role: .destructive) { confirmStopTeam = true } label: {
                             Label("结束团队", systemImage: "xmark.circle")
+                        }
+                    }
+                    if card.canDelete {
+                        if card.canToggleDispatch || card.canEditAcceptance {
+                            Divider()
+                        }
+                        Button(role: .destructive) { confirmDeleteTeam = true } label: {
+                            Label("删除团队记录", systemImage: "trash")
                         }
                     }
                 } label: {

@@ -197,8 +197,12 @@ func phoneTeamGraphFixture(_ input: Data) throws -> [String: Any] {
     }
     let placements: [Any] = vectors["placements"].array.map { item in
         let messages = item["messages"].array
-        let turnIds = PhoneConversation.turns(messages).map(\.id)
-        let placed = PhoneTeamGraph.place(teams, session: item["session"].string ?? "", messages: messages, turnIds: turnIds)
+        let turns = PhoneConversation.turns(messages)
+        let placed = PhoneTeamGraph.place(teams, session: item["session"].string ?? "", messages: messages,
+                                          turns: turns, hasEarlier: item["hasEarlier"].bool)
+        if item["describeOpen"].bool {
+            return placed.mapValues { $0.map { ["id": $0.id, "defaultOpen": $0.defaultOpen, "canDelete": $0.canDelete] as [String: Any] } }
+        }
         return placed.mapValues { $0.map(\.id) }
     }
     let cards = PhoneTeamGraph.teams(teams, session: vectors["session"].string ?? "").map { team in
@@ -250,18 +254,25 @@ func phoneTeamGraphFixture(_ input: Data) throws -> [String: Any] {
                 body = .object(fields)
             }
             let json = (try? JSONSerialization.jsonObject(with: body.encoded(), options: .fragmentsAllowed)) ?? NSNull()
+            let okAnswer: NativeJSON = control?.action == .deleteTeam
+                ? .object(["deleted": .bool(true), "id": .string(validTeam)])
+                : .object(["team": .object(["id": .string(validTeam)])])
+            let wrongAnswer: NativeJSON = control?.action == .deleteTeam
+                ? .object(["deleted": .bool(true), "id": .string("tem_cccccccccccccccccccccc")])
+                : .object(["team": .object(["id": .string("tem_cccccccccccccccccccccc")])])
             return [
                 "method": write.method,
                 "path": write.path,
                 "action": control?.action.rawValue ?? "none",
                 "words": PhonePending.words(write),
-                "confirmed": control?.confirmed(by: .object(["team": .object(["id": .string(validTeam)])])) ?? false,
-                "wrongTeam": control?.confirmed(by: .object(["team": .object(["id": .string("tem_cccccccccccccccccccccc")])])) ?? true,
+                "confirmed": control?.confirmed(by: okAnswer) ?? false,
+                "wrongTeam": control?.confirmed(by: wrongAnswer) ?? true,
                 "body": json,
             ] as [String: Any]
         }
         output["controls"] = [
             inspect { try PhoneTeamControl.stopTeam(validTeam) },
+            inspect { try PhoneTeamControl.deleteTeam(validTeam) },
             inspect { try PhoneTeamControl.setDispatch(validTeam, enabled: true) },
             inspect { try PhoneTeamControl.setAcceptance(validTeam, acceptance: "  跑通全量测试  ") },
             inspect { try PhoneTeamControl.setAcceptance(validTeam, acceptance: "   ") },

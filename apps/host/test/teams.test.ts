@@ -2177,4 +2177,76 @@ describe('what each member is told it owns, and what it touched outside that', (
     expect(go.status).toBe(200)
     await teamIn(owner, team.id, 'returned')
   })
+
+  it('deletes settled team records idempotently while keeping member sessions and rejecting open teams', SLOW, async () => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => (release = resolve))
+    const plugin: HarnessPlugin = {
+      id: 'delete-team-provider',
+      name: 'delete-team-fixture',
+      version: '1',
+      description: '',
+      activate(ctx) {
+        ctx.registerProvider({
+          id: 'delete-team-provider',
+          name: 'delete-team-fixture',
+          model: 'fixture',
+          async *stream({ messages }) {
+            if (JSON.stringify(messages.at(-1)).includes('wait-before-delete')) await gate
+            yield { type: 'text', text: 'done' }
+            yield { type: 'finish', reason: 'stop' }
+          },
+        })
+      },
+    }
+    const t = await startTestHost({ plugins: [plugin] })
+    cleanups.push(() => t.close())
+    const owner = await t.enroll({ listener: 'unix' })
+    const model = { providerId: 'delete-team-provider', model: 'fixture' }
+    const lead = await leadSession(owner, 'lead', { harnessId: 'standard', model })
+    const team = await started(owner, lead, {
+      tasks: [{ title: '调研', prompt: 'wait-before-delete', harnessId: 'standard', model }],
+    })
+    const memberSessionId = team.members[0]!.sessionId!
+
+    // Open team cannot be deleted until it settles or is stopped.
+    expect(await errorOf(await owner.request(`teams/${team.id}`, { method: 'DELETE', body: { requestId: randomUUID() } }))).toEqual({
+      status: 409,
+      error: 'team-still-open',
+    })
+
+    release()
+    await teamIn(owner, team.id, 'returned')
+    // Member session carries teamOf before deletion.
+    expect((await snapshotOf(owner)).tasks.find(task => task.id === memberSessionId)?.teamOf?.teamId).toBe(team.id)
+
+    const deleteReq = randomUUID()
+    const deleted = await owner.request(`teams/${team.id}`, { method: 'DELETE', body: { requestId: deleteReq } })
+    expect(deleted.status).toBe(200)
+    expect(await deleted.json()).toEqual({ deleted: true, id: team.id })
+
+    // Replaying the same requestId succeeds idempotently; reusing it for another team conflicts; a fresh requestId 404s.
+    const replayed = await owner.request(`teams/${team.id}`, { method: 'DELETE', body: { requestId: deleteReq } })
+    expect(replayed.status).toBe(200)
+    expect(await replayed.json()).toEqual({ deleted: true, id: team.id })
+    expect(
+      await errorOf(await owner.request('teams/tem_zzzzzzzzzzzzzzzzzzzzzz', { method: 'DELETE', body: { requestId: deleteReq } })),
+    ).toEqual({
+      status: 409,
+      error: 'request-conflict',
+    })
+    expect(await errorOf(await owner.request(`teams/${team.id}`, { method: 'DELETE', body: { requestId: randomUUID() } }))).toEqual({
+      status: 404,
+      error: 'team-not-found',
+    })
+
+    // Snapshot drops the team and member teamOf linkage, while preserving the member session and lead return message.
+    const snap = await snapshotOf(owner)
+    expect(snap.teams?.some(row => row.id === team.id) ?? false).toBe(false)
+    const memberSummary = snap.tasks.find(task => task.id === memberSessionId)
+    expect(memberSummary).toBeDefined()
+    expect(memberSummary?.teamOf).toBeUndefined()
+    expect((await returnsIn(owner, lead)).length).toBe(1)
+    expect((await audited(t, 'team.deleted')).map(entry => entry.detail.teamId)).toEqual([team.id])
+  })
 })

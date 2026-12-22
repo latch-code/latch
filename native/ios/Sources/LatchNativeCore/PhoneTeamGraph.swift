@@ -191,7 +191,10 @@ public enum PhoneTeamGraph {
         public let dispatch: Bool
         /** The person lets members' notes reach the members they concern (`notesShared`). */
         public var notesShared: Bool = false
+        /** Open by default while active or belonging to the latest exchange; folded on historical turns (like Plan). */
+        public var defaultOpen: Bool = true
 
+        public var isOpen: Bool { PhoneTeamGraph.teamOpen(state) }
         public var title: String { goal ?? "团队分工" }
         public var count: String { "\(members.count) 个成员" }
         public var roundWords: String? { round.map { "第 \($0) 轮" } }
@@ -205,10 +208,16 @@ public enum PhoneTeamGraph {
         public var canResumeAll: Bool {
             state == "running" && !members.contains(where: { $0.atWork || $0.canHoldQueued }) && members.contains(where: \.held)
         }
-        public var canStopTeam: Bool { state != "kept" && state != "returned" && state != "stopping" }
-        public var canEditAcceptance: Bool { state != "kept" && state != "returned" }
+        public var canStopTeam: Bool { isOpen && state != "stopping" }
+        public var canDelete: Bool { !isOpen }
+        public var canEditAcceptance: Bool { isOpen }
         public var canAddMember: Bool { newest && state != "kept" && members.count < 8 }
         public var canSendRound: Bool { newest && state == "returned" }
+    }
+
+    /** A team whose results have neither gone back nor been kept. */
+    public static func teamOpen(_ state: String) -> Bool {
+        state != "returned" && state != "kept"
     }
 
     /** The teams this session started, oldest first. */
@@ -221,27 +230,87 @@ public enum PhoneTeamGraph {
             .map(\.element)
     }
 
-    /**
-     * The turn a team's card follows: the one that holds its latest round's message (the team's own before there is a
-     * later round). Nil when that message is not in the record.
-     */
-    public static func turnKey(_ team: NativeJSON, messages: [NativeJSON]) -> String? {
-        guard let messageId = team["rounds"].array.last?["messageId"].string ?? team["messageId"].string,
-              let at = messages.firstIndex(where: { $0["id"].string == messageId }) else { return nil }
+    /** The turn owning `messageId`: the non-steered user turn holding it, or the lead turn before any prompt. */
+    public static func turnKey(forMessage messageId: String, in messages: [NativeJSON]) -> String? {
+        guard let at = messages.firstIndex(where: { $0["id"].string == messageId }) else { return nil }
         if let user = messages[...at].last(where: { $0["role"].string == "user" && !$0["steered"].bool }) { return user["id"].string }
         // Before any prompt: the lead content's own turn, as `PhoneConversation.turns` keys it.
         return messages.first.map { "lead:" + ($0["id"].string ?? "") }
     }
 
-    /** This session's cards by the turn each follows; "" when there are no turns. */
-    public static func place(_ teams: [NativeJSON], session: String, messages: [NativeJSON], turnIds: [String]) -> [String: [Card]] {
+    /**
+     * The turn a team's card follows: the one that holds its latest round's message (the team's own before there is a
+     * later round). Nil when that message is not in the record.
+     */
+    public static func turnKey(_ team: NativeJSON, messages: [NativeJSON]) -> String? {
+        guard let messageId = team["rounds"].array.last?["messageId"].string ?? team["messageId"].string else { return nil }
+        return turnKey(forMessage: messageId, in: messages)
+    }
+
+    private static func returnedMessageId(_ team: NativeJSON) -> String? {
+        team["rounds"].array.last?["returnedMessageId"].string ?? team["returnedMessageId"].string
+    }
+
+    /**
+     * Places each team card on the turn its latest round came from. Settled historical teams never fall back onto the
+     * newest turn: when a long session is windowed (`hasEarlier`), settled teams whose anchor precedes the loaded tail
+     * are omitted until earlier messages load; otherwise they fall back via `returnedMessageId` or timestamp.
+     */
+    public static func place(
+        _ teams: [NativeJSON],
+        session: String,
+        messages: [NativeJSON],
+        turns: [PhoneTurn],
+        hasEarlier: Bool = false
+    ) -> [String: [Card]] {
         let own = self.teams(teams, session: session)
         guard let newest = own.last?["id"].string else { return [:] }
-        let keys = Set(turnIds), last = turnIds.last ?? ""
+        let turnIds = turns.map(\.id)
+        let turnIndex = Dictionary(uniqueKeysWithValues: turnIds.enumerated().map { ($1, $0) })
+        let last = turnIds.last ?? ""
+        let turnStarts: [(id: String, at: Date?)] = turns.map {
+            ($0.id, PhoneTime.parse($0.user?["createdAt"] ?? $0.replies.first?["createdAt"] ?? .null))
+        }
+        let firstTimedAt = turnStarts.first(where: { $0.at != nil })?.at
         var placed: [String: [Card]] = [:]
         for team in own {
-            guard let card = card(team, newest: team["id"].string == newest) else { continue }
-            let key = turnKey(team, messages: messages).flatMap { keys.contains($0) ? $0 : nil } ?? last
+            let isNewest = team["id"].string == newest
+            guard var card = card(team, newest: isNewest) else { continue }
+            let key: String? = {
+                if let direct = turnKey(team, messages: messages), turnIndex[direct] != nil { return direct }
+                if let retId = returnedMessageId(team),
+                   let retTurn = turnKey(forMessage: retId, in: messages),
+                   let index = turnIndex[retTurn] {
+                    // The team ran immediately before its results were handed back.
+                    return index > 0 ? turnIds[index - 1] : ""
+                }
+                if card.isOpen { return last }
+                let anchorId = team["rounds"].array.last?["messageId"].string ?? team["messageId"].string ?? returnedMessageId(team)
+                let teamAt = PhoneTime.parse(team["rounds"].array.last?["createdAt"] ?? team["createdAt"])
+                if hasEarlier {
+                    if anchorId != nil { return nil }
+                    guard let teamAt else { return nil }
+                    if let firstTimedAt, teamAt < firstTimedAt { return nil }
+                    return turnStarts.last(where: { $0.at.map { $0 <= teamAt } ?? false })?.id
+                }
+                if let teamAt, firstTimedAt != nil {
+                    return turnStarts.last(where: { $0.at.map { $0 <= teamAt } ?? false })?.id ?? ""
+                }
+                return ""
+            }()
+            guard let key else { continue }
+            if card.isOpen {
+                card.defaultOpen = true
+            } else if !isNewest {
+                card.defaultOpen = false
+            } else if turnIds.isEmpty {
+                card.defaultOpen = true
+            } else if card.state == "kept" {
+                card.defaultOpen = key == last
+            } else {
+                let retTurn = returnedMessageId(team).flatMap { turnKey(forMessage: $0, in: messages) }
+                card.defaultOpen = key == last || (retTurn != nil && retTurn == last)
+            }
             placed[key, default: []].append(card)
         }
         return placed

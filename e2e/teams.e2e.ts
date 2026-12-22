@@ -235,7 +235,11 @@ describe('a team of sessions, in the page', () => {
     await page.getByRole('menuitem', { name: '结束团队', exact: true }).click()
     await teamIn(team.id, 'kept')
     await poll(() => card(team.id).locator('.team-end').innerText()).toContain('留在这里')
-    expect(await card(team.id).getByRole('button', { name: '更多操作', exact: true }).count()).toBe(0)
+    // A kept team keeps the head menu only for deleting the settled record (never 结束团队).
+    await card(team.id).getByRole('button', { name: '更多操作', exact: true }).click()
+    expect(await page.getByRole('menuitem', { name: '结束团队', exact: true }).count()).toBe(0)
+    await page.getByRole('menuitem', { name: '删除团队记录', exact: true }).waitFor()
+    await page.keyboard.press('Escape')
     await poll(() => rows.nth(0).innerText()).toContain('已停下')
     // The pointer was on the menu, which is gone: it comes back to the end from elsewhere.
     await page.mouse.move(4, 4)
@@ -1532,5 +1536,48 @@ describe("the lead's agent sending its team another round", () => {
     // Turned off again by the person.
     await toggle.click()
     await poll(async () => (await teamOf(team.id)).agentDispatch).toBeUndefined()
+
+    // Send another turn, then reopen the session: the settled historical team stays anchored to its turn and mounts collapsed.
+    await owner.json(`tasks/${id}/prompt`, {
+      method: 'POST',
+      body: { requestId: randomUUID(), prompt: '继续下一步，不用组队' },
+    })
+    await settled(id)
+    await page.reload()
+    await settleShell(page)
+    await page.keyboard.press('Meta+k')
+    const reopenPalette = page.getByRole('dialog', { name: '命令面板', exact: true })
+    await reopenPalette.getByRole('searchbox').fill('首页文案')
+    await reopenPalette.getByRole('option', { name: '首页文案', exact: true }).first().click()
+    const historicalCard = page.locator(`.team-card[data-team="${team.id}"]`)
+    await historicalCard.waitFor()
+    const headToggle = historicalCard.locator('.team-head-toggle')
+    expect(await headToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(await historicalCard.locator('.team-head-status').innerText()).toContain('已交回')
+    for (const [width, height, theme] of VIEWS) {
+      await page.setViewportSize({ width, height })
+      await page.emulateMedia({ colorScheme: theme })
+      await settleShell(page)
+      await historicalCard.evaluate(node => node.scrollIntoView({ block: 'center' }))
+      await noHorizontalOverflow(page)
+      await page.screenshot({ path: `${OUTPUT}/team-collapsed--${width}--${theme}.png`, animations: 'disabled', caret: 'hide' })
+    }
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.emulateMedia({ colorScheme: 'light' })
+    // Tapping the header expands and collapses cleanly.
+    await headToggle.click()
+    expect(await headToggle.getAttribute('aria-expanded')).toBe('true')
+    await headToggle.click()
+    expect(await headToggle.getAttribute('aria-expanded')).toBe('false')
+    // Deleting the settled team record removes the card after confirmation while preserving member sessions.
+    await historicalCard.getByRole('button', { name: '更多操作', exact: true }).click()
+    await page.getByRole('menuitem', { name: '删除团队记录', exact: true }).click()
+    const deleteDialog = page.getByRole('dialog', { name: '删除这条团队分工记录？', exact: true })
+    await deleteDialog.waitFor()
+    await deleteDialog.getByRole('button', { name: '删除记录', exact: true }).click()
+    await historicalCard.waitFor({ state: 'detached' })
+    await poll(async () => (await owner.json<{ teams?: TeamSummary[] }>('snapshot')).teams?.some(row => row.id === team.id) ?? false).toBe(
+      false,
+    )
   }, 180_000)
 })

@@ -28,12 +28,14 @@ import {
   endMark,
   memberPlace,
   nextHarness,
+  placeTeamTurnKey,
   proposalStart,
   returnOf,
   supportsAutoTeam,
   supportsAutoTeamEdits,
   taskOf,
   tasksOf,
+  teamDefaultOpen,
   teamTurnKey,
   wouldCircle,
   type TeamRow,
@@ -252,6 +254,45 @@ describe('where a team stands', () => {
     expect(teamTurnKey({ messageId: 'gone' }, messages)).toBeUndefined()
     expect(teamTurnKey({}, messages)).toBeUndefined()
     expect(teamTurnKey({ messageId: 'a0' }, [{ id: 'a0', role: 'assistant', text: '' }] as Message[])).toBe('lead:a0')
+  })
+
+  it('scopes settled historical teams to their turn and folds them once newer turns arrive', () => {
+    const messages = [
+      { id: 'u1', role: 'user', text: 'first', createdAt: '2026-11-01T09:00:00Z' },
+      { id: 'a1', role: 'assistant', text: 'ok', createdAt: '2026-11-01T09:01:00Z' },
+      { id: 'u2', role: 'user', text: 'returned', createdAt: '2026-11-01T09:10:00Z' },
+      { id: 'a2', role: 'assistant', text: 'summary', createdAt: '2026-11-01T09:11:00Z' },
+      { id: 'u3', role: 'user', text: 'next work', createdAt: '2026-11-01T10:00:00Z' },
+    ] as Message[]
+    const turns = [
+      { key: 'u1', at: Date.parse('2026-11-01T09:00:00Z') },
+      { key: 'u2', at: Date.parse('2026-11-01T09:10:00Z') },
+      { key: 'u3', at: Date.parse('2026-11-01T10:00:00Z') },
+    ]
+    const settled = team({
+      state: 'returned',
+      messageId: 'a1',
+      returnedMessageId: 'u2',
+      createdAt: '2026-11-01T09:02:00Z',
+    })
+    // Before u3 arrives, the returned team belongs to the latest exchange and opens by default.
+    expect(placeTeamTurnKey(settled, messages.slice(0, 4), turns.slice(0, 2))).toBe('u1')
+    expect(teamDefaultOpen(settled, true, 'u1', messages.slice(0, 4), turns.slice(0, 2))).toBe(true)
+    // Once u3 arrives, it stays anchored on u1 and mounts collapsed.
+    expect(placeTeamTurnKey(settled, messages, turns)).toBe('u1')
+    expect(teamDefaultOpen(settled, true, 'u1', messages, turns)).toBe(false)
+    // Missing start message falls back via returnedMessageId (preceding turn) or timestamp, never onto u3.
+    const viaReturn = team({ state: 'returned', messageId: 'gone', returnedMessageId: 'u2', createdAt: '2026-11-01T09:02:00Z' })
+    expect(placeTeamTurnKey(viaReturn, messages, turns)).toBe('u1')
+    const viaTime = team({ state: 'kept', messageId: 'gone', createdAt: '2026-11-01T09:30:00Z' })
+    expect(placeTeamTurnKey(viaTime, messages, turns)).toBe('u2')
+    expect(teamDefaultOpen(viaTime, true, 'u2', messages, turns)).toBe(false)
+    // Windowed tail omits settled historical teams whose anchor lives in earlier unloaded messages.
+    expect(placeTeamTurnKey(settled, messages.slice(4), turns.slice(2), { hasEarlier: true })).toBeUndefined()
+    // An active open team still stays reachable at the tail even if its start message rolled above the window.
+    const active = team({ state: 'running', messageId: 'a1', createdAt: '2026-11-01T09:02:00Z' })
+    expect(placeTeamTurnKey(active, messages.slice(4), turns.slice(2), { hasEarlier: true })).toBe('u3')
+    expect(teamDefaultOpen(active, true, 'u3', messages.slice(4), turns.slice(2))).toBe(true)
   })
 
   it("knows the message that is a team's results, by the team's record or else by the Host's heading", () => {

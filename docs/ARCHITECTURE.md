@@ -1289,7 +1289,7 @@ Host 约每 40ms 合并一次变化，把选中会话的状态推送给订阅它
 | `/handoffs…` | `routes/handoffs.ts` | 读 `view`，写 `run`；都要能读相关会话 | 「团队与交接」 |
 | `/work/items…` | `routes/work-items.ts` | 读 `view`，写 `run`；私有待办只给数据范围 `all` | 「待办」 |
 | `/work/proposals…` | `routes/work-proposals.ts` | 读 `view`，写 `run`；私有提议只给数据范围 `all` | 「Agent 的提议」 |
-| `POST /teams`、`POST /tasks/:id/team`、`/teams/:id…` | `routes/teams.ts`、`routes/team-rounds.ts`、`routes/team-ops.ts` | 读 `view`；创建、开始、结束（`/stop`）、再派一轮（`/rounds`）、派活开关、互通说明开关与验收要求（`PATCH /teams/:id`，各字段分别生效）、全部停下与继续（`/hold`、`/resume`）、加成员与单成员操作（`/members…`：`stop`、`continue`、`steer`、`release`、`start-now`）均需 `run`；开始与加成员可带 `after`，开始可带 `maxRunning`；团队私有时只给数据范围 `all`，其他设备 404 `team-not-found` | 「团队与交接」 |
+| `POST /teams`、`POST /tasks/:id/team`、`/teams/:id…` | `routes/teams.ts`、`routes/team-rounds.ts`、`routes/team-ops.ts` | 读 `view`；创建、开始、结束（`/stop`）、删除已结算记录（`DELETE /teams/:id`，按 `(deviceId, requestId)` 幂等，仅删除团队记录、保留成员会话与文件，记 `team.deleted`，进行中拒 409 `team-still-open`）、再派一轮（`/rounds`）、派活开关、互通说明开关与验收要求（`PATCH /teams/:id`，各字段分别生效）、全部停下与继续（`/hold`、`/resume`）、加成员与单成员操作（`/members…`：`stop`、`continue`、`steer`、`release`、`start-now`）均需 `run`；开始与加成员可带 `after`，开始可带 `maxRunning`；团队私有时只给数据范围 `all`，其他设备 404 `team-not-found` | 「团队与交接」 |
 | `/work/items/:id/posts` | `routes/work-threads.ts` | 读 `view`，写 `run`；对 Agent 另需数据范围 `all` | 「待办的讨论」 |
 | `GET /work/remote-posts` | `routes/work-threads.ts` | 本机桌面登记，`view`，完整数据范围与运行权限（同委托的专用接口） | 「委托的后台跟进」 |
 | `/history/…` | `routes/history.ts` | `run` + 数据范围 `all` | [HARNESSES.md](HARNESSES.md#接入已有会话) |

@@ -266,6 +266,7 @@ const SAMPLES: Record<AuditAction, Record<string, unknown>> = {
   'team.returned': { teamId: `tem_${'A'.repeat(22)}`, leadSessionId: sessionId, members: 2, promptHash: hex },
   'team.kept': { teamId: `tem_${'A'.repeat(22)}`, reason: 'lead-gone' },
   'team.stopped': { teamId: `tem_${'A'.repeat(22)}` },
+  'team.deleted': { teamId: `tem_${'A'.repeat(22)}` },
   'team.round.started': { teamId: `tem_${'A'.repeat(22)}`, round: 2, by: 'agent', members: 2 },
   'team.dispatch.allowed': { teamId: `tem_${'A'.repeat(22)}`, leadSessionId: sessionId },
   'team.dispatch.ended': { teamId: `tem_${'A'.repeat(22)}`, reason: 'device-removed' },

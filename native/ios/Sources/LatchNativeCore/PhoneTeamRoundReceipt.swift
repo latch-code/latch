@@ -37,7 +37,7 @@ public struct PhoneTeamRoundReceipt: Codable, Equatable, Sendable {
  */
 public struct PhoneTeamControl: Equatable, Sendable {
     public enum Action: String, Equatable, Sendable {
-        case stopTeam, dispatch, acceptance, notesShared, holdAll, resumeAll, round
+        case stopTeam, deleteTeam, dispatch, acceptance, notesShared, holdAll, resumeAll, round
         case addMember, stopMember, continueMember, steerMember, releaseMember, startMember
     }
     public enum Delivery: String, Equatable, Sendable {
@@ -70,6 +70,10 @@ public struct PhoneTeamControl: Equatable, Sendable {
             else { return nil }
             return
         }
+        if parts.count == 4, write.method == "DELETE" {
+            action = .deleteTeam
+            return
+        }
         guard write.method == "POST" else { return nil }
         if parts.count == 5 {
             switch parts[4] {
@@ -97,12 +101,16 @@ public struct PhoneTeamControl: Equatable, Sendable {
     }
 
     public func confirmed(by answer: NativeJSON) -> Bool {
-        answer["team"]["id"].string == team
+        if action == .deleteTeam {
+            return answer["deleted"].bool == true && answer["id"].string == team
+        }
+        return answer["team"]["id"].string == team
     }
 
     public var pendingWords: String {
         switch action {
         case .stopTeam: "结束团队的结果待确认"
+        case .deleteTeam: "删除团队记录的结果待确认"
         case .dispatch: "派活开关的结果待确认"
         case .acceptance: "验收要求的结果待确认"
         case .notesShared: "互通说明开关的结果待确认"
@@ -119,6 +127,11 @@ public struct PhoneTeamControl: Equatable, Sendable {
     public static func stopTeam(_ team: String) throws -> NativePendingWrite {
         guard validTeam(team) else { throw NativeFailure.invalidRecord }
         return try NativePendingWrite(method: .post, path: "/link/api/teams/\(team)/stop", fields: [:])
+    }
+
+    public static func deleteTeam(_ team: String) throws -> NativePendingWrite {
+        guard validTeam(team) else { throw NativeFailure.invalidRecord }
+        return try NativePendingWrite(method: .delete, path: "/link/api/teams/\(team)", fields: [:])
     }
 
     public static func setDispatch(_ team: String, enabled: Bool) throws -> NativePendingWrite {

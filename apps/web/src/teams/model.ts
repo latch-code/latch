@@ -225,9 +225,8 @@ export const memberAtWork = (state: TeamMemberState): boolean => state === 'star
 /** Nothing more is waited for from it: neither at work nor queued. */
 export const memberEnded = (state: TeamMemberState): boolean => state !== 'queued' && !memberAtWork(state)
 
-/** The turn a team's card follows: the one that holds `messageId`; none when that message is not in the record. */
-export function teamTurnKey(team: Pick<TeamSummary, 'messageId' | 'rounds'>, messages: readonly Message[]): string | undefined {
-  const messageId = team.rounds?.at(-1)?.messageId ?? team.messageId
+/** The turn owning `messageId`: the non-steered user turn holding it, or the lead turn before any prompt. */
+export function turnKeyForMessage(messageId: string | undefined, messages: readonly Message[]): string | undefined {
   const at = messageId === undefined ? -1 : messages.findIndex(message => message.id === messageId)
   if (at < 0) return undefined
   for (let index = at; index >= 0; index--) {
@@ -235,6 +234,73 @@ export function teamTurnKey(team: Pick<TeamSummary, 'messageId' | 'rounds'>, mes
     if (message.role === 'user' && !message.steered) return message.id
   }
   return messages[0] ? `lead:${messages[0].id}` : undefined
+}
+
+/** The turn a team's card follows: the one that holds `messageId`; none when that message is not in the record. */
+export function teamTurnKey(team: Pick<TeamSummary, 'messageId' | 'rounds'>, messages: readonly Message[]): string | undefined {
+  const messageId = team.rounds?.at(-1)?.messageId ?? team.messageId
+  return turnKeyForMessage(messageId, messages)
+}
+
+const latestReturnedMessageId = (team: Pick<TeamSummary, 'returnedMessageId' | 'rounds'>): string | undefined =>
+  team.rounds?.at(-1)?.returnedMessageId ?? team.returnedMessageId
+
+/**
+ * Resolves the turn key a team card sits after. Settled historical teams never fall back onto the newest turn:
+ * if their start message is absent, they resolve via `returnedMessageId` (preceding turn) or timestamp, and when
+ * earlier messages are not loaded (`hasEarlier`), settled teams predating the window are omitted.
+ */
+export function placeTeamTurnKey(
+  team: Pick<TeamSummary, 'state' | 'messageId' | 'returnedMessageId' | 'rounds' | 'createdAt'>,
+  messages: readonly Message[],
+  turns: ReadonlyArray<{ key: string; at?: number | undefined }>,
+  options: { hasEarlier?: boolean } = {},
+): string | undefined {
+  const indexByKey = new Map(turns.map((turn, index) => [turn.key, index]))
+  const direct = teamTurnKey(team, messages)
+  if (direct !== undefined && indexByKey.has(direct)) return direct
+  const returnedId = latestReturnedMessageId(team)
+  const returnedTurn = turnKeyForMessage(returnedId, messages)
+  if (returnedTurn !== undefined) {
+    const at = indexByKey.get(returnedTurn)
+    if (at !== undefined) return at > 0 ? turns[at - 1]!.key : ''
+  }
+  if (teamOpen(team)) return turns.at(-1)?.key ?? ''
+  const anchorId = team.rounds?.at(-1)?.messageId ?? team.messageId ?? returnedId
+  const rawAt = team.rounds?.at(-1)?.createdAt ?? team.createdAt
+  const parsedAt = rawAt ? Date.parse(rawAt) : Number.NaN
+  const teamAt = Number.isNaN(parsedAt) ? undefined : parsedAt
+  const firstTimedAt = turns.find(turn => turn.at !== undefined)?.at
+  if (options.hasEarlier) {
+    if (anchorId !== undefined) return undefined
+    if (teamAt === undefined) return undefined
+    if (firstTimedAt !== undefined && teamAt < firstTimedAt) return undefined
+    return turns.findLast(turn => turn.at !== undefined && turn.at <= teamAt)?.key
+  }
+  if (teamAt !== undefined && firstTimedAt !== undefined) {
+    return turns.findLast(turn => turn.at !== undefined && turn.at <= teamAt)?.key ?? ''
+  }
+  return ''
+}
+
+/**
+ * Whether a team card opens by default on mount: open while active or belonging to the latest exchange;
+ * folded to its summary header on historical turns (matching `PlanRow`).
+ */
+export function teamDefaultOpen(
+  team: Pick<TeamSummary, 'state' | 'returnedMessageId' | 'rounds'>,
+  newest: boolean,
+  placedKey: string,
+  messages: readonly Message[],
+  turns: ReadonlyArray<{ key: string }>,
+): boolean {
+  if (teamOpen(team)) return true
+  if (!newest) return false
+  const last = turns.at(-1)?.key
+  if (last === undefined) return true
+  if (team.state === 'kept') return placedKey === last
+  const returnedTurn = turnKeyForMessage(latestReturnedMessageId(team), messages)
+  return placedKey === last || (returnedTurn !== undefined && returnedTurn === last)
 }
 
 /**

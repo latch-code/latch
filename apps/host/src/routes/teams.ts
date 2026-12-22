@@ -19,6 +19,7 @@ import {
   type TaskSummary,
   type TeamAnswer,
   type TeamCreateAnswer,
+  type TeamDeleteAnswer,
   type TeamLeadStartInput,
   type TeamMemberState,
   type TeamPreset,
@@ -307,6 +308,7 @@ const startSchema = z
   })
   .refine(body => (body.proposal === undefined) !== (body.tasks === undefined), '要么从一条提议开始，要么写一个任务列表')
 const stopSchema = z.strictObject({ requestId })
+const deleteSchema = z.strictObject({ requestId })
 const taskInputSchema = z.strictObject({
   title: z.string().max(4 * KIB),
   prompt: z.string().max(TEAM_LIMITS.promptChars * 2),
@@ -1548,6 +1550,59 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
     answer(res, caller, id)
   }
 
+  /** Removes a settled (`returned` or `kept`) team record while leaving its member sessions and files untouched. */
+  async function remove(req: IncomingMessage, res: ServerResponse, caller: DeviceCaller, id: string): Promise<void> {
+    context.requireScope(caller, 'run')
+    context.limits.classC.take(caller.device.id)
+    const body = deleteSchema.parse(await jsonBody(req, BODY_LIMIT))
+    const deviceId = caller.device.id
+    const prior = store.findDelete(deviceId, body.requestId)
+    if (prior) {
+      context.recheck(caller, 'run')
+      if (prior.teamId !== id) throw conflict()
+      if (prior.private && !fullData(caller)) throw notFound()
+      json(res, { deleted: true, id } satisfies TeamDeleteAnswer)
+      return
+    }
+    const current = visible(caller, id)
+    if (teamOpen(current)) throw new AppError(409, 'team-still-open', '团队还在进行中，请先结束团队后再删除。')
+    if (starting.has(current.leadSessionId)) throw new AppError(409, 'team-starting', '团队正在开始或派活，稍后再试。')
+    const removed = await exclusive(async () => {
+      context.recheck(caller, 'run')
+      const replayed = store.findDelete(deviceId, body.requestId)
+      if (replayed) {
+        if (replayed.teamId !== id) throw conflict()
+        if (replayed.private && !fullData(caller)) throw notFound()
+        return undefined
+      }
+      const live = store.get(id)
+      if (!live || (isPrivate(live) && !fullData(caller))) throw notFound()
+      if (teamOpen(live)) throw new AppError(409, 'team-still-open', '团队还在进行中，请先结束团队后再删除。')
+      if (starting.has(live.leadSessionId)) throw new AppError(409, 'team-starting', '团队正在开始或派活，稍后再试。')
+      automaticVerification.delete(id)
+      const result = await store.remove(
+        id,
+        {
+          deviceId,
+          requestId: body.requestId,
+          ...(isPrivate(live) ? { private: true as const } : {}),
+        },
+        row => {
+          if (teamOpen(row)) throw new AppError(409, 'team-still-open', '团队还在进行中，请先结束团队后再删除。')
+        },
+      )
+      return result.removed
+    })
+    if (removed) {
+      await context.audited({ action: 'team.deleted', actor: context.actorOf(caller), target: id, detail: { teamId: id } }, res)
+      if (removed.dispatch) void rounds.dispatchEnded(id, 'stopped')
+      if (removed.notesShared) void notes.ended(id, 'ended')
+      const memberSessions = removed.members.map(member => member.sessionId).filter((session): session is string => session !== undefined)
+      published(removed, [removed.leadSessionId, ...memberSessions])
+    }
+    json(res, { deleted: true, id } satisfies TeamDeleteAnswer)
+  }
+
   /** The teams this device may read, for the snapshot: open ones, then the most recent ended ones. */
   function summaries(scope: DataScope | undefined): TeamSummary[] {
     const readable = store.list().filter(team => scope === 'all' || !isPrivate(team))
@@ -1647,6 +1702,7 @@ export function createTeamRoutes(context: RouteContext, deps: TeamRouteDeps, par
       const extra = match[3] ? safeDecode(match[3]) : undefined
       if (!sub && method === 'GET') answer(res, caller, id)
       else if (!sub && method === 'PATCH') await rounds.change(req, res, caller, id)
+      else if (!sub && method === 'DELETE') await remove(req, res, caller, id)
       else if (sub === 'stop' && !extra && method === 'POST') await stop(req, res, caller, id)
       else if (sub === 'rounds' && !extra && method === 'POST') await rounds.start(req, res, caller, id)
       else if (sub === 'hold' && !extra && method === 'POST') await ops.hold(req, res, caller, id)

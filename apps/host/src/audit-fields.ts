@@ -515,6 +515,7 @@ export const AUDIT_FIELDS: AuditFieldTable = {
     automaticEdits: 'show',
   },
   'team.stopped': { teamId: 'short' },
+  'team.deleted': { teamId: 'short' },
   'team.round.started': { teamId: 'short', round: 'show', by: 'show', members: 'show', verification: 'show', automaticEdits: 'show' },
   'team.dispatch.allowed': { teamId: 'short', leadSessionId: 'short' },
   'team.dispatch.ended': { teamId: 'short', reason: 'show' },

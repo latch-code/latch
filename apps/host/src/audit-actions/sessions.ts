@@ -164,6 +164,7 @@ export const SESSION_ACTIONS = {
   'team.returned': z.strictObject({ teamId: prefixed('tem'), leadSessionId: opaqueId, members: count, promptHash: hex64 }),
   'team.kept': z.strictObject({ teamId: prefixed('tem'), reason: z.enum(['lead-gone', 'device-removed', 'stopped']) }),
   'team.stopped': z.strictObject({ teamId: prefixed('tem') }),
+  'team.deleted': z.strictObject({ teamId: prefixed('tem') }),
   /**
    * A later round on existing members (`team.round.started`, before any is sent; `by` a person or the lead's agent), and
    * the switch that lets the lead's agent make them: `team.dispatch.allowed` before it is on, `team.dispatch.ended` when

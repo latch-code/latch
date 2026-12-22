@@ -103,6 +103,7 @@ const actionLabels: Readonly<Record<string, string>> = {
   'team.returned': 'Handed a team’s results back',
   'team.kept': 'Kept a team’s results',
   'team.stopped': 'Stopped a team',
+  'team.deleted': 'Deleted a team record',
   'team.round.started': 'Started another team round',
   'team.dispatch.allowed': 'Allowed Agent to dispatch team work',
   'team.dispatch.ended': 'Stopped Agent dispatching team work',

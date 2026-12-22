@@ -177,6 +177,13 @@ const createReceiptSchema = z.strictObject({
   private: z.literal(true).optional(),
   at: isoTime,
 })
+const deleteReceiptSchema = z.strictObject({
+  deviceId: z.string().min(1).max(64),
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/u),
+  teamId: z.string().regex(TEAM_ID),
+  private: z.literal(true).optional(),
+  at: isoTime,
+})
 /** A round that has ended, as the record keeps it once a later one is made: who was in it and how each ended. */
 const pastRoundSchema = z.strictObject({
   round: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
@@ -311,6 +318,7 @@ const fileSchema = z
     version: z.literal(1),
     teams: z.array(teamSchema).max(TEAM_LIMITS.stored),
     creates: z.array(createReceiptSchema).max(TEAM_LIMITS.stored).optional(),
+    deletes: z.array(deleteReceiptSchema).max(TEAM_LIMITS.stored).optional(),
   })
   .superRefine((file, ctx) => {
     if (new Set(file.teams.map(team => team.id)).size !== file.teams.length) ctx.addIssue({ code: 'custom', message: 'duplicate team' })
@@ -321,6 +329,7 @@ export type PastRound = z.infer<typeof pastRoundSchema>
 export type TeamMemberRecord = z.infer<typeof memberSchema>
 export type TeamOpReceipt = z.infer<typeof opReceiptSchema>
 export type TeamCreateReceipt = z.infer<typeof createReceiptSchema>
+export type TeamDeleteReceipt = z.infer<typeof deleteReceiptSchema>
 export type TeamActor = z.infer<typeof actorSchema>
 export type TeamStartChoices = z.infer<typeof startChoicesSchema>
 export type TeamNoteRecord = z.infer<typeof noteSchema>
@@ -1203,6 +1212,7 @@ export class TeamStore {
     private readonly dir: string,
     private teams: TeamRecord[],
     private creates: TeamCreateReceipt[],
+    private deletes: TeamDeleteReceipt[],
     private readonly now: () => number,
   ) {
     this.index()
@@ -1218,15 +1228,17 @@ export class TeamStore {
     }
     let teams: TeamRecord[] = []
     let creates: TeamCreateReceipt[] = []
+    let deletes: TeamDeleteReceipt[] = []
     if (text !== undefined)
       try {
         const parsed = fileSchema.parse(JSON.parse(text))
         teams = parsed.teams
         creates = parsed.creates ?? []
+        deletes = parsed.deletes ?? []
       } catch {
         throw new AppError(500, 'config-corrupt', `团队文件 ${path} 无法读取，原文件已保留；请修复或移走后重启`)
       }
-    return new TeamStore(path, join(dataDir, 'work'), teams, creates, options.now ?? Date.now)
+    return new TeamStore(path, join(dataDir, 'work'), teams, creates, deletes, options.now ?? Date.now)
   }
 
   list(): readonly TeamRecord[] {
@@ -1235,6 +1247,43 @@ export class TeamStore {
 
   findCreate(deviceId: string, requestId: string): TeamCreateReceipt | undefined {
     return this.creates.find(entry => entry.deviceId === deviceId && entry.requestId === requestId)
+  }
+
+  findDelete(deviceId: string, requestId: string): TeamDeleteReceipt | undefined {
+    return this.deletes.find(entry => entry.deviceId === deviceId && entry.requestId === requestId)
+  }
+
+  /** Atomically removes a settled team record and saves its idempotent delete receipt. */
+  remove(
+    id: string,
+    receipt: Omit<TeamDeleteReceipt, 'teamId' | 'at'>,
+    check?: (team: TeamRecord) => void,
+  ): Promise<{ removed?: TeamRecord; replayed?: true }> {
+    const run = this.queue.then(async () => {
+      const existing = this.deletes.find(one => one.deviceId === receipt.deviceId && one.requestId === receipt.requestId)
+      if (existing) {
+        if (existing.teamId !== id) throw new AppError(409, 'request-conflict', '同一个请求标识不能用于不同内容。')
+        return { replayed: true as const }
+      }
+      const draft = structuredClone(this.teams)
+      const index = draft.findIndex(team => team.id === id)
+      if (index < 0) throw new AppError(404, 'team-not-found', '找不到这个团队。')
+      const target = draft[index]!
+      check?.(target)
+      draft.splice(index, 1)
+      const at = new Date(this.now()).toISOString()
+      const nextDeletes = [...this.deletes, { ...receipt, teamId: id, at }].slice(-TEAM_LIMITS.stored)
+      await this.writeDisk(draft, this.creates, nextDeletes)
+      this.teams = draft
+      this.deletes = nextDeletes
+      this.index()
+      return { removed: target }
+    })
+    this.queue = run.then(
+      () => {},
+      () => {},
+    )
+    return run
   }
 
   recordCreate(entry: Omit<TeamCreateReceipt, 'at'>): Promise<TeamCreateReceipt> {
@@ -1307,11 +1356,12 @@ export class TeamStore {
     return run
   }
 
-  private async writeDisk(teams: TeamRecord[], creates: TeamCreateReceipt[]): Promise<void> {
+  private async writeDisk(teams: TeamRecord[], creates: TeamCreateReceipt[], deletes: TeamDeleteReceipt[] = this.deletes): Promise<void> {
     const file = {
       version: 1 as const,
       teams,
       ...(creates.length ? { creates } : {}),
+      ...(deletes.length ? { deletes } : {}),
     }
     if (!fileSchema.safeParse(file).success) throw new AppError(500, 'team-invalid', '团队无法保存：内容不符合格式，没有写入。')
     try {

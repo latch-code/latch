@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { TeamAnswer, TeamCreateAnswer, TeamCreateInput, TeamStartInput, TeamSummary } from '@latch-code/protocol'
+import type { TeamAnswer, TeamCreateAnswer, TeamCreateInput, TeamDeleteAnswer, TeamStartInput, TeamSummary } from '@latch-code/protocol'
 import { api, ApiError, errorMessage, newRequestId } from '../core/api.ts'
 import { unconfirmedReason } from '../core/sendingMessage.ts'
 import { storageGet, storageSet } from '../preferences.ts'
@@ -255,4 +255,39 @@ export function useTeamStop(teamId: string, refresh: () => Promise<void>) {
     }
   }, [teamId, refresh])
   return { status, stop }
+}
+
+/** Deletes a settled team record (`DELETE /teams/:id`), reusing the same `requestId` if the response is unknown. */
+export function useTeamDelete(teamId: string, refresh: () => Promise<void>) {
+  const [status, setStatus] = useState<{ state: 'idle' | 'sending' }>({ state: 'idle' })
+  const request = useRef<string | undefined>(undefined)
+  const flying = useRef(false)
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+  const remove = useCallback(async (): Promise<string | undefined> => {
+    if (flying.current) return undefined
+    flying.current = true
+    setStatus({ state: 'sending' })
+    request.current ??= newRequestId()
+    try {
+      await api<TeamDeleteAnswer>(`teams/${encodeURIComponent(teamId)}`, { method: 'DELETE', body: { requestId: request.current } })
+      request.current = undefined
+      await refresh().catch(() => {})
+      return undefined
+    } catch (cause) {
+      if (unconfirmedReason(cause) === null) request.current = undefined
+      if (cause instanceof ApiError && (cause.code === 'team-still-open' || cause.code === 'team-not-found'))
+        await refresh().catch(() => {})
+      return errorMessage(cause)
+    } finally {
+      flying.current = false
+      if (alive.current) setStatus({ state: 'idle' })
+    }
+  }, [teamId, refresh])
+  return { status, remove }
 }

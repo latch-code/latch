@@ -590,9 +590,9 @@
     --row: 36px;
     container: team-card / inline-size;
     display: grid;
-    gap: var(--sp-10);
+    gap: 0;
     min-width: 0;
-    padding: var(--sp-12) var(--sp-14) var(--sp-14);
+    padding: 0;
     border: 1px solid var(--line);
     border-radius: var(--r-12);
     background: var(--band);
@@ -604,7 +604,58 @@
     align-items: center;
     gap: var(--sp-8);
     min-width: 0;
+    min-height: 36px;
+    padding: var(--sp-6) var(--sp-12);
+  }
+  .team-head-toggle {
+    display: inline-flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: var(--sp-8);
+    min-width: 0;
     min-height: 24px;
+    margin: calc(-1 * var(--sp-4)) 0 calc(-1 * var(--sp-4)) calc(-1 * var(--sp-6));
+    padding: var(--sp-4) var(--sp-6);
+    border: 0;
+    border-radius: var(--r-8);
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    font: inherit;
+    cursor: pointer;
+    transition: background-color var(--m-micro) var(--e-micro);
+  }
+  .team-head-toggle:hover {
+    background: var(--hover);
+  }
+  .team-head-toggle:active {
+    background: var(--press);
+  }
+  .team-head-toggle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .team-head-toggle > .process-chevron {
+    margin-left: 0;
+  }
+  .team-head-status {
+    flex: none;
+    margin-inline-start: auto;
+    font-size: var(--fs-caption);
+    line-height: var(--lh-caption);
+    white-space: nowrap;
+  }
+  .team-body {
+    display: grid;
+    gap: var(--sp-10);
+    min-width: 0;
+    padding: var(--sp-10) var(--sp-14) var(--sp-14);
+    border-top: 1px solid var(--line);
+  }
+  @media (max-width: 767.98px) {
+    .team-head-toggle {
+      min-height: var(--touch);
+    }
   }
   .team-goal {
     min-width: 0;
@@ -947,8 +998,11 @@
       flex-wrap: wrap;
       row-gap: var(--sp-6);
     }
+    .team-head-toggle {
+      flex: 1 1 180px;
+    }
     .team-goal {
-      flex: 1 1 120px;
+      flex: 0 1 auto;
     }
     .team-graph {
       grid-template:

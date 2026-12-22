@@ -782,7 +782,7 @@
     transform calc(var(--m-panel) * 0.7) var(--e-exit),
     opacity var(--m-micro) var(--e-micro);
 }
-:is(.process-row, .tool-card-header, .plan-card-head)[aria-expanded='true'] > .process-chevron {
+:is(.process-row, .tool-card-header, .plan-card-head, .team-head-toggle)[aria-expanded='true'] > .process-chevron {
   transform: rotate(90deg);
   transition:
     transform var(--m-panel) var(--e-panel),

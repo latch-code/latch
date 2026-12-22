@@ -394,6 +394,16 @@ export interface TeamStopInput {
   requestId: string
 }
 
+/** `DELETE /link/api/teams/:id`: remove a settled (`returned` or `kept`) team record while keeping its member sessions. */
+export interface TeamDeleteInput {
+  requestId: string
+}
+
+export interface TeamDeleteAnswer {
+  deleted: true
+  id: string
+}
+
 export interface TeamAnswer {
   team: TeamSummary
 }

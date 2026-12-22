@@ -493,13 +493,25 @@ struct PhoneWindowKey: Equatable {
         historySourcesCache = (session, turns.count, transcriptTurns.settledGeneration, computed)
         return computed
     }
-    private var teamGraphsCache: (session: String, teamsVisible: Bool, value: [String: [PhoneTeamGraph.Card]])?
+    private var teamGraphsCache: (session: String, teamsVisible: Bool, earlierStart: Int?, turnCount: Int, settledGeneration: Int, value: [String: [PhoneTeamGraph.Card]])?
     func cachedTeamGraphs(session: String) -> [String: [PhoneTeamGraph.Card]] {
         let visible = hasContentWindow && privateSnapshot.confirmed
-        if let hit = teamGraphsCache, hit.session == session, hit.teamsVisible == visible { return hit.value }
+        let turns = transcriptTurns.turns
+        let earlierStart = earlier?.start
+        let generation = transcriptTurns.settledGeneration
+        if let hit = teamGraphsCache,
+           hit.session == session,
+           hit.teamsVisible == visible,
+           hit.earlierStart == earlierStart,
+           hit.turnCount == turns.count,
+           hit.settledGeneration == generation {
+            return hit.value
+        }
         let teams = visible ? snapshot["teams"].array : []
-        let computed = PhoneTeamGraph.place(teams, session: session, messages: detail["messages"].array, turnIds: transcriptTurns.turns.map(\.id))
-        teamGraphsCache = (session, visible, computed)
+        let loadedMessages = (earlier?.messages ?? []) + detail["messages"].array
+        let hasEarlier = PhoneEarlierMessages.next(detail: detail, held: earlier) != nil
+        let computed = PhoneTeamGraph.place(teams, session: session, messages: loadedMessages, turns: turns, hasEarlier: hasEarlier)
+        teamGraphsCache = (session, visible, earlierStart, turns.count, generation, computed)
         return computed
     }
     /** Incremented when batched Markdown image revalidation invalidates a stale or restricted image. */
