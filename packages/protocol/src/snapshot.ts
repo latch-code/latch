@@ -207,6 +207,8 @@ export interface AppSnapshot {
   build?: string
   /** Honest reachability when this computer's Mac is offline (Relay configured/connected, push channels). */
   reachability?: HostReachability
+  /** IANA timezone of the Host's clock (e.g. `Asia/Shanghai`, `UTC`); absent from older Hosts. */
+  timezone?: string
   /** The Host's clock when it answered. */
   hostTime?: string
 }
